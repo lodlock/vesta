@@ -181,7 +181,7 @@ describe("an NPU build raises the floor to the AAR's own", () => {
 
   it("pulls in GenieX", () => {
     expect(result().buildGradle).toContain(
-      'implementation("com.qualcomm.qti:geniex-android:0.4.0")',
+      'implementation("com.qualcomm.qti:geniex-android:0.6.1")',
     );
   });
 

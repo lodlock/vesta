@@ -44,7 +44,7 @@ function npuEnabled() {
 
 // Pinned: the native bridge is written against this exact API surface (read out
 // of the AAR, not inferred), so a floating version could silently break it.
-const GENIEX_VERSION = "0.4.0";
+const GENIEX_VERSION = "0.6.1";
 
 // The AAR declares minSdkVersion 27, and the manifest merger fails rather than
 // warns when the app declares less. So an NPU build raises the floor — but only

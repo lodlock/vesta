@@ -23,7 +23,7 @@ interchangeable. Vesta's own licence covers none of the other two.
 | Component | How it arrives | Licence | Committed here? |
 | --- | --- | --- | --- |
 | Vesta itself (all source in this repo) | this repository | **MIT** — see [LICENSE](../LICENSE) | yes, it *is* the repo |
-| `com.qualcomm.qti:geniex-android:0.4.0` — the SDK, the QAIRT plugin, `libQnnHtp*`, the Hexagon skels | Gradle → Maven Central, at build time | dual, as declared in the artifact's own POM: **BSD-3-Clause** (<https://github.com/qualcomm/geniex/blob/main/LICENSE>) **and Qualcomm Terms of Use** (<https://www.qualcomm.com/site/terms-of-use>) | **no** |
+| `com.qualcomm.qti:geniex-android:0.6.1` — the SDK, the QAIRT plugin, `libQnnHtp*`, the Hexagon skels | Gradle → Maven Central, at build time | dual, as declared in the artifact's own POM: **BSD-3-Clause** (<https://github.com/qualcomm/geniex/blob/main/LICENSE>) **and Qualcomm Terms of Use** (<https://www.qualcomm.com/site/terms-of-use>) | **no** |
 | The Qwen3-4B-Instruct-2507 weights, as an AI Hub `geniex_qairt` bundle | GenieX model manager, on device, at install time | **Apache-2.0** — the model's own licence (<https://www.apache.org/licenses/LICENSE-2.0>), which is what Qualcomm's FAQ says the deployed assets inherit | **no** |
 | Qualcomm AI Hub itself (only if you export a bundle yourself) | `qai-hub` CLI on a Linux/macOS host | Qualcomm AI Hub Model License / *Terms and Conditions of Use, AI Model & Software License* (QuIC) | **no**, and neither is the token |
 
@@ -75,7 +75,7 @@ remove or alter proprietary notices** (§2b); the licence is **revocable and
 terminates automatically on breach** (§7); everything is AS-IS with liability
 capped at $100 (§5, §6).
 
-On §2b specifically: `geniex-android:0.4.0` ships **no** `NOTICE` or `LICENSE`
+On §2b specifically: `geniex-android:0.6.1` ships **no** `NOTICE` or `LICENSE`
 file — its `META-INF/` contains only `aar-metadata.properties`, and the
 `classes.jar` only a Kotlin module file. So there is no notice file to preserve
 into the APK; what §2b protects is whatever notices the binaries themselves
@@ -87,7 +87,7 @@ granted. The binaries are pulled at build time and are never committed.
 
 ### The GenieX SDK itself
 
-`com.qualcomm.qti:geniex-android` (0.4.0 at the time of writing) declares **two**
+`com.qualcomm.qti:geniex-android` (0.6.1 at the time of writing) declares **two**
 licences: BSD-3-Clause (the SDK source, which is on GitHub) and Qualcomm's Terms
 of Use. The BSD half is unproblematic; the Qualcomm half is the same shape as
 above. The AAR is the object-code delivery the grant contemplates.
@@ -173,7 +173,7 @@ NPU unavailable, and runs every model on llama.cpp.
 
 | | Default build | `VESTA_ENABLE_NPU=1` |
 | --- | --- | --- |
-| Qualcomm dependency | none | `com.qualcomm.qti:geniex-android:0.4.0`, from Maven Central |
+| Qualcomm dependency | none | `com.qualcomm.qti:geniex-android:0.6.1`, from Maven Central |
 | Android `minSdk` | 24 | **27** (Android 8.1) |
 | ABIs | `armeabi-v7a, arm64-v8a, x86, x86_64` | **`arm64-v8a` only** |
 | Hardware | anything | a compatible Qualcomm SoC with a Hexagon NPU |

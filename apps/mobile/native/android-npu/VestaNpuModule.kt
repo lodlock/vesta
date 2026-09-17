@@ -46,14 +46,22 @@ import java.util.concurrent.TimeUnit
  * TypeScript backend reports the NPU unavailable. That is why this file lives
  * outside native/android/ — everything in there is copied unconditionally.
  *
- * ## Written against the real API of geniex-android 0.4.0
+ * ## Written against the real API of geniex-android 0.6.1
  *
  * Every signature below was read out of the AAR with `javap`, not inferred, and
- * 0.4.0 is the newest published version at the time of writing. That matters
+ * 0.6.1 is the newest published version at the time of writing. That matters
  * more than usual here: Qualcomm's own Android sample in `qualcomm/ai-hub-apps`
  * is written against a LATER, unpublished SDK — its `LlmCreateInput` takes a
  * `model_name` and its `ModelConfig` has an `enable_thinking` field, and
- * neither exists in 0.4.0. Copying the sample verbatim does not compile.
+ * neither exists in 0.6.1. Copying the sample verbatim does not compile.
+ *
+ * The 0.4.0 -> 0.6.1 bump changed nothing this file calls, but it did widen two
+ * data classes with defaulted parameters: `ChatMessage` gained `toolCalls` /
+ * `toolCallId` / `toolName`, and `ProfilingData` gained `mediaMs` in SECOND
+ * position. Both are source-compatible and neither is binary-compatible, so the
+ * two-argument `ChatMessage(role, content)` below compiles only because Kotlin
+ * synthesises the defaults, and the profiling fields below must stay read BY
+ * NAME — a positional read would now be off by one.
  *
  *   GenieXSdk.getInstance().init(context, InitCallback)
  *   getPluginVersion(PLUGIN_ID_QAIRT): String                 native
