@@ -405,6 +405,17 @@ export interface NpuPullConfig {
   precision?: string | null;
   hub?: "AIHUB" | "AUTO" | "HUGGINGFACE" | "LOCALFS";
   displayName?: string | null;
+  /**
+   * `ModelPullInput.model_type`, in the SDK's own spelling — "LLM" or "VLM",
+   * from {@link wireModelType}. Absent means the caller does not know, and the
+   * native side then uses LLM, which is what every caller did before this field
+   * existed.
+   *
+   * The runtime persists this into the installed bundle's manifest and hands it
+   * back from `getType()`, so a wrong value is not a transient mistake: it is
+   * recorded on disk beside the weights. Never guessed from the model name.
+   */
+  modelType?: string | null;
 }
 
 export interface NpuPullProgress {

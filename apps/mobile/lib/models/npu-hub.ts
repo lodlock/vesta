@@ -310,6 +310,46 @@ export function isVisionType(modelType: string): boolean {
 }
 
 /**
+ * The SDK's own spelling of a model type, or null for "say nothing".
+ *
+ * This is the value that crosses the bridge to `ModelPullInput.model_type`, so
+ * it is the SDK enum's member NAME and not a spelling of our own —
+ * `com.geniex.sdk.bean.ModelType` has exactly `LLM` (value 0) and `VLM`
+ * (value 1), and the native side resolves it by name.
+ *
+ * ## Why null is a real answer, and what it means downstream
+ *
+ * Null is "this caller does not know", and it is not the same as LLM even
+ * though it ends up there. Two callers legitimately do not know:
+ *
+ *   - Vesta's own curated catalog entries (`NpuCatalogModel`), which have never
+ *     carried a type field
+ *   - a bundle imported from local storage, whose type is inside an archive the
+ *     model manager has not unpacked yet
+ *
+ * Both predate this function and both installed as LLM, so null is what keeps
+ * them behaving exactly as they did. The native side turns an absent
+ * `modelType` into `ModelType.LLM` silently, and an UNRECOGNISED one into
+ * `ModelType.LLM` loudly — the distinction is in pullInputFrom, and it matters:
+ * absence is a legitimate state, a string we cannot parse is a bug.
+ *
+ * An unrecognised type cannot reach an install in the first place:
+ * {@link breakDownHubModels} puts anything outside RUNNABLE_TYPES in `excluded`,
+ * which has no Install button. This returning null for one is the second line
+ * of the same defence, not the first.
+ *
+ * Never derived from the model NAME. The type is a fact the runtime reports
+ * about the row, and a name rule is what this file keeps refusing to write.
+ */
+export function wireModelType(
+  modelType: string | null | undefined,
+): "LLM" | "VLM" | null {
+  const normalized = modelType?.trim().toUpperCase();
+  if (normalized === "LLM" || normalized === "VLM") return normalized;
+  return null;
+}
+
+/**
  * Splits the hub's catalogue against this device.
  *
  * Chipset compatibility goes through the runtime's own equivalence table, the

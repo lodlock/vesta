@@ -1365,6 +1365,16 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
      * `hf_token` is left null here and is never read from the config: nothing
      * in Vesta's NPU path uses a credential, and this keeps it impossible for
      * one to reach a log line.
+     *
+     * `model_type` used to be the constant `ModelType.LLM`, and that became a
+     * falsehood the moment the Models screen started offering VLM rows: the
+     * card said VLM and the ModelManager was told LLM. It is not a cosmetic
+     * disagreement. The runtime writes the type into the installed bundle's own
+     * manifest — `ModelManifest` carries `ModelType` beside `ModelName`,
+     * `Precision` and the file list — and hands it back from `getType()`, so a
+     * wrong value is recorded on disk beside several gigabytes of weights and
+     * outlives the session that wrote it. It now comes from the caller, which
+     * got it from the hub row, which got it from `listHubModels()`.
      */
     private fun pullInputFrom(config: JSONObject): ModelPullInput {
         val hub =
@@ -1385,19 +1395,60 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
             null, // hf_token — never populated, never logged
             config.optString("chipset", "").ifBlank { null },
             config.optString("displayName", "").ifBlank { null },
-            ModelType.LLM,
+            modelTypeFrom(config.stringOrNull("modelType")),
         )
+    }
+
+    /**
+     * The declared model type, or the default that every caller used before
+     * there was one.
+     *
+     * Two misses, treated differently on purpose:
+     *
+     *   ABSENT is legitimate and silent. Vesta's curated catalog entries carry
+     *   no type, and neither does a locally imported bundle — its type is
+     *   inside an archive the manager has not unpacked yet. Both installed as
+     *   LLM before this parameter existed and both still do.
+     *
+     *   UNRECOGNISED is a bug and says so. The only strings the app sends are
+     *   the SDK enum's own member names (see wireModelType), and a row whose
+     *   type this build has never seen cannot reach an install at all — the
+     *   Models screen lists it as unloadable instead. So anything else arriving
+     *   here means something upstream is wrong, and quietly calling it an LLM
+     *   is the exact class of mistake this parameter exists to remove.
+     *
+     * Matched against `ModelType.values()` rather than `valueOf()`, because
+     * `valueOf()` answers an unknown name with an exception and this has a
+     * better answer than crashing an install.
+     */
+    private fun modelTypeFrom(declared: String?): ModelType {
+        if (declared == null) return ModelType.LLM
+        val wanted = declared.trim()
+        val match = ModelType.values().firstOrNull { it.name.equals(wanted, ignoreCase = true) }
+        if (match == null) {
+            android.util.Log.w(
+                TAG,
+                "unrecognised model type \"$declared\"; pulling as ${ModelType.LLM.name}",
+            )
+            return ModelType.LLM
+        }
+        return match
     }
 
     /**
      * The whole request on one line, for the log.
      *
-     * `model_type` is `ModelType?` in the SDK, so it is read with `?.` and
-     * reported as "unspecified" when absent. `pullInputFrom` always passes
-     * ModelType.LLM, so in practice it is never null — but the declared
-     * contract is what this has to be written against, and `!!` on a value
-     * that is merely expected is how a crash gets shipped. `hub` is NOT
-     * nullable (the compiler accepts `input.hub.name`) and is read directly.
+     * `model_type` is `ModelType?` in the SDK — parameter 7 of the constructor
+     * carries `@Nullable` — so it is read with `?.` and reported as
+     * "unspecified" when absent. `pullInputFrom` always resolves it to a real
+     * member, so in practice it is never null; but the declared contract is
+     * what this has to be written against, and `!!` on a value that is merely
+     * expected is how a crash gets shipped. `hub` is NOT nullable (the compiler
+     * accepts `input.hub.name`) and is read directly.
+     *
+     * This line is now the only place a pull's model type is observable from
+     * outside, so `type=VLM` in logcat is how a Gemma or Intern install is
+     * confirmed to have crossed the boundary as what it actually is.
      *
      * `display_name` is printed explicitly, and beside `model_name` rather than
      * at the end: the two together are the request GenieX resolves against, and
@@ -1658,6 +1709,23 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
      * code can fix: an asset that is not published for this chipset yet. A user
      * who has exported one themselves with `qai-hub-models` should not be
      * blocked on Qualcomm's release schedule.
+     *
+     * ## Model type, and why this path still says nothing
+     *
+     * The pull path now carries the type the hub reported. An import has no
+     * such source. The only statement of a bundle's type is `metadata.json`
+     * inside the archive — `genie.supports_vision` — and at this point the
+     * archive is an unopened `.zip` the user just picked; the manager unpacks it
+     * as part of the very call being assembled here. Reading it first would mean
+     * a second unzip, and a second opinion about a layout the manager is the
+     * authority on.
+     *
+     * So the config carries no `modelType`, `pullInputFrom` resolves that to
+     * `ModelType.LLM`, and the import behaves exactly as it did before. That is
+     * correct for every bundle this path can currently be reached with — the
+     * Import button lives only on curated catalog rows, all of which are LLMs.
+     * Generalising it is a separate job, and it starts by deciding who reads
+     * `metadata.json`, not by guessing here.
      */
     @ReactMethod
     fun importBundle(configJson: String, promise: Promise) {

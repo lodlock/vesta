@@ -82,6 +82,7 @@ import {
   hubModelLabel,
   parseSnapshot,
   serializeSnapshot,
+  wireModelType,
   EMPTY_HUB,
   type HubState,
   type CompatibleHubModel,
@@ -378,6 +379,17 @@ interface NpuInstallSpec {
   precision: string | null;
   /** Null skips the runtime-version gate; the hub does not publish one. */
   runtimeVersion: string | null;
+  /**
+   * The runtime's own type for this model — "LLM" or "VLM" — or null when the
+   * caller has none to give.
+   *
+   * Carried rather than assumed, because the Models screen now offers VLM rows
+   * and the native side was hardcoding `ModelType.LLM` for every pull. That
+   * made the app state one thing on the card and a different thing at the
+   * ModelManager boundary, and the boundary is the one that gets written to
+   * disk. See wireModelType for what null means and why it is not "LLM".
+   */
+  modelType: string | null;
   /** Null means "not published" — the fit label reads "unknown", not a guess. */
   minRamMb: number | null;
   role: ModelRole;
@@ -722,6 +734,10 @@ async function runNpuInstall(
       precision: spec.precision,
       hub: spec.hub,
       displayName: spec.displayName,
+      // Part of the request identity like everything else here: a retry that
+      // changed it would be asking for a different model, and the value is
+      // what the runtime records in the installed manifest.
+      modelType: spec.modelType,
     };
     const bundle = await pullWithRetry(
       set,
@@ -1169,6 +1185,12 @@ export const useModelStore = create<ModelState>((set, get) => ({
           : model.targetSoc,
       displayName: model.displayName,
       precision: model.precision,
+      // A curated entry has never carried a model type, and this is not the
+      // place to invent one: null means "not stated", and the native side then
+      // uses LLM exactly as it did before this field existed. Every entry in
+      // NPU_CATALOG is an LLM today, so nothing changes for them — but it
+      // changes because nobody claimed otherwise, not because we guessed.
+      modelType: null,
       runtimeVersion: model.runtimeVersion,
       minRamMb: model.minRamMb,
       role: model.role,
@@ -1214,6 +1236,10 @@ export const useModelStore = create<ModelState>((set, get) => ({
       targetSoc: hubModel.canonicalSoc,
       displayName: hubModelLabel(hubModel.entry.name),
       precision: null,
+      // The type the hub row already carries, unchanged. `listHubModels()`
+      // reported it, the card displays it, and this is the same string going
+      // back — not a second opinion about the model.
+      modelType: wireModelType(hubModel.entry.modelType),
       runtimeVersion: null,
       minRamMb: null,
       role: "primary",

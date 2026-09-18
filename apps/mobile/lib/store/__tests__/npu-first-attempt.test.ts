@@ -136,6 +136,14 @@ const HUB_ROW: CompatibleHubModel = {
  *
  * For this hub row that is these five values, and `installHubModel` is where
  * each one comes from.
+ *
+ * `modelType` is the SIXTH, added deliberately and not by the retry wrapper.
+ * The native side was hardcoding `ModelType.LLM` for every pull, which stopped
+ * being true when the Models screen began offering VLM rows; the type now
+ * travels with the request. For this row it is "LLM" — the same value the
+ * native constant used to supply — so the bytes the runtime sees for a Falcon3
+ * install are unchanged in meaning, and this fixture says so explicitly rather
+ * than by having no opinion.
  */
 const OLD_DIRECT_REQUEST = {
   modelName: "qualcomm/Falcon3-7B-Instruct",
@@ -143,6 +151,7 @@ const OLD_DIRECT_REQUEST = {
   precision: null,
   hub: "AIHUB" as const,
   displayName: "Falcon3 7B Instruct",
+  modelType: "LLM",
 };
 
 const install = () => useModelStore.getState().installHubModel(HUB_ROW);
