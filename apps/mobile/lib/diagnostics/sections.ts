@@ -55,12 +55,28 @@ export interface HubDiag {
   cached: boolean;
   total: number;
   compatible: number;
-  /** Right model type, wrong silicon. Counted because it explains an empty list. */
-  otherChipsets: number;
-  /** Right silicon, a type this app has no runtime for. Same reason. */
-  unsupportedType: number;
   /**
-   * How the compatible models divide into downloadable / manual-export /
+   * How many of `compatible` the runtime types VLM.
+   *
+   * Compatible, offered, and attempted through the text dialog — see
+   * RUNNABLE_TYPES. Reported separately because "Vesta will try this" is a
+   * weaker claim than the one the other rows carry, and a report that does not
+   * distinguish them is how the previous version of this section came to say
+   * five models did not exist.
+   */
+  visionModels: number;
+  /** Wrong silicon. Counted because it explains an empty list. */
+  otherChipsets: number;
+  /**
+   * Right silicon, a model type no wrapper in this build takes.
+   *
+   * NAMED, not counted. `excluded: 5` with no names is what hid five
+   * installable models behind the words "unsupported model type"; whatever
+   * lands here next has to arrive with its identifier and its type attached.
+   */
+  excluded: { name: string; modelType: string }[];
+  /**
+   * How the compatible models divide into downloadable / not-distributed /
    * unknown. Null before any manifest has been read — which is "unknown",
    * not "none".
    */
@@ -180,8 +196,14 @@ export function describeHubCheck(
  * model-type filter, and how many of the survivors Qualcomm actually
  * distributes a bundle for.
  *
- * Fixed size: nine lines whatever the catalogue holds. It is the same in both
- * reports for exactly that reason.
+ * One exception to "counts, not models", and it is deliberate: a row this build
+ * cannot load is NAMED. `excluded — unsupported model type: 5` was true of
+ * nothing anyone could act on, and it turned out to be five models Qualcomm
+ * publishes directly pullable bundles for. A bucket that hides its members can
+ * hide a mistake of that size again, so it does not get to be a bare number.
+ *
+ * Ten lines plus one per excluded model, which is zero on a healthy device.
+ * The same in both reports, for the same reason as before.
  */
 export function formatHubState(hub: HubDiag | null): string {
   if (!hub) return "";
@@ -190,8 +212,12 @@ export function formatHubState(hub: HubDiag | null): string {
     `last check: ${describeHubCheck(hub, (ms) => new Date(ms).toISOString())}`,
     `models returned: ${hub.total}`,
     `compatible here: ${hub.compatible}`,
+    `  of which vision models, loaded text-only: ${hub.visionModels}`,
     `excluded — other chipsets: ${hub.otherChipsets}`,
-    `excluded — unsupported model type: ${hub.unsupportedType}`,
+    // "no wrapper in this build", never "unsupported": the runtime supports
+    // them, Vesta is what does not.
+    `excluded — no wrapper in this build: ${hub.excluded.length}`,
+    ...hub.excluded.map((m) => `  ${m.name} — model type ${m.modelType}`),
     `filtering on: ${hub.canonicalSoc ?? "unknown chipset"}`,
     `pullability: ${hub.pullability ? describePullabilityCounts(hub.pullability) : "unknown (no manifest read yet)"}`,
     `active NPU model: ${hub.activeNpuModel ?? "none"}`,

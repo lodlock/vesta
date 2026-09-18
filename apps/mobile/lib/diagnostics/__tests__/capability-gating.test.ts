@@ -36,8 +36,9 @@ const hub = (over: Partial<HubDiag> = {}): HubDiag => ({
   cached: false,
   total: 0,
   compatible: 0,
+  visionModels: 0,
   otherChipsets: 0,
-  unsupportedType: 0,
+  excluded: [],
   pullability: null,
   canonicalSoc: "SM8850",
   error: null,
@@ -147,5 +148,32 @@ describe("the text report carries the same states", () => {
     // The caller passes null in that case — the section is dropped by the
     // BUILD, which is the only thing allowed to drop it.
     expect(formatHubState(null)).toBe("");
+  });
+
+  // "excluded — unsupported model type: 5" named nobody, and the five turned
+  // out to be models Qualcomm publishes directly pullable Gen 5 bundles for.
+  // A bucket that can hide a mistake of that size does not get to be a number.
+  it("names every model it says this build cannot load", () => {
+    const text = formatHubState(
+      hub({
+        total: 3,
+        compatible: 2,
+        excluded: [{ name: "qualcomm/Some-Diffusion", modelType: "IMAGE_GEN" }],
+      }),
+    );
+
+    expect(text).toContain("excluded — no wrapper in this build: 1");
+    expect(text).toContain("qualcomm/Some-Diffusion — model type IMAGE_GEN");
+    // And it does not call a model the runtime supports "unsupported".
+    expect(text).not.toMatch(/unsupported/i);
+  });
+
+  it("reports vision models as a weaker claim inside compatible, not outside it", () => {
+    const text = formatHubState(hub({ total: 20, compatible: 19, visionModels: 5 }));
+
+    expect(text).toContain("compatible here: 19");
+    expect(text).toContain("of which vision models, loaded text-only: 5");
+    // They are compatible. They are not a separate exclusion.
+    expect(text).toContain("excluded — no wrapper in this build: 0");
   });
 });

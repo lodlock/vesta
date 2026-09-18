@@ -20,6 +20,7 @@ import {
   breakDownHubModels,
   hubAvailability,
   hubModelLabel,
+  isVisionType,
   parseSnapshot,
   serializeSnapshot,
   EMPTY_HUB,
@@ -114,16 +115,49 @@ describe("splitting the hub's catalogue against this device", () => {
     ).toEqual([]);
   });
 
-  it("does not offer a model type this app has no runtime for", () => {
-    // The NPU backend builds an LlmWrapper. A VLM bundle does not run slowly
-    // on it, it fails — so this is a compatibility fact, not a judgement.
+  // This used to assert the opposite, and the assertion was the bug: a VLM row
+  // was dropped into an unnamed count on the theory that an LlmWrapper cannot
+  // take one. The published bundles say otherwise — their `genie_config.json`
+  // describes a text dialog over the `part*_of_*.bin` shards and never mentions
+  // the vision encoder — and five models Qualcomm publishes directly pullable
+  // Gen 5 assets for were invisible because of it.
+  it("offers a vision model for this silicon, because the text half loads", () => {
     const breakdown = breakDownHubModels(
       [model("ai-hub-models/Vision", ["SM8850"], "VLM")],
       "SM8850",
       TABLE,
     );
+    expect(breakdown.compatible.map((m) => m.entry.name)).toEqual([
+      "ai-hub-models/Vision",
+    ]);
+    expect(breakdown.excluded).toEqual([]);
+  });
+
+  it("marks a vision row as one, so the card can say what it will do", () => {
+    expect(isVisionType("VLM")).toBe(true);
+    // Whatever casing the bridge hands over — the value crosses as a string.
+    expect(isVisionType(" vlm ")).toBe(true);
+    expect(isVisionType("LLM")).toBe(false);
+  });
+
+  it("names a model type no wrapper takes, rather than counting it", () => {
+    // The SDK enum has two members today. A third arriving over the bridge is
+    // a type this build has never seen, and it must land somewhere the user
+    // can read — with its identifier and the type that put it there.
+    const breakdown = breakDownHubModels(
+      [model("ai-hub-models/Diffusion", ["SM8850"], "IMAGE_GEN")],
+      "SM8850",
+      TABLE,
+    );
     expect(breakdown.compatible).toEqual([]);
-    expect(breakdown.unsupportedType).toBe(1);
+    expect(breakdown.excluded).toEqual([
+      {
+        entry: model("ai-hub-models/Diffusion", ["SM8850"], "IMAGE_GEN"),
+        modelType: "IMAGE_GEN",
+        hubChipsetKey: "SM8850",
+        canonicalSoc: "SM8850",
+      },
+    ]);
   });
 
   it("offers nothing at all when the device reports no chipset", () => {
@@ -349,5 +383,70 @@ describe("the display_name a catalogue identifier implies", () => {
     expect(aiHubDisplayName("Qualcomm/Qwen3-4B-Instruct-2507")).toBeNull();
     // A prefix that merely starts the same way is not the prefix.
     expect(aiHubDisplayName("qualcomm-labs/Thing")).toBeNull();
+  });
+});
+
+// Gemma-4-E4B-it, with the facts read out of Qualcomm's own release manifest
+// (aihm 0.62.2) rather than invented for this test:
+//
+//   supported_runtimes  RUNTIME_GENIE, RUNTIME_GENIEX_QAIRT, RUNTIME_GENIEX_LLAMACPP
+//   supported_chipsets  includes qualcomm-snapdragon-8-elite-gen5
+//   release_assets      published — gemma_4_e4b_it-geniex_qairt-w4a16-
+//                       qualcomm_snapdragon_8_elite_gen5.zip, 8.44 GB
+//   tags                MODEL_TAG_LLM, MODEL_TAG_VLM
+//
+// GenieX types it VLM, and that single fact removed it from the Models screen
+// entirely — into a count, under the words "unsupported model type", while the
+// asset sat on the same S3 release tree as the Qwen bundle Vesta already runs.
+describe("a vision-tagged model Qualcomm publishes a Gen 5 asset for", () => {
+  const GEMMA = "qualcomm/Gemma-4-E4B-it";
+  const gemma = model(GEMMA, ["qualcomm-snapdragon-8-elite-gen5"], "VLM");
+
+  it("is offered for this silicon instead of vanishing into a count", () => {
+    const breakdown = breakDownHubModels([gemma], "SM8850", TABLE);
+
+    expect(breakdown.compatible.map((m) => m.entry.name)).toEqual([GEMMA]);
+    expect(breakdown.excluded).toEqual([]);
+  });
+
+  it("carries the pull parameters the normal hub install path takes", () => {
+    const [entry] = breakDownHubModels([gemma], "SM8850", TABLE).compatible;
+
+    // Exactly what installHubModel hands to ModelPullInput — the SoC id, never
+    // the catalogue's asset key.
+    expect(entry.canonicalSoc).toBe("SM8850");
+    expect(entry.hubChipsetKey).toBe("qualcomm-snapdragon-8-elite-gen5");
+    expect(entry.entry.name).toBe(GEMMA);
+  });
+
+  it("is still marked a vision model, so the card can say what Vesta will do", () => {
+    const [entry] = breakDownHubModels([gemma], "SM8850", TABLE).compatible;
+    expect(isVisionType(entry.entry.modelType)).toBe(true);
+  });
+
+  it("is not a special case — the rule is the type, never the name", () => {
+    // The same identifier typed LLM, and a different one typed VLM, land the
+    // same way. A name rule is what this codebase keeps refusing to write.
+    expect(
+      breakDownHubModels([model(GEMMA, ["SM8850"], "LLM")], "SM8850", TABLE).compatible,
+    ).toHaveLength(1);
+    expect(
+      breakDownHubModels(
+        [model("qualcomm/Some-Other-VLM", ["SM8850"], "VLM")],
+        "SM8850",
+        TABLE,
+      ).compatible,
+    ).toHaveLength(1);
+  });
+
+  it("stays out when the silicon is wrong, vision or not", () => {
+    // Lifting the type gate lifts the type gate, and nothing else.
+    const breakdown = breakDownHubModels(
+      [model(GEMMA, ["qualcomm-snapdragon-8-elite"], "VLM")],
+      "SM8850",
+      TABLE,
+    );
+    expect(breakdown.compatible).toEqual([]);
+    expect(breakdown.otherChipsets).toBe(1);
   });
 });

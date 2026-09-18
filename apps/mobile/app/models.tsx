@@ -21,6 +21,7 @@ import {
   breakDownHubModels,
   hubAvailability,
   hubModelLabel,
+  isVisionType,
   type HubState,
   type HubAvailability,
   type CompatibleHubModel,
@@ -38,10 +39,13 @@ import { describeRetry } from "../lib/models/download-retry";
 import {
   pullabilityIndex,
   pullabilityOf,
+  hubRowAction,
   countPullability,
   describePullabilityCounts,
-  MANUAL_EXPORT_LABEL,
-  MANUAL_EXPORT_EXPLANATION,
+  NOT_DISTRIBUTED_LABEL,
+  NOT_DISTRIBUTED_EXPLANATION,
+  CHECK_AVAILABILITY_LABEL,
+  CHECK_AVAILABILITY_EXPLANATION,
 } from "../lib/models/npu-pullability";
 import { formatBytes, formatDuration, percent, fitLabel, type FitLabel } from "../lib/models/format";
 import { canActivate, canVerify } from "../lib/models/activation";
@@ -69,6 +73,7 @@ export default function ModelsScreen() {
   const importNpuBundle = useModelStore((s) => s.importNpuBundle);
   const npuHub = useModelStore((s) => s.npuHub);
   const loadNpuHub = useModelStore((s) => s.loadNpuHub);
+  const loadCachedNpuHub = useModelStore((s) => s.loadCachedNpuHub);
   const installHubModel = useModelStore((s) => s.installHubModel);
   const npuInstallErrors = useModelStore((s) => s.npuInstallErrors);
   const verifyNpuBundle = useModelStore((s) => s.verifyNpuBundle);
@@ -78,7 +83,12 @@ export default function ModelsScreen() {
 
   useEffect(() => {
     refresh();
-  }, [refresh]);
+    // The last catalogue and its pullability, both from disk. Deliberately NOT
+    // loadNpuHub(): opening Models must not decide on the user's behalf to go
+    // to Qualcomm. Without this the rows arrived only if Diagnostics had been
+    // opened first, and they arrived with pullability unknown.
+    void loadCachedNpuHub();
+  }, [refresh, loadCachedNpuHub]);
 
   const installedByRepo = useCallback(
     (repo: string): InstalledModel | undefined =>
@@ -944,8 +954,8 @@ function HubCatalogSection({
     [snapshot, soc, chipsets],
   );
   // Which of those the hub will actually hand over. Null until the cached
-  // manifest has been read, and null means "unknown" — every card then behaves
-  // exactly as it did before, rather than being declared undownloadable on no
+  // manifest has been read, and null means "unknown" — which is its own state
+  // with its own control, never a download offer and never a refusal on no
   // evidence. See npu-pullability.ts.
   const pullReport = useModelStore((s) => s.npuPullability);
   const pullIndex = useMemo(() => pullabilityIndex(pullReport), [pullReport]);
@@ -971,8 +981,10 @@ function HubCatalogSection({
               {breakdown.otherChipsets > 0
                 ? ` · ${breakdown.otherChipsets} for other chipsets`
                 : ""}
-              {breakdown.unsupportedType > 0
-                ? ` · ${breakdown.unsupportedType} unsupported type`
+              {/* Named on its own card below, never folded into a bare count —
+                  the count this replaces hid five installable models. */}
+              {breakdown.excluded.length > 0
+                ? ` · ${breakdown.excluded.length} Vesta cannot load`
                 : ""}
             </Text>
             {/* "14 compatible" alone was a claim this screen could not support:
@@ -1028,6 +1040,24 @@ function HubCatalogSection({
         </View>
       )}
 
+      {/* Named, not counted. These are for this silicon and the runtime would
+          take them; it is Vesta that has nowhere to put them, so the row says
+          which type it was and leaves the model identifiable. */}
+      {breakdown && breakdown.excluded.length > 0 && (
+        <View style={styles.card}>
+          <Text style={styles.rowTitle}>Listed, but Vesta cannot load them</Text>
+          <Text style={styles.rowHint}>
+            Qualcomm lists these for {soc ?? "this chipset"}. This build has no
+            wrapper for their model type, so they are not offered here.
+          </Text>
+          {breakdown.excluded.map((m) => (
+            <Text key={m.entry.name} style={styles.rowHint}>
+              {m.entry.name} — model type {m.modelType}
+            </Text>
+          ))}
+        </View>
+      )}
+
       {breakdown?.compatible.map((m) => {
         const row = installed(m.entry.name);
         const prog = row ? progress[row.id] : undefined;
@@ -1036,6 +1066,9 @@ function HubCatalogSection({
         const activation = row ? canActivate(row) : null;
         const loading = activating === row?.id;
         const error = errors[m.entry.name];
+        // Derived once, rendered by name. See hubRowAction for why this is not
+        // three inline comparisons.
+        const action = hubRowAction(pullabilityOf(m.entry.name, pullIndex));
         return (
           <View
             key={m.entry.name}
@@ -1053,6 +1086,16 @@ function HubCatalogSection({
             <Text style={styles.rowHint}>
               {m.entry.modelType} · Qualcomm Hexagon NPU
             </Text>
+            {/* The one claim Vesta can make about a vision bundle, made before
+                the download rather than after it. The text half of these
+                bundles is an ordinary Genie dialog — the vision encoder ships
+                beside it and Vesta does not drive it. See RUNNABLE_TYPES. */}
+            {isVisionType(m.entry.modelType) && (
+              <Text style={styles.rowHint}>
+                Vision model. Vesta loads the text half only, and that has not
+                been verified on this device yet.
+              </Text>
+            )}
             {/* Both vocabularies, labelled, because they are not the same
                 thing: the SoC id is what the pull and the compatibility guard
                 use, the catalogue key is AI Hub's manifest metadata. */}
@@ -1088,17 +1131,20 @@ function HubCatalogSection({
                 themselves, and Import bundle is right there. It just cannot be
                 downloaded from here, and saying so beats an Install button
                 that can only fail. */}
-            {!row && pullabilityOf(m.entry.name, pullIndex) === "manual-export" && (
-              <Text style={styles.rowHint}>{MANUAL_EXPORT_EXPLANATION}</Text>
+            {!row && action === "not-distributed" && (
+              <Text style={styles.rowHint}>{NOT_DISTRIBUTED_EXPLANATION}</Text>
+            )}
+            {/* And the state that is neither. Nobody has established anything
+                about this model yet, which is not the same as being able to
+                download it — the sentence says so before the button does. */}
+            {!row && action === "check-availability" && (
+              <Text style={styles.rowHint}>{CHECK_AVAILABILITY_EXPLANATION}</Text>
             )}
 
             <View style={styles.btnRow}>
-              {!row && pullabilityOf(m.entry.name, pullIndex) === "manual-export" && (
-                <View style={[styles.btn, styles.btnDisabledSolid]}>
-                  <Text style={styles.btnDisabledText}>{MANUAL_EXPORT_LABEL}</Text>
-                </View>
-              )}
-              {!row && pullabilityOf(m.entry.name, pullIndex) !== "manual-export" && (
+              {/* Every state names itself. There is no `!== something` here on
+                  purpose: that test drew Install for "unknown" too. */}
+              {!row && action === "install" && (
                 <TouchableOpacity
                   style={[styles.btn, styles.btnPrimary]}
                   onPress={() => onInstall(m)}
@@ -1106,6 +1152,23 @@ function HubCatalogSection({
                 >
                   <Text style={styles.btnPrimaryText}>Install</Text>
                 </TouchableOpacity>
+              )}
+              {!row && action === "check-availability" && (
+                <TouchableOpacity
+                  style={[styles.btn, styles.btnOutline]}
+                  onPress={onRefresh}
+                  disabled={hub.checking}
+                  activeOpacity={0.7}
+                >
+                  <Text style={styles.btnOutlineText}>
+                    {CHECK_AVAILABILITY_LABEL}
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {!row && action === "not-distributed" && (
+                <View style={[styles.btn, styles.btnDisabledSolid]}>
+                  <Text style={styles.btnDisabledText}>{NOT_DISTRIBUTED_LABEL}</Text>
+                </View>
               )}
               {row && downloading && (
                 <CancelControl id={row.id} onCancel={onCancel} />

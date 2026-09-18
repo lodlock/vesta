@@ -37,10 +37,15 @@
 // ## Unknown is a real answer
 //
 // The manifest arrives with the first hub query and is cached under our own
-// data directory. Before that there is nothing to read, and a model whose
-// status we have not established must keep behaving as it does today — offered,
-// and allowed to fail with the runtime's own message. Guessing "not
-// distributed" from an absent manifest would hide a model that works.
+// data directory, where it SURVIVES a restart — so "unknown" is a much smaller
+// window than it was, and the cached file is read back before anything is drawn
+// (see loadCachedNpuHub). Guessing "not distributed" from an absent manifest
+// would still hide a model that works, so a miss stays unknown.
+//
+// What unknown must never do is render as Install. It did: the row tested
+// `!== "manual-export"`, so a state meaning "nobody has looked" drew the same
+// button as a state meaning "Qualcomm publishes this". Unknown now has its own
+// control and its own sentence — see hubRowAction.
 
 /** One manifest entry, reduced to the identity and the one field that decides. */
 export interface PullabilityEntry {
@@ -63,8 +68,17 @@ export interface PullabilityReport {
 export type Pullability =
   /** The hub publishes a bundle. Download is real. */
   | "downloadable"
-  /** Compatible, but nothing is distributed. Export it yourself and import. */
-  | "manual-export"
+  /**
+   * Qualcomm distributes nothing for this model, to anybody.
+   *
+   * Named for the fact rather than for the user's remedy. It was
+   * "manual-export", after the sentence the runtime raises, and that put the
+   * emphasis on a step the user had supposedly skipped — when what the metadata
+   * says is that `manifest_urls.release_assets` is the empty string and the AI
+   * Hub website has no download for it either. Exporting it yourself is still
+   * the way out; it is just not what this state IS.
+   */
+  | "not-distributed"
   /** No manifest read yet. Behave as before rather than claim either. */
   | "unknown";
 
@@ -108,13 +122,13 @@ export function pullabilityOf(
   if (!repo) return "unknown";
 
   const direct = index.get(repo);
-  if (direct !== undefined) return direct ? "downloadable" : "manual-export";
+  if (direct !== undefined) return direct ? "downloadable" : "not-distributed";
 
   // The manifest's `id` is the display name lower-cased with `-` for `_`, which
   // is a convention rather than a guarantee — so it is tried second, and a miss
   // is still "unknown" rather than a guess.
   const asId = index.get(repo.replace(/-/g, "_"));
-  if (asId !== undefined) return asId ? "downloadable" : "manual-export";
+  if (asId !== undefined) return asId ? "downloadable" : "not-distributed";
 
   // In the manifest's model list but under neither spelling we know: say so.
   return "unknown";
@@ -124,7 +138,7 @@ export function pullabilityOf(
 export interface PullabilityCounts {
   compatible: number;
   downloadable: number;
-  manualExport: number;
+  notDistributed: number;
   unknown: number;
 }
 
@@ -143,13 +157,13 @@ export function countPullability(
   const counts: PullabilityCounts = {
     compatible: modelNames.length,
     downloadable: 0,
-    manualExport: 0,
+    notDistributed: 0,
     unknown: 0,
   };
   for (const name of modelNames) {
     const state = pullabilityOf(name, index);
     if (state === "downloadable") counts.downloadable += 1;
-    else if (state === "manual-export") counts.manualExport += 1;
+    else if (state === "not-distributed") counts.notDistributed += 1;
     else counts.unknown += 1;
   }
   return counts;
@@ -159,15 +173,53 @@ export function countPullability(
 export function describePullabilityCounts(counts: PullabilityCounts): string {
   const parts = [`${counts.compatible} compatible`];
   if (counts.downloadable > 0) parts.push(`${counts.downloadable} directly downloadable`);
-  if (counts.manualExport > 0) parts.push(`${counts.manualExport} require manual export`);
+  if (counts.notDistributed > 0) {
+    parts.push(`${counts.notDistributed} not distributed by Qualcomm`);
+  }
   if (counts.unknown > 0) parts.push(`${counts.unknown} not yet known`);
   return parts.join(" · ");
 }
 
-/** What the card says instead of Download, and why. */
-export const MANUAL_EXPORT_LABEL = "Requires manual export";
+/**
+ * What a hub row's primary control IS, from what is known about the model.
+ *
+ * One exhaustive switch over the three states, in one place, because the bug
+ * this replaces was a NEGATIVE test — the row drew Install whenever pullability
+ * was `!== "manual-export"`, which is true of "unknown", so a cold start
+ * advertised a download nobody had established existed. Every state now has to
+ * be named to be rendered, and a fourth state added later will fail to compile
+ * here rather than silently fall into Install.
+ */
+export type HubRowAction =
+  /** Established: Qualcomm publishes a bundle. */
+  | "install"
+  /** Established: Qualcomm publishes nothing. */
+  | "not-distributed"
+  /** Nothing established yet. Asking is the action, not downloading. */
+  | "check-availability";
 
-export const MANUAL_EXPORT_EXPLANATION =
-  "Qualcomm publishes no pre-compiled bundle for this model, so it cannot be " +
-  "downloaded here. Export it yourself with the qai-hub-models Python package " +
-  "and add it with Import bundle.";
+export function hubRowAction(pullability: Pullability): HubRowAction {
+  switch (pullability) {
+    case "downloadable":
+      return "install";
+    case "not-distributed":
+      return "not-distributed";
+    case "unknown":
+      return "check-availability";
+  }
+}
+
+/** What the card says instead of Install, and why. */
+export const NOT_DISTRIBUTED_LABEL = "Not distributed by Qualcomm";
+
+export const NOT_DISTRIBUTED_EXPLANATION =
+  "Qualcomm publishes no pre-compiled bundle for this model — the AI Hub " +
+  "website has none either. Export it yourself with the qai-hub-models Python " +
+  "package and add it with Import bundle.";
+
+/** What the card says while nothing is established. Never a download. */
+export const CHECK_AVAILABILITY_LABEL = "Check availability";
+
+export const CHECK_AVAILABILITY_EXPLANATION =
+  "Whether Qualcomm publishes a bundle for this model has not been checked " +
+  "yet. Checking reads Qualcomm's catalogue; nothing is downloaded.";

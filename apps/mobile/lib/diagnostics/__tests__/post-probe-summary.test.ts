@@ -171,10 +171,11 @@ const HUB: HubDiag = {
   checkedAt: 1_757_900_000_000,
   cached: true,
   total: 19,
-  compatible: 14,
+  compatible: 18,
+  visionModels: 4,
   otherChipsets: 1,
-  unsupportedType: 4,
-  pullability: { compatible: 14, downloadable: 5, manualExport: 9, unknown: 0 },
+  excluded: [],
+  pullability: { compatible: 18, downloadable: 9, notDistributed: 9, unknown: 0 },
   canonicalSoc: "SM8850",
   error: null,
   activeNpuModel: "Qwen3 4B Instruct 2507",
@@ -341,11 +342,12 @@ describe("what the summary must still carry", () => {
   // anybody pastes this report anywhere.
   it("every hub count", () => {
     expect(summary).toContain("models returned: 19");
-    expect(summary).toContain("compatible here: 14");
-    expect(summary).toContain("5 directly downloadable");
-    expect(summary).toContain("9 require manual export");
+    expect(summary).toContain("compatible here: 18");
+    expect(summary).toContain("  of which vision models, loaded text-only: 4");
+    expect(summary).toContain("9 directly downloadable");
+    expect(summary).toContain("9 not distributed by Qualcomm");
     expect(summary).toContain("excluded — other chipsets: 1");
-    expect(summary).toContain("excluded — unsupported model type: 4");
+    expect(summary).toContain("excluded — no wrapper in this build: 0");
   });
 
   it("chipset identity", () => {

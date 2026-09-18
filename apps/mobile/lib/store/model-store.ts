@@ -61,7 +61,7 @@ import {
 import {
   pullabilityIndex,
   pullabilityOf,
-  MANUAL_EXPORT_EXPLANATION,
+  NOT_DISTRIBUTED_EXPLANATION,
   type PullabilityReport,
 } from "../models/npu-pullability";
 import {
@@ -639,9 +639,9 @@ async function runNpuInstall(
   // published. So the download is not attempted, and the card says why.
   if (
     pullabilityOf(spec.modelName, pullabilityIndex(get().npuPullability)) ===
-    "manual-export"
+    "not-distributed"
   ) {
-    failInstall(set, spec.errorKey, `${spec.displayName}: ${MANUAL_EXPORT_EXPLANATION}`);
+    failInstall(set, spec.errorKey, `${spec.displayName}: ${NOT_DISTRIBUTED_EXPLANATION}`);
     return;
   }
 
@@ -1003,11 +1003,32 @@ export const useModelStore = create<ModelState>((set, get) => ({
     return npu;
   },
 
+  /**
+   * Both halves of the last answer, from disk, without asking anybody.
+   *
+   * The catalogue and its pullability are ONE answer and were restored as half
+   * of one: the rows came back from our cache file and the manifest did not, so
+   * every row on a cold start read as "pullability unknown" — which the Models
+   * screen then drew as Install. The file the second half comes from is the
+   * runtime's own AI Hub manifest, cached under our data directory by an
+   * earlier query; `hubPullability()` opens it and parses it and does nothing
+   * else. No SDK init, no chipset detection, and above all no request to
+   * Qualcomm — that distinction is the whole reason this method exists beside
+   * loadNpuHub, and it is pinned by the tests in diagnostics-capability.
+   *
+   * Neither half overwrites something fresher: a snapshot already in state is
+   * at least as fresh as the file behind it, and a pullability report already
+   * in state came from a live query this session.
+   */
   loadCachedNpuHub: async () => {
+    if (!get().npuPullability) {
+      // Recorded even when it says "no manifest yet" — that is an answer with
+      // an age, and it is the honest input to "unknown", not a reason to keep
+      // re-reading the same absent file on every open.
+      const pullability = await npuHubPullability();
+      if (pullability) set({ npuPullability: pullability });
+    }
     const current = get().npuHub;
-    // A snapshot already in state is at least as fresh as the file it was
-    // written from, so re-reading it would only risk replacing a live answer
-    // with an older one.
     if (current.snapshot) return current;
     const cached = parseSnapshot(await readHubCache());
     if (cached) set({ npuHub: { ...current, snapshot: cached } });

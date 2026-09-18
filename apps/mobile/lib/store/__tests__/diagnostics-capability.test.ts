@@ -15,14 +15,20 @@
 //      a hub query is a request to someone else's machine.
 //
 // So there are two calls and they are deliberately separate: readiness is
-// native and local, and the cached hub snapshot is a file. Neither is
-// `loadNpuHub()`, and this is the file that will fail if that ever changes.
+// native and local, and the cached hub answer is a file of ours plus a file the
+// runtime already cached for us. Neither is `loadNpuHub()`, and this is the
+// file that will fail if that ever changes.
 
 import { useModelStore } from "../model-store";
-import { npuHubModels, probeNpuRuntime } from "../../native/npu";
+import {
+  npuHubModels,
+  npuHubPullability,
+  probeNpuRuntime,
+} from "../../native/npu";
 import * as FileSystem from "expo-file-system/legacy";
 import { resetNpuReadinessForTests } from "../../models/npu-ready";
 import { serializeSnapshot } from "../../models/npu-hub";
+import { pullabilityIndex } from "../../models/npu-pullability";
 
 jest.mock("../../storage/database", () => ({
   getConfig: jest.fn(async () => null),
@@ -104,6 +110,9 @@ jest.mock("../chat-store", () => ({
 
 const mockHubModels = npuHubModels as jest.MockedFunction<typeof npuHubModels>;
 const mockProbe = probeNpuRuntime as jest.MockedFunction<typeof probeNpuRuntime>;
+const mockPullability = npuHubPullability as jest.MockedFunction<
+  typeof npuHubPullability
+>;
 const mockFS = FileSystem as jest.Mocked<typeof FileSystem>;
 
 // The launch state: nothing has been to the Models screen, so `npu` is the
@@ -129,6 +138,7 @@ beforeEach(() => {
     npuPullability: null,
   });
   mockFS.readAsStringAsync.mockRejectedValue(new Error("no cache"));
+  mockPullability.mockResolvedValue(null);
 });
 
 describe("readiness is established without going to Models", () => {
@@ -219,15 +229,81 @@ describe("hub state without a hub query", () => {
   });
 });
 
+// The catalogue and its pullability are one answer, and restoring half of it
+// is what made a cold start advertise downloads nobody had established.
+describe("the cached answer has two halves, and both come back", () => {
+  it("restores the manifest's pullability beside the rows", async () => {
+    mockFS.readAsStringAsync.mockResolvedValue(
+      serializeSnapshot({
+        models: [
+          { name: "qualcomm/Qwen3-4B-Instruct-2507", modelType: "LLM", chipsets: ["x"] },
+        ],
+        checkedAt: 1_700_000_000_000,
+        cached: false,
+      }),
+    );
+    mockPullability.mockResolvedValue({
+      manifestExists: true,
+      modelCount: 1,
+      models: [
+        {
+          id: "qwen3_4b_instruct_2507",
+          displayName: "Qwen3-4B-Instruct-2507",
+          hasReleaseAssets: true,
+        },
+      ],
+    });
+
+    await useModelStore.getState().loadCachedNpuHub();
+
+    const state = useModelStore.getState();
+    expect(state.npuHub.snapshot?.models).toHaveLength(1);
+    // The half that was missing. Without it every restored row read "unknown".
+    expect(state.npuPullability?.models).toHaveLength(1);
+    // And neither half cost a request to Qualcomm.
+    expect(mockHubModels).not.toHaveBeenCalled();
+  });
+
+  it("records 'no manifest yet' as the answer it is, rather than nothing", async () => {
+    // A device that has never refreshed. This must stay distinguishable from
+    // "Qualcomm publishes nothing", which is why it is recorded at all.
+    mockPullability.mockResolvedValue({
+      manifestExists: false,
+      error: "no cached manifest yet",
+    });
+
+    await useModelStore.getState().loadCachedNpuHub();
+
+    const report = useModelStore.getState().npuPullability;
+    expect(report?.manifestExists).toBe(false);
+    // An index cannot be built from it, so every model stays unknown — which
+    // the Models screen renders as Check availability, never as Install.
+    expect(pullabilityIndex(report)).toBeNull();
+  });
+
+  it("never replaces a live report with the file behind it", async () => {
+    useModelStore.setState({
+      npuPullability: { manifestExists: true, modelCount: 0, models: [] },
+    });
+
+    await useModelStore.getState().loadCachedNpuHub();
+
+    expect(mockPullability).not.toHaveBeenCalled();
+  });
+});
+
 describe("what a Diagnostics open costs, together", () => {
-  it("is one native probe and one file read, and no request to Qualcomm", async () => {
-    // Exactly the pair the screen's gather() awaits.
+  it("is two local reads and no request to Qualcomm", async () => {
+    // Exactly the pair the screen's gather() awaits. Both native calls are
+    // local: the probe asks the runtime about this device, and hubPullability
+    // opens a file the runtime already cached under our own data directory.
     await Promise.all([
       useModelStore.getState().ensureNpuReadiness(),
       useModelStore.getState().loadCachedNpuHub(),
     ]);
 
     expect(mockProbe).toHaveBeenCalledTimes(1);
+    expect(mockPullability).toHaveBeenCalledTimes(1);
     expect(mockFS.readAsStringAsync).toHaveBeenCalledTimes(1);
     expect(mockHubModels).not.toHaveBeenCalled();
   });

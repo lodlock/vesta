@@ -167,9 +167,12 @@ describe("filtering the catalogue against this device", () => {
     expect(breakdown.compatible.map((c) => c.entry.name)).toEqual([
       "qualcomm/Qwen3-4B-Instruct-2507",
       "qualcomm/Llama-v3.2-3B",
+      // A VLM row for this silicon is offered too: Vesta loads the text half
+      // of the bundle, which is an ordinary Genie dialog. See RUNNABLE_TYPES.
+      "qualcomm/Some-VLM",
     ]);
     expect(breakdown.otherChipsets).toBe(1);
-    expect(breakdown.unsupportedType).toBe(1);
+    expect(breakdown.excluded).toEqual([]);
   });
 
   it("keeps the hub's asset key and the SoC id apart", async () => {

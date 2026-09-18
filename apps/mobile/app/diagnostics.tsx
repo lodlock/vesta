@@ -43,7 +43,7 @@ import { getDatabaseSizeBytes } from "../lib/storage/database";
 import { getActiveModel } from "../lib/models/model-registry";
 import type { InstalledModel, ModelBackendId } from "../lib/models/types";
 import { useModelStore } from "../lib/store/model-store";
-import { breakDownHubModels } from "../lib/models/npu-hub";
+import { breakDownHubModels, isVisionType } from "../lib/models/npu-hub";
 import {
   probeHubIdentity,
   formatProbe,
@@ -198,8 +198,14 @@ function gatherHub(active: InstalledModel | null): HubDiag {
     cached: snapshot?.cached ?? false,
     total: snapshot?.models.length ?? 0,
     compatible: breakdown?.compatible.length ?? 0,
+    visionModels:
+      breakdown?.compatible.filter((m) => isVisionType(m.entry.modelType)).length ?? 0,
     otherChipsets: breakdown?.otherChipsets ?? 0,
-    unsupportedType: breakdown?.unsupportedType ?? 0,
+    excluded:
+      breakdown?.excluded.map((m) => ({
+        name: m.entry.name,
+        modelType: m.modelType,
+      })) ?? [],
     pullability: breakdown
       ? countPullability(
           breakdown.compatible.map((m) => m.entry.name),

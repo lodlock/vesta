@@ -22,8 +22,11 @@
 import {
   pullabilityIndex,
   pullabilityOf,
+  hubRowAction,
   countPullability,
   describePullabilityCounts,
+  NOT_DISTRIBUTED_LABEL,
+  CHECK_AVAILABILITY_LABEL,
   type PullabilityReport,
 } from "../npu-pullability";
 
@@ -59,17 +62,17 @@ describe("the rule", () => {
     );
   });
 
-  it("calls an empty release_assets manual-export", () => {
+  it("calls an empty release_assets not-distributed", () => {
     // The Falcon3 case, verbatim: the runtime named it in logcat and returned
     // -100000 with the sentence dropped.
     expect(pullabilityOf("qualcomm/Falcon3-7B-Instruct", index())).toBe(
-      "manual-export",
+      "not-distributed",
     );
   });
 
   it("classifies a failing Llama the same way, on the same field", () => {
     expect(pullabilityOf("qualcomm/Llama-v3.2-3B-Chat", index())).toBe(
-      "manual-export",
+      "not-distributed",
     );
   });
 
@@ -91,12 +94,12 @@ describe("the rule", () => {
       "ai-hub-models/Falcon3-7B-Instruct",
       "Falcon3-7B-Instruct",
     ]) {
-      expect(pullabilityOf(name, index())).toBe("manual-export");
+      expect(pullabilityOf(name, index())).toBe("not-distributed");
     }
   });
 
   it("matches the manifest id as well as the display name", () => {
-    expect(pullabilityOf("qualcomm/falcon3_7b_instruct", index())).toBe("manual-export");
+    expect(pullabilityOf("qualcomm/falcon3_7b_instruct", index())).toBe("not-distributed");
   });
 
   it("is case-insensitive, because the two spellings differ in case", () => {
@@ -151,7 +154,7 @@ describe("the counts the screen shows", () => {
     expect(counts).toEqual({
       compatible: 4,
       downloadable: 1,
-      manualExport: 2,
+      notDistributed: 2,
       unknown: 1,
     });
   });
@@ -159,7 +162,7 @@ describe("the counts the screen shows", () => {
   it("never folds unknown into either real answer", () => {
     const counts = countPullability(compatible, null);
     expect(counts.downloadable).toBe(0);
-    expect(counts.manualExport).toBe(0);
+    expect(counts.notDistributed).toBe(0);
     expect(counts.unknown).toBe(4);
   });
 
@@ -168,19 +171,74 @@ describe("the counts the screen shows", () => {
       describePullabilityCounts({
         compatible: 14,
         downloadable: 10,
-        manualExport: 4,
+        notDistributed: 4,
         unknown: 0,
       }),
-    ).toBe("14 compatible · 10 directly downloadable · 4 require manual export");
+    ).toBe(
+      "14 compatible · 10 directly downloadable · 4 not distributed by Qualcomm",
+    );
 
     // Before the manifest is read, the only honest line is the first one.
     expect(
       describePullabilityCounts({
         compatible: 14,
         downloadable: 0,
-        manualExport: 0,
+        notDistributed: 0,
         unknown: 14,
       }),
     ).toBe("14 compatible · 14 not yet known");
+  });
+});
+
+// What the row actually draws, which is where the damage was.
+//
+// The Models screen tested `pullabilityOf(...) !== "manual-export"` and drew
+// Install when that was true. "unknown" is not "manual-export", so a device
+// that had never read the manifest — every cold start — offered a download for
+// every listed model on no evidence at all. These four cases are the contract
+// that replaced it, and the third one is the bug.
+describe("what a hub row's control is", () => {
+  it("offers Install only when Qualcomm is known to publish a bundle", () => {
+    expect(hubRowAction("downloadable")).toBe("install");
+    expect(hubRowAction(pullabilityOf("qualcomm/Qwen3-4B-Instruct-2507", index()))).toBe(
+      "install",
+    );
+  });
+
+  it("never offers Install for a model nobody has established anything about", () => {
+    expect(hubRowAction("unknown")).toBe("check-availability");
+    // The whole cold-start path: no manifest read, so no index, so unknown.
+    expect(hubRowAction(pullabilityOf("qualcomm/Qwen3-4B-Instruct-2507", null))).toBe(
+      "check-availability",
+    );
+    // And a model that is in nobody's manifest under any spelling we know.
+    expect(hubRowAction(pullabilityOf("qualcomm/Not-In-The-Manifest", index()))).toBe(
+      "check-availability",
+    );
+  });
+
+  it("says what is true when Qualcomm distributes nothing", () => {
+    expect(hubRowAction("not-distributed")).toBe("not-distributed");
+    expect(hubRowAction(pullabilityOf("qualcomm/Falcon3-7B-Instruct", index()))).toBe(
+      "not-distributed",
+    );
+  });
+
+  it("gives the two non-install states their own words", () => {
+    // The label is the claim. "Requires manual export" read as a step the user
+    // had skipped; what the metadata says is that Qualcomm publishes nothing,
+    // and the AI Hub website has no download for it either.
+    expect(NOT_DISTRIBUTED_LABEL).toBe("Not distributed by Qualcomm");
+    expect(NOT_DISTRIBUTED_LABEL).not.toMatch(/install/i);
+    expect(CHECK_AVAILABILITY_LABEL).toBe("Check availability");
+    expect(CHECK_AVAILABILITY_LABEL).not.toMatch(/install|download/i);
+  });
+
+  it("maps every state to exactly one control, and no state to Install twice", () => {
+    const actions = (["downloadable", "not-distributed", "unknown"] as const).map(
+      hubRowAction,
+    );
+    expect(new Set(actions).size).toBe(3);
+    expect(actions.filter((a) => a === "install")).toHaveLength(1);
   });
 });

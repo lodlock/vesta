@@ -233,20 +233,81 @@ export interface CompatibleHubModel {
   canonicalSoc: string;
 }
 
-/** What the hub offers, split by whether Vesta can do anything with it. */
-export interface HubBreakdown {
-  /** Installable here: right chipset class, and a model type Vesta can run. */
-  compatible: CompatibleHubModel[];
-  /** Right type, wrong silicon. Counted, not listed — it is not actionable. */
-  otherChipsets: number;
-  /** Right silicon, a type this app has no runtime for (VLM). */
-  unsupportedType: number;
+/**
+ * A hub row for this silicon that no wrapper in this build can be handed.
+ *
+ * LISTED rather than counted, and that is the point of the type existing. The
+ * count it replaces read "excluded — unsupported model type: 5" and named none
+ * of the five, so a model that was installable all along was invisible and
+ * unnameable at the same time. Whatever lands here in future has to arrive on
+ * screen with its own name and the type that put it there.
+ */
+export interface ExcludedHubModel {
+  entry: HubModel;
+  /** The runtime's own type string, verbatim. The whole reason this is here. */
+  modelType: string;
+  /** Catalog metadata: the release manifest's key. Display only. */
+  hubChipsetKey: string;
+  /** The SoC identifier, so the row can say which silicon it matched. */
+  canonicalSoc: string;
 }
 
-// Vesta's NPU backend creates an LlmWrapper. A VLM bundle handed to it does not
-// degrade, it fails — so model type is a compatibility fact here, in the same
-// sense the chipset is, and not a judgement about the model.
-const RUNNABLE_TYPES = new Set(["LLM"]);
+/** What the hub offers, split by whether Vesta can do anything with it. */
+export interface HubBreakdown {
+  /** Installable here: right chipset class, and a model type Vesta can load. */
+  compatible: CompatibleHubModel[];
+  /** Wrong silicon. Counted, not listed — it is not actionable. */
+  otherChipsets: number;
+  /** Right silicon, a model type no wrapper in this build takes. Named. */
+  excluded: ExcludedHubModel[];
+}
+
+/**
+ * The model types Vesta's QAIRT lane will attempt.
+ *
+ * `com.geniex.sdk.bean.ModelType` is an enum with exactly two members — LLM and
+ * VLM — so this set is the whole vocabulary rather than a sample of it, and
+ * anything else arriving over the bridge is a type this build has never seen.
+ *
+ * ## Why VLM is in here
+ *
+ * It was not, and "a VLM bundle handed to an LlmWrapper does not degrade, it
+ * fails" was written here as a fact. It was an assumption, and it silently cost
+ * five models — every one of which Qualcomm publishes a directly pullable
+ * Snapdragon 8 Elite Gen 5 QAIRT asset for. What the bundles actually contain,
+ * read out of the published archives rather than reasoned about:
+ *
+ *   - `genie_config.json` — the file the QAIRT plugin builds the dialog from —
+ *     describes a TEXT dialog in all five: `engine.model.binary.ctx-bins` lists
+ *     the `part*_of_*.bin` text shards, the tokenizer is `tokenizer.json`, and
+ *     the embedding is a host-side LUT. None of the five mentions the vision
+ *     encoder anywhere in that file.
+ *   - `vision_encoder.bin` is listed in `metadata.json` under `model_files` and
+ *     is wired by the sample app's own pipeline (`img-enc-htp.json`,
+ *     `genie-app-script.txt`), not by the Genie dialog.
+ *
+ * So loading one of these through the text dialog is the same operation as
+ * loading Qwen3-4B-Instruct-2507, with an unused encoder sitting beside it on
+ * disk. That makes it worth ATTEMPTING; it does not make it proven. The claim
+ * this set now makes is "Vesta will try", and every VLM row says exactly that
+ * to the user — see isVisionType and the Models screen.
+ *
+ * What has NOT changed: this is still a fact about what Vesta can hand to a
+ * wrapper, never a judgement about the model, and never a name rule.
+ */
+const RUNNABLE_TYPES = new Set(["LLM", "VLM"]);
+
+/**
+ * Whether the runtime types this row as a vision model.
+ *
+ * Vesta loads it through the text dialog either way (see RUNNABLE_TYPES), so
+ * this exists to say so on the row rather than to gate anything. The comparison
+ * is against the SDK enum's own spelling, trimmed and upper-cased, because the
+ * value crosses the bridge as a string.
+ */
+export function isVisionType(modelType: string): boolean {
+  return modelType.trim().toUpperCase() === "VLM";
+}
 
 /**
  * Splits the hub's catalogue against this device.
@@ -262,8 +323,8 @@ export function breakDownHubModels(
   table: RuntimeChipset[] | undefined,
 ): HubBreakdown {
   const compatible: CompatibleHubModel[] = [];
+  const excluded: ExcludedHubModel[] = [];
   let otherChipsets = 0;
-  let unsupportedType = 0;
 
   const device = canonicalChipset(deviceSoc, table);
   for (const entry of models) {
@@ -272,20 +333,22 @@ export function breakDownHubModels(
       otherChipsets += 1;
       continue;
     }
-    if (!RUNNABLE_TYPES.has(entry.modelType.toUpperCase())) {
-      unsupportedType += 1;
+    // The SoC identifier for this class. It is what the pull is given and what
+    // the row records — the latter because it is compared against
+    // Build.SOC_MODEL on every later boot, long after this catalogue is gone.
+    const canonicalSoc = canonicalChipset(chipset, table)?.canonical ?? chipset;
+    if (!RUNNABLE_TYPES.has(entry.modelType.trim().toUpperCase())) {
+      excluded.push({
+        entry,
+        modelType: entry.modelType,
+        hubChipsetKey: chipset,
+        canonicalSoc,
+      });
       continue;
     }
-    compatible.push({
-      entry,
-      hubChipsetKey: chipset,
-      // The SoC identifier for this class. It is what the pull is given and
-      // what the row records — the latter because it is compared against
-      // Build.SOC_MODEL on every later boot, long after this catalogue is gone.
-      canonicalSoc: canonicalChipset(chipset, table)?.canonical ?? chipset,
-    });
+    compatible.push({ entry, hubChipsetKey: chipset, canonicalSoc });
   }
-  return { compatible, otherChipsets, unsupportedType };
+  return { compatible, otherChipsets, excluded };
 }
 
 /** Where a curated catalog entry stands against the last hub answer. */

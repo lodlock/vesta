@@ -523,9 +523,18 @@ So **Models → Qualcomm NPU** now renders Qualcomm's own catalogue:
 - It is filtered to this device through the same canonical chipset machinery the
   load-time guard uses. Models for other chipsets are counted, not listed —
   a count is informative, a row you cannot install is not.
-- Model types the app has no runtime for (VLM; the backend builds an
-  `LlmWrapper`) are excluded and counted separately. That is a compatibility
-  fact, not a judgement about the model.
+- Vision models (`ModelType.VLM`) are offered, and the card says what Vesta will
+  do with one. They were excluded and counted, on the theory that an
+  `LlmWrapper` cannot take a VLM bundle — which cost five models Qualcomm
+  publishes directly pullable Snapdragon 8 Elite Gen 5 assets for. The published
+  archives say otherwise: `genie_config.json` in every one of them describes a
+  text dialog over the `part*_of_*.bin` shards and never mentions the vision
+  encoder, which is wired by the sample app's own pipeline instead. So Vesta
+  attempts the text half and says so on the row. **Loading one has not been
+  verified on device yet.**
+- A model type no wrapper in this build takes is **named** in the UI and in the
+  report, with the type that put it there — never reduced to a count. A bucket
+  that hides its members can hide a mistake of that size again.
 - Each card shows only what `HubModel` actually carries: the exact identifier
   that gets pulled, the model type, the chipset, and the canonical target.
   **No size and no precision** — the public API publishes neither, and a guessed
