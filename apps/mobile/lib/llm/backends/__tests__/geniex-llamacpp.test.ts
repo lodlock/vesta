@@ -187,7 +187,9 @@ describe("what it says about the hardware", () => {
   it("never calls a hybrid run NPU, and never attests the compute", async () => {
     const backend = new GenieXLlamaCppBackend();
     await backend.load(owned());
-    await backend.generate([{ role: "user", content: "hi" }]);
+    await backend.generate([{ role: "user", content: "hi" }], {
+      purpose: "foreground",
+    });
 
     const run = getLastRun();
     expect(run?.backend).toBe("geniex_llama_cpp");
@@ -202,7 +204,9 @@ describe("what it says about the hardware", () => {
     const backend = new GenieXLlamaCppBackend();
     backend.setComputeUnit("npu");
     await backend.load(owned());
-    await backend.generate([{ role: "user", content: "hi" }]);
+    await backend.generate([{ role: "user", content: "hi" }], {
+      purpose: "foreground",
+    });
     expect(getLastRun()?.computeLabel).toBe("Hexagon HTP (pinned HTP0)");
   });
 
@@ -219,7 +223,9 @@ describe("what it says about the hardware", () => {
     const backend = new GenieXLlamaCppBackend();
     backend.setComputeUnit("npu");
     await backend.load(owned());
-    await backend.generate([{ role: "user", content: "hi" }]);
+    await backend.generate([{ role: "user", content: "hi" }], {
+      purpose: "foreground",
+    });
     // The request is not repeated back as if it were the outcome.
     expect(getLastRun()?.computeLabel).toMatch(/found no valid device/);
   });
@@ -239,7 +245,9 @@ describe("what it says about the hardware", () => {
   it("reports the runtime's own numbers and nothing invented", async () => {
     const backend = new GenieXLlamaCppBackend();
     await backend.load(owned());
-    await backend.generate([{ role: "user", content: "hi" }]);
+    await backend.generate([{ role: "user", content: "hi" }], {
+      purpose: "foreground",
+    });
     const run = getLastRun();
     expect(run?.ttftMs).toBe(260);
     expect(run?.prefillTokensPerSecond).toBe(410);
@@ -248,7 +256,9 @@ describe("what it says about the hardware", () => {
     expect(run?.artifactLabel).toBe("GGUF Q4_0");
     // The load cost belongs to the first turn only.
     expect(run?.reusedSession).toBe(false);
-    await backend.generate([{ role: "user", content: "again" }]);
+    await backend.generate([{ role: "user", content: "again" }], {
+      purpose: "foreground",
+    });
     expect(getLastRun()?.reusedSession).toBe(true);
     expect(getLastRun()?.coldLoadMs).toBeUndefined();
   });
@@ -277,7 +287,9 @@ describe("the loaded session owns its compute unit", () => {
 
     // The selector moves after the session exists — the exact device sequence.
     backend.setComputeUnit("hybrid");
-    await backend.generate([{ role: "user", content: "hi" }]);
+    await backend.generate([{ role: "user", content: "hi" }], {
+      purpose: "foreground",
+    });
 
     // The turn ran on pinned HTP0 and says so. Reading the pending value here
     // is what let a stale selector relabel a live session.

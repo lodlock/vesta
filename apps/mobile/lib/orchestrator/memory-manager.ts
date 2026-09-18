@@ -143,6 +143,11 @@ Do not invent anything. Extract ONLY information the user explicitly stated in t
     const result = await generate(
       messages,
       {
+        // Background. Files its own diagnostics record and must never land in
+        // the foreground slot: this pass runs after EVERY substantive turn, so
+        // a shared slot meant the screen always showed this instead of the
+        // answer the user had just read. See [RunPurpose] in llm/run-record.
+        purpose: "extraction",
         maxTokens: EXTRACTION_MAX_TOKENS,
         temperature: 0.1,
         enableThinking: false,

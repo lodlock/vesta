@@ -138,7 +138,10 @@ describe("a context bundle goes to QAIRT", () => {
 
   it("generates through the NPU and reports the runtime's own numbers", async () => {
     await loadModel("/files/geniex/models/qwen3/model", { backendModel: bundle() });
-    const result = await generate([{ role: "user", content: "What is the capital of Rhode Island?" }]);
+    const result = await generate(
+      [{ role: "user", content: "What is the capital of Rhode Island?" }],
+      { purpose: "foreground" },
+    );
 
     expect(mockNpuGenerate).toHaveBeenCalledTimes(1);
     expect(mockLlamaContext.completion).not.toHaveBeenCalled();
@@ -270,7 +273,9 @@ describe("a GenieX-owned GGUF goes to the GenieX llama.cpp lane", () => {
 
   it("generates through GenieX and records its own labels", async () => {
     await loadModel(genieXGguf().filePath, { backendModel: genieXGguf() });
-    const result = await generate([{ role: "user", content: "hi" }]);
+    const result = await generate([{ role: "user", content: "hi" }], {
+      purpose: "foreground",
+    });
 
     expect(mockNpuGenerate).toHaveBeenCalledTimes(1);
     expect(mockLlamaContext.completion).not.toHaveBeenCalled();
@@ -280,6 +285,47 @@ describe("a GenieX-owned GGUF goes to the GenieX llama.cpp lane", () => {
     expect(run?.backend).toBe("geniex_llama_cpp");
     expect(run?.computeLabel).toBe("Hexagon HTP + CPU (hybrid)");
     expect(run?.artifactLabel).toBe("GGUF Q4_0");
+  });
+
+  it("does not let the background extraction pass overwrite the turn", async () => {
+    // The real sequence, end to end through the engine: the visible answer,
+    // then memory extraction replying "[]" a moment later. On device the second
+    // one landed in the only slot there was, and the diagnostics screen showed
+    // its two tokens as the profile of the long answer above it.
+    await loadModel(genieXGguf().filePath, { backendModel: genieXGguf() });
+
+    mockNpuGenerate.mockResolvedValueOnce({
+      text: "Providence, and a good deal more besides.",
+      generatedTokens: 11,
+      promptTokens: 1629,
+      decodeSpeed: 10.4,
+      prefillSpeed: 1057.5,
+      ttftMs: 1600,
+      stopReason: "eos",
+    });
+    await generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
+
+    mockNpuGenerate.mockResolvedValueOnce({
+      text: "[]",
+      generatedTokens: 2,
+      promptTokens: 137,
+      decodeSpeed: 16.8,
+      prefillSpeed: 900,
+      ttftMs: 120,
+      stopReason: "eos",
+    });
+    await generate([{ role: "user", content: "extract" }], {
+      purpose: "extraction",
+    });
+
+    // The turn still answers for itself...
+    expect(getLastRun("foreground")?.generatedTokens).toBe(11);
+    expect(getLastRun("foreground")?.generatedChars).toBe(41);
+    expect(getLastRun()).toBe(getLastRun("foreground"));
+
+    // ...and the extraction is kept, under its own name.
+    expect(getLastRun("extraction")?.generatedTokens).toBe(2);
+    expect(getLastRun("extraction")?.promptTokens).toBe(137);
   });
 
   it("refuses rather than falling back to the CPU", async () => {
@@ -419,12 +465,12 @@ describe("changing a load-affecting setting on the model already loaded", () => 
     // session has actually been rebuilt.
     backend().setComputeUnit("npu");
     await loadModel(genieXGguf().filePath, { backendModel: genieXGguf() });
-    await generate([{ role: "user", content: "hi" }]);
+    await generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
     expect(getLastRun()?.computeLabel).toBe("Hexagon HTP (pinned HTP0)");
 
     backend().setComputeUnit("hybrid");
     await loadModel(genieXGguf().filePath, { backendModel: genieXGguf() });
-    await generate([{ role: "user", content: "hi" }]);
+    await generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
     expect(getLastRun()?.computeLabel).toBe("Hexagon HTP + CPU (hybrid)");
   });
 
@@ -434,7 +480,7 @@ describe("changing a load-affecting setting on the model already loaded", () => 
     // statement about that moment.
     backend().setComputeUnit("npu");
     await loadModel(genieXGguf().filePath, { backendModel: genieXGguf() });
-    await generate([{ role: "user", content: "hi" }]);
+    await generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
 
     backend().setComputeUnit("hybrid");
 

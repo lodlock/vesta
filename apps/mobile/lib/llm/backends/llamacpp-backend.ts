@@ -54,17 +54,19 @@ export class LlamaCppBackend implements ModelBackend {
 
   async generate(
     messages: BackendMessage[],
-    options?: BackendGenerateOptions,
+    options: BackendGenerateOptions,
   ): Promise<BackendGenerateResult> {
     const started = Date.now();
     const result = await generate(messages, {
-      maxTokens: options?.maxTokens,
-      temperature: options?.temperature,
-      ...(options?.enableThinking === false ? { enableThinking: false } : {}),
+      purpose: options.purpose,
+      maxTokens: options.maxTokens,
+      temperature: options.temperature,
+      ...(options.enableThinking === false ? { enableThinking: false } : {}),
     });
     // Written here, at the point of execution: the only place that can honestly
     // say CPU produced this. See run-record.
     recordRun({
+      purpose: options.purpose,
       backend: "llama_cpp",
       backendLabel: "llama.cpp",
       computeLabel: "CPU",

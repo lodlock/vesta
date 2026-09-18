@@ -19,6 +19,13 @@ export interface LlmOptions {
 }
 
 export interface GenerateOptions {
+  /**
+   * What this generation is FOR. Required, and required on purpose: every
+   * caller of `generate` files a diagnostics record, and a caller that does not
+   * declare itself is exactly how a background pass came to overwrite the
+   * user's turn. See [RunPurpose] in llm/run-record.
+   */
+  purpose: import("./run-record").RunPurpose;
   maxTokens?: number;
   temperature?: number;
   topP?: number;

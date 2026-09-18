@@ -13,7 +13,37 @@
 
 export type RunBackendId = "llama_cpp" | "qualcomm_npu" | "geniex_llama_cpp";
 
+/**
+ * WHY a generation ran — and therefore which slot its record belongs in.
+ *
+ * This exists because a single `lastRun` slot once made the diagnostics screen
+ * lie by omission. Every substantive chat turn is followed by a background
+ * memory-extraction pass (orchestrator -> extractMemories), which is a second
+ * full generation through the same engine and the same backend. It called
+ * `recordRun` too, so it OVERWROTE the turn the user had just read, and the
+ * screen showed the extraction's numbers under the answer's heading.
+ *
+ * That is how "GenieX reports 1 generated token for a 42-character answer"
+ * was born: the answer came from the foreground turn, the count came from the
+ * extraction reply `[]`. A logcat capture of one real turn settled it —
+ * foreground 1629 prompt tokens at 10.4 tok/s decode, then extraction 137
+ * prompt tokens, `full_text = []`, `generated_tokens = 2`, `stop_reason = eos`.
+ * Both profiles were correct about their own generation.
+ *
+ * So the purpose is carried, not inferred. A record is filed under the purpose
+ * its CALLER declared: nothing here reads the prompt, the token count or the
+ * backend to guess what kind of run it was, because every one of those signals
+ * is exactly what was misread the first time.
+ */
+export type RunPurpose = "foreground" | "extraction" | "benchmark";
+
 export interface RunRecord {
+  /**
+   * Declared by the call site, threaded through `llm-engine.generate`. Required
+   * so a new background caller cannot reach `recordRun` without saying what it
+   * is — the compiler asks the question the architecture needs answered.
+   */
+  purpose: RunPurpose;
   backend: RunBackendId;
   /** How the backend describes itself: "llama.cpp", "Qualcomm GenieX / QAIRT". */
   backendLabel: string;
@@ -39,13 +69,15 @@ export interface RunRecord {
    */
   generatedTokens?: number;
   /**
-   * Characters of text the backend actually received this turn.
+   * Characters of text the backend actually received for THIS record's run.
    *
-   * Recorded alongside the count because it is the one thing that can FALSIFY
-   * it: text of n characters cannot come from fewer than n/32 tokens, so a
-   * runtime reporting `1` for a 42-character answer is provably wrong and the
-   * screen must not print that as a measurement. It is evidence, not a
-   * substitute count.
+   * Kept beside the count as a self-consistency check on one generation: text
+   * of n characters cannot come from fewer than n/32 tokens. The original
+   * motivating observation turned out to be two different runs compared to
+   * each other rather than one run contradicting itself (see [RunPurpose]),
+   * and separating the slots is what fixed that. The check stays because it is
+   * cheap and now genuinely compares like with like — both fields are written
+   * in the same `recordRun` call from the same `BackendGenerateResult`.
    */
   generatedChars?: number;
   decodeTokensPerSecond?: number;
@@ -55,20 +87,30 @@ export interface RunRecord {
   stopReason?: string;
 }
 
-let lastRun: RunRecord | null = null;
+// One slot PER PURPOSE. A background run and a foreground turn are different
+// facts about the device and neither is a newer version of the other, so they
+// do not share storage and cannot evict each other.
+const lastRunByPurpose = new Map<RunPurpose, RunRecord>();
 
 /** Called by a backend once it has actually produced a generation. */
 export function recordRun(run: RunRecord): void {
-  lastRun = run;
+  lastRunByPurpose.set(run.purpose, run);
 }
 
-export function getLastRun(): RunRecord | null {
-  return lastRun;
+/**
+ * The last run of one purpose, defaulting to the assistant turn.
+ *
+ * The default is the foreground turn because that is what a screen means by
+ * "the last run" — and because defaulting to "whatever ran most recently" is
+ * the behaviour this replaced.
+ */
+export function getLastRun(purpose: RunPurpose = "foreground"): RunRecord | null {
+  return lastRunByPurpose.get(purpose) ?? null;
 }
 
-/** Forgets the last run — used when a model is unloaded or swapped. */
+/** Forgets every run — used when a model is unloaded or swapped. */
 export function clearLastRun(): void {
-  lastRun = null;
+  lastRunByPurpose.clear();
 }
 
 /** A measured value, or the honest absence of one. */

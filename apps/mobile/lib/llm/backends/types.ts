@@ -45,6 +45,13 @@ export interface BackendModelRef {
 }
 
 export interface BackendGenerateOptions {
+  /**
+   * Forwarded from the call site by `llm-engine.generate` and written straight
+   * into the run record. A backend must never derive this — the whole point is
+   * that the runtime cannot tell a chat turn from a background pass, and the
+   * one time something tried to tell them apart by their numbers, it was wrong.
+   */
+  purpose: import("../run-record").RunPurpose;
   maxTokens?: number;
   temperature?: number;
   enableThinking?: boolean;
@@ -119,7 +126,9 @@ export interface ModelBackend {
   load(model: BackendModelRef): Promise<void>;
   generate(
     messages: BackendMessage[],
-    options?: BackendGenerateOptions,
+    // Not optional: it carries `purpose`, and a backend with no purpose has
+    // nothing honest to file its run under.
+    options: BackendGenerateOptions,
     // Called per token when the caller is showing the reply as it arrives.
     // Optional on both sides: a backend that cannot stream simply ignores it,
     // and a caller that is not watching lets the backend skip the per-token

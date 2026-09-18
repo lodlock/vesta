@@ -120,7 +120,14 @@ describe("runPrefillBenchmark", () => {
   test("deterministic sampling: temperature 0, tiny n_predict", async () => {
     await runPrefillBenchmark(() => {});
     for (const call of mockGenerate.mock.calls) {
-      expect(call[1]).toEqual({ maxTokens: 8, temperature: 0 });
+      // `purpose` is asserted here too, not loosened away: a benchmark run
+      // filing itself as a turn would put synthetic numbers on the diagnostics
+      // screen under the user's last answer.
+      expect(call[1]).toEqual({
+        purpose: "benchmark",
+        maxTokens: 8,
+        temperature: 0,
+      });
     }
   });
 

@@ -182,7 +182,9 @@ describe("a refused NPU model does not silently run somewhere else", () => {
   it("fails loudly if something calls an unavailable backend anyway", async () => {
     const npu = new QualcommNpuBackend("SM8750");
     await expect(npu.load(npuBundle())).rejects.toThrow();
-    await expect(npu.generate([])).rejects.toThrow(/No NPU model loaded/i);
+    await expect(
+      npu.generate([], { purpose: "foreground" }),
+    ).rejects.toThrow(/No NPU model loaded/i);
     // Unload stays a no-op so callers can tear everything down uniformly.
     await expect(npu.unload()).resolves.toBeUndefined();
   });

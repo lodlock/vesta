@@ -104,7 +104,10 @@ interface Diag {
   last: LastCompletionStats | null;
   dbBytes: number;
   cache: SessionCacheInfo;
+  /** The assistant turn. Never a background pass — see run-record's RunPurpose. */
   run: RunRecord | null;
+  /** The background memory-extraction pass, shown beside the turn, never as it. */
+  extractionRun: RunRecord | null;
   backends: BackendDiagnostics[];
   startup: StartupTrace;
   assist: AssistTurnTrace | null;
@@ -154,7 +157,11 @@ async function gather(): Promise<Diag> {
     last: getLastCompletion(),
     dbBytes,
     cache,
-    run: getLastRun(),
+    run: getLastRun("foreground"),
+    // Shown separately, never in place of the turn. A background pass runs
+    // after most turns, and the screen used to present its numbers as the
+    // answer's — see [RunPurpose] in lib/llm/run-record.
+    extractionRun: getLastRun("extraction"),
     backends: backendDiagnostics(),
     startup: getStartupTrace(),
     assist: getLastAssistTurn(),
@@ -686,9 +693,10 @@ export default function DiagnosticsScreen() {
 
       {diag && (
         <>
-        {/* Which backend produced the last answer. Written by the backend that
-            actually ran it, so "Hexagon NPU" cannot appear over CPU work. */}
-        <Text style={styles.sectionTitle}>Last run</Text>
+        {/* Which backend produced the last ANSWER — the foreground turn, and
+            only ever that. Written by the backend that actually ran it, so
+            "Hexagon NPU" cannot appear over CPU work. */}
+        <Text style={styles.sectionTitle}>Last turn (foreground)</Text>
         <View style={styles.card}>
           {diag.run ? (
             <>
@@ -745,6 +753,46 @@ export default function DiagnosticsScreen() {
             </Text>
           )}
         </View>
+
+        {/* The background memory-extraction pass, kept and labelled rather than
+            hidden. It is a real generation on the same runtime and its numbers
+            are real — they were simply never the turn's. Showing it here is
+            what makes the section above unambiguous: if a reader sees a small
+            token count, they can now see which run it belongs to. */}
+        {diag.extractionRun && (
+          <>
+            <Text style={styles.sectionTitle}>Last background extraction</Text>
+            <View style={styles.card}>
+              <Row label="Backend" value={diag.extractionRun.backendLabel} />
+              <Row label="Compute" value={diag.extractionRun.computeLabel} />
+              <Row
+                label="Prompt tokens"
+                value={reportedOr(diag.extractionRun.promptTokens)}
+              />
+              <Row
+                label="Generated"
+                value={describeGeneratedTokens(
+                  accountGeneratedTokens(
+                    diag.extractionRun.generatedTokens,
+                    diag.extractionRun.generatedChars ?? 0,
+                  ),
+                )}
+              />
+              <Row
+                label="Decode"
+                value={reportedOr(diag.extractionRun.decodeTokensPerSecond, "tok/s")}
+              />
+              {diag.extractionRun.stopReason && (
+                <Row label="Stop reason" value={diag.extractionRun.stopReason} />
+              )}
+              <Text style={styles.hint}>
+                Runs after most chat turns to mine personal facts. A reply of
+                &ldquo;[]&rdquo; — no new facts — is a normal two-token answer,
+                not a truncated turn.
+              </Text>
+            </View>
+          </>
+        )}
 
         {/* Everything below is gated on the BUILD having a Qualcomm runtime,
             and on nothing else. It used to be gated on hub state, so a screen

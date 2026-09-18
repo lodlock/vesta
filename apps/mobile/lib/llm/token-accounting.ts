@@ -1,12 +1,37 @@
 // Whether a runtime's generated-token count can be believed.
 //
-// ## The observation
+// ## The observation, and what it actually was
 //
 // A GenieX llama.cpp turn on SM8850 rendered "The capital of Rhode Island is
-// Providence." — 42 characters — and Diagnostics reported `Generated: 1`,
-// beside a decode speed of 23.2 tok/s that is only consistent with ten or so
-// tokens. One of those two numbers is wrong, and they came from the same
-// struct.
+// Providence." and Diagnostics reported `Generated: 1`. That looked like the
+// runtime contradicting itself, and this module was written to catch it.
+//
+// It was not. A logcat capture of one real turn found TWO generations:
+//
+//   13:47:09  foreground   1629 prompt tokens, the long visible answer,
+//                          prefill 1057.5 tok/s, decode 10.4 tok/s
+//   13:47:40  extraction    137 prompt tokens, full_text "[]",
+//                          generated_tokens 2, stop_reason eos
+//
+// Both profiles were correct about their own generation. `recordRun` kept a
+// single `lastRun` slot, so the background memory-extraction pass — which runs
+// after every substantive turn — overwrote the turn the user had just read.
+// The answer on screen and the count beside it came from different runs. The
+// fix is [RunPurpose] in ./run-record: one slot per purpose, purpose declared
+// by the caller. Nothing was wrong with GenieX's counting.
+//
+// ## Why this module stays anyway
+//
+// Because what it checks is now a real check. `generatedTokens` and
+// `generatedChars` are written in the SAME `recordRun` call from the SAME
+// `BackendGenerateResult`, so they describe one generation by construction —
+// which is exactly the property the original observation lacked. Comparing
+// them is therefore a genuine self-consistency test, and a cheap one.
+//
+// It is also the guard that would have made the misdiagnosis visible sooner:
+// had the extraction's own record been shown (2 tokens, 2 characters), the
+// floor would have been satisfied and no contradiction claimed — which is the
+// correct answer, and the one the screen now gives.
 //
 // ## Where the number comes from, and what is NOT happening
 //
@@ -17,7 +42,7 @@
 //   SDK (Kotlin)   → LlmStreamResult.Completed(profile)
 //   VestaNpuModule → resultMap(): putDouble("generatedTokens", …)
 //   npu.ts         → NpuRawResult.generatedTokens (pass-through)
-//   backend        → recordRun({ generatedTokens })
+//   backend        → recordRun({ purpose, generatedTokens, generatedChars })
 //
 // In particular it is NOT derived from stream callbacks, chunks, messages or
 // completion events. `LlmStreamResult.Token` carries a `String` — a CHUNK, not
@@ -50,8 +75,8 @@
  * a loose bound that never cries wolf beats a tight one that sometimes does.
  *
  * The cost of being this conservative is that the floor is weak — a 42-character
- * answer only proves "at least 2 tokens". That is enough to catch the failure
- * this exists for, and being certain matters more than being close.
+ * answer only proves "at least 2 tokens". Weak and certain beats tight and
+ * arguable: this must only ever fire on something genuinely impossible.
  */
 export const MAX_CHARS_PER_TOKEN = 32;
 
@@ -112,9 +137,9 @@ export function accountGeneratedTokens(
 /**
  * The generated-token count as a diagnostics screen should print it.
  *
- * A contradicted count is still SHOWN — hiding the runtime's answer would lose
- * the evidence that there is a bug, and the number is the bug. It is shown with
- * the contradiction attached so nobody reads it as a measurement.
+ * A contradicted count is still SHOWN — suppressing the runtime's own answer
+ * would hide the evidence. It is shown with the contradiction attached so
+ * nobody reads it as a measurement.
  */
 export function describeGeneratedTokens(
   account: GeneratedTokenAccount,

@@ -377,6 +377,9 @@ export async function processMessage(
     const result = await generate(
       messages,
       {
+        // The assistant turn the user is watching. This is the run the
+        // diagnostics screen means by "Last run".
+        purpose: "foreground",
         maxTokens: options.assistMode ? ASSIST_MAX_TOKENS : 4096,
         temperature: 0.3,
         // The runtime's own switch (llama.rn `enable_thinking`), which stops a
@@ -442,7 +445,9 @@ export async function processMessage(
         ];
         const followup = await generate(
           followupMessages,
-          { maxTokens: 1024, temperature: 0.4 },
+          // Still the user's turn: this is the prose they end up reading, so
+          // it is the foreground run and it supersedes the tool-call pass.
+          { purpose: "foreground", maxTokens: 1024, temperature: 0.4 },
           onToken,
         );
         // Guard: if the model answered with a tool-call JSON instead of prose
@@ -532,6 +537,8 @@ export async function processMessage(
         // attempt at the user; the first streamed attempt was cleared above. A
         // tool-call JSON is short, so a tight token cap keeps the wait small.
         const retry = await generate(correction, {
+          // Not streamed, but still part of the turn the user asked for.
+          purpose: "foreground",
           maxTokens: 512,
           temperature: 0.2,
         });

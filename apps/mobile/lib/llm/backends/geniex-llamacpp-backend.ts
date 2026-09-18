@@ -255,7 +255,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
 
   async generate(
     messages: BackendMessage[],
-    options?: BackendGenerateOptions,
+    options: BackendGenerateOptions,
     onToken?: (token: string) => void,
   ): Promise<BackendGenerateResult> {
     const model = this.loadedRef;
@@ -266,9 +266,9 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       // The same native session the QAIRT lane drives — one LlmWrapper per
       // process, whichever runtime created it.
       const result = await npuGenerate(messages, {
-        maxTokens: options?.maxTokens,
-        temperature: options?.temperature,
-        enableThinking: options?.enableThinking,
+        maxTokens: options.maxTokens,
+        temperature: options.temperature,
+        enableThinking: options.enableThinking,
         streamTokens: !!onToken,
       });
       this.lastError = null;
@@ -277,6 +277,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       const coldLoad = this.turnsSinceLoad === 0;
       this.turnsSinceLoad++;
       recordRun({
+        purpose: options.purpose,
         backend: "geniex_llama_cpp",
         backendLabel: "Qualcomm GenieX / llama.cpp",
         computeLabel: this.computeLabel(),

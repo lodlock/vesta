@@ -198,7 +198,7 @@ export class QualcommNpuBackend implements ModelBackend {
 
   async generate(
     messages: BackendMessage[],
-    options?: BackendGenerateOptions,
+    options: BackendGenerateOptions,
     onToken?: (token: string) => void,
   ): Promise<BackendGenerateResult> {
     const model = this.loadedRef;
@@ -209,11 +209,11 @@ export class QualcommNpuBackend implements ModelBackend {
     const unsubscribe = onToken ? onNpuToken(onToken) : null;
     try {
       const result = await npuGenerate(messages, {
-        maxTokens: options?.maxTokens,
-        temperature: options?.temperature,
+        maxTokens: options.maxTokens,
+        temperature: options.temperature,
         // Assist mode turns the reasoning pass off at the runtime, exactly as
         // llama.rn does — GenieX takes the same flag on its chat template.
-        enableThinking: options?.enableThinking,
+        enableThinking: options.enableThinking,
         streamTokens: !!onToken,
       });
       this.lastError = null;
@@ -225,6 +225,7 @@ export class QualcommNpuBackend implements ModelBackend {
       const coldLoad = this.turnsSinceLoad === 0;
       this.turnsSinceLoad++;
       recordRun({
+        purpose: options.purpose,
         backend: "qualcomm_npu",
         backendLabel: "Qualcomm GenieX / QAIRT",
         computeLabel: "Hexagon HTP / NPU",

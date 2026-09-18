@@ -442,7 +442,10 @@ async function releaseAll(): Promise<void> {
 
 export function generate(
   messages: CompletionMessage[],
-  options?: GenerateOptions,
+  // Required because `GenerateOptions.purpose` is: the engine is the one choke
+  // point every generation passes through, so it is where the question "who is
+  // asking?" is cheapest to make unskippable.
+  options: GenerateOptions,
   onToken?: (token: string) => void,
 ): Promise<CompletionResult> {
   return withLock(async () => {
@@ -454,9 +457,10 @@ export function generate(
       const result = await gx.backend.generate(
         messages,
         {
-          maxTokens: options?.maxTokens,
-          temperature: options?.temperature,
-          ...(options?.enableThinking === false ? { enableThinking: false } : {}),
+          purpose: options.purpose,
+          maxTokens: options.maxTokens,
+          temperature: options.temperature,
+          ...(options.enableThinking === false ? { enableThinking: false } : {}),
         },
         onToken,
       );
@@ -516,7 +520,7 @@ export function generate(
         penalty_last_n: opts.penaltyLastN,
         stop: opts.stopSequences.length > 0 ? opts.stopSequences : undefined,
         // Pass through only when explicitly set, so the model's default stands otherwise.
-        ...(options?.enableThinking === false ? { enable_thinking: false } : {}),
+        ...(options.enableThinking === false ? { enable_thinking: false } : {}),
       },
       onToken
         ? (data: TokenData) => {

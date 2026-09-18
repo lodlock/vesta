@@ -108,6 +108,8 @@ async function runArm(
   for (let i = 0; i < TURNS.length; i++) {
     // Tiny n_predict: decode time is irrelevant here, prefill is the metric.
     const result = await generate(messagesFor(system, user, i), {
+      // A measurement, not a turn — its own slot.
+      purpose: "benchmark",
       maxTokens: 8,
       temperature: 0,
     });
