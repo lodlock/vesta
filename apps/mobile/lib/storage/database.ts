@@ -194,6 +194,45 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE models ADD COLUMN tokenizer_path TEXT;
     `,
   },
+  {
+    // Memory extraction, decoupled from the turn that produced it.
+    //
+    // Extraction used to run inline, right after the assistant replied, as a
+    // second generation on the same engine. On llama.cpp that was free — it
+    // shared the cached prefix. On QAIRT it is not: that backend keeps a real
+    // KV cache with an append-only write offset, so the extraction prompt and
+    // its "[]" reply were physically written INTO the conversation the model
+    // then kept attending to, and the offset they added is what eventually
+    // refused an ordinary "hello there" as too long.
+    //
+    // So the turn now records what it would have extracted and stops there.
+    // The work runs later, at a point where the session is being discarded
+    // anyway, and per-turn provenance survives in these rows rather than in the
+    // KV: one row per user message, with the message id that produced it, so a
+    // batched pass can still attribute each fact to its own turn.
+    //
+    //   message_id  UNIQUE — the same turn can only be queued once, which is
+    //               what makes an enqueue safe to retry and a drain safe to
+    //               repeat after a crash.
+    //   attempts    bounded so one unparseable turn cannot block the queue
+    //               forever; rows are deleted only once their results are
+    //               durably stored.
+    version: 7,
+    sql: `
+      CREATE TABLE IF NOT EXISTS pending_extractions (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL,
+        message_id TEXT NOT NULL UNIQUE,
+        user_text TEXT NOT NULL,
+        lang TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_pending_extractions_order
+        ON pending_extractions(created_at);
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's
@@ -842,4 +881,124 @@ export async function deleteMcpClient(id: string): Promise<void> {
 export async function touchMcpClient(token: string, at: number): Promise<void> {
   const db = await getDatabase();
   await db.runAsync("UPDATE mcp_clients SET last_seen = ? WHERE token = ?", [at, token]);
+}
+
+// ── Pending memory extractions ───────────────────────────────────────────
+
+/** One user turn awaiting memory extraction. */
+export interface PendingExtraction {
+  id: string;
+  conversationId: string;
+  messageId: string;
+  userText: string;
+  lang: string;
+  attempts: number;
+  createdAt: number;
+}
+
+/**
+ * Record that a turn is owed an extraction pass.
+ *
+ * Idempotent on `message_id`: re-enqueueing the same turn is a no-op rather
+ * than a second row, so a caller may retry without checking first. `DO NOTHING`
+ * rather than `REPLACE` on purpose — a row that already exists may have a
+ * non-zero `attempts`, and replacing it would reset the poison-row bound.
+ */
+export async function enqueuePendingExtraction(entry: {
+  id: string;
+  conversationId: string;
+  messageId: string;
+  userText: string;
+  lang: string;
+}): Promise<void> {
+  const d = await getDatabase();
+  await d.runAsync(
+    `INSERT INTO pending_extractions
+       (id, conversation_id, message_id, user_text, lang, attempts, created_at)
+     VALUES (?, ?, ?, ?, ?, 0, ?)
+     ON CONFLICT(message_id) DO NOTHING`,
+    entry.id,
+    entry.conversationId,
+    entry.messageId,
+    entry.userText,
+    entry.lang,
+    Date.now(),
+  );
+}
+
+/**
+ * Turns still owed an extraction, oldest first, excluding rows that have failed
+ * too often to be worth another pass.
+ */
+export async function getPendingExtractions(
+  maxAttempts: number,
+  limit: number,
+): Promise<PendingExtraction[]> {
+  const d = await getDatabase();
+  const rows = await d.getAllAsync<{
+    id: string;
+    conversation_id: string;
+    message_id: string;
+    user_text: string;
+    lang: string;
+    attempts: number;
+    created_at: number;
+  }>(
+    `SELECT id, conversation_id, message_id, user_text, lang, attempts, created_at
+       FROM pending_extractions
+      WHERE attempts < ?
+      ORDER BY created_at ASC
+      LIMIT ?`,
+    maxAttempts,
+    limit,
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    conversationId: r.conversation_id,
+    messageId: r.message_id,
+    userText: r.user_text,
+    lang: r.lang,
+    attempts: r.attempts,
+    createdAt: r.created_at,
+  }));
+}
+
+/**
+ * Drop rows whose results are durably stored.
+ *
+ * Called only AFTER the memories have been written, so a crash in between
+ * leaves the rows in place and the pass runs again. That replay is safe because
+ * saving deduplicates by content — a repeated fact bumps the existing memory
+ * instead of adding a second one.
+ */
+export async function clearPendingExtractions(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const d = await getDatabase();
+  const placeholders = ids.map(() => "?").join(",");
+  await d.runAsync(
+    `DELETE FROM pending_extractions WHERE id IN (${placeholders})`,
+    ...ids,
+  );
+}
+
+/** Count a failed pass against these rows, so a poison turn cannot loop. */
+export async function bumpPendingExtractionAttempts(
+  ids: string[],
+): Promise<void> {
+  if (ids.length === 0) return;
+  const d = await getDatabase();
+  const placeholders = ids.map(() => "?").join(",");
+  await d.runAsync(
+    `UPDATE pending_extractions SET attempts = attempts + 1 WHERE id IN (${placeholders})`,
+    ...ids,
+  );
+}
+
+/** How many turns are waiting. Used by diagnostics and the startup drain. */
+export async function countPendingExtractions(): Promise<number> {
+  const d = await getDatabase();
+  const row = await d.getFirstAsync<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM pending_extractions",
+  );
+  return row?.n ?? 0;
 }

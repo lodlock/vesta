@@ -16,7 +16,7 @@
 
 import { processMessage, processDeterministic } from "../orchestrator";
 import { generate, isLoaded } from "../../llm/llm-engine";
-import { extractMemories, shouldExtractMemory } from "../memory-manager";
+import { queueMemoryExtraction, shouldExtractMemory } from "../memory-manager";
 import { schedulePrefixPersist } from "../session-warmer";
 import { parseSchedulingCommand } from "../../scheduling/parse";
 
@@ -26,7 +26,7 @@ jest.mock("../../llm/llm-engine", () => ({
 }));
 jest.mock("../memory-manager", () => ({
   getMemoriesForPrompt: jest.fn(async () => null),
-  extractMemories: jest.fn(async () => {}),
+  queueMemoryExtraction: jest.fn(async () => {}),
   shouldExtractMemory: jest.fn(() => true),
   cancelExtraction: jest.fn(),
 }));
@@ -40,7 +40,9 @@ jest.mock("../../scheduling/parse", () => ({ parseSchedulingCommand: jest.fn() }
 
 const mockGenerate = generate as jest.MockedFunction<typeof generate>;
 const mockIsLoaded = isLoaded as jest.MockedFunction<typeof isLoaded>;
-const mockExtract = extractMemories as jest.MockedFunction<typeof extractMemories>;
+const mockExtract = queueMemoryExtraction as jest.MockedFunction<
+  typeof queueMemoryExtraction
+>;
 const mockShouldExtract = shouldExtractMemory as jest.MockedFunction<
   typeof shouldExtractMemory
 >;
@@ -85,7 +87,10 @@ describe("assist mode leaves no trace in the model's long-term state", () => {
   });
 
   it("still does both for an ordinary chat turn", async () => {
-    await processMessage("how do dwarves differ across D&D editions", [], "en");
+    // A chat turn now identifies itself: the conversation the KV may continue,
+    // and the message a queued extraction is filed under.
+    await processMessage("how do dwarves differ across D&D editions", [], "en",
+      undefined, undefined, undefined, { conversationId: "c1", messageId: "m1" });
 
     expect(mockExtract).toHaveBeenCalledTimes(1);
     expect(mockPersistPrefix).toHaveBeenCalledTimes(1);

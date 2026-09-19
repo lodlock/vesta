@@ -26,6 +26,17 @@ export interface GenerateOptions {
    * user's turn. See [RunPurpose] in llm/run-record.
    */
   purpose: import("./run-record").RunPurpose;
+  /**
+   * Which conversation this generation belongs to, or null when none does.
+   *
+   * Only stateful backends read it, but it is declared here because only the
+   * CALLER knows the answer. QAIRT keeps a real KV cache and renders just the
+   * tail of the message array on any turn after its first, trusting the cache
+   * to hold the rest — so a generation that belongs to a different conversation
+   * (or to no conversation, like a background extraction) must say so, or it is
+   * silently appended onto someone else's context.
+   */
+  conversationId?: string | null;
   maxTokens?: number;
   temperature?: number;
   topP?: number;

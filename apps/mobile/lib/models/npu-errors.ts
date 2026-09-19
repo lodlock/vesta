@@ -242,3 +242,90 @@ export const SETUP_PULL_RC = -100000;
  * the number appears once and the tests can state which code they mean.
  */
 export const TRANSIENT_PULL_RC = -100005;
+
+// ── Context-capacity failures ────────────────────────────────────────────
+//
+// Two distinct QAIRT generation failures, and the difference decides what to do
+// about them. Both come from the SAME comparison against `max_cl`, the largest
+// context length compiled into the bundle's graphs — GenieX derives it by
+// parsing `cl<N>` out of each graph name and takes the largest. Neither has
+// anything to do with a caller-supplied context size: the QAIRT plugin rejects
+// a non-zero n_ctx outright.
+//
+//   PROMPT_TOO_LONG (-200103)   n_past + prompt > max_cl, refused at PREFILL.
+//                               Nothing was generated. Recoverable: reset the
+//                               session (n_past -> 0) and re-send a prompt that
+//                               fits on its own.
+//   CONTEXT_LENGTH  (-200004)   n_past + 1 > max_cl, hit mid-DECODE. A partial
+//                               answer exists and the KV is full. Resetting
+//                               helps the NEXT turn, not this one.
+//
+// ## Why these are matched on text rather than on a number
+//
+// The number never crosses the bridge. `llm_bridge_jni.cpp` throws
+// `"LLM generate failed: %s"` with `geniex_get_error_message(code)` and nothing
+// else, so Kotlin receives a sentence and no code. The `ErrorCode[-200103](…)`
+// form that appears in logcat is a log formatter (`sdk/include/logging.h`), not
+// part of the exception.
+//
+// What makes matching the text sound rather than a guess: these strings are a
+// fixed switch in the SDK's own `error.cpp`, not runtime-assembled prose, so
+// within a pinned SDK version they are exactly as stable as the integer would
+// have been. The codes are recorded here anyway, because they are what a reader
+// looks up against Qualcomm's definitions.
+
+/** GENIEX_ERROR_LLM_GENERATION_PROMPT_TOO_LONG — refused at prefill. */
+export const PROMPT_TOO_LONG_RC = -200103;
+
+/** GENIEX_ERROR_LLM_TOKENIZATION_CONTEXT_LENGTH — hit during decode. */
+export const CONTEXT_LENGTH_RC = -200004;
+
+/** The SDK's own message for each, from `sdk/src/error.cpp`'s table. */
+const PROMPT_TOO_LONG_TEXT = "input prompt too long";
+const CONTEXT_LENGTH_TEXT = "context length exceeded";
+
+function messageOf(err: unknown): string {
+  if (err instanceof Error) return err.message.toLowerCase();
+  if (typeof err === "string") return err.toLowerCase();
+  return String(err ?? "").toLowerCase();
+}
+
+/**
+ * True when generation was refused because the prompt could not fit alongside
+ * whatever the session already holds.
+ *
+ * The retained half is the part worth remembering: a prompt that succeeded once
+ * can be refused later unchanged, because `n_past` grew underneath it.
+ */
+export function isPromptTooLong(err: unknown): boolean {
+  return messageOf(err).includes(PROMPT_TOO_LONG_TEXT);
+}
+
+/** True when the context filled up part-way through generating an answer. */
+export function isContextLengthExceeded(err: unknown): boolean {
+  return messageOf(err).includes(CONTEXT_LENGTH_TEXT);
+}
+
+/**
+ * A sentence for a context failure, or null when the error is something else.
+ *
+ * Says what happened and what will be done about it, without claiming a cause
+ * it cannot see — the runtime reports neither `n_past` nor `max_cl` across the
+ * bridge, so no number is quoted that was not measured on this side.
+ */
+export function describeContextFailure(err: unknown): string | null {
+  if (isPromptTooLong(err)) {
+    return (
+      "This conversation no longer fits in the model's context window. " +
+      "Vesta is starting the model's session over and retrying once with the " +
+      "oldest messages trimmed; your saved messages are not affected."
+    );
+  }
+  if (isContextLengthExceeded(err)) {
+    return (
+      "The model ran out of context while answering, so the reply may be cut " +
+      "short. Starting a new conversation clears the window."
+    );
+  }
+  return null;
+}

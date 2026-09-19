@@ -39,6 +39,7 @@ interface NpuNativeModule {
   externalImportDir(): Promise<string | null>;
   generate(messagesJson: string, optionsJson: string): Promise<NpuRawResult>;
   cancel(): void;
+  resetSession(): Promise<void>;
   unload(): Promise<void>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
@@ -150,6 +151,15 @@ export interface NpuRuntimeInfo {
   manifestTokenizerPath?: string | null;
   manifestMmprojPath?: string | null;
   manifestModelType?: string | null;
+  /**
+   * The bundle's own largest exported context length, parsed from the `cl<N>`
+   * in metadata.json's graph names. `-1` when the bundle could not be read.
+   *
+   * Authoritative in a way Vesta's `contextSize` column is not: QAIRT rejects a
+   * caller-supplied n_ctx outright and enforces THIS number, so a row declaring
+   * 4096 against a bundle exporting 2048 fails at the runtime with no clue why.
+   */
+  bundleContextTokens?: number | null;
   loadMs?: number;
   loaded?: boolean;
   loadedModel?: string | null;
@@ -650,6 +660,19 @@ export function npuCancel(): void {
 export async function npuUnload(): Promise<void> {
   if (!moduleAvailable()) return;
   await Npu!.unload();
+}
+
+/**
+ * Drops the QAIRT conversation state, keeping the model loaded.
+ *
+ * The next generation after this re-prefills its whole prompt, because GenieX
+ * renders the full message array again once `is_first_turn_` is back. That is
+ * the point: it is the only way to make the session stop claiming to hold a
+ * history it no longer holds.
+ */
+export async function npuResetSession(): Promise<void> {
+  if (!moduleAvailable()) return;
+  await Npu!.resetSession();
 }
 
 // ── Bundle install ───────────────────────────────────────────────────────

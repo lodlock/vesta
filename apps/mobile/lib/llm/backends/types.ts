@@ -52,6 +52,22 @@ export interface BackendGenerateOptions {
    * one time something tried to tell them apart by their numbers, it was wrong.
    */
   purpose: import("../run-record").RunPurpose;
+  /**
+   * Which conversation this generation belongs to, or null when it belongs to
+   * none (a benchmark, a probe).
+   *
+   * Carried because a stateful backend's KV can only be reused by the SAME
+   * conversation. QAIRT's `apply_chat_template` renders only the messages after
+   * the last assistant turn whenever the session is not on its first turn, on
+   * the assumption that the KV already holds everything before that — and
+   * nothing in the runtime checks the assumption. A backend that cannot tell
+   * one conversation from the next will happily append chat B onto chat A's
+   * cache and be wrong in a way no token count reveals.
+   *
+   * Declared by the caller for the same reason `purpose` is: the backend has no
+   * honest way to infer it.
+   */
+  conversationId?: string | null;
   maxTokens?: number;
   temperature?: number;
   enableThinking?: boolean;
@@ -139,6 +155,13 @@ export interface ModelBackend {
 
   /** Stops an in-flight generation, where the runtime supports it. */
   stop?(): void;
+
+  /**
+   * Drops retained conversation state without unloading, for backends that keep
+   * any. Absent on stateless backends (llama.rn rebuilds its cache from the
+   * prompt every call), so callers treat "not implemented" as "nothing to do".
+   */
+  resetSession?(): Promise<void>;
 
   getDiagnostics(): BackendDiagnostics;
 }

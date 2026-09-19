@@ -18,7 +18,7 @@ import { dispatchToolCall } from "./tool-dispatcher";
 import type { Grounding } from "../scheduling/grounding";
 import {
   getMemoriesForPrompt,
-  extractMemories,
+  queueMemoryExtraction,
   shouldExtractMemory,
   cancelExtraction,
 } from "./memory-manager";
@@ -33,6 +33,18 @@ import { intentToToolCalls, clarificationFor } from "../scheduling/intent-to-too
 
 export interface ProcessOptions {
   assistMode?: boolean;
+  /**
+   * Which conversation this turn belongs to, and the id of the user message
+   * that started it.
+   *
+   * Both are needed downstream for different reasons: the conversation id tells
+   * a stateful backend whose KV cache it is allowed to continue, and the
+   * message id is the provenance a queued memory extraction is filed under.
+   * Absent for the assist surface, which is standalone by construction and
+   * neither continues a conversation nor extracts from one.
+   */
+  conversationId?: string;
+  messageId?: string;
 }
 
 // Spoken answers are short by construction: a cap here is what stops the
@@ -380,6 +392,7 @@ export async function processMessage(
         // The assistant turn the user is watching. This is the run the
         // diagnostics screen means by "Last run".
         purpose: "foreground",
+        conversationId: options.conversationId ?? null,
         maxTokens: options.assistMode ? ASSIST_MAX_TOKENS : 4096,
         temperature: 0.3,
         // The runtime's own switch (llama.rn `enable_thinking`), which stops a
@@ -447,7 +460,12 @@ export async function processMessage(
           followupMessages,
           // Still the user's turn: this is the prose they end up reading, so
           // it is the foreground run and it supersedes the tool-call pass.
-          { purpose: "foreground", maxTokens: 1024, temperature: 0.4 },
+          {
+            purpose: "foreground",
+            conversationId: options.conversationId ?? null,
+            maxTokens: 1024,
+            temperature: 0.4,
+          },
           onToken,
         );
         // Guard: if the model answered with a tool-call JSON instead of prose
@@ -539,6 +557,7 @@ export async function processMessage(
         const retry = await generate(correction, {
           // Not streamed, but still part of the turn the user asked for.
           purpose: "foreground",
+          conversationId: options.conversationId ?? null,
           maxTokens: 512,
           temperature: 0.2,
         });
@@ -587,30 +606,45 @@ export async function processMessage(
       schedulePrefixPersist(stablePrefix, lang, messages, result.tokensPredicted);
     }
 
-    // Fire-and-forget: extract memories from this exchange — but skip turns that
-    // can't yield a useful fact (tool-call confirmations, greetings/acks). This
-    // avoids a second full LLM pass that, because the engine serializes all
-    // generation, would otherwise stall the user's next message (ORCH-1).
-    // Pass this turn's message list: extraction appends its request to the chat
-    // context so it reuses (and preserves) the cached prompt prefix instead of
-    // evicting it with a standalone prompt — see extractMemories (REV-1).
+    // Record that this turn is owed a memory extraction, and stop there.
     //
-    // Assist mode never extracts. An assistant invocation is standalone by
-    // construction, and memories are injected into the stable prefix of every
-    // later turn — so mining a spoken one-shot answer would feed that answer
-    // back into the NEXT invocation's system prompt (a question about dwarves
-    // bleeding into "what time is it"), and change the prefix hash each time,
-    // costing a full re-prefill on top. Things the user asks Vesta to remember
-    // are still extracted from the chat screen, which is where a conversation
-    // actually happens.
+    // This used to run the extraction inline, as a second generation on the
+    // same engine. That was nearly free on llama.cpp, where it shared the
+    // cached prefix — and wrong on QAIRT, whose KV cache has an append-only
+    // write offset: the extraction prompt and its "[]" reply were written into
+    // the conversation the model then kept attending to, and the offset they
+    // added is what eventually refused an ordinary short message as "input
+    // prompt too long".
+    //
+    // Awaited, not fired and forgotten. The queue exists to survive process
+    // death, so the row has to be durable before this turn returns — Android
+    // offers no dependable callback on kill, and a row written afterwards is a
+    // row that may never be written.
+    //
+    // The gate is unchanged: turns that cannot yield a fact (tool-call
+    // confirmations, greetings) are not queued, and assist mode never extracts
+    // — an assistant invocation is standalone, and mining a spoken answer would
+    // feed it back into the NEXT invocation's system prompt.
     const isToolTurn =
       response.type === "tool_call" || response.type === "pending_tool_call";
-    if (!options.assistMode && shouldExtractMemory(userText, isToolTurn)) {
-      const assistantContent =
-        response.type === "text" ? stripThinkTags(response.content) : response.message;
-      extractMemories(messages, assistantContent, "", lang).catch((err) => {
-        console.warn("[Orchestrator] Memory extraction failed:", err);
-      });
+    if (
+      !options.assistMode &&
+      options.conversationId &&
+      options.messageId &&
+      shouldExtractMemory(userText, isToolTurn)
+    ) {
+      try {
+        await queueMemoryExtraction({
+          conversationId: options.conversationId,
+          messageId: options.messageId,
+          userText,
+          lang,
+        });
+      } catch (err) {
+        // A turn that answered correctly must not fail because a background
+        // nicety could not be queued.
+        console.warn("[Orchestrator] Could not queue memory extraction:", err);
+      }
     }
 
     return response;

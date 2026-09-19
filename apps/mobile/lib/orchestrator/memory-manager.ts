@@ -3,13 +3,7 @@
 // Runs asynchronously after each assistant response (fire-and-forget).
 
 import { v4 as uuid } from "uuid";
-import {
-  generate,
-  isLoaded,
-  stopGeneration,
-  getContextSize,
-  estimatePromptTokens,
-} from "../llm/llm-engine";
+import { generate, isLoaded, stopGeneration } from "../llm/llm-engine";
 import type { CompletionMessage } from "../llm/llm-engine";
 import {
   saveMemory,
@@ -18,6 +12,10 @@ import {
   findMemoryByContent,
   bumpMemoryAccess,
   decayMemories as dbDecayMemories,
+  enqueuePendingExtraction,
+  getPendingExtractions,
+  clearPendingExtractions,
+  bumpPendingExtractionAttempts,
 } from "../storage/database";
 import type { Memory } from "../storage/database";
 import { stripThinkTags } from "./response-parser";
@@ -32,6 +30,14 @@ export { shouldExtractMemory } from "./memory-gate";
 interface ExtractedMemory {
   category: MemoryCategory;
   content: string;
+  /**
+   * Which numbered turn the fact came from, when the model supplied one.
+   *
+   * Optional because the model may omit it and the fact is still worth keeping
+   * — the drain falls back to the newest pending turn rather than discarding a
+   * memory over a missing index.
+   */
+  turn?: number;
 }
 
 const VALID_CATEGORIES = new Set<string>([
@@ -63,34 +69,124 @@ export function cancelExtraction(): void {
 }
 
 /**
- * Extract personal facts from a conversation exchange using the LLM.
- * Runs asynchronously — fire and forget. Skips if model is busy or unloaded.
- * Cancellable: processMessage calls cancelExtraction() so a user turn never
- * waits for a background extraction to finish. Includes a timeout that stops
- * the generation (not just the guard) if the LLM hangs.
+ * Queue a turn for memory extraction, and return.
  *
- * Takes the chat turn's own message list and appends the extraction request as
- * one more turn instead of using a standalone extraction prompt. This is a
- * KV-cache requirement, not a convenience: the engine has a single context,
- * and a completion only reuses the cache for its common token prefix with the
- * previous one. A standalone prompt shares no prefix with the chat, so it
- * evicted the cached system-prompt/tool-schema block and the NEXT user turn
- * re-prefilled it cold (~17s measured on device). Sharing the chat prefix
- * makes extraction itself a cheap append AND leaves the chat prefix cached.
+ * Deliberately does NOT run the model. Extraction used to be a second
+ * generation fired the moment the assistant finished, which was nearly free on
+ * llama.cpp (it shared the cached prefix) and actively harmful on QAIRT: that
+ * backend keeps a real KV cache with an append-only write offset, so the
+ * extraction prompt and its `[]` reply were written INTO the conversation the
+ * model kept attending to, and the offset they added is what eventually refused
+ * an ordinary short message as "input prompt too long".
+ *
+ * Per-turn provenance is preserved in the queue rather than in the KV: one row
+ * per user message, carrying the id of the message that produced it, so the
+ * later batched pass can still attribute each fact to its own turn.
+ *
+ * Awaited by the caller rather than fired and forgotten. The queue's whole
+ * purpose is to survive process death, and a row written after the turn returns
+ * is a row that may never be written at all — Android gives no reliable
+ * callback on kill, so the durability point has to be here, while the turn is
+ * still running.
  */
-export async function extractMemories(
-  chatMessages: CompletionMessage[],
-  assistantText: string,
-  messageId: string,
+export async function queueMemoryExtraction(entry: {
+  conversationId: string;
+  messageId: string;
+  userText: string;
+  lang: Language;
+}): Promise<void> {
+  await enqueuePendingExtraction({
+    id: uuid(),
+    conversationId: entry.conversationId,
+    messageId: entry.messageId,
+    userText: entry.userText,
+    lang: entry.lang,
+  });
+}
+
+/** How many failed passes before a turn is left alone. */
+const MAX_EXTRACTION_ATTEMPTS = 3;
+
+/** Upper bound on turns per batched pass, so one drain cannot run away. */
+const MAX_EXTRACTION_BATCH = 12;
+
+/**
+ * The batched extraction request.
+ *
+ * One pass over several pending turns instead of one pass each. Each turn is
+ * numbered so the model can attribute a fact back to the turn that stated it —
+ * that number is what replaces the per-turn call, and it is why the queue
+ * stores message ids rather than just text.
+ *
+ * Standalone by construction: unlike the old inline pass, this one does not
+ * append to the live conversation, because the session it runs in is about to
+ * be discarded anyway. That is what makes it safe to send as its own prompt —
+ * the prefix-sharing that made the inline version cheap is exactly what made it
+ * contaminate the chat, and neither matters once the session is being reset.
+ */
+export function buildExtractionPrompt(
+  pending: { messageId: string; userText: string }[],
   lang: Language,
-): Promise<void> {
-  if (!isLoaded() || extractionRunning) return;
+): CompletionMessage[] {
+  const numbered = pending
+    .map((p, i) => `[${i + 1}] ${p.userText}`)
+    .join("\n\n");
+
+  const instruction =
+    lang === "it"
+      ? `Ecco i messaggi PIU RECENTI dell'utente, ciascuno con il suo numero:
+
+${numbered}
+
+Estrai i fatti personali NUOVI che l'utente ha dichiarato esplicitamente in questi messaggi.
+Rispondi con SOLO un array JSON valido di oggetti {"turn": <numero>, "category": "...", "content": "..."} — niente testo, niente spiegazioni.
+"turn" deve essere il numero del messaggio da cui proviene il fatto.
+Categorie valide: preference, fact, routine, contact_note, topic_interest
+Ignora le righe [Contesto temporale: ...]: sono annotazioni di sistema, non fatti dell'utente.
+Non estrarre cio che e gia noto su questo utente.
+Se non ci sono fatti nuovi, rispondi []
+Non inventare nulla. Estrai SOLO informazioni esplicitamente dette dall'utente.`
+      : `Here are the user's MOST RECENT messages, each with its number:
+
+${numbered}
+
+Extract the NEW personal facts the user explicitly stated in these messages.
+Reply with ONLY a valid JSON array of {"turn": <number>, "category": "...", "content": "..."} objects — no prose, no explanation.
+"turn" must be the number of the message the fact came from.
+Valid categories: preference, fact, routine, contact_note, topic_interest
+Ignore [Time context: ...] lines — they are system annotations, not user facts.
+Do not extract anything already known about this user.
+If there are no new facts, reply []
+Do not invent anything. Extract ONLY information the user explicitly stated.`;
+
+  return [{ role: "user", content: instruction }];
+}
+
+/**
+ * Run the queued extractions, then return the number of facts saved.
+ *
+ * Called at a point where the model's conversation state is being discarded
+ * anyway — a new conversation, a switch, an unload, or startup with a queue
+ * left over from a previous run. That timing is the whole design: the pass
+ * dirties a session that is about to be reset, so it costs the foreground
+ * conversation nothing and leaves nothing behind in its cache.
+ *
+ * Rows are deleted only once their memories are durably stored. A crash between
+ * the two replays the pass, which is safe because saving deduplicates by
+ * content — a repeated fact bumps the existing memory rather than adding a
+ * second one.
+ */
+export async function drainPendingExtractions(): Promise<number> {
+  if (!isLoaded() || extractionRunning) return 0;
+
+  const pending = await getPendingExtractions(
+    MAX_EXTRACTION_ATTEMPTS,
+    MAX_EXTRACTION_BATCH,
+  );
+  if (pending.length === 0) return 0;
+
   extractionRunning = true;
   extractionAbort = false;
-
-  // Guards ONLY the LLM call and is disarmed the moment it returns: firing
-  // later would stopGeneration() an unrelated completion — after the engine
-  // lock releases, the "current generation" may be the user's next message.
   let generationDone = false;
   const timeoutId = setTimeout(() => {
     if (generationDone) return;
@@ -99,80 +195,56 @@ export async function extractMemories(
     stopGeneration().catch(() => {});
   }, EXTRACTION_TIMEOUT_MS);
 
+  const ids = pending.map((p) => p.id);
   try {
-    const instruction =
-      lang === "it"
-        ? `Estrai i fatti personali NUOVI che l'utente ha dichiarato nel suo ULTIMO messaggio qui sopra.
-Rispondi con SOLO un array JSON valido di oggetti {"category": "...", "content": "..."} — niente testo, niente spiegazioni.
-Categorie valide: preference, fact, routine, contact_note, topic_interest
-Ignora le sezioni "Cosa sai dell'utente" e "Contesto personale dell'utente": sono informazioni già note, non estrarle di nuovo.
-Ignora le righe [Contesto temporale: ...]: sono annotazioni di sistema, non fatti dell'utente.
-Se non ci sono fatti nuovi, rispondi []
-Non inventare nulla. Estrai SOLO informazioni esplicitamente dette dall'utente nel suo ultimo messaggio.`
-        : `Extract the NEW personal facts the user stated in their LAST message above.
-Reply with ONLY a valid JSON array of {"category": "...", "content": "..."} objects — no prose, no explanation.
-Valid categories: preference, fact, routine, contact_note, topic_interest
-Ignore the "What you know about the user" and "User's personal context" sections — they are already known, do not extract them again.
-Ignore [Time context: ...] lines — they are system annotations, not user facts.
-If there are no new facts, reply []
-Do not invent anything. Extract ONLY information the user explicitly stated in their last message.`;
+    // The queue can span conversations; language is a property of the user, so
+    // the newest row's language wins rather than splitting the batch.
+    const lang = (pending[pending.length - 1].lang as Language) ?? "en";
+    const messages = buildExtractionPrompt(pending, lang);
 
-    const messages: CompletionMessage[] = [
-      ...chatMessages,
-      { role: "assistant", content: assistantText },
-      { role: "user", content: instruction },
-    ];
-
-    // Skip when the extraction turn wouldn't fit the context window: pushing
-    // past n_ctx triggers ctx_shift, which rolls the oldest tokens — the very
-    // system-prompt/tool-schema prefix this prefix-sharing design keeps cached
-    // — out of the KV cache. Skipping a best-effort background pass is cheaper
-    // than evicting the prefix (and a shifted cache would also degrade the
-    // extraction itself).
-    const budget =
-      getContextSize() - EXTRACTION_MAX_TOKENS - CONTEXT_SAFETY_MARGIN;
-    if (estimatePromptTokens(messages) > budget) {
-      console.log(
-        "[MemoryManager] Skipping extraction: conversation too close to the context limit",
-      );
-      return;
-    }
-
-    // Extraction emits a tiny JSON array — thinking is pure waste here, and a
-    // small token cap keeps this background pass short on a phone (LLM-4).
     const result = await generate(
       messages,
       {
-        // Background. Files its own diagnostics record and must never land in
-        // the foreground slot: this pass runs after EVERY substantive turn, so
-        // a shared slot meant the screen always showed this instead of the
-        // answer the user had just read. See [RunPurpose] in llm/run-record.
         purpose: "extraction",
+        // No conversation owns this pass. Declaring null is what tells a
+        // stateful backend it is not a continuation of anything and must not be
+        // appended to whatever the session currently holds.
+        conversationId: null,
         maxTokens: EXTRACTION_MAX_TOKENS,
         temperature: 0.1,
         enableThinking: false,
       },
-      // Check the abort flag on each token so cancellation lands within a
-      // token or two instead of running to completion.
       () => {
         if (extractionAbort) stopGeneration().catch(() => {});
       },
     );
-    // Disarm the timeout immediately: from here on there is nothing left to
-    // stop, and the next completion the engine runs may be the user's.
     generationDone = true;
     clearTimeout(timeoutId);
 
-    const raw = stripThinkTags(result.text);
-    const extracted = parseExtractionResult(raw);
+    const extracted = parseExtractionResult(stripThinkTags(result.text));
 
-    if (extracted.length > 0) {
-      await saveExtractedMemories(extracted, messageId);
+    // Attribute each fact back to the turn that stated it. A missing or
+    // out-of-range turn number falls back to the newest pending turn rather
+    // than dropping the fact: it was still stated, and a slightly wrong source
+    // id is a smaller loss than losing the memory.
+    const fallbackId = pending[pending.length - 1].messageId;
+    for (const mem of extracted) {
+      const idx = typeof mem.turn === "number" ? mem.turn - 1 : -1;
+      const sourceId =
+        idx >= 0 && idx < pending.length ? pending[idx].messageId : fallbackId;
+      await saveExtractedMemories([mem], sourceId);
     }
+
+    // Durably stored — only now may the queue forget them.
+    await clearPendingExtractions(ids);
+    return extracted.length;
   } catch (err) {
     if (!extractionAbort) {
       console.warn("[MemoryManager] Extraction failed:", err);
     }
+    // Count the failure so one unparseable turn cannot block the queue forever.
+    await bumpPendingExtractionAttempts(ids).catch(() => {});
+    return 0;
   } finally {
     clearTimeout(timeoutId);
     extractionRunning = false;
@@ -215,6 +287,11 @@ function validateExtracted(arr: unknown[]): ExtractedMemory[] {
     .map((item) => ({
       category: item.category as MemoryCategory,
       content: item.content.trim(),
+      // Carried through only when the model gave a usable number; anything
+      // else stays undefined so the caller's fallback is what decides.
+      ...(typeof (item as Record<string, unknown>).turn === "number"
+        ? { turn: (item as Record<string, unknown>).turn as number }
+        : {}),
     }))
     .filter((m) => m.content.length > 0 && m.content.length < 500);
 }

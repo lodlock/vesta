@@ -45,6 +45,8 @@ import {
   type RuntimeChipset,
 } from "../../models/chipset-identity";
 import { recordRun } from "../run-record";
+import { isPromptTooLong } from "../../models/npu-errors";
+import { trimHistoryToFit, DEFAULT_QAIRT_CONTEXT_TOKENS } from "../context-budget";
 import {
   isNpuBuild,
   isNpuRuntimeAvailable,
@@ -53,6 +55,7 @@ import {
   npuLoad,
   npuGenerate,
   npuUnload,
+  npuResetSession,
   npuCancel,
   onNpuToken,
   type NpuRuntimeInfo,
@@ -77,6 +80,54 @@ export class QualcommNpuBackend implements ModelBackend {
   private lastProfile: NpuRawResult | null = null;
   private lastLoadMs: number | null = null;
   private turnsSinceLoad = 0;
+
+  /**
+   * Who the resident KV belongs to. Three states, all load-bearing:
+   *   undefined  the session holds NOTHING — freshly created, or just reset.
+   *              Anyone may claim it without a reset.
+   *   null       claimed by a generation that declared no conversation (a
+   *              background extraction). A real conversation must reset first.
+   *   string     claimed by that conversation, and only it may continue.
+   *
+   * The empty state is distinct from "owned by nobody" on purpose: collapsing
+   * them made every first turn after a load reset a session that was already
+   * clean, paying a full re-prefill to reach the state it was in.
+   *
+   * This exists because the QAIRT chat template is incremental: on any turn
+   * after the first it renders ONLY the messages following the last assistant
+   * one, trusting the session to already hold the rest. Handing it a different
+   * conversation does not fail — it appends, and the model answers with the
+   * previous chat still in its attention. So the session gets an owner, and a
+   * generation for anyone else resets it first.
+   */
+  private sessionConversationId: string | null | undefined = undefined;
+
+  /**
+   * Set when the session may hold tokens that no message array accounts for —
+   * a cancelled generation, or a failure part-way through. The next generation
+   * resets rather than trusting the incremental path.
+   *
+   * Cancellation is the case that motivates it: `stopStream` breaks the decode
+   * loop after `n_past` has already advanced through the full prompt prefill
+   * and some number of decoded tokens, but Vesta persists no assistant message
+   * for an interrupted turn. The next array's last assistant is therefore
+   * EARLIER than the KV's, so the incremental render would re-send a user
+   * message the cache already holds — silently duplicated at the wrong
+   * positions, with no error anywhere.
+   */
+  private sessionDirty = false;
+
+  /**
+   * The bundle's own context capacity, as the loader read it out of
+   * metadata.json's graph names. Null when the bundle did not say.
+   *
+   * Preferred over the model row's declared `contextSize` because this one is
+   * the number the runtime actually enforces.
+   */
+  private bundleContextTokens: number | null = null;
+
+  /** Whether the last turn had to drop old messages to fit. For diagnostics. */
+  private lastTurnTrimmed = false;
 
   /** The chipset this device reports, needed to match an artifact's target. */
   private soc: string | null = null;
@@ -184,6 +235,19 @@ export class QualcommNpuBackend implements ModelBackend {
       this.turnsSinceLoad = 0;
       this.loadedRef = model;
       this.lastError = null;
+      // A fresh create starts at n_past = 0 with is_first_turn set, so the
+      // session holds nothing and the first generation may claim it without
+      // paying for a reset.
+      this.sessionConversationId = undefined;
+      this.sessionDirty = false;
+      this.lastTurnTrimmed = false;
+      // -1 is the loader's "could not read the bundle", which must stay null
+      // here rather than becoming a number nobody measured.
+      this.bundleContextTokens =
+        typeof runtime.bundleContextTokens === "number" &&
+        runtime.bundleContextTokens > 0
+          ? runtime.bundleContextTokens
+          : null;
     } catch (err) {
       this.loadedRef = null;
       this.runtime = null;
@@ -204,18 +268,64 @@ export class QualcommNpuBackend implements ModelBackend {
     const model = this.loadedRef;
     if (!model) throw new Error("No NPU model loaded.");
     const started = Date.now();
+
+    // Whose tokens are in the cache? The incremental chat template will render
+    // only the tail of `messages` unless the session is on its first turn, so a
+    // session holding someone else's conversation — or holding tokens from a
+    // cancelled turn that no message array accounts for — has to be cleared
+    // BEFORE the prompt is built, not after it goes wrong.
+    const conversationId = options.conversationId ?? null;
+    const holdsSomething = this.sessionConversationId !== undefined;
+    if (
+      this.sessionDirty ||
+      (holdsSomething && conversationId !== this.sessionConversationId)
+    ) {
+      await this.resetSession();
+    }
+    this.sessionConversationId = conversationId;
+
     // Subscribe only when someone is watching, so an unwatched turn doesn't pay
     // a bridge hop per token.
     const unsubscribe = onToken ? onNpuToken(onToken) : null;
     try {
-      const result = await npuGenerate(messages, {
-        maxTokens: options.maxTokens,
-        temperature: options.temperature,
-        // Assist mode turns the reasoning pass off at the runtime, exactly as
-        // llama.rn does — GenieX takes the same flag on its chat template.
-        enableThinking: options.enableThinking,
-        streamTokens: !!onToken,
-      });
+      this.lastTurnTrimmed = false;
+      let result;
+      try {
+        result = await npuGenerate(messages, {
+          maxTokens: options.maxTokens,
+          temperature: options.temperature,
+          // Assist mode turns the reasoning pass off at the runtime, exactly as
+          // llama.rn does — GenieX takes the same flag on its chat template.
+          enableThinking: options.enableThinking,
+          streamTokens: !!onToken,
+        });
+      } catch (err) {
+        if (!isPromptTooLong(err)) {
+          // Anything else may have left the session part-way through a prefill,
+          // so the next turn cannot trust the incremental path.
+          this.sessionDirty = true;
+          throw err;
+        }
+        // Refused at prefill: nothing was generated and the KV is untouched by
+        // this attempt, but it still holds whatever came before. Clear it, drop
+        // the oldest turns so the prompt fits on its own, and try ONCE more.
+        // Exactly once — a loop here would re-trim a prompt already at its
+        // floor and hammer the device on a conversation that cannot fit.
+        await this.resetSession();
+        const trim = trimHistoryToFit(
+          messages,
+          this.usableContextTokens(),
+          options.maxTokens ?? 0,
+        );
+        this.lastTurnTrimmed = trim.trimmed;
+        this.sessionConversationId = conversationId;
+        result = await npuGenerate(trim.messages, {
+          maxTokens: options.maxTokens,
+          temperature: options.temperature,
+          enableThinking: options.enableThinking,
+          streamTokens: !!onToken,
+        });
+      }
       this.lastError = null;
       this.lastProfile = result;
 
@@ -249,6 +359,12 @@ export class QualcommNpuBackend implements ModelBackend {
         totalMs: Date.now() - started,
         stopReason: result.stopReason,
       });
+      // A cancelled turn leaves decoded tokens resident that no future message
+      // array will account for — Vesta persists no assistant message for it. So
+      // the session is no longer a continuation of any history we can send, and
+      // the next generation must start it over.
+      if (result.canceled === true) this.sessionDirty = true;
+
       return {
         text: result.text,
         content: result.text,
@@ -266,9 +382,40 @@ export class QualcommNpuBackend implements ModelBackend {
     }
   }
 
-  /** Stops an in-flight turn. Safe when nothing is running. */
+  /**
+   * Stops an in-flight turn. Safe when nothing is running.
+   *
+   * Marks the session dirty unconditionally: by the time this returns, the
+   * runtime may have prefilled the whole prompt and decoded part of an answer
+   * that will never be persisted as a message. Whether it actually did is not
+   * knowable here, and guessing wrong leaves the cache silently desynced.
+   */
   stop(): void {
+    this.sessionDirty = true;
     npuCancel();
+  }
+
+  /**
+   * Drops the QAIRT conversation state, keeping the model loaded.
+   *
+   * Idempotent and safe with nothing loaded. The cost lands on the next
+   * generation, which re-prefills its whole prompt rather than a tail.
+   */
+  async resetSession(): Promise<void> {
+    await npuResetSession();
+    this.sessionConversationId = undefined;
+    this.sessionDirty = false;
+  }
+
+  /**
+   * The context the RUNTIME will enforce: the bundle's own `max_cl` where it
+   * could be read, and only then the declared fallback.
+   */
+  private usableContextTokens(): number {
+    if (this.bundleContextTokens && this.bundleContextTokens > 0) {
+      return this.bundleContextTokens;
+    }
+    return this.loadedRef?.contextSize ?? DEFAULT_QAIRT_CONTEXT_TOKENS;
   }
 
   async unload(): Promise<void> {
@@ -280,6 +427,9 @@ export class QualcommNpuBackend implements ModelBackend {
       this.runtime = null;
       this.lastLoadMs = null;
       this.turnsSinceLoad = 0;
+      this.sessionConversationId = undefined;
+      this.sessionDirty = false;
+      this.bundleContextTokens = null;
     }
   }
 
@@ -341,6 +491,20 @@ export class QualcommNpuBackend implements ModelBackend {
         prefillTokensPerSecond: this.lastProfile?.prefillSpeed ?? -1,
         decodeTokensPerSecond: this.lastProfile?.decodeSpeed ?? -1,
         stopReason: this.lastProfile?.stopReason ?? "n/a",
+        // Session state, because "prompt too long" is unreadable without it:
+        // the same prompt fits or does not depending on what the KV already
+        // holds and on the bundle's own ceiling.
+        sessionConversation:
+          this.sessionConversationId === undefined
+            ? "empty"
+            : (this.sessionConversationId ?? "background pass"),
+        sessionDirty: this.sessionDirty,
+        // The bundle's own number where it could be read, so a disagreement
+        // with the model row is visible rather than fatal-and-silent.
+        bundleContextTokens: this.bundleContextTokens ?? -1,
+        declaredContextTokens: this.loadedRef?.contextSize ?? -1,
+        usableContextTokens: this.loadedRef ? this.usableContextTokens() : -1,
+        lastTurnHistoryTrimmed: this.lastTurnTrimmed,
       },
     };
   }

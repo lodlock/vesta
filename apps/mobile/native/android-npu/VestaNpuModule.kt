@@ -2038,6 +2038,11 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
                         it.putString("manifestTokenizerPath", paths?.tokenizer_path)
                         it.putString("manifestMmprojPath", paths?.mmproj_path)
                         it.putString("manifestModelType", paths?.model_type?.name)
+                        // The bundle's OWN context capacity, read from the graph
+                        // names in metadata.json rather than declared by Vesta.
+                        // -1 when the bundle could not be read; the caller must
+                        // treat that as "unknown", never as a number.
+                        it.putInt("bundleContextTokens", bundleContextTokens(paths?.model_dir ?: File(modelPath).parent))
                         it.putDouble("loadMs", (System.currentTimeMillis() - started).toDouble())
                     }
                 promise.resolve(attestation)
@@ -2440,6 +2445,45 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /**
+     * Drops the QAIRT conversation state WITHOUT unloading the model.
+     *
+     * `QairtLlm::reset` zeroes `n_past_` and restores `is_first_turn_`, which is
+     * the only way to clear retained KV short of destroying the session. It
+     * matters because the plugin's `apply_chat_template` is INCREMENTAL: on a
+     * non-first turn it renders only the messages after the last assistant one,
+     * because the KV is assumed to already hold the prefix. Nothing in GenieX
+     * verifies that assumption — so when the history Vesta sends stops being a
+     * continuation of what the session holds (a different conversation, an
+     * edited turn, a cancelled generation that left partial tokens resident),
+     * the only correct move is to start the session over.
+     *
+     * Cheap: no weights are touched, no graphs are rebuilt. The cost lands on
+     * the NEXT turn, which re-prefills the full prompt instead of a tail.
+     */
+    @ReactMethod
+    fun resetSession(promise: Promise) {
+        val wrapper = llm
+        if (wrapper == null) {
+            // Nothing loaded is not a failure: there is no state to clear, and
+            // the caller's invariant ("the session holds nothing stale") holds.
+            promise.resolve(null)
+            return
+        }
+        scope.launch {
+            try {
+                val rc = wrapper.reset()
+                if (rc != 0) {
+                    promise.reject("NPU_RESET_FAILED", "Llm reset returned $rc")
+                    return@launch
+                }
+                promise.resolve(null)
+            } catch (e: Throwable) {
+                promise.reject("NPU_RESET_FAILED", e.message, e)
+            }
+        }
+    }
+
     @ReactMethod
     fun unload(promise: Promise) {
         scope.launch {
@@ -2522,6 +2566,40 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
                 .toList()
         android.util.Log.w(TAG, "load: ${root.absolutePath} holds ${files.size} file(s)")
         files.forEach { android.util.Log.w(TAG, "load:   $it") }
+    }
+
+    /**
+     * The bundle's largest exported context length, or -1 when unknown.
+     *
+     * QAIRT does NOT take a context size: the plugin rejects a non-zero n_ctx
+     * outright, because the limit is compiled into the exported graphs. GenieX
+     * derives it by parsing each graph name for `cl<N>` and taking the largest
+     * (`llm_spec_loader`'s `ar(\d+)_cl(\d+)_(\d+)_of_(\d+)`), then rejects any
+     * prompt where `n_past + prompt > max_cl`. metadata.json's `model_files`
+     * keys ARE those graph names, so the same number is readable here without
+     * loading anything.
+     *
+     * Read rather than declared on purpose: Vesta's own `contextSize` column is
+     * a number a human typed, and a bundle that ships 2048 while the row says
+     * 4096 fails at the runtime with no clue why.
+     */
+    private fun bundleContextTokens(dir: String?): Int {
+        val root = dir?.let { File(stripScheme(it)) } ?: return -1
+        val meta = File(root, "metadata.json")
+        if (!meta.isFile) return -1
+        return try {
+            val files = JSONObject(meta.readText()).optJSONObject("model_files") ?: return -1
+            val re = Regex("""(?:[a-zA-Z]+_)?ar\d+_cl(\d+)_\d+_of_\d+""")
+            var best = -1
+            for (key in files.keys()) {
+                val cl = re.matchEntire(key)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: continue
+                if (cl > best) best = cl
+            }
+            best
+        } catch (e: Throwable) {
+            android.util.Log.w(TAG, "bundleContextTokens: cannot read ${meta.absolutePath}", e)
+            -1
+        }
     }
 
     /** Distinguishes an absent value from the STRING "null" in a log line. */

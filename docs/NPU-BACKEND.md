@@ -909,3 +909,89 @@ An NPU install cannot damage a GGUF. The two live in directories neither of
 which is derived from the other (`filesDir/geniex/…` vs. the models directory),
 a failed pull removes only its own cache entry, and `bundleIsolatedFromGguf`
 pins that invariant in a test.
+
+---
+
+## 9. The QAIRT session is stateful, and Vesta owns it
+
+llama.cpp rebuilds its cache from the prompt on every call. QAIRT does not: it
+keeps a KV cache with an append-only write offset (`n_past`), and the two things
+built on top of that are the reason this section exists.
+
+**The chat template is incremental.** `QairtLlm::apply_chat_template` renders the
+whole message array only on the session's first turn. On every later turn it
+finds the last `assistant` message and renders *only what follows it*, trusting
+the cache to already hold everything before. Nothing in the runtime verifies
+that trust — hand it a different conversation and it appends, with no error, and
+the model answers with the previous chat still in attention.
+
+**Capacity is checked against the cache, not the prompt.** The test is
+`n_past + prompt_tokens > max_cl`, where `max_cl` is the largest context length
+compiled into the bundle's graphs. It is not configurable: the plugin rejects a
+caller-supplied `n_ctx` outright, so the model row's `contextSize` reaches
+nothing. Vesta reads the real number from `metadata.json`'s graph names
+(`ar<AR>_cl<CL>_<shard>_of_<total>`) at load and reports it as
+`bundleContextTokens`.
+
+Together these produced a failure worth remembering. Gemma-4-E4B-it answered a
+1779-token prompt, then later refused a *smaller* 1761-token one as "input
+prompt too long" — on a bundle exporting a single 4096 variant. Nothing about
+the prompt had changed; `n_past` had grown underneath it, because every turn,
+every background memory extraction and every new chat appended into one cache
+that was never reset.
+
+### What Vesta does about it
+
+- **A conversation owns the session.** `BackendGenerateOptions.conversationId`
+  is declared by the caller, and the backend resets whenever the owner changes.
+  Turns *within* one conversation keep the incremental path, which is the whole
+  point: a tail render is ~30–60 ms against ~2.8 s for a full re-prefill.
+- **Three session states, not two.** Empty (fresh or just reset), owned by a
+  conversation, or owned by a background pass. Empty is distinct from "owned by
+  nobody" so the first turn after a load does not reset a session that is
+  already clean.
+- **Cancellation resets.** A stopped turn leaves decoded tokens resident that no
+  future message array accounts for, because Vesta persists no assistant message
+  for it. The next incremental render would re-send a user message the cache
+  already holds.
+- **Memory extraction never touches a live session.** It is queued to
+  `pending_extractions` when the turn completes — durably, because Android gives
+  no dependable callback on process kill — and drained at a boundary where the
+  session is being discarded anyway (new conversation, switch, startup with a
+  queue left over). Per-turn provenance survives in the rows; the batched prompt
+  numbers its turns so each fact is filed under the message that stated it.
+- **Overflow recovers once.** On `-200103` the backend resets, trims the oldest
+  turns until the prompt fits, and retries exactly once — never in a loop. The
+  system prefix (memories and knowledge) and the user's current message are
+  never dropped, and `lastTurnHistoryTrimmed` says in diagnostics that it
+  happened.
+
+### Error codes worth knowing
+
+| Code | Name | When |
+|---|---|---|
+| `-200103` | `GENIEX_ERROR_LLM_GENERATION_PROMPT_TOO_LONG` | `n_past + prompt > max_cl`, refused at prefill. Nothing generated. |
+| `-200004` | `GENIEX_ERROR_LLM_TOKENIZATION_CONTEXT_LENGTH` | `n_past + 1 > max_cl`, hit mid-decode. A partial answer exists. |
+
+Neither number reaches JavaScript: `llm_bridge_jni.cpp` throws
+`"LLM generate failed: %s"` with `geniex_get_error_message(code)` and nothing
+else, so `npu-errors.ts` classifies on those strings. That is sound rather than
+fragile because they are a fixed switch in the SDK's own `error.cpp`. The
+`ErrorCode[-200103](…)` form seen in logcat is a log formatter, not part of the
+exception.
+
+### Reading the runtime's own numbers
+
+GenieX logs at TRACE into logcat under `GenieXSdk` from before Vesta's first
+line of Kotlin, so these are already captured and `genieXLogReport` can pull
+them:
+
+```
+LLMModel initialized: 4 shards, 1 CL variants [4096], …   ← max_cl
+generate: prompt_tokens=…, n_past=…, max_tokens=…          ← the live offset
+prompt: … tokens, first-turn BOS=…, ids start with […]     ← BOS=false ⇒ n_past ≠ 0
+```
+
+For a model that sets a BOS id (Gemma does), `first-turn BOS=false` is proof
+that the session was not empty: on a genuine first turn the prepend branch makes
+it `true` by construction.

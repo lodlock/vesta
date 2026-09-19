@@ -11,6 +11,7 @@ import type {
   ToolCallResult,
 } from "../orchestrator/types";
 import { processMessage, executeToolCall } from "../orchestrator/orchestrator";
+import { runSessionBoundary } from "../orchestrator/session-boundary";
 import {
   saveMessage,
   getMessages,
@@ -244,6 +245,14 @@ export const useChatStore = create<ChatState>((set, get) => {
       modelLoaded: info.loaded,
       modelPath: info.path ?? null,
     });
+
+    // A queue left over from a previous run means the process died between a
+    // turn being recorded and its extraction being processed — the case the
+    // durable queue exists for. Now is the safe moment: a model is loaded, no
+    // conversation has claimed the session yet, and the pass will be followed
+    // by a reset. Not awaited: the chat must open at once, and the first user
+    // turn resets the session anyway when it claims it.
+    if (info.loaded) void runSessionBoundary();
   },
 
   sendMessage: async (text: string) => {
@@ -361,6 +370,11 @@ export const useChatStore = create<ChatState>((set, get) => {
       // time context from createdAt, so the live turn must render from the
       // same instant to keep the KV prefix byte-identical.
       new Date(userMsg.createdAt),
+      // Who this turn belongs to. The conversation id is what lets a stateful
+      // backend know whether its KV cache may be continued or must be reset;
+      // the message id is the provenance a queued memory extraction is filed
+      // under, so a batched pass can still attribute a fact to its own turn.
+      { conversationId, messageId: userMsg.id },
     );
 
     // Create assistant message based on response type
@@ -495,6 +509,14 @@ export const useChatStore = create<ChatState>((set, get) => {
   },
 
   loadConversation: async (id: string, title: string | null) => {
+    // Leaving the current conversation: run whatever memory extraction it
+    // queued, then drop the runtime's state, while there is still no live
+    // conversation for that pass to contaminate. Not awaited — navigation must
+    // not wait on a background pass, and correctness does not depend on this
+    // completing: the backend resets anyway the moment a generation arrives for
+    // a different conversation.
+    void runSessionBoundary();
+
     const messages = await getMessages(id);
     set({
       conversationId: id,
@@ -507,6 +529,10 @@ export const useChatStore = create<ChatState>((set, get) => {
   },
 
   clearConversation: () => {
+    // Same boundary as loadConversation: a new chat abandons the old one, so
+    // its queued extractions run now, against a session about to be reset.
+    void runSessionBoundary();
+
     // Lazy creation: don't persist to DB until first message is sent
     set({
       messages: [],

@@ -259,6 +259,25 @@ export function isNpuSession(): boolean {
   return npuModel !== null;
 }
 
+/**
+ * Drop the loaded runtime's retained conversation state, keeping it loaded.
+ *
+ * A no-op on stateless backends, which is why the call is unconditional at the
+ * call sites: llama.rn rebuilds its cache from the prompt each time and has
+ * nothing to forget, while QAIRT holds a KV cache whose write offset only
+ * `reset()` can rewind.
+ *
+ * Takes the engine lock so it cannot land between a generation's prefill and
+ * its decode — a reset mid-turn would leave the runtime decoding against a
+ * cache it no longer has.
+ */
+export async function resetConversationSession(): Promise<void> {
+  await withLock(async () => {
+    const gx = genieXSession();
+    await gx?.backend.resetSession?.();
+  });
+}
+
 // Context window (n_ctx) of the loaded model. Callers sizing optional
 // background work (e.g. memory extraction) use this to avoid pushing past
 // n_ctx, where ctx_shift would evict the cached prompt prefix.
@@ -458,6 +477,11 @@ export function generate(
         messages,
         {
           purpose: options.purpose,
+          // Undefined and null mean different things here: undefined is a
+          // caller that never said, null is a caller declaring this belongs to
+          // no conversation. Both are passed through unchanged so the backend
+          // can tell them apart.
+          conversationId: options.conversationId,
           maxTokens: options.maxTokens,
           temperature: options.temperature,
           ...(options.enableThinking === false ? { enableThinking: false } : {}),
