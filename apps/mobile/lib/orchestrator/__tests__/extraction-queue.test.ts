@@ -50,6 +50,7 @@ import {
   queueMemoryExtraction,
   buildExtractionPrompt,
   drainPendingExtractions,
+  parseExtractionResult,
 } from "../memory-manager";
 
 const row = (n: number) => ({
@@ -275,5 +276,197 @@ describe("drainPendingExtractions", () => {
     // rather than being re-read and re-skipped every boundary.
     const [maxAttempts] = mockDb.pending.mock.calls[0] as unknown as number[];
     expect(maxAttempts).toBeGreaterThan(0);
+  });
+});
+
+describe("category vocabulary is closed", () => {
+  // Observed on device: asked for a favourite animal, Gemma replied with
+  // category "favorite_animal" — a word it made up by describing the fact.
+  // Two barriers already stopped it reaching storage (this filter, and the
+  // SQL CHECK on memories.category), but the item was dropped silently and the
+  // queue row cleared with it, so the capybara went unrecorded and unretried.
+  const invented =
+    '[{"turn":1,"category":"favorite_animal","content":"My favorite test animal is the capybara."}]';
+
+  it("rejects an invented category rather than storing it", () => {
+    const outcome = parseExtractionResult(invented);
+
+    expect(outcome.items).toHaveLength(0);
+    expect(outcome.rejected).toBe(1);
+  });
+
+  it("does not coerce an invented category to a plausible one", () => {
+    const outcome = parseExtractionResult(invented);
+
+    // "favorite_animal" is arguably preference and arguably topic_interest.
+    // A wrong label outlives the mistake: memories are injected into the
+    // system prompt of every later turn and never re-checked.
+    expect(outcome.items).toEqual([]);
+  });
+
+  it("accepts every category Vesta actually has", () => {
+    for (const category of [
+      "preference",
+      "fact",
+      "routine",
+      "contact_note",
+      "topic_interest",
+    ]) {
+      const outcome = parseExtractionResult(
+        `[{"turn":1,"category":"${category}","content":"x"}]`,
+      );
+
+      expect(outcome.items).toHaveLength(1);
+      expect(outcome.rejected).toBe(0);
+    }
+  });
+
+  it("tells an empty answer apart from a discarded one", () => {
+    const empty = parseExtractionResult("[]");
+    const discarded = parseExtractionResult(invented);
+
+    // Both yield zero memories and mean opposite things: the first is the
+    // model saying "nothing here", the second is a fact we could not store.
+    expect(empty.items).toHaveLength(0);
+    expect(empty.rejected).toBe(0);
+    expect(empty.parsed).toBe(true);
+
+    expect(discarded.items).toHaveLength(0);
+    expect(discarded.rejected).toBe(1);
+    expect(discarded.parsed).toBe(true);
+  });
+
+  it("reports prose with no JSON as unparsed, not as an empty answer", () => {
+    const outcome = parseExtractionResult("I could not find any facts.");
+
+    expect(outcome.parsed).toBe(false);
+    expect(outcome.items).toHaveLength(0);
+  });
+
+  it("keeps the valid items when only some of a batch are invented", () => {
+    const outcome = parseExtractionResult(
+      '[{"turn":1,"category":"preference","content":"Drinks tea"},' +
+        '{"turn":2,"category":"favorite_animal","content":"Likes capybaras"}]',
+    );
+
+    expect(outcome.items).toHaveLength(1);
+    expect(outcome.items[0].category).toBe("preference");
+    expect(outcome.rejected).toBe(1);
+  });
+
+  it("rejects an item with no category at all", () => {
+    const outcome = parseExtractionResult('[{"turn":1,"content":"x"}]');
+
+    expect(outcome.items).toHaveLength(0);
+    expect(outcome.rejected).toBe(1);
+  });
+
+  it("rejects empty and overlong content", () => {
+    const blank = parseExtractionResult(
+      '[{"turn":1,"category":"fact","content":"   "}]',
+    );
+    const huge = parseExtractionResult(
+      `[{"turn":1,"category":"fact","content":"${"x".repeat(600)}"}]`,
+    );
+
+    expect(blank.rejected).toBe(1);
+    expect(huge.rejected).toBe(1);
+  });
+});
+
+describe("a discarded item keeps its turn queued", () => {
+  it("does NOT clear the queue when an item was rejected", async () => {
+    mockDb.pending.mockResolvedValue([row(1)]);
+    mockGenerate.mockResolvedValue(
+      replied(
+        '[{"turn":1,"category":"favorite_animal","content":"Likes capybaras"}]',
+      ),
+    );
+
+    await drainPendingExtractions();
+
+    // The fact is real and still unrecorded. Clearing here is what lost it.
+    expect(mockDb.clear).not.toHaveBeenCalled();
+    expect(mockDb.bump).toHaveBeenCalledWith(["p1"]);
+  });
+
+  it("does NOT clear the queue when the reply had no JSON at all", async () => {
+    mockDb.pending.mockResolvedValue([row(1)]);
+    mockGenerate.mockResolvedValue(replied("Sorry, I cannot help with that."));
+
+    await drainPendingExtractions();
+
+    expect(mockDb.clear).not.toHaveBeenCalled();
+    expect(mockDb.bump).toHaveBeenCalledWith(["p1"]);
+  });
+
+  it("still saves the valid items before keeping the row", async () => {
+    mockDb.pending.mockResolvedValue([row(1), row(2)]);
+    mockGenerate.mockResolvedValue(
+      replied(
+        '[{"turn":1,"category":"preference","content":"Drinks tea"},' +
+          '{"turn":2,"category":"favorite_animal","content":"Likes capybaras"}]',
+      ),
+    );
+
+    await drainPendingExtractions();
+
+    // Retrying re-extracts the tea fact, which is harmless: saving dedupes by
+    // content and bumps the existing memory instead of adding a second one.
+    expect(mockDb.saveMemory).toHaveBeenCalledTimes(1);
+    expect(mockDb.clear).not.toHaveBeenCalled();
+  });
+
+  it("gives up after the attempt bound rather than retrying forever", async () => {
+    // The bound is applied in the query: a row at the limit stops being
+    // selected, so a turn the model never gets right is retried a few times
+    // and then left alone.
+    mockDb.pending.mockResolvedValue([]);
+
+    await drainPendingExtractions();
+
+    const [maxAttempts] = mockDb.pending.mock.calls[0] as unknown as number[];
+    expect(maxAttempts).toBe(3);
+  });
+});
+
+describe("the prompt spells the category vocabulary as a closed set", () => {
+  it("names all five words", () => {
+    const prompt = buildExtractionPrompt(
+      [{ messageId: "m1", userText: "x" }],
+      "en",
+    )[0].content;
+
+    for (const category of [
+      "preference",
+      "fact",
+      "routine",
+      "contact_note",
+      "topic_interest",
+    ]) {
+      expect(prompt).toContain(category);
+    }
+  });
+
+  it("says an invented category loses the fact", () => {
+    const prompt = buildExtractionPrompt(
+      [{ messageId: "m1", userText: "x" }],
+      "en",
+    )[0].content;
+
+    // The old wording listed the categories as prose one line below the
+    // placeholder, and Gemma described the fact instead of choosing one.
+    expect(prompt).toMatch(/Never invent a category/i);
+    expect(prompt).toMatch(/discarded/i);
+  });
+
+  it("gives the same closed set in Italian", () => {
+    const prompt = buildExtractionPrompt(
+      [{ messageId: "m1", userText: "x" }],
+      "it",
+    )[0].content;
+
+    expect(prompt).toMatch(/Non inventare mai una categoria/i);
+    expect(prompt).toContain("topic_interest");
   });
 });

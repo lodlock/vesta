@@ -27,6 +27,32 @@ type MemoryCategory = Memory["category"];
 // can be unit-tested without the LLM engine).
 export { shouldExtractMemory } from "./memory-gate";
 
+/**
+ * What one extraction pass produced, and whether anything was discarded.
+ *
+ * The distinction is the whole point of this type. A reply of `[]` and a reply
+ * whose every item was thrown away both yield zero memories, but they mean
+ * opposite things: the first is the model saying "nothing here", the second is
+ * the model saying something we could not safely store. Collapsing them let a
+ * real fact vanish while the queue was cleared as though the pass had
+ * succeeded — observed on device, where Gemma answered with the category
+ * "favorite_animal" and the capybara it had correctly noticed was dropped.
+ */
+export interface ExtractionOutcome {
+  /** Items that passed every check and may be saved. */
+  items: ExtractedMemory[];
+  /**
+   * Items that parsed as objects but failed validation — an invented category,
+   * an empty or overlong content. Counted, never coerced: guessing which real
+   * category an invented one meant would write a wrong label into long-term
+   * memory, and memories are injected into the system prompt of every later
+   * turn.
+   */
+  rejected: number;
+  /** False when no JSON array could be found in the reply at all. */
+  parsed: boolean;
+}
+
 interface ExtractedMemory {
   category: MemoryCategory;
   content: string;
@@ -139,9 +165,21 @@ export function buildExtractionPrompt(
 ${numbered}
 
 Estrai i fatti personali NUOVI che l'utente ha dichiarato esplicitamente in questi messaggi.
-Rispondi con SOLO un array JSON valido di oggetti {"turn": <numero>, "category": "...", "content": "..."} — niente testo, niente spiegazioni.
+Rispondi con SOLO un array JSON valido — niente testo, niente spiegazioni. Ogni oggetto:
+{"turn": <numero>, "category": <una delle cinque parole qui sotto>, "content": "..."}
+
+"category" DEVE essere esattamente una di queste cinque parole, copiata carattere per carattere:
+preference
+fact
+routine
+contact_note
+topic_interest
+
+Non inventare mai una categoria. Non descrivere il fatto nella categoria. Un oggetto
+la cui categoria non e una delle cinque parole sopra viene scartato e il fatto va perso.
+Una cosa preferita e "preference". Un argomento che interessa all'utente e "topic_interest".
+
 "turn" deve essere il numero del messaggio da cui proviene il fatto.
-Categorie valide: preference, fact, routine, contact_note, topic_interest
 Ignora le righe [Contesto temporale: ...]: sono annotazioni di sistema, non fatti dell'utente.
 Non estrarre cio che e gia noto su questo utente.
 Se non ci sono fatti nuovi, rispondi []
@@ -151,9 +189,21 @@ Non inventare nulla. Estrai SOLO informazioni esplicitamente dette dall'utente.`
 ${numbered}
 
 Extract the NEW personal facts the user explicitly stated in these messages.
-Reply with ONLY a valid JSON array of {"turn": <number>, "category": "...", "content": "..."} objects — no prose, no explanation.
+Reply with ONLY a valid JSON array — no prose, no explanation. Each object:
+{"turn": <number>, "category": <one of the five words below>, "content": "..."}
+
+"category" MUST be exactly one of these five words, copied character for character:
+preference
+fact
+routine
+contact_note
+topic_interest
+
+Never invent a category. Never describe the fact in the category. An object whose
+category is not one of the five words above is discarded, and the fact is lost.
+A favourite thing is "preference". A subject the user is into is "topic_interest".
+
 "turn" must be the number of the message the fact came from.
-Valid categories: preference, fact, routine, contact_note, topic_interest
 Ignore [Time context: ...] lines — they are system annotations, not user facts.
 Do not extract anything already known about this user.
 If there are no new facts, reply []
@@ -221,23 +271,40 @@ export async function drainPendingExtractions(): Promise<number> {
     generationDone = true;
     clearTimeout(timeoutId);
 
-    const extracted = parseExtractionResult(stripThinkTags(result.text));
+    const outcome = parseExtractionResult(stripThinkTags(result.text));
 
     // Attribute each fact back to the turn that stated it. A missing or
     // out-of-range turn number falls back to the newest pending turn rather
     // than dropping the fact: it was still stated, and a slightly wrong source
     // id is a smaller loss than losing the memory.
     const fallbackId = pending[pending.length - 1].messageId;
-    for (const mem of extracted) {
+    for (const mem of outcome.items) {
       const idx = typeof mem.turn === "number" ? mem.turn - 1 : -1;
       const sourceId =
         idx >= 0 && idx < pending.length ? pending[idx].messageId : fallbackId;
       await saveExtractedMemories([mem], sourceId);
     }
 
-    // Durably stored — only now may the queue forget them.
-    await clearPendingExtractions(ids);
-    return extracted.length;
+    // The queue may only forget a turn once the pass has been ACCOUNTED FOR,
+    // which is not the same as having produced memories. A reply of `[]` is a
+    // real answer and finishes the turn; a reply whose items were discarded is
+    // not, because the fact the model noticed is still unrecorded. Keeping the
+    // row costs one more pass at the next boundary and is bounded by
+    // MAX_EXTRACTION_ATTEMPTS, so a turn the model never gets right is retried
+    // a few times and then left alone rather than forever.
+    //
+    // Any item that WAS valid has already been saved above; re-extracting it on
+    // the retry is harmless because saving deduplicates by content.
+    if (outcome.parsed && outcome.rejected === 0) {
+      await clearPendingExtractions(ids);
+    } else {
+      console.warn(
+        `[MemoryManager] Keeping ${ids.length} queued turn(s): ` +
+          `${outcome.rejected} item(s) discarded, parsed=${outcome.parsed}`,
+      );
+      await bumpPendingExtractionAttempts(ids);
+    }
+    return outcome.items.length;
   } catch (err) {
     if (!extractionAbort) {
       console.warn("[MemoryManager] Extraction failed:", err);
@@ -254,8 +321,12 @@ export async function drainPendingExtractions(): Promise<number> {
 
 /**
  * Parse the LLM extraction output into structured memories.
+ *
+ * Reports what it discarded as well as what it kept, so the caller can tell a
+ * finished pass from one whose results were unusable. Exported for the tests
+ * that pin the category vocabulary.
  */
-function parseExtractionResult(raw: string): ExtractedMemory[] {
+export function parseExtractionResult(raw: string): ExtractionOutcome {
   // Try direct JSON parse
   try {
     const parsed = JSON.parse(raw);
@@ -271,29 +342,63 @@ function parseExtractionResult(raw: string): ExtractedMemory[] {
     } catch {}
   }
 
-  return [];
+  // No array anywhere: prose, a refusal, a truncated reply. Nothing was
+  // examined, so nothing may be concluded about the turns that were queued.
+  return { items: [], rejected: 0, parsed: false };
 }
 
-function validateExtracted(arr: unknown[]): ExtractedMemory[] {
-  return arr
-    .filter(
-      (item): item is { category: string; content: string } =>
-        typeof item === "object" &&
-        item !== null &&
-        typeof (item as Record<string, unknown>).category === "string" &&
-        typeof (item as Record<string, unknown>).content === "string" &&
-        VALID_CATEGORIES.has((item as Record<string, unknown>).category as string),
-    )
-    .map((item) => ({
+/**
+ * Keep only items whose category is one Vesta actually has, and count the rest.
+ *
+ * The category set is closed: `memories.category` carries a SQL CHECK
+ * constraint over the same five values, so an invented one could never be
+ * stored anyway — it would raise on insert instead of being noticed. Filtering
+ * here is what turns that into a decision the queue can act on rather than an
+ * exception at the bottom of a background pass.
+ *
+ * Nothing is coerced or mapped. "favorite_animal" is plausibly `preference`
+ * and equally plausibly `topic_interest`, and a wrong label is worse than a
+ * missing one, because memories are injected into the system prompt of every
+ * later turn and are not re-checked once written.
+ */
+function validateExtracted(arr: unknown[]): ExtractionOutcome {
+  const items: ExtractedMemory[] = [];
+  let rejected = 0;
+
+  for (const raw of arr) {
+    if (typeof raw !== "object" || raw === null) {
+      rejected++;
+      continue;
+    }
+    const item = raw as Record<string, unknown>;
+    if (typeof item.category !== "string" || typeof item.content !== "string") {
+      rejected++;
+      continue;
+    }
+    if (!VALID_CATEGORIES.has(item.category)) {
+      // Named in the log: this is the shape of a prompt the model is not
+      // following, and it is invisible otherwise.
+      console.warn(
+        `[MemoryManager] Discarding memory with unknown category "${item.category}"`,
+      );
+      rejected++;
+      continue;
+    }
+    const content = item.content.trim();
+    if (content.length === 0 || content.length >= 500) {
+      rejected++;
+      continue;
+    }
+    items.push({
       category: item.category as MemoryCategory,
-      content: item.content.trim(),
+      content,
       // Carried through only when the model gave a usable number; anything
       // else stays undefined so the caller's fallback is what decides.
-      ...(typeof (item as Record<string, unknown>).turn === "number"
-        ? { turn: (item as Record<string, unknown>).turn as number }
-        : {}),
-    }))
-    .filter((m) => m.content.length > 0 && m.content.length < 500);
+      ...(typeof item.turn === "number" ? { turn: item.turn } : {}),
+    });
+  }
+
+  return { items, rejected, parsed: true };
 }
 
 /**
