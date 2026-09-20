@@ -87,6 +87,7 @@ jest.mock("../../lib/llm/llm-engine", () => ({
   unloadModel: jest.fn(async () => {}),
   validateGguf: jest.fn(async () => ({ ok: true })),
   getModelInfo: jest.fn(() => ({ loaded: false })),
+  isLoaded: jest.fn(() => false),
 }));
 jest.mock("../../lib/models/device-caps", () => ({
   getDeviceCaps: jest.fn(async () => ({

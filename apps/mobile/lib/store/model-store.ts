@@ -158,6 +158,22 @@ export function unloadInFlight(): boolean {
   return inFlightUnload !== null;
 }
 
+/**
+ * Tracks a persistent runtime fault from a failed unload operation. Survives beyond
+ * the in-flight unload promise so later activations and deletions cannot proceed
+ * against an indeterminate or partially-released native backend.
+ */
+let runtimeFault: string | null = null;
+
+/** Exposed for tests and diagnostics: whether the runtime is currently in a fault state. */
+export function getRuntimeFault(): string | null {
+  return runtimeFault;
+}
+
+export function resetRuntimeFaultForTests(): void {
+  runtimeFault = null;
+}
+
 // Pure: choose which file in a repo to download. Exact filename wins, then a
 // filename containing the desired quant, then the first GGUF.
 export function pickFile(
@@ -252,6 +268,12 @@ interface ModelState {
   activating: string | null;
   /** True while an explicit model unload is in progress. */
   unloading: boolean;
+  /**
+   * Set when an unload operation fails, leaving the native runtime in an
+   * indeterminate or partially-released state. Prevents activation or deletion
+   * until a successful subsequent unload establishes a clean state.
+   */
+  runtimeFault: string | null;
   /**
    * The last activation failure, per model id.
    *
@@ -1013,6 +1035,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
   npuPullability: null,
   activating: null,
   unloading: false,
+  runtimeFault: null,
   activationErrors: {},
 
   /**
@@ -2000,6 +2023,18 @@ export const useModelStore = create<ModelState>((set, get) => ({
       }
     }
 
+    // A runtime fault persists beyond the in-flight unload. Refuse activation
+    // until a successful unload/recovery establishes a clean runtime state.
+    const fault = get().runtimeFault || runtimeFault;
+    if (fault) {
+      failActivation(
+        set,
+        id,
+        `Cannot activate model: runtime is in a fault state (${fault}). Unload must succeed before activating.`,
+      );
+      return;
+    }
+
     // A DIFFERENT model while one is loading. Refused, not queued: the load in
     // flight owns the single runtime slot for the next ~14 s, and a queue would
     // only mean waiting 28 s for a model that was asked for once. Refusing says
@@ -2037,6 +2072,10 @@ export const useModelStore = create<ModelState>((set, get) => ({
     // that same pending load instead of starting the reload it was asked for.
     if (inFlightActivation) await inFlightActivation.promise.catch(() => {});
     if (inFlightUnload) await inFlightUnload;
+    const fault = get().runtimeFault || runtimeFault;
+    if (fault) {
+      throw new Error(`Cannot reload model: runtime is in a fault state (${fault}).`);
+    }
     const active = await getActiveModel();
     if (!active) return;
     await get().unload();
@@ -2064,9 +2103,14 @@ export const useModelStore = create<ModelState>((set, get) => ({
       set({ unloading: true, error: null });
       try {
         await unloadModel();
+        if (isLoaded()) {
+          throw new Error("Native runtime reports backend is still loaded after unload");
+        }
         await clearActiveModel();
         useChatStore.getState().updateModelStatus();
         await get().refresh();
+        runtimeFault = null;
+        set({ runtimeFault: null });
       } catch (err) {
         // Unload failure-state semantics:
         // Even if unloadModel() threw (or partially failed), we must prevent
@@ -2077,7 +2121,11 @@ export const useModelStore = create<ModelState>((set, get) => ({
         useChatStore.getState().updateModelStatus();
         await get().refresh().catch(() => {});
         const msg = err instanceof Error ? err.message : String(err);
-        set({ error: `Failed to unload model: ${msg}` });
+        runtimeFault = msg;
+        set({
+          runtimeFault: msg,
+          error: `Failed to unload model: ${msg}`,
+        });
         throw err;
       } finally {
         inFlightUnload = null;
@@ -2109,14 +2157,30 @@ export const useModelStore = create<ModelState>((set, get) => ({
     const model = await getModelById(id);
     if (!model) return;
     const wasActive = model.isActive;
-    // Unload before deleting the file so llama/GenieX isn't holding the mmap/file handle.
-    if (wasActive) {
+
+    // Destructive Delete must NOT proceed while the runtime is known or possibly
+    // still loaded after a failed unload.
+    const fault = get().runtimeFault || runtimeFault;
+    if (fault) {
+      const msg = `Cannot delete model: runtime is in a fault state (${fault}). Resolve the unload failure before deleting.`;
+      set({ error: msg });
+      throw new Error(msg);
+    }
+
+    const info = getModelInfo();
+    const isThisModelLoaded =
+      wasActive || (info.loaded && Boolean(info.path && info.path === model.filePath));
+
+    // Strengthened runtime guard: if this model was active or is currently loaded,
+    // ensure it is unloaded before deleting files.
+    if (isThisModelLoaded || (info.loaded && (await getActiveModel()) === null)) {
       await get().unload();
-      if (isLoaded()) {
-        const msg = "Cannot delete model: backend is still loaded.";
-        set({ error: msg });
-        throw new Error(msg);
-      }
+    }
+
+    if (isLoaded() && (getModelInfo().path === model.filePath || wasActive)) {
+      const msg = "Cannot delete model: backend is still loaded.";
+      set({ error: msg });
+      throw new Error(msg);
     }
     // Deleting a bundle means asking the runtime that owns it; the path in
     // file_path points INTO the GenieX cache, and unlinking one file out of a

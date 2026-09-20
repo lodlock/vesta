@@ -68,6 +68,8 @@ export default function ModelsScreen() {
   const importLocalModel = useModelStore((s) => s.importLocalModel);
   const verifyIntegrity = useModelStore((s) => s.verifyIntegrity);
   const clearError = useModelStore((s) => s.clearError);
+  const runtimeFault = useModelStore((s) => s.runtimeFault);
+  const unloading = useModelStore((s) => s.unloading);
   const npu = useModelStore((s) => s.npu);
   const npuCatalog = useModelStore((s) => s.npuCatalog);
   const installNpuModel = useModelStore((s) => s.installNpuModel);
@@ -187,6 +189,24 @@ export default function ModelsScreen() {
           <Text style={styles.errorText}>{error}</Text>
           <Text style={styles.errorDismiss}>Tap to dismiss</Text>
         </TouchableOpacity>
+      )}
+
+      {runtimeFault && (
+        <View style={[styles.errorBanner, { borderColor: colors.error, borderWidth: 1 }]}>
+          <Text style={styles.errorText}>
+            Runtime fault: {runtimeFault}. The model backend may still be loaded.
+          </Text>
+          <TouchableOpacity
+            style={[styles.btn, styles.btnOutline, { marginTop: spacing.sm, alignSelf: "flex-start" }]}
+            onPress={unload}
+            disabled={unloading}
+            activeOpacity={0.7}
+          >
+            <Text style={styles.btnOutlineText}>
+              {unloading ? "Retrying unload…" : "Retry unload / clear fault"}
+            </Text>
+          </TouchableOpacity>
+        </View>
       )}
 
       {/* Recommended catalog */}
@@ -448,6 +468,7 @@ function ActivateControl({
 }) {
   const activating = useModelStore((s) => s.activating);
   const unloading = useModelStore((s) => s.unloading);
+  const runtimeFault = useModelStore((s) => s.runtimeFault);
 
   // This model is loading. Its own state is the only thing worth saying, even
   // on a row that is already active.
@@ -490,9 +511,9 @@ function ActivateControl({
     );
   }
   if (!canActivate(model).ok) return null;
-  // Another model is loading or an unload is running: the store would refuse
-  // this tap anyway, so the button says so before it is pressed instead of after.
-  const blocked = activating !== null || unloading;
+  // Another model is loading, an unload is running, or the runtime is in a fault state:
+  // the store would refuse this tap anyway, so the button says so before it is pressed instead of after.
+  const blocked = activating !== null || unloading || Boolean(runtimeFault);
   return (
     <TouchableOpacity
       style={[styles.btn, styles.btnPrimary, blocked && styles.btnBlocked]}
