@@ -62,6 +62,7 @@ export default function ModelsScreen() {
   const downloadFromCatalog = useModelStore((s) => s.downloadFromCatalog);
   const downloadFromRepo = useModelStore((s) => s.downloadFromRepo);
   const activate = useModelStore((s) => s.activate);
+  const unload = useModelStore((s) => s.unload);
   const remove = useModelStore((s) => s.remove);
   const cancel = useModelStore((s) => s.cancel);
   const importLocalModel = useModelStore((s) => s.importLocalModel);
@@ -199,6 +200,7 @@ export default function ModelsScreen() {
           fit={fitLabel(m.minRamMb, caps?.totalRamMb ?? null, m.sizeBytesApprox, freeBytes)}
           onDownload={() => downloadFromCatalog(m)}
           onActivate={activate}
+          onUnload={unload}
           onCancel={cancel}
           onRemove={confirmRemove}
           onVerify={verify}
@@ -224,6 +226,7 @@ export default function ModelsScreen() {
         progress={progress}
         onInstall={installNpuModel}
         onActivate={activate}
+        onUnload={unload}
         onCancel={cancel}
         onRemove={confirmRemove}
         onVerify={verify}
@@ -243,6 +246,7 @@ export default function ModelsScreen() {
           onRefresh={refreshHub}
           onInstall={installHubModel}
           onActivate={activate}
+          onUnload={unload}
           onCancel={cancel}
           onRemove={confirmRemove}
         />
@@ -260,6 +264,7 @@ export default function ModelsScreen() {
                 model={m}
                 progress={progress[m.id]}
                 onActivate={activate}
+                onUnload={unload}
                 onCancel={cancel}
                 onRemove={confirmRemove}
                 onVerify={verify}
@@ -435,11 +440,14 @@ function ProgressBar({
 function ActivateControl({
   model,
   onActivate,
+  onUnload,
 }: {
   model: InstalledModel;
   onActivate: (id: string) => void;
+  onUnload?: () => void;
 }) {
   const activating = useModelStore((s) => s.activating);
+  const unloading = useModelStore((s) => s.unloading);
 
   // This model is loading. Its own state is the only thing worth saying, even
   // on a row that is already active.
@@ -455,16 +463,36 @@ function ActivateControl({
     );
   }
   if (model.isActive) {
+    if (unloading) {
+      return (
+        <View style={[styles.btn, styles.btnOutline, styles.btnBusy]}>
+          <ActivityIndicator size="small" color={colors.accent} />
+          <Text style={styles.btnOutlineText}>Unloading…</Text>
+        </View>
+      );
+    }
     return (
-      <View style={[styles.btn, styles.btnActive]}>
-        <Text style={styles.btnActiveText}>● Active</Text>
-      </View>
+      <>
+        <View style={[styles.btn, styles.btnActive]}>
+          <Text style={styles.btnActiveText}>● Active</Text>
+        </View>
+        {onUnload && (
+          <TouchableOpacity
+            style={[styles.btn, styles.btnOutline, activating !== null && styles.btnBlocked]}
+            onPress={onUnload}
+            disabled={activating !== null}
+            activeOpacity={0.7}
+          >
+            <Text style={styles.btnOutlineText}>Unload</Text>
+          </TouchableOpacity>
+        )}
+      </>
     );
   }
   if (!canActivate(model).ok) return null;
-  // Another model is loading: the store would refuse this tap anyway, so the
-  // button says so before it is pressed instead of after.
-  const blocked = activating !== null;
+  // Another model is loading or an unload is running: the store would refuse
+  // this tap anyway, so the button says so before it is pressed instead of after.
+  const blocked = activating !== null || unloading;
   return (
     <TouchableOpacity
       style={[styles.btn, styles.btnPrimary, blocked && styles.btnBlocked]}
@@ -491,6 +519,7 @@ function CatalogRow({
   fit,
   onDownload,
   onActivate,
+  onUnload,
   onCancel,
   onRemove,
   onVerify,
@@ -501,6 +530,7 @@ function CatalogRow({
   fit: FitLabel;
   onDownload: () => void;
   onActivate: (id: string) => void;
+  onUnload: () => void;
   onCancel: (id: string) => void;
   onRemove: (m: InstalledModel) => void;
   onVerify: (m: InstalledModel) => void;
@@ -511,6 +541,7 @@ function CatalogRow({
   // Verify and Delete both move or re-read the file a load is using. They go
   // away for as long as that load is running rather than failing underneath it.
   const loading = useModelStore((s) => s.activating) === installed?.id;
+  const unloading = useModelStore((s) => s.unloading);
 
   return (
     <View style={[styles.card, installed?.isActive && styles.cardActive]}>
@@ -560,13 +591,13 @@ function CatalogRow({
         {downloading && installed && (
           <CancelControl id={installed.id} onCancel={onCancel} />
         )}
-        {installed && <ActivateControl model={installed} onActivate={onActivate} />}
-        {installed && !downloading && !loading && canVerify(installed) && (
+        {installed && <ActivateControl model={installed} onActivate={onActivate} onUnload={onUnload} />}
+        {installed && !downloading && !loading && !unloading && canVerify(installed) && (
           <TouchableOpacity style={[styles.btn, styles.btnOutline]} onPress={() => onVerify(installed)} activeOpacity={0.7}>
             <Text style={styles.btnOutlineText}>Verify</Text>
           </TouchableOpacity>
         )}
-        {installed && !downloading && !loading && (
+        {installed && !downloading && !loading && !unloading && (
           <TouchableOpacity style={[styles.btn, styles.btnGhost]} onPress={() => onRemove(installed)} activeOpacity={0.7}>
             <Text style={styles.btnGhostText}>Delete</Text>
           </TouchableOpacity>
@@ -610,6 +641,7 @@ function InstalledRow({
   model,
   progress,
   onActivate,
+  onUnload,
   onCancel,
   onRemove,
   onVerify,
@@ -617,6 +649,7 @@ function InstalledRow({
   model: InstalledModel;
   progress?: DownloadProgress;
   onActivate: (id: string) => void;
+  onUnload: () => void;
   onCancel: (id: string) => void;
   onRemove: (m: InstalledModel) => void;
   onVerify: (m: InstalledModel) => void;
@@ -624,6 +657,7 @@ function InstalledRow({
   const downloading = progress?.status === "downloading";
   const activation = canActivate(model);
   const loading = useModelStore((s) => s.activating) === model.id;
+  const unloading = useModelStore((s) => s.unloading);
   return (
     <View style={[styles.card, model.isActive && styles.cardActive]}>
       <View style={styles.rowHeader}>
@@ -655,13 +689,13 @@ function InstalledRow({
         {downloading && (
           <CancelControl id={model.id} onCancel={onCancel} />
         )}
-        <ActivateControl model={model} onActivate={onActivate} />
-        {!downloading && !loading && canVerify(model) && (
+        <ActivateControl model={model} onActivate={onActivate} onUnload={onUnload} />
+        {!downloading && !loading && !unloading && canVerify(model) && (
           <TouchableOpacity style={[styles.btn, styles.btnOutline]} onPress={() => onVerify(model)} activeOpacity={0.7}>
             <Text style={styles.btnOutlineText}>Verify</Text>
           </TouchableOpacity>
         )}
-        {!downloading && !loading && (
+        {!downloading && !loading && !unloading && (
           <TouchableOpacity style={[styles.btn, styles.btnGhost]} onPress={() => onRemove(model)} activeOpacity={0.7}>
             <Text style={styles.btnGhostText}>Delete</Text>
           </TouchableOpacity>
@@ -694,6 +728,7 @@ function NpuSection({
   onImport,
   onInstall,
   onActivate,
+  onUnload,
   onCancel,
   onRemove,
   onVerify,
@@ -709,6 +744,7 @@ function NpuSection({
   onImport: (m: NpuCatalogModel) => void;
   onInstall: (m: NpuCatalogModel) => void;
   onActivate: (id: string) => void;
+  onUnload: () => void;
   onCancel: (id: string) => void;
   onRemove: (m: InstalledModel) => void;
   onVerify: (m: InstalledModel) => void;
@@ -716,6 +752,7 @@ function NpuSection({
   // Read once for the whole section: the rows below are a map(), not
   // components, so they cannot take the hook themselves.
   const activating = useModelStore((s) => s.activating);
+  const unloading = useModelStore((s) => s.unloading);
   if (!npu.inBuild) return null;
 
   return (
@@ -878,8 +915,8 @@ function NpuSection({
 
                   <CancelControl id={row.id} onCancel={onCancel} />
                 )}
-                {row && <ActivateControl model={row} onActivate={onActivate} />}
-                {row && !downloading && !loading && canVerify(row) && (
+                {row && <ActivateControl model={row} onActivate={onActivate} onUnload={onUnload} />}
+                {row && !downloading && !loading && !unloading && canVerify(row) && (
                   <TouchableOpacity
                     style={[styles.btn, styles.btnOutline]}
                     onPress={() => onVerify(row)}
@@ -888,7 +925,7 @@ function NpuSection({
                     <Text style={styles.btnOutlineText}>Verify</Text>
                   </TouchableOpacity>
                 )}
-                {row && !downloading && !loading && (
+                {row && !downloading && !loading && !unloading && (
                   <TouchableOpacity
                     style={[styles.btn, styles.btnGhost]}
                     onPress={() => onRemove(row)}
@@ -932,6 +969,7 @@ function HubCatalogSection({
   onRefresh,
   onInstall,
   onActivate,
+  onUnload,
   onCancel,
   onRemove,
 }: {
@@ -944,10 +982,12 @@ function HubCatalogSection({
   onRefresh: () => void;
   onInstall: (m: CompatibleHubModel) => void;
   onActivate: (id: string) => void;
+  onUnload: () => void;
   onCancel: (id: string) => void;
   onRemove: (m: InstalledModel) => void;
 }) {
   const activating = useModelStore((s) => s.activating);
+  const unloading = useModelStore((s) => s.unloading);
   const snapshot = hub.snapshot;
   const breakdown = useMemo(
     () => (snapshot ? breakDownHubModels(snapshot.models, soc, chipsets) : null),
@@ -1175,8 +1215,8 @@ function HubCatalogSection({
               )}
               {/* Activation is always the user's explicit choice. Nothing here
                   promotes a hub model over the one they are already using. */}
-              {row && <ActivateControl model={row} onActivate={onActivate} />}
-              {row && !downloading && !loading && (
+              {row && <ActivateControl model={row} onActivate={onActivate} onUnload={onUnload} />}
+              {row && !downloading && !loading && !unloading && (
                 <TouchableOpacity
                   style={[styles.btn, styles.btnGhost]}
                   onPress={() => onRemove(row)}

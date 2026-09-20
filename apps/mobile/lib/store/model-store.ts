@@ -23,6 +23,7 @@ import {
   finalizeBundle,
   setModelIntegrity,
   setActiveModel,
+  clearActiveModel,
   removeModel,
 } from "../models/model-registry";
 import {
@@ -111,6 +112,7 @@ import {
   unloadModel,
   validateGguf,
   getModelInfo,
+  isLoaded,
   sessionMatches,
 } from "../llm/llm-engine";
 import { warmSessionCache } from "../orchestrator/session-warmer";
@@ -143,6 +145,17 @@ let inFlightActivation: { id: string; promise: Promise<void> } | null = null;
 /** Exposed for tests: the activation currently running, by model id. */
 export function activationInFlight(): string | null {
   return inFlightActivation?.id ?? null;
+}
+
+/**
+ * Tracks an in-flight unload operation to single-flight concurrent calls and
+ * prevent destructive operations (e.g. model delete) from racing it.
+ */
+let inFlightUnload: Promise<void> | null = null;
+
+/** Exposed for tests: whether an unload operation is currently in flight. */
+export function unloadInFlight(): boolean {
+  return inFlightUnload !== null;
 }
 
 // Pure: choose which file in a repo to download. Exact filename wins, then a
@@ -237,6 +250,8 @@ interface ModelState {
    * around it — recorded only so a second sighting is recognised as a second.
    */
   activating: string | null;
+  /** True while an explicit model unload is in progress. */
+  unloading: boolean;
   /**
    * The last activation failure, per model id.
    *
@@ -300,6 +315,7 @@ interface ModelState {
   verifyIntegrity: (id: string) => Promise<void>;
   activate: (id: string) => Promise<void>;
   reloadActive: () => Promise<void>;
+  unload: () => Promise<void>;
   remove: (id: string) => Promise<void>;
   cancel: (id: string) => Promise<void>;
   clearError: () => void;
@@ -996,6 +1012,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
   npuCanceling: {},
   npuPullability: null,
   activating: null,
+  unloading: false,
   activationErrors: {},
 
   /**
@@ -1967,6 +1984,22 @@ export const useModelStore = create<ModelState>((set, get) => ({
     // reloadActive()) would act on a model still ten seconds away.
     if (inFlightActivation?.id === id) return inFlightActivation.promise;
 
+    // If an unload is currently in flight, await it normally before activating.
+    // If that unload failed, refuse to activate on top of a potentially corrupt or
+    // half-released runtime session.
+    if (inFlightUnload) {
+      try {
+        await inFlightUnload;
+      } catch {
+        failActivation(
+          set,
+          id,
+          "Cannot activate model: previous model unload failed.",
+        );
+        return;
+      }
+    }
+
     // A DIFFERENT model while one is loading. Refused, not queued: the load in
     // flight owns the single runtime slot for the next ~14 s, and a queue would
     // only mean waiting 28 s for a model that was asked for once. Refusing says
@@ -2003,9 +2036,10 @@ export const useModelStore = create<ModelState>((set, get) => ({
     // session GenieX is still building, and the activate() below would join
     // that same pending load instead of starting the reload it was asked for.
     if (inFlightActivation) await inFlightActivation.promise.catch(() => {});
+    if (inFlightUnload) await inFlightUnload;
     const active = await getActiveModel();
     if (!active) return;
-    await unloadModel().catch(() => {});
+    await get().unload();
     await get().activate(active.id);
     // activate() reports load failures via store state, never by throwing —
     // surface them here so callers (Settings updatePerf) can actually revert
@@ -2015,7 +2049,53 @@ export const useModelStore = create<ModelState>((set, get) => ({
     }
   },
 
+  // Explicitly release the loaded model session without deleting model files
+  // or installation metadata.
+  unload: async () => {
+    // If an unload is already running, join it (idempotent, double-tap safe).
+    if (inFlightUnload) return inFlightUnload;
+
+    // Never unload from underneath a load that is actively building.
+    if (inFlightActivation) {
+      await inFlightActivation.promise.catch(() => {});
+    }
+
+    const promise = (async () => {
+      set({ unloading: true, error: null });
+      try {
+        await unloadModel();
+        await clearActiveModel();
+        useChatStore.getState().updateModelStatus();
+        await get().refresh();
+      } catch (err) {
+        // Unload failure-state semantics:
+        // Even if unloadModel() threw (or partially failed), we must prevent
+        // focus-based ensureModelLoaded() from auto-reloading onto an indeterminate
+        // backend state. So we attempt to clear active model in the registry and
+        // sync the chat-store's model status with getModelInfo().
+        await clearActiveModel().catch(() => {});
+        useChatStore.getState().updateModelStatus();
+        await get().refresh().catch(() => {});
+        const msg = err instanceof Error ? err.message : String(err);
+        set({ error: `Failed to unload model: ${msg}` });
+        throw err;
+      } finally {
+        inFlightUnload = null;
+        set({ unloading: false });
+      }
+    })();
+
+    inFlightUnload = promise;
+    return promise;
+  },
+
   remove: async (id: string) => {
+    // Await an in-flight unload normally, propagating failures. A failed unload
+    // must NOT proceed to delete files underneath a backend/native wrapper that
+    // may still be open or holding the files.
+    if (inFlightUnload) {
+      await inFlightUnload;
+    }
     // Deleting the bundle a QAIRT session is being created from is the one
     // overlap the engine lock cannot help with: the native load holds no
     // reference the model manager would refuse to remove, and the unload below
@@ -2029,10 +2109,14 @@ export const useModelStore = create<ModelState>((set, get) => ({
     const model = await getModelById(id);
     if (!model) return;
     const wasActive = model.isActive;
-    // Unload before deleting the file so llama isn't holding the mmap.
+    // Unload before deleting the file so llama/GenieX isn't holding the mmap/file handle.
     if (wasActive) {
-      await unloadModel().catch(() => {});
-      useChatStore.getState().updateModelStatus();
+      await get().unload();
+      if (isLoaded()) {
+        const msg = "Cannot delete model: backend is still loaded.";
+        set({ error: msg });
+        throw new Error(msg);
+      }
     }
     // Deleting a bundle means asking the runtime that owns it; the path in
     // file_path points INTO the GenieX cache, and unlinking one file out of a

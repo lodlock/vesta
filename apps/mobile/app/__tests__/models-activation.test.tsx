@@ -63,6 +63,7 @@ jest.mock("../../lib/models/model-registry", () => ({
   finalizeBundle: jest.fn(async () => {}),
   setModelIntegrity: jest.fn(async () => {}),
   setActiveModel: jest.fn(async () => {}),
+  clearActiveModel: jest.fn(async () => {}),
   removeModel: jest.fn(async () => {}),
 }));
 jest.mock("../../lib/native/npu", () => ({
@@ -332,5 +333,34 @@ describe("the Models screen while a model is loading", () => {
     // And the load that outlived the screen still recorded its result.
     const registry = jest.requireMock("../../lib/models/model-registry");
     expect(registry.setActiveModel).toHaveBeenCalledWith("a");
+  });
+
+  it("shows Unload alongside Active for an active model and unloads cleanly", async () => {
+    mockList.mockResolvedValue([{ ...A, isActive: true }, B]);
+    const registry = jest.requireMock("../../lib/models/model-registry");
+    const engine = jest.requireMock("../../lib/llm/llm-engine");
+    const tree = await renderScreen();
+
+    expect(screenTexts(tree)).toContain("● Active");
+    const unloadBtn = buttons(tree, "Unload")[0];
+    expect(unloadBtn).toBeDefined();
+
+    // Verify Delete button is present before unload
+    expect(buttons(tree, "Delete").length).toBeGreaterThan(0);
+
+    // Mock listInstalled to return inactive models after unload
+    mockList.mockResolvedValue([A, B]);
+
+    await act(async () => {
+      unloadBtn.props.onPress();
+    });
+
+    expect(engine.unloadModel).toHaveBeenCalled();
+    expect(registry.clearActiveModel).toHaveBeenCalled();
+
+    // After unload, A is no longer active and displays "Use this model"
+    expect(screenTexts(tree)).not.toContain("● Active");
+    expect(buttons(tree, "Unload")).toHaveLength(0);
+    expect(buttons(tree, "Use this model")).toHaveLength(2);
   });
 });

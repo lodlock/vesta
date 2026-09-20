@@ -317,6 +317,13 @@ export async function setActiveModel(id: string): Promise<void> {
   await setConfig("active_model_id", id);
 }
 
+export async function clearActiveModel(): Promise<void> {
+  const d = await getDatabase();
+  await d.withTransactionAsync(async () => {
+    await d.runAsync("UPDATE models SET is_active = 0 WHERE is_active = 1");
+  });
+}
+
 export async function removeModel(id: string): Promise<void> {
   const d = await getDatabase();
   await d.runAsync("DELETE FROM models WHERE id = ?", id);
