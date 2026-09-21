@@ -165,7 +165,30 @@ is never claimed for something CPU did.
 
 ## 4. Setup (what a developer must do)
 
-### Requirements at a glance
+### Build requirements and environment variables
+
+> [!IMPORTANT]
+> **`VESTA_ENABLE_NPU=1` must be set before `expo prebuild`, not before
+> Gradle.**
+>
+> Prebuild is what writes the native Android project. The config plugin reads
+> this variable *there*: with it set, the plugin adds the Maven dependency,
+> copies `native/android-npu/` into the project and edits three Gradle
+> properties. Without it, none of that is written — and **no later Gradle
+> command can add it**, because there is nothing in `android/` to build. A build
+> that omits the variable still succeeds; it simply has no Qualcomm native
+> bridge in it, reports the NPU unavailable, and runs every model on llama.cpp.
+>
+> Use `--clean` when switching between the two kinds of build, so a native
+> project generated under the other setting is discarded rather than reused.
+
+Both `1` and `true` are accepted; anything else (including `yes` and `0`) reads
+as off.
+
+| Variable | Read at | Effect |
+| --- | --- | --- |
+| `VESTA_ENABLE_NPU` | `expo prebuild` | Everything in the table below. Off by default. |
+| `VESTA_SCHEDULING_ONLY` | `expo prebuild` | Unrelated to the NPU: drops `READ_CONTACTS` from the manifest for a scheduling-focused permission set. Safe to combine with the above. |
 
 Qualcomm NPU support is **optional and off by default**. A default build
 contains no GenieX, no QAIRT and no Qualcomm dependency of any kind, reports the
@@ -174,6 +197,7 @@ NPU unavailable, and runs every model on llama.cpp.
 | | Default build | `VESTA_ENABLE_NPU=1` |
 | --- | --- | --- |
 | Qualcomm dependency | none | `com.qualcomm.qti:geniex-android:0.6.1`, from Maven Central |
+| Native bridge | absent | `native/android-npu/` copied into the project |
 | Android `minSdk` | 24 | **27** (Android 8.1) |
 | ABIs | `armeabi-v7a, arm64-v8a, x86, x86_64` | **`arm64-v8a` only** |
 | Hardware | anything | a compatible Qualcomm SoC with a Hexagon NPU |
@@ -185,9 +209,12 @@ an entry for. Other Snapdragon parts may work once a bundle exists for them —
 the compatibility guard refuses rather than guessing, so an unsupported chip
 gets a clear refusal instead of a multi-gigabyte download it cannot run.
 
+### The build commands
 
-The NPU backend is **off unless you build it in**, following the same
-opt-in shape as the scheduling-only profile and the release signing config:
+The NPU backend is **off unless you build it in**, following the same opt-in
+shape as the scheduling-only profile and the release signing config.
+
+macOS / Linux:
 
 ```bash
 # Default build — unchanged, no Qualcomm dependency, NPU reports unavailable
@@ -198,9 +225,37 @@ VESTA_ENABLE_NPU=1 npx expo prebuild --platform android --clean
 cd android && ./gradlew assembleRelease
 ```
 
+Windows PowerShell — the sequence currently in use, known to produce a working
+NPU-enabled release APK:
+
+```powershell
+cd apps/mobile
+$env:VESTA_ENABLE_NPU="1"
+$env:VESTA_SCHEDULING_ONLY="1"
+npx expo prebuild --platform android --clean
+cd android
+.\gradlew.bat assembleRelease
+```
+
+`$env:` assignments last for the current PowerShell session only, so a new
+terminal needs them again before the next prebuild.
+
+The APK lands in `android/app/build/outputs/apk/release/`. Installing it on a
+phone is **optional and device-specific** — `adb install -r <apk>` works for
+most, but the signing configuration decides whether it installs over what is
+already there (see [RELEASING.md](RELEASING.md)).
+
 With the flag set, the config plugin adds the Maven dependency, copies the
 native bridge, and changes exactly three gradle properties. Without it, none of
 that exists, so a default build cannot break on a Qualcomm SDK it never fetched.
+
+### Checking what you actually built
+
+Open **Settings → Diagnostics** on the device. The Qualcomm sections are gated
+on whether the runtime is in the build at all, so a default build says so
+plainly rather than looking like a device that failed a probe. If you expected
+NPU support and Diagnostics reports the runtime is not in this build, the
+variable was not set when `expo prebuild` ran — re-run it with `--clean`.
 
 ### What the flag changes
 
