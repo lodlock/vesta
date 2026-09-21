@@ -584,43 +584,45 @@ export default function SettingsScreen() {
           because they answer related questions — this one per message and
           permanently, that one about the runtime right now. */}
       <Text style={styles.sectionTitle}>Generation metadata</Text>
+      {/* Stacked, not the side-by-side `toggleRow` the other cards use. That
+          layout gives the explanation whatever is left beside the controls,
+          which is fine for "Maximum retries" and its one-line hint and was not
+          fine here: three chips left this four-line paragraph in a column a few
+          words wide on a narrow Android screen. Title, then the explanation at
+          full card width, then the controls under it. */}
       <View style={styles.card}>
-        <View style={styles.toggleRow}>
-          <View style={styles.toggleInfo}>
-            <Text style={styles.toggleTitle}>Show under replies</Text>
-            <Text style={styles.toggleHint}>
-              Which model and runtime produced each answer, and how fast.
-              Compact is one muted line you can tap to expand; Detailed opens
-              expanded. Recorded either way — turning this off hides it, and
-              turning it back on shows the whole history again.
-            </Text>
-          </View>
-          <View style={styles.choiceRow}>
-            {METADATA_VISIBILITY_CHOICES.map((choice) => (
-              <TouchableOpacity
-                key={choice}
+        <Text style={styles.toggleTitle}>Show under replies</Text>
+        <Text style={styles.toggleHint}>
+          Which model and runtime produced each answer, and how fast. Compact is
+          one muted line you can tap to expand; Detailed opens expanded.
+          Recorded either way — turning this off hides it, and turning it back
+          on shows the whole history again.
+        </Text>
+        <View style={[styles.choiceRow, styles.choiceRowStacked]}>
+          {METADATA_VISIBILITY_CHOICES.map((choice) => (
+            <TouchableOpacity
+              key={choice}
+              style={[
+                styles.choiceChip,
+                metadataVisibility === choice && styles.choiceChipOn,
+              ]}
+              onPress={() => {
+                setMetadataVisibility(choice).catch(() => {});
+              }}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityState={{ selected: metadataVisibility === choice }}
+            >
+              <Text
                 style={[
-                  styles.choiceChip,
-                  metadataVisibility === choice && styles.choiceChipOn,
+                  styles.choiceChipText,
+                  metadataVisibility === choice && styles.choiceChipTextOn,
                 ]}
-                onPress={() => {
-                  setMetadataVisibility(choice).catch(() => {});
-                }}
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                accessibilityState={{ selected: metadataVisibility === choice }}
               >
-                <Text
-                  style={[
-                    styles.choiceChipText,
-                    metadataVisibility === choice && styles.choiceChipTextOn,
-                  ]}
-                >
-                  {metadataVisibilityLabel(choice)}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
+                {metadataVisibilityLabel(choice)}
+              </Text>
+            </TouchableOpacity>
+          ))}
         </View>
       </View>
 
@@ -874,6 +876,13 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: spacing.sm,
     justifyContent: "flex-end",
+  },
+  // The same chips, under their explanation instead of beside it. Left-aligned
+  // because they now start a line of their own rather than being pushed to the
+  // far edge of a row, and they wrap rather than shrink on a narrow screen.
+  choiceRowStacked: {
+    justifyContent: "flex-start",
+    marginTop: spacing.md,
   },
   choiceChip: {
     paddingHorizontal: spacing.md,

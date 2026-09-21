@@ -61,6 +61,11 @@ jest.mock("../../lib/store/chat-store", () => ({
       modelLoaded: false,
       modelPath: null,
       setLanguage: jest.fn(),
+      // Not what this file is about, but the screen reads them: a selector
+      // returning undefined for a rendered control is a mock that happens to
+      // work rather than one that is right. See settings-metadata.test.tsx.
+      metadataVisibility: "compact",
+      setMetadataVisibility: jest.fn(async () => {}),
     }),
 }));
 

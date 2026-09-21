@@ -229,14 +229,43 @@ export function formatCount(tokens: number | undefined): string | null {
  * those were missing there would be no metadata record to render.
  */
 export function formatCompactMetadata(meta: GenerationMetadata): string {
-  const segments = [
-    meta.modelName,
+  const { modelName, metrics } = compactMetadataSegments(meta);
+  return [modelName, metrics].filter((s): s is string => !!s).join(" · ");
+}
+
+/**
+ * The compact line split where it has to be allowed to break.
+ *
+ * The model name is the only unbounded part — "Qwen3 4B Instruct 2507 (NPU)"
+ * is a real display name, and on a narrow phone it will push "13.9 tok/s" off
+ * the end of the row or wrap the whole thing into a ragged two-line header.
+ * The metrics are short and fixed in shape, and they are the part worth
+ * reading, so the split exists so the renderer can shrink and ellipsize the
+ * name while the numbers keep their space.
+ *
+ * Both halves are optional for the same reason every field is: a run that
+ * reported no measurements has no metrics string, and one whose backend did
+ * not name the model has no name. Nothing is substituted for either — in
+ * particular no abbreviation is invented, because the display name IS the
+ * model's short name already and a truncation we compute would be a second,
+ * wrong identity for the same model. Shortening is the renderer's job, done
+ * visually with an ellipsis, and the full name stays in the expanded rows.
+ */
+export function compactMetadataSegments(meta: GenerationMetadata): {
+  modelName: string | null;
+  metrics: string | null;
+} {
+  const metrics = [
     meta.computeLabel,
     formatDuration(meta.totalMs),
     formatCount(meta.generatedTokens),
     formatRate(meta.decodeTokensPerSecond),
-  ];
-  return segments.filter((s): s is string => !!s).join(" · ");
+  ].filter((s): s is string => !!s);
+
+  return {
+    modelName: meta.modelName || null,
+    metrics: metrics.length > 0 ? metrics.join(" · ") : null,
+  };
 }
 
 export interface MetadataRow {

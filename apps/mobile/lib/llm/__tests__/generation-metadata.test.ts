@@ -15,6 +15,7 @@
 import {
   GENERATION_METADATA_VERSION,
   DEFAULT_METADATA_VISIBILITY,
+  compactMetadataSegments,
   formatCompactMetadata,
   formatDuration,
   generationMetadataFromRun,
@@ -209,6 +210,42 @@ describe("the compact line", () => {
     expect(line).not.toContain("tok/s");
     // Three segments, not five with two of them zeroed.
     expect(line.split(" · ")).toHaveLength(3);
+  });
+
+  // The compact line is rendered as two Texts so the model name — the only
+  // unbounded part — can shrink and ellipsize while the numbers keep their
+  // space. The split lives here so both halves stay one definition.
+  it("splits into the shrinkable name and the metrics that must stay readable", () => {
+    const { modelName, metrics } = compactMetadataSegments(
+      generationMetadataFromRun(npuRun({ modelName: "Qwen3 4B Instruct 2507 (NPU)" })),
+    );
+
+    expect(modelName).toBe("Qwen3 4B Instruct 2507 (NPU)");
+    expect(metrics).toBe("Hexagon HTP / NPU · 3.8s · 18 tok · 13.9 tok/s");
+    // Nothing abbreviated: the display name IS the model's short name, and a
+    // truncation computed here would be a second, wrong identity for it.
+    expect(modelName).not.toContain("…");
+  });
+
+  it("returns null for a half it has nothing to say about", () => {
+    const noMetrics = compactMetadataSegments({
+      v: 1,
+      generatedAt: 1,
+      backend: "llama_cpp",
+      backendLabel: "llama.cpp",
+      computeLabel: "CPU",
+      modelName: "Qwen3 4B",
+    });
+    // computeLabel is always known, so "no metrics at all" needs it gone too.
+    expect(noMetrics.metrics).toBe("CPU");
+
+    const noName = compactMetadataSegments(
+      generationMetadataFromRun(cpuRun({ modelName: "" })),
+    );
+    expect(noName.modelName).toBeNull();
+    // The joined form then has no orphaned separator either.
+    expect(formatCompactMetadata(generationMetadataFromRun(cpuRun({ modelName: "" }))))
+      .not.toMatch(/^ ?·/);
   });
 
   it("shows sub-second turns in milliseconds", () => {
