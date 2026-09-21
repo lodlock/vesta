@@ -41,3 +41,54 @@ export function perfToLlmOptions(s: PerfSettings): Partial<LlmOptions> {
     kvCacheType: s.kvQuant ? "q8_0" : undefined,
   };
 }
+
+// --- Which backend a perf setting actually reaches. ------------------------
+//
+// One runtime lane reads these settings, and only one. `perfToLlmOptions`
+// produces `threads`, `useMlock` and `kvCacheType`, and in the engine those
+// three are consumed in exactly one place: the `initLlama(...)` call at the
+// bottom of `loadModel()` — the llama.rn lane. The `qualcomm_npu` and
+// `geniex_llama_cpp` branches above it `return` before ever reaching it: QAIRT
+// pins its compute unit in Kotlin, and GenieX's `load()` takes a
+// BackendModelRef and nothing else. Neither has a CPU thread count, an mlock
+// flag or a KV cache type to change.
+//
+// So reloading a QAIRT or GenieX session because the user moved "CPU threads"
+// costs a full model load and cannot change a single thing about the session
+// it rebuilds. The table is what stops that.
+export type PerfBackend = "llama_cpp" | "geniex_llama_cpp" | "qualcomm_npu";
+
+export type PerfKey = keyof PerfSettings;
+
+const AFFECTED_BACKENDS: Record<PerfKey, readonly PerfBackend[]> = {
+  threads: ["llama_cpp"],
+  useMlock: ["llama_cpp"],
+  kvQuant: ["llama_cpp"],
+};
+
+export const PERF_KEYS = Object.keys(AFFECTED_BACKENDS) as PerfKey[];
+
+/** Which settings differ between what is saved and what the user has drafted. */
+export function changedPerfKeys(
+  saved: PerfSettings,
+  draft: PerfSettings,
+): PerfKey[] {
+  return PERF_KEYS.filter((k) => saved[k] !== draft[k]);
+}
+
+/**
+ * Does this set of changes require rebuilding the session that is loaded NOW?
+ *
+ * `loaded` is the engine's answer (`loadedBackendId()`), not the registry's
+ * `is_active` row. The distinction is the whole point: null means no session
+ * exists, and a change made with no session is simply saved for the next load.
+ * Rebuilding nothing is not a reload — it is a first load, and nobody asked
+ * for one.
+ */
+export function perfReloadRequired(
+  changed: readonly PerfKey[],
+  loaded: PerfBackend | null,
+): boolean {
+  if (!loaded) return false;
+  return changed.some((k) => AFFECTED_BACKENDS[k].includes(loaded));
+}

@@ -23,9 +23,13 @@ import { useModelStore } from "../lib/store/model-store";
 import {
   getPerfSettings,
   setPerfSettings,
+  changedPerfKeys,
+  perfReloadRequired,
   DEFAULT_PERF,
   type PerfSettings,
+  type PerfBackend,
 } from "../lib/llm/perf-config";
+import { loadedBackendId } from "../lib/llm/llm-engine";
 import {
   getDownloadRetrySettings,
   setDownloadRetrySettings,
@@ -45,6 +49,26 @@ import type { Language } from "../lib/orchestrator/types";
 /** "Unlimited" reads better than the value that encodes it. */
 function retryLimitLabel(limit: RetryLimit): string {
   return limit === "unlimited" ? "Unlimited" : String(limit);
+}
+
+/**
+ * What Save is about to do, said before it does it.
+ *
+ * The three answers are genuinely different outcomes, and the one that used to
+ * be invisible is the middle one: these settings are llama.cpp's, so with a
+ * QAIRT or GenieX session loaded a change is saved and nothing reloads.
+ */
+function perfSaveHint(
+  dirty: boolean,
+  willReload: boolean,
+  loaded: PerfBackend | null,
+): string {
+  if (!dirty) return "Changes apply when you save them.";
+  if (willReload) return "Saving reloads the model once to apply these.";
+  if (!loaded) {
+    return "No model is loaded. Saving stores these for the next model you load — it will not load one now.";
+  }
+  return "These apply to models running on the CPU (llama.cpp). The model loaded now does not use them, so nothing will reload.";
 }
 
 function formatFileSize(bytes: number): string {
@@ -75,11 +99,22 @@ export default function SettingsScreen() {
   };
 
   const reloadActive = useModelStore((s) => s.reloadActive);
-  const [perf, setPerf] = useState<PerfSettings>(DEFAULT_PERF);
+  // Two copies on purpose. `savedPerf` is what the config table holds;
+  // `draftPerf` is what the controls show. They diverge until Save, so moving
+  // the thread count from 4 to 7 costs one write and at most one model load —
+  // the controls used to persist and reload on every single tap, which is three
+  // full reloads for one decision.
+  const [savedPerf, setSavedPerf] = useState<PerfSettings>(DEFAULT_PERF);
+  const [draftPerf, setDraftPerf] = useState<PerfSettings>(DEFAULT_PERF);
   const [perfBusy, setPerfBusy] = useState(false);
 
   useEffect(() => {
-    getPerfSettings().then(setPerf).catch(() => {});
+    getPerfSettings()
+      .then((s) => {
+        setSavedPerf(s);
+        setDraftPerf(s);
+      })
+      .catch(() => {});
   }, []);
 
   // Download recovery. No reload and no busy flag: the store re-reads this at
@@ -99,23 +134,78 @@ export default function SettingsScreen() {
     setDownloadRetrySettings(next).catch(() => {});
   };
 
-  // Persist a perf change, then reload the model so it takes effect.
-  const updatePerf = async (next: PerfSettings) => {
-    const prev = perf;
-    setPerf(next);
+  const perfChanged = changedPerfKeys(savedPerf, draftPerf);
+  const perfDirty = perfChanged.length > 0;
+  // The ENGINE's answer, not the registry's `is_active` row. "A model is
+  // selected" and "a session is loaded" are different facts, and confusing them
+  // is what used to make a CPU-threads tap load a model on a device the user
+  // had deliberately left empty.
+  const perfLoadedBackend = loadedBackendId();
+  const perfWillReload = perfReloadRequired(perfChanged, perfLoadedBackend);
+
+  // Unsaved edits are DISCARDED when this screen goes away — nothing is written
+  // and nothing is reloaded. Draft state lives in the component and dies with
+  // it, which is the honest behaviour for a form whose only commit is a button,
+  // so the dirty banner and Discard below exist to make sure that is never a
+  // surprise rather than to prevent it.
+  const discardPerf = () => setDraftPerf(savedPerf);
+
+  // Persist every changed setting in one write, then reload ONLY if the session
+  // that is loaded right now actually reads one of them.
+  const savePerf = async () => {
+    if (!perfDirty) return;
+    const next = draftPerf;
+    const prev = savedPerf;
+    const changed = perfChanged;
     setPerfBusy(true);
+
+    // PerfSettings is a single JSON value in `config`, so the whole set lands
+    // or none of it does — three changed keys can never be half-saved.
     try {
       await setPerfSettings(next);
-      await reloadActive();
     } catch (e) {
-      // Full revert on failure (e.g. a KV-quant combo the model rejects):
-      // un-persist the bad setting too — leaving it in config would make the
-      // next app launch auto-load fail and boot with no model — and reload
-      // with the previous settings so a model is loaded again right now.
-      setPerf(prev);
-      await setPerfSettings(prev).catch(() => {});
-      await reloadActive().catch(() => {});
-      Alert.alert("Performance", e instanceof Error ? e.message : String(e));
+      setPerfBusy(false);
+      Alert.alert(
+        "Performance",
+        `Could not save settings: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      return;
+    }
+    setSavedPerf(next);
+
+    try {
+      // Re-asked after the write rather than reused from render: the save is
+      // async, and the session can have gone away underneath it.
+      if (perfReloadRequired(changed, loadedBackendId())) {
+        await reloadActive();
+      }
+    } catch (e) {
+      // The settings STAY saved. They are what the user asked for, they are
+      // already on screen, and the selection still points at the model, so the
+      // next launch or the next visit to the chat loads it with them. Nothing
+      // is re-loaded here either: a reload that failed leaves the runtime
+      // empty, and quietly filling it again is the one thing a user who is
+      // looking at an error does not want.
+      //
+      // The case that argues the other way is a setting the backend refuses
+      // outright — a KV-quant combination it will not take — which would fail
+      // identically on every later load. So the way back is offered, not taken.
+      const msg = e instanceof Error ? e.message : String(e);
+      Alert.alert(
+        "Performance",
+        `Settings saved, but the model could not be reloaded: ${msg}`,
+        [
+          { text: "Keep", style: "cancel" },
+          {
+            text: "Revert settings",
+            onPress: () => {
+              setSavedPerf(prev);
+              setDraftPerf(prev);
+              setPerfSettings(prev).catch(() => {});
+            },
+          },
+        ],
+      );
     } finally {
       setPerfBusy(false);
     }
@@ -312,7 +402,8 @@ export default function SettingsScreen() {
         </TouchableOpacity>
       </View>
 
-      {/* Performance section */}
+      {/* Performance section. The controls edit a DRAFT; nothing is written
+          and nothing is reloaded until Save. */}
       <Text style={styles.sectionTitle}>Performance</Text>
       <View style={styles.card}>
         <View style={styles.toggleRow}>
@@ -325,20 +416,26 @@ export default function SettingsScreen() {
           <View style={styles.stepperRow}>
             <TouchableOpacity
               style={styles.stepperBtn}
-              disabled={perfBusy || perf.threads <= 1}
+              disabled={perfBusy || draftPerf.threads <= 1}
               onPress={() =>
-                updatePerf({ ...perf, threads: Math.max(1, perf.threads - 1) })
+                setDraftPerf((p) => ({
+                  ...p,
+                  threads: Math.max(1, p.threads - 1),
+                }))
               }
               activeOpacity={0.7}
             >
               <Text style={styles.stepperText}>−</Text>
             </TouchableOpacity>
-            <Text style={styles.stepperValue}>{perf.threads}</Text>
+            <Text style={styles.stepperValue}>{draftPerf.threads}</Text>
             <TouchableOpacity
               style={styles.stepperBtn}
-              disabled={perfBusy || perf.threads >= 8}
+              disabled={perfBusy || draftPerf.threads >= 8}
               onPress={() =>
-                updatePerf({ ...perf, threads: Math.min(8, perf.threads + 1) })
+                setDraftPerf((p) => ({
+                  ...p,
+                  threads: Math.min(8, p.threads + 1),
+                }))
               }
               activeOpacity={0.7}
             >
@@ -356,8 +453,8 @@ export default function SettingsScreen() {
             </Text>
           </View>
           <Switch
-            value={perf.kvQuant}
-            onValueChange={(v) => updatePerf({ ...perf, kvQuant: v })}
+            value={draftPerf.kvQuant}
+            onValueChange={(v) => setDraftPerf((p) => ({ ...p, kvQuant: v }))}
             disabled={perfBusy}
             trackColor={{ false: colors.disabled, true: colors.accent }}
           />
@@ -371,15 +468,40 @@ export default function SettingsScreen() {
             </Text>
           </View>
           <Switch
-            value={perf.useMlock}
-            onValueChange={(v) => updatePerf({ ...perf, useMlock: v })}
+            value={draftPerf.useMlock}
+            onValueChange={(v) => setDraftPerf((p) => ({ ...p, useMlock: v }))}
             disabled={perfBusy}
             trackColor={{ false: colors.disabled, true: colors.accent }}
           />
         </View>
 
-        {perfBusy && (
-          <Text style={styles.toggleHint}>Reloading model to apply…</Text>
+        <Text style={styles.toggleHint}>
+          {perfBusy
+            ? perfWillReload
+              ? "Reloading model to apply…"
+              : "Saving…"
+            : perfSaveHint(perfDirty, perfWillReload, perfLoadedBackend)}
+        </Text>
+
+        {perfDirty && (
+          <View style={[styles.btnRow, styles.perfBtnRow]}>
+            <TouchableOpacity
+              style={[styles.btn, styles.btnPrimary]}
+              disabled={perfBusy}
+              onPress={savePerf}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.btnPrimaryText}>Save changes</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.btn, styles.btnMuted]}
+              disabled={perfBusy}
+              onPress={discardPerf}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.btnMutedText}>Discard</Text>
+            </TouchableOpacity>
+          </View>
         )}
       </View>
 
@@ -793,6 +915,18 @@ const styles = StyleSheet.create({
   },
   btnPrimaryText: {
     color: "#fff",
+    ...typography.button,
+  },
+  perfBtnRow: {
+    marginTop: spacing.md,
+  },
+  btnMuted: {
+    backgroundColor: "transparent",
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  btnMutedText: {
+    color: colors.textSecondary,
     ...typography.button,
   },
   btnOutline: {

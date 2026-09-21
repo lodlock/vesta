@@ -818,5 +818,27 @@ describe("Model Unload Operation", () => {
 
       expect(mockLoad).not.toHaveBeenCalled();
     });
+
+    // The perf-settings bug, at its source. `is_active` says which model is
+    // SELECTED; it does not say a session exists. The two come apart routinely
+    // — an assistant-only launch boots with loadModel:false and the chat screen
+    // that would call ensureModelLoaded() never mounts, and a boot whose
+    // auto-load failed keeps the selection on purpose rather than making the
+    // user re-download a multi-GB model. Reading only the registry here made
+    // the release a no-op and the re-activation a FIRST LOAD, which is how
+    // nudging CPU threads on a device with nothing loaded built a QAIRT session
+    // for the selected Gemma bundle.
+    it("does not LOAD when nothing is loaded but a model is still selected", async () => {
+      mockEngine.path = null;
+      expect(await mockGetActive()).not.toBeNull();
+
+      await useModelStore.getState().reloadActive();
+
+      expect(mockLoad).not.toHaveBeenCalled();
+      expect(mockUnload).not.toHaveBeenCalled();
+      expect(isLoaded()).toBe(false);
+      // And the selection is untouched: this was a no-op, not a deselection.
+      expect(installedList.find((m) => m.id === "m1")?.isActive).toBe(true);
+    });
   });
 });

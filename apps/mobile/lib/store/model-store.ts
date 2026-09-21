@@ -2092,7 +2092,8 @@ export const useModelStore = create<ModelState>((set, get) => ({
   },
 
   // Reload the active model so changed perf settings (threads/mlock/KV quant)
-  // take effect — a no-op if nothing is active.
+  // take effect — a no-op if nothing is active, and a no-op if nothing is
+  // LOADED.
   reloadActive: async () => {
     // Never unload from underneath a load that is already running. Without
     // this, a perf change landing during an activation would release the
@@ -2106,6 +2107,20 @@ export const useModelStore = create<ModelState>((set, get) => ({
         `Cannot reload model: the model runtime is in an unknown state (${fault}).`,
       );
     }
+    // A reload reloads. It does not LOAD.
+    //
+    // This used to ask only `getActiveModel()`, which answers "which model is
+    // SELECTED" — not "is a session loaded". A row can be selected with an
+    // empty runtime for perfectly ordinary reasons: an assistant-only launch
+    // boots with loadModel:false and the chat screen that would call
+    // ensureModelLoaded() never mounts, and a boot whose auto-load failed keeps
+    // the selection on purpose rather than making the user re-download a
+    // multi-GB model. Reaching here in that state made releaseNativeSession() a
+    // no-op and turned the re-activation below into a first load — which is how
+    // nudging CPU threads on a device with nothing loaded built a QAIRT session
+    // for the selected Gemma bundle. Asked of the engine, before the registry,
+    // because the engine is the one that knows.
+    if (!isLoaded()) return;
     const active = await getActiveModel();
     if (!active) return;
     // Deliberately NOT get().unload(): a reload is not a deselection. unload()
