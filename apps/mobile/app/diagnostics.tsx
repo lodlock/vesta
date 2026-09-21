@@ -17,9 +17,7 @@ import {
   getModelInfo,
   getContextSize,
   getKvCacheType,
-  getLastCompletion,
   loadedBackendId,
-  type LastCompletionStats,
 } from "../lib/llm/llm-engine";
 import {
   getSessionCacheInfo,
@@ -101,7 +99,6 @@ interface Diag {
   declaredBackend: ModelBackendId | null;
   contextSize: number;
   kvType: string;
-  last: LastCompletionStats | null;
   dbBytes: number;
   cache: SessionCacheInfo;
   /** The assistant turn. Never a background pass — see run-record's RunPurpose. */
@@ -154,7 +151,6 @@ async function gather(): Promise<Diag> {
     declaredBackend: active?.backend ?? null,
     contextSize: getContextSize(),
     kvType: getKvCacheType(),
-    last: getLastCompletion(),
     dbBytes,
     cache,
     run: getLastRun("foreground"),
@@ -242,6 +238,21 @@ function Row({ label, value }: { label: string; value: string }) {
  * error; the full report prints every key the backend reported, because the
  * useful one is regularly the one nobody thought to select.
  */
+/**
+ * How long before the screen was read this record was filed.
+ *
+ * Seconds matter here and dates do not: the question is whether a card is
+ * describing the turn just taken or one from before a model swap, and "4s ago"
+ * answers it at a glance where a wall-clock time would need arithmetic.
+ */
+function describeAgo(at: number, now: Date): string {
+  const seconds = Math.max(0, Math.round((now.getTime() - at) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  return `${Math.round(minutes / 60)}h ago`;
+}
+
 function formatDeviceState(
   diag: Diag | null,
   at: Date,
@@ -262,14 +273,25 @@ function formatDeviceState(
   );
   lines.push(`context: ${diag.contextSize} tokens, KV ${diag.kvType}`);
 
+  // The GLOBAL newest foreground turn, whichever lane produced it — named as
+  // such, and stamped, so a reader of a pasted report can tell whether it
+  // predates the model the "loaded:" line above describes.
   const run = diag.run;
   lines.push(
     run
-      ? `last run: ${run.backendLabel} · ${run.computeLabel} · ${run.modelName || "<none>"} · ${run.artifactLabel}`
-      : "last run: none this session",
+      ? `last foreground turn: ${run.backendLabel} · ${run.computeLabel} · ${run.modelName || "<none>"} · ${run.artifactLabel} · ${describeAgo(run.at, at)}`
+      : "last foreground turn: none this session",
   );
-  if (run?.soc) lines.push(`last run SoC: ${run.soc}`);
-  if (run?.runtimeVersion) lines.push(`last run runtime: ${run.runtimeVersion}`);
+  if (run?.soc) lines.push(`last foreground turn SoC: ${run.soc}`);
+  if (run?.runtimeVersion) {
+    lines.push(`last foreground turn runtime: ${run.runtimeVersion}`);
+  }
+  const extraction = diag.extractionRun;
+  lines.push(
+    extraction
+      ? `last background extraction: ${extraction.backendLabel} · ${extraction.modelName || "<none>"} · ${describeAgo(extraction.at, at)}`
+      : "last background extraction: none this session",
+  );
 
   for (const backend of diag.backends) {
     const state = backend.loaded ? "loaded" : backend.available ? "available" : "unavailable";
@@ -645,7 +667,6 @@ export default function DiagnosticsScreen() {
   }, [reports]);
 
   const fileName = diag?.modelPath?.split("/").pop() ?? "—";
-  const last = diag?.last;
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -699,10 +720,15 @@ export default function DiagnosticsScreen() {
 
       {diag && (
         <>
-        {/* Which backend produced the last ANSWER — the foreground turn, and
-            only ever that. Written by the backend that actually ran it, so
-            "Hexagon NPU" cannot appear over CPU work. */}
-        <Text style={styles.sectionTitle}>Last turn (foreground)</Text>
+        {/* The GLOBAL newest foreground generation, whichever runtime produced
+            it. Written at the point of execution by the lane that ran it — the
+            QAIRT and GenieX backends file their own, llm-engine files llama.rn's
+            — so "Hexagon NPU" cannot appear over CPU work, and a CPU turn after
+            an NPU one replaces it rather than sitting silently underneath it.
+            The second half of that was the bug: the llama.rn path updated only
+            engine-local stats and never this record, so switching from a QAIRT
+            model to a CPU model left the NPU turn here indefinitely. */}
+        <Text style={styles.sectionTitle}>Last foreground turn</Text>
         <View style={styles.card}>
           {diag.run ? (
             <>
@@ -710,6 +736,11 @@ export default function DiagnosticsScreen() {
               <Row label="Compute" value={diag.run.computeLabel} />
               <Row label="Model" value={diag.run.modelName || "—"} />
               <Row label="Artifact" value={diag.run.artifactLabel} />
+              {/* Which turn this card is describing. With one slot shared by
+                  every backend, the question a reader has after switching
+                  models is "is this the turn I just did?" — and a time is the
+                  only answer that does not require trusting the plumbing. */}
+              <Row label="Recorded" value={describeAgo(diag.run.at, capturedAt)} />
               {diag.run.soc && <Row label="SoC" value={diag.run.soc} />}
               {diag.run.runtimeVersion && (
                 <Row label="Runtime" value={diag.run.runtimeVersion} />
@@ -723,6 +754,18 @@ export default function DiagnosticsScreen() {
                 }
               />
               <Row label="Prompt tokens" value={reportedOr(diag.run.promptTokens)} />
+              {/* Only llama.cpp reports these two; the GenieX lanes have no
+                  prompt-eval wall time in this shape and no KV prefix cache to
+                  describe, so the rows are absent there rather than zero. */}
+              {diag.run.prefillMs !== undefined && (
+                <Row label="Prefill time" value={reportedOr(diag.run.prefillMs, "ms")} />
+              )}
+              {diag.run.cachedPromptTokens !== undefined && (
+                <Row
+                  label="KV cache reuse"
+                  value={`${diag.run.cachedPromptTokens} of ${reportedOr(diag.run.promptTokens)} tokens`}
+                />
+              )}
               <Row label="TTFT" value={reportedOr(diag.run.ttftMs, "ms")} />
               <Row
                 label="Prefill"
@@ -751,6 +794,13 @@ export default function DiagnosticsScreen() {
               {diag.run.stopReason && (
                 <Row label="Stop reason" value={diag.run.stopReason} />
               )}
+              {diag.run.cachedPromptTokens !== undefined && (
+                <Text style={styles.hint}>
+                  Fewer prompt tokens than the conversation is long means the KV
+                  cache was reused (a warm append). A large count is a cold
+                  re-prefill.
+                </Text>
+              )}
             </>
           ) : (
             <Text style={styles.hint}>
@@ -771,6 +821,11 @@ export default function DiagnosticsScreen() {
             <View style={styles.card}>
               <Row label="Backend" value={diag.extractionRun.backendLabel} />
               <Row label="Compute" value={diag.extractionRun.computeLabel} />
+              <Row label="Model" value={diag.extractionRun.modelName || "—"} />
+              <Row
+                label="Recorded"
+                value={describeAgo(diag.extractionRun.at, capturedAt)}
+              />
               <Row
                 label="Prompt tokens"
                 value={reportedOr(diag.extractionRun.promptTokens)}
@@ -1221,7 +1276,12 @@ export default function DiagnosticsScreen() {
         </>
       )}
 
-      <Text style={styles.sectionTitle}>Model</Text>
+      {/* NOW, not last: what is resident at the moment this screen was read.
+          It can legitimately disagree with the cards above — the last
+          foreground turn may have run on a model since swapped out, or on none
+          if the user unloaded — and the two headings are what keep that
+          difference visible instead of confusing. */}
+      <Text style={styles.sectionTitle}>Current model &amp; runtime</Text>
       <View style={styles.card}>
         <Row
           label="Status"
@@ -1237,26 +1297,13 @@ export default function DiagnosticsScreen() {
         <Row label="KV cache" value={diag?.kvType ?? "—"} />
       </View>
 
-      <Text style={styles.sectionTitle}>Last turn</Text>
-      <View style={styles.card}>
-        {last ? (
-          <>
-            <Row label="Prefill" value={`${Math.round(last.promptMs)} ms`} />
-            <Row label="Prompt tokens" value={`${last.promptTokens}`} />
-            <Row label="Generated" value={`${last.predictedTokens} tokens`} />
-            <Row
-              label="Decode speed"
-              value={`${last.predictedPerSecond.toFixed(1)} tok/s`}
-            />
-            <Text style={styles.hint}>
-              Fewer prompt tokens means the KV cache was reused (a warm append).
-              A large count is a cold re-prefill.
-            </Text>
-          </>
-        ) : (
-          <Text style={styles.hint}>No completion yet this session.</Text>
-        )}
-      </View>
+      {/* There used to be a second "Last turn" card here, reading llm-engine's
+          `lastCompletion`. It was removed rather than relabelled: that slot is
+          one deep, written by every generation of every purpose, so the numbers
+          under it were as often the background extraction's as the answer's —
+          the very confusion RunPurpose exists to prevent. Its two measurements
+          nobody else had, prefill wall time and KV reuse, are now fields on the
+          canonical record and appear in the foreground card above. */}
 
       {/* Where a model-backed assistant turn's wait went. "It reloads every
           time" has three possible meanings and they need different fixes —

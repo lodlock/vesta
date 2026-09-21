@@ -15,6 +15,7 @@ import { genieXLlamaCppBackend } from "./backends/geniex-llamacpp-instance";
 import { routeModel } from "./backends/routing";
 import type { BackendModelRef, ModelBackend } from "./backends/types";
 import type { ModelBackendId } from "../models/types";
+import { recordRun } from "./run-record";
 
 export interface CompletionMessage {
   role: "system" | "user" | "assistant";
@@ -94,6 +95,18 @@ let npuModel: import("./backends/types").BackendModelRef | null = null;
 // wrapper and its lifecycle, but not their claims. `isNpuSession()` means
 // QAIRT, and a GGUF running across HTP and CPU must not turn it true.
 let genieXLlamaModel: import("./backends/types").BackendModelRef | null = null;
+// The llama.rn session's own identity and load cost.
+//
+// The other two lanes keep this inside their backend objects, which is where
+// `recordRun` reads it from. llama.rn has no backend object in the generation
+// path — `generate()` drives `context.completion` here, inline — so the same
+// three facts (which model, what it cost to load, how many turns since) live
+// beside the context they describe. Without them a CPU turn could be recorded
+// only as "something on the CPU", which is how it came to not be recorded at
+// all.
+let llamaCppModel: import("./backends/types").BackendModelRef | null = null;
+let llamaCppLoadMs: number | null = null;
+let llamaCppTurnsSinceLoad = 0;
 let currentContextSize: number = DEFAULT_OPTIONS.contextSize;
 // Set by stopGeneration(), read+cleared by the active generate(). Distinguishes a
 // user-initiated Stop from a natural finish (the native layer exposes no such flag).
@@ -374,6 +387,7 @@ export function loadModel(
 
     const opts = { ...DEFAULT_OPTIONS, ...options };
     currentContextSize = opts.contextSize;
+    const loadStartedAt = Date.now();
     context = await initLlama(
       {
         model: modelPath,
@@ -399,6 +413,14 @@ export function loadModel(
       onProgress,
     );
     currentModelPath = modelPath;
+    // What this session is, for the run record every generation on it files.
+    // `backendModel` is absent only for callers that have a path and nothing
+    // else (the legacy migration, the dev prefill benchmark), so the filename
+    // is the fallback — a name taken from the file is still a fact about the
+    // file, unlike a display name guessed from it.
+    llamaCppModel = backendModel ?? null;
+    llamaCppLoadMs = Date.now() - loadStartedAt;
+    llamaCppTurnsSinceLoad = 0;
     currentKvCacheType = options?.kvCacheType ?? "f16";
     kvStateDirty = false;
   });
@@ -456,7 +478,26 @@ async function releaseAll(): Promise<void> {
   // next load match against a fingerprint whose session is gone.
   npuFingerprint = null;
   genieXLlamaFingerprint = null;
+  llamaCppModel = null;
+  llamaCppLoadMs = null;
+  llamaCppTurnsSinceLoad = 0;
   currentModelPath = null;
+}
+
+/**
+ * Why llama.cpp stopped, in its own terms — or nothing.
+ *
+ * The three flags are mutually exclusive in practice and each is a fact the
+ * runtime reported. When none is set the generation ended for a reason it did
+ * not name, and the record says nothing rather than guessing "eos".
+ */
+function llamaCppStopReason(
+  result: NativeCompletionResult,
+): string | undefined {
+  if (result.stopped_limit > 0) return "max_tokens";
+  if (result.stopped_word) return `stop_word (${result.stopping_word})`;
+  if (result.stopped_eos) return "eos";
+  return undefined;
 }
 
 export function generate(
@@ -526,6 +567,7 @@ export function generate(
 
     if (!context) throw new Error("No model loaded");
 
+    const generateStartedAt = Date.now();
     const opts = { ...DEFAULT_GENERATE, ...options };
     kvStateDirty = true;
 
@@ -567,6 +609,50 @@ export function generate(
       predictedTokens: result.tokens_predicted,
       predictedPerSecond: result.timings.predicted_per_second,
     };
+
+    // The canonical record, filed here for the same reason the other two lanes
+    // file theirs inside their backends: this is the point of execution, and
+    // the only place that can honestly say the CPU produced these tokens.
+    //
+    // It was missing, and that was the bug. `lastCompletion` above is engine
+    // state — one slot, no purpose, no backend — so a CPU turn updated it and
+    // nothing else, while `getLastRun("foreground")` still held whichever
+    // QAIRT or GenieX turn had run before the user switched models. The
+    // diagnostics screen then showed a stale Gemma/QAIRT turn under "last
+    // foreground turn" above live Qwen/CPU numbers further down. Every lane
+    // now writes the same record, so the newest foreground generation wins on
+    // chronology alone.
+    const coldLoad = llamaCppTurnsSinceLoad === 0;
+    llamaCppTurnsSinceLoad++;
+    recordRun({
+      purpose: options.purpose,
+      backend: "llama_cpp",
+      backendLabel: "llama.cpp",
+      computeLabel: "CPU",
+      modelName:
+        llamaCppModel?.displayName ??
+        currentModelPath?.split("/").pop() ??
+        "",
+      artifactLabel: llamaCppModel?.quant
+        ? `GGUF ${llamaCppModel.quant}`
+        : "GGUF",
+      // The load cost belongs to the FIRST turn after a load; a warm turn
+      // reused the session and must not re-report it.
+      coldLoadMs: coldLoad ? (llamaCppLoadMs ?? undefined) : undefined,
+      reusedSession: !coldLoad,
+      promptTokens: result.tokens_evaluated,
+      prefillMs: result.timings.prompt_ms,
+      cachedPromptTokens: result.timings.cache_n ?? undefined,
+      // llama.cpp measures prefill speed itself; TTFT as such it does not
+      // report, so that stays absent rather than being approximated from the
+      // prompt time.
+      prefillTokensPerSecond: result.timings.prompt_per_second,
+      generatedTokens: result.tokens_predicted,
+      generatedChars: text.length,
+      decodeTokensPerSecond: result.timings.predicted_per_second,
+      totalMs: Date.now() - generateStartedAt,
+      stopReason: llamaCppStopReason(result),
+    });
 
     return {
       text,

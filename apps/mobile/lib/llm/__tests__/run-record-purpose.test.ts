@@ -16,10 +16,13 @@ import {
   getLastRun,
   clearLastRun,
   type RunPurpose,
-  type RunRecord,
+  type RunRecordInput,
 } from "../run-record";
 
-function run(purpose: RunPurpose, over: Partial<RunRecord> = {}): RunRecord {
+function run(
+  purpose: RunPurpose,
+  over: Partial<RunRecordInput> = {},
+): RunRecordInput {
   return {
     purpose,
     backend: "geniex_llama_cpp",
@@ -47,16 +50,16 @@ describe("a background run cannot evict the turn", () => {
     recordRun(turn);
     recordRun(extraction);
 
-    expect(getLastRun("foreground")).toBe(turn);
-    expect(getLastRun("extraction")).toBe(extraction);
+    expect(getLastRun("foreground")).toMatchObject(turn);
+    expect(getLastRun("extraction")).toMatchObject(extraction);
     // The default is what the diagnostics screen reads.
-    expect(getLastRun()).toBe(turn);
+    expect(getLastRun()).toMatchObject(turn);
   });
 
   it("keeps the extraction record rather than discarding it", () => {
     const extraction = run("extraction", { generatedTokens: 2 });
     recordRun(extraction);
-    expect(getLastRun("extraction")).toBe(extraction);
+    expect(getLastRun("extraction")).toMatchObject(extraction);
     // ...and it still does not stand in for a turn that never happened.
     expect(getLastRun("foreground")).toBeNull();
   });
@@ -66,8 +69,8 @@ describe("a background run cannot evict the turn", () => {
     const bench = run("benchmark", { generatedTokens: 8 });
     recordRun(turn);
     recordRun(bench);
-    expect(getLastRun("foreground")).toBe(turn);
-    expect(getLastRun("benchmark")).toBe(bench);
+    expect(getLastRun("foreground")).toMatchObject(turn);
+    expect(getLastRun("benchmark")).toMatchObject(bench);
   });
 
   it("still lets a newer run of the SAME purpose replace the older one", () => {
@@ -75,7 +78,7 @@ describe("a background run cannot evict the turn", () => {
     const second = run("foreground", { generatedTokens: 20 });
     recordRun(first);
     recordRun(second);
-    expect(getLastRun("foreground")).toBe(second);
+    expect(getLastRun("foreground")).toMatchObject(second);
   });
 
   it("forgets every purpose on clear, not just the default one", () => {

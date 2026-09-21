@@ -44,6 +44,14 @@ export interface RunRecord {
    * is — the compiler asks the question the architecture needs answered.
    */
   purpose: RunPurpose;
+  /**
+   * When this run was filed, in epoch milliseconds.
+   *
+   * What makes "most recent" a fact a reader can check rather than an ordering
+   * they have to trust. Stamped by `recordRun` unless the caller supplies one,
+   * so no backend can forget it and no backend can flatter itself with one.
+   */
+  at: number;
   backend: RunBackendId;
   /** How the backend describes itself: "llama.cpp", "Qualcomm GenieX / QAIRT". */
   backendLabel: string;
@@ -61,6 +69,24 @@ export interface RunRecord {
   coldLoadMs?: number;
   reusedSession?: boolean;
   promptTokens?: number;
+  /**
+   * Wall time the runtime spent on prefill, when it reports one.
+   *
+   * llama.cpp does (`timings.prompt_ms`); GenieX and QAIRT report TTFT and a
+   * prefill RATE in this shape but no prompt-eval wall time, so this stays
+   * undefined there rather than being multiplied back out of the two.
+   */
+  prefillMs?: number;
+  /**
+   * Prompt tokens the runtime reused from the KV cache instead of re-prefilling.
+   *
+   * With `promptTokens` this is the JS-visible proxy for cache reuse: a warm
+   * append evaluates only what is new, a cold turn re-prefills everything.
+   * Undefined where there is no KV prefix cache to describe — the GenieX lanes
+   * expose none — because a zero there would read as "reused nothing", which is
+   * a different and false claim.
+   */
+  cachedPromptTokens?: number;
   ttftMs?: number;
   prefillTokensPerSecond?: number;
   /**
@@ -87,14 +113,33 @@ export interface RunRecord {
   stopReason?: string;
 }
 
-// One slot PER PURPOSE. A background run and a foreground turn are different
-// facts about the device and neither is a newer version of the other, so they
-// do not share storage and cannot evict each other.
+// One slot PER PURPOSE, and exactly one for all backends together. A
+// background run and a foreground turn are different facts about the device
+// and neither is a newer version of the other, so they do not share storage
+// and cannot evict each other — but two foreground turns on two different
+// runtimes ARE the same fact at two times, so they share one slot and the
+// later one wins.
+//
+// Chronology decides, never the backend: there is no per-backend slot to fall
+// back to and no runtime whose record outranks another's. That is not a policy
+// this module enforces by comparing timestamps — generation is serialized by
+// `llm-engine`'s single operation lock, so "most recently written" and "most
+// recent" are the same order — but it is why `at` is recorded, so a reader can
+// see which turn a card is describing instead of inferring it.
 const lastRunByPurpose = new Map<RunPurpose, RunRecord>();
 
-/** Called by a backend once it has actually produced a generation. */
-export function recordRun(run: RunRecord): void {
-  lastRunByPurpose.set(run.purpose, run);
+/**
+ * Called once a generation has actually happened, by whoever ran it.
+ *
+ * `at` is stamped here when the caller does not supply one, which is the usual
+ * case: `recordRun` is called on the line after the generation returns, so
+ * "now" is the truth, and a required field every backend had to remember would
+ * be a field some backend eventually got wrong.
+ */
+export type RunRecordInput = Omit<RunRecord, "at"> & { at?: number };
+
+export function recordRun(run: RunRecordInput): void {
+  lastRunByPurpose.set(run.purpose, { ...run, at: run.at ?? Date.now() });
 }
 
 /**
