@@ -3,7 +3,12 @@
 // Runs asynchronously after each assistant response (fire-and-forget).
 
 import { v4 as uuid } from "uuid";
-import { generate, isLoaded, stopGeneration } from "../llm/llm-engine";
+import {
+  generate,
+  isLoaded,
+  resetConversationSession,
+  stopGeneration,
+} from "../llm/llm-engine";
 import type { CompletionMessage } from "../llm/llm-engine";
 import {
   saveMemory,
@@ -12,12 +17,15 @@ import {
   findMemoryByContent,
   bumpMemoryAccess,
   decayMemories as dbDecayMemories,
+  deleteMemory as dbDeleteMemory,
+  listMemoriesWithSource,
+  updateMemoryContent,
   enqueuePendingExtraction,
   getPendingExtractions,
   clearPendingExtractions,
   bumpPendingExtractionAttempts,
 } from "../storage/database";
-import type { Memory } from "../storage/database";
+import type { Memory, MemoryWithSource } from "../storage/database";
 import { stripThinkTags } from "./response-parser";
 import type { Language } from "./types";
 
@@ -490,6 +498,117 @@ export async function getMemoriesForPrompt(
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
     .map((m) => `- (${m.category}) ${m.content}`);
   return lines.join("\n");
+}
+
+// ── User-editable memory ────────────────────────────────────────────────
+//
+// Extraction is a guess made by a small model at the end of a turn, and device
+// testing found the shape of guess it gets wrong: a user said "badgers... I
+// mean beavers", and "badgers" was preserved as a topic interest while the
+// correction that followed it seconds later was not. A wrong memory is not a
+// wrong row in a table — it is injected into the system prompt of every later
+// turn, so it keeps being wrong out loud. These three functions are how the
+// user takes it back.
+
+/**
+ * The same ceiling extraction enforces on a memory it writes.
+ *
+ * Shared on purpose: a bound the user may not cross by typing but the model
+ * may cross by generating would be the wrong way round.
+ */
+export const MEMORY_CONTENT_MAX = 500;
+
+/** A memory may not be emptied. Deleting one is a separate, deliberate act. */
+export class EmptyMemoryError extends Error {
+  constructor() {
+    super("A memory cannot be empty.");
+    this.name = "EmptyMemoryError";
+  }
+}
+
+/** Longer than extraction would ever have written. */
+export class MemoryTooLongError extends Error {
+  constructor() {
+    super(`A memory must be shorter than ${MEMORY_CONTENT_MAX} characters.`);
+    this.name = "MemoryTooLongError";
+  }
+}
+
+/** Every stored memory with its provenance, newest first, for the UI. */
+export async function listMemories(): Promise<MemoryWithSource[]> {
+  return listMemoriesWithSource();
+}
+
+/**
+ * Stop injecting what the database no longer says.
+ *
+ * There is no TypeScript-side memory cache to clear: `getMemoriesForPrompt`
+ * reads the database on every turn, so the next prompt is built from the
+ * edited rows with no help from anyone. The stale copy lives one layer down,
+ * and only on one backend.
+ *
+ * llama.cpp is self-correcting. The whole message array is re-sent each turn
+ * and llama.rn reuses the longest common token prefix, so a changed memory
+ * simply moves the divergence point back into the system prompt and the rest
+ * re-prefills. The on-disk prefix session cache is keyed by a hash OF the
+ * stable prefix text (see llm/session-cache), so an edited memory misses it by
+ * construction and a later clean turn re-saves.
+ *
+ * QAIRT is not. That backend keeps a real KV cache owned by one conversation,
+ * and its incremental chat template renders only the TAIL of the message array
+ * for a continuation — the system prompt is whatever was prefilled when the
+ * conversation started. Edit a memory mid-conversation and the old wording
+ * stays in the KV, unreachable and still being attended to, until something
+ * resets the session. Nothing would have: the boundary only runs on switching
+ * or starting a chat, and the user who just came back from fixing a memory is
+ * in the same conversation they left.
+ *
+ * So the reset is the invalidation. It takes the engine lock, so it cannot
+ * land between a live generation's prefill and its decode; it waits, and the
+ * turn after it re-prefills the corrected prompt. On llama.cpp it is a no-op.
+ *
+ * Never throws: the write has already happened and is the part that had to
+ * succeed. A failed reset costs a stale prompt until the next boundary, which
+ * is worth reporting and not worth failing the user's edit over.
+ */
+async function dropRetainedPrompt(): Promise<void> {
+  try {
+    await resetConversationSession();
+  } catch (err) {
+    console.warn("[MemoryManager] Session reset after a memory change failed:", err);
+  }
+}
+
+/**
+ * Replace a memory's wording, keeping its identity.
+ *
+ * Same row, same id, same category, same provenance — one column changes. The
+ * category stays put deliberately in this first version: the five values are
+ * extraction's vocabulary and remapping one is a semantic decision, while
+ * fixing "badgers" to "beavers" is not.
+ *
+ * Returns the text as stored, which is the trimmed input, so a caller can show
+ * exactly what it wrote rather than what was typed.
+ */
+export async function editMemory(id: string, content: string): Promise<string> {
+  const trimmed = content.trim();
+  if (trimmed.length === 0) throw new EmptyMemoryError();
+  if (trimmed.length >= MEMORY_CONTENT_MAX) throw new MemoryTooLongError();
+  await updateMemoryContent(id, trimmed);
+  await dropRetainedPrompt();
+  return trimmed;
+}
+
+/**
+ * Forget one memory.
+ *
+ * Touches the `memories` row and nothing else. The turn that produced it stays
+ * in its conversation — the user is correcting what Vesta concluded, not
+ * editing their own history — and no other memory is read or written.
+ */
+export async function forgetMemory(id: string): Promise<void> {
+  await dbDeleteMemory(id);
+  await dropRetainedPrompt();
 }
 
 /**

@@ -356,6 +356,23 @@ export default function SettingsScreen() {
         </View>
       </View>
 
+      {/* Memory section — the user's own data, not debug output, so it sits
+          with Privacy & Safety and Documents rather than under Diagnostics. */}
+      <Text style={styles.sectionTitle}>Memory</Text>
+      <View style={styles.card}>
+        <Text style={styles.knowledgeDesc}>
+          Review what Vesta remembers about you. Correct anything it
+          misunderstood, delete anything you&apos;d rather it forgot.
+        </Text>
+        <TouchableOpacity
+          style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
+          onPress={() => router.push("/memories")}
+          activeOpacity={0.7}
+        >
+          <Text style={styles.btnPrimaryText}>Review Memories</Text>
+        </TouchableOpacity>
+      </View>
+
       {/* Documents section */}
       <Text style={styles.sectionTitle}>Documents</Text>
       <View style={styles.card}>

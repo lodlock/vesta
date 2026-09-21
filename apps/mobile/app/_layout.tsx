@@ -186,6 +186,10 @@ export default function RootLayout() {
           options={{ title: "Documents" }}
         />
         <Stack.Screen
+          name="memories"
+          options={{ title: "Memory" }}
+        />
+        <Stack.Screen
           name="diagnostics"
           options={{ title: "Diagnostics" }}
         />

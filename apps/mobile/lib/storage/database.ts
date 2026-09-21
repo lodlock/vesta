@@ -737,6 +737,119 @@ export async function deleteMemory(id: string): Promise<void> {
   await d.runAsync("DELETE FROM memories WHERE id = ?", id);
 }
 
+/**
+ * A stored memory plus whatever is known about the turn that produced it.
+ *
+ * Every provenance field is nullable, and each nullability is a different
+ * fact rather than a shrug:
+ *
+ *   sourceMessageId === null   the memory was written without a source — a row
+ *                              from before the extraction queue carried message
+ *                              ids, or one whose turn the batch could not
+ *                              attribute.
+ *   sourceMessageId set, but   the message is gone. Deleting a conversation
+ *   the joined fields null     deletes its messages; the memory it produced
+ *                              outlives them on purpose, because the fact is
+ *                              still true.
+ *
+ * The screen distinguishes the two and shows neither as a guess. Nothing is
+ * backfilled: a memory with no source has none, and saying otherwise would put
+ * an invented origin in front of the user.
+ */
+export interface MemoryWithSource extends Memory {
+  sourceConversationId: string | null;
+  sourceConversationTitle: string | null;
+  /** The user's own words in the turn the fact came from. */
+  sourceText: string | null;
+  sourceCreatedAt: number | null;
+}
+
+/**
+ * Every stored memory, newest first, for the Memory screen.
+ *
+ * Deliberately NOT `getAllMemories` with a join bolted on. That one exists to
+ * feed dedup and carries a `confidence > 0.1` filter inherited from the
+ * ranking path; this one is the user looking at their own data, so it hides
+ * nothing that is actually on disk. Decay already deletes rows at or below
+ * 0.1, so the two agree in practice — but only one of them says so because it
+ * means to.
+ *
+ * Newest first because the reason to open this screen is almost always a
+ * memory Vesta has just got wrong.
+ */
+export async function listMemoriesWithSource(): Promise<MemoryWithSource[]> {
+  const d = await getDatabase();
+  const rows = await d.getAllAsync<{
+    id: string;
+    category: Memory["category"];
+    content: string;
+    source_message_id: string | null;
+    confidence: number;
+    access_count: number;
+    created_at: number;
+    last_accessed: number;
+    source_conversation_id: string | null;
+    source_conversation_title: string | null;
+    source_text: string | null;
+    source_created_at: number | null;
+  }>(
+    `SELECT m.id, m.category, m.content, m.source_message_id, m.confidence,
+            m.access_count, m.created_at, m.last_accessed,
+            src.conversation_id AS source_conversation_id,
+            src.content         AS source_text,
+            src.created_at      AS source_created_at,
+            conv.title          AS source_conversation_title
+       FROM memories m
+       LEFT JOIN messages src ON src.id = m.source_message_id
+       LEFT JOIN conversations conv ON conv.id = src.conversation_id
+      ORDER BY m.created_at DESC, m.id DESC`,
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    category: r.category,
+    content: r.content,
+    sourceMessageId: r.source_message_id,
+    confidence: r.confidence,
+    accessCount: r.access_count,
+    createdAt: r.created_at,
+    lastAccessed: r.last_accessed,
+    sourceConversationId: r.source_conversation_id ?? null,
+    sourceConversationTitle: r.source_conversation_title ?? null,
+    sourceText: r.source_text ?? null,
+    sourceCreatedAt: r.source_created_at ?? null,
+  }));
+}
+
+/**
+ * Replace one memory's text, in place.
+ *
+ * `UPDATE ... WHERE id` rather than the `INSERT OR REPLACE` that `saveMemory`
+ * uses, and the difference matters: REPLACE is a delete plus an insert, so it
+ * would reset `created_at`, `access_count` and `source_message_id` to whatever
+ * the caller happened to pass — silently discarding the provenance the screen
+ * is showing right next to the field being edited. The identity, the category
+ * and the source survive an edit untouched; only the words change.
+ *
+ * The ranking columns (`confidence`, `access_count`, `last_accessed`) are left
+ * alone too. An edit is the user fixing the wording of a fact, not the fact
+ * being used, and bumping them here would quietly re-rank which memories reach
+ * the prompt.
+ *
+ * Content is validated by the caller (memory-manager.editMemory); this is the
+ * write, not the policy.
+ */
+export async function updateMemoryContent(
+  id: string,
+  content: string,
+): Promise<void> {
+  const d = await getDatabase();
+  await d.runAsync(
+    "UPDATE memories SET content = ? WHERE id = ?",
+    content,
+    id,
+  );
+}
+
 // --- Knowledge Files ---
 
 export async function saveKnowledgeFile(file: {
