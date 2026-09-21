@@ -17,6 +17,8 @@ import {
   DEFAULT_METADATA_VISIBILITY,
   compactMetadataSegments,
   formatCompactMetadata,
+  shortComputeLabel,
+  MAX_SHORT_COMPUTE_CHARS,
   formatDuration,
   generationMetadataFromRun,
   generationMetadataRows,
@@ -74,6 +76,22 @@ const npuRun = (over: Partial<RunRecord> = {}): RunRecord => ({
   contextSize: 4096,
   historyTrimmed: false,
   reusedSession: false,
+  ...over,
+});
+
+/** The GenieX llama.cpp lane, whose compute unit is chosen per load. */
+const genieXRun = (over: Partial<RunRecord> = {}): RunRecord => ({
+  purpose: "foreground",
+  at: 1_700_000_200_000,
+  backend: "geniex_llama_cpp",
+  backendLabel: "Qualcomm GenieX / llama.cpp",
+  computeLabel: "Hexagon HTP + CPU (hybrid)",
+  modelName: "Qwen3 4B (GenieX)",
+  artifactLabel: "GGUF Q4_0",
+  ttftMs: 210,
+  generatedTokens: 22,
+  decodeTokensPerSecond: 17.4,
+  totalMs: 4200,
   ...over,
 });
 
@@ -194,9 +212,12 @@ describe("the compact line", () => {
     );
   });
 
-  it("reads as the intended summary for an NPU turn", () => {
+  it("reads as the intended summary for an NPU turn, in the short form", () => {
+    // "Hexagon HTP / NPU" is what the record holds and what the expanded view
+    // shows. It is also 17 characters that do not fit beside the numbers on a
+    // phone, so the summary says "NPU".
     expect(formatCompactMetadata(generationMetadataFromRun(npuRun()))).toBe(
-      "Gemma 3n E4B it · Hexagon HTP / NPU · 3.8s · 18 tok · 13.9 tok/s",
+      "Gemma 3n E4B it · NPU · 3.8s · 18 tok · 13.9 tok/s",
     );
   });
 
@@ -215,16 +236,104 @@ describe("the compact line", () => {
   // The compact line is rendered as two Texts so the model name — the only
   // unbounded part — can shrink and ellipsize while the numbers keep their
   // space. The split lives here so both halves stay one definition.
-  it("splits into the shrinkable name and the metrics that must stay readable", () => {
+  it("splits into the two lines the renderer stacks", () => {
     const { modelName, metrics } = compactMetadataSegments(
       generationMetadataFromRun(npuRun({ modelName: "Qwen3 4B Instruct 2507 (NPU)" })),
     );
 
     expect(modelName).toBe("Qwen3 4B Instruct 2507 (NPU)");
-    expect(metrics).toBe("Hexagon HTP / NPU · 3.8s · 18 tok · 13.9 tok/s");
+    expect(metrics).toBe("NPU · 3.8s · 18 tok · 13.9 tok/s");
     // Nothing abbreviated: the display name IS the model's short name, and a
     // truncation computed here would be a second, wrong identity for it.
     expect(modelName).not.toContain("…");
+  });
+
+  it("keeps the metrics line short enough to fit a narrow bubble", () => {
+    // Not a pixel measurement — a budget. The reported overflow was a
+    // 47-character metrics string in a bubble that holds about 40 at this type
+    // size, and every backend has to stay inside that on its own. The hard
+    // guarantee is the renderer's ellipsis (no value can defeat that); this is
+    // the design check that says the ellipsis should never have to fire.
+    const backends = [
+      generationMetadataFromRun(cpuRun()),
+      // The exact NPU turn from the bug report.
+      generationMetadataFromRun(
+        npuRun({ totalMs: 3780, generatedTokens: 59, decodeTokensPerSecond: 21.9 }),
+      ),
+      generationMetadataFromRun(genieXRun()),
+      generationMetadataFromRun(genieXRun({ computeLabel: "Hexagon HTP (pinned HTP0)" })),
+    ];
+    for (const meta of backends) {
+      expect(compactMetadataSegments(meta).metrics!.length).toBeLessThanOrEqual(40);
+    }
+
+    // The reported NPU line, stated exactly.
+    expect(
+      compactMetadataSegments(
+        generationMetadataFromRun(
+          npuRun({ totalMs: 3780, generatedTokens: 59, decodeTokensPerSecond: 21.9 }),
+        ),
+      ).metrics,
+    ).toBe("NPU · 3.78s · 59 tok · 21.9 tok/s");
+  });
+
+  it("holds every compute label to the width budget the line is built around", () => {
+    // The invariant that keeps the line fitting: the numbers are roughly thirty
+    // characters, so the label gets the rest. A new runtime whose short form
+    // breaks this breaks the layout, and fails here first.
+    const labels = [
+      generationMetadataFromRun(cpuRun()),
+      generationMetadataFromRun(npuRun()),
+      ...[
+        "Hexagon HTP (pinned HTP0)",
+        "Hexagon HTP + CPU (hybrid)",
+        "Adreno GPU (OpenCL)",
+        "CPU (GenieX llama.cpp)",
+        "a label from a runtime that does not exist yet",
+      ].map((computeLabel) => generationMetadataFromRun(genieXRun({ computeLabel }))),
+    ].map(shortComputeLabel);
+
+    for (const label of labels) {
+      expect(label.length).toBeLessThanOrEqual(MAX_SHORT_COMPUTE_CHARS);
+    }
+  });
+
+  it("reports the processor, not the prose, for every backend", () => {
+    expect(shortComputeLabel(generationMetadataFromRun(cpuRun()))).toBe("CPU");
+    expect(shortComputeLabel(generationMetadataFromRun(npuRun()))).toBe("NPU");
+  });
+
+  it("keeps the GenieX lane distinguishable, and never calls hybrid an NPU", () => {
+    // This lane's compute unit is chosen per load and genuinely varies, and
+    // hybrid is HTP *and* CPU by design — so it keeps the runtime's name and
+    // says what it actually got.
+    const unit = (computeLabel: string) =>
+      shortComputeLabel(generationMetadataFromRun(genieXRun({ computeLabel })));
+
+    // Hybrid is HTP and CPU at once, so it names no processor at all rather
+    // than picking the flattering half.
+    expect(unit("Hexagon HTP + CPU (hybrid)")).toBe("GenieX");
+    expect(unit("Hexagon HTP (pinned HTP0)")).toBe("GenieX NPU");
+    expect(unit("Adreno GPU (OpenCL)")).toBe("GenieX GPU");
+    expect(unit("CPU (GenieX llama.cpp)")).toBe("GenieX CPU");
+  });
+
+  it("falls back to the runtime name when the label is one it does not know", () => {
+    // Including the form the backend emits when device binding failed. The
+    // safe direction is "GenieX" — never a hardware claim it cannot support.
+    expect(
+      shortComputeLabel(
+        generationMetadataFromRun(
+          genieXRun({
+            computeLabel:
+              "Hexagon HTP (pinned HTP0) — requested, but GenieX found no valid device",
+          }),
+        ),
+      ),
+    ).toBe("GenieX");
+    expect(shortComputeLabel(generationMetadataFromRun(genieXRun({ computeLabel: "something new" })))).toBe(
+      "GenieX",
+    );
   });
 
   it("returns null for a half it has nothing to say about", () => {

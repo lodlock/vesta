@@ -15,7 +15,7 @@ import renderer, {
   type ReactTestInstance,
   type ReactTestRenderer,
 } from "react-test-renderer";
-import { Text, View, StyleSheet } from "react-native";
+import { Text, StyleSheet } from "react-native";
 import { ChatBubble } from "../ChatBubble";
 import { GenerationMetadataLine } from "../GenerationMetadataLine";
 import { generationMetadataFromRun } from "../../lib/llm/generation-metadata";
@@ -38,20 +38,48 @@ const cpuRun: RunRecord = {
   stopReason: "eos",
 };
 
-/** A QAIRT run: no prefill wall time, no KV reuse — those rows must not appear. */
+/**
+ * A QAIRT run, with the VERBOSE compute label the backend really writes.
+ *
+ * This is the fixture the overflow bug hid behind: the earlier tests used a
+ * tidy "NPU" here, so they never saw the 17-character string the device
+ * actually renders. It stays verbose now, and the compact assertions are what
+ * prove the summary shortens it.
+ */
 const npuRun: RunRecord = {
   purpose: "foreground",
   at: 1_700_000_500_000,
   backend: "qualcomm_npu",
   backendLabel: "Qualcomm GenieX / QAIRT",
-  computeLabel: "NPU",
+  computeLabel: "Hexagon HTP / NPU",
   modelName: "Gemma 4 E4B",
   artifactLabel: "w4a16 context bundle",
+  soc: "SM8850",
+  runtimeVersion: "0.4.0",
   ttftMs: 180,
   generatedTokens: 18,
   decodeTokensPerSecond: 13.9,
   totalMs: 3800,
 };
+
+/** The three real device configurations from the bug report. */
+const PHONE_CASES = [
+  {
+    name: "Qwen3 4B Instruct (2507) on CPU",
+    run: { ...cpuRun, modelName: "Qwen3 4B Instruct (2507)", totalMs: 36_400, generatedTokens: 24, decodeTokensPerSecond: 10.7 },
+    expectMetrics: "CPU · 36.4s · 24 tok · 10.7 tok/s",
+  },
+  {
+    name: "Gemma 4 E4B it (NPU)",
+    run: { ...npuRun, modelName: "Gemma 4 E4B it (NPU)", totalMs: 3780, generatedTokens: 59, decodeTokensPerSecond: 21.9 },
+    expectMetrics: "NPU · 3.78s · 59 tok · 21.9 tok/s",
+  },
+  {
+    name: "Qwen3 4B Instruct 2507 (NPU)",
+    run: { ...npuRun, modelName: "Qwen3 4B Instruct 2507 (NPU)", totalMs: 3780, generatedTokens: 59, decodeTokensPerSecond: 21.9 },
+    expectMetrics: "NPU · 3.78s · 59 tok · 21.9 tok/s",
+  },
+] as const;
 
 const meta = (run: RunRecord) => generationMetadataFromRun(run);
 
@@ -111,9 +139,15 @@ function flatText(tree: ReactTestRenderer): string {
   return textsIn(tree.root).join(" ").replace(/\s+/g, " ").trim();
 }
 
-/** Whether the expanded detail block is on screen. */
+/**
+ * Whether the expanded detail block is on screen.
+ *
+ * Keyed on "Backend", which every record has — a stop reason is optional, and
+ * using it silently made this answer "no" for a run whose runtime did not
+ * report one.
+ */
 function isExpanded(tree: ReactTestRenderer): boolean {
-  return flatText(tree).includes("Stop reason");
+  return flatText(tree).includes("Backend");
 }
 
 function tapToggle(tree: ReactTestRenderer) {
@@ -153,11 +187,12 @@ describe("Off", () => {
 });
 
 describe("Compact", () => {
-  it("renders one concise line and nothing else", () => {
+  it("renders the two summary lines and nothing else", () => {
     const tree = renderLine("compact");
     const texts = flatText(tree);
 
-    expect(texts).toContain("Qwen3 4B · CPU · 49.4s · 25 tok · 9.2 tok/s");
+    expect(texts).toContain("Qwen3 4B");
+    expect(texts).toContain("CPU · 49.4s · 25 tok · 9.2 tok/s");
     // Collapsed: none of the detail labels are on screen.
     expect(texts).not.toContain("Prompt tokens");
     expect(texts).not.toContain("Stop reason");
@@ -165,9 +200,10 @@ describe("Compact", () => {
 
   it("renders the NPU shape the same way, with that lane's own numbers", () => {
     const tree = renderLine("compact", npuRun);
-    expect(flatText(tree)).toContain(
-      "Gemma 4 E4B · NPU · 3.8s · 18 tok · 13.9 tok/s",
-    );
+    const texts = flatText(tree);
+
+    expect(texts).toContain("Gemma 4 E4B");
+    expect(texts).toContain("NPU · 3.8s · 18 tok · 13.9 tok/s");
   });
 
   it("expands on tap and collapses again", () => {
@@ -194,8 +230,9 @@ describe("Detailed", () => {
     expect(texts).toContain("1629");
     expect(texts).toContain("Stop reason");
     expect(texts).toContain("eos");
-    // Still shows the summary line above the detail.
-    expect(texts).toContain("Qwen3 4B · CPU · 49.4s · 25 tok · 9.2 tok/s");
+    // Still shows the two summary lines above the detail.
+    expect(texts).toContain("Qwen3 4B");
+    expect(texts).toContain("CPU · 49.4s · 25 tok · 9.2 tok/s");
   });
 
   it("shows no row for a metric this runtime does not report", () => {
@@ -315,74 +352,133 @@ describe("changing the setting re-applies to rows already on screen", () => {
   });
 });
 
-// A real display name can be long — "Qwen3 4B Instruct 2507 (NPU)" is one —
-// and on a narrow phone it pushed "13.9 tok/s" off the end of the row. The
-// model name is the only unbounded part of the line, so it is the only part
-// allowed to shrink, and it shrinks visually rather than by inventing a
-// shortened identity for the model.
-describe("the compact line survives a long model name", () => {
-  const longNames = ["Qwen3 4B Instruct 2507 (NPU)", "Gemma 4 E4B it (NPU)"];
-
-  /** The two Texts of the summary row, by their distinguishing props. */
-  function summaryTexts(tree: ReactTestRenderer) {
-    const texts = tree.root.findAllByType(Text);
-    return {
-      name: texts.find((t) => t.props.ellipsizeMode === "tail"),
-      metrics: texts.find(
-        (t) =>
-          t.props.numberOfLines === 1 &&
-          typeof t.props.children === "string" &&
-          t.props.children.includes("tok/s"),
-      ),
-    };
+// The compact line, after the device showed the first attempt was wrong.
+//
+// That version put the model name and the metrics in one row and let the name
+// shrink, on the theory that the metrics were bounded. They are not: on a
+// narrow phone "Hexagon HTP / NPU · 3.78s · 59 tok · 21.9 tok/s" is wider than
+// the bubble on its own, so the name was squeezed to a bare "…" AND the numbers
+// still ran past the right edge. Sacrificing one half cannot rescue a row the
+// other half already overflows.
+//
+// So the summary is two lines — name, then metrics — each with the full width
+// inside the caret column, and the COMPUTE LABEL is what shrinks: from prose to
+// a processor name. That removes width rather than redistributing it, and the
+// verbose backend/runtime strings stay in the expanded view where they fit.
+describe("the compact summary is two lines that fit the bubble", () => {
+  /** The Texts of the summary block, in render order, excluding the caret. */
+  function summaryLines(tree: ReactTestRenderer) {
+    const column = tree.root.findByProps({ testID: "metadata-summary-lines" });
+    return column.findAllByType(Text);
   }
 
-  it.each(longNames)("renders %s on one line with a tail ellipsis", (modelName) => {
-    const tree = renderLine("compact", { ...npuRun, modelName });
-    const { name } = summaryTexts(tree);
+  function lineTexts(tree: ReactTestRenderer): string[] {
+    return summaryLines(tree).map((t) => t.props.children as string);
+  }
 
-    expect(name).toBeDefined();
-    expect(name!.props.children).toBe(modelName);
-    expect(name!.props.numberOfLines).toBe(1);
-    expect(name!.props.ellipsizeMode).toBe("tail");
-    // Shrinks before anything else does, and is allowed to go below its
-    // intrinsic width — without minWidth:0 Android keeps the full name and
-    // pushes the metrics past the edge instead.
-    const style = StyleSheet.flatten(name!.props.style);
-    expect(style.flexShrink).toBe(1);
-    expect(style.minWidth).toBe(0);
+  it.each(PHONE_CASES.map((c) => [c.name, c] as const))(
+    "%s renders the model on line 1 and concise metrics on line 2",
+    (_name, testCase) => {
+      const tree = renderLine("compact", testCase.run);
+
+      expect(lineTexts(tree)).toEqual([
+        testCase.run.modelName,
+        testCase.expectMetrics,
+      ]);
+    },
+  );
+
+  it.each(PHONE_CASES.map((c) => [c.name, c] as const))(
+    "%s keeps the model name fully present, never reduced to an ellipsis",
+    (_name, testCase) => {
+      // The reported symptom: "▸ … · CPU · 36.4s · 24 tok · 10.7 tok/s". The
+      // name has its own line now, so nothing competes with it for width.
+      const tree = renderLine("compact", testCase.run);
+      const [name] = summaryLines(tree);
+
+      expect(name.props.children).toBe(testCase.run.modelName);
+      expect(name.props.children).not.toBe("…");
+      // No flex property at all: it is a block on its own line, so there is
+      // nothing for a sibling to take space from.
+      const style = StyleSheet.flatten(name.props.style);
+      expect(style.flexShrink).toBeUndefined();
+      expect(style.flexBasis).toBeUndefined();
+    },
+  );
+
+  it("uses the short processor label, not the verbose one the record stores", () => {
+    const tree = renderLine("compact", PHONE_CASES[1].run);
+    const rendered = flatText(tree);
+
+    expect(rendered).toContain("NPU · 3.78s · 59 tok · 21.9 tok/s");
+    // The strings that did not fit.
+    expect(rendered).not.toContain("Hexagon HTP / NPU");
+    expect(rendered).not.toContain("Qualcomm GenieX / QAIRT");
   });
 
-  it.each(longNames)("keeps the metrics unshrunk and whole beside %s", (modelName) => {
-    const tree = renderLine("compact", { ...npuRun, modelName });
-    const { metrics } = summaryTexts(tree);
-
-    expect(metrics).toBeDefined();
-    // Every measurement still present and readable — this is the half the
-    // long name must not be able to push off-screen.
-    expect(metrics!.props.children).toBe("NPU · 3.8s · 18 tok · 13.9 tok/s");
-    expect(metrics!.props.numberOfLines).toBe(1);
-    expect(StyleSheet.flatten(metrics!.props.style).flexShrink).toBe(0);
+  it("gives every summary Text a one-line tail ellipsis, so neither can overflow", () => {
+    // The hard guarantee, independent of any width estimate: a Text that is
+    // `numberOfLines={1}` with `ellipsizeMode="tail"` is measured against the
+    // space it has and truncated inside it. Nothing it is handed can push past
+    // the edge.
+    const tree = renderLine("compact", PHONE_CASES[2].run);
+    for (const line of summaryLines(tree)) {
+      expect(line.props.numberOfLines).toBe(1);
+      expect(line.props.ellipsizeMode).toBe("tail");
+    }
   });
 
-  it("lays the summary out as a single row, so nothing wraps into a header", () => {
-    const tree = renderLine("compact", { ...npuRun, modelName: longNames[0] });
-    // The row containing the caret; its direction is what stops the wrap.
-    const row = tree.root
-      .findAllByType(View)
-      .find((v) => StyleSheet.flatten(v.props.style)?.flexDirection === "row");
-    expect(row).toBeDefined();
-    expect(StyleSheet.flatten(row!.props.style).alignItems).toBe("center");
+  it("bounds the summary column to the width it is given", () => {
+    // `flex: 1` with `minWidth: 0` is what makes the ellipsis fire instead of
+    // the column growing: without minWidth:0 a child Text's intrinsic width
+    // wins on Android and the block renders outside the bubble, which is the
+    // second half of what the device showed.
+    const tree = renderLine("compact", PHONE_CASES[2].run);
+    const column = StyleSheet.flatten(
+      tree.root.findByProps({ testID: "metadata-summary-lines" }).props.style,
+    );
+
+    expect(column.flex).toBe(1);
+    expect(column.minWidth).toBe(0);
   });
 
-  it("shows the full, untruncated name in the expanded rows", () => {
-    // The ellipsis is a rendering, not a new identity: nothing abbreviates the
-    // model, and the whole name is one tap away.
-    const tree = renderLine("detailed", { ...npuRun, modelName: longNames[0] });
-    expect(textsIn(tree.root)).toContain(longNames[0]);
+  it("keeps the caret out of the shrinking, beside the first line", () => {
+    const tree = renderLine("compact", PHONE_CASES[2].run);
+    const row = tree.root.findByProps({ testID: "metadata-summary-row" });
+    const rowStyle = StyleSheet.flatten(row.props.style);
+
+    expect(rowStyle.flexDirection).toBe("row");
+    // Top-aligned, so the caret sits by the model name rather than floating
+    // in the middle of a two-line block.
+    expect(rowStyle.alignItems).toBe("flex-start");
+
+    const caret = row.findAllByType(Text)[0];
+    expect(["▸", "▾"]).toContain(caret.props.children);
+    expect(StyleSheet.flatten(caret.props.style).flexShrink).toBe(0);
   });
 
-  it("renders cleanly when the record has a name but no measurements at all", () => {
+  it("still toggles on tap, with the caret tracking the state", () => {
+    const tree = renderLine("compact", PHONE_CASES[2].run);
+    const caretNow = () =>
+      tree.root.findByProps({ testID: "metadata-summary-row" }).findAllByType(Text)[0]
+        .props.children;
+
+    expect(caretNow()).toBe("▸");
+    tapToggle(tree);
+    expect(isExpanded(tree)).toBe(true);
+    expect(caretNow()).toBe("▾");
+  });
+
+  it("keeps the summary small and muted, not a heading", () => {
+    const tree = renderLine("compact", PHONE_CASES[0].run);
+    for (const line of summaryLines(tree)) {
+      const style = StyleSheet.flatten(line.props.style);
+      expect(style.fontSize).toBeLessThanOrEqual(12);
+      expect(style.fontWeight).toBeUndefined();
+    }
+  });
+
+  it("renders only the model line when a run reported no measurements", () => {
     const tree = renderLine("compact", {
       purpose: "foreground",
       at: 1,
@@ -392,13 +488,39 @@ describe("the compact line survives a long model name", () => {
       modelName: "Qwen3 4B Instruct 2507 (NPU)",
       artifactLabel: "GGUF",
     });
+
+    // The compute label is always known, so the metrics line is "CPU" alone —
+    // and there is no orphaned separator anywhere.
+    expect(lineTexts(tree)).toEqual(["Qwen3 4B Instruct 2507 (NPU)", "CPU"]);
+    expect(flatText(tree)).not.toContain("··");
+  });
+});
+
+// The expanded view is where the verbose strings belong, and it keeps them.
+describe("expanding still shows the full backend and compute detail", () => {
+  it.each(PHONE_CASES.map((c) => [c.name, c] as const))(
+    "%s shows its full labels once expanded",
+    (_name, testCase) => {
+      const tree = renderLine("detailed", testCase.run);
+      const texts = flatText(tree);
+
+      expect(texts).toContain(testCase.run.backendLabel);
+      expect(texts).toContain(testCase.run.computeLabel);
+      // And the model name in full, untruncated — the compact ellipsis is a
+      // rendering, not a new identity for the model.
+      expect(textsIn(tree.root)).toContain(testCase.run.modelName);
+    },
+  );
+
+  it("still names the SoC, runtime and artifact for a QAIRT turn", () => {
+    const tree = renderLine("detailed", PHONE_CASES[1].run);
     const texts = flatText(tree);
 
-    expect(texts).toContain("Qwen3 4B Instruct 2507 (NPU)");
-    expect(texts).toContain("CPU");
-    expect(texts).not.toContain("tok/s");
-    // No orphaned separator where a missing half used to be.
-    expect(texts).not.toContain("··");
+    expect(texts).toContain("Hexagon HTP / NPU");
+    expect(texts).toContain("Qualcomm GenieX / QAIRT");
+    expect(texts).toContain("SM8850");
+    expect(texts).toContain("0.4.0");
+    expect(texts).toContain("w4a16 context bundle");
   });
 });
 

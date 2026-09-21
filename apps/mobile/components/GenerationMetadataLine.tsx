@@ -77,25 +77,36 @@ export function GenerationMetadataLine({ metadata, visibility }: Props) {
           expanded ? "Hide generation details" : "Show generation details"
         }
       >
-        {/* One row, two texts, and the split matters. The model name is the
-            only unbounded part of this line ("Qwen3 4B Instruct 2507 (NPU)"),
-            so it is the only part allowed to shrink and ellipsize; the metrics
-            are short, fixed in shape, and the reason anyone looks here, so they
-            keep their space. One line, always: a wrapped two-line header under
-            every reply is louder than the reply. */}
-        <View style={styles.summaryRow}>
+        {/* Two lines, not one row of two halves.
+
+            The first version put the name and the metrics side by side and let
+            the name shrink, assuming the metrics were bounded. On a narrow
+            phone they are not — "Hexagon HTP / NPU · 3.78s · 59 tok ·
+            21.9 tok/s" is wider than the bubble by itself — so the name
+            collapsed to "…" AND the numbers still ran past the right edge.
+            Two halves cannot share a line that one of them already overflows.
+
+            Now each line gets the full width inside the caret column, and the
+            COMPUTE LABEL is what shrinks (to "CPU" / "NPU" — see
+            shortComputeLabel), which removes width instead of redistributing
+            it. The name is ellipsized only if the name alone cannot fit. */}
+        <View style={styles.summaryRow} testID="metadata-summary-row">
           <Text style={styles.caret}>{expanded ? "▾" : "▸"}</Text>
-          {modelName && (
-            <Text style={styles.modelName} numberOfLines={1} ellipsizeMode="tail">
-              {modelName}
-            </Text>
-          )}
-          {modelName && metrics && <Text style={styles.separator}>·</Text>}
-          {metrics && (
-            <Text style={styles.metrics} numberOfLines={1}>
-              {metrics}
-            </Text>
-          )}
+          {/* `minWidth: 0` beside `flex: 1` is what actually bounds this column
+              on Android: without it a child Text's intrinsic width wins and the
+              column grows past the bubble instead of ellipsizing inside it. */}
+          <View style={styles.summaryLines} testID="metadata-summary-lines">
+            {modelName && (
+              <Text style={styles.modelName} numberOfLines={1} ellipsizeMode="tail">
+                {modelName}
+              </Text>
+            )}
+            {metrics && (
+              <Text style={styles.metrics} numberOfLines={1} ellipsizeMode="tail">
+                {metrics}
+              </Text>
+            )}
+          </View>
         </View>
       </TouchableOpacity>
 
@@ -124,33 +135,30 @@ const styles = StyleSheet.create({
   },
   summaryRow: {
     flexDirection: "row",
-    alignItems: "center",
+    // Top, not centre: the caret belongs beside the first line, not floating
+    // in the middle of a two-line block.
+    alignItems: "flex-start",
   },
   caret: {
     ...typography.caption,
     color: colors.textMuted,
     marginRight: 4,
+    // Fixed: the caret is one glyph and must never be what shrinks.
+    flexShrink: 0,
+  },
+  summaryLines: {
+    flex: 1,
+    // See the note at the call site — without this the column is sized by its
+    // widest child rather than by the space available to it.
+    minWidth: 0,
   },
   modelName: {
     ...typography.caption,
     color: colors.textMuted,
-    // Shrinks first and to nothing if it has to; `flexShrink` alone is not
-    // enough on Android, where a Text's min content size otherwise wins and
-    // pushes the metrics past the edge.
-    flexShrink: 1,
-    minWidth: 0,
-  },
-  separator: {
-    ...typography.caption,
-    color: colors.textMuted,
-    marginHorizontal: 4,
   },
   metrics: {
     ...typography.caption,
     color: colors.textMuted,
-    // The numbers do not shrink: they are the point of the line, and they are
-    // bounded ("CPU · 49.4s · 25 tok · 9.2 tok/s") in a way a model name is not.
-    flexShrink: 0,
   },
   details: {
     marginTop: 6,

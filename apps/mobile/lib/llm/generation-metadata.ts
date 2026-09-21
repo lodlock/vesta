@@ -234,21 +234,91 @@ export function formatCompactMetadata(meta: GenerationMetadata): string {
 }
 
 /**
- * The compact line split where it has to be allowed to break.
+ * How each GenieX llama.cpp compute unit is said in a summary line.
  *
- * The model name is the only unbounded part — "Qwen3 4B Instruct 2507 (NPU)"
- * is a real display name, and on a narrow phone it will push "13.9 tok/s" off
- * the end of the row or wrap the whole thing into a ragged two-line header.
- * The metrics are short and fixed in shape, and they are the part worth
- * reading, so the split exists so the renderer can shrink and ellipsize the
- * name while the numbers keep their space.
+ * Keyed by the EXACT label that backend produces, so an unrecognised one — a
+ * relabelled unit, or the "…requested, but GenieX found no valid device" form
+ * it emits when binding failed — falls through to the bare runtime name rather
+ * than being pattern-matched into a claim about hardware. Failing towards
+ * "GenieX" and away from "NPU" is the whole point: this is the lane that must
+ * never say NPU about work it cannot prove ran there.
+ */
+const SHORT_GENIEX_COMPUTE: Record<string, string> = {
+  "Hexagon HTP (pinned HTP0)": "GenieX NPU",
+  // Hybrid is HTP *and* CPU by design — GenieX passes an empty device id and
+  // lets llama.cpp's scheduler split the graph — so there is no single
+  // processor to name and the short form does not invent one. The bare runtime
+  // name is the whole truth this line has room for; "Hexagon HTP + CPU
+  // (hybrid)" is one tap away.
+  "Hexagon HTP + CPU (hybrid)": "GenieX",
+  "Adreno GPU (OpenCL)": "GenieX GPU",
+  "CPU (GenieX llama.cpp)": "GenieX CPU",
+};
+
+/**
+ * The widest a short compute label may be, in characters.
+ *
+ * A budget rather than a measurement, and the reason the metrics line fits:
+ * at 12px the bubble holds roughly 40 characters on a 360dp phone, and the
+ * numbers need about thirty of them. A label longer than this is how
+ * "Hexagon HTP / NPU · 3.78s · 59 tok · 21.9 tok/s" came to run off the edge.
+ * Locked by test so a new runtime's label cannot quietly reintroduce it.
+ */
+export const MAX_SHORT_COMPUTE_CHARS = 10;
+
+/**
+ * "CPU", "NPU", "GenieX HTP+CPU" — what ran this turn, in a phone-width line.
+ *
+ * Derived from the STRUCTURED backend id, not by shortening prose. The stored
+ * `computeLabel` is written for the expanded view and the diagnostics screen,
+ * where there is room to say "Qualcomm GenieX / QAIRT" and "Hexagon HTP / NPU"
+ * and where the distinction between them is the point. In a compact line those
+ * strings are most of the width, and they were pushing the numbers off the
+ * right edge of the bubble — so the compact line asks a narrower question,
+ * "which processor", and the expanded rows keep the full answer.
+ *
+ * Only the three known backends get a short form. Anything else falls back to
+ * the label the backend wrote, because a runtime this function has never heard
+ * of is exactly the case where guessing would be wrong.
+ */
+export function shortComputeLabel(meta: GenerationMetadata): string {
+  switch (meta.backend) {
+    // These two lanes have one compute unit each, fixed in the backend: llama.rn
+    // is the CPU, and QAIRT is pinned to the Hexagon NPU or it does not run.
+    case "llama_cpp":
+      return "CPU";
+    case "qualcomm_npu":
+      return "NPU";
+    // This one is chosen per load and genuinely varies, so it is read rather
+    // than assumed — and it keeps the runtime's name, because "GenieX on the
+    // HTP" and "QAIRT on the NPU" are different claims worth telling apart.
+    case "geniex_llama_cpp":
+      return SHORT_GENIEX_COMPUTE[meta.computeLabel] ?? "GenieX";
+    default:
+      return meta.computeLabel;
+  }
+}
+
+/**
+ * The two lines of the compact summary: what answered, and how it went.
+ *
+ * They are separate because they cannot share a line. The first attempt put
+ * both in one row and let the name shrink, on the theory that the metrics were
+ * bounded. They are not: "Hexagon HTP / NPU · 3.78s · 59 tok · 21.9 tok/s" is
+ * wider than a narrow phone's bubble on its own, so the name was squeezed to a
+ * bare "…" AND the numbers still ran past the right edge. Shrinking one half to
+ * nothing cannot fix a row whose other half already does not fit.
+ *
+ * So each gets its own line and the whole bubble width, and the compute label
+ * shrinks instead — from prose to a processor name (see shortComputeLabel),
+ * which is a real reduction rather than a smaller share of too little space.
  *
  * Both halves are optional for the same reason every field is: a run that
  * reported no measurements has no metrics string, and one whose backend did
  * not name the model has no name. Nothing is substituted for either — in
- * particular no abbreviation is invented, because the display name IS the
- * model's short name already and a truncation we compute would be a second,
- * wrong identity for the same model. Shortening is the renderer's job, done
+ * particular no abbreviation of the MODEL is invented, because the display name
+ * IS its short name already and a truncation computed here would be a second,
+ * wrong identity for it. That shortening stays the renderer's job, done
  * visually with an ellipsis, and the full name stays in the expanded rows.
  */
 export function compactMetadataSegments(meta: GenerationMetadata): {
@@ -256,7 +326,8 @@ export function compactMetadataSegments(meta: GenerationMetadata): {
   metrics: string | null;
 } {
   const metrics = [
-    meta.computeLabel,
+    // The short form, not the stored label — see shortComputeLabel.
+    shortComputeLabel(meta),
     formatDuration(meta.totalMs),
     formatCount(meta.generatedTokens),
     formatRate(meta.decodeTokensPerSecond),
