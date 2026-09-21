@@ -19,7 +19,7 @@
 //     scheduled pass rather than a fact. The queue stays internal — nothing in
 //     this file reads or writes it.
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -28,6 +28,9 @@ import {
   StyleSheet,
   ScrollView,
   Alert,
+  type LayoutChangeEvent,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from "react-native";
 import { useChatStore } from "../lib/store/chat-store";
 import {
@@ -40,6 +43,7 @@ import {
 } from "../lib/orchestrator/memory-manager";
 import type { Memory, MemoryWithSource } from "../lib/storage/database";
 import type { Language } from "../lib/orchestrator/types";
+import { useKeyboardHeight, revealOffset } from "../lib/ui/keyboard";
 import { colors, spacing, radii } from "../lib/theme";
 
 type Category = Memory["category"];
@@ -52,6 +56,19 @@ const CATEGORIES: Category[] = [
   "contact_note",
   "topic_interest",
 ];
+
+/**
+ * Breathing room left between an edited card and the edge of the viewport.
+ *
+ * Not a keyboard offset — the keyboard's size is measured, never assumed. This
+ * is only the margin that stops the Save button sitting flush against the top
+ * of the keys. It is deliberately no larger than the content container's bottom
+ * padding, so that the very last card can always be scrolled clear: the
+ * furthest the list can travel is `contentHeight - viewportHeight`, and asking
+ * for the bottom card plus this gap stays inside that as long as the padding
+ * below it is at least this big.
+ */
+const REVEAL_GAP = spacing.lg;
 
 // Bilingual UI strings (CLAUDE.md: user-facing text must work in IT and EN).
 function strings(lang: Language) {
@@ -198,9 +215,90 @@ export default function MemoriesScreen() {
   const [busy, setBusy] = useState(false);
   const t = strings(language);
 
+  // ── Keeping the edited card above the keyboard ────────────────────────
+  //
+  // The bug this replaces: the screen was a bare ScrollView with no keyboard
+  // awareness at all. Tapping Edit on a card near the bottom opened the
+  // keyboard over the editor, and — because the scroll view kept its full
+  // height under the keyboard — the furthest it could scroll still left that
+  // card behind the keys. The memory was not merely awkward to edit, it was
+  // unreachable.
+  //
+  // Everything below is measured, never assumed: the keyboard reports its own
+  // overlap, each card reports its own position and height through onLayout,
+  // and the scroll view reports its own viewport. No pixel offsets.
+  const scrollRef = useRef<ScrollView>(null);
+  const viewportHeight = useRef(0);
+  const scrollY = useRef(0);
+  /** Each card's {top, height} in content coordinates, from its onLayout. */
+  const cardLayouts = useRef(new Map<string, { top: number; height: number }>());
+  const keyboardHeight = useKeyboardHeight();
+
+  /**
+   * Scroll the card being edited into view, if it is not already.
+   *
+   * Called from two places because two different things move it: the card's own
+   * onLayout (it grows when the Text becomes a TextInput with a Save row under
+   * it) and the effect below (the viewport SHRINKS a moment later, when the
+   * keyboard actually opens). Either can be the one that leaves the editor
+   * covered, so both re-ask. Asking twice is free — `revealOffset` returns null
+   * when nothing needs to move.
+   */
+  const revealEditing = useCallback(() => {
+    if (!editingId) return;
+    const layout = cardLayouts.current.get(editingId);
+    if (!layout) return;
+    const offset = revealOffset({
+      cardTop: layout.top,
+      cardHeight: layout.height,
+      viewportHeight: viewportHeight.current,
+      scrollY: scrollY.current,
+      gap: REVEAL_GAP,
+    });
+    if (offset !== null) {
+      scrollRef.current?.scrollTo({ y: offset, animated: true });
+    }
+  }, [editingId]);
+
+  // The keyboard opening is a viewport change, not a layout change, so the
+  // cards' onLayout does not fire for it. Nothing here runs when editing ends:
+  // leaving the list where the user left it is the whole of requirement 7.
+  useEffect(() => {
+    if (!editingId) return;
+    revealEditing();
+  }, [editingId, keyboardHeight, revealEditing]);
+
+  // The viewport SHRINKING is the moment the editor gets covered, and it is a
+  // layout event on the scroll view rather than on any card — so the cards'
+  // onLayout above will not fire for it. Re-ask here, or an edit started before
+  // the keyboard animates in stays hidden behind it.
+  const onScrollViewLayout = useCallback(
+    (e: LayoutChangeEvent) => {
+      const height = e.nativeEvent.layout.height;
+      if (height === viewportHeight.current) return;
+      viewportHeight.current = height;
+      revealEditing();
+    },
+    [revealEditing],
+  );
+
+  const onScroll = useCallback(
+    (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+      scrollY.current = e.nativeEvent.contentOffset.y;
+    },
+    [],
+  );
+
   const refresh = useCallback(async () => {
     try {
-      setMemories(await listMemories());
+      const next = await listMemories();
+      // Drop layouts for rows that are gone, so a deleted card's stale
+      // position can never be scrolled to.
+      const ids = new Set(next.map((m) => m.id));
+      for (const id of [...cardLayouts.current.keys()]) {
+        if (!ids.has(id)) cardLayouts.current.delete(id);
+      }
+      setMemories(next);
     } catch (err) {
       console.warn("[Memories] Failed to load memories:", err);
     }
@@ -278,144 +376,189 @@ export default function MemoriesScreen() {
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <Text style={styles.desc}>{t.desc}</Text>
+    // The keyboard's overlap is padding on the FRAME, not on the content. That
+    // is what makes the scroll view's viewport genuinely end at the top of the
+    // keys: its own onLayout then reports the height the user can actually see,
+    // the maximum scroll offset grows by the same amount, and the last card
+    // becomes reachable. Padding the content instead would leave the viewport
+    // lying about its size and every reveal calculation reading it would be
+    // wrong by a keyboard.
+    <View
+      style={[styles.screen, { paddingBottom: keyboardHeight }]}
+      testID="memory-screen"
+    >
+      <ScrollView
+        ref={scrollRef}
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        onLayout={onScrollViewLayout}
+        onScroll={onScroll}
+        scrollEventThrottle={16}
+        // Without this, the first tap on Save or Cancel while the keyboard is
+        // up is swallowed to dismiss the keyboard and the button needs a second
+        // press. "handled" lets the button take the tap.
+        keyboardShouldPersistTaps="handled"
+        // Left at the default ("none" on Android): dragging the list while
+        // editing must not dismiss the keyboard and blur the field, because
+        // manual scrolling with the keyboard open is the fallback when
+        // anything else here misjudges.
+        testID="memory-scroll"
+      >
+        <Text style={styles.desc}>{t.desc}</Text>
 
-      {presentCategories.length > 1 && (
-        <View style={styles.filterRow}>
-          {(["all", ...presentCategories] as const).map((c) => (
-            <TouchableOpacity
-              key={c}
-              testID={`memory-filter-${c}`}
-              style={[styles.chip, filter === c && styles.chipActive]}
-              onPress={() => setFilter(c)}
-              activeOpacity={0.7}
-            >
-              <Text
-                style={[
-                  styles.chipText,
-                  filter === c && styles.chipTextActive,
-                ]}
+        {presentCategories.length > 1 && (
+          <View style={styles.filterRow}>
+            {(["all", ...presentCategories] as const).map((c) => (
+              <TouchableOpacity
+                key={c}
+                testID={`memory-filter-${c}`}
+                style={[styles.chip, filter === c && styles.chipActive]}
+                onPress={() => setFilter(c)}
+                activeOpacity={0.7}
               >
-                {c === "all" ? t.all : categoryFilterLabel(c, language)}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-      )}
-
-      {visible.map((memory) => {
-        const editing = editingId === memory.id;
-        const canSave = draft.trim().length > 0;
-        const excerpt = sourceExcerpt(memory);
-        return (
-          <View key={memory.id} style={styles.card} testID={`memory-${memory.id}`}>
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>
-                {categoryLabel(memory.category, language)}
-              </Text>
-            </View>
-
-            {editing ? (
-              <TextInput
-                testID={`memory-input-${memory.id}`}
-                style={styles.input}
-                value={draft}
-                onChangeText={setDraft}
-                multiline
-                autoFocus
-                maxLength={MEMORY_CONTENT_MAX - 1}
-                placeholder={t.placeholder}
-                placeholderTextColor={colors.textPlaceholder}
-              />
-            ) : (
-              <Text style={styles.cardContent}>{memory.content}</Text>
-            )}
-
-            {excerpt && (
-              <Text
-                style={styles.cardExcerpt}
-                numberOfLines={2}
-                testID={`memory-excerpt-${memory.id}`}
-              >
-                {`“${excerpt}”`}
-              </Text>
-            )}
-
-            <Text style={styles.cardSource}>
-              {sourceLine(memory, language)}
-            </Text>
-
-            <View style={styles.actions}>
-              {editing ? (
-                <>
-                  <TouchableOpacity
-                    testID={`memory-cancel-${memory.id}`}
-                    style={styles.actionBtn}
-                    onPress={cancelEdit}
-                    activeOpacity={0.7}
-                    disabled={busy}
-                  >
-                    <Text style={styles.actionText}>{t.cancel}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    testID={`memory-save-${memory.id}`}
-                    style={[
-                      styles.actionBtn,
-                      styles.saveBtn,
-                      !canSave && styles.saveBtnDisabled,
-                    ]}
-                    onPress={() => saveEdit(memory)}
-                    activeOpacity={0.7}
-                    disabled={busy || !canSave}
-                  >
-                    <Text style={styles.saveText}>{t.save}</Text>
-                  </TouchableOpacity>
-                </>
-              ) : (
-                <>
-                  <TouchableOpacity
-                    testID={`memory-edit-${memory.id}`}
-                    style={styles.actionBtn}
-                    onPress={() => startEdit(memory)}
-                    activeOpacity={0.7}
-                    disabled={busy}
-                  >
-                    <Text style={styles.actionText}>{t.edit}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    testID={`memory-delete-${memory.id}`}
-                    style={[styles.actionBtn, styles.deleteBtn]}
-                    onPress={() => confirmDelete(memory)}
-                    activeOpacity={0.7}
-                    disabled={busy}
-                  >
-                    <Text style={styles.deleteText}>{t.delete}</Text>
-                  </TouchableOpacity>
-                </>
-              )}
-            </View>
+                <Text
+                  style={[
+                    styles.chipText,
+                    filter === c && styles.chipTextActive,
+                  ]}
+                >
+                  {c === "all" ? t.all : categoryFilterLabel(c, language)}
+                </Text>
+              </TouchableOpacity>
+            ))}
           </View>
-        );
-      })}
+        )}
 
-      {memories.length === 0 && (
-        <View style={styles.emptyBox} testID="memory-empty">
-          <Text style={styles.emptyTitle}>{t.empty}</Text>
-          <Text style={styles.emptyHint}>{t.emptyHint}</Text>
-        </View>
-      )}
+        {visible.map((memory) => {
+          const editing = editingId === memory.id;
+          const canSave = draft.trim().length > 0;
+          const excerpt = sourceExcerpt(memory);
+          return (
+            <View
+              key={memory.id}
+              style={styles.card}
+              testID={`memory-${memory.id}`}
+              // `y` here is relative to the scroll view's content container,
+              // which is exactly the coordinate space scrollTo takes — so the
+              // card's own layout pass is the measurement, with no measureLayout
+              // round trip and nothing to keep in sync.
+              onLayout={(e: LayoutChangeEvent) => {
+                const { y, height } = e.nativeEvent.layout;
+                cardLayouts.current.set(memory.id, { top: y, height });
+                if (editing) revealEditing();
+              }}
+            >
+              <View style={styles.badge}>
+                <Text style={styles.badgeText}>
+                  {categoryLabel(memory.category, language)}
+                </Text>
+              </View>
 
-      {memories.length > 0 && visible.length === 0 && (
-        <Text style={styles.empty}>{t.noneInFilter}</Text>
-      )}
-    </ScrollView>
+              {editing ? (
+                <TextInput
+                  testID={`memory-input-${memory.id}`}
+                  style={styles.input}
+                  value={draft}
+                  onChangeText={setDraft}
+                  multiline
+                  autoFocus
+                  maxLength={MEMORY_CONTENT_MAX - 1}
+                  placeholder={t.placeholder}
+                  placeholderTextColor={colors.textPlaceholder}
+                />
+              ) : (
+                <Text style={styles.cardContent}>{memory.content}</Text>
+              )}
+
+              {excerpt && (
+                <Text
+                  style={styles.cardExcerpt}
+                  numberOfLines={2}
+                  testID={`memory-excerpt-${memory.id}`}
+                >
+                  {`“${excerpt}”`}
+                </Text>
+              )}
+
+              <Text style={styles.cardSource}>
+                {sourceLine(memory, language)}
+              </Text>
+
+              <View style={styles.actions}>
+                {editing ? (
+                  <>
+                    <TouchableOpacity
+                      testID={`memory-cancel-${memory.id}`}
+                      style={styles.actionBtn}
+                      onPress={cancelEdit}
+                      activeOpacity={0.7}
+                      disabled={busy}
+                    >
+                      <Text style={styles.actionText}>{t.cancel}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      testID={`memory-save-${memory.id}`}
+                      style={[
+                        styles.actionBtn,
+                        styles.saveBtn,
+                        !canSave && styles.saveBtnDisabled,
+                      ]}
+                      onPress={() => saveEdit(memory)}
+                      activeOpacity={0.7}
+                      disabled={busy || !canSave}
+                    >
+                      <Text style={styles.saveText}>{t.save}</Text>
+                    </TouchableOpacity>
+                  </>
+                ) : (
+                  <>
+                    <TouchableOpacity
+                      testID={`memory-edit-${memory.id}`}
+                      style={styles.actionBtn}
+                      onPress={() => startEdit(memory)}
+                      activeOpacity={0.7}
+                      disabled={busy}
+                    >
+                      <Text style={styles.actionText}>{t.edit}</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      testID={`memory-delete-${memory.id}`}
+                      style={[styles.actionBtn, styles.deleteBtn]}
+                      onPress={() => confirmDelete(memory)}
+                      activeOpacity={0.7}
+                      disabled={busy}
+                    >
+                      <Text style={styles.deleteText}>{t.delete}</Text>
+                    </TouchableOpacity>
+                  </>
+                )}
+              </View>
+            </View>
+          );
+        })}
+
+        {memories.length === 0 && (
+          <View style={styles.emptyBox} testID="memory-empty">
+            <Text style={styles.emptyTitle}>{t.empty}</Text>
+            <Text style={styles.emptyHint}>{t.emptyHint}</Text>
+          </View>
+        )}
+
+        {memories.length > 0 && visible.length === 0 && (
+          <Text style={styles.empty}>{t.noneInFilter}</Text>
+        )}
+      </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: colors.bg },
   container: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: spacing.lg },
+  // The bottom padding is load-bearing, not decoration: it is the slack that
+  // lets the LAST card be scrolled a full REVEAL_GAP clear of the keyboard.
+  // Keep it >= REVEAL_GAP.
+  content: { padding: spacing.lg, paddingBottom: spacing.xxl },
   desc: {
     fontSize: 14,
     lineHeight: 20,

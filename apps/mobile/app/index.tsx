@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState, useLayoutEffect, useCallback } from "react";
+import React, { useRef, useEffect, useLayoutEffect, useCallback } from "react";
 import {
   View,
   FlatList,
@@ -7,7 +7,6 @@ import {
   StyleSheet,
   TouchableOpacity,
   KeyboardAvoidingView,
-  Keyboard,
   Platform,
   Linking,
 } from "react-native";
@@ -18,6 +17,7 @@ import { ChatInput } from "../components/ChatInput";
 import type { ChatInputHandle } from "../components/ChatInput";
 import { FlameIndicator } from "../components/FlameIndicator";
 import { NoticeBanner } from "../components/NoticeBanner";
+import { useKeyboardHeight } from "../lib/ui/keyboard";
 import { colors, spacing, typography, radii } from "../lib/theme";
 import type { Message } from "../lib/orchestrator/types";
 
@@ -34,28 +34,6 @@ const StreamingFooter = React.memo(function StreamingFooter({
   if (!streamingText) return <FlameIndicator />;
   return <StreamingBubble text={streamingText} />;
 });
-
-/** Hook: track keyboard height on Android via Keyboard events. */
-function useKeyboardHeight() {
-  const [height, setHeight] = useState(0);
-
-  useEffect(() => {
-    if (Platform.OS !== "android") return;
-
-    const showSub = Keyboard.addListener("keyboardDidShow", (e) => {
-      setHeight(e.endCoordinates.height);
-    });
-    const hideSub = Keyboard.addListener("keyboardDidHide", () => {
-      setHeight(0);
-    });
-    return () => {
-      showSub.remove();
-      hideSub.remove();
-    };
-  }, []);
-
-  return height;
-}
 
 export default function ChatScreen() {
   const router = useRouter();
