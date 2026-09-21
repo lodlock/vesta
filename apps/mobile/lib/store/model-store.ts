@@ -159,19 +159,53 @@ export function unloadInFlight(): boolean {
 }
 
 /**
- * Tracks a persistent runtime fault from a failed unload operation. Survives beyond
- * the in-flight unload promise so later activations and deletions cannot proceed
- * against an indeterminate or partially-released native backend.
+ * The runtime fault, when there is one — read from the single place it lives.
+ *
+ * It used to live twice: a module-level `let` AND store state, read as
+ * `get().runtimeFault || runtimeFault`. The two had identical lifetimes (the
+ * store is a module singleton too), so the copy bought nothing and could only
+ * ever diverge — a test helper that reset one of them left the guards still
+ * reading the other. Store state is the one source now.
  */
-let runtimeFault: string | null = null;
-
-/** Exposed for tests and diagnostics: whether the runtime is currently in a fault state. */
 export function getRuntimeFault(): string | null {
-  return runtimeFault;
+  return useModelStore.getState().runtimeFault;
 }
 
-export function resetRuntimeFaultForTests(): void {
-  runtimeFault = null;
+/**
+ * Release the native session, and answer honestly about what is left behind.
+ *
+ * The single definition of "the runtime is in a state nobody can describe",
+ * shared by unload() and reloadActive(). Two things make it a FAULT, and
+ * neither of them is a database write:
+ *
+ *   - `unloadModel()` threw AND the engine still reports a session, or
+ *   - it returned cleanly and the engine STILL reports a session.
+ *
+ * A release that threw on its way out but did let go is not a fault. The next
+ * load has a clean slot, and refusing it would strand the user behind a banner
+ * about memory that is already free — so the engine is asked (`isLoaded()`)
+ * rather than assumed from the throw.
+ */
+async function releaseNativeSession(): Promise<
+  { ok: true } | { ok: false; message: string; stillLoaded: boolean }
+> {
+  try {
+    await unloadModel();
+    if (isLoaded()) {
+      return {
+        ok: false,
+        message: "the runtime still reports a session after unload",
+        stillLoaded: true,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+      stillLoaded: isLoaded(),
+    };
+  }
 }
 
 // Pure: choose which file in a repo to download. Exact filename wins, then a
@@ -2007,30 +2041,24 @@ export const useModelStore = create<ModelState>((set, get) => ({
     // reloadActive()) would act on a model still ten seconds away.
     if (inFlightActivation?.id === id) return inFlightActivation.promise;
 
-    // If an unload is currently in flight, await it normally before activating.
-    // If that unload failed, refuse to activate on top of a potentially corrupt or
-    // half-released runtime session.
+    // Never build a session while one is being torn down: join the unload
+    // first. Whether activation may then PROCEED is decided by the fault
+    // below, not by whether this promise rejected — an unload that released
+    // the weights and then failed to write a row leaves a runtime that is
+    // perfectly safe to load into, and refusing it would strand the user.
     if (inFlightUnload) {
-      try {
-        await inFlightUnload;
-      } catch {
-        failActivation(
-          set,
-          id,
-          "Cannot activate model: previous model unload failed.",
-        );
-        return;
-      }
+      await inFlightUnload.catch(() => {});
     }
 
-    // A runtime fault persists beyond the in-flight unload. Refuse activation
-    // until a successful unload/recovery establishes a clean runtime state.
-    const fault = get().runtimeFault || runtimeFault;
+    // A runtime fault outlives the unload that raised it. It means the weights
+    // may still be resident, so refuse to allocate a second multi-gigabyte
+    // session on top of them until an unload proves the slot is empty.
+    const fault = get().runtimeFault;
     if (fault) {
       failActivation(
         set,
         id,
-        `Cannot activate model: runtime is in a fault state (${fault}). Unload must succeed before activating.`,
+        `Cannot activate model: the previous unload left the model runtime in an unknown state (${fault}). Unload must succeed first.`,
       );
       return;
     }
@@ -2071,14 +2099,29 @@ export const useModelStore = create<ModelState>((set, get) => ({
     // session GenieX is still building, and the activate() below would join
     // that same pending load instead of starting the reload it was asked for.
     if (inFlightActivation) await inFlightActivation.promise.catch(() => {});
-    if (inFlightUnload) await inFlightUnload;
-    const fault = get().runtimeFault || runtimeFault;
+    if (inFlightUnload) await inFlightUnload.catch(() => {});
+    const fault = get().runtimeFault;
     if (fault) {
-      throw new Error(`Cannot reload model: runtime is in a fault state (${fault}).`);
+      throw new Error(
+        `Cannot reload model: the model runtime is in an unknown state (${fault}).`,
+      );
     }
     const active = await getActiveModel();
     if (!active) return;
-    await get().unload();
+    // Deliberately NOT get().unload(): a reload is not a deselection. unload()
+    // clears is_active, so a reload whose re-activation then fails — an OOM on
+    // a perf change is the realistic case — left the registry with no active
+    // model at all, losing the user's choice and their model on the next boot.
+    // The release still goes through the same definition of a fault, so a
+    // native teardown that leaves weights resident stops the reload here
+    // instead of loading a second session on top of them.
+    const released = await releaseNativeSession();
+    if (!released.ok) {
+      if (released.stillLoaded) set({ runtimeFault: released.message });
+      useChatStore.getState().updateModelStatus();
+      throw new Error(`Model reload failed: ${released.message}`);
+    }
+    useChatStore.getState().updateModelStatus();
     await get().activate(active.id);
     // activate() reports load failures via store state, never by throwing —
     // surface them here so callers (Settings updatePerf) can actually revert
@@ -2094,39 +2137,65 @@ export const useModelStore = create<ModelState>((set, get) => ({
     // If an unload is already running, join it (idempotent, double-tap safe).
     if (inFlightUnload) return inFlightUnload;
 
-    // Never unload from underneath a load that is actively building.
-    if (inFlightActivation) {
-      await inFlightActivation.promise.catch(() => {});
-    }
+    // Registered SYNCHRONOUSLY, before anything awaits. The wait for an
+    // in-flight activation used to sit out here, above the assignment, which
+    // left `inFlightUnload` null across that await — so a second caller sailed
+    // past the check above and started its own unload. Two ran, the first
+    // one's `finally` cleared the second one's registration, and
+    // `unloadInFlight()` then lied to remove() and activate().
+    set({ unloading: true, error: null });
 
     const promise = (async () => {
-      set({ unloading: true, error: null });
       try {
-        await unloadModel();
-        if (isLoaded()) {
-          throw new Error("Native runtime reports backend is still loaded after unload");
+        // Never unload from underneath a load that is actively building.
+        if (inFlightActivation) {
+          await inFlightActivation.promise.catch(() => {});
         }
-        await clearActiveModel();
-        useChatStore.getState().updateModelStatus();
-        await get().refresh();
-        runtimeFault = null;
+
+        // --- Phase 1: native teardown. ------------------------------------
+        // The only phase whose failure says anything about the runtime, and
+        // therefore the only one that may raise a runtime fault.
+        const released = await releaseNativeSession();
+        if (!released.ok) {
+          // Clear is_active even here. app/index.tsx's focus effect calls
+          // ensureModelLoaded(), and a row still marked active would send it
+          // to build a second session on top of one that may still be there.
+          await clearActiveModel().catch(() => {});
+          useChatStore.getState().updateModelStatus();
+          await get().refresh().catch(() => {});
+          set({
+            // Only when the weights may STILL be resident. A throw on the way
+            // out of a release that did free them is a bad exit, not a fault.
+            ...(released.stillLoaded ? { runtimeFault: released.message } : {}),
+            error: `Failed to unload model: ${released.message}`,
+          });
+          throw new Error(released.message);
+        }
+
+        // The runtime is provably empty from here on, whatever happens below.
+        // Said once, before the bookkeeping, so a recovery unload clears the
+        // fault it was tapped to clear even if the database is still unwell.
         set({ runtimeFault: null });
-      } catch (err) {
-        // Unload failure-state semantics:
-        // Even if unloadModel() threw (or partially failed), we must prevent
-        // focus-based ensureModelLoaded() from auto-reloading onto an indeterminate
-        // backend state. So we attempt to clear active model in the registry and
-        // sync the chat-store's model status with getModelInfo().
-        await clearActiveModel().catch(() => {});
-        useChatStore.getState().updateModelStatus();
-        await get().refresh().catch(() => {});
-        const msg = err instanceof Error ? err.message : String(err);
-        runtimeFault = msg;
-        set({
-          runtimeFault: msg,
-          error: `Failed to unload model: ${msg}`,
-        });
-        throw err;
+
+        // --- Phase 2: bookkeeping. ----------------------------------------
+        // The weights are gone. A SQLite write or a device-caps probe failing
+        // here says NOTHING about the native runtime, so it surfaces as an
+        // error and never as a fault: `refresh()` awaits prepareNpuBackend(),
+        // four native-bridge calls on an NPU build, and letting one of those
+        // poison the fault state would lock the user out of activating any
+        // model for the rest of the process over a transient probe.
+        try {
+          await clearActiveModel();
+          useChatStore.getState().updateModelStatus();
+          await get().refresh();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          useChatStore.getState().updateModelStatus();
+          set({
+            error: `Model unloaded, but saving that could not be completed: ${msg}`,
+          });
+          throw err;
+        }
       } finally {
         inFlightUnload = null;
         set({ unloading: false });
@@ -2138,11 +2207,13 @@ export const useModelStore = create<ModelState>((set, get) => ({
   },
 
   remove: async (id: string) => {
-    // Await an in-flight unload normally, propagating failures. A failed unload
-    // must NOT proceed to delete files underneath a backend/native wrapper that
-    // may still be open or holding the files.
+    // Join an in-flight unload before reading any state: everything below
+    // asks what the runtime is holding, and the answer is not settled until
+    // that finishes. Whether the delete may then proceed is decided by the
+    // fault and the engine's own `isLoaded()` below, not by whether the
+    // promise rejected.
     if (inFlightUnload) {
-      await inFlightUnload;
+      await inFlightUnload.catch(() => {});
     }
     // Deleting the bundle a QAIRT session is being created from is the one
     // overlap the engine lock cannot help with: the native load holds no
@@ -2158,26 +2229,43 @@ export const useModelStore = create<ModelState>((set, get) => ({
     if (!model) return;
     const wasActive = model.isActive;
 
-    // Destructive Delete must NOT proceed while the runtime is known or possibly
-    // still loaded after a failed unload.
-    const fault = get().runtimeFault || runtimeFault;
-    if (fault) {
-      const msg = `Cannot delete model: runtime is in a fault state (${fault}). Resolve the unload failure before deleting.`;
+    // Is the live session holding THIS model's files? The registry's own flag,
+    // or the engine's loaded path pointing at this row — all three lanes
+    // (llama.rn, QAIRT, GenieX llama.cpp) set currentModelPath, so the path
+    // answers for a bundle as well as for a GGUF.
+    const heldByRuntime = (m: InstalledModel) => {
+      const i = getModelInfo();
+      if (!i.loaded) return false;
+      // Loaded but unnamed should not happen; if it ever does, "maybe" is the
+      // only honest answer, and guessing "no" is the guess that unlinks a file
+      // the runtime has open.
+      if (!i.path) return true;
+      return i.path === m.filePath;
+    };
+    const isThisModelLoaded = wasActive || heldByRuntime(model);
+
+    // A runtime fault means native teardown may have left the weights — and
+    // the file handles — in place. Scoped to the model the runtime is holding:
+    // deleting an unrelated model to free space is what a user does to
+    // recover, and a fault about someone else's session is no reason to
+    // refuse it.
+    const fault = get().runtimeFault;
+    if (fault && isThisModelLoaded) {
+      const msg = `Cannot delete model: the model runtime is in an unknown state (${fault}). Unload must succeed before deleting this model.`;
       set({ error: msg });
       throw new Error(msg);
     }
 
-    const info = getModelInfo();
-    const isThisModelLoaded =
-      wasActive || (info.loaded && Boolean(info.path && info.path === model.filePath));
-
-    // Strengthened runtime guard: if this model was active or is currently loaded,
-    // ensure it is unloaded before deleting files.
-    if (isThisModelLoaded || (info.loaded && (await getActiveModel()) === null)) {
+    // Only when the runtime is holding THIS model. The condition used to also
+    // fire on `engine loaded && no active row`, so deleting an unrelated
+    // inactive model tore down the session the user was chatting with
+    // whenever a load had succeeded but its registry write had not.
+    if (isThisModelLoaded) {
       await get().unload();
     }
 
-    if (isLoaded() && (getModelInfo().path === model.filePath || wasActive)) {
+    // Last word before the unlink is the engine's, not ours.
+    if (isLoaded() && (wasActive || heldByRuntime(model))) {
       const msg = "Cannot delete model: backend is still loaded.";
       set({ error: msg });
       throw new Error(msg);

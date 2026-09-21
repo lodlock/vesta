@@ -1,26 +1,52 @@
 // Unloading the active local model without removing it or activating another.
 //
+// The distinction this file exists to pin is NATIVE TEARDOWN vs BOOKKEEPING.
+// They fail differently and must be treated differently:
+//
+//   - Native teardown failing (releaseAll threw, or the engine still reports a
+//     session afterwards) means multi-gigabyte weights may still be resident
+//     and the file handles still open. That is a `runtimeFault`, and it blocks
+//     activating a second session on top of them and deleting the files they
+//     may hold.
+//   - Bookkeeping failing AFTER the weights are provably gone — a SQLite write,
+//     a device-caps read, an NPU probe inside refresh() — says nothing about the
+//     runtime. It is an error, never a fault. Poisoning the fault state there
+//     would lock the user out of activating any model for the rest of the
+//     process over a transient database read.
+//
 // What must hold:
-//   1. Unload releases native/backend resources (unloadModel() called) and clears
-//      active state in both registry (clearActiveModel()) and chat store (updateModelStatus()).
+//   1. Unload releases native/backend resources and clears active state in both
+//      registry (clearActiveModel) and chat store (updateModelStatus).
 //   2. Installed model files and metadata remain intact in 'ready' state.
-//   3. Config preference 'active_model_id' is preserved across unload.
-//   4. Diagnostics reflect the unloaded state: loaded is false, runtime owner is null,
-//      active model is null.
-//   5. Unload does NOT auto-promote another installed model.
-//   6. Concurrent unloads are single-flighted via unloadInFlight().
-//   7. A previously unloaded model can be re-activated without downloading.
-//   8. Unload failure clears is_active in SQLite to avoid auto-reload loop on focus,
-//      surfaces the error, and does not touch model files.
-//   9. Competing operations (activate, remove) await in-flight unload and refuse to
-//      proceed destructively if unload fails.
+//   3. Diagnostics reflect the unloaded state: loaded is false, runtime owner is
+//      null, active model is null.
+//   4. Unload does NOT auto-promote another installed model.
+//   5. Concurrent unloads are single-flighted — INCLUDING while an activation is
+//      in flight, which is the window the registration used to leave open.
+//   6. A previously unloaded model can be re-activated without downloading.
+//   7. Native teardown failure clears is_active in SQLite (so the focus effect
+//      cannot auto-reload onto it), raises a runtimeFault, surfaces the error,
+//      and does not touch model files.
+//   8. Bookkeeping failure after a clean release raises NO fault.
+//   9. A settled failed unload still blocks a later activate/delete of the model
+//      the runtime is holding, and a later successful unload clears the fault.
+//  10. Deleting an unrelated inactive model never unloads the live session.
+//
+// The engine here is a STATEFUL fake, not four independent jest.fn()s: it holds
+// a real `path`, and isLoaded()/getModelInfo()/loadModel()/unloadModel() all
+// agree with it. The previous mock returned `{ loaded: true }` with no path, so
+// every path comparison in remove() compared against `undefined` and the whole
+// delete guard was exercised by nothing.
+//
+// Not covered here, and not coverable here: PARTIAL native teardown. unloadModel
+// is a fake, so "threw with the QAIRT session still resident" is simulated by
+// the fake's own flag rather than observed. Real behaviour lives on-device.
 
 import {
   useModelStore,
   unloadInFlight,
   activationInFlight,
   getRuntimeFault,
-  resetRuntimeFaultForTests,
 } from "../model-store";
 import {
   getModelById,
@@ -34,18 +60,15 @@ import {
   loadModel,
   unloadModel,
   getModelInfo,
-  sessionMatches,
   loadedBackendId,
   isLoaded,
 } from "../../llm/llm-engine";
-import { npuBundleInfo } from "../../native/npu";
 import { deleteModelFile } from "../../models/download-manager";
 import { describeLoadedRuntime } from "../../diagnostics/sections";
 import type { InstalledModel } from "../../models/types";
-import { useChatStore } from "../chat-store";
 
 jest.mock("../../storage/database", () => {
-  const configStore: Record<string, string> = { active_model_id: "m1" };
+  const configStore: Record<string, string> = {};
   return {
     getConfig: jest.fn(async (key: string) => configStore[key] ?? null),
     setConfig: jest.fn(async (key: string, val: string) => {
@@ -104,14 +127,22 @@ jest.mock("../../models/gguf-header", () => ({
   checkGgufFile: jest.fn(async () => ({ ok: true })),
 }));
 
+// A stateful engine fake. `path` IS the session: every accessor derives from it,
+// so a test can never leave isLoaded() and getModelInfo().path disagreeing the
+// way four independent mocks could.
+const mockEngine: { path: string | null; releaseLeavesResident: boolean } = {
+  path: null,
+  releaseLeavesResident: false,
+};
+
 jest.mock("../../llm/llm-engine", () => ({
-  loadModel: jest.fn(async () => {}),
-  unloadModel: jest.fn(async () => {}),
+  loadModel: jest.fn(),
+  unloadModel: jest.fn(),
   validateGguf: jest.fn(async () => ({ ok: true })),
-  getModelInfo: jest.fn(() => ({ loaded: false })),
+  getModelInfo: jest.fn(),
   sessionMatches: jest.fn(() => false),
-  loadedBackendId: jest.fn(() => null),
-  isLoaded: jest.fn(() => false),
+  loadedBackendId: jest.fn(),
+  isLoaded: jest.fn(),
 }));
 
 jest.mock("../../models/device-caps", () => ({
@@ -150,13 +181,16 @@ const mockIsLoaded = isLoaded as jest.MockedFunction<typeof isLoaded>;
 const mockLoadedBackendId = loadedBackendId as jest.MockedFunction<typeof loadedBackendId>;
 const mockDeleteFile = deleteModelFile as jest.MockedFunction<typeof deleteModelFile>;
 
+const M1_PATH = "file:///docs/models/gemma-3-4b-it-Q4_K_M.gguf";
+const M2_PATH = "file:///docs/models/qwen-2.5-3b-Q4_K_M.gguf";
+
 function sampleModel(overrides: Partial<InstalledModel> = {}): InstalledModel {
   return {
     id: "m1",
     displayName: "Gemma 3 4B Instruct",
     hfRepo: "google/gemma-3-4b-it-gguf",
     hfFile: "gemma-3-4b-it-Q4_K_M.gguf",
-    filePath: "file:///docs/models/gemma-3-4b-it-Q4_K_M.gguf",
+    filePath: M1_PATH,
     quant: "Q4_K_M",
     sizeBytes: 2_500_000_000,
     minRamMb: 6144,
@@ -185,7 +219,7 @@ function secondModel(): InstalledModel {
     id: "m2",
     displayName: "Qwen 2.5 3B",
     hfFile: "qwen-2.5-3b-Q4_K_M.gguf",
-    filePath: "file:///docs/models/qwen-2.5-3b-Q4_K_M.gguf",
+    filePath: M2_PATH,
     isActive: false,
   });
 }
@@ -209,29 +243,31 @@ describe("Model Unload Operation", () => {
     });
     mockListInstalled.mockImplementation(async () => installedList);
     mockClearActive.mockImplementation(async () => {
-      for (const m of installedList) {
-        m.isActive = false;
-      }
+      for (const m of installedList) m.isActive = false;
     });
     mockSetActive.mockImplementation(async (id: string) => {
-      for (const m of installedList) {
-        m.isActive = m.id === id;
-      }
+      for (const m of installedList) m.isActive = m.id === id;
     });
 
-    mockIsLoaded.mockReturnValue(true);
-    mockLoadedBackendId.mockReturnValue("llama_cpp");
-    mockInfo.mockReturnValue({ loaded: true, modelName: "Gemma 3 4B Instruct" } as never);
+    // Engine starts with m1 resident, matching an active m1 row.
+    mockEngine.path = M1_PATH;
+    mockEngine.releaseLeavesResident = false;
+
+    mockIsLoaded.mockImplementation(() => mockEngine.path !== null);
+    mockInfo.mockImplementation(() => ({
+      loaded: mockEngine.path !== null,
+      path: mockEngine.path ?? undefined,
+    }));
+    mockLoadedBackendId.mockImplementation(() =>
+      mockEngine.path !== null ? "llama_cpp" : null,
+    );
     mockUnload.mockImplementation(async () => {
-      mockIsLoaded.mockReturnValue(false);
-      mockLoadedBackendId.mockReturnValue(null);
+      if (!mockEngine.releaseLeavesResident) mockEngine.path = null;
     });
-    mockLoad.mockImplementation(async () => {
-      mockIsLoaded.mockReturnValue(true);
-      mockLoadedBackendId.mockReturnValue("llama_cpp");
+    mockLoad.mockImplementation(async (path: string) => {
+      mockEngine.path = path;
     });
 
-    resetRuntimeFaultForTests();
     useModelStore.setState({
       error: null,
       busy: false,
@@ -246,43 +282,38 @@ describe("Model Unload Operation", () => {
   describe("Lifecycle and state transitions", () => {
     it("releases native resources, clears active state in registry and chat store, but leaves model installed and ready", async () => {
       expect(useModelStore.getState().unloading).toBe(false);
-      expect(mockIsLoaded()).toBe(true);
+      expect(isLoaded()).toBe(true);
 
       const unloadPromise = useModelStore.getState().unload();
+      // Synchronous: the row has to say "Unloading…" in the frame of the tap.
       expect(useModelStore.getState().unloading).toBe(true);
 
       await unloadPromise;
 
-      // 1. Native engine unload was called
       expect(mockUnload).toHaveBeenCalledTimes(1);
-
-      // 2. Registry active flag cleared
       expect(mockClearActive).toHaveBeenCalledTimes(1);
-
-      // 3. Chat store status synchronized
       expect(mockUpdateModelStatus).toHaveBeenCalled();
-
-      // 4. Model store state updated
       expect(useModelStore.getState().unloading).toBe(false);
+      expect(useModelStore.getState().runtimeFault).toBeNull();
 
-      // 5. Model files and installation metadata are NOT touched
+      // The engine is genuinely empty, not merely reported so.
+      expect(isLoaded()).toBe(false);
+      expect(getModelInfo()).toEqual({ loaded: false, path: undefined });
+
+      // Files and installation metadata are NOT touched.
       expect(mockDeleteFile).not.toHaveBeenCalled();
       expect(mockRemoveModel).not.toHaveBeenCalled();
-      const modelInRegistry = installedList.find((m) => m.id === "m1");
-      expect(modelInRegistry?.state).toBe("ready");
-      expect(modelInRegistry?.filePath).toBe("file:///docs/models/gemma-3-4b-it-Q4_K_M.gguf");
+      const row = installedList.find((m) => m.id === "m1");
+      expect(row?.state).toBe("ready");
+      expect(row?.filePath).toBe(M1_PATH);
 
-      // 6. Active model in registry is now null
-      const currentActive = await mockGetActive();
-      expect(currentActive).toBeNull();
+      expect(await mockGetActive()).toBeNull();
     });
 
     it("does not auto-promote or activate another installed model on unload", async () => {
       await useModelStore.getState().unload();
 
-      // Neither m1 nor m2 should be active
-      const currentActive = await mockGetActive();
-      expect(currentActive).toBeNull();
+      expect(await mockGetActive()).toBeNull();
       expect(installedList[0].isActive).toBe(false);
       expect(installedList[1].isActive).toBe(false);
       expect(mockSetActive).not.toHaveBeenCalled();
@@ -292,27 +323,24 @@ describe("Model Unload Operation", () => {
     it("reflects unloaded state in diagnostics (owner is null, active model is none)", async () => {
       await useModelStore.getState().unload();
 
-      mockIsLoaded.mockReturnValue(false);
-      mockLoadedBackendId.mockReturnValue(null);
-
       const owner = loadedBackendId();
       const activeModel = await mockGetActive();
-      const loadedRuntimeDesc = describeLoadedRuntime(owner, activeModel?.backend ?? null);
 
-      expect(loadedRuntimeDesc).toBe("no");
+      expect(describeLoadedRuntime(owner, activeModel?.backend ?? null)).toBe("no");
+      expect(owner).toBeNull();
       expect(activeModel).toBeNull();
     });
 
     it("allows re-activating the model after unload without re-downloading", async () => {
       await useModelStore.getState().unload();
 
-      // Re-activate m1
-      mockIsLoaded.mockReturnValue(false);
       await useModelStore.getState().activate("m1");
 
       expect(mockLoad).toHaveBeenCalledTimes(1);
+      expect(mockLoad).toHaveBeenCalledWith(M1_PATH, expect.anything());
       expect(mockSetActive).toHaveBeenCalledWith("m1");
       expect(installedList[0].isActive).toBe(true);
+      expect(isLoaded()).toBe(true);
     });
   });
 
@@ -323,7 +351,7 @@ describe("Model Unload Operation", () => {
         () =>
           new Promise<void>((resolve) => {
             resolveUnload = () => {
-              mockIsLoaded.mockReturnValue(false);
+              mockEngine.path = null;
               resolve();
             };
           }),
@@ -345,12 +373,51 @@ describe("Model Unload Operation", () => {
       expect(useModelStore.getState().unloading).toBe(false);
     });
 
+    // The window the registration used to leave open: the wait for an in-flight
+    // activation sat ABOVE the `inFlightUnload = promise` assignment, so a
+    // second caller during that wait saw null and started its own teardown.
+    it("single-flights a second unload requested while an activation is still in flight", async () => {
+      let resolveLoad!: () => void;
+      mockLoad.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveLoad = () => {
+              mockEngine.path = M2_PATH;
+              resolve();
+            };
+          }),
+      );
+
+      const activation = useModelStore.getState().activate("m2");
+      await settleMicrotasks();
+      expect(activationInFlight()).toBe("m2");
+
+      const first = useModelStore.getState().unload();
+      const second = useModelStore.getState().unload();
+      expect(unloadInFlight()).toBe(true);
+
+      resolveLoad();
+      await activation;
+      await Promise.all([first, second]);
+
+      // Exactly one teardown, and exactly one registry write. Before the
+      // registration was made synchronous this was 2 and 2.
+      expect(mockUnload).toHaveBeenCalledTimes(1);
+      expect(mockClearActive).toHaveBeenCalledTimes(1);
+      expect(unloadInFlight()).toBe(false);
+      expect(useModelStore.getState().unloading).toBe(false);
+      expect(isLoaded()).toBe(false);
+    });
+
     it("waits for an in-flight activation before unloading", async () => {
       let resolveLoad!: () => void;
       mockLoad.mockImplementationOnce(
         () =>
           new Promise<void>((resolve) => {
-            resolveLoad = resolve;
+            resolveLoad = () => {
+              mockEngine.path = M2_PATH;
+              resolve();
+            };
           }),
       );
 
@@ -358,12 +425,14 @@ describe("Model Unload Operation", () => {
       expect(activationInFlight()).toBe("m2");
 
       let unloadCompleted = false;
-      const unloadPromise = useModelStore.getState().unload().then(() => {
-        unloadCompleted = true;
-      });
+      const unloadPromise = useModelStore
+        .getState()
+        .unload()
+        .then(() => {
+          unloadCompleted = true;
+        });
 
       await settleMicrotasks();
-      // Unload should not complete while activation is running
       expect(unloadCompleted).toBe(false);
 
       resolveLoad();
@@ -380,7 +449,7 @@ describe("Model Unload Operation", () => {
         () =>
           new Promise<void>((resolve) => {
             resolveUnload = () => {
-              mockIsLoaded.mockReturnValue(false);
+              mockEngine.path = null;
               resolve();
             };
           }),
@@ -397,74 +466,213 @@ describe("Model Unload Operation", () => {
       await activatePromise;
 
       expect(mockLoad).toHaveBeenCalledTimes(1);
+      expect(mockLoad).toHaveBeenCalledWith(M2_PATH, expect.anything());
     });
   });
 
-  describe("Failure semantics and error recovery", () => {
-    it("clears is_active even when unloadModel throws, preventing auto-reload loop on focus", async () => {
+  // The heart of this file: what a failure MEANS depends on what failed.
+  describe("Native teardown failure raises a runtime fault", () => {
+    it("clears is_active, faults, and touches no files when the release throws with weights still resident", async () => {
+      mockEngine.releaseLeavesResident = true;
       mockUnload.mockRejectedValueOnce(new Error("Native context release failed"));
 
       await expect(useModelStore.getState().unload()).rejects.toThrow(
         "Native context release failed",
       );
 
-      // Crucial requirement: clearActiveModel must still be called on failure so
-      // app/index.tsx useFocusEffect -> ensureModelLoaded does NOT see is_active=1
-      // and attempt to load over broken/partially-released state.
+      // clearActiveModel must still run: app/index.tsx's focus effect calls
+      // ensureModelLoaded(), and a row still marked active would send it to
+      // build a second session on top of one that may still be there.
       expect(mockClearActive).toHaveBeenCalledTimes(1);
       expect(mockUpdateModelStatus).toHaveBeenCalled();
 
-      // Error is surfaced in store
+      expect(useModelStore.getState().runtimeFault).toBe("Native context release failed");
+      expect(getRuntimeFault()).toBe("Native context release failed");
       expect(useModelStore.getState().error).toBe(
         "Failed to unload model: Native context release failed",
       );
       expect(useModelStore.getState().unloading).toBe(false);
 
-      // Model files are NOT deleted on failure
       expect(mockDeleteFile).not.toHaveBeenCalled();
       expect(mockRemoveModel).not.toHaveBeenCalled();
     });
 
-    it("refuses activation if in-flight unload fails", async () => {
-      mockUnload.mockRejectedValueOnce(new Error("Unload hardware lock error"));
+    it("faults when the release returns cleanly but the engine still reports a session", async () => {
+      mockEngine.releaseLeavesResident = true; // unloadModel resolves, path stays
 
-      const unloadPromise = useModelStore.getState().unload().catch(() => {});
-      const activatePromise = useModelStore.getState().activate("m2");
-
-      await unloadPromise;
-      await activatePromise;
-
-      expect(useModelStore.getState().activationErrors["m2"]).toBe(
-        "Cannot activate model: previous model unload failed.",
+      await expect(useModelStore.getState().unload()).rejects.toThrow(
+        /still reports a session/,
       );
+
+      expect(useModelStore.getState().runtimeFault).toMatch(/still reports a session/);
+      expect(isLoaded()).toBe(true);
+    });
+
+    // A release that threw on its way out but DID free the weights. The slot is
+    // clean, so refusing the next load would strand the user behind a banner
+    // about memory that is already free.
+    it("does NOT fault when the release throws but the engine confirms nothing is loaded", async () => {
+      mockUnload.mockImplementationOnce(async () => {
+        mockEngine.path = null;
+        throw new Error("release() threw on the way out");
+      });
+
+      await expect(useModelStore.getState().unload()).rejects.toThrow(
+        "release() threw on the way out",
+      );
+
+      expect(useModelStore.getState().runtimeFault).toBeNull();
       expect(useModelStore.getState().error).toBe(
-        "Cannot activate model: previous model unload failed.",
+        "Failed to unload model: release() threw on the way out",
       );
 
-      // Activation should not proceed on top of a failed unload
+      // And the user can carry straight on.
+      await useModelStore.getState().activate("m2");
+      expect(mockLoad).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("Bookkeeping failure after a clean release raises NO fault", () => {
+    it("clearActiveModel failing leaves the runtime unpoisoned and activation permitted", async () => {
+      mockClearActive.mockRejectedValueOnce(new Error("sqlite busy"));
+
+      await expect(useModelStore.getState().unload()).rejects.toThrow("sqlite busy");
+
+      // The weights ARE gone. Saying otherwise would block every later action.
+      expect(isLoaded()).toBe(false);
+      expect(useModelStore.getState().runtimeFault).toBeNull();
+      expect(getRuntimeFault()).toBeNull();
+      expect(useModelStore.getState().error).toMatch(
+        /Model unloaded, but saving that could not be completed: sqlite busy/,
+      );
+      expect(useModelStore.getState().unloading).toBe(false);
+
+      // Not a fault, so the next activation goes through.
+      await useModelStore.getState().activate("m2");
+      expect(mockLoad).toHaveBeenCalledTimes(1);
+      expect(useModelStore.getState().activationErrors["m2"]).toBeUndefined();
+    });
+
+    // refresh() awaits prepareNpuBackend() — four native-bridge calls on an NPU
+    // build. One of those rejecting used to lock the user out of activating
+    // anything for the rest of the process.
+    it("refresh failing leaves the runtime unpoisoned and activation permitted", async () => {
+      mockListInstalled.mockRejectedValueOnce(new Error("db read failed"));
+
+      await expect(useModelStore.getState().unload()).rejects.toThrow("db read failed");
+
+      expect(isLoaded()).toBe(false);
+      expect(useModelStore.getState().runtimeFault).toBeNull();
+      expect(useModelStore.getState().error).toMatch(/db read failed/);
+
+      await useModelStore.getState().activate("m2");
+      expect(mockLoad).toHaveBeenCalledTimes(1);
+    });
+
+    it("bookkeeping failure during a RECOVERY unload still clears the earlier fault", async () => {
+      mockEngine.releaseLeavesResident = true;
+      mockUnload.mockRejectedValueOnce(new Error("hardware lock"));
+      await expect(useModelStore.getState().unload()).rejects.toThrow("hardware lock");
+      expect(useModelStore.getState().runtimeFault).toBe("hardware lock");
+
+      // Retry: the release works this time, the database does not.
+      mockEngine.releaseLeavesResident = false;
+      mockClearActive.mockRejectedValueOnce(new Error("sqlite busy"));
+
+      await expect(useModelStore.getState().unload()).rejects.toThrow("sqlite busy");
+
+      // The runtime is provably empty, so the fault the banner was showing is
+      // gone even though the write that followed it failed.
+      expect(useModelStore.getState().runtimeFault).toBeNull();
+      expect(isLoaded()).toBe(false);
+    });
+  });
+
+  describe("A settled failed unload guards later operations", () => {
+    async function failUnloadLeavingResident(message: string) {
+      mockEngine.releaseLeavesResident = true;
+      mockUnload.mockRejectedValueOnce(new Error(message));
+      await expect(useModelStore.getState().unload()).rejects.toThrow(message);
+      expect(unloadInFlight()).toBe(false);
+      expect(useModelStore.getState().runtimeFault).toBe(message);
+    }
+
+    it("A. later remove() of the model the runtime is holding deletes nothing", async () => {
+      await failUnloadLeavingResident("Native context release failed");
+
+      // is_active was cleared by the failure path, so the ONLY thing that can
+      // still connect m1 to the live session is the engine's own path.
+      expect(installedList.find((m) => m.id === "m1")?.isActive).toBe(false);
+      expect(getModelInfo().path).toBe(M1_PATH);
+
+      await expect(useModelStore.getState().remove("m1")).rejects.toThrow(
+        /runtime is in an unknown state/,
+      );
+
+      expect(mockDeleteFile).not.toHaveBeenCalled();
+      expect(mockRemoveModel).not.toHaveBeenCalled();
+    });
+
+    it("B. later activate() of another model does not build a session on top", async () => {
+      await failUnloadLeavingResident("QAIRT session release failed");
+
+      await useModelStore.getState().activate("m2");
+
+      expect(mockLoad).not.toHaveBeenCalled();
+      expect(useModelStore.getState().activationErrors["m2"]).toMatch(
+        /unknown state \(QAIRT session release failed\)/,
+      );
+      expect(useModelStore.getState().error).toMatch(/unknown state/);
+    });
+
+    it("B2. later reloadActive() refuses rather than loading over resident weights", async () => {
+      await failUnloadLeavingResident("release timed out");
+
+      await expect(useModelStore.getState().reloadActive()).rejects.toThrow(
+        /unknown state \(release timed out\)/,
+      );
       expect(mockLoad).not.toHaveBeenCalled();
     });
 
-    it("refuses remove/delete if unload fails, protecting model files from being deleted while native wrapper may still hold them", async () => {
-      mockUnload.mockRejectedValueOnce(new Error("Failed to release native wrapper"));
+    // The fault is about the session the runtime is holding, not about the app.
+    // Freeing disk by deleting some other model is exactly what a user does to
+    // recover, and refusing it helps nobody.
+    it("C. still permits deleting an UNRELATED model the runtime never held", async () => {
+      await failUnloadLeavingResident("Native context release failed");
 
-      // Active model m1 is being removed
-      await expect(useModelStore.getState().remove("m1")).rejects.toThrow(
-        "Failed to release native wrapper",
-      );
+      await useModelStore.getState().remove("m2");
 
-      // Files must NOT be deleted if unload fails!
-      expect(mockDeleteFile).not.toHaveBeenCalled();
-      expect(mockRemoveModel).not.toHaveBeenCalled();
+      expect(mockDeleteFile).toHaveBeenCalledWith(M2_PATH);
+      expect(mockRemoveModel).toHaveBeenCalledWith("m2");
+      // And m1's session was not touched on the way.
+      expect(isLoaded()).toBe(true);
+      expect(getModelInfo().path).toBe(M1_PATH);
     });
 
-    it("remove awaits in-flight unload and aborts if in-flight unload fails", async () => {
+    it("D. a later successful unload clears the fault and restores activation and deletion", async () => {
+      await failUnloadLeavingResident("Transient hardware lock");
+
+      mockEngine.releaseLeavesResident = false;
+      await useModelStore.getState().unload();
+
+      expect(useModelStore.getState().runtimeFault).toBeNull();
+      expect(getRuntimeFault()).toBeNull();
+      expect(isLoaded()).toBe(false);
+
+      await useModelStore.getState().activate("m2");
+      expect(mockLoad).toHaveBeenCalledTimes(1);
+
+      // Deleting the model that had faulted now works: nothing holds it.
+      await useModelStore.getState().remove("m1");
+      expect(mockDeleteFile).toHaveBeenCalledWith(M1_PATH);
+      expect(mockRemoveModel).toHaveBeenCalledWith("m1");
+    });
+
+    it("E. an in-flight failed unload blocks a remove that is already waiting on it", async () => {
+      mockEngine.releaseLeavesResident = true;
       let rejectUnload!: (e: Error) => void;
       mockUnload.mockImplementationOnce(
-        () =>
-          new Promise<void>((_, reject) => {
-            rejectUnload = reject;
-          }),
+        () => new Promise<void>((_, reject) => { rejectUnload = reject; }),
       );
 
       const unloadPromise = useModelStore.getState().unload().catch(() => {});
@@ -473,90 +681,142 @@ describe("Model Unload Operation", () => {
       rejectUnload(new Error("In-flight unload crashed"));
       await unloadPromise;
 
-      await expect(removePromise).rejects.toThrow("In-flight unload crashed");
+      await expect(removePromise).rejects.toThrow(/unknown state/);
       expect(mockDeleteFile).not.toHaveBeenCalled();
       expect(mockRemoveModel).not.toHaveBeenCalled();
     });
 
-    it("A. unload() fails and fully returns; THEN remove(id) is called afterward -> no file/registry deletion", async () => {
-      mockUnload.mockRejectedValueOnce(new Error("Native context release failed"));
+    it("F. an in-flight failed unload blocks an activation that is already waiting on it", async () => {
+      mockEngine.releaseLeavesResident = true;
+      mockUnload.mockRejectedValueOnce(new Error("Unload hardware lock error"));
 
-      // Unload fails and fully returns/settles
-      await expect(useModelStore.getState().unload()).rejects.toThrow(
-        "Native context release failed",
-      );
+      const unloadPromise = useModelStore.getState().unload().catch(() => {});
+      const activatePromise = useModelStore.getState().activate("m2");
 
-      // Verify prerequisite post-failure state:
-      // 1. inFlightUnload is null (it has fully completed)
-      expect(unloadInFlight()).toBe(false);
-      // 2. is_active was cleared in registry to avoid auto-reload on focus
-      const m1AfterUnload = (await listInstalled()).find((m) => m.id === "m1");
-      expect(m1AfterUnload?.isActive).toBe(false);
-      // 3. Persistent runtime fault state is recorded
-      expect(useModelStore.getState().runtimeFault).toBe("Native context release failed");
-      expect(getRuntimeFault()).toBe("Native context release failed");
+      await unloadPromise;
+      await activatePromise;
 
-      // Now, user taps Delete on m1 afterward (wasActive in registry is now false!)
-      await expect(useModelStore.getState().remove("m1")).rejects.toThrow(
-        /runtime is in a fault state/,
-      );
-
-      // Crucial assertion: files and registry entries must NOT be deleted while
-      // the runtime is in an indeterminate/corrupt native state!
-      expect(mockDeleteFile).not.toHaveBeenCalled();
-      expect(mockRemoveModel).not.toHaveBeenCalled();
-    });
-
-    it("B. unload() fails and fully returns; THEN activate(otherId) is called afterward -> activation does not proceed onto possibly-live runtime", async () => {
-      mockUnload.mockRejectedValueOnce(new Error("QAIRT session release failed"));
-
-      // Unload fails and fully returns/settles
-      await expect(useModelStore.getState().unload()).rejects.toThrow(
-        "QAIRT session release failed",
-      );
-
-      expect(unloadInFlight()).toBe(false);
-      expect(useModelStore.getState().runtimeFault).toBe("QAIRT session release failed");
-
-      // Later, user taps "Use this model" on m2
-      await useModelStore.getState().activate("m2");
-
-      // Crucial assertion: activation does not proceed onto possibly-live runtime
-      expect(mockLoad).not.toHaveBeenCalled();
       expect(useModelStore.getState().activationErrors["m2"]).toMatch(
-        /runtime is in a fault state/,
+        /unknown state \(Unload hardware lock error\)/,
       );
-      expect(useModelStore.getState().error).toMatch(/runtime is in a fault state/);
+      expect(mockLoad).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Delete and the live session", () => {
+    it("deleting an inactive model leaves a DIFFERENT loaded model alone", async () => {
+      // m1 active and resident, m2 inactive. Deleting m2 must not go near the
+      // runtime: the user is mid-conversation on m1.
+      await useModelStore.getState().remove("m2");
+
+      expect(mockUnload).not.toHaveBeenCalled();
+      expect(isLoaded()).toBe(true);
+      expect(getModelInfo().path).toBe(M1_PATH);
+      expect(mockDeleteFile).toHaveBeenCalledWith(M2_PATH);
+      expect(mockRemoveModel).toHaveBeenCalledWith("m2");
     });
 
-    it("C. recovery path that successfully establishes a clean unloaded state clears the fault and permits activation/deletion again", async () => {
-      mockUnload.mockRejectedValueOnce(new Error("Transient hardware lock"));
+    // The condition used to also fire on "engine loaded && no active row", so
+    // this exact state — a load that succeeded whose registry write did not —
+    // tore down the session the user was chatting with.
+    it("deleting an inactive model leaves the loaded model alone even when no row is marked active", async () => {
+      for (const m of installedList) m.isActive = false;
+      useModelStore.setState({ installed: [...installedList] });
+      expect(await mockGetActive()).toBeNull();
+      expect(getModelInfo().path).toBe(M1_PATH);
 
-      // 1. Unload fails and enters fault state
-      await expect(useModelStore.getState().unload()).rejects.toThrow(
-        "Transient hardware lock",
-      );
-      expect(useModelStore.getState().runtimeFault).toBe("Transient hardware lock");
+      await useModelStore.getState().remove("m2");
 
-      // 2. Subsequent unload/recovery successfully releases native backend
-      mockUnload.mockResolvedValueOnce(undefined);
-      mockIsLoaded.mockReturnValue(false);
+      expect(mockUnload).not.toHaveBeenCalled();
+      expect(isLoaded()).toBe(true);
+      expect(getModelInfo().path).toBe(M1_PATH);
+      expect(mockDeleteFile).toHaveBeenCalledWith(M2_PATH);
+    });
 
-      await useModelStore.getState().unload();
+    // Identity by PATH, not by the is_active flag: same state as above, but now
+    // the model being deleted is the one actually resident.
+    it("unloads first when the model being deleted is the resident one, though no row is marked active", async () => {
+      for (const m of installedList) m.isActive = false;
+      useModelStore.setState({ installed: [...installedList] });
 
-      // Verified: clean unloaded state established, fault cleared
-      expect(useModelStore.getState().runtimeFault).toBeNull();
-      expect(getRuntimeFault()).toBeNull();
-
-      // 3. Activation is now permitted again
-      await useModelStore.getState().activate("m2");
-      expect(mockLoad).toHaveBeenCalledTimes(1);
-
-      // 4. Deletion is now permitted again
-      mockIsLoaded.mockReturnValue(false);
       await useModelStore.getState().remove("m1");
-      expect(mockDeleteFile).toHaveBeenCalledWith("file:///docs/models/gemma-3-4b-it-Q4_K_M.gguf");
+
+      expect(mockUnload).toHaveBeenCalledTimes(1);
+      expect(isLoaded()).toBe(false);
+      expect(mockDeleteFile).toHaveBeenCalledWith(M1_PATH);
       expect(mockRemoveModel).toHaveBeenCalledWith("m1");
+    });
+
+    it("unloads the active model and promotes a replacement before deleting it", async () => {
+      await useModelStore.getState().remove("m1");
+
+      expect(mockUnload).toHaveBeenCalledTimes(1);
+      expect(mockDeleteFile).toHaveBeenCalledWith(M1_PATH);
+      expect(mockRemoveModel).toHaveBeenCalledWith("m1");
+      // M1 was the loaded one, so the promotion must have loaded m2 in its place.
+      expect(mockLoad).toHaveBeenCalledWith(M2_PATH, expect.anything());
+    });
+
+    it("refuses to unlink when the release leaves the engine holding the file", async () => {
+      // The release resolves but leaves the session resident. remove() gets
+      // there by way of unload(), which faults and rethrows, so the delete is
+      // abandoned before the unlink rather than at the last-word check below
+      // it — either way no file goes while a live mmap may hold it.
+      mockEngine.releaseLeavesResident = true;
+
+      await expect(useModelStore.getState().remove("m1")).rejects.toThrow();
+
+      expect(useModelStore.getState().runtimeFault).toMatch(/still reports a session/);
+      expect(isLoaded()).toBe(true);
+      expect(mockDeleteFile).not.toHaveBeenCalled();
+      expect(mockRemoveModel).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("reloadActive through the unload path", () => {
+    it("rebuilds the session and keeps the model selected", async () => {
+      await useModelStore.getState().reloadActive();
+
+      expect(mockUnload).toHaveBeenCalledTimes(1);
+      expect(mockLoad).toHaveBeenCalledWith(M1_PATH, expect.anything());
+      expect(isLoaded()).toBe(true);
+      expect(installedList.find((m) => m.id === "m1")?.isActive).toBe(true);
+    });
+
+    // A reload is not a deselection. Routing it through unload() cleared
+    // is_active, so an OOM on a perf change lost the user's model on next boot.
+    it("keeps the model selected when the re-activation fails", async () => {
+      mockLoad.mockImplementationOnce(async () => {
+        throw new Error("OOM on reload");
+      });
+
+      await expect(useModelStore.getState().reloadActive()).rejects.toThrow();
+
+      expect(mockClearActive).not.toHaveBeenCalled();
+      expect(installedList.find((m) => m.id === "m1")?.isActive).toBe(true);
+      expect(await mockGetActive()).not.toBeNull();
+    });
+
+    it("refuses and faults when the release leaves the weights resident", async () => {
+      mockEngine.releaseLeavesResident = true;
+
+      await expect(useModelStore.getState().reloadActive()).rejects.toThrow(
+        /Model reload failed/,
+      );
+
+      expect(mockLoad).not.toHaveBeenCalled();
+      expect(useModelStore.getState().runtimeFault).toMatch(/still reports a session/);
+      // Still selected — the reload failed, the choice did not change.
+      expect(installedList.find((m) => m.id === "m1")?.isActive).toBe(true);
+    });
+
+    it("is a no-op when nothing is active", async () => {
+      for (const m of installedList) m.isActive = false;
+      mockEngine.path = null;
+
+      await useModelStore.getState().reloadActive();
+
+      expect(mockLoad).not.toHaveBeenCalled();
     });
   });
 });

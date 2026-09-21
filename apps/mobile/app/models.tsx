@@ -114,10 +114,26 @@ export default function ModelsScreen() {
     [installed],
   );
 
+  // unload() and remove() REJECT on their refusal paths (a runtime left in an
+  // unknown state, a backend still holding the file). Both write the reason to
+  // `error` before throwing, so the banner already says it — the rejection
+  // itself has no reader, and an unhandled one is a LogBox warning on top of a
+  // message the user has already been given. Swallowed once, here, rather than
+  // at each of the five call sites.
+  const handleUnload = useCallback(() => {
+    void unload().catch(() => {});
+  }, [unload]);
+
   const confirmRemove = (m: InstalledModel) => {
     Alert.alert("Delete model", `Remove "${m.displayName}" and free ${formatBytes(m.sizeBytes)}?`, [
       { text: "Cancel", style: "cancel" },
-      { text: "Delete", style: "destructive", onPress: () => remove(m.id) },
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: () => {
+          void remove(m.id).catch(() => {});
+        },
+      },
     ]);
   };
 
@@ -193,12 +209,18 @@ export default function ModelsScreen() {
 
       {runtimeFault && (
         <View style={[styles.errorBanner, { borderColor: colors.error, borderWidth: 1 }]}>
+          {/* The fault is raised only when the engine still reported a
+              session after the release, so this says "is", not "may be". A
+              teardown that threw on its way out but did free the weights, and
+              a database write that failed afterwards, are both errors and
+              neither is a fault — they surface in the banner above. */}
           <Text style={styles.errorText}>
-            Runtime fault: {runtimeFault}. The model backend may still be loaded.
+            The model is still loaded: unloading it failed ({runtimeFault}).
+            Activating or deleting it is blocked until an unload succeeds.
           </Text>
           <TouchableOpacity
             style={[styles.btn, styles.btnOutline, { marginTop: spacing.sm, alignSelf: "flex-start" }]}
-            onPress={unload}
+            onPress={handleUnload}
             disabled={unloading}
             activeOpacity={0.7}
           >
@@ -220,7 +242,7 @@ export default function ModelsScreen() {
           fit={fitLabel(m.minRamMb, caps?.totalRamMb ?? null, m.sizeBytesApprox, freeBytes)}
           onDownload={() => downloadFromCatalog(m)}
           onActivate={activate}
-          onUnload={unload}
+          onUnload={handleUnload}
           onCancel={cancel}
           onRemove={confirmRemove}
           onVerify={verify}
@@ -246,7 +268,7 @@ export default function ModelsScreen() {
         progress={progress}
         onInstall={installNpuModel}
         onActivate={activate}
-        onUnload={unload}
+        onUnload={handleUnload}
         onCancel={cancel}
         onRemove={confirmRemove}
         onVerify={verify}
@@ -266,7 +288,7 @@ export default function ModelsScreen() {
           onRefresh={refreshHub}
           onInstall={installHubModel}
           onActivate={activate}
-          onUnload={unload}
+          onUnload={handleUnload}
           onCancel={cancel}
           onRemove={confirmRemove}
         />
@@ -284,7 +306,7 @@ export default function ModelsScreen() {
                 model={m}
                 progress={progress[m.id]}
                 onActivate={activate}
-                onUnload={unload}
+                onUnload={handleUnload}
                 onCancel={cancel}
                 onRemove={confirmRemove}
                 onVerify={verify}

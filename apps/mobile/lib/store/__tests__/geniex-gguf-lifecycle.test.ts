@@ -96,6 +96,10 @@ jest.mock("../../llm/llm-engine", () => ({
   unloadModel: jest.fn(async () => {}),
   validateGguf: jest.fn(async () => ({ ok: true })),
   getModelInfo: jest.fn(() => ({ loaded: false })),
+  // remove() asks the engine directly before it unlinks anything. Nothing is
+  // loaded in this suite, so the honest answer is false — without the mock the
+  // whole delete path throws `isLoaded is not a function`.
+  isLoaded: jest.fn(() => false),
 }));
 jest.mock("../../models/device-caps", () => ({
   getDeviceCaps: jest.fn(async () => ({ freeBytes: 500e9, totalRamMb: 16384 })),

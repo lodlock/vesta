@@ -20,7 +20,7 @@ import renderer, {
   type ReactTestInstance,
   type ReactTestRenderer,
 } from "react-test-renderer";
-import { Text, TouchableOpacity } from "react-native";
+import { Alert, Text, TouchableOpacity } from "react-native";
 import ModelsScreen from "../models";
 import { useModelStore } from "../../lib/store/model-store";
 import { listInstalled } from "../../lib/models/model-registry";
@@ -185,6 +185,27 @@ function buttons(tree: ReactTestRenderer, label: string): ReactTestInstance[] {
 /** Every string anywhere on the screen. */
 const screenTexts = (tree: ReactTestRenderer) => textsIn(tree.root);
 
+/**
+ * Watch for promise rejections that nothing handles.
+ *
+ * The thing being asserted is the absence of a warning, which is invisible to
+ * an ordinary assertion — Node only reports it out of band. Listening for the
+ * event is the one way a test can see a press handler wired straight to an
+ * action that rejects.
+ */
+function captureUnhandledRejections() {
+  const seen: unknown[] = [];
+  const onUnhandled = (reason: unknown) => seen.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  return { seen, stop: () => process.off("unhandledRejection", onUnhandled) };
+}
+
+/** Node reports an unhandled rejection a tick after the fact, so wait two. */
+async function flushRejections(): Promise<void> {
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+}
+
 // Every tree this file mounts, so none is left subscribed to the store while
 // the next test resets it.
 const mounted: ReactTestRenderer[] = [];
@@ -214,10 +235,26 @@ beforeEach(() => {
     npuInstallErrors: {},
     activating: null,
     activationErrors: {},
+    unloading: false,
+    runtimeFault: null,
   });
   mockList.mockResolvedValue([A, B]);
   mockGetById.mockImplementation(async (id: string) => (id === "a" ? A : B));
   mockLoad.mockResolvedValue(undefined);
+  // clearAllMocks() clears calls, not implementations, so a mockReturnValue
+  // set by one test would follow the next one into a screen that is supposed
+  // to have nothing loaded.
+  const engine = jest.requireMock("../../lib/llm/llm-engine");
+  engine.isLoaded.mockReturnValue(false);
+  engine.getModelInfo.mockReturnValue({ loaded: false });
+  engine.unloadModel.mockResolvedValue(undefined);
+  // The destructive button, pressed. Delete goes through a confirmation the
+  // renderer cannot tap.
+  jest
+    .spyOn(Alert, "alert")
+    .mockImplementation((_title, _message, alertButtons) => {
+      alertButtons?.find((b) => b.style === "destructive")?.onPress?.();
+    });
 });
 
 describe("the Models screen while a model is loading", () => {
@@ -363,5 +400,79 @@ describe("the Models screen while a model is loading", () => {
     expect(screenTexts(tree)).not.toContain("● Active");
     expect(buttons(tree, "Unload")).toHaveLength(0);
     expect(buttons(tree, "Use this model")).toHaveLength(2);
+  });
+
+  // unload() and remove() REJECT on their refusal paths. Both write the reason
+  // to `error` first, so the banner already says it — but a press handler wired
+  // straight to the action left the rejection with no reader, which in the app
+  // is a LogBox warning stacked on top of a message the user already has.
+  it("a failed Unload surfaces the fault on screen and leaves no unhandled rejection", async () => {
+    const engine = jest.requireMock("../../lib/llm/llm-engine");
+    engine.unloadModel.mockRejectedValueOnce(new Error("release failed"));
+    // The weights are still resident, which is what makes it a fault.
+    engine.isLoaded.mockReturnValue(true);
+    mockList.mockResolvedValue([{ ...A, isActive: true }, B]);
+
+    const rejections = captureUnhandledRejections();
+    try {
+      const tree = await renderScreen();
+
+      await act(async () => {
+        buttons(tree, "Unload")[0].props.onPress();
+      });
+      await flushRejections();
+
+      expect(rejections.seen).toHaveLength(0);
+      expect(useModelStore.getState().runtimeFault).toBe("release failed");
+      expect(
+        screenTexts(tree).some((t) => t.includes("The model is still loaded")),
+      ).toBe(true);
+
+      // The banner's own retry is the recovery path, and it works: this time
+      // the release lets go.
+      engine.isLoaded.mockReturnValue(false);
+      await act(async () => {
+        buttons(tree, "Retry unload / clear fault")[0].props.onPress();
+      });
+      await flushRejections();
+
+      expect(rejections.seen).toHaveLength(0);
+      expect(useModelStore.getState().runtimeFault).toBeNull();
+      expect(
+        screenTexts(tree).some((t) => t.includes("The model is still loaded")),
+      ).toBe(false);
+    } finally {
+      rejections.stop();
+    }
+  });
+
+  it("a refused Delete surfaces its reason and leaves no unhandled rejection", async () => {
+    const engine = jest.requireMock("../../lib/llm/llm-engine");
+    mockList.mockResolvedValue([{ ...A, isActive: true }, B]);
+    // A settled fault: Delete must refuse rather than unlink a file the
+    // runtime may still hold open.
+    engine.isLoaded.mockReturnValue(true);
+    engine.getModelInfo.mockReturnValue({ loaded: true, path: A.filePath });
+
+    const rejections = captureUnhandledRejections();
+    try {
+      const tree = await renderScreen();
+      await act(async () => {
+        useModelStore.setState({ runtimeFault: "release failed" });
+      });
+
+      await act(async () => {
+        buttons(tree, "Delete")[0].props.onPress();
+      });
+      // Alert.alert is mocked to fire the destructive action immediately.
+      await flushRejections();
+
+      expect(rejections.seen).toHaveLength(0);
+      expect(useModelStore.getState().error).toMatch(/unknown state/);
+      const registry = jest.requireMock("../../lib/models/model-registry");
+      expect(registry.removeModel).not.toHaveBeenCalled();
+    } finally {
+      rejections.stop();
+    }
   });
 });

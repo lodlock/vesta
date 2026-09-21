@@ -314,9 +314,23 @@ export async function setActiveModel(id: string): Promise<void> {
     await d.runAsync("UPDATE models SET is_active = 0 WHERE is_active = 1");
     await d.runAsync("UPDATE models SET is_active = 1 WHERE id = ?", id);
   });
+  // Write-only: nothing reads this key. `models.is_active` is the selection —
+  // getActiveModel() asks for it and nothing else. Kept as a breadcrumb for
+  // recovery by hand, and deliberately NOT mirrored by clearActiveModel(),
+  // which would give it a meaning it does not have.
   await setConfig("active_model_id", id);
 }
 
+/**
+ * Deselect whatever is active, without choosing a replacement.
+ *
+ * The persistent half of an explicit Unload: `is_active = 0` is what stops
+ * chat-store's ensureModelLoaded() — which reads getActiveModel() and nothing
+ * else — from loading the model straight back on the next focus or launch. So
+ * an unload survives a restart, which is what makes the in-memory-only
+ * runtimeFault safe: a fresh process has no native session AND nothing to
+ * auto-load into one.
+ */
 export async function clearActiveModel(): Promise<void> {
   const d = await getDatabase();
   await d.withTransactionAsync(async () => {
