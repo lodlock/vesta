@@ -334,12 +334,13 @@ export class QualcommNpuBackend implements ModelBackend {
       // basis on which anything may say "NPU".
       const coldLoad = this.turnsSinceLoad === 0;
       this.turnsSinceLoad++;
-      recordRun({
+      const run = recordRun({
         purpose: options.purpose,
         backend: "qualcomm_npu",
         backendLabel: "Qualcomm GenieX / QAIRT",
         computeLabel: "Hexagon HTP / NPU",
         modelName: model.displayName,
+        modelId: model.id,
         artifactLabel: model.quant
           ? `${model.quant} context bundle`
           : "context bundle",
@@ -358,6 +359,10 @@ export class QualcommNpuBackend implements ModelBackend {
         decodeTokensPerSecond: result.decodeSpeed,
         totalMs: Date.now() - started,
         stopReason: result.stopReason,
+        contextSize: this.usableContextTokens(),
+        // Set above, for THIS turn: false on entry, true only if the
+        // prompt-too-long retry actually dropped turns.
+        historyTrimmed: this.lastTurnTrimmed,
       });
       // A cancelled turn leaves decoded tokens resident that no future message
       // array will account for — Vesta persists no assistant message for it. So
@@ -366,6 +371,7 @@ export class QualcommNpuBackend implements ModelBackend {
       if (result.canceled === true) this.sessionDirty = true;
 
       return {
+        run,
         text: result.text,
         content: result.text,
         // Absent when the runtime didn't report it — see NpuRawResult.

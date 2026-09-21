@@ -1016,6 +1016,9 @@ async function runActivation(
       // the engine does what it always did and loads a GGUF on llama.cpp,
       // which is right for every caller that has only a path.
       backendModel: backendModelRef({
+        // See BackendModelRef.id — run records name the row, not just the
+        // display name it happened to have.
+        id: model.id,
         filePath: model.filePath,
         artifact: model.artifact,
         backend: model.backend,

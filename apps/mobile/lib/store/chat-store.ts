@@ -35,6 +35,12 @@ import { runMemoryDecay } from "../orchestrator/memory-manager";
 import { warmSessionCache } from "../orchestrator/session-warmer";
 import { clearPrefixSessionCache } from "../llm/session-cache";
 import { persistFailureNotice, modelLoadFailureNotice } from "./notices";
+import {
+  DEFAULT_METADATA_VISIBILITY,
+  METADATA_VISIBILITY_KEY,
+  parseMetadataVisibility,
+  type MetadataVisibility,
+} from "../llm/generation-metadata";
 import { startVestaService } from "../native/vesta-service";
 import { prepareNpuBackend } from "../models/npu-ready";
 import { needsQualcommRuntime } from "../models/npu-compat";
@@ -65,6 +71,16 @@ interface ChatState {
   streamingText: string;
   modelLoaded: boolean;
   modelPath: string | null;
+  /**
+   * How much per-message generation metadata the chat shows.
+   *
+   * Lives in the store rather than being read by the bubble so that changing
+   * it in Settings takes effect on an open chat immediately, and so a FlatList
+   * of a hundred bubbles does one config read instead of a hundred. Purely
+   * presentational: it decides nothing about what is captured or persisted, so
+   * turning it off and back on shows the same history it always would.
+   */
+  metadataVisibility: MetadataVisibility;
   error: string | null;
   // Non-fatal warning (a save failed, a model didn't load). The turn succeeded
   // but something degraded — shown in a dismissible amber banner, not the red
@@ -82,6 +98,7 @@ interface ChatState {
   clearConversation: () => void;
   deleteAndSwitch: (id: string) => Promise<void>;
   setLanguage: (lang: Language) => Promise<void>;
+  setMetadataVisibility: (v: MetadataVisibility) => Promise<void>;
   updateModelStatus: () => void;
   dismissNotice: () => void;
 }
@@ -104,6 +121,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   streamingText: "",
   modelLoaded: false,
   modelPath: null,
+  metadataVisibility: DEFAULT_METADATA_VISIBILITY,
   error: null,
   notice: null,
   pendingConfirmation: null,
@@ -121,6 +139,12 @@ export const useChatStore = create<ChatState>((set, get) => {
     // so it is timed separately from the reads that follow it.
     const lang = await timePhase("database", () => getConfig("language"));
     if (lang === "it" || lang === "en") set({ language: lang });
+
+    // Presentation only, so a failure here must not hold up the boot or the
+    // chat: an unreadable setting falls back to the default.
+    getConfig(METADATA_VISIBILITY_KEY)
+      .then((raw) => set({ metadataVisibility: parseMetadataVisibility(raw) }))
+      .catch(() => {});
 
     // Try to restore the latest conversation
     const latest = await timePhase("restore", async () => {
@@ -207,6 +231,9 @@ export const useChatStore = create<ChatState>((set, get) => {
             // Routes an NPU row to the Qualcomm backend. Absent for a GGUF,
             // which is what keeps every other caller on llama.cpp.
             backendModel: backendModelRef({
+              // Carried so a run record can name the installed model, not just
+              // whatever it was called at generation time.
+              id: active.id,
               filePath: active.filePath,
               artifact: active.artifact,
               // The row's own runtime. Without it a restored GenieX model is
@@ -392,6 +419,10 @@ export const useChatStore = create<ChatState>((set, get) => {
             parameters: response.parameters,
           }),
           toolResult: JSON.stringify(response.result),
+          // The record the generation that produced this reply filed, carried
+          // by value from the orchestrator. Absent on a deterministic turn,
+          // which ran no model and has nothing to report.
+          generation: response.generation,
           createdAt: Date.now(),
         };
         break;
@@ -408,6 +439,7 @@ export const useChatStore = create<ChatState>((set, get) => {
             tool: response.tool,
             parameters: response.parameters,
           }),
+          generation: response.generation,
           createdAt: Date.now(),
         };
         set((s) => ({
@@ -435,6 +467,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           conversationId,
           role: "assistant",
           content: response.content,
+          generation: response.generation,
           createdAt: Date.now(),
         };
         break;
@@ -577,6 +610,11 @@ export const useChatStore = create<ChatState>((set, get) => {
   setLanguage: async (lang: Language) => {
     set({ language: lang });
     await setConfig("language", lang);
+  },
+
+  setMetadataVisibility: async (v: MetadataVisibility) => {
+    set({ metadataVisibility: v });
+    await setConfig(METADATA_VISIBILITY_KEY, v);
   },
 
   updateModelStatus: () => {

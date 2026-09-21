@@ -15,6 +15,9 @@ import type {
   ParsedToolCall,
 } from "./types";
 import { dispatchToolCall } from "./tool-dispatcher";
+import { generationMetadataFromRun } from "../llm/generation-metadata";
+import type { GenerationMetadata } from "../llm/generation-metadata";
+import type { RunRecord } from "../llm/run-record";
 import type { Grounding } from "../scheduling/grounding";
 import {
   getMemoriesForPrompt,
@@ -377,6 +380,32 @@ export async function processMessage(
     content: annotateUserMessage(lang, sentAt, userText),
   });
 
+  // The provenance of THIS turn, accumulated as it runs.
+  //
+  // Every `generate` below hands back the record its own lane filed
+  // (`CompletionResult.run`), and the turn keeps the LAST one — the generation
+  // that produced the text the user ends up reading. A turn is usually one
+  // generation; a read/query tool is two (detect the tool, then answer from its
+  // data) and a malformed-JSON retry is two, and in both cases the first pass
+  // produced JSON nobody sees, so describing the turn by it would be wrong.
+  //
+  // What this must never be is a read of `getLastRun("foreground")` after the
+  // fact. That slot is global and mutable: between this turn's generation
+  // returning and its message being written, the next turn can start and
+  // replace it, and the message would then carry the wrong model entirely.
+  // Passing the record by value removes the window rather than narrowing it.
+  let turnRun: RunRecord | null = null;
+  let turnGenerations = 0;
+  const noteRun = (result: { run?: RunRecord }) => {
+    turnGenerations++;
+    if (result.run) turnRun = result.run;
+  };
+  /** The turn's metadata, or nothing when no generation reported a record. */
+  const turnMetadata = (): GenerationMetadata | undefined =>
+    turnRun
+      ? generationMetadataFromRun(turnRun, { generations: turnGenerations })
+      : undefined;
+
   try {
     // A background memory-extraction pass may still hold the engine lock.
     // Cancel it (it stops the native completion) so this user turn starts
@@ -402,6 +431,7 @@ export async function processMessage(
       },
       onToken,
     );
+    noteRun(result);
     const raw = result.text;
     if (__DEV__) {
       console.log(
@@ -468,6 +498,7 @@ export async function processMessage(
           },
           onToken,
         );
+        noteRun(followup);
         // Guard: if the model answered with a tool-call JSON instead of prose
         // (it shouldn't, but the system prompt still allows JSON), don't dump
         // raw JSON at the user — fall back to a plain message.
@@ -561,6 +592,7 @@ export async function processMessage(
           maxTokens: 512,
           temperature: 0.2,
         });
+        noteRun(retry);
         if (retry.stoppedByUser) {
           response = { type: "text", content: truncatedHint };
         } else {
@@ -647,7 +679,11 @@ export async function processMessage(
       }
     }
 
-    return response;
+    // Attached at the very end, once, to whatever response the turn produced.
+    // `error` responses never reach here — a turn that threw has no assistant
+    // message, so there is nothing for a failed attempt's metrics to stick to.
+    const generation = turnMetadata();
+    return generation ? { ...response, generation } : response;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { type: "error", error: message };

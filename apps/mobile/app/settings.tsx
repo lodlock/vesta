@@ -31,6 +31,10 @@ import {
 } from "../lib/llm/perf-config";
 import { loadedBackendId } from "../lib/llm/llm-engine";
 import {
+  METADATA_VISIBILITY_CHOICES,
+  metadataVisibilityLabel,
+} from "../lib/llm/generation-metadata";
+import {
   getDownloadRetrySettings,
   setDownloadRetrySettings,
   DEFAULT_DOWNLOAD_RETRY,
@@ -83,6 +87,8 @@ export default function SettingsScreen() {
   const modelLoaded = useChatStore((s) => s.modelLoaded);
   const modelPath = useChatStore((s) => s.modelPath);
   const setLanguage = useChatStore((s) => s.setLanguage);
+  const metadataVisibility = useChatStore((s) => s.metadataVisibility);
+  const setMetadataVisibility = useChatStore((s) => s.setMetadataVisibility);
 
   const [knowledgeFiles, setKnowledgeFiles] = useState<KnowledgeFile[]>([]);
   const [confirmActions, setConfirmActions] = useState(true);
@@ -571,6 +577,51 @@ export default function SettingsScreen() {
             </View>
           </View>
         )}
+      </View>
+
+      {/* Generation metadata. Written for every assistant turn regardless; this
+          only decides how much of it the chat shows. Sits next to Diagnostics
+          because they answer related questions — this one per message and
+          permanently, that one about the runtime right now. */}
+      <Text style={styles.sectionTitle}>Generation metadata</Text>
+      <View style={styles.card}>
+        <View style={styles.toggleRow}>
+          <View style={styles.toggleInfo}>
+            <Text style={styles.toggleTitle}>Show under replies</Text>
+            <Text style={styles.toggleHint}>
+              Which model and runtime produced each answer, and how fast.
+              Compact is one muted line you can tap to expand; Detailed opens
+              expanded. Recorded either way — turning this off hides it, and
+              turning it back on shows the whole history again.
+            </Text>
+          </View>
+          <View style={styles.choiceRow}>
+            {METADATA_VISIBILITY_CHOICES.map((choice) => (
+              <TouchableOpacity
+                key={choice}
+                style={[
+                  styles.choiceChip,
+                  metadataVisibility === choice && styles.choiceChipOn,
+                ]}
+                onPress={() => {
+                  setMetadataVisibility(choice).catch(() => {});
+                }}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityState={{ selected: metadataVisibility === choice }}
+              >
+                <Text
+                  style={[
+                    styles.choiceChipText,
+                    metadataVisibility === choice && styles.choiceChipTextOn,
+                  ]}
+                >
+                  {metadataVisibilityLabel(choice)}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
       </View>
 
       {/* Diagnostics section */}

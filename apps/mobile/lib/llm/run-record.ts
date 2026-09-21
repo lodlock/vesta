@@ -58,6 +58,15 @@ export interface RunRecord {
   /** What executed it: "CPU", "Hexagon HTP / NPU". */
   computeLabel: string;
   modelName: string;
+  /**
+   * The registry row's id, when the run came from one.
+   *
+   * `modelName` is a display name: it is what a user renames, and two rows can
+   * share one. The id is what a later reader can join back to the installed
+   * model. Absent for every caller that hands the engine a bare path (the dev
+   * benchmark, validation, the legacy migration) — those have no row.
+   */
+  modelId?: string;
   /** The on-disk shape: "GGUF Q4_K_M", "w4a16 context bundle". */
   artifactLabel: string;
   /** The chipset, when the run was hardware-specific. */
@@ -111,6 +120,25 @@ export interface RunRecord {
   unloadMs?: number;
   /** Why generation stopped, when the runtime says ("eos", "max_tokens", …). */
   stopReason?: string;
+  /**
+   * The context window this run had, in tokens, as the lane that ran it knows
+   * it — llama.rn's loaded context size, QAIRT's usable bundle context.
+   *
+   * Free: every lane already holds this beside the session it describes. It is
+   * here so a reader can tell a prompt that nearly filled the window from one
+   * that used a tenth of it without opening another screen.
+   */
+  contextSize?: number;
+  /**
+   * True when this run dropped the oldest turns to make the prompt fit.
+   *
+   * Only the QAIRT lane can currently answer: it is the one that catches a
+   * prompt-too-long refusal and retries against a trimmed history. The other
+   * lanes never trim, so `false` there is a fact and not a default — but a lane
+   * that gains the behaviour and forgets this field would report `undefined`,
+   * which reads as "unknown" rather than as "no".
+   */
+  historyTrimmed?: boolean;
 }
 
 // One slot PER PURPOSE, and exactly one for all backends together. A
@@ -138,8 +166,21 @@ const lastRunByPurpose = new Map<RunPurpose, RunRecord>();
  */
 export type RunRecordInput = Omit<RunRecord, "at"> & { at?: number };
 
-export function recordRun(run: RunRecordInput): void {
-  lastRunByPurpose.set(run.purpose, { ...run, at: run.at ?? Date.now() });
+/**
+ * Files the record and HANDS IT BACK, stamped.
+ *
+ * The return value is what makes per-message provenance possible without
+ * reading the global slot. A caller that wants to keep the metrics of the
+ * generation it just ran must not ask `getLastRun("foreground")` afterwards:
+ * the slot is mutable and shared, so between the generation returning and the
+ * message being written, a second foreground turn or a purpose the reader did
+ * not think about can have replaced it. The record returned here belongs to
+ * exactly one generation and is never mutated again.
+ */
+export function recordRun(run: RunRecordInput): RunRecord {
+  const record: RunRecord = { ...run, at: run.at ?? Date.now() };
+  lastRunByPurpose.set(run.purpose, record);
+  return record;
 }
 
 /**

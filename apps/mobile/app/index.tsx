@@ -78,6 +78,7 @@ export default function ChatScreen() {
   const conversationTitle = useChatStore((s) => s.conversationTitle);
   const clearConversation = useChatStore((s) => s.clearConversation);
   const pendingConfirmation = useChatStore((s) => s.pendingConfirmation);
+  const metadataVisibility = useChatStore((s) => s.metadataVisibility);
   const resolveConfirmation = useChatStore((s) => s.resolveConfirmation);
 
   // Dynamic header with history + new chat buttons
@@ -224,7 +225,10 @@ export default function ChatScreen() {
       <FlatList
         ref={flatListRef}
         data={messages}
-        extraData={pendingConfirmation?.messageId}
+        // ChatBubble is memoized on its props, so the visibility setting has to
+        // be part of extraData or flipping it in Settings would leave an open
+        // chat rendering the previous choice until something else re-rendered.
+        extraData={`${pendingConfirmation?.messageId}|${metadataVisibility}`}
         keyExtractor={(item) => item.id}
         renderItem={({ item }) => {
           const awaiting = pendingConfirmation?.messageId === item.id;
@@ -233,6 +237,7 @@ export default function ChatScreen() {
               message={item}
               awaitingConfirmation={awaiting}
               onResolve={awaiting ? resolveConfirmation : undefined}
+              metadataVisibility={metadataVisibility}
             />
           );
         }}

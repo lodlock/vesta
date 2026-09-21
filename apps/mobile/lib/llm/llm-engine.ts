@@ -23,6 +23,20 @@ export interface CompletionMessage {
 }
 
 export interface CompletionResult {
+  /**
+   * The canonical run record for THIS generation, filed by the lane that ran
+   * it and handed straight back.
+   *
+   * Callers that want to keep a turn's metrics — the per-message generation
+   * metadata in chat — must read it here and never from `getLastRun()`. The
+   * global slot is correct about "what ran most recently" and useless as
+   * provenance: a second foreground turn, or a background pass, overwrites it
+   * between the generation finishing and the message being persisted. This
+   * field cannot be overwritten, because it is a value and not a lookup.
+   *
+   * Undefined only where no record was filed at all.
+   */
+  run?: import("./run-record").RunRecord;
   text: string;
   // llama.rn's reasoning- and tool-call-filtered text. Empty when the runtime
   // could not parse a reasoning format for this model, so treat it as a hint
@@ -547,6 +561,8 @@ export function generate(
         predictedPerSecond: result.tokensPerSecond,
       };
       return {
+        // The backend's own record for this generation, forwarded unchanged.
+        run: result.run,
         text: result.text,
         // GenieX's chat template suppresses reasoning at generation rather than
         // separating it afterwards, so there is no second filtered string to
@@ -624,7 +640,7 @@ export function generate(
     // chronology alone.
     const coldLoad = llamaCppTurnsSinceLoad === 0;
     llamaCppTurnsSinceLoad++;
-    recordRun({
+    const run = recordRun({
       purpose: options.purpose,
       backend: "llama_cpp",
       backendLabel: "llama.cpp",
@@ -633,6 +649,8 @@ export function generate(
         llamaCppModel?.displayName ??
         currentModelPath?.split("/").pop() ??
         "",
+      // Only when a registry row routed this load; a bare path has no id.
+      modelId: llamaCppModel?.id,
       artifactLabel: llamaCppModel?.quant
         ? `GGUF ${llamaCppModel.quant}`
         : "GGUF",
@@ -652,9 +670,15 @@ export function generate(
       decodeTokensPerSecond: result.timings.predicted_per_second,
       totalMs: Date.now() - generateStartedAt,
       stopReason: llamaCppStopReason(result),
+      contextSize: currentContextSize,
+      // llama.rn is handed the whole message array and never drops turns here;
+      // the sliding history window upstream is a different thing, and claiming
+      // it as trimming would make every long chat look truncated.
+      historyTrimmed: false,
     });
 
     return {
+      run,
       text,
       content: result.content ?? "",
       reasoningContent: result.reasoning_content ?? "",

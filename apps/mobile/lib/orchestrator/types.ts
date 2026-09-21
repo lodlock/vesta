@@ -8,10 +8,23 @@ export interface ParsedToolCall {
   message?: string;
 }
 
+/**
+ * What produced this response, when a model did.
+ *
+ * Absent on every deterministic answer (a timer, a world-clock question, an
+ * abandoned utterance) because no generation happened — and absent, not zeroed,
+ * is the correct record of that. Never present on `error`: a turn that failed
+ * has no assistant message to attach provenance to, which is what keeps a
+ * failed attempt's numbers off the reply that eventually succeeds.
+ */
+export type GeneratedBy = {
+  generation?: import("../llm/generation-metadata").GenerationMetadata;
+};
+
 export type OrchestratorResponse =
-  | { type: "tool_call"; tool: string; parameters: Record<string, unknown>; message: string; result: ToolCallResult }
-  | { type: "pending_tool_call"; tool: string; parameters: Record<string, unknown>; message: string }
-  | { type: "text"; content: string }
+  | ({ type: "tool_call"; tool: string; parameters: Record<string, unknown>; message: string; result: ToolCallResult } & GeneratedBy)
+  | ({ type: "pending_tool_call"; tool: string; parameters: Record<string, unknown>; message: string } & GeneratedBy)
+  | ({ type: "text"; content: string } & GeneratedBy)
   | { type: "error"; error: string };
 
 export interface ToolCallResult {
@@ -33,5 +46,15 @@ export interface Message {
   toolResult?: string; // JSON string of ToolCallResult
   modelUsed?: string;
   latencyMs?: number;
+  /**
+   * How this assistant message was generated — model, runtime, timings.
+   *
+   * App-side metadata ONLY. It is a sibling of `content` rather than part of
+   * it precisely so that every path which turns messages into a prompt
+   * (orchestrator's history replay, the chat template, memory extraction)
+   * reads `content` and structurally cannot pick this up. Assistant messages
+   * only, and only ones a model produced; see GenerationMetadata.
+   */
+  generation?: import("../llm/generation-metadata").GenerationMetadata;
   createdAt: number; // Unix timestamp ms
 }

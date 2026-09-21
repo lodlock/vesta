@@ -276,12 +276,13 @@ export class GenieXLlamaCppBackend implements ModelBackend {
 
       const coldLoad = this.turnsSinceLoad === 0;
       this.turnsSinceLoad++;
-      recordRun({
+      const run = recordRun({
         purpose: options.purpose,
         backend: "geniex_llama_cpp",
         backendLabel: "Qualcomm GenieX / llama.cpp",
         computeLabel: this.computeLabel(),
         modelName: model.displayName,
+        modelId: model.id,
         artifactLabel: model.quant ? `GGUF ${model.quant}` : "GGUF",
         soc: this.runtime?.soc ?? undefined,
         runtimeVersion: this.runtime?.version ?? undefined,
@@ -295,8 +296,15 @@ export class GenieXLlamaCppBackend implements ModelBackend {
         decodeTokensPerSecond: result.decodeSpeed,
         totalMs: Date.now() - started,
         stopReason: result.stopReason,
+        // What the runtime says it built, when it says; the requested size
+        // otherwise. Never both averaged, never a guess.
+        contextSize: this.runtime?.contextSize ?? model.contextSize,
+        // This lane never trims: it sends the message array it was given and
+        // lets the runtime refuse. `false` is therefore a fact about the run.
+        historyTrimmed: false,
       });
       return {
+        run,
         text: result.text,
         content: result.text,
         tokensPredicted: result.generatedTokens ?? 0,

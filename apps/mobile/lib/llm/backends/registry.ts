@@ -82,6 +82,7 @@ export function npuRefusalFor(model: BackendModelRef): string | null {
 
 /** Builds the ref a backend is asked about, from a registry row. */
 export function backendModelRef(model: {
+  id?: string;
   filePath: string;
   contextSize: number;
   displayName?: string;
@@ -95,6 +96,8 @@ export function backendModelRef(model: {
   runtimeModelName?: string | null;
 }): BackendModelRef {
   return {
+    // Carried through only when the caller has a row. See BackendModelRef.id.
+    id: model.id,
     filePath: model.filePath,
     // Rows carry their artifact type; the extension is only a fallback for a
     // caller that has a path and nothing else.

@@ -100,6 +100,30 @@ describe("runMigrations — migration chain", () => {
     expect(ranSqls).toEqual(expected);
   });
 
+  // The upgrade a shipped install will actually perform. v7 is the schema that
+  // was current before per-message generation metadata, so this is the exact
+  // step an existing phone takes when it gets that build — one ALTER TABLE,
+  // in a transaction, leaving every existing message row intact.
+  it("from the previous schema (v7) applies only the new messages column", async () => {
+    const fake = makeFakeDb(7);
+    await runMigrations(fake.db);
+
+    expect(fake.version()).toBe(LATEST);
+    const ranSqls = fake.events
+      .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
+      .map((e) => e.sql);
+    expect(ranSqls).toHaveLength(1);
+    expect(ranSqls[0]).toMatch(
+      /ALTER TABLE messages ADD COLUMN generation_meta TEXT/i,
+    );
+    // No DROP, no table rebuild, no rewrite of existing rows: an upgrade must
+    // not be able to lose a conversation.
+    expect(ranSqls[0]).not.toMatch(/DROP|DELETE|UPDATE messages/i);
+    for (const e of fake.events) {
+      if (e.type === "sql" || e.type === "pragma") expect(e.inTx).toBe(true);
+    }
+  });
+
   it("is idempotent: an already-current DB runs no migrations", async () => {
     const fake = makeFakeDb(LATEST);
     await runMigrations(fake.db);

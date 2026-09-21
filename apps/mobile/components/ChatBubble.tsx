@@ -2,12 +2,19 @@ import React, { useMemo, useState } from "react";
 import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
 import type { Message } from "../lib/orchestrator/types";
 import { Markdown } from "./Markdown";
+import { GenerationMetadataLine } from "./GenerationMetadataLine";
+import type { MetadataVisibility } from "../lib/llm/generation-metadata";
 import { colors, radii, typography } from "../lib/theme";
 
 interface Props {
   message: Message;
   awaitingConfirmation?: boolean;
   onResolve?: (confirmed: boolean) => void;
+  /**
+   * How much generation metadata to show. Defaults to "off" so any caller that
+   * does not opt in renders exactly what it rendered before.
+   */
+  metadataVisibility?: MetadataVisibility;
 }
 
 /** Split text into thinking and visible content parts. */
@@ -35,6 +42,7 @@ export const ChatBubble = React.memo(function ChatBubble({
   message,
   awaitingConfirmation = false,
   onResolve,
+  metadataVisibility = "off",
 }: Props) {
   const isUser = message.role === "user";
   const [thinkExpanded, setThinkExpanded] = useState(false);
@@ -106,6 +114,17 @@ export const ChatBubble = React.memo(function ChatBubble({
               {toolResult?.success ? "  ✓" : toolResult ? "  ✗" : ""}
             </Text>
           </View>
+        )}
+
+        {/* How this answer was produced. Assistant messages only: a user
+            message has no generation behind it, and a timestamp on one is a
+            different feature. Absent for deterministic answers and for every
+            message written before this was recorded. */}
+        {!isUser && message.generation && (
+          <GenerationMetadataLine
+            metadata={message.generation}
+            visibility={metadataVisibility}
+          />
         )}
 
         {/* Confirmation prompt for a destructive action awaiting approval */}

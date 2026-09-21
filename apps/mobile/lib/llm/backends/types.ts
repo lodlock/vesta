@@ -16,6 +16,15 @@ import type { ModelArtifact, ModelBackendId } from "../../models/types";
 
 /** What a backend needs to know about a model to answer `supports()`. */
 export interface BackendModelRef {
+  /**
+   * The registry row's id, for callers that have a row.
+   *
+   * Nothing about routing or loading reads it — it is carried purely so a run
+   * record can name WHICH installed model produced a turn, rather than only
+   * what that model was called at the time. Absent for a caller holding a bare
+   * path, and absent is the honest answer there.
+   */
+  id?: string;
   filePath: string;
   artifact: ModelArtifact;
   // The runtime the REGISTRY ROW declares — written at install or import, and
@@ -79,6 +88,21 @@ export interface BackendMessage {
 }
 
 export interface BackendGenerateResult {
+  /**
+   * The canonical record THIS generation filed, handed back rather than left
+   * for the caller to fetch.
+   *
+   * A caller that wants the metrics of the run it just performed cannot safely
+   * read `getLastRun(purpose)` afterwards: that slot is global and mutable, and
+   * by the time an assistant message is written a second turn (or a background
+   * pass on another purpose the reader forgot about) may already own it. This
+   * field is the same object `recordRun` stored, so per-message provenance is a
+   * value passed up the stack and never a lookup that can race.
+   *
+   * Optional only so a backend that somehow produced no record says so by
+   * omission instead of inventing one.
+   */
+  run?: import("../run-record").RunRecord;
   text: string;
   // Reasoning-filtered text where the runtime can separate it; empty otherwise.
   content: string;

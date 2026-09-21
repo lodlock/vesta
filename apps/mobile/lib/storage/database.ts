@@ -4,6 +4,10 @@
 import * as SQLite from "expo-sqlite";
 import * as FileSystem from "expo-file-system/legacy";
 import type { Message } from "../orchestrator/types";
+import {
+  parseGenerationMetadata,
+  serializeGenerationMetadata,
+} from "../llm/generation-metadata";
 
 export interface Conversation {
   id: string;
@@ -233,6 +237,44 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
         ON pending_extractions(created_at);
     `,
   },
+  {
+    // Per-message generation provenance: which model, on which runtime, how
+    // fast — frozen at the moment the answer was produced.
+    //
+    // ## Why one JSON column and not fifteen typed ones
+    //
+    // The record is ~20 fields, most of them absent on any given row: TTFT and
+    // a prefill RATE come from the GenieX lanes, prompt-eval wall time and KV
+    // reuse come from llama.cpp, a stop reason comes from whoever felt like
+    // reporting one. Typed columns would mean twenty `ALTER TABLE ADD COLUMN`s
+    // on the hottest table in the app now, and one more migration every time a
+    // runtime starts reporting a metric it did not before — on a table whose
+    // rows are never queried BY these values. Nothing filters, sorts, joins or
+    // aggregates on a decode rate; the only access pattern is "give me the
+    // record for this message", always whole, always alongside the message it
+    // belongs to.
+    //
+    // A JSON blob serves that exactly, and serves the "absent stays absent"
+    // rule better than NULL columns do: an absent key round-trips as an absent
+    // key, whereas a NULL column is indistinguishable from a column a future
+    // migration added and never backfilled. The envelope carries its own
+    // version (`v`), so the shape can change without a schema migration and an
+    // unrecognised version is declined rather than half-read — see
+    // lib/llm/generation-metadata.
+    //
+    // The cost is real and accepted: these values cannot be indexed or queried
+    // in SQL. If a future feature needs "show me every turn slower than 30s",
+    // that feature promotes the two or three columns it actually needs and
+    // leaves the rest here.
+    //
+    // Backward compatible by construction: the column is nullable with no
+    // default, so every existing message keeps its content and reads back with
+    // no metadata, which is the truth about it.
+    version: 8,
+    sql: `
+      ALTER TABLE messages ADD COLUMN generation_meta TEXT;
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's
@@ -343,8 +385,8 @@ export async function getDatabaseSizeBytes(): Promise<number> {
 export async function saveMessage(message: Message): Promise<void> {
   const d = await getDatabase();
   await d.runAsync(
-    `INSERT INTO messages (id, conversation_id, role, content, tool_call, tool_result, model_used, latency_ms, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO messages (id, conversation_id, role, content, tool_call, tool_result, model_used, latency_ms, generation_meta, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     message.id,
     message.conversationId,
     message.role,
@@ -353,6 +395,10 @@ export async function saveMessage(message: Message): Promise<void> {
     message.toolResult ?? null,
     message.modelUsed ?? null,
     message.latencyMs ?? null,
+    // A turn with no generation behind it (a deterministic answer, a user
+    // message) stores NULL — the same thing every message written before this
+    // column existed stores, and read back the same way.
+    message.generation ? serializeGenerationMetadata(message.generation) : null,
     message.createdAt,
   );
 }
@@ -375,10 +421,10 @@ export async function getMessages(
   limit = 50,
 ): Promise<Message[]> {
   const d = await getDatabase();
-  const rows = await d.getAllAsync<Message>(
+  const rows = await d.getAllAsync<Message & { generationMeta: string | null }>(
     `SELECT id, conversation_id AS conversationId, role, content, tool_call AS toolCall,
             tool_result AS toolResult, model_used AS modelUsed, latency_ms AS latencyMs,
-            created_at AS createdAt
+            generation_meta AS generationMeta, created_at AS createdAt
      FROM messages
      WHERE conversation_id = ?
      ORDER BY created_at ASC
@@ -386,7 +432,14 @@ export async function getMessages(
     conversationId,
     limit,
   );
-  return rows;
+  // The raw column never escapes this function: callers get a parsed object or
+  // nothing. A row from before the column existed, a corrupt blob and an
+  // envelope version this build predates all land on `undefined` — the message
+  // is still whole, and provenance is the part allowed to be missing.
+  return rows.map(({ generationMeta, ...message }) => {
+    const generation = parseGenerationMetadata(generationMeta);
+    return generation ? { ...message, generation } : message;
+  });
 }
 
 export async function deleteConversation(
