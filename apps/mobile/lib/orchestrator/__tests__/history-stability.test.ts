@@ -1,9 +1,16 @@
-// Locks THE V4 invariant end-to-end at the orchestrator level: the message
+// Locks THE cache invariant end-to-end at the orchestrator level: the message
 // list sent to the LLM for turn N+1 must begin with the EXACT bytes of the
 // list sent for turn N (system prompt + all replayed history), even when the
 // wall clock crossed minute/day boundaries in between. llama.rn reuses the KV
 // cache for the longest common token prefix, so any byte drift here silently
 // re-prefills the whole conversation (~30s+ on device).
+//
+// Since the time context became conditional, that invariant has a second half
+// with teeth: whether a user message carries one is part of its bytes. The
+// gate therefore has to read the message's own text and nothing else — read
+// the wall clock (or "is this the current turn?") and a message would render
+// one way when sent and another way when replayed, moving the divergence
+// point to the start of the conversation. Both halves are tested here.
 //
 // generate() is mocked to capture the exact messages; prompt-builder and
 // tool-registry run for real.
@@ -68,7 +75,7 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-describe("V4 history byte-stability across turns", () => {
+describe("history byte-stability across turns", () => {
   test("turn N+1's prompt begins with turn N's prompt bytes despite clock drift", async () => {
     mockGenerate.mockResolvedValue(gen("Ciao! Come posso aiutarti?"));
 
@@ -89,18 +96,90 @@ describe("V4 history byte-stability across turns", () => {
     await processMessage("che tempo fa", history, "it", undefined, undefined, t2);
     const turn2: CompletionMessage[] = mockGenerate.mock.calls[1][0];
 
-    // The V4 invariant: everything turn 1 sent is a byte-identical prefix of
+    // The invariant: everything turn 1 sent is a byte-identical prefix of
     // what turn 2 sends. One JSON-encoded comparison catches role and content.
     expect(turn2.length).toBe(turn1.length + 2);
     expect(JSON.stringify(turn2.slice(0, turn1.length))).toBe(
       JSON.stringify(turn1),
     );
 
-    // The system prompt is static and the dates live in the user messages.
+    // The system prompt is static...
     expect(turn2[0].role).toBe("system");
     expect(turn2[0].content).not.toMatch(/\d{4}-\d{2}-\d{2}/);
-    expect(turn1[1].content).toContain("[Contesto temporale: mercoledì 2026-07-01T22:41");
-    expect(turn2[3].content).toContain("[Contesto temporale: giovedì 2026-07-02T09:05");
+    // ...and neither of these two messages said anything temporal, so neither
+    // gets a clock — not when sent, and not when replayed a day later. This is
+    // the prompt-purity rule holding at the orchestrator boundary.
+    expect(turn1[1].content).toBe("ciao");
+    expect(turn2[3].content).toBe("che tempo fa");
+  });
+
+  test("a temporal turn gets its date, and replays with the SAME date a day later", async () => {
+    mockGenerate.mockResolvedValue(gen("Niente in agenda."));
+
+    // A calendar QUESTION, not a command: the deterministic parser declines
+    // questions (see scheduling/parse), so this is one of the turns that does
+    // reach the model needing "domani" turned into a date. "ricordami domani
+    // alle 15" would never get here — the parser resolves it with no model.
+    const ASK = "che appuntamenti ho domani";
+    const t1 = new Date(2026, 6, 1, 22, 41, 12);
+    await processMessage(ASK, [], "it", undefined, undefined, t1);
+    const turn1: CompletionMessage[] = mockGenerate.mock.calls[0][0];
+    expect(turn1[1].content).toBe(
+      `[Contesto temporale: mercoledì 2026-07-01T22:41. Oggi: 2026-07-01. Domani: 2026-07-02]\n${ASK}`,
+    );
+
+    // The next day, that turn is history. It renders from its OWN createdAt,
+    // so "domani" still means the day the user said it — and the bytes the
+    // model already has cached are the bytes it gets again.
+    const t2 = new Date(2026, 6, 2, 9, 5, 44);
+    const history = [
+      userMsg("m1", ASK, t1.getTime()),
+      assistantMsg("m2", "Niente in agenda.", t1.getTime() + 8000),
+    ];
+    await processMessage("grazie", history, "it", undefined, undefined, t2);
+    const turn2: CompletionMessage[] = mockGenerate.mock.calls[1][0];
+    expect(turn2[1].content).toBe(turn1[1].content);
+    // And "grazie" says nothing temporal, so it arrives as itself.
+    expect(turn2[3].content).toBe("grazie");
+  });
+
+  test("a mixed conversation stays a pure append across a day boundary", async () => {
+    // The gate makes each message's rendering differ from its neighbours'.
+    // If it ever consulted anything but the message, THIS is what would break.
+    mockGenerate.mockResolvedValue(gen("ok"));
+    const base = new Date(2026, 6, 1, 20, 0, 0).getTime();
+    const texts = ["ciao", "sveglia alle 7", "raccontami una storia", "e domani?"];
+
+    const history: Message[] = [];
+    for (let i = 0; i < texts.length; i++) {
+      history.push(userMsg(`u${i}`, texts[i], base + i * 600_000));
+      history.push(assistantMsg(`a${i}`, "ok", base + i * 600_000 + 5000));
+    }
+
+    const tA = new Date(base + 4 * 600_000);
+    await processMessage("qA", history, "it", undefined, undefined, tA);
+    const promptA: CompletionMessage[] = mockGenerate.mock.calls[0][0];
+
+    // Some messages carry a context, some don't — exactly as intended.
+    const users = promptA.filter((m) => m.role === "user").map((m) => m.content);
+    expect(users.map((c) => c.startsWith("[Contesto temporale: "))).toEqual([
+      false, true, false, true, false,
+    ]);
+
+    // Replay the same conversation the NEXT DAY, with turn A now in history.
+    const tB = new Date(base + 30 * 3_600_000);
+    await processMessage(
+      "qB",
+      [...history, userMsg("uA", "qA", tA.getTime()), assistantMsg("aA", "ok", tA.getTime() + 5000)],
+      "it",
+      undefined,
+      undefined,
+      tB,
+    );
+    const promptB: CompletionMessage[] = mockGenerate.mock.calls[1][0];
+    expect(JSON.stringify(promptB.slice(0, promptA.length))).toBe(
+      JSON.stringify(promptA),
+    );
   });
 
   test("the current user text appears exactly once in the prompt", async () => {
@@ -135,7 +214,7 @@ describe("historyWindowStart — anchored sliding window", () => {
   });
 });
 
-describe("V4 byte-stability holds on long conversations (anchored window)", () => {
+describe("byte-stability holds on long conversations (anchored window)", () => {
   test("consecutive turns within a stride bucket stay a pure append", async () => {
     mockGenerate.mockResolvedValue(gen("risposta"));
     const base = new Date(2026, 6, 1, 12, 0, 0).getTime();
@@ -154,7 +233,7 @@ describe("V4 byte-stability holds on long conversations (anchored window)", () =
     const promptA: CompletionMessage[] = mockGenerate.mock.calls[0][0];
 
     // Turn B's history includes turn A's own user+assistant messages; the user
-    // message replays from its stored createdAt = tA (the V4 invariant).
+    // message replays from its stored createdAt = tA (the replay invariant).
     const history32: Message[] = [
       ...history30,
       userMsg("uA", "qA", tA.getTime()),

@@ -192,15 +192,18 @@ export function sourceLine(
  * Worth a line of its own rather than folding into `sourceLine`, because it is
  * the piece that settles a wrong memory at a glance: shown next to "interested
  * in badgers", the turn "badgers... I mean beavers" tells the user in one look
- * both that the fact is wrong and what it should say. A turn carries the
+ * both that the fact is wrong and what it should say. A turn MAY carry the
  * [Time context: ...] annotation the orchestrator prepends for the model —
  * that is Vesta talking to itself, not the user, so it is dropped rather than
- * quoted back at them.
+ * quoted back at them. Matched by the marker specifically: a stored message
+ * that merely opens with a bracket is the user's own words and stays.
  */
 export function sourceExcerpt(memory: MemoryWithSource): string | null {
   const raw = memory.sourceText;
   if (!raw) return null;
-  const withoutContext = raw.replace(/^\[[^\]]*\]\n?/, "").trim();
+  const withoutContext = raw
+    .replace(/^\[(?:Time context|Contesto temporale):[^\]]*\]\n?/, "")
+    .trim();
   return withoutContext.length > 0 ? withoutContext : null;
 }
 

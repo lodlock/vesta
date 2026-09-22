@@ -188,7 +188,6 @@ la cui categoria non e una delle cinque parole sopra viene scartato e il fatto v
 Una cosa preferita e "preference". Un argomento che interessa all'utente e "topic_interest".
 
 "turn" deve essere il numero del messaggio da cui proviene il fatto.
-Ignora le righe [Contesto temporale: ...]: sono annotazioni di sistema, non fatti dell'utente.
 Non estrarre cio che e gia noto su questo utente.
 Se non ci sono fatti nuovi, rispondi []
 Non inventare nulla. Estrai SOLO informazioni esplicitamente dette dall'utente.`
@@ -212,7 +211,6 @@ category is not one of the five words above is discarded, and the fact is lost.
 A favourite thing is "preference". A subject the user is into is "topic_interest".
 
 "turn" must be the number of the message the fact came from.
-Ignore [Time context: ...] lines — they are system annotations, not user facts.
 Do not extract anything already known about this user.
 If there are no new facts, reply []
 Do not invent anything. Extract ONLY information the user explicitly stated.`;

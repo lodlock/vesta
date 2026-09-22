@@ -7,25 +7,40 @@
 // tool-schema.ts) and has no memories/knowledge sections; the mobile copy adds
 // the Fase 2 routing rules. Edit them together.
 //
-// STRUCTURE MATTERS (Fase 4, V4): the system prompt is fully STATIC — no
-// date/time content anywhere in it. The current date rides in a
-// [Contesto temporale: ...] line prepended to each user message
-// (annotateUserMessage). On device, llama.rn reuses the KV cache for the
-// longest common token prefix across completions; a date anywhere in the
-// system prompt would sit between the cached prefix and the conversation
-// history and re-prefill the history on every clock tick. Don't move the
-// date context back into the system prompt.
+// STRUCTURE MATTERS: the system prompt is fully STATIC — no
+// date/time content anywhere in it. On device, llama.rn reuses the KV cache
+// for the longest common token prefix across completions; a date anywhere in
+// the system prompt would sit between the cached prefix and the conversation
+// history and re-prefill the history on every clock tick. Don't move the date
+// context back into the system prompt.
+//
+// The [Contesto temporale: ...] line is also CONDITIONAL: a user message
+// gets one only when it says something temporal. The previous layout ("V4" in
+// the old numbering) put it on every message,
+// and on-device testing found that a 0.6B-4B model reads a bracketed block of
+// live data at the top of its input as subject matter — "This is a new
+// message." came back with the current date. 30 of the 100 prompts here are
+// general_chat, so this benchmark is where that regression shows up: they now
+// reach the model as bare text, which is the whole point.
+//
+// The gate is imported from the mobile source rather than copied. It is a
+// forty-odd-pattern recognizer, and two drifting copies of it would quietly
+// mean the benchmark had stopped measuring the prompt production ships.
 //
 // Archived baselines: V2 (97.8% easy+medium tool accuracy, Fase 0) at
 // archive/system-prompt-v2-fase0.ts; V3 (stable prefix + volatile date tail,
 // 98.9%/100% on the 2026-07-01 re-run) at archive/system-prompt-v3-fase4.ts.
+// V4 — the unconditional per-turn context this layout replaces — has no
+// archived copy:
+// it is this file minus the gate, and its general_chat numbers are the ones
+// the device failures say not to trust.
 
 import { formatToolsForPrompt } from "./tool-schema.js";
+import { hasTemporalEvidence } from "../../apps/mobile/lib/scheduling/grounding.js";
 
 export interface TurnContextParams {
   lang: "it" | "en";
   datetime: string; // ISO 8601, minute precision, e.g. "2026-03-08T14:30"
-  timezone: string; // e.g. "Europe/Rome"
 }
 
 const pad2 = (n: number): string => n.toString().padStart(2, "0");
@@ -63,26 +78,35 @@ function getDayOfWeek(datetime: string, lang: "it" | "en"): string {
   return lang === "it" ? days_it[d.getDay()] : days_en[d.getDay()];
 }
 
-// Mirrors mobile buildTurnContext: one bracketed line carrying datetime,
-// timezone, day of week, today and tomorrow (small models are unreliable at
-// date arithmetic, so tomorrow stays precomputed).
+// Mirrors mobile buildTurnContext: one bracketed line carrying the weekday,
+// the datetime, today and tomorrow (small models are unreliable at date
+// arithmetic, so tomorrow stays precomputed). No time zone — turning "Friday"
+// into a date needs none, and it was the most data-shaped field in the line.
 export function buildTurnContext(params: TurnContextParams): string {
-  const { lang, datetime, timezone } = params;
+  const { lang, datetime } = params;
   const dayOfWeek = getDayOfWeek(datetime, lang);
   const today = datetime.split("T")[0];
   const tomorrow = getTomorrow(datetime);
 
   if (lang === "it") {
-    return `[Contesto temporale: ${dayOfWeek} ${datetime} (${timezone}). Oggi: ${today}. Domani: ${tomorrow}]`;
+    return `[Contesto temporale: ${dayOfWeek} ${datetime}. Oggi: ${today}. Domani: ${tomorrow}]`;
   }
-  return `[Time context: ${dayOfWeek} ${datetime} (${timezone}). Today: ${today}. Tomorrow: ${tomorrow}]`;
+  return `[Time context: ${dayOfWeek} ${datetime}. Today: ${today}. Tomorrow: ${tomorrow}]`;
 }
 
-// A user message as the model sees it: time context first line, text after.
+// Mirrors mobile needsTimeContext: only a message that says something
+// temporal gets the clock in front of it.
+export function needsTimeContext(text: string, lang: "it" | "en"): boolean {
+  return hasTemporalEvidence(text, lang);
+}
+
+// A user message as the model sees it: time context first line when the
+// message needs one, the user's own words alone when it doesn't.
 export function annotateUserMessage(
   params: TurnContextParams,
   text: string,
 ): string {
+  if (!needsTimeContext(text, params.lang)) return text;
   return `${buildTurnContext(params)}\n${text}`;
 }
 
@@ -103,9 +127,9 @@ Quando l'utente chiede di eseguire un'azione, rispondi ESCLUSIVAMENTE con un JSO
 Quando l'utente fa una domanda generica o vuole conversare, rispondi normalmente in testo libero. NON generare JSON per domande generiche, richieste creative, o conversazioni.
 
 REGOLE:
-- I messaggi dell'utente iniziano con una riga [Contesto temporale: ...] con data, ora e giorno correnti. Non è testo dell'utente: usala per interpretare date e orari, non citarla e non menzionarla nelle risposte
 - Gli orari devono essere in formato HH:MM 24 ore (es. "07:30" per le 7 e mezza, "15:00" per le 3 del pomeriggio)
-- Le date devono essere in formato ISO 8601 "YYYY-MM-DDTHH:MM:SS"; ricava la data effettiva dal [Contesto temporale: ...] del messaggio PIÙ RECENTE dell'utente
+- Le date devono essere in formato ISO 8601 "YYYY-MM-DDTHH:MM:SS"
+- SOLO ALCUNI messaggi dell'utente iniziano con una riga [Contesto temporale: ...]. Non è testo dell'utente ma un appunto di sistema: serve unicamente a convertire in data assoluta un riferimento temporale che l'utente ha già fatto. Non citarla, non menzionarla, non rispondere ad essa. Quando non c'è vuol dire che non serve: rispondi al messaggio e basta
 - "Stasera" significa oggi; usa le 19:00 come orario predefinito se non specificato. "Stanotte" significa oggi dopo le 23:00 o domani prima delle 06:00
 - "Mattina" senza orario specifico: usa le 09:00. "Pomeriggio" senza orario: usa le 15:00
 - I parametri NON obbligatori possono essere omessi. NON chiedere end time, durata, o altri parametri opzionali
@@ -136,9 +160,9 @@ When the user asks you to perform an action, respond EXCLUSIVELY with valid JSON
 When the user asks a general question or wants to chat, respond normally in plain text. Do NOT generate JSON for general questions, creative requests, or conversations.
 
 RULES:
-- User messages start with a [Time context: ...] line carrying the current date, time and weekday. It is not the user's text: use it to interpret dates and times, do not quote it and do not mention it in replies
 - Times must be in HH:MM 24-hour format (e.g., "07:30" for 7:30 AM, "15:00" for 3 PM)
-- Dates must be in ISO 8601 format "YYYY-MM-DDTHH:MM:SS"; take the actual date from the [Time context: ...] of the user's MOST RECENT message
+- Dates must be in ISO 8601 format "YYYY-MM-DDTHH:MM:SS"
+- ONLY SOME user messages begin with a [Time context: ...] line. It is not the user's text but a system note, and its only use is turning a time or date the user already mentioned into an absolute value. Never quote it, never mention it, never answer it. When it is absent it is not needed: just answer the message
 - "Tonight" means today; default to 19:00 if no specific time given. "Late tonight" means today after 23:00 or tomorrow before 06:00
 - "Morning" without specific time: default to 09:00. "Afternoon" without time: default to 15:00
 - Non-required parameters CAN be omitted. Do NOT ask for end time, duration, or other optional parameters

@@ -15,7 +15,7 @@ import { makeCall, sendSms } from "../native/communication";
 import { getCalendarEvents } from "../native/calendar";
 import { queryDocuments } from "./document-retriever";
 import { answerTimeQuestion, deviceZone, type TimeQuestionKind } from "../time/world-time";
-import { isValidYMD } from "./date-utils";
+import { isValidYMD, localDateStr } from "./date-utils";
 
 const FORMAT_VALIDATORS: Record<string, (value: string) => string | null> = {
   "HH:MM": (v) => {
@@ -51,6 +51,18 @@ export function normalizeToolParams(
   const def = MVP_TOOLS.find((t) => t.name === tool);
   if (!def) return params;
   const out = { ...params };
+
+  // "What's on my calendar?" names no day, and means today. The model is not
+  // asked to know that: a turn with no temporal words in it carries no time
+  // context (see prompt-builder), so it has no current date to work from and
+  // anything it produced here would be invented. Resolve it from the device
+  // clock instead. Only an ABSENT date — a date the model did supply is left
+  // alone, right or wrong, so a misread "Friday" surfaces rather than being
+  // quietly replaced by today.
+  if (tool === "get_calendar_events" && out.date === undefined) {
+    out.date = localDateStr(new Date());
+  }
+
   for (const [key, prop] of Object.entries(def.parameters.properties)) {
     const value = out[key];
     if (

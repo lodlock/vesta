@@ -1,10 +1,22 @@
-// Locks the Fase 4 V4 KV-cache invariant: the system prompt is fully STATIC
-// (persona + rules + tool schemas + memories/knowledge, nothing time-derived)
-// and the date rides in a per-turn [Contesto temporale: ...] line prepended to
-// each user message. llama.rn reuses the KV cache only for the longest common
-// token prefix across completions, so any time-derived content in the system
-// prompt would sit between the cached prefix and the conversation history and
-// silently re-prefill the whole history on every clock tick.
+// Locks the two things the prompt layout has to get right at once.
+//
+// PERFORMANCE: the system prompt is fully STATIC (persona + rules + tool
+// schemas + memories/knowledge, nothing time-derived), and a user message's
+// rendering is a pure function of its own text and its own timestamp. llama.rn
+// reuses the KV cache only for the longest common token prefix across
+// completions, so time-derived content in the system prompt — or a rendering
+// that depends on WHEN a message is replayed — silently re-prefills the whole
+// history.
+//
+// PROMPT QUALITY: a message that says nothing temporal is sent as the user's
+// own words and nothing else. The previous layout put a [Contesto temporale:
+// ...] line on every user message and physical testing found the cost: "This
+// is a new message." came back with the current date, reasoning models
+// re-processed the annotation instead of the message, a 0.6B mixed the clock
+// into unrelated memories. (It did NOT cure the 1.7B NPU reasoning loop, which
+// persists on an unannotated message — see docs/BUGS.md #3.) Both invariants
+// hold together — the gate reads the message text, which does not change.
+//
 // tool-registry runs for real, so the schemas the invariant protects are the
 // production ones.
 
@@ -12,6 +24,7 @@ import {
   buildStablePrefix,
   buildTurnContext,
   annotateUserMessage,
+  needsTimeContext,
   TIME_CONTEXT_MARKER,
 } from "../prompt-builder";
 import { localDateStr, addDays } from "../date-utils";
@@ -27,7 +40,7 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-describe.each(LANGS)("prompt-builder V4 KV-cache invariant (%s)", (lang) => {
+describe.each(LANGS)("prompt-builder: cache invariant + prompt purity (%s)", (lang) => {
   test("system prompt is byte-identical across clock changes", () => {
     jest.useFakeTimers().setSystemTime(new Date(2026, 6, 1, 22, 41, 37));
     const promptA = buildStablePrefix(lang, "- (fact) loves espresso", "notes");
@@ -83,14 +96,83 @@ describe.each(LANGS)("prompt-builder V4 KV-cache invariant (%s)", (lang) => {
     expect(ctx).not.toContain("\n");
   });
 
-  test("annotated user message: context on the first line, text after", () => {
+  test("a temporal message: context on the first line, text after", () => {
     const at = new Date(2026, 6, 1, 22, 41, 0);
     const annotated = annotateUserMessage(lang, at, "svegliami alle 7");
     expect(annotated).toBe(`${buildTurnContext(lang, at)}\nsvegliami alle 7`);
   });
+
+  // THE prompt-purity rule. An ordinary message reaches the model as itself.
+  test("an ordinary message is sent verbatim, with no time preamble", () => {
+    const at = new Date(2026, 6, 1, 22, 41, 0);
+    for (const text of [
+      "This is a new message.",
+      "Questo e un nuovo messaggio.",
+      "how do you handle different tenses in Latin?",
+      "write me a haiku about the sea",
+    ]) {
+      expect(annotateUserMessage(lang, at, text)).toBe(text);
+      expect(needsTimeContext(text, lang)).toBe(false);
+    }
+  });
+
+  test("a message that needs a date resolved still gets one", () => {
+    const at = new Date(2026, 6, 1, 22, 41, 0);
+    for (const text of [
+      "remind me tomorrow at 3",
+      "what day is next Friday?",
+      "what's on my calendar Friday?",
+      "ricordami domani alle 15",
+      "che appuntamenti ho venerdi",
+    ]) {
+      expect(needsTimeContext(text, lang)).toBe(true);
+      expect(annotateUserMessage(lang, at, text)).toBe(
+        `${buildTurnContext(lang, at)}\n${text}`,
+      );
+    }
+  });
+
+  // The orchestrator's synthetic turns (read-tool query loop, malformed-JSON
+  // retry) are Vesta's own scaffolding, and inherit the opening utterance's
+  // decision rather than being judged on their own wording.
+  test("forceTimeContext annotates text the gate would have left alone", () => {
+    const at = new Date(2026, 6, 1, 22, 41, 0);
+    const scaffold = "Reply again with ONLY the tool JSON object.";
+    expect(annotateUserMessage(lang, at, scaffold)).toBe(scaffold);
+    expect(annotateUserMessage(lang, at, scaffold, true)).toBe(
+      `${buildTurnContext(lang, at)}\n${scaffold}`,
+    );
+  });
+
+  // The gate is part of a message's BYTES. If it ever consulted the clock,
+  // a replayed history would change shape under a model that had cached it.
+  test("the gate depends on the text alone, never on the wall clock", () => {
+    jest.useFakeTimers().setSystemTime(new Date(2026, 6, 1, 22, 41, 0));
+    const before = [
+      annotateUserMessage(lang, new Date(2026, 6, 1, 9, 0), "ciao"),
+      annotateUserMessage(lang, new Date(2026, 6, 1, 9, 0), "sveglia alle 7"),
+    ];
+    jest.setSystemTime(new Date(2031, 10, 25, 3, 4, 5));
+    expect([
+      annotateUserMessage(lang, new Date(2026, 6, 1, 9, 0), "ciao"),
+      annotateUserMessage(lang, new Date(2026, 6, 1, 9, 0), "sveglia alle 7"),
+    ]).toEqual(before);
+  });
 });
 
 describe("prompt content guards", () => {
+  test("turn context carries no time zone — get_time owns zones", () => {
+    // The zone was the one field the model could do nothing with (turning
+    // "Friday" into a date needs no zone) and the most data-shaped thing in
+    // the line. Zone questions are answered by world-time before routing, or
+    // by get_time, which reads the IANA database itself.
+    for (const lang of LANGS) {
+      const ctx = buildTurnContext(lang, new Date(2026, 6, 1, 23, 59, 0));
+      expect(ctx).not.toContain("/"); // no IANA zone id, e.g. Europe/Rome
+      expect(ctx).not.toContain("(");
+    }
+  });
+
   test("turn context carries LOCAL today/tomorrow/weekday near midnight", () => {
     const ctx = buildTurnContext("it", new Date(2026, 6, 1, 23, 59, 0));
     expect(ctx).toContain("mercoledì 2026-07-01T23:59");
@@ -101,11 +183,49 @@ describe("prompt content guards", () => {
     expect(ctxEn).toContain("Tomorrow: 2026-07-02");
   });
 
-  test("rules explain the annotation and point at the MOST RECENT message", () => {
+  test("rules describe the annotation as OCCASIONAL system machinery", () => {
     expect(buildStablePrefix("it")).toContain("[Contesto temporale: ...]");
-    expect(buildStablePrefix("it")).toContain("PIÙ RECENTE");
     expect(buildStablePrefix("en")).toContain("[Time context: ...]");
-    expect(buildStablePrefix("en")).toContain("MOST RECENT");
+    // "Only some" is the load-bearing word. The old rule opened with "User
+    // messages start with a [Time context: ...] line", which is now false and
+    // was always an invitation to go looking for one — the models that
+    // fixated on the annotation had been told to expect it on every turn.
+    expect(buildStablePrefix("en")).toContain("ONLY SOME user messages");
+    expect(buildStablePrefix("it")).toContain("SOLO ALCUNI messaggi");
+    // And the prompt says what to do when there isn't one: answer the
+    // message. Not "work out the date", and not "say you cannot know".
+    expect(buildStablePrefix("en")).toContain("just answer the message");
+    expect(buildStablePrefix("it")).toContain("rispondi al messaggio e basta");
+  });
+
+  test("no rule claims every user message carries a time context", () => {
+    for (const lang of LANGS) {
+      const prompt = buildStablePrefix(lang);
+      expect(prompt).not.toContain("- User messages start with a [Time context:");
+      expect(prompt).not.toContain(
+        "- I messaggi dell'utente iniziano con una riga [Contesto temporale:",
+      );
+      // The date-format rule no longer sends the model to the annotation for
+      // "the actual date" — a turn that has no annotation would read that as
+      // a contradiction to resolve, which is how a 1.7B ends up in a loop.
+      expect(prompt).not.toContain("MOST RECENT");
+      expect(prompt).not.toContain("PIÙ RECENTE");
+    }
+  });
+
+  test("the time context is not the FIRST thing the rules talk about", () => {
+    // Primacy is salience. The annotation used to lead the RULES block; the
+    // response-format rules do now, and the annotation sits next to get_time
+    // where it belongs.
+    for (const lang of LANGS) {
+      const prompt = buildStablePrefix(lang);
+      const rulesIdx = prompt.indexOf(lang === "it" ? "REGOLE:" : "RULES:");
+      const markerIdx = prompt.indexOf(TIME_CONTEXT_MARKER[lang], rulesIdx);
+      const formatIdx = prompt.indexOf("HH:MM", rulesIdx);
+      expect(rulesIdx).toBeGreaterThan(-1);
+      expect(formatIdx).toBeGreaterThan(rulesIdx);
+      expect(markerIdx).toBeGreaterThan(formatIdx);
+    }
   });
 
   test("late-night terms are quoted in both languages", () => {

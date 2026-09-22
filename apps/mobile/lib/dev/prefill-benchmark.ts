@@ -7,9 +7,17 @@
 //   V3 "stable-prefix"  — frozen PR-#18..#20 builder (lib/dev/prompt-v3.ts):
 //                         volatile date tail at the end of the system prompt,
 //                         BETWEEN the cached prefix and the history.
-//   V4 "per-turn date"  — current builder: fully static system prompt, the
-//                         date rides in each user message and history replays
-//                         byte-identically.
+//   "Attuale"           — current builder: fully static system prompt, and a
+//                         time context on a user message only when that
+//                         message says something temporal. History replays
+//                         byte-identically. (The V4 layout was this minus the
+//                         gate — the same cache shape with a date on every
+//                         turn, so it is not a separate arm: the gate changes
+//                         how many tokens each append carries, not whether it
+//                         is an append.)
+//
+// V2/V3 keep their historical labels because they ARE the frozen historical
+// builders. The current arm is named for what it is, not for a version number.
 //
 // All arms see the same user texts and (canned) assistant history; the
 // injected clock advances 70s per turn so EVERY turn crosses a minute
@@ -19,8 +27,8 @@
 // the run, the penalty lands on the newest layout, biasing AGAINST the claim.
 //
 // Expected shape: V2 re-prefills everything every turn; V3 re-prefills the
-// history below the date tail (cost grows with history); V4 prefills only the
-// new user message (flat, small).
+// history below the date tail (cost grows with history); the current layout
+// prefills only the new user message (flat, small).
 //
 // Run from the chat input in a dev build: /benchmark-prefill
 
@@ -62,8 +70,8 @@ function turnDate(i: number): Date {
 }
 
 // Full message list for turn `turnIdx` of an arm. `system` renders from the
-// CURRENT turn's clock (V2/V3 interpolate it; V4 ignores it), `user` renders
-// each user message from ITS OWN turn's clock — V4's byte-stable replay is
+// CURRENT turn's clock (V2/V3 interpolate it; the current layout ignores it), `user` renders
+// each user message from ITS OWN turn's clock — the byte-stable replay is
 // exactly this property.
 function messagesFor(
   system: (now: Date) => string,
@@ -175,10 +183,10 @@ export async function runPrefillBenchmark(
     onProgress,
   );
 
-  onProgress("Braccio 3/3: V4 (data per turno)...");
+  onProgress("Braccio 3/3: attuale (contesto temporale condizionale)...");
   const staticSystem = buildStablePrefix(LANG);
-  const v4 = await runArm(
-    "V4",
+  const cur = await runArm(
+    "Attuale",
     () => staticSystem,
     (text, at) => annotateUserMessage(LANG, at, text),
     onProgress,
@@ -186,9 +194,9 @@ export async function runPrefillBenchmark(
 
   // Turn 1 is the cold prefill in every arm; the caching claims are about the
   // warm turns (2+): V2 re-prefills everything, V3 re-prefills the history
-  // below the date tail, V4 appends.
+  // below the date tail, the current layout appends.
   const warm = (a: ArmResult) => mean(a.turns.slice(1).map((t) => t.promptMs));
-  const [warmV2, warmV3, warmV4] = [warm(v2), warm(v3), warm(v4)];
+  const [warmV2, warmV3, warmCur] = [warm(v2), warm(v3), warm(cur)];
 
   return [
     "Benchmark prefill (timings.promptMs)",
@@ -201,11 +209,11 @@ export async function runPrefillBenchmark(
     "V3 — prefisso stabile + coda data (PR #18..#20):",
     formatArm(v3),
     "",
-    "V4 — data per turno (attuale):",
-    formatArm(v4),
+    "Attuale — contesto temporale condizionale:",
+    formatArm(cur),
     "",
-    `Turno 1 (cold): V2 ${Math.round(v2.turns[0].promptMs)} ms, V3 ${Math.round(v3.turns[0].promptMs)} ms, V4 ${Math.round(v4.turns[0].promptMs)} ms`,
-    `Media turni 2-${TURNS.length} (warm): V2 ${Math.round(warmV2)} ms, V3 ${Math.round(warmV3)} ms, V4 ${Math.round(warmV4)} ms`,
-    `V4 vs V3 (warm): ${(warmV3 / warmV4).toFixed(1)}x — V4 ultimo turno ${Math.round(v4.turns[TURNS.length - 1].promptMs)} ms vs V3 ${Math.round(v3.turns[TURNS.length - 1].promptMs)} ms`,
+    `Turno 1 (cold): V2 ${Math.round(v2.turns[0].promptMs)} ms, V3 ${Math.round(v3.turns[0].promptMs)} ms, attuale ${Math.round(cur.turns[0].promptMs)} ms`,
+    `Media turni 2-${TURNS.length} (warm): V2 ${Math.round(warmV2)} ms, V3 ${Math.round(warmV3)} ms, attuale ${Math.round(warmCur)} ms`,
+    `Attuale vs V3 (warm): ${(warmV3 / warmCur).toFixed(1)}x — attuale ultimo turno ${Math.round(cur.turns[TURNS.length - 1].promptMs)} ms vs V3 ${Math.round(v3.turns[TURNS.length - 1].promptMs)} ms`,
   ].join("\n");
 }

@@ -11,20 +11,27 @@ import {
   persistPrefixSession,
   restorePrefixSession,
 } from "../llm/session-cache";
-import { buildStablePrefix, annotateUserMessage } from "./prompt-builder";
+import { buildStablePrefix } from "./prompt-builder";
 import { getMemoriesForPrompt } from "./memory-manager";
 import { getKnowledgeForPrompt } from "./knowledge-manager";
 import { getConfig } from "../storage/database";
 import type { Language } from "./types";
 
-// Probe instants for locating the stable/volatile token boundary: two probe
-// first-user-messages rendered at different dates diverge at the first
-// time-derived token of their [Contesto temporale: ...] line (the V4 system
-// prompt itself is fully static). The exact values never reach the model —
-// only their tokenizations are compared. Different weekdays on purpose, so
-// the divergence lands at the very first field of the annotation.
-const PROBE_DATE_A = new Date(2020, 0, 2, 3, 4);
-const PROBE_DATE_B = new Date(2031, 10, 25, 23, 58);
+// Probes for locating the reusable token boundary: two first-user-messages
+// that differ at their very FIRST character, so the longest common token
+// prefix of the two rendered prompts is exactly the static system prompt plus
+// whatever opening tokens the chat template puts before any user content.
+// That is the region every real turn shares, whatever the user types.
+//
+// They used to be the same text rendered at two different dates, because the
+// old layout put a [Contesto temporale: ...] line in front of every user
+// message and the boundary could safely run into its invariant head. It can't
+// now: a message carries that line only when the user said something temporal
+// (see prompt-builder), so the first token after the user-role header is the
+// first token of the user's own text. The probes are never sent to a model —
+// only their tokenizations are compared.
+const PROBE_USER_A = ".";
+const PROBE_USER_B = "!";
 
 // If the whole turn (prompt + generated tokens) came near n_ctx, ctx_shift may
 // have rolled the prefix out of the KV cache — persisting then would snapshot
@@ -72,7 +79,6 @@ export async function warmSessionCache(): Promise<void> {
  */
 export function schedulePrefixPersist(
   stablePrefix: string,
-  lang: Language,
   turnMessages: CompletionMessage[],
   tokensPredicted: number,
 ): void {
@@ -80,11 +86,7 @@ export function schedulePrefixPersist(
   if (estimatedState > getContextSize() - PERSIST_SAFETY_MARGIN) {
     return; // ctx_shift may have evicted the prefix — skip, retry next turn
   }
-  persistPrefixSession(
-    stablePrefix,
-    annotateUserMessage(lang, PROBE_DATE_A, "."),
-    annotateUserMessage(lang, PROBE_DATE_B, "."),
-  ).catch((err) => {
+  persistPrefixSession(stablePrefix, PROBE_USER_A, PROBE_USER_B).catch((err) => {
     console.warn("[SessionWarmer] persist failed:", err);
   });
 }

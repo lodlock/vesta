@@ -5,8 +5,8 @@
 // launch prefills the whole stable prefix (~1450 tokens, ~33s measured on a
 // Pixel 10 Pro). This module persists that prefix's KV state to disk and
 // restores it right after model load, so a cold launch pays only the first
-// user message (from the time-derived divergence point inside its
-// [Contesto temporale: ...] line — the V4 system prompt itself is static).
+// user message (the system prompt itself is static, so the boundary runs to
+// the end of it — see snapshotPrefixSession).
 //
 // Policy (this file) vs mechanics (llm-engine):
 // - The session file is keyed by hash(modelPath + KV cache type + stable

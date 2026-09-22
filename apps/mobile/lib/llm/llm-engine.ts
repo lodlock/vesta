@@ -740,12 +740,14 @@ export function commonPrefixLength(a: number[], b: number[]): number {
  * Persist the stable-prefix region of the current KV state to disk.
  *
  * The TOKEN LIST to save is bounded by rendering the static system message
- * followed by two probe FIRST USER MESSAGES whose time contexts diverge,
- * tokenizing both, and taking the longest common token prefix — everything
- * before the first time-derived token (the system prompt itself is static in
- * the V4 layout; the first divergence is inside the opening user message's
- * [Contesto temporale: ...] line). A future launch's prompt matches those
- * tokens exactly, so llama.rn resumes KV reuse from the boundary.
+ * followed by two probe FIRST USER MESSAGES that differ at their very first
+ * character, tokenizing both, and taking the longest common token prefix —
+ * the static system prompt plus whatever opening tokens the chat template
+ * puts before any user content, which is the region EVERY real turn shares.
+ * A future launch's prompt matches those tokens exactly, so llama.rn resumes
+ * KV reuse from the boundary. (The probes used to be one text rendered at two
+ * dates, because every user message then opened with a predictable
+ * [Contesto temporale: ...] head. They no longer do — see prompt-builder.)
  *
  * COST CAVEAT: llama.cpp's llama_state_save_file serializes the token list
  * truncated at tokenSize but the FULL KV tensor state of every occupied cell

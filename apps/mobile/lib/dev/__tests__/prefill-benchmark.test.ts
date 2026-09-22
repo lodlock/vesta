@@ -46,7 +46,7 @@ beforeEach(() => {
 });
 
 describe("runPrefillBenchmark", () => {
-  test("runs V2, V3, V4 in order, 6 turns each, clearing the KV cache per arm", async () => {
+  test("runs V2, V3 and the current layout in order, 6 turns each, clearing the KV cache per arm", async () => {
     const report = await runPrefillBenchmark(() => {});
 
     expect(cancelExtraction).toHaveBeenCalledTimes(1);
@@ -67,22 +67,26 @@ describe("runPrefillBenchmark", () => {
         s.indexOf("Contesto temporale corrente:"),
       );
     }
-    // V4: STATIC system prompt (no date at all); date rides in user messages.
+    // Current layout: STATIC system prompt (no date at all), and a time context on a user
+    // message only when that message is temporal. Of the scripted turns only
+    // "che ora è adesso?" is — the rest are ordinary chat and reach the model
+    // as the user's own words, which is the point of the layout.
     for (const msgs of armCalls(2)) {
       expect(msgs[0].content).not.toMatch(/\d{4}-\d{2}-\d{2}/);
       const users = msgs.filter((m) => m.role === "user");
       for (const u of users) {
-        expect(u.content).toMatch(/^\[Contesto temporale: /);
+        const annotated = u.content.startsWith("[Contesto temporale: ");
+        expect(annotated).toBe(u.content.includes("che ora è adesso?"));
       }
     }
 
     expect(report).toContain("V2 — data in testa");
     expect(report).toContain("V3 — prefisso stabile");
-    expect(report).toContain("V4 — data per turno");
-    expect(report).toContain("V4 vs V3 (warm):");
+    expect(report).toContain("Attuale — contesto temporale condizionale");
+    expect(report).toContain("Attuale vs V3 (warm):");
   });
 
-  test("V2/V3 system prompts change every turn; V4's is byte-identical", async () => {
+  test("V2/V3 system prompts change every turn; the current one is byte-identical", async () => {
     await runPrefillBenchmark(() => {});
     const systems = (i: number) => armCalls(i).map((m) => m[0].content);
 
@@ -92,12 +96,12 @@ describe("runPrefillBenchmark", () => {
     expect(new Set(systems(2)).size).toBe(1);
   });
 
-  test("V4 history replays byte-identically: each turn extends the previous", async () => {
+  test("current-layout history replays byte-identically: each turn extends the previous", async () => {
     await runPrefillBenchmark(() => {});
-    const v4 = armCalls(2);
+    const arm = armCalls(2);
     for (let i = 1; i < 6; i++) {
-      const prev = v4[i - 1];
-      const curr = v4[i];
+      const prev = arm[i - 1];
+      const curr = arm[i];
       // prev = [system, ...pairs, user_i-1]; curr replays prev entirely
       // (user_i-1 now followed by its canned reply) then adds user_i.
       expect(JSON.stringify(curr.slice(0, prev.length))).toBe(

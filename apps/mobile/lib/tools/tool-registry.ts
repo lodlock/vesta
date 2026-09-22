@@ -204,11 +204,17 @@ export const MVP_TOOLS: ToolDefinition[] = [
       properties: {
         date: {
           type: "string",
-          description: "Day to read events for (YYYY-MM-DD)",
+          description:
+            "Day to read events for (YYYY-MM-DD); omit it for today",
           format: "YYYY-MM-DD",
         },
       },
-      required: ["date"],
+      // `date` is deliberately OPTIONAL. "What's on my calendar?" names no
+      // day, and a model asked for a required date it was never given fills
+      // one in — the same confabulation the scheduling guard exists to stop.
+      // An absent date means today, resolved from the device clock in the
+      // dispatcher rather than guessed. See normalizeToolParams.
+      required: [],
     },
   },
   {

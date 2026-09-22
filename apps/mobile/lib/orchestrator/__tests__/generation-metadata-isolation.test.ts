@@ -6,7 +6,7 @@
 // something the assistant said. It would cost context on every turn, teach the
 // model that its own answers come with a metrics footer, and — because the
 // history replay must be byte-identical for the KV cache to be reused — a
-// timing string that differs per turn would also destroy the V4 append
+// timing string that differs per turn would also destroy the append
 // invariant.
 //
 // So the guarantee is structural. `Message.generation` is a sibling of

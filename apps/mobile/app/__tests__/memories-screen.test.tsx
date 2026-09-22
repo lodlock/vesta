@@ -159,7 +159,7 @@ describe("provenance", () => {
         // As the orchestrator stored it: the model-facing time annotation on
         // the first line, the user's words on the second.
         sourceText:
-          "[Time context: Thursday 2026-03-10T09:15 (Europe/Rome). Today: 2026-03-10. Tomorrow: 2026-03-11]\nbadgers... I mean beavers",
+          "[Time context: Thursday 2026-03-10T09:15. Today: 2026-03-10. Tomorrow: 2026-03-11]\nbadgers... I mean beavers",
         sourceCreatedAt: Date.UTC(2026, 2, 10),
       }),
     ];

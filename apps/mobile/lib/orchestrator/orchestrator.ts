@@ -4,7 +4,11 @@
 
 import { generate, isLoaded } from "../llm/llm-engine";
 import type { CompletionMessage } from "../llm/llm-engine";
-import { buildStablePrefix, annotateUserMessage } from "./prompt-builder";
+import {
+  buildStablePrefix,
+  annotateUserMessage,
+  needsTimeContext,
+} from "./prompt-builder";
 import { schedulePrefixPersist } from "./session-warmer";
 import { parseResponse, stripThinkTags, looksLikeToolAttempt } from "./response-parser";
 import type {
@@ -57,7 +61,7 @@ const ASSIST_MAX_TOKENS = 320;
 const MAX_HISTORY_MESSAGES = 20;
 // Once the conversation exceeds the window, `slice(-MAX)` would re-slice to a
 // different set every turn — the replayed history's head would shift by one
-// each turn and re-prefill the whole window (the V4 append win evaporates on
+// each turn and re-prefill the whole window (the append win evaporates on
 // long chats). Instead we pin the window START to a multiple of this stride, so
 // it only advances in jumps: between jumps the head is byte-identical and the
 // turn stays a pure KV append; only a boundary crossing pays one re-prefill
@@ -337,11 +341,14 @@ export async function processMessage(
     console.warn("[Orchestrator] Failed to fetch context:", err);
   }
 
-  // The system prompt is fully STATIC (V4): the date lives in a per-turn
-  // [Contesto temporale: ...] line on each user message instead of a volatile
-  // tail. History turns render from their stored createdAt — a pure function,
-  // so the replayed history is byte-identical across turns and the whole
-  // conversation stays a growing KV-cache prefix.
+  // The system prompt is fully STATIC: no date, no time, nothing per-turn.
+  // Temporal context, when a message needs it at all, rides in a
+  // [Contesto temporale: ...] line on THAT message. History turns render from
+  // their stored createdAt and their own text — a pure function of both for a
+  // given device timezone, so the replayed history is byte-identical across
+  // turns and the whole conversation stays a growing KV-cache prefix. (An OS
+  // timezone change re-renders local date fields and costs one re-prefill on
+  // the next launch: accepted, rare, bounded — see prompt-builder's header.)
   const stablePrefix = buildStablePrefix(lang, memoriesBlock, knowledgeBlock);
 
   // Build conversation messages for the LLM
@@ -374,7 +381,10 @@ export async function processMessage(
     }
   }
 
-  // Add current user message with this turn's time context.
+  // Add the current user message — with this turn's time context only if the
+  // user put something temporal in it. Whether they did also decides for the
+  // synthetic turns below, which belong to this same utterance.
+  const turnIsTemporal = needsTimeContext(userText, lang);
   messages.push({
     role: "user",
     content: annotateUserMessage(lang, sentAt, userText),
@@ -469,9 +479,12 @@ export async function processMessage(
         // Clear the streamed tool-call JSON, then stream the real answer.
         onStreamReset?.();
         extraGenerationRan = true;
-        // Annotated like every user message: the RULES point date resolution
-        // at the MOST RECENT user message's time context, and this synthetic
-        // turn is now it. Never persisted, so no replay-stability concern.
+        // This synthetic turn is now the last user message the model sees, so
+        // it carries the time context if — and only if — the utterance that
+        // opened the turn did. Phrasing an answer about "Friday" still needs
+        // the date; phrasing one about a contact does not, and handing it the
+        // clock anyway is exactly the noise this layout removes. Never
+        // persisted, so no replay-stability concern either way.
         const followupMessages: CompletionMessage[] = [
           ...messages,
           { role: "assistant", content: callRaw },
@@ -483,6 +496,7 @@ export async function processMessage(
               lang === "it"
                 ? `Risultato dello strumento ${call.tool}:\n${toolResult.data ?? "(nessun dato)"}\n\nRispondi alla mia richiesta precedente in italiano, in modo naturale e conciso, usando SOLO questi dati. Non mostrare JSON.`
                 : `Result of tool ${call.tool}:\n${toolResult.data ?? "(no data)"}\n\nAnswer my previous request in English, naturally and concisely, using ONLY this data. Do not show JSON.`,
+              turnIsTemporal,
             ),
           },
         ];
@@ -570,8 +584,9 @@ export async function processMessage(
           // the retry context or re-seed the same degenerate pattern.
           { role: "assistant", content: raw.slice(0, 800) },
           {
-            // Annotated: this retry may re-emit date-bearing tool JSON, and
-            // the RULES point at the most recent user message's time context.
+            // Carries the time context on the same terms as the turn it is
+            // correcting: this retry may re-emit date-bearing tool JSON, and
+            // it must resolve them the way the first attempt was meant to.
             role: "user",
             content: annotateUserMessage(
               lang,
@@ -579,6 +594,7 @@ export async function processMessage(
               lang === "it"
                 ? "La tua risposta precedente non era un JSON valido. Rispondi di nuovo con SOLO l'oggetto JSON dello strumento, senza testo, senza spiegazioni e senza blocchi di codice."
                 : "Your previous reply was not valid JSON. Reply again with ONLY the tool JSON object — no prose, no explanation, no code fence.",
+              turnIsTemporal,
             ),
           },
         ];
@@ -635,7 +651,7 @@ export async function processMessage(
     // cache's key, and an assistant turn that changed it would invalidate the
     // restored KV state and make the next invocation pay a full cold prefill.
     if (!result.stoppedByUser && !extraGenerationRan && !options.assistMode) {
-      schedulePrefixPersist(stablePrefix, lang, messages, result.tokensPredicted);
+      schedulePrefixPersist(stablePrefix, messages, result.tokensPredicted);
     }
 
     // Record that this turn is owed a memory extraction, and stop there.

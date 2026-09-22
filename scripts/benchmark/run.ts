@@ -49,13 +49,13 @@ const PROMPTS_FILE = join(__dirname, "prompts.jsonl");
 const RESULTS_DIR = join(__dirname, "results");
 const OLLAMA_URL = "http://localhost:11434";
 
-// Current datetime for the per-turn time context (simulating "now").
-// Minute precision, mirroring production: the mobile formatDatetime
-// deliberately omits seconds (KV-cache reuse), so the benchmark must exercise
-// the same prompt shape the device ships — a static system prompt plus a
-// [Contesto temporale: ...] line prepended to the user message.
+// Current datetime for the time context (simulating "now"). Minute precision,
+// mirroring production: the mobile formatDatetime deliberately omits seconds
+// (KV-cache reuse), so the benchmark exercises the prompt shape the device
+// ships — a static system prompt, plus a [Contesto temporale: ...] line on
+// the user message ONLY when that message says something temporal. The 30
+// general_chat prompts in the dataset get no such line, exactly as on device.
 const CURRENT_DATETIME = "2026-03-08T14:30";
-const TIMEZONE = "Europe/Rome";
 
 // ---------------------------------------------------------------------------
 // Ollama API
@@ -423,7 +423,7 @@ async function main() {
   const modeLabel = useMock ? " (MOCK MODE)" : noThink ? " (NO-THINK)" : "";
   console.log(`\nVesta Fase 0 Benchmark`);
   console.log(`Model: ${model}${modeLabel}`);
-  console.log(`Datetime: ${CURRENT_DATETIME} (${TIMEZONE})`);
+  console.log(`Datetime: ${CURRENT_DATETIME}`);
 
   // Load prompts
   const promptsRaw = readFileSync(PROMPTS_FILE, "utf-8")
@@ -477,7 +477,7 @@ async function main() {
             model,
             systemPrompt,
             annotateUserMessage(
-              { lang: prompt.lang, datetime: CURRENT_DATETIME, timezone: TIMEZONE },
+              { lang: prompt.lang, datetime: CURRENT_DATETIME },
               prompt.input,
             ),
           );

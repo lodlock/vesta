@@ -147,7 +147,22 @@ describe("buildExtractionPrompt", () => {
 
     expect(en).toMatch(/Do not invent anything/i);
     expect(en).toMatch(/already known/i);
-    expect(en).toMatch(/Time context/i);
+  });
+
+  it("says nothing about time contexts — the queued text never has one", () => {
+    // The queue stores the user's RAW message, not the annotated rendering the
+    // orchestrator builds for the model, so the instruction to ignore
+    // [Time context: ...] lines was telling the extractor about something it
+    // would never see. Worse, it put the clock in front of a model whose one
+    // job is to notice facts about the user: the same salience that made chat
+    // answer "This is a new message." with the current date.
+    for (const lang of ["en", "it"] as const) {
+      const prompt = buildExtractionPrompt(
+        [{ messageId: "m1", userText: "I bought a kayak" }],
+        lang,
+      )[0].content;
+      expect(prompt).not.toMatch(/Time context|Contesto temporale/i);
+    }
   });
 
   it("asks in Italian when the user's language is Italian", () => {

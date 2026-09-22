@@ -49,17 +49,25 @@ describe("schedulePrefixPersist", () => {
     { role: "user" as const, content: "ciao" },
   ];
 
-  test("persists with two DIVERGING probe user messages in production format", () => {
-    schedulePrefixPersist("STABLE PREFIX", "it", SMALL_TURN, 50);
+  test("persists with two probe user messages diverging at the FIRST character", () => {
+    schedulePrefixPersist("STABLE PREFIX", SMALL_TURN, 50);
 
     expect(mockPersist).toHaveBeenCalledTimes(1);
     const [prefix, probeA, probeB] = mockPersist.mock.calls[0];
     expect(prefix).toBe("STABLE PREFIX");
-    // V4: probes are annotated first-user-messages, not system tails.
-    expect(probeA).toMatch(/^\[Contesto temporale: /);
-    expect(probeB).toMatch(/^\[Contesto temporale: /);
-    // The boundary search needs the probes to differ.
+    // The boundary search needs the probes to differ...
     expect(probeA).not.toBe(probeB);
+    // ...and to differ IMMEDIATELY, so the boundary lands at the last token
+    // every real turn shares: the end of the static system prompt plus the
+    // template's user-role header. A user message no longer begins with a
+    // predictable [Contesto temporale: ...] head — it carries one only when
+    // the user said something temporal — so nothing past that header is
+    // common to all turns, and probes that agreed for a while would save a
+    // prefix real prompts cannot resume from.
+    expect(probeA[0]).not.toBe(probeB[0]);
+    // And carry no time context of their own, for the same reason.
+    expect(probeA).not.toMatch(/Contesto temporale|Time context/);
+    expect(probeB).not.toMatch(/Contesto temporale|Time context/);
   });
 
   test("skips when the turn may have ctx_shifted the prefix out", () => {
@@ -68,14 +76,14 @@ describe("schedulePrefixPersist", () => {
       { role: "system" as const, content: "x".repeat(12_000) },
       { role: "user" as const, content: "y".repeat(20) },
     ];
-    schedulePrefixPersist("STABLE PREFIX", "it", bigTurn, 500);
+    schedulePrefixPersist("STABLE PREFIX", bigTurn, 500);
     expect(mockPersist).not.toHaveBeenCalled();
   });
 
   test("a rejected persist is swallowed (fire-and-forget must never throw)", async () => {
     mockPersist.mockRejectedValueOnce(new Error("disk full"));
     expect(() =>
-      schedulePrefixPersist("STABLE PREFIX", "it", SMALL_TURN, 50),
+      schedulePrefixPersist("STABLE PREFIX", SMALL_TURN, 50),
     ).not.toThrow();
     // Let the rejection propagate through the .catch handler.
     await new Promise((r) => setTimeout(r, 0));
