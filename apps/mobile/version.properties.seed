@@ -1,0 +1,27 @@
+# Vesta Android build-number floor. TRACKED — commit changes to this file.
+#
+# This is not the live counter. It answers one question: what is the lowest
+# build number a clone of this repository may issue? A machine with no local
+# version.properties (a fresh clone, or one where it was deleted) creates its
+# counter from this number and issues seed + 1 as its first build. A machine
+# whose counter has fallen below this number is raised to it before the next
+# build number is issued, so a clone can never produce an APK that Android
+# refuses to install over one already on the device.
+#
+# 1000 is a deliberate floor, chosen when build numbers became automatic. The
+# hand-maintained era ended in the single digits, so nothing below 1000 can be
+# confused with a number this mechanism issued.
+#
+# WHEN TO RAISE IT: rarely, and by hand — at a checkpoint, or after a stretch
+# of local building that another machine should not repeat. Set it to a number
+# at or above the highest build you have actually installed anywhere, then
+# commit it. It is deliberately NOT bumped per build: this file is tracked, and
+# a file rewritten by every build would mark the working tree dirty every time.
+#
+# WHAT IT CANNOT DO: guarantee global uniqueness. Two clones that each build
+# without committing will both issue seed + 1, seed + 2, … for different APKs.
+# The floor bounds that, it does not remove it. See CLAUDE.md.
+#
+# The live counter is apps/mobile/version.properties (gitignored), and
+# versionName lives in app.json (expo.version) and is still moved by hand.
+VERSION_CODE=1000

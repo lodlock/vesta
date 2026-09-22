@@ -14,7 +14,6 @@
     },
     "android": {
       "package": "com.cosmico.vesta",
-      "versionCode": 2,
       "adaptiveIcon": {
         "backgroundColor": "#F8F5F1",
         "foregroundImage": "./assets/brand/vesta-flame-logo-1024x1024.png"
@@ -37,7 +36,9 @@
       "llama.rn",
       "./plugins/with-system-actions",
       "./plugins/with-android-signing",
-      "./plugins/with-permission-profile"
+      "./plugins/with-permission-profile",
+      "./plugins/with-build-number",
+      "./plugins/with-build-provenance"
     ],
     "ios": {
       "bundleIdentifier": "com.cosmico.vesta"

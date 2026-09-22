@@ -75,6 +75,9 @@ import { copySummary, shareFullReport } from "../lib/diagnostics/deliver";
 import {
   probeSections,
   formatHubState,
+  formatBuildProvenance,
+  buildProvenanceRows,
+  buildProvenanceNote,
   describeLoadedRuntime,
   describeHubCheck,
   describeNpuCapability,
@@ -82,6 +85,10 @@ import {
   type HubDiag,
   type NpuCapability,
 } from "../lib/diagnostics/sections";
+import {
+  getBuildProvenance,
+  type BuildProvenance,
+} from "../lib/build/provenance";
 import { countPullability, pullabilityIndex } from "../lib/models/npu-pullability";
 import { NPU_CATALOG } from "../lib/models/npu-catalog";
 import { isNpuModel } from "../lib/models/npu-compat";
@@ -253,6 +260,23 @@ function describeAgo(at: number, now: Date): string {
   return `${Math.round(minutes / 60)}h ago`;
 }
 
+/**
+ * A build instant, in the device's local time, to the minute.
+ *
+ * Minute precision because that is what distinguishes two test builds; seconds
+ * would be noise on a row someone reads off a screenshot. Local rather than
+ * UTC because the reader is holding the device — the text report prints the
+ * same instant as ISO, so nothing is lost.
+ */
+function formatBuiltAt(ms: number): string {
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return (
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
+    `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  );
+}
+
 function formatDeviceState(
   diag: Diag | null,
   at: Date,
@@ -366,10 +390,20 @@ function formatCacheHealth(diag: Diag | null): string {
  */
 function reportSections(
   diag: Diag | null,
+  build: BuildProvenance,
   at: Date,
   probe: DiagnosticsSection[],
 ): DiagnosticsSection[] {
   return [
+    // Before the device, and essential: it is the only section that says which
+    // APK produced everything below it. A report whose reader cannot pin it to
+    // a build is a report about an unknown program. Five lines, fixed size, the
+    // same in both forms.
+    {
+      name: "build",
+      summary: formatBuildProvenance(build),
+      essential: true,
+    },
     {
       name: "device",
       summary: formatDeviceState(diag, at, "summary"),
@@ -413,6 +447,14 @@ export default function DiagnosticsScreen() {
   // device's identity, and a probe result with no device attached to it is
   // most of a page about a machine the reader cannot name.
   const [diag, setDiag] = useState<Diag | null>(null);
+
+  // Which APK this is. Constant for the life of the process — it is read out
+  // of the config embedded in the APK, so there is nothing to refresh and
+  // nothing a reload could change. Deliberately NOT part of `diag`: `gather()`
+  // asks the runtime questions, and this section has to be right on a device
+  // where nothing is loaded and no runtime answered.
+  const build = useMemo(() => getBuildProvenance(), []);
+  const buildNote = buildProvenanceNote(build);
 
   const refresh = useCallback(() => {
     gather()
@@ -491,8 +533,8 @@ export default function DiagnosticsScreen() {
   // for the clipboard and the complete one for the file. See lib/diagnostics/
   // report.ts for why there are two and what separates them.
   const reports: DiagnosticsReports | null = useMemo(
-    () => (diag ? buildReports(reportSections(diag, capturedAt, probeParts)) : null),
-    [diag, capturedAt, probeParts],
+    () => (diag ? buildReports(reportSections(diag, build, capturedAt, probeParts)) : null),
+    [diag, build, capturedAt, probeParts],
   );
 
   // Explicitly triggered, never on render: this calls into the runtime, and a
@@ -617,13 +659,13 @@ export default function DiagnosticsScreen() {
       // Still logged in full. `npuLogDiagnostic` splits on newlines and writes
       // one Log.i per line, so it has no Binder ceiling — and a report already
       // in logcat survives an app that dies before anyone shares it.
-      const built = buildReports(reportSections(diag, new Date(), gathered));
+      const built = buildReports(reportSections(diag, build, new Date(), gathered));
       npuLogDiagnostic(built.full);
       console.log(`[Diagnostics] ${built.full}`);
     } finally {
       setProbing(false);
     }
-  }, [diag]);
+  }, [diag, build]);
 
   // ── The two ways the report leaves the device ───────────────────────
   //
@@ -670,8 +712,30 @@ export default function DiagnosticsScreen() {
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      {/* Two actions, named for what they actually deliver, and first on the
-          screen because they are what a diagnostics screen is FOR.
+      {/* Which APK this is — first on the screen, and outside every gate on
+          this page.
+
+          Not inside `{diag && …}`: `gather()` asks the runtime what is loaded,
+          and a build has an identity whether or not a model does. The whole
+          point of this section is that a screenshot taken on a device with
+          nothing loaded, during the failure being reported, still says which
+          APK it came from.
+
+          It is current-app state, not per-turn generation metadata: it comes
+          from the config embedded at build time (see lib/build/provenance.ts),
+          never from the clock, never from git on the device, and never from
+          anything a generation produced. */}
+      <Text style={styles.sectionTitle}>Build</Text>
+      <View style={styles.card}>
+        {buildProvenanceRows(build, (ms) => formatBuiltAt(ms)).map((row) => (
+          <Row key={row.label} label={row.label} value={row.value} />
+        ))}
+        {buildNote && <Text style={styles.hint}>{buildNote}</Text>}
+      </View>
+
+      {/* Two actions, named for what they actually deliver, and high on the
+          screen because they are what a diagnostics screen is FOR — only the
+          build's identity comes before them.
 
           The clipboard one says "summary" because it IS one — a button
           labelled "Copy" beside a deliberately abbreviated payload is how

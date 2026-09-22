@@ -39,3 +39,12 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# This machine's live Android build counter (plugins/build-number.js),
+# advanced automatically by every artifact-producing Gradle invocation.
+# Untracked on purpose: a build-number bump is bookkeeping, not source, and
+# tracking it would make every build after the first report a dirty working
+# tree. version.properties.seed IS tracked — it is the repository's floor, and
+# a clone with no counter here creates one from it automatically.
+version.properties
+version.properties.tmp

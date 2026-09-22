@@ -206,17 +206,75 @@ Continue the clearer structure:
 - LAST BACKGROUND EXTRACTION
 - backend-specific native details
 
-### Build provenance / APK traceability
+### Build provenance / APK traceability — IMPLEMENTED
 Every installable/test Android build should be traceable back to the APK and source state that produced it.
 
-Expose in Diagnostics:
-- **versionName** — human-readable app version, bumped at meaningful checkpoints/releases
-- **versionCode / build number** — incremented for every installable/test build
-- **git commit SHA** — exact committed source anchor
-- **dirty working tree: yes / no** — whether the APK includes uncommitted changes beyond that SHA
-- **build timestamp** — when the APK was produced
+Shipped: a **Build** section at the top of Diagnostics, outside every gate on that
+screen, showing **versionName**, **versionCode**, the **short commit SHA**, **dirty
+yes/no**, and the **build timestamp**; the same five fields lead the copied summary and
+the shared full report, with the full SHA alongside. The values are stamped into the
+APK's embedded app config at build time by `apps/mobile/plugins/with-build-provenance.js`
+and read back by `apps/mobile/lib/build/provenance.ts`. No git runs on the device, no
+field is ever fabricated — anything the build could not determine reads *not recorded*,
+and an unknown working-tree state is a third answer rather than a quiet "no".
 
-Goal: screenshots, diagnostic dumps and bug reports can be mapped to the exact build under test even when several APKs share the same semantic version.
+Versioning, as it stands: the two numbers have two owners, on purpose.
+`versionName` lives in `apps/mobile/app.json` (`expo.version`) and still moves **by hand**,
+at meaningful checkpoints only. **`versionCode` is automatic** — `app.json` carries no
+`android.versionCode` at all. It comes from two files:
+
+- `apps/mobile/version.properties.seed` — **tracked**, `VERSION_CODE=1000`, the
+  repository's floor. Read on every resolution, written by nothing, moved by hand and
+  rarely.
+- `apps/mobile/version.properties` — **gitignored**, this machine's live counter,
+  rewritten by every artifact-producing build.
+
+The rule is one expression: **the next build number is `max(local, seed) + 1`.** A fresh
+clone has no local counter, so it is created from the seed and the first build is
+seed + 1 — automatic, with a line in the build log (`Vesta build counter missing;
+initialized from repository seed 1000.`) and nothing to set up. A counter that has fallen
+*below* the seed is raised to it before the next number is issued, because continuing
+under a committed floor is how a second machine produces an APK that Android refuses to
+install over one already on the device — a lower `versionCode` is a downgrade, Play Store
+or not.
+
+`apps/mobile/plugins/build-number.js` owns that; the block that
+`plugins/with-build-number.js` appends to the generated `android/app/build.gradle` calls
+it **at Gradle configuration time, once per invocation**, and assigns the result to
+`android.defaultConfig.versionCode`. Configuration finishes before any task runs, so the
+counter is already final when expo-constants' `createExpoConfig` task asks the config
+plugin for it — the APK's manifest, the embedded `app.config` asset and the Diagnostics
+**Build** card carry one number read twice. Reading the config (`expo prebuild`,
+`npx expo config --json`, Metro) never advances it.
+
+Only artifact-producing invocations consume a number: an invocation whose requested tasks
+are all known read-only (`help`, `tasks`, `properties`, `dependencies`, `clean`, AGP's
+reporting tasks, an IDE sync with no task, any `--dry-run`) consumes none; everything
+else does, including anything unrecognised. That default direction is deliberate — a
+spare gap costs nothing, a missed increment means two APKs on one number.
+
+Gaps are expected and harmless (1001 → 1004 → 1005 → 1009 is normal). Reuse is what the
+design refuses: a missing seed, a malformed seed, a malformed local counter, an unwritable
+or unverifiable counter all fail the build rather than fall back to a number an installed
+APK may already carry, and a malformed local counter is never silently reset from the
+seed. Only the seed is tracked, because a file rewritten by every build would otherwise
+report a dirty tree on every build after the first and `Dirty: no` would stop meaning
+anything.
+
+Still open / accepted limitations:
+- **Cross-machine uniqueness is bounded, not guaranteed.** Two clones that each build
+  without committing both issue seed + 1, seed + 2, … for different APKs. The seed stops a
+  clone starting *below* the committed floor — so a new machine cannot produce an APK that
+  refuses to install over an older one — but does not make numbers globally unique. The
+  lever is raising the seed at a checkpoint. Accepted for a single-developer repository.
+- **Gradle's configuration cache would break the increment** and is not enabled here. A
+  cache hit skips script evaluation, so the counter would not advance and two APKs could
+  share a number. Enabling it needs this revisited first.
+- **Branch name is not stamped.** The SHA identifies the source; the branch it was on
+  does not survive.
+- **Dev-client builds** read the config from the Metro dev server rather than from an
+  embedded asset, so "Built" there is when that server loaded the config, not when an
+  APK was produced. Release/installable builds are unaffected.
 
 ## Model management
 

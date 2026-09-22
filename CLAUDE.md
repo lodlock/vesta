@@ -390,6 +390,104 @@ earlier trim; `Session reused: no (first turn after load)` may misdescribe a pos
 reset; and token accounting has been observed reporting a KV reuse larger than the prompt
 itself. Labels and definitions in that area need an audit before they are relied on.
 
+### Build provenance — which APK is this
+
+A third question, answered by a third module: `lib/build/provenance.ts`. Current *app*
+state, not per-turn metadata, and rendered as the **Build** card at the top of
+Diagnostics plus the first section of both reports — outside every gate on that screen,
+because a build has an identity whether or not a model is loaded.
+
+- **Where it is generated.** `apps/mobile/plugins/with-build-provenance.js`, a static
+  Expo config plugin. expo-constants' own `get-app-config-android.gradle` registers a
+  `createExpoConfig` task that is always out of date and runs at **preBuild on every
+  gradle build**; it calls `@expo/config`'s `getConfig()`, which applies the static
+  plugins, and writes the result to the `app.config` asset inside the APK. So the plugin
+  runs git on the build machine, and `Constants.expoConfig.extra.buildProvenance` reads
+  it back on device. **Never shell out to git at runtime.**
+- **Why a plugin and not a generated file.** Nothing is written into the repository, so
+  the stamp cannot make the next build look dirty, and `expo prebuild --platform android
+  --clean` cannot lose it — it lives in `app.json`'s `plugins` array and in the plugin
+  file, both of which are ours.
+- **How versionCode is maintained — automatically; there is no manual step, and none
+  on a fresh clone either.** Two files, two jobs:
+
+  | File | Tracked? | What it is |
+  |---|---|---|
+  | `apps/mobile/version.properties.seed` | **yes** | the repository's **floor** (`VERSION_CODE=1000`). Read on every resolution, written by nothing. Moved by hand, rarely. |
+  | `apps/mobile/version.properties` | **no** (gitignored) | this machine's **live counter**. Rewritten by every artifact-producing build. |
+
+  **`app.json` deliberately carries no `expo.android.versionCode`** — a second number
+  there is exactly the failure to avoid. `expo.version` (versionName) stays in `app.json`
+  and still moves **by hand**, at checkpoints only. versionCode is **automatic**.
+
+  **The rule is one expression: the next build number is `max(local, seed) + 1`.** It
+  covers all three cases. *Fresh clone* — no local counter, so it is created from the seed
+  and the first build is seed + 1; nothing to run, look up or invent, and the build says
+  `Vesta build counter missing; initialized from repository seed 1000.` *Ordinary build* —
+  plain +1. *Stale clone* — a local counter **below** the seed is raised to the seed
+  before issuing, because continuing underneath a committed floor is how a second machine
+  produces an APK Android refuses to install over one already on the device (a lower
+  `versionCode` is a downgrade and is rejected, Play Store or not).
+
+  `apps/mobile/plugins/build-number.js` owns all of that; the block
+  `plugins/with-build-number.js` appends to the generated `android/app/build.gradle`
+  calls it **at Gradle configuration time, once per invocation**. That timing is the
+  design: configuration finishes before any task executes, so the counter is already
+  final when expo-constants' `createExpoConfig` task asks the config plugin for it. The
+  manifest's `versionCode`, the `app.config` asset in the APK and the Diagnostics
+  **Build** card are one number read twice. The inverse arrangement (the config plugin
+  incrementing) cannot work: prebuild and `createExpoConfig` are separate Node processes,
+  so the APK would be stamped with a build number its manifest does not carry.
+
+  **Which invocations consume a number.** An invocation whose requested tasks are *all*
+  known read-only — `help`, `tasks`, `projects`, `properties`, `dependencies`, `clean`,
+  AGP's reporting tasks, an IDE sync (no task at all), or any `--dry-run` — consumes
+  none. Everything else does, including `assembleRelease`, `assembleDebug`,
+  `bundleRelease`, `installDebug`, `lint`, and **anything unrecognised**. That default
+  direction is deliberate and must not be inverted: a spare gap costs nothing, a missed
+  increment means two APKs claiming one build number. Skipping is always safe for
+  consistency — the config plugin reads whatever the counter holds, so a skipped
+  invocation still has the manifest and the embedded config agreeing.
+
+  **Gaps are expected and fine**: a failed build, an aborted build and `clean assemble`
+  in one go all behave sensibly, and 1001 → 1004 → 1005 → 1009 is normal. **Reuse is
+  not**, so every failure is loud — a missing seed, a malformed seed, a malformed local
+  counter, an unwritable or unverifiable counter all stop the build rather than fall back
+  to a number an installed APK may already carry. A **malformed local counter is never
+  silently reset from the seed**: it may have held a higher number that is already on a
+  device.
+
+  **Why only the seed is tracked.** The live counter changes on every build; tracking it
+  would mark the tree dirty on every build after the first and `Dirty: no` would stop
+  meaning anything. Ignoring it is narrower than teaching the dirty check to skip a path —
+  git never reports it, so there is no exception to get wrong. The seed is tracked and is
+  never written by a build, so it costs no dirtiness.
+
+  **Known limitation — cross-machine uniqueness is bounded, not guaranteed.** Two clones
+  that each build without committing will both issue seed + 1, seed + 2, … for different
+  APKs. The seed bounds the damage (no clone starts *below* the committed floor, so a new
+  machine cannot produce an APK that refuses to install over an older one) but does not
+  remove it. The lever is raising the seed at a checkpoint: set it at or above the highest
+  build actually installed anywhere, and commit it. Accepted for a single-developer
+  repository.
+
+  **Gradle's configuration cache would break this** and is not enabled here
+  (`android/gradle.properties` sets only `org.gradle.parallel`). A configuration-cache hit
+  skips script evaluation, so the counter would not advance and two APKs could share a
+  number. Enabling it needs this revisited first.
+- **How to refresh provenance before building.** Nothing to do — the normal flow
+  (`npx expo prebuild --platform android --clean`, then `gradlew assembleRelease`)
+  regenerates it at preBuild. To inspect what *would* be stamped without building:
+  `npx expo config --json` and read `extra.buildProvenance`.
+- **Dirty means** tracked modifications, staged changes, renames, conflicts **or**
+  untracked files — `git status --porcelain --untracked-files=all` printing anything.
+  Gitignored paths are excluded by git itself.
+- **Nothing is invented, and it never reaches the model.** A field the build could not
+  determine is `null` and renders *not recorded*; an unknown tree state is a third answer,
+  never a quiet "no". Build metadata must never be concatenated into a prompt — a SHA in
+  the prefix is a KV-cache change on every build. Held by
+  `lib/build/__tests__/prompt-isolation.test.ts`.
+
 ---
 
 ## Model management
@@ -520,6 +618,7 @@ vesta/
 │       │   ├── documents/           # RAG import, chunking, retrieval
 │       │   ├── mcp/                 # JSON-RPC engine for the local MCP server
 │       │   ├── diagnostics/         # report, sections, delivery
+│       │   ├── build/             # build provenance read off the embedded config
 │       │   ├── storage/             # SQLite wrapper + migrations
 │       │   ├── store/               # zustand stores (chat, model, assist, notices)
 │       │   ├── assist/              # system-assistant (ACTION_ASSIST) surface

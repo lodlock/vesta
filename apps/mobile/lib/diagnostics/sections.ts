@@ -42,6 +42,9 @@ import {
 } from "../models/npu-pullability";
 import type { DiagnosticsSection } from "./report";
 import type { ModelBackendId } from "../models/types";
+// Type-only: the accessor next to it touches expo-constants, and this module
+// stays importable from a plain node test.
+import type { BuildProvenance } from "../build/provenance";
 
 /**
  * What is worth knowing about the hub without reprinting it.
@@ -334,4 +337,106 @@ export function describeLoadedRuntime(
     `yes — on ${running}, but the active model is registered for ` +
     `${RUNTIME_LABELS[declared]} (BACKEND MISMATCH)`
   );
+}
+
+/**
+ * Which APK this is, as rows.
+ *
+ * Shared by the screen and the text report rather than formatted twice: the
+ * whole value of this section is that a screenshot and a pasted report agree
+ * about which build they describe, and two formatters drift. `at` renders the
+ * build instant — a locale string on the screen, ISO in the report — which is
+ * the only thing the two callers are allowed to differ on.
+ *
+ * Every value is one short token, because the screen truncates a row to a
+ * single line. Whatever needs a sentence — why a field is missing, what a
+ * dirty tree means — is {@link buildProvenanceNote}, which has room for it.
+ */
+export function buildProvenanceRows(
+  p: BuildProvenance,
+  at: (ms: number) => string,
+): { label: string; value: string }[] {
+  return [
+    { label: "Version", value: p.versionName ?? NOT_RECORDED },
+    {
+      label: "Build",
+      value: p.versionCode === null ? NOT_RECORDED : String(p.versionCode),
+    },
+    { label: "Commit", value: p.commitShort ?? NOT_RECORDED },
+    { label: "Dirty", value: describeDirty(p) },
+    {
+      label: "Built",
+      // The stored instant, formatted. Prefer the epoch the plugin recorded;
+      // the ISO string is the same moment, and is the fallback for a stamp
+      // that somehow carries one and not the other.
+      value: p.builtAtMs !== null ? at(p.builtAtMs) : (p.builtAt ?? NOT_RECORDED),
+    },
+  ];
+}
+
+/** What a field that could not be determined says. Never a zero, never a guess. */
+const NOT_RECORDED = "not recorded";
+
+/**
+ * The Dirty value.
+ *
+ * Three answers, not two. "no" is a claim that the APK contains exactly the
+ * named commit, and it must not be what an unknown tree state looks like —
+ * that is the field a reader uses to decide whether the SHA is the whole
+ * story. An unanswered one says so, and {@link buildProvenanceNote} says why.
+ */
+export function describeDirty(p: BuildProvenance): string {
+  if (p.dirty === true) return "yes";
+  if (p.dirty === false) return "no";
+  return NOT_RECORDED;
+}
+
+/**
+ * The sentence under the rows, or null when the rows need no explaining.
+ *
+ * Three cases earn one: no stamp at all (the build predates the plugin, which
+ * is a different thing from a build whose git lookup failed), a stamp whose
+ * git lookup failed (git's own words), and a dirty tree (what the SHA above
+ * does NOT account for).
+ */
+export function buildProvenanceNote(p: BuildProvenance): string | null {
+  if (!p.stamped) {
+    return (
+      "This build carries no provenance stamp — it was produced before " +
+      "plugins/with-build-provenance.js existed, or by a flow that did not run it."
+    );
+  }
+  if (p.dirty === null) {
+    return (
+      "Working-tree state was not recorded: " +
+      (p.gitUnavailableReason ?? "git was unavailable when this build's config was generated.")
+    );
+  }
+  if (p.dirty) {
+    return (
+      "The working tree had uncommitted changes when this build was made, so " +
+      "the commit above does not fully describe what is in the APK."
+    );
+  }
+  return null;
+}
+
+/**
+ * The build section of the text report.
+ *
+ * Current app state, not per-turn generation metadata, and present on every
+ * device whatever is or is not loaded — which is why it is not folded into the
+ * device section, whose every line is about the runtime.
+ */
+export function formatBuildProvenance(p: BuildProvenance): string {
+  const lines = ["Build"];
+  for (const row of buildProvenanceRows(p, (ms) => new Date(ms).toISOString())) {
+    lines.push(`${row.label.toLowerCase()}: ${row.value}`);
+  }
+  // The short SHA is what fits on the screen; the full one is what someone
+  // pastes into `git show`, so the report carries both.
+  if (p.commit) lines.push(`commit (full): ${p.commit}`);
+  const note = buildProvenanceNote(p);
+  if (note) lines.push(`note: ${note}`);
+  return lines.join("\n");
 }
