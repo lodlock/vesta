@@ -17,7 +17,7 @@ vesta/
 │   │   ├── app/                   # Schermate (Expo Router): chat, history, models, documents, settings
 │   │   ├── components/            # Componenti UI riutilizzabili
 │   │   ├── lib/                   # Logica cross-platform (TS)
-│   │   │   ├── orchestrator/      # Core brain: prompt builder (V4), parser, dispatcher, memorie, retriever
+│   │   │   ├── orchestrator/      # Core brain: prompt builder (system prompt statico), parser, dispatcher, memorie, retriever
 │   │   │   ├── llm/               # Wrapper llama.rn: chat engine, embed engine, perf config, session cache
 │   │   │   ├── tools/             # Tool definitions + confirmation gate
 │   │   │   ├── documents/         # Pipeline RAG: parser, chunker, cosine similarity
@@ -443,15 +443,39 @@ export const TOOLS_V1: ToolDefinition[] = [
 
 ### 3.3 System Prompt Template
 
-> **Nota (Fase 4, V4):** la struttura del prompt è cambiata — la fonte di verità è
+> **Nota (contesto temporale condizionale):** la fonte di verità è
 > `apps/mobile/lib/orchestrator/prompt-builder.ts`. Il system prompt è
 > completamente STATICO (persona + formato + regole + tool schema +
 > memorie/knowledge, byte-identico tra i turni); il contesto data/ora viaggia in
-> una riga `[Contesto temporale: ...]` anteposta a OGNI messaggio utente
-> (`buildTurnContext`/`annotateUserMessage`), con precisione al minuto. I turni
-> storici la rendono dal `createdAt` salvato del messaggio, quindi la storia
-> replayata è byte-identica per sempre e ogni turno è un puro append nella KV
-> cache di llama.rn. Mai interpolare data/ora nel system prompt.
+> una riga `[Contesto temporale: ...]` anteposta a un messaggio utente **solo se
+> quel messaggio contiene un orario, una data o una durata** (`needsTimeContext`,
+> che riusa `hasTemporalEvidence` di `lib/scheduling/grounding.ts`). I turni
+> storici la rendono dal `createdAt` salvato del messaggio e dal proprio testo,
+> quindi la storia replayata è byte-identica a ogni replay e ogni turno è un
+> puro append nella KV cache di llama.rn. Mai interpolare data/ora nel system
+> prompt, e mai far dipendere il gate dall'orologio.
+>
+> L'invariante vale **a parità di fuso orario del dispositivo**:
+> `buildTurnContext` formatta campi di data LOCALI, risolti sul fuso corrente
+> dell'OS, quindi un cambio di timezone può far rendere lo stesso `createdAt`
+> in modo diverso a un lancio successivo (una sola invalidazione, accettata —
+> ARCHITECTURE §4.3). Il DST non sposta byte.
+>
+> Il layout precedente (Fase 4) annotava OGNI messaggio. Sul dispositivo questo faceva rispondere "This is
+> a new message." con la data corrente (Qwen3 4B), faceva ri-processare
+> l'annotazione ai modelli con reasoning al posto del messaggio, e faceva
+> mescolare l'ora alle memorie nel 0.6B:
+> un modello piccolo legge un blocco di dati fra parentesi in cima all'input
+> come contenuto. È sicuro toglierla perché quasi nulla di temporale arriva al
+> modello: `tryDeterministicAnswer` risolve timer/sveglie/promemoria/eventi e le
+> domande su ora e fuso PRIMA di qualsiasi generazione, `get_time` copre il
+> resto, e una `date` assente in `get_calendar_events` diventa oggi nel
+> dispatcher.
+>
+> Quello che il gate NON risolve: Qwen3 1.7B sull'NPU entra ancora in un loop
+> grave di reasoning/tool su "This is a new message.", che ora non porta alcuna
+> annotazione. L'annotazione non era quindi la causa unica di quel loop
+> (BUGS.md #3).
 
 ```typescript
 // lib/orchestrator/prompt-builder.ts (sketch)
@@ -464,8 +488,8 @@ Quando l'utente chiede di eseguire un'azione, rispondi ESCLUSIVAMENTE con un JSO
 { "tool": "...", "parameters": { ... }, "message": "..." }
 
 REGOLE:
-- I messaggi dell'utente iniziano con una riga [Contesto temporale: ...]; usala per interpretare date e orari, non citarla
-- Le date in ISO 8601 "YYYY-MM-DDTHH:MM:SS"; ricava la data dal [Contesto temporale: ...] del messaggio PIÙ RECENTE
+- Le date in ISO 8601 "YYYY-MM-DDTHH:MM:SS"
+- SOLO ALCUNI messaggi iniziano con una riga [Contesto temporale: ...]: è un appunto di sistema, usala per rendere assoluto un riferimento temporale dell'utente, non citarla. Quando non c'è, rispondi al messaggio e basta
 - ... (regole di routing e default orari)
 
 Strumenti disponibili:
@@ -473,12 +497,23 @@ ${toolsBlock}
 ${memoriesSection}${knowledgeSection}`;
 }
 
-// CONTESTO PER TURNO — funzione pura di (lang, at); la storia si rende dal
-// createdAt del messaggio, il turno corrente dal suo timestamp di invio
+// CONTESTO TEMPORALE — funzione pura di (lang, at); la storia si rende dal
+// createdAt del messaggio, il turno corrente dal suo timestamp di invio.
+// Niente fuso orario: per trasformare "venerdì" in una data non serve, e le
+// domande sui fusi le risolve world-time o il tool get_time.
 export function buildTurnContext(lang, at: Date): string {
-  return `[Contesto temporale: ${dayOfWeek} ${datetimeMinuti} (${timezone}). Oggi: ${today}. Domani: ${tomorrow}]`;
+  return `[Contesto temporale: ${dayOfWeek} ${datetimeMinuti}. Oggi: ${today}. Domani: ${tomorrow}]`;
 }
-export function annotateUserMessage(lang, at, text) {
+
+// IL GATE — funzione pura del TESTO del messaggio (mai dell'orologio: la
+// presenza dell'annotazione fa parte dei byte del messaggio, e quei byte
+// devono restare identici a ogni replay).
+export function needsTimeContext(text, lang): boolean {
+  return hasTemporalEvidence(text, lang); // lib/scheduling/grounding.ts
+}
+
+export function annotateUserMessage(lang, at, text, forceTimeContext = false) {
+  if (!forceTimeContext && !needsTimeContext(text, lang)) return text;
   return `${buildTurnContext(lang, at)}\n${text}`;
 }
 ```

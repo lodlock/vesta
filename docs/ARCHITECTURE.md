@@ -43,7 +43,7 @@ Ogni decisione in questo documento deriva da cinque principi, in ordine di prior
 │  │  │              ORCHESTRATOR (TypeScript)                  │  │ │
 │  │  │                                                        │  │ │
 │  │  │  Message ──► Prompt Builder ──► LLM ──► Parser ──►     │  │ │
-│  │  │              (V4: static prefix)        Tool Dispatcher │  │ │
+│  │  │              (static prefix)            Tool Dispatcher │  │ │
 │  │  │                                         (+ confirm gate)│  │ │
 │  │  └────────────┬───────────────┬───────────────────────────┘  │ │
 │  └───────────────┼───────────────┼──────────────────────────────┘ │
@@ -107,7 +107,10 @@ Messaggio utente (+ createdAt)
 ┌───────────────────────┐     ┌───────────────────────────────┐
 │  annotateUserMessage   │     │  buildStablePrefix (STATICO)   │
 │  [Contesto temporale:  │     │  persona + regole + tool       │
-│   ...] dal createdAt   │     │  schemas + memorie + knowledge │
+│   ...] dal createdAt,  │     │  schemas + memorie + knowledge │
+│   SOLO se il messaggio │     │                                │
+│   dice qualcosa di     │     │                                │
+│   temporale            │     │                                │
 └──────────┬────────────┘     └──────────────┬────────────────┘
            │                                  │
            └────────────┬─────────────────────┘
@@ -136,7 +139,7 @@ Messaggio utente (+ createdAt)
 **Moduli chiave** (`apps/mobile/lib/orchestrator/`):
 
 - `orchestrator.ts` — entry point, flusso messaggio→risposta, query loop dei read tools, retry JSON
-- `prompt-builder.ts` — prefisso stabile V4 + `buildTurnContext`/`annotateUserMessage` (vedi §4.3)
+- `prompt-builder.ts` — prefisso stabile statico + `buildTurnContext`/`needsTimeContext`/`annotateUserMessage` (vedi §4.3)
 - `response-parser.ts` — parsing tool-call JSON vs testo libero
 - `tool-dispatcher.ts` — validazione/normalizzazione parametri, dispatch verso i moduli nativi
 - `memory-manager.ts` / `memory-gate.ts` — estrazione e ranking dei fatti a lungo termine
@@ -250,11 +253,18 @@ Accanto ai modelli vive la **prefix session cache** (`session-cache/`): lo stato
 
 ```
 1.  [Chat UI] Utente digita il messaggio (createdAt = ora di invio)
-2.  [Orchestrator] annotateUserMessage: prepende la riga
-    [Contesto temporale: giovedì 2026-07-09T14:30 (Europe/Rome). Oggi: ... Domani: ...]
-3.  [Orchestrator] Assembla i messaggi: system prompt STATICO (persona + regole +
-    tool schemas + memorie + knowledge) + history (ogni messaggio utente re-annotato
-    dal SUO createdAt → byte-identica al turno precedente) + messaggio corrente
+2.  [Orchestrator] tryDeterministicAnswer: il parser di scheduling riconosce
+    "fissa ... giovedì alle 15" e risolve la data dai token dell'utente, SENZA
+    modello. I passi 4-6 valgono per le richieste che il parser declina (es.
+    "che appuntamenti ho giovedì?", che è una domanda e non un comando)
+3.  [Orchestrator] annotateUserMessage: il messaggio contiene "giovedì", quindi
+    prepende la riga
+    [Contesto temporale: giovedì 2026-07-09T14:30. Oggi: ... Domani: ...]
+    Un messaggio senza riferimenti temporali arriva al modello così com'è
+3b. [Orchestrator] Assembla i messaggi: system prompt STATICO (persona + regole +
+    tool schemas + memorie + knowledge) + history (ogni messaggio utente
+    re-renderizzato dal SUO createdAt e dal SUO testo → byte-identica al turno
+    precedente) + messaggio corrente
 4.  [llama.rn] completion in streaming — la KV cache copre tutto il prompt del
     turno precedente: viene prefillato solo il nuovo messaggio (~100 token, ~6s)
 5.  [LLM Output]:
@@ -286,7 +296,7 @@ Accanto ai modelli vive la **prefix session cache** (`session-cache/`): lo stato
 6. [Chat UI] Risposta con riferimento al documento
 ```
 
-### 4.3 Architettura del prompt (V4) e KV cache
+### 4.3 Architettura del prompt e KV cache
 
 Il vincolo che governa tutto il layout del prompt: **un solo token cambiato invalida la KV cache da quel punto in poi**. Su un phone il re-prefill del blocco tool-schema costa decine di secondi.
 
@@ -295,21 +305,44 @@ Il vincolo che governa tutto il layout del prompt: **un solo token cambiato inva
 │ persona + formato JSON + regole date STATICHE + tool schemas +      │
 │ memorie (ordine canonico per createdAt) + knowledge                 │
 └─────────────────────────────────────────────────────────────────────┘
-┌─ OGNI MESSAGGIO UTENTE (history re-renderizzata dal suo createdAt) ─┐
-│ [Contesto temporale: {giorno} {datetime-minuto} ({tz}).             │
+┌─ MESSAGGIO UTENTE CON RIFERIMENTI TEMPORALI ────────────────────────┐
+│ [Contesto temporale: {giorno} {datetime-minuto}.                    │
 │  Oggi: {oggi}. Domani: {domani}]                                    │
-│ {testo utente}                                                      │
+│ ricordami venerdì alle 15                                           │
+└─────────────────────────────────────────────────────────────────────┘
+┌─ OGNI ALTRO MESSAGGIO UTENTE — la maggioranza ──────────────────────┐
+│ Questo è un nuovo messaggio.                                        │
 └─────────────────────────────────────────────────────────────────────┘
 ```
 
+Il gate è `needsTimeContext` (= `hasTemporalEvidence`, lib/scheduling/grounding.ts):
+una funzione pura del TESTO del messaggio. La history si re-renderizza dal
+`createdAt` salvato e dal proprio testo, quindi la presenza e il contenuto
+dell'annotazione sono byte-stabili a parità di timezone del dispositivo.
+`buildTurnContext` formatta campi di data LOCALI (`getFullYear`/`getDate`/
+`getDay`/`getHours`), che si risolvono sul fuso corrente dell'OS: se l'utente
+cambia fuso, lo stesso `createdAt` può rendere un'ora o un giorno diversi al
+lancio successivo — è il caso "cambio di timezone" già triagiato e ACCETTATO
+tra le limitazioni note qui sotto, non un'eccezione nuova. Il DST invece non
+sposta byte: i campi locali usano le regole del fuso ALL'ISTANTE renderizzato.
+Togliere la STRINGA del fuso dalla riga ha cambiato ciò che il modello legge,
+non da dove quei campi prendono il fuso.
+
 Conseguenze misurate (Pixel 10 Pro, Qwen3 4B):
-- turni warm: da re-prefill completo (~67s, layout V2) a **puro append piatto ~6s** (V4), con `n_past` = l'intero prompt del turno precedente;
+- turni warm: da re-prefill completo (~67s, con la data in testa al system prompt) a **puro append piatto ~6s** da quando il system prompt è statico, con `n_past` = l'intero prompt del turno precedente; il gate condizionale accorcia anche gli append (nessuna annotazione sui turni non temporali);
 - cold start: 37.3s → 2.8s con la prefix session cache (§3.4.3);
 - l'estrazione memorie viene ACCODATA alla conversazione (condivide il prefisso KV) invece di girare come prompt standalone che evicterebbe la cache (ADR-013).
 
-Due invarianti, bloccate dai test (`prompt-builder.test.ts`, `history-stability.test.ts`):
+Tre invarianti, bloccate dai test (`prompt-builder.test.ts`,
+`history-stability.test.ts`, `time-context-routing.test.ts`):
 1. mai interpolare data/ora (o qualsiasi valore per-turno) nel system prompt;
-2. la history deve essere una funzione pura dei messaggi salvati — replay byte-identico per sempre.
+2. la history deve essere una funzione pura dei messaggi salvati — replay
+   byte-identico a parità di timezone del dispositivo (vedi sopra). Include il
+   gate: *se* un messaggio ha
+   l'annotazione fa parte dei suoi byte, quindi il gate legge solo il testo,
+   mai l'orologio né "è il turno corrente?";
+3. un messaggio ordinario arriva al modello come le parole dell'utente e nulla
+   più (vedi ADR-011).
 
 Limitazioni note (triage Fase 5, dettagli in GAMEPLAN.md): la slide della finestra history è RISOLTA — `historyWindowStart` ancora l'inizio della finestra a uno stride di 8 messaggi, così una conversazione lunga resta un puro append tra un salto e l'altro (prima `slice(-20)` re-sliceva ogni turno). Restano accettate, perché rare e bounded: il cambio di timezone (un cold start al lancio successivo) e l'aggiornamento del suffisso `[Tool:]` alla risoluzione del confirm gate (un re-prefill una tantum).
 
@@ -444,13 +477,23 @@ Hub connesso → delega dei task pesanti al modello 70B; Hub assente → tutto l
 
 **Motivazione**: il valore differenziante di Vesta è l'esperienza offline sul telefono; l'hub è un boost opzionale per definizione (principio 3), e iOS raddoppia la superficie nativa prima che il prodotto sia solido.
 
-### ADR-011: Prompt V4 — system prompt statico + contesto temporale per-turno
+### ADR-011: System prompt statico + contesto temporale condizionale
 
 **Contesto**: llama.rn riusa la KV cache sul prefisso comune (ADR-006); qualunque byte volatile nel system prompt invalida tutto ciò che segue. Il layout V2 metteva la data PRIMA dei tool schema (~17s di re-prefill a ogni cambio di minuto); il layout V3 (prefisso stabile + coda data) lasciava comunque la history dopo la coda volatile (re-prefill crescente 5→12s).
 
-**Decisione (Fase 4, PR #22)**: system prompt completamente statico; la data viaggia in una riga `[Contesto temporale: ...]` prepesa a OGNI messaggio utente, renderizzata dal `createdAt` salvato del messaggio (funzione pura → history byte-identica per sempre).
+**Decisione (Fase 4, PR #22 — layout "annota ogni messaggio")**: system prompt completamente statico; la data viaggia in una riga `[Contesto temporale: ...]` prepesa a OGNI messaggio utente, renderizzata dal `createdAt` salvato del messaggio (funzione pura → history byte-identica a ogni replay, a parità di fuso del dispositivo).
 
-**Motivazione (misurata)**: ogni turno diventa un puro append KV — turni warm piatti ~6s contro i ~67s del V2, anche con prompt più GRANDI (+90 token/turno di annotazioni). Nessuna regressione di accuratezza (Fase 0: 98.9%/100%). Due invarianti bloccate dai test: niente valori per-turno nel system prompt; history = funzione pura dei messaggi salvati.
+**Motivazione (misurata)**: ogni turno diventa un puro append KV — turni warm piatti ~6s contro i ~67s del V2, anche con prompt più GRANDI (+90 token/turno di annotazioni). Nessuna regressione di accuratezza (Fase 0: 98.9%/100%).
+
+**Revisione (2026-09, contesto temporale condizionale)**: l'annotazione diventa CONDIZIONALE — la riceve solo un messaggio che contiene un orario, una data o una durata.
+
+Il test fisico ha mostrato che su modelli piccoli la *presenza* dell'annotazione è essa stessa il problema, non la sua formulazione: Qwen3 4B rispondeva a "This is a new msg" con la data corrente e "I cannot retrieve the data again", Qwen3 0.6B mescolava l'ora a memorie non correlate, e un blocco incollato di ~1000 caratteri tornava come lettura dell'orologio. CPU e NPU allo stesso modo. Un modello 0.6B–4B legge un blocco di dati fra parentesi in cima al proprio input come CONTENUTO; riformularlo ("ignora questa riga se non serve") non cambia la salienza.
+
+**Quello che questa revisione NON risolve** (validazione sul dispositivo, 2026-09-21): Qwen3 1.7B sull'NPU entra ancora in un loop grave di reasoning/tool su "This is a new message." — un messaggio che ORA non porta alcuna annotazione. L'annotazione contribuiva a ciò che il modello ri-processava, ma non era la causa unica del loop, e questa modifica non va descritta come la sua correzione. Il 1.7B su CPU non mostra la stessa patologia (BUGS.md #3).
+
+**Perché è sicuro toglierla**: quasi nulla di temporale arriva al modello. `tryDeterministicAnswer` risolve timer, sveglie, promemoria ed eventi dai token dell'utente (`lib/scheduling/parse.ts`) e le domande su ora, data e fuso dal database IANA (`lib/time/world-time.ts`), entrambi PRIMA di qualsiasi generazione; `get_time` copre il resto; una `date` assente in `get_calendar_events` diventa oggi nel dispatcher. Il gate è `hasTemporalEvidence`, lo stesso predicato che la guardia di dispatch usa per decidere se un orario prodotto dal modello poteva venire dall'utente — quindi i due concordano per costruzione: un turno senza evidenza temporale è un turno in cui un valore temporale verrebbe comunque RIFIUTATO, e una data nel prompt potrebbe solo fuorviare.
+
+**Costo cache**: nessuno. La presenza dell'annotazione è funzione pura del testo del messaggio, quindi la history resta byte-identica (sempre a parità di fuso: il cambio di timezone resta la sola invalidazione accettata, §4.3) e ogni turno resta un puro append; gli append sono anzi più corti. Cambia solo la sonda della prefix session cache: le due probe ora divergono al primo carattere (il confine cade a fine system prompt invece che dentro la testa invariante dell'annotazione).
 
 ### ADR-012: Prefix session cache persistente (solo cold start)
 

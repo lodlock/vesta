@@ -216,6 +216,62 @@ loopback-only MCP server, and a smaller permission set.
   loopback MCP server in) and states plainly that there is no telemetry, no
   analytics, no crash reporting and no cloud inference.
 
+### Fixed — prompt
+
+- **The clock in front of every message made small models answer with the
+  time** — since Fase 4 every user message reached the model behind a
+  `[Time context: ...]` line carrying the date, weekday, zone and tomorrow.
+  On device that annotation turned out to read as SUBJECT MATTER: Qwen3 4B
+  answered "This is a new msg" with the current date and "I cannot retrieve
+  the data again", Qwen3 0.6B blended the clock into unrelated memories, a
+  pasted block of unrelated text came back as a clock reading, and reasoning
+  models re-processed the annotation and the date rules instead of the message.
+  CPU and NPU alike, so not one bad bundle.
+
+  **What this does not fix, stated plainly:** Qwen3 1.7B on the NPU still
+  enters a severe reasoning/tool loop on "This is a new message." — a message
+  that now carries no annotation at all. The annotation was part of what that
+  model was re-processing, but it was not the sole cause of the loop, and this
+  change is not its fix. CPU Qwen3 1.7B does not show the same pathology.
+
+  The line is now CONDITIONAL: a message gets one only when the user put a
+  time, a date or a duration in it. Everything else reaches the model as the
+  user's own words and nothing else. The gate is `hasTemporalEvidence` — the
+  same predicate the dispatch guard already uses to decide whether a
+  model-produced time could have come from the user — so the two agree by
+  construction: a turn with no temporal evidence is one where a temporal value
+  would be refused anyway, and a date in the prompt could only mislead.
+
+  Safe because almost nothing temporal reaches the model in the first place:
+  timers, alarms, reminders and events are resolved from the user's own tokens
+  by the scheduling parser, and clock/zone questions from the IANA database by
+  world-time, both before any generation. What remains has its date, the
+  `get_time` tool covers the rest, and the rules no longer tell the model that
+  every message opens with an annotation or send it to "the MOST RECENT" one.
+
+  The KV-cache invariants are unchanged and now tested harder: whether a
+  message carries a context is a pure function of its own text, so a replayed
+  history is still byte-identical and every turn is still a pure append — on
+  the same terms as before, namely for a given device timezone. The line's
+  fields are still LOCAL date fields resolved against the OS zone, so an OS
+  timezone change still re-renders history once on a later launch; dropping
+  the zone string changed what the model is shown, not where those fields get
+  their zone.
+- **"What's on my calendar?" had to invent a date** — `get_calendar_events`
+  required a `date`, which a message naming no day could only supply by
+  confabulating one. It is now optional, and an absent date resolves to today
+  from the device clock in the dispatcher. A date the model DID supply is never
+  overridden, so a misread "Friday" still surfaces instead of being masked.
+- **The time context no longer carries the device time zone** — it was the one
+  field the model could do nothing with (turning "Friday" into a date needs no
+  zone) and the most conspicuously data-shaped thing in the line. Zone
+  questions are answered by world-time or by `get_time`, which reads the IANA
+  database itself.
+- **Memory extraction was told to ignore an annotation it never sees** — the
+  queue stores the user's raw message, not the rendering built for the model,
+  so the instruction described nothing, and it put the clock in front of a pass
+  whose whole job is noticing facts about the user.
+
 ### Fixed
 
 - **Voice input language** — the system recognizer was handed a `Locale` object

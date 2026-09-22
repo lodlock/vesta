@@ -1,181 +1,268 @@
 # Vesta — Context Brief for Claude Code
 
-**Paste this at the start of every Claude Code session working on Vesta.**
+**Operating context for every Claude Code session on this repository.**
+
+This file describes the CURRENT fork. Where it disagrees with the code, **the code
+wins** — and the disagreement is a bug in this file, worth fixing in the same session.
+Historical material that is no longer current lives in [Legacy / historical
+context](#legacy--historical-context) at the bottom, clearly labelled as history.
 
 ---
 
-## What is Vesta
+## What Vesta is, and which Vesta this is
 
-Vesta is an offline-first AI personal assistant that runs entirely on-device (Android phone/tablet, later iOS). Users interact via chat in natural language to execute system actions (alarms, calendar, reminders), query personal documents (RAG), and have conversations — all without internet.
+Vesta is a local-first AI personal assistant that runs entirely on-device (Android
+phone/tablet). Users chat in natural language to execute system actions (alarms,
+calendar, reminders, timers, navigation, calls, SMS, contacts), query personal
+documents (RAG), and have ordinary conversations — with no account, no telemetry and
+no inference off the device.
 
 **Tagline:** *Intelligence that never leaves home.*
-
 **Named after:** the Roman goddess of the hearth — the sacred fire that never goes out.
 
+**This repository is a substantially extended fork** of
+[RisorseArtificiali/vesta](https://github.com/RisorseArtificiali/vesta) (`upstream`),
+published at `lodlock/vesta` (`origin`). The orchestrator, tool system, prompt
+architecture and the app itself started upstream, and the MIT licence and copyright
+are preserved unchanged. Upstream provenance is kept deliberately — history is not
+rewritten, attribution stays in `README.md` — but **this fork has its own roadmap**
+(`docs/ROADMAP.md`) and its own bug backlog (`docs/BUGS.md`), and neither is upstream's.
+
+Work here is planned and described in the fork's own terms.
+
 ---
 
-## Core Architecture
+## Terminology rules for current work
+
+1. **Do not label current work `V1`/`V2`/`V3`/`V4`/`V5`.** Those labels belong to the
+   original project's historical prompt-layout experiments (see [Legacy](#legacy--historical-context)).
+   They are not a release or version scheme, and reusing them makes history unreadable.
+   Describe current work descriptively instead — e.g. *conditional time-context routing*,
+   *time-context salience fix*, *current prompt-routing change*.
+2. **`Fase 0…6` are historical phase labels too.** `docs/GAMEPLAN.md` records them as the
+   project's original phase plan; they are useful for reading history, not for scoping
+   new work. New work is scoped against `docs/ROADMAP.md` and `docs/BUGS.md`.
+3. **Mark anything not yet built as PLANNED.** This file mixes implemented architecture
+   with intended architecture on purpose; a reader must never have to guess which is which.
+
+---
+
+## Current architecture
 
 ```
-React Native App (TypeScript)
-  └─ Orchestrator (TypeScript, cross-platform)
-      ├─ Tool Registry (declarative JSON schema)
-      ├─ Router (message → LLM → JSON tool_call or text)
-      └─ Conversation Manager (history, context)
+React Native + Expo app (TypeScript)
+  │
+  ├─ Deterministic pre-model layer (TS) — answers or acts WITHOUT any model
+  │    abandonment → scheduling parser → world time
+  │
+  └─ Orchestrator (TypeScript)
+      ├─ Prompt builder (static system prompt + conditional per-message time context)
+      ├─ Tool registry (declarative JSON schemas injected into the prompt)
+      ├─ Response parser (tool-call JSON vs prose; reasoning/<think> handling)
+      ├─ Tool dispatcher (validation, normalization, grounding guard, confirm gate)
+      ├─ Conversation manager (history window, session boundaries)
+      └─ Memory + knowledge + document retrieval
           │
           ▼
-Native Layer (Kotlin for Android; iOS parked)
+      Backend registry (lib/llm/backends) — THREE inference lanes, not one runtime
+      ├─ qualcomm_npu      — GenieX / QAIRT, AI Hub context bundles on Hexagon HTP
+      ├─ geniex_llama_cpp  — GenieX's own llama.cpp, GGUF, CPU / GPU / NPU / hybrid
+      └─ llama_cpp         — llama.rn (llama.cpp) on CPU; the floor, always available
+          │
+          ▼
+Native layer (Kotlin, Android)
   ├─ llama.rn — llama.cpp bindings (chat context + second embed context)
-  ├─ SystemActionsModule — Android Intents (alarm, calendar, etc.)
-  └─ VestaService — Foreground Service (keep-alive notification only,
-     no auto-unload) + widget & voice activities
+  ├─ GenieX bridge (opt-in build flag; no Qualcomm code in a default build)
+  ├─ SystemActionsModule — Android Intents / ContentResolver
+  ├─ MCP server (NanoHTTPD, loopback-bound, token-gated, off by default)
+  └─ VestaService — Foreground Service (keep-alive notification; no auto-unload)
           │
           ▼
-Local Storage
-  ├─ SQLite (messages, config, memories, models, documents,
-  │          chunks with embedding BLOBs — RAG is brute-force
-  │          cosine in TS; NO sqlite-vec, Expo can't load extensions)
-  ├─ .gguf model files
-  └─ session cache (prefix KV state, cold-start 13.4x)
+Local storage
+  ├─ SQLite (messages + per-message generation metadata, conversations, config,
+  │          memories, pending_extractions, models, documents, chunks with
+  │          embedding BLOBs, knowledge_files, mcp_clients)
+  ├─ .gguf model files (Vesta-owned) and GenieX-owned bundles (runtime-owned)
+  └─ prefix session cache (KV state on disk; cold-start win)
 ```
 
-**Optional (parked):** Vesta Hearth (Mac Hub) — Node.js + Ollama + WebSocket on Mac, auto-discovered via mDNS on LAN. Delegates heavy queries to 70B model. Phone works 100% without it. Parked with the iOS port under the Android-first re-scope (see GAMEPLAN.md).
+RAG retrieval is a brute-force cosine scan in TypeScript over embedding BLOBs — there is
+no `sqlite-vec`, because Expo's SQLite cannot load extensions.
 
 ---
 
-## Tech Stack
+## Runtimes and backends
 
-| Component | Technology | Why |
-|---|---|---|
-| App | React Native + Expo | Cross-platform, TS-native developer |
-| LLM runtime | llama.cpp via llama.rn | Official RN binding, any GGUF model |
-| Native bridge | Kotlin (Android) | Only for: Intents, Foreground Service, widget/voice |
-| Orchestrator | TypeScript | Cross-platform, developer's strong language |
-| DB | SQLite (expo-sqlite) | Native, zero config |
-| Vector search | embedding BLOBs + TS cosine | Expo SQLite can't load extensions (no sqlite-vec) |
-| Embedding | llama.cpp (nomic-embed-text) | Same runtime as LLM |
-| Mac Hub | Node.js + Ollama + ws | Optional boost (parked) |
+Vesta no longer has "a runtime". It has a **backend registry** (`lib/llm/backends/`) with
+three lanes that are *not* interchangeable, and a **routing** module
+(`lib/llm/backends/routing.ts`) that decides which lane a model belongs to.
+
+| Lane (`ModelBackendId`) | Runtime | Artifact | Compute | Portability |
+|---|---|---|---|---|
+| `qualcomm_npu` | Qualcomm GenieX + QAIRT plugin | AI Hub context bundle (`geniex_bundle` / `qairt_context`, w4a16) | Hexagon HTP / NPU | **Per-SoC.** A bundle built for SM8850 is unusable elsewhere — refused, not slow |
+| `geniex_llama_cpp` | GenieX's llama.cpp plugin | GGUF the GenieX model manager owns | CPU / GPU / NPU / hybrid, selectable and persisted (`lib/models/geniex-compute.ts`) | Portable file, runtime-owned by name |
+| `llama_cpp` | llama.rn (llama.cpp) | GGUF | CPU | Runs anywhere; the fallback floor |
+
+Rules that are load-bearing, not stylistic:
+
+- **Routing asks the registry row first.** `InstalledModel.backend` is written at install
+  or import and is a fact about the *file*, not about this boot. A declared row is bound to
+  its lane: either that lane loads it or the load fails in that lane's own words. Capability
+  (`supports()`) decides only for undeclared rows, because `supports()` is a moving answer
+  (the GenieX lane is false until its runtime probe completes — on a cold start that used to
+  silently drop an accelerated model onto the CPU).
+- **Capabilities differ by lane, and the differences matter.** llama.cpp reports
+  prompt-eval wall time and KV-reuse token counts; the GenieX lanes report TTFT and a
+  prefill rate but no prompt-eval wall time. QAIRT keeps a stateful KV cache with an
+  append-only `n_past` and renders only the tail of the message array after its first turn,
+  so **every generation must declare its `conversationId`** or it is appended onto another
+  conversation's context with no error. QAIRT's context length comes from the bundle's own
+  graph metadata and cannot be configured; the model row's `contextSize` reaches nothing there.
+- **NPU execution through QAIRT is verified on device**, and the claim is bounded on
+  purpose: GenieX offers no post-hoc attestation, so a run is labelled NPU only when the
+  QAIRT plugin registered, the session was created with `runtime_id = "qairt"` and
+  `compute_unit = "npu"`, and the Qualcomm backend's own wrapper produced the tokens.
+  `computeAttested: false` is surfaced in diagnostics. There is **no silent CPU fallback**
+  from a failed NPU load — the error propagates.
+- **The Qualcomm binaries never enter the repository.** The NPU lane is an opt-in build
+  (`VESTA_ENABLE_NPU=1`); a default build contains no Qualcomm dependency and no bridge.
+  See `docs/NPU-BACKEND.md` (licensing, setup, error codes, session semantics) and
+  ARCHITECTURE ADR-021/ADR-022.
 
 ---
 
 ## Models
 
-| Model | Role | RAM | Speed |
-|---|---|---|---|
-| Qwen3 4B (Q4_K_M) | Primary on phone | ~3 GB | ~15-25 tok/s |
-| Qwen3 8B (Q4_K_M) | Primary on tablet | ~5.5 GB | ~10-18 tok/s |
-| FunctionGemma 270M | Fast router — evaluated, NOT used (single model won, Fase 0) | ~0.2 GB | ~100+ tok/s |
-| nomic-embed-text | Embedding for RAG | ~0.3 GB | batch mode |
-| Llama 3.1 70B (Q6) | Mac Hub workhorse (parked) | ~55 GB | ~15-22 tok/s |
+There is **no single "the" phone model** any more. Vesta supports multiple installed
+models across multiple backends, with one selected at a time.
+
+- **Installed** — a row in the `models` table (`lib/models/model-registry.ts`) with its own
+  `state` (`idle`/`checking`/`downloading`/`paused`/`verifying`/`ready`/`error`/`canceled`),
+  `backend`, `artifact`, `targetSoc`, `trust`, integrity baseline and bundle file list.
+- **Selected** — `is_active` on the row. A row can be selected while nothing is loaded.
+- **Loaded** — a live runtime session, which is a question for the *engine*
+  (`getModelInfo().loaded`, `loadedBackendId()`, `sessionMatches()`), never for the registry.
+  Asking the registry "is it loaded?" is how a session gets built for a model nobody asked for.
+
+Where models come from: the in-app RAM-aware GGUF catalog (`lib/models/catalog.ts` —
+Qwen3 1.7B, Qwen3 4B Instruct 2507, Qwen3 8B, plus Nomic Embed v1.5 for RAG), any
+HuggingFace GGUF repo, a local `.gguf` import, the GenieX hub listing filtered to this
+device's chipset (`lib/models/npu-hub.ts`, `npu-catalog.ts`), or a manual bundle import.
+
+Embedding stays on llama.cpp in a second context (`lib/llm/embed-engine.ts`).
+
+Do not restate old per-model RAM/speed tables as current fact: measured numbers belong in
+`docs/FASE0-RESULTS.md` (historical benchmark) and in diagnostics from the device itself.
 
 ---
 
-## Tool System (MVP: 4 tools)
-
-Tools are declared as JSON schemas injected into the system prompt. When the LLM recognizes an action request, it outputs structured JSON instead of text.
-
-```typescript
-// MVP tools (Fase 1):
-set_alarm:       { time: "HH:MM", date?: "YYYY-MM-DD", label?: string }
-create_event:    { title: string, start: "ISO8601", end?: "ISO8601", location?: string }
-set_reminder:    { text: string, datetime: "ISO8601" }
-general_chat:    {} // no action, just text response
-
-// Fase 2 additions:
-make_call:       { contact: string }
-send_sms:        { contact: string, text: string }
-set_timer:       { minutes: number, label?: string }
-navigate_to:     { destination: string }
-get_calendar_events: { date: "YYYY-MM-DD" }
-search_contacts: { query: string }
-```
-
-Android implementation: each tool maps to a standard Android Intent or ContentResolver query. No Accessibility Service, no root, no special permissions beyond standard (SET_ALARM, READ_CALENDAR, etc.).
-
----
-
-## Languages
-
-English + Italian from day 1. The system prompt, benchmark dataset, and confirmation messages must work in both. Qwen3 4B supports 100+ languages natively. Spanish, French, German, Portuguese added at month 3-6.
-
----
-
-## Current Phase
-
-Check GAMEPLAN.md for current phase and exit gate.
-
----
-
-## Key Constraints
-
-- **Offline-first**: every feature MUST work without internet. Mac Hub is optional boost (parked).
-- **Single LLM runtime**: llama.cpp for inference AND embedding. No ONNX, no MLC, no second runtime.
-- **Minimal native**: Kotlin/C++ ONLY for llama.cpp bridge, Android Intents, Foreground Service. Everything else in TypeScript.
-- **MVP mindset**: don't build features not in the current phase. Check GAMEPLAN.md for what's in scope.
-
----
-
-## Repository Structure
+## Request pipeline (implemented)
 
 ```
-vesta/
-├── apps/
-│   ├── mobile/                    # React Native + Expo
-│   │   ├── app/                   # Screens (Expo Router)
-│   │   ├── components/            # Reusable UI components
-│   │   ├── lib/
-│   │   │   ├── orchestrator/      # Core brain (TS)
-│   │   │   ├── tools/             # Tool definitions (TS)
-│   │   │   └── storage/           # SQLite wrapper (TS)
-│   │   └── native/
-│   │       └── android/           # Kotlin: LlamaCppModule, SystemActionsModule, VestaService
-│   └── mac-hub/                   # Node.js server (parked — not yet created; see GAMEPLAN)
-├── scripts/
-│   └── benchmark/                 # Fase 0 benchmark
-├── docs/
-│   ├── PRD.md                     # Product requirements
-│   ├── ARCHITECTURE.md            # System architecture
-│   ├── SPEC.md                    # Technical specifications
-│   ├── GAMEPLAN.md                # Operational playbook with exit gates
-│   └── CLAUDE-CODE-BRIEF.md       # This file
-└── package.json
+user message
+  │
+  ├─ 1. DETERMINISTIC PRE-MODEL LAYER  (lib/orchestrator/orchestrator.ts →
+  │      tryDeterministicAnswer / processDeterministic)
+  │      a. abandonment marker — "…actually, forget it" ends the turn, nothing downstream runs
+  │      b. scheduling parser (lib/scheduling/parse.ts) — timers, alarms, reminders,
+  │         events resolved from the user's OWN tokens; asks rather than guessing when
+  │         ambiguous; emits tool calls directly (lib/scheduling/intent-to-tool.ts)
+  │      c. world time (lib/time/world-time.ts) — clock/zone questions from the device's
+  │         IANA database, because a 4B model recalling UTC offsets is confidently wrong
+  │      → a hit here means NO MODEL IS LOADED AND NO GENERATION RUNS
+  │
+  ├─ 2. PROMPT BUILD — static system prompt + history window + the current message,
+  │      with a [Time context: …] line ONLY on messages that say something temporal
+  │
+  ├─ 3. MODEL — generate() on the selected backend, with a declared purpose
+  │      ("foreground" | "extraction" | "benchmark") and conversationId
+  │
+  ├─ 4. PARSE — tool-call JSON vs prose; reasoning/<think> separated (response-parser.ts)
+  │
+  ├─ 5. DISPATCH — tool-dispatcher.ts: parameter validation/normalization, the grounding
+  │      guard (a time the model produced that the user never said is REFUSED), the
+  │      confirm gate for destructive tools, then the native Intent/ContentResolver call.
+  │      Read/query tools generate twice: detect the tool, then answer from its data
+  │
+  └─ 6. POST — persist the message with its generation metadata, queue background memory
+         extraction, schedule the prefix-session persist
 ```
+
+Deterministic layers distinguish an **answer** from a **question** (`DeterministicResult.resume`):
+a clarification keeps the surface open and is resumed; a finished answer must not be carried
+into the next turn. Conflating these has caused real bugs twice — do not collapse the type.
+Note the current limit: that resume state exists on the assist surface, **not** in ordinary
+thread chat, where a deterministic clarification's follow-up is treated as a fresh turn
+(`docs/BUGS.md`).
+
+## Request pipeline (PLANNED — not implemented)
+
+The intended direction is **model-optional orchestration**: the LLM is one component in a
+local automation pipeline, not a mandatory hop. Planned, and to be built on the existing
+deterministic-parser / intercept / tool architecture rather than replacing it:
+
+- **Editable pre-model routing rules and scripts** — user-defined rules that inspect a
+  request and answer deterministically, transform it, choose a model, or skip the model entirely.
+- **Targets a rule may dispatch to**: Tasker; private/local apps; Home Assistant; MCP
+  servers; Android intents and deep links; local/network calls where explicitly allowed.
+- **Model selection / role routing** — foreground chat, fast classification, background
+  extraction, embeddings, vision, summarization, with fallback policy.
+- **Editable post-model processing** — validate structured output, dispatch selected
+  tools, transform the final response, hand output to Tasker/MCP/Home Assistant, or replace
+  model text with an action result.
+- **Per-chat routing/profile/tool policy**, and a long-press *View/Edit rule* affordance so
+  a routing rule is inspectable from where it fired.
+
+Details in `docs/ROADMAP.md` → *Fully customizable execution pipeline*.
 
 ---
 
-## SQLite Schema (MVP)
+## Prompt architecture and time context (current)
 
-```sql
-CREATE TABLE messages (
-  id TEXT PRIMARY KEY,
-  conversation_id TEXT NOT NULL,
-  role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'tool_result')),
-  content TEXT NOT NULL,
-  tool_call TEXT,          -- JSON if tool was called
-  tool_result TEXT,        -- JSON result from tool execution
-  model_used TEXT,
-  created_at INTEGER NOT NULL
-);
+**Source of truth: `apps/mobile/lib/orchestrator/prompt-builder.ts`.**
 
-CREATE TABLE config (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
+The system prompt is **fully static** — byte-identical across turns. Temporal context rides
+in a `[Time context: …]` line prepended to a user message, and **only when that message
+itself says something temporal**. The gate is `needsTimeContext`, which is
+`hasTemporalEvidence` from `lib/scheduling/grounding.ts` — the same predicate the dispatch
+guard uses to decide whether a model-produced time could have come from the user, so prompt
+and guard agree by construction.
 
-INSERT INTO config VALUES ('model_primary', 'qwen3-4b-q4_k_m.gguf');
-INSERT INTO config VALUES ('language', 'it');
-INSERT INTO config VALUES ('confirm_destructive_actions', 'true');
-```
+Three invariants, locked by `__tests__/prompt-builder.test.ts`,
+`__tests__/history-stability.test.ts` and `__tests__/time-context-routing.test.ts`:
 
-That's it for MVP. More tables (documents, memories, scheduled_tasks) are added in later phases per SPEC.md.
+1. **Never interpolate the date, time, or anything else per-turn into the system prompt.**
+   One changed token there re-prefills the whole conversation (~30s+ measured on device).
+2. **A user message's rendering — its text, its date, and *whether it has one* — is a pure
+   function of `(content, createdAt)` for a given device timezone.** The gate must never
+   read the wall clock or ask "is this the current turn", so within a session (and within
+   one OS timezone) history replays byte-identically and every turn is a pure KV append.
+   The qualifier is real and is the accepted limitation, not a loophole: `buildTurnContext`
+   formats LOCAL date fields (`getFullYear`/`getDate`/`getDay`/`getHours` via
+   `lib/orchestrator/date-utils.ts`), which resolve against the **device's current OS
+   timezone**. If the user changes that zone, the same stored epoch `createdAt` can render
+   a different hour, day or weekday on a later launch, and the conversation re-prefills
+   once. That is the timezone-change case triaged and ACCEPTED as rare and bounded
+   (`docs/GAMEPLAN.md`, 2026-07-07; `docs/ARCHITECTURE.md` §4.3). DST is *not* a case:
+   local fields use the zone's rules at the rendered instant. Dropping the zone string from
+   the line changed what the model is shown — it did not make `getHours()`/`getDay()`
+   independent of the OS timezone.
+3. **An ordinary message reaches the model as the user's own words and nothing else.**
 
----
+Why (3) is safe: almost nothing temporal reaches the model at all. The deterministic layer
+resolves timers/alarms/reminders/events and clock/zone questions before any generation,
+`get_time` is exposed for the rest, and an absent `get_calendar_events.date` resolves to
+today in the dispatcher.
 
-## System Prompt Template
-
-**Source of truth: `apps/mobile/lib/orchestrator/prompt-builder.ts`.** Since Fase 4 (V4) the system prompt is fully STATIC and the current date rides in a per-turn time-context line prepended to each user message, for llama.rn KV-cache reuse. Two invariants, both locked by `__tests__/prompt-builder.test.ts` and `__tests__/history-stability.test.ts`:
-1. Never interpolate the date, time, or anything else per-turn into the system prompt — a single changed token there re-prefills the whole conversation (~30s+ measured on device).
-2. History user messages re-render their time context from each message's stored `createdAt` (a pure function), so a replayed history is byte-identical forever and every turn is a pure KV append.
+Why (3) exists — and the limit of the claim: annotating *every* message (the previous
+behaviour) made the annotation read as subject matter to small models. On device, Qwen3 4B
+answered "This is a new message." with the current date, Qwen3 0.6B blended the clock into
+unrelated memories, and a ~1000-character paste came back as a clock reading. Salience is the
+failure mode — rewording the annotation more politely does not fix it, and was tried.
+**However:** Qwen3 1.7B on the NPU still enters a severe reasoning/tool loop on
+"This is a new message.", a message that now carries no annotation at all. The annotation
+was therefore **not** the sole cause of that loop, and this change must not be described as
+having fixed it. CPU Qwen3 1.7B does not show the same pathology. See `docs/BUGS.md`.
 
 ```
 ┌─ SYSTEM PROMPT (fully static — byte-identical across turns) ──
@@ -192,10 +279,11 @@ When the user asks you to perform an action, respond ONLY with valid JSON:
 When the user asks a question or wants to chat, respond normally in text.
 
 RULES:
-- User messages start with a [Time context: ...] line; use the MOST RECENT one to interpret dates and times, never quote it
 - Times must be in HH:MM format (e.g., "07:30")
 - Dates must be in ISO 8601 format "YYYY-MM-DDTHH:MM:SS"
 - "Tonight" means today, from 19:00 if no time given. "Late tonight" means today after 23:00 or tomorrow before 06:00
+- ONLY SOME user messages begin with a [Time context: ...] line. It is a system note, not the user's text: use it to turn a time or date they already mentioned into an absolute value, never quote or mention it. When absent it is not needed — just answer the message
+- Use get_time for anything depending on the current time, date, or another place's zone; never work out a UTC offset yourself
 - If a REQUIRED parameter is ambiguous, ask the user for clarification
 - Never make up information you don't have
 
@@ -208,18 +296,299 @@ If the request doesn't match any tool, respond as general conversation.
 {{memories_section}}      ← semi-stable: changes only when memories change
 {{knowledge_section}}     ← semi-stable: changes only when files change
 └───────────────────────────────────────────────────────────────
-┌─ EACH USER MESSAGE (history renders from its createdAt) ──────
-[Time context: {{day_of_week}} {{datetime_minute_precision}} ({{timezone}}). Today: {{today}}. Tomorrow: {{tomorrow}}]
-{{user_text}}
+┌─ A TEMPORAL USER MESSAGE (history renders from its createdAt) ─
+[Time context: {{day_of_week}} {{datetime_minute_precision}}. Today: {{today}}. Tomorrow: {{tomorrow}}]
+remind me Friday at 3
+└───────────────────────────────────────────────────────────────
+┌─ EVERY OTHER USER MESSAGE — most of them ─────────────────────
+This is a new message.
 └───────────────────────────────────────────────────────────────
 ```
 
+Other prompt-stability facts worth knowing before touching this area: the history window
+start is pinned to an 8-message stride (`historyWindowStart`) so a long conversation stays a
+pure append between jumps; memories are emitted in a canonical, time-independent order so
+ranking cannot silently change the prefix bytes; memory extraction is *appended to the
+conversation* so it shares the KV prefix instead of evicting it.
+
+### System prompt customization (PLANNED)
+
+Today the user-facing prompt text is built in code and is not user-editable. Intended structure:
+
+- an **editable global base persona/system prompt**;
+- a **per-chat override or addendum**;
+- an optional **personality/character layer** (later: character profiles, card import);
+- **internal runtime/tool/safety instructions kept separate** from user-editable persona
+  text — the tool contract and the guards are not persona, and must not be editable as if
+  they were.
+
 ---
 
-## Reference Docs
+## Memory
 
-For full details, read:
-- `docs/PRD.md` — Product vision, user stories, success metrics
-- `docs/ARCHITECTURE.md` — System design, data flows, ADRs
-- `docs/SPEC.md` — Database schemas, tool schemas, native module interfaces
-- `docs/GAMEPLAN.md` — Phase-by-phase plan with exit gates
+**Implemented:**
+
+- Durable memories in SQLite (`memories`: `preference`, `fact`, `routine`, `contact_note`,
+  `topic_interest`, with confidence, access count, decay).
+- **Extraction is queued and runs in the background** (`pending_extractions`,
+  `queueMemoryExtraction` / `drainPendingExtractions`), as a separate generation with
+  `purpose: "extraction"` — never as part of the user's turn, and never overwriting the
+  foreground run record.
+- **The user can view, edit and delete memories** (Memories screen + `editMemory` /
+  `forgetMemory`), because a wrong extracted memory is otherwise injected into every later
+  turn and keeps being wrong out loud.
+- Injection is a **broad top-N** (`getMemoriesForPrompt`, default 15) in canonical order.
+
+**Known problem (current, not hypothetical):** broad injection over-steers small models —
+a Qwen3 0.6B answer to an unrelated message pulled in stored memories about Moby Dick and
+capybaras. Extraction quality is also a live problem: questions, pasted text and corrections
+have been stored as durable facts. See `docs/BUGS.md`.
+
+**PLANNED** (`docs/ROADMAP.md` → *Memory system v2*): a strict admission gate before
+classification; tags alongside the stable categories; user-authored / pinned / user-edited
+semantics with provenance and decay protection; **relevance-based retrieval** (keyword and
+entity filtering, local embedding similarity via Nomic Embed, rerank, token budget) instead
+of top-N; **episodic / prior-thread retrieval**; and surfacing which memories were actually
+injected into a turn.
+
+---
+
+## Diagnostics and generation metadata
+
+Two different questions, deliberately answered by two different modules:
+
+- `lib/llm/run-record.ts` — **what ran most recently**, one mutable slot *per purpose*
+  (`foreground` | `extraction` | `benchmark`). The purpose is declared by the caller and
+  never inferred; a background extraction sharing one slot with the user's turn is exactly
+  how the diagnostics screen once reported an extraction's token counts under a chat answer.
+- `lib/llm/generation-metadata.ts` — **what produced THIS message**, copied out of the run
+  record at the instant of generation, persisted in `messages.generation_meta`
+  (schema-versioned envelope) and never touched again.
+
+Per-turn metadata records, where the runtime reports it: model id/name, backend id and label
+(`llama.cpp`, `Qualcomm GenieX / QAIRT`, `Qualcomm GenieX / llama.cpp`), compute label
+(`CPU`, `Hexagon HTP / NPU`, `Hexagon HTP + CPU (hybrid)`), artifact label, SoC, runtime
+version, total/TTFT/prefill timings, prompt and generated token counts, cached prompt tokens,
+prefill and decode tok/s, context size, stop reason, history-trim state and session reuse.
+
+Two rules enforced rather than trusted:
+
+1. **Nothing is invented.** A metric a runtime does not report stays `undefined` and is
+   displayed as not reported — never as `0`, which on a KV-reuse screen reads as a perfect
+   cache hit. **Metadata therefore differs by backend**, legitimately.
+2. **It never reaches the model.** `Message.generation` is a sibling of `content`, not part
+   of it; there are prompt-isolation tests for this.
+
+**Deterministic / model-skipped turns currently carry no LLM metadata at all** — there was
+no generation. Recording *route*, *rule/handler*, *model invoked: yes/no*, *tool/action* and
+*result* for those turns is PLANNED (`docs/ROADMAP.md`), as is device/runtime resource
+instrumentation (RAM, process/native memory, model footprint, storage, CPU/threads, active
+backend and NPU availability, thermal state, before/after load/unload snapshots).
+
+Known diagnostics defects (see `docs/BUGS.md`): `History trimmed: no` is ambiguous after an
+earlier trim; `Session reused: no (first turn after load)` may misdescribe a post-error
+reset; and token accounting has been observed reporting a KV reuse larger than the prompt
+itself. Labels and definitions in that area need an audit before they are relied on.
+
+---
+
+## Model management
+
+- **Installed vs selected vs loaded** are three separate states — see [Models](#models).
+- **Explicit unload** exists (`model-store.unload()` → `llm-engine.unloadModel()`): it
+  releases the runtime session without deleting files, and it asks the *engine* what is
+  loaded rather than the registry.
+- **Runtime fault semantics**: if an unload does not actually release the native session,
+  the store records a `runtimeFault` and **activating or deleting that model is blocked**
+  until an unload succeeds. A fault is shown with a retry, not swallowed.
+- **Downloads**: direct-to-temp with free-space preflight, throttled progress with rate/ETA,
+  pause/resume via a persisted resume token, size check and SHA-256 verification against
+  HuggingFace's published LFS oid before the file is promoted. Verification **fails closed**:
+  a published digest that cannot be confirmed quarantines the file. The GenieX hub pull is a
+  ranged, retryable transfer whose partial bytes are kept and continued (`download-retry.ts`).
+  A *failed* (as opposed to paused) GGUF download is not automatically resumed — see
+  `docs/BUGS.md`.
+- **NPU bundle integrity** is a `user_supplied_baseline`, not verification against a
+  published digest: Qualcomm publishes none. Sizes for every file, SHA-256 for files ≤8 MB,
+  nothing for the multi-GB shards — and it is labelled as that.
+- **No auto-unload.** The foreground service keeps the process alive; memory pressure
+  releases the embedding context first and keeps the chat model (ADR-015, ADR-016).
+
+---
+
+## Thinking / reasoning models
+
+- Some models expose reasoning; Vesta separates it from the answer rather than showing raw
+  tags. `ChatBubble` parses `<think>…</think>` (and an orphan closing tag) into a collapsible
+  **Thinking** block; `stripThinkTags` keeps reasoning out of tool-call parsing.
+- **CPU Qwen3 1.7B currently renders a proper Thinking block.**
+- **NPU reasoning output has historically been inconsistent** — a literal opening `<think>`
+  tag has been observed in assistant output. Whether QAIRT emits a closing tag consistently,
+  uses a different template, or breaks the parser on stream boundaries is an open audit.
+- **Qwen3 1.7B on the NPU currently has a severe reasoning/tool loop.** It persists on
+  ordinary non-temporal input *after* time-context gating, so it is independent of the
+  time-context change and must not be described as fixed by it.
+- Reasoning that crosses a tool boundary can be lost when generation resumes after the tool
+  result, and a failed generation currently discards streamed partial reasoning/answer
+  (`docs/BUGS.md`).
+- `enableThinking: false` suppresses reasoning per turn (used by the spoken assist surface,
+  which has no room for thinking out loud).
+- PLANNED: model capability metadata (reasoning / vision / context length / backend
+  compatibility) shown in Manage Models instead of inferred from model names, and one
+  normalized reasoning structure across backends.
+
+---
+
+## Tool system
+
+Tools are declared as JSON schemas (`lib/tools/tool-registry.ts`) injected into the system
+prompt; the model emits structured JSON instead of prose when it recognizes an action.
+Currently registered:
+
+```
+set_alarm, create_event, set_reminder, set_timer, navigate_to, search_contacts,
+make_call, send_sms, get_calendar_events, query_document, get_time, general_chat
+```
+
+Each maps to a standard Android Intent or ContentResolver query — no Accessibility Service,
+no root, no permissions beyond the standard ones (SET_ALARM, READ_CALENDAR, …). Destructive
+tools pass a confirmation gate; read/query tools return data that a second generation answers
+from. The dispatcher's grounding guard refuses a temporal parameter the user never said.
+
+A read-only subset is also exposed over the **local MCP server** (loopback-bound,
+per-client bearer tokens, off by default).
+
+---
+
+## Storage
+
+SQLite via `expo-sqlite`, one database (`vesta.db`), migrations numbered in
+`lib/storage/database.ts` (`MIGRATIONS` + `SCHEMA_VERSION`; any change to an existing table
+goes through a numbered migration, never an edit to the baseline `CREATE TABLE`).
+
+Current tables: `messages` (with `tool_call`, `tool_result`, `model_used`, `latency_ms`,
+`generation_meta`), `conversations`, `memories`, `pending_extractions`, `knowledge_files`,
+`config`, `models`, `documents`, `chunks` (embedding BLOBs), `mcp_clients`.
+
+---
+
+## Languages
+
+English and Italian from day one — system prompt, benchmark dataset and confirmation
+messages must work in both. Note that several documents (`docs/ARCHITECTURE.md`,
+`docs/SPEC.md`, parts of `docs/GAMEPLAN.md`) are written in Italian; match the language of
+the file being edited. Further languages are a later addition, not current scope.
+
+---
+
+## Key constraints
+
+- **Offline-first**: every feature MUST work without internet. The only outbound request a
+  default build makes is downloading a model the user picked.
+- **Minimal native**: Kotlin/C++ only for inference bridges, Android Intents, the foreground
+  service, the MCP transport and the widget/assist activities. Everything else in TypeScript.
+- **Backends are not interchangeable**: never describe a lane's capabilities as if they were
+  shared, and never label a run's compute from settings or selection instead of from what
+  actually executed it.
+- **Never invent a measurement.** Absent is a value; `0` is a claim.
+- **Prompt changes are KV-cache changes.** Read the three invariants above before editing
+  `prompt-builder.ts`.
+- **Scope**: check `docs/ROADMAP.md` and `docs/BUGS.md`. Do not build roadmap items as a side
+  effect of another task.
+
+---
+
+## Repository structure
+
+```
+vesta/
+├── apps/
+│   └── mobile/                      # React Native + Expo
+│       ├── app/                     # Screens (Expo Router): chat, history, models,
+│       │                            #   memories, documents, settings, diagnostics, mcp
+│       ├── components/              # ChatBubble, ChatInput, AssistOverlay, Markdown, …
+│       ├── lib/
+│       │   ├── orchestrator/        # prompt-builder, response-parser, tool-dispatcher,
+│       │   │                        #   memory/knowledge managers, session warmer/boundary
+│       │   ├── llm/                 # llm-engine, backends/ (3 lanes), run-record,
+│       │   │                        #   generation-metadata, session-cache, perf-config
+│       │   ├── models/              # registry, catalog, downloads, integrity, NPU hub,
+│       │   │                        #   bundles, chipset identity, compute unit
+│       │   ├── scheduling/          # parse, grounding, intent-to-tool, cancellation
+│       │   ├── time/                # world-time (IANA)
+│       │   ├── tools/               # tool registry
+│       │   ├── documents/           # RAG import, chunking, retrieval
+│       │   ├── mcp/                 # JSON-RPC engine for the local MCP server
+│       │   ├── diagnostics/         # report, sections, delivery
+│       │   ├── storage/             # SQLite wrapper + migrations
+│       │   ├── store/               # zustand stores (chat, model, assist, notices)
+│       │   ├── assist/              # system-assistant (ACTION_ASSIST) surface
+│       │   ├── ui/, markdown/       # shared UI helpers and rendering
+│       │   ├── native/              # TS wrappers over the Kotlin modules
+│       │   └── dev/                 # frozen historical prompt builders + prefill benchmark
+│       ├── native/android/          # Kotlin modules
+│       └── android/                 # Expo prebuild output
+├── scripts/benchmark/               # Ollama-based prompt/tool benchmark (historical gate)
+├── docs/                            # see below
+└── README.md, CHANGELOG.md, CLAUDE.md
+```
+
+There is **no `apps/mac-hub/`** — the Mac Hub was parked and never created.
+
+---
+
+## Reference docs
+
+| Doc | What it is |
+|---|---|
+| `docs/ROADMAP.md` | **Current** — planned work for this fork |
+| `docs/BUGS.md` | **Current** — confirmed bugs, investigations and parked issues |
+| `docs/NPU-BACKEND.md` | **Current** — GenieX/QAIRT licensing, setup, artifacts, errors, session semantics |
+| `docs/ARCHITECTURE.md` | System design and ADRs (Italian). ADRs are cumulative; later ones supersede earlier ones |
+| `docs/SPEC.md` | Schemas, tool definitions, native module interfaces (Italian) |
+| `docs/PRD.md` | Product vision and user stories (Italian) |
+| `docs/GAMEPLAN.md` | **Historical** — original phase plan, exit gates and the decision log |
+| `docs/FASE0-RESULTS.md` | **Historical** — the original model/prompt benchmark results |
+| `docs/RELEASING.md` | Release/signing process |
+| `README.md` | Fork framing, feature summary, build instructions, upstream attribution |
+
+---
+
+## Legacy / historical context
+
+Kept because the reasoning is still worth having — **not** current terminology.
+
+**Prompt-layout versions `V1`–`V5`.** The original project labelled successive system-prompt
+layouts by number, and those labels appear in `docs/GAMEPLAN.md`, `docs/ARCHITECTURE.md`
+(ADR-011), `docs/FASE0-RESULTS.md`, and in the frozen builders under `lib/dev/`
+(`prompt-v2.ts`, `prompt-v3.ts`) that the prefill benchmark still compares against. Reading
+history, they mean: `V1`/`V2` early rule sets with the date near the top of the system prompt;
+`V3` a stable prefix plus a volatile date tail; `V4` a fully static system prompt with the
+date on *every* user message; and the current layout, which keeps the static prompt and makes
+the per-message time context *conditional*. **Do not call current work `V5` or coin `V6`.**
+
+**The measured KV-cache lessons, which still govern the design.** On a Pixel 10 Pro with
+Qwen3 4B Q4_K_M: a date above the tool schemas re-prefilled the entire prompt every minute
+boundary (~64–79s warm turns); a stable prefix with a volatile date tail still re-prefilled
+the history below it, growing 5.1s → 12.0s as history accumulated; a fully static prompt with
+per-message annotation made every turn a pure append, flat at ~5.9–6.5s, *with larger prompts*.
+Cold start went 37.3s → 2.8s with the on-disk prefix session cache. This is why the invariants
+above are invariants.
+
+**Original phase plan (`Fase 0`–`Fase 6`).** Fase 0 model validation (Qwen3 4B won at 97.8%
+tool / 98.9% JSON on a bilingual benchmark), Fase 1 Android MVP with 4 tools, Fase 2 all 10
+tools, Fase 3 document RAG, Fase 4 KV-cache performance, Fase 5 reliability and release,
+Fase 6 MCP and beyond. The exit gates and the decision log are in `docs/GAMEPLAN.md`.
+
+**Decisions from that era that still hold**, recorded as ADRs in `docs/ARCHITECTURE.md`:
+single model instead of a FunctionGemma 270M router cascade (ADR-007 — the cascade was
+evaluated and dropped because routing was never the bottleneck); brute-force TS cosine
+retrieval instead of sqlite-vec (ADR-008, superseding ADR-003); llama.rn instead of a
+hand-written NDK bridge (ADR-006); reminders via `expo-notifications` (ADR-009); no
+auto-unload (ADR-015, amending ADR-004); deterministic scheduling before the model (ADR-019).
+
+**Parked, and not part of current scope:** the Mac Hub ("Vesta Hearth" — a Node.js + Ollama
++ WebSocket LAN companion delegating to a 70B model, auto-discovered over mDNS) and the iOS
+port, both parked under the Android-first re-scope (ADR-010). Note that ADR-021's title still
+says the NPU backend is "not yet implemented"; ADR-022 and `docs/NPU-BACKEND.md` supersede it,
+and the lane is implemented and verified on device.
