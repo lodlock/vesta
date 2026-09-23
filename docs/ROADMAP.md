@@ -22,6 +22,35 @@ Later possibilities:
 
 **Priority note:** Copy matters because chat text cannot currently be selected/highlighted.
 
+### Developer/debug training capture
+
+When developer/debug features are enabled, the long-press message menu can offer:
+
+- **Add to training set**
+
+This should add a local candidate record for later review/export — never immediately train on it.
+
+Capture, where applicable:
+- user's original text
+- preceding conversational context needed to understand it
+- deterministic/router decision
+- selected tool and arguments
+- model/router output
+- tool result
+- final assistant response
+- model/backend/build provenance
+- whether the user marked the behavior as correct or problematic
+- optional user-edited expected route/output
+- optional notes/tags
+
+Examples:
+- "should have routed to CHAT"
+- "should have selected set_reminder"
+- "missing reminder text should have triggered clarification"
+- "Tasker action was correct but argument extraction was wrong"
+
+Training candidates remain local and editable until explicitly exported/approved.
+
 ## Context-aware composer
 
 Replace the arbitrary 1000-character message limit with a model-aware budget.
@@ -509,3 +538,327 @@ Future offline-first web layer:
 - hosted provider option
 - no history upload by default
 - explicit confirmation policy where appropriate
+
+
+## Specialized local routing model
+
+### Fine-tuned tool/router model
+Investigate a very small model trained specifically for Vesta's action-routing domain rather
+than general conversation.
+
+Target responsibilities:
+- classify deterministic/actionable vs conversational requests
+- select Vesta built-in tools
+- route to Tasker tasks/actions
+- route to Home Assistant
+- route to MCP servers
+- route to private/local apps and Android intents
+- extract tool parameters
+- identify missing required parameters
+- support conversation-scoped slot filling / clarification
+- recognize cancellation/correction
+- return CHAT / ESCALATE when the request belongs with the larger conversational model
+
+The model is trained off-device but optimized to understand and operate an Android device.
+
+Preferred runtime architecture:
+
+    deterministic high-confidence rules
+                ↓
+    tiny always-resident specialized router
+                ↓
+        action/tool OR CHAT
+                         ↓
+              larger chat model on demand
+
+Goals:
+- avoid loading a multi-billion-parameter model for simple device actions
+- reduce tool-routing latency and memory use
+- improve structured-output reliability
+- reduce false tool calls caused by giant general-purpose system prompts
+- allow the larger chat model to focus on conversation/reasoning rather than routing
+
+Evaluate Needle or similar specialized small-model architectures as a feasibility spike.
+
+Training/evaluation corpus should include:
+- normal Android actions
+- Tasker
+- Home Assistant
+- MCP
+- Vesta tools
+- missing slots
+- multi-turn clarifications
+- corrections
+- cancellations
+- speech-to-text errors
+- typos
+- ambiguous requests
+- adversarial near-matches
+- explicit CHAT/no-action examples
+
+Safety/quality priority:
+False-positive actions are more costly than unnecessary CHAT escalation. Tune/evaluate accordingly.
+
+
+### Needle router service — FEASIBILITY SPIKE, CLOSED
+
+Status: **the spike is closed. Needle is still not adopted and routes nothing.**
+The process-lifecycle question it existed to answer is answered on device, and
+the spike is not being expanded further. Production work continues under
+*Router model artifact, training and release contract* below, against
+`docs/router-model-contract.md`.
+
+`docs/experiments/needle-router-service-spike.md` holds the detail. In short, the
+spike answers one narrow question ahead of anything above: can Vesta host Needle
+in a separate Android process, call it repeatedly, and kill and restart that
+process safely?
+
+That question comes first because of a hard constraint in the runtime rather
+than a preference. Needle's C API has `needle_load` and `needle_init` but **no
+unload, free or destroy** — weights bind to the process for its lifetime. So
+"always-resident tiny router" cannot mean "resident in Vesta's main process
+alongside a multi-GB chat model"; the process boundary has to be the unload
+primitive. Cactus's own Python package reaches the same answer and runs tuned
+weights in a subprocess.
+
+Built so far, all behind `VESTA_ENABLE_ROUTER=1` and off in a default build:
+a `:router` service process, an AIDL/Binder client, a JNI bridge with serialized
+access, a four-tool test schema, and a developer screen with process/memory/
+timing diagnostics and kill-restart controls.
+
+**Not** built, and explicitly out of scope for the spike: any production routing,
+real action dispatch, Tasker, Home Assistant, MCP, fine-tuning, or training
+capture.
+
+**Device validation ran on 2026-09-22, and the process question is answered:
+yes.** Separate process, model load and init, 25 sequential calls, overlapping
+calls serialized, kill and restart, crash-while-bound recovery, and coexistence
+with Vesta's existing NPU chat path all passed on hardware. Killing the process
+released its memory and Vesta was unaffected, so **process death works as the
+unload boundary** — runtime evidence now, not an argument from the missing
+`needle_unload`. Peak router RAM measured ~131.1 MB.
+
+The routing-quality questions came back worse, and they are the ones that gate
+adoption:
+
+- `Set a timer for 20 minutes.` → `duration_seconds: 20`, not 1200. The
+  reasoning text said "20 minutes", so the unit was understood and not
+  converted.
+- Under-specified prompts produced fabricated required arguments — an invented
+  duration, an invented room, an invented `07:00` alarm time — all at
+  **confidence 1.00**, and the engine's own gate withheld only two of the three.
+- The engine reaches back into earlier turns to fill a slot the current prompt
+  left empty, unless reset between decisions.
+
+Three consequences for the work above, recorded now so they are not rediscovered:
+
+1. **Deterministic validation must be authoritative over any router's output,
+   and model confidence is not a safety gate.** A required argument with no
+   evidence in the user's words cannot become an action whatever score comes
+   with it. Vesta already applies this rule to temporal values
+   (`lib/scheduling/grounding.ts`); a router makes it general.
+2. **Vesta owns conversation and pending-action state, not the router.** An
+   independent routing decision must not inherit arbitrary stale router history;
+   Vesta supplies explicitly whatever state the router may use, and resets it
+   between independent decisions.
+3. **Unit and format normalization belongs in the deterministic layer**, and
+   the unit failure belongs in the training/evaluation corpus above — not in a
+   per-tool fix-up around the model.
+
+Still open: leak behaviour over a long run, behaviour under real memory
+pressure with a chat model loaded, kill/rebind cold-start cost, and how much of
+the fabrication is the 121M base model rather than the four-tool toy schema.
+Detail in `docs/experiments/needle-router-service-spike.md`.
+
+
+### Router model artifact, training and release contract
+
+Status: **contract and Vesta-side scaffolding exist; nothing is wired.**
+
+`docs/router-model-contract.md` is the contract. It defines the ownership
+boundary (the router proposes, Vesta decides), the repository split, the
+artifact formats, the manifest schema, the versioning scheme, the offline-first
+update policy, rollback, the evaluation metrics and the promotion rules.
+
+Already in this repository, as types, validators and tests with no caller:
+`apps/mobile/lib/router-model/` (manifest parsing, compatibility screening,
+update selection, activation/rollback state machine) and
+`docs/router-model/` (the seed for the separate router repository: eval and
+training corpora, tool schema v1, worked manifest and update-index examples).
+
+The work below is what turns that into a feature. Nothing here is started.
+
+#### Create the `vesta-router` repository — DONE
+`lodlock/vesta-router`, Apache-2.0. Owns training data, eval data, tool schemas,
+training config, fine-tune and export scripts, adapters, build metadata, `.cact`
+artifacts, eval reports, release manifests and the update index.
+`docs/router-model/` here is now a pointer plus the contract's worked examples,
+and a Vesta test asserts `docs/` holds no `.jsonl` at all. Weights never enter
+either repository's git history; the manifest, which is small and is the thing
+that must be auditable, is committed on both sides.
+
+#### Tool schema v2 — DONE
+Derived from `apps/mobile/lib/tools/tool-registry.ts`: the eleven tools the app
+dispatches today, with the argument names and types the dispatcher expects. v1
+(the spike's four toy tools) is frozen as historical material and nothing is
+trained against it.
+
+Worth knowing before quoting the spike: `set_timer` takes **`minutes`** in
+production, so the spike's headline `duration_seconds: 20` failure is *correct*
+against v2 and does not transfer. The unit risk moved to the conversions.
+`chat` is an outcome and not a tool, so `general_chat` is deliberately absent —
+otherwise every no-tool case would be scoreable two ways.
+
+#### Router model training corpus — SEEDED
+112 training cases and 64 eval cases against tool schema v2, English and Italian,
+disjoint by id and by normalized utterance. Structured state, rendered at
+training time — never pre-rendered into the example text.
+
+Still to grow, across every category the corpus already names: positives, missing
+slots, slot filling, corrections, cancellations, negations, no-tool, tool
+mentions that are not requests, ambiguous phrasing, STT errors, typos,
+adversarial near-matches, unit conversion, stale-context traps. It is a starter
+set and will not train anything useful yet.
+
+#### Training pipeline
+Fine-tune, export a `.safetensors` adapter, build and quantize the deployable
+`.cact`, and write the manifest from the build rather than by hand. No pickle
+artifacts in either direction. Training config is revisioned
+(`vesta-router/train/config/base.yaml`) and its revision is recorded in every
+manifest it produces; every hyperparameter in it is currently a placeholder and
+marked as one. **Nothing trains yet, and there is no script that pretends to.**
+
+#### Evaluation harness and CI
+Two tiers.
+
+**The fast tier is built** (`python -m vesta_router validate`, plus 174 unit
+tests, on the standard library alone): JSONL validation, id uniqueness,
+train/eval disjointness by utterance as well as id, tool schema validation,
+rendering determinism, manifest validation, the evaluator's own scoring and
+report serialization against recorded envelopes, and a check that no weights
+were committed. No GPU, no model build, no model download.
+
+**The candidate tier is not wired up**: on a candidate tag it must build the
+final `.cact` and **evaluate that artifact, not the adapter**, run the full
+regression corpus, emit an eval report and apply the promotion gates. Promotion
+to stable requires the deployable artifact to pass; the manifest enforces the
+same thing from the device side. Nothing trains yet, so there is nothing for
+that tier to build.
+
+Metrics, with the safety-sensitive three treated asymmetrically: tool selection
+accuracy, argument exact-match, false-positive action rate, missing-required-slot
+execution rate, no-tool classification accuracy, unit normalization correctness,
+malformed structured output count, stale-context misuse count, latency and peak
+memory where measurable. Thresholds live in `vesta-router/eval/thresholds.json`.
+A gate whose metric is absent from a report fails — a metric nobody measured is
+not a metric that passed.
+
+Per-release device benchmarking (latency and peak memory on hardware) is
+desirable and is **not a gate for getting training started**. The spike's ~131 MB
+is one reading from one device, so it is reported as absent rather than as a
+per-release figure.
+
+#### Baseline evaluation harness — DONE
+`python -m vesta_router eval --model <artifact>.cact`. It loads the deployable
+`.cact` through Needle's own native engine — the same C API the `:router`
+service drives over JNI — renders every case through the corpus's state
+renderer, **resets between every case**, and classifies the result into five
+outcome classes rather than a pass/fail column. Raw engine behaviour and
+post-guardrail executability are separate numbers throughout, so a fabricated
+required value is still counted when a deterministic gate catches it.
+
+State isolation is verified rather than assumed: a second pass in a fresh
+engine process, the corpus reversed, every case run twice, separates a state
+leak from engine nondeterminism.
+
+The scoring is standard-library-only and unit-tested against recorded envelopes,
+so pull-request CI validates the evaluator without downloading a model.
+`vesta-router/eval/BASELINE.md` is the guide.
+
+#### First baseline run — DONE (2026-09-23)
+`baseline-needle3-c9d915eca282` — the **stock untrained** Needle 3 `.cact`
+(35,335,380 bytes, sha-256 `c9d915ec…`) against tool schema v2, 64 eval cases,
+on a host rather than a device.
+
+The shape of it: tool selection **0.964**, no-tool classification **0.316**,
+false-positive *executable action* rate **0.526**, missing-slot execution
+**0.214**, stale-context misuse **5**, unit normalization **0.4**, malformed
+output **0**, state leaks **0**. All three safety gates fail, which is the
+expected shape for an untrained model and the reason to measure it first.
+
+The useful finding is not the spike's invented `07:00`. It is subtler and harder
+to guard: the base model fills a missing required slot with words scraped out of
+the request itself — `send_sms {"contact": "Marco", "text": "a text"}` for
+*"Send Marco a text."* — which is **grounded by construction**, so the
+deterministic screen admits it. That is an argument for training, not for a
+wider guard.
+
+**Thresholds stay provisional in this change.** They can now be derived from a
+measured distribution, but setting a gate from the run it is meant to judge is
+how a threshold ends up describing what happened instead of what is required.
+
+#### Bundled baseline router model
+Ship a known-good baseline so core routing never needs a network. **Decided: the
+APK carries the model**, at a cost of roughly its size (~34 MB). A fresh install
+is then fully functional with no network and no separate provisioning step,
+which is the cleanest expression of offline-first; later models are downloaded
+manually when the user asks.
+
+Packaging: a fetch script pulls the released `.cact` and its manifest into a
+gitignored vendor directory, the Expo config plugin copies both into the APK's
+assets, and first run extracts and verifies the artifact against the committed
+digest — the pattern `scripts/needle/fetch-needle-android.py` and
+`plugins/with-needle-router.js` already establish. Git LFS and a first-run
+download were both considered and rejected; the reasons are in the contract.
+
+The baseline can never be deleted and is the bottom of the rollback chain.
+
+#### Router model storage and versioned on-device layout
+`<files>/router/models/<version>/` with the artifact and its manifest, and
+`<files>/router/downloads/` for partial transfers. The active model is a row in
+SQLite, not a symlink, so activation is one write. **The spike's
+`/sdcard/.../files/needle/needle3.cact` is a spike path** — unversioned,
+app-external, and with nowhere for a rollback target to live — and does not
+survive into production.
+
+#### Settings → Router Model
+Show the current version, bundled vs downloaded, compatibility status, hash
+verification state, size, release notes and the previous known-good version.
+Controls: Check for update, Download update, Activate, Roll back, Delete
+downloaded candidate.
+
+**Check for update is the only control that initiates a network request**, and
+it fetches a small index — not a manifest, not weights. Nothing polls, nothing
+checks at startup, nothing downloads on its own, and there is no setting that
+makes any of those happen.
+
+Updates come from GitHub Releases on `lodlock/vesta-router` initially. Every URL
+is data read out of the index rather than a compiled-in host, and nothing in the
+app calls the GitHub API — a release asset is an ordinary HTTPS GET — so moving
+to a static bucket later changes what `index.json` contains and not the app.
+
+#### Download, verify and install path
+Ranged, resumable transfer into `downloads/`, SHA-256 verification against the
+manifest, manifest and compatibility validation, then an atomic move into
+`models/<version>/`. Fails closed: an artifact whose digest cannot be confirmed
+is quarantined, never activated and never allowed to overwrite the working
+model. Reuses the download machinery the GGUF and GenieX lanes already have
+rather than growing a third one.
+
+#### Activation and rollback
+One active model and one previous known-good, with the invariants already
+encoded in `lib/router-model/slots.ts`. A model becomes a rollback target only
+once it has loaded and initialized in `:router` **on this device** — verified
+bytes are not evidence that the engine accepts them. A failed activation falls
+back automatically, offline, and reports the failure instead of retrying; the
+failed artifact is kept with its error rather than deleted. Activation implies
+killing `:router`, because process death is the unload primitive.
+
+#### Wiring the router into message routing
+Not started, and gated on everything above. When it happens: the router runs
+after the deterministic pre-model layer and before the chat model, Vesta
+supplies explicitly whatever state the router may use, deterministic grounding
+and normalization stay authoritative over its output, and model confidence is
+never execution permission. The per-turn diagnostics work under *Routing
+metadata for deterministic / model-skipped turns* covers recording which route
+a turn took.

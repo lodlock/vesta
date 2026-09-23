@@ -17,6 +17,7 @@ import {
   listKnowledgeFiles,
   KnowledgeTooLargeError,
 } from "../lib/orchestrator/knowledge-manager";
+import { isRouterAvailable } from "../lib/native/router-spike";
 import { getConfig, setConfig } from "../lib/storage/database";
 import type { KnowledgeFile } from "../lib/storage/database";
 import { useModelStore } from "../lib/store/model-store";
@@ -658,6 +659,30 @@ export default function SettingsScreen() {
           <Text style={styles.btnPrimaryText}>Open Diagnostics</Text>
         </TouchableOpacity>
       </View>
+
+      {/* Needle router spike — developer only.
+          Hidden entirely unless this build carries the router module
+          (VESTA_ENABLE_ROUTER=1), so a normal build's Settings is unchanged.
+          See docs/experiments/needle-router-service-spike.md. */}
+      {isRouterAvailable() && (
+        <>
+          <Text style={styles.sectionTitle}>Router Spike (developer)</Text>
+          <View style={styles.card}>
+            <Text style={styles.knowledgeDesc}>
+              Feasibility test: hosting the Needle router model in a separate
+              Android process. Routes nothing — it only reports what the model
+              would have said.
+            </Text>
+            <TouchableOpacity
+              style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
+              onPress={() => router.push("/router-spike")}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.btnPrimaryText}>Open Router Spike</Text>
+            </TouchableOpacity>
+          </View>
+        </>
+      )}
 
       {/* Assistant section */}
       <Text style={styles.sectionTitle}>Digital assistant</Text>

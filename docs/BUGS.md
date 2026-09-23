@@ -179,6 +179,102 @@ A resume token exists for a **user-initiated pause**, but a transfer that fails 
 
 **Desired:** resumable recovery from failure on the GGUF path — continue from the partial file, with integrity verification still gating the promote step.
 
+## Router spike (experimental, `VESTA_ENABLE_ROUTER=1`, off by default)
+
+Found during the 2026-09-22 device validation of the Needle router-service
+spike. None of these is on any production path — the spike routes nothing — but
+all three are recorded because two were diagnostics that stated the opposite of
+the truth, and the third was a guardrail that was not one. Full detail in
+`docs/experiments/needle-router-service-spike.md` → *Device findings*.
+
+### 22. `Router alive: no` about a router that was answering IPC
+**Status:** Fixed (2026-09-22); needs a device re-read to confirm
+
+The row read `no` while the router was bound, reporting a pid over Binder,
+holding the model in memory and completing prompts. The check behind it was
+`File("/proc/<pid>").exists()`, taken by the MAIN process about ANOTHER process.
+Android 10+ mounts `/proc` with `hidepid=2`, so an app cannot stat another
+process's entry and the call returns `false` — and `exists()` cannot distinguish
+*that process is gone* from *you were not allowed to look*.
+
+The same probe was the kill verifier, so `killRouter` was reporting a
+`/proc`-confirmed death it could not have observed.
+
+**Change:** Kotlin ships liveness EVIDENCE (binder liveness, an
+`ActivityManager` lookup of this app's own processes, the `/proc` stat) and
+decides nothing; `lib/router-spike/liveness.ts` resolves **alive / dead /
+unknown** and names the deciding source on screen. A `/proc` miss is never
+death. `killRouter` waits for a confirmed *dead* rather than *not alive*, and
+reports `ERR_DEATH_UNVERIFIED` when nothing can confirm the outcome. Held by
+`lib/router-spike/__tests__/liveness.test.ts`.
+
+### 23. Bind latency of 75,926 ms measured across two unrelated events
+**Status:** Fixed (2026-09-22); needs a device re-read to confirm
+
+Reported after a crash/recovery sequence in which nothing had taken remotely 75
+seconds. The client stamped a start time when it called `bindService` and
+subtracted it in `onServiceConnected` — which also fires when **Android**
+reconnects a still-live binding after the service process dies. The figure was
+the wall-clock gap between a manual bind and a later automatic recovery.
+
+**Change:** Kotlin records connection events with monotonic timestamps and
+derives no durations; `lib/router-spike/connect.ts` pairs them. A bind latency
+can only ever be *a bind we requested* → *the connection that answered it*; an
+automatic reconnection is a separate `reconnectMs` measured from the
+disconnection it recovered from; a failed or timed-out bind discards its stamp;
+a deliberate unbind is not a death; and a connection whose cause fell off the
+bounded log is reported as unattributed. Held by
+`lib/router-spike/__tests__/connect.test.ts`, including the 75,926 ms sequence.
+
+### 24. Ungrounded required arguments were not suppressed, and inconsistently so
+**Status:** Fixed on Vesta's side (2026-09-22); the model behaviour is a
+benchmark result, not fixed
+
+With turn state reset before each prompt, `Set a timer.` produced an invented
+`duration_seconds: 600` and `Turn off the light.` an invented
+`room: "living room"` — both withheld by Needle's own gate — while
+`Wake me up.` produced an invented `time: "07:00"` **and emitted it**. All three
+came back at **confidence 1.00**.
+
+Nothing on Vesta's side suppressed anything: the screen printed
+`not in the prompt: time` beside the call and then displayed it as a call. A
+note is not a gate, and the engine's own gate is not a safety boundary.
+
+**Change:** `lib/router-spike/grounding.ts` is authoritative — a call is admitted
+only when every required argument has evidence in the user's own words, per slot
+and identically across all four tools, with a missing rule failing closed.
+`screenCall(call, input)` has nowhere to pass a confidence score, deliberately.
+It is a grounding check and not a correctness check: `duration_seconds: 20` for
+"20 minutes" stays admitted. Held by
+`lib/router-spike/__tests__/grounding.test.ts`.
+
+**Not fixed, and not to be fixed here:** Needle converted "20 minutes" to
+`duration_seconds: 20` rather than 1200 while its reasoning text said "20
+minutes". That is a model semantic failure for the training corpus
+(`docs/ROADMAP.md` → *Fine-tuned tool/router model*), not something to patch
+with a per-tool unit rule.
+
+## Build tooling
+
+### 25. A prebuild without `VESTA_ENABLE_NPU=1` leaves the NPU bridge behind
+**Status:** Confirmed (2026-09-22)
+
+`npx expo prebuild --platform android` (no `--clean`) over a tree that was
+previously prebuilt with `VESTA_ENABLE_NPU=1` removes the
+`com.qualcomm.qti:geniex-android` dependency but leaves the copied
+`VestaNpuModule.kt` in `android/app/src/main/java/com/cosmico/vesta/`. The
+Kotlin compile then fails with ~226 unresolved references against the AAR that
+is no longer on the classpath.
+
+`plugins/with-system-actions.js` is symmetrical about the gradle property and
+the dependency line, and explicitly says so, but the file copy has no
+corresponding removal branch — unlike `plugins/with-needle-router.js`, which
+removes its Kotlin, AIDL and C++ sources when the flag is off.
+
+**Workarounds:** `--clean`, or set the flag. **Desired:** remove the copied
+`native/android-npu/*.kt` from the generated tree when the flag is absent, for
+the same reason the dependency line is removed.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

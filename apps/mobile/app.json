@@ -35,6 +35,7 @@
       "expo-notifications",
       "llama.rn",
       "./plugins/with-system-actions",
+      "./plugins/with-needle-router",
       "./plugins/with-android-signing",
       "./plugins/with-permission-profile",
       "./plugins/with-build-number",

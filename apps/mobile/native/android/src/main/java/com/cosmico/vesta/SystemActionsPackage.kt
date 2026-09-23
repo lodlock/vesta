@@ -21,6 +21,8 @@ class SystemActionsPackage : ReactPackage {
             McpServerModule(reactContext),
         )
         npuModule(reactContext)?.let { modules.add(it) }
+        optionalModule(reactContext, "com.cosmico.vesta.VestaRouterModule", "VestaRouter")
+            ?.let { modules.add(it) }
         return modules
     }
 
@@ -32,21 +34,37 @@ class SystemActionsPackage : ReactPackage {
      * reference would stop a normal build from compiling. Absent means absent —
      * JS sees no module and the NPU backend reports unavailable.
      */
-    private fun npuModule(reactContext: ReactApplicationContext): NativeModule? {
+    private fun npuModule(reactContext: ReactApplicationContext): NativeModule? =
+        optionalModule(reactContext, "com.cosmico.vesta.VestaNpuModule", "VestaNpu")
+
+    /**
+     * A module that only exists in some builds, looked up by name.
+     *
+     * Looked up rather than referenced directly: these classes are copied in by
+     * a config plugin for a flagged build (VESTA_ENABLE_NPU, VESTA_ENABLE_ROUTER),
+     * and a direct reference would stop an ordinary build from compiling.
+     * Absent means absent — JS sees no module and the feature reports itself
+     * unavailable.
+     */
+    private fun optionalModule(
+        reactContext: ReactApplicationContext,
+        className: String,
+        logTag: String,
+    ): NativeModule? {
         return try {
-            Class.forName("com.cosmico.vesta.VestaNpuModule")
+            Class.forName(className)
                 .getConstructor(ReactApplicationContext::class.java)
                 .newInstance(reactContext) as? NativeModule
         } catch (e: ClassNotFoundException) {
-            // The ordinary case: a build made without VESTA_ENABLE_NPU has no
-            // such class. Not worth a line in logcat on every launch.
+            // The ordinary case: a build made without the flag has no such
+            // class. Not worth a line in logcat on every launch.
             null
         } catch (e: Throwable) {
             // This one IS worth shouting about: the class was built in and
             // still could not be constructed — a missing .so, a failed static
-            // initializer. JS will correctly report the NPU as unavailable, so
-            // nothing lies to the user, but the reason must not vanish.
-            android.util.Log.e("VestaNpu", "NPU module present but not constructible", e)
+            // initializer. JS will correctly report the feature as unavailable,
+            // so nothing lies to the user, but the reason must not vanish.
+            android.util.Log.e(logTag, "$className present but not constructible", e)
             null
         }
     }

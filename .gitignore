@@ -81,3 +81,16 @@ QAI_HUB_API_TOKEN*
 
 # Claude Code
 .claude/
+
+# Needle router-spike vendor drop (docs/experiments/needle-router-service-spike.md).
+#
+# Not a licence question this time — Cactus-Compute/needle3 is Apache-2.0 and
+# the LICENSE file is fetched alongside the binaries, so redistribution would
+# be permitted. It is the *.gguf reason: a 34 MB model and a 1.6 MB static
+# archive in git are 34 MB and 1.6 MB in every clone, forever, for a
+# feasibility spike that may not be adopted.
+#
+# scripts/needle/fetch-needle-android.py refetches all of it, and CMake fails
+# the build with that instruction rather than producing a routerless APK.
+apps/mobile/native/needle/
+*.cact

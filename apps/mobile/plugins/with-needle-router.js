@@ -1,0 +1,355 @@
+// Expo config plugin: the Needle router-service feasibility spike.
+//
+//   VESTA_ENABLE_ROUTER=1 npx expo prebuild --platform android --clean
+//
+// Off by default, and structurally so — a default build compiles no C++, links
+// no Needle archive, declares no :router service and carries none of the Kotlin.
+// This follows the pattern with-system-actions.js already uses for the Qualcomm
+// NPU lane, for the same two reasons: the vendor binaries are not in the
+// repository, and a spike must not change what an ordinary build produces.
+//
+// WHAT IT WIRES UP
+//
+//   1. Kotlin  — native/android-router/*.kt into the generated source tree,
+//                next to the existing com.cosmico.vesta classes.
+//   2. AIDL    — native/android-router/aidl/** into app/src/main/aidl/, plus
+//                `buildFeatures { aidl true }`, because AGP 8 defaults AIDL OFF
+//                and the interface would otherwise never be generated.
+//   3. C++     — needle_jni.cpp and CMakeLists.txt into app/src/main/cpp/, plus
+//                an externalNativeBuild block pointing at them.
+//   4. Manifest— <service android:name=".VestaRouterService"
+//                         android:process=":router" android:exported="false"/>
+//                The android:process attribute is the entire point of the spike:
+//                it is what puts Needle in a different Linux process from Vesta.
+//
+// EVERY STEP RUNS IN BOTH DIRECTIONS. android/ is generated but not always
+// regenerated from scratch, so a prebuild WITHOUT the flag over a tree that
+// once had it must take all of this back out. Leaving a stale .kt behind would
+// not merely be untidy — it would reference AIDL classes that are no longer
+// generated, and a default build would stop compiling.
+//
+// The vendor drop (libneedle.a, needle.h) is NOT copied here. CMake reads it
+// from native/needle/android-arm64/ in place and fails with instructions if it
+// is absent. See scripts/needle/fetch-needle-android.py.
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+
+const {
+  withAndroidManifest,
+  withAppBuildGradle,
+  withDangerousMod,
+} = require("expo/config-plugins");
+const fs = require("fs");
+const path = require("path");
+
+/** Fences the Gradle block so it can be replaced or removed, never duplicated. */
+const BLOCK_START = "// >>> vesta needle router (plugins/with-needle-router.js) >>>";
+const BLOCK_END = "// <<< vesta needle router <<<";
+
+/** The Kotlin this plugin owns. Named explicitly so removal is exact. */
+const KOTLIN_FILES = [
+  "NeedleNative.kt",
+  "RouterProcessStats.kt",
+  "VestaRouterService.kt",
+  "VestaRouterModule.kt",
+];
+
+const AIDL_PACKAGE_DIR = path.join("com", "cosmico", "vesta");
+const AIDL_FILES = ["IVestaRouter.aidl", "IVestaRouterCallback.aidl"];
+
+/**
+ * C++ sources, as paths RELATIVE TO the cpp root, because the layout matters.
+ *
+ * needle_jni.cpp MUST land in a subdirectory. ReactNative-application.cmake
+ * globs `*.cpp` in the app's cpp directory and treats whatever it finds as a
+ * custom OnLoad.cpp, compiling it into libappmodules.so in place of React
+ * Native's own New Architecture entry point. A flat needle_jni.cpp would
+ * therefore be mistaken for that entry point. The source tree mirrors this
+ * layout exactly so the mapping is visible rather than encoded here.
+ */
+const CPP_FILES = ["CMakeLists.txt", path.join("needle", "needle_jni.cpp")];
+
+const SERVICE_NAME = ".VestaRouterService";
+const ROUTER_PROCESS = ":router";
+
+function routerEnabled() {
+  const flag = process.env.VESTA_ENABLE_ROUTER;
+  return flag === "1" || flag === "true";
+}
+
+/**
+ * The appended Gradle block.
+ *
+ * A SECOND `android { }` block rather than a regex into the generated
+ * defaultConfig. Gradle's Groovy DSL is additive — re-opening `android { }`
+ * later in the same file merges — and that matters here for a reason the NPU
+ * plugin learned the hard way with minSdkVersion: an injected line inside a
+ * block that the template also writes to is a race between two assignments,
+ * and the last one wins silently. Appending cannot collide with anything
+ * prebuild generates.
+ *
+ * THE CMAKE PATH IS REACT NATIVE'S SLOT, AND WE ARE BORROWING IT.
+ *
+ * An app module has exactly one `externalNativeBuild.cmake.path`. React
+ * Native's Gradle plugin claims it in AGP's finalizeDsl, but only if nobody
+ * else has:
+ *
+ *     if (ext.externalNativeBuild.cmake.path == null) { ...default-app-setup... }
+ *
+ * Setting it here means React Native does NOT install its own, so
+ * libappmodules.so — OnLoad.cpp, generated autolinking, app codegen, the New
+ * Architecture TurboModule provider — is never built. DefaultSoLoader catches
+ * the resulting UnsatisfiedLinkError and ignores it, so the app launches and
+ * then dies on the first TurboModuleRegistry.getEnforcing("PlatformConstants").
+ * That happened on a device: splash, then SIGABRT in the MAIN process, before
+ * the router was reached.
+ *
+ * The obligation that comes with taking the slot is discharged in
+ * native/android-router/cpp/CMakeLists.txt, which is `project(appmodules)` and
+ * includes ReactNative-application.cmake before adding anything of ours.
+ *
+ * WHAT IS DELIBERATELY *NOT* SET HERE
+ *
+ *   cppFlags '-std=c++17'        — defaultConfig cppFlags apply to EVERY target,
+ *                                  including React Native's, which compile with
+ *                                  -std=c++20. The standard is set per-target in
+ *                                  our CMakeLists instead.
+ *   -DANDROID_STL=c++_shared     — React Native adds exactly this itself when no
+ *                                  ANDROID_STL argument is present. Pre-empting
+ *                                  it is a deviation with no benefit.
+ *   version '3.22.1'             — a stock React Native app does not pin one, and
+ *                                  this build is now a stock React Native app
+ *                                  build with one extra library in it.
+ *
+ * Only NEEDLE_VENDOR_DIR is added, and it is additive: AGP's `arguments(...)`
+ * appends, and React Native's own arguments are added later, each guarded by
+ * its own "is it already there" check.
+ *
+ * @param {string} vendorDir absolute path to native/needle/android-arm64
+ * @returns {string}
+ */
+function gradleBlock(vendorDir) {
+  // Forward slashes: this lands inside a Groovy single-quoted string, where a
+  // Windows backslash would be an escape sequence.
+  const vendor = vendorDir.replace(/\\/g, "/");
+  return [
+    BLOCK_START,
+    "// Generated by apps/mobile/plugins/with-needle-router.js — do not edit here.",
+    "// Present only in a VESTA_ENABLE_ROUTER=1 build.",
+    "//",
+    "// src/main/cpp/CMakeLists.txt is `project(appmodules)` and includes React",
+    "// Native's ReactNative-application.cmake. Pointing this at anything that",
+    "// does not do both stops libappmodules.so being built, and the app dies at",
+    "// runtime on a missing PlatformConstants TurboModule.",
+    "android {",
+    "    buildFeatures {",
+    "        // AGP 8 defaults this to false; IVestaRouter would never be generated.",
+    "        aidl true",
+    "    }",
+    "    defaultConfig {",
+    "        externalNativeBuild {",
+    "            cmake {",
+    "                arguments '-DNEEDLE_VENDOR_DIR=" + vendor + "'",
+    "            }",
+    "        }",
+    "    }",
+    "    externalNativeBuild {",
+    "        cmake {",
+    "            path file('src/main/cpp/CMakeLists.txt')",
+    "        }",
+    "    }",
+    "}",
+    BLOCK_END,
+    "",
+  ].join("\n");
+}
+
+/**
+ * Puts the block in exactly once, or takes it out.
+ *
+ * Same shape as with-build-number.js's injector, including the half-a-block
+ * check: a start marker with no end is a file someone edited by hand, and
+ * guessing where the block ended would be guessing at generated Groovy.
+ *
+ * @param {string} contents build.gradle
+ * @param {string|null} block the block to install, or null to remove
+ * @returns {string}
+ */
+function injectGradleBlock(contents, block) {
+  const start = contents.indexOf(BLOCK_START);
+  if (start !== -1) {
+    const end = contents.indexOf(BLOCK_END, start);
+    if (end === -1) {
+      throw new Error(
+        "android/app/build.gradle contains the start of the Vesta needle-router block but not its end. " +
+          "Re-run `npx expo prebuild --platform android --clean`.",
+      );
+    }
+    const after = contents.slice(end + BLOCK_END.length).replace(/^\r?\n/, "");
+    const before = contents.slice(0, start);
+    if (block === null) {
+      return before.replace(/\n+$/, "\n") + after;
+    }
+    return before + block + after;
+  }
+  if (block === null) return contents;
+  const separator = contents.endsWith("\n") ? "\n" : "\n\n";
+  return contents + separator + block;
+}
+
+function copyInto(srcFile, destFile) {
+  fs.mkdirSync(path.dirname(destFile), { recursive: true });
+  fs.copyFileSync(srcFile, destFile);
+}
+
+function removeIfPresent(target) {
+  if (fs.existsSync(target)) fs.rmSync(target, { force: true, recursive: true });
+}
+
+/** Copies (or removes) the Kotlin, AIDL and C++ sources. */
+function withRouterSources(config) {
+  return withDangerousMod(config, [
+    "android",
+    (cfg) => {
+      const enabled = routerEnabled();
+      const srcDir = path.join(cfg.modRequest.projectRoot, "native/android-router");
+      const androidRoot = cfg.modRequest.platformProjectRoot;
+
+      const kotlinDest = path.join(androidRoot, "app/src/main/java/com/cosmico/vesta");
+      const aidlDest = path.join(androidRoot, "app/src/main/aidl", AIDL_PACKAGE_DIR);
+      const cppDest = path.join(androidRoot, "app/src/main/cpp");
+
+      if (!enabled) {
+        // Symmetric removal. A stale VestaRouterService.kt references the AIDL
+        // stubs that are no longer generated, so leaving it behind does not
+        // merely clutter the tree — it breaks a build that never asked for any
+        // of this.
+        for (const file of KOTLIN_FILES) removeIfPresent(path.join(kotlinDest, file));
+        for (const file of AIDL_FILES) removeIfPresent(path.join(aidlDest, file));
+        for (const file of CPP_FILES) removeIfPresent(path.join(cppDest, file));
+        // The subdirectory too, or an empty needle/ survives every later build.
+        removeIfPresent(path.join(cppDest, "needle"));
+        return cfg;
+      }
+
+      if (!fs.existsSync(srcDir)) {
+        console.warn(
+          "[with-needle-router] VESTA_ENABLE_ROUTER set but native/android-router is missing",
+        );
+        return cfg;
+      }
+
+      for (const file of KOTLIN_FILES) {
+        copyInto(path.join(srcDir, file), path.join(kotlinDest, file));
+      }
+      for (const file of AIDL_FILES) {
+        copyInto(path.join(srcDir, "aidl", AIDL_PACKAGE_DIR, file), path.join(aidlDest, file));
+      }
+      // Source mirrors destination (native/android-router/cpp/** →
+      // app/src/main/cpp/**), so needle/needle_jni.cpp stays in its
+      // subdirectory and RN's *.cpp OnLoad glob does not pick it up.
+      for (const file of CPP_FILES) {
+        copyInto(path.join(srcDir, "cpp", file), path.join(cppDest, file));
+      }
+
+      const vendorDir = path.join(cfg.modRequest.projectRoot, "native/needle/android-arm64");
+      if (!fs.existsSync(path.join(vendorDir, "libneedle.a"))) {
+        // A warning, not a throw: prebuild should still finish so the developer
+        // can read this and fix it. CMake fails the actual build with the same
+        // instruction, so nothing can silently produce a routerless APK that
+        // claims otherwise.
+        console.warn(
+          "[with-needle-router] libneedle.a not found under native/needle/android-arm64 — " +
+            "run `python scripts/needle/fetch-needle-android.py` before building",
+        );
+      }
+
+      console.log("[with-needle-router] router spike enabled: :router service + Needle JNI");
+      return cfg;
+    },
+  ]);
+}
+
+/** Adds or removes the externalNativeBuild / AIDL Gradle block. */
+function withRouterGradle(config) {
+  return withAppBuildGradle(config, (cfg) => {
+    if (cfg.modResults.language !== "groovy") {
+      throw new Error(
+        `with-needle-router expects a Groovy app/build.gradle, got ${cfg.modResults.language}.`,
+      );
+    }
+    const vendorDir = path.join(
+      (cfg._internal && cfg._internal.projectRoot) || path.resolve(__dirname, ".."),
+      "native/needle/android-arm64",
+    );
+    cfg.modResults.contents = injectGradleBlock(
+      cfg.modResults.contents,
+      routerEnabled() ? gradleBlock(vendorDir) : null,
+    );
+    return cfg;
+  });
+}
+
+/**
+ * Declares (or withdraws) the :router service.
+ *
+ * REWRITTEN rather than skipped-if-present, for the reason with-system-actions
+ * records for VestaVoiceActivity: android/ is generated but not always
+ * regenerated from scratch, and a skip-if-present check would preserve whatever
+ * shape an older prebuild left behind — including, here, a service entry that
+ * had lost its android:process attribute and would therefore quietly run
+ * Needle inside Vesta's main process. That failure would look like success
+ * until the memory numbers were read.
+ */
+function withRouterService(config) {
+  return withAndroidManifest(config, (cfg) => {
+    const application = cfg.modResults.manifest.application[0];
+    if (!application.service) application.service = [];
+
+    const index = application.service.findIndex(
+      (s) => s.$?.["android:name"] === SERVICE_NAME,
+    );
+
+    if (!routerEnabled()) {
+      if (index >= 0) application.service.splice(index, 1);
+      return cfg;
+    }
+
+    const entry = {
+      $: {
+        "android:name": SERVICE_NAME,
+        // The one attribute this whole spike exists to exercise.
+        "android:process": ROUTER_PROCESS,
+        // Not isolatedProcess: an isolated process has no access to the app's
+        // own files, and the router must read a .cact out of app storage. A
+        // separate Linux process is the requirement; a sandboxed one is not.
+        "android:exported": "false",
+      },
+    };
+
+    if (index >= 0) application.service[index] = entry;
+    else application.service.push(entry);
+
+    return cfg;
+  });
+}
+
+function withNeedleRouter(config) {
+  config = withRouterSources(config);
+  config = withRouterGradle(config);
+  config = withRouterService(config);
+  return config;
+}
+
+module.exports = withNeedleRouter;
+// Exported for the unit tests.
+module.exports.injectGradleBlock = injectGradleBlock;
+module.exports.gradleBlock = gradleBlock;
+module.exports.routerEnabled = routerEnabled;
+module.exports.BLOCK_START = BLOCK_START;
+module.exports.BLOCK_END = BLOCK_END;
+module.exports.KOTLIN_FILES = KOTLIN_FILES;
+module.exports.AIDL_FILES = AIDL_FILES;
+module.exports.CPP_FILES = CPP_FILES;
+module.exports.SERVICE_NAME = SERVICE_NAME;
+module.exports.ROUTER_PROCESS = ROUTER_PROCESS;

@@ -1,0 +1,65 @@
+{
+  "_comment": "ILLUSTRATIVE EXAMPLE of the small document 'Check for update' fetches — and the ONLY thing it fetches, until the user taps Download. It is deliberately tiny: enough to filter and to show the user a version, a size and some notes, with no manifest and no weights. The compatibility fields are copies of the manifest's, and they are a hint: whatever is downloaded is re-validated against its own manifest, which wins any disagreement. Parsed by apps/mobile/lib/router-model/__tests__/update-policy.test.ts.",
+
+  "indexVersion": 1,
+  "generatedAt": "2026-10-05T00:00:00Z",
+
+  "releases": [
+    {
+      "modelVersion": "1.1.0",
+      "status": "stable",
+      "manifestUrl": "https://example.invalid/vesta-router/releases/1.1.0/manifest.json",
+      "artifactUrl": "https://example.invalid/vesta-router/releases/1.1.0/vesta-router-1.1.0.cact",
+      "sha256": "1a2b3c4d5e6f708090a0b0c0d0e0f0011a2b3c4d5e6f708090a0b0c0d0e0f001",
+      "sizeBytes": 35341204,
+      "publishedAt": "2026-10-05T08:30:00Z",
+      "minVestaVersion": "0.2.0",
+      "maxVestaVersion": null,
+      "requiredRouterProtocolVersion": 1,
+      "toolSchemaVersion": 2,
+      "releaseNotes": "Italian slot-filling coverage; stale-context misuse down to zero on the regression corpus."
+    },
+    {
+      "modelVersion": "1.2.0-rc.1",
+      "status": "candidate",
+      "manifestUrl": "https://example.invalid/vesta-router/releases/1.2.0-rc.1/manifest.json",
+      "artifactUrl": "https://example.invalid/vesta-router/releases/1.2.0-rc.1/vesta-router-1.2.0-rc.1.cact",
+      "sha256": "2b3c4d5e6f708090a0b0c0d0e0f001122b3c4d5e6f708090a0b0c0d0e0f00112",
+      "sizeBytes": 35350000,
+      "publishedAt": "2026-10-11T12:00:00Z",
+      "minVestaVersion": "0.2.0",
+      "maxVestaVersion": null,
+      "requiredRouterProtocolVersion": 1,
+      "toolSchemaVersion": 2,
+      "releaseNotes": "Candidate. Not offered by the normal update flow."
+    },
+    {
+      "modelVersion": "2.0.0",
+      "status": "stable",
+      "manifestUrl": "https://example.invalid/vesta-router/releases/2.0.0/manifest.json",
+      "artifactUrl": "https://example.invalid/vesta-router/releases/2.0.0/vesta-router-2.0.0.cact",
+      "sha256": "3c4d5e6f708090a0b0c0d0e0f00112233c4d5e6f708090a0b0c0d0e0f0011223",
+      "sizeBytes": 36120000,
+      "publishedAt": "2026-11-02T09:00:00Z",
+      "minVestaVersion": "0.4.0",
+      "maxVestaVersion": null,
+      "requiredRouterProtocolVersion": 2,
+      "toolSchemaVersion": 3,
+      "releaseNotes": "Tool schema v3 — a tool surface this app does not dispatch. Needs a newer Vesta; an older one refuses it rather than downloading 36 MB it cannot use."
+    },
+    {
+      "modelVersion": "1.0.0",
+      "status": "superseded",
+      "manifestUrl": "https://example.invalid/vesta-router/releases/1.0.0/manifest.json",
+      "artifactUrl": "https://example.invalid/vesta-router/releases/1.0.0/vesta-router-1.0.0.cact",
+      "sha256": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "sizeBytes": 35335380,
+      "publishedAt": "2026-10-01T10:30:00Z",
+      "minVestaVersion": "0.2.0",
+      "maxVestaVersion": null,
+      "requiredRouterProtocolVersion": 1,
+      "toolSchemaVersion": 2,
+      "releaseNotes": "Superseded by 1.1.0. Listed so a device still running it can identify what it has."
+    }
+  ]
+}

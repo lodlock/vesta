@@ -1,0 +1,558 @@
+package com.cosmico.vesta
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Process
+import android.os.SystemClock
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * The Vesta main process's client for the :router process.
+ *
+ * This module runs in the MAIN process and never touches Needle. It holds the
+ * binding, the death watch and the per-call timeouts; everything about the
+ * model itself lives on the far side of the Binder boundary in
+ * VestaRouterService.
+ *
+ * It also deliberately touches nothing in Vesta's existing model lifecycle. It
+ * does not read model-registry state, does not ask llm-engine what is loaded
+ * and does not hold a reference to anything that does. The spike's claim that
+ * the router cannot disturb the chat model rests on there being no code path
+ * between them, which is a property of this file being boring.
+ *
+ * Present only in a VESTA_ENABLE_ROUTER=1 build — SystemActionsPackage looks it
+ * up reflectively, exactly as it does the Qualcomm NPU module.
+ */
+class VestaRouterModule(reactContext: ReactApplicationContext) :
+    ReactContextBaseJavaModule(reactContext) {
+
+    private companion object {
+        const val TAG = "VestaRouterClient"
+
+        const val ERR_SERVICE_UNAVAILABLE = "ERR_SERVICE_UNAVAILABLE"
+        const val ERR_SERVICE_DIED = "ERR_SERVICE_DIED"
+        const val ERR_TIMEOUT = "ERR_TIMEOUT"
+        const val ERR_BIND_FAILED = "ERR_BIND_FAILED"
+        const val ERR_REMOTE = "ERR_REMOTE"
+
+        /**
+         * The router was killed and nothing could confirm the process is gone.
+         *
+         * A third outcome on purpose. The previous code asked /proc, which an
+         * app cannot read about another process on Android 10+, and reported
+         * the resulting `false` as a confirmed death.
+         */
+        const val ERR_DEATH_UNVERIFIED = "ERR_DEATH_UNVERIFIED"
+
+        /** Long enough for a 34 MB read plus needle_load on a cold page cache. */
+        const val DEFAULT_LOAD_TIMEOUT_MS = 120_000L
+        const val DEFAULT_CALL_TIMEOUT_MS = 30_000L
+        const val BIND_TIMEOUT_MS = 10_000L
+
+        /**
+         * The model's fixed location. External-files storage, so the developer
+         * can adb push it without root and without a 34 MB blob in the APK:
+         *
+         *   adb push needle3.cact \
+         *     /sdcard/Android/data/com.cosmico.vesta/files/needle/needle3.cact
+         *
+         * Nothing downloads it at runtime — an offline-first app does not fetch
+         * a model the user did not ask for.
+         */
+        const val MODEL_SUBPATH = "needle/needle3.cact"
+
+        /**
+         * How many connection events are kept.
+         *
+         * Enough for a long manual session of bind/kill/crash cycles. When it
+         * overflows the oldest go, and the log says so, because a connection
+         * whose cause fell off the front must be reported as unattributed
+         * rather than attributed to the nearest surviving stamp.
+         */
+        const val CONNECT_LOG_CAPACITY = 64
+    }
+
+    override fun getName(): String = "VestaRouterModule"
+
+    private val mainPid = Process.myPid()
+    private val handler = Handler(Looper.getMainLooper())
+
+    /** For the few genuinely blocking bits (waiting for a killed pid to be confirmed gone). */
+    private val blocking = Executors.newSingleThreadExecutor { r -> Thread(r, "router-client") }
+
+    @Volatile private var service: IVestaRouter? = null
+    @Volatile private var routerPid: Int = -1
+    @Volatile private var binding = false
+    @Volatile private var lastDeathReason: String? = null
+
+    private val pending = ConcurrentHashMap<Long, PendingCall>()
+    private val callIds = AtomicLong(0)
+
+    private var bindPromise: Promise? = null
+
+    /**
+     * Every connection-lifecycle event, with a monotonic timestamp. NO DURATION
+     * IS COMPUTED HERE.
+     *
+     * The previous version stamped a start time in bind() and subtracted it in
+     * onServiceConnected. That is wrong whenever the two are not a pair, and
+     * they are not a pair on the path that matters: when the router process
+     * dies while bound, ANDROID reconnects the still-live binding and
+     * onServiceConnected fires with no bind of ours behind it. On device that
+     * produced a reported "bind latency" of 75,926 ms — the wall-clock gap
+     * between a manual bind and a later crash recovery, during which nothing
+     * had taken any time at all.
+     *
+     * So this process records only what it witnessed and when. Pairing events
+     * into a bind latency (or an auto-reconnect recovery time, which is a
+     * DIFFERENT number) happens in lib/router-spike/connect.ts, where it can be
+     * tested without a device.
+     *
+     * elapsedRealtime rather than nanoTime: it is monotonic AND counts deep
+     * sleep, which a recovery interval spanning a screen-off must include.
+     */
+    private val connectLog = ArrayDeque<Pair<String, Long>>()
+    @Volatile private var connectLogTruncated = false
+
+    // ---- binding ---------------------------------------------------------------
+
+    /** Appends one lifecycle event. Bounded, and it says so when it drops one. */
+    @Synchronized
+    private fun note(kind: String) {
+        connectLog.addLast(kind to SystemClock.elapsedRealtime())
+        while (connectLog.size > CONNECT_LOG_CAPACITY) {
+            connectLog.removeFirst()
+            // A truncated log can no longer show why its first connection
+            // happened, and guessing would reintroduce exactly the invented
+            // number this rewrite removed.
+            connectLogTruncated = true
+        }
+    }
+
+    @Synchronized
+    private fun connectLogJson(): JSONArray = JSONArray().apply {
+        for ((kind, at) in connectLog) {
+            put(JSONObject().apply {
+                put("kind", kind)
+                put("at", at)
+            })
+        }
+    }
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            val remote = IVestaRouter.Stub.asInterface(binder)
+            service = remote
+            binding = false
+            lastDeathReason = null
+            note("connected")
+
+            routerPid = try {
+                remote.pid()
+            } catch (e: Throwable) {
+                -1
+            }
+
+            // The death watch is the whole point of using Binder. Without it a
+            // killed :router would surface as calls that simply never came
+            // back, and the crash-isolation test would be unreadable.
+            try {
+                binder?.linkToDeath(deathRecipient, 0)
+            } catch (e: Throwable) {
+                android.util.Log.w(TAG, "linkToDeath failed", e)
+            }
+
+            android.util.Log.i(TAG, "bound to :router pid=$routerPid")
+
+            bindPromise?.let { promise ->
+                bindPromise = null
+                promise.resolve(connectionInfo())
+            }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            // The process died while bound. Android will normally rebind on its
+            // own (the binding is still live), and onServiceConnected fires
+            // again with a NEW pid — which is exactly the observation the crash
+            // test wants, so nothing here tries to prevent it.
+            onRouterGone("service disconnected (process died while bound)")
+        }
+    }
+
+    private val deathRecipient = IBinder.DeathRecipient {
+        onRouterGone("binder died")
+    }
+
+    private fun onRouterGone(reason: String) {
+        android.util.Log.w(TAG, "router gone: $reason")
+        // A single death can arrive twice — the death recipient and
+        // onServiceDisconnected both fire. One event per death, so the recovery
+        // interval is measured from when the process actually went.
+        val firstNotice = service != null
+        service = null
+        lastDeathReason = reason
+        if (firstNotice) note("disconnected")
+
+        // Every in-flight call is now unanswerable. Failing them explicitly is
+        // the difference between a reported crash and a hung debug screen.
+        val stranded = pending.values.toList()
+        pending.clear()
+        stranded.forEach { it.fail(ERR_SERVICE_DIED, reason) }
+
+        bindPromise?.let { promise ->
+            bindPromise = null
+            promise.reject(ERR_SERVICE_DIED, reason)
+        }
+    }
+
+    @ReactMethod
+    fun bind(promise: Promise) {
+        if (service != null) {
+            // Already bound: nothing was bound here, so nothing is timed here.
+            promise.resolve(connectionInfo(alreadyBound = true))
+            return
+        }
+        if (binding) {
+            promise.reject(ERR_BIND_FAILED, "a bind is already in progress")
+            return
+        }
+
+        bindPromise = promise
+        binding = true
+        note("bind_requested")
+
+        val context: Context = reactApplicationContext
+        val intent = Intent(context, VestaRouterService::class.java)
+
+        // BIND_AUTO_CREATE starts the process if it is not running. No
+        // foreground service and no notification: the router is only alive
+        // while the debug screen holds it, which keeps the spike from quietly
+        // changing Vesta's background behaviour.
+        val started = try {
+            context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        } catch (e: Throwable) {
+            false
+        }
+
+        if (!started) {
+            binding = false
+            bindPromise = null
+            note("bind_failed")
+            promise.reject(ERR_BIND_FAILED, "bindService returned false")
+            return
+        }
+
+        handler.postDelayed({
+            if (binding && bindPromise === promise) {
+                binding = false
+                bindPromise = null
+                // The request is over and was never answered. Recording that is
+                // what stops a later, unrelated connection from being measured
+                // against this stamp.
+                note("bind_failed")
+                promise.reject(ERR_TIMEOUT, "router did not connect within ${BIND_TIMEOUT_MS}ms")
+            }
+        }, BIND_TIMEOUT_MS)
+    }
+
+    @ReactMethod
+    fun unbind(promise: Promise) {
+        doUnbind()
+        promise.resolve(connectionInfo())
+    }
+
+    private fun doUnbind() {
+        try {
+            reactApplicationContext.unbindService(connection)
+        } catch (e: Throwable) {
+            // Not bound, or already torn down. Both are fine here.
+            android.util.Log.d(TAG, "unbindService: ${e.message}")
+        }
+        service = null
+        binding = false
+        // A deliberate unbind is not a death, so no later connection may be
+        // reported as a recovery from it.
+        note("unbound")
+    }
+
+    // ---- operations ------------------------------------------------------------
+
+    @ReactMethod
+    fun status(promise: Promise) {
+        val remote = service
+        val out = JSONObject()
+        out.put("mainPid", mainPid)
+        out.put("bound", remote != null)
+        out.put("connectLog", connectLogJson())
+        out.put("connectLogTruncated", connectLogTruncated)
+        out.put("lastDeathReason", lastDeathReason ?: JSONObject.NULL)
+        out.put("mainMemory", JSONObject(RouterProcessStats.snapshot()))
+        out.put("defaultModelPath", defaultModelFile()?.absolutePath ?: JSONObject.NULL)
+        out.put("modelPresent", defaultModelFile()?.exists() ?: false)
+        out.put("modelSizeBytes", defaultModelFile()?.takeIf { it.exists() }?.length() ?: JSONObject.NULL)
+        out.put("routerPid", if (routerPid > 0) routerPid else JSONObject.NULL)
+        out.put("processSeparated", routerPid > 0 && routerPid != mainPid)
+
+        // EVIDENCE, not a verdict. resolveLiveness() in TypeScript decides, and
+        // it has a third answer: a /proc miss is unreadable, not dead. The row
+        // this feeds used to say "Router alive: no" about a process that was
+        // answering IPC at the time.
+        val evidence = JSONObject(
+            RouterProcessStats.livenessEvidence(reactApplicationContext, routerPid, remote?.asBinder())
+        )
+        evidence.put("observedDeath", lastDeathReason ?: JSONObject.NULL)
+        out.put("routerLivenessEvidence", evidence)
+
+        if (remote == null) {
+            out.put("router", JSONObject.NULL)
+            promise.resolve(out.toString())
+            return
+        }
+
+        try {
+            out.put("router", JSONObject(remote.status()))
+        } catch (e: Throwable) {
+            out.put("router", JSONObject.NULL)
+            out.put("routerStatusError", e.message ?: e.javaClass.simpleName)
+        }
+        promise.resolve(out.toString())
+    }
+
+    @ReactMethod
+    fun loadModel(modelPath: String?, promise: Promise) {
+        val remote = service ?: return promise.reject(ERR_SERVICE_UNAVAILABLE, "router is not bound")
+        val path = modelPath?.takeIf { it.isNotBlank() } ?: defaultModelFile()?.absolutePath
+        if (path == null) {
+            promise.reject(ERR_SERVICE_UNAVAILABLE, "no external files directory for the model")
+            return
+        }
+        call(promise, DEFAULT_LOAD_TIMEOUT_MS) { cb -> remote.loadModel(path, cb) }
+    }
+
+    @ReactMethod
+    fun initRouter(systemPrompt: String?, toolsJson: String?, toolIndexPath: String?, promise: Promise) {
+        val remote = service ?: return promise.reject(ERR_SERVICE_UNAVAILABLE, "router is not bound")
+        call(promise, DEFAULT_CALL_TIMEOUT_MS) { cb ->
+            remote.initRouter(systemPrompt.orEmpty(), toolsJson.orEmpty(), toolIndexPath, cb)
+        }
+    }
+
+    @ReactMethod
+    fun complete(input: String?, maxNewTokens: Int, bufferCapacity: Int, promise: Promise) {
+        val remote = service ?: return promise.reject(ERR_SERVICE_UNAVAILABLE, "router is not bound")
+        call(promise, DEFAULT_CALL_TIMEOUT_MS) { cb ->
+            remote.complete(input.orEmpty(), maxNewTokens, bufferCapacity, cb)
+        }
+    }
+
+    @ReactMethod
+    fun reset(promise: Promise) {
+        val remote = service ?: return promise.reject(ERR_SERVICE_UNAVAILABLE, "router is not bound")
+        call(promise, DEFAULT_CALL_TIMEOUT_MS) { cb -> remote.reset(cb) }
+    }
+
+    // ---- process control --------------------------------------------------------
+
+    /**
+     * The controlled unload: unbind, then kill the process from the main one.
+     *
+     * Same UID, so Process.killProcess works without the router cooperating —
+     * which is the point. A kill that needed the router to still be healthy
+     * would not be an unload primitive, it would be a request.
+     *
+     * Order matters. Unbinding FIRST removes the last client, so Android has no
+     * reason to bring the service back; killing while still bound is the other
+     * test, and it lives in simulateCrash().
+     */
+    @ReactMethod
+    fun killRouter(promise: Promise) {
+        val pid = routerPid
+        if (pid <= 0) {
+            promise.reject(ERR_SERVICE_UNAVAILABLE, "no known router pid")
+            return
+        }
+
+        val context = reactApplicationContext
+        val before = RouterProcessStats.livenessVerdict(context, pid, service?.asBinder())
+        doUnbind()
+        Process.killProcess(pid)
+
+        blocking.execute {
+            // Polled rather than assumed, because "we called kill" and "the
+            // process is gone" are different claims and the spike is
+            // specifically about the second one.
+            //
+            // The loop waits for a confirmed "dead", NOT for "not alive".
+            // /proc is unreadable across processes on Android 10+, so "not
+            // alive" is reachable while the router is still running and a loop
+            // written that way would exit immediately and report a death it
+            // never saw. The binder is gone by now, so the confirmation comes
+            // from ActivityManager's list of this app's own processes.
+            val deadline = System.currentTimeMillis() + 2_000
+            var verdict = RouterProcessStats.livenessVerdict(context, pid, null)
+            while (verdict != "dead" && System.currentTimeMillis() < deadline) {
+                Thread.sleep(25)
+                verdict = RouterProcessStats.livenessVerdict(context, pid, null)
+            }
+
+            val out = JSONObject().apply {
+                put(
+                    "code",
+                    when (verdict) {
+                        "dead" -> "OK"
+                        "alive" -> ERR_SERVICE_UNAVAILABLE
+                        // Killed, and nothing available could confirm it. Not a
+                        // failure and not a success: a kill whose outcome was
+                        // not observed must not be reported as one that was.
+                        else -> ERR_DEATH_UNVERIFIED
+                    },
+                )
+                put("killedPid", pid)
+                put("livenessBefore", before)
+                put("livenessAfter", verdict)
+                put("mainPid", mainPid)
+                put("mainAlive", true)
+                put("mainMemory", JSONObject(RouterProcessStats.snapshot()))
+            }
+            routerPid = -1
+            lastDeathReason = "killed by main process"
+            promise.resolve(out.toString())
+        }
+    }
+
+    /**
+     * The uncontrolled death: the router kills itself while we are still bound.
+     *
+     * Models an OOM kill. Android's own behaviour then applies — it may restart
+     * the service to honour the live binding — and observing that is the point,
+     * so nothing here tries to suppress it.
+     */
+    @ReactMethod
+    fun simulateCrash(delayMs: Int, promise: Promise) {
+        val remote = service ?: return promise.reject(ERR_SERVICE_UNAVAILABLE, "router is not bound")
+        val pid = routerPid
+        try {
+            remote.simulateCrash(delayMs)
+            promise.resolve(
+                JSONObject().apply {
+                    put("code", "OK")
+                    put("targetPid", pid)
+                    put("delayMs", delayMs)
+                    put("note", "binding left in place; Android may restart the service")
+                }.toString()
+            )
+        } catch (e: Throwable) {
+            promise.reject(ERR_REMOTE, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    // ---- call plumbing -----------------------------------------------------------
+
+    private fun defaultModelFile(): File? {
+        val dir = reactApplicationContext.getExternalFilesDir(null) ?: return null
+        return File(dir, MODEL_SUBPATH)
+    }
+
+    /**
+     * The reply to bind()/unbind().
+     *
+     * Carries NO latency. The previous version put a `bindMs` here, computed
+     * from a start stamp that an automatic reconnection had no right to; the
+     * timings now come from the connection log via status(), where the pairing
+     * is explicit. `alreadyBound` exists so an early return is distinguishable
+     * from a bind that actually happened.
+     */
+    private fun connectionInfo(alreadyBound: Boolean = false): String = JSONObject().apply {
+        put("code", "OK")
+        put("bound", service != null)
+        put("alreadyBound", alreadyBound)
+        put("mainPid", mainPid)
+        put("routerPid", if (routerPid > 0) routerPid else JSONObject.NULL)
+        put("processSeparated", routerPid > 0 && routerPid != mainPid)
+    }.toString()
+
+    /**
+     * Issues one oneway call and arms a timeout for it.
+     *
+     * A timeout does NOT cancel the native work — Needle has no cancellation
+     * entry point, so the completion keeps running in :router and its callback
+     * will simply find no pending entry. The envelope says so, because a
+     * timeout that implied cancellation would be the wrong thing to believe
+     * when deciding whether to kill the process.
+     */
+    private fun call(promise: Promise, timeoutMs: Long, dispatch: (IVestaRouterCallback) -> Unit) {
+        val id = callIds.incrementAndGet()
+        val startedAt = System.nanoTime()
+        val entry = PendingCall(promise, startedAt)
+        pending[id] = entry
+
+        val timeout = Runnable {
+            if (pending.remove(id) != null) {
+                entry.fail(
+                    ERR_TIMEOUT,
+                    "no result within ${timeoutMs}ms; the native call may still be running in :router",
+                )
+            }
+        }
+        handler.postDelayed(timeout, timeoutMs)
+
+        val callback = object : IVestaRouterCallback.Stub() {
+            override fun onResult(resultJson: String?) {
+                handler.removeCallbacks(timeout)
+                if (pending.remove(id) == null) return  // already timed out or died
+                entry.succeed(resultJson.orEmpty(), (System.nanoTime() - startedAt) / 1_000_000)
+            }
+        }
+
+        try {
+            dispatch(callback)
+        } catch (e: Throwable) {
+            handler.removeCallbacks(timeout)
+            pending.remove(id)
+            entry.fail(ERR_REMOTE, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** One outstanding request. Resolves exactly once, whatever happens to it. */
+    private class PendingCall(private val promise: Promise, val startedAt: Long) {
+        private val settled = AtomicBoolean(false)
+
+        fun succeed(resultJson: String, roundTripMs: Long) {
+            if (!settled.compareAndSet(false, true)) return
+            // roundTripMs is added HERE and not in the service, because only
+            // the main process can see the IPC hop it measures.
+            val out = try {
+                JSONObject(resultJson).apply { put("roundTripMs", roundTripMs) }.toString()
+            } catch (e: Throwable) {
+                JSONObject().apply {
+                    put("code", "ERR_MALFORMED_ENVELOPE")
+                    put("error", "router returned an unparseable envelope")
+                    put("raw", resultJson)
+                    put("roundTripMs", roundTripMs)
+                }.toString()
+            }
+            promise.resolve(out)
+        }
+
+        fun fail(code: String, message: String) {
+            if (!settled.compareAndSet(false, true)) return
+            promise.reject(code, message)
+        }
+    }
+}

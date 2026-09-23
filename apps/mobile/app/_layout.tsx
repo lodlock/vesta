@@ -194,6 +194,7 @@ export default function RootLayout() {
           options={{ title: "Diagnostics" }}
         />
         <Stack.Screen name="mcp" options={{ title: "MCP Server" }} />
+        <Stack.Screen name="router-spike" options={{ title: "Router Spike" }} />
       </Stack>
     </SafeAreaProvider>
   );
