@@ -22,20 +22,40 @@ interface IVestaRouter {
     int pid();
 
     /**
-     * A JSON snapshot: pid, model loaded, initialized, prefix tokens, request
-     * count, last error, last latency, and this process's own PSS/RSS.
+     * A JSON snapshot: pid, hosted engines, the loaded engine, the protocol
+     * version, model loaded, initialized, prefix tokens, request count, last
+     * error, last latency, and this process's own PSS/RSS.
      * Synchronous because it touches no native state beyond reading flags.
      */
     String status();
 
-    /** Reads a .cact from an absolute path and calls needle_load. */
-    oneway void loadModel(String modelPath, IVestaRouterCallback callback);
+    /**
+     * Loads a model artifact into a NAMED engine.
+     *
+     * `engine` is protocol v2's central change and is not a convenience. v1 had
+     * `loadModel(path)`, which loaded whatever engine this process happened to be
+     * built around — correct while there is exactly one, and silently wrong the
+     * moment there are two, because a request could be answered by an engine the
+     * caller did not select and reported under the one it did.
+     *
+     * An engine this process does not host is refused with
+     * ERR_ENGINE_UNSUPPORTED and nothing is loaded. There is no fallback to the
+     * engine it does have. See RouterEngines.
+     */
+    oneway void loadModel(String engine, String modelPath, IVestaRouterCallback callback);
 
-    /** Calls needle_init with the system prompt and tool schemas. */
-    oneway void initRouter(String systemPrompt, String toolsJson, String toolIndexPath, IVestaRouterCallback callback);
+    /** Builds the static tool/prompt prefix in the named engine. */
+    oneway void initRouter(String engine, String systemPrompt, String toolsJson, String toolIndexPath, IVestaRouterCallback callback);
 
-    /** One needle_complete. Serialized against every other native call. */
-    oneway void complete(String input, int maxNewTokens, int bufferCapacity, IVestaRouterCallback callback);
+    /**
+     * One completion in the named engine. Serialized against every other native call.
+     *
+     * The engine is named on every call rather than remembered from the load,
+     * because a remembered mode can drift from what the caller believes and a
+     * parameter cannot. Asking for an engine other than the loaded one is refused,
+     * not silently answered by the loaded one.
+     */
+    oneway void complete(String engine, String input, int maxNewTokens, int bufferCapacity, IVestaRouterCallback callback);
 
     /** needle_reset — clears turn state. Does not and cannot unload weights. */
     oneway void reset(IVestaRouterCallback callback);

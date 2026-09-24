@@ -18,6 +18,15 @@ import {
   KnowledgeTooLargeError,
 } from "../lib/orchestrator/knowledge-manager";
 import { isRouterAvailable } from "../lib/native/router-spike";
+import {
+  ROUTER_BACKENDS,
+  DEFAULT_ROUTER_BACKEND,
+} from "../lib/router/registry";
+import {
+  getPreferredRouterBackend,
+  setPreferredRouterBackend,
+} from "../lib/router/preference";
+import type { RouterBackendId } from "../lib/router/types";
 import { getConfig, setConfig } from "../lib/storage/database";
 import type { KnowledgeFile } from "../lib/storage/database";
 import { useModelStore } from "../lib/store/model-store";
@@ -99,6 +108,20 @@ export default function SettingsScreen() {
       .then((v) => setConfirmActions(v !== "false"))
       .catch(() => {});
   }, []);
+
+  // Which routing backend the user picked. Read once on mount and written on tap:
+  // the control is the only writer, so there is no draft/saved split to keep —
+  // unlike the perf settings, changing this costs nothing and reloads nothing.
+  const [routerBackend, setRouterBackend] = useState<RouterBackendId>(DEFAULT_ROUTER_BACKEND);
+
+  useEffect(() => {
+    getPreferredRouterBackend().then(setRouterBackend).catch(() => {});
+  }, []);
+
+  const chooseRouterBackend = (id: RouterBackendId) => {
+    setRouterBackend(id);
+    setPreferredRouterBackend(id).catch(() => {});
+  };
 
   const toggleConfirmActions = (value: boolean) => {
     setConfirmActions(value);
@@ -660,26 +683,67 @@ export default function SettingsScreen() {
         </TouchableOpacity>
       </View>
 
-      {/* Needle router spike — developer only.
-          Hidden entirely unless this build carries the router module
-          (VESTA_ENABLE_ROUTER=1), so a normal build's Settings is unchanged.
-          See docs/experiments/needle-router-service-spike.md. */}
+      {/* Tool routing — developer only, and gated for one honest reason.
+          Routing is not on the chat path in any build: no message is routed by
+          either backend today, so a control in the ordinary Settings flow would
+          be a choice with no visible effect. It is hidden with the rest of the
+          router surface (VESTA_ENABLE_ROUTER=1), so a normal build's Settings is
+          unchanged, and it moves out of this gate when routing is wired — which
+          is one condition, not a redesign.
+
+          Neither backend is labelled best, recommended or default-because-good.
+          They have not been benchmarked against each other. */}
       {isRouterAvailable() && (
         <>
-          <Text style={styles.sectionTitle}>Router Spike (developer)</Text>
+          <Text style={styles.sectionTitle}>Tool routing (developer)</Text>
           <View style={styles.card}>
-            <Text style={styles.knowledgeDesc}>
-              Feasibility test: hosting the Needle router model in a separate
-              Android process. Routes nothing — it only reports what the model
-              would have said.
+            <Text style={styles.toggleTitle}>Tool-routing model</Text>
+            {/* Stacked rather than side-by-side, for the same reason the
+                generation-metadata card is: two chips plus a paragraph in a
+                shared row leaves the paragraph a few words wide. */}
+            <Text style={styles.toggleHint}>
+              Which model decides that a request is an action and which tool it
+              maps to. Vesta screens whatever it proposes against your own words
+              before anything runs, whichever one you pick.
+            </Text>
+            <View style={[styles.choiceRow, styles.choiceRowStacked]}>
+              {ROUTER_BACKENDS.map((backend) => (
+                <TouchableOpacity
+                  key={backend.id}
+                  style={[
+                    styles.choiceChip,
+                    routerBackend === backend.id && styles.choiceChipOn,
+                  ]}
+                  onPress={() => chooseRouterBackend(backend.id)}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: routerBackend === backend.id }}
+                >
+                  <Text
+                    style={[
+                      styles.choiceChipText,
+                      routerBackend === backend.id && styles.choiceChipTextOn,
+                    ]}
+                  >
+                    {backend.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text style={styles.toggleHint}>
+              {ROUTER_BACKENDS.find((b) => b.id === routerBackend)?.description}
             </Text>
             <TouchableOpacity
               style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
               onPress={() => router.push("/router-spike")}
               activeOpacity={0.8}
             >
-              <Text style={styles.btnPrimaryText}>Open Router Spike</Text>
+              <Text style={styles.btnPrimaryText}>Open Router Developer Screen</Text>
             </TouchableOpacity>
+            <Text style={styles.toggleHint}>
+              The developer screen reports whether the selected backend is
+              actually available on this build, and routes nothing.
+            </Text>
           </View>
         </>
       )}

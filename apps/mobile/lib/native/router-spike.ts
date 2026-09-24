@@ -21,17 +21,29 @@ import {
   type LivenessVerdict,
 } from "../router-spike/liveness";
 
+// Router protocol v2: every call that runs an engine names the engine.
+//
+// The engine is a parameter rather than a session mode set once, because a mode
+// can drift from what the caller believes and a parameter cannot. The host
+// refuses an engine it does not host, by name, and loads nothing — there is no
+// fallback to whichever engine it happens to have. See lib/router/protocol.ts.
 interface RouterNativeModule {
   bind(): Promise<string>;
   unbind(): Promise<string>;
   status(): Promise<string>;
-  loadModel(modelPath: string | null): Promise<string>;
+  loadModel(engine: string, modelPath: string | null): Promise<string>;
   initRouter(
+    engine: string,
     systemPrompt: string,
     toolsJson: string,
     toolIndexPath: string | null,
   ): Promise<string>;
-  complete(input: string, maxNewTokens: number, bufferCapacity: number): Promise<string>;
+  complete(
+    engine: string,
+    input: string,
+    maxNewTokens: number,
+    bufferCapacity: number,
+  ): Promise<string>;
   reset(): Promise<string>;
   killRouter(): Promise<string>;
   simulateCrash(delayMs: number): Promise<string>;
@@ -60,6 +72,19 @@ export interface RouterStatus {
   /** Bind latency and auto-reconnect recovery time, which are different numbers. */
   timings: ConnectTimings;
   lastDeathReason: string | null;
+  /**
+   * Every engine this host can run, or null when it did not say.
+   *
+   * Null is a third answer and is never read as "none" or as "the one we
+   * expected". The host and this client ship in the same APK, so a host that
+   * does not answer is a fault worth naming rather than a default worth
+   * assuming — `lib/router/backends/*` refuse on null.
+   */
+  hostedEngines: string[] | null;
+  /** The engine currently loaded in the host, or null when nothing is loaded. */
+  engine: string | null;
+  /** The router IPC contract the host speaks. Compared with ROUTER_PROTOCOL_VERSION. */
+  protocolVersion: number | null;
   defaultModelPath: string | null;
   modelPresent: boolean;
   modelSizeBytes: number | null;
@@ -69,8 +94,18 @@ export interface RouterStatus {
   routerStatusError?: string;
 }
 
-/** Exactly what Kotlin puts on the wire. Nothing here is a conclusion. */
-interface RawRouterStatus extends Omit<RouterStatus, "liveness" | "timings"> {
+/**
+ * Exactly what Kotlin puts on the wire. Nothing here is a conclusion.
+ *
+ * The engine fields are typed loosely on purpose: they cross a JSON boundary from
+ * a host that may be any build, so they are narrowed in `routerStatus()` rather
+ * than asserted here.
+ */
+interface RawRouterStatus
+  extends Omit<RouterStatus, "liveness" | "timings" | "hostedEngines" | "engine" | "protocolVersion"> {
+  hostedEngines?: unknown;
+  engine?: unknown;
+  protocolVersion?: unknown;
   routerLivenessEvidence?: Partial<LivenessEvidence>;
   connectLog?: ConnectEvent[];
   connectLogTruncated?: boolean;
@@ -142,25 +177,37 @@ export function unbindRouter(): Promise<RouterEnvelope> {
   return envelope(() => Router!.unbind());
 }
 
-/** Passing null uses the router's own default path in external app storage. */
-export function loadRouterModel(modelPath: string | null = null): Promise<RouterEnvelope> {
-  return envelope(() => Router!.loadModel(modelPath));
+/**
+ * Loads an artifact into a named engine.
+ *
+ * `engine` is the `runtime.engine` string of the backend being used — the host
+ * refuses one it does not host with ERR_ENGINE_UNSUPPORTED and loads nothing.
+ * Passing null for the path uses the host's own default path in external app
+ * storage.
+ */
+export function loadRouterModel(
+  engine: string,
+  modelPath: string | null = null,
+): Promise<RouterEnvelope> {
+  return envelope(() => Router!.loadModel(engine, modelPath));
 }
 
 export function initRouter(
+  engine: string,
   systemPrompt: string,
   toolsJson: string,
   toolIndexPath: string | null = null,
 ): Promise<RouterEnvelope> {
-  return envelope(() => Router!.initRouter(systemPrompt, toolsJson, toolIndexPath));
+  return envelope(() => Router!.initRouter(engine, systemPrompt, toolsJson, toolIndexPath));
 }
 
 export function completeRouter(
+  engine: string,
   input: string,
   maxNewTokens = 512,
   bufferCapacity = 65536,
 ): Promise<RouterEnvelope> {
-  return envelope(() => Router!.complete(input, maxNewTokens, bufferCapacity));
+  return envelope(() => Router!.complete(engine, input, maxNewTokens, bufferCapacity));
 }
 
 export function resetRouter(): Promise<RouterEnvelope> {
@@ -205,6 +252,14 @@ export async function routerStatus(): Promise<RouterStatus | null> {
     };
     return {
       ...raw,
+      // Absent stays absent. A host that reports no engine list must not be read
+      // as reporting an empty one — "hosts nothing" and "did not say" lead to
+      // different refusal messages, and only one of them is a bug report.
+      hostedEngines: Array.isArray(raw.hostedEngines)
+        ? raw.hostedEngines.filter((name): name is string => typeof name === "string")
+        : null,
+      engine: typeof raw.engine === "string" ? raw.engine : null,
+      protocolVersion: typeof raw.protocolVersion === "number" ? raw.protocolVersion : null,
       liveness: resolveLiveness(evidence),
       timings: summarizeConnectLog(raw.connectLog ?? [], raw.connectLogTruncated === true),
     };

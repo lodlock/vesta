@@ -31,7 +31,12 @@ import {
 } from "./memory-manager";
 import { getKnowledgeForPrompt } from "./knowledge-manager";
 import { getConfig } from "../storage/database";
-import { toolRequiresConfirmation, toolReturnsData } from "../tools/tool-registry";
+import {
+  toolDescription,
+  toolRequiresConfirmation,
+  toolReturnsData,
+} from "../tools/tool-registry";
+import { routeRequest, routerHostPresent } from "../router/route";
 import { parseSchedulingCommand } from "../scheduling/parse";
 import { abandonmentMarker, abandonmentAcknowledgement } from "../scheduling/cancellation";
 import { parserGrounding, apiGrounding } from "../scheduling/grounding";
@@ -155,6 +160,129 @@ async function tryDeterministicScheduling(
     message: primary.message,
     result: failure ?? last!,
   };
+}
+
+
+/**
+ * Tool routing, between the deterministic layers and the chat model.
+ *
+ * A specialized router model — whichever backend the user selected in Settings —
+ * classifies the request and proposes a tool. When Vesta can admit that proposal,
+ * the action runs and **no chat model is loaded or generated from**. That is the
+ * point of the whole lane: not loading a multi-billion-parameter model to set a
+ * timer.
+ *
+ * ESCALATION IS THE DEFAULT, AND THAT IS THE FAIL-CLOSED DIRECTION
+ *
+ * `null` means "the model route, unchanged". Everything except a dispatchable
+ * `act` returns null:
+ *
+ *   `chat`         the router says this is conversation. The chat model handles it.
+ *   `ask`          Vesta REFUSED to act — a missing slot, or an argument the
+ *                  request contains nothing to have come from.
+ *   `unavailable`  no host, no hosted engine, nothing loaded.
+ *   `error`        it ran and failed, or named a tool this build cannot dispatch.
+ *
+ * `ask` escalating rather than ending the turn is the one worth justifying,
+ * because it looks like discarding information. It follows the project's own
+ * stated asymmetry, recorded with the evaluation metrics in the router contract
+ * under docs/: **a false executable action costs the user something real; an
+ * unnecessary escalation to the chat model costs a little latency.** So a refused
+ * proposal hands the turn to the
+ * larger model, which has the whole conversation, the memories and a system prompt
+ * that already tells it to ask when a required parameter is ambiguous. A canned
+ * "you didn't say when" from a tiny classifier would be a worse answer than the
+ * one the chat model is about to give, and it would make every router false
+ * negative a visible dead end.
+ *
+ * The consequence is that this layer can only ever SAVE a model call. It cannot
+ * produce an answer the model path would not have produced, and it cannot turn a
+ * working turn into a refusal.
+ *
+ * WHAT IT DOES NOT DO
+ *
+ * No dispatcher of its own. An admitted call goes through `dispatchToolCall` —
+ * the same function the model route and the deterministic scheduler use, with the
+ * same parameter normalization, the same confirmation gate and the same grounding
+ * guard. There is no backend-specific execution path and nowhere to add one:
+ * `RouterDecision` carries a tool name and parameters, and which engine produced
+ * them is diagnostics by the time it arrives here.
+ *
+ * `{ source: "model" }` provenance is deliberate. A routed value is a model's
+ * value, so `ungroundedTemporalValue` runs on it again at the dispatch boundary.
+ * The router's screen already checked every required argument; this checks the
+ * temporal ones a second time, independently. Two checks on the values that arm a
+ * real device alarm is the arrangement, not redundancy.
+ *
+ * READ/QUERY TOOLS ESCALATE
+ *
+ * `search_contacts`, `get_calendar_events`, `query_document` and `get_time` return
+ * DATA, and turning data into a sentence needs a language model. The query loop
+ * that does it lives in the model route and owns the second generation, so a
+ * routed read is handed there rather than reimplemented. The router saves nothing
+ * on those turns, and pretending otherwise would mean a second query loop.
+ */
+async function tryRoutedToolCall(
+  userText: string,
+  lang: Language,
+  confirmEnabled: boolean,
+): Promise<OrchestratorResponse | null> {
+  // Synchronous, and false in every default build. Checked here rather than
+  // relying on routeRequest so a build that cannot route pays no promise, no IPC
+  // and no database read per message.
+  if (!routerHostPresent()) return null;
+
+  let decision;
+  try {
+    decision = await routeRequest({ text: userText }, { lang });
+  } catch (err) {
+    // A throw from the routing lane must not cost the user their turn. The model
+    // route is still there and is what they would have got anyway.
+    console.warn("[Orchestrator] Router lane threw; falling through to the model:", err);
+    return null;
+  }
+
+  if (decision.outcome !== "act" || !decision.call) {
+    if (__DEV__) {
+      console.log(
+        `[Router] ${decision.diagnostics.backend} → ${decision.outcome}` +
+          `${decision.reason ? `: ${decision.reason}` : ""} (escalating to the model)`,
+      );
+    }
+    return null;
+  }
+
+  const { tool, parameters } = decision.call;
+
+  // Needs prose, and prose needs the chat model. See the header.
+  if (toolReturnsData(tool)) {
+    if (__DEV__) {
+      console.log(`[Router] ${tool} returns data; escalating to the model for the answer`);
+    }
+    return null;
+  }
+
+  // The proposal line is built from Vesta's OWN tool registry, not from anything
+  // the router wrote. A router emits a tool and arguments; it is not asked to
+  // author the sentence a user reads before approving an action. A ~100M-parameter
+  // classifier asked for one is exactly how a confirmation prompt ends up
+  // describing something the call does not do.
+  const message =
+    toolDescription(tool, lang) ?? (lang === "it" ? "Azione proposta" : "Proposed action");
+
+  if (toolRequiresConfirmation(tool, confirmEnabled)) {
+    // Don't touch the device. The store shows Confirm/Cancel and dispatches via
+    // executeToolCall, exactly as it does for a model-proposed action.
+    return { type: "pending_tool_call", tool, parameters, message };
+  }
+
+  const result = await dispatchToolCall(tool, parameters, lang, {
+    source: "model",
+    utterance: userText,
+    lang,
+  });
+
+  return { type: "tool_call", tool, parameters, message, result };
 }
 
 /**
@@ -322,6 +450,12 @@ export async function processMessage(
   // Chat renders a question and an answer the same way, so it only needs the
   // response. The assistant surface needs `resume` as well — see the type.
   if (deterministic) return deterministic.response;
+
+  // Tool routing, before the model and before the model-loaded check — a routed
+  // action must work while a chat model is downloading, failed to load, or was
+  // never installed. Null means the model route, unchanged; see the header.
+  const routed = await tryRoutedToolCall(userText, lang, confirmEnabled);
+  if (routed) return routed;
 
   if (!isLoaded()) {
     return { type: "error", error: "No model loaded" };

@@ -1,4 +1,4 @@
-// Developer surface for the Needle router-service feasibility spike.
+// Developer surface for the router service.
 //
 // Additive and self-contained: it adds a route and one card in Settings, and
 // changes no existing screen. Nothing here touches Vesta's chat, model or
@@ -8,6 +8,26 @@
 //
 // Reachable only in a build made with VESTA_ENABLE_ROUTER=1; otherwise it says
 // so and every button stays disabled.
+//
+// WHAT CHANGED WHEN ROUTING BECAME SELECTABLE
+//
+// Two things, and the second matters more than the first.
+//
+// The lifecycle buttons now name an ENGINE on every call, because protocol v2
+// requires it — the engine of the backend selected in Settings, so the choice
+// reaches the wire rather than sitting in the database. The Needle device
+// procedure is otherwise unchanged: same transport, same defaults, same raw
+// output kept verbatim including when it does not parse.
+//
+// And the test prompts now go through `routeRequest`, so what this screen shows is
+// the CANONICAL decision — the same normalized object any future caller gets,
+// with Vesta's grounding screen already applied. That is deliberate: a developer
+// screen that displayed a backend's own output would be testing a path nothing
+// else uses, and the first real caller would be the first thing to exercise the
+// normalization.
+//
+// Raw model output IS shown here, and only here. A developer screen is where it
+// belongs; a chat bubble is not.
 
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -32,15 +52,21 @@ import {
   unbindRouter,
   type RouterStatus,
 } from "../lib/native/router-spike";
-import {
-  parseNeedleResponse,
-  type RouterEnvelope,
-} from "../lib/router-spike/envelope";
+import { type RouterEnvelope } from "../lib/router-spike/envelope";
 import { ROUTER_ERRORS, explain } from "../lib/router-spike/errors";
-import { screenCalls, type CallVerdict } from "../lib/router-spike/grounding";
 import { livenessLabel } from "../lib/router-spike/liveness";
 import { SPIKE_PROMPTS, repeatSequence, type SpikePrompt } from "../lib/router-spike/prompts";
 import { SPIKE_SYSTEM_PROMPT, spikeToolsJson } from "../lib/router-spike/tools";
+import { getPreferredRouterBackend } from "../lib/router/preference";
+import { routerBackend as routerBackendFor } from "../lib/router/backends";
+import { DEFAULT_ROUTER_BACKEND, routerBackendDescriptor } from "../lib/router/registry";
+import { routeRequest } from "../lib/router/route";
+import type {
+  RouterBackendAvailability,
+  RouterBackendId,
+  RouterCallVerdict,
+  RouterDecision,
+} from "../lib/router/types";
 import { colors, radii, spacing, typography } from "../lib/theme";
 
 /** One recorded run, exactly as it came back. */
@@ -56,13 +82,17 @@ interface LogEntry {
   roundTripMs?: number;
   serialized?: boolean;
   /**
-   * Vesta's own verdict on each call Needle emitted.
+   * Vesta's own verdict on each call the engine emitted.
    *
    * Authoritative, and separate from whatever the engine decided: a call listed
    * here as not admitted is one a dispatcher would refuse, whatever confidence
    * came with it.
    */
-  verdicts?: CallVerdict[];
+  verdicts?: RouterCallVerdict[];
+  /** Which backend produced this entry, so a mixed log is still readable. */
+  backend?: RouterBackendId;
+  /** The canonical outcome, for a routed entry. */
+  outcome?: RouterDecision["outcome"];
 }
 
 let logId = 0;
@@ -73,10 +103,42 @@ export default function RouterSpikeScreen() {
   const [log, setLog] = useState<LogEntry[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [customPrompt, setCustomPrompt] = useState("");
+  const [backend, setBackend] = useState<RouterBackendId>(DEFAULT_ROUTER_BACKEND);
+  const [availability, setAvailability] = useState<RouterBackendAvailability | null>(null);
+
+  const descriptor = routerBackendDescriptor(backend);
+  // The engine on the wire. Every engine-running call names it, so the selection
+  // in Settings is what the host is actually asked for — not a default the client
+  // happened to compile in.
+  const engine = descriptor?.engine ?? "";
 
   const refresh = useCallback(async () => {
     setStatus(await routerStatus());
   }, []);
+
+  // Re-read the preference on every focus-independent mount, and re-probe whenever
+  // it changes: availability is a question about the HOST, and the answer differs
+  // per backend. Probing once for whichever backend happened to be selected first
+  // would leave the row describing the wrong one.
+  useEffect(() => {
+    getPreferredRouterBackend().then(setBackend).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setAvailability(null);
+    routerBackendFor(backend)
+      .probe()
+      .then((result) => {
+        if (!cancelled) setAvailability(result);
+      })
+      .catch(() => {
+        if (!cancelled) setAvailability(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [backend, status]);
 
   useEffect(() => {
     refresh();
@@ -89,13 +151,13 @@ export default function RouterSpikeScreen() {
     setLog((previous) => [{ ...entry, id: logId }, ...previous].slice(0, 200));
   }, []);
 
-  /** Runs one operation, records its envelope, refreshes status. */
+  /** Runs one LIFECYCLE operation, records its envelope, refreshes status. */
   const run = useCallback(
-    async (label: string, fn: () => Promise<RouterEnvelope>, input?: string) => {
+    async (label: string, fn: () => Promise<RouterEnvelope>) => {
       setBusy(label);
       try {
         const envelope = await fn();
-        record(entryFor(label, envelope, input));
+        record(entryFor(label, envelope));
       } finally {
         setBusy(null);
         await refresh();
@@ -104,10 +166,30 @@ export default function RouterSpikeScreen() {
     [record, refresh],
   );
 
+  /**
+   * Routes one prompt through the SELECTED backend and records the canonical
+   * decision.
+   *
+   * `includeRawOutput` is on because this is the developer screen — the one place
+   * raw model output belongs. Nothing else in Vesta asks for it.
+   */
+  const routePrompt = useCallback(
+    async (label: string, text: string) => {
+      setBusy(label);
+      try {
+        const decision = await routeRequest({ text, includeRawOutput: true }, { backend });
+        record(entryForDecision(label, decision));
+      } finally {
+        setBusy(null);
+        await refresh();
+      }
+    },
+    [backend, record, refresh],
+  );
+
   const sendPrompt = useCallback(
-    (prompt: SpikePrompt) =>
-      run(prompt.text, () => completeRouter(prompt.text), prompt.text),
-    [run],
+    (prompt: SpikePrompt) => routePrompt(prompt.text, prompt.text),
+    [routePrompt],
   );
 
   /** 25 sequential completions — the repeated-call test. */
@@ -117,15 +199,19 @@ export default function RouterSpikeScreen() {
     try {
       for (let i = 0; i < sequence.length; i += 1) {
         const prompt = sequence[i];
-        const envelope = await completeRouter(prompt.text);
-        record(entryFor(`[${i + 1}/25] ${prompt.text}`, envelope, prompt.text));
+        // The raw transport, not routeRequest: this is the IPC's repeated-call
+        // test, and it measures queueing, serialization and process survival. A
+        // normalization step in the middle of it would be one more thing to
+        // explain when a number looks wrong.
+        const envelope = await completeRouter(engine, prompt.text);
+        record(entryFor(`[${i + 1}/25] ${prompt.text}`, envelope));
         if (envelope.code === ROUTER_ERRORS.SERVICE_DIED) break;
       }
     } finally {
       setBusy(null);
       await refresh();
     }
-  }, [record, refresh]);
+  }, [engine, record, refresh]);
 
   /**
    * Fires two completions WITHOUT awaiting the first — the concurrency test.
@@ -138,8 +224,8 @@ export default function RouterSpikeScreen() {
    */
   const runOverlapping = useCallback(async () => {
     setBusy("two overlapping calls");
-    const a = completeRouter("Set a timer for 20 minutes.");
-    const b = completeRouter("Turn off the kitchen light.");
+    const a = completeRouter(engine, "Set a timer for 20 minutes.");
+    const b = completeRouter(engine, "Turn off the kitchen light.");
     try {
       const [first, second] = await Promise.all([a, b]);
       record(entryFor("overlap A", first));
@@ -148,7 +234,7 @@ export default function RouterSpikeScreen() {
       setBusy(null);
       await refresh();
     }
-  }, [record, refresh]);
+  }, [engine, record, refresh]);
 
   const router = status?.router ?? null;
   const disabled = !available || busy !== null;
@@ -162,6 +248,43 @@ export default function RouterSpikeScreen() {
           </Text>
         </View>
       )}
+
+      {/* ---- which backend is selected, and whether it can run here ----
+          Read-only. The choice is made in Settings and this screen reports it,
+          rather than offering a second control that could disagree with the
+          first. Availability is the HOST's answer, per backend, and an
+          unavailable backend is never silently answered by the other one. */}
+      <Text style={styles.sectionTitle}>Routing backend</Text>
+      <View style={styles.card}>
+        <Row label="Selected" value={descriptor?.label ?? backend} />
+        <Row label="Engine on the wire" value={engine || ABSENT} />
+        <Row
+          label="Available here"
+          value={availability === null ? "checking…" : availability.available ? "yes" : "no"}
+          tone={
+            availability === null ? undefined : availability.available ? "good" : "bad"
+          }
+        />
+        {availability?.reason ? (
+          <Text style={styles.hintTight}>{availability.reason}</Text>
+        ) : null}
+        <Row
+          label="Engines this build hosts"
+          value={
+            status?.hostedEngines === null || status?.hostedEngines === undefined
+              ? ABSENT
+              : status.hostedEngines.length > 0
+                ? status.hostedEngines.join(", ")
+                : "none"
+          }
+        />
+        <Row label="Engine loaded" value={status?.engine ?? ABSENT} />
+        <Row label="Router protocol" value={fmt(status?.protocolVersion)} />
+        <Text style={styles.hint}>
+          Change the backend in Settings → Tool routing. A blank value means the
+          host did not report it — not that it is none.
+        </Text>
+      </View>
 
       {/* ---- process separation: the spike's central claim ---- */}
       <Text style={styles.sectionTitle}>Processes</Text>
@@ -255,10 +378,10 @@ export default function RouterSpikeScreen() {
         <Btn label="1. Bind router service" disabled={disabled}
           onPress={() => run("bind", bindRouter)} />
         <Btn label="2. Load model" disabled={disabled}
-          onPress={() => run("load model", () => loadRouterModel(null))} />
+          onPress={() => run("load model", () => loadRouterModel(engine, null))} />
         <Btn label="3. Initialize router" disabled={disabled}
           onPress={() =>
-            run("init", () => initRouter(SPIKE_SYSTEM_PROMPT, spikeToolsJson(), null))
+            run("init", () => initRouter(engine, SPIKE_SYSTEM_PROMPT, spikeToolsJson(), null))
           } />
         <Btn label="Reset turn state" disabled={disabled}
           onPress={() => run("reset", resetRouter)} />
@@ -303,7 +426,7 @@ export default function RouterSpikeScreen() {
           placeholderTextColor={colors.textPlaceholder}
         />
         <Btn label="Send custom prompt" disabled={disabled || !customPrompt.trim()}
-          onPress={() => run(customPrompt, () => completeRouter(customPrompt), customPrompt)} />
+          onPress={() => routePrompt(customPrompt, customPrompt)} />
       </View>
 
       {/* ---- stress ---- */}
@@ -335,8 +458,12 @@ export default function RouterSpikeScreen() {
             </Text>
             <Text style={[styles.logCode, entry.code === "OK" ? styles.good : styles.bad]}>
               {entry.code}
+              {entry.outcome ? `  ·  ${entry.outcome}` : ""}
               {entry.serialized ? "  · queued" : ""}
             </Text>
+            {entry.backend ? (
+              <Text style={styles.hintTight}>via {entry.backend}</Text>
+            ) : null}
             <Text style={styles.hintTight}>
               {[
                 entry.roundTripMs !== undefined ? `round trip ${entry.roundTripMs}ms` : null,
@@ -349,11 +476,11 @@ export default function RouterSpikeScreen() {
             {entry.detail ? <Text style={styles.detail}>{entry.detail}</Text> : null}
             {entry.verdicts?.map((verdict, index) => (
               <Text
-                key={`${verdict.call.name}-${index}`}
+                key={`${verdict.call.tool}-${index}`}
                 style={[styles.detail, verdict.admitted ? styles.good : styles.bad]}
               >
                 {verdict.admitted
-                  ? `admitted: ${verdict.call.name} (${describeEvidence(verdict)})`
+                  ? `admitted: ${verdict.call.tool} (${describeEvidence(verdict)})`
                   : `SUPPRESSED by Vesta: ${verdict.reason}`}
               </Text>
             ))}
@@ -370,14 +497,15 @@ export default function RouterSpikeScreen() {
 }
 
 /**
- * Turns one envelope into a log entry.
+ * Turns one LIFECYCLE envelope into a log entry.
  *
- * Needle's output is kept RAW. Whether it parsed is recorded as a separate
- * note, because unparseable output from a grammar-constrained engine is a
- * finding worth reading, not an error worth hiding.
+ * Bind, load, init, reset, kill, crash and the raw stress tests. It reports the
+ * transport and nothing about routing, because none of those operations produces a
+ * routing result — the previous version parsed engine output here as well, which
+ * meant the one function had to know what an engine emits.
  */
-function entryFor(label: string, envelope: RouterEnvelope, input?: string): Omit<LogEntry, "id"> {
-  const base: Omit<LogEntry, "id"> = {
+function entryFor(label: string, envelope: RouterEnvelope): Omit<LogEntry, "id"> {
+  return {
     label,
     code: envelope.code,
     detail: envelope.error ?? explain(envelope.code),
@@ -386,39 +514,65 @@ function entryFor(label: string, envelope: RouterEnvelope, input?: string): Omit
     roundTripMs: typeof envelope.roundTripMs === "number" ? envelope.roundTripMs : undefined,
     serialized: envelope.serialized === true,
   };
+}
 
-  if (typeof envelope.raw !== "string" || envelope.code !== "OK") return base;
+/**
+ * Turns one canonical ROUTING decision into a log entry.
+ *
+ * Everything here comes out of `RouterDecision`, so this function contains no
+ * knowledge of any engine's output format — which is the property worth having:
+ * a second backend's results render through exactly this code, and if they did
+ * not, the normalization would not be doing its job.
+ *
+ * Raw output is kept when the decision carries it. `routeRequest` only carries it
+ * because this screen asked, so there is no path by which it reaches a chat
+ * surface.
+ */
+function entryForDecision(label: string, decision: RouterDecision): Omit<LogEntry, "id"> {
+  const { diagnostics } = decision;
+  const { transport } = diagnostics;
 
-  const response = parseNeedleResponse(envelope.raw);
+  const proposed = diagnostics.verdicts.map((verdict) => verdict.call.tool);
+  const summary = [
+    decision.outcome === "chat"
+      ? "no call (chat)"
+      : proposed.length > 0
+        ? proposed.join(", ")
+        : null,
+    decision.reason,
+    // The ENGINE's own gate, named as such. An observation about the engine, not a
+    // guardrail Vesta relies on: it withheld an invented duration and an invented
+    // room, and emitted an invented alarm time.
+    diagnostics.withheldCalls.length > 0
+      ? `engine withheld: ${diagnostics.withheldCalls.map((c) => c.tool).join(", ")}`
+      : null,
+    diagnostics.engine && diagnostics.engine !== ""
+      ? `engine ${diagnostics.engine}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join("  ·  ");
 
-  // The deterministic screen, run on every call the engine emitted. It is
-  // given the call and the user's text and nothing else — in particular it is
-  // not given `response.confidence`, because an invented 07:00 arrived at 1.00
-  // and a number the model chose cannot be permission to act on it.
-  const verdicts = input ? screenCalls(response.functionCalls, input) : undefined;
-
-  const summary = response.parseError
-    ? `output did not parse: ${response.parseError}`
-    : [
-        response.functionCalls.length === 0
-          ? "no call (refusal)"
-          : response.functionCalls.map((c) => c.name).join(", "),
-        // Needle's OWN gate, named as such. It is an observation about the
-        // engine, not a guardrail Vesta relies on: it withheld an invented
-        // duration and an invented room, and emitted an invented alarm time.
-        response.suppressedCalls.length > 0
-          ? `engine withheld: ${response.suppressedCalls.map((c) => c.name).join(", ")}`
-          : null,
-        response.confidence !== null ? `confidence ${response.confidence.toFixed(2)}` : null,
-      ]
-        .filter(Boolean)
-        .join("  ·  ");
-
-  return { ...base, detail: summary, raw: envelope.raw, verdicts };
+  return {
+    label,
+    // The transport's code when it reported one, and the outcome otherwise. A
+    // routing decision that never reached the host has no transport code, and
+    // printing "OK" for it would claim a round trip that did not happen.
+    code: transport.code ?? (decision.outcome === "unavailable" ? "UNAVAILABLE" : "NO_TRANSPORT"),
+    detail: summary || undefined,
+    backend: decision.backend,
+    outcome: decision.outcome,
+    queuedMs: transport.queuedMs,
+    nativeMs: transport.nativeMs,
+    roundTripMs: transport.roundTripMs,
+    serialized: transport.serialized === true,
+    verdicts: diagnostics.verdicts,
+    raw: diagnostics.raw,
+  };
 }
 
 /** What convinced the screen to admit a call, for the line next to it. */
-function describeEvidence(verdict: CallVerdict): string {
+function describeEvidence(verdict: RouterCallVerdict): string {
   const grounded = verdict.requiredArguments.filter((argument) => argument.evidence !== null);
   if (grounded.length === 0) return "no required arguments";
   return grounded.map((argument) => `${argument.name} ← "${argument.evidence}"`).join(", ");

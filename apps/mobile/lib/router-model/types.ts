@@ -273,7 +273,33 @@ export interface RouterUpdateIndex {
   releases: RouterReleaseEntry[];
 }
 
-/** What this build of Vesta can actually host. Compared against a manifest. */
+/**
+ * One routing engine a build can host.
+ *
+ * `version` is nullable and a null is NOT "probably current": a runtime that will
+ * not say its version makes compatibility unanswerable, and `compat.ts` refuses
+ * rather than assuming. See `engine-version-unknown`.
+ */
+export interface RouterEngineRef {
+  name: string;
+  version: string | null;
+}
+
+/**
+ * What this build of Vesta can actually host. Compared against a manifest.
+ *
+ * `engines` is a LIST, and it is the field that made a second routing backend
+ * possible rather than a rewrite. A single engine here could express "this build
+ * hosts Needle" and had no way to express "this build hosts Needle and
+ * FunctionGemma, at these versions" — so every artifact for a second engine would
+ * have been refused by a check that could not see it. The list is matched by name:
+ * a manifest declares one engine, exactly one entry can claim it, and an engine no
+ * entry claims is a refusal.
+ *
+ * It is deliberately not a map. A build that somehow reported the same engine
+ * twice at different versions is a fault worth being able to see in the data,
+ * rather than one silently resolved by whichever key was written last.
+ */
 export interface RouterHost {
   /** `expo.version` from app.json. */
   vestaVersion: string;
@@ -281,8 +307,8 @@ export interface RouterHost {
   routerProtocolVersion: number;
   /** Tool schema versions this build knows how to dispatch. */
   toolSchemaVersions: number[];
-  /** The engine linked into `:router`, and its version when it reports one. */
-  engine: { name: string; version: string | null };
+  /** Every engine linked into `:router` in this build, with its version. */
+  engines: RouterEngineRef[];
   /** Manifest envelope versions this build can read. */
   supportedManifestVersions: number[];
 }

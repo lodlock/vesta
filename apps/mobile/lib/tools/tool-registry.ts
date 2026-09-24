@@ -305,6 +305,26 @@ export function toolReturnsData(toolName: string): boolean {
   return MVP_TOOLS.find((t) => t.name === toolName)?.returnsData ?? false;
 }
 
+// What this tool does, in the user's language, out of the registry itself.
+//
+// Exists for callers that have a tool call and no prose to go with it — a routed
+// call is structure only, because a router emits a tool and arguments and Vesta
+// does not let it author the sentence shown to the user. Describing the action
+// from our own registry is honest about what is being proposed; asking a 121M
+// model for a confirmation line is how a confirmation prompt ends up saying
+// something the call does not do.
+//
+// Null for an unknown tool rather than a guess: the caller already has the name
+// and can show that instead.
+export function toolDescription(
+  toolName: string,
+  lang: "it" | "en",
+): string | null {
+  const def = MVP_TOOLS.find((t) => t.name === toolName);
+  if (!def) return null;
+  return lang === "it" ? def.description_it : def.description_en;
+}
+
 export function formatToolsForPrompt(lang: "it" | "en"): string {
   return MVP_TOOLS.map((t) => {
     const desc = lang === "it" ? t.description_it : t.description_en;

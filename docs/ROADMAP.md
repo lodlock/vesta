@@ -671,6 +671,65 @@ the fabrication is the 121M base model rather than the four-tool toy schema.
 Detail in `docs/experiments/needle-router-service-spike.md`.
 
 
+### Selectable router backend — DONE, and routing real messages
+
+Status: **the lane is wired and executes. Needle 3 is hosted; FunctionGemma is
+declared, offerable and honestly unavailable until an Android runtime for it
+exists.** `docs/router-backends.md` is the contract.
+
+Tool routing is a **backend registry** (`apps/mobile/lib/router/`), on the same
+principle as the inference lanes in `lib/llm/backends/`: lanes that are not
+interchangeable, a persisted user choice of which is selected, and one normalized
+result the rest of Vesta consumes.
+
+- `RouterBackendId` is `needle3` | `functiongemma`; the choice lives in the `config`
+  table under `preferred_router`, read when a request is routed rather than cached.
+- The control is Settings → *Tool routing (developer)*, behind
+  `VESTA_ENABLE_ROUTER=1`. **Neither backend is labelled best or recommended** —
+  they have not been benchmarked against each other, and a test asserts it.
+- A backend returns a `RouterProposal` and never a decision. Vesta's grounding
+  screen is shared and identical for every backend, and `RouterDecision` is the one
+  canonical result — `act` / `ask` / `chat` / `unavailable` / `error`. No type
+  carries a confidence score.
+- **Tool schema v2 grounding** (`lib/router/grounding.ts`): an evidence rule for
+  every required argument of every tool Vesta dispatches, with the required lists
+  READ from `lib/tools/tool-registry.ts` so the table cannot drift from the surface.
+  Temporal slots reuse `hasTemporalEvidence`, the same predicate the dispatch guard
+  and the prompt's time-context gate use. `get_calendar_events` and `get_time` have
+  no required arguments, so grounding can refuse nothing there and classification is
+  the only defence — stated, not buried.
+- **One orchestrator call site**, in `processMessage`, after the deterministic
+  layers and before the model-loaded check, so a routed action works with no chat
+  model loaded at all. An admitted call goes through the **existing shared
+  dispatcher** with `model` provenance, so the temporal guard runs on it again
+  independently. No second dispatcher, no per-backend execution path, and a test
+  asserts exactly one production importer of `lib/router`.
+- **Escalation is the default and the fail-closed direction.** Everything except a
+  dispatchable `act` hands the turn to the model route unchanged — including a
+  grounding refusal, per the project's own asymmetry: a false executable action
+  costs the user something real, an unnecessary escalation costs a little latency.
+  The lane can only ever save a model call.
+- **Router protocol v2**: every engine-running call over AIDL names its engine, an
+  engine the host does not run is refused with `ERR_ENGINE_UNSUPPORTED` and nothing
+  is loaded, and `status()` reports `hostedEngines` without binding. No fallback
+  between engines.
+- Vesta parses no second engine's native output and does not ask for it: a
+  normalizing host returns a `decision` block in Vesta's own `{tool, parameters}`
+  terms, read by one backend-neutral reader, and keeps raw output and parse status
+  in its own debug record. Needle's `raw` parsing is a documented compatibility
+  exception and stays in its adapter.
+- Verified by compiling, with `VESTA_ENABLE_ROUTER=1`: AIDL v2 and all router
+  Kotlin compile, `assembleDebug` produces an APK carrying
+  `libvesta_needle_jni.so`, and a default build still removes every router source
+  and compiles. Runtime behaviour still needs the device procedure.
+
+Still to build, and none of it blocks Needle: the router model install path
+(download, verify, activate, roll back — `lib/router-model/` is still validators
+with no caller), bundled-baseline packaging, per-turn route metadata for a
+model-skipped turn, and ungating the Settings control once a model ships with the
+app. Detail in `docs/router-backends.md` §6.
+
+
 ### Router model artifact, training and release contract
 
 Status: **contract and Vesta-side scaffolding exist; nothing is wired.**

@@ -20,6 +20,7 @@ import type {
   RouterModelStatus,
 } from "./types";
 import { parseAppVersion, parseModelVersion, statusMatchesVersion } from "./version";
+import { routerArtifactExtension } from "../router/registry";
 
 /** Manifest envelope versions this build of Vesta can read. */
 export const SUPPORTED_MANIFEST_VERSIONS = [1];
@@ -298,13 +299,19 @@ export function validateRouterManifest(raw: unknown): ManifestParseResult {
   const filename = v.string(artifactRaw, "filename", "artifact.filename");
   const sha256 = v.sha256(artifactRaw, "sha256", "artifact.sha256");
   const sizeBytes = v.integer(artifactRaw, "sizeBytes", "artifact.sizeBytes", { min: 1 });
-  if (filename !== null && !filename.endsWith(".cact")) {
-    v.fail("artifact.filename", "must be a .cact file");
-  }
-
   // ── runtime ──
   const runtimeRaw = v.object(root.runtime, "runtime");
   const engine = v.string(runtimeRaw, "engine", "runtime.engine");
+
+  // The extension is checked against the DECLARED ENGINE rather than against one
+  // hard-coded format, because a deployable artifact's format is a fact about its
+  // runtime. An engine no backend claims is not failed here: that is a
+  // compatibility question, `compat.ts` answers it with `engine-mismatch`, and
+  // duplicating it would produce two complaints about one problem.
+  const expectedExtension = engine === null ? null : routerArtifactExtension(engine);
+  if (filename !== null && expectedExtension !== null && !filename.endsWith(expectedExtension)) {
+    v.fail("artifact.filename", `must be a ${expectedExtension} file for engine "${engine}"`);
+  }
   const engineVersion = v.string(runtimeRaw, "engineVersion", "runtime.engineVersion");
   const minEngineVersion = v.string(runtimeRaw, "minEngineVersion", "runtime.minEngineVersion");
   const exporterVersion = v.nullableString(runtimeRaw, "exporterVersion", "runtime.exporterVersion");

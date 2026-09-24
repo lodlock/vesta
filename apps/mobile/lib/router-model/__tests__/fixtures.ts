@@ -79,7 +79,7 @@ export function host(overrides: Partial<RouterHost> = {}): RouterHost {
     vestaVersion: "0.2.0",
     routerProtocolVersion: 1,
     toolSchemaVersions: [2],
-    engine: { name: "needle", version: "3.0.0" },
+    engines: [{ name: "needle", version: "3.0.0" }],
     supportedManifestVersions: [1],
     ...overrides,
   };

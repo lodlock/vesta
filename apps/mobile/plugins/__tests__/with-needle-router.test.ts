@@ -17,8 +17,8 @@
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 
-import { readFileSync } from "fs";
-import { join } from "path";
+import fs, { readFileSync } from "fs";
+import path, { join } from "path";
 
 interface ManifestApplication {
   service?: { $: Record<string, string> }[];
@@ -267,11 +267,26 @@ describe("the file lists the plugin owns", () => {
     expect(plugin.KOTLIN_FILES).toEqual(
       expect.arrayContaining([
         "NeedleNative.kt",
+        "RouterEngines.kt",
         "RouterProcessStats.kt",
         "VestaRouterService.kt",
         "VestaRouterModule.kt",
       ]),
     );
+  });
+
+  it("lists exactly what is in native/android-router, no more and no less", () => {
+    // `arrayContaining` above says the known files are there; it cannot say a NEW
+    // one was added. That is the failure worth catching, and it is silent in both
+    // directions: an unlisted file is never copied (the build fails on a missing
+    // symbol) and is never removed (a later default build carries router Kotlin it
+    // should not have).
+    const dir = path.resolve(__dirname, "../../native/android-router");
+    const onDisk = fs
+      .readdirSync(dir)
+      .filter((name) => name.endsWith(".kt"))
+      .sort();
+    expect([...plugin.KOTLIN_FILES].sort()).toEqual(onDisk);
   });
 
   it("covers both AIDL interfaces and both C++ files", () => {

@@ -97,20 +97,20 @@ describe("Vesta version range", () => {
 describe("engine", () => {
   it("refuses a model built for a different engine", () => {
     expect(
-      reason(checkManifestCompatibility(manifest(), host({ engine: { name: "llama.cpp", version: "1.0" } }))),
+      reason(checkManifestCompatibility(manifest(), host({ engines: [{ name: "llama.cpp", version: "1.0" }] }))),
     ).toBe("engine-mismatch");
   });
 
   it("refuses an engine older than the model requires", () => {
     const m = manifest({ runtime: { ...manifest().runtime, minEngineVersion: "3.2.0" } });
-    expect(reason(checkManifestCompatibility(m, host({ engine: { name: "needle", version: "3.1.4" } })))).toBe(
+    expect(reason(checkManifestCompatibility(m, host({ engines: [{ name: "needle", version: "3.1.4" }] })))).toBe(
       "engine-too-old",
     );
   });
 
   it("accepts a newer engine", () => {
     expect(
-      reason(checkManifestCompatibility(manifest(), host({ engine: { name: "needle", version: "3.4.0" } }))),
+      reason(checkManifestCompatibility(manifest(), host({ engines: [{ name: "needle", version: "3.4.0" }] }))),
     ).toBe("ok");
   });
 
@@ -118,13 +118,13 @@ describe("engine", () => {
     // Absent is a value, and it is not "yes". The spike learned this about a
     // /proc probe that could not be read; it holds here too.
     expect(
-      reason(checkManifestCompatibility(manifest(), host({ engine: { name: "needle", version: null } }))),
+      reason(checkManifestCompatibility(manifest(), host({ engines: [{ name: "needle", version: null }] }))),
     ).toBe("engine-version-unknown");
   });
 
   it("tolerates a vendor suffix on the runtime's own version string", () => {
     expect(
-      reason(checkManifestCompatibility(manifest(), host({ engine: { name: "needle", version: "3.0.0-rc2" } }))),
+      reason(checkManifestCompatibility(manifest(), host({ engines: [{ name: "needle", version: "3.0.0-rc2" }] }))),
     ).toBe("ok");
   });
 });

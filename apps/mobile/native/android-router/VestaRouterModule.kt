@@ -52,6 +52,17 @@ class VestaRouterModule(reactContext: ReactApplicationContext) :
         const val ERR_REMOTE = "ERR_REMOTE"
 
         /**
+         * The caller named an engine this build's router process does not host.
+         *
+         * Rejected HERE, before any IPC: the answer is a compile-time fact
+         * (RouterEngines.HOSTED) and binding, queueing and a round trip to be
+         * told so would only make a configuration answer look like a runtime
+         * failure. The service checks it again — it is the authority, and a client
+         * that skipped the check must not get further than one that did not.
+         */
+        const val ERR_ENGINE_UNSUPPORTED = "ERR_ENGINE_UNSUPPORTED"
+
+        /**
          * The router was killed and nothing could confirm the process is gone.
          *
          * A third outcome on purpose. The previous code asked /proc, which an
@@ -309,6 +320,13 @@ class VestaRouterModule(reactContext: ReactApplicationContext) :
         out.put("routerPid", if (routerPid > 0) routerPid else JSONObject.NULL)
         out.put("processSeparated", routerPid > 0 && routerPid != mainPid)
 
+        // Answered WITHOUT binding, because it is a build fact rather than session
+        // state. Settings has to be able to say which routing backends this build
+        // can run before anything has been started, and binding to a service to
+        // find out would make an availability row cost a process launch.
+        out.put("hostedEngines", org.json.JSONArray(RouterEngines.HOSTED))
+        out.put("protocolVersion", RouterEngines.PROTOCOL_VERSION)
+
         // EVIDENCE, not a verdict. resolveLiveness() in TypeScript decides, and
         // it has a third answer: a /proc miss is unreadable, not dead. The row
         // this feeds used to say "Router alive: no" about a process that was
@@ -326,7 +344,13 @@ class VestaRouterModule(reactContext: ReactApplicationContext) :
         }
 
         try {
-            out.put("router", JSONObject(remote.status()))
+            val routerStatus = JSONObject(remote.status())
+            out.put("router", routerStatus)
+            // Lifted to the top level so a caller asking "which engine produced
+            // this" does not have to know whether the answer lives in the client's
+            // view or the host's. Absent when nothing is loaded — never defaulted
+            // to the engine we expected.
+            out.put("engine", routerStatus.opt("engine") ?: JSONObject.NULL)
         } catch (e: Throwable) {
             out.put("router", JSONObject.NULL)
             out.put("routerStatusError", e.message ?: e.javaClass.simpleName)
@@ -335,29 +359,53 @@ class VestaRouterModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun loadModel(modelPath: String?, promise: Promise) {
-        val remote = service ?: return promise.reject(ERR_SERVICE_UNAVAILABLE, "router is not bound")
-        val path = modelPath?.takeIf { it.isNotBlank() } ?: defaultModelFile()?.absolutePath
-        if (path == null) {
-            promise.reject(ERR_SERVICE_UNAVAILABLE, "no external files directory for the model")
+    fun loadModel(engine: String?, modelPath: String?, promise: Promise) {
+        if (!RouterEngines.hosts(engine)) {
+            promise.reject(ERR_ENGINE_UNSUPPORTED, RouterEngines.unsupportedMessage(engine))
             return
         }
-        call(promise, DEFAULT_LOAD_TIMEOUT_MS) { cb -> remote.loadModel(path, cb) }
+        val remote = service ?: return promise.reject(ERR_SERVICE_UNAVAILABLE, "router is not bound")
+        val path = modelPath?.takeIf { it.isNotBlank() } ?: defaultModelFile(engine)?.absolutePath
+        if (path == null) {
+            // Reached when the engine has no development push path of its own —
+            // which is every engine but Needle, deliberately. Vesta hard-codes no
+            // model filename for a second engine, so the caller supplies one.
+            promise.reject(
+                ERR_SERVICE_UNAVAILABLE,
+                "no default artifact path for \"$engine\"; pass an absolute path",
+            )
+            return
+        }
+        call(promise, DEFAULT_LOAD_TIMEOUT_MS) { cb -> remote.loadModel(engine, path, cb) }
     }
 
     @ReactMethod
-    fun initRouter(systemPrompt: String?, toolsJson: String?, toolIndexPath: String?, promise: Promise) {
+    fun initRouter(
+        engine: String?,
+        systemPrompt: String?,
+        toolsJson: String?,
+        toolIndexPath: String?,
+        promise: Promise,
+    ) {
+        if (!RouterEngines.hosts(engine)) {
+            promise.reject(ERR_ENGINE_UNSUPPORTED, RouterEngines.unsupportedMessage(engine))
+            return
+        }
         val remote = service ?: return promise.reject(ERR_SERVICE_UNAVAILABLE, "router is not bound")
         call(promise, DEFAULT_CALL_TIMEOUT_MS) { cb ->
-            remote.initRouter(systemPrompt.orEmpty(), toolsJson.orEmpty(), toolIndexPath, cb)
+            remote.initRouter(engine, systemPrompt.orEmpty(), toolsJson.orEmpty(), toolIndexPath, cb)
         }
     }
 
     @ReactMethod
-    fun complete(input: String?, maxNewTokens: Int, bufferCapacity: Int, promise: Promise) {
+    fun complete(engine: String?, input: String?, maxNewTokens: Int, bufferCapacity: Int, promise: Promise) {
+        if (!RouterEngines.hosts(engine)) {
+            promise.reject(ERR_ENGINE_UNSUPPORTED, RouterEngines.unsupportedMessage(engine))
+            return
+        }
         val remote = service ?: return promise.reject(ERR_SERVICE_UNAVAILABLE, "router is not bound")
         call(promise, DEFAULT_CALL_TIMEOUT_MS) { cb ->
-            remote.complete(input.orEmpty(), maxNewTokens, bufferCapacity, cb)
+            remote.complete(engine, input.orEmpty(), maxNewTokens, bufferCapacity, cb)
         }
     }
 
@@ -464,7 +512,17 @@ class VestaRouterModule(reactContext: ReactApplicationContext) :
 
     // ---- call plumbing -----------------------------------------------------------
 
-    private fun defaultModelFile(): File? {
+    /**
+     * The development push path for an engine, or null when it has none.
+     *
+     * Needle has one because the spike's device procedure depends on it, and it is
+     * unchanged. Every other engine returns null, on purpose: a hard-coded
+     * artifact filename for a runtime this app does not own is exactly what the
+     * backend registry exists to avoid, so a second engine's caller passes an
+     * absolute path instead of inheriting a guess.
+     */
+    private fun defaultModelFile(engine: String? = RouterEngines.NEEDLE): File? {
+        if (engine != RouterEngines.NEEDLE) return null
         val dir = reactApplicationContext.getExternalFilesDir(null) ?: return null
         return File(dir, MODEL_SUBPATH)
     }

@@ -28,6 +28,24 @@ export interface RouterEnvelope {
   roundTripMs?: number;
   routerPid?: number;
   requestIndex?: number;
+  /**
+   * The engine that ran, echoed back by the host. Protocol v2 and later.
+   *
+   * Echoed rather than assumed so a caller can compare it with the engine it
+   * asked for. A host that answered with a different engine than the one named is
+   * the failure the parameter exists to make visible, and it can only be seen if
+   * the answer says which engine produced it.
+   */
+  engine?: string;
+  /**
+   * The host's NORMALIZED routing decision, for engines it normalizes.
+   *
+   * Read by `lib/router/envelope.ts`, which is backend-neutral. Needle is the one
+   * engine that does not use this field: its output arrives as `raw` and is parsed
+   * on this side, which is deliberate and is explained in
+   * `docs/router-backends.md`.
+   */
+  decision?: unknown;
   /** Everything else the operation chose to report. */
   [key: string]: unknown;
 }

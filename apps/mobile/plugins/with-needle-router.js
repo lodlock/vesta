@@ -46,9 +46,17 @@ const path = require("path");
 const BLOCK_START = "// >>> vesta needle router (plugins/with-needle-router.js) >>>";
 const BLOCK_END = "// <<< vesta needle router <<<";
 
-/** The Kotlin this plugin owns. Named explicitly so removal is exact. */
+/**
+ * The Kotlin this plugin owns. Named explicitly so removal is exact.
+ *
+ * A file added to `native/android-router/` and NOT listed here is never copied,
+ * so the build fails on a missing symbol — and, worse, is never cleaned up, so a
+ * later default build carries it. `__tests__/with-needle-router.test.ts` asserts
+ * this list against the directory's actual contents for exactly that reason.
+ */
 const KOTLIN_FILES = [
   "NeedleNative.kt",
+  "RouterEngines.kt",
   "RouterProcessStats.kt",
   "VestaRouterService.kt",
   "VestaRouterModule.kt",

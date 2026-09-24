@@ -16,6 +16,18 @@ data, tool schemas, training configuration and the release pipeline live there
 and are not in this repository. `docs/router-model/README.md` is the pointer;
 `vesta-router/CONTRACT.md` states the same boundary from the other side.
 
+**The RUNTIME side of this — which engine runs, how Vesta selects it, and the wire
+between the app and the `:router` process — is `docs/router-backends.md`.** That
+document owns the backend registry (`needle3`, `functiongemma`), the persisted
+`preferred_router` choice, the canonical `RouterDecision`, router protocol v2 and
+what a second engine's host must implement. This document stays the authority on
+the artifact: what a deployable router model *is*, and how it is versioned,
+verified, shipped, updated and rolled back.
+
+Two consequences of that work land in this document and are noted where they
+apply: the router protocol version is now **2** (§5), and a host describes
+**several** engines rather than one (§15).
+
 ---
 
 ## 1. The ownership boundary
@@ -246,8 +258,10 @@ example at `docs/router-model/examples/vesta-router-1.0.0.manifest.json`.
   "compatibility": {
     "minVestaVersion": "0.2.0",
     "maxVestaVersion": null,
+    // 1 here matches the worked example, which predates protocol v2.
+    // A NEW release declares 2 — see docs/router-backends.md §3.
     "requiredRouterProtocolVersion": 1,
-    "toolSchemaVersion": 1
+    "toolSchemaVersion": 2
   },
 
   "evaluation": {                          // required for `stable`
@@ -275,6 +289,20 @@ Validation rules that are enforced rather than expected:
 - **`evaluatedArtifactSha256` must equal `artifact.sha256` for a `stable`
   manifest.** This blocks one concrete failure: evaluate the adapter, promote on
   that number, quantize afterwards, ship a `.cact` nobody ran.
+- **`artifact.filename` must carry the extension the declared `runtime.engine`
+  uses**, not a fixed `.cact`. The extension is derived from the engine through
+  the backend registry (`routerArtifactExtension`), because an artifact's format is
+  a fact about its runtime — `needle` ships `.cact` and another engine does not. An
+  engine no backend claims is *not* failed here: that is a compatibility question
+  and `compat.ts` answers it with `engine-mismatch`, so one problem produces one
+  complaint.
+- **`requiredRouterProtocolVersion` is 2 for anything new.** v1 was the one-engine
+  contract, in which nothing on the wire said which engine ran; v2 names the engine
+  on every call and makes an unhosted one refusable. The worked example at
+  `docs/router-model/examples/` and the test fixtures still declare **1**, because
+  they predate the bump and no artifact targets v2 yet — so an example manifest
+  copied verbatim would be refused by a real host. `docs/router-backends.md` §3 has
+  the detail.
 - **Absent metrics stay absent.** A metric the harness did not produce renders
   as *not measured*, never as `0` — on a false-positive-rate row, `0` reads as
   perfect. Vesta's rule: absent is a value, `0` is a claim.
@@ -723,7 +751,7 @@ React, and reachable from nothing:
 
 | File | |
 |---|---|
-| `types.ts` | manifest, installed model, slots, update index, host capabilities |
+| `types.ts` | manifest, installed model, slots, update index, host capabilities. `RouterHost.engines` is a LIST: a build that hosts two routing engines could not be described by a single engine field, so every artifact for a second engine would have been refused by a check that could not see it |
 | `version.ts` | the versioning scheme, ordering, and the app-version parser |
 | `manifest.ts` | parsing and validation; every problem collected |
 | `compat.ts` | compatibility screening; every unknown is a refusal |

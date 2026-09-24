@@ -62,8 +62,16 @@ describe("the router model contract is not wired to anything", () => {
   });
 
   it.each(PRODUCTION_DIRS)("%s does not import lib/router-model", (dir) => {
+    // An IMPORT specifier, not any mention of the string. The looser version
+    // reported a false positive the moment a comment cited
+    // docs/router-model-contract.md by name, which is a citation rather than a
+    // dependency — and a rule answered by deleting an explanation is worse than
+    // the rule. Narrowing it also sharpens what is being claimed: nothing here
+    // DEPENDS on the contract module.
     const offenders = sourceFiles(dir)
-      .filter((file) => /router-model/.test(fs.readFileSync(file, "utf8")))
+      .filter((file) =>
+        /(?:from|require\()\s*"[^"]*router-model/.test(fs.readFileSync(file, "utf8")),
+      )
       .map((file) => path.relative(MOBILE_ROOT, file));
     expect(offenders).toEqual([]);
   });

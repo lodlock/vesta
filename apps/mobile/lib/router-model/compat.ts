@@ -159,19 +159,26 @@ export function checkManifestCompatibility(
     return no("status-not-activatable", `this build is marked ${manifest.status} upstream`);
   }
 
-  if (manifest.runtime.engine !== host.engine.name) {
+  // Matched by NAME out of the host's list. A manifest declares exactly one
+  // engine, so at most one entry can claim it, and an engine no entry claims is a
+  // refusal — never "the host probably has something close".
+  const engineRef = host.engines.find((candidate) => candidate.name === manifest.runtime.engine);
+  if (!engineRef) {
+    const hosted = host.engines.map((candidate) => candidate.name);
     return no(
       "engine-mismatch",
-      `model was built for ${manifest.runtime.engine}; this build hosts ${host.engine.name}`,
+      `model was built for ${manifest.runtime.engine}; this build hosts ${
+        hosted.length > 0 ? hosted.join(", ") : "no routing engine"
+      }`,
     );
   }
 
-  const hostEngine = parseEngineVersion(host.engine.version);
+  const hostEngine = parseEngineVersion(engineRef.version);
   if (!hostEngine) {
     // The spike's rule, applied here: absent is a value and it is not "yes".
     return no(
       "engine-version-unknown",
-      `the ${host.engine.name} runtime did not report a version, so compatibility cannot be established`,
+      `the ${engineRef.name} runtime did not report a version, so compatibility cannot be established`,
     );
   }
   const required = parseEngineVersion(manifest.runtime.minEngineVersion);
@@ -181,7 +188,7 @@ export function checkManifestCompatibility(
   if (compareParts(hostEngine, required) < 0) {
     return no(
       "engine-too-old",
-      `model needs ${manifest.runtime.engine} ${manifest.runtime.minEngineVersion} or newer; this build has ${host.engine.version}`,
+      `model needs ${manifest.runtime.engine} ${manifest.runtime.minEngineVersion} or newer; this build has ${engineRef.version}`,
     );
   }
 

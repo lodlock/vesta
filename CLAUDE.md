@@ -56,6 +56,8 @@ React Native + Expo app (TypeScript)
   │    abandonment → scheduling parser → world time
   │
   └─ Orchestrator (TypeScript)
+      ├─ Router backend registry (lib/router) — user-selectable tool routing, one
+      │    canonical RouterDecision, one shared grounding screen, no fallback
       ├─ Prompt builder (static system prompt + conditional per-message time context)
       ├─ Tool registry (declarative JSON schemas injected into the prompt)
       ├─ Response parser (tool-call JSON vs prose; reasoning/<think> handling)
@@ -171,22 +173,40 @@ user message
   │         IANA database, because a 4B model recalling UTC offsets is confidently wrong
   │      → a hit here means NO MODEL IS LOADED AND NO GENERATION RUNS
   │
-  ├─ 2. PROMPT BUILD — static system prompt + history window + the current message,
+  ├─ 2. TOOL ROUTING  (tryRoutedToolCall → lib/router/route.ts)
+  │      A specialized router model, whichever backend the user selected, classifies
+  │      the request and proposes a tool. Vesta screens every REQUIRED argument against
+  │      the user's own words (lib/router/grounding.ts, tool schema v2); an admitted,
+  │      non-read call runs through the SAME dispatcher as step 5 with NO generation.
+  │      → everything else escalates to the model route unchanged, INCLUDING a
+  │        grounding refusal. The lane can only save a model call, never cost an answer
+  │      → off in a default build: no router module, so the gate is synchronous and free
+  │
+  ├─ 3. PROMPT BUILD — static system prompt + history window + the current message,
   │      with a [Time context: …] line ONLY on messages that say something temporal
   │
-  ├─ 3. MODEL — generate() on the selected backend, with a declared purpose
+  ├─ 4. MODEL — generate() on the selected backend, with a declared purpose
   │      ("foreground" | "extraction" | "benchmark") and conversationId
   │
-  ├─ 4. PARSE — tool-call JSON vs prose; reasoning/<think> separated (response-parser.ts)
+  ├─ 5. PARSE — tool-call JSON vs prose; reasoning/<think> separated (response-parser.ts)
   │
-  ├─ 5. DISPATCH — tool-dispatcher.ts: parameter validation/normalization, the grounding
+  ├─ 6. DISPATCH — tool-dispatcher.ts: parameter validation/normalization, the grounding
   │      guard (a time the model produced that the user never said is REFUSED), the
   │      confirm gate for destructive tools, then the native Intent/ContentResolver call.
   │      Read/query tools generate twice: detect the tool, then answer from its data
   │
-  └─ 6. POST — persist the message with its generation metadata, queue background memory
+  └─ 7. POST — persist the message with its generation metadata, queue background memory
          extraction, schedule the prefix-session persist
 ```
+
+**Tool routing is user-selectable and is not a second dispatcher.** `RouterBackendId`
+is `needle3` | `functiongemma`, persisted as `preferred_router`; a backend returns a
+PROPOSAL and Vesta decides. There is exactly one production importer of `lib/router`
+(the orchestrator), a routed call is dispatched with `{ source: "model" }` provenance
+so step 6's temporal guard runs on it independently, and no type in the lane carries a
+model confidence score — on device a fabricated 07:00 arrived at 1.00 and was emitted.
+The Settings control stays developer-gated (`VESTA_ENABLE_ROUTER=1`) until a router
+model ships with the app. See `docs/router-backends.md`.
 
 Deterministic layers distinguish an **answer** from a **question** (`DeterministicResult.resume`):
 a clarification keeps the surface open and is resumed; a finished answer must not be carried
@@ -643,6 +663,8 @@ There is **no `apps/mac-hub/`** — the Mac Hub was parked and never created.
 | `docs/ROADMAP.md` | **Current** — planned work for this fork |
 | `docs/BUGS.md` | **Current** — confirmed bugs, investigations and parked issues |
 | `docs/NPU-BACKEND.md` | **Current** — GenieX/QAIRT licensing, setup, artifacts, errors, session semantics |
+| `docs/router-backends.md` | **Current** — the selectable tool-routing lane: backend registry, persisted choice, tool-schema-v2 grounding, the one orchestrator call site, canonical `RouterDecision`, router protocol v2 and its `code` vocabulary, and what a second engine's host must implement |
+| `docs/router-model-contract.md` | **Current** — what a deployable router model is: manifest, versioning, verification, offline-first updates, rollback, eval gates |
 | `docs/ARCHITECTURE.md` | System design and ADRs (Italian). ADRs are cumulative; later ones supersede earlier ones |
 | `docs/SPEC.md` | Schemas, tool definitions, native module interfaces (Italian) |
 | `docs/PRD.md` | Product vision and user stories (Italian) |

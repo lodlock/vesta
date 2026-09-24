@@ -39,6 +39,7 @@
 // semver rule and the one that makes `1.2.0` correctly read as an update to
 // `1.2.0-rc.3`.
 
+import { routerArtifactExtension } from "../router/registry";
 import type { RouterModelStatus, RouterModelVersion } from "./types";
 
 const VERSION_RE = /^(\d+)\.(\d+)\.(\d+)(?:-(rc|exp)\.(\d+))?$/;
@@ -118,14 +119,26 @@ export function statusMatchesVersion(status: RouterModelStatus, version: RouterM
 }
 
 /**
- * The canonical artifact filename for a version.
+ * The canonical artifact filename for a version and an engine.
  *
- * The filename is DERIVED, never authoritative — the manifest is. This exists
- * so that the derivation happens in one place and a release cannot quietly ship
+ * The filename is DERIVED, never authoritative — the manifest is. This exists so
+ * that the derivation happens in one place and a release cannot quietly ship
  * `needle3.cact` again (spike path, see docs/router-model-contract.md).
+ *
+ * The extension comes from the ENGINE, out of the backend registry, because a
+ * deployable artifact's format is a fact about its runtime: Needle ships `.cact`
+ * and another engine ships something else. Hard-coding one extension here was
+ * fine while there was one engine and would have made a second engine's artifact
+ * unnameable.
+ *
+ * Returns null for an engine no backend claims. Null rather than a guessed
+ * extension: a filename is the thing a release author copies, and inventing one
+ * for an unknown engine would produce a name nothing can verify.
  */
-export function routerArtifactFilename(modelVersion: string): string {
-  return `vesta-router-${modelVersion}.cact`;
+export function routerArtifactFilename(modelVersion: string, engine: string): string | null {
+  const extension = routerArtifactExtension(engine);
+  if (!extension) return null;
+  return `vesta-router-${modelVersion}${extension}`;
 }
 
 // ── Vesta app versions ───────────────────────────────────────────────────────

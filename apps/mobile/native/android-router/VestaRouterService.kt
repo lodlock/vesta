@@ -46,6 +46,17 @@ class VestaRouterService : Service() {
         const val ERR_NOT_INITIALIZED = "ERR_NOT_INITIALIZED"
         const val ERR_COMPLETE = "ERR_COMPLETE"
         const val ERR_CONCURRENT = "ERR_CONCURRENT"
+
+        /**
+         * An engine this process does not host, or a call for an engine other
+         * than the loaded one.
+         *
+         * Its own code rather than a flavour of ERR_MODEL_LOAD, because the
+         * recovery is completely different: nothing is wrong with the file, the
+         * device or the runtime. The caller asked for something this build does
+         * not have, and the fix is a different build or a different selection.
+         */
+        const val ERR_ENGINE_UNSUPPORTED = "ERR_ENGINE_UNSUPPORTED"
         const val ERR_RESET = "ERR_RESET"
         const val ERR_BRIDGE = "ERR_BRIDGE"
     }
@@ -59,6 +70,15 @@ class VestaRouterService : Service() {
     // multi-second completion.
 
     @Volatile private var modelLoaded = false
+    /**
+     * The engine the loaded weights belong to, or null when nothing is loaded.
+     *
+     * Recorded rather than inferred. It is what lets `complete` refuse a call for
+     * an engine other than the one that is actually resident — the failure this
+     * would otherwise have is a request answered by the wrong engine and reported
+     * under the right one's name.
+     */
+    @Volatile private var loadedEngine: String? = null
     @Volatile private var modelPath: String? = null
     @Volatile private var initialized = false
     @Volatile private var prefixTokens = -1
@@ -124,23 +144,46 @@ class VestaRouterService : Service() {
 
         override fun status(): String = statusJson().toString()
 
-        override fun loadModel(modelPath: String?, callback: IVestaRouterCallback?) {
+        override fun loadModel(engine: String?, modelPath: String?, callback: IVestaRouterCallback?) {
             submit(callback, "loadModel") {
+                // Before the path, before the file, before the runtime: an engine
+                // this process cannot run is refused and nothing is touched.
+                if (!RouterEngines.hosts(engine)) {
+                    return@submit fail(
+                        ERR_ENGINE_UNSUPPORTED,
+                        RouterEngines.unsupportedMessage(engine),
+                    )
+                }
                 val path = modelPath.orEmpty()
                 if (path.isEmpty()) {
                     return@submit fail(ERR_MODEL_MISSING, "no model path supplied")
                 }
                 val file = java.io.File(path)
                 if (!file.exists()) {
-                    return@submit fail(ERR_MODEL_MISSING, "no .cact at $path")
+                    return@submit fail(ERR_MODEL_MISSING, "no artifact at $path")
                 }
 
-                val rc = NeedleNative.nativeLoad(path)
+                // Dispatch by engine name. Needle is the only case today; a second
+                // engine is a branch here plus a bridge of its own, and
+                // RouterEngines.HOSTED is what says which branches exist.
+                val rc = when (engine) {
+                    RouterEngines.NEEDLE -> NeedleNative.nativeLoad(path)
+                    // Unreachable while HOSTED and this `when` agree. It is here
+                    // because they are two places and the failure of them
+                    // disagreeing must be a refusal, not a fall-through into
+                    // whichever engine the last branch happened to be.
+                    else -> return@submit fail(
+                        ERR_ENGINE_UNSUPPORTED,
+                        RouterEngines.unsupportedMessage(engine),
+                    )
+                }
                 if (rc < 0) {
                     this@VestaRouterService.modelLoaded = false
+                    this@VestaRouterService.loadedEngine = null
                     return@submit fail(codeForNativeRc(rc, ERR_MODEL_LOAD), nativeDetail(rc))
                 }
                 this@VestaRouterService.modelLoaded = true
+                this@VestaRouterService.loadedEngine = engine
                 this@VestaRouterService.modelPath = path
 
                 // Weights changed, so any prefix built by a previous init is
@@ -150,6 +193,7 @@ class VestaRouterService : Service() {
                 this@VestaRouterService.prefixTokens = -1
 
                 JSONObject().apply {
+                    put("engine", engine)
                     put("modelPath", path)
                     put("modelSizeBytes", file.length())
                     put("returnCode", rc)
@@ -158,14 +202,16 @@ class VestaRouterService : Service() {
         }
 
         override fun initRouter(
+            engine: String?,
             systemPrompt: String?,
             toolsJson: String?,
             toolIndexPath: String?,
             callback: IVestaRouterCallback?,
         ) {
             submit(callback, "initRouter") {
+                engineMismatch(engine)?.let { return@submit it }
                 if (!this@VestaRouterService.modelLoaded) {
-                    return@submit fail(ERR_NOT_LOADED, "load a .cact before init")
+                    return@submit fail(ERR_NOT_LOADED, "load a model artifact before init")
                 }
                 val tools = toolsJson.orEmpty()
                 if (tools.isEmpty()) {
@@ -176,7 +222,14 @@ class VestaRouterService : Service() {
                 // is a genuinely useful number and not merely a success flag:
                 // it is how much context the system prompt plus tool schemas
                 // cost before a single word of user text.
-                val rc = NeedleNative.nativeInit(systemPrompt.orEmpty(), tools, toolIndexPath)
+                val rc = when (engine) {
+                    RouterEngines.NEEDLE ->
+                        NeedleNative.nativeInit(systemPrompt.orEmpty(), tools, toolIndexPath)
+                    else -> return@submit fail(
+                        ERR_ENGINE_UNSUPPORTED,
+                        RouterEngines.unsupportedMessage(engine),
+                    )
+                }
                 if (rc < 0) {
                     this@VestaRouterService.initialized = false
                     this@VestaRouterService.prefixTokens = -1
@@ -185,31 +238,42 @@ class VestaRouterService : Service() {
                 this@VestaRouterService.initialized = true
                 this@VestaRouterService.prefixTokens = rc
 
-                JSONObject().apply { put("prefixTokens", rc) }
+                JSONObject().apply {
+                    put("engine", engine)
+                    put("prefixTokens", rc)
+                }
             }
         }
 
         override fun complete(
+            engine: String?,
             input: String?,
             maxNewTokens: Int,
             bufferCapacity: Int,
             callback: IVestaRouterCallback?,
         ) {
             submit(callback, "complete") {
+                engineMismatch(engine)?.let { return@submit it }
                 if (!this@VestaRouterService.modelLoaded) {
-                    return@submit fail(ERR_NOT_LOADED, "load a .cact before completing")
+                    return@submit fail(ERR_NOT_LOADED, "load a model artifact before completing")
                 }
                 if (!this@VestaRouterService.initialized) {
                     return@submit fail(ERR_NOT_INITIALIZED, "call init before completing")
                 }
 
                 val rc = IntArray(1)
-                val raw = NeedleNative.nativeComplete(
-                    input.orEmpty(),
-                    if (maxNewTokens > 0) maxNewTokens else 512,
-                    if (bufferCapacity > 0) bufferCapacity else 65536,
-                    rc,
-                )
+                val raw = when (engine) {
+                    RouterEngines.NEEDLE -> NeedleNative.nativeComplete(
+                        input.orEmpty(),
+                        if (maxNewTokens > 0) maxNewTokens else 512,
+                        if (bufferCapacity > 0) bufferCapacity else 65536,
+                        rc,
+                    )
+                    else -> return@submit fail(
+                        ERR_ENGINE_UNSUPPORTED,
+                        RouterEngines.unsupportedMessage(engine),
+                    )
+                }
 
                 if (rc[0] < 0) {
                     // Needle writes its failure detail into the same output
@@ -224,7 +288,15 @@ class VestaRouterService : Service() {
                 // the TypeScript layer to answer and record — a spike that
                 // silently dropped unparseable output would be unable to report
                 // the one thing it was built to find out.
+                // `raw` and not `decision`: Needle's output is parsed on the
+                // Vesta side, which is the ONE exception to protocol v2's
+                // normalize-in-the-host rule and is deliberate. The spike's whole
+                // value was being able to read exactly what this engine emitted,
+                // including when it did not parse, and moving that parse into
+                // Kotlin would change behaviour that has been validated on device.
+                // A NEW engine returns `decision` — see docs/router-backends.md.
                 JSONObject().apply {
+                    put("engine", engine)
                     put("raw", raw)
                     put("returnCode", rc[0])
                     put("maxNewTokens", if (maxNewTokens > 0) maxNewTokens else 512)
@@ -270,6 +342,13 @@ class VestaRouterService : Service() {
     ) {
         val submittedAt = System.nanoTime()
 
+        // ENGINE-SPECIFIC, and it gates every operation. Correct while Needle is
+        // the only hosted engine and WRONG the moment a second one is added: a
+        // build whose Needle library failed to load would refuse calls for an
+        // engine that is perfectly fine. Adding an engine means making this check
+        // per-engine — it is part of step 2 in docs/router-backends.md §5, and it
+        // is named here rather than only there because this is the line that has
+        // to change.
         if (!NeedleNative.available) {
             deliver(
                 callback,
@@ -336,6 +415,13 @@ class VestaRouterService : Service() {
 
     private fun statusJson(): JSONObject = JSONObject().apply {
         put("pid", Process.myPid())
+        put("protocolVersion", RouterEngines.PROTOCOL_VERSION)
+        // Every engine this build can run, and the one that is resident. Two
+        // fields because they answer different questions: the first is a build
+        // fact and is what makes a backend offerable, the second is session state
+        // and is null until something is loaded.
+        put("hostedEngines", org.json.JSONArray(RouterEngines.HOSTED))
+        put("engine", loadedEngine ?: JSONObject.NULL)
         put("modelLoaded", modelLoaded)
         put("modelPath", modelPath ?: JSONObject.NULL)
         put("initialized", initialized)
@@ -353,6 +439,34 @@ class VestaRouterService : Service() {
     private fun fail(code: String, message: String): JSONObject = JSONObject().apply {
         put("code", code)
         put("error", message)
+    }
+
+    /**
+     * The refusal for a call naming the wrong engine, or null when the name is fine.
+     *
+     * Two separate refusals, and they are not the same problem. An engine this
+     * build does not host is a configuration answer. An engine that IS hosted but
+     * is not the one currently loaded is a caller bug — Needle cannot unload, so
+     * there is exactly one resident engine per process lifetime, and answering
+     * such a call with the loaded engine's output would attribute a result to a
+     * runtime that did not produce it.
+     *
+     * A call naming a hosted engine before anything is loaded passes here and is
+     * refused downstream as ERR_NOT_LOADED, which is the accurate code for it.
+     */
+    private fun engineMismatch(engine: String?): JSONObject? {
+        if (!RouterEngines.hosts(engine)) {
+            return fail(ERR_ENGINE_UNSUPPORTED, RouterEngines.unsupportedMessage(engine))
+        }
+        val loaded = loadedEngine
+        if (loaded != null && loaded != engine) {
+            return fail(
+                ERR_ENGINE_UNSUPPORTED,
+                "this router process has \"$loaded\" loaded and cannot unload it; " +
+                    "kill and restart :router to use \"$engine\"",
+            )
+        }
+        return null
     }
 
     /**

@@ -1,0 +1,271 @@
+// The canonical router result, and the contract a router backend implements.
+//
+// WHY THIS EXISTS
+//
+// Vesta's tool routing is not one runtime. Needle 3 is one candidate engine and
+// FunctionGemma is another; they have different artifacts, different output
+// shapes and different hosts, and neither has been measured against the other.
+// So routing gets the same treatment the inference lanes already have in
+// `lib/llm/backends/`: a registry of backends that are NOT interchangeable, a
+// persisted user choice of which one is selected, and one normalized result the
+// rest of Vesta consumes.
+//
+// THE OWNERSHIP BOUNDARY, ENCODED
+//
+//     The router PROPOSES. Vesta DECIDES.
+//
+// That is `docs/router-model-contract.md` §1, and it is the reason there are TWO
+// result types below rather than one. A backend returns a `RouterProposal`: what
+// the engine said, normalized, and nothing more. Only `routeRequest` turns a
+// proposal into a `RouterDecision`, because the grounding screen, the
+// missing-slot rule and normalization are Vesta's and must be identical for
+// every backend. A backend that could emit a decision could also emit an `act`,
+// and then a second engine would arrive with a second copy of the guard.
+//
+// NO CONFIDENCE, ANYWHERE
+//
+// There is deliberately nowhere to pass a model confidence score, in either
+// type. On device a fabricated 07:00 alarm time — for "Wake me up.", which
+// contains no time — arrived at confidence 1.00 and was emitted. A number the
+// model chose is not permission to act on what the model invented, and the way
+// to keep that true across a second and a third backend is to give the score no
+// parameter to arrive in. `lib/router-model/__tests__/not-wired.test.ts` asserts
+// the same property for the contract module; `__tests__/isolation.test.ts`
+// asserts it here.
+
+/**
+ * Which routing engine a request goes to.
+ *
+ * Deliberately NOT the engine's own name. `needle3` names the backend — a
+ * runtime, an artifact format, an output shape and a host — while the engine
+ * string a manifest declares (`needle`) is one field of that backend's
+ * descriptor. Two backends could one day share an engine name at different major
+ * versions, and an id that was the engine name could not tell them apart.
+ */
+export type RouterBackendId = "needle3" | "functiongemma";
+
+/** A tool call in Vesta's own terms: a dispatcher tool name and its parameters. */
+export interface RouterToolCall {
+  /** A name from the tool surface in play — see `lib/tools/tool-registry.ts`. */
+  tool: string;
+  parameters: Record<string, unknown>;
+}
+
+/**
+ * What a backend reports about the call it made, in the backend's own terms.
+ *
+ * Every timing is optional and every absence means "not reported", never zero.
+ * Backends differ legitimately here, exactly as the inference lanes do: the
+ * Needle host reports queue wait and native time because its service measures
+ * them, and a backend hosted differently may report neither. A `0` on a queue
+ * row would read as proof of no contention.
+ */
+export interface RouterTransport {
+  /** The engine that actually produced the output, as the host named it. */
+  engine: string | null;
+  /** The host's status code, in its own vocabulary (`OK`, `ERR_…`). */
+  code: string | null;
+  /** Measured in Vesta's process, so it is the only figure that includes IPC. */
+  roundTripMs?: number;
+  /** Time inside the engine call, when the host measures it. */
+  nativeMs?: number;
+  /** Time the request waited behind another, when the host measures it. */
+  queuedMs?: number;
+  /** True when the host says this request queued behind another. */
+  serialized?: boolean;
+}
+
+/**
+ * How a backend's attempt ended, before Vesta has screened anything.
+ *
+ * `unavailable` and `error` are kept apart because they mean different things to
+ * a user and to a developer: `unavailable` is "this build cannot run that
+ * backend", which is a configuration answer, and `error` is "it ran and failed",
+ * which is a fault.
+ */
+export type RouterProposalStatus = "proposed" | "no-call" | "unavailable" | "error";
+
+/**
+ * What a backend returns. A proposal, never a decision.
+ *
+ * `withheldCalls` is a call the ENGINE withheld behind its own gate. It is
+ * recorded because a withheld call is evidence the model wanted to act, which an
+ * empty list alone would hide — and it is never trusted, because on device the
+ * same engine's gate withheld an invented duration and an invented room and then
+ * emitted an invented alarm time.
+ */
+export interface RouterProposal {
+  backend: RouterBackendId;
+  status: RouterProposalStatus;
+  calls: RouterToolCall[];
+  withheldCalls: RouterToolCall[];
+  /** Why there is no proposal, in one line. Null when there is one. */
+  reason: string | null;
+  transport: RouterTransport;
+  /**
+   * The engine's output as it produced it.
+   *
+   * Populated ONLY when the caller asked for it (`RouterRequest.includeRawOutput`),
+   * so a normal path cannot accidentally carry model text into a user-facing
+   * surface. A backend that cannot produce raw output leaves it absent.
+   */
+  raw?: string;
+}
+
+/** What Vesta asks a backend to route. */
+export interface RouterRequest {
+  /** The user's own words, unmodified. The grounding screen runs against these. */
+  text: string;
+  /**
+   * Whether the engine's raw output should be carried back.
+   *
+   * Off by default and named as a debug affordance. Raw model output belongs in
+   * the router developer screen and in a diagnostics report, not under a chat
+   * bubble.
+   */
+  includeRawOutput?: boolean;
+}
+
+/** What a required argument's evidence check concluded. One per required slot. */
+export interface RouterSlotVerdict {
+  name: string;
+  state: "grounded" | "ungrounded" | "missing";
+  /** The text in the user's words that grounded it, when something did. */
+  evidence: string | null;
+}
+
+/**
+ * WHY a call was refused, as a value rather than a sentence.
+ *
+ * The kinds exist because they belong to DIFFERENT PEOPLE, and a caller has to be
+ * able to tell them apart without reading English out of `reason`:
+ *
+ *   `missing-slot`   the user did not supply a required argument. Theirs to fix.
+ *   `ungrounded`     the argument is present and the request contains nothing it
+ *                    could have come from. The model invented it.
+ *   `unknown-tool`   the router named a tool this build cannot dispatch. A
+ *                    model/app mismatch — a fault, and not the user's problem.
+ *   `not-an-action`  the router classified the turn as conversation (it proposed
+ *                    `general_chat`). Not a refusal at all, in substance.
+ *
+ * String-matching a reason to recover this is how a guard acquires a dependency on
+ * its own error prose, so the discriminator is on the verdict.
+ */
+export type RouterRefusalKind =
+  | "missing-slot"
+  | "ungrounded"
+  | "unknown-tool"
+  | "not-an-action";
+
+/** Vesta's verdict on one proposed call. */
+export interface RouterCallVerdict {
+  call: RouterToolCall;
+  admitted: boolean;
+  /** Null when admitted. See RouterRefusalKind. */
+  refusal: RouterRefusalKind | null;
+  /** Why not, in one line. Null when admitted. */
+  reason: string | null;
+  requiredArguments: RouterSlotVerdict[];
+}
+
+/**
+ * What Vesta decided.
+ *
+ * `act` is the ONLY outcome a dispatcher may act on, and it carries exactly one
+ * call. `ask` is a refusal that has something to say to the user — a required
+ * slot the user never gave — and it is distinguished from `chat` because the two
+ * lead to different next turns: `ask` keeps a surface open, `chat` hands the
+ * message to the conversational model. Conflating a question with a finished
+ * answer has cost Vesta real bugs twice in the deterministic layer
+ * (`DeterministicResult.resume`), so it is a separate outcome here rather than an
+ * empty call list with a note attached.
+ */
+export type RouterOutcome = "act" | "ask" | "chat" | "unavailable" | "error";
+
+/**
+ * Diagnostics for one routing decision.
+ *
+ * The point of this object is that a diagnostics screen or a bug report can say
+ * WHICH backend handled a request and what it cost, for any backend, without
+ * knowing anything about that backend's runtime.
+ */
+export interface RouterDecisionDiagnostics {
+  backend: RouterBackendId;
+  /** The label a human reads: "Needle 3", "FunctionGemma". */
+  backendLabel: string;
+  /** The engine the host said produced the output, when it said. */
+  engine: string | null;
+  transport: RouterTransport;
+  /** Every call the engine proposed, with Vesta's verdict on each. */
+  verdicts: RouterCallVerdict[];
+  /** Calls the engine itself withheld. Recorded, never trusted. */
+  withheldCalls: RouterToolCall[];
+  /** Raw engine output, only when the request asked for it. */
+  raw?: string;
+}
+
+export interface RouterDecision {
+  backend: RouterBackendId;
+  outcome: RouterOutcome;
+  /** Set only when `outcome === "act"`. */
+  call: RouterToolCall | null;
+  /** What to say, for `ask`, `unavailable` and `error`. Null otherwise. */
+  reason: string | null;
+  diagnostics: RouterDecisionDiagnostics;
+}
+
+export interface RouterBackendAvailability {
+  available: boolean;
+  /** One line a developer or a Settings row can show. Null when available. */
+  reason: string | null;
+}
+
+/**
+ * The static facts about a backend, kept in one table so nothing drifts.
+ *
+ * `engine` and `artifactExtension` are what tie a backend to the artifact
+ * contract in `lib/router-model/`: a manifest declares `runtime.engine`, and that
+ * string selects the backend that can host it. The extension is a FORMAT derived
+ * from the engine — it is not a filename, and no model filename appears anywhere
+ * in this app.
+ */
+export interface RouterBackendDescriptor {
+  id: RouterBackendId;
+  /** The Settings control's label. */
+  label: string;
+  /**
+   * One neutral line under the label.
+   *
+   * Neutral is a requirement, not a style note: the two backends have never been
+   * benchmarked against each other, so no description may say or imply that one
+   * is better, recommended, or default-because-good.
+   */
+  description: string;
+  /** The `runtime.engine` string a manifest must declare to target this backend. */
+  engine: string;
+  /** The deployable artifact's extension for that engine, including the dot. */
+  artifactExtension: string;
+}
+
+/**
+ * One routing backend.
+ *
+ * Three members, and the split between the last two matters. The descriptor says
+ * this build KNOWS the backend exists, so it is offerable in Settings. `probe`
+ * says whether it can actually run right now, which is a question only the host
+ * can answer and which changes with the build flags, the service binding and
+ * which engines the `:router` process reports hosting.
+ *
+ * Selecting an unavailable backend is therefore a legitimate state that reports
+ * itself — not an error, and never a silent redirection to another backend.
+ * There is no fallback between routing backends, for the same reason there is no
+ * silent CPU fallback from a failed NPU load: a result labelled with a backend
+ * that did not produce it is worse than a refusal.
+ */
+export interface RouterBackend {
+  readonly descriptor: RouterBackendDescriptor;
+  /** Whether this backend can run in this build, right now, and why not. */
+  probe(): Promise<RouterBackendAvailability>;
+  /** Route one request. Never throws; a failure is a proposal with a status. */
+  propose(request: RouterRequest): Promise<RouterProposal>;
+}

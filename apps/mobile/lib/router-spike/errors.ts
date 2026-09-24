@@ -5,8 +5,12 @@
 // React Native bridge and a JSON envelope, and at every one of those hops a
 // number is something that could plausibly be a token count or a latency.
 //
-// Nothing here is part of Vesta's production error handling. This module is
-// reachable only from the router-spike debug screen.
+// Nothing here is part of Vesta's production error handling: no chat turn, no
+// orchestrator path and no tool dispatch reads these codes. It is reachable from
+// the router developer screen and from the router backend adapters in
+// `lib/router/backends/`, which translate a code into a normalized
+// `RouterProposal` status so that nothing further up has to know this vocabulary
+// exists.
 
 /** Every failure the spike can report, from either side of the process boundary. */
 export const ROUTER_ERRORS = {
@@ -63,13 +67,73 @@ export const ROUTER_ERRORS = {
   /** An exception inside the JNI bridge or the service's own plumbing. */
   BRIDGE: "ERR_BRIDGE",
 
+  /**
+   * The caller named a routing engine this build does not host, or one other
+   * than the engine already resident in the process.
+   *
+   * Its own code because the recovery is unlike every other failure here: nothing
+   * is wrong with the file, the device, the transport or the runtime. Either this
+   * build does not carry that engine, or the process already has a different one
+   * loaded and cannot unload it. Neither is retryable and neither is a fault.
+   *
+   * Emitted by BOTH sides. The main process rejects an unhosted engine before any
+   * IPC, because the answer is a compile-time fact; the service checks again,
+   * because it is the authority and a client that skipped the check must not get
+   * further than one that did not.
+   */
+  ENGINE_UNSUPPORTED: "ERR_ENGINE_UNSUPPORTED",
+
+  /**
+   * The engine was hosted and loaded, and the run itself failed.
+   *
+   * The GENERAL form of an engine fault, for a host that runs an engine this
+   * process knows nothing about. It says: the selection was right, the artifact
+   * was there, the call was made, and inference or the runtime failed during the
+   * turn.
+   *
+   * Its own code, and specifically NOT either of the two things it is easiest to
+   * collapse it into:
+   *
+   *   - not `OK` with an empty `decision.calls`, because that is the shape of a
+   *     successful classification of conversation. An engine that crashed and an
+   *     engine that decided there was nothing to do are indistinguishable in that
+   *     shape, and only one of them is a bug. Vesta escalates both to the model,
+   *     so the user sees no difference — but a diagnostics row, a bug report and
+   *     an eval run all need to tell them apart, and after the fact nothing can.
+   *   - not `ERR_ENGINE_UNSUPPORTED`, which asserts a compile-time fact about
+   *     what this build hosts. Reporting a runtime fault as an unsupported engine
+   *     sends a reader to the build configuration for a problem that is not there.
+   *
+   * The `ERR_NATIVE_LIBRARY` … `ERR_COMPLETE` codes above are the in-process
+   * Needle host's SPECIFIC instances of this, named after the Needle C entry
+   * point that returned negative. They are kept: a code that names the failing
+   * call is strictly more useful than one that does not, and the device procedure
+   * validated on 2026-09-22 reads them. A host with a different runtime has no
+   * such vocabulary to borrow and reports this instead.
+   *
+   * Every one of them means the same thing to everything downstream — the
+   * proposal is an `error`, and the turn escalates to the model route.
+   */
+  ENGINE_FAILED: "ERR_ENGINE_FAILED",
+
   // ---- this layer ----
   /** The router replied, but the envelope itself was not JSON. */
   MALFORMED_ENVELOPE: "ERR_MALFORMED_ENVELOPE",
   /**
-   * The envelope was fine; Needle's own output was not parseable JSON.
+   * Inference completed, and its output could not be read as a routing result.
    *
-   * A finding, not a transport failure — the raw text is kept and shown.
+   * A finding about the ENGINE, not a transport failure: the call succeeded and
+   * what came back was unusable. Distinct from `ERR_ENGINE_FAILED`, which is the
+   * run failing, and distinct from `OK` with no calls, which is the engine
+   * successfully saying there is nothing to do.
+   *
+   * Emitted by BOTH sides, for the same reason `ERR_ENGINE_UNSUPPORTED` is.
+   * A host that normalizes parses its engine's output itself and reports this
+   * when that parse fails, keeping the raw text in its own debug record. The
+   * `needle` engine returns its output as `raw` under the documented
+   * compatibility exception, so that parse happens here instead — and this layer
+   * reports the same code, with the bytes attached, because in that one case
+   * there is no other record of them.
    */
   MALFORMED_OUTPUT: "ERR_MALFORMED_OUTPUT",
 } as const;
@@ -102,7 +166,14 @@ const EXPLANATIONS: Record<string, string> = {
     "Two native calls overlapped. Serialization is broken — this is a bug, not a retry.",
   [ROUTER_ERRORS.BRIDGE]: "The JNI bridge or the service plumbing threw.",
   [ROUTER_ERRORS.MALFORMED_ENVELOPE]: "The router's own reply was not JSON.",
-  [ROUTER_ERRORS.MALFORMED_OUTPUT]: "Needle produced output that is not JSON. The raw text is kept.",
+  [ROUTER_ERRORS.MALFORMED_OUTPUT]:
+    "The engine ran and its output could not be read as a routing result. " +
+    "The raw text is in the host's debug record, or attached here for an engine that returns it.",
+  [ROUTER_ERRORS.ENGINE_FAILED]:
+    "The engine was loaded and the run failed. Not a configuration problem — " +
+    "the host's log has the runtime's own error.",
+  [ROUTER_ERRORS.ENGINE_UNSUPPORTED]:
+    "This build's router process does not host that engine, or it already has a different one loaded. Killing and restarting :router is the only way to change the resident engine.",
 };
 
 export function explain(code: string): string | undefined {

@@ -102,15 +102,28 @@ describe("status agrees with the version shape", () => {
 });
 
 describe("filenames are derived, never authoritative", () => {
-  it("builds the canonical name from the version", () => {
-    expect(routerArtifactFilename("1.2.0")).toBe("vesta-router-1.2.0.cact");
-    expect(routerArtifactFilename("1.2.0-rc.1")).toBe("vesta-router-1.2.0-rc.1.cact");
+  it("builds the canonical name from the version and the engine", () => {
+    expect(routerArtifactFilename("1.2.0", "needle")).toBe("vesta-router-1.2.0.cact");
+    expect(routerArtifactFilename("1.2.0-rc.1", "needle")).toBe("vesta-router-1.2.0-rc.1.cact");
+  });
+
+  it("uses the extension the engine's artifacts actually have", () => {
+    // The point of taking the engine: a second routing engine does not ship
+    // `.cact`, and a hard-coded extension made its artifact unnameable.
+    expect(routerArtifactFilename("1.2.0", "functiongemma")).toBe("vesta-router-1.2.0.litertlm");
+  });
+
+  it("refuses to name an artifact for an engine no backend claims", () => {
+    // Null rather than a guessed extension. A filename is what a release author
+    // copies, and inventing one for an unknown engine produces a name nothing can
+    // verify. `compat.ts` is what turns the unknown engine into a refusal.
+    expect(routerArtifactFilename("1.2.0", "ggml-wishful")).toBeNull();
   });
 
   it("never produces the spike's ambiguous name", () => {
     // The spike's path was a permanently ambiguous `needle3.cact`, which is
     // exactly what a versioned filename replaces.
-    expect(routerArtifactFilename("3.0.0")).not.toBe("needle3.cact");
+    expect(routerArtifactFilename("3.0.0", "needle")).not.toBe("needle3.cact");
   });
 });
 

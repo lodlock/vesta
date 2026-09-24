@@ -45,7 +45,7 @@ describe("docs/router-model/examples/vesta-router-1.0.0.manifest.json", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.manifest.artifact.filename).toBe(
-      routerArtifactFilename(result.manifest.modelVersion),
+      routerArtifactFilename(result.manifest.modelVersion, result.manifest.runtime.engine),
     );
     // The spike's permanently ambiguous path, which the versioned layout replaces.
     expect(result.manifest.artifact.filename).not.toBe("needle3.cact");
