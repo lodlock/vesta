@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * The service that hosts Needle, declared `android:process=":router"`.
+ * The service that hosts the routing engines, declared `android:process=":router"`.
  *
  * Why a separate process at all: Needle has needle_load and needle_init but no
  * unload, free or destroy. Weights bind to the process and stay bound for its
@@ -26,39 +26,42 @@ import java.util.concurrent.atomic.AtomicLong
  * same answer, running tuned weights in a subprocess (needle/_worker.py) because
  * the engine "cannot unload weights".
  *
+ * FunctionGemma, added second, does not have that constraint — LiteRT-LM's
+ * `Engine` is AutoCloseable and `FunctionGemmaNative.load` closes a previous one.
+ * It lives here anyway: a second process for a second engine would double the
+ * lifecycle surface for no benefit, and the isolation that Needle needs is free
+ * for anything sharing it.
+ *
  * NOTHING in this file may be reached from the Vesta main process. The moment
- * NeedleNative is touched there, System.loadLibrary runs in the wrong process
- * and the whole design is void.
+ * NeedleNative or FunctionGemmaNative is touched there, a native library loads in
+ * the wrong process and the whole design is void.
  */
 class VestaRouterService : Service() {
 
-    // ---- result codes, mirrored in lib/router-spike/errors.ts ------------------
+    // ---- result codes ----------------------------------------------------------
+    //
+    // The strings live in RouterResultCodes, which also mirrors
+    // lib/router-spike/errors.ts and holds the stage→code mapping for FunctionGemma.
+    // They moved there when a second engine arrived: the mapping decides whether a
+    // turn is reported as a runtime fault or as unreadable output, and nothing
+    // inside a class extending android.app.Service can be reached from a JVM unit
+    // test. The aliases below keep every use site in this file unchanged.
 
     private companion object {
         const val TAG = "VestaRouter"
 
-        const val OK = "OK"
-        const val ERR_NATIVE_LIBRARY = "ERR_NATIVE_LIBRARY"
-        const val ERR_MODEL_MISSING = "ERR_MODEL_MISSING"
-        const val ERR_MODEL_LOAD = "ERR_MODEL_LOAD"
-        const val ERR_INIT = "ERR_INIT"
-        const val ERR_NOT_LOADED = "ERR_NOT_LOADED"
-        const val ERR_NOT_INITIALIZED = "ERR_NOT_INITIALIZED"
-        const val ERR_COMPLETE = "ERR_COMPLETE"
-        const val ERR_CONCURRENT = "ERR_CONCURRENT"
-
-        /**
-         * An engine this process does not host, or a call for an engine other
-         * than the loaded one.
-         *
-         * Its own code rather than a flavour of ERR_MODEL_LOAD, because the
-         * recovery is completely different: nothing is wrong with the file, the
-         * device or the runtime. The caller asked for something this build does
-         * not have, and the fix is a different build or a different selection.
-         */
-        const val ERR_ENGINE_UNSUPPORTED = "ERR_ENGINE_UNSUPPORTED"
-        const val ERR_RESET = "ERR_RESET"
-        const val ERR_BRIDGE = "ERR_BRIDGE"
+        const val OK = RouterResultCodes.OK
+        const val ERR_NATIVE_LIBRARY = RouterResultCodes.ERR_NATIVE_LIBRARY
+        const val ERR_MODEL_MISSING = RouterResultCodes.ERR_MODEL_MISSING
+        const val ERR_MODEL_LOAD = RouterResultCodes.ERR_MODEL_LOAD
+        const val ERR_INIT = RouterResultCodes.ERR_INIT
+        const val ERR_NOT_LOADED = RouterResultCodes.ERR_NOT_LOADED
+        const val ERR_NOT_INITIALIZED = RouterResultCodes.ERR_NOT_INITIALIZED
+        const val ERR_COMPLETE = RouterResultCodes.ERR_COMPLETE
+        const val ERR_CONCURRENT = RouterResultCodes.ERR_CONCURRENT
+        const val ERR_ENGINE_UNSUPPORTED = RouterResultCodes.ERR_ENGINE_UNSUPPORTED
+        const val ERR_RESET = RouterResultCodes.ERR_RESET
+        const val ERR_BRIDGE = RouterResultCodes.ERR_BRIDGE
     }
 
     // ---- state ----------------------------------------------------------------
@@ -85,6 +88,23 @@ class VestaRouterService : Service() {
     @Volatile private var lastError: String? = null
     @Volatile private var lastLatencyMs: Long = -1
     @Volatile private var lastQueuedMs: Long = -1
+
+    /**
+     * Whether anything in this process has touched the FunctionGemma runtime yet.
+     *
+     * Tracked HERE rather than asked of `FunctionGemmaNative`, because asking is
+     * the thing being avoided: reading any member of that object runs its class
+     * initializer, which maps ~20 MB of `liblitertlm_jni.so` into `:router`. The
+     * flag lets `status()` report "not probed" as a third answer instead of
+     * loading a runtime nobody asked for in order to say it is available — and it
+     * lets `onDestroy` close an engine only when there might be one.
+     *
+     * Needle is deliberately NOT treated this way. `status()` has always reported
+     * `nativeAvailable` by reading `NeedleNative`, the debug procedure validated on
+     * 2026-09-22 reads that field, and its library is small. Changing it would be a
+     * change to Needle's behaviour for no gain.
+     */
+    @Volatile private var functionGemmaTouched = false
 
     private val requestCount = AtomicLong(0)
 
@@ -132,6 +152,10 @@ class VestaRouterService : Service() {
         // the end. That is a real limitation, recorded in the spike doc rather
         // than papered over with a timeout that would only lie about it.
         worker.shutdownNow()
+        // Needle cannot be unloaded and nothing here pretends otherwise; process
+        // death is its unload. FunctionGemma CAN be, so it is — and only if this
+        // process ever touched it, because the check itself would otherwise load it.
+        if (functionGemmaTouched) runCatching { FunctionGemmaNative.shutdown() }
         android.util.Log.i(TAG, "router process destroyed, pid=${Process.myPid()}")
         super.onDestroy()
     }
@@ -145,7 +169,7 @@ class VestaRouterService : Service() {
         override fun status(): String = statusJson().toString()
 
         override fun loadModel(engine: String?, modelPath: String?, callback: IVestaRouterCallback?) {
-            submit(callback, "loadModel") {
+            submit(callback, "loadModel", engine) {
                 // Before the path, before the file, before the runtime: an engine
                 // this process cannot run is refused and nothing is touched.
                 if (!RouterEngines.hosts(engine)) {
@@ -163,25 +187,40 @@ class VestaRouterService : Service() {
                     return@submit fail(ERR_MODEL_MISSING, "no artifact at $path")
                 }
 
-                // Dispatch by engine name. Needle is the only case today; a second
-                // engine is a branch here plus a bridge of its own, and
-                // RouterEngines.HOSTED is what says which branches exist.
-                val rc = when (engine) {
-                    RouterEngines.NEEDLE -> NeedleNative.nativeLoad(path)
-                    // Unreachable while HOSTED and this `when` agree. It is here
-                    // because they are two places and the failure of them
-                    // disagreeing must be a refusal, not a fall-through into
-                    // whichever engine the last branch happened to be.
+                // Dispatch by engine name. One branch per hosted engine, and the
+                // `else` is a refusal rather than a fall-through: HOSTED and this
+                // `when` are two places that must agree, and the failure of them
+                // disagreeing must not be "whichever engine the last branch was".
+                val loaded: JSONObject = when (engine) {
+                    RouterEngines.NEEDLE -> {
+                        val rc = NeedleNative.nativeLoad(path)
+                        if (rc < 0) {
+                            this@VestaRouterService.modelLoaded = false
+                            this@VestaRouterService.loadedEngine = null
+                            return@submit fail(codeForNativeRc(rc, ERR_MODEL_LOAD), nativeDetail(rc))
+                        }
+                        JSONObject().apply { put("returnCode", rc) }
+                    }
+                    RouterEngines.FUNCTION_GEMMA -> {
+                        functionGemmaTouched = true
+                        // A Failure thrown here is caught in submit() and mapped by
+                        // codeForStage. The state below is therefore only reached on
+                        // success, which is why modelLoaded is not cleared here the
+                        // way the Needle branch has to clear it.
+                        val info = FunctionGemmaNative.load(path, functionGemmaCacheDir())
+                        JSONObject().apply {
+                            // What actually executed it, not what was selected. There
+                            // is one backend wired for this engine and it is the CPU
+                            // one; a GPU or NPU label would need a GPU or NPU run.
+                            put("compute", info.compute)
+                        }
+                    }
                     else -> return@submit fail(
                         ERR_ENGINE_UNSUPPORTED,
                         RouterEngines.unsupportedMessage(engine),
                     )
                 }
-                if (rc < 0) {
-                    this@VestaRouterService.modelLoaded = false
-                    this@VestaRouterService.loadedEngine = null
-                    return@submit fail(codeForNativeRc(rc, ERR_MODEL_LOAD), nativeDetail(rc))
-                }
+
                 this@VestaRouterService.modelLoaded = true
                 this@VestaRouterService.loadedEngine = engine
                 this@VestaRouterService.modelPath = path
@@ -192,11 +231,10 @@ class VestaRouterService : Service() {
                 this@VestaRouterService.initialized = false
                 this@VestaRouterService.prefixTokens = -1
 
-                JSONObject().apply {
+                loaded.apply {
                     put("engine", engine)
                     put("modelPath", path)
                     put("modelSizeBytes", file.length())
-                    put("returnCode", rc)
                 }
             }
         }
@@ -208,7 +246,7 @@ class VestaRouterService : Service() {
             toolIndexPath: String?,
             callback: IVestaRouterCallback?,
         ) {
-            submit(callback, "initRouter") {
+            submit(callback, "initRouter", engine) {
                 engineMismatch(engine)?.let { return@submit it }
                 if (!this@VestaRouterService.modelLoaded) {
                     return@submit fail(ERR_NOT_LOADED, "load a model artifact before init")
@@ -218,30 +256,39 @@ class VestaRouterService : Service() {
                     return@submit fail(ERR_INIT, "no tool schemas supplied")
                 }
 
-                // needle_init returns the tokenized static-prefix length, which
-                // is a genuinely useful number and not merely a success flag:
-                // it is how much context the system prompt plus tool schemas
-                // cost before a single word of user text.
-                val rc = when (engine) {
-                    RouterEngines.NEEDLE ->
-                        NeedleNative.nativeInit(systemPrompt.orEmpty(), tools, toolIndexPath)
+                val initialized: JSONObject = when (engine) {
+                    RouterEngines.NEEDLE -> {
+                        // needle_init returns the tokenized static-prefix length,
+                        // which is a genuinely useful number and not merely a success
+                        // flag: it is how much context the system prompt plus tool
+                        // schemas cost before a single word of user text.
+                        val rc = NeedleNative.nativeInit(systemPrompt.orEmpty(), tools, toolIndexPath)
+                        if (rc < 0) {
+                            this@VestaRouterService.initialized = false
+                            this@VestaRouterService.prefixTokens = -1
+                            return@submit fail(codeForNativeRc(rc, ERR_INIT), nativeDetail(rc))
+                        }
+                        this@VestaRouterService.prefixTokens = rc
+                        JSONObject().apply { put("prefixTokens", rc) }
+                    }
+                    RouterEngines.FUNCTION_GEMMA -> {
+                        functionGemmaTouched = true
+                        val info = FunctionGemmaNative.initRouter(systemPrompt.orEmpty(), tools)
+                        // NO prefixTokens. This LiteRT-LM release exposes no token
+                        // count for a conversation, and the prefix is rebuilt per
+                        // completion anyway. Absent is a value; a 0 here would read as
+                        // "the tool schemas cost nothing", which is a claim.
+                        this@VestaRouterService.prefixTokens = -1
+                        JSONObject().apply { put("toolsDeclared", org.json.JSONArray(info.toolNames)) }
+                    }
                     else -> return@submit fail(
                         ERR_ENGINE_UNSUPPORTED,
                         RouterEngines.unsupportedMessage(engine),
                     )
                 }
-                if (rc < 0) {
-                    this@VestaRouterService.initialized = false
-                    this@VestaRouterService.prefixTokens = -1
-                    return@submit fail(codeForNativeRc(rc, ERR_INIT), nativeDetail(rc))
-                }
                 this@VestaRouterService.initialized = true
-                this@VestaRouterService.prefixTokens = rc
 
-                JSONObject().apply {
-                    put("engine", engine)
-                    put("prefixTokens", rc)
-                }
+                initialized.apply { put("engine", engine) }
             }
         }
 
@@ -252,7 +299,7 @@ class VestaRouterService : Service() {
             bufferCapacity: Int,
             callback: IVestaRouterCallback?,
         ) {
-            submit(callback, "complete") {
+            submit(callback, "complete", engine) {
                 engineMismatch(engine)?.let { return@submit it }
                 if (!this@VestaRouterService.modelLoaded) {
                     return@submit fail(ERR_NOT_LOADED, "load a model artifact before completing")
@@ -261,59 +308,100 @@ class VestaRouterService : Service() {
                     return@submit fail(ERR_NOT_INITIALIZED, "call init before completing")
                 }
 
-                val rc = IntArray(1)
-                val raw = when (engine) {
-                    RouterEngines.NEEDLE -> NeedleNative.nativeComplete(
-                        input.orEmpty(),
-                        if (maxNewTokens > 0) maxNewTokens else 512,
-                        if (bufferCapacity > 0) bufferCapacity else 65536,
-                        rc,
-                    )
+                when (engine) {
+                    RouterEngines.NEEDLE -> {
+                        val rc = IntArray(1)
+                        val raw = NeedleNative.nativeComplete(
+                            input.orEmpty(),
+                            if (maxNewTokens > 0) maxNewTokens else 512,
+                            if (bufferCapacity > 0) bufferCapacity else 65536,
+                            rc,
+                        )
+
+                        if (rc[0] < 0) {
+                            // Needle writes its failure detail into the same output
+                            // buffer, so `raw` is the message here, not a response.
+                            return@submit fail(
+                                codeForNativeRc(rc[0], ERR_COMPLETE),
+                                if (raw.isNotEmpty()) raw else nativeDetail(rc[0]),
+                            )
+                        }
+
+                        // Returned verbatim. Whether it parses as JSON is a question
+                        // for the TypeScript layer to answer and record — a spike that
+                        // silently dropped unparseable output would be unable to
+                        // report the one thing it was built to find out.
+                        // `raw` and not `decision`: Needle's output is parsed on the
+                        // Vesta side, which is the ONE exception to protocol v2's
+                        // normalize-in-the-host rule and is deliberate. The spike's
+                        // whole value was being able to read exactly what this engine
+                        // emitted, including when it did not parse, and moving that
+                        // parse into Kotlin would change behaviour that has been
+                        // validated on device.
+                        JSONObject().apply {
+                            put("engine", engine)
+                            put("raw", raw)
+                            put("returnCode", rc[0])
+                            put("maxNewTokens", if (maxNewTokens > 0) maxNewTokens else 512)
+                        }
+                    }
+                    RouterEngines.FUNCTION_GEMMA -> {
+                        functionGemmaTouched = true
+                        val info = FunctionGemmaNative.complete(input.orEmpty())
+                        // `decision`, and NO `raw` — the rule for every engine but
+                        // Needle (docs/router-backends.md §4). Vesta does not ask for
+                        // model text on a chat turn and has nowhere to put it; the
+                        // text, the parse status and any parse error stay in this
+                        // host's own log beside the input that produced them.
+                        //
+                        // No `maxNewTokens` either. This LiteRT-LM release takes no
+                        // per-call output cap, so the parameter was not applied, and
+                        // echoing it would say it was.
+                        JSONObject().apply {
+                            put("engine", engine)
+                            put("decision", info.decision)
+                        }
+                    }
                     else -> return@submit fail(
                         ERR_ENGINE_UNSUPPORTED,
                         RouterEngines.unsupportedMessage(engine),
                     )
                 }
-
-                if (rc[0] < 0) {
-                    // Needle writes its failure detail into the same output
-                    // buffer, so `raw` is the message here, not a response.
-                    return@submit fail(
-                        codeForNativeRc(rc[0], ERR_COMPLETE),
-                        if (raw.isNotEmpty()) raw else nativeDetail(rc[0]),
-                    )
-                }
-
-                // Returned verbatim. Whether it parses as JSON is a question for
-                // the TypeScript layer to answer and record — a spike that
-                // silently dropped unparseable output would be unable to report
-                // the one thing it was built to find out.
-                // `raw` and not `decision`: Needle's output is parsed on the
-                // Vesta side, which is the ONE exception to protocol v2's
-                // normalize-in-the-host rule and is deliberate. The spike's whole
-                // value was being able to read exactly what this engine emitted,
-                // including when it did not parse, and moving that parse into
-                // Kotlin would change behaviour that has been validated on device.
-                // A NEW engine returns `decision` — see docs/router-backends.md.
-                JSONObject().apply {
-                    put("engine", engine)
-                    put("raw", raw)
-                    put("returnCode", rc[0])
-                    put("maxNewTokens", if (maxNewTokens > 0) maxNewTokens else 512)
-                }
             }
         }
 
         override fun reset(callback: IVestaRouterCallback?) {
-            submit(callback, "reset") {
-                val rc = NeedleNative.nativeReset()
-                if (rc < 0) {
-                    return@submit fail(codeForNativeRc(rc, ERR_RESET), nativeDetail(rc))
+            // `reset` is the one operation protocol v2 does not name an engine on,
+            // so the resident one answers. Falling back to Needle when NOTHING is
+            // loaded is not a fallback between engines — there is no other candidate
+            // — and it keeps a reset on an empty process behaving exactly as it did
+            // before FunctionGemma existed, which the device procedure validated on
+            // 2026-09-22 depends on.
+            val target = loadedEngine ?: RouterEngines.NEEDLE
+            submit(callback, "reset", target) {
+                when (target) {
+                    RouterEngines.NEEDLE -> {
+                        val rc = NeedleNative.nativeReset()
+                        if (rc < 0) {
+                            return@submit fail(codeForNativeRc(rc, ERR_RESET), nativeDetail(rc))
+                        }
+                    }
+                    RouterEngines.FUNCTION_GEMMA -> {
+                        functionGemmaTouched = true
+                        FunctionGemmaNative.reset()
+                    }
+                    else -> return@submit fail(
+                        ERR_ENGINE_UNSUPPORTED,
+                        RouterEngines.unsupportedMessage(target),
+                    )
                 }
-                // Explicitly NOT clearing modelLoaded/initialized: needle_reset
-                // clears turn state, and claiming it unloaded anything would be
-                // the single most misleading thing this service could report.
-                JSONObject().apply { put("turnStateCleared", true) }
+                // Explicitly NOT clearing modelLoaded/initialized: a reset clears
+                // turn state, and claiming it unloaded anything would be the single
+                // most misleading thing this service could report.
+                JSONObject().apply {
+                    put("engine", target)
+                    put("turnStateCleared", true)
+                }
             }
         }
 
@@ -338,21 +426,40 @@ class VestaRouterService : Service() {
     private fun submit(
         callback: IVestaRouterCallback?,
         operation: String,
+        engine: String?,
         body: () -> JSONObject,
     ) {
         val submittedAt = System.nanoTime()
 
-        // ENGINE-SPECIFIC, and it gates every operation. Correct while Needle is
-        // the only hosted engine and WRONG the moment a second one is added: a
-        // build whose Needle library failed to load would refuse calls for an
-        // engine that is perfectly fine. Adding an engine means making this check
-        // per-engine — it is part of step 2 in docs/router-backends.md §5, and it
-        // is named here rather than only there because this is the line that has
-        // to change.
-        if (!NeedleNative.available) {
+        // PER ENGINE, and in this order.
+        //
+        // "This build does not host that engine" is a compile-time fact and must not
+        // be reported as a library failure; "the library for that engine did not
+        // load" is a device/ABI fact and must not be reported as an unsupported
+        // engine. They send a reader to the build configuration and to the device
+        // respectively, and only one of them is ever the right place to look.
+        //
+        // This replaces a single `if (!NeedleNative.available)` that gated EVERY
+        // operation — correct with one engine, and wrong with two, because a build
+        // whose Needle library is missing (every ABI the arm64-only vendor drop does
+        // not cover) would refuse FunctionGemma calls under a code naming the wrong
+        // library. `RouterEngineAvailability` asks exactly one runtime, so neither
+        // engine's absence can block the other and neither is loaded to answer for
+        // the other.
+        if (!RouterEngines.hosts(engine)) {
             deliver(
                 callback,
-                fail(ERR_NATIVE_LIBRARY, NeedleNative.loadFailure ?: "libvesta_needle_jni not loaded")
+                fail(ERR_ENGINE_UNSUPPORTED, RouterEngines.unsupportedMessage(engine))
+                    .withTiming(operation, 0, 0, queuedAhead = false),
+            )
+            return
+        }
+        if (engine == RouterEngines.FUNCTION_GEMMA) functionGemmaTouched = true
+        val availability = RouterEngineAvailability.forEngine(engine)
+        if (!availability.available) {
+            deliver(
+                callback,
+                fail(ERR_NATIVE_LIBRARY, availability.failure ?: "the engine's native library not loaded")
                     .withTiming(operation, 0, 0, queuedAhead = false),
             )
             return
@@ -367,6 +474,12 @@ class VestaRouterService : Service() {
             nativeBusy.set(true)
             val envelope = try {
                 body()
+            } catch (e: FunctionGemmaNative.Failure) {
+                // The adapter reports a STAGE; the vocabulary lives here. Caught in
+                // one place rather than at four call sites so that a new dispatch
+                // branch cannot forget to map it and fall through to ERR_BRIDGE,
+                // which would report every FunctionGemma fault as a plumbing bug.
+                fail(RouterResultCodes.forStage(e.stage), e.message ?: e.stage.name)
             } catch (e: Throwable) {
                 // An exception must never escape into the binder thread pool:
                 // it would come back to the main process as a DeadObjectException
@@ -433,7 +546,46 @@ class VestaRouterService : Service() {
         put("lastQueuedMs", if (lastQueuedMs >= 0) lastQueuedMs else JSONObject.NULL)
         put("nativeAvailable", NeedleNative.available)
         put("nativeLoadFailure", NeedleNative.loadFailure ?: JSONObject.NULL)
+        // Per-engine, alongside the two Needle fields rather than instead of them:
+        // the debug procedure validated on 2026-09-22 reads those, and a rename
+        // would break a report for no gain.
+        put("engineAvailability", engineAvailabilityJson())
         put("memory", JSONObject(RouterProcessStats.snapshot()))
+    }
+
+    /**
+     * One row per hosted engine, and a THIRD answer for one that has not been asked.
+     *
+     * `probed: false` rather than a guess, because finding out costs something real:
+     * reading any member of `FunctionGemmaNative` runs its class initializer, which
+     * maps ~20 MB of `liblitertlm_jni.so` into this process. A status poll — which
+     * the developer screen makes on a timer — must not be what decides that a
+     * Needle-only session carries LiteRT-LM's runtime as well.
+     *
+     * So availability is reported when it is already known and declared unknown when
+     * it is not. The way to find out is to ask the engine to do something, which is
+     * the one moment the cost is worth paying.
+     */
+    private fun engineAvailabilityJson(): JSONObject = JSONObject().apply {
+        put(
+            RouterEngines.NEEDLE,
+            JSONObject().apply {
+                put("probed", true)
+                put("available", NeedleNative.available)
+                put("failure", NeedleNative.loadFailure ?: JSONObject.NULL)
+            },
+        )
+        put(
+            RouterEngines.FUNCTION_GEMMA,
+            JSONObject().apply {
+                put("probed", functionGemmaTouched)
+                if (functionGemmaTouched) {
+                    put("available", FunctionGemmaNative.available)
+                    put("failure", FunctionGemmaNative.loadFailure ?: JSONObject.NULL)
+                    put("runtime", FunctionGemmaNative.snapshot())
+                }
+            },
+        )
     }
 
     private fun fail(code: String, message: String): JSONObject = JSONObject().apply {
@@ -477,6 +629,21 @@ class VestaRouterService : Service() {
      * operation's generic code with the engine's own needle_last_error() text
      * attached, which is the honest thing to do with an error table we do not have.
      */
+    /**
+     * Where LiteRT-LM may keep whatever it caches between loads.
+     *
+     * The app's own cache directory, in a subdirectory of its own, so that clearing
+     * it is an ordinary Android action and nothing here has to own an eviction
+     * policy. Null when the platform gives no cache directory — the runtime takes
+     * that and simply does without, which costs a slower second load and nothing
+     * else.
+     */
+    private fun functionGemmaCacheDir(): java.io.File? {
+        val base = cacheDir ?: return null
+        val dir = java.io.File(base, "functiongemma")
+        return if (dir.exists() || dir.mkdirs()) dir else null
+    }
+
     private fun codeForNativeRc(rc: Int, fallback: String): String = when (rc) {
         NeedleNative.ERR_CONCURRENT -> ERR_CONCURRENT
         NeedleNative.ERR_MODEL_MISSING, NeedleNative.ERR_MODEL_UNREADABLE -> ERR_MODEL_MISSING

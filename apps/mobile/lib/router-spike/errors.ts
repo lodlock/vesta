@@ -39,13 +39,21 @@ export const ROUTER_ERRORS = {
   REMOTE: "ERR_REMOTE",
 
   // ---- :router process ----
-  /** libvesta_needle_jni.so did not load. */
+  //
+  // Named after a STAGE, not after an engine, even though the names came from
+  // Needle's C entry points. "The library did not load", "there is no artifact
+  // there", "the artifact would not open" and "the tool surface was rejected" are
+  // the same four questions whichever runtime is answering, and the answer is
+  // per engine: the host checks the availability of the engine that was NAMED, so
+  // an ERR_NATIVE_LIBRARY for one engine says nothing about the other.
+
+  /** That engine's native library did not load — libvesta_needle_jni or liblitertlm_jni. */
   NATIVE_LIBRARY: "ERR_NATIVE_LIBRARY",
-  /** No .cact at the path, or it could not be read. */
+  /** No artifact at the path, or it could not be read. */
   MODEL_MISSING: "ERR_MODEL_MISSING",
-  /** needle_load returned negative. */
+  /** The artifact would not open: needle_load returned negative, or LiteRT-LM refused it. */
   MODEL_LOAD: "ERR_MODEL_LOAD",
-  /** needle_init returned negative. */
+  /** The tool surface was rejected: needle_init returned negative, or the schemas did not parse. */
   INIT: "ERR_INIT",
   /** complete/init before a model was loaded. */
   NOT_LOADED: "ERR_NOT_LOADED",
@@ -152,12 +160,13 @@ const EXPLANATIONS: Record<string, string> = {
     "No reply in time. The native call may still be running; killing :router is the only way to stop it.",
   [ROUTER_ERRORS.REMOTE]: "The Binder call failed on dispatch.",
   [ROUTER_ERRORS.NATIVE_LIBRARY]:
-    "libvesta_needle_jni.so did not load — the vendor drop or the CMake build is missing.",
-  [ROUTER_ERRORS.MODEL_MISSING]:
-    "No .cact at that path. adb push needle3.cact into the app's external files dir.",
-  [ROUTER_ERRORS.MODEL_LOAD]: "needle_load rejected the archive.",
+    "That engine's native library did not load on this ABI. Needle is vendored for " +
+    "arm64-v8a only; LiteRT-LM ships arm64-v8a and x86_64. The other engine is unaffected.",
+  [ROUTER_ERRORS.MODEL_MISSING]: "No artifact at that path.",
+  [ROUTER_ERRORS.MODEL_LOAD]: "The runtime rejected the artifact.",
   [ROUTER_ERRORS.INIT]:
-    "needle_init failed — most often the system prompt plus tool schemas exceed the context window.",
+    "The tool surface was rejected — for Needle, most often the system prompt plus tool " +
+    "schemas exceeding the context window; for FunctionGemma, a schema document that did not parse.",
   [ROUTER_ERRORS.NOT_LOADED]: "Load a model before this call.",
   [ROUTER_ERRORS.NOT_INITIALIZED]: "Initialize the router before completing.",
   [ROUTER_ERRORS.COMPLETE]: "needle_complete failed.",

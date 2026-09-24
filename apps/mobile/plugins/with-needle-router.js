@@ -17,7 +17,11 @@
 //                and the interface would otherwise never be generated.
 //   3. C++     — needle_jni.cpp and CMakeLists.txt into app/src/main/cpp/, plus
 //                an externalNativeBuild block pointing at them.
-//   4. Manifest— <service android:name=".VestaRouterService"
+//   4. Maven  — com.google.ai.edge.litertlm:litertlm-android, the FunctionGemma
+//                runtime, plus the JUnit/org.json test deps for the router's own
+//                JVM unit tests. All inside the fenced block, so a default build
+//                resolves none of them.
+//   5. Manifest— <service android:name=".VestaRouterService"
 //                         android:process=":router" android:exported="false"/>
 //                The android:process attribute is the entire point of the spike:
 //                it is what puts Needle in a different Linux process from Vesta.
@@ -55,11 +59,35 @@ const BLOCK_END = "// <<< vesta needle router <<<";
  * this list against the directory's actual contents for exactly that reason.
  */
 const KOTLIN_FILES = [
+  "FunctionGemmaDecision.kt",
+  "FunctionGemmaNative.kt",
   "NeedleNative.kt",
+  "RouterEngineAvailability.kt",
   "RouterEngines.kt",
   "RouterProcessStats.kt",
+  "RouterResultCodes.kt",
   "VestaRouterService.kt",
   "VestaRouterModule.kt",
+];
+
+/**
+ * JVM unit tests for the router's pure logic, copied into `app/src/test/java`.
+ *
+ * They exist because the two things most worth testing in this lane cannot be
+ * reached from the app: `VestaRouterService` extends android.app.Service and
+ * `FunctionGemmaNative` owns a native runtime. What CAN be tested — which engine
+ * answers an availability question, and what an engine's output is allowed to turn
+ * into — is exactly the part that decides whether a real alarm gets armed, so it
+ * was written as plain objects with no Android dependency and these run against
+ * them with `./gradlew :app:testDebugUnitTest`.
+ *
+ * Same removal rule as the Kotlin above: listed by name, so a test file added and
+ * not listed is never copied and never cleaned up.
+ */
+const TEST_KOTLIN_FILES = [
+  "FunctionGemmaDecisionTest.kt",
+  "RouterEngineAvailabilityTest.kt",
+  "RouterResultCodesTest.kt",
 ];
 
 const AIDL_PACKAGE_DIR = path.join("com", "cosmico", "vesta");
@@ -136,6 +164,68 @@ function routerEnabled() {
  * @param {string} vendorDir absolute path to native/needle/android-arm64
  * @returns {string}
  */
+/**
+ * The LiteRT-LM Android runtime, pinned.
+ *
+ * WHY THIS VERSION AND NOT THE NEWEST
+ *
+ * Every `litertlm-android` from 0.9.0 onward is published with Kotlin metadata
+ * 2.3.0 or 2.4.0. This app's Kotlin compiler is 2.1.0, which reads metadata up to
+ * 2.2.0, so compiling against a newer one fails outright in
+ * `:app:compileDebugKotlin` with "was compiled with an incompatible version of
+ * Kotlin" — not at runtime, and not silently. 0.9.0-beta is the newest published
+ * build carrying BOTH metadata 2.2.0 and the tool-call API this lane requires
+ * (`ConversationConfig.automaticToolCalling`, `OpenApiTool`, `ToolCall`); 0.8.0
+ * has the readable metadata but only the older reflection-based tool surface,
+ * which executes tools instead of returning them and is therefore unusable for a
+ * host that must only ever propose.
+ *
+ * Moving this pin forward means moving the app's Kotlin version first, which is a
+ * decision about the whole build rather than about the router.
+ *
+ * Pinned rather than floating for the same reason `with-system-actions.js` pins
+ * GenieX: the adapter is written against an API surface read out of the AAR, so a
+ * floating version could change it silently.
+ *
+ * The AAR carries `liblitertlm_jni.so` for arm64-v8a and x86_64 only. Other ABIs
+ * package no library, `NativeLibraryLoader.load()` fails there, and
+ * `FunctionGemmaNative` reports it — which is why availability is per engine and
+ * per device rather than a build fact.
+ */
+const LITERTLM_VERSION = "0.9.0-beta";
+
+/**
+ * Deps for the JVM unit tests the router lane ships.
+ *
+ * org.json is there because Android's `android.jar` stubs it for unit tests —
+ * every method throws "not mocked" — and `FunctionGemmaDecision` builds real
+ * JSONObjects. A real implementation on the test classpath is the standard fix and
+ * keeps the tests exercising the same code the device runs, rather than a mock of
+ * it.
+ */
+const TEST_DEPENDENCIES = ["junit:junit:4.13.2", "org.json:json:20240303"];
+
+/**
+ * Deps for the ON-DEVICE check.
+ *
+ * The JVM tests above cover the rules; they cannot cover the one claim that
+ * matters most — that a `.litertlm` actually opens and produces a routing decision
+ * on a real device, through the real Binder boundary, in the real `:router`
+ * process. Nothing off-device can answer that, and "it compiled" is not an answer.
+ * So there is an instrumentation test, and this is what it needs.
+ *
+ * `androidx.test.runner.AndroidJUnitRunner` is set in the fenced Gradle block
+ * rather than assumed: the Expo/React Native template writes no
+ * testInstrumentationRunner at all.
+ */
+const ANDROID_TEST_DEPENDENCIES = [
+  "androidx.test:runner:1.6.2",
+  "androidx.test:rules:1.6.1",
+  "androidx.test.ext:junit:1.2.1",
+];
+
+const ANDROID_TEST_KOTLIN_FILES = ["RouterEngineDeviceTest.kt"];
+
 function gradleBlock(vendorDir) {
   // Forward slashes: this lands inside a Groovy single-quoted string, where a
   // Windows backslash would be an escape sequence.
@@ -155,6 +245,8 @@ function gradleBlock(vendorDir) {
     "        aidl true",
     "    }",
     "    defaultConfig {",
+    "        // The template writes none, so there is no assignment to race with.",
+    "        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'",
     "        externalNativeBuild {",
     "            cmake {",
     "                arguments '-DNEEDLE_VENDOR_DIR=" + vendor + "'",
@@ -166,6 +258,16 @@ function gradleBlock(vendorDir) {
     "            path file('src/main/cpp/CMakeLists.txt')",
     "        }",
     "    }",
+    "}",
+    "",
+    "// The FunctionGemma runtime. A SECOND dependencies block, appended: Gradle's",
+    "// Groovy DSL merges re-opened blocks, so this cannot collide with the one",
+    "// prebuild generates, and removing the fenced region removes the dependency",
+    "// whole rather than leaving a line behind in a default build.",
+    "dependencies {",
+    "    implementation 'com.google.ai.edge.litertlm:litertlm-android:" + LITERTLM_VERSION + "'",
+    ...TEST_DEPENDENCIES.map((dep) => "    testImplementation '" + dep + "'"),
+    ...ANDROID_TEST_DEPENDENCIES.map((dep) => "    androidTestImplementation '" + dep + "'"),
     "}",
     BLOCK_END,
     "",
@@ -214,6 +316,33 @@ function removeIfPresent(target) {
   if (fs.existsSync(target)) fs.rmSync(target, { force: true, recursive: true });
 }
 
+/**
+ * Removes `dir` and then any ancestor up to (not including) `stopAt` that this
+ * left empty.
+ *
+ * The router owns whole source sets — `app/src/test` and `app/src/androidTest`
+ * exist only because this plugin created them, and the React Native template
+ * writes neither. Deleting only the package directory leaves `src/test/java`
+ * behind, which is the sort of residue that makes "is this tree a default build?"
+ * a question you have to answer by reading rather than by looking.
+ *
+ * Empty-only, and never past `stopAt`: a directory someone else put something in
+ * is not ours to remove.
+ */
+function removeEmptyUpTo(dir, stopAt) {
+  removeIfPresent(dir);
+  let current = path.dirname(dir);
+  while (current.startsWith(stopAt) && current !== stopAt) {
+    if (!fs.existsSync(current)) {
+      current = path.dirname(current);
+      continue;
+    }
+    if (fs.readdirSync(current).length > 0) return;
+    fs.rmSync(current, { recursive: true, force: true });
+    current = path.dirname(current);
+  }
+}
+
 /** Copies (or removes) the Kotlin, AIDL and C++ sources. */
 function withRouterSources(config) {
   return withDangerousMod(config, [
@@ -224,6 +353,8 @@ function withRouterSources(config) {
       const androidRoot = cfg.modRequest.platformProjectRoot;
 
       const kotlinDest = path.join(androidRoot, "app/src/main/java/com/cosmico/vesta");
+      const testDest = path.join(androidRoot, "app/src/test/java/com/cosmico/vesta");
+      const androidTestDest = path.join(androidRoot, "app/src/androidTest/java/com/cosmico/vesta");
       const aidlDest = path.join(androidRoot, "app/src/main/aidl", AIDL_PACKAGE_DIR);
       const cppDest = path.join(androidRoot, "app/src/main/cpp");
 
@@ -233,6 +364,16 @@ function withRouterSources(config) {
         // merely clutter the tree — it breaks a build that never asked for any
         // of this.
         for (const file of KOTLIN_FILES) removeIfPresent(path.join(kotlinDest, file));
+        // The tests go too, and so does the directory: a leftover test referencing
+        // classes that are no longer compiled would break `testDebugUnitTest` in a
+        // build that never asked for the router.
+        const sourceSets = path.join(androidRoot, "app/src");
+        for (const file of TEST_KOTLIN_FILES) removeIfPresent(path.join(testDest, file));
+        removeEmptyUpTo(testDest, sourceSets);
+        for (const file of ANDROID_TEST_KOTLIN_FILES) {
+          removeIfPresent(path.join(androidTestDest, file));
+        }
+        removeEmptyUpTo(androidTestDest, sourceSets);
         for (const file of AIDL_FILES) removeIfPresent(path.join(aidlDest, file));
         for (const file of CPP_FILES) removeIfPresent(path.join(cppDest, file));
         // The subdirectory too, or an empty needle/ survives every later build.
@@ -249,6 +390,12 @@ function withRouterSources(config) {
 
       for (const file of KOTLIN_FILES) {
         copyInto(path.join(srcDir, file), path.join(kotlinDest, file));
+      }
+      for (const file of TEST_KOTLIN_FILES) {
+        copyInto(path.join(srcDir, "test", file), path.join(testDest, file));
+      }
+      for (const file of ANDROID_TEST_KOTLIN_FILES) {
+        copyInto(path.join(srcDir, "androidTest", file), path.join(androidTestDest, file));
       }
       for (const file of AIDL_FILES) {
         copyInto(path.join(srcDir, "aidl", AIDL_PACKAGE_DIR, file), path.join(aidlDest, file));
@@ -357,6 +504,11 @@ module.exports.routerEnabled = routerEnabled;
 module.exports.BLOCK_START = BLOCK_START;
 module.exports.BLOCK_END = BLOCK_END;
 module.exports.KOTLIN_FILES = KOTLIN_FILES;
+module.exports.TEST_KOTLIN_FILES = TEST_KOTLIN_FILES;
+module.exports.ANDROID_TEST_KOTLIN_FILES = ANDROID_TEST_KOTLIN_FILES;
+module.exports.ANDROID_TEST_DEPENDENCIES = ANDROID_TEST_DEPENDENCIES;
+module.exports.LITERTLM_VERSION = LITERTLM_VERSION;
+module.exports.TEST_DEPENDENCIES = TEST_DEPENDENCIES;
 module.exports.AIDL_FILES = AIDL_FILES;
 module.exports.CPP_FILES = CPP_FILES;
 module.exports.SERVICE_NAME = SERVICE_NAME;

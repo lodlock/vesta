@@ -208,6 +208,17 @@ model confidence score — on device a fabricated 07:00 arrived at 1.00 and was 
 The Settings control stays developer-gated (`VESTA_ENABLE_ROUTER=1`) until a router
 model ships with the app. See `docs/router-backends.md`.
 
+**Both engines are hosted in `:router`**, each by its own runtime and its own
+adapter: `needle` on Cactus Needle through our `libvesta_needle_jni` (arm64-v8a
+only), `functiongemma` on LiteRT-LM's official Android Kotlin API
+(`com.google.ai.edge.litertlm:litertlm-android`, pinned — arm64-v8a and x86_64).
+Availability is therefore **per engine and per device**, not one flag: one engine's
+missing library must never refuse the other, and neither runtime is loaded to answer
+for the other. FunctionGemma normalizes in the host and returns `decision`;
+`needle` returning `raw` is a documented compatibility exception, not the pattern.
+Verified on device 2026-09-24. What is still missing for FunctionGemma is a Vesta
+router MODEL, not a runtime.
+
 Deterministic layers distinguish an **answer** from a **question** (`DeterministicResult.resume`):
 a clarification keeps the surface open and is resumed; a finished answer must not be carried
 into the next turn. Conflating these has caused real bugs twice — do not collapse the type.
@@ -663,7 +674,7 @@ There is **no `apps/mac-hub/`** — the Mac Hub was parked and never created.
 | `docs/ROADMAP.md` | **Current** — planned work for this fork |
 | `docs/BUGS.md` | **Current** — confirmed bugs, investigations and parked issues |
 | `docs/NPU-BACKEND.md` | **Current** — GenieX/QAIRT licensing, setup, artifacts, errors, session semantics |
-| `docs/router-backends.md` | **Current** — the selectable tool-routing lane: backend registry, persisted choice, tool-schema-v2 grounding, the one orchestrator call site, canonical `RouterDecision`, router protocol v2 and its `code` vocabulary, and what a second engine's host must implement |
+| `docs/router-backends.md` | **Current** — the selectable tool-routing lane: backend registry, persisted choice, tool-schema-v2 grounding, the one orchestrator call site, canonical `RouterDecision`, router protocol v2 and its `code` vocabulary, the LiteRT-LM FunctionGemma host, and per-engine availability |
 | `docs/router-model-contract.md` | **Current** — what a deployable router model is: manifest, versioning, verification, offline-first updates, rollback, eval gates |
 | `docs/ARCHITECTURE.md` | System design and ADRs (Italian). ADRs are cumulative; later ones supersede earlier ones |
 | `docs/SPEC.md` | Schemas, tool definitions, native module interfaces (Italian) |

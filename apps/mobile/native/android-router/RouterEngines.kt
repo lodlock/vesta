@@ -56,18 +56,32 @@ object RouterEngines {
     const val NEEDLE = "needle"
 
     /**
-     * A FunctionGemma router.
+     * A FunctionGemma router, run by LiteRT-LM.
      *
-     * Declared as a NAME here and deliberately absent from [HOSTED]: this build
-     * links no FunctionGemma runtime into `:router`, so the honest answer to "is
-     * it available" is no, with a reason. The constant exists so that the name on
-     * the wire and the name a refusal prints come from one place rather than from
-     * two string literals that could drift.
+     * Listed in [HOSTED] since the LiteRT-LM Android runtime
+     * (`com.google.ai.edge.litertlm:litertlm-android`) was linked into `:router`
+     * and `FunctionGemmaNative` was written against it. It was added here LAST, in
+     * that order, on purpose: naming an engine before its branch and its adapter
+     * exist is exactly the failure this file's header describes — the app reports a
+     * backend as available and refuses it at the moment the user tries to use it.
+     *
+     * Note what being hosted does and does not claim. It says this build carries a
+     * runtime that can run the engine. It does not say the runtime's native library
+     * exists for the ABI in hand — the AAR ships arm64-v8a and x86_64 and nothing
+     * else — and it does not say a model is installed. Both are runtime answers,
+     * and both come back as their own refusal rather than as this one.
      */
     const val FUNCTION_GEMMA = "functiongemma"
 
-    /** Engines whose runtime is linked into `:router` in this build. */
-    val HOSTED: List<String> = listOf(NEEDLE)
+    /**
+     * Engines whose runtime is linked into `:router` in this build.
+     *
+     * Note that this list is a build fact about the APK and NOT about the device.
+     * Per-engine, per-device availability — did that engine's native library load
+     * on this ABI — is `RouterEngineAvailability`, in the `:router` process, and it
+     * is a separate answer with a separate code.
+     */
+    val HOSTED: List<String> = listOf(NEEDLE, FUNCTION_GEMMA)
 
     fun hosts(engine: String?): Boolean = engine != null && HOSTED.contains(engine)
 

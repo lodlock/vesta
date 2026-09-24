@@ -89,6 +89,29 @@ class VestaRouterModule(reactContext: ReactApplicationContext) :
         const val MODEL_SUBPATH = "needle/needle3.cact"
 
         /**
+         * Where a FunctionGemma artifact is looked for when no path is supplied.
+         *
+         * A DIRECTORY, not a file, and that distinction is the whole point. Vesta
+         * hard-codes no model filename for this engine — not the sample
+         * `tiny_garden.litertlm`, not anything — because the deployable router
+         * artifact is named from its version (`routerArtifactFilename()`,
+         * docs/router-model-contract.md §5) and the eventual model is expected to be
+         * a Vesta-specific fine-tune with a name nobody has chosen yet.
+         *
+         * So the convention is: put exactly one `.litertlm` here
+         *
+         *   adb push <whatever>.litertlm \
+         *     /sdcard/Android/data/com.cosmico.vesta/files/functiongemma/
+         *
+         * and it is found by extension. Two of them is refused rather than resolved
+         * by sort order, because "it picked the other one" is not something a person
+         * comparing two routing results would ever guess at. An explicit absolute
+         * path always wins over this and is the non-developer path.
+         */
+        const val FUNCTION_GEMMA_SUBDIR = "functiongemma"
+        const val FUNCTION_GEMMA_EXTENSION = ".litertlm"
+
+        /**
          * How many connection events are kept.
          *
          * Enough for a long manual session of bind/kill/crash cycles. When it
@@ -365,16 +388,17 @@ class VestaRouterModule(reactContext: ReactApplicationContext) :
             return
         }
         val remote = service ?: return promise.reject(ERR_SERVICE_UNAVAILABLE, "router is not bound")
-        val path = modelPath?.takeIf { it.isNotBlank() } ?: defaultModelFile(engine)?.absolutePath
-        if (path == null) {
-            // Reached when the engine has no development push path of its own —
-            // which is every engine but Needle, deliberately. Vesta hard-codes no
-            // model filename for a second engine, so the caller supplies one.
-            promise.reject(
-                ERR_SERVICE_UNAVAILABLE,
-                "no default artifact path for \"$engine\"; pass an absolute path",
-            )
-            return
+        val explicit = modelPath?.takeIf { it.isNotBlank() }
+        val path = explicit ?: when (val resolved = developmentArtifact(engine)) {
+            is ArtifactPath.Found -> resolved.path
+            is ArtifactPath.None -> {
+                // Reached when the engine has no development convention of its own,
+                // or the convention found nothing / found too much. Every one of
+                // those is answered with the reason rather than with a guess: the
+                // alternative is loading a file the caller did not name.
+                promise.reject(ERR_SERVICE_UNAVAILABLE, resolved.reason)
+                return
+            }
         }
         call(promise, DEFAULT_LOAD_TIMEOUT_MS) { cb -> remote.loadModel(engine, path, cb) }
     }
@@ -512,17 +536,61 @@ class VestaRouterModule(reactContext: ReactApplicationContext) :
 
     // ---- call plumbing -----------------------------------------------------------
 
+    /** The outcome of looking for an artifact nobody named. Never a guess. */
+    private sealed interface ArtifactPath {
+        data class Found(val path: String) : ArtifactPath
+        data class None(val reason: String) : ArtifactPath
+    }
+
     /**
-     * The development push path for an engine, or null when it has none.
+     * The development push location for an engine, when it has a convention.
      *
-     * Needle has one because the spike's device procedure depends on it, and it is
-     * unchanged. Every other engine returns null, on purpose: a hard-coded
-     * artifact filename for a runtime this app does not own is exactly what the
-     * backend registry exists to avoid, so a second engine's caller passes an
-     * absolute path instead of inheriting a guess.
+     * DEVELOPMENT ONLY. There is no download, verification, activation or rollback
+     * for a router artifact yet (docs/router-backends.md §6 item 1), so today a
+     * model is pushed to a known place and loaded from the developer screen. When
+     * the install path exists, callers pass an absolute path and none of this is
+     * reached.
+     *
+     * Needle's convention is a fixed filename and is UNCHANGED — the device
+     * procedure validated on 2026-09-22 depends on it. FunctionGemma's is a
+     * directory plus an extension, because its deployable artifact's filename comes
+     * from its version and is not something this app may assume.
      */
-    private fun defaultModelFile(engine: String? = RouterEngines.NEEDLE): File? {
-        if (engine != RouterEngines.NEEDLE) return null
+    private fun developmentArtifact(engine: String?): ArtifactPath {
+        val external = reactApplicationContext.getExternalFilesDir(null)
+            ?: return ArtifactPath.None("this device gave the app no external files directory")
+
+        return when (engine) {
+            RouterEngines.NEEDLE -> ArtifactPath.Found(File(external, MODEL_SUBPATH).absolutePath)
+
+            RouterEngines.FUNCTION_GEMMA -> {
+                val dir = File(external, FUNCTION_GEMMA_SUBDIR)
+                val candidates = dir.listFiles { file ->
+                    file.isFile && file.name.endsWith(FUNCTION_GEMMA_EXTENSION, ignoreCase = true)
+                }?.sortedBy { it.name } ?: emptyList()
+
+                when (candidates.size) {
+                    0 -> ArtifactPath.None(
+                        "no $FUNCTION_GEMMA_EXTENSION artifact in ${dir.absolutePath}; " +
+                            "push one there or pass an absolute path",
+                    )
+                    1 -> ArtifactPath.Found(candidates[0].absolutePath)
+                    // Refused, not resolved. Picking the first would make which model
+                    // answered a question about sort order.
+                    else -> ArtifactPath.None(
+                        "${candidates.size} $FUNCTION_GEMMA_EXTENSION artifacts in " +
+                            "${dir.absolutePath} (${candidates.joinToString(", ") { it.name }}); " +
+                            "pass an absolute path to choose one",
+                    )
+                }
+            }
+
+            else -> ArtifactPath.None("no development artifact convention for \"$engine\"")
+        }
+    }
+
+    /** Needle's fixed development path, for the status report. Unchanged. */
+    private fun defaultModelFile(): File? {
         val dir = reactApplicationContext.getExternalFilesDir(null) ?: return null
         return File(dir, MODEL_SUBPATH)
     }

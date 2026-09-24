@@ -306,6 +306,61 @@ describe("the file lists the plugin owns", () => {
     expect(cpp).toContain("needle/needle_jni.cpp");
     expect(cpp).not.toContain("needle_jni.cpp");
   });
+
+  // Same failure, same shape, two more directories. An unlisted test file is
+  // never copied (so the suite silently loses a case) and never removed (so a
+  // default build carries a test referencing classes it no longer compiles).
+  it("lists exactly the JVM unit tests in native/android-router/test", () => {
+    const dir = path.resolve(__dirname, "../../native/android-router/test");
+    const onDisk = fs.readdirSync(dir).filter((n) => n.endsWith(".kt")).sort();
+    expect([...plugin.TEST_KOTLIN_FILES].sort()).toEqual(onDisk);
+  });
+
+  it("lists exactly the device tests in native/android-router/androidTest", () => {
+    const dir = path.resolve(__dirname, "../../native/android-router/androidTest");
+    const onDisk = fs.readdirSync(dir).filter((n) => n.endsWith(".kt")).sort();
+    expect([...plugin.ANDROID_TEST_KOTLIN_FILES].sort()).toEqual(onDisk);
+  });
+});
+
+describe("the FunctionGemma runtime dependency", () => {
+  const block = gradleBlock("/repo/apps/mobile/native/needle/android-arm64");
+
+  // PINNED, not floating. The adapter is written against an API surface read out
+  // of the AAR, and — the harder constraint — every litertlm-android from 0.9.0
+  // on ships Kotlin metadata this app's 2.1.0 compiler cannot read. A version
+  // bump here is a Kotlin-version decision about the whole build.
+  it("pins litertlm-android rather than tracking latest", () => {
+    expect(block).toContain(
+      `implementation 'com.google.ai.edge.litertlm:litertlm-android:${plugin.LITERTLM_VERSION}'`,
+    );
+    expect(block).not.toContain("latest.release");
+    expect(block).not.toContain("litertlm-android:+");
+  });
+
+  it("carries the deps the router's own tests need", () => {
+    for (const dep of plugin.TEST_DEPENDENCIES) {
+      expect(block).toContain(`testImplementation '${dep}'`);
+    }
+    for (const dep of plugin.ANDROID_TEST_DEPENDENCIES) {
+      expect(block).toContain(`androidTestImplementation '${dep}'`);
+    }
+    // The template writes no runner at all, so the device tests need this.
+    expect(block).toContain("testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'");
+  });
+
+  // The direction that matters most: a default build must resolve none of it.
+  // A stale `implementation` line left behind would pull a ~40 MB runtime into
+  // an APK that has no router to use it.
+  it("leaves nothing behind when the block is removed", () => {
+    const installed = injectGradleBlock(TEMPLATE, block);
+    expect(installed).toContain("litertlm-android");
+    const removed = injectGradleBlock(installed, null);
+    expect(removed).not.toContain("litertlm");
+    expect(removed).not.toContain("androidTestImplementation");
+    expect(removed).not.toContain("testInstrumentationRunner");
+    expect(removed).toBe(TEMPLATE);
+  });
 });
 
 // The single most important assertion in this file. Everything above checks

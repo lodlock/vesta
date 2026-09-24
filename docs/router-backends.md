@@ -1,8 +1,10 @@
 # Router backends — the selectable tool-routing lane
 
-**Status: the lane is wired and routes real chat messages. Needle 3 is hosted;
-FunctionGemma is declared, offerable and honestly unavailable until an Android
-runtime for it exists.**
+**Status: the lane is wired and routes real chat messages. Both backends are
+hosted. Needle 3 runs on Cactus Needle; FunctionGemma runs on LiteRT-LM's official
+Android runtime, verified on device on 2026-09-24 — a real `.litertlm` loaded in
+`:router` and returned a normalized decision. What is still missing is a Vesta
+router MODEL and its install path, not a runtime.**
 
 An admitted routing decision now executes: `processMessage` asks the selected
 backend before it asks the chat model, and a grounded, non-destructive,
@@ -48,7 +50,7 @@ resolves into two different jobs, and only one of them is off-device:
 | Job | Where it can live |
 |---|---|
 | Train, quantize, export and evaluate a FunctionGemma router; produce the artifact, its manifest and its eval report | **Off-device.** `vesta-router`, on Ubuntu or anywhere. Nothing in the app depends on how. |
-| **Run** it on the phone and answer Vesta's Binder calls | **On-device, in `:router`.** A runtime linked into that process, with a JNI bridge of its own. Nothing on Ubuntu can do this job. |
+| **Run** it on the phone and answer Vesta's Binder calls | **On-device, in `:router`.** Done: LiteRT-LM's official Android runtime is linked into that process and driven by `FunctionGemmaNative` (§5). Nothing on Ubuntu can do this job. |
 
 An Ubuntu-side HTTP service is a perfectly good **development harness** — a way to
 exercise the envelope and the corpus without a phone — and it is not a shippable
@@ -68,17 +70,25 @@ user request
   → existing validation / permission / tool execution path
 ```
 
-| Backend id | Engine string | Artifact | Hosted today |
-|---|---|---|---|
-| `needle3` | `needle` | `.cact` | **yes** |
-| `functiongemma` | `functiongemma` | `.litertlm` | no — see §5 |
+| Backend id | Engine string | Artifact | Runtime | Hosted today |
+|---|---|---|---|---|
+| `needle3` | `needle` | `.cact` | Cactus Needle, via `libvesta_needle_jni` (ours) | **yes** — arm64-v8a only |
+| `functiongemma` | `functiongemma` | `.litertlm` | LiteRT-LM, via `com.google.ai.edge.litertlm:litertlm-android` | **yes** — arm64-v8a and x86_64 |
+
+**Hosted is a build fact; available is a device fact.** `RouterEngines.HOSTED` says
+this APK carries the runtime. Whether that runtime's native library exists for the
+ABI in hand is a separate answer with a separate code — see §5a. The two engines'
+libraries cover different ABIs, so on an x86_64 device exactly one of them works,
+which is not a hypothetical: it is how the per-engine gate was tested.
 
 **Neither is labelled best, recommended or preferred.** They have not been
 benchmarked against each other, and a test asserts that neither label nor
 description contains a word that implies a ranking
-(`lib/router/__tests__/registry.test.ts`). `needle3` is the default because it is
-the only backend whose engine this build hosts — a statement about what exists, not
-a judgement.
+(`lib/router/__tests__/registry.test.ts`). `needle3` is the default because it was
+the first backend hosted and because it is the one a model has actually been pushed
+to on device — a statement about history and about what is installed, not a
+judgement. It is a default worth revisiting the moment a Vesta router model exists
+for either engine, on evidence from the eval corpus rather than from this table.
 
 **The choice is persisted** in the `config` table under `preferred_router`,
 following the pattern `lib/llm/perf-config.ts` and `lib/models/download-retry.ts`
@@ -509,33 +519,58 @@ the adapter loses its parser at that point.
 
 ---
 
-## 5. What a FunctionGemma host must implement
+## 5. The FunctionGemma host — what it is, and what is left
 
-Vesta's side is done. Everything below is the other side of the contract, and the
-first three items are the ones without which nothing runs.
+Items 1–4 below were the blockers. **They are done.** What remains is the model
+side: an artifact, its manifest and its eval results.
 
-1. **A FunctionGemma runtime inside `:router`, with a JNI bridge of its own** —
-   the way `NeedleNative` is one for Needle. It must be safe to call from the
-   service's single worker thread, and it must not be touched from the main process
-   (loading the library in the wrong process voids the whole design).
-2. **A branch per engine in `VestaRouterService`.** `loadModel`, `initRouter` and
-   `complete` dispatch on the engine name. The `else` arm is a refusal, not a
-   fall-through — a `when` whose last branch catches an unknown engine would send
-   it to whichever runtime happened to be written last.
+### Done — the runtime path
 
-   **And `submit()`'s availability gate has to become per-engine.** It currently
-   reads `NeedleNative.available` and refuses *every* operation when the Needle
-   library did not load — correct with one engine, and wrong the moment there are
-   two, because a build whose Needle library is missing would refuse calls for an
-   engine that is perfectly fine. The line is flagged in the source with a comment
-   pointing here; it is the one existing line that must change, rather than a line
-   to be added.
-3. **`RouterEngines.HOSTED` gains `functiongemma`** — and only once (1) and (2)
-   exist. Naming an engine that is not linked in makes the app report a backend as
-   available and refuse it at the moment the user tries to use it.
-4. **Return the normalized envelope of §4**, with `decision`, not `raw` — and
-   report a failed run or unreadable output with the codes of §4a rather than as
-   an empty decision.
+1. **The runtime.** `com.google.ai.edge.litertlm:litertlm-android`, pinned to
+   **0.9.0-beta**, added inside the config plugin's fenced Gradle block so a
+   default build resolves none of it. Its AAR carries `liblitertlm_jni.so` for
+   arm64-v8a and x86_64.
+
+   **There is no JNI layer of ours, and there must not be one.** LiteRT-LM
+   publishes an official Kotlin API — `Engine`, `EngineConfig`, `Conversation`,
+   `ConversationConfig`, `Message`, `ToolCall` — so `FunctionGemmaNative.kt` is
+   Kotlin calling Kotlin. Writing a second bridge under an API Google already
+   ships would mean owning the ABI of a runtime we do not build, for nothing.
+
+   **The pin is load-bearing and is not "we should update it sometime".** Every
+   `litertlm-android` from 0.9.0 onward is published with Kotlin metadata 2.3.0 or
+   2.4.0; this app's Kotlin compiler is 2.1.0, which reads up to 2.2.0, so a newer
+   one fails in `:app:compileDebugKotlin` with *"was compiled with an incompatible
+   version of Kotlin"*. 0.9.0-beta is the newest release carrying **both** readable
+   metadata and the tool-call API this lane requires. 0.8.0 has the metadata and
+   only the older reflection-based tool surface, which *executes* tools instead of
+   returning them and is therefore unusable here. Moving the pin forward is a
+   decision about the app's Kotlin version, not about the router.
+
+2. **A branch per engine in `VestaRouterService`,** for `loadModel`, `initRouter`,
+   `complete` and `reset`. Every `else` arm is a refusal, never a fall-through.
+
+   **And `submit()`'s gate is now per engine** — `RouterEngineAvailability`,
+   which asks *one* runtime, chosen by the engine named on the call. That was the
+   one existing line that had to change and it has: the old
+   `if (!NeedleNative.available)` refused every operation when Needle's library was
+   missing, which on any ABI Needle is not vendored for meant a device with no
+   working router at all and a refusal naming the wrong library.
+
+   The suppliers are lazy, and that is contract rather than optimization: reading
+   either adapter loads a native library into `:router`, the process whose whole
+   point is that what loads there stays there. A test asserts the untouched
+   supplier is never invoked.
+
+3. **`RouterEngines.HOSTED` gained `functiongemma`** — last, after (1) and (2),
+   and after the device run in §8b.
+
+4. **The normalized envelope of §4**, with `decision` and no `raw`, produced by
+   `FunctionGemmaDecision`. See §5a for how the parse works and §5b for what the
+   runtime does instead of returning an error.
+
+### Left — the model side
+
 5. **A release manifest** per `docs/router-model-contract.md` §5, with:
    - `runtime.engine: "functiongemma"`, and `engineVersion` / `minEngineVersion`
      that the host reports and can compare;
@@ -556,6 +591,90 @@ first three items are the ones without which nothing runs.
    reset between independent decisions. The spike found an engine reaching back
    into earlier turns to fill a slot the current prompt left empty
    (`staleContextMisuseCount`, gated at zero).
+
+### 5a. How the FunctionGemma host parses — and why the parser is not ours
+
+FunctionGemma emits a special-token grammar:
+
+```
+<start_function_call>call:set_timer{minutes:20}<end_function_call>
+```
+
+**LiteRT-LM parses that itself.** `ConversationConfig(automaticToolCalling = false)`
+makes `Conversation.sendMessage` return the parsed calls as
+`Message.toolCalls: List<ToolCall>` — name plus an argument map — instead of
+invoking them. So the host's job is the part that *is* Vesta's: turning
+`(name, Map<String, Any?>)` into `{tool, parameters}`, strictly.
+
+Three reasons this is the right boundary, and the third is the decisive one:
+
+- the grammar is versioned with the runtime and with the artifact's embedded
+  prompt template. A hand-written copy is a second opinion that drifts the first
+  time either moves;
+- a parse failure is then Google's to fix rather than ours to guess at;
+- **`automaticToolCalling = false` is the safety property, not a convenience.**
+  With it unset, the runtime calls the tool and feeds the result back to the model
+  — bypassing the grounding screen, the confirmation gate and the dispatcher, all
+  of which live on the far side of the Binder boundary. The `OpenApiTool.execute`
+  implementation in `FunctionGemmaNative` therefore *throws*, loudly, naming the
+  tool: it is unreachable while the flag is right, and if it is ever reached the
+  correct outcome is a failed turn, not an action nobody screened.
+
+**Vesta's tool schemas are declared verbatim.** Each element of the `toolsJson`
+array the app already sends becomes one `OpenApiTool`; the runtime renders the
+`<start_function_declaration>` grammar. So Vesta describes its tools once, in
+`lib/tools/tool-registry.ts`, and neither the app nor the host carries a
+FunctionGemma prompt template — **and there is no name-translation table.** A tool
+name this build cannot dispatch travels unchanged and is refused by the shared
+screen as `unknown-tool`, which blames the version skew rather than the user.
+
+**A fresh `Conversation` per completion**, and again for two independent reasons:
+§5 item 7 requires the host to be reset between decisions, and the runtime
+*refuses* the alternative — a second user message after an unanswered tool call
+fails with `Failed to apply template: invalid operation: Tool call must be
+followed by a tool response`, because in the runtime's world a call is answered,
+and Vesta's design is that it is answered somewhere else entirely.
+
+**Greedy sampling** (`topK = 1`, `temperature = 0`). A router that can answer the
+same request two ways is not measurable against an eval corpus, and every gate in
+`docs/router-model-contract.md` §10 assumes it is.
+
+**What is not reported**: no `prefixTokens` (this LiteRT-LM release exposes no
+token count for a conversation, and `0` would read as "the tool schemas cost
+nothing"), and no `maxNewTokens` echo (it takes no per-call output cap, so the
+parameter was not applied and echoing it would say it was). Absent is a value.
+
+### 5b. The failure LiteRT-LM does not return
+
+**A malformed `.litertlm` aborts the process.** It is a native `CHECK`, not an
+error return:
+
+```
+litert_lm_loader.h:93] Check failed: Initialize() is OK
+  (INVALID_ARGUMENT: Invalid magic number or failed to read: ...)
+Fatal signal 6 (SIGABRT) ... >>> com.cosmico.vesta:router <<<
+```
+
+Observed on device, 2026-09-24. Nothing crosses the JNI boundary, so no exception
+reaches Kotlin and no `try`/`catch` can help. Three consequences, and it is worth
+being precise about which are fixes and which are containment:
+
+- **The main process survives**, because the runtime is not in it. This is the
+  separate process earning its keep for a reason it was not designed for.
+- **The in-flight call is failed as `ERR_SERVICE_DIED`** by the client's death
+  recipient, so the turn escalates to the chat model rather than hanging. (Without
+  that, it hangs: the instrumentation test, which binds without a death recipient,
+  did exactly that for its full timeout before the guard below existed.)
+- **The common case is caught before the runtime is asked.** `FunctionGemmaNative`
+  reads the artifact's first eight bytes and requires `LITERTLM`, so a path
+  pointing at something that is not a LiteRT-LM bundle is `ERR_MODEL_LOAD` with the
+  path in it.
+
+**That guard is partial and is documented as partial.** A file with the right
+magic and a corrupt body, a truncated bundle, or one built for an incompatible
+schema version still aborts. Validating further would mean reimplementing the
+runtime's own reader, and a half-copy of a format we do not own is a worse
+guarantee than none.
 
 ### What a FunctionGemma host must *not* do
 
@@ -591,9 +710,12 @@ Done — Vesta side, and routing real messages:
   normalization and the temporal guard, none of them duplicated;
 - router protocol v2 on the wire, with the §4a code vocabulary — `ERR_ENGINE_UNSUPPORTED`,
   `ERR_ENGINE_FAILED`, `ERR_MALFORMED_OUTPUT` — and no fallback;
-- the normalized-envelope reader, backend-neutral and failing closed.
+- the normalized-envelope reader, backend-neutral and failing closed;
+- **the FunctionGemma runtime path** (§5) — LiteRT-LM linked into `:router`, the
+  adapter, the per-engine availability gate, the dispatch branches, the normalizer,
+  and `functiongemma` in `RouterEngines.HOSTED`. Verified on device (§8b).
 
-Left, and none of it blocks Needle:
+Left, and none of it blocks either engine:
 
 1. **The router model install path.** There is no download, verification,
    activation or rollback for a router artifact yet — `lib/router-model/` is types
@@ -615,7 +737,14 @@ Left, and none of it blocks Needle:
    built for it — but the router saves nothing on those turns.
 5. **Ungating the Settings control**, once (1) and (2) make the choice meaningful
    in a non-developer build.
-6. **Everything in §5**, for FunctionGemma specifically.
+6. **A Vesta router MODEL for FunctionGemma** — §5 items 5 and 6. The runtime
+   runs any `.litertlm` it is handed; nothing has yet been trained, exported,
+   verified or evaluated *as Vesta's router*. The device run in §8b used a
+   third-party community fine-tune and is evidence about the RUNTIME only. Its
+   routing was, for the record, poor — *"Set a timer."* with no duration produced
+   `minutes: 30` — which is a statement about that artifact and, incidentally, a
+   demonstration of why §2b's grounding screen refuses arguments the user never
+   said.
 
 ---
 
@@ -635,6 +764,12 @@ Left, and none of it blocks Needle:
 | `lib/router/route.ts` | host gate → selected backend → proposal → decision |
 | `lib/router/backends/needle3.ts` | the Needle adapter — the only Needle-aware file |
 | `lib/router/backends/functiongemma.ts` | the FunctionGemma adapter — no parser, no filename, no raw text |
+| `native/android-router/FunctionGemmaNative.kt` | the FunctionGemma runtime adapter: LiteRT-LM `Engine`/`Conversation`, `automaticToolCalling = false`, one conversation per completion, the `LITERTLM` header guard |
+| `native/android-router/FunctionGemmaDecision.kt` | `ToolCall` → `{tool, parameters}`, strictly. Pure; no Android, no LiteRT-LM |
+| `native/android-router/RouterEngineAvailability.kt` | the per-engine gate. Lazy suppliers, so one engine is never loaded to answer for another |
+| `native/android-router/RouterResultCodes.kt` | the `:router` half of the wire vocabulary, and the FunctionGemma stage → code mapping |
+| `native/android-router/test/*.kt` | JVM unit tests for the three above — `./gradlew :app:testDebugUnitTest` |
+| `native/android-router/androidTest/RouterEngineDeviceTest.kt` | the on-device check: binds the real service, loads a real artifact, reads real envelopes |
 | `lib/orchestrator/orchestrator.ts` | `tryRoutedToolCall` — the one call site |
 | `lib/tools/tool-registry.ts` | `toolDescription()`, so a routed proposal's prose comes from here |
 | `native/android-router/RouterEngines.kt` | hosted engines and the protocol version, read by both processes |
@@ -673,7 +808,86 @@ includes it, and `plugins/__tests__/with-needle-router.test.ts` asserts the list
 equals the directory's actual contents — the previous assertion used
 `arrayContaining`, which could not catch an addition.
 
-Not verified here, and not verifiable off-device: that any of this behaves correctly
-at runtime. `ERR_ENGINE_UNSUPPORTED`, the `hostedEngines` report and an engine
-mismatch after a load all need the device procedure in
-`docs/experiments/needle-router-service-spike.md`.
+### 8a. With the FunctionGemma runtime, 2026-09-24
+
+Same toolchain. Re-run after LiteRT-LM was added:
+
+```
+VESTA_ENABLE_ROUTER=1 npx expo prebuild --platform android --clean
+./gradlew :app:compileDebugKotlin          # BUILD SUCCESSFUL
+./gradlew :app:testDebugUnitTest           # BUILD SUCCESSFUL — 34 tests, 0 failures
+./gradlew :app:compileDebugAndroidTestKotlin  # BUILD SUCCESSFUL
+./gradlew :app:assembleDebug               # BUILD SUCCESSFUL
+```
+
+Packaged native libraries, read out of the APK rather than assumed:
+
+```
+lib/arm64-v8a/liblitertlm_jni.so     20,208,240
+lib/arm64-v8a/libvesta_needle_jni.so    942,848
+lib/x86_64/liblitertlm_jni.so        23,839,568
+```
+
+**That asymmetry is the point.** Needle is vendored for arm64-v8a only, LiteRT-LM
+ships arm64-v8a and x86_64, so an x86_64 device carries exactly one working engine.
+
+And the removal path, which a default build depends on:
+
+```
+npx expo prebuild --platform android  # no flag
+# → router Kotlin, both AIDL files, the litertlm dependency, the test deps,
+#   the instrumentation runner, and app/src/test + app/src/androidTest entirely
+./gradlew :app:compileDebugKotlin     # BUILD SUCCESSFUL, and no router classes in the output
+```
+
+Two things this found rather than assumed, both now held by tests:
+
+- **the Kotlin metadata ceiling.** `litertlm-android:0.17.1` — the current release —
+  fails `compileDebugKotlin` outright against this app's Kotlin 2.1.0. That is what
+  the 0.9.0-beta pin in §5 is, and a test asserts the coordinate is pinned rather
+  than floating;
+- **the test source sets are ours to clean up.** The React Native template writes
+  neither `app/src/test` nor `app/src/androidTest`, so the plugin removes them
+  whole — otherwise a default build's tree keeps an empty `src/test/java` and "is
+  this a default build?" stops being answerable by looking.
+
+### 8b. On device, 2026-09-24 — the part nothing off-device can answer
+
+Android 15 emulator, x86_64, `:app:installDebug` + `:app:installDebugAndroidTest`,
+driven by `RouterEngineDeviceTest`. **9 tests, 0 failures, 0 skipped.**
+
+Observed, from logcat rather than from an assertion's word:
+
+```
+Start proc …:com.cosmico.vesta:router                 # a separate process
+nativeloader: Load …/lib/x86_64/liblitertlm_jni.so … ok
+litert_lm_loader.cc: major_version: 1 minor_version: 5
+model_resources_litert_lm.cc: model_type: TF_LITE_PREFILL_DECODE
+tflite: XNNPack weight cache: written to …/cache/functiongemma/…xnnpack_cache
+session_basic.cc:265] RunPrefill:
+session_basic.cc:451] RunDecodeSync
+VestaRouterDeviceTest: decision={"calls":[{"tool":"set_timer",
+                                 "parameters":{"minutes":20}}],"withheldCalls":[]}
+```
+
+That last line is the claim in full: a real `.litertlm`, opened by LiteRT-LM inside
+`:router`, given Vesta's own tool schemas over AIDL, answering in Vesta's own terms.
+
+In the same run, on the same bound service:
+
+```
+VestaNeedle: java.lang.UnsatisfiedLinkError:
+  dlopen failed: library "libvesta_needle_jni.so" not found
+```
+
+**Needle unavailable and FunctionGemma working, simultaneously.** Under the old
+single `if (!NeedleNative.available)` gate that was impossible; it is the per-engine
+gate demonstrated rather than argued.
+
+The artifact used was a **third-party community FunctionGemma fine-tune**, not a
+Vesta router model. It is evidence about the runtime and about the envelope, and
+none whatsoever about routing quality — see §6 item 6.
+
+Still not verified, and still needing the Needle device procedure in
+`docs/experiments/needle-router-service-spike.md`: everything about Needle itself on
+arm64 hardware, and an engine mismatch after a load.
