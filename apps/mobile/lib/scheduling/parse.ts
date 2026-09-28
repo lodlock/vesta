@@ -62,7 +62,15 @@ export type ScheduleParse =
     }
   | { status: "none" };
 
-type Family = "timer" | "alarm" | "reminder" | "calendar";
+/**
+ * The four shapes of scheduling command this parser recognizes.
+ *
+ * Exported because `lib/router/temporal.ts` has to name one: a routed call has
+ * already been classified by a router model, and the reconciliation screen reads
+ * the utterance AS that family in order to re-derive the temporal value Vesta
+ * itself would have produced.
+ */
+export type Family = "timer" | "alarm" | "reminder" | "calendar";
 
 // ── Vocabulary ──────────────────────────────────────────────────────────────
 
@@ -220,7 +228,7 @@ const MAX_TIMER_SECONDS = 24 * 3600;
 
 // ── Small helpers ───────────────────────────────────────────────────────────
 
-interface Span {
+export interface Span {
   start: number;
   end: number; // exclusive
 }
@@ -424,7 +432,7 @@ function scanDurationRaw(
 
 // ── Clock time ──────────────────────────────────────────────────────────────
 
-interface ClockHit {
+export interface ClockHit {
   hour: number; // as spoken: 0-23
   minute: number;
   // Whether the hour is already unambiguous (24h reading, or an explicit
@@ -589,7 +597,7 @@ function to24(hour12: number, meridiem: "am" | "pm"): number {
 
 // ── Day hints ───────────────────────────────────────────────────────────────
 
-type DayHit =
+export type DayHit =
   | { kind: "today"; spans: Span[] }
   | { kind: "tomorrow"; spans: Span[] }
   | { kind: "weekday"; weekday: number; spans: Span[] };
@@ -617,7 +625,7 @@ export function scanDay(tokens: string[], lang: Language): DayHit | null {
 // Italian "sveglia" is the alarm-clock noun AND the wake-up verb — "metti la
 // sveglia alle sette" is 07:00 to any Italian speaker — so the noun counts
 // there while English needs an explicit "wake me".
-function prefersMorning(text: string, lang: Language): boolean {
+export function prefersMorning(text: string, lang: Language): boolean {
   if (lang === "it") {
     return ["sveglia", "svegliami", "sveglie"].some((w) => hasPhrase(text, w));
   }
@@ -626,7 +634,7 @@ function prefersMorning(text: string, lang: Language): boolean {
 
 // "Tomorrow" and weekdays are named future days. "Today" is not: it is the day
 // the next-occurrence rule already works within, so it needs no extra question.
-function isNamedFutureDay(hit: DayHit | null): boolean {
+export function isNamedFutureDay(hit: DayHit | null): boolean {
   return hit?.kind === "tomorrow" || hit?.kind === "weekday";
 }
 
@@ -932,7 +940,7 @@ function reminderSubject(
 
 // ── Resolution ──────────────────────────────────────────────────────────────
 
-function dateForHit(hit: DayHit | null, now: Date): Date | null {
+export function dateForHit(hit: DayHit | null, now: Date): Date | null {
   if (!hit) return null;
   if (hit.kind === "today") return new Date(now);
   if (hit.kind === "tomorrow") return addDays(now, 1);
@@ -942,7 +950,23 @@ function dateForHit(hit: DayHit | null, now: Date): Date | null {
   return addDays(now, delta);
 }
 
-function atTime(day: Date, hour: number, minute: number): Date {
+/**
+ * A settled clock reading, and WHICH of the rules below settled it.
+ *
+ * The rule travels with the answer because one of the six is not date-independent.
+ * Rules 1-3 fix the hour from the words alone, so the same HH:MM holds whatever day
+ * the event lands on. Rule 6 chooses between h and h+12 by which comes sooner FROM
+ * `now`, which is only a reading of the user's intent while the event is today or
+ * tomorrow. `lib/router/temporal.ts` has to tell those apart: a router that places
+ * a bare "at 9" three days out has not contradicted rule 6, it has stepped outside
+ * the premise rule 6 rests on, and Vesta asks rather than refusing or agreeing.
+ */
+export interface ClockResolution {
+  at: Date;
+  rule: "as-spoken" | "part-of-day" | "wake-up" | "next-occurrence";
+}
+
+export function atTime(day: Date, hour: number, minute: number): Date {
   const d = new Date(day);
   d.setHours(hour, minute, 0, 0);
   return d;
@@ -977,7 +1001,7 @@ function atTime(day: Date, hour: number, minute: number): Date {
  * uses it too, and may roll to tomorrow; the confirmation names the day it
  * landed on.
  */
-function resolveClockInstant(
+export function resolveClockInstant(
   clock: ClockHit,
   day: Date | null,
   namedFutureDay: boolean,
@@ -985,7 +1009,7 @@ function resolveClockInstant(
   text: string,
   lang: Language,
   preferAm: boolean,
-): { at: Date } | { ambiguous: "ambiguous-meridiem"; hour12: number } {
+): ClockResolution | { ambiguous: "ambiguous-meridiem"; hour12: number } {
   const { minute } = clock;
 
   // The next time this hour:minute comes around, today or tomorrow.
@@ -996,19 +1020,23 @@ function resolveClockInstant(
 
   // 1. As spoken.
   if (clock.explicit) {
-    return { at: day ? atTime(day, clock.hour, minute) : nextOccurrence(clock.hour) };
+    return {
+      at: day ? atTime(day, clock.hour, minute) : nextOccurrence(clock.hour),
+      rule: "as-spoken",
+    };
   }
 
-  const fixed = (hour: number) => ({
+  const fixed = (hour: number, rule: ClockResolution["rule"]): ClockResolution => ({
     at: day ? atTime(day, hour, minute) : nextOccurrence(hour),
+    rule,
   });
 
   // 2. Part of day.
   if (AM_HINTS[lang].some((w) => hasPhrase(text, w))) {
-    return fixed(clock.hour === 12 ? 0 : clock.hour);
+    return fixed(clock.hour === 12 ? 0 : clock.hour, "part-of-day");
   }
   if (PM_HINTS[lang].some((w) => hasPhrase(text, w))) {
-    return fixed(clock.hour === 12 ? 12 : (clock.hour % 12) + 12);
+    return fixed(clock.hour === 12 ? 12 : (clock.hour % 12) + 12, "part-of-day");
   }
 
   // 4. Noon or midnight — ask. (Checked before the wake-up rule: "wake me at
@@ -1018,7 +1046,7 @@ function resolveClockInstant(
   }
 
   // 3. Wake-up phrasing.
-  if (preferAm) return fixed(clock.hour);
+  if (preferAm) return fixed(clock.hour, "wake-up");
 
   // 5. A named future day with nothing to disambiguate it — ask.
   if (namedFutureDay) {
@@ -1028,7 +1056,7 @@ function resolveClockInstant(
   // 6. Next plausible occurrence.
   const am = nextOccurrence(clock.hour);
   const pm = nextOccurrence(clock.hour + 12);
-  return { at: am.getTime() <= pm.getTime() ? am : pm };
+  return { at: am.getTime() <= pm.getTime() ? am : pm, rule: "next-occurrence" };
 }
 
 export interface ParseOptions {

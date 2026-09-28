@@ -124,6 +124,41 @@ export const ROUTER_ERRORS = {
    */
   ENGINE_FAILED: "ERR_ENGINE_FAILED",
 
+  /**
+   * The REQUEST was unusable, so nothing was run.
+   *
+   * Protocol 3's addition, and it is about the CALLER rather than the engine, the
+   * build, the artifact or the device. It covers a request that cannot be answered
+   * as asked: a missing temporal context, a `referenceTime` with no offset or no
+   * seconds, a `timeZone` that is not an IANA name, an offset that is not the one
+   * that zone was at that instant, an unknown field, or empty text.
+   *
+   * Its own code because every existing alternative asserts something false:
+   *
+   *   - `ERR_ENGINE_UNSUPPORTED` asserts a build fact. Settings, `probe()` and the
+   *     `hostedEngines` report all read it that way, so a bad request reported
+   *     under it sends a reader to the build configuration for a problem that is
+   *     not there.
+   *   - `ERR_ENGINE_FAILED` asserts the engine was loaded and the run failed. Under
+   *     this code nothing ran at all, and there is no runtime log to go and read.
+   *   - `ERR_MALFORMED_OUTPUT` asserts inference COMPLETED and its output was
+   *     unreadable, which sends a reader to the model, the prompt and the eval
+   *     corpus — the three things that are innocent here.
+   *   - `OK` with an empty `decision.calls` is the shape of a successful
+   *     classification of conversation, which is the one thing this must never be
+   *     confused with.
+   *
+   * Emitted by BOTH sides, like ERR_ENGINE_UNSUPPORTED. The main process validates
+   * before any IPC because the answer needs no engine; the host validates again
+   * because it is the authority and a client that skipped the check must not get
+   * further than one that did not.
+   *
+   * Downstream it is an `error` and the turn escalates to the model route — but it
+   * is a VESTA bug rather than a condition a user can cause, because
+   * `captureRouterTemporalContext` cannot produce a context that fails validation.
+   */
+  INVALID_REQUEST: "ERR_INVALID_REQUEST",
+
   // ---- this layer ----
   /** The router replied, but the envelope itself was not JSON. */
   MALFORMED_ENVELOPE: "ERR_MALFORMED_ENVELOPE",
@@ -181,6 +216,10 @@ const EXPLANATIONS: Record<string, string> = {
   [ROUTER_ERRORS.ENGINE_FAILED]:
     "The engine was loaded and the run failed. Not a configuration problem — " +
     "the host's log has the runtime's own error.",
+  [ROUTER_ERRORS.INVALID_REQUEST]:
+    "The request itself was unusable, so nothing ran. Protocol 3 requires an " +
+    "offset-aware referenceTime with seconds and an IANA timeZone whose offset at that " +
+    "instant matches. Nothing is wrong with the engine, the artifact or the device.",
   [ROUTER_ERRORS.ENGINE_UNSUPPORTED]:
     "This build's router process does not host that engine, or it already has a different one loaded. Killing and restarting :router is the only way to change the resident engine.",
 };

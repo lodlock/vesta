@@ -316,17 +316,29 @@ and `missing-slot` for a `set_timer` carrying `duration_seconds` instead of
 
 ---
 
-## 3. Router protocol v2 — the wire
+## 3. Router protocol v3 — the wire
 
 
-**The version moved from 1 to 2, and a release manifest must declare 2.**
+**The version is 3, and a release manifest must declare 3.**
 
 v1 had `loadModel(path)`: it loaded whatever engine the `:router` process happened
 to be built around, and nothing on the wire said which. Correct with one engine,
 silently wrong with two — a request could be answered by an engine the caller did
 not select and reported under the one it did.
 
-v2 makes the engine **explicit and refusable**.
+v2 made the engine **explicit and refusable**.
+
+v3 does the same for **the turn's instant**. Under v2 a request carried `text` and
+nothing else, which made a whole class of request unroutable rather than badly routed:
+"Don't let me forget the vet on Friday" needs an absolute `set_reminder.datetime`, and
+a host with no reference date cannot produce one — only guess. The dangerous fix is
+the obvious one, letting the host or the engine read the clock; then the same utterance
+means different things in two processes, an evaluation run is a property of when it was
+run, and a request that queued behind another is resolved against a later instant than
+the turn it belongs to. None of those failures leaves a trace.
+
+So the clock is read **once**, in Vesta's main process, at the point that already owns
+the turn's instant, and travels with the request as data.
 
 ```aidl
 interface IVestaRouter {
@@ -335,16 +347,31 @@ interface IVestaRouter {
     oneway void loadModel(String engine, String modelPath, IVestaRouterCallback callback);
     oneway void initRouter(String engine, String systemPrompt, String toolsJson,
                            String toolIndexPath, IVestaRouterCallback callback);
-    oneway void complete(String engine, String input, int maxNewTokens,
-                         int bufferCapacity, IVestaRouterCallback callback);
+    oneway void complete(String engine, String input, String referenceTime, String timeZone,
+                         int maxNewTokens, int bufferCapacity, IVestaRouterCallback callback);
     oneway void reset(IVestaRouterCallback callback);
     oneway void simulateCrash(int delayMs);
 }
 ```
 
-The engine is named on **every** engine-running call rather than remembered from
-the load, because a remembered mode can drift from what the caller believes and a
-parameter cannot.
+The engine, the reference instant and the zone are all named on **every**
+engine-running call rather than remembered from the load, because remembered state can
+drift from what the caller believes and a parameter cannot.
+
+**Why a bump rather than an addition.** It changes what a request MEANS — under v2
+"Remind me Friday at three" had no correct absolute answer and under v3 it has exactly
+one — and it changes the model's INPUT BYTES, because the context has to reach the
+engine and the only place a per-turn value can go is the per-turn input.
+`compat.ts` compares `requiredRouterProtocolVersion` with **equality**, so a v2 model
+on a v3 router is refused: a model trained without a temporal context in its prompt has
+no idea what the extra block is.
+
+**Vesta does not delegate the resolution.** The host and the engine are given the
+reference instant so they can PROPOSE an absolute value;
+`apps/mobile/lib/router/temporal.ts` then re-derives it from the same words with
+`lib/scheduling/parse.ts` and **refuses a disagreement**, recording both readings.
+`docs/router-temporal-rules.md` is the authoritative statement of those rules and is
+what a router model must mirror.
 
 Rules a host must follow:
 
@@ -369,6 +396,38 @@ Rules a host must follow:
 5. **Absent is a value.** A host that does not report `hostedEngines` is not read as
    reporting an empty list, and not as "probably the one we expected". Both backend
    adapters refuse on `null` with a reason that says the host did not answer.
+
+6. **The temporal context is required, checked, and never invented.** `referenceTime`
+   is offset-aware ISO 8601 with seconds (`Z` counts as `+00:00`); `timeZone` is an
+   IANA **name** (`Region/City`, optionally three parts, or the bare `UTC`); and the
+   declared offset must be the one that zone was at that instant. A context that is
+   missing, naive, second-less, not an IANA name, or self-contradictory is refused with
+   **`ERR_INVALID_REQUEST`** and **nothing runs**. Empty input is refused the same way.
+
+   Both halves are required because either alone is insufficient: a naive local time
+   names two different instants across a fall-back hour, and a bare offset says what
+   the clock read at one instant and nothing about the rules that apply to the days
+   *after* it — which is what "next Friday" needs. Note that both
+   `Intl.DateTimeFormat` and `ZoneId.of` accept `"+02:00"` as a time zone, so a tzdata
+   lookup alone would admit the one value this field exists to rule out; **the shape is
+   checked first**, on both sides.
+7. **The host renders the context for the model, with one renderer for every engine it
+   hosts.** `RouterTemporalContext.render` puts a single `[Time context: ...]` line
+   ahead of the user's words in the **per-turn input** — never in the system prompt,
+   which is the cached static prefix. The block is pinned byte for byte in
+   `docs/router-temporal-rules.md` §7, because the training corpus has to carry the
+   identical string. It contains no locale-sensitive formatting and reads no clock.
+8. **`input` is the user's own words and nothing else.** The main process never folds
+   the context into it. `text` is the haystack Vesta's grounding screen searches for
+   evidence that a model-produced value came from the user, and a context block inside
+   it would put a four-digit year and two clock readings into that evidence. The
+   separation is structural and tested from both directions
+   (`lib/router/__tests__/protocol3.test.ts`).
+9. **Nothing downstream of the capture reads a clock.** Not the host, not the engine,
+   not a queued call, not the eval harness. A test scans every source file under
+   `lib/router/` for `Date.now()` and a bare `new Date()`; `RouterTemporalContext.kt`
+   touches no clock, no locale and no system timezone; `RouterEvalRunner` takes the
+   case's frozen context as a parameter.
 
 `RouterEngines` (`apps/mobile/native/android-router/RouterEngines.kt`) holds the
 hosted list and the protocol version, read by **both** processes, so the "is it
@@ -457,6 +516,7 @@ are the ones a **host** puts on the wire, and their names are the contract.
 | `ERR_ENGINE_UNSUPPORTED` | This host does not run the named engine, or another engine is already resident. A **compile-time / process fact**; nothing was loaded and nothing ran. | `error`, escalates |
 | `ERR_ENGINE_FAILED` | The engine was hosted and loaded, and **inference or the runtime failed during the turn**. The selection was right; the run was not. | `error`, escalates |
 | `ERR_MALFORMED_OUTPUT` | **Inference completed** and its output could not be parsed into a routing result. A finding about the engine, not about the transport. | `error`, escalates |
+| `ERR_INVALID_REQUEST` | The **request** was unusable, so nothing ran: a missing, naive, second-less or self-contradictory temporal context, a `timeZone` that is not an IANA name, an unknown field, or empty text. A statement about the CALLER. | `error`, escalates |
 
 The transport codes — `ERR_SERVICE_DIED`, `ERR_TIMEOUT`, `ERR_BIND_FAILED`,
 `ERR_REMOTE`, `ERR_MALFORMED_ENVELOPE` and the rest — are the main process's own
@@ -480,6 +540,14 @@ and are listed in the source. A host does not send them.
    either.** "It did not run" and "it ran and produced nonsense" lead to different
    investigations — the first to the host's log and the runtime, the second to the
    model, the prompt and the eval corpus.
+4. **`ERR_INVALID_REQUEST` is none of the other three.** It says the caller sent
+   something unusable and nothing ran. Reporting it as `ERR_ENGINE_UNSUPPORTED` sends a
+   reader to the build configuration; as `ERR_ENGINE_FAILED`, to a runtime log for a
+   run that never happened; as `ERR_MALFORMED_OUTPUT`, to the model, the prompt and the
+   corpus, all three of which are innocent. Vesta validates in three places — before
+   any IPC, in the RN module, and in the service before its loaded/initialized gates —
+   and in practice the code firing at all is a Vesta bug rather than a condition a user
+   can cause.
 
 The in-process Needle host's `ERR_NATIVE_LIBRARY`, `ERR_MODEL_MISSING`,
 `ERR_MODEL_LOAD`, `ERR_INIT`, `ERR_NOT_LOADED`, `ERR_NOT_INITIALIZED`,
@@ -708,8 +776,13 @@ Done — Vesta side, and routing real messages:
   model-loaded check;
 - **execution through the shared dispatcher** — confirmation gate, parameter
   normalization and the temporal guard, none of them duplicated;
-- router protocol v2 on the wire, with the §4a code vocabulary — `ERR_ENGINE_UNSUPPORTED`,
-  `ERR_ENGINE_FAILED`, `ERR_MALFORMED_OUTPUT` — and no fallback;
+- router protocol v3 on the wire — the engine named on every engine-running call, and
+  the turn's frozen `{ referenceTime, timeZone }` on every completion — with the §4a
+  code vocabulary: `ERR_ENGINE_UNSUPPORTED`, `ERR_ENGINE_FAILED`,
+  `ERR_MALFORMED_OUTPUT`, `ERR_INVALID_REQUEST`, and no fallback;
+- **Vesta's temporal screen** (`docs/router-temporal-rules.md`) — a routed scheduling
+  call's temporal arguments re-derived from the user's own words with
+  `lib/scheduling/parse.ts`, and a disagreement refused rather than rewritten;
 - the normalized-envelope reader, backend-neutral and failing closed;
 - **the FunctionGemma runtime path** (§5) — LiteRT-LM linked into `:router`, the
   adapter, the per-engine availability gate, the dispatch branches, the normalizer,

@@ -179,7 +179,8 @@ user message
   │      the user's own words (lib/router/grounding.ts, tool schema v2); an admitted,
   │      non-read call runs through the SAME dispatcher as step 5 with NO generation.
   │      → everything else escalates to the model route unchanged, INCLUDING a
-  │        grounding refusal. The lane can only save a model call, never cost an answer
+  │        grounding refusal, and a temporal reading Vesta's own parser disagrees
+  │        with. The lane can only save a model call, never cost an answer
   │      → off in a default build: no router module, so the gate is synchronous and free
   │
   ├─ 3. PROMPT BUILD — static system prompt + history window + the current message,
@@ -207,6 +208,32 @@ so step 6's temporal guard runs on it independently, and no type in the lane car
 model confidence score — on device a fabricated 07:00 arrived at 1.00 and was emitted.
 The Settings control stays developer-gated (`VESTA_ENABLE_ROUTER=1`) until a router
 model ships with the app. See `docs/router-backends.md`.
+
+**Router protocol 3 sends the turn's instant; it does NOT delegate the semantics.**
+A `RouterRequest` carries `text` plus a required frozen
+`{ referenceTime, timeZone }` — offset-aware ISO 8601 with seconds, an IANA zone name,
+and the offset that zone was actually at. It is captured ONCE from `processMessage`'s
+`sentAt` and nothing downstream reads a clock; a malformed context is refused with
+`ERR_INVALID_REQUEST` before any IPC. The context is what makes an absolute
+`set_reminder.datetime` producible for a relative date at all.
+
+**Vesta still owns scheduling semantics, and owns them by refusing.** Before a routed
+scheduling call is dispatched, `lib/router/temporal.ts` re-derives its temporal
+arguments from the user's own words at that instant **using `lib/scheduling/parse.ts`**
+— the same code the deterministic path uses — and a disagreement, a two-way ambiguity
+or a value Vesta cannot read REFUSES the call (`RouterRefusalKind: "temporal"`,
+outcome `ask`, escalates). It never silently substitutes its own value: a routed call
+quietly rewritten is one the eval corpus scores correct and the device executes as
+something else. The authoritative rules — same-weekday never today, next-occurrence
+rather than implicit AM, the Italian `sveglia` asymmetry, time-only alarms, no DST
+fail-closed — are in `docs/router-temporal-rules.md`, asserted by
+`lib/router/__tests__/temporal.test.ts`.
+
+**The temporal context is context, never evidence.** `text` and `temporal` stay
+separate fields all the way down and the HOST renders the `[Time context: …]` block
+into the per-turn prompt. Folding it into `text` would put a four-digit year and two
+clock readings into the haystack the grounding screen searches for evidence that a
+model-produced number came from the user.
 
 **Both engines are hosted in `:router`**, each by its own runtime and its own
 adapter: `needle` on Cactus Needle through our `libvesta_needle_jni` (arm64-v8a
@@ -597,7 +624,16 @@ goes through a numbered migration, never an edit to the baseline `CREATE TABLE`)
 
 Current tables: `messages` (with `tool_call`, `tool_result`, `model_used`, `latency_ms`,
 `generation_meta`), `conversations`, `memories`, `pending_extractions`, `knowledge_files`,
-`config`, `models`, `documents`, `chunks` (embedding BLOBs), `mcp_clients`.
+`config`, `models`, `documents`, `chunks` (embedding BLOBs), `mcp_clients`, `router_models`.
+
+`router_models` is the router-model inventory and is deliberately NOT part of `models`: a
+router model has a different artifact format, a different runtime, a separate process, its
+own version scheme and a rollback guarantee no chat model has. One row per installed model,
+keyed `(engine, model_version)`, with the slot it occupies (`active` / `previous` /
+`candidate`, or none) as a nullable column — so a model that failed to load stays installed
+with its error instead of vanishing with the evidence. A partial unique index on
+`(engine, slot)` makes two active models for one engine impossible below the application.
+**Slots are per engine**: Needle and FunctionGemma each have their own active model.
 
 ---
 
@@ -643,6 +679,10 @@ vesta/
 │       │   │                        #   generation-metadata, session-cache, perf-config
 │       │   ├── models/              # registry, catalog, downloads, integrity, NPU hub,
 │       │   │                        #   bundles, chipset identity, compute unit
+│       │   ├── router-model/       # the deployable-artifact contract: manifest, compat,
+│       │   │                        #   versioning, slots. Pure, no I/O
+│       │   ├── router-lifecycle/   # install, verify, activate, roll back, over ports
+│       │   ├── router-eval/        # the on-device A/B harness, backend-neutral
 │       │   ├── scheduling/          # parse, grounding, intent-to-tool, cancellation
 │       │   ├── time/                # world-time (IANA)
 │       │   ├── tools/               # tool registry
@@ -674,8 +714,10 @@ There is **no `apps/mac-hub/`** — the Mac Hub was parked and never created.
 | `docs/ROADMAP.md` | **Current** — planned work for this fork |
 | `docs/BUGS.md` | **Current** — confirmed bugs, investigations and parked issues |
 | `docs/NPU-BACKEND.md` | **Current** — GenieX/QAIRT licensing, setup, artifacts, errors, session semantics |
-| `docs/router-backends.md` | **Current** — the selectable tool-routing lane: backend registry, persisted choice, tool-schema-v2 grounding, the one orchestrator call site, canonical `RouterDecision`, router protocol v2 and its `code` vocabulary, the LiteRT-LM FunctionGemma host, and per-engine availability |
+| `docs/router-backends.md` | **Current** — the selectable tool-routing lane: backend registry, persisted choice, tool-schema-v2 grounding, the one orchestrator call site, canonical `RouterDecision`, router protocol v3 and its `code` vocabulary, the LiteRT-LM FunctionGemma host, and per-engine availability |
+| `docs/router-temporal-rules.md` | **Current** — the authoritative temporal rules a router must mirror: same-weekday semantics, passed times, the six meridiem rules, `set_alarm.date`, DST, what Vesta constrains and what it cannot, the protocol-3 request contract and the pinned context block |
 | `docs/router-model-contract.md` | **Current** — what a deployable router model is: manifest, versioning, verification, offline-first updates, rollback, eval gates |
+| `docs/router-evaluation.md` | **Current** — the reproducible Needle-vs-FunctionGemma path: the frozen corpus and its freeze record, the case format, temporal-argument equivalence (what counts as the same answer, and the `$temporal` partial for a relative date), the backend-neutral result schema and its run provenance, FunctionGemma artifact placement, and the blockers before an official run |
 | `docs/ARCHITECTURE.md` | System design and ADRs (Italian). ADRs are cumulative; later ones supersede earlier ones |
 | `docs/SPEC.md` | Schemas, tool definitions, native module interfaces (Italian) |
 | `docs/PRD.md` | Product vision and user stories (Italian) |

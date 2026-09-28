@@ -37,6 +37,7 @@ import {
   toolReturnsData,
 } from "../tools/tool-registry";
 import { routeRequest, routerHostPresent } from "../router/route";
+import { captureRouterTemporalContext } from "../router/temporal-context";
 import { parseSchedulingCommand } from "../scheduling/parse";
 import { abandonmentMarker, abandonmentAcknowledgement } from "../scheduling/cancellation";
 import { parserGrounding, apiGrounding } from "../scheduling/grounding";
@@ -225,6 +226,17 @@ async function tryDeterministicScheduling(
 async function tryRoutedToolCall(
   userText: string,
   lang: Language,
+  // The turn's instant. THE SAME ONE the deterministic layers resolved against and
+  // the message is persisted with — not a second reading of the clock.
+  //
+  // Router protocol 3 requires it: the request carries a frozen `referenceTime` and
+  // `timeZone` so that nothing downstream — not the host, not the engine, not a
+  // queued call resolved minutes after the turn it belongs to — reads a clock of its
+  // own. Passing `sentAt` rather than capturing one here is the whole point: a
+  // second `new Date()` in this function would be a second answer to a question the
+  // turn has already answered, and it would drift from the timestamp the message is
+  // stored with by however long the deterministic layers took.
+  sentAt: Date,
   confirmEnabled: boolean,
 ): Promise<OrchestratorResponse | null> {
   // Synchronous, and false in every default build. Checked here rather than
@@ -234,7 +246,10 @@ async function tryRoutedToolCall(
 
   let decision;
   try {
-    decision = await routeRequest({ text: userText }, { lang });
+    decision = await routeRequest(
+      { text: userText, temporal: captureRouterTemporalContext(sentAt) },
+      { lang },
+    );
   } catch (err) {
     // A throw from the routing lane must not cost the user their turn. The model
     // route is still there and is what they would have got anyway.
@@ -454,7 +469,7 @@ export async function processMessage(
   // Tool routing, before the model and before the model-loaded check — a routed
   // action must work while a chat model is downloading, failed to load, or was
   // never installed. Null means the model route, unchanged; see the header.
-  const routed = await tryRoutedToolCall(userText, lang, confirmEnabled);
+  const routed = await tryRoutedToolCall(userText, lang, sentAt, confirmEnabled);
   if (routed) return routed;
 
   if (!isLoaded()) {

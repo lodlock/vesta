@@ -66,6 +66,7 @@ const KOTLIN_FILES = [
   "RouterEngines.kt",
   "RouterProcessStats.kt",
   "RouterResultCodes.kt",
+  "RouterTemporalContext.kt",
   "VestaRouterService.kt",
   "VestaRouterModule.kt",
 ];
@@ -88,6 +89,7 @@ const TEST_KOTLIN_FILES = [
   "FunctionGemmaDecisionTest.kt",
   "RouterEngineAvailabilityTest.kt",
   "RouterResultCodesTest.kt",
+  "RouterTemporalContextTest.kt",
 ];
 
 const AIDL_PACKAGE_DIR = path.join("com", "cosmico", "vesta");

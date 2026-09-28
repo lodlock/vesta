@@ -192,7 +192,18 @@ describe("the migration that adds the column", () => {
     expect(v8!.sql).not.toMatch(/UPDATE messages/i);
   });
 
-  it("is the newest migration, so an upgraded install converges to it", () => {
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(8);
+  it("is in the chain, and nothing after it touches messages", () => {
+    // It was the newest migration when it was written and is not any more, which
+    // is fine and is why this no longer asserts a position. What must stay true
+    // is that an upgraded install still converges to this column, and that no
+    // later migration alters the table it added it to — every existing message
+    // row keeps its content and reads back with whatever metadata it has.
+    expect(MIGRATIONS.some((m) => m.version === 8)).toBe(true);
+    for (const later of MIGRATIONS.filter((m) => m.version > 8)) {
+      expect({ version: later.version, touchesMessages: /\bmessages\b/i.test(later.sql) }).toEqual({
+        version: later.version,
+        touchesMessages: false,
+      });
+    }
   });
 });

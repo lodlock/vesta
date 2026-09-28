@@ -13,6 +13,7 @@
 import { NativeModules, Platform } from "react-native";
 
 import { ROUTER_ERRORS } from "../router-spike/errors";
+import type { RouterTemporalContext } from "../router/types";
 import { parseEnvelope, type RouterEnvelope } from "../router-spike/envelope";
 import { summarizeConnectLog, type ConnectEvent, type ConnectTimings } from "../router-spike/connect";
 import {
@@ -21,12 +22,13 @@ import {
   type LivenessVerdict,
 } from "../router-spike/liveness";
 
-// Router protocol v2: every call that runs an engine names the engine.
+// Router protocol v3: every call that runs an engine names the engine, and every
+// completion carries the turn's frozen temporal context.
 //
-// The engine is a parameter rather than a session mode set once, because a mode
-// can drift from what the caller believes and a parameter cannot. The host
-// refuses an engine it does not host, by name, and loads nothing — there is no
-// fallback to whichever engine it happens to have. See lib/router/protocol.ts.
+// Both are parameters rather than state set once, because state can drift from what
+// the caller believes and a parameter cannot. The host refuses an engine it does not
+// host, by name, and loads nothing; it refuses a malformed temporal context with
+// ERR_INVALID_REQUEST and runs nothing. See lib/router/protocol.ts.
 interface RouterNativeModule {
   bind(): Promise<string>;
   unbind(): Promise<string>;
@@ -41,6 +43,8 @@ interface RouterNativeModule {
   complete(
     engine: string,
     input: string,
+    referenceTime: string,
+    timeZone: string,
     maxNewTokens: number,
     bufferCapacity: number,
   ): Promise<string>;
@@ -201,13 +205,35 @@ export function initRouter(
   return envelope(() => Router!.initRouter(engine, systemPrompt, toolsJson, toolIndexPath));
 }
 
+/**
+ * One completion, with the turn's frozen temporal context.
+ *
+ * `input` is the user's own words and nothing else. The context is NOT folded into
+ * it here or anywhere else on this side: the host renders the block into the
+ * per-turn prompt, so every engine it runs is given the identical one, and Vesta's
+ * grounding screen keeps searching a haystack that contains only what the user said.
+ *
+ * `context` is required because an optional reference clock is one a caller can
+ * forget, and the failure mode of forgetting it is a host or an engine reading its
+ * own.
+ */
 export function completeRouter(
   engine: string,
   input: string,
+  context: RouterTemporalContext,
   maxNewTokens = 512,
   bufferCapacity = 65536,
 ): Promise<RouterEnvelope> {
-  return envelope(() => Router!.complete(engine, input, maxNewTokens, bufferCapacity));
+  return envelope(() =>
+    Router!.complete(
+      engine,
+      input,
+      context.referenceTime,
+      context.timeZone,
+      maxNewTokens,
+      bufferCapacity,
+    ),
+  );
 }
 
 export function resetRouter(): Promise<RouterEnvelope> {

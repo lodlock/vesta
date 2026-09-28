@@ -67,6 +67,15 @@ function basicClean(input: string): string {
           : " ",
       )
       .replace(/[.,;!?\-–—"'`()]/g, " ")
+      // "3pm" is one token to a tokenizer and a clock reading to a person, so the
+      // meridiem is split off. Without this, `readNumber` fails on the whole token and
+      // `scanClock` finds no time at all in "remind me at 3pm" — which is how most
+      // people write it, and which made the most ordinary temporal request there is
+      // invisible to the parser. Word-bounded, so "3amp" is untouched.
+      //
+      // It runs after the punctuation pass so "3 p.m." has already become "3 p m",
+      // which `readMeridiem` reads on its own.
+      .replace(/(\d)\s*(am|pm)\b/g, "$1 $2")
       .replace(/\s+/g, " ")
       .trim()
   );

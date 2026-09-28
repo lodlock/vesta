@@ -47,10 +47,11 @@ object RouterEngines {
      * The router IPC/envelope contract version this build speaks.
      *
      * Mirrors `ROUTER_PROTOCOL_VERSION` in `lib/router/protocol.ts`, which carries
-     * the reasoning. v2 is the version in which every engine-running call names
-     * its engine.
+     * the reasoning. v2 is the version in which every engine-running call names its
+     * engine; v3 is the version in which every completion carries the turn's frozen
+     * `referenceTime` and `timeZone`, so that no host and no engine reads a clock.
      */
-    const val PROTOCOL_VERSION = 2
+    const val PROTOCOL_VERSION = 3
 
     /** Cactus Needle. The `runtime.engine` string its manifests declare. */
     const val NEEDLE = "needle"

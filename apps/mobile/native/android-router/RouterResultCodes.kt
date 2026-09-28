@@ -86,6 +86,16 @@ internal object RouterResultCodes {
     /** An engine this build does not host, or one other than the resident engine. */
     const val ERR_ENGINE_UNSUPPORTED = "ERR_ENGINE_UNSUPPORTED"
 
+    /**
+     * The REQUEST was unusable, so nothing was run. Protocol 3.
+     *
+     * A statement about the CALLER, not about the engine, the artifact, the device or
+     * the model. `apps/mobile/lib/router-spike/errors.ts` carries the full reasoning
+     * and names the four codes it must never be collapsed into — every one of them
+     * would send a reader somewhere innocent.
+     */
+    const val ERR_INVALID_REQUEST = "ERR_INVALID_REQUEST"
+
     /** An exception in the bridge or the service's own plumbing. */
     const val ERR_BRIDGE = "ERR_BRIDGE"
 

@@ -254,6 +254,44 @@ minutes". That is a model semantic failure for the training corpus
 (`docs/ROADMAP.md` → *Fine-tuned tool/router model*), not something to patch
 with a per-tool unit rule.
 
+## Tool dispatch / parameter validation
+
+### 26. The `ISO8601` format tag admits values the two tools that use it disagree about
+**Status:** Confirmed by inspection (2026-09-24). Found while deriving the
+evaluation harness's temporal equivalence rules
+(`apps/mobile/lib/router-eval/temporal.ts`); no user report.
+
+`set_reminder.datetime` and `create_event.start`/`.end` both declare
+`format: "ISO8601"`, and the dispatcher validates both with one rule —
+`!isNaN(new Date(v).getTime())` in `FORMAT_VALIDATORS`. What happens AFTER
+validation is not one rule:
+
+| Value | `set_reminder` | `create_event` |
+|---|---|---|
+| `"2026-07-02T18:00:00"` | 18:00 local | 18:00 local |
+| `"2026-07-02"` | admitted; `new Date` reads it as **UTC** midnight, so the notification fires at the wrong local hour | admitted by TS, then `LocalDateTime.parse` throws and `createCalendarEvent` rejects with `CREATE_EVENT_ERROR` |
+| `"2026-07-02 18:00:00"` (space) | admitted; V8 parses it | admitted by TS, rejected natively for the same reason |
+| `"2026-02-30T18:00:00"` | admitted, and silently **rolls over** to March 2 | same rollover |
+
+The last row is the asymmetry worth noticing on its own: the `YYYY-MM-DD`
+validator uses `isValidYMD`, which was written specifically to reject an
+impossible day because `new Date()` would roll it over. The `ISO8601` validator
+is `new Date()`, so on a datetime argument the same impossible day is accepted
+and silently becomes a different date.
+
+Not reachable from the deterministic path, which emits
+`YYYY-MM-DDTHH:MM:SS` local through `intent-to-tool.ts`'s `localIso`. It is
+reachable from the model path and from the routing lane, which is where values
+Vesta did not construct arrive.
+
+**Desired:** one strict rule for `ISO8601` — a padded local
+`YYYY-MM-DDTHH:MM(:SS)?`, optionally with an explicit offset — validated before
+either tool sees it, so a value that reaches the native module is one both tools
+mean the same thing by. The evaluation harness already treats exactly that set as
+canonical and refuses the rest, and
+`lib/router-eval/__tests__/dispatch-agreement.test.ts` records the current
+divergence rather than hiding it.
+
 ## Build tooling
 
 ### 25. A prebuild without `VESTA_ENABLE_NPU=1` leaves the NPU bridge behind
@@ -274,6 +312,59 @@ removes its Kotlin, AIDL and C++ sources when the flag is off.
 **Workarounds:** `--clean`, or set the flag. **Desired:** remove the copied
 `native/android-npu/*.kt` from the generated tree when the flag is absent, for
 the same reason the dependency line is removed.
+
+## Routed scheduling (router protocol 3)
+
+Both found while reconciling the router's protocol-3 temporal design against Vesta's
+own scheduling semantics (`docs/router-temporal-rules.md`). Neither is on a default
+build's path — the routing lane needs `VESTA_ENABLE_ROUTER=1` and no router model ships
+with the app — and both are recorded because each is a real behaviour difference
+between two paths that answer near-identical sentences.
+
+### 26. A routed alarm carries no next-occurrence caveat
+**Status:** Confirmed by inspection (2026-09-25)
+
+Android's `AlarmClock.ACTION_SET_ALARM` cannot schedule a date; it always arms the
+next occurrence of the time. The **deterministic** path says so: `intent-to-tool.ts`'s
+`alarmCaveat` appends *"(Android arms the next occurrence of this time, not
+2026-10-02.)"* whenever the day it resolved is not the day Android will use.
+
+The **routed** path cannot. `tryRoutedToolCall` builds its message from Vesta's own
+tool registry (`toolDescription`), deliberately — a ~100–300M classifier is not asked
+to author the sentence a user reads before approving an action — and a generic tool
+description has nowhere to put a caveat about a specific day.
+
+So "an alarm for 7am on Friday", asked on a Monday, arms tomorrow's 07:00 and says
+nothing about it. The deterministic path would warn; the routed path is silent, and so
+is the chat-model path, which has never had the caveat either.
+
+**Not fixed by refusing.** Escalating those to the chat model produces the same alarm
+with the same silence and costs a model call, so the temporal screen deliberately does
+not refuse on this. **Desired:** a caveat the routed and model paths can both carry,
+which means moving `alarmCaveat` out of `intent-to-tool.ts` and giving the dispatcher
+somewhere to attach an advisory to a successful result.
+
+### 27. A nonexistent local time is shifted forward, by accident rather than by design
+**Status:** Confirmed (2026-09-25), measured on `America/New_York` under V8
+
+`atTime` is `setHours` on a local `Date`, so a wall-clock time that does not exist on
+a spring-forward day is moved forward by the gap. Measured: 02:30 on 2026-03-08 becomes
+**03:30**, and the alarm Vesta emits is `03:30` — not the 02:30 the user said, and not
+a refusal.
+
+That is ECMAScript's own local-time behaviour, not a policy written anywhere. The
+repeated-time case needs no decision, because the values Vesta emits are wall clock:
+01:30 on a fall-back day is `01:30` either way, and which instant it becomes is
+Android's to settle. (For comparisons, V8 picks the earlier, pre-transition
+occurrence.)
+
+**Consequence for the routing lane:** the router's honest answer for such an utterance
+is the wall-clock value the user said, so it and Vesta disagree and the turn escalates.
+One hour per year per zone, bounded and safe.
+
+**Desired:** a deliberate decision, stated in `docs/router-temporal-rules.md` §5 rather
+than inherited from `setHours` — either keep the shift and say so, or ask, as Vesta does
+for every other genuinely two-way temporal reading.
 
 ## Existing parked issues
 

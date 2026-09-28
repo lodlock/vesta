@@ -275,6 +275,65 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE messages ADD COLUMN generation_meta TEXT;
     `,
   },
+  {
+    // Installed router models, one row each, with the slot they occupy.
+    //
+    // ## Why this is not part of the `models` table
+    //
+    // A router model and a chat model share almost nothing. Different artifact
+    // formats, different runtimes, a separate process, their own version scheme
+    // (`lib/router-model/version.ts`, not a HuggingFace repo id), their own
+    // compatibility axes, and a rollback guarantee no chat model has. Folding
+    // them together would mean every chat-model query learning to exclude
+    // router rows, and every router column being nullable for the chat rows.
+    //
+    // ## Why the slot is a nullable column and not a separate pointer table
+    //
+    // A slot is a property OF a model, not a thing that owns one. With pointer
+    // rows, a pointer could name a version with no record - a router configured
+    // to load a file nothing knows anything about. Here "active" is a fact about
+    // a model that demonstrably exists, and a model in NO slot is representable:
+    // that is a failed candidate, kept precisely so `last_load_error` can say
+    // what happened rather than vanishing with it.
+    //
+    // ## Why `(engine, slot)` is unique and `(engine, model_version)` is the key
+    //
+    // Slots are PER ENGINE. Needle and FunctionGemma each have their own active
+    // model, their own rollback target and their own candidate; one global
+    // pointer would make selecting a backend in Settings silently change which
+    // model was active for the other. The partial unique index makes two active
+    // models for one engine impossible below the application, which is the one
+    // invariant that is not worth merely reporting - `checkSlotInvariants` can
+    // describe a violation, but two rows both claiming `active` is a coin toss
+    // about which one is read back.
+    //
+    // ## Why the manifest is stored as text
+    //
+    // It is stored as the document that VALIDATED, not re-serialized from the
+    // parsed object, so a field a later build understands is not silently
+    // dropped by this one. It is re-parsed through the same validator on read,
+    // and a row this build cannot validate is refused rather than half-read.
+    version: 9,
+    sql: `
+      CREATE TABLE IF NOT EXISTS router_models (
+        engine TEXT NOT NULL,
+        model_version TEXT NOT NULL,
+        slot TEXT CHECK(slot IN ('active', 'previous', 'candidate')),
+        source TEXT NOT NULL CHECK(source IN ('bundled', 'downloaded')),
+        file_path TEXT NOT NULL,
+        manifest_json TEXT NOT NULL,
+        artifact_state TEXT NOT NULL
+          CHECK(artifact_state IN ('incomplete', 'unverified', 'verified', 'quarantined')),
+        proven_loadable INTEGER NOT NULL DEFAULT 0,
+        last_activated_at TEXT,
+        last_load_error TEXT,
+        PRIMARY KEY (engine, model_version)
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_router_models_slot
+        ON router_models(engine, slot) WHERE slot IS NOT NULL;
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's

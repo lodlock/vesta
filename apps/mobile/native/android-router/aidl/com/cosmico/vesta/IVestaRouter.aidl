@@ -54,8 +54,29 @@ interface IVestaRouter {
      * because a remembered mode can drift from what the caller believes and a
      * parameter cannot. Asking for an engine other than the loaded one is refused,
      * not silently answered by the loaded one.
+     *
+     * `referenceTime` and `timeZone` are protocol v3's central change, and they are
+     * parameters for the same reason `engine` is. The turn's instant is captured ONCE,
+     * in the main process, and travels with the request; this process reads no clock,
+     * no locale and no system timezone of its own. A completion that queued behind
+     * another is still resolved against the instant of the turn it belongs to, which
+     * is not true of anything a host reads for itself.
+     *
+     * `referenceTime` is offset-aware ISO 8601 with seconds (`2026-09-25T13:42:07+02:00`;
+     * `Z` counts as `+00:00`). `timeZone` is an IANA name. The declared offset must be
+     * the one that zone was at that instant. A context that is missing, naive, not an
+     * IANA zone, or self-contradictory is refused with ERR_INVALID_REQUEST and nothing
+     * runs — that code says the CALLER sent something unusable, and is never to be
+     * collapsed into ERR_ENGINE_FAILED, ERR_MALFORMED_OUTPUT, ERR_ENGINE_UNSUPPORTED
+     * or an OK with no calls.
+     *
+     * The host renders the context into the per-turn input itself (RouterTemporalContext),
+     * so every engine it runs is given the identical block. `input` is the user's own
+     * words and nothing else — the main process never folds a context into it, because
+     * `text` is the haystack Vesta's grounding screen searches for evidence that a
+     * model-produced number came from the user.
      */
-    oneway void complete(String engine, String input, int maxNewTokens, int bufferCapacity, IVestaRouterCallback callback);
+    oneway void complete(String engine, String input, String referenceTime, String timeZone, int maxNewTokens, int bufferCapacity, IVestaRouterCallback callback);
 
     /** needle_reset — clears turn state. Does not and cannot unload weights. */
     oneway void reset(IVestaRouterCallback callback);

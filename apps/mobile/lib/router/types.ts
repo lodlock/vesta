@@ -44,6 +44,8 @@
  */
 export type RouterBackendId = "needle3" | "functiongemma";
 
+import type { RoutedTemporalVerdict } from "./temporal";
+
 /** A tool call in Vesta's own terms: a dispatcher tool name and its parameters. */
 export interface RouterToolCall {
   /** A name from the tool surface in play — see `lib/tools/tool-registry.ts`. */
@@ -112,10 +114,40 @@ export interface RouterProposal {
   raw?: string;
 }
 
+/**
+ * The turn's frozen temporal context. Protocol 3's addition to the request.
+ *
+ * Both fields required, and the offset in `referenceTime` must be the one
+ * `timeZone` was actually at that instant — see `temporal-context.ts` for why the
+ * redundancy is the check rather than clutter, and `routeRequest` for the refusal.
+ *
+ * It is a SEPARATE field from `text` and must never be folded into it. `text` is
+ * the haystack the grounding screen searches for evidence that a model-produced
+ * value came from the user; a context block inside it would put a four-digit year
+ * and two clock readings into that haystack, and an invented `2026` or `07` would
+ * then look grounded.
+ */
+export interface RouterTemporalContext {
+  /** Offset-aware ISO 8601 with seconds: `2026-09-25T13:42:07+02:00`. */
+  referenceTime: string;
+  /** An IANA zone name — `Europe/Rome`, not `CEST` and not `+02:00`. */
+  timeZone: string;
+}
+
 /** What Vesta asks a backend to route. */
 export interface RouterRequest {
   /** The user's own words, unmodified. The grounding screen runs against these. */
   text: string;
+  /**
+   * The instant and zone this request is resolved against. Required.
+   *
+   * Required rather than optional because an optional reference clock is one a
+   * caller can forget, and the failure mode of forgetting it is a host or an engine
+   * reading its own — which is the whole thing protocol 3 exists to stop. A
+   * caller that has no opinion still has a turn instant: `captureRouterTemporalContext`
+   * takes it.
+   */
+  temporal: RouterTemporalContext;
   /**
    * Whether the engine's raw output should be carried back.
    *
@@ -147,6 +179,14 @@ export interface RouterSlotVerdict {
  *                    model/app mismatch — a fault, and not the user's problem.
  *   `not-an-action`  the router classified the turn as conversation (it proposed
  *                    `general_chat`). Not a refusal at all, in substance.
+ *   `temporal`       the argument is present, grounded, and NOT the value Vesta's
+ *                    own scheduling rules resolve from the same words at the same
+ *                    reference instant — or is one Vesta cannot re-derive at all.
+ *                    Grounding asks whether the user said something temporal;
+ *                    this asks whether the router read it the way Vesta does.
+ *                    Vesta owns scheduling semantics, so a disagreement is the
+ *                    router's to fix, and a value Vesta cannot check is not
+ *                    thereby safe. See `temporal.ts`.
  *
  * String-matching a reason to recover this is how a guard acquires a dependency on
  * its own error prose, so the discriminator is on the verdict.
@@ -155,7 +195,8 @@ export type RouterRefusalKind =
   | "missing-slot"
   | "ungrounded"
   | "unknown-tool"
-  | "not-an-action";
+  | "not-an-action"
+  | "temporal";
 
 /** Vesta's verdict on one proposed call. */
 export interface RouterCallVerdict {
@@ -200,6 +241,17 @@ export interface RouterDecisionDiagnostics {
   verdicts: RouterCallVerdict[];
   /** Calls the engine itself withheld. Recorded, never trusted. */
   withheldCalls: RouterToolCall[];
+  /**
+   * What Vesta's own scheduling rules made of the admitted call's temporal
+   * arguments, when it had one to screen.
+   *
+   * Null when no call reached the temporal screen. Present — including when it
+   * AGREED — because "the router and Vesta resolved this identically" is the fact a
+   * diagnostics row and an eval report most need from a routed scheduling turn, and
+   * an absent field would make an agreement indistinguishable from a screen that
+   * never ran.
+   */
+  temporal: RoutedTemporalVerdict | null;
   /** Raw engine output, only when the request asked for it. */
   raw?: string;
 }

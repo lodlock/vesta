@@ -12,12 +12,17 @@ the two documents that cross the boundary between the repositories.
 | Here | |
 |---|---|
 | [`../router-model-contract.md`](../router-model-contract.md) | the contract |
+| [`../router-evaluation.md`](../router-evaluation.md) | how the two backends are compared, on device |
 | `examples/vesta-router-1.0.0.manifest.json` | a worked manifest |
 | `examples/update-index.json` | a worked update index |
+| `examples/eval-corpus.manifest.json` | a worked **corpus freeze record** — the file that makes a corpus shared |
+| `examples/eval-run.example.json` | a worked **evaluation run**, as `lib/router-eval` emits it |
 
-`apps/mobile/lib/router-model/` validates both, and
-`lib/router-model/__tests__/example-manifest.test.ts` reads the files above off
-disk so the documentation and the validator cannot drift apart.
+`apps/mobile/lib/router-model/` validates the first two and
+`apps/mobile/lib/router-eval/` the last two;
+`lib/router-model/__tests__/example-manifest.test.ts` and
+`lib/router-eval/__tests__/examples.test.ts` read the files above off disk so the
+documentation and the validators cannot drift apart.
 
 ---
 
@@ -65,6 +70,25 @@ trained on, and `RouterHost.toolSchemaVersions` in
 `lib/router-model/compat.ts` names what this build can dispatch. A model
 targeting a surface this app does not know is refused before anything is
 downloaded.
+
+---
+
+## The eval corpus is shared, and the freeze is what makes it shared
+
+Both routing backends are measured against the SAME corpus by the same scorer —
+`apps/mobile/lib/router-eval/`, running on device through the production routing
+path, because FunctionGemma's runtime exists nowhere else. See
+[`../router-evaluation.md`](../router-evaluation.md).
+
+The corpus files stay in `vesta-router` for the four reasons above. What has to
+be added there is one small file: `data/eval/corpus.manifest.json`, carrying a
+SHA-256 and a case count per corpus file. That is the freeze — the app verifies
+every digest before running anything and refuses to call two runs comparable
+unless they used the same bytes. A revision string does not establish that; a
+dirty checkout has a revision too.
+
+`examples/eval-corpus.manifest.json` is the worked example, and it does not exist
+in `vesta-router` yet.
 
 ---
 

@@ -78,7 +78,12 @@ export function normalizeToolParams(
   return out;
 }
 
-function validateParams(
+// Exported for the same reason `normalizeToolParams` is: it is the definition of
+// what Vesta will execute, and `lib/router-eval/temporal.ts` has to be held to
+// it. `lib/router-eval/__tests__/dispatch-agreement.test.ts` runs both over the
+// same probe values and fails if the evaluator ever admits a value the
+// dispatcher refuses, or refuses one it admits.
+export function validateParams(
   tool: string,
   params: Record<string, unknown>,
 ): string | null {

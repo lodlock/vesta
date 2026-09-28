@@ -66,6 +66,13 @@ const BACKENDS: Array<[string, RouterBackend, string]> = [
 /** The request text is a real action, so nothing here passes because it was chat. */
 const TEXT = "Set a timer for 20 minutes.";
 
+/**
+ * Router protocol 3's frozen context. Any valid one does: none of the assertions
+ * below turn on the instant, and a request without one is a type error, which is
+ * the point — a caller cannot forget it.
+ */
+const CONTEXT = { referenceTime: "2026-09-16T09:00:00+02:00", timeZone: "Europe/Rome" };
+
 beforeEach(() => {
   jest.clearAllMocks();
   hostRunsEverything();
@@ -106,7 +113,7 @@ describe.each(BACKENDS)("%s: a host failure is an error, never a routing answer"
     async (code) => {
       hostReplies({ code, engine, error: "the host said what went wrong", nativeMs: 41 });
 
-      const proposal = await backend.propose({ text: TEXT });
+      const proposal = await backend.propose({ text: TEXT, temporal: CONTEXT });
 
       expect(proposal.status).toBe("error");
       expect(proposal.calls).toEqual([]);
@@ -121,7 +128,7 @@ describe.each(BACKENDS)("%s: a host failure is an error, never a routing answer"
     "preserves %s in transport, rather than flattening it to one failure code",
     async (code) => {
       hostReplies({ code, engine, error: "…" });
-      const proposal = await backend.propose({ text: TEXT });
+      const proposal = await backend.propose({ text: TEXT, temporal: CONTEXT });
       expect(proposal.transport.code).toBe(code);
       // The engine that ran is echoed and kept, so a diagnostics row can say which
       // engine failed rather than which one was selected.
@@ -133,7 +140,7 @@ describe.each(BACKENDS)("%s: a host failure is an error, never a routing answer"
     "turns %s into outcome `error`, not `chat`",
     async (code) => {
       hostReplies({ code, engine, error: "…" });
-      const decision = decide(await backend.propose({ text: TEXT }), TEXT);
+      const decision = decide(await backend.propose({ text: TEXT, temporal: CONTEXT }), TEXT);
 
       expect(decision.outcome).toBe("error");
       expect(decision.call).toBeNull();
@@ -148,7 +155,7 @@ describe.each(BACKENDS)("%s: a host failure is an error, never a routing answer"
 
   it("does not report an engine fault as an unsupported engine", async () => {
     hostReplies({ code: ROUTER_ERRORS.ENGINE_FAILED, engine, error: "runtime threw" });
-    const decision = decide(await backend.propose({ text: TEXT }), TEXT);
+    const decision = decide(await backend.propose({ text: TEXT, temporal: CONTEXT }), TEXT);
     expect(decision.diagnostics.transport.code).not.toBe(ROUTER_ERRORS.ENGINE_UNSUPPORTED);
   });
 });
@@ -159,7 +166,7 @@ describe("the contrast that makes the codes worth having", () => {
 
   it("a normalizing host answering OK with no calls is chat, not an error", async () => {
     hostReplies({ code: ROUTER_ERRORS.OK, engine: "functiongemma", decision: { calls: [] } });
-    const decision = decide(await functionGemmaBackend.propose({ text: TEXT }), TEXT);
+    const decision = decide(await functionGemmaBackend.propose({ text: TEXT, temporal: CONTEXT }), TEXT);
     expect(decision.outcome).toBe("chat");
     expect(decision.reason).toBeNull();
   });
@@ -170,7 +177,7 @@ describe("the contrast that makes the codes worth having", () => {
       engine: "functiongemma",
       decision: { calls: [{ tool: "set_timer", parameters: { minutes: 20 } }] },
     });
-    const decision = decide(await functionGemmaBackend.propose({ text: TEXT }), TEXT);
+    const decision = decide(await functionGemmaBackend.propose({ text: TEXT, temporal: CONTEXT }), TEXT);
     expect(decision.outcome).toBe("act");
     expect(decision.call).toEqual({ tool: "set_timer", parameters: { minutes: 20 } });
   });
@@ -181,7 +188,7 @@ describe("the contrast that makes the codes worth having", () => {
     // a host that knows its own output failed to parse should say so rather than
     // leave it to be inferred.
     hostReplies({ code: ROUTER_ERRORS.OK, engine: "functiongemma", decision: "not an object" });
-    const decision = decide(await functionGemmaBackend.propose({ text: TEXT }), TEXT);
+    const decision = decide(await functionGemmaBackend.propose({ text: TEXT, temporal: CONTEXT }), TEXT);
     expect(decision.outcome).toBe("error");
   });
 });
@@ -193,7 +200,7 @@ describe("the documented compatibility exception", () => {
     // sends — so one code covers the finding wherever it was made.
     hostReplies({ code: ROUTER_ERRORS.OK, engine: "needle", raw: "{not json" });
 
-    const proposal = await needle3Backend.propose({ text: TEXT });
+    const proposal = await needle3Backend.propose({ text: TEXT, temporal: CONTEXT });
 
     expect(proposal.status).toBe("error");
     expect(proposal.transport.code).toBe(ROUTER_ERRORS.MALFORMED_OUTPUT);

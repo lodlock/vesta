@@ -19,13 +19,14 @@ and are not in this repository. `docs/router-model/README.md` is the pointer;
 **The RUNTIME side of this — which engine runs, how Vesta selects it, and the wire
 between the app and the `:router` process — is `docs/router-backends.md`.** That
 document owns the backend registry (`needle3`, `functiongemma`), the persisted
-`preferred_router` choice, the canonical `RouterDecision`, router protocol v2 and
-what a second engine's host must implement. This document stays the authority on
+`preferred_router` choice, the canonical `RouterDecision`, router protocol v3 and
+what a second engine's host must implement. **The temporal semantics a v3 model must
+be trained against are `docs/router-temporal-rules.md`.** This document stays the authority on
 the artifact: what a deployable router model *is*, and how it is versioned,
 verified, shipped, updated and rolled back.
 
 Two consequences of that work land in this document and are noted where they
-apply: the router protocol version is now **2** (§5), and a host describes
+apply: the router protocol version is now **3** (§5), and a host describes
 **several** engines rather than one (§15).
 
 ---
@@ -296,13 +297,20 @@ Validation rules that are enforced rather than expected:
   engine no backend claims is *not* failed here: that is a compatibility question
   and `compat.ts` answers it with `engine-mismatch`, so one problem produces one
   complaint.
-- **`requiredRouterProtocolVersion` is 2 for anything new.** v1 was the one-engine
+- **`requiredRouterProtocolVersion` is 3 for anything new.** v1 was the one-engine
   contract, in which nothing on the wire said which engine ran; v2 names the engine
-  on every call and makes an unhosted one refusable. The worked example at
-  `docs/router-model/examples/` and the test fixtures still declare **1**, because
-  they predate the bump and no artifact targets v2 yet — so an example manifest
-  copied verbatim would be refused by a real host. `docs/router-backends.md` §3 has
-  the detail.
+  on every call and makes an unhosted one refusable; v3 adds the turn's frozen
+  `referenceTime` and `timeZone` to every completion, so that no host and no engine
+  reads a clock. The worked example at `docs/router-model/examples/` and the test
+  fixtures still declare **1**, because they predate both bumps and no artifact targets
+  2 or 3 yet — so an example manifest copied verbatim would be refused by a real host.
+  `docs/router-backends.md` §3 has the detail.
+
+  **The comparison is equality, not `>=`, and v3 is where that stops being a
+  formality.** A v3 request puts a `[Time context: …]` block in the model's per-turn
+  input. A model trained without one has never seen it, so an older model on a newer
+  router is not degraded — it is being asked a different question.
+  `docs/router-temporal-rules.md` is what a v3 model must be trained against.
 - **Absent metrics stay absent.** A metric the harness did not produce renders
   as *not measured*, never as `0` — on a false-positive-rate row, `0` reads as
   perfect. Vesta's rule: absent is a value, `0` is a claim.
@@ -332,23 +340,50 @@ APK, removed with the app — and wrong for production three ways: the name
 carries no version, the path is world-writable app-external storage, and there
 is exactly one of them, so there is nowhere for a rollback target to be.
 
-Production layout, in app-internal storage:
+Production layout, in app-internal storage. **The engine is a path segment**,
+which the single-engine draft of this section did not have to say: Needle's 1.0.0
+and FunctionGemma's 1.0.0 are different artifacts in different formats that may
+legitimately carry the same model version, and a layout keyed on version alone
+would have them overwrite each other.
 
 ```
 <files>/router/
-├── models/
-│   ├── vesta-router-1.0.0/
-│   │   ├── vesta-router-1.0.0.cact
-│   │   └── manifest.json
-│   └── vesta-router-1.1.0/
-│       ├── vesta-router-1.1.0.cact
-│       └── manifest.json
-└── downloads/
-    └── vesta-router-1.1.0.cact.part
+├── needle/
+│   ├── models/
+│   │   ├── 1.0.0/
+│   │   │   ├── vesta-router-1.0.0.cact
+│   │   │   └── manifest.json
+│   │   └── 1.1.0/
+│   │       ├── vesta-router-1.1.0.cact
+│   │       └── manifest.json
+│   └── downloads/
+│       └── 1.1.0.part
+└── functiongemma/
+    └── models/
+        └── 1.0.0/
+            ├── vesta-router-1.0.0.litertlm
+            └── manifest.json
 ```
+
+Built by `apps/mobile/lib/router-lifecycle/paths.ts`, which is pure string
+arithmetic over a root the caller supplies — so the layout is testable with no
+filesystem, and a `modelVersion` or `engine` read out of a manifest that arrived
+over the network cannot climb out of the root.
+
+The artifact's basename comes from the **manifest**, always. Nothing in the app
+names a router model file for any engine, and
+`lib/router-lifecycle/__tests__/paths.test.ts` asserts that `.cact`, `.litertlm`
+and `needle3.cact` appear nowhere in that module's code.
 
 There is **no `active` symlink and no `current/` directory**. Which model is
 active is a row in SQLite, and switching it is one write — see §8.
+
+**The slots are per engine.** Each engine has its own active model, its own
+rollback target and its own candidate. One global pointer would mean selecting a
+backend in Settings silently changed which model was active for the other, or
+pointed one engine at the other's artifact. `router_models` is keyed
+`(engine, model_version)` with a partial unique index on `(engine, slot)`, so two
+active models for one engine are impossible below the application.
 
 ---
 
@@ -746,8 +781,14 @@ fabricating is a better router, not a reason to remove the guard.
 
 ## 15. Vesta-side scaffolding
 
-`apps/mobile/lib/router-model/` — types and pure logic, no I/O, no network, no
-React, and reachable from nothing:
+Three modules, in a deliberate order: the rules, then the machinery, then the
+measurement. The split between the first two is the same one `lib/router/` makes
+between `decide.ts` and `route.ts` — the part that decides is pure and tests in
+milliseconds, and the part that touches files, a database and a resident process
+is separate and is driven through ports.
+
+**`apps/mobile/lib/router-model/`** — types and pure logic. No I/O, no network,
+no React:
 
 | File | |
 |---|---|
@@ -758,15 +799,49 @@ React, and reachable from nothing:
 | `update-policy.ts` | the offline-first policy, the trigger type, release selection |
 | `slots.ts` | activation, rollback, and the slot invariants |
 
-**None of it is wired.** `lib/router-spike/__tests__/no-production-path.test.ts`
-already fails if the orchestrator, the LLM lane, the deterministic layer, the
-tool registry or the stores reference the spike, and `lib/router-model/` is
-likewise imported by no screen and no store.
+**`apps/mobile/lib/router-lifecycle/`** — the machinery, over three ports:
 
-Still to build, in `docs/ROADMAP.md`: the training pipeline and the eval
-harness in `vesta-router`, then on this side the Settings → Router Model UI, the
-download and install path, the bundled-baseline packaging, and the SQLite
-storage behind the slots.
+| File | |
+|---|---|
+| `codes.ts` | `RouterLifecycleCode`: the reason vocabulary a caller branches on, with structured detail rather than prose to parse |
+| `paths.ts` | the §6 layout, pure, engine-segmented, and naming no artifact |
+| `ports.ts` | `RouterArtifactStore`, `RouterSlotStore`, `RouterEngineLoader`. There is deliberately no fetch port: downloading is `update-policy.ts`'s side of the world and is gated by `RouterNetworkTrigger` |
+| `lifecycle.ts` | install, verify, activate, roll back, delete, inventory |
+| `sqlite-store.ts`, `device-artifacts.ts`, `device-loader.ts` | the device implementations |
+
+Two ordering decisions are load-bearing and are not the ones the prose above
+suggests:
+
+- **Activation performs exactly one persisted write, and it happens AFTER the
+  engine has proved it can run the artifact** — plan, restart, load, init, then
+  `confirmActivation` or `rollbackAfterFailure` in one transaction. Writing the
+  pointer first would leave a crash between the write and the load naming a model
+  nothing has ever run. Writing it last means a crash anywhere before it leaves
+  the previous slots exactly as they were.
+- **Activating an already-active model is a no-op only when that model is already
+  `provenLoadable`.** The bundled baseline is installed straight into the active
+  slot, because there is nothing for the offline floor to be a candidate to — and
+  if activating it were unconditionally a no-op it could never become known-good,
+  and so could never be the rollback target for the first downloaded model that
+  replaces it.
+
+Verification runs again before every activation (§8), and it writes only when the
+state changed: re-verifying a still-`verified` artifact is the common path.
+
+**`apps/mobile/lib/router-eval/`** — the measurement. One frozen corpus, either
+backend, one backend-neutral report. See `docs/router-evaluation.md`.
+
+**None of the three is wired to anything that runs a chat turn.**
+`lib/router-model/__tests__/not-wired.test.ts` fails if the orchestrator, the LLM
+lane, the deterministic layer, the tool registry, the stores or the screens import
+any of them, and `lib/router-spike/__tests__/no-production-path.test.ts` holds the
+same line for the spike transport. The default router backend is unchanged.
+
+Still to build, in `docs/ROADMAP.md`: the training pipeline in `vesta-router` and
+its candidate CI tier, then on this side the Settings → Router Model UI, the
+resumable download that feeds the install path, and the bundled-baseline
+packaging. `docs/router-evaluation.md` §8 lists what stands between here and an
+official Needle-vs-FunctionGemma number.
 
 Done, in `vesta-router`: the repository, the corpora, tool schema v2, the
 validators, the state renderer, the promotion gates and the fast CI tier.

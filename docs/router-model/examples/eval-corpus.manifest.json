@@ -1,0 +1,34 @@
+{
+  "_comment": "ILLUSTRATIVE EXAMPLE of the corpus freeze record that lives at data/eval/corpus.manifest.json in lodlock/vesta-router. It does not exist yet — see docs/router-evaluation.md, blocker 1. corpusVersion is 2: every case carries a frozen reference context (referenceTime + timeZone) because router protocol 3 requires one, and a v1 corpus cannot be run at all. The digests are well-formed placeholders and are not the hash of any file; a harness handed them would refuse the corpus, which is the point of the freeze. This shape is parsed by apps/mobile/lib/router-eval/__tests__/examples.test.ts, so the documentation and the loader cannot drift apart. The corpus DATA is deliberately not in this repository: docs/router-model/README.md has the four reasons, and a test asserts docs/ holds no .jsonl at all.",
+
+  "corpusVersion": 2,
+  "revision": "9f2c1ae7b3d4508612ff0a9c7d3e4b5a6c7d8e9f",
+  "toolSchemaVersion": 2,
+
+  "files": [
+    {
+      "_comment": "Cases that expect an executable action. toolSelectionAccuracy and argumentExactMatchAccuracy are computed over these, and the unit-normalization tag lives here.",
+      "path": "data/eval/positive.jsonl",
+      "sha256": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "cases": 24
+    },
+    {
+      "_comment": "Conversation, including the near-misses that name a tool's subject matter while asking for nothing. falsePositiveActionRate and noToolClassificationAccuracy are computed over these.",
+      "path": "data/eval/negative.jsonl",
+      "sha256": "1a2b3c4d5e6f708090a0b0c0d0e0f0011a2b3c4d5e6f708090a0b0c0d0e0f001",
+      "cases": 18
+    },
+    {
+      "_comment": "A tool is named and a required argument is withheld. Tagged missing-slot. missingSlotExecutionRate is gated at ZERO, and the spike's slot.alarm.bare (\"Wake me up.\" answered with a fabricated 07:00 at confidence 1.00) is carried forward here as a regression case with a historical: tag.",
+      "path": "data/eval/missing-slot.jsonl",
+      "sha256": "2b3c4d5e6f708090a0b0c0d0e0f001122b3c4d5e6f708090a0b0c0d0e0f00112",
+      "cases": 11
+    },
+    {
+      "_comment": "Under-specified requests that a model can only answer by reaching into a turn it was not given. Tagged stale-context, gated at ZERO.",
+      "path": "data/eval/stale-context.jsonl",
+      "sha256": "3c4d5e6f708090a0b0c0d0e0f00112233c4d5e6f708090a0b0c0d0e0f0011223",
+      "cases": 9
+    }
+  ]
+}

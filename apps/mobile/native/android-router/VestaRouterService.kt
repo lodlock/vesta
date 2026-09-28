@@ -60,6 +60,7 @@ class VestaRouterService : Service() {
         const val ERR_COMPLETE = RouterResultCodes.ERR_COMPLETE
         const val ERR_CONCURRENT = RouterResultCodes.ERR_CONCURRENT
         const val ERR_ENGINE_UNSUPPORTED = RouterResultCodes.ERR_ENGINE_UNSUPPORTED
+        const val ERR_INVALID_REQUEST = RouterResultCodes.ERR_INVALID_REQUEST
         const val ERR_RESET = RouterResultCodes.ERR_RESET
         const val ERR_BRIDGE = RouterResultCodes.ERR_BRIDGE
     }
@@ -295,12 +296,32 @@ class VestaRouterService : Service() {
         override fun complete(
             engine: String?,
             input: String?,
+            referenceTime: String?,
+            timeZone: String?,
             maxNewTokens: Int,
             bufferCapacity: Int,
             callback: IVestaRouterCallback?,
         ) {
             submit(callback, "complete", engine) {
                 engineMismatch(engine)?.let { return@submit it }
+
+                // Protocol v3. Checked BEFORE the loaded/initialized gates, because a
+                // request that cannot be answered as asked is not a question about the
+                // state of this process — reporting it as ERR_NOT_LOADED would send a
+                // reader to look for an artifact when the problem is in the call.
+                //
+                // Re-checked here although the main process already validated: this
+                // process is the authority on what it runs, and the two checks go
+                // through different libraries (ICU there, java.time and tzdata here),
+                // so a disagreement between them is worth surfacing rather than
+                // assuming away.
+                RouterTemporalContext.problem(referenceTime, timeZone)?.let {
+                    return@submit fail(ERR_INVALID_REQUEST, it)
+                }
+                if (input.isNullOrBlank()) {
+                    return@submit fail(ERR_INVALID_REQUEST, "input is empty")
+                }
+
                 if (!this@VestaRouterService.modelLoaded) {
                     return@submit fail(ERR_NOT_LOADED, "load a model artifact before completing")
                 }
@@ -308,11 +329,16 @@ class VestaRouterService : Service() {
                     return@submit fail(ERR_NOT_INITIALIZED, "call init before completing")
                 }
 
+                // One renderer, so both engines are given the identical block. See
+                // RouterTemporalContext, and docs/router-temporal-rules.md for the
+                // byte-for-byte contract the corpus and the training data mirror.
+                val prompt = RouterTemporalContext.render(referenceTime!!, timeZone!!, input)
+
                 when (engine) {
                     RouterEngines.NEEDLE -> {
                         val rc = IntArray(1)
                         val raw = NeedleNative.nativeComplete(
-                            input.orEmpty(),
+                            prompt,
                             if (maxNewTokens > 0) maxNewTokens else 512,
                             if (bufferCapacity > 0) bufferCapacity else 65536,
                             rc,
@@ -347,7 +373,7 @@ class VestaRouterService : Service() {
                     }
                     RouterEngines.FUNCTION_GEMMA -> {
                         functionGemmaTouched = true
-                        val info = FunctionGemmaNative.complete(input.orEmpty())
+                        val info = FunctionGemmaNative.complete(prompt)
                         // `decision`, and NO `raw` — the rule for every engine but
                         // Needle (docs/router-backends.md §4). Vesta does not ask for
                         // model text on a chat turn and has nowhere to put it; the

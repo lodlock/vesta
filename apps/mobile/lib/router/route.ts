@@ -29,7 +29,9 @@ import { routerBackend } from "./backends";
 import { decide } from "./decide";
 import { hostPresent } from "./host";
 import { getPreferredRouterBackend } from "./preference";
+import { ROUTER_ERRORS } from "../router-spike/errors";
 import { DEFAULT_ROUTER_BACKEND, routerBackendDescriptor } from "./registry";
+import { routerTemporalContextProblem } from "./temporal-context";
 import type { RouterCallScreen } from "./screen";
 import type { Language } from "../orchestrator/types";
 import type { RouterBackendId, RouterDecision, RouterRequest } from "./types";
@@ -76,8 +78,26 @@ export async function routeRequest(
   }
 
   const id = options.backend ?? (await getPreferredRouterBackend());
+
+  // Protocol 3: the request is validated HERE, before any IPC and before any
+  // engine runs. A malformed temporal context is not a routing answer and it is
+  // not an engine fault — it is a caller that sent something unusable, and the
+  // only safe response is to send nothing and say why. Checked in the main
+  // process even though the host checks again, for the same reason
+  // ERR_ENGINE_UNSUPPORTED is: a client that skipped the check must not get
+  // further than one that did not.
+  //
+  // In practice this firing at all is a Vesta bug rather than a user-visible
+  // condition — `captureRouterTemporalContext` cannot produce a context that
+  // fails it — so it is logged loudly and the turn escalates unchanged.
+  const problem = routerTemporalContextProblem(request.temporal);
+  if (problem) {
+    console.warn(`[Router] refusing to route an invalid request: ${problem}`);
+    return invalidRequest(id, problem, lang);
+  }
+
   const proposal = await routerBackend(id).propose(request);
-  return decide(proposal, request.text, lang, options.screen);
+  return decide(proposal, request.text, lang, options.screen, request.temporal);
 }
 
 /**
@@ -88,6 +108,33 @@ export async function routeRequest(
  * the backend and its label into diagnostics, which is what makes a log line say
  * WHICH backend was unavailable rather than just that one was.
  */
+/**
+ * The decision for "this request cannot be sent", built without sending it.
+ *
+ * `error` rather than `unavailable`: nothing is wrong with the build or the
+ * backend, so a Settings row must not start reporting one as missing because a
+ * caller assembled a bad request. It carries `ERR_INVALID_REQUEST` in the transport
+ * code so a diagnostics row and an eval report can tell this apart from an engine
+ * that ran and failed.
+ */
+function invalidRequest(id: RouterBackendId, reason: string, lang: Language): RouterDecision {
+  return decide(
+    {
+      backend: id,
+      status: "error",
+      calls: [],
+      withheldCalls: [],
+      reason,
+      transport: {
+        engine: routerBackendDescriptor(id)?.engine ?? null,
+        code: ROUTER_ERRORS.INVALID_REQUEST,
+      },
+    },
+    "",
+    lang,
+  );
+}
+
 function unavailableHere(id: RouterBackendId, reason: string, lang: Language): RouterDecision {
   return decide(
     {

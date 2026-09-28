@@ -1,13 +1,24 @@
-// This is a contract, not a feature. Nothing routes and nothing updates.
+// Nothing routes and nothing updates. Still true, and now about three modules.
 //
 // The companion to lib/router-spike/__tests__/no-production-path.test.ts, and
-// it exists for the same reason: every other claim in the contract document is
-// about behaviour that does not exist yet, and this is the one most likely to
-// stop being true by accident. An import added "just to see" in the model store
-// would silently promote a set of types into a live update path.
+// it exists for the same reason: an import added "just to see" in the model
+// store would silently promote a set of types into a live update path.
 //
-// It also holds the two properties that make the whole module cheap to trust:
-// it performs no I/O, and it never sees a confidence score.
+// WHAT CHANGED, AND WHAT DID NOT
+//
+// `lib/router-lifecycle/` (install, verify, activate, roll back) and
+// `lib/router-eval/` (the A/B harness) are now built ON this contract module, so
+// "imported by nothing" stopped being true of it - and that is the intended
+// direction, not a leak. What the assertions below now say is the claim that
+// actually matters: none of the three is reachable from anything that runs a
+// chat turn. No screen, no store, no orchestrator, no LLM lane. The default
+// router backend is unchanged and no Settings control reaches any of this.
+//
+// It also holds the two properties that make the contract module cheap to trust:
+// it performs no I/O, and it never sees a confidence score. Those are asserted
+// of `lib/router-model/` alone. The lifecycle module deliberately DOES perform
+// I/O - that is what it is for - which is exactly why the pure decision core and
+// the layer that touches files are separate directories.
 
 import fs from "fs";
 import path from "path";
@@ -61,19 +72,30 @@ describe("the router model contract is not wired to anything", () => {
     }
   });
 
-  it.each(PRODUCTION_DIRS)("%s does not import lib/router-model", (dir) => {
+  it.each(PRODUCTION_DIRS)("%s imports none of the router-model modules", (dir) => {
     // An IMPORT specifier, not any mention of the string. The looser version
     // reported a false positive the moment a comment cited
     // docs/router-model-contract.md by name, which is a citation rather than a
     // dependency — and a rule answered by deleting an explanation is worse than
     // the rule. Narrowing it also sharpens what is being claimed: nothing here
-    // DEPENDS on the contract module.
+    // DEPENDS on the contract, the lifecycle, or the evaluation harness.
     const offenders = sourceFiles(dir)
       .filter((file) =>
-        /(?:from|require\()\s*"[^"]*router-model/.test(fs.readFileSync(file, "utf8")),
+        /(?:from|require\()\s*"[^"]*router-(?:model|lifecycle|eval)/.test(
+          fs.readFileSync(file, "utf8"),
+        ),
       )
       .map((file) => path.relative(MOBILE_ROOT, file));
     expect(offenders).toEqual([]);
+  });
+
+  it("finds the lifecycle and evaluation modules it claims to be checking", () => {
+    // A renamed or deleted module would turn the assertion above into a weaker
+    // claim than it reads as.
+    for (const dir of ["lib/router-lifecycle", "lib/router-eval"]) {
+      expect(fs.existsSync(path.join(MOBILE_ROOT, dir))).toBe(true);
+      expect(sourceFiles(dir).length).toBeGreaterThan(0);
+    }
   });
 });
 

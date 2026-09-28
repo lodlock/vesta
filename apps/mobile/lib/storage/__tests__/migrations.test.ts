@@ -100,28 +100,54 @@ describe("runMigrations — migration chain", () => {
     expect(ranSqls).toEqual(expected);
   });
 
-  // The upgrade a shipped install will actually perform. v7 is the schema that
-  // was current before per-message generation metadata, so this is the exact
-  // step an existing phone takes when it gets that build — one ALTER TABLE,
-  // in a transaction, leaving every existing message row intact.
-  it("from the previous schema (v7) applies only the new messages column", async () => {
-    const fake = makeFakeDb(7);
+  // The upgrade a shipped install will actually perform. This test moves with
+  // the schema on purpose — it is pinned to LATEST - 1 rather than to a number,
+  // so it keeps describing "the step an existing phone takes when it gets this
+  // build" instead of quietly becoming a test about an old one.
+  it("from the previous schema applies only the newest migration", async () => {
+    const previous = MIGRATIONS[MIGRATIONS.length - 2].version;
+    const fake = makeFakeDb(previous);
     await runMigrations(fake.db);
 
     expect(fake.version()).toBe(LATEST);
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(1);
-    expect(ranSqls[0]).toMatch(
-      /ALTER TABLE messages ADD COLUMN generation_meta TEXT/i,
-    );
-    // No DROP, no table rebuild, no rewrite of existing rows: an upgrade must
-    // not be able to lose a conversation.
-    expect(ranSqls[0]).not.toMatch(/DROP|DELETE|UPDATE messages/i);
+    expect(ranSqls).toEqual([MIGRATIONS[MIGRATIONS.length - 1].sql]);
     for (const e of fake.events) {
       if (e.type === "sql" || e.type === "pragma") expect(e.inTx).toBe(true);
     }
+  });
+
+  // Whatever the newest migration is, an upgrade must not be able to lose a
+  // conversation. Asserted over EVERY migration rather than the newest one,
+  // because the rule is about the chain and not about the most recent author.
+  //
+  // DROP and DELETE only. An UPDATE is NOT on this list, and deliberately: v4
+  // backfills `trust` on existing model rows, which is a migration writing a
+  // value it can honestly write. The rule being enforced is that no migration
+  // removes a row or a table.
+  it("no migration drops a table or deletes rows", () => {
+    for (const migration of MIGRATIONS) {
+      expect({
+        version: migration.version,
+        destructive: /\b(DROP|DELETE\s+FROM)\b/i.test(migration.sql),
+      }).toEqual({ version: migration.version, destructive: false });
+    }
+  });
+
+  // The v7 -> v8 step specifically: it is the one a phone in the field has most
+  // recently taken, and the one that touches the hottest table in the app.
+  it("from v7 adds the generation_meta column and nothing else to messages", async () => {
+    const fake = makeFakeDb(7);
+    await runMigrations(fake.db);
+
+    const ranSqls = fake.events
+      .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
+      .map((e) => e.sql);
+    const touchingMessages = ranSqls.filter((sql) => /\bmessages\b/i.test(sql));
+    expect(touchingMessages).toHaveLength(1);
+    expect(touchingMessages[0]).toMatch(/ALTER TABLE messages ADD COLUMN generation_meta TEXT/i);
   });
 
   it("is idempotent: an already-current DB runs no migrations", async () => {

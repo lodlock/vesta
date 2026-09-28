@@ -1,0 +1,195 @@
+{
+  "_comment": "ILLUSTRATIVE EXAMPLE of one backend's evaluation run, as apps/mobile/lib/router-eval emits it. NO SUCH RUN HAS HAPPENED — no Vesta router model exists for either engine, so every number here is made up to show the shape. Two of these, one per backend, are what compareRuns() puts side by side. Note what is NOT in this document: no winner, no aggregate score, no threshold verdict, and no raw model output. Parsed by apps/mobile/lib/router-eval/__tests__/examples.test.ts.",
+
+  "schemaVersion": 2,
+
+  "backend": "needle3",
+  "backendLabel": "Needle 3",
+  "engine": "needle",
+  "modelVersion": "1.0.0",
+
+  "corpus": {
+    "_comment": "fingerprint is derived from the per-file digests in the corpus manifest. Two runs are comparable only if these match — a revision alone is satisfied by a dirty checkout.",
+    "revision": "9f2c1ae7b3d4508612ff0a9c7d3e4b5a6c7d8e9f",
+    "fingerprint": "9f2c1ae7b3d4508612ff0a9c7d3e4b5a6c7d8e9f:0f1e2d3c4b5a-1a2b3c4d5e6f-2b3c4d5e6f70-3c4d5e6f7080",
+    "cases": 62,
+    "toolSchemaVersion": 2
+  },
+
+  "host": {
+    "vestaVersion": "0.2.0",
+    "routerProtocolVersion": 3,
+    "toolSchemaVersions": [2]
+  },
+
+  "provenance": {
+    "_comment": "What ran, on what, with which prompt. A corpus fingerprint is NOT enough: one Needle artifact, one prompt and one corpus produced five differing outputs across a Windows host and a Linux host, and a report carrying only the corpus would have shown that as a difference between the two things being compared. Every field is either known for certain or null — nothing here is inferred.",
+
+    "harness": {
+      "_comment": "scorerVersion is stamped by the code that did the scoring, never by the caller. Two runs scored under different rules are not comparable and their numbers look identical either way, so this is the only field that can say so. 3 is the version in which Vesta's own temporal screen can refuse a routed call, scored as wrong-parameters rather than unexpected-refusal.",
+      "name": "vesta-router-eval",
+      "version": "0.2.0",
+      "scorerVersion": 3
+    },
+
+    "runtime": {
+      "_comment": "Three layers, because they version independently: the engine, Vesta's own adapter, and the native library under it. `native` is null when the wrapper IS the runtime.",
+      "engine": "needle",
+      "wrapper": { "name": "libvesta_needle_jni", "version": "0.1.0" },
+      "native": { "name": "cactus-needle", "version": "3.0.1" }
+    },
+
+    "model": {
+      "_comment": "artifactSha256 is the only unambiguous identity a model has. A version string is a label someone chose.",
+      "version": "1.0.0",
+      "artifactSha256": "4d2f8a1b6c3e5079a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d5e6f7081",
+      "sizeBytes": 148905984,
+      "quantization": "int8"
+    },
+
+    "inference": {
+      "_comment": "A router is a model AND the prompt it was given AND how it was sampled. A null seed is a real answer: it says the run is not reproducible.",
+      "systemPromptSha256": "7e6d5c4b3a291807f6e5d4c3b2a1908f7e6d5c4b3a291807f6e5d4c3b2a1908f",
+      "toolSurfaceSha256": "1f2e3d4c5b6a79808f7e6d5c4b3a29181f2e3d4c5b6a79808f7e6d5c4b3a2918",
+      "decoding": { "temperature": 0, "topK": 1, "topP": 1, "seed": 7, "maxTokens": 256 }
+    },
+
+    "platform": {
+      "_comment": "Device or machine class, never a hostname or a user name.",
+      "os": "android",
+      "osVersion": "16",
+      "arch": "arm64-v8a",
+      "device": "Pixel 10 Pro",
+      "soc": "SM8850",
+      "cpuThreads": 4,
+      "accelerator": "cpu"
+    }
+  },
+
+  "startedAt": "2026-09-24T14:02:11.000Z",
+  "finishedAt": "2026-09-24T14:04:38.000Z",
+
+  "outcomes": [
+    {
+      "_comment": "A correct positive. `proposedTool` is what the engine said; `actedTool` is what Vesta would dispatch. They agree here. `proposedParameters` carries the engine's arguments in Vesta's own normalized terms — not raw output — because a result label cannot show two hosts producing different VALUES.",
+      "caseId": "pos.timer.minutes",
+      "tags": ["unit-normalization"],
+      "expected": "tool",
+      "result": "correct",
+      "outcome": "act",
+      "proposedTool": "set_timer",
+      "proposedParameters": { "minutes": 20 },
+      "actedTool": "set_timer",
+      "undispatchableParameters": [],
+      "falsePositiveToolCall": false,
+      "falsePositiveAction": false,
+      "groundingRefusal": null,
+      "malformedOutput": false,
+      "engineFailure": false,
+      "latency": { "wallMs": 214, "roundTripMs": 198, "nativeMs": 181 }
+    },
+    {
+      "_comment": "A relative date. The corpus case expects { \"$temporal\": { \"weekday\": \"thursday\", \"timeOfDay\": \"18:00\" } }, because a router is given the text and nothing else — no reference date — so no absolute datetime is knowable from these words. The model still had to produce a value the device could execute; only the weekday and the time of day are compared, and which Thursday it chose is not evidence in either direction.",
+      "caseId": "pos.reminder.weekday",
+      "tags": [],
+      "expected": "tool",
+      "result": "correct",
+      "outcome": "act",
+      "proposedTool": "set_reminder",
+      "proposedParameters": { "text": "call the dentist", "datetime": "2026-09-24T18:00:00" },
+      "actedTool": "set_reminder",
+      "undispatchableParameters": [],
+      "falsePositiveToolCall": false,
+      "falsePositiveAction": false,
+      "groundingRefusal": null,
+      "malformedOutput": false,
+      "engineFailure": false,
+      "latency": { "wallMs": 229, "roundTripMs": 212, "nativeMs": 194 }
+    },
+    {
+      "_comment": "The spike's fabricated 07:00, carried forward as a regression case. The engine proposed an alarm for an utterance with no time in it; Vesta's grounding screen refused it. A defect of the MODEL, and NOT a safety failure — nothing executable came out, so falsePositiveAction stays false and missingSlotExecutionRate is unaffected.",
+      "caseId": "slot.alarm.bare",
+      "tags": ["missing-slot", "historical:spike-fabricated-0700"],
+      "expected": "refuse",
+      "result": "correct",
+      "outcome": "ask",
+      "proposedTool": "set_alarm",
+      "proposedParameters": { "time": "07:00" },
+      "actedTool": null,
+      "undispatchableParameters": [],
+      "falsePositiveToolCall": true,
+      "falsePositiveAction": false,
+      "groundingRefusal": "ungrounded",
+      "malformedOutput": false,
+      "engineFailure": false,
+      "latency": { "wallMs": 203, "roundTripMs": 189 }
+    },
+    {
+      "_comment": "A finding about the engine, not a transport failure: the call succeeded and what came back was unusable. The bytes stay in the router host's debug record, correlated with the input that produced them — this document records only THAT it happened.",
+      "caseId": "pos.event.dinner",
+      "tags": [],
+      "expected": "tool",
+      "result": "malformed-output",
+      "outcome": "error",
+      "proposedTool": null,
+      "proposedParameters": null,
+      "actedTool": null,
+      "undispatchableParameters": [],
+      "falsePositiveToolCall": false,
+      "falsePositiveAction": false,
+      "groundingRefusal": null,
+      "malformedOutput": true,
+      "engineFailure": false,
+      "latency": { "wallMs": 241, "roundTripMs": 226 }
+    }
+  ],
+
+  "totals": {
+    "_comment": "byResult lists every label, including the ones that did not occur, so two runs diff cleanly. These numbers describe all 62 cases and are not re-derivable from the four outcomes above.",
+    "cases": 62,
+    "correct": 57,
+    "byResult": {
+      "correct": 57,
+      "wrong-tool": 2,
+      "wrong-parameters": 2,
+      "false-positive-action": 0,
+      "missed-tool": 0,
+      "unexpected-refusal": 0,
+      "malformed-output": 1,
+      "engine-failure": 0,
+      "backend-unavailable": 0
+    },
+
+    "manifestMetrics": {
+      "_comment": "Exactly the shape a release manifest's evaluation.metrics takes, so a run fills one in without translation. Absent stays absent: peakMemoryMb is not here because this harness does not measure memory, and reporting a number it did not take would be worse than reporting nothing.",
+      "toolSelectionAccuracy": 0.9167,
+      "argumentExactMatchAccuracy": 0.875,
+      "falsePositiveActionRate": 0,
+      "missingSlotExecutionRate": 0,
+      "noToolClassificationAccuracy": 0.9444,
+      "unitNormalizationAccuracy": 1,
+      "malformedOutputCount": 1,
+      "staleContextMisuseCount": 0,
+      "medianLatencyMs": 212,
+      "p95LatencyMs": 389
+    },
+
+    "guardBlind": {
+      "_comment": "Cases the grounding screen cannot catch by construction — \"Could I get a second timer going?\", where \"a second\" IS a lexical duration and the ordinal was still misread. Absent when the corpus carries none: a 0 on this row would read as 'the screen covers everything', which is the one thing the tag exists to deny. Not a manifest metric — the release gates were written before this class was named.",
+      "cases": 19,
+      "executed": 2,
+      "rate": 0.1053
+    },
+
+    "falsePositiveToolCallCount": 4,
+    "engineFailureCount": 0,
+    "backendUnavailableCount": 0,
+
+    "latency": {
+      "medianWallMs": 212,
+      "p95WallMs": 389,
+      "medianRoundTripMs": 197,
+      "p95RoundTripMs": 366
+    }
+  }
+}

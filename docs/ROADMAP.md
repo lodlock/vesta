@@ -709,10 +709,21 @@ result the rest of Vesta consumes.
   grounding refusal, per the project's own asymmetry: a false executable action
   costs the user something real, an unnecessary escalation costs a little latency.
   The lane can only ever save a model call.
-- **Router protocol v2**: every engine-running call over AIDL names its engine, an
+- **Router protocol v3**: every engine-running call over AIDL names its engine, an
   engine the host does not run is refused with `ERR_ENGINE_UNSUPPORTED` and nothing
   is loaded, and `status()` reports `hostedEngines` without binding. No fallback
-  between engines.
+  between engines. And every completion carries the turn's frozen
+  `{ referenceTime, timeZone }`, captured once from the turn's own instant, so no
+  host and no engine reads a clock; a malformed context is refused with
+  `ERR_INVALID_REQUEST` and nothing runs.
+- **Vesta owns scheduling semantics, and owns them by refusing.** The context makes an
+  absolute `set_reminder.datetime` producible for a relative date; it does not make the
+  router's reading authoritative. `lib/router/temporal.ts` re-derives every temporal
+  argument from the user's own words at that instant with `lib/scheduling/parse.ts` —
+  the same code the deterministic path uses — and a disagreement, a two-way ambiguity
+  or a value Vesta cannot read refuses the call and escalates. It never silently
+  substitutes its own value. The authoritative rules are
+  `docs/router-temporal-rules.md`.
 - Vesta parses no second engine's native output and does not ask for it: a
   normalizing host returns a `decision` block in Vesta's own `{tool, parameters}`
   terms, read by one backend-neutral reader, and keeps raw output and parse status
@@ -723,11 +734,11 @@ result the rest of Vesta consumes.
   `libvesta_needle_jni.so`, and a default build still removes every router source
   and compiles. Runtime behaviour still needs the device procedure.
 
-Still to build, and none of it blocks Needle: the router model install path
-(download, verify, activate, roll back — `lib/router-model/` is still validators
-with no caller), bundled-baseline packaging, per-turn route metadata for a
+Still to build, and none of it blocks Needle: the resumable download that feeds
+the install path, bundled-baseline packaging, per-turn route metadata for a
 model-skipped turn, and ungating the Settings control once a model ships with the
-app. Detail in `docs/router-backends.md` §6.
+app. Detail in `docs/router-backends.md` §6. The install path itself — verify,
+activate, roll back — is now `lib/router-lifecycle/`, below.
 
 
 ### Router model artifact, training and release contract
@@ -896,22 +907,87 @@ is data read out of the index rather than a compiled-in host, and nothing in the
 app calls the GitHub API — a release asset is an ordinary HTTPS GET — so moving
 to a static bucket later changes what `index.json` contains and not the app.
 
-#### Download, verify and install path
-Ranged, resumable transfer into `downloads/`, SHA-256 verification against the
-manifest, manifest and compatibility validation, then an atomic move into
-`models/<version>/`. Fails closed: an artifact whose digest cannot be confirmed
-is quarantined, never activated and never allowed to overwrite the working
-model. Reuses the download machinery the GGUF and GenieX lanes already have
+#### Install, verify, activate, roll back — DONE
+`apps/mobile/lib/router-lifecycle/`, driven through three ports
+(`RouterArtifactStore`, `RouterSlotStore`, `RouterEngineLoader`) so that every
+partial-failure path — a move that fails after a copy succeeds, an engine that
+loads and refuses to initialize, a database write that throws — is tested with no
+device.
+
+A candidate is staged in `downloads/<version>.part`, verified against the
+manifest's SHA-256, and only then moved into `models/<version>/`, so an unverified
+byte is never written where a working model lives. The manifest, the engine match
+and compatibility are all screened **before** a byte is copied. A device that
+cannot hash at all is refused, not trusted.
+
+Activation performs exactly **one** persisted write, and it happens after the
+engine has proved it can run the artifact: plan, restart `:router`, load, init,
+then `confirmActivation` or `rollbackAfterFailure` in one transaction. A crash
+anywhere earlier leaves the previous slots exactly as they were. A failed
+activation falls back automatically, offline, and reports the failure instead of
+retrying; the failed artifact keeps its error rather than being deleted.
+
+Slots are **per engine** — one active, one previous known-good and one candidate
+each, in `router_models` (migration 9), with a partial unique index making two
+active models for one engine impossible below the application. Needle and
+FunctionGemma install and activate through the same code, at their own paths, and
+an activation on one does not disturb the other.
+
+Verification runs again before every activation. An artifact that changed on disk
+is `quarantined` and kept — it is the only evidence of what happened — and one
+whose digest could not be taken is `unverified`, which is a different fact and is
+refused just as firmly.
+
+Still to build here: the ranged, resumable transfer that produces the candidate
+file, reusing the download machinery the GGUF and GenieX lanes already have
 rather than growing a third one.
 
-#### Activation and rollback
-One active model and one previous known-good, with the invariants already
-encoded in `lib/router-model/slots.ts`. A model becomes a rollback target only
-once it has loaded and initialized in `:router` **on this device** — verified
-bytes are not evidence that the engine accepts them. A failed activation falls
-back automatically, offline, and reports the failure instead of retrying; the
-failed artifact is kept with its error rather than deleted. Activation implies
-killing `:router`, because process death is the unload primitive.
+#### On-device A/B: Needle 3 vs FunctionGemma — HARNESS DONE, NOT RUN
+`apps/mobile/lib/router-eval/`. One frozen corpus, either backend, one
+backend-neutral report, run through the **production** routing path — the same
+`routeRequest`, the same grounding screen, the same normalization — with the
+backend pinned instead of read from the persisted preference.
+
+It exists because the Python harness in `vesta-router` cannot evaluate
+FunctionGemma at all: that harness loads a `.cact` through Needle's own C API on
+a host, and FunctionGemma's runtime is an Android AAR inside `:router`. The two
+answer different questions and both are worth having — the Python one measures an
+artifact with no app in the way, which is what a promotion gate needs; this one
+measures what Vesta would actually do, on the hardware it runs on.
+
+The freeze is a corpus manifest with a SHA-256 and a case count per file. Two
+runs are comparable only if their fingerprints match, so a case edited between
+them makes the comparison impossible rather than subtly wrong.
+
+**A fingerprint alone turned out not to be enough.** The `vesta-router` baseline
+run found five cases where one Needle artifact, one prompt and one corpus
+produced different outputs across a Windows host and a Linux one. A run therefore
+carries a `provenance` block — harness and scorer version, the runtime in three
+layers, the artifact digest, the prompt and decoding identity, and the machine —
+and `compareRuns` reports how two environments differ field by field. It does not
+attribute a divergence to one of them: the facts are recorded, the judgement is a
+person's.
+
+**Temporal arguments are compared as the device would execute them.** Two values
+are one answer when the same integers reach the same Android intent, so `"6:30"`
+and `"06:30"` agree and `"6pm"`, `"6:00"` and `"Thursday 18:00"` do not — the
+last of those is not a value Vesta can dispatch at all. A router is given the
+user's text and no reference date, so a relative expectation is written as a
+`$temporal` partial naming the components the utterance fixed. Details in
+`docs/router-evaluation.md` §3.
+
+`totals.manifestMetrics` is exactly the type a release manifest's
+`evaluation.metrics` takes, so a run fills one in without translation. Every rate
+with an empty denominator is absent rather than 0 — on a false-positive row, 0 is
+the number a passing model produces. `compareRuns` puts two runs side by side and
+lists where they diverged; it computes no score, sorts nothing and names no
+preference, and a test asserts the module has no vocabulary for one.
+
+**Nothing has been measured yet.** `docs/router-evaluation.md` §8 lists the six
+blockers, of which two matter most: `vesta-router` has no
+`data/eval/corpus.manifest.json`, and there is no Vesta router model for either
+engine — the existing baseline measured the *stock untrained* Needle 3, and
+FunctionGemma has a runtime and no model at all.
 
 #### Wiring the router into message routing
 Not started, and gated on everything above. When it happens: the router runs

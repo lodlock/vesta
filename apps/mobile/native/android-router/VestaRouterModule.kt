@@ -63,6 +63,15 @@ class VestaRouterModule(reactContext: ReactApplicationContext) :
         const val ERR_ENGINE_UNSUPPORTED = "ERR_ENGINE_UNSUPPORTED"
 
         /**
+         * Protocol v3: the request itself was unusable, so nothing was sent.
+         *
+         * Not an engine fault, not a build fact, not unreadable output. See
+         * `apps/mobile/lib/router-spike/errors.ts` for why each of those would send a
+         * reader somewhere innocent.
+         */
+        const val ERR_INVALID_REQUEST = "ERR_INVALID_REQUEST"
+
+        /**
          * The router was killed and nothing could confirm the process is gone.
          *
          * A third outcome on purpose. The previous code asked /proc, which an
@@ -421,15 +430,41 @@ class VestaRouterModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /**
+     * One completion, protocol v3: the turn's frozen instant travels with it.
+     *
+     * Validated here as well as in `:router`, before any IPC, because the answer
+     * needs no engine and because a client that skipped the check must not get
+     * further than one that did not — the same arrangement `engine` has. The two
+     * checks are not redundant in substance: this one runs `java.time` in the main
+     * process against a context the TypeScript layer built out of ICU, so a
+     * disagreement between those libraries is caught rather than assumed away.
+     */
     @ReactMethod
-    fun complete(engine: String?, input: String?, maxNewTokens: Int, bufferCapacity: Int, promise: Promise) {
+    fun complete(
+        engine: String?,
+        input: String?,
+        referenceTime: String?,
+        timeZone: String?,
+        maxNewTokens: Int,
+        bufferCapacity: Int,
+        promise: Promise,
+    ) {
         if (!RouterEngines.hosts(engine)) {
             promise.reject(ERR_ENGINE_UNSUPPORTED, RouterEngines.unsupportedMessage(engine))
             return
         }
+        RouterTemporalContext.problem(referenceTime, timeZone)?.let {
+            promise.reject(ERR_INVALID_REQUEST, it)
+            return
+        }
+        if (input.isNullOrBlank()) {
+            promise.reject(ERR_INVALID_REQUEST, "input is empty")
+            return
+        }
         val remote = service ?: return promise.reject(ERR_SERVICE_UNAVAILABLE, "router is not bound")
         call(promise, DEFAULT_CALL_TIMEOUT_MS) { cb ->
-            remote.complete(engine, input.orEmpty(), maxNewTokens, bufferCapacity, cb)
+            remote.complete(engine, input, referenceTime, timeZone, maxNewTokens, bufferCapacity, cb)
         }
     }
 

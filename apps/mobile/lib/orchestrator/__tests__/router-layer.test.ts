@@ -373,9 +373,39 @@ describe("ordering", () => {
   it("asks the router with the user's own words, unmodified", async () => {
     // The grounding screen runs against these, so an annotated or rewritten
     // version would change what counts as evidence.
+    //
+    // Protocol 3 is the moment this stopped being obvious. The request now carries a
+    // reference instant, and the tempting place to put it is in front of the words —
+    // which is what the HOST does, for the model. It must not happen here: `text` is
+    // the haystack `screenToolCallV2` searches, and a context line inside it would
+    // put a four-digit year and two clock readings into the evidence for a
+    // model-produced number.
     backendProposes(proposal({ status: "no-call" }));
     await send("What do you make of capybaras?");
-    expect(propose).toHaveBeenCalledWith({ text: "What do you make of capybaras?" });
+    const request = propose.mock.calls[0][0] as { text: string };
+    expect(request.text).toBe("What do you make of capybaras?");
+    expect(request.text).not.toMatch(/\d/);
+  });
+
+  it("carries the turn's own instant as the frozen temporal context", async () => {
+    // Captured ONCE, from `sentAt` — the instant the message is persisted with and
+    // the one the deterministic layers already resolved against. A second `new Date()`
+    // inside the routing lane would drift from it by however long those layers took,
+    // and a request resolved against a later instant than its own turn is the failure
+    // protocol 3 exists to remove.
+    backendProposes(proposal({ status: "no-call" }));
+    await send("What do you make of capybaras?");
+    const request = propose.mock.calls[0][0] as {
+      temporal: { referenceTime: string; timeZone: string };
+    };
+    expect(new Date(request.temporal.referenceTime).getTime()).toBe(SENT_AT.getTime());
+    expect(request.temporal.timeZone).toBe(
+      Intl.DateTimeFormat().resolvedOptions().timeZone,
+    );
+    // Offset-aware with seconds, which is what the host will refuse without.
+    expect(request.temporal.referenceTime).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})$/,
+    );
   });
 
   it("does not ask the router for the engine's raw output", async () => {

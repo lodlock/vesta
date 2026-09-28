@@ -61,6 +61,7 @@ import { getPreferredRouterBackend } from "../lib/router/preference";
 import { routerBackend as routerBackendFor } from "../lib/router/backends";
 import { DEFAULT_ROUTER_BACKEND, routerBackendDescriptor } from "../lib/router/registry";
 import { routeRequest } from "../lib/router/route";
+import { captureRouterTemporalContext } from "../lib/router/temporal-context";
 import type {
   RouterBackendAvailability,
   RouterBackendId,
@@ -177,7 +178,17 @@ export default function RouterSpikeScreen() {
     async (label: string, text: string) => {
       setBusy(label);
       try {
-        const decision = await routeRequest({ text, includeRawOutput: true }, { backend });
+        const decision = await routeRequest(
+          {
+            text,
+            // Protocol 3. Captured here, once per press, from the instant the
+            // developer sent the prompt — the screen's stand-in for the turn instant
+            // `processMessage` passes on a real chat turn.
+            temporal: captureRouterTemporalContext(new Date()),
+            includeRawOutput: true,
+          },
+          { backend },
+        );
         record(entryForDecision(label, decision));
       } finally {
         setBusy(null);
@@ -203,7 +214,11 @@ export default function RouterSpikeScreen() {
         // test, and it measures queueing, serialization and process survival. A
         // normalization step in the middle of it would be one more thing to
         // explain when a number looks wrong.
-        const envelope = await completeRouter(engine, prompt.text);
+        const envelope = await completeRouter(
+          engine,
+          prompt.text,
+          captureRouterTemporalContext(new Date()),
+        );
         record(entryFor(`[${i + 1}/25] ${prompt.text}`, envelope));
         if (envelope.code === ROUTER_ERRORS.SERVICE_DIED) break;
       }
@@ -224,8 +239,11 @@ export default function RouterSpikeScreen() {
    */
   const runOverlapping = useCallback(async () => {
     setBusy("two overlapping calls");
-    const a = completeRouter(engine, "Set a timer for 20 minutes.");
-    const b = completeRouter(engine, "Turn off the kitchen light.");
+    // ONE context for both, deliberately: the two calls belong to one test, and a
+    // second capture between them would make the overlap test's own inputs differ.
+    const overlapContext = captureRouterTemporalContext(new Date());
+    const a = completeRouter(engine, "Set a timer for 20 minutes.", overlapContext);
+    const b = completeRouter(engine, "Turn off the kitchen light.", overlapContext);
     try {
       const [first, second] = await Promise.all([a, b]);
       record(entryFor("overlap A", first));

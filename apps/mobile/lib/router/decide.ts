@@ -44,14 +44,45 @@
 //                    user must answer would blame them for a model/app mismatch.
 //                    It is an `error`.
 //
+//   `temporal`       the router read the time differently from Vesta, or read one
+//                    Vesta cannot check → `ask`. Same treatment as `ungrounded`,
+//                    for the same reason: Vesta refused to act, and whether the
+//                    user is told or the turn simply escalates is the caller's
+//                    decision.
+//
 // That last one is why `refusal` is a value on the verdict rather than a sentence
 // inside `reason`. Recovering it by matching English out of an error string is how
 // a guard acquires a dependency on its own prose.
+//
+// TWO SCREENS, AND THE SECOND ONE ASKS A DIFFERENT QUESTION
+//
+// The grounding screen asks whether every required argument has EVIDENCE in the
+// user's own words. It is deliberately not a correctness check — "Set a timer for
+// two hours" answered with `minutes: 2` is grounded and wrong by a factor of sixty.
+//
+// Under protocol 3 a second question becomes answerable, because the request now
+// carries a frozen reference instant: is this the value VESTA's own scheduling rules
+// resolve from the same words? `temporal.ts` answers it by calling
+// `lib/scheduling/parse.ts`, and a disagreement refuses. That is what makes "Vesta
+// owns scheduling semantics" a property of the code rather than a sentence in a
+// document — and it is why the factor-of-sixty example above is now caught here
+// rather than only by the eval corpus.
+//
+// It runs on the ADMITTED call only, and after the grounding screen, because a call
+// with a fabricated argument has already been refused for a more basic reason and
+// reporting the weaker finding about it would bury the stronger one.
 
 import { routerBackendLabel } from "./registry";
 import { screenToolCalls, type RouterCallScreen } from "./screen";
+import { refusesDispatch, screenRoutedTemporal, type RoutedTemporalVerdict } from "./temporal";
 import type { Language } from "../orchestrator/types";
-import type { RouterDecision, RouterDecisionDiagnostics, RouterProposal } from "./types";
+import type {
+  RouterCallVerdict,
+  RouterDecision,
+  RouterDecisionDiagnostics,
+  RouterProposal,
+  RouterTemporalContext,
+} from "./types";
 
 /**
  * Turns a proposal into a decision.
@@ -67,8 +98,40 @@ export function decide(
   text: string,
   lang: Language = "en",
   screen?: RouterCallScreen,
+  /**
+   * The request's frozen temporal context, which enables the second screen.
+   *
+   * Optional only so that the outcome rules can be tested without one. Every
+   * production path has it: `RouterRequest.temporal` is required, `routeRequest`
+   * refuses a malformed context before any IPC, and it passes it straight through.
+   * Absent here means "no temporal screen ran", which `diagnostics.temporal: null`
+   * reports rather than hides.
+   */
+  temporal?: RouterTemporalContext,
 ): RouterDecision {
-  const verdicts = screenToolCalls(proposal.calls, text, lang, screen);
+  const screened = screenToolCalls(proposal.calls, text, lang, screen);
+
+  // The temporal screen sees the one call that survived grounding, if there is
+  // exactly one. A multi-call proposal is refused below on its own grounds, and
+  // screening calls that will not run would put findings in a report about
+  // something that never happened.
+  const soleAdmitted = onlyAdmitted(screened);
+  const temporalVerdict: RoutedTemporalVerdict | null =
+    soleAdmitted && temporal ? screenRoutedTemporal(soleAdmitted.call, text, temporal, lang) : null;
+
+  const verdicts =
+    temporalVerdict && refusesDispatch(temporalVerdict)
+      ? screened.map((verdict) =>
+          verdict === soleAdmitted
+            ? {
+                ...verdict,
+                admitted: false,
+                refusal: "temporal" as const,
+                reason: temporalRefusalReason(temporalVerdict),
+              }
+            : verdict,
+        )
+      : screened;
 
   const diagnostics: RouterDecisionDiagnostics = {
     backend: proposal.backend,
@@ -80,6 +143,7 @@ export function decide(
     transport: proposal.transport,
     verdicts,
     withheldCalls: proposal.withheldCalls,
+    temporal: temporalVerdict,
     raw: proposal.raw,
   };
 
@@ -121,7 +185,10 @@ export function decide(
   }
 
   const userFacing = verdicts.filter(
-    (verdict) => verdict.refusal === "missing-slot" || verdict.refusal === "ungrounded",
+    (verdict) =>
+      verdict.refusal === "missing-slot" ||
+      verdict.refusal === "ungrounded" ||
+      verdict.refusal === "temporal",
   );
   if (userFacing.length > 0) {
     // Every reason, not just the first: a two-call proposal can fail for two
@@ -140,4 +207,27 @@ export function decide(
     call: null,
     reason: verdicts.map((verdict) => verdict.reason).filter(Boolean).join("; ") || null,
   };
+}
+
+/** The single admitted verdict, or null when there are none or several. */
+function onlyAdmitted(verdicts: RouterCallVerdict[]): RouterCallVerdict | null {
+  const admitted = verdicts.filter((verdict) => verdict.admitted);
+  return admitted.length === 1 ? admitted[0] : null;
+}
+
+/**
+ * One line for a temporal refusal.
+ *
+ * Deliberately not the user-facing question. For a `clarify` verdict the question
+ * belongs to `lib/scheduling/intent-to-tool.ts`'s `clarificationFor`, which is the
+ * one place Vesta phrases a scheduling clarification in either language; a second
+ * wording here would be a second product voice.
+ */
+function temporalRefusalReason(verdict: RoutedTemporalVerdict): string {
+  if (verdict.state === "clarify") return verdict.note;
+  if (verdict.state === "unverifiable") return verdict.note;
+  if (verdict.state === "disagreed") {
+    return `${verdict.argument}: ${verdict.note}`;
+  }
+  return "";
 }

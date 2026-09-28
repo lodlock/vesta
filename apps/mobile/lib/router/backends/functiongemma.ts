@@ -138,7 +138,7 @@ async function propose(request: RouterRequest): Promise<RouterProposal> {
     };
   }
 
-  const envelope = await completeRouter(DESCRIPTOR.engine, request.text);
+  const envelope = await completeRouter(DESCRIPTOR.engine, request.text, request.temporal);
   const transport: RouterTransport = {
     engine: typeof envelope.engine === "string" ? envelope.engine : DESCRIPTOR.engine,
     code: envelope.code,
