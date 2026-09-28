@@ -123,7 +123,7 @@ describe("the output schema is backend-neutral", () => {
     expect(needle.corpus.revision).toBe("abc1234");
     expect(needle.corpus.fingerprint).toContain("abc1234:");
     expect(needle.corpus.cases).toBe(7);
-    expect(needle.schemaVersion).toBe(2);
+    expect(needle.schemaVersion).toBe(3);
   });
 
   it("stamps the scorer version from the code that scored it", async () => {
@@ -339,6 +339,7 @@ describe("the module declares no winner", () => {
       "guardBlind",
       "latency",
       "manifestMetrics",
+      "strippedArgumentCount",
     ]);
   });
 });

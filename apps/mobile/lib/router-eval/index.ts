@@ -44,6 +44,8 @@ export {
   type TemporalPartial,
 } from "./temporal";
 
+export { adaptCorpusCase, type CorpusDialectNote } from "./adapt";
+
 export {
   SCORED_TAGS,
   type RouterEvalCase,

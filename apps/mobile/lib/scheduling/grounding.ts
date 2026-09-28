@@ -97,7 +97,17 @@ const TEMPORAL_PATTERNS: Record<Language, RegExp[]> = {
     /\bo'?clock\b/,
     // Durations and offsets: "in 5", "for 30 seconds", "half an hour".
     /\b\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|week|weeks|month|months|year|years)\b/,
-    /\b(?:half|quarter)\s+(?:an?\s+)?(?:hour|past|to)\b/,
+    // "half an hour", "half a minute", "a quarter of an hour", "half past".
+    // The units are here because `scanDurationRaw` reads the fraction of ANY of
+    // them; a screen that only knew about hours would refuse a thirty-second
+    // timer the parser resolves, and the two layers are supposed to agree by
+    // construction rather than by coincidence.
+    /\b(?:half|quarter)\s+(?:of\s+)?(?:an?\s+)?(?:hour|hours|minute|minutes|second|seconds|past|to)\b/,
+    // "ten to seven", "twenty past six", "ten minutes to seven" — the clock idiom
+    // `scanClock` reads. Same reason: without it the screen refuses a time the
+    // parser itself resolves, and a routed alarm for a perfectly ordinary English
+    // phrasing escalates for want of evidence that is plainly there.
+    /\b(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)\s+(?:minutes?\s+)?(?:past|to)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/,
     /\b(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|forty-five|sixty|ninety)\s+(?:second|seconds|minute|minutes|hour|hours|day|days|week|weeks|month|months|year|years)\b/,
     // Named days, months and dates.
     /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b/,
@@ -113,7 +123,9 @@ const TEMPORAL_PATTERNS: Record<Language, RegExp[]> = {
   it: [
     /\b\d{1,2}\s*[:.]\s*\d{2}\b/,
     /\b\d+\s*(?:s|sec|secondi?|m|min|minuti?|h|ore?|giorni?|settimane?|mesi?|anni?)\b/,
-    /\b(?:mezz'?a?|un\s+quarto\s+d)\s*ora\b/,
+    // Any unit, for the reason the English rule above gives: "mezzo minuto" is
+    // thirty seconds to the parser and must not be invisible to the screen.
+    /\b(?:mezz'?[ao]?|un\s+quarto\s+d'?i?)\s*(?:ora|ore|minut[oi]|second[oi])\b/,
     /\b(?:un|uno|una|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|undici|dodici|quindici|venti|trenta|quaranta|sessanta|novanta)\s+(?:secondi?|minuti?|ore?|giorni?|settimane?|mesi?|anni?)\b/,
     // No trailing \b: an accented final letter is not a word character to
     // JS's \b, so "giovedì" ending a sentence would never match.

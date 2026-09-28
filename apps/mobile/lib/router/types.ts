@@ -200,6 +200,13 @@ export type RouterRefusalKind =
 
 /** Vesta's verdict on one proposed call. */
 export interface RouterCallVerdict {
+  /**
+   * The call the ENGINE proposed, unmodified.
+   *
+   * It stays the model's own output even when the screen stripped something from
+   * it, because this is the field a report quotes when it says what the router
+   * said. What Vesta would run is `admittedCall`.
+   */
   call: RouterToolCall;
   admitted: boolean;
   /** Null when admitted. See RouterRefusalKind. */
@@ -207,6 +214,30 @@ export interface RouterCallVerdict {
   /** Why not, in one line. Null when admitted. */
   reason: string | null;
   requiredArguments: RouterSlotVerdict[];
+  /**
+   * Verdicts for the optional arguments the call CARRIED. Absent ones are not here.
+   *
+   * A separate list rather than more entries in `requiredArguments`, because a
+   * `missing` state is a defect there and the normal case here. See
+   * `grounding.ts`, "optional arguments".
+   */
+  optionalArguments: RouterSlotVerdict[];
+  /**
+   * Optional arguments removed from the dispatched call.
+   *
+   * A cosmetic argument the model invented — a label naming nothing in the request
+   * — is dropped rather than refused, because the action underneath is still
+   * exactly the one the user asked for. Recorded here so the strip is measurable:
+   * `lib/router-eval` carries it onto the outcome, so a model that decorates its
+   * calls is counted doing it even though the device is unharmed by it.
+   */
+  strippedArguments: string[];
+  /**
+   * The call as Vesta would DISPATCH it, or null when nothing is dispatched.
+   *
+   * Equal to `call` when nothing was stripped. `decide()` acts on this one.
+   */
+  admittedCall: RouterToolCall | null;
 }
 
 /**

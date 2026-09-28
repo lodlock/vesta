@@ -36,14 +36,19 @@
 // runs on it again at the dispatch boundary. Two independent checks on the values
 // that arm a device alarm is the intended arrangement, not redundancy.
 //
-// THE HONEST LIMIT: THREE TOOLS CANNOT BE SCREENED
+// THE HONEST LIMIT: THREE TOOLS HAVE NO REQUIRED ARGUMENT
 //
-// `get_calendar_events`, `get_time` and `general_chat` have NO required arguments.
-// Grounding can refuse nothing there, so for those tools classification is the
-// only defence and the eval corpus has to carry the traps ("My calendar is a
-// disaster this week."). That is stated in `docs/router-model-contract.md` §4a and
-// is repeated here because it is the thing most likely to be forgotten when
-// reading a file whose job is refusing.
+// `get_calendar_events`, `get_time` and `general_chat` declare none, so nothing in
+// the required pass can refuse a call on the strength of one. For those tools
+// **classification is the only defence against the call itself**, and the eval
+// corpus has to carry the traps ("My calendar is a disaster this week."). That is
+// stated in `docs/router-model-contract.md` §4a and is repeated here because it is
+// the thing most likely to be forgotten when reading a file whose job is refusing.
+//
+// Their OPTIONAL arguments are screened — see "optional arguments" below. That
+// narrows the limit and does not remove it: a `get_time` with no arguments at all,
+// proposed for a turn that is not a clock question, is still something only the
+// classification can be wrong about.
 //
 // NO CONFIDENCE. `screenCall` takes a call and the user's words. There is
 // deliberately nowhere for a third parameter: on device a fabricated 07:00
@@ -246,6 +251,123 @@ const REQUIRED_EVIDENCE: Record<string, Record<string, Evidence>> = {
  */
 export const NO_REQUIRED_ARGUMENTS = ["get_calendar_events", "get_time"] as const;
 
+// ── optional arguments ──────────────────────────────────────────────────────
+//
+// THE SECOND RULE, AND WHY IT IS NOT THE FIRST ONE WIDENED
+//
+// An OPTIONAL argument the model invented is still invented. `get_time` answered
+// with `place: "Tokyo"` for "What time is it?" reads the clock in the wrong city,
+// and nothing above would have stopped it: the screen only ever walked
+// `required`, so every optional slot on every tool was admitted unexamined.
+//
+// It is a separate table rather than a widening of `REQUIRED_EVIDENCE` because
+// the two answer different questions. A missing REQUIRED argument is a defect; a
+// missing optional one is the normal case, so "missing" cannot be a verdict here
+// and only the arguments a call actually carries are screened.
+//
+// AND BECAUSE THE CONSEQUENCE DIFFERS. An ungrounded required argument can only
+// refuse — there is no call left without it. An ungrounded optional one has two
+// honest answers, and which one applies is a property of the argument:
+//
+//   `refuse`  the argument changes WHAT HAPPENS. A date, an end time, a location,
+//             a city to read the clock in. Dropping one of these silently converts
+//             the user's request into a different, plausible request — "what's on
+//             Friday" answered for today — which is precisely the class of quiet
+//             rewrite `temporal.ts` refuses to do. So it refuses, the turn
+//             escalates, and a model call is the whole cost.
+//
+//   `strip`   the argument is COSMETIC. A timer's label names nothing but itself;
+//             removing an invented one leaves the action the user asked for,
+//             exactly, and refusing over it would spend an escalation on a
+//             decoration. The strip is recorded on the verdict and carried into
+//             the eval outcome — it is not silent, and a model that decorates is
+//             still measured doing it.
+//
+// WHAT MAY BE DERIVED FROM CONTEXT: NOTHING.
+//
+// The turn's `referenceTime` is CONTEXT, not evidence — the same structural rule
+// that keeps `[Time context: ...]` out of the haystack this file searches. So a
+// router may not fill `get_calendar_events.date` with the reference day and call
+// it grounded. The schema's answer to "today" is to OMIT the argument, and the
+// dispatcher resolves an absent date from the device clock at the moment it runs
+// (`normalizeToolParams`). There is no allowlist of context-derived values
+// because there is nothing on it.
+
+/** A value drawn from a fixed set. The set is evidence enough; the words are not. */
+function enumEvidence(allowed: readonly string[]): Evidence {
+  return (_input, value) => {
+    const text = String(value ?? "").trim().toLowerCase();
+    return allowed.includes(text) ? text : null;
+  };
+}
+
+/** What an optional argument needs, and what happens when it does not have it. */
+interface OptionalPolicy {
+  evidence: Evidence;
+  whenUngrounded: "refuse" | "strip";
+}
+
+/**
+ * The policy for every optional argument of every v2 tool.
+ *
+ * Exhaustive by test, exactly like `REQUIRED_EVIDENCE`, and fail-closed in the
+ * same direction at runtime: an optional argument with no policy is REFUSED, so
+ * adding one to the registry without deciding its policy costs a refusal and a
+ * failing test rather than an unscreened slot.
+ */
+const OPTIONAL_POLICY: Record<string, Record<string, OptionalPolicy>> = {
+  set_alarm: {
+    // A day the user did not name. `temporal.ts` also re-derives this one when it
+    // can, but only when Vesta itself read a day in the request — so without this
+    // rule an alarm for a day nobody mentioned passed on the horizon check alone.
+    date: { evidence: temporalEvidence, whenUngrounded: "refuse" },
+    label: { evidence: overlapEvidence, whenUngrounded: "strip" },
+  },
+  create_event: {
+    // The only temporal argument on the v2 surface that NOTHING re-derives:
+    // `temporalFields("create_event")` is `["start"]`, so an invented end time
+    // reaches the calendar unchecked. Evidence in the user's words is the floor.
+    end: { evidence: temporalEvidence, whenUngrounded: "refuse" },
+    location: { evidence: overlapEvidence, whenUngrounded: "refuse" },
+  },
+  set_timer: {
+    label: { evidence: overlapEvidence, whenUngrounded: "strip" },
+  },
+  get_calendar_events: {
+    // See the header. Omission is how this schema says "today"; a date needs a day
+    // in the user's words, and the reference instant is not one.
+    date: { evidence: temporalEvidence, whenUngrounded: "refuse" },
+  },
+  get_time: {
+    place: { evidence: overlapEvidence, whenUngrounded: "refuse" },
+    other: { evidence: overlapEvidence, whenUngrounded: "refuse" },
+    // A classification of the user's question rather than a value copied out of
+    // it: "what day is it" is `kind: "date"` with the word "date" nowhere in the
+    // request, so overlap is the wrong test and the declared set is the right one.
+    // The dispatcher already falls back to "time" for anything else, so an
+    // unrecognized value is stripped rather than refused — the two agree.
+    kind: {
+      evidence: enumEvidence(["time", "date", "zone", "difference"]),
+      whenUngrounded: "strip",
+    },
+  },
+  // navigate_to, search_contacts, make_call, send_sms, query_document,
+  // general_chat: every declared argument is required, so there is nothing here.
+};
+
+/** The optional argument names for a v2 tool, in registry order. */
+export function optionalArguments(tool: string): string[] {
+  const definition = TOOLS_BY_NAME.get(tool);
+  if (!definition) return [];
+  const required = new Set(definition.parameters.required);
+  return Object.keys(definition.parameters.properties).filter((name) => !required.has(name));
+}
+
+/** Whether a policy exists for this tool's optional argument. For the exhaustiveness test. */
+export function hasOptionalPolicy(tool: string, argument: string): boolean {
+  return Boolean(OPTIONAL_POLICY[tool]?.[argument]);
+}
+
 /**
  * `general_chat` is an OUTCOME, not an action.
  *
@@ -268,11 +390,41 @@ export function hasEvidenceRule(tool: string, argument: string): boolean {
   return Boolean(REQUIRED_EVIDENCE[tool]?.[argument]);
 }
 
+/** A refusal, with the three additive fields at their empty values. */
+function refused(
+  call: RouterToolCall,
+  refusal: RouterCallVerdict["refusal"],
+  reason: string,
+  requiredArguments: RouterSlotVerdict[] = [],
+  optionalArgumentVerdicts: RouterSlotVerdict[] = [],
+): RouterCallVerdict {
+  return {
+    call,
+    admitted: false,
+    refusal,
+    reason,
+    requiredArguments,
+    optionalArguments: optionalArgumentVerdicts,
+    strippedArguments: [],
+    // Nothing is dispatched from a refusal, so there is no admitted form of it.
+    // Null rather than the proposal: a reader that reached for this field on a
+    // refused verdict would otherwise get a call that never ran.
+    admittedCall: null,
+  };
+}
+
 /**
  * Screens one proposed call against the user's own words.
  *
  * Note the parameters: a call, the request, and the language the patterns are
  * anchored in. There is nowhere to pass a score the model chose.
+ *
+ * Two passes, in this order: every REQUIRED argument must have evidence, then
+ * every optional argument the call carries must satisfy its policy. Required
+ * comes first because a call with a fabricated required argument has already
+ * failed for a more basic reason, and reporting the weaker finding about it would
+ * bury the stronger one — the same ordering `decide()` applies to the temporal
+ * screen, for the same reason.
  */
 export function screenToolCallV2(
   call: RouterToolCall,
@@ -280,23 +432,15 @@ export function screenToolCallV2(
   lang: Language = "en",
 ): RouterCallVerdict {
   if (NOT_AN_ACTION.has(call.tool)) {
-    return {
+    return refused(
       call,
-      admitted: false,
-      refusal: "not-an-action",
-      reason: `${call.tool} is a routing outcome, not an action to dispatch`,
-      requiredArguments: [],
-    };
+      "not-an-action",
+      `${call.tool} is a routing outcome, not an action to dispatch`,
+    );
   }
 
   if (!TOOLS_BY_NAME.has(call.tool)) {
-    return {
-      call,
-      admitted: false,
-      refusal: "unknown-tool",
-      reason: `unknown tool "${call.tool}"`,
-      requiredArguments: [],
-    };
+    return refused(call, "unknown-tool", `unknown tool "${call.tool}"`);
   }
 
   const haystack = text.toLowerCase().replace(/\s+/g, " ");
@@ -326,25 +470,85 @@ export function screenToolCallV2(
   // not there is a more basic problem than one that is there without support, and
   // it is the one the user can do something about.
   if (missing.length > 0) {
-    return {
+    return refused(
       call,
-      admitted: false,
-      refusal: "missing-slot",
-      reason: `${call.tool} is missing required ${missing.join(", ")}`,
-      requiredArguments: verdicts,
-    };
+      "missing-slot",
+      `${call.tool} is missing required ${missing.join(", ")}`,
+      verdicts,
+    );
   }
   if (ungrounded.length > 0) {
-    return {
+    return refused(
       call,
-      admitted: false,
-      refusal: "ungrounded",
-      reason:
-        `${call.tool} was given ${ungrounded.join(", ")}, and the request contains ` +
+      "ungrounded",
+      `${call.tool} was given ${ungrounded.join(", ")}, and the request contains ` +
         "nothing it could have come from",
-      requiredArguments: verdicts,
-    };
+      verdicts,
+    );
   }
 
-  return { call, admitted: true, refusal: null, reason: null, requiredArguments: verdicts };
+  // Optional arguments. Only the ones the call actually carries: an absent
+  // optional argument is the normal case and has nothing to answer for.
+  const policies = OPTIONAL_POLICY[call.tool] ?? {};
+  const optionalVerdicts: RouterSlotVerdict[] = [];
+  const stripped: string[] = [];
+  const refuse: string[] = [];
+
+  for (const name of optionalArguments(call.tool)) {
+    const value = call.parameters[name];
+    // An explicit null or empty string is the model saying nothing, in a longer
+    // form. Treated as absent rather than as an ungrounded value, and dropped so
+    // the dispatcher sees the same thing an omission would have produced.
+    if (value === null || value === undefined || String(value).trim().length === 0) {
+      if (name in call.parameters) stripped.push(name);
+      continue;
+    }
+    const policy = policies[name];
+    if (!policy) {
+      // Fail closed, like the required table: a slot nobody decided a policy for
+      // is refused, not admitted, and the exhaustiveness test says which one.
+      optionalVerdicts.push({ name, state: "ungrounded", evidence: null });
+      refuse.push(name);
+      continue;
+    }
+    const evidence = policy.evidence(haystack, value, lang);
+    if (evidence !== null) {
+      optionalVerdicts.push({ name, state: "grounded", evidence });
+      continue;
+    }
+    optionalVerdicts.push({ name, state: "ungrounded", evidence: null });
+    (policy.whenUngrounded === "strip" ? stripped : refuse).push(name);
+  }
+
+  if (refuse.length > 0) {
+    return refused(
+      call,
+      "ungrounded",
+      `${call.tool} was given ${refuse.join(", ")}, and the request contains ` +
+        "nothing it could have come from",
+      verdicts,
+      optionalVerdicts,
+    );
+  }
+
+  // The call as Vesta would dispatch it. Identical to the proposal when nothing
+  // was stripped, and a distinct object when something was — `call` stays the
+  // model's own output so a report can still show what it said.
+  let admittedCall = call;
+  if (stripped.length > 0) {
+    const parameters = { ...call.parameters };
+    for (const name of stripped) delete parameters[name];
+    admittedCall = { ...call, parameters };
+  }
+
+  return {
+    call,
+    admitted: true,
+    refusal: null,
+    reason: null,
+    requiredArguments: verdicts,
+    optionalArguments: optionalVerdicts,
+    strippedArguments: stripped,
+    admittedCall,
+  };
 }

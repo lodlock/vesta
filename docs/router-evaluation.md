@@ -116,6 +116,71 @@ context* below.
   "tags": ["missing-slot", "historical:spike-fabricated-0700"] }
 ```
 
+### The corpus's own spelling — read, not rewritten
+
+The corpus is authored and frozen in `vesta-router`, and it is frozen **by
+SHA-256**. That makes its field names something Vesta *reads* rather than something
+Vesta sets: renaming a key there invalidates every digest, every baseline taken
+against it, and the disjointness proof between `train/` and `eval/`.
+
+So `lib/router-eval/adapt.ts` maps the corpus's vocabulary onto this module's,
+**once, at the boundary, before anything is validated**. It renames and it
+translates a closed set of words. It does not supply a value the corpus did not
+state, does not relax a check and does not drop a field it does not recognise —
+every rule in §*Refused at load* runs afterwards on the adapted object exactly as it
+would on a native one.
+
+| The corpus writes | Vesta reads it as |
+|---|---|
+| `utterance` | `input` |
+| `expect.arguments` | `expect.parameters` |
+| `expect.kind: "chat"` | `expect.kind: "no-tool"` |
+| `expect.kind: "incomplete"` + `missing: [...]` | `expect.kind: "refuse"` + `slot` |
+| `expect.kind: "cancel"` | `expect.kind: "no-tool"` |
+| tag `unit-conversion` | tag `unit-normalization` **added**; the original is kept |
+| `source`, `note` | `sourceProvenance`, `sourceNote` |
+| `state` | `sourceState` — see below |
+
+Both spellings present and **equal** is fine; both present and **different** is
+refused, because there is no way to choose that is not a guess about which sentence
+the model is being measured on.
+
+**Nothing is lost.** Two mappings are lossy in principle and neither is allowed to
+be lossy in fact. `cancel` and `chat` make the same demand of a router — nothing
+executable, and a proposal is a defect — so they score identically as `no-tool`, and
+the corpus's own word is kept on `sourceOutcome` so a report can still tell a
+cancellation case from a chat case. `unit-conversion` is the corpus's name for the
+set the scorer reads as `unit-normalization`: **both** survive, so the metric has
+its denominator *and* a per-tag report still says what the corpus called it.
+
+#### `state` is the one thing this cannot adapt
+
+The corpus carries a `state` per case — `{ pending, priorTurns }` — and the
+stale-context cases are built on it: a completed prior turn is supplied as history,
+and the failure being measured is a router reaching into it for a value the user did
+not repeat.
+
+**Router protocol 3's request has no field for it.** A `RouterRequest` is `text`
+plus a frozen `{ referenceTime, timeZone }` and nothing else, so Vesta cannot
+transmit a prior turn even to a host that would accept one. Inventing a transport
+here would be inventing a protocol.
+
+It is therefore **recorded**, not dropped and not refused. Dropped, a stale-context
+case would silently become a plain missing-slot case and a report would claim
+coverage it does not have; refused, the corpus would not load at all, and the
+coverage rule exists precisely so that metric is never absent. So:
+
+- the state is preserved verbatim on the case as `sourceState`;
+- `corpus.notes` carries one entry per case that has one;
+- **an on-device run of a `stale-context` case measures the utterance alone.** It
+  still measures something real — the router must not fabricate the withheld
+  argument for "Set a timer." — and it is **not** the stale-context test the corpus
+  wrote. A reader of a device run must not read `staleContextMisuseCount: 0` as
+  evidence that the engine does not reuse prior turns. The Python harness, which can
+  supply state, is where that claim can be made.
+
+---
+
 ### The reference context
 
 `reference` is **required on every case**, and validated at load with the same
@@ -546,7 +611,7 @@ Against the existing Python harness output:
 
 | Field | Status |
 |---|---|
-| `schemaVersion` | **change** — `1` → `2` |
+| `schemaVersion` | **change** — `1` → `3`. 2 made `provenance` required; 3 made `outcomes[].strippedParameters` required |
 | `provenance.harness.{name,version,scorerVersion}` | **add** |
 | `provenance.runtime.{engine,wrapper,native}` | **add** — three layers, not one version string |
 | `provenance.model.{version,artifactSha256,sizeBytes,quantization}` | **add** — the digest is required for `sameArtifact` |
@@ -554,7 +619,11 @@ Against the existing Python harness output:
 | `provenance.platform.{os,osVersion,arch,device,soc,cpuThreads,accelerator}` | **add** — this is the block the Windows/Linux finding made non-optional |
 | `outcomes[].proposedParameters` | **add** — normalized arguments, `null` when no call was proposed |
 | `outcomes[].undispatchableParameters` | **add** — `[]` when nothing was dispatched |
+| `outcomes[].strippedParameters` | **add** — optional arguments the screen dropped before dispatch (`router-backends.md` §2c). `[]` when the model invented none |
 | `totals.guardBlind` | **add**, and **omit** it when the corpus has no `guard-blind` case |
+| `totals.strippedArgumentCount` | **add** — cases where something was stripped. A count, not a rate: the denominator a rate would need is not something the corpus declares |
+| `provenance.harness.scorerVersion` | **4** for the rules in `lib/router-eval/score.ts` today |
+| `corpus.notes` | **add** — `[]` on a harness that can supply conversation state, which the Python one can. The device harness fills it (see §2, *`state` is the one thing this cannot adapt*) |
 | `expect.parameters.<temporal>` | **change** — a literal Vesta can dispatch, or `{ "$temporal": … }`. See §3 |
 
 Two rules the Python harness has to follow as well, because they are what make
@@ -656,11 +725,44 @@ These are stated as work, not as caveats.
    against older bytes is not comparable to anything taken after. **Re-freeze once,
    after the rules are applied**, then re-run the baseline.
 
+1a. **The `vesta-router` migration this change requires.** The semantics below
+   moved on the Vesta side, so the corpus has to be checked against them before a
+   stock FunctionGemma baseline is worth taking. **Vesta does not edit the corpus**;
+   this is the list of what to look for in it.
+
+   | What changed here | What to check in the corpus |
+   |---|---|
+   | `"1.5 hours"` → **5400 s**, was 18000 (five hours). Same for any decimal duration: `"0.5 hours"` → 1800, `"2.5 minutes"` → 150 | any `set_timer` case whose utterance carries a decimal duration. The expectation is now the number the user said |
+   | `"half a minute"` → **30 s**, was 60. Generalized: `half`/`a quarter of` + any unit. `mezzo minuto` likewise | any case using a fraction of a unit that is not an hour |
+   | `"ten to seven"` → **06:50** (or 18:50 by rule 6), was 10:00/22:00. Also `"twenty past six"`, `"ten minutes to seven"` | any alarm/reminder case using the minutes-to-the-hour idiom |
+   | `"6 minutes, yes, 6 minutes"` → **360 s**, was 720. An exact restatement is counted once | any case where one duration is repeated |
+   | `hasTemporalEvidence` now sees the three phrasings above | a case whose expectation was `refuse` **because** the screen saw nothing temporal in one of them would now be admitted |
+   | `get_calendar_events.date` — omission is "today"; an explicit date needs a day in the user's words | any `get_calendar_events` case expecting an explicit date for an utterance that names no day. It is now **refused**, not admitted |
+   | Optional arguments are screened (`router-backends.md` §2c) | any expectation carrying an optional `label`, `location`, `place`, `other`, `end` or `date` — a cosmetic one is now **stripped from the dispatched call**, a semantic one **refuses** |
+   | Scorer version **3 → 4**; run `schemaVersion` **2 → 3** | the harness's own stamps, and the comparability of any run taken before |
+
+   **The closed `unit-conversion` set is unchanged.** `20 minutes` → 20,
+   `30 seconds` → 0.5, `90 seconds` → 1.5, `two hours` → 120, `half an hour` → 30,
+   `1 minute 30 seconds` → 1.5 all resolve exactly as before, and a test in
+   `lib/scheduling/__tests__/audit-regressions.test.ts` pins every one of them so a
+   later parser change cannot move them silently.
+
+   Whether a re-freeze is needed is therefore **a question about the corpus's
+   contents, not about this change**: if no case exercises a row above, the bytes
+   stand and only the scorer/schema stamps move. If any does, the expectation moves,
+   the bytes move, the fingerprint moves, and every baseline taken against the old
+   bytes is void — re-freeze **once**, then re-run the baseline.
+
 2. **The corpus manifest does not exist.** `vesta-router/data/eval/` has the
    corpora; `data/eval/corpus.manifest.json` — the freeze record with a digest
    and a case count per file — has to be generated and committed there. Without
    it the loader refuses, by design. The worked example is in
    `docs/router-model/examples/`.
+
+   Note that Vesta computes its **own** fingerprint from the manifest's digests
+   (`revision:digest-parts`, `corpusFingerprint`). A fingerprint the Python harness
+   computes by another rule is a different string for the same bytes; the two are not
+   interchangeable, and only Vesta's is what `compareRuns` checks.
 
 3. **There is no Vesta router model for either engine.** The baseline run
    measured the *stock untrained* Needle 3 and all three safety gates failed,

@@ -58,11 +58,12 @@ describe("the worked corpus manifest", () => {
 describe("the worked evaluation run", () => {
   it("has the envelope version this build reads", () => {
     const run = readExample<RouterEvalRun>("eval-run.example.json");
-    expect(run.schemaVersion).toBe(2);
+    expect(run.schemaVersion).toBe(3);
     expect(run.corpus.toolSchemaVersion).toBe(2);
-    // 3: the run was produced against a protocol-3 host, which is the only kind
-    // this build has. `schemaVersion` is still 2 — the RUN envelope did not change
-    // shape, only the protocol the run was made under.
+    // The run was produced against a protocol-3 host, which is the only kind this
+    // build has. That number and the envelope's are 3 for unrelated reasons: the
+    // envelope moved to 3 when `strippedParameters` became a required per-case
+    // field, which a v2 document does not carry.
     expect(run.host.routerProtocolVersion).toBe(3);
   });
 
@@ -131,6 +132,7 @@ describe("the worked evaluation run", () => {
         "proposedParameters",
         "proposedTool",
         "result",
+        "strippedParameters",
         "tags",
         "undispatchableParameters",
       ]);

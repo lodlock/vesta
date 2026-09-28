@@ -243,6 +243,11 @@ function hasPhrase(text: string, phrase: string): boolean {
 
 // A number starting at `i`: digits, a number word, or a tens+units pair
 // ("forty five"). Returns null when the token isn't numeric.
+//
+// A decimal ("1.5") is a whole token here only because `basicClean` kept the
+// point, and it only keeps one directly in front of a duration unit. So a
+// non-integer can reach a duration and cannot reach a clock reading: "3.30pm"
+// arrives already split into "3 30 pm", which is what it means.
 function readNumber(
   tokens: string[],
   i: number,
@@ -252,7 +257,7 @@ function readNumber(
   const tok = tokens[i];
   if (tok === undefined) return null;
 
-  if (/^\d{1,4}$/.test(tok)) return { value: Number(tok), next: i + 1 };
+  if (/^\d{1,4}(?:\.\d{1,2})?$/.test(tok)) return { value: Number(tok), next: i + 1 };
 
   const first = words[tok];
   if (first === undefined) {
@@ -355,16 +360,96 @@ export function scanDurationQuantities(
 
 // Sums every `<number> <unit>` pair in the token list, so "an hour and thirty
 // minutes" is 5400. Also handles the fixed idioms ("half an hour").
+//
+// A quantity that exactly RESTATES the one before it is counted once. "Six
+// minutes, yes, six minutes" is one six-minute timer; summing it produced
+// twelve, which is the wrong answer in the dangerous direction and arrives with
+// no question asked. Adjacent identical repeats are already collapsed by the
+// normalizer — this is the same fact about speech, surviving a word in between
+// that the normalizer has no reason to drop.
+//
+// It is deliberately EXACT: the same number spoken with the same unit. "An hour
+// and thirty minutes" differs in both and still sums, and "five minutes and ten
+// minutes" differs in the number and still sums, because two different
+// quantities are not a restatement of anything.
 export function scanDuration(
   tokens: string[],
   lang: Language,
 ): DurationHit | null {
   const quantities = scanDurationRaw(tokens, lang);
   if (quantities.length === 0) return null;
+  let seconds = 0;
+  let previous: DurationQuantity | null = null;
+  for (const q of quantities) {
+    const restated =
+      previous !== null && previous.value === q.value && previous.unitSeconds === q.unitSeconds;
+    if (!restated) seconds += q.seconds;
+    previous = q;
+  }
   return {
-    seconds: quantities.reduce((sum, q) => sum + q.seconds, 0),
+    // Every quantity's span, including a restated one: the spans are what
+    // `labelPhrase` removes to find the words the user meant as a name, and
+    // leaving a repeat in would name the timer after its own duration.
+    seconds,
     spans: quantities.map((q) => ({ start: q.start, end: q.end })),
   };
+}
+
+/**
+ * "half a <unit>" and "a quarter of a <unit>", for any unit.
+ *
+ * One function over a divisor rather than two hard-coded idioms, because the two
+ * were written for "hour" alone and the unit was the only thing that differed.
+ * "Half a minute" fell through both and was read by the generic branch below as
+ * "a minute" — sixty seconds for a thirty-second request, with the word "half"
+ * silently discarded.
+ *
+ * The result is expressed in the next FINER unit where there is one ("half an
+ * hour" is 30 minutes, not 0.5 hours), which is what the original idioms did and
+ * is load-bearing: `unitSeconds` is the unit a bare warning borrows, so "half an
+ * hour, warn me at ten" must mean ten minutes rather than ten hours.
+ *
+ * The article is optional in English ("half hour" is what people say) and absent
+ * in Italian, where the fraction is a word of its own ("mezz'ora", "mezzo
+ * minuto"). Anything more elaborate — "three quarters of an hour", "a third of"
+ * — is deliberately unsupported: it is rare enough that reading it wrong is
+ * worse than not reading it, and an unrecognized duration asks rather than
+ * guesses.
+ */
+function readFraction(
+  tokens: string[],
+  i: number,
+  lang: Language,
+  divisor: 2 | 4,
+): DurationQuantity | null {
+  const units = UNITS[lang];
+  let unitAt: number;
+
+  if (lang === "en") {
+    const word = divisor === 2 ? "half" : "quarter";
+    if (tokens[i] !== word) return null;
+    let j = i + 1;
+    // "a quarter OF an hour" — the preposition is part of the English idiom and
+    // has no counterpart in the halving form ("half of an hour" also occurs, so
+    // it is accepted in both).
+    if (tokens[j] === "of") j += 1;
+    if (ARTICLES.en.includes(tokens[j] ?? "")) j += 1;
+    unitAt = j;
+  } else {
+    const matches =
+      divisor === 2
+        ? /^mezz[ao]?$/.test(tokens[i] ?? "")
+        : tokens[i] === "quarto" && (tokens[i + 1] === "d" || tokens[i + 1] === "di");
+    if (!matches) return null;
+    unitAt = divisor === 2 ? i + 1 : i + 2;
+  }
+
+  const unit = units[tokens[unitAt] ?? ""];
+  if (unit === undefined) return null;
+
+  const seconds = unit / divisor;
+  const finer = unit === 3600 ? 60 : 1;
+  return { seconds, start: i, end: unitAt + 1, value: seconds / finer, unitSeconds: finer };
 }
 
 // The scanner both of the above are built on: unmerged, in token order.
@@ -376,24 +461,18 @@ function scanDurationRaw(
   const hits: DurationQuantity[] = [];
 
   for (let i = 0; i < tokens.length; i++) {
-    // "half an hour" / "mezz ora" / "mezza ora"
-    if (
-      (lang === "en" && tokens[i] === "half" && tokens[i + 1] === "an" && units[tokens[i + 2] ?? ""] === 3600) ||
-      (lang === "it" && /^mezz[ao]?$/.test(tokens[i]) && units[tokens[i + 1] ?? ""] === 3600)
-    ) {
-      const end = lang === "en" ? i + 3 : i + 2;
-      hits.push({ seconds: 1800, start: i, end, value: 30, unitSeconds: 60 });
-      i = end - 1;
+    // "half an hour" / "half a minute" / "mezz ora" / "mezzo minuto"
+    const halved = readFraction(tokens, i, lang, 2);
+    if (halved) {
+      hits.push(halved);
+      i = halved.end - 1;
       continue;
     }
-    // "a quarter of an hour" / "un quarto d ora"
-    if (
-      (lang === "en" && tokens[i] === "quarter" && tokens[i + 1] === "of" && units[tokens[i + 3] ?? ""] === 3600) ||
-      (lang === "it" && tokens[i] === "quarto" && tokens[i + 1] === "d" && units[tokens[i + 2] ?? ""] === 3600)
-    ) {
-      const end = lang === "en" ? i + 4 : i + 3;
-      hits.push({ seconds: 900, start: i, end, value: 15, unitSeconds: 60 });
-      i = end - 1;
+    // "a quarter of an hour" / "a quarter of a minute" / "un quarto d ora"
+    const quartered = readFraction(tokens, i, lang, 4);
+    if (quartered) {
+      hits.push(quartered);
+      i = quartered.end - 1;
       continue;
     }
 
@@ -492,6 +571,58 @@ export function scanClock(tokens: string[], lang: Language): ClockHit | null {
             minute = 60 - offset;
           }
           let end = num.next;
+          let explicit = false;
+          const mer = readMeridiem(tokens, end, lang);
+          if (mer) {
+            hour = to24(hour, mer);
+            explicit = true;
+            end += tokens[end] === "am" || tokens[end] === "pm" ? 1 : 2;
+          }
+          best = { hour, minute, explicit, spans: [{ start: i, end }] };
+          i = end - 1;
+          continue;
+        }
+      }
+    }
+
+    // "ten to seven" / "twenty past six" / "ten minutes to seven".
+    //
+    // The same idiom as the half/quarter branch above with a plain minute count
+    // in front, and it has to be read here or not at all: without it, "ten to
+    // seven" fell through to the generic reading below, which took "ten" for the
+    // hour and answered 10:00 or 22:00 for a request that means 06:50. Wrong by
+    // hours, in the shape of a perfectly confident answer.
+    //
+    // Unlike the half/quarter form this one REQUIRES an anchoring preposition,
+    // because a bare number either side of "to" also spells a range — "from ten
+    // to seven" is two times, not one, and it is excluded by exactly the anchor
+    // rule the generic reading already uses. The hour may not be followed by a
+    // unit either, which is what keeps "five to ten minutes" out.
+    if (lang === "en") {
+      const mins = readNumber(tokens, i, lang);
+      if (mins && Number.isInteger(mins.value) && mins.value >= 1 && mins.value <= 59) {
+        // "ten MINUTES to seven" — the unit is optional and says nothing new.
+        let j = mins.next;
+        if (/^(minutes?|mins?)$/.test(tokens[j] ?? "")) j += 1;
+        const rel = tokens[j];
+        const anchorWord = tokens[i - 1] ?? "";
+        const anchored = i === 0 || /^(at|by|around|for)$/.test(anchorWord);
+        const hourNum = rel === "past" || rel === "to" ? readNumber(tokens, j + 1, lang) : null;
+        if (
+          anchored &&
+          hourNum &&
+          Number.isInteger(hourNum.value) &&
+          hourNum.value >= 1 &&
+          hourNum.value <= 12 &&
+          UNITS[lang][tokens[hourNum.next] ?? ""] === undefined
+        ) {
+          let hour = hourNum.value;
+          let minute = mins.value;
+          if (rel === "to") {
+            hour = hour - 1 === 0 ? 12 : hour - 1;
+            minute = 60 - mins.value;
+          }
+          let end = hourNum.next;
           let explicit = false;
           const mer = readMeridiem(tokens, end, lang);
           if (mer) {

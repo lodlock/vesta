@@ -91,8 +91,21 @@ import type { RouterEvalCase, RouterEvalLatency, RouterEvalOutcome, RouterEvalRe
  * arrives as `ask`. Scoring that as `unexpected-refusal` would have moved a
  * parameter defect onto a row that means something else, and every corpus-wide rate
  * built on the two would have shifted with no rule change visible in the numbers.
+ *
+ * 4 accounts for the optional-argument policy in `lib/router/grounding.ts`. Two
+ * things move. An ungrounded optional argument that changes what happens — a date,
+ * an end time, a location, a city — now REFUSES, so a decision that used to arrive
+ * as `act` with an invented extra argument (and scored `wrong-parameters`, because
+ * parameters are compared whole) now arrives as `ask`; it is scored
+ * `wrong-parameters` for the same reason protocol 3's temporal refusal is, since
+ * the classification was right and an argument was not. And an ungrounded COSMETIC
+ * argument — a label — is stripped, so the dispatched call can now be `correct`
+ * where the proposal carried an extra key. That second one would silently improve a
+ * score if it were not counted, so `strippedParameters` is on every outcome and
+ * `strippedArgumentCount` is in the totals: the device is unharmed and the model is
+ * still measured decorating its calls.
  */
-export const SCORER_VERSION = 3;
+export const SCORER_VERSION = 4;
 
 /** Numeric strings to numbers; everything else trimmed. Nothing else. */
 function normalizeValue(value: unknown): unknown {
@@ -186,6 +199,34 @@ function firstRefusal(decision: RouterDecision): RouterRefusalKind | null {
   return decision.diagnostics.verdicts.find((v) => v.refusal !== null)?.refusal ?? null;
 }
 
+/**
+ * Whether the only thing that failed was an optional argument the model invented.
+ *
+ * Read off the slot verdicts rather than off the refusal kind, because an
+ * ungrounded required argument and an ungrounded optional one share the kind
+ * `ungrounded` — they are the same refusal for the caller, and two different
+ * defects for a measurement. Recovering the difference from the English in
+ * `reason` is exactly what the verdicts exist to avoid.
+ */
+function ungroundedOptionalOnly(decision: RouterDecision): boolean {
+  const refused = decision.diagnostics.verdicts.filter((v) => v.refusal === "ungrounded");
+  if (refused.length === 0) return false;
+  return refused.every(
+    (v) =>
+      v.requiredArguments.every((slot) => slot.state === "grounded") &&
+      v.optionalArguments.some((slot) => slot.state === "ungrounded"),
+  );
+}
+
+/** Optional arguments the screen dropped from the dispatched call, across every verdict. */
+function strippedArguments(decision: RouterDecision): string[] {
+  const names = new Set<string>();
+  for (const verdict of decision.diagnostics.verdicts) {
+    for (const name of verdict.strippedArguments) names.add(name);
+  }
+  return [...names].sort();
+}
+
 /** Scores one case against one decision. */
 export function scoreCase(
   evalCase: RouterEvalCase,
@@ -220,6 +261,12 @@ export function scoreCase(
         // `proposedParameters` still carries what the model actually said, and
         // `diagnostics.temporal` carries what Vesta made of it.
         if (firstRefusal(decision) === "temporal") return "wrong-parameters";
+        // Same reasoning for an OPTIONAL argument the model invented: the tool
+        // was right, every required argument was grounded, and one extra value
+        // had nothing behind it. `ungroundedOptionalOnly` is what tells that
+        // apart from a required argument that was invented or absent, which
+        // really is a refusal about the request itself.
+        if (ungroundedOptionalOnly(decision)) return "wrong-parameters";
         return decision.outcome === "chat" ? "missed-tool" : "unexpected-refusal";
       }
       if (acted.tool !== expectation.tool) return "wrong-tool";
@@ -252,6 +299,10 @@ export function scoreCase(
     proposedParameters: proposedCall ? proposedCall.parameters : null,
     actedTool: acted ? acted.tool : null,
     undispatchableParameters: acted ? undispatchableArguments(acted) : [],
+    // Recorded whether or not the call went on to act: a stripped argument is a
+    // fabrication the device shrugged off, and a report that only counted the
+    // ones on successful calls would undercount the model's own behaviour.
+    strippedParameters: strippedArguments(decision),
     falsePositiveToolCall: !expectsAction && proposedAnAction(decision),
     falsePositiveAction: !expectsAction && acted !== null,
     groundingRefusal: firstRefusal(decision),

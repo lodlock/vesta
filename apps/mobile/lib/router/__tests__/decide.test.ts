@@ -32,6 +32,9 @@ const admitAll: RouterCallScreen = (c) => ({
   refusal: null,
   reason: null,
   requiredArguments: [],
+  optionalArguments: [],
+  strippedArguments: [],
+  admittedCall: c,
 });
 
 /** A screen that refuses everything with a chosen kind. */
@@ -43,6 +46,9 @@ const refuseAllWith =
     refusal,
     reason: `${c.tool} refused (${refusal})`,
     requiredArguments: [],
+    optionalArguments: [],
+    strippedArguments: [],
+    admittedCall: null,
   });
 
 const refuseAll = refuseAllWith("missing-slot");
@@ -177,8 +183,26 @@ describe("the refusal kind decides the outcome, not the prose", () => {
     // the reason names only what the user can act on.
     const screen: RouterCallScreen = (c) =>
       c.tool === "control_light"
-        ? { call: c, admitted: false, refusal: "unknown-tool", reason: "unknown tool", requiredArguments: [] }
-        : { call: c, admitted: false, refusal: "missing-slot", reason: "set_alarm needs time", requiredArguments: [] };
+        ? {
+            call: c,
+            admitted: false,
+            refusal: "unknown-tool",
+            reason: "unknown tool",
+            requiredArguments: [],
+            optionalArguments: [],
+            strippedArguments: [],
+            admittedCall: null,
+          }
+        : {
+            call: c,
+            admitted: false,
+            refusal: "missing-slot",
+            reason: "set_alarm needs time",
+            requiredArguments: [],
+            optionalArguments: [],
+            strippedArguments: [],
+            admittedCall: null,
+          };
     const decision = decide(
       proposal({ calls: [call("control_light"), call("set_alarm")] }),
       "Sort the room out.",

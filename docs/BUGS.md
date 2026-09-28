@@ -366,6 +366,82 @@ One hour per year per zone, bounded and safe.
 than inherited from `setHours` — either keep the shift and say so, or ask, as Vesta does
 for every other genuinely two-way temporal reading.
 
+## Deterministic scheduling parser
+
+Found by auditing the protocol-3 corpus against the production parser rather than
+against the router (`lib/scheduling/parse.ts`). All four were **resolved** parses —
+the deterministic layer armed a real device action, silently, on a value that was
+not what the user said — and all four are fixed. They are recorded because the
+regression corpus in `vesta-router` may encode the old behaviour as expected, and
+because three of them share one cause worth not repeating.
+
+### 28. Four misparses found by the protocol-3 audit
+**Status:** Fixed (2026-09-28). Regression tests in
+`lib/scheduling/__tests__/audit-regressions.test.ts`
+
+| Utterance | Was | Now | Cause |
+|---|---|---|---|
+| "1.5 hours" | **5 hours** | 90 minutes | `basicClean` stripped the decimal point, so "1 5 hours" reached the scanner and the *fractional* part was read as the whole quantity. "0.5 hours" was also five hours |
+| "half a minute" | **1 minute** | 30 seconds | the idiom was hard-coded to "half an hour", so "half" fell out of the sentence and "a minute" was read as the duration |
+| "ten to seven" | **10:00 / 22:00** | 06:50 | only `half`/`quarter` + `past`/`to` was a clock idiom; a plain minute count fell through to the generic reading, which took "ten" for the hour |
+| "6 minutes, yes, 6 minutes" | **12 minutes** | 6 minutes | every quantity in the utterance was summed, so a speaker confirming their own number doubled it |
+
+The first three share a cause: **a grammar rule written for one shape and not
+generalized.** The decimal rule is now "a point survives only in front of a duration
+unit", which keeps `3.30pm` a clock reading; the fraction rule takes a divisor and
+any unit; the clock idiom takes any minute count but, unlike `half past`, requires
+the anchoring preposition the generic reading already uses, so `from ten to seven`
+stays a range rather than becoming 06:50.
+
+`hasTemporalEvidence` was widened in the same change to see all three phrasings.
+That predicate is shared by the prompt builder's time-context gate, the dispatcher's
+guard and the router's grounding screen; a phrase the parser resolves and the screen
+calls untemporal is a routed call refused for want of evidence plainly in the
+sentence, and the two are supposed to agree by construction.
+
+### 29. A spelled-out hour is not temporal evidence
+**Status:** Open, by inspection (2026-09-28)
+
+`hasTemporalEvidence("Wake me up at seven.")` is **false**. The clock patterns all
+require digits; the number-word patterns all require a unit after the number. So a
+routed or model-produced `time: "07:00"` for that sentence is refused as ungrounded
+and the turn escalates.
+
+Fail-closed, and bounded: the deterministic layer resolves that utterance before
+either path sees it, so in practice the sentence is answered correctly by something
+else. It is recorded because the predicate's own docstring says it is deliberately
+generous — "anything arguably temporal counts" — and a spelled-out hour after an
+anchoring preposition plainly qualifies.
+
+**Desired:** a `\b(?:at|by|around|for)\s+(?:one|two|…|twelve)\b` pattern, checked
+against the false-positive cases ("for one of those", "at one point") before it goes
+in. Not done here because the audit did not measure it and a generous screen is the
+one that admits a fabricated value.
+
+## Routed tool calls (router protocol 3)
+
+### 30. The optional-temporal evidence rule is weak where it matters least
+**Status:** Open by construction, stated rather than discovered (2026-09-28).
+Asserted by `lib/router/__tests__/optional-grounding.test.ts`
+
+`lib/router/grounding.ts` now screens optional arguments
+(`docs/router-backends.md` §2c). Two of them — `set_alarm.date` and
+`create_event.end` — use `temporalEvidence`, which asks whether the user said
+*anything* temporal.
+
+On those two slots that is close to vacuous, because each tool has a **required**
+temporal argument that has already satisfied it. An invented `end` on an event with
+a real `start` is admitted; what the rule catches is an optional temporal argument
+on a request with no temporal words at all, which would have failed on the required
+argument first anyway. `create_event.end` is also the one temporal argument on the
+v2 surface that `lib/router/temporal.ts` never re-derives — `temporalFields` for
+that tool is `["start"]` — so nothing else is in front of it either.
+
+**Desired:** an evidence kind that asks for a **range** ("from … to …", "until",
+"till", "for an hour") rather than for any temporal expression, and a temporal
+re-derivation for `end` alongside `start`. That is a new rule rather than a
+tightening of this one, so it is not guessed at here.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

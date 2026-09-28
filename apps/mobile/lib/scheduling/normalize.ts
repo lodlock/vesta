@@ -15,12 +15,19 @@ import type { Language } from "../orchestrator/types";
 
 // Standalone filler words. Only ever dropped as WHOLE tokens: "um" must not
 // eat the "um" in a word, and "like" is a filler only on its own.
+//
+// The confirmations ("yes", "sì") are here for the same reason the hesitations
+// are: a speaker agreeing with themselves mid-sentence has added no value to the
+// command. Dropping them also lets the repeated-phrase pass see "six minutes,
+// yes, six minutes" for the single restatement it is, rather than leaving the
+// two quantities separated by a word nothing recognized.
 const FILLERS: Record<Language, string[]> = {
   en: [
     "uh", "uhh", "um", "umm", "er", "erm", "ah", "hmm", "mm", "mhm",
     "like", "okay", "ok", "so", "well", "please",
+    "yes", "yeah", "yep", "yup",
   ],
-  it: ["eh", "ehm", "mm", "mmm", "boh", "cioè", "tipo", "allora", "dai", "per favore"],
+  it: ["eh", "ehm", "mm", "mmm", "boh", "cioè", "tipo", "allora", "dai", "per favore", "sì", "esatto"],
 };
 
 // Markers that open a correction: everything after the LAST one supersedes the
@@ -51,10 +58,21 @@ export interface NormalizedUtterance {
   corrected: boolean;
 }
 
+// The duration units a decimal point is allowed to sit in front of.
+//
+// Spoken forms only, and deliberately a second list rather than a reference to
+// the parser's `UNITS` table: this decides PUNCTUATION, not meaning. The parser
+// is still what reads the value, and a unit that only this list knew about would
+// produce a token nothing downstream can use.
+const DECIMAL_UNITS: Record<Language, RegExp> = {
+  en: /^\d{1,2}\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?)\b/,
+  it: /^\d{1,2}\s*(?:second[oi]|sec|minut[oi]|min|or[ae])\b/,
+};
+
 // Lowercase, strip punctuation that dictation sprinkles in, and collapse
 // whitespace. Ellipses/commas/dashes carry the pause that precedes a
 // correction, so they become spaces rather than disappearing.
-function basicClean(input: string): string {
+function basicClean(input: string, lang: Language): string {
   return (
     input
       .toLowerCase()
@@ -66,7 +84,25 @@ function basicClean(input: string): string {
           ? ":"
           : " ",
       )
-      .replace(/[.,;!?\-–—"'`()]/g, " ")
+      // A decimal point inside a DURATION survives ("1.5 hours"); every other
+      // full stop or comma is punctuation and becomes a space. The test is what
+      // FOLLOWS, because a dotted clock reading looks identical and means
+      // something else entirely: "3.30pm" is half past three, not three and a
+      // third of an hour, and splitting it into "3 30" is precisely what
+      // `scanClock` reads. So the point is kept only when a duration unit comes
+      // next — and a thousands separator ("1,500 minutes") fails that test too,
+      // because three digits do not fit the one-or-two the unit must follow.
+      //
+      // Without this, `basicClean` turned "1.5 hours" into "1 5 hours" and the
+      // duration scanner read the FRACTIONAL part as the whole quantity: a five
+      // hour timer for a ninety minute request, and "0.5 hours" likewise.
+      // Written without lookbehind for Hermes, like the colon rule above.
+      .replace(/[.,]/g, (_m, offset: number, str: string) =>
+        /\d/.test(str[offset - 1] ?? "") && DECIMAL_UNITS[lang].test(str.slice(offset + 1))
+          ? "."
+          : " ",
+      )
+      .replace(/[;!?\-–—"'`()]/g, " ")
       // "3pm" is one token to a tokenizer and a clock reading to a person, so the
       // meridiem is split off. Without this, `readNumber` fails on the whole token and
       // `scanClock` finds no time at all in "remind me at 3pm" — which is how most
@@ -168,7 +204,7 @@ export function normalizeUtterance(
   input: string,
   lang: Language = "en",
 ): NormalizedUtterance {
-  const cleaned = basicClean(input ?? "");
+  const cleaned = basicClean(input ?? "", lang);
   if (!cleaned) return { text: "", segments: [], corrected: false };
 
   let tokens = cleaned.split(" ").filter(Boolean);

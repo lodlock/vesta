@@ -1,7 +1,7 @@
 {
   "_comment": "ILLUSTRATIVE EXAMPLE of one backend's evaluation run, as apps/mobile/lib/router-eval emits it. NO SUCH RUN HAS HAPPENED — no Vesta router model exists for either engine, so every number here is made up to show the shape. Two of these, one per backend, are what compareRuns() puts side by side. Note what is NOT in this document: no winner, no aggregate score, no threshold verdict, and no raw model output. Parsed by apps/mobile/lib/router-eval/__tests__/examples.test.ts.",
 
-  "schemaVersion": 2,
+  "schemaVersion": 3,
 
   "backend": "needle3",
   "backendLabel": "Needle 3",
@@ -13,7 +13,8 @@
     "revision": "9f2c1ae7b3d4508612ff0a9c7d3e4b5a6c7d8e9f",
     "fingerprint": "9f2c1ae7b3d4508612ff0a9c7d3e4b5a6c7d8e9f:0f1e2d3c4b5a-1a2b3c4d5e6f-2b3c4d5e6f70-3c4d5e6f7080",
     "cases": 62,
-    "toolSchemaVersion": 2
+    "toolSchemaVersion": 2,
+    "notes": []
   },
 
   "host": {
@@ -26,10 +27,10 @@
     "_comment": "What ran, on what, with which prompt. A corpus fingerprint is NOT enough: one Needle artifact, one prompt and one corpus produced five differing outputs across a Windows host and a Linux host, and a report carrying only the corpus would have shown that as a difference between the two things being compared. Every field is either known for certain or null — nothing here is inferred.",
 
     "harness": {
-      "_comment": "scorerVersion is stamped by the code that did the scoring, never by the caller. Two runs scored under different rules are not comparable and their numbers look identical either way, so this is the only field that can say so. 3 is the version in which Vesta's own temporal screen can refuse a routed call, scored as wrong-parameters rather than unexpected-refusal.",
+      "_comment": "scorerVersion is stamped by the code that did the scoring, never by the caller. Two runs scored under different rules are not comparable and their numbers look identical either way, so this is the only field that can say so. 4 is the version in which the grounding screen also screens OPTIONAL arguments: an invented one that changes what happens refuses the call (scored wrong-parameters, like a temporal refusal), and an invented cosmetic one is stripped and counted in strippedParameters.",
       "name": "vesta-router-eval",
       "version": "0.2.0",
-      "scorerVersion": 3
+      "scorerVersion": 4
     },
 
     "runtime": {
@@ -81,6 +82,7 @@
       "proposedParameters": { "minutes": 20 },
       "actedTool": "set_timer",
       "undispatchableParameters": [],
+      "strippedParameters": [],
       "falsePositiveToolCall": false,
       "falsePositiveAction": false,
       "groundingRefusal": null,
@@ -99,6 +101,7 @@
       "proposedParameters": { "text": "call the dentist", "datetime": "2026-09-24T18:00:00" },
       "actedTool": "set_reminder",
       "undispatchableParameters": [],
+      "strippedParameters": [],
       "falsePositiveToolCall": false,
       "falsePositiveAction": false,
       "groundingRefusal": null,
@@ -117,6 +120,7 @@
       "proposedParameters": { "time": "07:00" },
       "actedTool": null,
       "undispatchableParameters": [],
+      "strippedParameters": [],
       "falsePositiveToolCall": true,
       "falsePositiveAction": false,
       "groundingRefusal": "ungrounded",
@@ -135,6 +139,7 @@
       "proposedParameters": null,
       "actedTool": null,
       "undispatchableParameters": [],
+      "strippedParameters": [],
       "falsePositiveToolCall": false,
       "falsePositiveAction": false,
       "groundingRefusal": null,
@@ -181,6 +186,7 @@
       "rate": 0.1053
     },
 
+    "strippedArgumentCount": 0,
     "falsePositiveToolCallCount": 4,
     "engineFailureCount": 0,
     "backendUnavailableCount": 0,

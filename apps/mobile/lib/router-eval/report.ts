@@ -210,6 +210,7 @@ export function totalsFor(outcomes: RouterEvalOutcome[]): RouterEvalTotals {
     falsePositiveToolCallCount: outcomes.filter((o) => o.falsePositiveToolCall).length,
     engineFailureCount: byResult["engine-failure"],
     backendUnavailableCount: byResult["backend-unavailable"],
+    strippedArgumentCount: outcomes.filter((o) => o.strippedParameters.length > 0).length,
     latency: {
       ...(median(wall) !== undefined ? { medianWallMs: median(wall) } : {}),
       ...(percentile(wall, 95) !== undefined ? { p95WallMs: percentile(wall, 95) } : {}),

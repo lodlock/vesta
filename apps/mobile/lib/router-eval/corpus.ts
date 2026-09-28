@@ -34,6 +34,7 @@
 // because a corpus that silently dropped four cases would still report a case
 // count and still produce rates, computed over a denominator nobody chose.
 
+import { adaptCorpusCase, type CorpusDialectNote } from "./adapt";
 import { routerTemporalContextProblem } from "../router/temporal-context";
 import {
   canonicalTemporal,
@@ -199,19 +200,37 @@ function temporalProblems(tool: string, parameters: Record<string, unknown>): st
   return problems;
 }
 
-/** One JSONL line as a case, or a problem. */
-function parseCase(line: string, where: string, problems: CorpusProblem[]): RouterEvalCase | null {
-  let raw: unknown;
+/**
+ * One JSONL line as a case, or a problem.
+ *
+ * The line is put through `adapt.ts` FIRST, which maps the corpus's own field
+ * names and outcome words onto this module's. Everything below then runs on the
+ * adapted object exactly as it would on a native one — the adapter renames and
+ * translates a closed set of words, and validates nothing, so no check here is
+ * weakened by a case having arrived in the other dialect.
+ */
+function parseCase(
+  line: string,
+  where: string,
+  problems: CorpusProblem[],
+  notes: CorpusDialectNote[],
+): RouterEvalCase | null {
+  let parsed: unknown;
   try {
-    raw = JSON.parse(line);
+    parsed = JSON.parse(line);
   } catch (e) {
     problems.push({ where, reason: `not valid JSON: ${(e as Error).message}` });
     return null;
   }
-  if (!isRecord(raw)) {
+  if (!isRecord(parsed)) {
     problems.push({ where, reason: "must be an object" });
     return null;
   }
+
+  const adapted = adaptCorpusCase(parsed, where);
+  problems.push(...adapted.problems);
+  notes.push(...adapted.notes);
+  const raw = adapted.value;
 
   const before = problems.length;
   if (typeof raw.id !== "string" || raw.id.trim() === "") {
@@ -287,6 +306,13 @@ function parseCase(line: string, where: string, problems: CorpusProblem[]): Rout
     reference: reference as unknown as RouterEvalCase["reference"],
     expect: expectRaw as unknown as RouterEvalCase["expect"],
     tags,
+    // What the corpus said in its own words. Spread conditionally so a native
+    // case carries no empty keys, and an adapted one carries exactly what it had.
+    ...(typeof raw.sourceOutcome === "string" ? { sourceOutcome: raw.sourceOutcome } : {}),
+    ...(typeof raw.sourceProvenance === "string" ? { sourceProvenance: raw.sourceProvenance } : {}),
+    ...(typeof raw.sourceNote === "string" ? { sourceNote: raw.sourceNote } : {}),
+    ...(Array.isArray(raw.sourceMissing) ? { sourceMissing: raw.sourceMissing as string[] } : {}),
+    ...(raw.sourceState !== undefined ? { sourceState: raw.sourceState } : {}),
   };
 }
 
@@ -360,6 +386,7 @@ export function loadRouterEvalCorpus(
   }
 
   const cases: RouterEvalCase[] = [];
+  const notes: CorpusDialectNote[] = [];
   const seen = new Map<string, string>();
 
   for (const declared of manifest.files) {
@@ -388,7 +415,7 @@ export function loadRouterEvalCorpus(
     for (const line of lines) {
       lineNumber += 1;
       if (line === "" || line.startsWith("//")) continue;
-      const parsedCase = parseCase(line, `${declared.path}:${lineNumber}`, problems);
+      const parsedCase = parseCase(line, `${declared.path}:${lineNumber}`, problems, notes);
       if (!parsedCase) continue;
       parsed += 1;
       const other = seen.get(parsedCase.id);
@@ -438,7 +465,7 @@ export function loadRouterEvalCorpus(
   }
 
   if (problems.length > 0) return { ok: false, problems };
-  return { ok: true, corpus: { manifest, cases, fingerprint: corpusFingerprint(manifest) } };
+  return { ok: true, corpus: { manifest, cases, notes, fingerprint: corpusFingerprint(manifest) } };
 }
 
 /** One line per problem, for a log or a report. */

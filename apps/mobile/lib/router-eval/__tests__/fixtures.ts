@@ -213,6 +213,9 @@ export function decision(options: DecisionOptions): RouterDecision {
             refusal: options.outcome === "act" ? null : ("ungrounded" as const),
             reason: null,
             requiredArguments: [],
+            optionalArguments: [],
+            strippedArguments: [],
+            admittedCall: options.outcome === "act" ? call : null,
           },
         ]
       : []);

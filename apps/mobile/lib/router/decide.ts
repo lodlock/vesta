@@ -117,7 +117,13 @@ export function decide(
   // something that never happened.
   const soleAdmitted = onlyAdmitted(screened);
   const temporalVerdict: RoutedTemporalVerdict | null =
-    soleAdmitted && temporal ? screenRoutedTemporal(soleAdmitted.call, text, temporal, lang) : null;
+    soleAdmitted && temporal
+      ? // The call as it would be DISPATCHED, so the two screens are looking at the
+        // same object. Stripping only ever removes a cosmetic argument, so this is
+        // the same temporal reading either way — and it is the same object on
+        // purpose, rather than by coincidence.
+        screenRoutedTemporal(soleAdmitted.admittedCall ?? soleAdmitted.call, text, temporal, lang)
+      : null;
 
   const verdicts =
     temporalVerdict && refusesDispatch(temporalVerdict)
@@ -128,6 +134,8 @@ export function decide(
                 admitted: false,
                 refusal: "temporal" as const,
                 reason: temporalRefusalReason(temporalVerdict),
+                // Nothing is dispatched from a refused verdict.
+                admittedCall: null,
               }
             : verdict,
         )
@@ -164,7 +172,10 @@ export function decide(
   const admitted = verdicts.filter((verdict) => verdict.admitted);
 
   if (admitted.length === 1) {
-    return { ...base, outcome: "act", call: admitted[0].call, reason: null };
+    // `admittedCall`, not `call`: the screen may have dropped an ungrounded
+    // cosmetic argument, and what Vesta dispatches is the call without it. The
+    // proposal stays on the verdict for anything that reports what the model said.
+    return { ...base, outcome: "act", call: admitted[0].admittedCall ?? admitted[0].call, reason: null };
   }
 
   if (admitted.length > 1) {

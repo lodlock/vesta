@@ -176,8 +176,12 @@ user message
   ├─ 2. TOOL ROUTING  (tryRoutedToolCall → lib/router/route.ts)
   │      A specialized router model, whichever backend the user selected, classifies
   │      the request and proposes a tool. Vesta screens every REQUIRED argument against
-  │      the user's own words (lib/router/grounding.ts, tool schema v2); an admitted,
-  │      non-read call runs through the SAME dispatcher as step 5 with NO generation.
+  │      the user's own words, and every OPTIONAL argument a call carries against a
+  │      per-argument policy — an invented value that changes what happens refuses, an
+  │      invented cosmetic one (a label) is stripped and recorded, and nothing may be
+  │      derived from the turn's temporal context (lib/router/grounding.ts, tool schema
+  │      v2); an admitted, non-read call runs through the SAME dispatcher as step 5
+  │      with NO generation.
   │      → everything else escalates to the model route unchanged, INCLUDING a
   │        grounding refusal, and a temporal reading Vesta's own parser disagrees
   │        with. The lane can only save a model call, never cost an answer
@@ -610,6 +614,12 @@ Each maps to a standard Android Intent or ContentResolver query — no Accessibi
 no root, no permissions beyond the standard ones (SET_ALARM, READ_CALENDAR, …). Destructive
 tools pass a confirmation gate; read/query tools return data that a second generation answers
 from. The dispatcher's grounding guard refuses a temporal parameter the user never said.
+
+`get_calendar_events.date` is **optional, and omission is how the schema says "today"**:
+an absent date is resolved from the device clock in the dispatcher at the moment the call
+runs, a date the model did supply is never quietly replaced, and a caller that HAS the
+day — a router under protocol 3, handed the turn's reference instant — still omits it,
+because the reference instant is context rather than evidence. See `docs/router-backends.md` §2c.
 
 A read-only subset is also exposed over the **local MCP server** (loopback-bound,
 per-client bearer tokens, off by default).

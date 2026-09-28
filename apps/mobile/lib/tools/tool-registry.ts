@@ -205,15 +205,25 @@ export const MVP_TOOLS: ToolDefinition[] = [
         date: {
           type: "string",
           description:
-            "Day to read events for (YYYY-MM-DD); omit it for today",
+            "Day to read events for (YYYY-MM-DD). Supply it ONLY when the user " +
+            "named a day; omit it for today",
           format: "YYYY-MM-DD",
         },
       },
-      // `date` is deliberately OPTIONAL. "What's on my calendar?" names no
-      // day, and a model asked for a required date it was never given fills
-      // one in — the same confabulation the scheduling guard exists to stop.
-      // An absent date means today, resolved from the device clock in the
-      // dispatcher rather than guessed. See normalizeToolParams.
+      // `date` is deliberately OPTIONAL, and OMISSION is how this schema says
+      // "today". "What's on my calendar?" names no day, and a model asked for a
+      // required date it was never given fills one in — the same confabulation
+      // the scheduling guard exists to stop. An absent date means today,
+      // resolved from the device clock in the dispatcher at the moment the call
+      // runs rather than guessed. See normalizeToolParams.
+      //
+      // So a caller that HAS today's date — a router under protocol 3, which is
+      // handed the turn's reference instant — still omits it. Two reasons, and
+      // either alone would be enough. The reference instant is context, not
+      // evidence, and `lib/router/grounding.ts` refuses a date with no day in
+      // the user's own words for exactly that reason. And a date resolved
+      // upstream is a date that can go stale between the proposal and the
+      // dispatch; the device clock cannot.
       required: [],
     },
   },

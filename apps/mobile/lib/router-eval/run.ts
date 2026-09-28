@@ -123,7 +123,7 @@ export async function runRouterEval(
   const finishedAtMs = clock();
 
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     backend: options.backend,
     backendLabel: routerBackendLabel(options.backend),
     engine: reportedEngine,
@@ -133,6 +133,12 @@ export async function runRouterEval(
       fingerprint: corpus.fingerprint,
       cases: corpus.cases.length,
       toolSchemaVersion: corpus.manifest.toolSchemaVersion,
+      // Where Vesta's reading of a case is narrower than the corpus's own. Today
+      // that is exactly one thing — a case carrying conversation state protocol 3
+      // cannot transmit — and it belongs in the REPORT rather than only in the
+      // loader, because the reader who must not mistake a stale-context row for
+      // full coverage is the one holding the report.
+      notes: corpus.notes,
     },
     host: {
       vestaVersion: options.host.vestaVersion,

@@ -28,6 +28,7 @@
 // row is exactly the number a passing model produces. Same rule the whole
 // repository follows for generation metadata and NPU compute labels.
 
+import type { CorpusDialectNote } from "./adapt";
 import type { RouterEvalMetrics } from "../router-model/types";
 import type {
   RouterBackendId,
@@ -112,6 +113,51 @@ export interface RouterEvalCase {
   reference: RouterTemporalContext;
   expect: RouterEvalExpectation;
   tags: string[];
+
+  // ── what the corpus said, in its own words ────────────────────────────────
+  //
+  // The corpus is authored and frozen in `vesta-router` and read here through
+  // `adapt.ts`, which maps its vocabulary onto this one. These fields are what
+  // that mapping would otherwise have thrown away. Every one of them is
+  // RECORDED and none is scored: a report may show them, and nothing branches on
+  // them, so a corpus that stops carrying one changes no number.
+
+  /**
+   * The corpus's own outcome word, when it was not one of Vesta's three.
+   *
+   * `cancel` is the case that needs it. A cancellation and an ordinary
+   * conversational turn make the same demand of a router — nothing executable —
+   * so they score identically as `no-tool`, and a reader still has to be able to
+   * tell a report's cancellation cases from its chat cases.
+   */
+  sourceOutcome?: string;
+  /**
+   * `spike-device-...` for a case that records an observed device result,
+   * `authored` otherwise. Only the first kind is evidence.
+   */
+  sourceProvenance?: string;
+  /** The corpus author's note on the case. Prose, for a reader, never parsed. */
+  sourceNote?: string;
+  /**
+   * Every argument the case withholds, when it withholds more than one.
+   *
+   * `expect.slot` records one and does not require it to match. This is the whole
+   * list, for the case where a model supplies one of two withheld arguments and a
+   * single-slot record could not show which.
+   */
+  sourceMissing?: string[];
+  /**
+   * Conversation state the corpus supplies and router protocol 3 cannot transmit.
+   *
+   * `{ pending, priorTurns }`. A `RouterRequest` is `text` plus a frozen
+   * `{ referenceTime, timeZone }`, so Vesta has no field to put a prior turn in —
+   * see `adapt.ts`, THE ONE THING THIS CANNOT ADAPT. A case with this set is run
+   * against its utterance alone, which measures something real (the router must
+   * not fabricate the withheld argument) and is NOT the stale-context test the
+   * corpus wrote. Present here so a report can say which cases that applies to
+   * rather than leaving a reader to assume full coverage.
+   */
+  sourceState?: unknown;
 }
 
 /** Tags the scorer gives meaning to. Everything else is descriptive. */
@@ -162,6 +208,16 @@ export interface RouterEvalCorpusManifest {
 export interface RouterEvalCorpus {
   manifest: RouterEvalCorpusManifest;
   cases: RouterEvalCase[];
+  /**
+   * What a reader has to know about how this corpus was READ, as opposed to what
+   * is in it.
+   *
+   * Not problems — a corpus with notes loaded cleanly. They record where Vesta's
+   * reading of a case is narrower than the corpus's own, which today is exactly
+   * one thing: a case carrying conversation state protocol 3 cannot transmit
+   * (`adapt.ts`). Empty is the normal answer and is not the same as absent.
+   */
+  notes: CorpusDialectNote[];
   /** Derived from the file digests. Two runs are comparable only if these match. */
   fingerprint: string;
 }
@@ -227,6 +283,18 @@ export interface RouterEvalOutcome {
    */
   undispatchableParameters: string[];
   /**
+   * Optional arguments Vesta's screen DROPPED before dispatching.
+   *
+   * A cosmetic argument with nothing behind it in the user's words — a label
+   * naming nothing that was said — is stripped rather than refused, because the
+   * action underneath is still the one the user asked for
+   * (`lib/router/grounding.ts`, "optional arguments"). That makes the dispatched
+   * call correct and would make the model look correct too, so the fabrication is
+   * counted here. Empty when the model invented nothing, which is not the same
+   * fact as the call having no optional arguments at all.
+   */
+  strippedParameters: string[];
+  /**
    * The engine proposed a tool for a case that expects none.
    *
    * Distinct from `false-positive-action`, which requires the call to have been
@@ -279,6 +347,14 @@ export interface RouterEvalTotals {
   falsePositiveToolCallCount: number;
   engineFailureCount: number;
   backendUnavailableCount: number;
+  /**
+   * Cases where the screen dropped an invented optional argument.
+   *
+   * Not a rate: it is a count of cases, and the denominator a rate would need is
+   * "cases where the model could have decorated a call", which is not a thing the
+   * corpus declares. A plain count is what can be said honestly.
+   */
+  strippedArgumentCount: number;
   /**
    * What the grounding screen cannot see, measured rather than assumed absent.
    *
@@ -407,12 +483,17 @@ export interface RouterEvalProvenance {
  *
  * `schemaVersion` is the version of THIS envelope. A reader that does not know it
  * refuses the document rather than reading the fields it happens to recognise -
- * the same rule `manifestVersion` follows. It is 2 because `provenance` is
- * required and two per-case fields were added; a v1 document is missing the
- * fields that decide comparability, so it is refused rather than read.
+ * the same rule `manifestVersion` follows. 2 made `provenance` required and added
+ * two per-case fields; a v1 document is missing the fields that decide
+ * comparability, so it is refused rather than read.
+ *
+ * It is 3 because `strippedParameters` is a required per-case field. A v2 document
+ * does not carry it, and the absence is not readable as "nothing was stripped" -
+ * under the v2 scorer nothing could be, so the two look identical and mean
+ * different things. Refused rather than defaulted.
  */
 export interface RouterEvalRun {
-  schemaVersion: 2;
+  schemaVersion: 3;
   backend: RouterBackendId;
   backendLabel: string;
   /** The engine the HOST said produced the output, when it said. Not the selection. */
@@ -424,6 +505,17 @@ export interface RouterEvalRun {
     fingerprint: string;
     cases: number;
     toolSchemaVersion: number;
+    /**
+     * Where this build's reading of the corpus is narrower than the corpus's own.
+     *
+     * Empty is the normal answer and is not the same fact as absent. See
+     * `adapt.ts`: a case supplying conversation state is run against its utterance
+     * alone, because a `RouterRequest` has no field to put a prior turn in — so a
+     * `staleContextMisuseCount` of 0 from a device run is not evidence that the
+     * engine does not reuse prior turns, and the reader has to be told which cases
+     * that applies to.
+     */
+    notes: CorpusDialectNote[];
   };
   host: {
     vestaVersion: string;

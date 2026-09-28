@@ -297,16 +297,105 @@ Four design points that are easy to get wrong:
   at all.
 - **Digits, for phone numbers.** `+393331234567` and `+39 333 1234567` are the same
   number and share no tokens. Formatting is not evidence.
-- **Two tools cannot be screened at all**, and that is stated rather than buried.
-  `get_calendar_events` and `get_time` have no required arguments, so grounding can
-  refuse nothing: for those, **classification is the only defence**, and the eval
-  corpus has to carry the traps ("My calendar is a disaster this week.").
+- **Two tools have no REQUIRED argument to screen**, and that is stated rather than
+  buried. `get_calendar_events` and `get_time` declare none, so nothing here can
+  refuse a call on the strength of one: for those, **classification is the only
+  defence against the call itself**, and the eval corpus has to carry the traps
+  ("My calendar is a disaster this week."). Their *optional* arguments are screened
+  — see §2c.
 
 **Grounding is not correctness.** `"Set a timer for two hours."` answered with
 `minutes: 2` is *grounded* — the user did say a duration — and wrong by a factor of
 60. It is admitted, and it is caught by the dispatcher's normalization and measured
 by the eval corpus. A per-tool fix-up here would turn a measurable defect into a
 hidden one.
+
+---
+
+## 2c. The optional-argument policy
+
+The screen used to walk `required` and stop, which meant **every optional argument
+on every tool was admitted unexamined**. `get_time` answered with `place: "Tokyo"`
+for "What time is it?" reads the clock in the wrong city, and nothing refused it.
+
+So there is a second table, `OPTIONAL_POLICY` in the same file, exhaustive by test
+against `MVP_TOOLS` and fail-closed in the same direction: **an optional argument
+with no policy is refused**, so adding one to the registry without deciding its
+policy costs a refusal and a red test, never an unscreened slot.
+
+It is a separate table rather than a widening of the required one because the two
+answer different questions and have different consequences. A *missing* required
+argument is a defect; a missing optional one is the normal case, so only the
+arguments a call actually carries are screened and `missing` is not a verdict here.
+And an ungrounded required argument can only refuse — there is no call left without
+it — while an ungrounded optional one has two honest answers:
+
+| | | |
+|---|---|---|
+| **refuse** | the argument changes **what happens** | dropping it silently converts the user's request into a different, plausible request — "what's on Friday" answered for today. That is the quiet rewrite `temporal.ts` exists to refuse. The turn escalates; a model call is the whole cost. |
+| **strip** | the argument is **cosmetic** | a timer's label names nothing but itself. Removing an invented one leaves exactly the action the user asked for, and refusing would spend an escalation on a decoration. The strip is recorded on the verdict (`strippedArguments`) and carried into the eval outcome (`strippedParameters`), so a model that decorates is still measured doing it. |
+
+The whole surface, and there is nothing else on it:
+
+| Tool | Optional | Evidence | Ungrounded → |
+|---|---|---|---|
+| `set_alarm` | `date` | temporal | **refuse** |
+| `set_alarm` | `label` | overlap | strip |
+| `create_event` | `end` | temporal | **refuse** |
+| `create_event` | `location` | overlap | **refuse** |
+| `set_timer` | `label` | overlap | strip |
+| `get_calendar_events` | `date` | temporal | **refuse** |
+| `get_time` | `place` | overlap | **refuse** |
+| `get_time` | `other` | overlap | **refuse** |
+| `get_time` | `kind` | the declared set (`time`, `date`, `zone`, `difference`) | strip |
+
+`get_time.kind` is the one argument screened against a set rather than against the
+words. It is a *classification of the question*, not a value copied out of it —
+"what day is it" is `kind: "date"` with the word nowhere in the request — so overlap
+is the wrong test. An unrecognised value is stripped rather than refused because the
+dispatcher already falls back to `"time"`: the two agree about what happens.
+
+**Nothing may be derived from context.** The turn's `referenceTime` is *context*,
+not evidence — the same structural rule that keeps `[Time context: ...]` out of the
+haystack the screen searches. A router handed a reference instant **may not** fill
+`get_calendar_events.date` with the reference day and call it grounded. There is no
+allowlist of context-derived optional values because **there is nothing on it**.
+
+**Required comes first.** A call with a fabricated required argument has already
+failed for a more basic reason, and the optional pass does not run on it — the same
+ordering `decide()` applies to the temporal screen, for the same reason.
+
+### The honest limit of the temporal rule on an optional slot
+
+`temporalEvidence` asks whether the user said *anything* temporal. On `set_alarm.date`
+and `create_event.end` that is **weak to the point of vacuity in the common case**,
+because those tools have a required temporal argument that has already satisfied it:
+an invented `end` on an event with a real `start` is admitted. What the rule catches
+is an optional temporal argument on a request with no temporal words at all — which
+would have failed on the required argument first anyway.
+
+Closing it needs an evidence kind that asks for a **range** ("from … to …", "until",
+"for an hour") rather than for any temporal expression. That is a new rule, not a
+tightening of this one, and it is in `docs/BUGS.md` rather than guessed at. The
+limit is asserted by a test so it cannot be mistaken for coverage.
+
+### `get_calendar_events.date`, specifically
+
+The contract, agreed across the registry, the dispatcher, the screen and the scorer:
+
+- `date` is **optional**, and **omission is how this schema says "today"**.
+- An **absent** date is resolved from the **device clock in the dispatcher**
+  (`normalizeToolParams`), at the moment the call runs.
+- A router that *has* the reference instant **still omits it** for today. Two
+  reasons, either sufficient: the reference instant is context rather than evidence,
+  and a date resolved upstream can go stale between the proposal and the dispatch
+  while the device clock cannot.
+- A router **must** supply it when the user named a day ("what have I got on
+  Friday?"), where the words are the evidence.
+- A date the model *did* supply is never quietly replaced by today — right or wrong,
+  it surfaces.
+
+---
 
 **Tool schema v1 is no longer reachable from the screen.**
 `lib/router-spike/grounding.ts` survives as the spike's historical surface. A v1
