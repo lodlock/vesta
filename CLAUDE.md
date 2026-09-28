@@ -776,3 +776,6 @@ auto-unload (ADR-015, amending ADR-004); deterministic scheduling before the mod
 port, both parked under the Android-first re-scope (ADR-010). Note that ADR-021's title still
 says the NPU backend is "not yet implemented"; ADR-022 and `docs/NPU-BACKEND.md` supersede it,
 and the lane is implemented and verified on device.
+
+## Handoff work for shared development across agents and shortening context usage within claude code
+@AGENTS.md
