@@ -27,10 +27,10 @@
     "_comment": "What ran, on what, with which prompt. A corpus fingerprint is NOT enough: one Needle artifact, one prompt and one corpus produced five differing outputs across a Windows host and a Linux host, and a report carrying only the corpus would have shown that as a difference between the two things being compared. Every field is either known for certain or null — nothing here is inferred.",
 
     "harness": {
-      "_comment": "scorerVersion is stamped by the code that did the scoring, never by the caller. Two runs scored under different rules are not comparable and their numbers look identical either way, so this is the only field that can say so. 4 is the version in which the grounding screen also screens OPTIONAL arguments: an invented one that changes what happens refuses the call (scored wrong-parameters, like a temporal refusal), and an invented cosmetic one is stripped and counted in strippedParameters.",
+      "_comment": "scorerVersion is stamped by the code that did the scoring, never by the caller. Two runs scored under different rules are not comparable and their numbers look identical either way, so this is the only field that can say so. 4 is the version in which the grounding screen also screens OPTIONAL arguments: an invented one that changes what happens refuses the call (scored wrong-parameters, like a temporal refusal), and an invented cosmetic one is stripped and counted in strippedParameters. 5 fixes a misclassification in 4 rather than changing a rule: a call refused over its temporal or its optional argument is only wrong-parameters when the tool it named was the expected one, and is wrong-tool otherwise.",
       "name": "vesta-router-eval",
       "version": "0.2.0",
-      "scorerVersion": 4
+      "scorerVersion": 5
     },
 
     "runtime": {

@@ -1,0 +1,23 @@
+{
+  "_comment": "THE CANONICAL ROUTER TOOL SURFACE. Generated from Vesta's production tool registry (apps/mobile/lib/tools/tool-registry.ts, MVP_TOOLS) by lib/router-lifecycle/device-loader.ts's toolSchemaV2Json(lang) — the SAME function the device hands to initRouter(). It is not a description of that surface, it is those bytes. Nothing here is hand-edited: change the registry and regenerate (npm test -- tool-surface-freeze prints the new digests and UPDATE_TOOL_SURFACE=1 rewrites the files).",
+  "toolSchemaVersion": 2,
+  "generatedFrom": "apps/mobile/lib/tools/tool-registry.ts (MVP_TOOLS)",
+  "generatedBy": "apps/mobile/lib/router-lifecycle/device-loader.ts toolSchemaV2Json(lang)",
+  "frozenBy": "apps/mobile/lib/router-lifecycle/__tests__/tool-surface-freeze.test.ts",
+  "surfaceDigestRule": "sha256 over the file's exact UTF-8 bytes, with no re-serialization. This is the value a run reports as provenance.inference.toolSurfaceSha256 for the language it declared the surface in.",
+  "generalChatIsIncluded": "general_chat is in the surface because a router has to be able to classify a turn as conversation and that is the name Vesta's own prompt already uses. It is NOT a dispatchable action: lib/router/grounding.ts refuses it as `not-an-action` and the eval scorer counts it as a classification, never as a proposed action. A consumer that prefers a separate `chat` OUTCOME still declares the tool, so the two repositories' surfaces stay byte-identical.",
+  "files": [
+    {
+      "path": "tool-surface-v2.en.json",
+      "language": "en",
+      "bytes": 3713,
+      "sha256": "cf704be0b57fb1a2c6ca36ec709ec8e4eb98908de9ca993b616d2747fb25c748"
+    },
+    {
+      "path": "tool-surface-v2.it.json",
+      "language": "it",
+      "bytes": 3822,
+      "sha256": "b5012997726fc770442b6bfa640f795f0bf86e1a91a1448158a1947fdb7c86b3"
+    }
+  ]
+}

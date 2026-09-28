@@ -17,6 +17,7 @@ the two documents that cross the boundary between the repositories.
 | `examples/update-index.json` | a worked update index |
 | `examples/eval-corpus.manifest.json` | a worked **corpus freeze record** — the file that makes a corpus shared |
 | `examples/eval-run.example.json` | a worked **evaluation run**, as `lib/router-eval` emits it |
+| `tool-surface/` | the **canonical router tool surface**, generated from this app's tool registry. Not an example — these are the bytes both repositories consume |
 
 `apps/mobile/lib/router-model/` validates the first two and
 `apps/mobile/lib/router-eval/` the last two;
@@ -56,7 +57,7 @@ and an update index — and Vesta validates both rather than trusting either.
 | Version | |
 |---|---|
 | **v1** | the Needle spike's four toy tools. **Frozen**, historical, never trained on. `vesta-router/tools/tool-schema-v1.json` |
-| **v2** | derived from `apps/mobile/lib/tools/tool-registry.ts`. The training target. `vesta-router/tools/tool-schema-v2.json` |
+| **v2** | derived from `apps/mobile/lib/tools/tool-registry.ts`. The training target. `tool-surface/tool-surface-v2.{en,it}.json`, **generated here** |
 
 The difference is not cosmetic, and one example makes the case for deriving the
 schema from this app rather than inventing one. The spike's headline failure was
@@ -64,6 +65,31 @@ schema from this app rather than inventing one. The spike's headline failure was
 error. Production `set_timer` takes **`minutes`**, so against v2 that answer is
 *correct*, and a whole benchmark result changed meaning when the argument name
 did.
+
+### v2 is generated, and that is the one thing in this directory that is not an example
+
+`vesta-router` used to keep its own `tools/tool-schema-v2.json`, hand-written and
+hand-synchronized against the registry. That cannot hold, because **tool descriptions
+are model input** — `tool_definitions()` puts them straight into the definitions an
+engine tokenizes into its static prefix — so two spellings of one surface are two
+different routers and their baselines are not comparable. They had already drifted:
+different wording on every tool, `general_chat` present here and absent there,
+`format` carried here and dropped there, and `get_time.kind` reduced to
+`Defaults to "time".`, losing the four values `lib/router/grounding.ts` enforces.
+
+So the surface is **generated** by `toolSchemaV2Json(lang)` — the same function the
+device hands to `initRouter` — and committed as bytes under `tool-surface/`, with a
+manifest carrying the digest a run reports as `toolSurfaceSha256`.
+`lib/router-lifecycle/__tests__/tool-surface-freeze.test.ts` regenerates and compares,
+so a registry edit fails there with the new digest printed rather than quietly
+changing what a router is shown. A consumer reads the file **byte for byte**; one that
+re-serializes it has changed the model's input and must not report the same digest.
+
+Re-freeze after an intended registry change:
+
+```
+UPDATE_TOOL_SURFACE=1 npx jest tool-surface-freeze
+```
 
 `compatibility.toolSchemaVersion` in a manifest names the surface a model was
 trained on, and `RouterHost.toolSchemaVersions` in

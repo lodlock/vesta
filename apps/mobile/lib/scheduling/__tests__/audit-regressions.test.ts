@@ -104,6 +104,99 @@ describe("half and quarter of a unit that is not an hour", () => {
   });
 });
 
+describe("a whole number plus a fraction is both of them", () => {
+  // WAS: 30 seconds for "two and a half minutes". The fraction idiom was the
+  // only thing in the phrase the scanner could read: "two" was followed by
+  // "and" rather than a unit so it was dropped, and "half minutes" was then
+  // read on its own. Every combination below was wrong in the same direction —
+  // SHORTER than asked, with no question asked.
+  it('reads "two and a half minutes" as a hundred and fifty seconds', () => {
+    expect(timer("Set a timer for two and a half minutes")).toBe(150);
+  });
+
+  it('reads "two and a half hours" as two and a half hours, not fifteen minutes', () => {
+    expect(timer("Set a timer for two and a half hours")).toBe(9000);
+  });
+
+  it("reads the same shape with a digit", () => {
+    expect(timer("Set a timer for 2 and a half minutes")).toBe(150);
+  });
+
+  it('reads "two and a quarter hours"', () => {
+    expect(timer("Set a timer for two and a quarter hours")).toBe(8100);
+  });
+
+  it('reads "five and a half seconds"', () => {
+    // WAS: half a second — an eleven-fold undershoot.
+    expect(timer("Set a timer for five and a half seconds")).toBe(5.5);
+  });
+
+  it("reads the fraction spoken after the unit, for units that are not hours", () => {
+    // WAS: 60 seconds. The trailing "and a half" was hard-coded to hours.
+    expect(timer("Set a timer for a minute and a half")).toBe(90);
+    expect(timer("Set a timer for two minutes and a half")).toBe(150);
+  });
+
+  it('reads "an hour and a quarter"', () => {
+    // WAS: one hour; the trailing idiom only knew the word "half".
+    expect(timer("Set a timer for an hour and a quarter")).toBe(4500);
+  });
+
+  it("reads the Italian trailing forms below an hour", () => {
+    const it = (text: string) => {
+      const parse = parseSchedulingCommand(text, { now: NOW, lang: "it" });
+      return parse.status === "resolved" && parse.intent.kind === "timer"
+        ? parse.intent.durationSeconds
+        : "not-a-timer";
+    };
+    // WAS: 120 seconds — "e mezzo" was gated on hours here too.
+    expect(it("Metti un timer di due minuti e mezzo")).toBe(150);
+    expect(it("Metti un timer di un'ora e un quarto")).toBe(4500);
+    // Still an hour and a half, and still two separate quantities summed.
+    expect(it("Metti un timer di un'ora e mezza")).toBe(5400);
+    expect(it("Metti un timer di due ore e mezz'ora")).toBe(9000);
+  });
+
+  it("does not invent a duration when no unit follows the fraction", () => {
+    // "two and a half" names no unit, and reading the fraction alone is what
+    // produced the bug. The whole shape is abandoned, so the parser asks.
+    const parse = parseSchedulingCommand("Set a timer for two and a half", { now: NOW, lang: "en" });
+    expect(parse.status).toBe("ambiguous");
+  });
+
+  it("does not read an ordinary conjunction as a fraction", () => {
+    // "and a break" shares the first two tokens of the idiom and is not one; the
+    // remainder is the timer's label, exactly as before.
+    expect(timer("Set a timer for 3 minutes and a break")).toBe(3 * 60);
+  });
+
+  it("does not eat a fraction that names its own unit", () => {
+    // "and a half hour" is a SECOND quantity. Read as a fraction of the first it
+    // would be thirty seconds instead of thirty minutes.
+    expect(timer("Set a timer for 3 minutes and a half hour")).toBe(3 * 60 + 30 * 60);
+  });
+
+  it("counts a restated fractional duration once", () => {
+    expect(timer("Set a timer for two and a half minutes, yes, two and a half minutes")).toBe(150);
+  });
+
+  it("measures a bare follow-up number in the fraction's finer unit", () => {
+    // `unitSeconds` drops to the finer unit whenever a fraction was spoken, the
+    // same rule "half an hour, warn me at ten" already relied on. Ten HOURS of
+    // warning on a ninety-minute timer would be rejected, not merely wrong.
+    const parse = parseSchedulingCommand("Set a timer for an hour and a half, warn me at ten", {
+      now: NOW,
+      lang: "en",
+    });
+    expect(parse.status).toBe("resolved");
+    if (parse.status !== "resolved" || parse.intent.kind !== "timerWithWarning") {
+      throw new Error("expected a timer with a warning");
+    }
+    expect(parse.intent.durationSeconds).toBe(90 * 60);
+    expect(parse.intent.warningSeconds).toBe(10 * 60);
+  });
+});
+
 describe("the minutes-to-the-hour idiom", () => {
   // WAS: 10:00 under the wake-up rule, or 22:00 under next-occurrence — the
   // generic reading took "ten" for the hour and "to seven" for nothing at all.
@@ -211,6 +304,56 @@ describe("the grounding screen agrees with what the parser can read", () => {
   it("still sees nothing temporal in a sentence that has nothing", () => {
     expect(hasTemporalEvidence("Sort me out.", "en")).toBe(false);
     expect(hasTemporalEvidence("Monday is a terrible name for a cat.", "en")).toBe(true);
+  });
+});
+
+describe("an anchored hour is temporal evidence, spelled or in digits", () => {
+  // BUG #29, and the half of it the bug report missed. The screen's only
+  // anchored-hour rule was `(?:before|after|at|by|until|till)\s+\d`: no
+  // spelled-out numerals at all, and not the two anchors `scanClock` actually
+  // uses most — `for` and `around`. So the commonest alarm sentence in English
+  // resolved in the parser and was refused by the screen, in BOTH spellings.
+  const resolves = (text: string, lang: "en" | "it" = "en") => {
+    const parse = parseSchedulingCommand(text, { now: NOW, lang });
+    return parse.status === "resolved";
+  };
+
+  it.each([
+    "Wake me at seven",
+    "Set an alarm for seven",
+    "Set an alarm for seven thirty",
+    "Set an alarm for eleven forty five",
+    "Remind me at six to feed the cat",
+    // The digit forms, which were refused for want of the `for` anchor.
+    "Set an alarm for 7",
+    "Set an alarm for 7 30",
+  ])("sees the hour in %p, and the parser reads it too", (text) => {
+    expect(hasTemporalEvidence(text, "en")).toBe(true);
+    expect(resolves(text)).toBe(true);
+  });
+
+  it.each([
+    "Metti la sveglia alle sette",
+    "Svegliami alle otto e mezza",
+  ])("sees the Italian hour in %p", (text) => {
+    expect(hasTemporalEvidence(text, "it")).toBe(true);
+    expect(resolves(text, "it")).toBe(true);
+  });
+
+  it("needs the anchor — a bare number word is not a clock", () => {
+    expect(hasTemporalEvidence("I have seven cats", "en")).toBe(false);
+    expect(hasTemporalEvidence("Ho sette gatti", "it")).toBe(false);
+    expect(hasTemporalEvidence("Sort me out.", "en")).toBe(false);
+  });
+
+  it("is generous where the anchor is, and that is recorded rather than hidden", () => {
+    // `for <number>` also spells a headcount. These read as temporal now, which
+    // is the accepted cost of the anchor: the predicate decides whether the user
+    // said anything temporal, not what they meant, and `scanClock` reads the
+    // same words the same way. A value admitted on this evidence still has to
+    // survive `lib/router/temporal.ts` re-deriving it from the same sentence.
+    expect(hasTemporalEvidence("Book a table for two", "en")).toBe(true);
+    expect(hasTemporalEvidence("It only matters at one point", "en")).toBe(true);
   });
 });
 

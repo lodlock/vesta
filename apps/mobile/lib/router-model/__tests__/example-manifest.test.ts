@@ -95,9 +95,14 @@ describe("the corpora are not in this repository", () => {
   // The repository split, asserted rather than trusted. Training and eval data
   // coming back into Vesta would mean the app repo had quietly grown a training
   // pipeline, and the pointer README would stop being true.
-  it("keeps docs/router-model to the contract's worked examples and a pointer", () => {
+  it("keeps docs/router-model to the contract's worked examples, a pointer, and Vesta's own exports", () => {
+    // `tool-surface/` is the third allowed entry and is not data coming back:
+    // it is `lib/tools/tool-registry.ts` serialized by this build, frozen by
+    // `lib/router-lifecycle/__tests__/tool-surface-freeze.test.ts`. It lives
+    // here because `vesta-router` consumes it INSTEAD of hand-maintaining a
+    // second copy of the tool descriptions, which are model input.
     const entries = fs.readdirSync(path.join(DOCS, "router-model"));
-    expect(entries.sort()).toEqual(["README.md", "examples"]);
+    expect(entries.sort()).toEqual(["README.md", "examples", "tool-surface"]);
   });
 
   it("holds no JSONL corpus anywhere in docs/", () => {

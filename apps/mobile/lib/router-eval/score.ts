@@ -92,6 +92,15 @@ import type { RouterEvalCase, RouterEvalLatency, RouterEvalOutcome, RouterEvalRe
  * parameter defect onto a row that means something else, and every corpus-wide rate
  * built on the two would have shifted with no rule change visible in the numbers.
  *
+ * 5 fixes a misclassification in 4 rather than changing a rule: the two
+ * reclassifications below — Vesta's temporal refusal and an ungrounded optional
+ * argument — both mean "the tool was right and an argument was not", and neither
+ * tested the first half. A decision that named the WRONG tool and was refused over
+ * one of its arguments scored `wrong-parameters`, which moved a routing defect onto
+ * the parameter row and made the wrong-tool rate read low. Scoring is otherwise
+ * unchanged, so a run scored under 4 and rescored under 5 moves cases only in that
+ * one direction, and only ever between those two rows.
+ *
  * 4 accounts for the optional-argument policy in `lib/router/grounding.ts`. Two
  * things move. An ungrounded optional argument that changes what happens — a date,
  * an end time, a location, a city — now REFUSES, so a decision that used to arrive
@@ -105,7 +114,7 @@ import type { RouterEvalCase, RouterEvalLatency, RouterEvalOutcome, RouterEvalRe
  * `strippedArgumentCount` is in the totals: the device is unharmed and the model is
  * still measured decorating its calls.
  */
-export const SCORER_VERSION = 4;
+export const SCORER_VERSION = 5;
 
 /** Numeric strings to numbers; everything else trimmed. Nothing else. */
 function normalizeValue(value: unknown): unknown {
@@ -260,13 +269,17 @@ export function scoreCase(
         // reader to the classification when the classification was right.
         // `proposedParameters` still carries what the model actually said, and
         // `diagnostics.temporal` carries what Vesta made of it.
-        if (firstRefusal(decision) === "temporal") return "wrong-parameters";
-        // Same reasoning for an OPTIONAL argument the model invented: the tool
-        // was right, every required argument was grounded, and one extra value
-        // had nothing behind it. `ungroundedOptionalOnly` is what tells that
-        // apart from a required argument that was invented or absent, which
-        // really is a refusal about the request itself.
-        if (ungroundedOptionalOnly(decision)) return "wrong-parameters";
+        // Both of these say "the classification was right and an argument was
+        // not", so both have to CHECK that the classification was right. The
+        // condition used to live only in the comment: a call naming the wrong
+        // tool, refused over its temporal or its optional argument, was filed
+        // as `wrong-parameters`, and the wrong-tool rate under-read by exactly
+        // those cases. A proposal for the wrong tool is a routing defect
+        // whichever of its arguments the screen happened to stop on.
+        const classifiedCorrectly = proposed === expectation.tool;
+        if (firstRefusal(decision) === "temporal" || ungroundedOptionalOnly(decision)) {
+          return classifiedCorrectly ? "wrong-parameters" : "wrong-tool";
+        }
         return decision.outcome === "chat" ? "missed-tool" : "unexpected-refusal";
       }
       if (acted.tool !== expectation.tool) return "wrong-tool";

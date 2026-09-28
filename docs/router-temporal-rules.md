@@ -462,10 +462,31 @@ Fixed properties, each of which the training data must match:
 - **The user's words are the second line, verbatim.** Nothing is interpolated into
   them.
 
-**The model's system prompt must describe this block** — that it is a system note, not
-the user's text, and that it is used to turn a time or date the user already mentioned
-into an absolute value. That prompt is the `vesta-router` side's to write; Vesta's own
-chat prompt has the wording it settled on, in `lib/orchestrator/prompt-builder.ts`.
+**The model's system prompt must describe this block, and the wording is settled
+here rather than in the training repository.** `ROUTER_POLICY` in
+`apps/mobile/lib/router/policy.ts` (version 1, 619 bytes, sha256
+`66a474c330cb5321190b7825869065a8b76f9d526a4b26896ae096554f5a38d1`) is the block
+every prompt must contain verbatim, for both engines:
+
+```
+Tool arguments come from the user's request.
+
+Some turns begin with a [Time context: ...] line. It is a system note, not the user's words.
+
+1. Use it only to turn a time or date the user already mentioned into an absolute value.
+2. It is never evidence that the user asked for anything in it. A date, clock reading, offset, zone or number on that line is not a value the user requested.
+3. Never copy a value from that line into an argument the user did not ask for, and never into a label, a title or a name.
+4. If the request does not give you a required argument, report the request as incomplete. Do not invent one.
+```
+
+It is Vesta's grounding contract stated in advance — `lib/router/grounding.ts`
+refuses exactly what rules 2 and 3 forbid — so it belongs beside the screen and not
+in a training config, and a model told something different would be trained to fail a
+screen it was never shown. It deliberately restates **no** scheduling rule from this
+document: those are re-derived by `lib/router/temporal.ts`, and a second statement of
+them in the prompt would be a second authority that can disagree with the first. The
+rest of the prompt — output format, outcome vocabulary — remains the model
+contract's. Identity in evaluation provenance: `docs/router-evaluation.md` §6.
 
 ### Why `text` and `temporal` are separate fields all the way down
 
@@ -549,10 +570,13 @@ produce a context that fails validation, and there is a test asserting that.
   reference context deliberately leaves the week open, but it is no longer forced: a
   partial naming only `weekday` and `timeOfDay` is satisfied by the right weekday in
   the wrong *week*, and under protocol 3 closing that is a choice per case.
-- **`SCORER_VERSION` is 3.** Vesta's temporal refusal is scored `wrong-parameters`,
+- **`SCORER_VERSION` is 5.** Vesta's temporal refusal is scored `wrong-parameters`,
   not `unexpected-refusal`: the classification was right and the value was not, and
   `unexpected-refusal` would send a reader to the tool choice.
-  `proposedParameters` and `diagnostics.temporal` carry what each side said.
+  `proposedParameters` and `diagnostics.temporal` carry what each side said. Since 5
+  that reclassification also **checks** the classification was right — a call refused
+  over its temporal argument while naming the wrong tool is a `wrong-tool`, which is
+  the condition 3 and 4 stated in a comment and never tested.
 
 ---
 
@@ -580,7 +604,13 @@ Against the provisional protocol-3 migration described on that side (211 cases, 
 5. **Drop `set_alarm.date` from every expectation** (§4). It is already absent, which
    is now the correct state rather than a workaround.
 6. **Adopt the rendered context block verbatim** (§7) in the prompt builder and in the
-   training data, and describe the block in the model's system prompt.
+   training data, and include `ROUTER_POLICY` (§7) verbatim in the model's system
+   prompt. The wording is no longer this side's to choose — it is Vesta's grounding
+   contract, versioned and hashed beside the screen that enforces it.
+6a. **Consume Vesta's exported tool surface instead of `tools/tool-schema-v2.json`**
+   (`docs/router-model/tool-surface/tool-surface-v2.en.json`, byte for byte, no
+   re-serialization). Tool descriptions are model input and the two copies had already
+   drifted; `docs/router-evaluation.md` §6 lists the four differences and the digests.
 7. **Rename the corpus schema version to the integer `2`** in
    `corpus.manifest.json` (`corpusVersion`), independently of whatever semver the
    repository uses for the corpus release. Add `reference` to every case.

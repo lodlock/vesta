@@ -1,6 +1,6 @@
 # Vesta — Bug / Investigation Backlog
 
-_Last updated: 2026-09-22_
+_Last updated: 2026-09-28_
 
 Status key: **Confirmed** = reproduced on device; **Likely** = evidence points strongly to it but root cause is not yet proven; **Needs audit** = observed behavior needs code/log inspection; **Parked** = intentionally deferred.
 
@@ -375,7 +375,7 @@ not what the user said — and all four are fixed. They are recorded because the
 regression corpus in `vesta-router` may encode the old behaviour as expected, and
 because three of them share one cause worth not repeating.
 
-### 28. Four misparses found by the protocol-3 audit
+### 28. Misparses found by the protocol-3 audit
 **Status:** Fixed (2026-09-28). Regression tests in
 `lib/scheduling/__tests__/audit-regressions.test.ts`
 
@@ -386,8 +386,31 @@ because three of them share one cause worth not repeating.
 | "ten to seven" | **10:00 / 22:00** | 06:50 | only `half`/`quarter` + `past`/`to` was a clock idiom; a plain minute count fell through to the generic reading, which took "ten" for the hour |
 | "6 minutes, yes, 6 minutes" | **12 minutes** | 6 minutes | every quantity in the utterance was summed, so a speaker confirming their own number doubled it |
 
-The first three share a cause: **a grammar rule written for one shape and not
-generalized.** The decimal rule is now "a point survives only in front of a duration
+A second audit pass found the same cause again, in the shape the first pass had
+already fixed twice — a whole number combined with a fraction, where the fraction
+idiom consumed the phrase and the number fell out of the sentence:
+
+| Utterance | Was | Now |
+|---|---|---|
+| "two and a half minutes" | **30 s** | 150 s |
+| "two and a half hours" | **1800 s** | 9000 s |
+| "two and a quarter hours" | **900 s** | 8100 s |
+| "five and a half seconds" | **0.5 s** | 5.5 s |
+| "a minute and a half" | **60 s** | 90 s |
+| "an hour and a quarter" | **3600 s** | 4500 s |
+| "due minuti e mezzo" (it) | **120 s** | 150 s |
+
+Two shapes, one missing generalization each. `<number> and a half <unit>` was read
+by nothing: the number was followed by `and` rather than a unit so it was dropped,
+and `half minutes` was then read on its own — every one of these was **shorter than
+asked, silently**. `<number> <unit> and a half` existed but was hard-coded to
+`unit === 3600`, and knew only the word `half`. Both are now one rule over a divisor
+and any unit, in both languages; a trailing fraction that names its own unit
+("three minutes and a half **hour**") is still two quantities summed, which is what
+keeps 33 minutes from becoming three and a half.
+
+The first three of the original four share a cause: **a grammar rule written for one
+shape and not generalized.** The decimal rule is now "a point survives only in front of a duration
 unit", which keeps `3.30pm` a clock reading; the fraction rule takes a divisor and
 any unit; the clock idiom takes any minute count but, unlike `half past`, requires
 the anchoring preposition the generic reading already uses, so `from ten to seven`
@@ -400,23 +423,31 @@ calls untemporal is a routed call refused for want of evidence plainly in the
 sentence, and the two are supposed to agree by construction.
 
 ### 29. A spelled-out hour is not temporal evidence
-**Status:** Open, by inspection (2026-09-28)
+**Status:** Fixed (2026-09-28). Regression tests in
+`lib/scheduling/__tests__/audit-regressions.test.ts`
 
-`hasTemporalEvidence("Wake me up at seven.")` is **false**. The clock patterns all
-require digits; the number-word patterns all require a unit after the number. So a
-routed or model-produced `time: "07:00"` for that sentence is refused as ungrounded
-and the turn escalates.
+`hasTemporalEvidence("Wake me at seven")` was **false**, and so was
+`hasTemporalEvidence("Set an alarm for 7")` — which the original report missed and
+which shows the gap was never only about spelling. Two things were wrong with the one
+anchored-hour pattern, `(?:before|after|at|by|until|till)\s+\d`: it accepted no
+spelled-out numeral at all, and its anchor list did not include `for` or `around`,
+two of `scanClock`'s own four. Either way the parser resolved the sentence and the
+screen refused the value the parser itself would have produced.
 
-Fail-closed, and bounded: the deterministic layer resolves that utterance before
-either path sees it, so in practice the sentence is answered correctly by something
-else. It is recorded because the predicate's own docstring says it is deliberately
-generous — "anything arguably temporal counts" — and a spelled-out hour after an
-anchoring preposition plainly qualifies.
+The rule now mirrors `scanClock`'s anchors in both languages and accepts a digit or a
+word after them — `at|by|around|for|before|after|until|till` in English,
+`alle|all|le|ore|verso|dalle|entro|…` in Italian. It stays **anchored and never
+bare**: "I have seven cats" and "Ho sette gatti" are untemporal.
 
-**Desired:** a `\b(?:at|by|around|for)\s+(?:one|two|…|twelve)\b` pattern, checked
-against the false-positive cases ("for one of those", "at one point") before it goes
-in. Not done here because the audit did not measure it and a generous screen is the
-one that admits a fabricated value.
+The false-positive phrases the original entry asked to be checked were checked, and
+they are now **true**: "Book a table for two" and "It only matters at one point" read
+as temporal. Both are pinned by a test rather than left to chance. That is accepted as
+the anchor's own generosity — `scanClock` reads the same words the same way, the
+predicate decides whether the user said *anything* temporal rather than what they
+meant, and a routed value admitted on this evidence still has to survive
+`lib/router/temporal.ts` re-deriving it. On the **chat-model** path there is no such
+second layer, which is the residual cost of the change and is recorded here rather
+than left implicit.
 
 ## Routed tool calls (router protocol 3)
 
@@ -441,6 +472,59 @@ that tool is `["start"]` — so nothing else is in front of it either.
 "till", "for an hour") rather than for any temporal expression, and a temporal
 re-derivation for `end` alongside `start`. That is a new rule rather than a
 tightening of this one, so it is not guessed at here.
+
+### 31. A possessive or an elided article was not a word the grounding screen could see
+**Status:** Fixed (2026-09-28). Regression tests, including six adversarial negative
+controls, in `lib/router/__tests__/grounding.test.ts`
+
+Found by the protocol-3 corpus audit, which reported 21 expectations the corpus calls
+correct and `lib/router/grounding.ts` refused. Two of the three classes were one
+tokenizer fact: `significantTokens` keeps an apostrophe inside a token, so
+
+| Request | Argument | Was |
+|---|---|---|
+| "Drive me to Marco's place" | `destination: "Marco"` | **refused** — `marco's` and `marco` were unrelated tokens |
+| "Call Marco's mobile" | `contact: "Marco"` | **refused** |
+| "Take me to the doctor's" | `destination: "doctor"` | **refused** |
+| "Portami all'aeroporto" | `destination: "aeroporto"` | **refused** — `all'aeroporto` was one token |
+| "Chiama l'ufficio" | `contact: "ufficio"` | **refused** |
+
+The class bites hardest on a single-word argument — `destination`, `contact` — because
+overlap needs only one significant token, so a longer value usually matched on some
+other word. A token carrying a clitic now contributes its base form **alongside** the
+original: an English trailing `'s`/`'`, and an Italian elision across a **closed list**
+of articles and prepositions (`l'`, `un'`, `all'`, `dell'`, `nell'`, `dall'`, `sull'`,
+`d'`, `c'`, …). Never "split on any apostrophe", which would invent `clock` out of
+`o'clock`; and the Italian **prefix is never emitted**, so `destination: "all"` still
+grounds nothing.
+
+The third class the audit reported — spelled-out hours — is #29 above, a different fix
+in a different file.
+
+## Router evaluation harness
+
+### 32. The eval scorer filed a wrong tool as a wrong parameter
+**Status:** Fixed (2026-09-28). `SCORER_VERSION` 4 → 5. Regression tests in
+`lib/router-eval/__tests__/scoring.test.ts`
+
+`lib/router-eval/score.ts` reclassifies two refusals as `wrong-parameters` rather than
+`unexpected-refusal`: Vesta's temporal screen refusing a value, and the grounding
+screen refusing an invented OPTIONAL argument. Both mean *the classification was right
+and an argument was not*, and both comments said so — "the tool was right, every
+required argument was grounded" — while neither implementation tested the first half.
+
+So a call that named the **wrong tool** and happened to be stopped on one of its
+arguments was counted as a parameter defect, and the corpus-wide wrong-tool rate read
+low by exactly those cases. Both branches now compare the proposed tool with the
+expected one and return `wrong-tool` when they differ.
+
+A refusal over a **required** argument is untouched and stays `unexpected-refusal`
+whichever tool was named: no complete call was ever proposed there, so the refusal is
+about the request rather than about one argument of it.
+
+Rescoring, not re-running, is enough: the change moves cases only between
+`wrong-tool` and `wrong-parameters`, so a stored `cases.jsonl` is sufficient to
+recompute a run under 5.
 
 ## Existing parked issues
 

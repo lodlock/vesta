@@ -180,24 +180,85 @@ const STOPWORDS: Record<Language, string[]> = {
 const ALL_STOPWORDS = new Set([...STOPWORDS.en, ...STOPWORDS.it]);
 
 /**
+ * Italian words that elide onto the next one across an apostrophe.
+ *
+ * A closed list rather than "split on any apostrophe", because the part AFTER
+ * the apostrophe is only a content word when the part before it is one of
+ * these. Splitting "o'clock" or "d'Annunzio" the same way would invent tokens
+ * the user did not say, which is the one thing this file must not do.
+ *
+ * The prefix itself is never emitted — every word here is a stopword or an
+ * article fragment, and emitting it would let the value "all" ground itself
+ * against "all'aeroporto".
+ */
+const ELIDING_PREFIXES = new Set([
+  "l", "un", "all", "dell", "nell", "dall", "sull", "coll", "quell", "bell",
+  "sant", "d", "c", "gl", "anch", "dov", "com",
+]);
+
+/**
+ * The base form of a token that carries a clitic, or null when it carries none.
+ *
+ * Two shapes, one cause. English writes a possessive as a suffix — "Marco's" —
+ * and Italian writes an article as a prefix — "all'aeroporto" — and the
+ * tokenizer used to keep both as single tokens. So "Drive me to Marco's place"
+ * answered `destination: "Marco"` was REFUSED as ungrounded, and so was
+ * "Portami all'aeroporto" answered `destination: "aeroporto"`: the request
+ * plainly contains the word, and the comparison could not see it.
+ *
+ * The base form is emitted ALONGSIDE the original, never instead of it, so a
+ * value that quotes the elided form verbatim still matches.
+ */
+function cliticStem(token: string): string | null {
+  const apostrophe = token.indexOf("'");
+  if (apostrophe === -1) return null;
+
+  // Italian elision: the article is in front. "all'aeroporto" → "aeroporto".
+  const prefix = token.slice(0, apostrophe);
+  const rest = token.slice(apostrophe + 1);
+  if (rest.length > 0 && ELIDING_PREFIXES.has(prefix)) return rest;
+
+  // English possessive: the clitic is behind. "Marco's" → "marco", and the
+  // plural "the doctors'" → "doctors". Only a trailing one, so "don't" and
+  // "o'clock" are left alone.
+  if (/'s$/.test(token)) return token.slice(0, -2);
+  if (/'$/.test(token)) return token.slice(0, -1);
+  return null;
+}
+
+/**
  * Content words, lowercased.
  *
  * Splits on anything that is not a letter, a digit or an apostrophe, keeps
  * accented Latin letters (an Italian request is not a series of one-letter
  * tokens), and drops stopwords and single characters. Digits survive at any
  * length, because "7" is content in "flat 7".
+ *
+ * A token carrying a clitic contributes its base form too — see `cliticStem`.
+ * Applied to BOTH sides of the comparison, so the match works whichever form
+ * the model chose, and the added token is always a substring of a word the user
+ * actually said.
  */
 function significantTokens(text: string, _lang: Language): string[] {
-  return text
-    .toLowerCase()
-    .split(/[^0-9a-zÀ-ɏ']+/)
-    .map((token) => token.replace(/^'+|'+$/g, ""))
-    .filter((token) => {
-      if (token.length === 0) return false;
-      if (/^\d+$/.test(token)) return true;
-      if (token.length < 2) return false;
-      return !ALL_STOPWORDS.has(token);
-    });
+  const out: string[] = [];
+  const keep = (token: string): void => {
+    if (token.length === 0) return;
+    if (/^\d+$/.test(token)) {
+      out.push(token);
+      return;
+    }
+    if (token.length < 2) return;
+    if (ALL_STOPWORDS.has(token)) return;
+    out.push(token);
+  };
+
+  for (const raw of text.toLowerCase().split(/[^0-9a-zÀ-ɏ']+/)) {
+    const token = raw.replace(/^'+|'+$/g, "");
+    keep(token);
+    const stem = cliticStem(token);
+    if (stem !== null) keep(stem);
+  }
+  return out;
 }
 
 // ── the table ───────────────────────────────────────────────────────────────

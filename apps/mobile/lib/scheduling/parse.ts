@@ -452,6 +452,77 @@ function readFraction(
   return { seconds, start: i, end: unitAt + 1, value: seconds / finer, unitSeconds: finer };
 }
 
+/**
+ * A half or a quarter spoken AFTER the unit: "an hour and a half", "two minutes
+ * and a quarter", "un'ora e mezza", "due minuti e mezzo".
+ *
+ * This used to be an inline special case gated on `unit === 3600`, so every
+ * shorter unit lost its fraction in silence — "a minute and a half" was sixty
+ * seconds and "due minuti e mezzo" was a hundred and twenty. The unit is a
+ * parameter now because nothing in the idiom was ever about hours.
+ */
+function readTrailingFraction(
+  tokens: string[],
+  at: number,
+  lang: Language,
+  unit: number,
+): { seconds: number; end: number } | null {
+  let fractionAt: number;
+  let divisor: 2 | 4;
+  let end: number;
+
+  if (lang === "en") {
+    if (tokens[at] !== "and" || tokens[at + 1] !== "a") return null;
+    if (tokens[at + 2] === "half") divisor = 2;
+    else if (tokens[at + 2] === "quarter") divisor = 4;
+    else return null;
+    fractionAt = at + 2;
+    end = at + 3;
+  } else if (tokens[at] !== "e") {
+    return null;
+  } else if (/^mezz[ao]$/.test(tokens[at + 1] ?? "")) {
+    divisor = 2;
+    fractionAt = at + 1;
+    end = at + 2;
+  } else if (tokens[at + 1] === "un" && tokens[at + 2] === "quarto") {
+    divisor = 4;
+    fractionAt = at + 2;
+    end = at + 3;
+  } else {
+    return null;
+  }
+
+  // "three minutes and a half HOUR" is two quantities, not a fraction of the
+  // first — the fraction names a unit of its own. `readFraction` succeeding on
+  // the tail is exactly that case, and `scanDuration` is what sums the pair;
+  // reading it here instead turned 33 minutes into three and a half.
+  if (readFraction(tokens, fractionAt, lang, divisor) !== null) return null;
+  return { seconds: unit / divisor, end };
+}
+
+/**
+ * A half or a quarter spoken BETWEEN the number and its unit: "two and a half
+ * minutes", "two and a quarter hours".
+ *
+ * English only — "due e mezzo minuti" is not Italian, and accepting it would
+ * only widen what can be misread. Returns where the unit must be; the caller
+ * reads it and abandons the whole shape if there is no unit there, because the
+ * failure this replaces was reading PART of the phrase: the leading number fell
+ * out (no unit followed it) and "half minutes" was read on its own, so "two and
+ * a half minutes" armed a thirty-second timer.
+ */
+function readInfixFraction(
+  tokens: string[],
+  at: number,
+  lang: Language,
+): { divisor: 2 | 4; unitAt: number } | null {
+  if (lang !== "en") return null;
+  if (tokens[at] !== "and" || tokens[at + 1] !== "a") return null;
+  const divisor = tokens[at + 2] === "half" ? 2 : tokens[at + 2] === "quarter" ? 4 : null;
+  if (divisor === null) return null;
+  return { divisor, unitAt: at + 3 };
+}
+
 // The scanner both of the above are built on: unmerged, in token order.
 function scanDurationRaw(
   tokens: string[],
@@ -478,7 +549,11 @@ function scanDurationRaw(
 
     const num = readNumber(tokens, i, lang);
     if (!num) continue;
-    const unit = units[tokens[num.next] ?? ""];
+    // "two and a half minutes" — the unit is three tokens further on than a
+    // plain "<number> <unit>" puts it.
+    const infix = readInfixFraction(tokens, num.next, lang);
+    const unitAt = infix ? infix.unitAt : num.next;
+    const unit = units[tokens[unitAt] ?? ""];
     if (unit === undefined) continue;
     // "a second timer" is ANOTHER timer, not a one-second one. An article
     // reading as the number one, directly before a unit, directly before the
@@ -487,22 +562,29 @@ function scanDurationRaw(
     // timer, which is worse than asking.
     if (
       ARTICLES[lang].includes(tokens[i]) &&
-      TIMER_NOUNS[lang].includes(tokens[num.next + 1] ?? "")
+      TIMER_NOUNS[lang].includes(tokens[unitAt + 1] ?? "")
     ) {
       continue;
     }
-    // "an hour and a half"
-    let end = num.next + 1;
-    let value = num.value * unit;
-    if (
-      unit === 3600 &&
-      ((lang === "en" && tokens[end] === "and" && tokens[end + 1] === "a" && tokens[end + 2] === "half") ||
-        (lang === "it" && tokens[end] === "e" && /^mezz[ao]$/.test(tokens[end + 1] ?? "")))
-    ) {
-      value += 1800;
-      end += lang === "en" ? 3 : 2;
+    let end = unitAt + 1;
+    let seconds = num.value * unit + (infix ? unit / infix.divisor : 0);
+    // "an hour and a half" — only where the fraction has not already been read
+    // on the other side of the unit, so "two and a half hours and a half" is
+    // not a shape this invents a meaning for.
+    if (!infix) {
+      const trailing = readTrailingFraction(tokens, end, lang, unit);
+      if (trailing) {
+        seconds += trailing.seconds;
+        end = trailing.end;
+      }
     }
-    hits.push({ seconds: value, start: i, end, value: num.value, unitSeconds: unit });
+    // A fractioned quantity is expressed in the next FINER unit, exactly as
+    // `readFraction` does and for the same reason: `unitSeconds` is what a bare
+    // follow-up number borrows, so "an hour and a half, warn me at ten" means
+    // ten minutes. Without a fraction the quantity is reported as spoken.
+    const fractioned = infix !== null || end > unitAt + 1;
+    const finer = fractioned ? (unit === 3600 ? 60 : 1) : unit;
+    hits.push({ seconds, start: i, end, value: seconds / finer, unitSeconds: finer });
     i = end - 1;
   }
 

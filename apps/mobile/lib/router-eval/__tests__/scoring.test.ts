@@ -277,6 +277,125 @@ describe("cases that expect an action", () => {
   });
 });
 
+describe("a refusal over an argument does not excuse the wrong tool", () => {
+  // SCORER_VERSION 5. Both reclassifications in the scorer mean "the tool was
+  // right and an argument was not", and neither checked the first half — the
+  // condition was stated in a comment and never tested. A mis-routed call that
+  // the screen happened to stop on one of its arguments was filed under
+  // `wrong-parameters`, so the wrong-tool rate read low by exactly those cases.
+
+  /** A call refused because ONE optional argument had nothing behind it. */
+  function refusedOverAnOptional(tool: string, parameters: Record<string, unknown>, optional: string) {
+    return decision({
+      outcome: "ask",
+      tool,
+      parameters,
+      verdicts: [
+        {
+          call: { tool, parameters },
+          admitted: false,
+          refusal: "ungrounded",
+          reason: `${optional}: nothing in the request says this`,
+          requiredArguments: [{ name: "time", state: "grounded", evidence: "half six" }],
+          optionalArguments: [{ name: optional, state: "ungrounded", evidence: null }],
+          strippedArguments: [],
+          admittedCall: null,
+        },
+      ],
+    });
+  }
+
+  /** A call refused because Vesta reads its temporal argument differently. */
+  function refusedTemporally(tool: string, parameters: Record<string, unknown>) {
+    return decision({
+      outcome: "ask",
+      tool,
+      parameters,
+      verdicts: [
+        {
+          call: { tool, parameters },
+          admitted: false,
+          refusal: "temporal",
+          reason: "Vesta resolves this request to 06:30",
+          requiredArguments: [],
+          optionalArguments: [],
+          strippedArguments: [],
+          admittedCall: null,
+        },
+      ],
+    });
+  }
+
+  it("keeps an optional-argument refusal on the right tool as a parameter defect", () => {
+    const outcome = scoreCase(
+      ALARM,
+      refusedOverAnOptional("set_alarm", { time: "06:30", date: "2026-09-18" }, "date"),
+      LATENCY,
+    );
+    expect(outcome.result).toBe("wrong-parameters");
+  });
+
+  it("calls an optional-argument refusal on the WRONG tool a wrong tool", () => {
+    // Every required argument grounded, one invented optional one, and the tool
+    // is not the one the case asked for. WAS: `wrong-parameters`.
+    const outcome = scoreCase(
+      ALARM,
+      refusedOverAnOptional("set_reminder", { datetime: "2026-09-16T06:30:00", text: "x", location: "Rome" }, "location"),
+      LATENCY,
+    );
+    expect(outcome.result).toBe("wrong-tool");
+    expect(outcome.proposedTool).toBe("set_reminder");
+    expect(outcome.actedTool).toBeNull();
+  });
+
+  it("calls a temporal refusal on the WRONG tool a wrong tool", () => {
+    // WAS: `wrong-parameters`, for the same reason.
+    const outcome = scoreCase(
+      ALARM,
+      refusedTemporally("set_reminder", { datetime: "2026-09-16T18:30:00", text: "x" }),
+      LATENCY,
+    );
+    expect(outcome.result).toBe("wrong-tool");
+    expect(outcome.groundingRefusal).toBe("temporal");
+  });
+
+  it("leaves a refusal over a REQUIRED argument where it was", () => {
+    // Nothing above touches this path: a required argument that was invented or
+    // absent is a refusal about the request, not an argument-level defect, and
+    // it stays `unexpected-refusal` whichever tool was named.
+    const outcome = scoreCase(
+      ALARM,
+      decision({
+        outcome: "ask",
+        tool: "set_reminder",
+        parameters: { datetime: "2026-09-16T06:30:00", text: "x" },
+        verdicts: [
+          {
+            call: { tool: "set_reminder", parameters: { datetime: "2026-09-16T06:30:00", text: "x" } },
+            admitted: false,
+            refusal: "ungrounded",
+            reason: "datetime: nothing in the request says this",
+            requiredArguments: [{ name: "datetime", state: "ungrounded", evidence: null }],
+            optionalArguments: [],
+            strippedArguments: [],
+            admittedCall: null,
+          },
+        ],
+      }),
+      LATENCY,
+    );
+    expect(outcome.result).toBe("unexpected-refusal");
+  });
+
+  it("is unmoved on the cases that expect no action", () => {
+    // A `refuse` case never reaches the reclassification: the requirement there
+    // is only that nothing executed, and it is met.
+    expect(scoreCase(BARE, refusedOverAnOptional("set_reminder", { datetime: "x", text: "y" }, "location"), LATENCY).result).toBe(
+      "correct",
+    );
+  });
+});
+
 describe("cases that expect no action", () => {
   it("scores chat as correct", () => {
     const outcome = scoreCase(CHAT, decision({ outcome: "chat" }), LATENCY);

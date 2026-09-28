@@ -118,7 +118,22 @@ const TEMPORAL_PATTERNS: Record<Language, RegExp[]> = {
     /\b(?:today|tonight|tomorrow|yesterday|now|noon|midday|midnight|morning|afternoon|evening|night|weekend|dawn|dusk|sunrise|sunset)\b/,
     /\b(?:next|last|this|every|each)\s+(?:minute|hour|day|night|week|weekend|month|year|morning|afternoon|evening|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/,
     /\bin\s+(?:a|an|one|two|three|four|five|six|seven|eight|nine|ten|half)\b/,
-    /\b(?:before|after|at|by|until|till)\s+\d/,
+    // An hour after an anchoring preposition, SPELLED OR IN DIGITS.
+    //
+    // The anchors are `scanClock`'s own — `at|by|around|for` — plus the three
+    // this rule already had, and the hour may be a word. Both halves of that
+    // were gaps, and BUG #29 named only the second: "Wake me at seven" was
+    // untemporal because the clock patterns all want digits, and "Set an alarm
+    // for 7" was untemporal because `for` was not an anchor here even though it
+    // is the commonest one in English. Either way the parser resolves the
+    // sentence and the screen refused the value, which is the disagreement the
+    // shared predicate exists to prevent.
+    //
+    // Anchored, and never bare: "I have seven cats" stays untemporal, and so
+    // does a lone digit. The generosity that remains is the anchor's — "a table
+    // for two" now reads as temporal, which costs a model its usual chance and
+    // is then met by `lib/router/temporal.ts` re-deriving the value.
+    /\b(?:before|after|at|by|until|till|around|for)\s+(?:\d|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b)/,
   ],
   it: [
     /\b\d{1,2}\s*[:.]\s*\d{2}\b/,
@@ -135,7 +150,10 @@ const TEMPORAL_PATTERNS: Record<Language, RegExp[]> = {
     /\b(?:oggi|stasera|stanotte|domani|dopodomani|ieri|adesso|ora|subito|mezzogiorno|mezzanotte|mattina|mattino|pomeriggio|sera|notte|weekend|fine\s+settimana)\b/,
     /\b(?:prossim[oa]|scors[oa]|quest[oa]|ogni)\s+(?:minuto|ora|giorno|notte|settimana|mese|anno|mattina|pomeriggio|sera)\b/,
     /\b(?:tra|fra)\s+(?:un|uno|una|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|mezz)\b/,
-    /\b(?:alle|dalle|entro|prima\s+delle|dopo\s+le)\s+\d/,
+    // The Italian half of the same rule. `scanClock`'s anchors here are
+    // `alle|all|le|ore|verso`, and "Metti la sveglia alle sette" was untemporal
+    // for exactly the reason "Wake me at seven" was.
+    /\b(?:alle|all|le|ore|verso|dalle|entro|prima\s+delle|dopo\s+le)\s+(?:\d|(?:un|uno|una|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|undici|dodici|tredici|quattordici|quindici|sedici|diciassette|diciotto|diciannove|venti|ventuno|ventidue|ventitr(?:e|é|è))(?![a-zà-ÿ]))/,
   ],
 };
 

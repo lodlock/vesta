@@ -535,13 +535,14 @@ that guessed would be the one part of a report nobody could check.
 
 ### The contract
 
-`RouterEvalRun.schemaVersion` is now **2**. A v1 document is missing the fields
-that decide comparability, so it is refused rather than read — the same rule
+`RouterEvalRun.schemaVersion` is **3** (`lib/router-eval/types.ts`). A v1 document
+is missing the fields that decide comparability and a v2 one does not carry
+`strippedParameters`, so both are refused rather than read — the same rule
 `manifestVersion` follows.
 
 ```jsonc
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
 
   "backend": "needle3",              // Vesta's backend id
   "backendLabel": "Needle 3",
@@ -555,7 +556,7 @@ that decide comparability, so it is refused rather than read — the same rule
     "harness": {
       "name":          "vesta-router-eval",   // the Python harness names itself
       "version":       "0.2.0",
-      "scorerVersion": 2                      // stamped by the scorer, not the caller
+      "scorerVersion": 5                      // stamped by the scorer, not the caller
     },
     "runtime": {
       "engine":  "needle",
@@ -569,8 +570,8 @@ that decide comparability, so it is refused rather than read — the same rule
       "quantization":   "int8"
     },
     "inference": {
-      "systemPromptSha256": "<64 hex>",
-      "toolSurfaceSha256":  "<64 hex>",
+      "systemPromptSha256": "<64 hex>",   // must cover a prompt CONTAINING the policy block below
+      "toolSurfaceSha256":  "<64 hex>",   // sha256 of the committed surface file's exact bytes
       "decoding": { "temperature": 0, "topK": 1, "topP": 1, "seed": 7, "maxTokens": 256 }
     },
     "platform": {
@@ -590,6 +591,70 @@ that decide comparability, so it is refused rather than read — the same rule
 
 Worked example: [`router-model/examples/eval-run.example.json`](router-model/examples/eval-run.example.json),
 parsed by the real code in `__tests__/examples.test.ts`.
+
+### The two prompt-identity digests, and where their bytes come from
+
+`systemPromptSha256` and `toolSurfaceSha256` are the only fields that say *what the
+model was asked*. Both used to be values a harness supplied from whatever it happened
+to send. Both now have a single source in this repository, committed as bytes, so two
+harnesses can compute the same digest without agreeing about anything else.
+
+**`toolSurfaceSha256` — the tool surface.** Canonical source:
+`apps/mobile/lib/tools/tool-registry.ts` (`MVP_TOOLS`), serialized by
+`toolSchemaV2Json(lang)` in `lib/router-lifecycle/device-loader.ts` — the same
+function the device hands to `initRouter`. Its exact bytes are committed:
+
+| File | Bytes | sha256 |
+|---|---|---|
+| [`router-model/tool-surface/tool-surface-v2.en.json`](router-model/tool-surface/tool-surface-v2.en.json) | 3713 | `cf704be0b57fb1a2c6ca36ec709ec8e4eb98908de9ca993b616d2747fb25c748` |
+| [`router-model/tool-surface/tool-surface-v2.it.json`](router-model/tool-surface/tool-surface-v2.it.json) | 3822 | `b5012997726fc770442b6bfa640f795f0bf86e1a91a1448158a1947fdb7c86b3` |
+
+The digest is over the **file's exact UTF-8 bytes**, never over a re-serialization of
+the parsed document: a consumer that reads the JSON and writes it back out with
+different spacing or key order has changed the model's input and must not report the
+same digest. `lib/router-lifecycle/__tests__/tool-surface-freeze.test.ts` regenerates
+the files from the registry and fails with both digests printed if they have drifted,
+so a registry edit cannot silently change what a router is shown.
+
+**Why this replaced two hand-written copies.** `vesta-router/tools/tool-schema-v2.json`
+maintained its own descriptions, and tool descriptions are model input — they go
+straight into the definitions an engine tokenizes into its static prefix. The two had
+already drifted in four ways that matter: different wording on every tool,
+`general_chat` present in Vesta's surface and absent from the router's, `format`
+carried on one side and dropped on the other, and `get_time.kind` reduced to
+`Defaults to "time".` on the router side, losing the four values
+`lib/router/grounding.ts` enforces with `enumEvidence`. `tool_definitions()`'s own
+docstring claims "same surface on the host and on the device"; it was not.
+
+**`systemPromptSha256` — the prompt, which must contain the policy block.** The
+policy is `ROUTER_POLICY` in `apps/mobile/lib/router/policy.ts`,
+`ROUTER_POLICY_VERSION` 1, 619 bytes, sha256
+`66a474c330cb5321190b7825869065a8b76f9d526a4b26896ae096554f5a38d1`, pinned by
+`lib/router/__tests__/policy.test.ts`. It is backend-neutral — it names no engine, no
+output format and no tool — so Needle and FunctionGemma receive the identical bytes,
+for the same reason the host renders the `[Time context: …]` line once for both.
+
+```
+Tool arguments come from the user's request.
+
+Some turns begin with a [Time context: ...] line. It is a system note, not the user's words.
+
+1. Use it only to turn a time or date the user already mentioned into an absolute value.
+2. It is never evidence that the user asked for anything in it. A date, clock reading, offset, zone or number on that line is not a value the user requested.
+3. Never copy a value from that line into an argument the user did not ask for, and never into a label, a title or a name.
+4. If the request does not give you a required argument, report the request as incomplete. Do not invent one.
+```
+
+A run's `systemPromptSha256` covers the **whole** prompt that was sent, which must
+contain that text verbatim; the policy's own digest is what says *which* policy was in
+it. There is no separate field for the policy version yet — until the envelope gains
+one, a run that used a different policy version has to say so in the harness `version`
+string, exactly as the context template does (§8, blocker 4a).
+
+**This is not a guard and it does not replace one.** `lib/router/grounding.ts` refuses
+a copied context value whatever the prompt said, and must keep doing so: the stock
+Needle context-copying failure in the baseline is evidence about the model, and a
+prompt that suppressed it would have deleted the evidence rather than fixed anything.
 
 ### The rule a reader is entitled to apply — and it is not computed
 
@@ -622,7 +687,7 @@ Against the existing Python harness output:
 | `outcomes[].strippedParameters` | **add** — optional arguments the screen dropped before dispatch (`router-backends.md` §2c). `[]` when the model invented none |
 | `totals.guardBlind` | **add**, and **omit** it when the corpus has no `guard-blind` case |
 | `totals.strippedArgumentCount` | **add** — cases where something was stripped. A count, not a rate: the denominator a rate would need is not something the corpus declares |
-| `provenance.harness.scorerVersion` | **4** for the rules in `lib/router-eval/score.ts` today |
+| `provenance.harness.scorerVersion` | **5** for the rules in `lib/router-eval/score.ts` today |
 | `corpus.notes` | **add** — `[]` on a harness that can supply conversation state, which the Python one can. The device harness fills it (see §2, *`state` is the one thing this cannot adapt*) |
 | `expect.parameters.<temporal>` | **change** — a literal Vesta can dispatch, or `{ "$temporal": … }`. See §3 |
 
@@ -739,7 +804,12 @@ These are stated as work, not as caveats.
    | `hasTemporalEvidence` now sees the three phrasings above | a case whose expectation was `refuse` **because** the screen saw nothing temporal in one of them would now be admitted |
    | `get_calendar_events.date` — omission is "today"; an explicit date needs a day in the user's words | any `get_calendar_events` case expecting an explicit date for an utterance that names no day. It is now **refused**, not admitted |
    | Optional arguments are screened (`router-backends.md` §2c) | any expectation carrying an optional `label`, `location`, `place`, `other`, `end` or `date` — a cosmetic one is now **stripped from the dispatched call**, a semantic one **refuses** |
-   | Scorer version **3 → 4**; run `schemaVersion` **2 → 3** | the harness's own stamps, and the comparability of any run taken before |
+   | `"two and a half minutes"` → **150 s**, was 30. Generalized: `<number> and a half/quarter <unit>` and `<number> <unit> and a half/quarter`, in both languages. `"two and a half hours"` → 9000 (was 1800), `"a minute and a half"` → 90 (was 60), `"due minuti e mezzo"` → 150 (was 120) | any case whose utterance combines a whole number with a fraction. The leading number used to be dropped entirely, so the old expectation may encode the fraction alone |
+   | A possessive or an elided article is no longer a different word to the grounding screen: `"Drive me to Marco's place"` → `destination: "Marco"` and `"Portami all'aeroporto"` → `destination: "aeroporto"` are **admitted**, having been refused | any case whose expectation was `refuse` because a required argument dropped an English `'s` or an Italian `l'`/`all'`/`dell'` |
+   | An anchored hour is temporal evidence, spelled or in digits: `"Wake me at seven"`, `"Set an alarm for seven thirty"`, `"Set an alarm for 7"`, `"Metti la sveglia alle sette"` (BUG #29, closed) | any case whose expectation was `refuse` **because** the screen saw nothing temporal in a spelled-out or `for`-anchored hour. Those are now admitted |
+   | The tool surface is now a generated artifact, not a second hand-written copy (§6). Descriptions change, so `toolSurfaceSha256` changes | `tools/tool-schema-v2.json` is replaced by `docs/router-model/tool-surface/tool-surface-v2.en.json`, consumed byte for byte. **Every baseline taken against the old descriptions is not comparable**, including the stock Needle one |
+   | The router system prompt must contain `ROUTER_POLICY` verbatim (§6) | the prompt the harness sends, and `systemPromptSha256` with it |
+   | Scorer version **3 → 4 → 5**; run `schemaVersion` **2 → 3** | the harness's own stamps, and the comparability of any run taken before. 5 fixes a misclassification rather than a rule: a call refused over its temporal or its optional argument is `wrong-parameters` only when the tool it named was the expected one, and `wrong-tool` otherwise. **Rescoring an existing run under 5 moves cases only between those two rows**, so a stored `cases.jsonl` can be rescored rather than re-run |
 
    **The closed `unit-conversion` set is unchanged.** `20 minutes` → 20,
    `30 seconds` → 0.5, `90 seconds` → 1.5, `two hours` → 120, `half an hour` → 30,
@@ -771,18 +841,22 @@ These are stated as work, not as caveats.
    models, which is a measurement of two base models rather than of Vesta's
    routing.
 
-4. **The router system prompt is not decided.** `deviceRouterEngineLoader`
-   requires it and supplies no default, deliberately: it belongs to the model's
-   contract, and a default written in the loader would become the de-facto
-   contract chosen by the wrong author. The tool surface IS derived
-   (`toolSchemaV2Json`), because that is a fact about the dispatcher.
+4. **The router system prompt is not decided — but its policy block now is.**
+   `deviceRouterEngineLoader` still requires a prompt and supplies no default,
+   deliberately: the output format and the outcome vocabulary belong to the model's
+   contract, and a default written in the loader would become the de-facto contract
+   chosen by the wrong author. The tool surface IS derived (`toolSchemaV2Json`),
+   because that is a fact about the dispatcher.
 
-   Protocol 3 adds one requirement to it: **the prompt must describe the
-   `[Time context: …]` block** — that it is a system note rather than the user's text,
-   and that it is used to turn a time or date the user already mentioned into an
-   absolute value. The block itself is the host's and is pinned byte for byte
-   (`docs/router-temporal-rules.md` §7); how the model is told about it is the model
-   contract's.
+   What is settled is the part that is **not** a training preference: `ROUTER_POLICY`
+   (§6), which states Vesta's grounding contract in advance — an argument comes from
+   the user's request, and the `[Time context: …]` line is not the user's request.
+   That text lives beside the screen that enforces it, is versioned and hashed, and
+   every prompt must contain it verbatim. The block it describes is the host's and is
+   pinned byte for byte (`docs/router-temporal-rules.md` §7).
+
+   What remains for the model contract: the output format, the outcome vocabulary and
+   whatever else a given artifact needs around the policy.
 
 4a. **The rendered context block is part of the prompt identity and no field records
    it.** `RouterEvalInference` carries `systemPromptSha256` and `toolSurfaceSha256`,

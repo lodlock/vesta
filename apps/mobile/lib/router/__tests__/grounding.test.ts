@@ -228,6 +228,62 @@ describe("copied and lightly rephrased arguments", () => {
 
 // ── failing closed ──────────────────────────────────────────────────────────
 
+describe("a clitic is not a different word", () => {
+  // Found by the protocol-3 corpus audit: 21 expectations the corpus calls
+  // correct and the required-argument screen refused. Two of the three classes
+  // were this one tokenizer fact. English writes a possessive as a suffix and
+  // Italian writes an article as a prefix, both across an apostrophe, and the
+  // tokenizer kept each as a single token — so the word the user plainly said
+  // was invisible to the comparison.
+
+  it("grounds an English possessive against its stem", () => {
+    // WAS: refused. "marco's" and "marco" were unrelated tokens.
+    expect(screen("navigate_to", { destination: "Marco" }, "Drive me to Marco's place").admitted).toBe(true);
+    expect(screen("make_call", { contact: "Marco" }, "Call Marco's mobile").admitted).toBe(true);
+    expect(screen("navigate_to", { destination: "doctor" }, "Take me to the doctor's").admitted).toBe(true);
+  });
+
+  it("still grounds the possessive form itself", () => {
+    // The stem is emitted ALONGSIDE the original, so a value that quotes the
+    // user verbatim is unaffected.
+    expect(screen("navigate_to", { destination: "Marco's" }, "Drive me to Marco's").admitted).toBe(true);
+  });
+
+  it("grounds an Italian elided article against the noun", () => {
+    // WAS: refused. "all'aeroporto" was one token and "aeroporto" was not in it.
+    expect(screen("navigate_to", { destination: "aeroporto" }, "Portami all'aeroporto", "it").admitted).toBe(true);
+    expect(screen("make_call", { contact: "ufficio" }, "Chiama l'ufficio", "it").admitted).toBe(true);
+    expect(screen("navigate_to", { destination: "ospedale" }, "Naviga verso l'ospedale", "it").admitted).toBe(true);
+  });
+
+  it("still grounds the elided form itself", () => {
+    expect(screen("navigate_to", { destination: "all'aeroporto" }, "Portami all'aeroporto", "it").admitted).toBe(true);
+  });
+
+  // ── the negative controls ───────────────────────────────────────────────
+  //
+  // Each one is a value the request does NOT support, close enough to the fixed
+  // cases that a looser rule would have admitted it.
+
+  it("does not admit the article as a destination", () => {
+    // The prefix is never emitted as a token of its own — only the part after
+    // the apostrophe — so "all" grounds nothing.
+    expect(screen("navigate_to", { destination: "all" }, "Portami all'aeroporto", "it").admitted).toBe(false);
+  });
+
+  it("does not admit a different noun from the same sentence shape", () => {
+    expect(screen("navigate_to", { destination: "stazione" }, "Portami all'aeroporto", "it").admitted).toBe(false);
+    expect(screen("make_call", { contact: "elettricista" }, "Chiama l'idraulico", "it").admitted).toBe(false);
+    expect(screen("navigate_to", { destination: "Luca" }, "Drive me to Marco's place").admitted).toBe(false);
+  });
+
+  it("does not split an apostrophe that is not a clitic", () => {
+    // "o'clock" is one word. Splitting on every apostrophe would make "clock" a
+    // token the user never said, and a contact named that would ground itself.
+    expect(screen("make_call", { contact: "clock" }, "Call the shop at eight o'clock").admitted).toBe(false);
+  });
+});
+
 describe("failing closed", () => {
   it("reports a missing argument as missing, not ungrounded", () => {
     // Different problems: one the user can fix, one the model caused.
