@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicReference
  *
  *   1. does a `.litertlm` open through LiteRT-LM on a real device, in the real
  *      `:router` process, reached over the real Binder boundary; and
- *   2. does a completion come back as protocol v2's normalized `decision`.
+ *   2. does a completion come back as protocol v3's normalized `decision`.
  *
  * So this test binds the actual service, over the actual AIDL interface, and reads
  * the actual envelopes. It asserts nothing about routing QUALITY — which tool a
@@ -81,6 +81,9 @@ class RouterEngineDeviceTest {
         /** Generous: a cold artifact open on an emulator is not a fast operation. */
         const val LOAD_TIMEOUT_SECONDS = 180L
         const val CALL_TIMEOUT_SECONDS = 120L
+
+        /** Logcat tag the packaging smoke test writes its envelopes under. */
+        const val SMOKE_TAG = "VestaRouterSmoke"
 
         /**
          * Vesta-shaped tool schemas, deliberately a SUBSET and deliberately real.
@@ -136,6 +139,18 @@ class RouterEngineDeviceTest {
         const val SYSTEM_PROMPT =
             "You control a phone. Route the user's request to a tool when one fits, " +
                 "and answer as chat when none does."
+
+        /**
+         * Protocol 3's frozen reference instant, as a CONSTANT.
+         *
+         * A literal rather than `OffsetDateTime.now()` for the reason the protocol
+         * exists: the turn's instant is captured once and travels with the request,
+         * and a test that read a clock would be a test whose input changed between
+         * runs. Europe/Rome was at +02:00 on this date, which is the agreement
+         * `RouterTemporalContext.problem` checks and refuses.
+         */
+        const val REFERENCE_TIME = "2026-09-28T09:15:00+02:00"
+        const val TIME_ZONE = "Europe/Rome"
     }
 
     private lateinit var context: Context
@@ -193,13 +208,17 @@ class RouterEngineDeviceTest {
     }
 
     @Test
-    fun hostedEnginesIncludesBothAndTheProtocolIsTwo() {
+    fun hostedEnginesIncludesBothAndTheProtocolIsThree() {
         val status = JSONObject(router!!.status())
         val hosted = status.getJSONArray("hostedEngines")
         val names = (0 until hosted.length()).map { hosted.getString(it) }
         assertTrue("needle must be hosted", names.contains("needle"))
         assertTrue("functiongemma must be hosted", names.contains("functiongemma"))
-        assertEquals(2, status.getInt("protocolVersion"))
+        // 3, because `complete` now carries the turn's frozen reference instant.
+        // The number is asserted rather than read from a constant on purpose: a
+        // protocol change that did not also change this line would be a change no
+        // client was told about.
+        assertEquals(3, status.getInt("protocolVersion"))
     }
 
     @Test
@@ -290,7 +309,7 @@ class RouterEngineDeviceTest {
      * The claim this entire task rests on.
      *
      * A real `.litertlm`, opened by LiteRT-LM in `:router`, given Vesta's own tool
-     * schemas, asked a real question, answering with protocol v2's normalized
+     * schemas, asked a real question, answering with protocol v3's normalized
      * `decision` — and no `raw`, which is the rule for every engine but Needle.
      */
     @Test
@@ -325,7 +344,7 @@ class RouterEngineDeviceTest {
         assertTrue("prefixTokens must be absent, not 0", !initialized.has("prefixTokens"))
 
         val completed = call(CALL_TIMEOUT_SECONDS) { cb ->
-            router!!.complete("functiongemma", "Set a timer for 20 minutes.", 512, 65536, cb)
+            router!!.complete("functiongemma", "Set a timer for 20 minutes.", REFERENCE_TIME, TIME_ZONE, 512, 65536, cb)
         }
         assertEquals(
             "complete: ${completed.optString("error")}",
@@ -386,13 +405,97 @@ class RouterEngineDeviceTest {
 
         for (prompt in listOf("Set a timer for 20 minutes.", "Wake me at 7:30.", "How are you?")) {
             val envelope = call(CALL_TIMEOUT_SECONDS) { cb ->
-                router!!.complete("functiongemma", prompt, 512, 65536, cb)
+                router!!.complete("functiongemma", prompt, REFERENCE_TIME, TIME_ZONE, 512, 65536, cb)
             }
             assertEquals(
                 "\"$prompt\" failed: ${envelope.optString("error")}",
                 "OK",
                 envelope.getString("code"),
             )
+        }
+    }
+
+    /**
+     * The packaging smoke test: does a FunctionGemma artifact produce real
+     * `Message.toolCalls` through this runtime's Conversation API?
+     *
+     * The three shapes the router contract distinguishes, each asserted for what
+     * makes it different from the others rather than for routing quality:
+     *
+     *   - a request that names a tool AND its required argument must come back as a
+     *     call, because that is the only outcome that proves the runtime parsed the
+     *     `<start_function_call>` grammar into structured calls rather than handing
+     *     back the text of one;
+     *   - ordinary conversation must come back OK with NO calls. `OK` and not an
+     *     error: `docs/router-backends.md` §4a is explicit that classifying a turn
+     *     as chat is a decision, not a failure;
+     *   - a request whose required argument is missing must still be a readable
+     *     envelope. What the model proposes is the corpus's question; that the host
+     *     can read the answer is this one's.
+     *
+     * Every envelope is logged whole, because the point of this test is the
+     * evidence and not only the assertion.
+     */
+    @Test
+    fun functionGemmaProducesStructuredToolCallsForEachRequestShape() {
+        val artifact = functionGemmaArtifact()
+        assumeTrue("no FunctionGemma artifact: ${artifactHint()}", artifact != null)
+
+        assertEquals("OK", load("functiongemma", artifact!!.absolutePath).getString("code"))
+        assertEquals(
+            "OK",
+            call(CALL_TIMEOUT_SECONDS) { cb ->
+                router!!.initRouter("functiongemma", SYSTEM_PROMPT, TOOLS_JSON, null, cb)
+            }.getString("code"),
+        )
+
+        // prompt to the call count it must produce, or null for "not asserted".
+        //
+        // A RANGE and not a number for the complete case, because how many calls a
+        // request deserves is routing quality and belongs to the eval corpus. What
+        // this test is entitled to assert is that at least one call came back
+        // STRUCTURED — the stock model has been observed proposing a second,
+        // fabricated call alongside the right one, which is a model result and not a
+        // packaging one.
+        val cases = listOf(
+            Triple("complete", "Set a timer for 20 minutes.", 1..8),
+            // NOT asserted, and the reason is measured rather than assumed: against
+            // tool schema v2 the stock untrained model classifies a no-tool turn
+            // correctly about a third of the time, and on this device it answered
+            // "What do you think about the weather in general?" with a fabricated
+            // set_timer AND a set_alarm whose time it lifted straight out of the
+            // turn's [Time context: ...] block. That is the model's problem, which
+            // the eval corpus scores and a fine-tune is meant to fix; the packaging
+            // question this test asks is only whether the envelope is readable.
+            Triple("no-tool", "What do you think about the weather in general?", null),
+            Triple("incomplete", "Set an alarm.", null),
+        )
+
+        for ((shape, prompt, expectedCalls) in cases) {
+            val envelope = call(CALL_TIMEOUT_SECONDS) { cb ->
+                router!!.complete("functiongemma", prompt, REFERENCE_TIME, TIME_ZONE, 512, 65536, cb)
+            }
+            android.util.Log.i(SMOKE_TAG, "[$shape] <<$prompt>> -> $envelope")
+            assertEquals(
+                "[$shape] \"$prompt\" failed: ${envelope.optString("error")}",
+                "OK",
+                envelope.getString("code"),
+            )
+            assertTrue("[$shape] a normalizing engine must send `decision`", envelope.has("decision"))
+            assertTrue("[$shape] an ordinary reply must not carry model text", !envelope.has("raw"))
+
+            val calls = envelope.getJSONObject("decision").getJSONArray("calls")
+            if (expectedCalls != null) {
+                assertTrue(
+                    "[$shape] call count ${calls.length()} outside $expectedCalls in $envelope",
+                    calls.length() in expectedCalls,
+                )
+            }
+            for (index in 0 until calls.length()) {
+                val entry = calls.getJSONObject(index)
+                assertTrue("[$shape] call[$index] must name a tool", entry.getString("tool").isNotBlank())
+                assertTrue("[$shape] call[$index] must carry a parameter object", entry.has("parameters"))
+            }
         }
     }
 
@@ -405,7 +508,7 @@ class RouterEngineDeviceTest {
         assumeTrue("something is already loaded", !status.getBoolean("modelLoaded"))
 
         val envelope = call(CALL_TIMEOUT_SECONDS) { cb ->
-            router!!.complete("functiongemma", "Set a timer for 20 minutes.", 512, 65536, cb)
+            router!!.complete("functiongemma", "Set a timer for 20 minutes.", REFERENCE_TIME, TIME_ZONE, 512, 65536, cb)
         }
         assertEquals("ERR_NOT_LOADED", envelope.getString("code"))
     }
