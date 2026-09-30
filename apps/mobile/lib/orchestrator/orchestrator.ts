@@ -41,6 +41,7 @@ import { captureRouterTemporalContext } from "../router/temporal-context";
 import { parseSchedulingCommand } from "../scheduling/parse";
 import { abandonmentMarker, abandonmentAcknowledgement } from "../scheduling/cancellation";
 import { parserGrounding, apiGrounding } from "../scheduling/grounding";
+import { admissionRefusal } from "../guards/admission";
 import { answerIfTimeQuestion, deviceZone } from "../time/world-time";
 import { intentToToolCalls, clarificationFor } from "../scheduling/intent-to-tool";
 
@@ -612,6 +613,24 @@ export async function processMessage(
       call: ParsedToolCall,
       callRaw: string,
     ): Promise<Exclude<OrchestratorResponse, { type: "error" }>> => {
+      // Is this the action the user asked for, aimed at the thing they named?
+      // Asked BEFORE the confirm gate below, and that placement is the point: a
+      // proposal Vesta will not perform must not be offered for confirmation
+      // either. A confirm dialog is not a safety mechanism when the sentence it
+      // shows describes an action the request did not ask for — the user taps
+      // Confirm on the description, not on the arguments.
+      //
+      // The dispatcher checks the same rule again on its own; this is the earlier
+      // of the two, and the one that keeps a bad proposal off the screen. See
+      // `lib/guards/admission.ts`.
+      const inadmissible = admissionRefusal(call.tool, call.parameters, userText, lang);
+      if (inadmissible) {
+        console.warn(
+          `[Orchestrator] refusing ${call.tool} (${inadmissible.rule}): ${inadmissible.reason}`,
+        );
+        return { type: "text", content: inadmissible.message };
+      }
+
       if (toolReturnsData(call.tool)) {
         // Read/query tool: run it, then re-generate an answer grounded in the
         // returned data (a function-calling loop). Never gated — read-only.

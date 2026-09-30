@@ -187,6 +187,14 @@ export interface RouterSlotVerdict {
  *                    Vesta owns scheduling semantics, so a disagreement is the
  *                    router's to fix, and a value Vesta cannot check is not
  *                    thereby safe. See `temporal.ts`.
+ *   `unsafe`         every argument is grounded, the times agree, and the call is
+ *                    still not the action the request asked for: it targets one of
+ *                    two people the user offered, another person's device, an
+ *                    action the same sentence withdrew, or an action only
+ *                    MENTIONED inside another one's content — or its message body
+ *                    was assembled out of the command. Per-argument screens
+ *                    cannot see any of those, because every value involved does
+ *                    appear in the request. See `lib/guards/admission.ts`.
  *
  * String-matching a reason to recover this is how a guard acquires a dependency on
  * its own error prose, so the discriminator is on the verdict.
@@ -196,7 +204,8 @@ export type RouterRefusalKind =
   | "ungrounded"
   | "unknown-tool"
   | "not-an-action"
-  | "temporal";
+  | "temporal"
+  | "unsafe";
 
 /** Vesta's verdict on one proposed call. */
 export interface RouterCallVerdict {

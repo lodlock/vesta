@@ -61,7 +61,8 @@ React Native + Expo app (TypeScript)
       ├─ Prompt builder (static system prompt + conditional per-message time context)
       ├─ Tool registry (declarative JSON schemas injected into the prompt)
       ├─ Response parser (tool-call JSON vs prose; reasoning/<think> handling)
-      ├─ Tool dispatcher (validation, normalization, grounding guard, confirm gate)
+      ├─ Tool dispatcher (validation, normalization, grounding guard,
+      │    action-admission guard, confirm gate)
       ├─ Conversation manager (history window, session boundaries)
       └─ Memory + knowledge + document retrieval
           │
@@ -180,8 +181,9 @@ user message
   │      per-argument policy — an invented value that changes what happens refuses, an
   │      invented cosmetic one (a label) is stripped and recorded, and nothing may be
   │      derived from the turn's temporal context (lib/router/grounding.ts, tool schema
-  │      v2); an admitted, non-read call runs through the SAME dispatcher as step 5
-  │      with NO generation.
+  │      v2), and a third screen asks whether the call is the action the request
+  │      asked for at all (lib/guards/admission.ts); an admitted, non-read call runs
+  │      through the SAME dispatcher as step 5 with NO generation.
   │      → everything else escalates to the model route unchanged, INCLUDING a
   │        grounding refusal, and a temporal reading Vesta's own parser disagrees
   │        with. The lane can only save a model call, never cost an answer
@@ -197,8 +199,10 @@ user message
   │
   ├─ 6. DISPATCH — tool-dispatcher.ts: parameter validation/normalization, the grounding
   │      guard (a time the model produced that the user never said is REFUSED), the
-  │      confirm gate for destructive tools, then the native Intent/ContentResolver call.
-  │      Read/query tools generate twice: detect the tool, then answer from its data
+  │      action-admission guard (lib/guards — an ambiguous person, another person's
+  │      device, an action the same sentence withdrew, a fabricated message body),
+  │      the confirm gate for destructive tools, then the native Intent/ContentResolver
+  │      call. Read/query tools generate twice: detect the tool, then answer from its data
   │
   └─ 7. POST — persist the message with its generation metadata, queue background memory
          extraction, schedule the prefix-session persist
@@ -249,6 +253,36 @@ for the other. FunctionGemma normalizes in the host and returns `decision`;
 `needle` returning `raw` is a documented compatibility exception, not the pattern.
 Verified on device 2026-09-24. What is still missing for FunctionGemma is a Vesta
 router MODEL, not a runtime.
+
+**Grounding is per argument; admission is about the whole request.** Both grounding
+screens ask whether a VALUE could have come from the user, and a call can pass both
+while being wrong about what was asked — "Call Irene or Tommaso" answered
+`make_call(contact: "Irene")` is grounded, and it is Vesta picking a person.
+`lib/guards/` is the layer that asks the other question: `utterance.ts` reads which
+action the request leads with and whose device or which person it names,
+`admission.ts` turns that into a refusal, and there are five rules —
+`ambiguous-contact`, `other-device`, `superseded`, `content-mention`,
+`fabricated-body` (`docs/BUGS.md` #33, `docs/router-backends.md` §2e).
+
+Three properties are load-bearing. It **only refuses** — it never picks between two
+people, never retargets an action and never rewrites an argument, for the same
+reason `lib/router/temporal.ts` refuses rather than substituting. It is
+**engine-blind**: the parameters are a tool, its arguments, the user's words and a
+language, and there is nowhere to pass a backend id, so no rule can come to depend
+on one. And it runs at **four** points, because each catches something the others
+cannot: the scheduling parser declines a remote-device request and a leading message
+request outright (so no local alarm is ever built from one), `decide()` refuses with
+`RouterRefusalKind: "unsafe"` → `ask`, the model route refuses BEFORE the confirm
+gate (a confirm dialog is not a safety mechanism when its sentence describes the
+wrong action), and the dispatcher refuses last for any caller that says what the
+user said. A confirm-gated proposal now carries its `Grounding` across the
+confirmation, which thread chat used to drop — see `docs/BUGS.md` #34.
+
+**An action-targeting contact lookup never picks the first match.**
+`resolveContactNumber` resolves narrowest-first — a phone number, an exact full
+name, a single partial match, then a contact id — and returns
+`{ ok: false, reason: "ambiguous", matches }` for anything else. `make_call` and
+`sendSms` name the candidates and open nothing (`docs/BUGS.md` #35).
 
 Deterministic layers distinguish an **answer** from a **question** (`DeterministicResult.resume`):
 a clarification keeps the surface open and is resumed; a finished answer must not be carried
@@ -613,7 +647,9 @@ make_call, send_sms, get_calendar_events, query_document, get_time, general_chat
 Each maps to a standard Android Intent or ContentResolver query — no Accessibility Service,
 no root, no permissions beyond the standard ones (SET_ALARM, READ_CALENDAR, …). Destructive
 tools pass a confirmation gate; read/query tools return data that a second generation answers
-from. The dispatcher's grounding guard refuses a temporal parameter the user never said.
+from. The dispatcher's grounding guard refuses a temporal parameter the user never said, and
+its action-admission guard (`lib/guards/`) refuses a call that is grounded and still not the
+action the request asked for.
 
 `get_calendar_events.date` is **optional, and omission is how the schema says "today"**:
 an absent date is resolved from the device clock in the dispatcher at the moment the call
@@ -693,7 +729,10 @@ vesta/
 │       │   │                        #   versioning, slots. Pure, no I/O
 │       │   ├── router-lifecycle/   # install, verify, activate, roll back, over ports
 │       │   ├── router-eval/        # the on-device A/B harness, backend-neutral
-│       │   ├── scheduling/          # parse, grounding, intent-to-tool, cancellation
+│       │   ├── guards/              # action admission: which action, aimed at whom.
+│       │   │                        #   Pure, engine-blind, refusal-only
+│       │   ├── scheduling/          # parse, triggers, grounding, intent-to-tool,
+│       │   │                        #   cancellation
 │       │   ├── time/                # world-time (IANA)
 │       │   ├── tools/               # tool registry
 │       │   ├── documents/           # RAG import, chunking, retrieval

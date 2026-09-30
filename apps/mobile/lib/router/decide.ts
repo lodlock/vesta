@@ -50,6 +50,10 @@
 //                    user is told or the turn simply escalates is the caller's
 //                    decision.
 //
+//   `unsafe`         every argument is grounded and the call is STILL not the
+//                    action the request asked for → `ask`. Same treatment again,
+//                    and for the same reason.
+//
 // That last one is why `refusal` is a value on the verdict rather than a sentence
 // inside `reason`. Recovering it by matching English out of an error string is how
 // a guard acquires a dependency on its own prose.
@@ -71,10 +75,28 @@
 // It runs on the ADMITTED call only, and after the grounding screen, because a call
 // with a fabricated argument has already been refused for a more basic reason and
 // reporting the weaker finding about it would bury the stronger one.
+//
+// AND A THIRD, WHICH ASKS ABOUT THE WHOLE REQUEST RATHER THAN AN ARGUMENT
+//
+// Both screens above are per-argument, and a call can pass both while being wrong
+// about what was asked. "Call Irene or Tommaso." answered `make_call(contact:
+// "Irene")` is grounded — the name is right there — and it is Vesta choosing
+// between two people. "Text Noemi that I set an alarm for 6." answered
+// `set_alarm(time: "18:00")` is grounded and temporally correct, and the request
+// was for a message. `lib/guards/admission.ts` asks the remaining question — is
+// this the action the user asked for, aimed at the thing they named — and it runs
+// last, on the admitted call, for the same ordering reason the temporal screen
+// does.
+//
+// It is engine-blind by construction: it is handed a tool name, arguments, the
+// user's words and a language, and there is nowhere to pass a backend id. A rule
+// that could see which engine produced a call is a rule a second engine can
+// arrive exempt from.
 
 import { routerBackendLabel } from "./registry";
 import { screenToolCalls, type RouterCallScreen } from "./screen";
 import { refusesDispatch, screenRoutedTemporal, type RoutedTemporalVerdict } from "./temporal";
+import { admissionRefusal } from "../guards/admission";
 import type { Language } from "../orchestrator/types";
 import type {
   RouterCallVerdict,
@@ -125,21 +147,40 @@ export function decide(
         screenRoutedTemporal(soleAdmitted.admittedCall ?? soleAdmitted.call, text, temporal, lang)
       : null;
 
+  const temporalRefuses = Boolean(temporalVerdict && refusesDispatch(temporalVerdict));
+
+  // The admission screen. Only on a call the first two screens admitted, and only
+  // when the temporal screen did not already refuse it — a call refused there is
+  // not dispatched, and a second finding about it would be a report about
+  // something that never happened.
+  const admissionCall = soleAdmitted
+    ? (soleAdmitted.admittedCall ?? soleAdmitted.call)
+    : null;
+  const inadmissible =
+    admissionCall && !temporalRefuses
+      ? admissionRefusal(admissionCall.tool, admissionCall.parameters, text, lang)
+      : null;
+
+  const refuseSole = (refusal: "temporal" | "unsafe", reason: string) =>
+    screened.map((verdict) =>
+      verdict === soleAdmitted
+        ? {
+            ...verdict,
+            admitted: false,
+            refusal,
+            reason,
+            // Nothing is dispatched from a refused verdict.
+            admittedCall: null,
+          }
+        : verdict,
+    );
+
   const verdicts =
-    temporalVerdict && refusesDispatch(temporalVerdict)
-      ? screened.map((verdict) =>
-          verdict === soleAdmitted
-            ? {
-                ...verdict,
-                admitted: false,
-                refusal: "temporal" as const,
-                reason: temporalRefusalReason(temporalVerdict),
-                // Nothing is dispatched from a refused verdict.
-                admittedCall: null,
-              }
-            : verdict,
-        )
-      : screened;
+    temporalVerdict && temporalRefuses
+      ? refuseSole("temporal", temporalRefusalReason(temporalVerdict))
+      : inadmissible
+        ? refuseSole("unsafe", inadmissible.reason)
+        : screened;
 
   const diagnostics: RouterDecisionDiagnostics = {
     backend: proposal.backend,
@@ -199,7 +240,8 @@ export function decide(
     (verdict) =>
       verdict.refusal === "missing-slot" ||
       verdict.refusal === "ungrounded" ||
-      verdict.refusal === "temporal",
+      verdict.refusal === "temporal" ||
+      verdict.refusal === "unsafe",
   );
   if (userFacing.length > 0) {
     // Every reason, not just the first: a two-call proposal can fail for two

@@ -526,6 +526,126 @@ Rescoring, not re-running, is enough: the change moves cases only between
 `wrong-tool` and `wrong-parameters`, so a stored `cases.jsonl` is sufficient to
 recompute a run under 5.
 
+## Action admission (which action, aimed at whom)
+
+Found by analysing router failures that every existing screen ADMITTED. Each one
+is a call whose arguments are all grounded — the name, the time and the words are
+in the request — and which is nevertheless not the action the user asked for. The
+per-argument screens (`lib/router/grounding.ts`, `lib/scheduling/grounding.ts`)
+cannot see any of them, because there is no fabricated value to find.
+
+The layer that answers the remaining question is `lib/guards/`:
+`utterance.ts` reads the request, `admission.ts` turns the reading into a refusal,
+and the refusal never repairs, retargets or rewrites anything. It runs at four
+points — the parser fast path, router admission (`RouterRefusalKind: "unsafe"` →
+outcome `ask`), the model route before the confirm gate, and the dispatch boundary
+— and it is engine-blind by construction: there is nowhere to pass a backend id,
+so a second router engine cannot arrive exempt from it.
+
+### 33. Five grounded calls Vesta should never have performed
+**Status:** Fixed (2026-09-30). Rules in `lib/guards/__tests__/admission.test.ts`
+and `lib/guards/__tests__/utterance.test.ts`; end-to-end in
+`lib/orchestrator/__tests__/action-safety.test.ts`; router verdict in
+`lib/router/__tests__/admission.test.ts`
+
+| Utterance | Grounded call | Was | Now |
+|---|---|---|---|
+| "Call Irene or Tommaso." | `make_call(contact: "Irene")` | **Vesta chose a person** | refused (`ambiguous-contact`) |
+| "Set an alarm on my wife's phone for 6." | `set_alarm(time: "18:00")` | **a local alarm at 18:00** | refused (`other-device`) |
+| "Call Bianca… actually no, just text her that I'm outside." | `make_call(contact: "Bianca")` | **the withdrawn call ran** | refused (`superseded`); the SMS still runs |
+| "Let Irene know." | `send_sms(text: "Let Irene know")` | **the command was sent as the message** | refused (`fabricated-body`) |
+| "Text Noemi that I set an alarm for 6." | `set_alarm(time: "18:00")` | **a local alarm at 18:00** | refused (`content-mention`) |
+
+Every rule is narrow on purpose, and the narrowing conditions are the interesting
+part — each one exists against a phrasing that must NOT be refused:
+
+- **`ambiguous-contact`** fires only when the alternation is ADJACENT to the
+  proposed contact and the other operand is not a function word. "Call Irene, or
+  should I text her?" alternates between actions; a value that spans the whole
+  alternation ("Irene or Tommaso") is left to exact contact resolution, which is
+  the only thing that can prove it is a real entry.
+- **`other-device`** needs a device noun, a third-person owner AND a locative
+  preposition, and it ignores a device named inside a reminder's own subject.
+  "my phone", "this phone" and "your phone" are this device; "remind me to pick up
+  my wife's phone" is a reminder.
+- **`superseded`** needs four conditions at once — a narrow correction marker, the
+  proposed action stated before it, NOT restated after it, and a different action
+  after it. It uses a shorter marker list than `lib/scheduling/normalize.ts`'s
+  `CORRECTIONS`, which splits on a bare "actually" and "make it" so the last stated
+  VALUE wins; withdrawing an ACTION is a stronger claim and those markers make it
+  far too often.
+- **`content-mention`** compares coarse CLASSES (`schedule` / `communicate`), not
+  families. At family granularity it would refuse "Before my meeting at 3, remind
+  me to print the deck".
+- **`fabricated-body`** fires only when the request carries no content delimiter at
+  all (`that`, `:`, `saying`, quotes, a reminder's `to`/`about`) and every content
+  word of the body belongs to the command, the target's name or the time.
+
+### 34. A confirmed action was dispatched with no provenance in thread chat
+**Status:** Fixed (2026-09-30). Asserted by the confirm-gate block in
+`lib/orchestrator/__tests__/action-safety.test.ts`
+
+Found while wiring the admission screen. `chat-store.resolveConfirmation` called
+`executeToolCall` with no `Grounding`, which defaults to `apiGrounding` — "the
+parameters ARE the input". So for every CONFIRM-GATED tool (alarm, event, reminder,
+call, SMS — the destructive ones) the dispatcher's guards had nothing to check
+against: `ungroundedTemporalValue` returned null on an `api` source, and the
+admission screen would have done the same. The assist surface has always passed the
+utterance; thread chat did not.
+
+`PendingConfirmation` now carries the grounding across the confirmation, and the
+admission screen also runs in the model route BEFORE the confirm gate, so a
+proposal Vesta will not perform is never offered for approval. A confirm dialog is
+not a safety mechanism when the sentence it shows describes an action the request
+did not ask for — the user taps Confirm on the description, not on the arguments.
+
+### 36. A calendar word inside a reminder's subject made the turn compound
+**Status:** Fixed (2026-09-30). Regression tests in
+`lib/scheduling/__tests__/action-scope.test.ts`
+
+"Remind me to book the vet at 11am." returned `compound-request`, so Vesta asked
+which of two things to set first. There is one thing in that sentence: `book` is a
+calendar trigger and it sits inside the reminder's own subject.
+
+`detectFamilies` now ignores a CALENDAR trigger that occurs only inside a
+reminder's `to …`/`about …`/`che …` clause, and `reminderSubject` stops trimming
+those words away (without that second half the reminder resolved with the text
+"vet", and "schedule the meeting" trimmed to nothing and came back as
+`missing-subject`).
+
+The exception is the calendar family's alone, deliberately. Its triggers are
+ordinary verbs and nouns for things people do — book, schedule, meeting,
+appointment, fissa — while `timer`, `alarm` and `sveglia` name device actions Vesta
+performs. "Remind me to set a timer for ten minutes" has two real readings
+("remind me in ten minutes" / "remind me to set a ten-minute timer") and stays a
+`compound-request`, which asks.
+
+### 37. `scanClock` cannot read the words "noon", "midday" or "midnight"
+**Status:** Open, diagnosed (2026-09-30). Current behaviour pinned by the H4 block
+in `lib/scheduling/__tests__/action-scope.test.ts`
+
+"Friday at noon" parses as `none`; "Set an alarm Friday at noon" is
+`missing-time`; and a routed call that resolved either one CORRECTLY is refused by
+`lib/router/temporal.ts` as `unverifiable`, because Vesta has no reading of its own
+to compare against. `scanClock` reads digits, the half/quarter idioms and an am/pm
+meridiem, and has no vocabulary for the words themselves — in either language
+(`mezzogiorno`, `mezzanotte`).
+
+**This is a layer disagreement, not just a gap.** `hasTemporalEvidence` DOES know
+all five words, so the grounding screen says there is a time in the request and the
+parser cannot find one. That is the same shape as #28 and #29, and the two are
+supposed to agree by construction.
+
+It is a coverage gap rather than a safety defect: nothing wrong is armed, a correct
+routed proposal escalates to the chat model, and the cost is one model call.
+
+**Not fixed here, on purpose.** Adding the words to `scanClock` moves the
+deterministic fast path for all four families, and "midnight" carries a real
+day-boundary question the meridiem rules do not currently answer — "midnight
+Friday" is Friday 00:00 or Saturday 00:00, and rule 4 already treats a bare
+"twelve" as two-way ambiguous. `noon`/`midday` → 12:00 explicit is unambiguous and
+could land on its own; `midnight` needs the boundary decided first.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

@@ -147,20 +147,22 @@ act on something the user never saw.
 
 ### Which outcome a refusal becomes, and why the refusal KIND decides
 
-`RouterCallVerdict.refusal` is a value, not a sentence, because the four kinds
-belong to different people and cannot all produce the same outcome:
+`RouterCallVerdict.refusal` is a value, not a sentence, because the kinds belong to
+different people and cannot all produce the same outcome:
 
 | Refusal kind | Whose problem | Outcome |
 |---|---|---|
 | `not-an-action` | nobody's — the router proposed `general_chat`, i.e. it classified the turn as conversation | `chat` |
 | `missing-slot` | the user's — a required argument was not supplied | `ask` |
 | `ungrounded` | the model's — the argument is present and the request contains nothing it could have come from | `ask` |
+| `temporal` | the model's — the value is grounded and is not the one Vesta's own scheduling rules resolve, or is one Vesta cannot re-derive (`lib/router/temporal.ts`, `docs/router-temporal-rules.md`) | `ask` |
+| `unsafe` | the model's — every argument is grounded and the call is still not the action the request asked for (§2e) | `ask` |
 | `unknown-tool` | the build's — the router named a tool this app cannot dispatch, i.e. a model/app version skew | `error` |
 
-That last row is the one worth stating. Reporting an unknown tool as a question the
-user must answer would blame them for a version skew — and recovering the
-distinction by matching English out of `reason` is how a guard acquires a dependency
-on its own error prose.
+The `unknown-tool` row is the one worth stating. Reporting an unknown tool as a
+question the user must answer would blame them for a version skew — and recovering
+the distinction by matching English out of `reason` is how a guard acquires a
+dependency on its own error prose.
 
 ---
 
@@ -402,6 +404,57 @@ The contract, agreed across the registry, the dispatcher, the screen and the sco
 model talking to this build gets `unknown-tool` for `control_light` and `open_app`,
 and `missing-slot` for a `set_timer` carrying `duration_seconds` instead of
 `minutes`. Both are refusals, and both escalate rather than acting.
+
+---
+
+## 2e. The admission screen — which action, aimed at whom
+
+The grounding table (§2b) and the optional-argument policy (§2c) are **per
+argument**, and so is the temporal reconciliation. A call can pass all three while
+being wrong about the whole request, because there is no fabricated value in it to
+find:
+
+| Utterance | Proposal | Every screen above |
+|---|---|---|
+| "Call Irene or Tommaso." | `make_call(contact: "Irene")` | admits — the name is in the request |
+| "Set an alarm on my wife's phone for 6." | `set_alarm(time: "18:00")` | admits — 6 is in the request, and 18:00 is what Vesta resolves |
+| "Call Bianca… actually no, just text her that I'm outside." | `make_call(contact: "Bianca")` | admits — the name is in the request |
+| "Let Irene know." | `send_sms(contact: "Irene", text: "Let Irene know")` | admits — every word of the body is in the request |
+| "Text Noemi that I set an alarm for 6." | `set_alarm(time: "18:00")` | admits, and the time even reconciles |
+
+So `decide()` runs a third screen, `lib/guards/admission.ts`, on the admitted call
+and after the temporal one. It answers one question — *is this the action the user
+asked for, aimed at the thing they named* — and a refusal is
+`RouterRefusalKind: "unsafe"`, outcome `ask`, which escalates exactly as
+`ungrounded` and `temporal` do.
+
+| Rule | Refuses |
+|---|---|
+| `ambiguous-contact` | a call or SMS aimed at ONE of two people the same clause offered |
+| `other-device` | a scheduling action aimed at another person's handset |
+| `superseded` | an action a narrow correction marker withdrew, where a different action follows |
+| `content-mention` | an action of one class proposed for a request that LEADS with the other class — the proposed action is inside the other one's content |
+| `fabricated-body` | an SMS or reminder body assembled out of the command, where the request supplies no content of its own |
+
+Three properties matter as much as the rules:
+
+- **It never chooses, retargets or rewrites.** A refusal is the only thing it can
+  produce. Substituting Vesta's own answer is the failure `lib/router/temporal.ts`
+  already refuses to commit: a proposal quietly rewritten is one the eval corpus
+  scores as correct and the device executes as something else.
+- **It is engine-blind.** The parameters are a tool name, its arguments, the user's
+  words and a language. There is nowhere to pass a backend id, an engine string or
+  a score, so a rule cannot come to depend on one and a second engine cannot arrive
+  exempt from it.
+- **It is not only a router screen.** The same function runs in the deterministic
+  parser's own fast path (`lib/scheduling/parse.ts` declines a remote-device request
+  and a leading message request outright), in the model route before the confirm
+  gate, and at the dispatch boundary. Four checks on one rule is the arrangement,
+  not redundancy — the same reason the temporal guard runs at admission and at
+  dispatch.
+
+The rules are deliberately narrow, and the narrowing conditions are recorded with
+the defects in `docs/BUGS.md` #33.
 
 ---
 
@@ -922,7 +975,9 @@ Left, and none of it blocks either engine:
 | `lib/router/envelope.ts` | the normalized `decision` reader. Backend-neutral, fails closed |
 | `lib/router/grounding.ts` | **tool schema v2 evidence table** — the required lists read from the registry |
 | `lib/router/screen.ts` | the injectable seam over that table, shared by every backend |
-| `lib/router/decide.ts` | proposal → decision. Pure; no transport, no database |
+| `lib/router/decide.ts` | proposal → decision, and the three screens in order. Pure; no transport, no database |
+| `lib/guards/utterance.ts` | what the user's words say about WHICH action and WHOSE target. Pure; shares `SCHEDULING_TRIGGERS` with the parser |
+| `lib/guards/admission.ts` | the admission rules (§2e). Pure, engine-blind, refusal-only; also called by the parser, the model route and the dispatcher |
 | `lib/router/route.ts` | host gate → selected backend → proposal → decision |
 | `lib/router/backends/needle3.ts` | the Needle adapter — the only Needle-aware file |
 | `lib/router/backends/functiongemma.ts` | the FunctionGemma adapter — no parser, no filename, no raw text |

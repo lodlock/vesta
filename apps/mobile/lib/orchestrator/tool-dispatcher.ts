@@ -8,6 +8,7 @@ import {
   groundingRefusal,
   type Grounding,
 } from "../scheduling/grounding";
+import { admissionRefusal } from "../guards/admission";
 import { setAlarm, createEvent, setTimer, navigateTo } from "../native/system-actions";
 import { scheduleReminder } from "../native/reminders";
 import { searchContacts } from "../native/contacts";
@@ -140,6 +141,26 @@ export async function dispatchToolCall(
       success: false,
       message: groundingRefusal(lang),
       error: ungrounded,
+    };
+  }
+
+  // The second question: is this the action the user asked for, aimed at the
+  // thing they named? Grounding above checks every value against the request one
+  // at a time, and a call can pass it while being wrong about the whole request —
+  // an alarm for another person's handset, a call to one of two people the user
+  // offered, an action the same sentence withdrew, a message body assembled out
+  // of the command. See `lib/guards/admission.ts`.
+  //
+  // Runs only when the caller says what the user said. An `api` grounding has no
+  // utterance because its parameters ARE the input, which is the same answer the
+  // temporal guard gives it.
+  const inadmissible = admissionRefusal(tool, parameters, grounding?.utterance, lang);
+  if (inadmissible) {
+    console.warn(`[ToolDispatcher] refusing ${tool} (${inadmissible.rule}): ${inadmissible.reason}`);
+    return {
+      success: false,
+      message: inadmissible.message,
+      error: inadmissible.reason,
     };
   }
 

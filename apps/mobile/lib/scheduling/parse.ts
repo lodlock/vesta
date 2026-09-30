@@ -18,6 +18,13 @@
 import { localDateStr, addDays, pad2 } from "../orchestrator/date-utils";
 import type { Language } from "../orchestrator/types";
 import { normalizeUtterance } from "./normalize";
+import { SCHEDULING_TRIGGERS, type Family } from "./triggers";
+import {
+  guardText,
+  leadingActionClass,
+  reminderContentFrom,
+  remoteDeviceTarget,
+} from "../guards/utterance";
 
 export type ScheduleIntent =
   | { kind: "timer"; durationSeconds: number; label?: string }
@@ -65,12 +72,10 @@ export type ScheduleParse =
 /**
  * The four shapes of scheduling command this parser recognizes.
  *
- * Exported because `lib/router/temporal.ts` has to name one: a routed call has
- * already been classified by a router model, and the reconciliation screen reads
- * the utterance AS that family in order to re-derive the temporal value Vesta
- * itself would have produced.
+ * Declared in `./triggers` alongside the trigger words themselves and re-exported
+ * here, because this is where every existing importer reaches for it.
  */
-export type Family = "timer" | "alarm" | "reminder" | "calendar";
+export type { Family } from "./triggers";
 
 // ── Vocabulary ──────────────────────────────────────────────────────────────
 
@@ -101,21 +106,6 @@ const UNITS: Record<Language, Record<string, number>> = {
     secondo: 1, secondi: 1, sec: 1,
     minuto: 60, minuti: 60, min: 60,
     ora: 3600, ore: 3600,
-  },
-};
-
-const TRIGGERS: Record<Language, Record<Family, string[]>> = {
-  en: {
-    timer: ["timer", "timers", "countdown", "time me"],
-    alarm: ["alarm", "wake me", "wake up", "set an alarm"],
-    reminder: ["remind me", "reminder", "remind"],
-    calendar: ["schedule", "appointment", "meeting", "calendar", "book"],
-  },
-  it: {
-    timer: ["timer", "conto alla rovescia"],
-    alarm: ["sveglia", "svegliami", "sveglie"],
-    reminder: ["ricordami", "promemoria", "ricordamelo"],
-    calendar: ["appuntamento", "evento", "agenda", "calendario", "fissa"],
   },
 };
 
@@ -239,6 +229,31 @@ function segmentsOf(segments: string[]): string[][] {
 
 function hasPhrase(text: string, phrase: string): boolean {
   return new RegExp(`(^| )${phrase.replace(/ /g, " ")}( |$)`).test(text);
+}
+
+/**
+ * Every position at which `phrase` occurs as whole words in a normalized text.
+ *
+ * `hasPhrase` answers whether; this answers where, which is what family
+ * detection needs in order to tell a trigger word the user USED from one they
+ * only mentioned inside a reminder's subject. The trailing boundary is a
+ * lookahead so two adjacent occurrences are both found.
+ */
+function phraseIndices(text: string, phrase: string): number[] {
+  const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(^| )(${escaped})(?= |$)`, "g");
+  const out: number[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    out.push(match.index + match[1].length);
+    re.lastIndex = match.index + match[0].length;
+  }
+  return out;
+}
+
+/** The first position at which `phrase` occurs as whole words, or -1. */
+function phraseAt(text: string, phrase: string): number {
+  return phraseIndices(text, phrase)[0] ?? -1;
 }
 
 // A number starting at `i`: digits, a number word, or a tens+units pair
@@ -1043,10 +1058,71 @@ export function findWarningPair(
 
 // ── Intent detection ────────────────────────────────────────────────────────
 
+/**
+ * The words after which a reminder states its own subject.
+ *
+ * "Remind me TO book the vet at 11am" — everything past the marker is what the
+ * user wants to be reminded about, not a second request.
+ */
+const REMINDER_SUBJECT_MARKERS: Record<Language, string[]> = {
+  en: ["to", "that", "about"],
+  it: ["di", "che"],
+};
+
+/**
+ * Where a reminder's subject begins in a normalized utterance, or null.
+ *
+ * Null when the utterance names no reminder, or names one without a subject
+ * marker ("remind me at four") — in both cases there is no content region and
+ * every trigger word in the sentence is the user asking for something.
+ */
+function reminderSubjectStart(text: string, lang: Language): number | null {
+  let trigger = -1;
+  for (const phrase of SCHEDULING_TRIGGERS[lang].reminder) {
+    const at = phraseAt(text, phrase);
+    if (at >= 0 && (trigger === -1 || at < trigger)) trigger = at;
+  }
+  if (trigger === -1) return null;
+
+  let start: number | null = null;
+  for (const marker of REMINDER_SUBJECT_MARKERS[lang]) {
+    const at = phraseAt(text.slice(trigger), marker);
+    if (at < 0) continue;
+    const from = trigger + at + marker.length;
+    if (start === null || from < start) start = from;
+  }
+  return start;
+}
+
+/**
+ * The scheduling families this utterance asks for.
+ *
+ * ONE EXCEPTION, AND IT IS NARROW: a CALENDAR trigger that occurs only inside a
+ * reminder's own subject is what the user wants to be reminded about, not a
+ * second action. "Remind me to book the vet at 11am" used to be a
+ * `compound-request` — two families, so the parser asked which to set first —
+ * because `book` is a calendar trigger and it sat in the middle of the reminder's
+ * subject. There is nothing compound about that sentence.
+ *
+ * The exception is the calendar family's ALONE, deliberately. Its triggers are
+ * ordinary verbs and nouns for things people do — book, schedule, meeting,
+ * appointment, fissa — and they land in reminder subjects constantly. `timer`,
+ * `alarm` and `sveglia` name device actions Vesta itself performs, and "remind me
+ * to set a timer for ten minutes" genuinely is two readings ("remind me in ten
+ * minutes" / "remind me to set a ten-minute timer"): it stays a
+ * `compound-request`, which asks, which is the safe answer to a sentence with two
+ * readings.
+ */
 function detectFamilies(text: string, lang: Language): Family[] {
+  const subject = reminderSubjectStart(text, lang);
   const found: Family[] = [];
   for (const family of ["timer", "alarm", "reminder", "calendar"] as Family[]) {
-    if (TRIGGERS[lang][family].some((p) => hasPhrase(text, p))) found.push(family);
+    const hits = SCHEDULING_TRIGGERS[lang][family].flatMap((p) => phraseIndices(text, p));
+    if (hits.length === 0) continue;
+    if (family === "calendar" && subject !== null && hits.every((at) => at >= subject)) {
+      continue;
+    }
+    found.push(family);
   }
   return found;
 }
@@ -1119,10 +1195,31 @@ function labelPhrase(
   return named.length > 0 ? named.join(" ") : null;
 }
 
+/**
+ * Words that stay in a reminder's subject even though they are stopwords
+ * everywhere else.
+ *
+ * The calendar family's triggers, and only those. `STOPWORDS` carries every
+ * family's trigger words so a LABEL cannot be built out of them — "set a timer"
+ * must not produce a timer called "timer". But a reminder's subject is the user's
+ * own sentence, and the calendar triggers are ordinary verbs and nouns in it:
+ * trimming them turned "book the vet" into "vet", "book a table" into "table" and
+ * "schedule the meeting" into nothing at all, which came back as
+ * `missing-subject` for a sentence that plainly has one.
+ *
+ * It is the same asymmetry `detectFamilies` applies, for the same reason, and it
+ * is the calendar family's alone: `timer`, `alarm` and `sveglia` name what Vesta
+ * does, not what the user is being reminded to do.
+ */
+function subjectStopwords(lang: Language): Set<string> {
+  const keep = new Set(SCHEDULING_TRIGGERS[lang].calendar);
+  return new Set(STOPWORDS[lang].filter((word) => !keep.has(word)));
+}
+
 // Leading/trailing filler only — internal words are the user's phrasing and
 // must survive ("take the bread out" is not "take bread out").
-function trimPhrase(tokens: string[], lang: Language): string | null {
-  const stop = new Set(STOPWORDS[lang]);
+function trimPhrase(tokens: string[], lang: Language, stopwords?: Set<string>): string | null {
+  const stop = stopwords ?? new Set(STOPWORDS[lang]);
   let start = 0;
   let end = tokens.length;
   while (start < end && stop.has(tokens[start])) start++;
@@ -1138,6 +1235,7 @@ function reminderSubject(
   lang: Language,
 ): string | null {
   const marker = lang === "it" ? /(?:^| )(?:di|che) (.+)$/ : /(?:^| )to (.+)$/;
+  const stop = subjectStopwords(lang);
   for (const seg of segments) {
     const m = marker.exec(seg);
     if (!m) continue;
@@ -1145,7 +1243,7 @@ function reminderSubject(
     const clockHit = scanClock(tokens, lang);
     const durHit = scanDuration(tokens, lang);
     const spans = [...(clockHit?.spans ?? []), ...(durHit?.spans ?? [])];
-    const phrase = trimPhrase(removeSpans(tokens, spans), lang);
+    const phrase = trimPhrase(removeSpans(tokens, spans), lang, stop);
     if (phrase) return phrase;
   }
   return null;
@@ -1284,6 +1382,39 @@ export function parseSchedulingCommand(
   const { now, lang } = opts;
   const norm = normalizeUtterance(raw, lang);
   if (!norm.text) return { status: "none" };
+
+  // TWO REQUESTS THIS PARSER MUST DECLINE RATHER THAN RESOLVE.
+  //
+  // Both were real defects, and both had the same shape: the utterance is
+  // recognizably about scheduling, so every scanner below found a perfectly good
+  // time in it, and the thing the user actually asked for was not a local
+  // scheduling action at all.
+  //
+  //   another person's device   "Set an alarm on my wife's phone for 6." armed a
+  //                             local alarm for 18:00. Vesta cannot reach another
+  //                             handset, and reinterpreting an unsupported remote
+  //                             request as a local one is the worst available
+  //                             answer — it silently does something else.
+  //   a message that MENTIONS   "Text Noemi that I set an alarm for 6." armed a
+  //   scheduling                local alarm. The requested action is the message;
+  //                             the alarm is its content.
+  //
+  // Declining means `none`, which hands the turn to routing and then to the chat
+  // model — the project's standing asymmetry: an unnecessary escalation costs
+  // latency, a false executable action costs the user something real. Nothing is
+  // reinterpreted here and nothing is answered; `lib/guards/admission.ts` refuses
+  // the same two shapes again at router admission and at dispatch, so a model
+  // that proposes what this declined is refused there rather than obeyed.
+  //
+  // The guard reads the RAW utterance, not `norm.text`: normalization strips
+  // apostrophes, and "my wife's phone" becomes "my wife s phone".
+  const guarded = guardText(raw);
+  if (remoteDeviceTarget(guarded, lang, reminderContentFrom(guarded, lang))) {
+    return { status: "none" };
+  }
+  if (leadingActionClass(guarded, lang) === "communicate") {
+    return { status: "none" };
+  }
 
   const text = norm.text;
   const families = detectFamilies(text, lang);

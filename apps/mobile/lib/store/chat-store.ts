@@ -11,6 +11,7 @@ import type {
   ToolCallResult,
 } from "../orchestrator/types";
 import { processMessage, executeToolCall } from "../orchestrator/orchestrator";
+import type { Grounding } from "../scheduling/grounding";
 import { runSessionBoundary } from "../orchestrator/session-boundary";
 import {
   saveMessage,
@@ -60,6 +61,15 @@ interface PendingConfirmation {
   messageId: string;
   tool: string;
   parameters: Record<string, unknown>;
+  // Where the proposed values came from, carried across the confirmation.
+  //
+  // Without it the dispatch reached `dispatchToolCall` with no provenance and the
+  // guards there — the temporal one and `lib/guards/admission.ts` — had nothing
+  // to check the call against, so every CONFIRM-GATED tool (alarm, event,
+  // reminder, call, SMS: the destructive ones) was dispatched unscreened. A
+  // confirmation is the user agreeing to what they were shown; it is not evidence
+  // about where the values came from. The assist surface has always passed this.
+  grounding?: Grounding;
 }
 
 interface ChatState {
@@ -450,6 +460,16 @@ export const useChatStore = create<ChatState>((set, get) => {
             messageId: pendingMsg.id,
             tool: response.tool,
             parameters: response.parameters,
+            // `model` even for a call the deterministic parser built. This store
+            // calls `processMessage`, which merges both routes and returns one
+            // `pending_tool_call`, so it cannot tell them apart — and `model` is
+            // the STRICTER of the two labels: `parser` provenance passes the
+            // temporal guard by construction, `model` has to find the time in the
+            // utterance. Over-stating it can therefore only refuse more, never
+            // less, which is the direction to be wrong in. (The assist surface
+            // calls the deterministic layer separately and does pass
+            // `parserGrounding`.)
+            grounding: { source: "model", utterance: text, lang: language },
           },
         }));
         try {
@@ -512,6 +532,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           pending.tool,
           pending.parameters,
           get().language,
+          pending.grounding,
         );
       } catch (err) {
         result = {
