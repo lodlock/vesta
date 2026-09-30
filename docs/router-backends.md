@@ -789,7 +789,7 @@ side: an artifact, its manifest and its eval results.
      filename for any engine, and `defaultModelFile()` returns null for every
      engine but Needle so a caller supplies an absolute path;
    - `artifact.sha256`, always. An unverifiable artifact is not installable;
-   - `compatibility.requiredRouterProtocolVersion: 2`;
+   - `compatibility.requiredRouterProtocolVersion: 3`;
    - `compatibility.toolSchemaVersion: 2`;
    - `evaluation` with `evaluatedArtifactSha256` equal to `artifact.sha256` for a
      `stable` build.
@@ -886,6 +886,163 @@ schema version still aborts. Validating further would mean reimplementing the
 runtime's own reader, and a half-copy of a format we do not own is a worse
 guarantee than none.
 
+### 5c. The packaging the runtime requires — measured on device, 2026-09-28
+
+The host was never the blocker. Whether an artifact produces tool calls at all is
+a property of **the metadata inside the `.litertlm`**, and one wrong field there is
+the difference between structured calls and a runtime error. This section is what
+that field is, established against the pinned 0.9.0-beta rather than against the
+desktop runtime or the model card.
+
+**What decides whether `Message.toolCalls` is ever non-empty.**
+`Conversation.sendMessage` calls `LiteRtLmJni.nativeSendMessage`, which returns a
+JSON string, and `Conversation$Companion.jsonToMessage` reads
+`tool_calls[].function.{name, arguments}` out of it. **The Kotlin layer parses no
+model output whatsoever.** So `toolCalls` is non-empty exactly when the native
+`ModelDataProcessor` emitted `tool_calls` — and which processor runs is chosen from
+`LlmMetadata.llm_model_type`, nothing else.
+
+**`LlmModelType` is a oneof of messages, not an enum**, which is why "the model
+type" is a field you set rather than a string you write
+(`runtime/proto/llm_model_type.proto` at tag `v0.9.0-beta`):
+
+```proto
+oneof model_type {
+  GenericModel generic_model = 1;   Gemma3N gemma3n = 2;
+  FunctionGemma function_gemma = 3; Gemma3 gemma3   = 4;
+  Qwen3        qwen3         = 5;   Qwen2p5 qwen2p5 = 7;
+}
+```
+
+**`function_gemma` is recognized in 0.9.0-beta** — the shipped
+`liblitertlm_jni.so` carries `FunctionGemmaDataProcessor`,
+`litert.lm.proto.FunctionGemma` and the FunctionGemma prompt template. No newer
+runtime is needed and no converter upgrade is needed.
+
+| `LlmMetadata` field | Required | Value |
+|---|---|---|
+| 6 `llm_model_type` | **yes** | `function_gemma` (oneof field 3) present; an **empty** body is sufficient |
+| 7 `jinja_prompt_template` | **must be ABSENT** | see below — this is the blocker |
+| 3 `prompt_templates` | no | not consulted for this model type |
+| 1 / 2 / 5 | as converted | `start_token` `[2]`; `stop_tokens` `<end_of_turn>`, `<start_function_response>`; `max_num_tokens` |
+
+Nothing else is needed. Every FC option — `code_fence_start`, `code_fence_end`,
+`open_quote`, `close_quote`, `function_response_start`, `syntax_type` — has a C++
+default in `function_gemma_data_processor_config.h`, and the FC special tokens are
+already in the stock SentencePiece model.
+
+#### The template is the blocker, and it is the opposite of the obvious guess
+
+Three variants, differing **only** in the metadata section, each run through
+`RouterEngineDeviceTest` on the real `:router` process:
+
+| | Metadata | Result |
+|---|---|---|
+| **A** | `function_gemma {}`, no jinja template | **OK** — structured `toolCalls` |
+| **B** | `function_gemma {}` + `jinja_prompt_template` = the official HuggingFace `chat_template.jinja` | **`ERR_ENGINE_FAILED`: `Failed to apply template: undefined value (in template:69)`** |
+| **C** | `function_gemma { use_template_for_fc_format: true }` + the same HF template | **OK** — decisions identical to A on every prompt tried |
+
+**So the failure is caused by shipping the model's own published chat template,
+and is cured by leaving it out.** Line 69 of `chat_template.jinja` is
+`declaration:{{- tool_data['function']['name'] -}}`, inside
+`format_function_declaration`. With `use_template_for_fc_format` at its default of
+false, `FunctionGemmaDataProcessor::FormatTools` converts each declared tool to a
+**pre-rendered FC string** through `FormatToolAsFc` before the template ever sees
+it — so `tool_data['function']` is undefined, and minijinja says so. The runtime's
+own built-in template expects exactly that and does `{{- tool | trim }}`.
+
+**Prefer A, and not merely because it is shorter.** A is what Google's own
+`tiny_garden.litertlm` does — `google/functiongemma-270m-it` ships a converted
+artifact whose metadata is `function_gemma { constraint_mode: … }` and which
+carries no template at all. And A and C are *not* interchangeable renderers: the
+HF template orders declaration properties with `| dictsort`, alphabetically, while
+the C++ `FormatObjectAsFc` iterates `nlohmann::ordered_json` in **insertion
+order**. Two packages that agree on a one-property tool will disagree on a real
+one, and the disagreement would land in training-serving parity rather than in an
+error. `docs/router-model-contract.md` §5a is where that becomes a manifest rule.
+
+#### The system prompt is trimmed before the model sees it
+
+`ConversationConfig.systemInstruction` becomes `messages[0]` with role `system`,
+and the built-in template renders it as a `developer` turn — the system prompt
+trimmed, a blank line, then the function declarations, all inside one
+`<start_of_turn>developer` … `<end_of_turn>` block.
+
+**That `| trim` is not cosmetic.** If a release manifest's system-prompt digest is
+taken over text with leading or trailing whitespace, the digest identifies a string
+the model is never shown. Hash the trimmed form, or say in the manifest that the
+digest covers the pre-trim text — but do not leave the two silently different.
+
+#### Duplicate argument keys are collapsed, first-wins, below anything Vesta can see
+
+The FC parser is Rust (`runtime/components/tool_use/rust/fc_parser.rs`), and on a
+repeated key it **keeps the first value and continues**:
+
+```rust
+if seen_keys.contains(&key) {
+    eprintln!("Ignoring duplicate key: {}", key);
+    continue;
+}
+```
+
+`Ignoring duplicate key: ` is present in the shipped 0.9.0-beta `.so`, so this is
+the behaviour of Vesta's actual runtime and not of some later release. It is **not
+an error**, and the collapse happens beneath the API: `ParseTextAndToolCalls`
+consumes the `<start_function_call>` … `<end_function_call>` block, so the raw text
+is not recoverable from `Message.contents` either. **A host cannot observe that a
+duplicate occurred.**
+
+**Nothing in this lane changes because of that, and that is the considered answer
+rather than a shrug.** Whichever duplicate survives still has to be evidenced in
+the user's own words or the grounding screen refuses the call, so the device is
+more permissive than the reference evaluator in a direction that is already
+fail-closed. What must not happen is the reverse repair — loosening the evaluator's
+parser to match the device. See `docs/router-model-contract.md` §14.
+
+#### Two runtime defaults that look like they matter and do not, and one that does
+
+- **`ExperimentalFlags.enableConversationConstrainedDecoding` is `false`**, and
+  Vesta does not set it. So a package declaring
+  `constraint_mode: CONSTRAINT_MODE_FUNCTION_CALL_ONLY` — as Google's own
+  `tiny_garden.litertlm` does — is **inert here**: the model is not forced into
+  emitting a call, and a chat turn can still come back with none.
+- **`ExperimentalFlags.convertCamelToSnakeCaseInToolDescription` is `true`.** It is
+  read only in `ToolManager`'s reflection path, over Kotlin `KFunction` parameter
+  names. Vesta declares tools as `OpenApiTool` JSON, which passes through verbatim,
+  so no argument name is rewritten under us — but it is a default that would start
+  renaming things the day the host moved to a reflection-based tool surface.
+- **The one that does: `automaticToolCalling`.** See §5a. It is a
+  `ConversationConfig` field rather than an `ExperimentalFlags` one, and it is the
+  only flag in this lane whose wrong value performs an action.
+
+#### What the device actually said
+
+Stock FunctionGemma, Vesta's own tool schemas, the three request shapes the
+contract distinguishes:
+
+```
+[complete]   "Set a timer for 20 minutes."   -> set_timer{minutes:20}
+                                              + set_alarm{time:"2026-09-28 09:15:00+02:00"}
+[no-tool]    "What do you think about the weather in general?"
+                                             -> set_timer{minutes:10}
+                                              + set_alarm{time:"2026-09-28 09:15:00+02:00"}
+[incomplete] "Set an alarm."                 -> set_alarm{time:"2026-09-28 09:15:00+02:00"}
+```
+
+All three `code: "OK"`, `decision` present, no `raw`. `{minutes: 20}` came back
+**typed**, which is the whole claim: the runtime parsed the grammar and the host
+did not.
+
+**The quality result in that transcript is worth as much as the packaging one and
+should not be read past.** Every `set_alarm.time` is the turn's own reference
+instant, copied out of the `[Time context: …]` block protocol v3 puts in front of
+the message — on a turn that asked for no alarm, and on a turn that was not a
+request at all. That is §2b's rule being earned rather than argued: the reference
+instant is context and never evidence (`lib/router/grounding.ts`), so all three of
+those `set_alarm` calls are refused before any dispatcher sees them. It is also the
+clearest available statement of what the model side still owes — see §6 item 6 and
+`docs/router-model-contract.md` §14.
+
 ### What a FunctionGemma host must *not* do
 
 - **Do not send a confidence score**, and do not treat one as a gate.
@@ -952,13 +1109,17 @@ Left, and none of it blocks either engine:
    built for it — but the router saves nothing on those turns.
 5. **Ungating the Settings control**, once (1) and (2) make the choice meaningful
    in a non-developer build.
-6. **A Vesta router MODEL for FunctionGemma** — §5 items 5 and 6. The runtime
-   runs any `.litertlm` it is handed; nothing has yet been trained, exported,
-   verified or evaluated *as Vesta's router*. The device run in §8b used a
-   third-party community fine-tune and is evidence about the RUNTIME only. Its
-   routing was, for the record, poor — *"Set a timer."* with no duration produced
-   `minutes: 30` — which is a statement about that artifact and, incidentally, a
-   demonstration of why §2b's grounding screen refuses arguments the user never
+6. **A Vesta router MODEL for FunctionGemma** — §5 items 5 and 6. Nothing has yet
+   been trained, exported, verified or evaluated *as Vesta's router*. The runtime
+   runs any correctly packaged `.litertlm` it is handed — **correctly packaged is
+   now a specific requirement and not a formality**, see §5c — so what is missing
+   is the model, not the lane. The device runs in §8b and §8c used a third-party
+   fine-tune and a stock base respectively, and both are evidence about the RUNTIME
+   only. Their routing was, for the record, poor — *"Set a timer."* with no duration
+   produced `minutes: 30`, and under protocol v3 the stock base answered a pure
+   chat turn with a `set_alarm` whose time it lifted out of the `[Time context: …]`
+   block. Both are statements about those artifacts and, incidentally,
+   demonstrations of why §2b's grounding screen refuses arguments the user never
    said.
 
 ---
@@ -1107,4 +1268,42 @@ none whatsoever about routing quality — see §6 item 6.
 
 Still not verified, and still needing the Needle device procedure in
 `docs/experiments/needle-router-service-spike.md`: everything about Needle itself on
+arm64 hardware, and an engine mismatch after a load.
+
+### 8c. On device, 2026-09-28 — the packaging question
+
+Same emulator (Android 15, x86_64), same procedure as §8b, against a stock
+FunctionGemma artifact rather than a fine-tune. **10 tests, 0 failures, 0
+skipped**, plus `:app:testDebugUnitTest` green.
+
+What this run added over §8b, which had only shown that a completion comes back:
+
+- **variant A** (`function_gemma`, no embedded template) returns **structured**
+  `Message.toolCalls` for all three request shapes — a call, a chat turn, and a
+  request missing its required argument. §5c has the transcript;
+- **variant B** (the same artifact plus the official HF `chat_template.jinja`)
+  fails with `Failed to apply template: undefined value (in template:69)`,
+  reproducing on Android the error previously seen only under desktop
+  `litert-lm-api 0.17.1`. **The desktop failure was never a desktop-only
+  failure**, and the two runtimes' built-in FunctionGemma templates are in fact
+  byte-identical (sha256 `38fed4d8…`, 4666 bytes, extracted from both AARs);
+- **variant C** (`use_template_for_fc_format: true` plus that template) works, and
+  agreed with A on every prompt tried — which is what makes the ordering
+  divergence in §5c a real hazard rather than a theoretical one, because no
+  smoke test of this size would catch it.
+
+The variants were produced by rewriting only the `LlmMetadata` section of one
+artifact in place: the container records each section as an `(end, begin)` pair in
+its header FlatBuffer, and this section is followed by padding, so a variant costs
+14 KB written with `dd` rather than a 288 MB push. Worth knowing, because pushing
+a full artifact while the emulator's `/data` was tight left its package manager
+unreachable until a reboot.
+
+Two device tests were **stale on this branch and did not compile** until this run:
+three `complete(...)` call sites still used the pre-v3 signature, and
+`hostedEnginesIncludesBothAndTheProtocolIsTwo` still asserted `2`. Both are fixed,
+the second renamed. The protocol-3 change landed without them, which is the kind of
+gap `:app:assembleDebugAndroidTest` catches only when someone runs it.
+
+Still not verified, and unchanged from §8b: everything about Needle itself on
 arm64 hardware, and an engine mismatch after a load.

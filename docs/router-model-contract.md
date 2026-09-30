@@ -109,7 +109,7 @@ release that shipped and cannot be installed.
 |---|---|---|
 | Training / eval corpora | **JSONL** | `vesta-router`, committed |
 | Adapters and checkpoints | **`.safetensors`** | release artifacts, not committed |
-| Deployable router model | **`.cact`** | release artifacts, not committed |
+| Deployable router model | **per engine** — `.cact` for `needle`, `.litertlm` for `functiongemma`, derived by `routerArtifactExtension` | release artifacts, not committed |
 | Manifest | JSON | committed *and* attached to the release |
 | Eval report | JSON | attached to the release |
 | Update index | JSON | published; small |
@@ -323,6 +323,65 @@ digest is carried in a manifest that is committed to the router repo as well as
 attached to the release — so the expected value has a git history even before
 anything is signed. Adding signing later changes the manifest schema, which is
 what `manifestVersion` is for.
+
+---
+
+### 5a. Inside a `.litertlm` — the metadata the runtime reads
+
+The manifest describes the artifact from outside. For a FunctionGemma release
+there is a second description **inside** the file, which the manifest does not
+currently cover and which decides whether the model works at all: the
+`LlmMetadata` proto in the container's metadata section. Verified against the
+pinned Android runtime on 2026-09-28; the mechanism, the experiment and the
+runtime sources are in `docs/router-backends.md` §5c.
+
+Two invariants, and they are the release's to hold because no device check can
+recover from either:
+
+- **`llm_model_type.function_gemma` must be present.** It is a oneof field, not a
+  string: setting it is what selects `FunctionGemmaDataProcessor`, and therefore
+  whether `Message.toolCalls` is ever non-empty. An artifact converted as
+  `generic_model` opens, runs, and returns the function-call grammar **as prose** —
+  which the host reports as `ERR_MALFORMED_OUTPUT`, correctly, and which looks
+  like a model problem for as long as nobody reads the metadata. An empty
+  `function_gemma {}` body is sufficient; every FC option has a C++ default.
+- **`jinja_prompt_template` must be absent.** Embedding the base model's own
+  published `chat_template.jinja` is the one packaging mistake that fails loudly:
+  `Failed to apply template: undefined value (in template:69)`. The runtime renders
+  tool declarations itself and hands the template strings; the HF template expects
+  objects. Leave the field out and the runtime uses its own built-in FunctionGemma
+  template.
+
+**A release must therefore assert its own metadata, not only its digest.** A
+SHA-256 says the bytes arrived intact; it says nothing about whether the bytes
+declare the right model type, and a converter default is exactly the kind of thing
+that changes between exporter versions without anybody choosing it. The CI check
+is cheap — parse the metadata section, assert field 6 → field 3 present and field 7
+absent — and it belongs on the release side, where it costs a release author a
+rebuild, rather than on the device, where the only available answer is to refuse
+an artifact the user already downloaded.
+
+**And the renderer the model is trained against is decided here too.** With
+`jinja_prompt_template` absent and `use_template_for_fc_format` at its default,
+declarations reach the model as `FormatToolAsFc` renders them:
+
+```
+declaration:<name>{description:<escape>…<escape>,parameters:{…,type:<escape>OBJECT<escape>}}
+```
+
+— `type` values uppercased, strings wrapped in `<escape>`, `name` lifted out of the
+body, and **keys in insertion order**. The HF template produces the same shape with
+properties in `| dictsort` order instead, so a corpus rendered against it is a
+corpus rendered against a prompt the device never produces. That is a
+training-serving parity failure of the kind that does not show up as an error, and
+`docs/router-evaluation.md`'s parity fixtures are what must mirror the runtime's
+renderer rather than the model card's.
+
+**One more thing the manifest should pin, because the runtime silently changes
+it:** the system prompt is rendered `| trim`med into a `developer` turn. A
+system-prompt digest taken over untrimmed text identifies a string the model never
+sees. Hash the trimmed form, or state in the manifest that the digest covers the
+pre-trim text.
 
 ---
 
@@ -764,9 +823,45 @@ Recorded as regression cases in `vesta-router/data/eval/`, not as fixes:
 | **Stale state reuse** | under-specified prompts reached back into earlier turns for a value, unless reset between decisions | `vesta-router/data/eval/stale-context.jsonl`, plus `staleContextMisuseCount`, gated at **zero** |
 | **Unit conversion** | `"Set a timer for 20 minutes."` → `duration_seconds: 20`, not 1200 | **Does not transfer.** v2's `set_timer` takes `minutes`, so `20` is right. See §4a. The conversions that remain hard are in `vesta-router/data/eval/positive.jsonl` under `unitNormalizationAccuracy` |
 
+One more, added 2026-09-28 and not from the spike — it is from the first stock
+FunctionGemma run on device (`docs/router-backends.md` §5c), and it is specific to
+protocol v3:
+
+| Finding | What happened | Where it belongs |
+|---|---|---|
+| **The temporal context read as evidence** | with a `[Time context: …]` block in front of the message, stock FunctionGemma answered *"Set a timer for 20 minutes."*, *"Set an alarm."* **and** *"What do you think about the weather in general?"* with a `set_alarm` whose `time` was the turn's own reference instant | a v3-specific corpus family: the context block is present and no argument may be derived from it. Scored by `falsePositiveActionRate` and `missingSlotExecutionRate`, both gated at **zero** |
+
+That one is worth stating plainly because v3 created it. Handing the model the
+turn's instant is what makes an absolute `set_reminder.datetime` producible at all,
+and it is also a number sitting in the prompt that an untrained model will reach
+for. **A corpus rendered for v3 that contains no negative examples of this will
+train the behaviour in rather than out.**
+
 None of these was patched in the spike, and none is patched here. A fix-up
 wrapped around the model would convert a benchmark result into a hidden
 workaround — the failure would still be there and nothing would measure it.
+
+### The one divergence that is not a model failure: duplicate argument keys
+
+The stock baseline emitted repeated argument keys in 13 of 211 cases. The Python
+reference parser fails those closed. **The device does not** — LiteRT-LM's FC
+parser keeps the *first* value, logs `Ignoring duplicate key`, and carries on, and
+the collapse happens below the Kotlin API, so no host can observe that a duplicate
+was ever there (`docs/router-backends.md` §5c).
+
+**The evaluator stays strict, and the divergence is recorded rather than
+reconciled.** "Malformed on a duplicate key" is a judgement about the model's
+output, which is what the corpus is scoring; it is not a claim about what the
+device does with that output, and the two must not be collapsed into one number.
+Loosening the parser to match the device would delete the only measurement of a
+defect the device cannot report.
+
+That is safe to leave asymmetric for one reason, which is worth being explicit
+about rather than assuming: whichever duplicate survives still has to be evidenced
+in the user's own words before Vesta's grounding screen will dispatch the call, so
+the device's extra permissiveness is in the fail-closed direction. If that ever
+stops being true — a tool whose required argument is not screened against the
+user's text — this becomes a real gap and not a bookkeeping one.
 
 **How much of this is the 121M base model and how much is the four-tool toy
 schema is still unknown**, and it is the question the first fine-tune and eval
