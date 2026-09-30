@@ -7,9 +7,17 @@ import { Linking } from "react-native";
 import type { ToolCallResult, Language } from "../orchestrator/types";
 import { resolveContactNumber, type ResolveResult } from "./contacts";
 
-// Localized message for a contact that couldn't be resolved — distinguishing a
-// missing permission from a genuine no-match (don't claim the contact is absent
-// when we simply weren't allowed to look).
+// Localized message for a contact that couldn't be resolved.
+//
+// Three failures, three different things to say, because they call for three
+// different things from the user:
+//
+//   permission  don't claim the contact is absent when we simply weren't allowed
+//               to look.
+//   ambiguous   several people match. Vesta does not choose between them and does
+//               not open anything — it names them and asks. Answering with the
+//               first match is how a call goes to the wrong Anna.
+//   not_found   nothing matched.
 function unresolvedResult(
   failure: Extract<ResolveResult, { ok: false }>,
   contact: string,
@@ -23,6 +31,17 @@ function unresolvedResult(
           ? "Mi servono i permessi per accedere ai contatti."
           : "I need permission to access your contacts.",
       error: "permission denied",
+    };
+  }
+  if (failure.reason === "ambiguous") {
+    const names = failure.matches.join(", ");
+    return {
+      success: false,
+      message:
+        lang === "it"
+          ? `Ho più contatti che corrispondono a "${contact}" (${names}). Quale?`
+          : `More than one contact matches "${contact}" (${names}). Which one?`,
+      error: `ambiguous contact: ${failure.matches.length} matches`,
     };
   }
   return {

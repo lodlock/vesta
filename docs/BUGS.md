@@ -599,6 +599,26 @@ proposal Vesta will not perform is never offered for approval. A confirm dialog 
 not a safety mechanism when the sentence it shows describes an action the request
 did not ask for — the user taps Confirm on the description, not on the arguments.
 
+### 35. Contact lookup chose the first of several matching people
+**Status:** Fixed (2026-09-30). Regression tests in
+`lib/native/__tests__/contact-resolution.test.ts`
+
+`resolveContactNumber` took the first address-book entry whose name CONTAINED the
+query, so "call Anna" in a book holding Anna Rossi and Anna Bianchi dialled
+whichever the platform listed first, with a confirmation that said only "Anna".
+There is nothing to undo afterwards.
+
+It now resolves narrowest-first — a phone number, then an exact full name, then a
+single partial match, then a contact id when the name search found nothing — and
+returns a fourth answer, `{ ok: false, reason: "ambiguous", matches }`, for anything
+else. `makeCall` and `sendSms` name the candidates and open nothing.
+
+One adjacent defect was fixed in the same function: the phone-number test stripped
+every non-digit before matching, so any value containing three digits became a
+number (a contact id `3f2a9c14bd7e` resolved to the number `329147`). Only
+formatting — spaces, brackets, hyphens, dots, slashes — is stripped now, because
+what separates a number from a name is that a number has no letters in it.
+
 ### 36. A calendar word inside a reminder's subject made the turn compound
 **Status:** Fixed (2026-09-30). Regression tests in
 `lib/scheduling/__tests__/action-scope.test.ts`

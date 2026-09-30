@@ -4,9 +4,23 @@
 import * as Contacts from "expo-contacts";
 import type { ToolCallResult, Language } from "../orchestrator/types";
 
+/**
+ * What resolving one contact reference came to.
+ *
+ * `ambiguous` exists because the alternative is worse than a failure. The lookup
+ * used to take the FIRST name that contained the query, so "call Anna" in an
+ * address book holding Anna Rossi and Anna Bianchi dialled whichever one the
+ * platform happened to return first — silently, with a confirmation naming only
+ * "Anna". Picking a person for the user is not a thing Vesta does, and it cannot
+ * be undone by an apology afterwards.
+ *
+ * It carries the candidate names so the caller can ask about them rather than
+ * saying only that something was unclear.
+ */
 export type ResolveResult =
   | { ok: true; name: string; number: string }
-  | { ok: false; reason: "permission" | "not_found" };
+  | { ok: false; reason: "permission" | "not_found" }
+  | { ok: false; reason: "ambiguous"; matches: string[] };
 
 async function hasContactsPermission(): Promise<boolean> {
   const { status } = await Contacts.requestPermissionsAsync();
@@ -74,16 +88,42 @@ export async function searchContacts(
   }
 }
 
-// Resolves a contact name or raw number to a dialable number, distinguishing a
-// missing permission from a genuine no-match so callers can tell the user the
-// real reason.
+/**
+ * Resolves a contact name, a raw number or a contact id to a dialable number.
+ *
+ * FOUR ANSWERS, NOT TWO, and the fourth one is the point. A missing permission, a
+ * genuine no-match and a real hit were always distinguished; what was missing was
+ * "more than one person matches", which used to resolve to whichever candidate
+ * the platform listed first.
+ *
+ * The order below is narrowest first, because a broader rule must never decide
+ * something a narrower one could have settled:
+ *
+ *   1. a phone number     the value IS the number; nothing to look up.
+ *   2. an exact full name  "Anna Rossi" in a book holding Anna Rossi and Anna
+ *                          Bianchi is not ambiguous — the user named one of them.
+ *                          This is also the escape hatch for a real entry whose
+ *                          name contains an ordinary word like "or".
+ *   3. exactly one partial match.
+ *   4. several            → `ambiguous`. Never the first of them.
+ *
+ * A contact id is tried only when the name search found nothing, which is both
+ * cheaper and unambiguous: an id names exactly one row.
+ */
 export async function resolveContactNumber(input: string): Promise<ResolveResult> {
   const value = input?.trim();
   if (!value) return { ok: false, reason: "not_found" };
 
-  // Already a phone number? Normalize to digits and a leading "+", and require
-  // at least 3 actual digits so junk like "+-+" falls through to name lookup.
-  const normalized = value.replace(/[^\d+]/g, "");
+  // Already a phone number? Only FORMATTING is stripped — spaces, brackets,
+  // hyphens, dots, slashes — and at least 3 digits must remain, so junk like
+  // "+-+" falls through to the name lookup.
+  //
+  // Stripping every non-digit instead (which is what this used to do) made any
+  // value with three digits in it a phone number: a contact id became the number
+  // "329147", and a name with a digit in it would have gone the same way. What
+  // separates a number from a name is that a number has no letters in it, and
+  // that is now the test.
+  const normalized = value.replace(/[\s()\-./]/g, "");
   if (/^\+?\d{3,}$/.test(normalized)) {
     return { ok: true, name: value, number: normalized };
   }
@@ -94,13 +134,74 @@ export async function resolveContactNumber(input: string): Promise<ResolveResult
     name: value,
     fields: [Contacts.Fields.Name, Contacts.Fields.PhoneNumbers],
   });
-  const needle = value.toLowerCase();
-  const hit = data.find(
-    (c) =>
-      (c.name ?? "").toLowerCase().includes(needle) &&
-      (c.phoneNumbers?.length ?? 0) > 0,
+
+  // Client-side filtering, for the reason `searchContacts` gives: name matching
+  // in `getContactsAsync` is unreliable across Android versions, so it is never
+  // trusted to have narrowed anything. Only contacts with a number are
+  // candidates — one without is not a person this can reach.
+  const needle = collapse(value);
+  const candidates = data.filter(
+    (c) => collapse(c.name ?? "").includes(needle) && firstNumber(c) !== null,
   );
-  const number = hit?.phoneNumbers?.[0]?.number;
-  if (!hit || !number) return { ok: false, reason: "not_found" };
-  return { ok: true, name: hit.name ?? value, number: number.replace(/[^\d+]/g, "") };
+
+  if (candidates.length === 0) {
+    const byId = await contactById(value);
+    return byId ?? { ok: false, reason: "not_found" };
+  }
+
+  // An exact full-name match settles it, even when other contacts also contain
+  // the string. Several contacts sharing one exact name is genuinely ambiguous.
+  const exact = candidates.filter((c) => collapse(c.name ?? "") === needle);
+  if (exact.length === 1) return resolved(exact[0], value);
+  if (exact.length === 0 && candidates.length === 1) return resolved(candidates[0], value);
+
+  const pool = exact.length > 1 ? exact : candidates;
+  return {
+    ok: false,
+    reason: "ambiguous",
+    matches: [...new Set(pool.map((c) => c.name ?? "(no name)"))].slice(0, 5),
+  };
+}
+
+/** Lowercased with whitespace collapsed, so "Anna  Rossi" and "anna rossi" match. */
+function collapse(name: string): string {
+  return name.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/** The contact's first usable number, or null. */
+function firstNumber(contact: Contacts.Contact): string | null {
+  const number = (contact.phoneNumbers ?? []).map((p) => p.number).find((n) => !!n);
+  return number ?? null;
+}
+
+function resolved(contact: Contacts.Contact, fallbackName: string): ResolveResult {
+  const number = firstNumber(contact);
+  if (number === null) return { ok: false, reason: "not_found" };
+  return {
+    ok: true,
+    name: contact.name ?? fallbackName,
+    number: number.replace(/[^\d+]/g, ""),
+  };
+}
+
+/**
+ * The contact with this id, when the value is one.
+ *
+ * Attempted only after a name search came back empty, and tolerant of a runtime
+ * that has no such lookup: an id is a caller-supplied identifier (the MCP server
+ * can hold one) and is never something the user spoke, so failing quietly back to
+ * `not_found` is the honest outcome.
+ */
+async function contactById(value: string): Promise<ResolveResult | null> {
+  if (/\s/.test(value) || value.length < 8) return null;
+  try {
+    const contact = await Contacts.getContactByIdAsync(value, [
+      Contacts.Fields.Name,
+      Contacts.Fields.PhoneNumbers,
+    ]);
+    if (!contact || firstNumber(contact) === null) return null;
+    return resolved(contact, value);
+  } catch {
+    return null;
+  }
 }
