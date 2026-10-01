@@ -42,6 +42,7 @@ import { parseSchedulingCommand } from "../scheduling/parse";
 import { abandonmentMarker, abandonmentAcknowledgement } from "../scheduling/cancellation";
 import { parserGrounding, apiGrounding } from "../scheduling/grounding";
 import { admissionRefusal } from "../guards/admission";
+import { unresolvedContactTarget } from "./contact-target";
 import { answerIfTimeQuestion, deviceZone } from "../time/world-time";
 import { intentToToolCalls, clarificationFor } from "../scheduling/intent-to-tool";
 
@@ -287,6 +288,16 @@ async function tryRoutedToolCall(
     toolDescription(tool, lang) ?? (lang === "it" ? "Azione proposta" : "Proposed action");
 
   if (toolRequiresConfirmation(tool, confirmEnabled)) {
+    // Does the target name one person? Asked before the card is built, for the
+    // reason `lib/orchestrator/contact-target.ts` gives: a Confirm button for a
+    // contact Vesta cannot resolve asks the user to approve a choice nobody has
+    // made. Only inside the gate — with confirmation off there is no card to
+    // withhold and the launch refuses the same value with the same sentence.
+    const unresolved = await unresolvedContactTarget(tool, parameters, lang);
+    if (unresolved) {
+      console.warn(`[Router] withholding ${tool}: ${unresolved.reason}`);
+      return { type: "text", content: unresolved.message };
+    }
     // Don't touch the device. The store shows Confirm/Cancel and dispatches via
     // executeToolCall, exactly as it does for a model-proposed action.
     return { type: "pending_tool_call", tool, parameters, message };
@@ -695,6 +706,16 @@ export async function processMessage(
 
       const confirmMessage = call.message || (lang === "it" ? "Fatto!" : "Done!");
       if (toolRequiresConfirmation(call.tool, confirmEnabled)) {
+        // The same question the router lane's gate asks, for the same reason —
+        // see `lib/orchestrator/contact-target.ts`. The admission screen above
+        // catches a call that PICKED one of two people the request offered; this
+        // catches a value that spans the alternation, which only the address
+        // book can settle.
+        const unresolved = await unresolvedContactTarget(call.tool, call.parameters, lang);
+        if (unresolved) {
+          console.warn(`[Orchestrator] withholding ${call.tool}: ${unresolved.reason}`);
+          return { type: "text", content: unresolved.message };
+        }
         // Don't touch the device yet — hand the proposed action to the UI for
         // explicit user confirmation. The store dispatches it via executeToolCall.
         return {

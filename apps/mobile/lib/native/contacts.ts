@@ -26,6 +26,64 @@ export type ResolveResult =
   | { ok: false; reason: "permission" | "not_found" }
   | { ok: false; reason: "ambiguous"; matches: string[] };
 
+/**
+ * What to tell the user about a lookup that did not resolve, and what to log.
+ *
+ * Lives here, beside `ResolveResult`, because the three failures are this
+ * module's own vocabulary and more than one caller has to describe them: the
+ * call/SMS launchers report them after the fact, and
+ * `lib/orchestrator/contact-target.ts` reports the ambiguous one BEFORE a
+ * confirmation card is built. Two copies of the wording would drift, and the
+ * drift would show up as a confirmation card and a failure message disagreeing
+ * about the same address book.
+ *
+ * Three failures, three different things to say, because they call for three
+ * different things from the user:
+ *
+ *   permission  don't claim the contact is absent when we simply weren't allowed
+ *               to look.
+ *   ambiguous   the value could be more than one person. Vesta does not choose
+ *               between them and does not open anything — it names them and asks.
+ *               Answering with the first match is how a call goes to the wrong
+ *               Anna. TWO shapes reach here and the wording covers both: several
+ *               address-book rows match one name, or the value is itself an
+ *               either/or ("Irene or Tommaso") with no entry of its own, where
+ *               nothing "matched" at all and saying so would be wrong.
+ *   not_found   nothing matched.
+ */
+export function unresolvedContactMessage(
+  failure: Extract<ResolveResult, { ok: false }>,
+  contact: string,
+  lang: Language,
+): { message: string; error: string } {
+  if (failure.reason === "permission") {
+    return {
+      message:
+        lang === "it"
+          ? "Mi servono i permessi per accedere ai contatti."
+          : "I need permission to access your contacts.",
+      error: "permission denied",
+    };
+  }
+  if (failure.reason === "ambiguous") {
+    const names = failure.matches.join(", ");
+    return {
+      message:
+        lang === "it"
+          ? `"${contact}" può essere più di un contatto (${names}). Quale?`
+          : `"${contact}" could be more than one contact (${names}). Which one?`,
+      error: `ambiguous contact: ${failure.matches.length} candidates`,
+    };
+  }
+  return {
+    message:
+      lang === "it"
+        ? `Non ho trovato un numero per "${contact}".`
+        : `Couldn't find a number for "${contact}".`,
+    error: "no matching contact",
+  };
+}
+
 async function hasContactsPermission(): Promise<boolean> {
   const { status } = await Contacts.requestPermissionsAsync();
   return status === "granted";

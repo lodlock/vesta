@@ -44,7 +44,21 @@ jest.mock("../../native/system-actions", () => ({
 jest.mock("../../native/reminders", () => ({
   scheduleReminder: jest.fn(async () => ({ success: true, message: "reminder set" })),
 }));
-jest.mock("../../native/contacts", () => ({ searchContacts: jest.fn() }));
+// `resolveContactNumber` is here because the confirm gate now screens a
+// contact target before building a card (`../contact-target.ts`). Every target
+// in this file is one unambiguous person, so the mock resolves: the admission
+// rules are what these tests are about, and a stub that threw would let them
+// pass by skipping that screen rather than by satisfying it. The disjunctive
+// target it exists for is pinned in `contact-confirmation.test.ts`.
+jest.mock("../../native/contacts", () => ({
+  searchContacts: jest.fn(),
+  resolveContactNumber: jest.fn(async (value: string) => ({
+    ok: true,
+    name: value,
+    number: "+393330000000",
+  })),
+  unresolvedContactMessage: jest.fn(() => ({ message: "", error: "" })),
+}));
 jest.mock("../../native/communication", () => ({
   makeCall: jest.fn(async () => ({ success: true, message: "calling" })),
   sendSms: jest.fn(async () => ({ success: true, message: "sent" })),

@@ -303,6 +303,19 @@ single partial match, then a contact id — and returns
 step comes first so a real entry called "Rock or Roll Pizzeria" still dials.
 `make_call` and `sendSms` name the candidates and open nothing (`docs/BUGS.md` #35).
 
+**That lookup is consulted BEFORE the confirmation card, not only at launch.**
+`lib/orchestrator/contact-target.ts` runs `resolveContactNumber` at both confirm
+gates in the orchestrator (the model route and the router lane) and, for
+`reason: "ambiguous"` only, returns the launch's own sentence instead of a
+`pending_tool_call` — so a Confirm button is never shown for a target Vesta
+already knows it cannot resolve. It is the half of the `ambiguous-contact` rule
+`lib/guards/` cannot answer: `contactAlternative` catches a call that PICKED one
+of two people the request offered, and deliberately admits a value that SPANS
+the alternation, because "Irene or Tommaso" may be a real entry's real name and
+only the address book can settle it. The screen reads nothing itself — no second
+either/or parser — and `permission` and `not_found` keep their existing timing,
+since neither says anything about who the action is aimed at.
+
 Deterministic layers distinguish an **answer** from a **question** (`DeterministicResult.resume`):
 a clarification keeps the surface open and is resumed; a finished answer must not be carried
 into the next turn. Conflating these has caused real bugs twice — do not collapse the type.

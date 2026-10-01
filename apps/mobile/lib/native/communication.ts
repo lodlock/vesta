@@ -5,57 +5,25 @@
 
 import { Linking } from "react-native";
 import type { ToolCallResult, Language } from "../orchestrator/types";
-import { resolveContactNumber, type ResolveResult } from "./contacts";
+import {
+  resolveContactNumber,
+  unresolvedContactMessage,
+  type ResolveResult,
+} from "./contacts";
 
 // Localized message for a contact that couldn't be resolved.
 //
-// Three failures, three different things to say, because they call for three
-// different things from the user:
-//
-//   permission  don't claim the contact is absent when we simply weren't allowed
-//               to look.
-//   ambiguous   the value could be more than one person. Vesta does not choose
-//               between them and does not open anything — it names them and asks.
-//               Answering with the first match is how a call goes to the wrong
-//               Anna. TWO shapes reach here and the wording covers both: several
-//               address-book rows match one name, or the value is itself an
-//               either/or ("Irene or Tommaso") with no entry of its own, where
-//               nothing "matched" at all and saying so would be wrong.
-//   not_found   nothing matched.
+// The wording itself belongs to `contacts.ts`, beside the result type it
+// describes, because the ambiguous case is now also reported BEFORE a
+// confirmation card is built (`lib/orchestrator/contact-target.ts`). One copy of
+// the sentence means a card that is withheld and a launch that fails cannot
+// describe the same address book differently.
 function unresolvedResult(
   failure: Extract<ResolveResult, { ok: false }>,
   contact: string,
   lang: Language,
 ): ToolCallResult {
-  if (failure.reason === "permission") {
-    return {
-      success: false,
-      message:
-        lang === "it"
-          ? "Mi servono i permessi per accedere ai contatti."
-          : "I need permission to access your contacts.",
-      error: "permission denied",
-    };
-  }
-  if (failure.reason === "ambiguous") {
-    const names = failure.matches.join(", ");
-    return {
-      success: false,
-      message:
-        lang === "it"
-          ? `"${contact}" può essere più di un contatto (${names}). Quale?`
-          : `"${contact}" could be more than one contact (${names}). Which one?`,
-      error: `ambiguous contact: ${failure.matches.length} candidates`,
-    };
-  }
-  return {
-    success: false,
-    message:
-      lang === "it"
-        ? `Non ho trovato un numero per "${contact}".`
-        : `Couldn't find a number for "${contact}".`,
-    error: "no matching contact",
-  };
+  return { success: false, ...unresolvedContactMessage(failure, contact, lang) };
 }
 
 export async function makeCall(
