@@ -247,17 +247,203 @@ export function classIndex(text: string, lang: Language, actionClass: ActionClas
   return best;
 }
 
+// ── content a scheduling request STATES rather than asks for ────────────────
+//
+// The mirror of the H2 reading, and it is needed for the same reason H2 is.
+//
+//   "Text Noemi that I set an alarm for 6."   the alarm is the MESSAGE's content
+//   "Add a call with the accountant           the call is the EVENT's content
+//    to my calendar, Monday at 11am."
+//   "Thursday at 4 I have to text Kenji,      the text is the REMINDER's content
+//    set a reminder."
+//
+// Trigger order alone cannot tell them apart: the communication word comes first
+// in all three. What separates them is whether the request OPENS with the
+// communication verb. "Text Noemi…" is an imperative aimed at Noemi; "Add a call
+// with the accountant…" and "Thursday at 4 I have to text Kenji…" are not aimed
+// at anybody — the communication word is a noun in an event's title and a verb in
+// a reminder's subject, and the request itself is the scheduling clause.
+//
+// So the exclusion below applies ONLY when the communication trigger is not the
+// head of the request, and only inside one of two explicit shapes. Both are
+// deliberately narrow: a rule that treated every nested tool verb as content
+// would hand "Text Anna that the meeting moved" back to the calendar.
+
+/**
+ * Courtesy openers that sit in front of the request proper.
+ *
+ * Only what a spoken command actually opens with. The point is that "please text
+ * Noemi…" is as much an imperative as "text Noemi…", so the head test must not be
+ * a bare `index === 0`.
+ */
+const REQUEST_OPENERS =
+  /^(?:(?:please|hey|hi|ok|okay|vesta|yo|ciao|ehi|senti|ascolta|per favore|ti prego)[\s,.;:!?-]+)*/;
+
+/** Where the request's own first word begins, past any courtesy opener. */
+function requestHead(text: string): number {
+  return REQUEST_OPENERS.exec(text)?.[0].length ?? 0;
+}
+
+/**
+ * Whether the request OPENS with a communication verb.
+ *
+ * The one thing that distinguishes H2's "Text Noemi that I set an alarm for 6"
+ * from the two content shapes below, and the gate on both of them: an
+ * utterance-initial "text", "call", "tell", "scrivi" or "chiama" IS the request,
+ * whatever else the sentence goes on to mention.
+ */
+export function communicationLeads(text: string, lang: Language): boolean {
+  const communicate = classIndex(text, lang, "communicate");
+  return communicate !== -1 && communicate === requestHead(text);
+}
+
+/**
+ * Phrases that name a calendar as the DESTINATION of what precedes them.
+ *
+ * "…to my calendar" says that everything in front of it is the thing being
+ * added — which makes a communication word in there the event's own subject.
+ * Required to be a possessive or definite phrase ("my", "the", "our", `nel`,
+ * `in`): a bare "calendar" is the ordinary calendar trigger and says nothing
+ * about where the event's title stops.
+ */
+const CALENDAR_DESTINATIONS: Record<Language, RegExp> = {
+  en: /(^|[^0-9a-z'])((?:in|into|on|onto|to)\s+(?:my|our|the)\s+(?:calendar|agenda|diary|schedule))(?![0-9a-z])/,
+  it: /(^|[^0-9a-zÀ-ɏ'])((?:nel|nello|sul|sullo|in|al|allo|nell'|sull')\s*(?:mio\s+|mia\s+)?(?:calendario|agenda))(?![0-9a-zÀ-ɏ])/,
+};
+
+/**
+ * Verbs a BARE scheduling request is phrased with.
+ *
+ * Used only to decide whether a trailing clause asks for a scheduling action and
+ * nothing else — "…, set a reminder" against "…, remind me to buy milk". The
+ * second states a subject of its own, so the clause before it is a separate
+ * request and the utterance really is compound.
+ */
+const REQUEST_VERBS: Record<Language, string[]> = {
+  en: ["set", "add", "put", "create", "make", "new", "save", "note", "block", "pencil"],
+  it: [
+    "metti", "mettimi", "imposta", "impostami", "aggiungi", "crea", "fai",
+    "fammi", "segna", "segnami", "salva", "nuovo", "nuova",
+  ],
+};
+
+export type ScheduledContentShape = "calendar-destination" | "trailing-request";
+
+export interface ScheduledContentSpan {
+  /** Where the content begins. */
+  from: number;
+  /** Where it ends — the first character of the request that asked for it. */
+  to: number;
+  /** Which shape was read. A value, so a test can name it. */
+  shape: ScheduledContentShape;
+}
+
+/** Clauses of `text` with their offsets, split on punctuation and a bare "and". */
+function clausesOf(text: string): { text: string; at: number }[] {
+  const separator = /[,;.!?]+|\s(?:and|then|e|poi)\s/g;
+  const out: { text: string; at: number }[] = [];
+  let at = 0;
+  let match: RegExpExecArray | null;
+  while ((match = separator.exec(text)) !== null) {
+    out.push({ text: text.slice(at, match.index), at });
+    at = match.index + match[0].length;
+  }
+  out.push({ text: text.slice(at), at });
+  return out.filter((clause) => significantTokens(clause.text).length > 0);
+}
+
+/**
+ * Whether `clause` asks for a scheduling action and states nothing else.
+ *
+ * "set a reminder", "remind me", "add it to my calendar", "metti un promemoria" —
+ * every content word is a request verb, a family's own trigger word or part of a
+ * time. One word that is none of those is a subject, and a clause with a subject
+ * is a request in its own right rather than the tail of an earlier one.
+ */
+function isBareSchedulingRequest(clause: string): boolean {
+  const frame = new Set<string>();
+  for (const language of ["en", "it"] as Language[]) {
+    for (const verb of REQUEST_VERBS[language]) frame.add(verb);
+    for (const family of SCHEDULE_FAMILIES) {
+      for (const phrase of SCHEDULING_TRIGGERS[language][family as Family]) {
+        for (const token of guardTokens(phrase)) frame.add(token);
+      }
+    }
+  }
+  const words = significantTokens(clause);
+  if (words.length === 0) return false;
+  return words.every((word) => frame.has(word) || isTemporalToken(word));
+}
+
+/**
+ * The stretch of `text` that is the CONTENT of an explicitly requested scheduling
+ * action, or null.
+ *
+ * Two shapes, both of which say where the user's own content stops and their
+ * request begins:
+ *
+ *   calendar-destination  "…to my calendar". Everything before it is the event.
+ *   trailing-request      the last clause asks for a scheduling action and states
+ *                         nothing else ("…, set a reminder"), so the clauses in
+ *                         front of it are what it is about.
+ *
+ * Nothing is decided here. `leadingActionClass` is the only caller, and all it
+ * does with the span is stop counting a communication word inside it as a second
+ * request.
+ */
+export function scheduledContentSpan(
+  text: string,
+  lang: Language,
+): ScheduledContentSpan | null {
+  const other: Language = lang === "en" ? "it" : "en";
+  for (const language of [lang, other]) {
+    const match = CALENDAR_DESTINATIONS[language].exec(text);
+    if (!match) continue;
+    const to = match.index + match[0].length - match[2].length;
+    if (to > 0) return { from: 0, to, shape: "calendar-destination" };
+  }
+
+  const clauses = clausesOf(text);
+  const last = clauses.at(-1);
+  if (!last || last.at === 0) return null;
+  // A clause that names a person to reach is not the tail of a scheduling
+  // request, whatever else is in it.
+  if (classIndex(last.text, lang, "schedule") === -1) return null;
+  if (classIndex(last.text, lang, "communicate") !== -1) return null;
+  if (!isBareSchedulingRequest(last.text)) return null;
+  return { from: 0, to: last.at, shape: "trailing-request" };
+}
+
+/** `text` with `[from, to)` replaced by spaces, so every other offset survives. */
+function blankRange(text: string, from: number, to: number): string {
+  return text.slice(0, from) + " ".repeat(to - from) + text.slice(to);
+}
+
 /**
  * The class the request LEADS with, or null when it names at most one.
  *
  * Null when only one class is present, because there is then nothing to be wrong
  * about: "set an alarm for six" leads with scheduling and mentions nothing else,
  * and a rule that fired on it would be a rule about every request.
+ *
+ * A communication word inside a scheduling request's own content does not count
+ * as naming the communicate class — see the section above. When it is the only
+ * one in the utterance the answer is "schedule" rather than null, deliberately:
+ * the words ARE there, so a communicate proposal for that request is the
+ * content-mention error and must still be refused.
  */
 export function leadingActionClass(text: string, lang: Language): ActionClass | null {
   const schedule = classIndex(text, lang, "schedule");
   const communicate = classIndex(text, lang, "communicate");
   if (schedule === -1 || communicate === -1) return null;
+
+  const span = communicationLeads(text, lang) ? null : scheduledContentSpan(text, lang);
+  if (span && communicate >= span.from && communicate < span.to) {
+    const outside = classIndex(blankRange(text, span.from, span.to), lang, "communicate");
+    if (outside === -1) return "schedule";
+    return schedule < outside ? "schedule" : "communicate";
+  }
+
   return schedule < communicate ? "schedule" : "communicate";
 }
 
@@ -579,6 +765,71 @@ export function contactAlternative(
     }
   }
   return null;
+}
+
+/**
+ * The people a contact VALUE itself offers, when the value is an either/or
+ * between names, or null.
+ *
+ * The companion to `contactAlternative`, and the other half of the same rule.
+ * That function handles a call that PICKED one of two people and says nothing
+ * about a value spanning the whole alternation, because "Irene or Tommaso" may be
+ * the real name of a real address-book entry and only the address book can settle
+ * it. This answers the narrower question the address book cannot: is the value
+ * *shaped* like a choice between people?
+ *
+ * It decides nothing on its own, and the order it is consulted in is what keeps
+ * "Rock or Roll Pizzeria" working: `resolveContactNumber` tries an exact
+ * address-book match FIRST and only asks this when there is none. A disjunction
+ * with no entry of its own is two people, and Vesta does not pick one.
+ *
+ * Pure, and it reads only the value — there is no utterance parameter, because a
+ * contact argument is the thing being judged here and the request it came from is
+ * `contactAlternative`'s business.
+ */
+export function contactDisjunction(contact: string): string[] | null {
+  const raw = (contact ?? "").replace(/\s+/g, " ").trim().replace(/^(?:either|entrambi)\s+/i, "");
+  if (raw.length === 0) return null;
+
+  for (const conjunction of ALTERNATION_WORDS) {
+    const parts = splitOnConjunction(raw, conjunction);
+    if (parts.length < 2) continue;
+    if (!parts.every(looksLikeContactName)) continue;
+    return parts;
+  }
+  return null;
+}
+
+/** `raw` split at every whole-word occurrence of `conjunction`, case-blind. */
+function splitOnConjunction(raw: string, conjunction: string): string[] {
+  const re = new RegExp(`(^|[^${WORD_CHARS}])(${conjunction})(?![${WORD_CHARS}])`, "i");
+  const out: string[] = [];
+  let rest = raw;
+  for (;;) {
+    const match = re.exec(rest);
+    if (!match) break;
+    const at = match.index + match[1].length;
+    out.push(rest.slice(0, at));
+    rest = rest.slice(at + match[2].length);
+  }
+  out.push(rest);
+  return out.map((part) => part.replace(/^[\s,;]+|[\s,;]+$/g, ""));
+}
+
+/**
+ * Whether a split part could be somebody's name.
+ *
+ * Both halves have to be, or the value is not an alternation of people: "Or Levi"
+ * splits into an empty half, "call Irene or just wait" into a half made of
+ * function words, and "Irene or 333…" into one with digits in it. The word list
+ * is `NOT_A_NAME` — the same one `contactAlternative` screens with, so the two
+ * halves of this rule cannot drift apart.
+ */
+function looksLikeContactName(part: string): boolean {
+  if (/\d/.test(part)) return false;
+  const tokens = guardTokens(guardText(part));
+  if (tokens.length === 0 || tokens.length > 3) return false;
+  return tokens.every((token) => token.length > 1 && !NOT_A_NAME.has(token));
 }
 
 // ── did the user supply content? ────────────────────────────────────────────

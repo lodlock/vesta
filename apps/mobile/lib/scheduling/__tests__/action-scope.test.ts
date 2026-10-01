@@ -17,8 +17,12 @@
 //         There is one thing in that sentence. `book` is a calendar trigger and
 //         it sits inside the reminder's own subject.
 //
-// The first two are safety regressions and are asserted as declines. The third is
-// a usability regression and is asserted as the reminder it always was.
+//   H5  "Add a call with the accountant to my calendar, Monday at 11am."
+//       → `none`. The mirror of H2: the communication word is the EVENT's own
+//         subject, and declining it dropped a request the parser could answer.
+//
+// The first two are safety regressions and are asserted as declines. The last two
+// are usability regressions and are asserted as the actions they always were.
 //
 // Pure: `now` is injected, so every resolution below is reproducible.
 
@@ -178,6 +182,84 @@ describe("H3 — a calendar word inside a reminder's subject is not a second act
       const parsed = parse("Book a meeting and remind me at 4 pm");
       expect(parsed.status).toBe("ambiguous");
       expect(parsed.status === "ambiguous" && parsed.reason).toBe("compound-request");
+    });
+  });
+});
+
+describe("H5 — a communication word inside a scheduling request's content", () => {
+  // The mirror of H2, and a regression the H2 decline introduced. Both of these
+  // name a communication action inside the content of an explicitly requested
+  // scheduling one, and both stopped being handled deterministically because the
+  // communication trigger comes first in the sentence:
+  //
+  //   "Add a call with the accountant       → `none`. The event was dropped and
+  //    to my calendar, Monday at 11am."       `create_event` was refused as a
+  //                                           content mention as well.
+  //   "Thursday at 4 I have to text         → `none`. This used to ask which
+  //    Kenji, set a reminder."                 4 o'clock was meant.
+  //
+  // What separates them from H2 is that neither OPENS with the communication
+  // verb — "call" is a noun in the event's title and "text Kenji" is the
+  // reminder's subject. H2's "Text Noemi that…" is an imperative aimed at a
+  // person, and it is still declined below.
+
+  it("resolves the calendar event whose subject is a call", () => {
+    const parsed = parse("Add a call with the accountant to my calendar, Monday at 11am.");
+    expect(parsed.status).toBe("resolved");
+    expect(parsed.status === "resolved" && parsed.intent).toMatchObject({
+      kind: "calendarEvent",
+      title: expect.stringContaining("call"),
+    });
+  });
+
+  it("asks about the reminder whose subject is a message", () => {
+    // A clarification, not a resolution: "at 4" is genuinely two-way, and asking
+    // is what this request got before the H2 decline swallowed it.
+    const parsed = parse("Thursday at 4 I have to text Kenji, set a reminder.");
+    expect(parsed.status).toBe("ambiguous");
+    expect(parsed.status === "ambiguous" && parsed.reason).toBe("ambiguous-meridiem");
+  });
+
+  it("resolves the same reminder once the hour is unambiguous", () => {
+    const parsed = parse("Thursday at 4 pm I have to text Kenji, set a reminder.");
+    expect(parsed.status).toBe("resolved");
+    expect(parsed.status === "resolved" && parsed.intent.kind).toBe("reminder");
+  });
+
+  it.each([
+    "Put the call with the accountant in my calendar at 11 am",
+    "I need to call the vet, add it to my calendar on Monday at 11 am",
+  ])("handles deterministically: %s", (utterance) => {
+    expect(parse(utterance).status).not.toBe("none");
+  });
+
+  it.each([
+    "Devo chiamare il commercialista, mettilo in agenda lunedì alle 11",
+    "Giovedì alle 4 del pomeriggio devo scrivere a Kenji, metti un promemoria",
+  ])("handles deterministically in Italian: %s", (utterance) => {
+    expect(parse(utterance, "it").status).not.toBe("none");
+  });
+
+  describe("and the H2 declines are untouched", () => {
+    it.each([
+      // The request OPENS with the communication verb: an imperative aimed at a
+      // person, whatever it goes on to mention.
+      "Text Noemi that I set an alarm for 6.",
+      "Please text Noemi that I set an alarm for 6.",
+      "Text Marco that my timer went off after 10 minutes",
+      "Tell Anna I booked a meeting for Friday at 3",
+      // Two imperatives, not a request and its content.
+      "Text Kenji, set a reminder for 4",
+      "Call Bianca and tell her my alarm is at 6",
+      // The trailing clause states a subject of its own, so the utterance is
+      // genuinely compound and the parser must still ask rather than pick.
+      "Text Anna that I'm late and remind me to buy milk at 6 pm",
+    ])("declines: %s", (utterance) => {
+      expect(parse(utterance).status).not.toBe("resolved");
+    });
+
+    it("declines the message, and the alarm inside it, in Italian", () => {
+      expect(parse("Scrivi a Noemi che ho messo la sveglia alle 6", "it").status).toBe("none");
     });
   });
 });

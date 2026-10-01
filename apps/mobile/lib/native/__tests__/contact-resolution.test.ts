@@ -142,6 +142,97 @@ describe("two contacts sharing a first name", () => {
   });
 });
 
+describe("a value that is itself a choice of people", () => {
+  // "Call Irene or Tommaso" answered `make_call(contact: "Irene or Tommaso")` is
+  // grounded — every word is in the request — and `lib/guards/admission.ts`
+  // deliberately says nothing about it, because the value may be a real entry's
+  // real name. Only the address book can settle that, and when it holds no such
+  // entry the honest answer is that the request named two people: `not_found`
+  // said the lookup failed, which is a different claim and the wrong one.
+
+  it("asks which one, and names both", async () => {
+    book(contact("1", "Irene Conti", "+393331111111"), contact("2", "Tommaso Neri", "+393332222222"));
+
+    await expect(resolveContactNumber("Irene or Tommaso")).resolves.toEqual({
+      ok: false,
+      reason: "ambiguous",
+      matches: ["Irene", "Tommaso"],
+    });
+  });
+
+  it("asks even when the address book holds neither of them", async () => {
+    book();
+
+    await expect(resolveContactNumber("Irene or Tommaso")).resolves.toMatchObject({
+      ok: false,
+      reason: "ambiguous",
+    });
+    // Not an id lookup either: the value names two people, whatever it is not.
+    expect(mockGetById).not.toHaveBeenCalled();
+  });
+
+  it("reads the Italian conjunction", async () => {
+    book();
+
+    await expect(resolveContactNumber("Irene o Tommaso")).resolves.toMatchObject({
+      ok: false,
+      reason: "ambiguous",
+    });
+  });
+
+  it("opens nothing — the dialer and the messaging app both stay shut", async () => {
+    book();
+
+    const call = await makeCall("Irene or Tommaso", "en");
+    const sms = await sendSms("Irene or Tommaso", "on my way", "en");
+
+    expect(call.success).toBe(false);
+    expect(sms.success).toBe(false);
+    expect(mockOpen).not.toHaveBeenCalled();
+    expect(call.message).toContain("Irene");
+    expect(call.message).toContain("Tommaso");
+  });
+
+  describe("and an exact entry still settles it", () => {
+    it("resolves a real contact whose own name contains the conjunction", async () => {
+      book(contact("1", "Rock or Roll Pizzeria", "+393339999999"));
+
+      await expect(resolveContactNumber("Rock or Roll Pizzeria")).resolves.toEqual({
+        ok: true,
+        name: "Rock or Roll Pizzeria",
+        number: "+393339999999",
+      });
+    });
+
+    it("places the call to that contact", async () => {
+      book(contact("1", "Rock or Roll Pizzeria", "+393339999999"));
+
+      const result = await makeCall("Rock or Roll Pizzeria", "en");
+
+      expect(result.success).toBe(true);
+      expect(mockOpen).toHaveBeenCalledWith("tel:+393339999999");
+    });
+
+    it("leaves a name that merely starts with the conjunction alone", async () => {
+      book(contact("1", "Or Levi", "+393338888888"));
+
+      await expect(resolveContactNumber("Or Levi")).resolves.toMatchObject({
+        ok: true,
+        name: "Or Levi",
+      });
+    });
+
+    it("still reports a genuine no-match as not found", async () => {
+      book();
+
+      await expect(resolveContactNumber("Tommaso")).resolves.toEqual({
+        ok: false,
+        reason: "not_found",
+      });
+    });
+  });
+});
+
 describe("an exact identifier", () => {
   it("resolves a contact id once the name search finds nothing", async () => {
     book();

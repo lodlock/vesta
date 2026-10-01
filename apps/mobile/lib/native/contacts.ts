@@ -3,6 +3,10 @@
 
 import * as Contacts from "expo-contacts";
 import type { ToolCallResult, Language } from "../orchestrator/types";
+// A pure reading of the value, from the module that owns the name vocabulary the
+// admission guard screens with. Restating "is this an either/or?" here would let
+// the two halves of one rule drift apart.
+import { contactDisjunction } from "../guards/utterance";
 
 /**
  * What resolving one contact reference came to.
@@ -104,8 +108,14 @@ export async function searchContacts(
  *                          Bianchi is not ambiguous — the user named one of them.
  *                          This is also the escape hatch for a real entry whose
  *                          name contains an ordinary word like "or".
- *   3. exactly one partial match.
- *   4. several            → `ambiguous`. Never the first of them.
+ *   3. an either/or value → `ambiguous`. "Irene or Tommaso" with no entry of its
+ *                          own is two people, and used to come back `not_found`,
+ *                          which says the wrong thing: the lookup did not fail,
+ *                          the request named two people. Below the exact match on
+ *                          purpose — that is what keeps "Rock or Roll Pizzeria"
+ *                          dialable.
+ *   4. exactly one partial match.
+ *   5. several            → `ambiguous`. Never the first of them.
  *
  * A contact id is tried only when the name search found nothing, which is both
  * cheaper and unambiguous: an id names exactly one row.
@@ -144,15 +154,24 @@ export async function resolveContactNumber(input: string): Promise<ResolveResult
     (c) => collapse(c.name ?? "").includes(needle) && firstNumber(c) !== null,
   );
 
+  // An exact full-name match settles it, even when other contacts also contain
+  // the string. Several contacts sharing one exact name is genuinely ambiguous.
+  const exact = candidates.filter((c) => collapse(c.name ?? "") === needle);
+  if (exact.length === 1) return resolved(exact[0], value);
+
+  // No entry carries this name, and the name is shaped like a choice between two
+  // people. Vesta names them and asks; it never takes a side, and it never calls
+  // this a failed lookup — see step 3 of the doc comment above.
+  if (exact.length === 0) {
+    const alternatives = contactDisjunction(value);
+    if (alternatives) return { ok: false, reason: "ambiguous", matches: alternatives };
+  }
+
   if (candidates.length === 0) {
     const byId = await contactById(value);
     return byId ?? { ok: false, reason: "not_found" };
   }
 
-  // An exact full-name match settles it, even when other contacts also contain
-  // the string. Several contacts sharing one exact name is genuinely ambiguous.
-  const exact = candidates.filter((c) => collapse(c.name ?? "") === needle);
-  if (exact.length === 1) return resolved(exact[0], value);
   if (exact.length === 0 && candidates.length === 1) return resolved(candidates[0], value);
 
   const pool = exact.length > 1 ? exact : candidates;

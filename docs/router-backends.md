@@ -433,8 +433,64 @@ asked for, aimed at the thing they named* — and a refusal is
 | `ambiguous-contact` | a call or SMS aimed at ONE of two people the same clause offered |
 | `other-device` | a scheduling action aimed at another person's handset |
 | `superseded` | an action a narrow correction marker withdrew, where a different action follows |
-| `content-mention` | an action of one class proposed for a request that LEADS with the other class — the proposed action is inside the other one's content |
+| `content-mention` | an action proposed for a request whose OUTER action is of the other class — the proposed action is only named inside the outer one's content |
 | `fabricated-body` | an SMS or reminder body assembled out of the command, where the request supplies no content of its own |
+
+### `content-mention` reads which action is OUTER, not which trigger comes first
+
+The rule began as a comparison of trigger POSITIONS: whichever class was named
+first was the request. That is right for the row in the table above and wrong in
+the other direction, and the three utterances below show why position cannot
+settle it — the communication trigger comes first in all three.
+
+| Utterance | Outer action | The proposed action is |
+|---|---|---|
+| "Text Noemi that I set an alarm for 6." | the message | the alarm, inside the message's body |
+| "Add a call with the accountant to my calendar, Monday at 11am." | the calendar event | the call, inside the event's own title |
+| "Thursday at 4 I have to text Kenji, set a reminder." | the reminder | the text, inside the reminder's subject |
+
+What separates them is whether the request **opens** with the communication verb.
+Two readings in `lib/guards/utterance.ts`, both narrow and both load-bearing:
+
+- **`communicationLeads`** — an utterance-initial "text", "call", "tell",
+  "scrivi" or "chiama" (past a courtesy opener such as "please") IS the request,
+  whatever the sentence goes on to mention. While it holds, nothing below applies
+  and the first-trigger answer stands unchanged. This is what keeps the first row
+  refusing.
+- **`scheduledContentSpan`** — otherwise, the stretch of the utterance that is an
+  explicitly requested scheduling action's own content. Exactly two shapes: the
+  text before a **calendar destination** ("…to my calendar", `nel calendario`,
+  `in agenda`), and the text before a **trailing bare request** — a final clause
+  that asks for a scheduling action and states nothing else ("…, set a reminder"),
+  where every content word is a request verb, a family's own trigger or part of a
+  time. A communication trigger inside that span is content and does not count as
+  naming the communicate class.
+
+Three things this does NOT do, each one a case the span is deliberately shaped to
+miss:
+
+- **A trailing clause with a subject of its own produces no span.** "Text Anna
+  that I'm late and remind me to buy milk at 6pm" names two actions, neither
+  inside the other, so it stays compound: the parser asks and the guard refuses
+  the non-leading proposal. A genuine compound request escalates — it is never
+  silently rewritten into one of its halves, which is the same direction
+  `lib/router/temporal.ts` takes with a disputed temporal value.
+- **A bare calendar trigger is not a destination.** "put the call in calendar"
+  yields no span; the possessive or definite phrase is required, because a bare
+  "calendar" says nothing about where a title stops.
+- **It never picks a side when the words are genuinely absent.** The span only
+  ever stops a trigger from counting. Where a communication trigger survives
+  outside the span, the first-trigger comparison decides as before; where it is
+  the only one and it is all inside the span, the answer is `schedule` rather than
+  "no opinion", so a communicate proposal for that request is still refused.
+
+**The parser and the admission guard read the same function.** The two call
+`leadingActionClass` — `lib/scheduling/parse.ts` to decide whether to decline a
+turn outright, `lib/guards/admission.ts` to decide whether to refuse a proposal —
+so the deterministic fast path and the screens cannot disagree about which action
+a request leads with. Before this reading they disagreed in the worst possible way
+around: the parser dropped a calendar event it could resolve *and* the guard
+refused the correct `create_event`, so the request lost both answers at once.
 
 Three properties matter as much as the rules:
 
@@ -448,10 +504,10 @@ Three properties matter as much as the rules:
   exempt from it.
 - **It is not only a router screen.** The same function runs in the deterministic
   parser's own fast path (`lib/scheduling/parse.ts` declines a remote-device request
-  and a leading message request outright), in the model route before the confirm
-  gate, and at the dispatch boundary. Four checks on one rule is the arrangement,
-  not redundancy — the same reason the temporal guard runs at admission and at
-  dispatch.
+  outright, and declines a request whose outer action is a message), in the model
+  route before the confirm gate, and at the dispatch boundary. Four checks on one
+  rule is the arrangement, not redundancy — the same reason the temporal guard runs
+  at admission and at dispatch.
 
 The rules are deliberately narrow, and the narrowing conditions are recorded with
 the defects in `docs/BUGS.md` #33.

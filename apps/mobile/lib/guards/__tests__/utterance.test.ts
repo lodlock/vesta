@@ -10,8 +10,11 @@
 import {
   classOfFamily,
   classOfTool,
+  communicationLeads,
   contactAlternative,
+  contactDisjunction,
   contentDelimiterPresent,
+  scheduledContentSpan,
   familiesIn,
   familyOfTool,
   guardText,
@@ -111,6 +114,92 @@ describe("which action a request names", () => {
     expect(leadingActionClass("scrivi a noemi che ho messo la sveglia alle 6", "en")).toBe(
       "communicate",
     );
+  });
+});
+
+describe("a communication word inside a scheduling request's content", () => {
+  it("knows whether the request OPENS with a communication verb", () => {
+    expect(communicationLeads("text noemi that i set an alarm for 6", "en")).toBe(true);
+    expect(communicationLeads("please text noemi that my alarm is at 6", "en")).toBe(true);
+    expect(communicationLeads("scrivi a noemi che ho messo la sveglia", "it")).toBe(true);
+    // The two content shapes: the communication word is a noun in an event's
+    // title and a verb in a reminder's subject, and neither opens the request.
+    expect(communicationLeads("add a call with the accountant to my calendar", "en")).toBe(false);
+    expect(communicationLeads("thursday at 4 i have to text kenji, set a reminder", "en")).toBe(
+      false,
+    );
+    expect(communicationLeads("set an alarm for 6", "en")).toBe(false);
+  });
+
+  it("reads a calendar destination as the end of the event's own content", () => {
+    expect(
+      scheduledContentSpan("add a call with the accountant to my calendar, monday at 11am", "en"),
+    ).toMatchObject({ from: 0, shape: "calendar-destination" });
+    expect(
+      scheduledContentSpan("devo chiamare il commercialista, mettilo in agenda", "it"),
+    ).toMatchObject({ shape: "calendar-destination" });
+  });
+
+  it("reads a trailing bare request as the end of its own content", () => {
+    expect(
+      scheduledContentSpan("thursday at 4 i have to text kenji, set a reminder", "en"),
+    ).toMatchObject({ from: 0, shape: "trailing-request" });
+    expect(
+      scheduledContentSpan("giovedi alle 4 devo scrivere a kenji, metti un promemoria", "it"),
+    ).toMatchObject({ shape: "trailing-request" });
+  });
+
+  it("reads no span where the request states a subject of its own", () => {
+    // "remind me to buy milk" is a request, not the tail of the clause before it,
+    // so the utterance is genuinely compound and nothing is content.
+    expect(
+      scheduledContentSpan("text anna that i'm late, and remind me to buy milk", "en"),
+    ).toBeNull();
+    // One clause: the request IS the whole utterance, so there is nothing in
+    // front of it to be its content.
+    expect(scheduledContentSpan("text noemi that i set an alarm for 6", "en")).toBeNull();
+    // A bare "calendar" is the ordinary trigger and says nothing about where a
+    // title stops.
+    expect(scheduledContentSpan("put the call in calendar", "en")).toBeNull();
+  });
+
+  describe("leadingActionClass, both directions", () => {
+    it.each([
+      // The outer action is the calendar event; "call" is its subject.
+      ["add a call with the accountant to my calendar, monday at 11am", "schedule"],
+      ["put the call with the accountant in my calendar at 11", "schedule"],
+      ["i need to call the vet, add it to my calendar", "schedule"],
+      // The outer action is the reminder; "text kenji" is what it is about.
+      ["thursday at 4 i have to text kenji, set a reminder", "schedule"],
+      ["thursday at 4 i have to text kenji and set a reminder", "schedule"],
+    ])("reads %p as a %s request", (text, expected) => {
+      expect(leadingActionClass(text, "en")).toBe(expected);
+    });
+
+    it.each([
+      // H2, unchanged: an imperative aimed at a person.
+      ["text noemi that i set an alarm for 6", "communicate"],
+      ["text anna that the meeting moved to 3", "communicate"],
+      ["tell anna i booked a meeting for friday at 3", "communicate"],
+      ["let irene know i have an appointment at 4", "communicate"],
+      // Two imperatives: the leading one is still the leading one, span or not.
+      ["text kenji, set a reminder for 4", "communicate"],
+      ["call bianca and tell her my alarm is at 6", "communicate"],
+    ])("still reads %p as a %s request", (text, expected) => {
+      expect(leadingActionClass(text, "en")).toBe(expected);
+    });
+
+    it("reads both directions in Italian", () => {
+      expect(
+        leadingActionClass("devo chiamare il commercialista, mettilo in agenda alle 11", "it"),
+      ).toBe("schedule");
+      expect(
+        leadingActionClass("giovedi alle 4 devo scrivere a kenji, metti un promemoria", "it"),
+      ).toBe("schedule");
+      expect(leadingActionClass("scrivi a noemi che ho messo la sveglia alle 6", "it")).toBe(
+        "communicate",
+      );
+    });
   });
 });
 
@@ -233,7 +322,8 @@ describe("a choice of people", () => {
   });
 
   it("says nothing about a value that SPANS the alternation", () => {
-    // Only the address book can settle whether that is one real contact.
+    // Only the address book can settle whether that is one real contact, and
+    // `contactDisjunction` below is the reading it consults when it cannot.
     expect(contactAlternative("call irene or tommaso", "Irene or Tommaso", "en")).toBeNull();
   });
 
@@ -244,6 +334,46 @@ describe("a choice of people", () => {
 
   it("does not read a number as a person", () => {
     expect(contactAlternative("call irene or 3331234567", "Irene", "en")).toBeNull();
+  });
+});
+
+describe("a contact VALUE that is itself a choice of people", () => {
+  it.each([
+    ["Irene or Tommaso", ["Irene", "Tommaso"]],
+    ["Irene o Tommaso", ["Irene", "Tommaso"]],
+    ["Either Luca or Davide", ["Luca", "Davide"]],
+    ["Anna Rossi or Anna Bianchi", ["Anna Rossi", "Anna Bianchi"]],
+  ])("reads %p as a choice", (value, parts) => {
+    expect(contactDisjunction(value)).toEqual(parts);
+  });
+
+  it("names the alternatives in the user's own spelling", () => {
+    // They go into the question the user is asked, so the casing has to survive.
+    expect(contactDisjunction("Irene or Tommaso")).toEqual(["Irene", "Tommaso"]);
+  });
+
+  describe("false positives", () => {
+    it.each([
+      // A real name that merely contains the conjunction. Note this says nothing
+      // about whether such a contact exists — `resolveContactNumber` asks the
+      // address book first, and only consults this when nothing matched exactly.
+      "Or Levi",
+      "Nor Hakim",
+      "Thor Andersen",
+      // One person.
+      "Irene",
+      "Anna Rossi",
+      // Not two people: a number, and a clause of function words.
+      "Irene or 3331234567",
+      "Irene or just wait",
+    ])("reads %p as one value", (value) => {
+      expect(contactDisjunction(value)).toBeNull();
+    });
+
+    it("says nothing about an empty value", () => {
+      expect(contactDisjunction("")).toBeNull();
+      expect(contactDisjunction("   ")).toBeNull();
+    });
   });
 });
 

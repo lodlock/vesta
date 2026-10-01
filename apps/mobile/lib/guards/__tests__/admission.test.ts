@@ -237,6 +237,62 @@ describe("H2 — an action mentioned inside another action's content", () => {
     ).toBeNull();
   });
 
+  describe("a communication word inside a SCHEDULING request's content", () => {
+    // The mirror of H2, and each pair below is asserted in both directions: the
+    // action the request asked for is admitted, and the action its content merely
+    // mentions is still refused. One direction alone would pass with the rule
+    // switched off.
+    const CALENDAR = "Add a call with the accountant to my calendar, Monday at 11am.";
+    const REMINDER = "Thursday at 4 I have to text Kenji, set a reminder.";
+    const MESSAGE = "Text Noemi that I set an alarm for 6.";
+
+    it("allows the calendar event the request asked for", () => {
+      expect(
+        ruleFor("create_event", { title: "call with the accountant", start: "2026-10-05T11:00:00" }, CALENDAR),
+      ).toBeNull();
+    });
+
+    it("still refuses a call for that same request", () => {
+      expect(ruleFor("make_call", { contact: "the accountant" }, CALENDAR)).toBe("content-mention");
+    });
+
+    it("allows the reminder the request asked for", () => {
+      expect(
+        ruleFor("set_reminder", { text: "text Kenji", datetime: "2026-10-01T16:00:00" }, REMINDER),
+      ).toBeNull();
+    });
+
+    it("still refuses an SMS for that same request", () => {
+      expect(
+        ruleFor("send_sms", { contact: "Kenji", text: "x" }, REMINDER),
+      ).toBe("content-mention");
+    });
+
+    it("keeps H2 intact — a scheduling word inside a MESSAGE is still content", () => {
+      expect(ruleFor("set_alarm", { time: "18:00" }, MESSAGE)).toBe("content-mention");
+      expect(
+        ruleFor("send_sms", { contact: "Noemi", text: "I set an alarm for 6" }, MESSAGE),
+      ).toBeNull();
+    });
+
+    it("reads both directions in Italian", () => {
+      const event = "Devo chiamare il commercialista, mettilo in agenda lunedì alle 11.";
+      const message = "Scrivi a Noemi che ho messo la sveglia alle 6.";
+      expect(
+        ruleFor("create_event", { title: "chiamare il commercialista", start: "2026-10-05T11:00:00" }, event, IT),
+      ).toBeNull();
+      expect(ruleFor("set_alarm", { time: "18:00" }, message, IT)).toBe("content-mention");
+    });
+
+    it("does not widen to two imperatives in one utterance", () => {
+      // "Text Kenji" opens the request, so the trailing "set a reminder" does not
+      // turn it into content. Genuinely compound, and the leading action wins
+      // exactly as it did before.
+      expect(ruleFor("set_reminder", { text: "x", datetime: "2026-10-01T16:00:00" }, "Text Kenji, set a reminder for 4."))
+        .toBe("content-mention");
+    });
+  });
+
   describe("false positives", () => {
     it("allows a scheduling word inside a scheduling request", () => {
       // The classes agree, so there is nothing for this rule to say — which is

@@ -544,8 +544,9 @@ so a second router engine cannot arrive exempt from it.
 
 ### 33. Five grounded calls Vesta should never have performed
 **Status:** Fixed (2026-09-30). Rules in `lib/guards/__tests__/admission.test.ts`
-and `lib/guards/__tests__/utterance.test.ts`; end-to-end in
-`lib/orchestrator/__tests__/action-safety.test.ts`; router verdict in
+and `lib/guards/__tests__/utterance.test.ts`; the parser side of
+`content-mention` in `lib/scheduling/__tests__/action-scope.test.ts` (`H5`);
+end-to-end in `lib/orchestrator/__tests__/action-safety.test.ts`; router verdict in
 `lib/router/__tests__/admission.test.ts`
 
 | Utterance | Grounded call | Was | Now |
@@ -562,8 +563,9 @@ part — each one exists against a phrasing that must NOT be refused:
 - **`ambiguous-contact`** fires only when the alternation is ADJACENT to the
   proposed contact and the other operand is not a function word. "Call Irene, or
   should I text her?" alternates between actions; a value that spans the whole
-  alternation ("Irene or Tommaso") is left to exact contact resolution, which is
-  the only thing that can prove it is a real entry.
+  alternation ("Irene or Tommaso") is left to contact resolution, which is the only
+  thing that can prove it is a real entry — it tries an exact address-book match
+  first and refuses the value as ambiguous when there is none (#35).
 - **`other-device`** needs a device noun, a third-person owner AND a locative
   preposition, and it ignores a device named inside a reminder's own subject.
   "my phone", "this phone" and "your phone" are this device; "remind me to pick up
@@ -576,10 +578,68 @@ part — each one exists against a phrasing that must NOT be refused:
   far too often.
 - **`content-mention`** compares coarse CLASSES (`schedule` / `communicate`), not
   families. At family granularity it would refuse "Before my meeting at 3, remind
-  me to print the deck".
+  me to print the deck". It also compares the **outer action** rather than the
+  first trigger — see *How `content-mention` decides which action is outer* below,
+  which records what the first-trigger version got wrong.
 - **`fabricated-body`** fires only when the request carries no content delimiter at
   all (`that`, `:`, `saying`, quotes, a reminder's `to`/`about`) and every content
   word of the body belongs to the command, the target's name or the time.
+
+#### How `content-mention` decides which action is outer
+
+**The first-trigger version, and what it cost (historical).** The rule shipped
+comparing trigger POSITIONS: whichever class was named first in the utterance was
+the request. That refuses the row in the table above correctly and is wrong in the
+other direction, because a communication word can sit inside a scheduled item's own
+content and still come first in the sentence. Two requests were lost to it, both
+confirmed against committed `e184303`:
+
+| Utterance | Was | Now |
+|---|---|---|
+| "Add a call with the accountant to my calendar, Monday at 11am." | **the parser declined the turn (`none`) AND the guard refused the correct `create_event` as a content mention** — the request lost both its deterministic answer and its model answer | parser resolves `calendarEvent` titled "call accountant"; `create_event` admitted, and `make_call` for the same request still refused |
+| "Thursday at 4 I have to text Kenji, set a reminder." | **the clarification was lost**: the parser had asked which 4 o'clock was meant and now declined to `none`, so the turn fell through to the model | parser asks `ambiguous-meridiem` again; `set_reminder` admitted, and `send_sms` for the same request still refused |
+
+Neither was a safety regression — nothing wrong was armed — but both are the
+project's standing asymmetry pointed the wrong way: an escalation that costs an
+answer, not just latency.
+
+**What decides it now.** Whether the request **opens** with the communication verb.
+Two readings in `lib/guards/utterance.ts`:
+
+- **`communicationLeads`** — an utterance-initial "text", "call", "tell", "scrivi"
+  or "chiama" (past a courtesy opener like "please") IS the request, whatever it
+  goes on to mention. While it holds, the first-trigger answer stands untouched,
+  which is what keeps "Text Noemi that I set an alarm for 6." refusing the alarm.
+- **`scheduledContentSpan`** — otherwise, the stretch that is an explicitly
+  requested scheduling action's own content, in exactly two shapes: before a
+  **calendar destination** ("…to my calendar", `nel calendario`, `in agenda`), and
+  before a **trailing bare request** — a final clause that asks for a scheduling
+  action and states nothing else ("…, set a reminder"), every content word of it a
+  request verb, a family trigger or part of a time. A communication trigger inside
+  that span is content and does not count as naming the communicate class.
+
+The narrowings are the interesting part again, and each is asserted in both
+directions:
+
+- **A trailing clause with a subject of its own yields no span.** "Text Anna that
+  I'm late and remind me to buy milk at 6pm" names two actions, neither inside the
+  other: it stays compound, so the parser asks and the guard refuses the
+  non-leading proposal. A genuine compound request still escalates — it is never
+  silently rewritten into one of its halves.
+- **A bare calendar trigger is not a destination.** "put the call in calendar"
+  yields no span; the possessive or definite phrase is required, because a bare
+  "calendar" says nothing about where an event's title stops.
+- **The span only ever stops a trigger from counting.** It never picks a side. With
+  a communication trigger surviving outside the span the first-trigger comparison
+  decides as before, and when the only one is inside it the answer is `schedule`
+  rather than "no opinion" — so a communicate proposal for that request is still
+  refused.
+
+**One function, two call sites.** `lib/scheduling/parse.ts` and
+`lib/guards/admission.ts` both read `leadingActionClass`, so the deterministic fast
+path and the admission screens cannot disagree about which action a request leads
+with. That shared reading is why the first-trigger defect appeared in both places at
+once — and why one change fixed both.
 
 ### 34. A confirmed action was dispatched with no provenance in thread chat
 **Status:** Fixed (2026-09-30). Asserted by the confirm-gate block in
@@ -608,10 +668,35 @@ query, so "call Anna" in a book holding Anna Rossi and Anna Bianchi dialled
 whichever the platform listed first, with a confirmation that said only "Anna".
 There is nothing to undo afterwards.
 
-It now resolves narrowest-first — a phone number, then an exact full name, then a
-single partial match, then a contact id when the name search found nothing — and
-returns a fourth answer, `{ ok: false, reason: "ambiguous", matches }`, for anything
-else. `makeCall` and `sendSms` name the candidates and open nothing.
+It now resolves narrowest-first, because a broader step must never decide something
+a narrower one could have settled:
+
+1. **a phone number** — the value IS the number; the address book is never opened.
+2. **an exact full name** — "Anna Rossi" in a book holding Anna Rossi and Anna
+   Bianchi is not ambiguous; the user named one of them. This step is also the
+   escape hatch for a real entry whose name contains an ordinary word like "or",
+   which is why it sits above step 3.
+3. **an either/or value with no exact whole-string match** → `ambiguous`, naming
+   both sides. "Irene or Tommaso" is two people, and `make_call(contact: "Irene or
+   Tommaso")` is what the router proposes for "Call Irene or Tommaso" — a call the
+   admission screen deliberately admits, because only the address book can prove
+   whether the value is one real entry (#33, `ambiguous-contact`).
+4. **exactly one partial match**.
+5. **a contact id**, tried only when the name search found nothing: cheaper, and
+   unambiguous, because an id names exactly one row.
+
+Anything left over — several partial matches, or several rows sharing one exact
+name — is `ambiguous` too. So the result is still one of four: a number, a missing
+permission, a genuine `not_found`, or `{ ok: false, reason: "ambiguous", matches }`
+— but `ambiguous` is now reached two ways, by a name that matches too much and by a
+value that names two people, and the message `makeCall`/`sendSms` show covers both
+without claiming anything "matched" in the second case. Either way they name the
+candidates and open nothing.
+
+**Historically:** `ambiguous` was the answer this bug added — before it there were
+three, and "more than one person matches" had nowhere to go. The either/or step is
+the later correction: that shape used to fall through every step above and come back
+`not_found`, which says the lookup failed when in fact the request named two people.
 
 One adjacent defect was fixed in the same function: the phone-number test stripped
 every non-digit before matching, so any value containing three digits became a

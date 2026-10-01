@@ -264,6 +264,22 @@ action the request leads with and whose device or which person it names,
 `ambiguous-contact`, `other-device`, `superseded`, `content-mention`,
 `fabricated-body` (`docs/BUGS.md` #33, `docs/router-backends.md` §2e).
 
+**`content-mention` reads which action is OUTER, not which word comes first.**
+Trigger order alone gets three sentences wrong in two directions: a scheduling
+word inside a message's body ("Text Noemi that I set an alarm for 6") and a
+communication word inside a scheduled item's own content ("Add a call with the
+accountant to my calendar, Monday at 11am" / "Thursday at 4 I have to text Kenji,
+set a reminder"). `leadingActionClass` separates them on whether the request
+**opens** with the communication verb (`communicationLeads`): an utterance-initial
+"text"/"call"/"scrivi" IS the request, whatever it goes on to mention. When it is
+not, a communication trigger inside a `scheduledContentSpan` — the stretch before
+an explicit calendar destination ("…to my calendar") or before a trailing clause
+that asks for a scheduling action and states nothing else ("…, set a reminder") —
+is content and does not count as naming the communicate class. Both narrowings
+are load-bearing: the first keeps H2 refusing, the second keeps the parser's
+deterministic answer for a calendar event or reminder whose subject happens to
+mention a call or a text.
+
 Three properties are load-bearing. It **only refuses** — it never picks between two
 people, never retargets an action and never rewrites an argument, for the same
 reason `lib/router/temporal.ts` refuses rather than substituting. It is
@@ -280,9 +296,12 @@ confirmation, which thread chat used to drop — see `docs/BUGS.md` #34.
 
 **An action-targeting contact lookup never picks the first match.**
 `resolveContactNumber` resolves narrowest-first — a phone number, an exact full
-name, a single partial match, then a contact id — and returns
-`{ ok: false, reason: "ambiguous", matches }` for anything else. `make_call` and
-`sendSms` name the candidates and open nothing (`docs/BUGS.md` #35).
+name, an either/or value with no exact entry of its own (`ambiguous`: "Irene or
+Tommaso" is two people, and `not_found` claimed the lookup failed instead), a
+single partial match, then a contact id — and returns
+`{ ok: false, reason: "ambiguous", matches }` for anything else. The exact-name
+step comes first so a real entry called "Rock or Roll Pizzeria" still dials.
+`make_call` and `sendSms` name the candidates and open nothing (`docs/BUGS.md` #35).
 
 Deterministic layers distinguish an **answer** from a **question** (`DeterministicResult.resume`):
 a clarification keeps the surface open and is resumed; a finished answer must not be carried

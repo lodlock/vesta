@@ -14,9 +14,13 @@ import { resolveContactNumber, type ResolveResult } from "./contacts";
 //
 //   permission  don't claim the contact is absent when we simply weren't allowed
 //               to look.
-//   ambiguous   several people match. Vesta does not choose between them and does
-//               not open anything — it names them and asks. Answering with the
-//               first match is how a call goes to the wrong Anna.
+//   ambiguous   the value could be more than one person. Vesta does not choose
+//               between them and does not open anything — it names them and asks.
+//               Answering with the first match is how a call goes to the wrong
+//               Anna. TWO shapes reach here and the wording covers both: several
+//               address-book rows match one name, or the value is itself an
+//               either/or ("Irene or Tommaso") with no entry of its own, where
+//               nothing "matched" at all and saying so would be wrong.
 //   not_found   nothing matched.
 function unresolvedResult(
   failure: Extract<ResolveResult, { ok: false }>,
@@ -39,9 +43,9 @@ function unresolvedResult(
       success: false,
       message:
         lang === "it"
-          ? `Ho più contatti che corrispondono a "${contact}" (${names}). Quale?`
-          : `More than one contact matches "${contact}" (${names}). Which one?`,
-      error: `ambiguous contact: ${failure.matches.length} matches`,
+          ? `"${contact}" può essere più di un contatto (${names}). Quale?`
+          : `"${contact}" could be more than one contact (${names}). Which one?`,
+      error: `ambiguous contact: ${failure.matches.length} candidates`,
     };
   }
   return {
