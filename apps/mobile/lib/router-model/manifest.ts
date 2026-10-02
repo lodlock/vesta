@@ -16,14 +16,28 @@
 import type {
   RouterEvalMetrics,
   RouterEvaluationSummary,
+  RouterInferenceContract,
   RouterModelManifest,
   RouterModelStatus,
 } from "./types";
 import { parseAppVersion, parseModelVersion, statusMatchesVersion } from "./version";
-import { routerArtifactExtension } from "../router/registry";
+import {
+  ROUTER_BACKENDS,
+  engineAllowsManifestVersion,
+  routerBackendForEngine,
+} from "../router/registry";
+import { SUPPORTED_ROUTER_MANIFEST_VERSIONS } from "../router/protocol";
 
-/** Manifest envelope versions this build of Vesta can read. */
-export const SUPPORTED_MANIFEST_VERSIONS = [1];
+/**
+ * Manifest envelope versions this build of Vesta can read.
+ *
+ * Re-exported from `lib/router/protocol.ts` rather than declared again: a second
+ * array here could disagree with the one on `RouterHost`, and then a document
+ * would pass validation and be refused as `manifest-unsupported`, or the
+ * reverse. The name is kept because it is what this module's readers look for.
+ */
+export const SUPPORTED_MANIFEST_VERSIONS: readonly number[] =
+  SUPPORTED_ROUTER_MANIFEST_VERSIONS;
 
 const STATUSES: RouterModelStatus[] = [
   "experimental",
@@ -157,6 +171,69 @@ class Validator {
     }
     return value;
   }
+}
+
+/** Every engine string this contract defines, for a refusal that names them. */
+const ROUTER_ENGINE_NAMES = ROUTER_BACKENDS.map((backend) => backend.engine);
+
+/**
+ * Reads the v2 inference contract, or refuses.
+ *
+ * Both digests are required in the manifest's own digest form — 64 lowercase hex,
+ * unnormalized, exactly as `artifact.sha256` is — because an uppercase or padded
+ * digest is a producer bug worth surfacing once rather than repairing on every
+ * device. Both versions are integers >= 1.
+ */
+function readInferenceContract(
+  v: Validator,
+  raw: unknown,
+  manifestVersion: number,
+): RouterInferenceContract | undefined {
+  if (manifestVersion < 2) {
+    if (raw !== undefined) {
+      v.fail(
+        "inferenceContract",
+        `manifest v${manifestVersion} must not declare an inference contract; it is a v2 field`,
+      );
+    }
+    return undefined;
+  }
+
+  const source = v.object(raw, "inferenceContract");
+  if (!source) return undefined;
+
+  const systemPromptSha256 = v.sha256(
+    source,
+    "systemPromptSha256",
+    "inferenceContract.systemPromptSha256",
+  );
+  const toolSurfaceSha256 = v.sha256(
+    source,
+    "toolSurfaceSha256",
+    "inferenceContract.toolSurfaceSha256",
+  );
+  const routerPolicyVersion = v.integer(
+    source,
+    "routerPolicyVersion",
+    "inferenceContract.routerPolicyVersion",
+    { min: 1 },
+  );
+  const contextTemplateVersion = v.integer(
+    source,
+    "contextTemplateVersion",
+    "inferenceContract.contextTemplateVersion",
+    { min: 1 },
+  );
+
+  if (
+    systemPromptSha256 === null ||
+    toolSurfaceSha256 === null ||
+    routerPolicyVersion === null ||
+    contextTemplateVersion === null
+  ) {
+    return undefined;
+  }
+  return { systemPromptSha256, toolSurfaceSha256, routerPolicyVersion, contextTemplateVersion };
 }
 
 /** Rates live in [0,1]; counts are non-negative integers. Absent stays absent. */
@@ -303,12 +380,44 @@ export function validateRouterManifest(raw: unknown): ManifestParseResult {
   const runtimeRaw = v.object(root.runtime, "runtime");
   const engine = v.string(runtimeRaw, "engine", "runtime.engine");
 
+  // THE ENGINE IS VALIDATED HERE, not deferred to the compatibility screen.
+  //
+  // It used to be left to `compat.ts`, on the reasoning that "no backend hosts
+  // this engine" is a compatibility question. That reasoning conflated two
+  // different facts. Whether a BUILD hosts an engine is a compatibility
+  // question and still belongs there; whether a STRING is an engine this
+  // contract defines is a property of the document, and a document naming
+  // `needle3`, `gemma` or `functionGemma` is malformed on every build that will
+  // ever read it. Deferring it also meant the extension check silently did
+  // nothing for an unknown engine — there was no expected extension to compare
+  // against — so a bad engine string disabled the artifact-format rule.
+  //
+  // `routerBackendForEngine` is the same registry seam `compat.ts` uses, so
+  // there is one list of legal engines and it is the backend table.
+  const descriptor = engine === null ? null : routerBackendForEngine(engine);
+  if (engine !== null && !descriptor) {
+    v.fail(
+      "runtime.engine",
+      `unknown engine "${engine}"; this contract defines ${ROUTER_ENGINE_NAMES.join(", ")}`,
+    );
+  }
+
+  // Which envelope versions an engine may use is a per-backend fact, read from
+  // the registry table. Manifest v1 is legacy: a v1 document for an engine that
+  // has no legacy artifacts was never issued and cannot have been evaluated
+  // behind the contract v2 carries, so it is refused as the wrong ENVELOPE rather
+  // than admitted as a manifest with two missing blocks.
+  if (engine !== null && descriptor && !engineAllowsManifestVersion(engine, manifestVersion)) {
+    v.fail(
+      "manifestVersion",
+      `engine "${engine}" may not be declared in a manifest v${manifestVersion}; it uses v${descriptor.manifestVersions.join(", v")}`,
+    );
+  }
+
   // The extension is checked against the DECLARED ENGINE rather than against one
   // hard-coded format, because a deployable artifact's format is a fact about its
-  // runtime. An engine no backend claims is not failed here: that is a
-  // compatibility question, `compat.ts` answers it with `engine-mismatch`, and
-  // duplicating it would produce two complaints about one problem.
-  const expectedExtension = engine === null ? null : routerArtifactExtension(engine);
+  // runtime: `needle` ships `.cact`, `functiongemma` ships `.litertlm`.
+  const expectedExtension = descriptor?.artifactExtension ?? null;
   if (filename !== null && expectedExtension !== null && !filename.endsWith(expectedExtension)) {
     v.fail("artifact.filename", `must be a ${expectedExtension} file for engine "${engine}"`);
   }
@@ -360,6 +469,40 @@ export function validateRouterManifest(raw: unknown): ManifestParseResult {
   const toolSchemaVersion = v.integer(compatRaw, "toolSchemaVersion", "compatibility.toolSchemaVersion", {
     min: 1,
   });
+
+  // THE ENVELOPE VERSION DECIDES, NOT THE STATUS.
+  //
+  //   v1  legacy Needle. MAY omit it. Absent means "declares no requirement",
+  //       which `compat.ts` reads as 0 and every host satisfies. Refusing the
+  //       manifests already in the field over a clause they were never shown is
+  //       not a safety improvement.
+  //   v2  MUST declare it, as an integer >= 1. Missing, null, zero, fractional
+  //       or any other shape is invalid — no coercion, no default.
+  //
+  // Keyed on the version rather than on `status` because a reader must never
+  // have to work out whether an absence means "legacy" or "a release that
+  // forgot", and because an experimental v2 build is exactly the case this pass
+  // exists for: it is the one being deployed, and it is not `stable`.
+  const policyField = "compatibility.minRouterAdmissionPolicyVersion";
+  let minRouterAdmissionPolicyVersion: number | undefined;
+  if (manifestVersion >= 2) {
+    const declared = v.integer(compatRaw, "minRouterAdmissionPolicyVersion", policyField, {
+      min: 1,
+    });
+    if (declared !== null) minRouterAdmissionPolicyVersion = declared;
+  } else if (compatRaw && compatRaw.minRouterAdmissionPolicyVersion !== undefined) {
+    const declared = v.integer(compatRaw, "minRouterAdmissionPolicyVersion", policyField, {
+      min: 1,
+    });
+    if (declared !== null) minRouterAdmissionPolicyVersion = declared;
+  }
+
+  // ── inference contract ──
+  //
+  // Required for v2 and FORBIDDEN for v1, for the same reason: partially
+  // enforcing an identity contract is indistinguishable from not enforcing it,
+  // so the version says whether there is one and there is no third state.
+  const inferenceContract = readInferenceContract(v, root.inferenceContract, manifestVersion);
 
   const evaluation = readEvaluation(v, root.evaluation);
 
@@ -421,7 +564,14 @@ export function validateRouterManifest(raw: unknown): ManifestParseResult {
         maxVestaVersion: (maxVestaVersion ?? null) as string | null,
         requiredRouterProtocolVersion: requiredRouterProtocolVersion!,
         toolSchemaVersion: toolSchemaVersion!,
+        // Absent stays absent. Writing a 0 here would make a manifest that said
+        // nothing indistinguishable from one that declared a floor of zero, and
+        // `compat.ts` would lose the ability to report which it was reading.
+        ...(minRouterAdmissionPolicyVersion !== undefined
+          ? { minRouterAdmissionPolicyVersion }
+          : {}),
       },
+      ...(inferenceContract ? { inferenceContract } : {}),
       ...(evaluation ? { evaluation } : {}),
       ...(typeof releaseNotesRaw === "string" ? { releaseNotes: releaseNotesRaw } : {}),
     },

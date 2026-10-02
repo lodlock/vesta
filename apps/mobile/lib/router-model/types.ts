@@ -101,13 +101,17 @@ export interface RouterModelProvenance {
 /**
  * What the app must be able to do before this artifact may be activated.
  *
- * Three independent axes, deliberately not one number:
+ * Four independent axes, deliberately not one number:
  *   - the Vesta app version, because a model may need tools an older app cannot dispatch;
  *   - the router protocol version, the IPC/envelope contract with `:router`;
- *   - the tool schema version, which names the tool surface the model was trained on.
+ *   - the tool schema version, which names the tool surface the model was trained on;
+ *   - the admission policy version, the deterministic refusals the model's own
+ *     safety result was measured behind.
  *
- * A single "compatibility version" would force a bump in all three whenever any
- * one moved, and the spike already shows these change at different rates.
+ * A single "compatibility version" would force a bump in all four whenever any
+ * one moved, and the spike already shows these change at different rates. The
+ * fourth is the newest and the only one that is about what the host REFUSES
+ * rather than about what it can run.
  */
 export interface RouterCompatibility {
   minVestaVersion: string;
@@ -115,6 +119,76 @@ export interface RouterCompatibility {
   maxVestaVersion: string | null;
   requiredRouterProtocolVersion: number;
   toolSchemaVersion: number;
+  /**
+   * The deterministic admission/execution contract this model was evaluated
+   * behind. A FOURTH axis, for the reason the other three are separate.
+   *
+   * It is the one axis that is about SAFETY rather than about whether the
+   * artifact will run at all: a model whose eval result rests on the host
+   * refusing an ambiguous contact, re-deriving every temporal argument and
+   * screening every required slot will load perfectly on a host that does none
+   * of those, and be measurably more dangerous there with no symptom. See
+   * `lib/guards/admission-policy.ts` for what each version covers and when it
+   * must be incremented.
+   *
+   * Compared with `>=`, unlike `requiredRouterProtocolVersion`'s equality: a
+   * STRICTER host satisfies everything a model was evaluated behind, so later is
+   * always acceptable. The protocol is bidirectional and strictness has no
+   * meaning there; this is one-directional and strictness is the whole point.
+   *
+   * Absent on a manifest issued before the field existed, where it reads as
+   * `ROUTER_ADMISSION_POLICY_UNDECLARED` (0) — a claim about nothing, satisfied
+   * by every host. That is the legacy allowance and it is bounded: a `stable`
+   * manifest must declare a real version, enforced in manifest.ts.
+   */
+  minRouterAdmissionPolicyVersion?: number;
+}
+
+/**
+ * The exact model INPUT this artifact was built and evaluated against.
+ *
+ * WHY BYTES AND NOT ONLY A VERSION NUMBER
+ *
+ * `compatibility.toolSchemaVersion` says which tool SURFACE a model was trained
+ * on, as a semantic version — v2 means "Vesta's twelve production tools". It
+ * cannot say whether the descriptions are the same bytes. Reword one tool's
+ * description, reorder the registry, change a parameter's `description` string:
+ * the version does not move, every compatibility axis passes, and the model is
+ * reading different input from the one it was measured on. Nothing in its output
+ * announces that; it just gets quietly worse at choosing a tool.
+ *
+ * Four fields, because there are four things a router model reads and none of
+ * them is covered by the others:
+ *
+ *   systemPromptSha256     the whole instruction the host hands the engine.
+ *   toolSurfaceSha256      the canonical tool-surface bytes, as `initRouter`
+ *                          receives them.
+ *   routerPolicyVersion    `ROUTER_POLICY` — Vesta's grounding contract, stated
+ *                          to the model in advance. Versioned rather than hashed
+ *                          because it is a block the prompt must CONTAIN, so its
+ *                          digest is already inside `systemPromptSha256`; what
+ *                          matters separately is which revision of the rules the
+ *                          model was taught.
+ *   contextTemplateVersion the per-turn `[Time context: ...]` block. Versioned
+ *                          and not hashed because the HOST renders it, in Kotlin
+ *                          — there are no bytes in TypeScript to digest, and a
+ *                          digest of a second implementation would pass while
+ *                          the host rendered something else.
+ *
+ * REQUIRED FOR MANIFEST v2, ABSENT FROM v1. v1 is legacy Needle and predates all
+ * four; a v1 manifest carrying this block is refused rather than half-checked,
+ * because partial enforcement of an identity contract is indistinguishable from
+ * none.
+ */
+export interface RouterInferenceContract {
+  /** SHA-256 of the exact system prompt bytes, 64 lowercase hex. */
+  systemPromptSha256: string;
+  /** SHA-256 of the exact canonical tool-surface bytes, 64 lowercase hex. */
+  toolSurfaceSha256: string;
+  /** `ROUTER_POLICY_VERSION`. Compared for EQUALITY. */
+  routerPolicyVersion: number;
+  /** `ROUTER_CONTEXT_TEMPLATE_VERSION`. Compared for EQUALITY. */
+  contextTemplateVersion: number;
 }
 
 /**
@@ -185,6 +259,13 @@ export interface RouterModelManifest {
   shape: RouterModelShape;
   provenance: RouterModelProvenance;
   compatibility: RouterCompatibility;
+  /**
+   * Required for `manifestVersion: 2`, forbidden for v1.
+   *
+   * Not optional-by-convention: the version decides, so a reader never has to
+   * guess whether an absence means "legacy" or "a v2 release that omitted it".
+   */
+  inferenceContract?: RouterInferenceContract;
   /** Absent on an experimental build that was never evaluated. Required for stable. */
   evaluation?: RouterEvaluationSummary;
   releaseNotes?: string;
@@ -264,6 +345,29 @@ export interface RouterReleaseEntry {
   maxVestaVersion: string | null;
   requiredRouterProtocolVersion: number;
   toolSchemaVersion: number;
+  /**
+   * The manifest's own field, copied. Absent reads as undeclared, exactly as there.
+   *
+   * Every field below is a COPY and therefore a hint. Whatever is downloaded is
+   * re-validated against its own manifest, which wins any disagreement — see this
+   * interface's own header. They exist so the app can decline an obviously
+   * incompatible build without fetching a manifest per release, not so it can
+   * accept one without fetching anything.
+   */
+  minRouterAdmissionPolicyVersion?: number;
+  /**
+   * The envelope version of the manifest at `manifestUrl`.
+   *
+   * Absent means "not stated", which is read as v1 — the only version that
+   * existed before this field. A v2 release that omits it is offered, downloaded
+   * and then refused by its own manifest: the right order of authority, but a
+   * wasted transfer, so a release author states it.
+   */
+  manifestVersion?: number;
+  /** `runtime.engine`, copied. Absent means "not stated" and is not filtered on. */
+  engine?: string;
+  /** `runtime.minEngineVersion`, copied. Only screened when `engine` is also stated. */
+  minEngineVersion?: string;
   releaseNotes?: string;
 }
 
@@ -311,4 +415,47 @@ export interface RouterHost {
   engines: RouterEngineRef[];
   /** Manifest envelope versions this build can read. */
   supportedManifestVersions: number[];
+  /**
+   * The deterministic admission/execution contract this build enforces.
+   *
+   * `ROUTER_ADMISSION_POLICY_VERSION` from `lib/guards/admission-policy.ts`,
+   * supplied by whoever assembles the host rather than imported here — this
+   * module imports nothing, which is what lets the whole contract be validated
+   * off-device in milliseconds. `lib/router-lifecycle/host.ts` is the one
+   * assembler for this build.
+   *
+   * Named `routerAdmissionPolicyVersion` rather than `admissionPolicyVersion`
+   * because this repository already has a `ROUTER_POLICY_VERSION` meaning
+   * something else entirely (the grounding block inside the model's prompt).
+   * Two fields called "policy version" one word apart is how a safety pin ends
+   * up compared against a prompt revision.
+   */
+  routerAdmissionPolicyVersion: number;
+  /**
+   * The model input this build actually supplies, digested.
+   *
+   * Compared against a v2 manifest's `inferenceContract`. Each digest is
+   * `string | null`, and **null is a refusal, not a pass**: a build that cannot
+   * state what it feeds the engine cannot establish that an artifact was
+   * measured on it.
+   */
+  inferenceIdentity: RouterInferenceIdentity;
+}
+
+/**
+ * What this build feeds a router engine, as the four comparable values.
+ *
+ * Supplied rather than computed here, like every other host field — this module
+ * imports nothing. `lib/router/inference-identity.ts` computes it from the
+ * prompt and tool surface the device loader will actually send.
+ *
+ * The digests are nullable because a caller may legitimately not have a prompt
+ * yet (no Vesta router model exists for either engine, so `systemPrompt` has no
+ * default). The versions are not: they are this build's own constants.
+ */
+export interface RouterInferenceIdentity {
+  systemPromptSha256: string | null;
+  toolSurfaceSha256: string | null;
+  routerPolicyVersion: number;
+  contextTemplateVersion: number;
 }

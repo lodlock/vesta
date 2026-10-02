@@ -115,7 +115,14 @@ export default function SettingsScreen() {
   const [routerBackend, setRouterBackend] = useState<RouterBackendId>(DEFAULT_ROUTER_BACKEND);
 
   useEffect(() => {
-    getPreferredRouterBackend().then(setRouterBackend).catch(() => {});
+    // `unknown` — a stored id this build no longer carries — deliberately leaves
+    // the control showing the default WITHOUT writing it back, so the row does not
+    // claim the user picked Needle and the stored choice survives a downgrade.
+    getPreferredRouterBackend()
+      .then((preference) => {
+        if (preference.kind !== "unknown") setRouterBackend(preference.id);
+      })
+      .catch(() => {});
   }, []);
 
   const chooseRouterBackend = (id: RouterBackendId) => {

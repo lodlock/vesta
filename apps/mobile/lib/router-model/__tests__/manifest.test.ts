@@ -61,16 +61,16 @@ describe("it is not JSON", () => {
 
 describe("manifestVersion", () => {
   it("refuses an envelope version this build does not know", () => {
-    const result = validateRouterManifest(manifestDoc({ manifestVersion: 2 }));
+    const result = validateRouterManifest(manifestDoc({ manifestVersion: 99 }));
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.problems).toHaveLength(1);
     expect(result.problems[0].field).toBe("manifestVersion");
-    expect(result.problems[0].reason).toContain("unsupported manifest version 2");
+    expect(result.problems[0].reason).toContain("unsupported manifest version 99");
   });
 
   it("reports the version gate ALONE, with no other complaints", () => {
-    // A v2 document may be perfectly correct under a schema we have not seen.
+    // A future document may be perfectly correct under a schema we have not seen.
     // Listing its unfamiliar fields as faults reads as a broken release rather
     // than an old app, which is the wrong thing to tell the user.
     const result = validateRouterManifest({

@@ -1,10 +1,18 @@
 // Which routing backends exist, and what is true about each of them.
 //
 // One table. Everything that is a static fact about a backend — its label, its
-// neutral description, the engine string a manifest declares to target it, and
-// the extension that engine's deployable artifact uses — lives here and nowhere
-// else, so a third backend is one entry plus one adapter rather than an
-// architectural change.
+// neutral description, the engine string a manifest declares to target it, the
+// extension that engine's deployable artifact uses, the runtime version this
+// build links for it, and which manifest envelope versions may declare it —
+// lives here and nowhere else, so a third backend is one entry plus one adapter
+// rather than an architectural change.
+//
+// `__tests__/isolation.test.ts` enforces that literally: no other file under
+// `lib/router/` may name an engine or an artifact extension in code. Two facts
+// moved into this table because of that rule rather than in spite of it — the
+// LiteRT-LM version pin and "manifest v1 is Needle-only" — and both are better
+// here, because both are per-backend facts that a third backend would otherwise
+// have to be remembered about in two more files.
 //
 // This module is pure: no native module, no host probe, no SQLite. It answers
 // "what backends are there and what are they called", which is a question a
@@ -37,6 +45,15 @@ export const ROUTER_BACKENDS: readonly RouterBackendDescriptor[] = [
       "Cactus Needle 3, hosted in Vesta's separate :router process. Validated on device for process lifecycle; its routing quality is recorded, not settled.",
     engine: "needle",
     artifactExtension: ".cact",
+    // A vendored native drop built by `libvesta_needle_jni`: no Maven
+    // coordinate, no version string in the drop, nothing in this repository that
+    // asserts one. Null is truthful, and it means an artifact for this engine
+    // refuses with `engine-version-unknown` until the host reports a version.
+    runtimeVersion: null,
+    // The only engine manifest v1 may declare — v1 is the legacy envelope and
+    // these are the artifacts already in the field.
+    manifestVersions: [1, 2],
+    experimental: false,
   },
   {
     id: "functiongemma",
@@ -45,6 +62,21 @@ export const ROUTER_BACKENDS: readonly RouterBackendDescriptor[] = [
       "A FunctionGemma router, hosted by the router runtime. Not benchmarked against Needle 3.",
     engine: "functiongemma",
     artifactExtension: ".litertlm",
+    // The pinned Maven coordinate: must equal `LITERTLM_VERSION` in
+    // `apps/mobile/plugins/with-needle-router.js`, which writes the Gradle
+    // `implementation` line. `__tests__/registry.test.ts` reads that plugin off
+    // disk and asserts it — two copies of a version are how an APK comes to
+    // disagree with its own compatibility screen.
+    runtimeVersion: "0.9.0-beta",
+    // v2 only. There is no legacy FunctionGemma artifact, so there is no reason
+    // to accept one in an envelope that cannot state what it was evaluated
+    // behind.
+    manifestVersions: [2],
+    // Experimental, and said as a field rather than only in the prose above, so a
+    // Settings row, a developer screen and a diagnostics report all say it. See
+    // `RouterBackendDescriptor.experimental`: this is a deployment fact, not a
+    // claim that Needle 3 is better.
+    experimental: true,
   },
 ];
 
@@ -108,4 +140,27 @@ export function routerBackendForEngine(engine: string): RouterBackendDescriptor 
  */
 export function routerArtifactExtension(engine: string): string | null {
   return BY_ENGINE.get(engine)?.artifactExtension ?? null;
+}
+
+/**
+ * The runtime version this build links for an engine, or null.
+ *
+ * Null for an engine this build does not carry AND for one whose version it
+ * cannot state. The two are distinguished by `routerBackendForEngine` returning
+ * null for the first, and the distinction matters: `engine-mismatch` and
+ * `engine-version-unknown` are different refusals with different fixes.
+ */
+export function routerEngineRuntimeVersion(engine: string): string | null {
+  return BY_ENGINE.get(engine)?.runtimeVersion ?? null;
+}
+
+/**
+ * Whether this engine may appear in a manifest of that envelope version.
+ *
+ * False for an engine no backend claims, which is the fail-closed direction: an
+ * unknown engine is refused by `runtime.engine` validation anyway, and this
+ * must not be the thing that lets one through.
+ */
+export function engineAllowsManifestVersion(engine: string, manifestVersion: number): boolean {
+  return BY_ENGINE.get(engine)?.manifestVersions.includes(manifestVersion) ?? false;
 }

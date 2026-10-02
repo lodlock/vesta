@@ -17,7 +17,11 @@ import path from "path";
 
 import { parseRouterManifest, describeManifestProblems } from "../manifest";
 import { checkManifestCompatibility } from "../compat";
-import { host } from "./fixtures";
+import { host, hostV2 } from "./fixtures";
+import { ROUTER_ADMISSION_POLICY_VERSION } from "../../guards/admission-policy";
+import { ROUTER_CONTEXT_TEMPLATE_VERSION } from "../../router/context-template";
+import { ROUTER_POLICY_VERSION } from "../../router/policy";
+import { ROUTER_PROTOCOL_VERSION } from "../../router/protocol";
 import { routerArtifactFilename } from "../version";
 
 const DOCS = path.resolve(__dirname, "../../../../../docs");
@@ -116,5 +120,97 @@ describe("the corpora are not in this repository", () => {
     };
     walk(DOCS);
     expect(found).toEqual([]);
+  });
+});
+
+// ── the v2 worked example ───────────────────────────────────────────────────
+
+const EXAMPLE_V2 = path.join(DOCS, "router-model/examples/vesta-router-2.0.0-exp.1.manifest.json");
+
+describe("docs/router-model/examples/vesta-router-2.0.0-exp.1.manifest.json", () => {
+  it("exists where the contract says it does", () => {
+    expect(fs.existsSync(EXAMPLE_V2)).toBe(true);
+  });
+
+  const textV2 = fs.existsSync(EXAMPLE_V2) ? fs.readFileSync(EXAMPLE_V2, "utf8") : "";
+
+  it("validates", () => {
+    const result = parseRouterManifest(textV2);
+    if (!result.ok) {
+      throw new Error(
+        `the documented v2 example is invalid:\n${describeManifestProblems(result.problems)}`,
+      );
+    }
+    expect(result.manifest.manifestVersion).toBe(2);
+    expect(result.manifest.status).toBe("experimental");
+    expect(result.manifest.runtime.engine).toBe("functiongemma");
+  });
+
+  it("is the current envelope, declaring both of the things v2 requires", () => {
+    // The two fields a v1 manifest cannot carry, which is why a new release must
+    // not be issued as v1. A v2 example missing either would teach exactly the
+    // shape the validator refuses.
+    const result = parseRouterManifest(textV2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.compatibility.minRouterAdmissionPolicyVersion).toBe(
+      ROUTER_ADMISSION_POLICY_VERSION,
+    );
+    expect(result.manifest.inferenceContract).toEqual({
+      systemPromptSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      toolSurfaceSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      routerPolicyVersion: ROUTER_POLICY_VERSION,
+      contextTemplateVersion: ROUTER_CONTEXT_TEMPLATE_VERSION,
+    });
+  });
+
+  it("declares the protocol version a new release must declare", () => {
+    // Unlike the v1 example, which predates both bumps and is left alone, a v2
+    // example has no excuse: protocol is compared for EQUALITY, so an example
+    // declaring anything else would be copied into a manifest no host accepts.
+    const result = parseRouterManifest(textV2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.compatibility.requiredRouterProtocolVersion).toBe(
+      ROUTER_PROTOCOL_VERSION,
+    );
+  });
+
+  it("uses the derived filename and the engine's own extension", () => {
+    const result = parseRouterManifest(textV2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.artifact.filename).toBe(
+      routerArtifactFilename(result.manifest.modelVersion, result.manifest.runtime.engine),
+    );
+    expect(result.manifest.artifact.filename.endsWith(".litertlm")).toBe(true);
+  });
+
+  it("keeps the engine floor's prerelease suffix", () => {
+    // `0.9.0-beta` orders BELOW `0.9.0`. An example that dropped the suffix would
+    // teach a floor the shipped runtime does not meet.
+    const result = parseRouterManifest(textV2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.runtime.minEngineVersion).toBe("0.9.0-beta");
+  });
+
+  it("carries no evaluation block, because an experimental build was never promoted", () => {
+    const result = parseRouterManifest(textV2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.evaluation).toBeUndefined();
+  });
+
+  it("would NOT activate if copied verbatim, and that is deliberate", () => {
+    // Every digest in it is a placeholder. The compatibility screen must refuse
+    // it on the inference contract — an example that activated as-is would be an
+    // example that bypassed the check it exists to demonstrate.
+    const result = parseRouterManifest(textV2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const screen = checkManifestCompatibility(result.manifest, hostV2({ vestaVersion: "0.3.0" }));
+    expect(screen.ok).toBe(false);
+    expect(screen.ok === false && screen.reason).toBe("inference-contract-mismatch");
   });
 });

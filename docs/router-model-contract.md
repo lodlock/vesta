@@ -158,13 +158,75 @@ manifest is the authority. An unparseable version is refused rather than
 ordered by guesswork: an update is an action taken on someone's device, and *"I
 could not read one of these versions"* is not a reason to take it.
 
-Three further version axes are separate integers, because they move at different
-rates and one combined number would force a bump in all three whenever any one
+Four further version axes are separate integers, because they move at different
+rates and one combined number would force a bump in all four whenever any one
 moved:
 
 - `manifestVersion` — the envelope's own schema.
 - `compatibility.requiredRouterProtocolVersion` — the IPC/envelope contract with `:router`.
 - `compatibility.toolSchemaVersion` — the tool surface the model was trained on.
+- `compatibility.minRouterAdmissionPolicyVersion` — the deterministic refusals the
+  model's own safety result was measured behind. See 4b.
+
+### 4b. Admission policy version — the host's half of an eval result
+
+**Source of truth: `apps/mobile/lib/guards/admission-policy.ts`
+(`ROUTER_ADMISSION_POLICY_VERSION`, currently `1`).**
+
+A router model is never measured on its own. It is measured through Vesta's host:
+required-argument grounding, the optional-argument policy, `lib/router/temporal.ts`
+re-deriving every temporal value with `lib/scheduling/parse.ts` and refusing a
+disagreement, `lib/guards/admission.ts`'s five refusal-only rules, and
+`lib/orchestrator/contact-target.ts` withholding a confirmation card for a target
+that names more than one person. So *"this model proposed no false executable
+action on the corpus"* is a statement about **the model and that host together**.
+Run the same weights behind a host that refuses less and the number does not
+transfer.
+
+This axis is the host's half of that pair, named and numbered so a manifest can
+say which half it was measured against.
+
+| | |
+|---|---|
+| **Value in this build** | `1` — the admission/execution semantics as of *"Resolve a contact target before offering a confirmation card"* (`a1a2175`) |
+| **Host field** | `RouterHost.routerAdmissionPolicyVersion`. Named with the `router` prefix because this repository already has a `ROUTER_POLICY_VERSION` meaning something else (the grounding block inside the model's prompt) — two fields called "policy version" one word apart is how a safety pin ends up compared against a prompt revision |
+| **Comparison** | `host.routerAdmissionPolicyVersion >= manifest.compatibility.minRouterAdmissionPolicyVersion`. `>=`, not `===`: a **stricter** host satisfies everything a model was evaluated behind |
+| **Refusal** | `admission-policy-too-old`, from `compat.ts`, reported ahead of the runnability axes |
+| **Required in manifest v2** | **yes, always**, as an integer `>= 1`. Missing, `null`, `0`, fractional or any other shape is invalid |
+| **In manifest v1** | **optional.** Absent reads as `0` (`ROUTER_ADMISSION_POLICY_UNDECLARED`) — "declares no requirement", satisfied by every host. A v1 manifest that volunteers one is held to it |
+| **Malformed field** | refused, in both envelopes and at both gates. The v1 allowance is for **silence**, not for a claim nobody can evaluate |
+
+**The trigger is the ENVELOPE VERSION, not `status`.** An earlier draft keyed the
+requirement on `status: "stable"`, which was wrong in both directions: it exempted
+the experimental build that is actually being deployed, and it required the field
+of the legacy v1 `stable` Needle manifests already in the field — the one thing
+this change must not do. Keying it on the version also means a reader never has to
+work out whether an absence is "legacy" or "a release that omitted it".
+
+**It is not a git SHA, deliberately.** A SHA is unordered, so it cannot answer the
+only question asked of this value — *am I at least as strict as the model was
+evaluated behind* — and it is far too specific: every commit touching a comment in
+`lib/guards/` would mint a new identity and invalidate every manifest in the field.
+`lib/build/provenance.ts` already records the commit, for the different question of
+which APK this is.
+
+**It is also not `ROUTER_POLICY_VERSION`.** That one versions `ROUTER_POLICY` —
+the grounding block every router prompt must contain verbatim — and it is part of
+the **inference contract** (§5b), compared for equality. This one versions what
+the host REFUSES after the model has answered, and is compared with `>=`. They are
+currently both `1` and they move for unrelated reasons.
+
+**Increment it** whenever admission or execution semantics change in a way that
+could invalidate an evaluated safety assumption: a refusal **removed or narrowed**,
+a guard moved **later** in the pipeline, grounding's notion of evidence **widening**,
+the temporal screen ceasing to refuse a disagreement or starting to substitute, or
+a new tool whose arguments no screen covers. The first is the easiest to miss,
+because it looks like a bug fix.
+
+**Do not increment it** for a *new* refusal or an existing one widening (a stricter
+host is always compatible), for prose, comments, log lines or refusal messages, for
+a refactor that moves a rule without changing which calls it refuses, or for
+anything the other three axes already cover.
 
 ### 4a. Tool schema versions — v1 frozen, v2 is the training target
 
@@ -220,9 +282,28 @@ One JSON document per deployable `.cact`. Defined by
 `apps/mobile/lib/router-model/types.ts`, validated by `manifest.ts`, worked
 example at `docs/router-model/examples/vesta-router-1.0.0.manifest.json`.
 
+**Two envelope versions are readable, and they are not the same contract.**
+`SUPPORTED_ROUTER_MANIFEST_VERSIONS` in `apps/mobile/lib/router/protocol.ts` is
+**the one list** — `manifest.ts` re-exports it as `SUPPORTED_MANIFEST_VERSIONS`
+and `lib/router-lifecycle/host.ts` puts it on the `RouterHost`, so the validator
+and the compatibility screen cannot disagree about what is readable.
+
+| | v1 | v2 |
+|---|---|---|
+| Engines | **Needle only** (`RouterBackendDescriptor.manifestVersions`) | any engine |
+| `compatibility.minRouterAdmissionPolicyVersion` | optional | **required**, integer `>= 1` |
+| `inferenceContract` | **forbidden** | **required** (§5b) |
+| Status | legacy, readable, **not to be issued** | the envelope a new release uses |
+
+v1 stays readable unchanged because refusing the manifests already in the field
+over a contract they were never shown is not a safety improvement. It is not
+issuable because it cannot express either of the two things this build enforces.
+Worked examples: `vesta-router-1.0.0.manifest.json` (v1, Needle) and
+`vesta-router-2.0.0-exp.1.manifest.json` (v2, FunctionGemma).
+
 ```jsonc
 {
-  "manifestVersion": 1,
+  "manifestVersion": 2,                    // 1 is legacy and Needle-only
   "modelVersion": "1.0.0",
   "status": "stable",                      // experimental|candidate|stable|rejected|superseded
 
@@ -261,8 +342,17 @@ example at `docs/router-model/examples/vesta-router-1.0.0.manifest.json`.
     "maxVestaVersion": null,
     // 1 here matches the worked example, which predates protocol v2.
     // A NEW release declares 2 — see docs/router-backends.md §3.
-    "requiredRouterProtocolVersion": 1,
-    "toolSchemaVersion": 2
+    "requiredRouterProtocolVersion": 3,    // equality; 3 for anything new
+    "toolSchemaVersion": 2,
+    // REQUIRED in v2, integer >= 1. Optional in v1. See 4b.
+    "minRouterAdmissionPolicyVersion": 1
+  },
+
+  "inferenceContract": {                   // REQUIRED in v2, forbidden in v1. 5b
+    "systemPromptSha256": "<64 hex>",      // the exact prompt bytes sent
+    "toolSurfaceSha256": "<64 hex>",       // the exact tool-surface bytes sent
+    "routerPolicyVersion": 1,              // ROUTER_POLICY_VERSION, equality
+    "contextTemplateVersion": 1            // the [Time context: ...] block, equality
   },
 
   "evaluation": {                          // required for `stable`
@@ -290,13 +380,38 @@ Validation rules that are enforced rather than expected:
 - **`evaluatedArtifactSha256` must equal `artifact.sha256` for a `stable`
   manifest.** This blocks one concrete failure: evaluate the adapter, promote on
   that number, quantize afterwards, ship a `.cact` nobody ran.
+- **`runtime.engine` is validated here, not deferred.** It must be an engine this
+  contract defines — `needle` or `functiongemma`, read from the backend registry,
+  which is the one list. `needle3` (a backend id), `gemma`, `functionGemma` and an
+  empty string are all refused at `runtime.engine`. This used to be left to
+  `compat.ts` on the reasoning that "no backend hosts this engine" is a
+  compatibility question; that conflated two facts. Whether a **build** hosts an
+  engine is a compatibility question and still belongs there; whether a **string**
+  is an engine this contract defines is a property of the document, and a document
+  naming `functionGemma` is malformed on every build that will ever read it.
+  Deferring it also silently disabled the extension rule below, because there was
+  no expected extension to compare against.
+- **The engine must be allowed in that envelope version.** `needle` may use v1 or
+  v2; `functiongemma` may use v2 only. Per-backend, from
+  `RouterBackendDescriptor.manifestVersions`, so a third engine is a table entry.
 - **`artifact.filename` must carry the extension the declared `runtime.engine`
-  uses**, not a fixed `.cact`. The extension is derived from the engine through
-  the backend registry (`routerArtifactExtension`), because an artifact's format is
-  a fact about its runtime — `needle` ships `.cact` and another engine does not. An
-  engine no backend claims is *not* failed here: that is a compatibility question
-  and `compat.ts` answers it with `engine-mismatch`, so one problem produces one
-  complaint.
+  uses**, not a fixed `.cact`: `needle` → `.cact`, `functiongemma` →
+  `.litertlm`. The extension is derived from the engine through the backend
+  registry, because an artifact's format is a fact about its runtime.
+- **`inferenceContract` is required in v2 and forbidden in v1**, and both digests
+  must be 64 lowercase hex, unnormalized, exactly as `artifact.sha256` must be.
+  Forbidden rather than ignored in v1: partially enforcing an identity contract is
+  indistinguishable from not enforcing it, so the version says whether there is
+  one and there is no third state. §5b.
+- **`minRouterAdmissionPolicyVersion` is required for a `stable` manifest and
+  optional otherwise.** Optional because the field is newer than the manifests in
+  the field: every published example and every Needle manifest that predates it
+  omits one, and refusing them would be breaking a contract over a clause they were
+  never shown. Absent means *declares no requirement* and reads as `0`; **present
+  is validated strictly** — a non-integer, a zero or a negative is a producer bug
+  and is reported, never coerced. The bound on the allowance is the `stable`
+  requirement: an experimental or candidate build is something a developer
+  installed on purpose, a promoted one is something a user receives. §4b.
 - **`requiredRouterProtocolVersion` is 3 for anything new.** v1 was the one-engine
   contract, in which nothing on the wire said which engine ran; v2 names the engine
   on every call and makes an unhosted one refusable; v3 adds the turn's frozen
@@ -325,6 +440,183 @@ anything is signed. Adding signing later changes the manifest schema, which is
 what `manifestVersion` is for.
 
 ---
+
+### 5b. The inference contract — byte identity, not a version number
+
+**Source of truth: `apps/mobile/lib/router/inference-identity.ts` (what this build
+supplies) and `compat.ts` → `checkInferenceContract` (the comparison).**
+
+`compatibility.toolSchemaVersion` says which tool SURFACE a model was trained on,
+as a semantic version: v2 means *Vesta's twelve production tools*. It is a real
+compatibility dimension and **it stays**. What it cannot see is bytes. Reword one
+tool description, reorder `MVP_TOOLS`, adjust a parameter's `description`, hand the
+engine the Italian surface instead of the English one, or ship a model trained
+against an earlier system prompt, and:
+
+- `toolSchemaVersion` does not move;
+- every compatibility axis passes;
+- the model reads different input from the one it was measured on;
+- **nothing in its output says so.** It gets quietly worse at choosing a tool, and
+  the eval number on record no longer describes it.
+
+So a v2 manifest states the four values it was built against, and the host states
+what it actually supplies (`RouterHost.inferenceIdentity`). Which of the four is a
+digest and which is a version is not arbitrary:
+
+| Field | Form | Why |
+|---|---|---|
+| `systemPromptSha256` | **digest** | Vesta composes the string, so the bytes exist to hash |
+| `toolSurfaceSha256` | **digest** | `toolSchemaV2Json(lang)` is the exact string `initRouter` receives — not a description of it |
+| `routerPolicyVersion` | **version**, equality | `ROUTER_POLICY` is a block the prompt must CONTAIN, so its bytes are already inside the prompt digest; what is needed separately is which revision of the grounding rules the model was taught |
+| `contextTemplateVersion` | **version**, equality | the `[Time context: …]` block is rendered by the **host, in Kotlin** (protocol 3, `docs/router-temporal-rules.md` §7). There are no bytes in TypeScript to hash, and hashing a TypeScript re-implementation would pass while the host rendered something else |
+
+The digest is computed by `lib/crypto/sha256.ts` — a pure JS SHA-256, deliberately
+not the native file hasher — so the answer is identical on device, in Jest and in
+the build-time tool-surface freeze test. A native-only digest would make
+"cannot verify" the normal answer on the very check that is supposed to fail
+closed.
+
+#### `toolSurfaceSha256` — the canonical surface is ENGLISH, on every turn
+
+**Source of truth: `apps/mobile/lib/router-lifecycle/tool-surface.ts`.**
+
+| | |
+|---|---|
+| Canonical language | **`en`** (`ROUTER_TOOL_SURFACE_LANGUAGE`) |
+| Entry point on the inference path | `canonicalRouterToolSurface()` — **no parameters** |
+| Digest | SHA-256 of those exact bytes; 3713 B, `cf704be0b57fb1a2c6ca36ec709ec8e4eb98908de9ca993b616d2747fb25c748` |
+| The Italian surface | 3822 B, `b5012997726fc770442b6bfa640f795f0bf86e1a91a1448158a1947fdb7c86b3` — generated and published, **never sent** |
+
+Vesta is bilingual and `MVP_TOOLS` carries both descriptions, so declaring the
+surface in the user's language looks obviously right. It is wrong for the model
+that exists. **FunctionGemma r2e2 was trained and evaluated against the canonical
+English bytes.** Serving an Italian turn the Italian surface would hand it 3822
+bytes it has never seen in place of the 3713 it was measured on — same
+`toolSchemaVersion`, same tool names, different input — and the eval number on
+record would stop describing it, silently and **for Italian users only**. That is
+the hardest class of regression to notice: correct-looking,
+language-conditional, and invisible in the output.
+
+> **Router protocol localization is not UI localization.**
+> The user's words reach the engine in the user's own language, unmodified — that
+> is `RouterRequest.text`, and nothing in this contract touches it. The **tool
+> declarations** are protocol, pinned to the model's training bytes, and do not
+> vary with the device's language. Vesta's own chat prompt, its UI and its
+> confirmation messages stay localized; they are a different contract with a
+> different reader.
+
+This is enforced by removing the choice rather than by making it correctly:
+`DeviceLoaderConfig` carries **no language and no tool-surface override** (both
+existed and both were ways to send an engine something other than the bytes it
+was measured on), `canonicalRouterToolSurface()` takes no argument, and
+`routerHostForThisBuild` reads it rather than accepting one. `toolSchemaV2Json(lang)`
+keeps its parameter for exactly one caller: the freeze test, which regenerates
+both published artifacts so the training repository can see what an Italian
+surface *would* be.
+
+A future model trained on the Italian surface is a new surface, a new digest and a
+new `inferenceContract` — not a per-turn switch. The mechanism already exists and
+it is the manifest.
+
+Asserted by `lib/router-lifecycle/__tests__/canonical-inference-input.test.ts`:
+English and Italian turns initialize the engine with byte-identical surfaces, the
+two surfaces are proven *different* so the test is not vacuous, a manifest
+declaring the Italian digest is refused, and so is one declaring a reworded
+English surface.
+
+#### `systemPromptSha256` — over canonical host bytes, trim-normalized
+
+**The definition, in Vesta's own terms:**
+
+> `systemPromptSha256` is the SHA-256 of the **exact canonical UTF-8 bytes Vesta
+> supplies to the engine**. The canonical prompt is itself required to be
+> **trim-normalized**: non-empty, with no leading or trailing whitespace.
+
+**It is deliberately NOT defined in terms of LiteRT-LM's or Jinja's template
+trimming.** A runtime's rendering behaviour differs between runtimes and between
+versions of one runtime, so a digest defined by it would be a digest of something
+this build cannot reproduce — and the first LiteRT-LM upgrade would invalidate
+every manifest in the field for a reason no one could check.
+
+**A non-canonical prompt is REFUSED, not trimmed.** `canonicalRouterSystemPrompt`
+returns `null` for anything that is not already trim-normalized, which makes the
+identity's digest `null` and the compatibility answer
+`inference-contract-unverifiable`; `deviceRouterEngineLoader.init` refuses and
+**does not call the engine at all**. Trimming for the caller would mean the bytes
+sent differ from the bytes the producer believed they sent — exactly what this
+digest exists to catch — and it would surface as a mismatch against the artifact
+rather than as the local mistake it is. Adding leading or trailing whitespace is
+therefore never silently the same contract: it is both a different digest and a
+refusal.
+
+`ROUTER_POLICY` — the block every router prompt must contain verbatim, and the
+only prompt-shaped string this repository commits — **is** trim-normalized: 619
+bytes, sha256 `66a474c330cb5321190b7825869065a8b76f9d526a4b26896ae096554f5a38d1`,
+unchanged by this definition and asserted by the same test file.
+
+**Three refusals, kept apart because they have different fixes:**
+
+| Reason | Means |
+|---|---|
+| `inference-contract-missing` | a v2 manifest with no contract, or a v1 manifest carrying one |
+| `inference-contract-mismatch` | the artifact was built against something else. `field` names which part |
+| `inference-contract-unverifiable` | **this build cannot state its own.** Different from a mismatch: nothing can be established either way, and blaming the artifact for the host being unconfigured would send the reader to re-issue a manifest |
+
+`unverifiable` is **today's normal state**: no Vesta router model exists for either
+engine, so `deviceRouterEngineLoader` has no system prompt, both digests are
+`null`, and every v2 artifact is correctly refused. A null digest is a refusal, not
+a pass — the same direction `engine-version-unknown` takes.
+
+The version checks run **before** the digests (a model taught a different grounding
+policy is a more fundamental mismatch than a reworded description, and they are
+never unverifiable), and the whole contract runs **after** every version axis, so a
+model that is also wrong about the protocol is not reported as a prompt mismatch.
+
+**Out of scope in this pass, deliberately:** the LiteRT-LM built-in FunctionGemma
+template's own SHA. That stays provenance plus runtime/artifact packaging
+validation — see §5a and `docs/router-backends.md` §5c.
+
+### 5c. Engine runtime versions — prerelease precedence
+
+`runtime.minEngineVersion` is compared against the version the **running host**
+reports for that engine, with full semver precedence including the prerelease
+suffix (`compareRuntimeVersions` in `version.ts`).
+
+**The suffix is never dropped.** The comparison this replaced took the leading
+dotted integer run and threw the rest away, so `0.9.0-beta` and `0.9.0` compared
+EQUAL — and a manifest requiring the final release was satisfied by a beta runtime.
+That is the "close enough" assumption every other rule here refuses, and it stopped
+being hypothetical when the shipped LiteRT-LM runtime became `0.9.0-beta`.
+
+| Floor | `0.9.0-beta` runtime | `0.9.0` runtime |
+|---|---|---|
+| `0.9.0-beta` | ✅ satisfied | ✅ satisfied |
+| `0.9.0` | ❌ `engine-too-old` | ✅ satisfied |
+
+Build metadata (`+sha`) never affects precedence. A string with no leading numeric
+run — `nightly`, `latest`, `v1.2.3` — is unparseable and refuses with
+`engine-version-unknown` rather than being ordered by guesswork.
+
+**Where the host's version comes from, and the live limitation.**
+`RouterStatus.hostedEngines` carries engine **names only** — nothing on the wire
+carries a version — so `hostedRouterEngines()` attaches the version this build
+*links*, from `RouterBackendDescriptor.runtimeVersion`, and lets a host-reported
+version win whenever the transport starts providing one. For `functiongemma` that
+is the pinned Maven coordinate, `0.9.0-beta`, asserted against the Gradle pin
+itself by `lib/router/__tests__/registry.test.ts`.
+
+**For `needle` it is `null`, and the consequence is deliberate**: Cactus Needle is
+a vendored native drop with no version string anywhere in this repository, so this
+build cannot say which one it carries, and **a Needle artifact refuses with
+`engine-version-unknown` until the host reports a version.** That is the
+fail-closed direction this axis already chose, now reachable instead of
+theoretical. Inventing a version to get past it would be exactly the assumption
+`compat.ts` exists to refuse.
+
+**The desktop builder/exporter version does not participate.**
+`runtime.exporterVersion` (e.g. `litert-lm converter 0.17.1`) and
+`runtime.engineVersion` are recorded for reproducing a build and are read by no
+compatibility decision. Only `minEngineVersion` is compared.
 
 ### 5a. Inside a `.litertlm` — the metadata the runtime reads
 

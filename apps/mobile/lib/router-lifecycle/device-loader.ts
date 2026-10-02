@@ -13,6 +13,20 @@
 // fact about this build's dispatcher (`lib/tools/tool-registry.ts`) and not a
 // choice - the same surface `lib/router/grounding.ts` screens against, rendered
 // in the flat `{name, description, parameters}` form the host already takes.
+// `./tool-surface.ts` owns it, there is exactly one of it, and it is ENGLISH on
+// every turn whatever the device's language: a router model is trained and
+// evaluated against one surface as exact bytes, and serving an Italian turn a
+// different surface would quietly invalidate the eval result for Italian users
+// only. See that file's header. The user's own words are untouched and reach the
+// engine in whatever language they were spoken.
+//
+// THE PROMPT IS CHECKED, NOT TRIMMED
+//
+// `init` refuses a system prompt that is not trim-normalized rather than
+// trimming it. Trimming would make the bytes sent differ from the bytes the
+// producer believed they sent, which is precisely what
+// `inferenceContract.systemPromptSha256` exists to catch - and it would catch it
+// as a mismatch against the artifact rather than as the local mistake it is.
 //
 // RESTART IS KILL-AND-RESPAWN
 //
@@ -36,36 +50,10 @@ import {
   killRouter,
   loadRouterModel,
 } from "../native/router-spike";
+import { canonicalRouterSystemPrompt } from "../router/inference-identity";
 import { ROUTER_ERRORS, explain } from "../router-spike/errors";
-import { MVP_TOOLS } from "../tools/tool-registry";
-import type { Language } from "../orchestrator/types";
+import { canonicalRouterToolSurface } from "./tool-surface";
 import type { EngineStepResult, RouterEngineLoader } from "./ports";
-
-/**
- * Tool schema v2, as the document the host declares to an engine.
- *
- * Derived from `MVP_TOOLS` rather than restated, for the reason
- * `lib/router/grounding.ts` gives at length: a table that restates the registry
- * eventually screens a tool surface that moved on. `general_chat` is included
- * because a router has to be able to classify a turn as conversation, and it is
- * the name Vesta's own prompt already uses for that.
- *
- * The LANGUAGE is a parameter because the registry carries two descriptions and
- * Vesta has been bilingual from day one. It is not a detail to default quietly:
- * the descriptions are what a router model reads to choose a tool, so declaring
- * the surface in one language and evaluating in the other measures a mismatch
- * nobody intended. `en` is the default because it is what tool schema v2 was
- * written in, not because Italian is secondary.
- */
-export function toolSchemaV2Json(lang: Language = "en"): string {
-  return JSON.stringify(
-    MVP_TOOLS.map((tool) => ({
-      name: tool.name,
-      description: lang === "it" ? tool.description_it : tool.description_en,
-      parameters: tool.parameters,
-    })),
-  );
-}
 
 function step(code: string, error: string | undefined): EngineStepResult {
   if (code === ROUTER_ERRORS.OK) return { ok: true };
@@ -74,20 +62,22 @@ function step(code: string, error: string | undefined): EngineStepResult {
 
 export interface DeviceLoaderConfig {
   /**
-   * The router model's system instruction.
+   * The router model's system instruction, trim-normalized.
    *
    * Required, with no default. See the header: this belongs to the model's
    * contract, and no Vesta router model exists for either engine yet.
+   *
+   * There is deliberately **no tool-surface and no language option**. Both used
+   * to be here, and both were ways to send an engine something other than the
+   * bytes it was measured on - a `toolsJson` override, or a `lang` that produced
+   * the Italian surface for an Italian turn. The surface is now
+   * `canonicalRouterToolSurface()`, with no argument to get wrong.
    */
   systemPrompt: string;
-  /** The tool surface, as a JSON array. `toolSchemaV2Json()` produces this build's. */
-  toolsJson?: string;
-  /** Which language the derived tool surface is declared in. See `toolSchemaV2Json`. */
-  lang?: Language;
 }
 
 export function deviceRouterEngineLoader(config: DeviceLoaderConfig): RouterEngineLoader {
-  const toolsJson = config.toolsJson ?? toolSchemaV2Json(config.lang ?? "en");
+  const toolsJson = canonicalRouterToolSurface();
 
   return {
     async restart(): Promise<void> {
@@ -107,7 +97,21 @@ export function deviceRouterEngineLoader(config: DeviceLoaderConfig): RouterEngi
     },
 
     async init(engine: string): Promise<EngineStepResult> {
-      const envelope = await initRouter(engine, config.systemPrompt, toolsJson, null);
+      // Refused, not repaired. A prompt with stray leading or trailing
+      // whitespace is not the canonical prompt, and sending a silently trimmed
+      // version would mean the digest the producer computed and the bytes this
+      // build sent describe different strings - reported later as an artifact
+      // mismatch rather than as the local mistake it is.
+      const prompt = canonicalRouterSystemPrompt(config.systemPrompt);
+      if (prompt === null) {
+        return {
+          ok: false,
+          error:
+            "the router system prompt is not canonical: it must be non-empty and carry no " +
+            "leading or trailing whitespace",
+        };
+      }
+      const envelope = await initRouter(engine, prompt, toolsJson, null);
       return step(envelope.code, envelope.error);
     },
   };

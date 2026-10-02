@@ -81,13 +81,45 @@
 export const ROUTER_PROTOCOL_VERSION = 3;
 
 /**
- * Manifest envelope versions this build can read.
+ * Manifest envelope versions this build can read. THE ONE LIST.
  *
  * Separate from the protocol version on purpose — the envelope's own schema and
  * the IPC contract move for unrelated reasons, and one combined number would
  * force a bump in both whenever either moved.
+ *
+ * `lib/router-model/manifest.ts` reads this constant for its own
+ * `manifestVersion` gate and `lib/router-lifecycle/host.ts` puts it on the
+ * `RouterHost` the compatibility screen compares against. There used to be a
+ * second, independent array inside the validator, and two lists that can
+ * disagree is a bug in both directions: a document the validator reads and the
+ * compatibility screen refuses as `manifest-unsupported`, or the reverse.
+ *
+ * WHAT EACH VERSION IS
+ *
+ *   v1  LEGACY. The envelope the artifacts already in the field were issued
+ *       with. It carries no `inferenceContract` and is never required to declare
+ *       `compatibility.minRouterAdmissionPolicyVersion`, so it stays readable
+ *       unchanged — refusing manifests in the field over a contract they were
+ *       never shown is not a safety improvement. WHICH ENGINES may use it is a
+ *       per-backend fact and lives in the registry table
+ *       (`RouterBackendDescriptor.manifestVersions`), not here: no file under
+ *       `lib/router/` except `registry.ts` names an engine in code.
+ *   v2  The current envelope, for any engine. It REQUIRES
+ *       `compatibility.minRouterAdmissionPolicyVersion` (integer >= 1) and an
+ *       `inferenceContract` naming the exact model input it was built against.
+ *       Both are enforced in `manifest.ts`, not left to a reviewer.
  */
-export const SUPPORTED_ROUTER_MANIFEST_VERSIONS: readonly number[] = [1];
+export const SUPPORTED_ROUTER_MANIFEST_VERSIONS: readonly number[] = [1, 2];
+
+/**
+ * The envelope version a NEW release must use.
+ *
+ * v1 is readable and must not be issued: it cannot express either of the two
+ * things this build now enforces. Used by the worked-example tests so the
+ * documentation cannot drift back to the legacy shape.
+ */
+export const CURRENT_ROUTER_MANIFEST_VERSION = 2;
+
 
 /**
  * Tool schema versions this build can dispatch.

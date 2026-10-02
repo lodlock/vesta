@@ -21,8 +21,15 @@ describe("a compatible pair", () => {
 
 describe("manifest envelope", () => {
   it("refuses a manifest version this build cannot read", () => {
-    const result = checkManifestCompatibility(manifest({ manifestVersion: 2 }), host());
+    // 99, not 2: v2 is the CURRENT envelope and this build reads it. A test that
+    // used the next real version as its "unknown" example would stop testing the
+    // gate the moment that version shipped, which is what happened here.
+    const result = checkManifestCompatibility(manifest({ manifestVersion: 99 }), host());
     expect(reason(result)).toBe("manifest-unsupported");
+  });
+
+  it("reads both versions this build supports", () => {
+    expect(host().supportedManifestVersions).toEqual([1, 2]);
   });
 });
 
@@ -122,10 +129,67 @@ describe("engine", () => {
     ).toBe("engine-version-unknown");
   });
 
-  it("tolerates a vendor suffix on the runtime's own version string", () => {
+  it("orders a prerelease BELOW the release it leads to", () => {
+    // THIS REPLACES A TEST THAT ASSERTED THE OPPOSITE. The old comparison took
+    // the leading numeric run and threw the suffix away, so `3.1.0-rc2` and
+    // `3.1.0` compared equal and a manifest requiring the final release was
+    // satisfied by a release candidate. That is the "close enough" assumption
+    // every other rule in this module refuses, and it stopped being hypothetical
+    // the moment the shipped LiteRT-LM runtime became `0.9.0-beta`.
+    //
+    // Semver precedence, in both directions:
     expect(
-      reason(checkManifestCompatibility(manifest(), host({ engines: [{ name: "needle", version: "3.0.0-rc2" }] }))),
+      reason(
+        checkManifestCompatibility(
+          manifest({ runtime: { ...manifest().runtime, minEngineVersion: "3.1.0" } }),
+          host({ engines: [{ name: "needle", version: "3.1.0-rc2" }] }),
+        ),
+      ),
+    ).toBe("engine-too-old");
+
+    // ...and a prerelease floor IS satisfied by the same prerelease.
+    expect(
+      reason(
+        checkManifestCompatibility(
+          manifest({ runtime: { ...manifest().runtime, minEngineVersion: "3.1.0-rc2" } }),
+          host({ engines: [{ name: "needle", version: "3.1.0-rc2" }] }),
+        ),
+      ),
     ).toBe("ok");
+
+    // ...and by the final release that follows it.
+    expect(
+      reason(
+        checkManifestCompatibility(
+          manifest({ runtime: { ...manifest().runtime, minEngineVersion: "3.1.0-rc2" } }),
+          host({ engines: [{ name: "needle", version: "3.1.0" }] }),
+        ),
+      ),
+    ).toBe("ok");
+  });
+
+  it("ignores build metadata, which semver says never affects precedence", () => {
+    // `+sha` is not a prerelease and must not order below the release. The
+    // fixture manifest needs needle 3.0.0, and `3.0.0+a1b2c3` IS 3.0.0.
+    expect(
+      reason(
+        checkManifestCompatibility(
+          manifest(),
+          host({ engines: [{ name: "needle", version: "3.0.0+a1b2c3" }] }),
+        ),
+      ),
+    ).toBe("ok");
+  });
+
+  it("refuses a runtime whose version string has no numeric run at all", () => {
+    expect(
+      reason(
+        checkManifestCompatibility(
+          manifest(),
+          host({ engines: [{ name: "needle", version: "nightly" }] }),
+        ),
+      ),
+    ).toBe("engine-version-unknown");
   });
 });
 

@@ -137,9 +137,22 @@ function entryIsWellFormed(entry: unknown): entry is RouterReleaseEntry {
     typeof e.sizeBytes === "number" &&
     typeof e.minVestaVersion === "string" &&
     typeof e.requiredRouterProtocolVersion === "number" &&
-    typeof e.toolSchemaVersion === "number"
+    typeof e.toolSchemaVersion === "number" &&
+    // The optional pre-download hints: absent is fine, present-and-wrong-typed is
+    // not. A string `"2"` read as a manifest version would be compared against a
+    // list of numbers and silently never match, which looks like an incompatible
+    // release rather than a malformed index.
+    optionalNumber(e.manifestVersion) &&
+    optionalNumber(e.minRouterAdmissionPolicyVersion) &&
+    optionalString(e.engine) &&
+    optionalString(e.minEngineVersion)
   );
 }
+
+const optionalNumber = (value: unknown): boolean =>
+  value === undefined || typeof value === "number";
+const optionalString = (value: unknown): boolean =>
+  value === undefined || typeof value === "string";
 
 /**
  * Picks the update to offer, if any.

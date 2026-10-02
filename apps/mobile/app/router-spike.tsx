@@ -122,7 +122,14 @@ export default function RouterSpikeScreen() {
   // per backend. Probing once for whichever backend happened to be selected first
   // would leave the row describing the wrong one.
   useEffect(() => {
-    getPreferredRouterBackend().then(setBackend).catch(() => {});
+    // A stored id this build no longer carries leaves the selection alone: the
+    // developer screen must not show Needle as the choice when the choice was
+    // something else. See `lib/router/preference.ts`.
+    getPreferredRouterBackend()
+      .then((preference) => {
+        if (preference.kind !== "unknown") setBackend(preference.id);
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {

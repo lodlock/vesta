@@ -8,6 +8,8 @@
 // expo-file-system, a real `:router` process or a real SQLite file, so the
 // interesting half of this module would otherwise be untested.
 
+import { ROUTER_ADMISSION_POLICY_VERSION } from "../../guards/admission-policy";
+import { routerInferenceIdentity } from "../../router/inference-identity";
 import { ROUTER_PROTOCOL_VERSION } from "../../router/protocol";
 import type {
   InstalledRouterModel,
@@ -30,6 +32,14 @@ export const WRONG_DIGEST = "dead00000000000000000000000000000000000000000000000
 
 export const FILES_ROOT = "/data/user/0/com.cosmico.vesta/files";
 
+/** The model input the fixture host supplies, digested by the real function. */
+export const FIXTURE_SYSTEM_PROMPT = "You are Vesta's router. Propose one tool call.";
+export const FIXTURE_TOOL_SURFACE = '[{"name":"set_timer","description":"Start a timer"}]';
+export const FIXTURE_IDENTITY = routerInferenceIdentity({
+  systemPrompt: FIXTURE_SYSTEM_PROMPT,
+  toolSurfaceJson: FIXTURE_TOOL_SURFACE,
+});
+
 interface ManifestOptions {
   engine?: "needle" | "functiongemma";
   modelVersion?: string;
@@ -40,16 +50,27 @@ interface ManifestOptions {
   requiredRouterProtocolVersion?: number;
   toolSchemaVersion?: number;
   minVestaVersion?: string;
+  minRouterAdmissionPolicyVersion?: number;
+  /** Default 2, the current envelope. `1` builds a legacy Needle document. */
+  manifestVersion?: number;
 }
 
-/** A complete, valid manifest document - plain JSON, as it would arrive. */
+/**
+ * A complete, valid manifest document - plain JSON, as it would arrive.
+ *
+ * **v2 by default**, because that is the envelope a new release uses and these
+ * tests are about installing and activating new releases. `manifestVersion: 1`
+ * builds the legacy Needle document instead, which carries neither the
+ * admission-policy floor nor the inference contract.
+ */
 export function manifestDoc(options: ManifestOptions = {}): Record<string, unknown> {
   const engine = options.engine ?? "needle";
   const modelVersion = options.modelVersion ?? "1.0.0";
   const sha256 = options.sha256 ?? (engine === "needle" ? DIGEST_NEEDLE : DIGEST_GEMMA);
   const extension = engine === "needle" ? ".cact" : ".litertlm";
+  const manifestVersion = options.manifestVersion ?? 2;
   return {
-    manifestVersion: 1,
+    manifestVersion,
     modelVersion,
     status: options.status ?? "stable",
     artifact: {
@@ -59,8 +80,13 @@ export function manifestDoc(options: ManifestOptions = {}): Record<string, unkno
     },
     runtime: {
       engine,
-      engineVersion: "3.0.0",
-      minEngineVersion: "3.0.0",
+      // Per engine, and the FunctionGemma floor carries its `-beta` suffix: the
+      // host fixture reports the real pinned `0.9.0-beta`, and a manifest asking
+      // for a bare `0.9.0` would correctly be refused as engine-too-old. A
+      // fixture that hardcoded one version for both engines was exactly that
+      // mistake, and it surfaced as every FunctionGemma case refusing.
+      engineVersion: engine === "needle" ? "3.0.0" : "0.9.0-beta",
+      minEngineVersion: engine === "needle" ? "3.0.0" : "0.9.0-beta",
       exporterVersion: null,
     },
     shape: {
@@ -84,7 +110,24 @@ export function manifestDoc(options: ManifestOptions = {}): Record<string, unkno
       requiredRouterProtocolVersion:
         options.requiredRouterProtocolVersion ?? ROUTER_PROTOCOL_VERSION,
       toolSchemaVersion: options.toolSchemaVersion ?? 2,
+      // Required by v2, and absent from v1 by construction.
+      ...(manifestVersion >= 2
+        ? {
+            minRouterAdmissionPolicyVersion:
+              options.minRouterAdmissionPolicyVersion ?? ROUTER_ADMISSION_POLICY_VERSION,
+          }
+        : {}),
     },
+    ...(manifestVersion >= 2
+      ? {
+          inferenceContract: {
+            systemPromptSha256: FIXTURE_IDENTITY.systemPromptSha256,
+            toolSurfaceSha256: FIXTURE_IDENTITY.toolSurfaceSha256,
+            routerPolicyVersion: FIXTURE_IDENTITY.routerPolicyVersion,
+            contextTemplateVersion: FIXTURE_IDENTITY.contextTemplateVersion,
+          },
+        }
+      : {}),
     evaluation: {
       corpusRevision: "b2c3d4e5",
       cases: 37,
@@ -102,7 +145,7 @@ export function manifestText(options: ManifestOptions = {}): string {
   return JSON.stringify(manifestDoc(options));
 }
 
-/** A build that hosts both engines, speaks protocol v2 and dispatches v2 tools. */
+/** A build that hosts both engines, reads both manifest versions, and supplies the fixture input. */
 export function host(overrides: Partial<RouterHost> = {}): RouterHost {
   return {
     vestaVersion: "0.2.0",
@@ -110,9 +153,12 @@ export function host(overrides: Partial<RouterHost> = {}): RouterHost {
     toolSchemaVersions: [2],
     engines: [
       { name: "needle", version: "3.0.0" },
-      { name: "functiongemma", version: "3.0.0" },
+      // The real pinned LiteRT-LM version, `-beta` included.
+      { name: "functiongemma", version: "0.9.0-beta" },
     ],
-    supportedManifestVersions: [1],
+    supportedManifestVersions: [1, 2],
+    routerAdmissionPolicyVersion: ROUTER_ADMISSION_POLICY_VERSION,
+    inferenceIdentity: FIXTURE_IDENTITY,
     ...overrides,
   };
 }

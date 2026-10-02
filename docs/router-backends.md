@@ -70,10 +70,37 @@ user request
   → existing validation / permission / tool execution path
 ```
 
-| Backend id | Engine string | Artifact | Runtime | Hosted today |
-|---|---|---|---|---|
-| `needle3` | `needle` | `.cact` | Cactus Needle, via `libvesta_needle_jni` (ours) | **yes** — arm64-v8a only |
-| `functiongemma` | `functiongemma` | `.litertlm` | LiteRT-LM, via `com.google.ai.edge.litertlm:litertlm-android` | **yes** — arm64-v8a and x86_64 |
+| Backend id | Engine string | Artifact | Runtime | Linked version | Manifest | Hosted today | Lane |
+|---|---|---|---|---|---|---|---|
+| `needle3` | `needle` | `.cact` | Cactus Needle, via `libvesta_needle_jni` (ours) | **unknown** | v1, v2 | **yes** — arm64-v8a only | default |
+| `functiongemma` | `functiongemma` | `.litertlm` | LiteRT-LM, via `com.google.ai.edge.litertlm:litertlm-android` | `0.9.0-beta` | v2 only | **yes** — arm64-v8a and x86_64 | **experimental** |
+
+Every column is a static per-backend fact and they all live in `registry.ts`,
+which `__tests__/isolation.test.ts` enforces literally: **no other file under
+`lib/router/` may name an engine or an artifact extension in code.** Two of these
+columns moved into that table because of that rule rather than in spite of it —
+the LiteRT-LM version pin and "v1 is Needle-only" — and both are better there,
+because a third backend would otherwise have to be remembered about in two more
+files.
+
+- **Linked version** is what this APK was *compiled against*, not a measurement:
+  `RouterStatus.hostedEngines` carries names only, so nothing on the wire reports
+  a version. For FunctionGemma it is the pinned Maven coordinate, asserted against
+  the Gradle line itself. For Needle it is **unknown** — a vendored drop with no
+  version string — which means a Needle artifact refuses with
+  `engine-version-unknown` until the host reports one. Fail-closed, and now
+  reachable rather than theoretical. `docs/router-model-contract.md` §5c.
+- **Manifest** is which envelope version may declare that engine. v1 is legacy and
+  cannot express the admission-policy floor or the inference contract, so only the
+  engine with artifacts already in the field may use it.
+
+**`experimental` is a field on the descriptor, not wording inside a sentence**
+(`RouterBackendDescriptor.experimental`). A Settings row has to render a badge, a
+developer screen has to filter and a diagnostics report has to say it, and none of
+those can be done by matching English out of `description`. It is a **deployment**
+fact — which lane a build routes through unless the user says otherwise, and
+therefore which one a user had to opt into — and never a quality claim; the
+registry's own prose rule still applies and is still asserted.
 
 **Hosted is a build fact; available is a device fact.** `RouterEngines.HOSTED` says
 this APK carries the runtime. Whether that runtime's native library exists for the
@@ -95,6 +122,115 @@ following the pattern `lib/llm/perf-config.ts` and `lib/models/download-retry.ts
 already use: one key, read at the moment a decision is needed rather than cached,
 and normalized on the way out. A stored id this build no longer carries falls back
 to the default instead of crashing or routing somewhere the user did not pick.
+
+### 2f. Readiness — the runtime half and the model half, joined
+
+`RouterBackend.probe()` answers *is the runtime there* and knows nothing about
+models. `screenForActivation` answers *may this artifact be loaded* and knows
+nothing about whether its engine is hosted. **Neither alone is "this backend is
+available"**: a hosted runtime with nothing installed cannot route, and a verified,
+compatible artifact on a build whose `:router` does not host its engine cannot
+either.
+
+`lib/router-lifecycle/availability.ts` → `routerBackendReadiness()` is the
+conjunction, and it exists as one function so a Settings row, a developer screen
+and a diagnostics report cannot assemble it three ways. Available requires **all**
+of:
+
+| | Answered by |
+|---|---|
+| the backend id is one this build carries | `routerBackendDescriptor` |
+| the router module is present, the host answers, and it reports hosting this engine | `RouterBackend.probe()` |
+| a model is **active** for that engine — not merely installed | the slot store |
+| that model's manifest declares this engine | checked again here; the manifest wins over the slot |
+| the artifact is `verified` — it exists and its digest matched | `screenForActivation` |
+| the manifest envelope, the status, the engine version (prerelease-aware), the protocol, the tool schema version, the app version | `screenForActivation` |
+| **the admission policy version** this build enforces is at least what the model was evaluated behind | `screenForActivation` → `compat.ts` |
+| **the inference contract** — the exact system prompt and tool-surface bytes, the router policy version and the time-context template version | `screenForActivation` → `checkInferenceContract` |
+
+Three properties are load-bearing. It **fails closed** — an unknown backend, an
+unreported engine version, unhashed bytes and a policy version this build does not
+reach are all unavailable. It **never repairs**: nothing picks a different model,
+drops to the previous slot or relaxes an axis, because a rollback is something a
+person or a failed activation triggers, never a readiness query. And **every answer
+is about the backend that was asked about** — there is no parameter for a second
+backend and no branch that returns one, so an unavailable FunctionGemma is reported
+as an unavailable FunctionGemma. The turn then takes the ordinary model route, which
+is what `tryRoutedToolCall` returning `null` already means and is not a fallback
+between routers.
+
+`RouterReadinessCode` separates the fixes that hide behind "not available":
+`unknown-backend`, `runtime-unavailable`, `no-model-installed`, `engine-mismatch`,
+`artifact-not-verified`, `inference-contract` (which also carries
+`inferenceField`, naming which of the four parts disagreed) and `incompatible`
+(which carries the `RouterRefusal` axis). Pinned by
+`lib/router-lifecycle/__tests__/availability.test.ts` and
+`lib/router/__tests__/experimental-selection.test.ts`.
+
+**Today every v2 artifact is correctly unavailable**, with
+`inference-contract-unverifiable`: no Vesta router model exists for either engine,
+so no system prompt is configured and this build cannot state the digest of what
+it would send. That is the honest answer, not a defect to work around.
+
+**The host this is screened against has exactly one producer**:
+`lib/router-lifecycle/host.ts` → `routerHostForThisBuild()`. Four of its five
+fields come from this build's constants — the admission policy version, the
+protocol version, the tool schema versions, the manifest versions — and only
+`vestaVersion` and `engines` are supplied, because both are facts about the device
+rather than about the build. A host assembled at a call site is a host that call
+site can get wrong, and the newest field is the easiest to omit.
+
+### 2f-bis. The tool surface is English; the user's words are not
+
+Two things reach a router engine and only one of them is localized.
+
+| | Language | Why |
+|---|---|---|
+| `RouterRequest.text` — the user's words | **the user's own**, unmodified | it is what they said |
+| the tool declarations — `canonicalRouterToolSurface()` | **always English** | it is what the deployed model was trained and evaluated against, as exact bytes |
+
+**Router protocol localization is not UI localization.** The chat prompt, the
+screens and the confirmation messages stay bilingual; the tool surface is protocol
+and is pinned to the model's training bytes. Serving an Italian turn the Italian
+surface (3822 B) in place of the English one (3713 B) would be the same
+`toolSchemaVersion`, the same tool names and input the model has never seen —
+invalidating its eval result for Italian users only, with nothing in the output to
+show it.
+
+Enforced by removing the choice: `DeviceLoaderConfig` has no language and no
+surface override, `canonicalRouterToolSurface()` takes no argument, and the host
+builder reads it rather than accepting one. `docs/router-model-contract.md` §5b.
+
+### 2g. The stored choice — three answers, not two
+
+`normalizePreferredRouterBackend` used to answer "anything that is not a known
+backend id becomes the default". That collapsed two different situations, and the
+collapse was a **silent migration**:
+
+| | |
+|---|---|
+| **nothing stored** | the user never chose. The default is the only sensible answer |
+| **a stored id this build does not carry** | the user DID choose, and this build cannot honour it. Answering `needle3` ends the experiment without telling anyone, and attributes the next turn to a backend nobody picked |
+
+So `resolvePreferredRouterBackend` returns `unset` / `selected` / `unknown`.
+`unknown` carries the stored string, nothing is routed, `routeRequest` reports
+`unavailable` naming that string, **the host is never asked**, and the turn
+escalates to the ordinary model route — exactly as an unhosted engine does. It is
+the same rule as the routing fallback, applied one layer earlier.
+
+Three details are load-bearing. **The stored row is never rewritten to repair
+itself**: a build that dropped a backend may be a downgrade, and overwriting would
+lose a preference the next build could honour again. **A failing database read is
+`unset`, not `unknown`** — a storage fault is not evidence that the user chose
+anything, and failing closed there would stop the lane working for someone who
+never chose. And **a stored value is compared exactly**: `"NEEDLE3"` and
+`" needle3 "` are `unknown`, not normalized into a match, because repairing them
+would mean guessing which backend a user meant from a string this build did not
+write.
+
+`normalizePreferredRouterBackend` is kept for callers that only need "which
+backend, if any", and returns **null** for `unknown` rather than the default, so
+the convenient accessor cannot be used to route an unhonourable choice.
 
 **The control** is Settings → *Tool routing (developer)*, gated behind
 `VESTA_ENABLE_ROUTER=1` with the rest of the router surface, and it **stays there

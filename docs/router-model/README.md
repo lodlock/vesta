@@ -13,7 +13,8 @@ the two documents that cross the boundary between the repositories.
 |---|---|
 | [`../router-model-contract.md`](../router-model-contract.md) | the contract |
 | [`../router-evaluation.md`](../router-evaluation.md) | how the two backends are compared, on device |
-| `examples/vesta-router-1.0.0.manifest.json` | a worked manifest |
+| `examples/vesta-router-1.0.0.manifest.json` | a worked **manifest v1** — legacy, Needle, readable but not issuable |
+| `examples/vesta-router-2.0.0-exp.1.manifest.json` | a worked **manifest v2** — the current envelope, FunctionGemma, with the admission-policy floor and the inference contract. Every digest in it is a placeholder, so it deliberately does **not** activate if copied verbatim |
 | `examples/update-index.json` | a worked update index |
 | `examples/eval-corpus.manifest.json` | a worked **corpus freeze record** — the file that makes a corpus shared |
 | `examples/eval-run.example.json` | a worked **evaluation run**, as `lib/router-eval` emits it |

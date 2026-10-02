@@ -35,7 +35,7 @@ import { createHash } from "crypto";
 import fs from "fs";
 import path from "path";
 
-import { toolSchemaV2Json } from "../device-loader";
+import { canonicalRouterToolSurface, toolSchemaV2Json } from "../tool-surface";
 import { MVP_TOOLS } from "../../tools/tool-registry";
 
 const SURFACE = path.resolve(__dirname, "../../../../../docs/router-model/tool-surface");

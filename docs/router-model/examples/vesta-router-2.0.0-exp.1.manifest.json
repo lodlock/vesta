@@ -1,0 +1,55 @@
+{
+  "_comment": "ILLUSTRATIVE EXAMPLE of MANIFEST v2 — the current envelope, and the shape an experimental FunctionGemma deployment uses. No such release exists. Every digest here is a well-formed placeholder and the hash of no real file: artifact.sha256 is refused at install time when the bytes hash to something else, and the two inferenceContract digests are refused at activation time because they are not what this build actually supplies. That is the point of including them — a manifest copied verbatim must NOT activate. Parsed by apps/mobile/lib/router-model/__tests__/example-manifest.test.ts, so this file and the validator cannot drift apart.",
+
+  "manifestVersion": 2,
+  "modelVersion": "2.0.0-exp.1",
+  "status": "experimental",
+
+  "artifact": {
+    "filename": "vesta-router-2.0.0-exp.1.litertlm",
+    "sha256": "3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a",
+    "sizeBytes": 214958080
+  },
+
+  "runtime": {
+    "engine": "functiongemma",
+    "engineVersion": "0.9.0-beta",
+    "minEngineVersion": "0.9.0-beta",
+    "exporterVersion": "litert-lm converter 0.17.1"
+  },
+
+  "shape": {
+    "architecture": "functiongemma",
+    "parameters": 268098176,
+    "layers": 18,
+    "hiddenSize": 640,
+    "contextTokens": 2048,
+    "quantization": "int4 weights, int8 kv cache"
+  },
+
+  "provenance": {
+    "trainingDatasetRevision": "d4e5f60718293a4b5c6d7e8f9012345678901234",
+    "evalDatasetRevision": "e5f60718293a4b5c6d7e8f90123456789012345a",
+    "trainingConfigRevision": "f60718293a4b5c6d7e8f90123456789012345ab2",
+    "parentModelVersion": null,
+    "builtAt": "2026-10-01T09:14:00Z"
+  },
+
+  "compatibility": {
+    "minVestaVersion": "0.3.0",
+    "maxVestaVersion": null,
+    "requiredRouterProtocolVersion": 3,
+    "toolSchemaVersion": 2,
+    "minRouterAdmissionPolicyVersion": 1
+  },
+
+  "inferenceContract": {
+    "_comment": "REQUIRED for v2 and forbidden for v1. The two digests are over the EXACT bytes the host hands the engine; the two versions are contracts Vesta states rather than bytes it can hash — routerPolicyVersion is ROUTER_POLICY in lib/router/policy.ts, and contextTemplateVersion is the per-turn [Time context: ...] block, which the Kotlin host renders. BOTH DIGESTS HERE ARE PLACEHOLDERS, so this example deliberately does not activate. A real release computes systemPromptSha256 over its own trim-normalized prompt bytes, and reads toolSurfaceSha256 from ../tool-surface/tool-surface-v2.manifest.json — the ENGLISH entry, which is the canonical surface every engine is declared with on every turn whatever the device language. See docs/router-model-contract.md section 5b.",
+    "systemPromptSha256": "3ca8a3aee62a1daa9bf98e97fd6884cc1145ca287325b8f60837765ca09862c9",
+    "toolSurfaceSha256": "47de0829ada7432c757772b0cbd6ff0cd2d592e73e0b12024bb4f5b44def8de7",
+    "routerPolicyVersion": 1,
+    "contextTemplateVersion": 1
+  },
+
+  "releaseNotes": "ILLUSTRATIVE. An experimental build carries no `evaluation` block: it was never promoted, and a metrics table nobody measured is worse than an absent one. It is selectable only through the developer-gated Settings control, is labelled experimental wherever it is reported, and is never offered by the stable or candidate update flow. Needle 3 remains the default backend."
+}

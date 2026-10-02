@@ -337,6 +337,55 @@ export interface RouterBackendDescriptor {
   engine: string;
   /** The deployable artifact's extension for that engine, including the dot. */
   artifactExtension: string;
+  /**
+   * The runtime version THIS BUILD links for that engine, or null when it cannot
+   * say.
+   *
+   * A build fact, not a measurement: it says *this APK was compiled against X*,
+   * never *the runtime that just answered reported X*. It exists because
+   * `RouterStatus` reports `hostedEngines` as names only — nothing on the wire
+   * carries a version — so `compat.ts`'s `minEngineVersion` comparison was
+   * correct and unreachable, refusing every artifact for a reason about Vesta's
+   * transport rather than about the artifact.
+   *
+   * **Null is the truthful answer for a vendored drop with no version string**,
+   * and its consequence is deliberate: until the host reports one, an artifact
+   * for that engine refuses with `engine-version-unknown`. That is the
+   * fail-closed direction this axis already chose, now reachable instead of
+   * theoretical. Inventing a version to get past it would be exactly the
+   * "probably current" assumption `compat.ts` exists to refuse.
+   *
+   * The suffix is part of the version and is never stripped —
+   * `compareRuntimeVersions` orders `0.9.0-beta` below `0.9.0`.
+   */
+  runtimeVersion: string | null;
+  /**
+   * Which manifest envelope versions may declare this engine.
+   *
+   * Manifest v1 is legacy and Needle-only: it predates both the admission-policy
+   * floor and the inference contract, so a v1 document for any other engine was
+   * never issued and cannot have been evaluated behind either. Expressing that
+   * here rather than as an engine name in the validator is what keeps engine
+   * knowledge in this one table — `__tests__/isolation.test.ts` enforces it.
+   */
+  manifestVersions: readonly number[];
+  /**
+   * Whether choosing this backend is an opt-in to a lane the build does not ship
+   * behind.
+   *
+   * NOT a quality judgement, and it must never be read as one — the two backends
+   * have never been benchmarked against each other and `description` says so. It
+   * is a DEPLOYMENT fact: `needle3` is the lane a build routes through unless the
+   * user says otherwise, and anything else is something a user had to select
+   * deliberately and should be told is experimental wherever it is offered or
+   * reported.
+   *
+   * It exists as a field rather than as wording inside `description` because a
+   * UI has to be able to render a badge, a developer screen has to be able to
+   * filter, and a diagnostics report has to be able to say it — none of which can
+   * be done by matching English out of a sentence.
+   */
+  experimental: boolean;
 }
 
 /**

@@ -77,7 +77,25 @@ export async function routeRequest(
     );
   }
 
-  const id = options.backend ?? (await getPreferredRouterBackend());
+  // The stored choice, resolved three ways rather than two. A stored id this
+  // build does not carry is NOT answered by the default — that would route the
+  // turn through a backend the user did not pick and attribute it to one they
+  // did, which is the fallback this lane refuses one layer further down. It is
+  // reported as unavailable and the turn escalates to the model route, exactly
+  // as an unhosted engine does.
+  let id: RouterBackendId;
+  if (options.backend) {
+    id = options.backend;
+  } else {
+    const preference = await getPreferredRouterBackend();
+    if (preference.kind === "unknown") {
+      console.warn(
+        `[Router] stored backend "${preference.stored}" is not in this build; escalating rather than substituting`,
+      );
+      return unknownBackendSelected(preference.stored, lang);
+    }
+    id = preference.id;
+  }
 
   // Protocol 3: the request is validated HERE, before any IPC and before any
   // engine runs. A malformed temporal context is not a routing answer and it is
@@ -129,6 +147,32 @@ function invalidRequest(id: RouterBackendId, reason: string, lang: Language): Ro
         engine: routerBackendDescriptor(id)?.engine ?? null,
         code: ROUTER_ERRORS.INVALID_REQUEST,
       },
+    },
+    "",
+    lang,
+  );
+}
+
+/**
+ * The decision for "the selected backend is not in this build".
+ *
+ * `unavailable` and NOT attributed to the default: `decide` needs a
+ * `RouterBackendId` for diagnostics, so the stored string is named in the reason
+ * instead. The alternative — labelling it `needle3` — is precisely the silent
+ * migration this path exists to avoid, and a diagnostics row claiming Needle was
+ * unavailable when Needle is fine would send a reader the wrong way.
+ */
+function unknownBackendSelected(stored: string, lang: Language): RouterDecision {
+  return decide(
+    {
+      backend: DEFAULT_ROUTER_BACKEND,
+      status: "unavailable",
+      calls: [],
+      withheldCalls: [],
+      reason:
+        `the selected router backend "${stored}" is not available in this build; ` +
+        "nothing was routed and the choice was left as it is",
+      transport: { engine: null, code: null },
     },
     "",
     lang,

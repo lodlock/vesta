@@ -13,22 +13,29 @@ If `AGENT_HANDOFF.md` exists:
 3. Inspect the files, commits, tests, and artifacts referenced by it as
    necessary for the current task.
 
-### Ending or transferring a session
+## Agent handoff maintenance
 
-When asked to prepare a handoff, or before intentionally transferring work
-to another agent:
+`AGENT_HANDOFF.md` is a living project-state file.
 
-1. Update `AGENT_HANDOFF.md`.
-2. Keep it concise and factual.
-3. Record:
-   - current objective
-   - branch and relevant commit
-   - work completed
-   - decisions made and their rationale
-   - important invariants/constraints
-   - files changed or particularly relevant
-   - tests run and their results
-   - known failures or unresolved questions
-   - exact next recommended steps
-4. Remove stale information rather than accumulating history.
-5. Do not use the handoff as a changelog. Git is the historical record.
+After any substantial task that changes or establishes project state, update
+`AGENT_HANDOFF.md` before finishing, even if the task says "stop after
+reporting" or otherwise limits follow-up work.
+
+Updating `AGENT_HANDOFF.md` is considered part of completing the task, not an
+unrequested additional change.
+
+Examples that require an update:
+- a commit is created
+- an evaluation or benchmark completes
+- a model/checkpoint/artifact is selected
+- a compatibility or interface decision is established
+- a deployment blocker is added or resolved
+- a substantial implementation lands
+- test counts or important provenance change
+- the recommended next step changes
+
+Do not update it for trivial exploration that establishes no new durable
+project state.
+
+Unless explicitly told otherwise, update the handoff but do not commit it
+separately; include it with the logical commit for the work it describes.

@@ -36,6 +36,19 @@ export {
 } from "./lifecycle";
 
 export {
+  describeReadiness,
+  routerBackendReadiness,
+  type RouterBackendReadiness,
+  type RouterReadinessCode,
+} from "./availability";
+
+export {
+  hostedRouterEngines,
+  routerHostForThisBuild,
+  type RouterHostInput,
+} from "./host";
+
+export {
   describeLifecycleFailure,
   explainLifecycle,
   failure,
@@ -60,7 +73,12 @@ export type {
 } from "./ports";
 
 export { deviceFilesRoot, deviceRouterArtifactStore } from "./device-artifacts";
-export { deviceRouterEngineLoader, toolSchemaV2Json } from "./device-loader";
+export { deviceRouterEngineLoader } from "./device-loader";
+export {
+  ROUTER_TOOL_SURFACE_LANGUAGE,
+  canonicalRouterToolSurface,
+  toolSchemaV2Json,
+} from "./tool-surface";
 export { sqliteRouterSlotStore } from "./sqlite-store";
 
 /**

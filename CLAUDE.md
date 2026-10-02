@@ -254,6 +254,111 @@ for the other. FunctionGemma normalizes in the host and returns `decision`;
 Verified on device 2026-09-24. What is still missing for FunctionGemma is a Vesta
 router MODEL, not a runtime.
 
+**There are TWO readable manifest envelopes and one list that says so.**
+`SUPPORTED_ROUTER_MANIFEST_VERSIONS` (`lib/router/protocol.ts`) is `[1, 2]`;
+`manifest.ts` re-exports it and `lib/router-lifecycle/host.ts` puts it on the
+`RouterHost`, so the validator and the compatibility screen cannot disagree about
+what is readable. **v1 is legacy and Needle-only** — readable unchanged, never to
+be issued, requiring neither new field. **v2 is the current envelope for any
+engine** and REQUIRES `compatibility.minRouterAdmissionPolicyVersion` (integer
+≥ 1) and an `inferenceContract`. Which engines may use which envelope is a
+per-backend fact in the registry table (`manifestVersions`), and `runtime.engine`
+is now validated THERE rather than deferred to compatibility — an unknown engine
+string is malformed on every build, and deferring it silently disabled the
+artifact-extension rule. `needle` ships `.cact`, `functiongemma` ships
+`.litertlm`. See `docs/router-model-contract.md` §5.
+
+**The deterministic protections are versioned, because a router's safety result
+is a statement about the model AND this host.** `ROUTER_ADMISSION_POLICY_VERSION`
+(`lib/guards/admission-policy.ts`, currently **1**) names the admission/execution
+semantics an evaluated router relies on — required and optional argument
+grounding, temporal re-derivation, the five `lib/guards/` rules, and the
+pre-confirmation contact screen. `RouterHost.routerAdmissionPolicyVersion` is
+compared with `>=` against the manifest's floor (a STRICTER host is always
+compatible) and refuses with `admission-policy-too-old`, reported ahead of the
+runnability axes. It is **not a git SHA** — a SHA is unordered and far too
+specific — and it is **not `ROUTER_POLICY_VERSION`**, which versions the grounding
+block inside the model's prompt and is part of the inference contract. Increment
+it when a refusal is REMOVED or NARROWED, when a guard moves later in the
+pipeline, or when grounding's notion of evidence widens — never for a new or
+widened refusal, and never for prose. `docs/router-model-contract.md` §4b.
+
+**A v2 manifest also pins the model's exact INPUT, because no version number
+can.** `toolSchemaVersion` says which tool surface a model was trained on and
+stays; it cannot see bytes. Reword one tool description and every axis still
+passes while the model reads different input from the one it was measured on, with
+nothing in its output to say so. So `inferenceContract` carries
+`systemPromptSha256` and `toolSurfaceSha256` — digests over the exact bytes
+`initRouter` receives, computed by `lib/crypto/sha256.ts` so device, Jest and the
+freeze test agree — plus `routerPolicyVersion` and `contextTemplateVersion`, which
+are versions rather than digests because the policy block's bytes are already
+inside the prompt digest and the `[Time context: …]` block is rendered by the
+Kotlin host.
+
+**The canonical tool surface is ENGLISH on every turn, whatever the device's
+language.** `canonicalRouterToolSurface()`
+(`lib/router-lifecycle/tool-surface.ts`) takes no argument, `DeviceLoaderConfig`
+carries no language and no surface override, and the host builder reads the
+canonical surface rather than accepting one — the choice is removed, not made
+correctly. A router model is trained and evaluated against ONE surface as exact
+bytes, so serving an Italian turn the Italian surface (3822 B) in place of the
+English one (3713 B) would be the same `toolSchemaVersion`, the same tool names
+and input the model has never seen, invalidating its eval result for Italian users
+only. **Router protocol localization is not UI localization**: the user's words
+reach the engine in their own language untouched, and the chat prompt, screens and
+confirmations stay bilingual. A model trained on the Italian surface would be a
+new digest in a new manifest, never a per-turn switch.
+
+**`systemPromptSha256` is defined over canonical host bytes**: SHA-256 of the
+exact UTF-8 bytes Vesta supplies, where canonical means non-empty and
+**trim-normalized**. Stated in Vesta's own terms and deliberately NOT in terms of
+LiteRT-LM or Jinja template trimming — a runtime's rendering behaviour differs
+between versions, so a digest defined by it is a digest of something this build
+cannot reproduce. A non-canonical prompt is **refused, not trimmed**:
+`canonicalRouterSystemPrompt` returns null, the digest is null
+(`inference-contract-unverifiable`), and `init` does not call the engine at all.
+Trimming would make the bytes sent differ from the bytes the producer believed
+they sent. `ROUTER_POLICY` is trim-normalized — 619 bytes, sha256 `66a474c3…`,
+unchanged. Three refusals: `inference-contract-missing`,
+`-mismatch` (carrying the `field`), and `-unverifiable` for a build that cannot
+state its own — **which is today's state**, since no router model exists and no
+system prompt is configured. A null digest is a refusal, not a pass.
+`docs/router-model-contract.md` §5b.
+
+**Engine runtime versions compare with prerelease precedence.** `0.9.0-beta` is
+BELOW `0.9.0`, so a floor of `0.9.0-beta` is met by the shipped LiteRT-LM runtime
+and a floor of the final `0.9.0` is not. The suffix is never dropped. The host's
+version comes from `RouterBackendDescriptor.runtimeVersion` — the Maven pin for
+`functiongemma`, asserted against the Gradle line — and is **null for `needle`**,
+a vendored drop with no version string, so a Needle artifact refuses with
+`engine-version-unknown` until the host reports one. `runtime.exporterVersion` and
+`runtime.engineVersion` participate in no decision. `docs/router-model-contract.md` §5c.
+
+**An experimental router lane is available only when every condition holds, and
+never falls back.** `routerBackendReadiness()`
+(`lib/router-lifecycle/availability.ts`) is the one place the runtime half
+(`RouterBackend.probe`) and the model half (`screenForActivation`) are joined:
+the backend is known, its engine is hosted, a model is ACTIVE for it, that
+model's manifest names this engine, its artifact is `verified`, and every
+compatibility axis — including the admission policy version and the inference
+contract — passes. `functiongemma` carries `experimental: true` on its descriptor
+(a deployment fact, not a quality claim) and `needle3` remains
+`DEFAULT_ROUTER_BACKEND`; there is no third update channel, and an experimental
+build is selected locally rather than offered by the stable/candidate flow. The
+one producer of a `RouterHost` is `routerHostForThisBuild()`
+(`lib/router-lifecycle/host.ts`).
+
+**A stored router preference is resolved three ways, not two.**
+`resolvePreferredRouterBackend` returns `unset` (nothing stored → the default),
+`selected`, or `unknown` — a stored id this build does not carry. `unknown` fails
+closed: nothing is routed, the host is never asked, the stored row is never
+rewritten, and the turn escalates to the ordinary model route. Collapsing it into
+the default was a silent migration — the experiment ends and the next turn is
+attributed to a backend nobody picked. A failing database read is `unset`, not
+`unknown`. `normalizePreferredRouterBackend` returns **null** for `unknown`, so
+the convenient accessor cannot route an unhonourable choice.
+`docs/router-backends.md` §2g.
+
 **Grounding is per argument; admission is about the whole request.** Both grounding
 screens ask whether a VALUE could have come from the user, and a call can pass both
 while being wrong about what was asked — "Call Irene or Tommaso" answered

@@ -169,3 +169,119 @@ export function compareAppVersions(a: AppVersion, b: AppVersion): number {
   if (a.minor !== b.minor) return a.minor - b.minor;
   return a.patch - b.patch;
 }
+
+// -- engine runtime versions -------------------------------------------------
+
+/**
+ * A runtime version we do not control the format of.
+ *
+ * Separate from `RouterModelVersion` (ours, strictly `MAJOR.MINOR.PATCH` with an
+ * `-rc.N`/`-exp.N` suffix) and from `AppVersion` (Expo's, strictly three parts),
+ * because a vendor publishes what it likes: `0.9.0-beta`, `3.1.0-rc2`, `1.2`,
+ * `0.9.0-beta.2`.
+ *
+ * `release` is the dotted numeric run, of ANY length. `prerelease` is whatever
+ * followed a `-`, split on `.` — absent on a final release.
+ */
+export interface RuntimeVersion {
+  release: number[];
+  /** Dot-separated identifiers after the first `-`. Empty array means none. */
+  prerelease: string[];
+  raw: string;
+}
+
+/**
+ * Parses a runtime version, or null when there is no leading numeric run.
+ *
+ * Null is a refusal, not a zero: `compat.ts` turns it into
+ * `engine-version-unknown` rather than comparing against something it invented.
+ */
+export function parseRuntimeVersion(raw: string | null | undefined): RuntimeVersion | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  // Build metadata (`+sha`) is explicitly ignored, as semver says: it never
+  // affects precedence. The prerelease part is everything between `-` and `+`.
+  const match = /^(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(trimmed);
+  if (!match) return null;
+  return {
+    release: match[1].split(".").map(Number),
+    prerelease: match[2] ? match[2].split(".") : [],
+    raw: trimmed,
+  };
+}
+
+function compareNumericRuns(a: number[], b: number[]): number {
+  const length = Math.max(a.length, b.length);
+  for (let i = 0; i < length; i += 1) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) return diff < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Orders two runtime versions. Negative, zero or positive, semver precedence.
+ *
+ * THE PRERELEASE RULE IS THE POINT OF THIS FUNCTION. The comparison this
+ * replaced took the leading numeric run and threw the suffix away, so
+ * `0.9.0-beta` and `0.9.0` compared EQUAL. That is wrong in the direction that
+ * costs something: a manifest requiring the final `0.9.0` was satisfied by a
+ * beta runtime, which is exactly the "close enough" assumption the whole module
+ * refuses elsewhere.
+ *
+ * So, per semver §11:
+ *   - the numeric runs decide first, padded with zeros so `1.2` and `1.2.0` are
+ *     equal;
+ *   - a version WITH a prerelease precedes the same version without one —
+ *     `0.9.0-beta` < `0.9.0`;
+ *   - two prereleases compare identifier by identifier, numeric identifiers
+ *     numerically and below alphanumeric ones, and a shorter prefix precedes a
+ *     longer one: `beta` < `beta.2`.
+ */
+export function compareRuntimeVersions(a: RuntimeVersion, b: RuntimeVersion): number {
+  const byRelease = compareNumericRuns(a.release, b.release);
+  if (byRelease !== 0) return byRelease;
+
+  const aPre = a.prerelease;
+  const bPre = b.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  // A prerelease is LOWER than the release it leads to.
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+
+  const length = Math.max(aPre.length, bPre.length);
+  for (let i = 0; i < length; i += 1) {
+    const left = aPre[i];
+    const right = bPre[i];
+    // Fewer identifiers precedes more, when all the shared ones are equal.
+    if (left === undefined) return -1;
+    if (right === undefined) return 1;
+
+    const leftNumeric = /^\d+$/.test(left);
+    const rightNumeric = /^\d+$/.test(right);
+    if (leftNumeric && rightNumeric) {
+      const diff = Number(left) - Number(right);
+      if (diff !== 0) return diff < 0 ? -1 : 1;
+      continue;
+    }
+    // Numeric identifiers always have lower precedence than alphanumeric ones.
+    if (leftNumeric) return -1;
+    if (rightNumeric) return 1;
+    if (left !== right) return left < right ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Whether `have` satisfies a floor of `need`. Both unparseable-safe: null in,
+ * null out, and the caller refuses.
+ */
+export function runtimeVersionSatisfies(
+  have: string | null | undefined,
+  need: string | null | undefined,
+): boolean | null {
+  const a = parseRuntimeVersion(have);
+  const b = parseRuntimeVersion(need);
+  if (!a || !b) return null;
+  return compareRuntimeVersions(a, b) >= 0;
+}
