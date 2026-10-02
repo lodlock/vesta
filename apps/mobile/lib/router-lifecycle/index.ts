@@ -84,10 +84,12 @@ export { sqliteRouterSlotStore } from "./sqlite-store";
 /**
  * The lifecycle wired to this device.
  *
- * `loader` needs the router model's system instruction, which the caller
- * supplies: see `device-loader.ts` for why there is no default.
+ * `loader` takes no argument in production: the engine's canonical system
+ * instruction comes from `lib/router/registry.ts`, which is the same table
+ * `routerHostForThisBuild` digests. See `device-loader.ts` for why an explicit
+ * prompt is an override rather than the normal input.
  */
-export function deviceRouterEnv(loader: DeviceLoaderConfig): RouterLifecycleEnv {
+export function deviceRouterEnv(loader: DeviceLoaderConfig = {}): RouterLifecycleEnv {
   return {
     artifacts: deviceRouterArtifactStore,
     store: sqliteRouterSlotStore,

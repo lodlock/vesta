@@ -321,9 +321,28 @@ Trimming would make the bytes sent differ from the bytes the producer believed
 they sent. `ROUTER_POLICY` is trim-normalized — 619 bytes, sha256 `66a474c3…`,
 unchanged. Three refusals: `inference-contract-missing`,
 `-mismatch` (carrying the `field`), and `-unverifiable` for a build that cannot
-state its own — **which is today's state**, since no router model exists and no
-system prompt is configured. A null digest is a refusal, not a pass.
+state its own. A null digest is a refusal, not a pass.
 `docs/router-model-contract.md` §5b.
+
+**The canonical prompt has ONE source, and neither consumer takes bytes.** It is a
+per-engine field in `lib/router/registry.ts` (`routerEngineSystemPrompt`), read
+both by `deviceRouterEngineLoader.init` before it calls `initRouter` and by
+`routerHostForThisBuild` to compute the digest, so what is declared and what is
+sent cannot diverge. `RouterHostInput.inference` is
+`RouterInferenceIdentity | { engine }` — there is no `{ systemPrompt }` shape —
+and `DeviceLoaderConfig.systemPrompt` is an override for the developer spike
+screen and for tests.
+
+**FunctionGemma's slot holds r2e2's exact 694 bytes**, `sha256
+c7ec5d64…f36939c4c`, which is what `vesta-router` release `0.1.0-exp.1` declares.
+They are **composed**, not pasted: `ROUTER_POLICY + "
+
+" + <the model's
+73-byte activation line>`, so the grounding policy exists once in the repository
+and editing it correctly moves the digest. **Needle's slot stays null** — no
+deployable Needle router model exists — so `init("needle")` refuses naming the
+engine and a Needle artifact is `inference-contract-unverifiable`. A prompt is
+copied from a released model's own provenance, never composed from documentation.
 
 **Engine runtime versions compare with prerelease precedence.** `0.9.0-beta` is
 BELOW `0.9.0`, so a floor of `0.9.0-beta` is met by the shipped LiteRT-LM runtime

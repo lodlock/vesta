@@ -30,7 +30,6 @@ import {
   DIGEST_GEMMA,
   DIGEST_NEEDLE,
   FIXTURE_IDENTITY,
-  FIXTURE_SYSTEM_PROMPT,
   host,
   manifestDoc,
 } from "./fixtures";
@@ -317,22 +316,23 @@ describe("the default is unchanged, and the host carries this build's policy", (
     // The one producer of a `RouterHost`. A host assembled at a call site is a
     // host that call site can get wrong, and this field is the easiest to omit.
     const built = routerHostForThisBuild({
-      vestaVersion: "0.2.0",
+      vestaVersion: "0.3.0",
       engines: [{ name: "functiongemma", version: "0.9.0-beta" }],
-      // No tool surface to pass: the builder reads this build's canonical English
-      // one, so there is no way to hand it a different surface per language.
-      inference: { systemPrompt: FIXTURE_SYSTEM_PROMPT },
+      // Neither half of the model input is a parameter. Naming the ENGINE is the
+      // whole production shape: the prompt comes from `lib/router/registry.ts`
+      // and the surface from this build's canonical English one, so there is no
+      // way to hand it other bytes — per language or otherwise.
+      inference: { engine: "functiongemma" },
     });
 
     expect(built.routerAdmissionPolicyVersion).toBe(ROUTER_ADMISSION_POLICY_VERSION);
     expect(built.engines).toEqual([{ name: "functiongemma", version: "0.9.0-beta" }]);
-    // The prompt digest is computed from the bytes, not defaulted: a host builder
-    // that invented one would admit a model built against input this build never
-    // sends. The tool-surface digest is this build's REAL canonical English
-    // surface, not the fixture's stand-in, which is the point of it not being a
-    // parameter.
+    // The engine's own canonical prompt, read from `lib/router/registry.ts`
+    // rather than supplied. A builder that defaulted to something plausible
+    // would admit a model built against input this build never sends; a builder
+    // that took bytes would let a caller digest one prompt and send another.
     expect(built.inferenceIdentity.systemPromptSha256).toBe(
-      FIXTURE_IDENTITY.systemPromptSha256,
+      "c7ec5d64074622786004e404a6192b572e9cb28a4a6ef59b8195794f36939c4c",
     );
     expect(built.inferenceIdentity.toolSurfaceSha256).toBe(
       sha256Utf8(canonicalRouterToolSurface()),

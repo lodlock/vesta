@@ -386,6 +386,43 @@ export interface RouterBackendDescriptor {
    * be done by matching English out of a sentence.
    */
   experimental: boolean;
+  /**
+   * The canonical system prompt this build sends an engine, or null when it
+   * carries none.
+   *
+   * MODEL INPUT, and therefore a build fact rather than a caller's choice — the
+   * same reasoning the tool surface already settled
+   * (`lib/router-lifecycle/tool-surface.ts`). A deployable router model is
+   * trained and evaluated against one instruction as exact bytes, a v2 manifest
+   * declares the digest of those bytes as
+   * `inferenceContract.systemPromptSha256`, and `compat.ts` refuses an artifact
+   * built against anything else. So the bytes belong somewhere one edit changes
+   * both what `initRouter` receives and what the host digests, and this table —
+   * which already holds every other per-engine fact — is that place.
+   *
+   * It is PER ENGINE because the instruction belongs to the model's contract and
+   * the two engines will not share a model. Needle's deployable prompt is not
+   * FunctionGemma's, and the spike's `SPIKE_SYSTEM_PROMPT` is neither: it is a
+   * one-line stand-in over four toy tools that does not contain `ROUTER_POLICY`.
+   *
+   * **Null is the current and truthful answer for both engines**, because no
+   * Vesta router model has shipped for either. Its consequence is deliberate and
+   * is the fail-closed direction: a null prompt means a null
+   * `systemPromptSha256`, which `compat.ts` refuses as
+   * `inference-contract-unverifiable`, and `deviceRouterEngineLoader.init`
+   * refuses before calling the engine at all. Writing a plausible-looking prompt
+   * here to get past that would make every v2 artifact's byte-identity check
+   * pass against bytes no model was measured on, which is the one failure this
+   * axis exists to catch.
+   *
+   * Filling it in is a release step with a precondition: the bytes must be the
+   * exact instruction the model was trained and evaluated against, copied from
+   * that model's own provenance in `vesta-router` — never reconstructed from
+   * documentation, and never paraphrased. They must be trim-normalized
+   * (`canonicalRouterSystemPrompt`) and must contain `ROUTER_POLICY` verbatim,
+   * both of which `__tests__/registry.test.ts` asserts for whatever is here.
+   */
+  systemPrompt: string | null;
 }
 
 /**

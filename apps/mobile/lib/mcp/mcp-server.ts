@@ -2,6 +2,7 @@
 // Streamable HTTP subset — request/response only, no SSE, no server
 // notifications. Pure logic; the native layer supplies the body + auth token.
 
+import { VESTA_APP_VERSION } from "../build/app-version";
 import { buildMcpToolList, callReadTool } from "./mcp-tools";
 import { touch } from "./pairing-store";
 
@@ -46,7 +47,10 @@ export async function handleJsonRpc(bodyText: string, token: string): Promise<st
         response = ok(req.id, {
           protocolVersion: PROTOCOL_VERSION,
           capabilities: { tools: {} },
-          serverInfo: { name: "vesta", version: "0.2.0" },
+          // Read, not typed. A literal here had already fallen behind
+          // `app.json` by a release, and `serverInfo.version` is the one thing
+          // an MCP client has to identify this server by.
+          serverInfo: { name: "vesta", version: VESTA_APP_VERSION },
         });
         break;
       case "notifications/initialized":

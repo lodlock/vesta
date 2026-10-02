@@ -29,7 +29,48 @@
 // in this module or in the Settings UI may describe either as better,
 // recommended, or preferred.
 
+import { ROUTER_POLICY } from "./policy";
 import type { RouterBackendDescriptor, RouterBackendId } from "./types";
+
+/**
+ * The line FunctionGemma r2e2 was trained and evaluated with after the policy
+ * block, verbatim.
+ *
+ * Seventy-three bytes, and not ours to reword. It is the activation sentence the
+ * `functiongemma-v3` prompt format expects — LiteRT-LM's own template and
+ * `FormatToolAsFc` render the declarations that follow it — so it belongs to the
+ * MODEL's contract, not to Vesta's prose. Copied out of the evaluation run of
+ * the released artifact (`34f6df0f0a88…`), never retyped from a description.
+ *
+ * Changing a character here changes `systemPromptSha256`, which refuses the
+ * artifact. That is the intended consequence and the reason this is a named
+ * constant rather than an inline string: a reviewer sees a digest-bearing value.
+ */
+const FUNCTIONGEMMA_ACTIVATION =
+  "You are a model that can do function calling with the following functions";
+
+/**
+ * The exact 694 canonical bytes r2e2 was measured on.
+ *
+ * COMPOSED FROM `ROUTER_POLICY`, NOT PASTED. The released prompt is literally
+ * `ROUTER_POLICY + "\n\n" + FUNCTIONGEMMA_ACTIVATION`, verified by locating the
+ * policy block inside the evaluation run's recorded prompt **by digest** — the
+ * 619-byte prefix hashes to `66a474c330cb5321…`, which is `ROUTER_POLICY`'s own
+ * SHA — and recomposing to
+ * `c7ec5d64074622786004e404a6192b572e9cb28a4a6ef59b8195794f36939c4c`, the digest
+ * the r2e2 manifest, its provenance record and the r2 build record all declare.
+ *
+ * Pasting all 694 bytes instead would put a second copy of the grounding policy
+ * in the repository, and the two could then drift: `lib/router/policy.ts` is the
+ * block `lib/router/grounding.ts` enforces, and a stale duplicate here would mean
+ * the model was told one thing and screened against another with nothing in the
+ * output to say so. Composing makes that impossible — and it makes the right
+ * thing happen if `ROUTER_POLICY` is ever edited, which is that the digest moves
+ * and every v2 artifact built against the old bytes is refused.
+ *
+ * `__tests__/registry.test.ts` pins the length, the digest and the composition.
+ */
+const FUNCTIONGEMMA_SYSTEM_PROMPT = `${ROUTER_POLICY}\n\n${FUNCTIONGEMMA_ACTIVATION}`;
 
 /**
  * Every backend this build knows about, in the order Settings offers them.
@@ -54,6 +95,11 @@ export const ROUTER_BACKENDS: readonly RouterBackendDescriptor[] = [
     // these are the artifacts already in the field.
     manifestVersions: [1, 2],
     experimental: false,
+    // No deployable Vesta router model has shipped for this engine, so this
+    // build carries no canonical instruction for it. The spike's one-line prompt
+    // is not a candidate: it is a stand-in over four toy tools and contains no
+    // policy block. See `RouterBackendDescriptor.systemPrompt`.
+    systemPrompt: null,
   },
   {
     id: "functiongemma",
@@ -77,6 +123,19 @@ export const ROUTER_BACKENDS: readonly RouterBackendDescriptor[] = [
     // `RouterBackendDescriptor.experimental`: this is a deployment fact, not a
     // claim that Needle 3 is better.
     experimental: true,
+    // The instruction r2e2 was trained and evaluated with, as exact bytes.
+    //
+    // A v2 manifest declares `inferenceContract.systemPromptSha256` over the
+    // bytes its model was measured on, and `compat.ts` refuses an artifact built
+    // against anything else. These are those bytes for `vesta-router` release
+    // `0.1.0-exp.1` (artifact `34f6df0f0a88...`), taken from that release's own
+    // evaluation run rather than from any description of it.
+    //
+    // It is a per-engine field because it belongs to the MODEL's contract.
+    // Needle keeps `null`: no deployable Needle router model exists, and its
+    // training repository's only prompt is a one-line stand-in over four toy
+    // tools that contains no policy block, so it is not a candidate.
+    systemPrompt: FUNCTIONGEMMA_SYSTEM_PROMPT,
   },
 ];
 
@@ -152,6 +211,29 @@ export function routerArtifactExtension(engine: string): string | null {
  */
 export function routerEngineRuntimeVersion(engine: string): string | null {
   return BY_ENGINE.get(engine)?.runtimeVersion ?? null;
+}
+
+/**
+ * The canonical system prompt this build sends an engine, or null.
+ *
+ * THE ONE SOURCE, read by both halves of the inference contract: the loader
+ * sends it (`lib/router-lifecycle/device-loader.ts`) and host assembly digests
+ * it (`lib/router-lifecycle/host.ts`). Two independent sources of this string
+ * would be two sources that could disagree, and the symptom would be a manifest
+ * refused as a mismatch while the bytes the engine received were a third thing
+ * again.
+ *
+ * Null for an engine this build does not carry AND for one it carries no prompt
+ * for — which is both of them today. Both report `null`, both fail closed, and
+ * `routerBackendForEngine` is what separates them when the difference matters.
+ *
+ * The prompt is NOT canonicalized here. `canonicalRouterSystemPrompt` is the one
+ * place that decides whether a string is canonical, and it refuses rather than
+ * repairs; a trim applied on the way out of this table would hand the engine
+ * bytes no producer had digested.
+ */
+export function routerEngineSystemPrompt(engine: string): string | null {
+  return BY_ENGINE.get(engine)?.systemPrompt ?? null;
 }
 
 /**

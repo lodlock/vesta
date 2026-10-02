@@ -47,6 +47,7 @@ import { ROUTER_ERRORS } from "../../router-spike/errors";
 import { validateRouterManifest } from "../../router-model/manifest";
 import { checkInferenceContract } from "../../router-model/compat";
 import { deviceRouterEngineLoader } from "../device-loader";
+import { routerEngineSystemPrompt } from "../../router/registry";
 import { routerHostForThisBuild } from "../host";
 import {
   ROUTER_TOOL_SURFACE_LANGUAGE,
@@ -157,11 +158,19 @@ describe("the manifest digest is the digest of those exact bytes", () => {
     const host = routerHostForThisBuild({
       vestaVersion: "0.3.0",
       engines: [{ name: "functiongemma", version: "0.9.0-beta" }],
-      inference: { systemPrompt: PROMPT },
+      // The already-computed shape, because this section needs a host that can
+      // state a real prompt while the registry carries none for either engine.
+      // `routerHostForThisBuild` itself takes no bytes — see
+      // `__tests__/availability.test.ts` for the `{ engine }` shape.
+      inference: routerInferenceIdentity({
+        systemPrompt: PROMPT,
+        toolSurfaceJson: canonicalRouterToolSurface(),
+      }),
     });
 
-    // The host's own digest is the real surface, not a fixture stand-in: the
-    // builder reads `canonicalRouterToolSurface()` and takes no surface argument.
+    // The host's digest is this build's real canonical surface, not a fixture
+    // stand-in — which is what makes the Italian and reworded cases below mean
+    // something.
     expect(host.inferenceIdentity.toolSurfaceSha256).toBe(
       sha256Utf8(canonicalRouterToolSurface()),
     );
@@ -182,7 +191,14 @@ describe("the manifest digest is the digest of those exact bytes", () => {
     const host = routerHostForThisBuild({
       vestaVersion: "0.3.0",
       engines: [{ name: "functiongemma", version: "0.9.0-beta" }],
-      inference: { systemPrompt: PROMPT },
+      // The already-computed shape, because this section needs a host that can
+      // state a real prompt while the registry carries none for either engine.
+      // `routerHostForThisBuild` itself takes no bytes — see
+      // `__tests__/availability.test.ts` for the `{ engine }` shape.
+      inference: routerInferenceIdentity({
+        systemPrompt: PROMPT,
+        toolSurfaceJson: canonicalRouterToolSurface(),
+      }),
     });
     const parsed = validateRouterManifest(
       manifestDocV2({
@@ -210,7 +226,14 @@ describe("the manifest digest is the digest of those exact bytes", () => {
     const host = routerHostForThisBuild({
       vestaVersion: "0.3.0",
       engines: [{ name: "functiongemma", version: "0.9.0-beta" }],
-      inference: { systemPrompt: PROMPT },
+      // The already-computed shape, because this section needs a host that can
+      // state a real prompt while the registry carries none for either engine.
+      // `routerHostForThisBuild` itself takes no bytes — see
+      // `__tests__/availability.test.ts` for the `{ engine }` shape.
+      inference: routerInferenceIdentity({
+        systemPrompt: PROMPT,
+        toolSurfaceJson: canonicalRouterToolSurface(),
+      }),
     });
     const parsed = validateRouterManifest(
       manifestDocV2({
@@ -288,6 +311,94 @@ describe("the canonical system prompt is trim-normalized", () => {
       toolSurfaceJson: canonicalRouterToolSurface(),
     });
     expect(identity.systemPromptSha256).toBe(sha256Utf8(PROMPT));
+  });
+});
+
+describe("the prompt the loader sends is the one the host digested", () => {
+  // The half of the inference contract that used to depend on two call sites
+  // passing the same string. `routerEngineSystemPrompt(engine)` is the one
+  // source: `init` reads it before calling `initRouter`, and
+  // `routerHostForThisBuild({ inference: { engine } })` reads it to compute
+  // `systemPromptSha256`. Neither takes bytes, so there is nothing to get out of
+  // step.
+
+  const R2E2_SYSTEM_PROMPT_SHA256 =
+    "c7ec5d64074622786004e404a6192b572e9cb28a4a6ef59b8195794f36939c4c";
+
+  const hostFor = (engine: string) =>
+    routerHostForThisBuild({
+      vestaVersion: "0.3.0",
+      engines: [{ name: engine, version: "0.9.0-beta" }],
+      inference: { engine },
+    });
+
+  it("hands LiteRT-LM exactly the bytes the host declared, with no override", async () => {
+    // THE END-TO-END PROPERTY. Nothing is passed to the loader; it reads the
+    // registry, and the digest the compatibility screen compares is a digest of
+    // the string `initRouter` actually received — not of a second copy that
+    // happened to be equal.
+    const loader = deviceRouterEngineLoader();
+
+    const result = await loader.init("functiongemma");
+
+    expect(result).toEqual({ ok: true });
+    expect(sentPrompt()).toBe(routerEngineSystemPrompt("functiongemma"));
+    expect(sha256Utf8(sentPrompt())).toBe(R2E2_SYSTEM_PROMPT_SHA256);
+    expect(hostFor("functiongemma").inferenceIdentity.systemPromptSha256).toBe(
+      sha256Utf8(sentPrompt()),
+    );
+  });
+
+  it("sends 694 trim-normalized bytes containing ROUTER_POLICY verbatim", async () => {
+    await deviceRouterEngineLoader().init("functiongemma");
+
+    const sent = sentPrompt();
+    expect(Buffer.byteLength(sent, "utf8")).toBe(694);
+    expect(sent).toBe(sent.trim());
+    expect(sent).toContain(ROUTER_POLICY);
+  });
+
+  it("sends byte-identical prompts across two inits", async () => {
+    // A prompt assembled per call could differ between turns, which would make
+    // the first turn's digest a statement about nothing.
+    const loader = deviceRouterEngineLoader();
+    await loader.init("functiongemma");
+    await loader.init("functiongemma");
+
+    const [first, second] = mockInit.mock.calls.map((call) => String(call[1]));
+    expect(first).toBe(second);
+  });
+
+  it("refuses to initialize Needle, which has no deployable prompt", async () => {
+    // Two engines, two models, two contracts. The refusal names the engine, so a
+    // reader is not sent to the wrong half of the deployment — and no FunctionGemma
+    // prompt is ever substituted for a missing Needle one.
+    expect(routerEngineSystemPrompt("needle")).toBeNull();
+
+    const result = await deviceRouterEngineLoader().init("needle");
+
+    expect(result.ok).toBe(false);
+    expect(result.ok === false && result.error).toContain("needle");
+    expect(result.ok === false && result.error).toContain("no canonical router system prompt");
+    expect(mockInit).not.toHaveBeenCalled();
+    expect(hostFor("needle").inferenceIdentity.systemPromptSha256).toBeNull();
+  });
+
+  it("digests exactly what an override sends, when one is given", async () => {
+    // The override exists for the spike screen and for these tests; production
+    // omits it. The property asserted is the one that matters either way: the
+    // digest states a digest of the bytes `initRouter` received.
+    const loader = deviceRouterEngineLoader({ systemPrompt: PROMPT });
+    await loader.init("functiongemma");
+
+    expect(sentPrompt()).toBe(PROMPT);
+    expect(sentPrompt()).not.toBe(routerEngineSystemPrompt("functiongemma"));
+    expect(
+      routerInferenceIdentity({
+        systemPrompt: PROMPT,
+        toolSurfaceJson: canonicalRouterToolSurface(),
+      }).systemPromptSha256,
+    ).toBe(sha256Utf8(sentPrompt()));
   });
 });
 

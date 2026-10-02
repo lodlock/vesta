@@ -106,6 +106,7 @@ beforeEach(() => {
       runtimeVersion: "0.9.0-beta",
       manifestVersions: [2],
       experimental: true,
+      systemPrompt: null,
     },
     probe: jest.fn(async () => ({ available: true, reason: null })),
     propose,

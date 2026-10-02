@@ -75,6 +75,7 @@ beforeEach(() => {
       runtimeVersion: null,
       manifestVersions: [1, 2],
       experimental: false,
+      systemPrompt: null,
     },
     probe: async () => ({ available: true, reason: null }),
     propose,

@@ -41,12 +41,27 @@
 //                 the service binding, and it is the backend adapters' question
 //                 (`RouterBackend.probe`). `hostedRouterEngines()` attaches the
 //                 build-pinned version to the names the host reported.
-//   systemPrompt  the exact instruction that will be sent, trim-normalized.
-//                 There is no Vesta router model for either engine yet, so there
-//                 is nothing to default to, and a build with none reports the
-//                 digest as null — which `compat.ts` refuses as
-//                 `inference-contract-unverifiable`. That is the honest answer
-//                 and it is the current state.
+//   inference     WHICH ENGINE is being screened, so the canonical instruction
+//                 for it can be read out of `lib/router/registry.ts` — the same
+//                 table `deviceRouterEngineLoader` reads before it calls
+//                 `initRouter`, which is what makes this digest a digest of the
+//                 bytes that will actually be sent rather than of a second
+//                 string that happened to be passed in. There is no Vesta router
+//                 model for either engine yet, so the table holds null for both
+//                 and this reports the digest as null — which `compat.ts`
+//                 refuses as `inference-contract-unverifiable`. That is the
+//                 honest answer and it is the current state.
+//
+// THE PROMPT IS NO LONGER A FREE PARAMETER EITHER
+//
+// It used to be passed in as `{ systemPrompt }`, which was the same hazard the
+// tool surface had: a caller could digest one instruction here and hand the
+// engine another, and every version axis would still pass. Naming an ENGINE
+// instead removes the opportunity — there is nowhere to put bytes. A caller that
+// genuinely holds the four values (a test proving the mechanism with real bytes
+// while the registry carries none, a diagnostics screen) still passes a
+// `RouterInferenceIdentity` directly, which is explicit about being an
+// already-computed answer rather than looking like an input.
 //
 // THE TOOL SURFACE IS NOT ONE OF THEM ANY MORE
 //
@@ -77,7 +92,7 @@ import {
   SUPPORTED_ROUTER_MANIFEST_VERSIONS,
   SUPPORTED_TOOL_SCHEMA_VERSIONS,
 } from "../router/protocol";
-import { routerEngineRuntimeVersion } from "../router/registry";
+import { routerEngineRuntimeVersion, routerEngineSystemPrompt } from "../router/registry";
 import type {
   RouterEngineRef,
   RouterHost,
@@ -97,16 +112,23 @@ export interface RouterHostInput {
    */
   engines: RouterEngineRef[];
   /**
-   * The model input this build will send: the prompt, or an already-computed
-   * identity.
+   * The model input this build will send: the engine whose canonical input to
+   * read, or an already-computed identity.
    *
-   * Two shapes because two callers exist: one that has the system prompt in
-   * hand, and one (a test, a diagnostics screen) that has the four values.
-   * **Neither can supply a tool surface** — that is this build's canonical
-   * English one, read here. There is no third shape and no default for the
-   * prompt; see the header.
+   * Two shapes because two callers exist, and neither can supply BYTES:
+   *
+   *   `{ engine }`  the production shape. The system prompt comes from
+   *                 `routerEngineSystemPrompt(engine)` and the tool surface from
+   *                 `canonicalRouterToolSurface()` — the two things the loader
+   *                 sends, read from the same places it reads them.
+   *   an identity   a caller that already has the four values: a test asserting
+   *                 the byte-identity mechanism with real bytes while the
+   *                 registry carries none, or a diagnostics screen reporting
+   *                 what it was given.
+   *
+   * There is no third shape and no default. See the header.
    */
-  inference: RouterInferenceIdentity | { systemPrompt: string | null };
+  inference: RouterInferenceIdentity | { engine: string };
 }
 
 /**
@@ -141,7 +163,10 @@ export function hostedRouterEngines(
 function identityOf(input: RouterHostInput["inference"]): RouterInferenceIdentity {
   if ("routerPolicyVersion" in input) return input;
   return routerInferenceIdentity({
-    systemPrompt: input.systemPrompt,
+    // Not bytes a caller chose. Read from the one table the loader reads, so
+    // "the digest of what will be sent" is true by construction rather than by
+    // a convention two call sites have to keep.
+    systemPrompt: routerEngineSystemPrompt(input.engine),
     // Not a parameter. See the header: one canonical surface, English, always.
     toolSurfaceJson: canonicalRouterToolSurface(),
   });

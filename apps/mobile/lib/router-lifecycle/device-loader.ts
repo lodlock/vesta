@@ -2,12 +2,27 @@
 //
 // WHAT THIS DOES NOT DECIDE
 //
-// It does not choose a system prompt and it does not invent a tool surface. Both
-// are supplied by the caller, and that is a deliberate refusal rather than an
-// omission: the prompt a router model expects is part of the MODEL's contract,
-// not the lifecycle's, and no Vesta router model exists yet for either engine. A
-// default written here would become the de-facto contract by the time one did,
-// chosen by whoever wrote this file rather than by whoever trains the model.
+// It does not choose a system prompt and it does not invent a tool surface.
+// Neither is this module's to pick: the prompt a router model expects is part of
+// the MODEL's contract, not the lifecycle's.
+//
+// It no longer takes the prompt from its CALLER either, which is a change worth
+// being explicit about. The prompt is now a per-engine fact in
+// `lib/router/registry.ts`, read here through `routerEngineSystemPrompt(engine)`
+// — the same table the host digests for
+// `inferenceContract.systemPromptSha256`, so the bytes sent and the bytes
+// declared cannot be two different strings. It is `null` for both engines today,
+// because no Vesta router model has shipped for either, and `init` then refuses
+// before calling the engine rather than inventing something to send. A default
+// WRITTEN HERE would still be wrong for the reason it always was — it would
+// become the de-facto contract, chosen by whoever edited this file rather than
+// by whoever trained the model — so this file still writes none; it reads one.
+//
+// `DeviceLoaderConfig.systemPrompt` survives as an explicit OVERRIDE for the
+// developer spike screen and for the tests that assert the byte-identity
+// mechanism with real bytes while the registry carries none. Production omits
+// it. `__tests__/canonical-inference-input.test.ts` asserts that omitting it
+// reads the registry.
 //
 // What it does supply is the SERIALIZATION of tool schema v2, because that is a
 // fact about this build's dispatcher (`lib/tools/tool-registry.ts`) and not a
@@ -51,6 +66,7 @@ import {
   loadRouterModel,
 } from "../native/router-spike";
 import { canonicalRouterSystemPrompt } from "../router/inference-identity";
+import { routerEngineSystemPrompt } from "../router/registry";
 import { ROUTER_ERRORS, explain } from "../router-spike/errors";
 import { canonicalRouterToolSurface } from "./tool-surface";
 import type { EngineStepResult, RouterEngineLoader } from "./ports";
@@ -62,10 +78,16 @@ function step(code: string, error: string | undefined): EngineStepResult {
 
 export interface DeviceLoaderConfig {
   /**
-   * The router model's system instruction, trim-normalized.
+   * An explicit system instruction, overriding the registry's for every engine.
    *
-   * Required, with no default. See the header: this belongs to the model's
-   * contract, and no Vesta router model exists for either engine yet.
+   * **Omit it in production.** Omitted, `init` reads
+   * `routerEngineSystemPrompt(engine)` — the canonical bytes for the engine
+   * being initialized, which is what the host digests. It is here for the
+   * developer spike screen, which drives a non-deployable artifact, and for the
+   * tests that have to prove the digest-and-send path with real bytes while the
+   * registry carries none.
+   *
+   * Trim-normalized either way, and refused rather than repaired when it is not.
    *
    * There is deliberately **no tool-surface and no language option**. Both used
    * to be here, and both were ways to send an engine something other than the
@@ -73,10 +95,12 @@ export interface DeviceLoaderConfig {
    * the Italian surface for an Italian turn. The surface is now
    * `canonicalRouterToolSurface()`, with no argument to get wrong.
    */
-  systemPrompt: string;
+  systemPrompt?: string;
 }
 
-export function deviceRouterEngineLoader(config: DeviceLoaderConfig): RouterEngineLoader {
+export function deviceRouterEngineLoader(
+  config: DeviceLoaderConfig = {},
+): RouterEngineLoader {
   const toolsJson = canonicalRouterToolSurface();
 
   return {
@@ -102,7 +126,21 @@ export function deviceRouterEngineLoader(config: DeviceLoaderConfig): RouterEngi
       // version would mean the digest the producer computed and the bytes this
       // build sent describe different strings - reported later as an artifact
       // mismatch rather than as the local mistake it is.
-      const prompt = canonicalRouterSystemPrompt(config.systemPrompt);
+      //
+      // The registry is consulted per ENGINE and only when no override was
+      // given, so the bytes this sends are the bytes `host.ts` digested for
+      // that engine. A build that carries none says so here instead of
+      // initializing the engine with an instruction no manifest declares.
+      const declared = config.systemPrompt ?? routerEngineSystemPrompt(engine);
+      if (declared === null) {
+        return {
+          ok: false,
+          error:
+            `this build carries no canonical router system prompt for ${engine}, so there is ` +
+            "nothing to initialize it with",
+        };
+      }
+      const prompt = canonicalRouterSystemPrompt(declared);
       if (prompt === null) {
         return {
           ok: false,

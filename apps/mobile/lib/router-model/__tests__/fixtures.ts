@@ -108,6 +108,7 @@ export interface ManifestV2Options {
   modelVersion?: string;
   status?: string;
   minEngineVersion?: string;
+  minVestaVersion?: string;
   minRouterAdmissionPolicyVersion?: number;
   contract?: Partial<RouterInferenceContract>;
 }
@@ -156,7 +157,7 @@ export function manifestDocV2(options: ManifestV2Options = {}): Record<string, u
       builtAt: "2026-10-01T09:14:00Z",
     },
     compatibility: {
-      minVestaVersion: "0.2.0",
+      minVestaVersion: options.minVestaVersion ?? "0.2.0",
       maxVestaVersion: null,
       requiredRouterProtocolVersion: 3,
       toolSchemaVersion: 2,

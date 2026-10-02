@@ -554,6 +554,47 @@ only prompt-shaped string this repository commits — **is** trim-normalized: 61
 bytes, sha256 `66a474c330cb5321190b7825869065a8b76f9d526a4b26896ae096554f5a38d1`,
 unchanged by this definition and asserted by the same test file.
 
+**Where the bytes live, and why there is only one place.** The canonical prompt is
+a per-engine field on `RouterBackendDescriptor` in `lib/router/registry.ts`, read
+through `routerEngineSystemPrompt(engine)`. Both halves of this contract read that
+one accessor — `deviceRouterEngineLoader.init` before it calls `initRouter`, and
+`routerHostForThisBuild` to compute the digest — so the bytes declared and the
+bytes sent cannot be two different strings. Neither takes a prompt parameter:
+`RouterHostInput.inference` is `RouterInferenceIdentity | { engine }`, and
+`DeviceLoaderConfig.systemPrompt` is an override for the developer spike screen and
+for tests, which production omits.
+
+**FunctionGemma's slot holds r2e2's exact bytes.** 694 bytes, `sha256
+c7ec5d64074622786004e404a6192b572e9cb28a4a6ef59b8195794f36939c4c`, which is the
+digest `vesta-router` release `0.1.0-exp.1` declares — agreed by that release's
+manifest, its `provenance.json`, the r2 build record's `serving` block, and the
+evaluation run of the released artifact `34f6df0f0a88…`, which carries the bytes
+themselves.
+
+They are **composed rather than pasted**: `ROUTER_POLICY + "
+
+" +
+FUNCTIONGEMMA_ACTIVATION`, where the activation line is the 73-byte sentence the
+`functiongemma-v3` format expects. Pasting all 694 would put a second copy of the
+grounding policy in the repository, free to drift from the block
+`lib/router/grounding.ts` enforces — the model told one thing, screened against
+another. Composing also makes the right thing happen if `ROUTER_POLICY` is ever
+edited: the digest moves and every artifact built against the old bytes is
+refused.
+
+**Needle's slot stays `null`.** No deployable Needle router model exists, and that
+repository's only Needle prompt is a 105-byte stand-in over four toy tools with no
+policy block. So `init("needle")` refuses naming the engine, and a Needle v2
+artifact is `inference-contract-unverifiable` on `systemPromptSha256`.
+
+Filling a slot is a **copy from the released model's own training/eval
+provenance** — never a composition from this document. A prompt written out of the
+prose here would hash to a value no manifest declares, and the refusal would read
+as the artifact's fault. `lib/router/__tests__/registry.test.ts` requires whatever
+is in a slot to be trim-normalized and to contain `ROUTER_POLICY` verbatim, and
+`lib/router-lifecycle/__tests__/host-envelope.test.ts` pins the digest this build
+reports and asserts that a one-byte difference refuses.
+
 **Three refusals, kept apart because they have different fixes:**
 
 | Reason | Means |

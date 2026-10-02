@@ -16,7 +16,7 @@ import fs from "fs";
 import path from "path";
 
 import { parseRouterManifest, describeManifestProblems } from "../manifest";
-import { checkManifestCompatibility } from "../compat";
+import { checkCompatibilityAxes, checkManifestCompatibility } from "../compat";
 import { host, hostV2 } from "./fixtures";
 import { ROUTER_ADMISSION_POLICY_VERSION } from "../../guards/admission-policy";
 import { ROUTER_CONTEXT_TEMPLATE_VERSION } from "../../router/context-template";
@@ -193,6 +193,28 @@ describe("docs/router-model/examples/vesta-router-2.0.0-exp.1.manifest.json", ()
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.manifest.runtime.minEngineVersion).toBe("0.9.0-beta");
+  });
+
+  it("declares a minimum Vesta version this app actually satisfies", () => {
+    // The v1 example above is screened against `app.json` for the same reason,
+    // and the v2 example needs it more: it declares 0.3.0, which is the floor
+    // the experimental FunctionGemma path was written against. An example that
+    // asked for more than this build is an example nobody can activate.
+    const appJson = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, "../../../app.json"), "utf8"),
+    ) as { expo: { version: string } };
+    const result = parseRouterManifest(textV2);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.compatibility.minVestaVersion).toBe("0.3.0");
+    // The app-version axis alone, since the inference contract is a placeholder
+    // on purpose and is asserted separately below.
+    expect(
+      checkCompatibilityAxes(
+        result.manifest.compatibility,
+        hostV2({ vestaVersion: appJson.expo.version }),
+      ),
+    ).toEqual({ ok: true });
   });
 
   it("carries no evaluation block, because an experimental build was never promoted", () => {
