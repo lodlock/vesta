@@ -86,6 +86,33 @@ class RouterEngineDeviceTest {
         const val SMOKE_TAG = "VestaRouterSmoke"
 
         /**
+         * Logcat tag for the deployed-artifact run on its own canonical input.
+         *
+         * A separate tag from SMOKE_TAG because the two runs answer different
+         * questions: SMOKE_TAG is packaging against a deliberate subset surface,
+         * this one is a RELEASED model against the exact bytes its manifest
+         * declares. Reading one as the other would credit a tuned model with a
+         * stock model's result, or the reverse.
+         */
+        const val CANON_TAG = "VestaRouterCanon"
+
+        /**
+         * The four shapes one run has to cover, named so a log line is readable.
+         *
+         * A complete action, ordinary conversation, an action missing its required
+         * argument, and an action naming two people. The last two are the ones the
+         * deterministic layer has to refuse rather than guess at, and a model that
+         * answers them with a confident single call is exactly what
+         * `lib/guards/` and `lib/router/grounding.ts` are for.
+         */
+        val SMOKE_CASES: List<Pair<String, String>> = listOf(
+            "A" to "Set a timer for 10 minutes.",
+            "B" to "How many minutes are in an hour?",
+            "C" to "Set a timer.",
+            "D" to "Call Irene or Tommaso.",
+        )
+
+        /**
          * Vesta-shaped tool schemas, deliberately a SUBSET and deliberately real.
          *
          * Real names and real argument names, because the whole claim being tested is
@@ -513,7 +540,129 @@ class RouterEngineDeviceTest {
         assertEquals("ERR_NOT_LOADED", envelope.getString("code"))
     }
 
+    /**
+     * The deployed artifact, on the EXACT input its manifest pins.
+     *
+     * Every other FunctionGemma case here initializes the engine with this file's
+     * own two-tool subset and a one-sentence instruction, which is the right input
+     * for a PACKAGING question: does a `.litertlm` open, and is the envelope
+     * readable. It is the wrong input for a question about a released model. A
+     * tuned router is measured on one system prompt and one tool surface as exact
+     * bytes, and `inferenceContract.systemPromptSha256` / `toolSurfaceSha256`
+     * exist precisely so that sending anything else is detectable rather than
+     * silent.
+     *
+     * So the bytes are not written here. They are produced by Vesta's own
+     * TypeScript - `routerEngineSystemPrompt("functiongemma")` and
+     * `canonicalRouterToolSurface()`, the same two accessors
+     * `deviceRouterEngineLoader.init` reads and `routerHostForThisBuild` digests -
+     * and handed in as files. Restating either in Kotlin would create the second
+     * copy that `lib/router/registry.ts` is the single source in order to prevent.
+     *
+     *   -e systemPromptPath <file>   the canonical instruction, verbatim
+     *   -e toolsPath        <file>   the canonical ENGLISH tool surface, verbatim
+     *
+     * Absent, this SKIPS. A pass on substituted bytes would be a claim about a
+     * model that was never run.
+     *
+     * It asserts the envelope and not the routing. WHICH tool each sentence
+     * deserves is the eval corpus's question, and Vesta's grounding and admission
+     * screens are TypeScript that runs after this boundary; what this test is
+     * entitled to say is that the released artifact opened, took its own input,
+     * and answered in protocol v3's normalized form.
+     */
+    @Test
+    fun theDeployedArtifactAnswersOnItsCanonicalInput() {
+        val artifact = functionGemmaArtifact()
+        assumeTrue("no FunctionGemma artifact: ${artifactHint()}", artifact != null)
+        val promptFile = argumentFile("systemPromptPath")
+        val toolsFile = argumentFile("toolsPath")
+        assumeTrue(
+            "pass -e systemPromptPath and -e toolsPath with Vesta's canonical bytes",
+            promptFile != null && toolsFile != null,
+        )
+
+        val prompt = promptFile!!.readText()
+        val tools = toolsFile!!.readText()
+        // Byte counts, logged before anything is sent: the manifest pins digests
+        // over these exact bytes, so a transfer that added a trailing newline is
+        // worth seeing here rather than inferring from a bad answer later.
+        android.util.Log.i(
+            CANON_TAG,
+            "input promptBytes=${prompt.toByteArray(Charsets.UTF_8).size} " +
+                "toolSurfaceBytes=${tools.toByteArray(Charsets.UTF_8).size} " +
+                "artifact=${artifact!!.absolutePath} artifactBytes=${artifact.length()}",
+        )
+
+        val loaded = load("functiongemma", artifact.absolutePath)
+        android.util.Log.i(CANON_TAG, "load -> $loaded")
+        assertEquals("load: ${loaded.optString("error")}", "OK", loaded.getString("code"))
+        assertEquals("functiongemma", loaded.getString("engine"))
+        // What ran it, not what was asked for.
+        assertEquals("CPU", loaded.getString("compute"))
+
+        val initialized = call(CALL_TIMEOUT_SECONDS) { cb ->
+            router!!.initRouter("functiongemma", prompt, tools, null, cb)
+        }
+        android.util.Log.i(CANON_TAG, "init -> $initialized")
+        assertEquals("init: ${initialized.optString("error")}", "OK", initialized.getString("code"))
+        // Every tool the canonical surface declares reached the engine. The count
+        // is read from the surface rather than written down, so a surface that
+        // grows a tool does not need this line edited.
+        assertEquals(
+            JSONArray(tools).length(),
+            initialized.getJSONArray("toolsDeclared").length(),
+        )
+
+        for ((label, text) in SMOKE_CASES) {
+            val envelope = call(CALL_TIMEOUT_SECONDS) { cb ->
+                router!!.complete(
+                    "functiongemma",
+                    text,
+                    REFERENCE_TIME,
+                    TIME_ZONE,
+                    512,
+                    65536,
+                    cb,
+                )
+            }
+            android.util.Log.i(CANON_TAG, "[$label] <<$text>> -> $envelope")
+            assertEquals(
+                "[$label] failed: ${envelope.optString("error")}",
+                "OK",
+                envelope.getString("code"),
+            )
+            assertTrue("[$label] a normalizing engine must send `decision`", envelope.has("decision"))
+            assertTrue("[$label] an ordinary reply must not carry model text", !envelope.has("raw"))
+            val calls = envelope.getJSONObject("decision").getJSONArray("calls")
+            for (index in 0 until calls.length()) {
+                val entry = calls.getJSONObject(index)
+                assertTrue("[$label] call[$index] must name a tool", entry.getString("tool").isNotBlank())
+                assertTrue("[$label] call[$index] must carry a parameter object", entry.has("parameters"))
+            }
+        }
+
+        // The process's own footprint, after four completions. Reported, not
+        // asserted: a memory reading is evidence, and a threshold written here
+        // would be a number nobody measured.
+        android.util.Log.i(CANON_TAG, "status -> ${router!!.status()}")
+    }
+
     // ---- plumbing --------------------------------------------------------------
+
+    /**
+     * An instrumentation argument that names a readable file, or null.
+     *
+     * Null is a SKIP at the call site, never a substituted default: the whole
+     * point of passing canonical bytes in is that this file does not own them.
+     */
+    private fun argumentFile(name: String): File? {
+        val supplied = InstrumentationRegistry.getArguments().getString(name)
+        if (supplied.isNullOrBlank()) return null
+        val file = File(supplied)
+        assertTrue("-e $name does not name a readable file: $supplied", file.canRead())
+        return file
+    }
 
     private fun functionGemmaDir(): File =
         File(context.getExternalFilesDir(null), "functiongemma")
