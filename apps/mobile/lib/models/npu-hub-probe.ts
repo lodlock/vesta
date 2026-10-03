@@ -755,6 +755,20 @@ export function formatChipsetIdentity(input: ChipsetIdentityInput): string {
     lines.push("runtime chipset table: empty (listChipsets() returned nothing)");
   } else {
     lines.push(`runtime chipset table: ${table.length} entries`);
+    // Verbatim, every entry. When this chip is NOT in the table the lines
+    // above say only that it is absent, and "absent" is the one state where
+    // the table's actual contents are the evidence — which spellings the
+    // runtime does carry is what decides whether a hub key could ever be
+    // bridged to an SoC id. Printing a count instead hid exactly that.
+    for (const chip of table) {
+      lines.push(
+        `  ${chip.name}${
+          chip.aliases && chip.aliases.length > 0
+            ? ` — aliases: ${chip.aliases.join(", ")}`
+            : " — no aliases"
+        }`,
+      );
+    }
     lines.push(`runtime name for this chip: ${identity?.runtimeName ?? "<no entry>"}`);
     lines.push(
       `runtime aliases: ${
@@ -778,7 +792,19 @@ export function formatChipsetIdentity(input: ChipsetIdentityInput): string {
     const key = hubChipsetFor(entry, deviceSoc, table);
     if (key && !keys.includes(key)) keys.push(key);
   }
+  // Every key the catalogue carries, matched or not. The line below reports
+  // only the keys that already RESOLVED to this device, so it reads `<none>`
+  // precisely when the catalogue's own vocabulary is the thing in question.
+  const allKeys: string[] = [];
+  for (const entry of models) {
+    for (const key of entry.chipsets) {
+      if (!allKeys.includes(key)) allKeys.push(key);
+    }
+  }
   lines.push(
+    `all hub chipset keys in catalogue: ${
+      allKeys.length > 0 ? allKeys.join(", ") : "<none>"
+    }`,
     `hub chipset keys for this device: ${keys.length > 0 ? keys.join(", ") : "<none>"}`,
     `hub models offered for it: ${
       models.filter((m) => hubChipsetFor(m, deviceSoc, table)).length
