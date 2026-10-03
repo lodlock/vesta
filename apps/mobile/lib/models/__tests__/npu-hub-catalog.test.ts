@@ -450,3 +450,59 @@ describe("a vision-tagged model Qualcomm publishes a Gen 5 asset for", () => {
     expect(breakdown.otherChipsets).toBe(1);
   });
 });
+
+// ── What the table's silence does, and does not, do to the listing ───────────
+//
+// On a OnePlus 15 (SM8850) `listChipsets()` returns 19 entries with no SM8850
+// among them, and Vesta classified all 22 returned hub rows as "other
+// chipsets". These cases pin WHY, because the two candidate causes call for
+// opposite fixes and only one of them is real.
+describe("a runtime chipset table that omits this device's chip", () => {
+  // The device's real answer, shortened: other silicon only.
+  const INCOMPLETE: RuntimeChipset[] = [
+    { name: "Snapdragon 8 Elite QRD", aliases: ["SM8750", "qualcomm-snapdragon-8-elite"] },
+    { name: "Snapdragon 8 Gen 3 QRD", aliases: ["SM8650"] },
+  ];
+
+  it("does not by itself exclude a row the hub lists under this SoC id", () => {
+    // The table is not a gate here. A hub key that SPELLS the device's own SoC
+    // id needs no equivalence class to be recognised, so an incomplete table
+    // costs this row nothing — "the table omitted SM8850" is not what makes a
+    // catalogue read as 0 compatible.
+    const breakdown = breakDownHubModels(
+      [model("ai-hub-models/C", ["SM8850"])],
+      "SM8850",
+      INCOMPLETE,
+    );
+    expect(breakdown.compatible.map((c) => c.entry.name)).toEqual([
+      "ai-hub-models/C",
+    ]);
+    expect(breakdown.otherChipsets).toBe(0);
+  });
+
+  it("excludes a row offered only under a key no table entry declares equivalent", () => {
+    // This IS what 0-of-22 was: the hub's asset keys and Android's SoC id are
+    // different vocabularies, the runtime's table is the only thing that bridges
+    // them, and for this chip it has nothing to say. Calling them the same chip
+    // anyway would be a guessed marketing-name mapping, which is the one thing
+    // chipset-identity exists to refuse — so the row stays excluded and the
+    // diagnostics report the hub's own keys as evidence.
+    const breakdown = breakDownHubModels(
+      [model("ai-hub-models/A", ["qualcomm-snapdragon-8-elite-gen5"])],
+      "SM8850",
+      INCOMPLETE,
+    );
+    expect(breakdown.compatible).toEqual([]);
+    expect(breakdown.otherChipsets).toBe(1);
+  });
+
+  it("still excludes a row for genuinely different silicon", () => {
+    const breakdown = breakDownHubModels(
+      [model("ai-hub-models/B", ["SM8750"])],
+      "SM8850",
+      INCOMPLETE,
+    );
+    expect(breakdown.compatible).toEqual([]);
+    expect(breakdown.otherChipsets).toBe(1);
+  });
+});

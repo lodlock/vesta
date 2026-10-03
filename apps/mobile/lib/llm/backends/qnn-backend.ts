@@ -13,6 +13,11 @@
 // turns a clean fallback to llama.cpp into a failed load, and the user has
 // already waited for gigabytes by then.
 //
+// One doubt is weighed differently, and only one: a chipset the runtime's
+// table does not list, for an artifact ALREADY INSTALLED here whose recorded
+// target is this exact SoC id. `admissionFor()` tells the check which kind of
+// caller it is answering — see NpuAdmission in models/npu-compat.
+//
 // ## What "NPU" is allowed to mean here
 //
 // GenieX exposes no post-hoc attestation — nothing in its API says "that
@@ -187,13 +192,39 @@ export class QualcommNpuBackend implements ModelBackend {
     };
   }
 
+  /**
+   * Whether this ref came from a model already installed on this device.
+   *
+   * Read off the ref rather than passed in, because the two kinds of caller
+   * are already distinguishable and neither has to remember to say so. A
+   * registry row carries its `id` and the `backend` column its install wrote;
+   * the install-time gates in model-store (`runNpuInstall`, `importNpuBundle`)
+   * build a ref with neither, out of a catalog or hub entry, for an artifact
+   * that is not here yet. That is the asymmetry NpuAdmission exists for: the
+   * chipset table's silence must not veto a bundle already on the device whose
+   * target is this exact chip, and must still veto spending gigabytes on one.
+   */
+  private admissionFor(model: BackendModelRef): { installed: boolean } {
+    return {
+      installed: model.id !== undefined || model.backend === "qualcomm_npu",
+    };
+  }
+
   supports(model: BackendModelRef): boolean {
-    return checkNpuCompatibility(this.modelFor(model), this.device()).ok;
+    return checkNpuCompatibility(
+      this.modelFor(model),
+      this.device(),
+      this.admissionFor(model),
+    ).ok;
   }
 
   /** The reason this model is refused, for the UI. Null when it is accepted. */
   refusalFor(model: BackendModelRef): string | null {
-    const check = checkNpuCompatibility(this.modelFor(model), this.device());
+    const check = checkNpuCompatibility(
+      this.modelFor(model),
+      this.device(),
+      this.admissionFor(model),
+    );
     return check.ok ? null : check.message;
   }
 

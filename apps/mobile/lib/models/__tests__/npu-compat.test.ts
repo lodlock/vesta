@@ -263,3 +263,142 @@ describe("canonical chipset identity", () => {
     expect(check.reason).toBe("soc-mismatch");
   });
 });
+
+// ── The OnePlus 15, as it actually answers ───────────────────────────────────
+//
+// The fixtures above assume a `listChipsets()` entry whose aliases include
+// "SM8850". A real OnePlus 15 / SM8850 running QAIRT 2.45 disproves that: the
+// table has 19 entries, none of them this chip, and no alias for it anywhere.
+// Vesta then refused an already-installed SM8850 bundle — 17 files, ~3.19 GB,
+// previously loaded and generating on that same phone — with
+// "The Qualcomm runtime does not recognise this device's chipset (SM8850)",
+// before GenieX was asked to load anything.
+describe("a runtime table that omits this device's chipset", () => {
+  // Shaped like the device's real answer: other silicon, by marketing name,
+  // with SoC numbers where the runtime happens to publish them. No SM8850.
+  const incomplete = [
+    { name: "Snapdragon 8 Elite QRD", aliases: ["SM8750"] },
+    { name: "Snapdragon 8 Gen 3 QRD", aliases: ["SM8650"] },
+    { name: "Snapdragon X Elite CRD", aliases: [] },
+  ];
+
+  const refusal = (
+    m: CompatModel,
+    d: Parameters<typeof checkNpuCompatibility>[1],
+    a?: Parameters<typeof checkNpuCompatibility>[2],
+  ) => {
+    const check = checkNpuCompatibility(m, d, a);
+    if (check.ok) throw new Error("expected a refusal");
+    return check;
+  };
+
+  it("admits an INSTALLED bundle built for this exact chip", () => {
+    expect(
+      checkNpuCompatibility(
+        bundle({ targetSoc: "SM8850" }),
+        device({ soc: "SM8850", chipsets: incomplete }),
+        { installed: true },
+      ),
+    ).toEqual({ ok: true });
+  });
+
+  it("…and still normalizes case and the vendor prefix on both sides", () => {
+    expect(
+      checkNpuCompatibility(
+        bundle({ targetSoc: " sm8850 " }),
+        device({ soc: "qcom-SM8850", chipsets: incomplete }),
+        { installed: true },
+      ).ok,
+    ).toBe(true);
+  });
+
+  it("refuses an installed bundle built for DIFFERENT silicon", () => {
+    // One digit apart, and the relaxation must not reach it: the ids do not
+    // agree, so there is no second source confirming anything.
+    const check = refusal(
+      bundle({ targetSoc: "SM8750" }),
+      device({ soc: "SM8850", chipsets: incomplete }),
+      { installed: true },
+    );
+    expect(check.ok).toBe(false);
+    expect(check.reason).toBe("chipset-unrecognised");
+  });
+
+  it("refuses an installed bundle whose target the table maps to another chip", () => {
+    // "Snapdragon 8 Elite QRD" IS in the table, as SM8750. The ids still
+    // disagree, so this is a plain mismatch and stays refused.
+    expect(
+      refusal(
+        bundle({ targetSoc: "Snapdragon 8 Elite QRD" }),
+        device({ soc: "SM8850", chipsets: incomplete }),
+        { installed: true },
+      ).ok,
+    ).toBe(false);
+  });
+
+  it("keeps the strict reading for an artifact that is NOT installed yet", () => {
+    // The install gates in model-store build their ref from a catalog or hub
+    // entry, with no registry id and no backend column, so they arrive here
+    // with `installed` unset. Gigabytes are a different cost from a load.
+    expect(refusal(bundle(), device({ chipsets: incomplete })).reason).toBe(
+      "chipset-unrecognised",
+    );
+    expect(
+      refusal(bundle(), device({ chipsets: incomplete }), { installed: false })
+        .reason,
+    ).toBe("chipset-unrecognised");
+  });
+
+  it("still fails closed when the device reports no chipset at all", () => {
+    expect(
+      refusal(bundle(), device({ soc: null, chipsets: incomplete }), {
+        installed: true,
+      }).reason,
+    ).toBe("device-unknown");
+  });
+
+  it("still fails closed when the installed bundle records no target", () => {
+    expect(
+      refusal(bundle({ targetSoc: null }), device({ chipsets: incomplete }), {
+        installed: true,
+      }).reason,
+    ).toBe("artifact-untargeted");
+  });
+
+  it("still refuses an installed bundle needing a newer runtime", () => {
+    // The relaxation is about chipset evidence and nothing else.
+    expect(
+      refusal(
+        bundle({ runtimeVersion: "0.5.0" }),
+        device({ runtimeVersion: "0.4.0", chipsets: incomplete }),
+        { installed: true },
+      ).reason,
+    ).toBe("runtime-too-old");
+  });
+
+  it("does not relax anything once the table DOES map this chip", () => {
+    // With an entry present the old path is unchanged: the table resolves the
+    // marketing name and the SoC number to one class, mismatches still refuse.
+    const mapped = [
+      {
+        name: "Snapdragon 8 Elite Gen 5 QRD",
+        aliases: ["SM8850", "Snapdragon 8 Elite Gen 5"],
+      },
+      ...incomplete,
+    ];
+    expect(
+      checkNpuCompatibility(
+        bundle(),
+        device({ soc: "Snapdragon 8 Elite Gen 5", chipsets: mapped }),
+        { installed: true },
+      ).ok,
+    ).toBe(true);
+    expect(
+      refusal(
+        bundle({ targetSoc: "SM8750" }),
+        device({ soc: "SM8850", chipsets: mapped }),
+        { installed: true },
+      ).reason,
+    ).toBe("soc-mismatch");
+  });
+});

@@ -16,6 +16,7 @@
 import type { InstalledModel } from "./types";
 import {
   canonicalChipset,
+  normalizeChipsetId,
   type ChipsetIdentity,
   type RuntimeChipset,
 } from "./chipset-identity";
@@ -52,13 +53,50 @@ export interface NpuDevice {
    *   entries    — the authority. Every id below is resolved through it, and a
    *                device chip that does not appear in it is refused: a runtime
    *                that does not know this silicon cannot be relied on to
-   *                reject a bundle built for different silicon either.
+   *                reject a bundle built for different silicon either. The one
+   *                exception is an already-installed artifact whose target is
+   *                this exact SoC id, where nothing was being resolved THROUGH
+   *                the table in the first place — see NpuAdmission.
    *
    * This is what lets "SM8850" (Android), the runtime's own device name, and
    * "SM8850" (the bundle's target) be recognised as one chip without any
    * hand-written marketing-name table — see chipset-identity.
    */
   chipsets?: RuntimeChipset[] | null;
+}
+
+/**
+ * What the caller knows about where this artifact came from.
+ *
+ * It exists for exactly one asymmetry. The `chipset-unrecognised` refusal
+ * below fails closed on the argument that a runtime which has never heard of
+ * this silicon cannot be trusted to reject a bundle built for different
+ * silicon either. That argument is sound while the match DEPENDS on the
+ * runtime's table — a marketing name on one side and an SoC number on the
+ * other are the same chip only because the table says so, and without an entry
+ * there is no evidence at all.
+ *
+ * It is not sound when both sides independently say the same SoC id. Android's
+ * `Build.SOC_MODEL` and the artifact's own recorded target are two separate
+ * sources, neither of them the table, and when they agree the table is being
+ * asked to confirm something already established rather than to establish it.
+ * On a OnePlus 15 (SM8850) the runtime's `listChipsets()` has 19 entries and no
+ * SM8850 among them, so an SM8850 bundle that had been installed and had run on
+ * that phone was refused before GenieX was given the chance to say anything —
+ * Vesta's own refusal, on a table's omission, about a model whose files were
+ * still there.
+ *
+ * So the relaxation is admitted only for an artifact ALREADY INSTALLED here,
+ * and only on an exact id match. A fresh download is a different question with
+ * a different cost — gigabytes for a bundle that may never run — and it keeps
+ * the strict reading. Defaulting to strict means a caller has to say so.
+ */
+export interface NpuAdmission {
+  /**
+   * True when this artifact is already on this device: a registry row written
+   * by an install or an import, not a candidate from a catalog or a hub.
+   */
+  installed?: boolean;
 }
 
 /** How a chipset is named in a refusal: its canonical id, plus what was reported. */
@@ -91,6 +129,7 @@ function olderThan(have: number[], need: number[]): boolean {
 export function checkNpuCompatibility(
   model: Pick<InstalledModel, "artifact" | "targetSoc" | "runtimeVersion" | "displayName">,
   device: NpuDevice,
+  admission: NpuAdmission = {},
 ): NpuCompatibility {
   if (!NPU_ARTIFACTS.has(model.artifact)) {
     return {
@@ -133,11 +172,31 @@ export function checkNpuCompatibility(
     };
   }
 
+  // Whether the device's chip and the artifact's target are the SAME ID, before
+  // the table is involved at all. Two independent declarations — the platform's
+  // and the artifact's — of one string. Nothing is inferred and nothing is
+  // relaxed about what counts as a match: SM8750 and SM8850 differ here exactly
+  // as they differ everywhere else in this file.
+  const idsAgree =
+    normalizeChipsetId(device.soc) !== null &&
+    normalizeChipsetId(device.soc) === normalizeChipsetId(model.targetSoc);
+
   // The runtime was asked and has a vocabulary, but this chip is not in it.
   // Fail closed, before the mismatch check: "the runtime has never heard of
   // this chip" is a different problem from "wrong chip", and sending a user
   // looking for a different artifact would be the wrong advice.
-  if (deviceChip.tableConsulted && !deviceChip.knownToRuntime) {
+  //
+  // Except for an artifact already installed here whose target is this exact
+  // chip — see NpuAdmission. There the table adds nothing to a match two other
+  // sources already agree on, and withholding the load means Vesta refuses a
+  // bundle GenieX was never asked about. If the runtime does reject it, that
+  // rejection is the real answer and it propagates; there is no silent CPU
+  // fallback from a failed NPU load.
+  if (
+    deviceChip.tableConsulted &&
+    !deviceChip.knownToRuntime &&
+    !(admission.installed && idsAgree)
+  ) {
     return {
       ok: false,
       reason: "chipset-unrecognised",

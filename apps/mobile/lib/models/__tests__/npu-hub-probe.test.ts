@@ -455,7 +455,10 @@ describe("the hub-list probe", () => {
   // default and its unfiltered query. The label now distinguishes the two.
   it("says an unfiltered call was unfiltered, not that it passed null", () => {
     const text = formatListProbe(probe(), "qwen3");
-    expect(text).toContain("every model the hub has");
+    // Says which call was made, and claims nothing about how complete the
+    // answer is: the bytecode proves the default is "unfiltered by chipset",
+    // not "the hub's whole catalogue".
+    expect(text).toContain("no chipset filter");
     expect(text).not.toContain("listHubModels(null)");
   });
 

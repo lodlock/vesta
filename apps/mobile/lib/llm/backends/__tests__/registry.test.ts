@@ -221,3 +221,46 @@ describe("diagnostics name the backend and the reason", () => {
     ]);
   });
 });
+
+describe("a chipset table that does not list this device's chip", () => {
+  // The OnePlus 15's real answer: 19 entries on QAIRT 2.45, no SM8850 and no
+  // alias for it. Shortened here; what matters is that the chip is absent.
+  const incomplete = [
+    { name: "Snapdragon 8 Elite QRD", aliases: ["SM8750"] },
+    { name: "Snapdragon 8 Gen 3 QRD", aliases: ["SM8650"] },
+  ];
+
+  const lane = () => {
+    const npu = new QualcommNpuBackend("SM8850");
+    jest.spyOn(npu, "isAvailable").mockReturnValue(true);
+    npu.setRuntimeChipsets(incomplete);
+    return npu;
+  };
+
+  /** A ref as the registry row produces it — the model is installed here. */
+  const installedRow = (over: Partial<Parameters<typeof backendModelRef>[0]> = {}) =>
+    npuBundle({ id: "row-1", backend: "qualcomm_npu", ...over });
+
+  it("loads an installed bundle built for this exact chip", () => {
+    // The regression: Vesta's own refusal, on the table's omission, for a
+    // bundle whose files were still on the device and had run there.
+    expect(lane().supports(installedRow())).toBe(true);
+    expect(lane().refusalFor(installedRow())).toBeNull();
+  });
+
+  it("still refuses an installed bundle built for different silicon", () => {
+    expect(lane().supports(installedRow({ targetSoc: "SM8750" }))).toBe(false);
+    expect(lane().refusalFor(installedRow({ targetSoc: "SM8750" }))).not.toBeNull();
+  });
+
+  it("still refuses an artifact that is not installed yet", () => {
+    // What the install gates in model-store pass: built from a catalog or hub
+    // entry, so no registry id and no backend column. The strict reading is
+    // what keeps gigabytes from being spent on an unattestable chipset.
+    const candidate = npuBundle();
+    expect(candidate.id).toBeUndefined();
+    expect(candidate.backend).toBeUndefined();
+    expect(lane().supports(candidate)).toBe(false);
+    expect(lane().refusalFor(candidate)).toMatch(/does not recognise/i);
+  });
+});

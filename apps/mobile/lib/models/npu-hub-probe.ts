@@ -467,7 +467,7 @@ export function formatListProbe(
   const lines = [
     probe.chipset
       ? `listHubModels(chipset: ${probe.chipset})`
-      : "listHubModels() — no chipset, every model the hub has",
+      : "listHubModels() — no chipset filter (the SDK's own default)",
   ];
   if (probe.error) lines.push(`error: ${probe.error}`);
   lines.push(`count: ${probe.count ?? 0}`);

@@ -740,11 +740,17 @@ export async function npuImportBundle(
  *
  * `listHubModels` in geniex-android 0.4.0 is `(chipset: String? = null)` — the
  * parameter is named `chipset` in the released bytecode, carries `@Nullable`,
- * and has a Kotlin default, which is null. So absent is the SDK's OWN
- * "everything the hub has" query, not a gap in it, and that is what this asks
- * for: the catalogue whole, filtered against this device afterwards by
- * `breakDownHubModels` where the rule is testable without a Qualcomm phone.
- * On device that is 19 models returned and 14 compatible here.
+ * and has a Kotlin default, which is null. So absent is the SDK's OWN default
+ * query rather than a gap in it, and that is what this asks for, filtered
+ * against this device afterwards by `breakDownHubModels` where the rule is
+ * testable without a Qualcomm phone.
+ *
+ * What absent provably means is UNFILTERED BY CHIPSET. It does not mean the
+ * hub's whole catalogue: the SDK is free to restrict the listing by runtime or
+ * platform as well, nothing published says it does not, and the counts it
+ * returns move — 19 rows on one capture, 22 on a later one from a different
+ * phone. So nothing here, and nothing in the diagnostics, calls the answer
+ * complete.
  *
  * A string is only meaningful if it is a key in the runtime's platform.json —
  * anything else fails the whole call with `chipset "…" not found in
@@ -753,8 +759,8 @@ export async function npuImportBundle(
  * CompatibleHubModel), so neither is a safe guess at that key, and nothing
  * here guesses.
  *
- * @param chipset A platform.json chipset key. Null — the default — asks for
- *   every model the hub has.
+ * @param chipset A platform.json chipset key. Null — the default — asks
+ *   without a chipset filter.
  */
 export async function npuHubModels(
   chipset: string | null = null,
