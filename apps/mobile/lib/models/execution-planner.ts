@@ -1,0 +1,171 @@
+// Advisory only. No registry writes, runtime calls, setting changes or execution.
+import { canActivate } from "./activation";
+import { ramFit } from "./format";
+import { checkNpuCompatibility } from "./npu-compat";
+import { plannerIdentity, type PlannerIdentity } from "./planner-identity";
+import type { DeviceCaps } from "./device-caps";
+import type { NpuReadiness } from "./npu-ready";
+import type { GenieXComputeUnit } from "../native/npu";
+import type { InstalledModel, ModelArtifact, ModelBackendId } from "./types";
+
+/** Pinned targets only: hybrid cannot honestly be described as NPU execution. */
+export type PlanComputeUnit = Exclude<GenieXComputeUnit, "hybrid">;
+export type CandidateRelation = "requested" | "alternate-representation" | "equivalent-model" | "weaker" | "unclassified";
+export interface ComputeCapability {
+  modelId: string;
+  computeUnit: PlanComputeUnit;
+  status: "available" | "unavailable" | "unknown";
+  /** Provenance or the runtime's refusal, not a capability inferred by the planner. */
+  reason: string;
+}
+export interface BackendBudget {
+  backend: ModelBackendId;
+  computeUnit: PlanComputeUnit;
+  /** Caller-supplied practicality limit; no universal CPU parameter cutoff. */
+  maxParamsB: number;
+  reason: string;
+}
+export interface PlannerInput {
+  installed: readonly InstalledModel[];
+  requestedModelId: string;
+  device: Pick<DeviceCaps, "totalRamMb">;
+  npu: Pick<NpuReadiness, "inBuild" | "probed" | "available" | "reason" | "soc" | "runtimeVersion" | "chipsets">;
+  /** Existing probe has no per-model/per-unit support matrix. Absent = unknown. */
+  geniexCompute?: readonly ComputeCapability[];
+  /** llama.rn is bundled/CPU-only; may be refused by supplied runtime evidence. */
+  llamaCpp?: { available: boolean; reason: string | null };
+  budgets?: readonly BackendBudget[];
+}
+export interface PlanCandidate {
+  modelId: string;
+  displayName: string;
+  identity: PlannerIdentity;
+  artifact: ModelArtifact;
+  backend: ModelBackendId;
+  computeUnit: PlanComputeUnit;
+  relation: CandidateRelation;
+  /** Parameter size is a proxy within a family, not a measured quality score. */
+  relativeStrength: "same-logical-model" | "smaller-in-family" | "unknown";
+  practicality: "practical" | "impractical" | "unknown";
+  compatibilityOverride: { required: boolean; recorded: boolean; reason: string | null };
+  /** Lexicographic order, exposed for later diagnostics/policy composition. */
+  ranking: readonly number[];
+  reasons: string[];
+}
+export interface ExcludedPlan {
+  candidate: PlanCandidate;
+  code: string;
+  reason: string;
+}
+export interface ExecutionPlan {
+  requested: { modelId: string; identity: PlannerIdentity | null; found: boolean };
+  candidates: PlanCandidate[];
+  /** Includes requested/higher-preference refusals without hiding their identity. */
+  excluded: ExcludedPlan[];
+}
+
+const RELATION_ORDER: Record<CandidateRelation, number> = {
+  requested: 0, "alternate-representation": 1, "equivalent-model": 1, weaker: 2, unclassified: 3,
+};
+function backendRank(backend: ModelBackendId, unit: PlanComputeUnit): number {
+  if (backend === "qualcomm_npu") return 0;
+  return unit === "npu" ? 1 : unit === "gpu" ? 2 : 3;
+}
+function compare(a: PlanCandidate, b: PlanCandidate): number {
+  for (let i = 0; i < a.ranking.length; i++) {
+    if (a.ranking[i] !== b.ranking[i]) return a.ranking[i] - b.ranking[i];
+  }
+  // Codepoint ordering is stable across locale, input/database order and boot.
+  const ak = `${a.modelId}/${a.backend}/${a.computeUnit}`;
+  const bk = `${b.modelId}/${b.backend}/${b.computeUnit}`;
+  return ak < bk ? -1 : ak > bk ? 1 : 0;
+}
+
+/** Pure snapshot → ordered advisory plans. Does not invoke or alter routeModel. */
+export function planModelExecution(input: PlannerInput): ExecutionPlan {
+  const requested = input.installed.find((m) => m.id === input.requestedModelId);
+  const preferred = requested ? plannerIdentity(requested) : null;
+  const result: ExecutionPlan = {
+    requested: { modelId: input.requestedModelId, identity: preferred, found: !!requested },
+    candidates: [], excluded: [],
+  };
+  for (const model of input.installed) {
+    const identity = plannerIdentity(model);
+    const equivalent = !!preferred?.logicalId && preferred.logicalId === identity.logicalId;
+    const comparable = !!preferred?.family && preferred.family === identity.family &&
+      preferred.paramsB !== null && identity.paramsB !== null;
+    const relation: CandidateRelation = model.id === input.requestedModelId ? "requested"
+      : equivalent ? model.artifact !== requested!.artifact || model.quant !== requested!.quant
+        ? "alternate-representation" : "equivalent-model"
+      : comparable && identity.paramsB! < preferred!.paramsB! ? "weaker" : "unclassified";
+    // Honor existing installed ownership. QAIRT never acquires a llama plan;
+    // a portable GGUF never acquires a GenieX name or registration here.
+    const units: PlanComputeUnit[] = model.backend === "geniex_llama_cpp"
+      ? ["npu", "gpu", "cpu"] : [model.backend === "qualcomm_npu" ? "npu" : "cpu"];
+    for (const computeUnit of units) {
+      const fit = ramFit(model.minRamMb && model.minRamMb > 0 ? model.minRamMb : null,
+        input.device.totalRamMb);
+      const applicableBudgets = (input.budgets ?? []).filter((b) => b.backend === model.backend &&
+        b.computeUnit === computeUnit && Number.isFinite(b.maxParamsB) && b.maxParamsB > 0);
+      const overBudget = applicableBudgets.filter((b) =>
+        identity.paramsB !== null && identity.paramsB > b.maxParamsB);
+      const practicality = fit === "insufficient" || overBudget.length ? "impractical"
+        : fit === "unknown" || (applicableBudgets.length > 0 && identity.paramsB === null) ? "unknown" : "practical";
+      const candidate: PlanCandidate = {
+        modelId: model.id, displayName: model.displayName, identity, artifact: model.artifact,
+        backend: model.backend, computeUnit, relation,
+        relativeStrength: equivalent ? "same-logical-model" : relation === "weaker" ? "smaller-in-family" : "unknown",
+        practicality,
+        compatibilityOverride: { required: false, recorded: model.chipsetOverride, reason: null },
+        // Practicality outranks requested/equivalent/strength. Size only orders
+        // known smaller members of the requested family, never unknown families.
+        ranking: [practicality === "impractical" ? 1 : 0, RELATION_ORDER[relation],
+          relation === "weaker" ? -identity.paramsB! : 0, backendRank(model.backend, computeUnit)],
+        reasons: [relation, `RAM fit: ${fit}`, ...overBudget.map((b) => b.reason).sort()],
+      };
+      if (identity.paramsB === null) candidate.reasons.push("Model strength unknown; no size inferred.");
+      if (relation === "unclassified") candidate.reasons.push("Equivalence/weaker capability is unconfirmed.");
+      const exclude = (code: string, reason: string) => result.excluded.push({ candidate, code, reason });
+      const activation = canActivate(model);
+      if (!activation.ok) { exclude(activation.reason, activation.message); continue; }
+      if (comparable && identity.paramsB! > preferred!.paramsB!) {
+        exclude("stronger-model", "Larger member of the requested family, outside fallback scope."); continue;
+      }
+      if (model.backend === "qualcomm_npu") {
+        const device = { soc: input.npu.soc, runtimeAvailable: input.npu.inBuild && input.npu.probed && input.npu.available,
+          runtimeVersion: input.npu.runtimeVersion, chipsets: input.npu.chipsets };
+        const strict = checkNpuCompatibility(model, device, { installed: true });
+        if (!strict.ok && (strict.reason === "soc-mismatch" || strict.reason === "chipset-unrecognised")) {
+          candidate.compatibilityOverride = { required: true, recorded: model.chipsetOverride, reason: strict.message };
+        }
+        const admitted = checkNpuCompatibility(model, device, { installed: true, chipsetOverride: model.chipsetOverride });
+        if (!admitted.ok) { exclude(admitted.reason, input.npu.reason ?? admitted.message); continue; }
+      } else if (model.artifact !== "gguf") {
+        exclude("artifact-mismatch", "A llama backend requires a separate installed GGUF."); continue;
+      } else if (model.backend === "geniex_llama_cpp") {
+        if (!model.runtimeModelName) {
+          exclude("manager-name-missing", "GGUF is not registered with the GenieX model manager."); continue;
+        }
+        if (!input.npu.inBuild || !input.npu.probed || !input.npu.available) {
+          exclude("runtime-missing", input.npu.reason ?? "GenieX runtime is unavailable or unprobed."); continue;
+        }
+        const evidence = (input.geniexCompute ?? []).filter((c) => c.modelId === model.id && c.computeUnit === computeUnit);
+        // A conflicting/unknown report cannot be erased by an optimistic one.
+        if (!evidence.length || evidence.some((c) => c.status !== "available")) {
+          const reasons = evidence.map((c) => c.reason).sort();
+          exclude(evidence.some((c) => c.status === "unavailable") ? "compute-unavailable" : "compute-unknown",
+            reasons.join("; ") || "No per-model compute capability evidence."); continue;
+        }
+        candidate.reasons.push(...evidence.map((c) => c.reason).sort());
+      } else if (input.llamaCpp?.available === false) {
+        exclude("runtime-missing", input.llamaCpp.reason ?? "llama.cpp CPU runtime unavailable."); continue;
+      }
+      if (candidate.compatibilityOverride.required) candidate.reasons.push("Uses this row's recorded local chipset override.");
+      candidate.reasons.push("Order: practicality, requested/equivalent/weaker, known family size, backend/compute, stable id.");
+      result.candidates.push(candidate);
+    }
+  }
+  result.candidates.sort(compare);
+  result.excluded.sort((a, b) => compare(a.candidate, b.candidate));
+  return result;
+}
