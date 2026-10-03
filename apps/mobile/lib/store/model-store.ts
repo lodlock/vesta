@@ -1392,7 +1392,10 @@ export const useModelStore = create<ModelState>((set, get) => ({
       backend: "qualcomm_npu",
       artifact: model.artifact,
       targetSoc: model.targetSoc,
-      runtimeVersion: model.runtimeVersion,
+      // A curated entry always declares one. A user-imported bundle declares
+      // nothing, and an empty string recorded as a version would read as a
+      // claim the artifact never made.
+      runtimeVersion: model.runtimeVersion || null,
       runtimeModelName: pullIdentifier(model),
       trust: "unverified",
     });

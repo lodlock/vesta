@@ -28,6 +28,10 @@ import {
 } from "../lib/models/npu-hub";
 import type { RuntimeChipset } from "../lib/models/chipset-identity";
 import { isNpuModel } from "../lib/models/npu-compat";
+import {
+  importedBundleSpec,
+  isImportedBundleName,
+} from "../lib/models/npu-bundle-identity";
 import type {
   CatalogModel,
   DownloadProgress,
@@ -83,6 +87,13 @@ export default function ModelsScreen() {
   // Optional: a SHA-256 the user has for the file they are about to import.
   // Left empty, the import still works — see importLocalModel's policy.
   const [importChecksum, setImportChecksum] = useState("");
+  // The target chipset for a bundle whose file name does not carry one, or
+  // carries a spelling this runtime's table does not answer to. A declaration,
+  // not a bypass: it is screened by the same guard a curated download runs.
+  const [bundleChipset, setBundleChipset] = useState("");
+  // Why a picked archive was never handed to the store at all. Store errors
+  // already have the banner; this one happens before the store is involved.
+  const [bundleNotice, setBundleNotice] = useState<string | null>(null);
 
   useEffect(() => {
     refresh();
@@ -185,6 +196,38 @@ export default function ModelsScreen() {
       await importNpuBundle(m, asset.uri);
     },
     [importNpuBundle],
+  );
+
+  // The same import, for a bundle Vesta has no card for — an export for a
+  // target Qualcomm has since delisted, or a model the catalog never listed.
+  // Identity comes from the archive's own published name, never from the
+  // curated entry; everything after that is the curated path, unchanged.
+  const pickAnyNpuBundle = useCallback(async () => {
+    setBundleNotice(null);
+    const result = await DocumentPicker.getDocumentAsync({
+      type: ["application/zip", "application/octet-stream", "*/*"],
+      copyToCacheDirectory: false,
+    });
+    if (result.canceled) return;
+    const asset = result.assets?.[0];
+    if (!asset) return;
+    const derived = importedBundleSpec(
+      asset.name ?? asset.uri,
+      bundleChipset.trim() || null,
+    );
+    if (!derived.ok) {
+      setBundleNotice(derived.message);
+      return;
+    }
+    await importNpuBundle(derived.spec, asset.uri);
+  }, [bundleChipset, importNpuBundle]);
+
+  // Imported bundles have no catalog card to appear on, and the Installed
+  // section above excludes every NPU row. Without this they would be
+  // installed, active and unreachable — no Verify, no Delete.
+  const importedBundles = useMemo(
+    () => installed.filter((m) => isImportedBundleName(m.runtimeModelName)),
+    [installed],
   );
 
   return (
@@ -353,6 +396,62 @@ export default function ModelsScreen() {
           )}
         </TouchableOpacity>
       </View>
+
+      {/* Import Qualcomm NPU bundle — independent of any catalog card, because
+          the case it exists for is a bundle no card describes: Qualcomm can
+          delist a target while an already-exported bundle for it stays valid
+          and usable. */}
+      {npu.inBuild && (
+        <>
+          <Text style={styles.sectionTitle}>Import Qualcomm NPU bundle</Text>
+          <View style={styles.card}>
+            <Text style={styles.rowDesc}>
+              Import a local GenieX/QAIRT bundle ZIP. Vesta verifies its runtime,
+              target chipset, files and metadata before installing it.
+            </Text>
+            <Text style={styles.rowHint}>
+              The model, precision and target are read from the archive&rsquo;s own
+              exported file name. An imported bundle is installed alongside the
+              others — it never replaces one.
+            </Text>
+            <TextInput
+              style={[styles.hfInput, { marginTop: spacing.md }]}
+              value={bundleChipset}
+              onChangeText={setBundleChipset}
+              placeholder="Target chipset (only if the file name omits it)"
+              placeholderTextColor={colors.textPlaceholder}
+              autoCapitalize="characters"
+              autoCorrect={false}
+            />
+            <Text style={styles.rowHint}>
+              Left empty, the file name decides. Either way the target must match
+              this device{npu.soc ? ` (${npu.soc})` : ""} — an NPU bundle built
+              for another chipset is refused, not run slowly.
+            </Text>
+            {bundleNotice && <Text style={styles.rowError}>{bundleNotice}</Text>}
+            <TouchableOpacity
+              style={[styles.btn, styles.btnOutline, { marginTop: spacing.md, alignSelf: "flex-start" }]}
+              onPress={pickAnyNpuBundle}
+              disabled={!npu.available}
+              activeOpacity={0.7}
+            >
+              <Text style={styles.btnOutlineText}>Choose NPU bundle</Text>
+            </TouchableOpacity>
+          </View>
+          {importedBundles.map((m) => (
+            <InstalledRow
+              key={m.id}
+              model={m}
+              progress={progress[m.id]}
+              onActivate={activate}
+              onUnload={handleUnload}
+              onCancel={cancel}
+              onRemove={confirmRemove}
+              onVerify={verify}
+            />
+          ))}
+        </>
+      )}
     </ScrollView>
   );
 }
