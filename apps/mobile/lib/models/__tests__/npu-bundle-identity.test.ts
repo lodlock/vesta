@@ -85,4 +85,29 @@ describe("importedBundleSpec", () => {
     const result = importedBundleSpec("model.gguf");
     expect(result.ok).toBe(false);
   });
+
+  // The "Try anyway" toggle waives a refusal in npu-compat; it must not reach
+  // this module. The declared target is the bundle's own, whatever the user
+  // decided to do about the mismatch, so a refusal and a diagnostics line
+  // still name what the archive was actually built for.
+  it("keeps the For Galaxy target as the bundle declared it", () => {
+    const result = importedBundleSpec(GALAXY);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.spec.targetSoc).toBe(
+      "QUALCOMM-SNAPDRAGON-8-ELITE-GEN5-FOR-GALAXY",
+    );
+    expect(result.spec.targetSoc).not.toBe("SM8850");
+  });
+
+  // Two exports of one model for two targets stay two installs. The generic
+  // bundle that already works on this device must keep its own identity.
+  it("gives the generic and the For Galaxy export different identities", () => {
+    const generic = importedBundleSpec(GENERIC);
+    const galaxy = importedBundleSpec(GALAXY);
+    expect(generic.ok && galaxy.ok).toBe(true);
+    if (!generic.ok || !galaxy.ok) return;
+    expect(generic.spec.modelName).not.toBe(galaxy.spec.modelName);
+    expect(generic.spec.targetSoc).not.toBe(galaxy.spec.targetSoc);
+  });
 });

@@ -148,6 +148,7 @@ function model(id: string, displayName: string): InstalledModel {
     runtimeModelName: null,
     tokenizerPath: null,
     bundleFiles: [],
+    chipsetOverride: false,
     isActive: false,
     createdAt: 0,
   } as InstalledModel;

@@ -264,3 +264,26 @@ describe("a chipset table that does not list this device's chip", () => {
     expect(lane().refusalFor(candidate)).toMatch(/does not recognise/i);
   });
 });
+
+// The local import's chipset override travels on the ref, and only when a
+// caller puts it there. Every other producer of a ref — the hub install, the
+// curated download, a bare path — leaves it absent, which is the strict
+// reading the compatibility guard defaults to.
+describe("chipsetOverride is carried, never defaulted", () => {
+  it("is absent on a ref built without it", () => {
+    expect(npuBundle().chipsetOverride).toBeUndefined();
+    expect(gguf().chipsetOverride).toBeUndefined();
+  });
+
+  it("is carried through when a row recorded it", () => {
+    expect(npuBundle({ chipsetOverride: true }).chipsetOverride).toBe(true);
+  });
+
+  it("keeps the row's declared target untouched", () => {
+    const ref = npuBundle({
+      targetSoc: "SM8850-AD",
+      chipsetOverride: true,
+    });
+    expect(ref.targetSoc).toBe("SM8850-AD");
+  });
+});

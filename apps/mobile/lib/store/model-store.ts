@@ -345,7 +345,18 @@ interface ModelState {
   loadCachedNpuHub: () => Promise<HubState>;
   installHubModel: (m: CompatibleHubModel) => Promise<void>;
   installNpuModel: (model: NpuCatalogModel) => Promise<void>;
-  importNpuBundle: (model: NpuCatalogModel, uri: string) => Promise<void>;
+  /**
+   * `chipsetOverride` is the local import's "Try anyway": the user has the
+   * bundle on the phone already and accepts a declared target that is not this
+   * chipset. It is available on THIS action only — the hub download and the
+   * curated path never offer it — and it waives one refusal without touching
+   * the recorded target. See NpuAdmission in models/npu-compat.
+   */
+  importNpuBundle: (
+    model: NpuCatalogModel,
+    uri: string,
+    options?: { chipsetOverride?: boolean },
+  ) => Promise<void>;
   /**
    * SPIKE: registers a side-loaded GGUF directory with the GenieX model
    * manager and adds it as a `geniex_llama_cpp` row.
@@ -1030,6 +1041,7 @@ async function runActivation(
         quant: model.quant,
         tokenizerPath: model.tokenizerPath,
         runtimeModelName: model.runtimeModelName,
+        chipsetOverride: model.chipsetOverride,
       }),
     });
     // Same as the app-start path (chat-store.init): restore this model's
@@ -1342,8 +1354,13 @@ export const useModelStore = create<ModelState>((set, get) => ({
   // Deliberately separate from importLocalModel(), which imports a .gguf. The
   // two share no code, no directory and no validation, and merging them would
   // mean one function that sometimes means a file and sometimes a directory.
-  importNpuBundle: async (model: NpuCatalogModel, uri: string) => {
+  importNpuBundle: async (
+    model: NpuCatalogModel,
+    uri: string,
+    options?: { chipsetOverride?: boolean },
+  ) => {
     set({ error: null });
+    const chipsetOverride = options?.chipsetOverride === true;
 
     const npu = get().npu;
     if (!npu.available) {
@@ -1366,6 +1383,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
         targetSoc: model.targetSoc,
         runtimeVersion: model.runtimeVersion,
         quant: model.precision,
+        chipsetOverride,
       }),
     );
     if (refusal) {
@@ -1381,7 +1399,12 @@ export const useModelStore = create<ModelState>((set, get) => ({
     }
 
     const row = await insertModel({
-      displayName: `${model.displayName} (NPU)`,
+      // The override is named in the row's own label, because an overridden
+      // bundle is not the same proposition as a matched one and every screen
+      // that lists models shows this string.
+      displayName: chipsetOverride
+        ? `${model.displayName} (NPU, chipset override)`
+        : `${model.displayName} (NPU)`,
       filePath: "",
       quant: model.precision,
       sizeBytes: 0,
@@ -1398,6 +1421,9 @@ export const useModelStore = create<ModelState>((set, get) => ({
       runtimeVersion: model.runtimeVersion || null,
       runtimeModelName: pullIdentifier(model),
       trust: "unverified",
+      // Persisted, because the same guard runs again at every load: without
+      // this the bundle would import and then be refused at activation.
+      chipsetOverride,
     });
     await get().refresh();
 

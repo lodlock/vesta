@@ -94,6 +94,7 @@ export function backendModelRef(model: {
   quant?: string | null;
   tokenizerPath?: string | null;
   runtimeModelName?: string | null;
+  chipsetOverride?: boolean;
 }): BackendModelRef {
   return {
     // Carried through only when the caller has a row. See BackendModelRef.id.
@@ -114,6 +115,9 @@ export function backendModelRef(model: {
     quant: model.quant ?? null,
     tokenizerPath: model.tokenizerPath ?? null,
     runtimeModelName: model.runtimeModelName ?? null,
+    // Undefaulted on purpose: absent means strict, and only a row that
+    // recorded the override may carry it.
+    chipsetOverride: model.chipsetOverride,
   };
 }
 

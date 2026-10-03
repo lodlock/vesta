@@ -51,6 +51,12 @@ export interface BackendModelRef {
   runtimeModelName?: string | null;
   /** Quantization, for the artifact label in diagnostics ("Q4_K_M", "w4a16"). */
   quant?: string | null;
+  /**
+   * The row recorded that the user imported this local Qualcomm bundle despite
+   * a chipset mismatch and asked for it anyway — see NpuAdmission in
+   * models/npu-compat. Undefined everywhere else, which is the strict reading.
+   */
+  chipsetOverride?: boolean;
 }
 
 export interface BackendGenerateOptions {

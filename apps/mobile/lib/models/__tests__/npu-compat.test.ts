@@ -402,3 +402,82 @@ describe("a runtime table that omits this device's chipset", () => {
     ).toBe("soc-mismatch");
   });
 });
+
+// The local import's "Try anyway" — the ONE refusal a user can waive, and only
+// for a bundle already on the phone. The case it exists for is Qualcomm's
+// SM8850-AD ("For Galaxy") export of a model on a standard SM8850 device: two
+// spellings the runtime's own table does not declare equivalent, which Vesta
+// must therefore keep refusing by default rather than alias.
+describe("chipsetOverride", () => {
+  const galaxy = bundle({ targetSoc: "SM8850-AD" });
+
+  it("refuses a mismatched target by default", () => {
+    const check = checkNpuCompatibility(galaxy, device(), { installed: true });
+    expect(check.ok).toBe(false);
+    expect(check.ok === false && check.reason).toBe("soc-mismatch");
+  });
+
+  it("admits the same bundle when the override is set", () => {
+    expect(
+      checkNpuCompatibility(galaxy, device(), {
+        installed: true,
+        chipsetOverride: true,
+      }),
+    ).toEqual({ ok: true });
+  });
+
+  it("admits it when the runtime's table has never heard of this chip", () => {
+    // The strict reading refuses twice over here: an unrecognised device chip
+    // AND a target that does not match it.
+    const table = device({
+      soc: "SM8850",
+      chipsets: [{ name: "Snapdragon 8 Gen 3", aliases: ["SM8650"] }],
+    });
+    expect(checkNpuCompatibility(galaxy, table, { installed: true }).ok).toBe(false);
+    expect(
+      checkNpuCompatibility(galaxy, table, {
+        installed: true,
+        chipsetOverride: true,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("waives nothing else", () => {
+    const over = { installed: true, chipsetOverride: true } as const;
+    // Not an NPU artifact at all.
+    expect(
+      checkNpuCompatibility(bundle({ artifact: "gguf" }), device(), over).ok,
+    ).toBe(false);
+    // No Qualcomm runtime in this build.
+    expect(
+      checkNpuCompatibility(galaxy, device({ runtimeAvailable: false }), over).ok,
+    ).toBe(false);
+    // The bundle declares no target — there is no claim to override.
+    expect(
+      checkNpuCompatibility(bundle({ targetSoc: null }), device(), over).ok,
+    ).toBe(false);
+    // The device reports no chipset — likewise nothing to compare.
+    expect(
+      checkNpuCompatibility(galaxy, device({ soc: null }), over).ok,
+    ).toBe(false);
+    // The runtime floor still applies.
+    expect(
+      checkNpuCompatibility(
+        bundle({ targetSoc: "SM8850-AD", runtimeVersion: "9.0.0" }),
+        device(),
+        over,
+      ).ok,
+    ).toBe(false);
+  });
+
+  it("changes no claim the artifact made about its target", () => {
+    // The guard reads targetSoc and never writes it; the row keeps the
+    // bundle's own spelling, which is what a later refusal has to say.
+    const model = { ...galaxy };
+    checkNpuCompatibility(model, device(), {
+      installed: true,
+      chipsetOverride: true,
+    });
+    expect(model.targetSoc).toBe("SM8850-AD");
+  });
+});

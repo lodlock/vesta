@@ -97,6 +97,29 @@ export interface NpuAdmission {
    * by an install or an import, not a candidate from a catalog or a hub.
    */
   installed?: boolean;
+  /**
+   * The user asked for THIS LOCAL BUNDLE to be tried although its declared
+   * target is not this device's chipset.
+   *
+   * It waives exactly two refusals — `soc-mismatch` and `chipset-unrecognised`
+   * — and nothing else: a non-NPU artifact, a build with no runtime, a bundle
+   * that declares no target at all and a device that reports no chipset are
+   * still refused, because none of those is a decision a user can make
+   * (there is no claim to override — there is no second value to compare).
+   * The runtime-version floor also still applies.
+   *
+   * It is not a global relaxation and must never be defaulted on: it arrives
+   * from one registry column written by one import path, and the local import
+   * is the only caller that can set it. A hub download keeps the strict
+   * reading — gigabytes for a bundle that may never run is a different cost
+   * from a file already on the phone.
+   *
+   * And it changes no claim: `targetSoc` still says what the bundle was built
+   * for, so the refusal this waives is still the honest description of the
+   * mismatch. If QAIRT then rejects the bundle, that rejection is the real
+   * answer and it propagates — there is no silent CPU fallback.
+   */
+  chipsetOverride?: boolean;
 }
 
 /** How a chipset is named in a refusal: its canonical id, plus what was reported. */
@@ -195,7 +218,8 @@ export function checkNpuCompatibility(
   if (
     deviceChip.tableConsulted &&
     !deviceChip.knownToRuntime &&
-    !(admission.installed && idsAgree)
+    !(admission.installed && idsAgree) &&
+    !admission.chipsetOverride
   ) {
     return {
       ok: false,
@@ -204,7 +228,7 @@ export function checkNpuCompatibility(
     };
   }
 
-  if (deviceChip.canonical !== target.canonical) {
+  if (deviceChip.canonical !== target.canonical && !admission.chipsetOverride) {
     return {
       ok: false,
       reason: "soc-mismatch",

@@ -38,6 +38,7 @@ interface ModelRow {
   runtime_model_name: string | null;
   tokenizer_path: string | null;
   bundle_files: string | null;
+  chipset_override: number | null;
   is_active: number;
   created_at: number;
 }
@@ -69,6 +70,8 @@ function mapRow(r: ModelRow): InstalledModel {
     runtimeModelName: r.runtime_model_name,
     tokenizerPath: r.tokenizer_path,
     bundleFiles: parseBundleFiles(r.bundle_files),
+    // Pre-v10 rows have no value, and absent means nothing was overridden.
+    chipsetOverride: r.chipset_override === 1,
     isActive: r.is_active === 1,
     createdAt: r.created_at,
   };
@@ -78,8 +81,8 @@ const SELECT =
   `SELECT id, display_name, hf_repo, hf_file, file_path, quant, size_bytes,
           min_ram_mb, chat_template, context_size, role, state, resume_token,
           sha256, trust, backend, artifact, target_soc, runtime_version,
-          runtime_model_name, tokenizer_path, bundle_files, is_active,
-          created_at FROM models`;
+          runtime_model_name, tokenizer_path, bundle_files, chipset_override,
+          is_active, created_at FROM models`;
 
 // Bundle manifests are stored as JSON. A corrupt value must not take the whole
 // model list down with it — an unreadable manifest reads as "no bundle", which
@@ -120,6 +123,7 @@ export interface NewModel {
   runtimeModelName?: string | null;
   tokenizerPath?: string | null;
   bundleFiles?: BundleFile[];
+  chipsetOverride?: boolean;
 }
 
 export async function insertModel(m: NewModel): Promise<InstalledModel> {
@@ -131,8 +135,9 @@ export async function insertModel(m: NewModel): Promise<InstalledModel> {
        (id, display_name, hf_repo, hf_file, file_path, quant, size_bytes,
         min_ram_mb, chat_template, context_size, role, state, resume_token,
         sha256, trust, backend, artifact, target_soc, runtime_version,
-        runtime_model_name, tokenizer_path, bundle_files, is_active, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+        runtime_model_name, tokenizer_path, bundle_files, chipset_override,
+        is_active, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
     id,
     m.displayName,
     m.hfRepo ?? null,
@@ -157,6 +162,7 @@ export async function insertModel(m: NewModel): Promise<InstalledModel> {
     m.bundleFiles && m.bundleFiles.length > 0
       ? JSON.stringify(m.bundleFiles)
       : null,
+    m.chipsetOverride ? 1 : 0,
     now,
   );
   const row = await d.getFirstAsync<ModelRow>(`${SELECT} WHERE id = ?`, id);

@@ -257,6 +257,9 @@ export const useChatStore = create<ChatState>((set, get) => {
               quant: active.quant,
               tokenizerPath: active.tokenizerPath,
               runtimeModelName: active.runtimeModelName,
+              // Carried for the same reason as `backend`: a restored row that
+              // recorded an import-time chipset override must still load.
+              chipsetOverride: active.chipsetOverride,
             }),
           });
           // Cold-start prefix cache: restore the stable prefix's KV state from

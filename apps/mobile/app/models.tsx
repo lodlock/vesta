@@ -4,6 +4,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  Switch,
   StyleSheet,
   ScrollView,
   ActivityIndicator,
@@ -94,6 +95,11 @@ export default function ModelsScreen() {
   // Why a picked archive was never handed to the store at all. Store errors
   // already have the banner; this one happens before the store is involved.
   const [bundleNotice, setBundleNotice] = useState<string | null>(null);
+  // "Try anyway": import this LOCAL bundle even though its declared target is
+  // not this device's chipset. Default off, never persisted, and scoped to
+  // this one picker — the hub download and the curated cards never see it.
+  // It waives the mismatch refusal; it does not rewrite the bundle's target.
+  const [bundleTryAnyway, setBundleTryAnyway] = useState(false);
 
   useEffect(() => {
     refresh();
@@ -219,8 +225,10 @@ export default function ModelsScreen() {
       setBundleNotice(derived.message);
       return;
     }
-    await importNpuBundle(derived.spec, asset.uri);
-  }, [bundleChipset, importNpuBundle]);
+    await importNpuBundle(derived.spec, asset.uri, {
+      chipsetOverride: bundleTryAnyway,
+    });
+  }, [bundleChipset, bundleTryAnyway, importNpuBundle]);
 
   // Imported bundles have no catalog card to appear on, and the Installed
   // section above excludes every NPU row. Without this they would be
@@ -428,6 +436,28 @@ export default function ModelsScreen() {
               this device{npu.soc ? ` (${npu.soc})` : ""} — an NPU bundle built
               for another chipset is refused, not run slowly.
             </Text>
+            {/* The one deliberate exception, and only for a file already on
+                this phone: a bundle exported for a near-identical target
+                (an "-AD"/"For Galaxy" variant of this very chipset) that the
+                runtime's table does not declare equivalent. The bundle's own
+                declared target is kept exactly as it is — nothing is renamed
+                to match this device — and a load the runtime refuses still
+                fails with the runtime's own error. */}
+            <View style={[styles.toggleRow, { marginTop: spacing.md }]}>
+              <View style={styles.toggleInfo}>
+                <Text style={styles.rowDesc}>Try anyway on a chipset mismatch</Text>
+                <Text style={styles.rowHint}>
+                  Local imports only. Keeps the bundle&rsquo;s declared target and
+                  marks the model as an override. The bundle must still say what
+                  it was built for, and QAIRT may still refuse to load it.
+                </Text>
+              </View>
+              <Switch
+                value={bundleTryAnyway}
+                onValueChange={setBundleTryAnyway}
+                trackColor={{ false: colors.disabled, true: colors.accent }}
+              />
+            </View>
             {bundleNotice && <Text style={styles.rowError}>{bundleNotice}</Text>}
             <TouchableOpacity
               style={[styles.btn, styles.btnOutline, { marginTop: spacing.md, alignSelf: "flex-start" }]}
@@ -1480,6 +1510,8 @@ const styles = StyleSheet.create({
   rowDesc: { color: colors.textSecondary, ...typography.bodySmall, lineHeight: 19, marginTop: 6 },
   rowHint: { color: colors.textMuted, fontSize: 12, marginTop: 6 },
   rowError: { color: colors.error, fontSize: 13, marginTop: 8 },
+  toggleRow: { flexDirection: "row", alignItems: "center", gap: 12 },
+  toggleInfo: { flex: 1 },
   btnRow: { flexDirection: "row", gap: 10, marginTop: 14, flexWrap: "wrap" },
   btn: { borderRadius: radii.sm, paddingHorizontal: 16, paddingVertical: 10, justifyContent: "center" },
   btnPrimary: { backgroundColor: colors.accent },

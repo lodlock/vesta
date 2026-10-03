@@ -33,6 +33,7 @@ function model(overrides: Partial<InstalledModel> = {}): InstalledModel {
     runtimeModelName: null,
     tokenizerPath: null,
     bundleFiles: [],
+    chipsetOverride: false,
     isActive: false,
     createdAt: 0,
     ...overrides,

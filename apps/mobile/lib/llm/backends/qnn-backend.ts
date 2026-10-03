@@ -204,9 +204,15 @@ export class QualcommNpuBackend implements ModelBackend {
    * chipset table's silence must not veto a bundle already on the device whose
    * target is this exact chip, and must still veto spending gigabytes on one.
    */
-  private admissionFor(model: BackendModelRef): { installed: boolean } {
+  private admissionFor(model: BackendModelRef): {
+    installed: boolean;
+    chipsetOverride: boolean;
+  } {
     return {
       installed: model.id !== undefined || model.backend === "qualcomm_npu",
+      // Read off the ref for the same reason: the row carries the decision the
+      // local import recorded, and no backend may invent one.
+      chipsetOverride: model.chipsetOverride === true,
     };
   }
 

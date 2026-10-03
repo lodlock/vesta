@@ -334,6 +334,27 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
         ON router_models(engine, slot) WHERE slot IS NOT NULL;
     `,
   },
+  {
+    // A LOCAL Qualcomm bundle import the user chose to install although its
+    // declared target is not this device's chipset ("Try anyway").
+    //
+    // Recorded on the row rather than derived, because the decision is made
+    // once at import and has to survive every later load: the same guard runs
+    // again in the backend, and without a persisted record of the override the
+    // bundle would install and then be refused at activation.
+    //
+    // It is a record of what the user overrode, NOT a rewrite of the target.
+    // `target_soc` keeps the bundle's own declared chipset exactly as the
+    // archive named it, so a refusal, a diagnostics line and a later audit all
+    // still say what the artifact was actually built for.
+    //
+    // Null/0 for every other row — downloads, hub pulls, curated imports and
+    // every GGUF — so nothing outside this one path changes.
+    version: 10,
+    sql: `
+      ALTER TABLE models ADD COLUMN chipset_override INTEGER;
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's

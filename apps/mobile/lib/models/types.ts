@@ -118,6 +118,13 @@ export interface InstalledModel {
   tokenizerPath: string | null;
   // Files that make up a bundle, verified together. Empty for single-file models.
   bundleFiles: BundleFile[];
+  // The user imported this LOCAL Qualcomm bundle although `targetSoc` is not
+  // this device's chipset, and asked for it to be tried anyway. False for
+  // everything else, including every hub download and every curated import.
+  //
+  // It does not change `targetSoc` — the declared target stays what the bundle
+  // said — it records that one specific refusal was waived for this row.
+  chipsetOverride: boolean;
   isActive: boolean;
   createdAt: number;
 }
