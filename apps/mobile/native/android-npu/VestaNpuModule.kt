@@ -1759,11 +1759,16 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
                     }
 
                     val input = pullInputFrom(
-                        JSONObject(configJson).put("hub", HubSource.LOCALFS.name),
+                        config
+                            .put("hub", HubSource.LOCALFS.name)
+                            // Expo copies to a file:// URI. LOCALFS opens an OS
+                            // path, so pass the exact File checked above rather
+                            // than letting it open the URI as a literal filename.
+                            .put("localPath", source.absolutePath),
                     )
                     android.util.Log.i(
                         TAG,
-                        "import: ${describeRequest(input)} from=${source.absolutePath}",
+                        "import: ${describeRequest(input)} from=${input.local_path}",
                     )
 
                     val failure = collectPull(input, input.model_name)

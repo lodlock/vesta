@@ -22,6 +22,7 @@ import { useModelStore } from "../model-store";
 import { insertModel } from "../../models/model-registry";
 import { npuPull, npuImportBundle } from "../../native/npu";
 import { importedBundleSpec } from "../../models/npu-bundle-identity";
+import * as FileSystem from "expo-file-system/legacy";
 
 jest.mock("../../storage/database", () => ({
   getConfig: jest.fn(async () => null),
@@ -97,6 +98,8 @@ jest.mock("../../llm/backends/registry", () => ({
 const mockPull = npuPull as jest.MockedFunction<typeof npuPull>;
 const mockImport = npuImportBundle as jest.MockedFunction<typeof npuImportBundle>;
 const mockInsert = insertModel as jest.MockedFunction<typeof insertModel>;
+const mockCopy = FileSystem.copyAsync as jest.MockedFunction<typeof FileSystem.copyAsync>;
+const mockDelete = FileSystem.deleteAsync as jest.MockedFunction<typeof FileSystem.deleteAsync>;
 
 // Qualcomm's current published export: the "For Galaxy" target, on a device
 // that reports plain SM8850.
@@ -123,12 +126,84 @@ const COMPLETE = [
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockCopy.mockResolvedValue(undefined);
+  mockDelete.mockResolvedValue(undefined);
   useModelStore.setState({
     error: null,
     busy: false,
     installed: [],
     npuInstallErrors: {},
     npu: { inBuild: true, available: true, soc: "SM8850" } as never,
+  });
+});
+
+describe("local ZIP staging lifetime", () => {
+  it.each(["success", "failure"] as const)(
+    "keeps the written ZIP while native import is pending, then cleans up on %s",
+    async (outcome) => {
+      const stagedFiles = new Set<string>();
+      let finish!: () => void;
+      let fail!: (error: Error) => void;
+      const nativeCompletion = new Promise<ReturnType<typeof imported>>((resolve, reject) => {
+        finish = () => resolve(imported(COMPLETE));
+        fail = reject;
+      });
+      let entered!: () => void;
+      const nativeEntered = new Promise<void>((resolve) => { entered = resolve; });
+      mockCopy.mockImplementation(async ({ from, to }) => {
+        expect(from).toBe(URI);
+        stagedFiles.add(to);
+      });
+      mockDelete.mockImplementation(async (path) => { stagedFiles.delete(path); });
+      mockImport.mockImplementation((config) => {
+        // Import must receive the same staging URI copyAsync actually wrote.
+        expect(stagedFiles.has(config.localPath)).toBe(true);
+        entered();
+        return nativeCompletion as ReturnType<typeof npuImportBundle>;
+      });
+
+      const importing = useModelStore.getState().importNpuBundle(
+        galaxySpec(), URI, { chipsetOverride: true },
+      );
+      await nativeEntered;
+      const staged = mockImport.mock.calls[0][0].localPath;
+      expect(staged).toBe("file:///cache/npu-import/bundle-row1.zip");
+      expect(stagedFiles.has(staged)).toBe(true);
+      expect(mockDelete).not.toHaveBeenCalled();
+
+      if (outcome === "success") finish();
+      else fail(new Error("LOCALFS import failed"));
+      await importing;
+
+      expect(mockDelete).toHaveBeenCalledTimes(1);
+      expect(mockDelete).toHaveBeenCalledWith(staged, { idempotent: true });
+      expect(stagedFiles.has(staged)).toBe(false);
+      expect(mockPull).not.toHaveBeenCalled();
+      expect(useModelStore.getState().error).toEqual(
+        outcome === "success" ? null : expect.stringContaining("LOCALFS import failed"),
+      );
+    },
+  );
+
+  it("waits for content URI materialization before starting native import", async () => {
+    let finishCopy!: () => void;
+    let copying!: () => void;
+    const copyStarted = new Promise<void>((resolve) => { copying = resolve; });
+    mockCopy.mockImplementation(() => {
+      copying();
+      return new Promise<void>((resolve) => { finishCopy = resolve; });
+    });
+    mockImport.mockResolvedValue(imported(COMPLETE) as never);
+
+    const importing = useModelStore.getState().importNpuBundle(galaxySpec(), URI);
+    await copyStarted;
+    expect(mockImport).not.toHaveBeenCalled();
+    expect(mockDelete).not.toHaveBeenCalled();
+
+    finishCopy();
+    await importing;
+    expect(mockImport).toHaveBeenCalledTimes(1);
+    expect(mockImport.mock.calls[0][0].localPath).toBe(mockCopy.mock.calls[0][0].to);
   });
 });
 
