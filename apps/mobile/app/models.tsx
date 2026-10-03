@@ -190,25 +190,25 @@ export default function ModelsScreen() {
   // An AI Hub bundle the user exported themselves. A .zip because that is one
   // of the three layouts the runtime accepts and the only one a file picker can
   // return — Android's picker hands back a single document, not a directory.
-  const pickNpuBundle = useCallback(
-    async (m: NpuCatalogModel) => {
-      const result = await DocumentPicker.getDocumentAsync({
-        type: ["application/zip", "application/octet-stream", "*/*"],
-        copyToCacheDirectory: false,
-      });
-      if (result.canceled) return;
-      const asset = result.assets?.[0];
-      if (!asset) return;
-      await importNpuBundle(m, asset.uri);
-    },
-    [importNpuBundle],
-  );
-
-  // The same import, for a bundle Vesta has no card for — an export for a
-  // target Qualcomm has since delisted, or a model the catalog never listed.
-  // Identity comes from the archive's own published name, never from the
-  // curated entry; everything after that is the curated path, unchanged.
-  const pickAnyNpuBundle = useCallback(async () => {
+  //
+  // ## One local-import entry point, and it never carries a catalog entry
+  //
+  // There used to be two. The curated card's *Import bundle* handed its OWN
+  // `NpuCatalogModel` to `importNpuBundle`, so a local ZIP was installed under
+  // the entry's routing identifier — `pullModelName:
+  // "ai-hub-models/Qwen3-4B-Instruct-2507"` with `hub: "AUTO"`, which is
+  // precisely the combination Qualcomm documents as routing the prefix to AI
+  // HUB (see npu-catalog). The archive on disk was then beside the point: the
+  // request named a hub model, GenieX resolved it as one, and the failure was
+  // a manifest-inference failure before any transfer — `rc=-100000`, reported
+  // through the shared pull vocabulary as "geniex_model_pull failed", with the
+  // local .zip never unpacked. It also silently dropped the chipset override
+  // and substituted the ENTRY's target for the archive's own.
+  //
+  // So identity now always comes from the archive's own published file name,
+  // whichever button was tapped. `importedBundleSpec` yields an `imported/…`
+  // name with no hub org in it and the target the archive itself declares.
+  const importLocalBundle = useCallback(async () => {
     setBundleNotice(null);
     const result = await DocumentPicker.getDocumentAsync({
       type: ["application/zip", "application/octet-stream", "*/*"],
@@ -223,6 +223,9 @@ export default function ModelsScreen() {
     );
     if (!derived.ok) {
       setBundleNotice(derived.message);
+      // Said twice on purpose: the inline notice lives in the import section,
+      // and this is reachable from the curated card further up the screen.
+      Alert.alert("Can't import that bundle", derived.message);
       return;
     }
     await importNpuBundle(derived.spec, asset.uri, {
@@ -313,7 +316,7 @@ export default function ModelsScreen() {
         availability={qwenAvailability}
         errors={npuInstallErrors}
         onCheckHub={refreshHub}
-        onImport={pickNpuBundle}
+        onImport={importLocalBundle}
         catalog={npuCatalog}
         installedFor={installedNpu}
         progress={progress}
@@ -461,7 +464,7 @@ export default function ModelsScreen() {
             {bundleNotice && <Text style={styles.rowError}>{bundleNotice}</Text>}
             <TouchableOpacity
               style={[styles.btn, styles.btnOutline, { marginTop: spacing.md, alignSelf: "flex-start" }]}
-              onPress={pickAnyNpuBundle}
+              onPress={importLocalBundle}
               disabled={!npu.available}
               activeOpacity={0.7}
             >
@@ -913,7 +916,9 @@ function NpuSection({
   installedFor: (modelName: string) => InstalledModel | undefined;
   progress: Record<string, DownloadProgress>;
   onCheckHub: () => void;
-  onImport: (m: NpuCatalogModel) => void;
+  // Takes NO model. A local ZIP's identity comes from the archive, never from
+  // the card it was launched from — see importLocalBundle.
+  onImport: () => void;
   onInstall: (m: NpuCatalogModel) => void;
   onActivate: (id: string) => void;
   onUnload: () => void;
@@ -1077,7 +1082,7 @@ function NpuSection({
                 {!row && (
                   <TouchableOpacity
                     style={[styles.btn, styles.btnOutline]}
-                    onPress={() => onImport(m)}
+                    onPress={onImport}
                     activeOpacity={0.7}
                   >
                     <Text style={styles.btnOutlineText}>Import bundle</Text>
