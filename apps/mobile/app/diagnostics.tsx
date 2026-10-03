@@ -221,11 +221,11 @@ function gatherHub(active: InstalledModel | null): HubDiag {
   };
 }
 
-function Row({ label, value }: { label: string; value: string }) {
+function Row({ label, value, wrap = false }: { label: string; value: string; wrap?: boolean }) {
   return (
-    <View style={styles.row}>
+    <View style={[styles.row, wrap && styles.wrappedRow]}>
       <Text style={styles.label}>{label}</Text>
-      <Text style={styles.value} numberOfLines={1}>
+      <Text style={[styles.value, wrap && styles.wrappedValue]} numberOfLines={wrap ? undefined : 1} selectable={wrap}>
         {value}
       </Text>
     </View>
@@ -798,7 +798,7 @@ export default function DiagnosticsScreen() {
             <>
               <Row label="Backend" value={diag.run.backendLabel} />
               <Row label="Compute" value={diag.run.computeLabel} />
-              <Row label="Model" value={diag.run.modelName || "—"} />
+              <Row label="Model" value={diag.run.modelName || "—"} wrap />
               <Row label="Artifact" value={diag.run.artifactLabel} />
               {/* Which turn this card is describing. With one slot shared by
                   every backend, the question a reader has after switching
@@ -885,7 +885,7 @@ export default function DiagnosticsScreen() {
             <View style={styles.card}>
               <Row label="Backend" value={diag.extractionRun.backendLabel} />
               <Row label="Compute" value={diag.extractionRun.computeLabel} />
-              <Row label="Model" value={diag.extractionRun.modelName || "—"} />
+              <Row label="Model" value={diag.extractionRun.modelName || "—"} wrap />
               <Row
                 label="Recorded"
                 value={describeAgo(diag.extractionRun.at, capturedAt)}
@@ -1355,7 +1355,7 @@ export default function DiagnosticsScreen() {
               : "no"
           }
         />
-        <Row label="Name" value={diag?.modelName ?? "—"} />
+        <Row label="Name" value={diag?.modelName ?? "—"} wrap />
         <Row label="File" value={fileName} />
         <Row label="Context" value={diag ? `${diag.contextSize} tokens` : "—"} />
         <Row label="KV cache" value={diag?.kvType ?? "—"} />
@@ -1516,6 +1516,8 @@ const styles = StyleSheet.create({
   },
   label: { ...typography.body, color: colors.textSecondary },
   value: { ...typography.body, color: colors.textPrimary, flexShrink: 1, textAlign: "right" },
+  wrappedRow: { flexDirection: "column", alignItems: "stretch" },
+  wrappedValue: { textAlign: "left", minWidth: 0 },
   hint: {
     ...typography.caption,
     color: colors.textMuted,

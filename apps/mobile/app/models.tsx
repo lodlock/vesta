@@ -11,6 +11,7 @@ import {
   Alert,
 } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
+import { ModelName } from "../components/ModelName";
 import { useModelStore, type NpuStatus } from "../lib/store/model-store";
 import { CATALOG } from "../lib/models/catalog";
 import { listGgufFiles, type HfFile } from "../lib/models/hf-client";
@@ -721,7 +722,7 @@ function CatalogRow({
   return (
     <View style={[styles.card, installed?.isActive && styles.cardActive]}>
       <View style={styles.rowHeader}>
-        <Text style={styles.rowTitle}>{model.displayName}</Text>
+        <ModelName style={styles.rowTitle} name={model.displayName} />
         <Text style={styles.rowMeta}>
           {model.quant} · {formatBytes(model.sizeBytesApprox)}
         </Text>
@@ -836,7 +837,7 @@ function InstalledRow({
   return (
     <View style={[styles.card, model.isActive && styles.cardActive]}>
       <View style={styles.rowHeader}>
-        <Text style={styles.rowTitle} numberOfLines={1}>{model.displayName}</Text>
+        <ModelName style={styles.rowTitle} name={model.displayName} />
         <Text style={styles.rowMeta}>{formatBytes(model.sizeBytes)}</Text>
       </View>
       {/* Mid-download the repo is all that can honestly be said: the bytes are
@@ -977,7 +978,7 @@ function NpuSection({
           return (
             <View key={m.id} style={[styles.card, row?.isActive && styles.cardActive]}>
               <View style={styles.rowHeader}>
-                <Text style={styles.rowTitle}>{m.displayName}</Text>
+                <ModelName style={styles.rowTitle} name={m.displayName} />
                 <Text style={styles.rowMeta}>
                   {formatBytes(row && row.sizeBytes > 0 ? row.sizeBytes : m.sizeBytesApprox)}
                   {row && row.sizeBytes > 0 ? "" : " approx."}
@@ -1292,7 +1293,7 @@ function HubCatalogSection({
             style={[styles.card, row?.isActive && styles.cardActive]}
           >
             <View style={styles.rowHeader}>
-              <Text style={styles.rowTitle}>{hubModelLabel(m.entry.name)}</Text>
+              <ModelName style={styles.rowTitle} name={hubModelLabel(m.entry.name)} />
               <Text style={styles.rowMeta}>
                 {row && row.sizeBytes > 0 ? formatBytes(row.sizeBytes) : ""}
               </Text>
@@ -1510,7 +1511,7 @@ const styles = StyleSheet.create({
   },
   cardActive: { borderColor: colors.success, borderWidth: 1 },
   rowHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  rowTitle: { color: colors.textPrimary, fontSize: 16, fontWeight: "600", flex: 1, marginRight: 8 },
+  rowTitle: { color: colors.textPrimary, fontSize: 16, fontWeight: "600", flex: 1, minWidth: 0, marginRight: 8 },
   rowMeta: { color: colors.textMuted, fontSize: 12 },
   rowDesc: { color: colors.textSecondary, ...typography.bodySmall, lineHeight: 19, marginTop: 6 },
   rowHint: { color: colors.textMuted, fontSize: 12, marginTop: 6 },

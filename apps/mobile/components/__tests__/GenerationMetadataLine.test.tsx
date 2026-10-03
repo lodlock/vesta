@@ -498,6 +498,21 @@ describe("the compact summary is two lines that fit the bubble", () => {
 
 // The expanded view is where the verbose strings belong, and it keeps them.
 describe("expanding still shows the full backend and compute detail", () => {
+  it("gives a long historical model name the full width with unlimited wrapping and selection", () => {
+    const name = "Qwen3-4B-Instruct-2507 For Galaxy — SM8850-AD (NPU, chipset override)";
+    const tree = renderLine("compact", { ...npuRun, modelName: name });
+    tapToggle(tree);
+    const label = tree.root.findAllByType(Text).find((node) => node.props.children === "Model")!;
+    const row = label.parent!;
+    const value = row.findAllByType(Text).find((node) => node.props.children === name)!;
+    expect(value.props.numberOfLines).toBeUndefined();
+    expect(value.props.adjustsFontSizeToFit).toBeUndefined();
+    expect(value.props.selectable).toBe(true);
+    expect(StyleSheet.flatten(row.props.style).flexDirection).toBe("column");
+    expect(StyleSheet.flatten(row.props.style).alignItems).toBe("stretch");
+    expect(StyleSheet.flatten(value.props.style).textAlign).toBe("left");
+  });
+
   it.each(PHONE_CASES.map((c) => [c.name, c] as const))(
     "%s shows its full labels once expanded",
     (_name, testCase) => {

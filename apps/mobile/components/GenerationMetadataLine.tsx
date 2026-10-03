@@ -113,9 +113,9 @@ export function GenerationMetadataLine({ metadata, visibility }: Props) {
       {expanded && (
         <View style={styles.details}>
           {rows.map((row) => (
-            <View key={row.label} style={styles.row}>
+            <View key={row.label} style={[styles.row, row.label === "Model" && styles.modelRow]}>
               <Text style={styles.rowLabel}>{row.label}</Text>
-              <Text style={styles.rowValue} selectable>
+              <Text style={[styles.rowValue, row.label === "Model" && styles.modelValue]} selectable>
                 {row.value}
               </Text>
             </View>
@@ -182,5 +182,14 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     flexShrink: 1,
     textAlign: "right",
+  },
+  modelRow: {
+    flexDirection: "column",
+    alignItems: "stretch",
+    gap: 2,
+  },
+  modelValue: {
+    textAlign: "left",
+    minWidth: 0,
   },
 });

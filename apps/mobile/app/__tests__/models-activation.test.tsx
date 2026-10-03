@@ -22,6 +22,7 @@ import renderer, {
 } from "react-test-renderer";
 import { Alert, Text, TouchableOpacity } from "react-native";
 import ModelsScreen from "../models";
+import { ModelName } from "../../components/ModelName";
 import { useModelStore } from "../../lib/store/model-store";
 import { listInstalled } from "../../lib/models/model-registry";
 import { loadModel } from "../../lib/llm/llm-engine";
@@ -259,6 +260,17 @@ beforeEach(() => {
 });
 
 describe("the Models screen while a model is loading", () => {
+  it("exposes an installed local bundle's full name without activating it", async () => {
+    const name = "Qwen3-4B-Instruct-2507 For Galaxy — SM8850-AD (NPU, chipset override)";
+    mockList.mockResolvedValue([model("long-name", name)]);
+    const tree = await renderScreen();
+    const title = tree.root.findAllByType(ModelName).find((node) => node.props.name === name);
+    expect(title).toBeDefined();
+    await act(async () => title!.findByType(Text).props.onPress());
+    expect(Alert.alert).toHaveBeenCalledWith("Model name", name, expect.any(Array));
+    expect(mockLoad).not.toHaveBeenCalled();
+  });
+
   it("shows Loading model… on the row that was tapped, and only that row", async () => {
     const load = pendingLoad();
     const tree = await renderScreen();
