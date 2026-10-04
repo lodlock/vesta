@@ -27,13 +27,10 @@ import {
   type HubState,
   type HubAvailability,
   type CompatibleHubModel,
+  type HubBreakdown,
 } from "../lib/models/npu-hub";
-import type { RuntimeChipset } from "../lib/models/chipset-identity";
 import { isNpuModel } from "../lib/models/npu-compat";
-import {
-  importedBundleSpec,
-  isImportedBundleName,
-} from "../lib/models/npu-bundle-identity";
+import { importedBundleSpec } from "../lib/models/npu-bundle-identity";
 import type {
   CatalogModel,
   DownloadProgress,
@@ -234,13 +231,27 @@ export default function ModelsScreen() {
     });
   }, [bundleChipset, bundleTryAnyway, importNpuBundle]);
 
-  // Imported bundles have no catalog card to appear on, and the Installed
-  // section above excludes every NPU row. Without this they would be
-  // installed, active and unreachable — no Verify, no Delete.
-  const importedBundles = useMemo(
-    () => installed.filter((m) => isImportedBundleName(m.runtimeModelName)),
-    [installed],
+  // Share the exact Hub card list with installed-row deduplication. This is
+  // still the existing fresh-install compatibility filter, not an admission
+  // rule for managing models already in Vesta's registry.
+  const hubBreakdown = useMemo(
+    () => npuHub.snapshot
+      ? breakDownHubModels(npuHub.snapshot.models, npu.soc, npu.chipsets)
+      : null,
+    [npuHub.snapshot, npu.soc, npu.chipsets],
   );
+  const installedNpuRows = useMemo(() => {
+    const representedIds = new Set<string>();
+    const represented = (row: InstalledModel | undefined) => {
+      if (row) representedIds.add(row.id);
+    };
+    CATALOG.forEach((m) => represented(installedByRepo(m.hfRepo)));
+    if (npu.inBuild && npu.available) {
+      npuCatalog.forEach((m) => represented(installedNpu(pullIdentifier(m))));
+      hubBreakdown?.compatible.forEach((m) => represented(installedNpu(m.entry.name)));
+    }
+    return installed.filter((m) => isNpuModel(m) && !representedIds.has(m.id));
+  }, [installed, installedByRepo, installedNpu, npu.inBuild, npu.available, npuCatalog, hubBreakdown]);
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -336,7 +347,7 @@ export default function ModelsScreen() {
         <HubCatalogSection
           hub={npuHub}
           soc={npu.soc}
-          chipsets={npu.chipsets}
+          breakdown={hubBreakdown}
           installed={installedNpu}
           progress={progress}
           errors={npuInstallErrors}
@@ -347,6 +358,24 @@ export default function ModelsScreen() {
           onCancel={cancel}
           onRemove={confirmRemove}
         />
+      )}
+
+      {installedNpuRows.length > 0 && (
+        <>
+          <Text style={styles.sectionTitle}>Installed NPU models</Text>
+          {installedNpuRows.map((m) => (
+            <InstalledRow
+              key={m.id}
+              model={m}
+              progress={progress[m.id]}
+              onActivate={activate}
+              onUnload={handleUnload}
+              onCancel={cancel}
+              onRemove={confirmRemove}
+              onVerify={verify}
+            />
+          ))}
+        </>
       )}
 
       {/* Installed (non-catalog, e.g. imported or ad-hoc HF) */}
@@ -472,18 +501,6 @@ export default function ModelsScreen() {
               <Text style={styles.btnOutlineText}>Choose NPU bundle</Text>
             </TouchableOpacity>
           </View>
-          {importedBundles.map((m) => (
-            <InstalledRow
-              key={m.id}
-              model={m}
-              progress={progress[m.id]}
-              onActivate={activate}
-              onUnload={handleUnload}
-              onCancel={cancel}
-              onRemove={confirmRemove}
-              onVerify={verify}
-            />
-          ))}
         </>
       )}
     </ScrollView>
@@ -840,6 +857,17 @@ function InstalledRow({
         <ModelName style={styles.rowTitle} name={model.displayName} />
         <Text style={styles.rowMeta}>{formatBytes(model.sizeBytes)}</Text>
       </View>
+      {isNpuModel(model) && (
+        <>
+          <Text style={styles.rowHint}>Backend: Qualcomm Hexagon NPU · {model.artifact}</Text>
+          <Text style={styles.rowHint}>Target: {model.targetSoc ?? "not recorded"}</Text>
+          <Text style={styles.rowHint}>Quantization: {model.quant ?? "not recorded"}</Text>
+          <Text style={styles.rowHint}>Manager key: {model.runtimeModelName ?? "not recorded"}</Text>
+          <Text style={styles.rowHint}>
+            Chipset override: {model.chipsetOverride ? "recorded for local import" : "none"}
+          </Text>
+        </>
+      )}
       {/* Mid-download the repo is all that can honestly be said: the bytes are
           still arriving, so no claim about them is meaningful yet. Once they
           have landed, Provenance says where they came from and what is known. */}
@@ -1140,7 +1168,7 @@ function NpuSection({
 function HubCatalogSection({
   hub,
   soc,
-  chipsets,
+  breakdown,
   installed,
   progress,
   errors,
@@ -1153,7 +1181,7 @@ function HubCatalogSection({
 }: {
   hub: HubState;
   soc: string | null;
-  chipsets: RuntimeChipset[] | undefined;
+  breakdown: HubBreakdown | null;
   installed: (modelName: string) => InstalledModel | undefined;
   progress: Record<string, DownloadProgress>;
   errors: Record<string, string>;
@@ -1167,10 +1195,6 @@ function HubCatalogSection({
   const activating = useModelStore((s) => s.activating);
   const unloading = useModelStore((s) => s.unloading);
   const snapshot = hub.snapshot;
-  const breakdown = useMemo(
-    () => (snapshot ? breakDownHubModels(snapshot.models, soc, chipsets) : null),
-    [snapshot, soc, chipsets],
-  );
   // Which of those the hub will actually hand over. Null until the cached
   // manifest has been read, and null means "unknown" — which is its own state
   // with its own control, never a download offer and never a refusal on no
