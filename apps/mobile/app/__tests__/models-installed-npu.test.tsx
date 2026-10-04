@@ -105,6 +105,7 @@ it("renders the installed Qualcomm models when the cached Hub has zero compatibl
   expect(textLines()).toContain("Installed NPU models");
   rows.forEach((m) => {
     expect(installedRow(m)).toHaveLength(1);
+    expect(button(installedRow(m)[0], "Use this model")).toBeDefined();
     expect(button(installedRow(m)[0], "Verify")).toBeDefined();
     expect(button(installedRow(m)[0], "Delete")).toBeDefined();
   });
@@ -153,6 +154,103 @@ it("does not duplicate an installed row represented by a visible compatible Hub 
   const section = tree.root.find((n) => typeof n.type === "function" && n.type.name === "HubCatalogSection");
   expect(section.findAllByType(ModelName).filter((n) => n.props.name === hubModelLabel(QWEN.runtimeModelName!))).toHaveLength(1);
   expect(textLines()).not.toContain("Installed NPU models");
+  expect(button(section, "Use this model")).toBeDefined();
+  expect(button(section, "Verify")).toBeDefined();
+  expect(button(section, "Delete")).toBeDefined();
+});
+
+it.each(["catalog", "pull"])("keeps a delisted curated installation manageable by its %s key", async (key) => {
+  const curated = NPU_CATALOG[0];
+  const row = model("Generic Qwen", {
+    runtimeModelName: key === "catalog" ? curated.modelName : pullIdentifier(curated),
+  });
+  mockState.npuCatalog = [curated];
+  hub([]);
+  const before = JSON.stringify([row, IMPORTED]);
+  await renderScreen([row, IMPORTED]);
+  const section = tree.root.find((n) => typeof n.type === "function" && n.type.name === "NpuSection");
+  expect(installedRow(row)).toHaveLength(0);
+  expect(installedRow(IMPORTED)).toHaveLength(1);
+  expect(button(section, "Use this model")).toBeDefined();
+  expect(button(section, "Verify")).toBeDefined();
+  expect(button(section, "Delete")).toBeDefined();
+  expect(button(section, "Install")).toBeUndefined();
+  expect(JSON.stringify(mockState.installed)).toBe(before);
+  await act(async () => button(section, "Use this model").props.onPress());
+  expect(mockState.activate).toHaveBeenCalledWith(row.id);
+  await act(async () => button(section, "Verify").props.onPress());
+  expect(mockState.verifyNpuBundle).toHaveBeenCalledWith(row.id);
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  await act(async () => button(section, "Delete").props.onPress());
+  await act(async () => alert.mock.calls[0][2]!.find((a) => a.style === "destructive")!.onPress!());
+  expect(mockState.remove).toHaveBeenCalledWith(row.id);
+  expect(mockState.installNpuModel).not.toHaveBeenCalled();
+});
+
+it("offers no activation for a non-installed unavailable curated card", async () => {
+  mockState.npuCatalog = [NPU_CATALOG[0]];
+  hub([]);
+  await renderScreen([]);
+  const section = tree.root.find((n) => typeof n.type === "function" && n.type.name === "NpuSection");
+  expect(textLines(section).some((t) => t.startsWith("Not currently available from Qualcomm Hub"))).toBe(true);
+  ["Use this model", "Verify", "Delete", "Install"].forEach((label) => {
+    expect(button(section, label)).toBeUndefined();
+  });
+});
+
+it("provides management only once when both curated and Hub cards describe the installation", async () => {
+  const curated = NPU_CATALOG[0];
+  const row = model("Generic Qwen", { runtimeModelName: curated.modelName });
+  mockState.npuCatalog = [curated];
+  hub([{ name: curated.modelName, modelType: "LLM", chipsets: ["SM8850"] }]);
+  await renderScreen([row]);
+  expect(installedRow(row)).toHaveLength(0);
+  ["Use this model", "Verify", "Delete"].forEach((label) => {
+    expect(tree.root.findAllByType(TouchableOpacity).filter((b) => textLines(b).includes(label))).toHaveLength(1);
+  });
+  const section = tree.root.find((n) => typeof n.type === "function" && n.type.name === "HubCatalogSection");
+  expect(textLines(section)).toContain("Manage this installed model in the Qualcomm NPU card above.");
+  expect(button(section, "Install")).toBeUndefined();
+});
+
+it("keeps catalog-key and pull-key installations as separate rows when both exist", async () => {
+  const curated = NPU_CATALOG[0];
+  const generic = model("Generic Qwen", { runtimeModelName: curated.modelName });
+  const pulled = model("Pulled Qwen", { runtimeModelName: pullIdentifier(curated) });
+  mockState.npuCatalog = [curated];
+  hub([]);
+  await renderScreen([generic, pulled]);
+  expect(installedRow(generic)).toHaveLength(1);
+  expect(installedRow(pulled)).toHaveLength(0);
+  const section = tree.root.find((n) => typeof n.type === "function" && n.type.name === "NpuSection");
+  await act(async () => button(section, "Use this model").props.onPress());
+  expect(mockState.activate).toHaveBeenLastCalledWith(pulled.id);
+  await act(async () => button(installedRow(generic)[0], "Use this model").props.onPress());
+  expect(mockState.activate).toHaveBeenLastCalledWith(generic.id);
+});
+
+it("does not attach a different target or artifact to the curated card", async () => {
+  const curated = NPU_CATALOG[0];
+  mockState.npuCatalog = [curated];
+  const rows = [
+    model("Galaxy same key", { runtimeModelName: pullIdentifier(curated), targetSoc: "SM8850-AD" }),
+    model("Different artifact", { runtimeModelName: curated.modelName, artifact: "geniex_bundle" }),
+  ];
+  hub([]);
+  await renderScreen(rows);
+  rows.forEach((row) => {
+    expect(installedRow(row)).toHaveLength(1);
+    ["Use this model", "Verify", "Delete"].forEach((label) => expect(button(installedRow(row)[0], label)).toBeDefined());
+  });
+});
+
+it("keeps the installed row when its curated card is hidden for this device", async () => {
+  const row = model("Generic Qwen", { runtimeModelName: NPU_CATALOG[0].modelName });
+  mockState.npuCatalog = [];
+  hub([{ name: row.runtimeModelName!, modelType: "LLM", chipsets: ["SM8850-AD"] }]);
+  await renderScreen([row]);
+  expect(installedRow(row)).toHaveLength(1);
+  ["Use this model", "Verify", "Delete"].forEach((label) => expect(button(installedRow(row)[0], label)).toBeDefined());
 });
 
 it("dedupes a visible curated card by its pull identifier, preserving a separate import", async () => {

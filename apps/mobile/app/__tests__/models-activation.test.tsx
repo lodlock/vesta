@@ -27,6 +27,7 @@ import { useModelStore } from "../../lib/store/model-store";
 import { listInstalled } from "../../lib/models/model-registry";
 import { loadModel } from "../../lib/llm/llm-engine";
 import type { InstalledModel } from "../../lib/models/types";
+import { NPU_CATALOG } from "../../lib/models/npu-catalog";
 
 // The store now reads one user setting straight from the config table (whether
 // to retry an interrupted download). Mocked like every other edge this suite
@@ -250,6 +251,14 @@ beforeEach(() => {
   engine.isLoaded.mockReturnValue(false);
   engine.getModelInfo.mockReturnValue({ loaded: false });
   engine.unloadModel.mockResolvedValue(undefined);
+  jest.requireMock("../../lib/native/npu").npuBundleInfo.mockResolvedValue(null);
+  jest.requireMock("../../lib/models/npu-ready").prepareNpuBackend.mockResolvedValue({
+    inBuild: false, available: false, reason: null, runtimeVersion: null,
+    soc: null, canonicalSoc: null, chipsets: undefined,
+  });
+  jest.requireMock("../../lib/models/device-caps").getDeviceCaps.mockResolvedValue({
+    freeBytes: 500e9, totalRamMb: 16384, deviceName: "Test", soc: null,
+  });
   // The destructive button, pressed. Delete goes through a confirmation the
   // renderer cannot tap.
   jest
@@ -257,6 +266,48 @@ beforeEach(() => {
     .mockImplementation((_title, _message, alertButtons) => {
       alertButtons?.find((b) => b.style === "destructive")?.onPress?.();
     });
+});
+
+it("activates a delisted generic QAIRT bundle from its curated card through the existing lifecycle", async () => {
+  const curated = NPU_CATALOG[0];
+  const row: InstalledModel = {
+    ...model("generic-qwen", curated.displayName),
+    backend: "qualcomm_npu", artifact: "qairt_context", quant: "w4a16",
+    filePath: "file:///docs/geniex/generic-qwen", targetSoc: "SM8850",
+    runtimeModelName: curated.modelName, runtimeVersion: "2.45",
+    bundleFiles: [{ path: "weights.bin", sizeBytes: 100, sha256: null }],
+  };
+  mockList.mockResolvedValue([row]);
+  mockGetById.mockResolvedValue(row);
+  jest.requireMock("../../lib/models/npu-ready").prepareNpuBackend.mockResolvedValue({
+    inBuild: true, available: true, reason: null, runtimeVersion: "2.45",
+    soc: "SM8850", canonicalSoc: "SM8850", chipsets: [],
+  });
+  jest.requireMock("../../lib/models/device-caps").getDeviceCaps.mockResolvedValue({
+    freeBytes: 500e9, totalRamMb: 16384, deviceName: "Test", soc: "SM8850",
+  });
+  const info = jest.requireMock("../../lib/native/npu").npuBundleInfo;
+  info.mockResolvedValue({ modelName: row.runtimeModelName, root: row.filePath });
+  useModelStore.setState({
+    npuHub: { snapshot: { models: [], checkedAt: 1, cached: true }, checking: false, error: null },
+  });
+  const tree = await renderScreen();
+  const section = tree.root.find((n) => typeof n.type === "function" && n.type.name === "NpuSection");
+  const use = section.findAllByType(TouchableOpacity).find((b) => textsIn(b).includes("Use this model"))!;
+  const load = pendingLoad();
+  await act(async () => { use.props.onPress(); });
+  expect(useModelStore.getState().activating).toBe(row.id);
+  expect(screenTexts(tree)).toContain("Loading model…");
+  expect(info).toHaveBeenCalledWith(curated.modelName);
+  expect(mockLoad).toHaveBeenCalledWith(row.filePath, expect.objectContaining({
+    backendModel: expect.objectContaining({
+      id: row.id, runtimeModelName: curated.modelName, targetSoc: "SM8850", artifact: "qairt_context",
+    }),
+  }));
+  await act(async () => { load.finish(); });
+  expect(jest.requireMock("../../lib/models/model-registry").setActiveModel).toHaveBeenCalledWith(row.id);
+  expect(useModelStore.getState().activating).toBeNull();
+  expect(useModelStore.getState().activationErrors[row.id]).toBeUndefined();
 });
 
 describe("the Models screen while a model is loading", () => {

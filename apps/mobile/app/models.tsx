@@ -130,6 +130,21 @@ export default function ModelsScreen() {
     [installed],
   );
 
+  // A curated entry can describe a generic bundle installed under the Hub's
+  // catalog key before its pull key changed. Match only recorded keys plus
+  // the exact target/artifact; never adopt a Galaxy import or rewrite identity.
+  // The SAME lookup supplies the card's management actions and deduplication.
+  const installedCuratedNpu = useCallback(
+    (entry: NpuCatalogModel): InstalledModel | undefined => {
+      const matches = (row: InstalledModel, key: string) =>
+        isNpuModel(row) && row.runtimeModelName === key &&
+        row.targetSoc === entry.targetSoc && row.artifact === entry.artifact;
+      return installed.find((row) => matches(row, pullIdentifier(entry))) ??
+        installed.find((row) => matches(row, entry.modelName));
+    },
+    [installed],
+  );
+
   // unload() and remove() REJECT on their refusal paths (a runtime left in an
   // unknown state, a backend still holding the file). Both write the reason to
   // `error` before throwing, so the banner already says it — the rejection
@@ -241,6 +256,16 @@ export default function ModelsScreen() {
       : null,
     [npuHub.snapshot, npu.soc, npu.chipsets],
   );
+  const curatedManagedIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (npu.inBuild && npu.available) {
+      npuCatalog.forEach((entry) => {
+        const row = installedCuratedNpu(entry);
+        if (row) ids.add(row.id);
+      });
+    }
+    return ids;
+  }, [npu.inBuild, npu.available, npuCatalog, installedCuratedNpu]);
   const installedNpuRows = useMemo(() => {
     const representedIds = new Set<string>();
     const represented = (row: InstalledModel | undefined) => {
@@ -248,11 +273,13 @@ export default function ModelsScreen() {
     };
     CATALOG.forEach((m) => represented(installedByRepo(m.hfRepo)));
     if (npu.inBuild && npu.available) {
-      npuCatalog.forEach((m) => represented(installedNpu(pullIdentifier(m))));
+      // These visible cards all render InstalledActions for this exact row.
+      // Catalog presence or Hub availability alone never owns an installation.
+      curatedManagedIds.forEach((id) => representedIds.add(id));
       hubBreakdown?.compatible.forEach((m) => represented(installedNpu(m.entry.name)));
     }
     return installed.filter((m) => isNpuModel(m) && !representedIds.has(m.id));
-  }, [installed, installedByRepo, installedNpu, npu.inBuild, npu.available, npuCatalog, hubBreakdown]);
+  }, [installed, installedByRepo, installedNpu, curatedManagedIds, npu.inBuild, npu.available, hubBreakdown]);
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -331,7 +358,7 @@ export default function ModelsScreen() {
         onCheckHub={refreshHub}
         onImport={importLocalBundle}
         catalog={npuCatalog}
-        installedFor={installedNpu}
+        installedFor={installedCuratedNpu}
         progress={progress}
         onInstall={installNpuModel}
         onActivate={activate}
@@ -350,6 +377,7 @@ export default function ModelsScreen() {
           soc={npu.soc}
           breakdown={hubBreakdown}
           installed={installedNpu}
+          managedByCurated={curatedManagedIds}
           progress={progress}
           errors={npuInstallErrors}
           onRefresh={refreshHub}
@@ -358,6 +386,7 @@ export default function ModelsScreen() {
           onUnload={handleUnload}
           onCancel={cancel}
           onRemove={confirmRemove}
+          onVerify={verify}
         />
       )}
 
@@ -831,6 +860,41 @@ function Provenance({ model }: { model: InstalledModel }) {
   );
 }
 
+/** Complete installed management, independent of acquisition availability.
+ * Every NPU card claiming an installed row must render this control set.
+ * Lifecycle gates still hide/block actions during downloads, loads or unloads.
+ */
+function InstalledActions({
+  model, downloading, onActivate, onUnload, onCancel, onRemove, onVerify,
+}: {
+  model: InstalledModel;
+  downloading: boolean;
+  onActivate: (id: string) => void;
+  onUnload: () => void;
+  onCancel: (id: string) => void;
+  onRemove: (m: InstalledModel) => void;
+  onVerify: (m: InstalledModel) => void;
+}) {
+  const loading = useModelStore((s) => s.activating) === model.id;
+  const unloading = useModelStore((s) => s.unloading);
+  return (
+    <View style={styles.btnRow}>
+      {downloading && <CancelControl id={model.id} onCancel={onCancel} />}
+      <ActivateControl model={model} onActivate={onActivate} onUnload={onUnload} />
+      {!downloading && !loading && !unloading && canVerify(model) && (
+        <TouchableOpacity style={[styles.btn, styles.btnOutline]} onPress={() => onVerify(model)} activeOpacity={0.7}>
+          <Text style={styles.btnOutlineText}>Verify</Text>
+        </TouchableOpacity>
+      )}
+      {!downloading && !loading && !unloading && (
+        <TouchableOpacity style={[styles.btn, styles.btnGhost]} onPress={() => onRemove(model)} activeOpacity={0.7}>
+          <Text style={styles.btnGhostText}>Delete</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+}
+
 function InstalledRow({
   model,
   progress,
@@ -850,8 +914,6 @@ function InstalledRow({
 }) {
   const downloading = progress?.status === "downloading";
   const activation = canActivate(model);
-  const loading = useModelStore((s) => s.activating) === model.id;
-  const unloading = useModelStore((s) => s.unloading);
   return (
     <View style={[styles.card, model.isActive && styles.cardActive]}>
       <View style={styles.rowHeader}>
@@ -891,22 +953,9 @@ function InstalledRow({
         />
       )}
 
-      <View style={styles.btnRow}>
-        {downloading && (
-          <CancelControl id={model.id} onCancel={onCancel} />
-        )}
-        <ActivateControl model={model} onActivate={onActivate} onUnload={onUnload} />
-        {!downloading && !loading && !unloading && canVerify(model) && (
-          <TouchableOpacity style={[styles.btn, styles.btnOutline]} onPress={() => onVerify(model)} activeOpacity={0.7}>
-            <Text style={styles.btnOutlineText}>Verify</Text>
-          </TouchableOpacity>
-        )}
-        {!downloading && !loading && !unloading && (
-          <TouchableOpacity style={[styles.btn, styles.btnGhost]} onPress={() => onRemove(model)} activeOpacity={0.7}>
-            <Text style={styles.btnGhostText}>Delete</Text>
-          </TouchableOpacity>
-        )}
-      </View>
+      <InstalledActions model={model} downloading={downloading}
+        onActivate={onActivate} onUnload={onUnload} onCancel={onCancel}
+        onRemove={onRemove} onVerify={onVerify} />
     </View>
   );
 }
@@ -944,7 +993,7 @@ function NpuSection({
   availability: HubAvailability;
   errors: Record<string, string>;
   catalog: NpuCatalogModel[];
-  installedFor: (modelName: string) => InstalledModel | undefined;
+  installedFor: (entry: NpuCatalogModel) => InstalledModel | undefined;
   progress: Record<string, DownloadProgress>;
   onCheckHub: () => void;
   // Takes NO model. A local ZIP's identity comes from the archive, never from
@@ -957,10 +1006,6 @@ function NpuSection({
   onRemove: (m: InstalledModel) => void;
   onVerify: (m: InstalledModel) => void;
 }) {
-  // Read once for the whole section: the rows below are a map(), not
-  // components, so they cannot take the hook themselves.
-  const activating = useModelStore((s) => s.activating);
-  const unloading = useModelStore((s) => s.unloading);
   if (!npu.inBuild) return null;
 
   return (
@@ -994,17 +1039,13 @@ function NpuSection({
       ) : (
         <>
           {/* Vesta's preferred model keeps its card whatever the hub says —
-              it is a recommendation, not an offer, and the hub answer only
-              decides which actions on it can possibly work. */}
+              it is a recommendation, not an offer. The Hub answer only
+              controls acquisition; installed management needs no Hub offer. */}
           {catalog.map((m) => {
-          // By the PULL identifier: the registry row records whatever the
-          // model manager was asked for, which is not always what the
-          // catalogue lists. See npu-catalog.pullIdentifier.
-          const row = installedFor(pullIdentifier(m));
+          const row = installedFor(m);
           const prog = row ? progress[row.id] : undefined;
           const downloading = prog?.status === "downloading" || row?.state === "downloading";
           const activation = row ? canActivate(row) : null;
-          const loading = activating === row?.id;
           return (
             <View key={m.id} style={[styles.card, row?.isActive && styles.cardActive]}>
               <View style={styles.rowHeader}>
@@ -1073,7 +1114,7 @@ function NpuSection({
                 <Text style={styles.rowHint}>Starting download…</Text>
               )}
 
-              <View style={styles.btnRow}>
+              {!row && <View style={styles.btnRow}>
                 {/* Install appears only when the hub has SAID it can work.
                     Leaving a known-doomed button active after a successful
                     check is how a user spends a progress bar to learn what the
@@ -1119,30 +1160,10 @@ function NpuSection({
                     <Text style={styles.btnOutlineText}>Import bundle</Text>
                   </TouchableOpacity>
                 )}
-                {row && downloading && (
-
-                  <CancelControl id={row.id} onCancel={onCancel} />
-                )}
-                {row && <ActivateControl model={row} onActivate={onActivate} onUnload={onUnload} />}
-                {row && !downloading && !loading && !unloading && canVerify(row) && (
-                  <TouchableOpacity
-                    style={[styles.btn, styles.btnOutline]}
-                    onPress={() => onVerify(row)}
-                    activeOpacity={0.7}
-                  >
-                    <Text style={styles.btnOutlineText}>Verify</Text>
-                  </TouchableOpacity>
-                )}
-                {row && !downloading && !loading && !unloading && (
-                  <TouchableOpacity
-                    style={[styles.btn, styles.btnGhost]}
-                    onPress={() => onRemove(row)}
-                    activeOpacity={0.7}
-                  >
-                    <Text style={styles.btnGhostText}>Delete</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
+              </View>}
+              {row && <InstalledActions model={row} downloading={downloading}
+                onActivate={onActivate} onUnload={onUnload} onCancel={onCancel}
+                onRemove={onRemove} onVerify={onVerify} />}
             </View>
           );
           })}
@@ -1172,6 +1193,7 @@ function HubCatalogSection({
   soc,
   breakdown,
   installed,
+  managedByCurated,
   progress,
   errors,
   onRefresh,
@@ -1180,11 +1202,13 @@ function HubCatalogSection({
   onUnload,
   onCancel,
   onRemove,
+  onVerify,
 }: {
   hub: HubState;
   soc: string | null;
   breakdown: HubBreakdown | null;
   installed: (modelName: string) => InstalledModel | undefined;
+  managedByCurated: ReadonlySet<string>;
   progress: Record<string, DownloadProgress>;
   errors: Record<string, string>;
   onRefresh: () => void;
@@ -1193,9 +1217,8 @@ function HubCatalogSection({
   onUnload: () => void;
   onCancel: (id: string) => void;
   onRemove: (m: InstalledModel) => void;
+  onVerify: (m: InstalledModel) => void;
 }) {
-  const activating = useModelStore((s) => s.activating);
-  const unloading = useModelStore((s) => s.unloading);
   const snapshot = hub.snapshot;
   // Which of those the hub will actually hand over. Null until the cached
   // manifest has been read, and null means "unknown" — which is its own state
@@ -1308,7 +1331,6 @@ function HubCatalogSection({
         const downloading =
           prog?.status === "downloading" || row?.state === "downloading";
         const activation = row ? canActivate(row) : null;
-        const loading = activating === row?.id;
         const error = errors[m.entry.name];
         // Derived once, rendered by name. See hubRowAction for why this is not
         // three inline comparisons.
@@ -1385,7 +1407,7 @@ function HubCatalogSection({
               <Text style={styles.rowHint}>{CHECK_AVAILABILITY_EXPLANATION}</Text>
             )}
 
-            <View style={styles.btnRow}>
+            {!row && <View style={styles.btnRow}>
               {/* Every state names itself. There is no `!== something` here on
                   purpose: that test drew Install for "unknown" too. */}
               {!row && action === "install" && (
@@ -1414,22 +1436,13 @@ function HubCatalogSection({
                   <Text style={styles.btnDisabledText}>{NOT_DISTRIBUTED_LABEL}</Text>
                 </View>
               )}
-              {row && downloading && (
-                <CancelControl id={row.id} onCancel={onCancel} />
-              )}
-              {/* Activation is always the user's explicit choice. Nothing here
-                  promotes a hub model over the one they are already using. */}
-              {row && <ActivateControl model={row} onActivate={onActivate} onUnload={onUnload} />}
-              {row && !downloading && !loading && !unloading && (
-                <TouchableOpacity
-                  style={[styles.btn, styles.btnGhost]}
-                  onPress={() => onRemove(row)}
-                  activeOpacity={0.7}
-                >
-                  <Text style={styles.btnGhostText}>Delete</Text>
-                </TouchableOpacity>
-              )}
-            </View>
+            </View>}
+            {row && managedByCurated.has(row.id) && (
+              <Text style={styles.rowHint}>Manage this installed model in the Qualcomm NPU card above.</Text>
+            )}
+            {row && !managedByCurated.has(row.id) && <InstalledActions model={row} downloading={downloading}
+              onActivate={onActivate} onUnload={onUnload} onCancel={onCancel}
+              onRemove={onRemove} onVerify={onVerify} />}
           </View>
         );
       })}
