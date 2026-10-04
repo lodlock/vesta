@@ -250,3 +250,82 @@ does not preserve or manufacture that evidence. Physical/UI acceptance and
 execution-specific tests are still required. None of these execution changes is
 wired by this task.
 
+## Advanced GGUF Runtime Tuning (planned future work)
+
+Vesta plans to support per-model, per-execution-lane advanced settings for
+llama/GGUF backends. This is a future design, not an implemented settings API,
+persistence schema or runtime control surface. The existing advisory fallback
+profile does not yet reference an advanced execution profile.
+
+### Planned controls
+
+Every setting defaults to **Auto**, delegating its value to the selected runtime
+and Vesta's applicable defaults rather than promising a fixed numeric value or
+forcing a feature on. Explicit choices are planned only where supported:
+
+| Setting | Planned override |
+|---|---|
+| Seed | Random or fixed seed; Auto remains the default. |
+| Context size | Context size override. |
+| Eval/prompt batch size | Batch size override. |
+| Micro-batch size | Micro-batch size override. |
+| mmap | Auto/On/Off. |
+| Flash Attention | Auto/On/Off. |
+| KV cache placement | Accelerator/offload placement where supported. |
+| K-cache quantization | Runtime-supported K-cache type. |
+| V-cache quantization | Runtime-supported V-cache type, independent of K-cache. |
+| RoPE/context scaling | Runtime-supported scaling controls. |
+| Unified KV cache | Enable/disable where applicable, with Auto as default. |
+| Estimated memory impact | Future estimated RAM and accelerator-memory impact of the selected profile; show unknown when evidence is unavailable. |
+
+Memory impact is a future informational estimate, not a claimed measurement or
+a guarantee that a model will load. Cache quantization controls concern runtime
+KV state; they do not requantize model weights.
+
+### Execution profile ownership and capability gating
+
+- Overrides belong to **model + backend/compute execution profile**, not a
+  global GGUF preference or the artifact alone. The same installed GGUF may
+  have different HTP, GPU and CPU profiles; distinct backend owners remain
+  distinct even when they use the same compute unit.
+- **QAIRT is separate** from the llama/GGUF tuning surface. It may expose few
+  or none of these controls; do not project llama settings onto QAIRT bundles.
+- Expose editable controls and allowed values only when the actual selected
+  runtime/backend supports them for the model and execution lane. A GGUF file,
+  backend name or compute label alone does not establish support. Runtime
+  version/build and per-model compute evidence must inform capability gating.
+- Preserve unsupported saved values visibly, with their original setting/value
+  and an explanation that they are unavailable and unapplied. Do not silently
+  discard them, coerce them to another value, reinterpret them for another
+  backend or present them as effective settings. Show saved intent separately
+  from effective runtime behavior when they differ.
+- Supported experimental overrides should warn about uncertainty or possible
+  failure rather than unnecessarily block experimentation. Warnings do not
+  grant unsupported controls or bypass existing artifact, compatibility and
+  execution admission checks.
+- Provide explicit **reset-to-Auto** for each setting and for all tuning
+  overrides in the selected execution profile. Reset removes the user's
+  overrides for that scope, including preserved unsupported values, and lets
+  the runtime/default policy resolve settings again.
+- **No artifact mutation:** tuning changes execution configuration only. Do not
+  rewrite, convert, requantize or transfer model artifacts between owners.
+- A future fallback profile should ultimately reference **model + execution
+  profile**, not merely a model. That reference must identify backend/compute
+  lane and tuning intent so fallback execution cannot silently inherit another
+  lane's overrides. This is a future evolution of the advisory version-1
+  selections, not a change to their current storage or execution semantics.
+
+### Implementation sequencing
+
+Implement Advanced GGUF Runtime Tuning **only after all three prerequisites**:
+
+1. The fallback profile UI has been physically validated.
+2. Fallback execution semantics have been defined, including consent, failure
+   classes/stop conditions, cleanup/session handling and attempt provenance.
+3. Per-model compute capability evidence has been made durable, scoped to the
+   exact model, backend/compute unit, runtime and device, rather than relying
+   only on a currently loaded session.
+
+Until then, this remains planned future work. No tuning controls, runtime
+application, profile schema changes or artifact changes are introduced here.
+

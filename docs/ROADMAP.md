@@ -1,6 +1,6 @@
 # Vesta — Feature Roadmap
 
-_Last updated: 2026-09-22_
+_Last updated: 2026-10-03_
 
 ## Chat message interaction
 
@@ -473,6 +473,41 @@ Preserve enough denormalized source text/context that a memory's provenance rema
 understandable even if the originating conversation is later deleted or unavailable.
 
 ## Model/runtime UX refinements
+
+### Advanced GGUF Runtime Tuning — PLANNED
+
+Support per-model, per-execution-lane advanced settings for llama/GGUF
+backends, gated by what the selected runtime/backend actually supports.
+Every setting defaults to **Auto**; overrides belong to a model +
+backend/compute execution profile. The same GGUF may have distinct HTP,
+GPU and CPU settings. QAIRT is separate and may expose few or none of them.
+
+Planned controls:
+
+- Seed: Auto, random or fixed.
+- Context size override, eval/prompt batch size and micro-batch size.
+- mmap and Flash Attention: Auto/On/Off.
+- KV cache accelerator/offload placement where supported.
+- K-cache quantization and V-cache quantization independently.
+- RoPE/context scaling and unified KV cache where applicable.
+- Future estimated RAM/accelerator-memory impact.
+
+Expose only supported controls, while keeping unsupported saved values visibly
+preserved and unapplied; never silently reinterpret them. Experimental supported
+overrides should warn rather than unnecessarily block. Provide reset-to-Auto
+for individual settings and the execution profile. Tuning must not mutate model
+artifacts. Future fallback profiles should ultimately reference a model +
+execution profile, rather than merely a model.
+
+**Implement only after all three prerequisites are complete:**
+
+1. The fallback profile UI is physically validated.
+2. Fallback execution semantics are defined.
+3. Per-model compute capability evidence is made durable.
+
+Architecture details: [Advanced GGUF Runtime Tuning design](model-execution-planner.md#advanced-gguf-runtime-tuning-planned-future-work).
+This entry plans future work; no runtime tuning controls or execution wiring
+are implemented by it.
 
 ### Explicit reload/loading state
 When settings require a runtime reload, show a clear transitional state rather than
