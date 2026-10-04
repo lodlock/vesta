@@ -5,6 +5,8 @@ import { getDeviceCaps } from "../../models/device-caps";
 import { backendDiagnostics } from "../../llm/backends/registry";
 import { useModelStore } from "../../store/model-store";
 import { model, device, installed, runtime } from "./execution-plan-fixtures";
+import { installationIdentity } from "../../models/installation-identity";
+import { buildFallbackChoices } from "../../models/fallback-profile";
 
 jest.mock("../../models/model-registry", () => ({
   listInstalledForDiagnostics: jest.fn(),
@@ -118,6 +120,37 @@ describe("read-only execution snapshot", () => {
     expect((await gatherModelExecutionSnapshot(readers)).input?.geniexCompute?.every((c) => c.status === "unknown")).toBe(true);
   });
 
+  it("confirms exact HiFi execution only with matching successful generation and pinned HTP evidence", async () => {
+    const { rows, state, readers } = setup();
+    const hifi = rows.find((r) => r.id === "geniex")!;
+    hifi.displayName = "Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0";
+    const backend = state.backends[1]; backend.loaded = true;
+    backend.details = { runtimeModelName: hifi.runtimeModelName!, modelPath: hifi.filePath,
+      installationKey: installationIdentity(hifi)!, manifestRuntime: "llama_cpp", requestedComputeUnit: "npu",
+      pendingComputeUnit: "hybrid", deviceEvidenceScoped: true, sawHtpDevice: true, sawNoValidDevices: false,
+      successfulGeneration: true, soc: "SM8850", runtimeVersion: "0.6.1", computeAttested: false };
+    const capability = async () => buildFallbackChoices((await gatherModelExecutionSnapshot(readers)).input)
+      .options.htp.find((o) => o.selection.model.id === hifi.id)?.capability;
+    expect(await capability()).toBe("CONFIRMED");
+    backend.details.successfulGeneration = false;
+    expect(await capability()).toBe("SUPPORTED");
+    backend.details.successfulGeneration = true; hifi.sha256 = "replacement";
+    expect(await capability()).toBe("EXPERIMENTAL");
+    hifi.sha256 = null; backend.details.requestedComputeUnit = "hybrid";
+    expect(await capability()).toBe("EXPERIMENTAL");
+    backend.loaded = false; backend.details.requestedComputeUnit = "npu";
+    expect(await capability()).toBe("EXPERIMENTAL");
+  });
+
+  it("recognizes the production llama.cpp diagnostic ID without requiring a loaded session", async () => {
+    const { state, readers } = setup(); state.backends[0].id = "llama.cpp";
+    const snapshot = await gatherModelExecutionSnapshot(readers);
+    expect(snapshot.input?.llamaCpp?.available).toBe(true);
+    expect(buildFallbackChoices(snapshot.input).options.cpu.find((o) => o.selection.model.id === "cpu")?.capability).toBe("SUPPORTED");
+    state.backends[0].available = false;
+    expect(buildFallbackChoices((await gatherModelExecutionSnapshot(readers)).input).options.cpu.some((o) => o.selection.model.id === "cpu")).toBe(false);
+  });
+
   it.each(["hybrid", "other-model", "other-path", "conflicting-devices"])("rejects insufficient binding: %s", async (kind) => {
     const { state, readers } = setup();
     state.backends[1].loaded = true;
@@ -125,7 +158,9 @@ describe("read-only execution snapshot", () => {
       modelPath: kind === "other-path" ? "/other" : "/models/geniex.gguf", manifestRuntime: "llama_cpp",
       requestedComputeUnit: kind === "hybrid" ? "hybrid" : "npu", deviceEvidenceScoped: true,
       sawHtpDevice: true, sawNoValidDevices: kind === "conflicting-devices" };
-    expect((await gatherModelExecutionSnapshot(readers)).input?.geniexCompute?.every((c) => c.status === "unknown")).toBe(true);
+    const reports = (await gatherModelExecutionSnapshot(readers)).input?.geniexCompute;
+    expect(reports?.filter((c) => c.status !== "unknown")).toEqual(kind === "conflicting-devices"
+      ? [expect.objectContaining({ modelId: "geniex", computeUnit: "npu", status: "unavailable" })] : []);
   });
 
   it("uses actual CPU runtime refusal and retains global activation caveats without changing rank", async () => {

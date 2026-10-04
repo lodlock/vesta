@@ -46,8 +46,6 @@ async function press(tree: ReactTestRenderer, label: string) {
   await act(async () => { await button(tree, label).props.onPress(); });
 }
 async function select(tree: ReactTestRenderer, lane: "qairt" | "htp" | "gpu" | "cpu", id: string) {
-  const laneLabels = { qairt: "QAIRT / NPU", htp: "llama / HTP NPU", gpu: "GPU", cpu: "CPU" };
-  await press(tree, `Select ${laneLabels[lane]}`);
   await act(async () => { tree.root.findByProps({ testID: `fallback-${lane}-${id}` }).props.onPress(); });
 }
 beforeEach(() => {
@@ -74,17 +72,17 @@ it("defaults to recommended, previews the real primary, and never writes or exec
   expect(setConfig).not.toHaveBeenCalled();
 });
 
-it("exposes installed evidence-backed dropdowns, Recommended labels and explicit None", async () => {
+it("shows choices independently of recommendations, with Experimental warnings and explicit None", async () => {
   const tree = await mount(); await press(tree, "Custom");
-  await press(tree, "Select CPU");
   expect(labels(tree)).toContain("Qwen3-1.7B — Recommended");
   expect(tree.root.findAllByProps({ testID: "fallback-cpu-broken" })).toHaveLength(0);
   await select(tree, "htp", "hifi");
   expect(labels(tree)).toContain("Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0 / llama / HTP NPU");
   expect(labels(tree).some((s) => s.includes("Manager key: local/exact-hifi"))).toBe(true);
-  await press(tree, "Select GPU");
-  expect(tree.root.findAllByProps({ testID: "fallback-gpu-hifi" })).toHaveLength(0);
-  expect(labels(tree)).toContain("No installed models with positive evidence for this lane.");
+  expect(tree.root.findByProps({ testID: "fallback-gpu-hifi" }).props.disabled).toBe(false);
+  expect(labels(tree)).toContain("Experimental / YMMV — may fail or perform poorly");
+  expect(labels(tree)).toContain("No recommendation");
+  expect(labels(tree)).not.toContain("No available models");
   await act(async () => { tree.root.findByProps({ testID: "fallback-gpu-none" }).props.onPress(); });
   expect(setConfig).not.toHaveBeenCalled();
 });
@@ -114,14 +112,14 @@ it("discards drafts and leaves saved profiles untouched until explicit Save", as
   expect(setConfig).not.toHaveBeenCalled();
 });
 
-it.each(["removed", "evidence-lost", "provenance-changed"])("preserves unavailable custom choices after %s without silent replacement", async (kind) => {
+it.each(["removed", "incompatible", "provenance-changed"])("preserves unavailable custom choices after %s without silent replacement", async (kind) => {
   const profile = defaultFallbackProfile(); profile.mode = "custom";
   profile.custom.htp = buildFallbackChoices(snapshot().input).options.htp[0].selection;
   mockConfig[FALLBACK_PROFILE_KEY] = JSON.stringify(profile);
   const tree = await mount();
   const next = snapshot();
   if (kind === "removed") next.input!.installed = next.input!.installed.filter((m) => m.id !== "hifi");
-  if (kind === "evidence-lost") next.input!.geniexCompute = [];
+  if (kind === "incompatible") next.input!.geniexCompute = [{ modelId: "hifi", computeUnit: "npu", status: "unavailable", reason: "Known incompatible" }];
   if (kind === "provenance-changed") next.input!.installed.find((m) => m.id === "hifi")!.filePath = "/replacement.gguf";
   jest.mocked(gatherModelExecutionSnapshot).mockResolvedValue(next);
   await press(tree, "Refresh model evidence");
@@ -173,19 +171,17 @@ it.each([true, false])("shows reserved saved consent policy %s without an execut
   expect(setConfig).not.toHaveBeenCalled();
 });
 
-it("keeps full long names/targets, marks dropdown selection and None, and exposes usable touch sizing", async () => {
+it("keeps full long names/targets, marks radio selection and None, and exposes usable touch sizing", async () => {
   const next = snapshot();
   const row = next.input!.installed.find((m) => m.id === "hifi")!;
   row.displayName += "-with-a-very-long-installed-revision-and-quantization-name";
   row.targetSoc = "SM8850-AD"; row.chipsetOverride = true;
   jest.mocked(gatherModelExecutionSnapshot).mockResolvedValue(next);
   const tree = await mount(); await press(tree, "Custom");
-  await press(tree, "Select llama / HTP NPU");
   const none = tree.root.findByProps({ testID: "fallback-htp-none" });
   expect(none.props.accessibilityState.selected).toBe(true);
   expect(StyleSheet.flatten(none.props.style).minHeight).toBeGreaterThanOrEqual(48);
   await act(async () => { tree.root.findByProps({ testID: "fallback-htp-hifi" }).props.onPress(); });
-  await press(tree, "Select llama / HTP NPU");
   const option = tree.root.findByProps({ testID: "fallback-htp-hifi" });
   expect(option.props.accessibilityState.selected).toBe(true);
   expect(tree.root.findByProps({ testID: "fallback-htp-none" }).props.accessibilityState.selected).toBe(false);
@@ -193,7 +189,42 @@ it("keeps full long names/targets, marks dropdown selection and None, and expose
   const fullName = option.findAllByType(Text).find((t) => t.props.children[0] === row.displayName)!;
   expect(fullName.props.numberOfLines).toBeUndefined();
   expect(labels(tree).some((s) => s.includes("Target: SM8850-AD") && s.includes("Recorded chipset override: yes"))).toBe(true);
-  expect(button(tree, "Select llama / HTP NPU").props.accessibilityHint).toContain(row.displayName);
-  expect(StyleSheet.flatten(button(tree, "Select llama / HTP NPU").props.style).maxWidth).toBe("100%");
+  expect(option.props.accessibilityRole).toBe("radio");
+  expect(option.props.accessibilityState.checked).toBe(true);
   expect(labels(tree).some((s) => s.includes("Selecting a lane choice edits this profile"))).toBe(true);
+});
+
+it("renders No recommendation separately from No available models", async () => {
+  const next = snapshot(); next.input!.installed = next.input!.installed.filter((m) => m.backend !== "geniex_llama_cpp");
+  jest.mocked(gatherModelExecutionSnapshot).mockResolvedValue(next);
+  const tree = await mount();
+  expect(labels(tree)).toContain("No recommendation");
+  expect(labels(tree)).toContain("No available models");
+  expect(labels(tree)).toContain("Selected:");
+  expect(labels(tree)).toContain("Recommended:");
+  expect(labels(tree)).toContain("Available choices:");
+});
+
+it("retains a saved choice on loss of session evidence, downgrading to Experimental", async () => {
+  const profile = defaultFallbackProfile(); profile.mode = "custom";
+  profile.custom.htp = buildFallbackChoices(snapshot().input).options.htp[0].selection;
+  mockConfig[FALLBACK_PROFILE_KEY] = JSON.stringify(profile);
+  const tree = await mount(); const next = snapshot(); next.input!.geniexCompute = [];
+  jest.mocked(gatherModelExecutionSnapshot).mockResolvedValue(next);
+  await press(tree, "Refresh model evidence");
+  expect(tree.root.findByProps({ testID: "fallback-htp-hifi" }).props.accessibilityState.checked).toBe(true);
+  expect(labels(tree)).toContain("Experimental / YMMV — may fail or perform poorly");
+  expect(labels(tree).some((s) => s.includes("Unavailable; not eligible"))).toBe(false);
+  expect((await getFallbackProfile()).custom.htp).toEqual(profile.custom.htp);
+  expect(setConfig).not.toHaveBeenCalled();
+});
+
+it("saves an experimental GPU choice only to the profile, leaving primary compute untouched", async () => {
+  mockConfig["geniex_compute_unit:hifi"] = "npu";
+  const tree = await mount(); await press(tree, "Custom"); await select(tree, "gpu", "hifi");
+  await press(tree, "Save profile");
+  expect((await getFallbackProfile()).custom.gpu?.computeUnit).toBe("gpu");
+  expect(mockConfig["geniex_compute_unit:hifi"]).toBe("npu");
+  expect(setConfig).toHaveBeenCalledTimes(1);
+  expect(setConfig).toHaveBeenCalledWith(FALLBACK_PROFILE_KEY, expect.any(String));
 });

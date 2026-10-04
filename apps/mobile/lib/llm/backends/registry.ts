@@ -15,6 +15,7 @@ import { npuBackend } from "./npu-instance";
 import { genieXLlamaCppBackend } from "./geniex-llamacpp-instance";
 import type { BackendDiagnostics, BackendModelRef, ModelBackend } from "./types";
 import type { InstalledModel, ModelBackendId } from "../../models/types";
+import { installationIdentity } from "../../models/installation-identity";
 import type { RuntimeChipset } from "../../models/chipset-identity";
 
 // Accelerated first, general-purpose last.
@@ -81,7 +82,7 @@ export function npuRefusalFor(model: BackendModelRef): string | null {
 }
 
 /** Builds the ref a backend is asked about, from a registry row. */
-export function backendModelRef(model: {
+export function backendModelRef(model: Partial<InstalledModel> & {
   id?: string;
   filePath: string;
   contextSize: number;
@@ -99,6 +100,7 @@ export function backendModelRef(model: {
   return {
     // Carried through only when the caller has a row. See BackendModelRef.id.
     id: model.id,
+    installationKey: installationIdentity(model),
     filePath: model.filePath,
     // Rows carry their artifact type; the extension is only a fallback for a
     // caller that has a path and nothing else.

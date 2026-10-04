@@ -4,6 +4,7 @@ import { getFallbackProfile, setFallbackProfile, parseFallbackProfile, FALLBACK_
 import { model, runtime } from "../../diagnostics/__tests__/execution-plan-fixtures";
 import type { PlannerInput } from "../execution-planner";
 import { getConfig, setConfig } from "../../storage/database";
+import { installationIdentity } from "../installation-identity";
 
 const mockConfig: Record<string, string> = {};
 jest.mock("../../storage/database", () => ({ getConfig: jest.fn(async (k: string) => mockConfig[k] ?? null),
@@ -24,32 +25,80 @@ function input(over: Partial<PlannerInput> = {}): PlannerInput {
 
 beforeEach(() => { jest.clearAllMocks(); for (const k of Object.keys(mockConfig)) delete mockConfig[k]; });
 
+it("confirms the exact HiFi HTP execution, without transferring name/family evidence", () => {
+  const i = input();
+  const hifi = i.installed[1];
+  hifi.displayName = "Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0";
+  hifi.runtimeModelName = "local/exact-hifi";
+  i.geniexEnvironment = { soc: "SM8850", runtimeVersion: "0.6.1" };
+  i.geniexCompute = [{ modelId: hifi.id, computeUnit: "npu", status: "available", reason: "Exact successful pinned HTP0 generation",
+    execution: { installationKey: installationIdentity(hifi)!, ...i.geniexEnvironment } }];
+  const c = buildFallbackChoices(i);
+  expect(c.options.htp.find((o) => o.selection.model.id === hifi.id)?.capability).toBe("CONFIRMED");
+  expect(c.options.htp.find((o) => o.selection.model.id === "gpu1.7")?.capability).toBe("EXPERIMENTAL");
+  expect(c.recommended.htp).toBeNull(); // HiFi is not equivalent to the QAIRT base.
+  for (const changed of [{ ...i, geniexEnvironment: { soc: "other", runtimeVersion: "0.6.1" } },
+    { ...i, geniexEnvironment: { soc: "SM8850", runtimeVersion: "other" } },
+    { ...i, installed: i.installed.map((m) => m.id === hifi.id ? { ...m, sha256: "changed" } : m) }]) {
+    expect(buildFallbackChoices(changed).options.htp.find((o) => o.selection.model.id === hifi.id)?.capability).toBe("SUPPORTED");
+  }
+});
+
+it("recommends confirmed before supported, and never experimental", () => {
+  const i = input();
+  const smaller = i.installed[2];
+  i.geniexEnvironment = { soc: "SM8850", runtimeVersion: "0.6.1" };
+  i.geniexCompute = [...i.geniexCompute!, { modelId: smaller.id, computeUnit: "npu", status: "available", reason: "Exact execution",
+    execution: { installationKey: installationIdentity(smaller)!, ...i.geniexEnvironment } }];
+  expect(buildFallbackChoices(i).recommended.htp?.model.id).toBe(smaller.id);
+  const untested = buildFallbackChoices({ ...i, geniexCompute: [] });
+  expect(untested.recommended.gpu).toBeNull();
+  expect(untested.recommended.htp).toBeNull();
+  expect(untested.options.gpu).toHaveLength(2);
+});
+
+it("preserves a saved choice across confirmation loss and explicit incompatibility", () => {
+  const i = input(); const saved = buildFallbackChoices(i).recommended.htp!;
+  expect(resolveFallbackSelection("htp", saved, buildFallbackChoices({ ...i, geniexCompute: [] }))?.capability).toBe("EXPERIMENTAL");
+  const refused = buildFallbackChoices({ ...i, geniexCompute: [{ modelId: saved.model.id, computeUnit: "npu", status: "unavailable", reason: "Known unsupported quantization" }] });
+  expect(resolveFallbackSelection("htp", saved, refused)).toBeNull();
+  expect(refused.unavailable.htp.find((o) => o.selection.model.id === saved.model.id)?.capability).toBe("UNAVAILABLE");
+  expect(saved.model.id).toBe("htp4");
+});
+
 it("uses separate installed pairings and sizes for four independent lanes", () => {
   const choices = buildFallbackChoices(input());
   expect(Object.fromEntries(Object.entries(choices.recommended).map(([k, v]) => [k, v?.model.id])))
     .toEqual({ qairt: "qairt4", htp: "htp4", gpu: "gpu1.7", cpu: "cpu1.7" });
-  expect(choices.options.cpu.map((o) => o.selection.model.id)).toEqual(["cpu1.7"]);
+  expect(choices.options.cpu.map((o) => o.selection.model.id)).toEqual(["cpu1.7", "gpu1.7", "htp4"]);
   expect(choices.options.htp[0].selection).toMatchObject({ computeUnit: "npu", model: { backend: "geniex_llama_cpp", artifact: "gguf" } });
   expect(fallbackSelectionLabel(choices.recommended.qairt!)).toContain("QAIRT / NPU");
 });
 
-it("has no hybrid lane and never infers GPU or other-model HTP support", () => {
+it("has no hybrid lane and labels untested GPU and other-model HTP experimental", () => {
   const choices = buildFallbackChoices(input({ geniexCompute: [{ modelId: "htp4", computeUnit: "npu", status: "available", reason: "pinned HTP0" }] }));
-  expect(choices.options.gpu).toEqual([]);
+  expect(choices.options.gpu.map((o) => o.capability)).toEqual(["EXPERIMENTAL", "EXPERIMENTAL"]);
   expect(choices.recommended.gpu).toBeNull();
-  expect(choices.options.htp.map((o) => o.selection.model.id)).toEqual(["htp4"]);
+  expect(choices.options.htp.map((o) => [o.selection.model.id, o.capability])).toEqual([
+    ["htp4", "SUPPORTED"], ["gpu1.7", "EXPERIMENTAL"]]);
   expect(Object.keys(choices.options)).toEqual(["qairt", "htp", "gpu", "cpu"]);
 });
 
-it("requires positive CPU runtime evidence even where planner has a bundled default", () => {
-  expect(buildFallbackChoices(input({ llamaCpp: undefined })).options.cpu).toEqual([]);
-  expect(buildFallbackChoices(input({ llamaCpp: { available: false, reason: "unavailable" } })).options.cpu).toEqual([]);
+it("allows bundled CPU GGUF without session proof and respects an explicit runtime refusal", () => {
+  expect(buildFallbackChoices(input({ llamaCpp: undefined, geniexCompute: [] })).options.cpu)
+    .toContainEqual(expect.objectContaining({ capability: "SUPPORTED", selection: expect.objectContaining({ model: expect.objectContaining({ id: "cpu1.7" }) }) }));
+  const c = buildFallbackChoices(input({ llamaCpp: { available: false, reason: "unavailable" } }));
+  expect(c.options.cpu.some((o) => o.selection.model.id === "cpu1.7")).toBe(false);
+  expect(c.unavailable.cpu).toContainEqual(expect.objectContaining({ capability: "UNAVAILABLE" }));
 });
 
-it.each(["unknown", "unavailable"] as const)("rejects conflicting %s capability evidence", (status) => {
+it.each(["unknown", "unavailable"] as const)("does not recommend conflicting %s evidence", (status) => {
   const i = input();
   i.geniexCompute = [...i.geniexCompute!, { modelId: "htp4", computeUnit: "npu", status, reason: "conflicting report" }];
-  expect(buildFallbackChoices(i).options.htp).toEqual([]);
+  const c = buildFallbackChoices(i);
+  expect(c.recommended.htp).toBeNull();
+  expect(c[status === "unknown" ? "options" : "unavailable"].htp.find((o) => o.selection.model.id === "htp4")?.capability)
+    .toBe(status === "unknown" ? "EXPERIMENTAL" : "UNAVAILABLE");
 });
 
 it("allows custom models larger than the primary and from another family without recommending them", () => {
@@ -68,7 +117,7 @@ it("does not guess recommendations without a primary, or for unclassified fine-t
   htp.displayName = "Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0";
   htp.runtimeModelName = "local/Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0";
   const c = buildFallbackChoices(i);
-  expect(c.options.htp).toHaveLength(1);
+  expect(c.options.htp).toHaveLength(2);
   expect(c.recommended.htp).toBeNull();
 });
 
@@ -83,7 +132,7 @@ it("uses planner practicality rather than a hardcoded smaller CPU cutoff", () =>
 it("preserves existing readiness/role/state and strict chipset admission", () => {
   const i = input();
   i.installed = [...i.installed, model("router", { role: "router" }), model("not-ready", { state: "error" })];
-  expect(buildFallbackChoices(i).options.cpu.map((o) => o.selection.model.id)).toEqual(["cpu1.7"]);
+  expect(buildFallbackChoices(i).options.cpu.map((o) => o.selection.model.id)).toEqual(["cpu1.7", "gpu1.7", "htp4"]);
   expect(buildFallbackChoices({ ...i, npu: { ...i.npu, available: false } }).options.qairt).toEqual([]);
   expect(buildFallbackChoices({ ...i, npu: { ...i.npu, probed: false } }).options.htp).toEqual([]);
   const qairt = i.installed[0]; qairt.targetSoc = "SM8850-AD";
@@ -98,8 +147,8 @@ it("does not transfer an artifact to another owner or admit missing manager keys
   const i = input();
   i.installed = [...i.installed, model("bad", { artifact: "qairt_context" }), model("missing", { backend: "geniex_llama_cpp" })];
   i.geniexCompute = [...i.geniexCompute!, { modelId: "missing", computeUnit: "npu", status: "available", reason: "optimistic" }];
-  expect(buildFallbackChoices(i).options.htp.map((o) => o.selection.model.id)).toEqual(["htp4"]);
-  expect(buildFallbackChoices(i).options.cpu.map((o) => o.selection.model.id)).toEqual(["cpu1.7"]);
+  expect(buildFallbackChoices(i).options.htp.map((o) => o.selection.model.id)).toEqual(["htp4", "gpu1.7"]);
+  expect(buildFallbackChoices(i).options.cpu.map((o) => o.selection.model.id)).toEqual(["cpu1.7", "gpu1.7", "htp4"]);
 });
 
 it("retains exact identity independently of duplicate names, removal, provenance or evidence drift", () => {
@@ -107,7 +156,7 @@ it("retains exact identity independently of duplicate names, removal, provenance
   const c = buildFallbackChoices(i);
   const selection = c.recommended.htp!;
   const original = JSON.stringify(selection);
-  expect(resolveFallbackSelection("htp", selection, buildFallbackChoices({ ...i, geniexCompute: [] }))).toBeNull();
+  expect(resolveFallbackSelection("htp", selection, buildFallbackChoices({ ...i, geniexCompute: [] }))?.capability).toBe("EXPERIMENTAL");
   expect(resolveFallbackSelection("htp", selection, buildFallbackChoices({ ...i, installed: i.installed.filter((m) => m.id !== "htp4") }))).toBeNull();
   i.installed = i.installed.map((m) => m.id === "htp4" ? { ...m, sha256: "replacement" } : m);
   expect(resolveFallbackSelection("htp", selection, buildFallbackChoices(i))).toBeNull();
@@ -116,7 +165,7 @@ it("retains exact identity independently of duplicate names, removal, provenance
 
 it("keeps two installed rows with the same display name distinct", () => {
   const i = input(); i.installed = [...i.installed, { ...i.installed[3], id: "second", filePath: "/different.gguf", sha256: "different" }];
-  expect(buildFallbackChoices(i).options.cpu).toHaveLength(2);
+  expect(buildFallbackChoices(i).options.cpu).toHaveLength(4);
 });
 
 it("persists mode, None, exact provenance and reserved consent in a single settings value", async () => {

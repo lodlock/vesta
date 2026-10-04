@@ -120,6 +120,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
   private lastProfile: NpuRawResult | null = null;
   private lastLoadMs: number | null = null;
   private turnsSinceLoad = 0;
+  private successfulGeneration = false;
 
   /**
    * Chooses the compute unit the NEXT load will use.
@@ -241,6 +242,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.devices = runtime.deviceSelection ?? null;
       this.lastLoadMs = Date.now() - started;
       this.turnsSinceLoad = 0;
+      this.successfulGeneration = false;
       this.loadedRef = model;
       // The session's own compute unit, taken from what the native side echoed
       // back rather than from what we asked for — VestaNpuModule resolves and
@@ -255,6 +257,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.devices = null;
       this.loadedComputeUnit = null;
       this.lastError = err instanceof Error ? err.message : String(err);
+      this.successfulGeneration = false;
       throw err;
     }
   }
@@ -279,6 +282,9 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       });
       this.lastError = null;
       this.lastProfile = result;
+      if (result.canceled !== true && !!result.text && (result.generatedTokens ?? 0) > 0) {
+        this.successfulGeneration = true;
+      }
 
       const coldLoad = this.turnsSinceLoad === 0;
       this.turnsSinceLoad++;
@@ -341,6 +347,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.loadedComputeUnit = null;
       this.lastLoadMs = null;
       this.turnsSinceLoad = 0;
+      this.successfulGeneration = false;
     }
   }
 
@@ -400,6 +407,8 @@ export class GenieXLlamaCppBackend implements ModelBackend {
         runtimeVersion: this.runtime?.version ?? "n/a",
         soc: this.runtime?.soc ?? "unknown",
         modelPath: this.loadedRef?.filePath ?? "",
+        installationKey: this.loadedRef?.installationKey ?? "",
+        successfulGeneration: this.successfulGeneration,
         runtimeModelName: this.loadedRef?.runtimeModelName ?? "",
         contextSize: this.runtime?.contextSize ?? -1,
         // The device-binding evidence, and its own caveat. `hybrid` logs no

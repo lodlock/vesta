@@ -17,6 +17,8 @@ export interface ComputeCapability {
   status: "available" | "unavailable" | "unknown";
   /** Provenance or the runtime's refusal, not a capability inferred by the planner. */
   reason: string;
+  /** Successful exact execution; supplied by a scoped reader, never inferred from a name. */
+  execution?: { installationKey: string; soc: string; runtimeVersion: string };
 }
 export interface BackendBudget {
   backend: ModelBackendId;
@@ -32,6 +34,8 @@ export interface PlannerInput {
   npu: Pick<NpuReadiness, "inBuild" | "probed" | "available" | "reason" | "soc" | "runtimeVersion" | "chipsets">;
   /** Existing probe has no per-model/per-unit support matrix. Absent = unknown. */
   geniexCompute?: readonly ComputeCapability[];
+  /** Current GenieX plugin scope, distinct from the QAIRT compatibility version. */
+  geniexEnvironment?: { soc: string; runtimeVersion: string };
   /** llama.rn is bundled/CPU-only; may be refused by supplied runtime evidence. */
   llamaCpp?: { available: boolean; reason: string | null };
   budgets?: readonly BackendBudget[];

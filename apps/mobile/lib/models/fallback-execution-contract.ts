@@ -100,7 +100,11 @@ export function freshAttemptDecision(request: FallbackRequest, target: Execution
     return { allowed: false, reason: "Target lane does not match its owning backend/compute pair." };
   }
   const option = resolveFallbackSelection(target.lane, target.selection, buildFallbackChoices(fresh.input));
-  if (!option) return { allowed: false, reason: "Installed identity/readiness, compatibility or positive compute evidence no longer matches." };
+  // Advisory Custom attemptability is weaker than this future execution gate.
+  if (!option || option.capability === "EXPERIMENTAL" ||
+      (option.selection.model.backend === "llama_cpp" && fresh.input.llamaCpp?.available !== true)) {
+    return { allowed: false, reason: "Installed identity/readiness, compatibility or positive compute evidence no longer matches." };
+  }
   if (option.candidate.practicality === "impractical" || fresh.resources.status === "refused") {
     return { allowed: false, reason: `Current resources refuse this attempt: ${fresh.resources.reason}` };
   }

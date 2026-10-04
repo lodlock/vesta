@@ -67,6 +67,15 @@ it("permits a checked custom HiFi target without ranking it as equivalent or alt
   expect(JSON.stringify({ request, fresh, failed, approval })).toBe(before);
 });
 
+it("allows a custom experimental GPU preference without admitting it to execution", () => {
+  const { request, fresh, failed } = fixture();
+  const option = buildFallbackChoices(fresh.input).options.gpu[0];
+  expect(option.capability).toBe("EXPERIMENTAL");
+  const target: ExecutionTarget = { lane: "gpu", selection: option.selection };
+  request.profile.custom.gpu = target.selection;
+  expect(fallbackTransitionDecision(request, target, [failed], { ...fresh, target }, { runId: request.runId, target }, false).allowed).toBe(false);
+});
+
 it("uses the existing recommendation and honours None instead of finding a substitute", () => {
   const { request, target, fresh, failed, approval } = fixture();
   request.profile.mode = "recommended";

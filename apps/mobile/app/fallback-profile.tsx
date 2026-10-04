@@ -4,6 +4,7 @@ import { gatherModelExecutionSnapshot, type ModelExecutionSnapshot } from "../li
 import { getFallbackProfile, setFallbackProfile } from "../lib/models/fallback-profile-settings";
 import { FALLBACK_LANES, FALLBACK_LANE_LABELS, buildFallbackChoices, defaultFallbackProfile,
   fallbackSelectionLabel, fallbackProvenance, resolveFallbackSelection, sameFallbackSelection,
+  FALLBACK_CAPABILITY_LABELS,
   type FallbackProfile, type FallbackLane, type FallbackSelection } from "../lib/models/fallback-profile";
 import { colors, spacing, radii, typography } from "../lib/theme";
 
@@ -18,7 +19,6 @@ export default function FallbackProfileScreen() {
   const [profileError, setProfileError] = useState<string | null>(null);
   const [evidenceError, setEvidenceError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [openLane, setOpenLane] = useState<FallbackLane | null>(null);
   const mounted = useRef(true);
   const busy = useRef(false);
   const evidenceBusy = useRef(false);
@@ -62,7 +62,6 @@ export default function FallbackProfileScreen() {
   const slots = draft.mode === "custom" ? draft.custom : choices.recommended;
   const choose = (lane: FallbackLane, value: FallbackSelection | null) => {
     setDraft((p) => ({ ...p, custom: { ...p.custom, [lane]: value } }));
-    setOpenLane(null);
     setSaveError(null);
   };
   const save = async () => {
@@ -99,7 +98,7 @@ export default function FallbackProfileScreen() {
       {(["recommended", "custom"] as const).map((mode) => <TouchableOpacity key={mode}
         accessibilityRole="radio" accessibilityState={{ checked: draft.mode === mode, disabled }}
         disabled={disabled} style={[styles.control, draft.mode === mode && styles.selected]}
-        onPress={() => { setDraft((p) => ({ ...p, mode })); setOpenLane(null); }}>
+        onPress={() => setDraft((p) => ({ ...p, mode }))}>
         <Text style={styles.button}>{mode === "recommended" ? "Vesta recommended" : "Custom"}</Text>
       </TouchableOpacity>)}
     </View>
@@ -107,40 +106,53 @@ export default function FallbackProfileScreen() {
       <Text style={styles.button}>{refreshing ? "Reading evidence…" : "Refresh model evidence"}</Text>
     </TouchableOpacity>
     {(evidenceError || snapshot?.unavailableReason) && <Text style={styles.error}>{evidenceError ?? snapshot?.unavailableReason}</Text>}
-    <Text style={styles.body}>Choices use recorded installation and backend evidence. Missing evidence gives no recommendation.
+    <Text style={styles.body}>Recommendations use confirmed or supported pairings. Custom also allows Experimental / YMMV choices with a risk of failure or poor performance.
+      No recommendation does not mean no available models.
       Models can differ in size between lanes. Hybrid is not offered. Selecting a lane choice edits this profile; it does not activate that model.</Text>
     {FALLBACK_LANES.map((lane) => {
       const current = slots[lane];
       const missing = unavailable(lane, current);
-      const label = current ? current.model.displayName : draft.mode === "custom" ? "None" : "No recommendation";
+      const label = current ? current.model.displayName : "None";
+      const recommended = choices.recommended[lane];
+      const selectedOption = resolveFallbackSelection(lane, current, choices);
       return <View key={lane} style={styles.card}>
         <Text style={styles.heading}>{FALLBACK_LANE_LABELS[lane]}</Text>
-        {draft.mode === "custom" ? <TouchableOpacity accessibilityRole="button"
-          accessibilityLabel={`Select ${FALLBACK_LANE_LABELS[lane]}`}
-          accessibilityHint={`Current profile choice: ${label}${missing ? ", unavailable" : ""}. Opens installed choices.`}
-          accessibilityState={{ expanded: openLane === lane, disabled: disabled || refreshing }}
-          disabled={disabled || refreshing} style={styles.control}
-          onPress={() => setOpenLane(openLane === lane ? null : lane)}>
-          <Text style={styles.body}>{label}{missing ? " — Unavailable" : ""} ▾</Text>
-        </TouchableOpacity> : <Text style={styles.body}>{label}</Text>}
+        <Text style={styles.heading}>Selected:</Text>
+        <Text style={styles.body} selectable>{label}{missing ? " — Unavailable" : ""}</Text>
+        {selectedOption && <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[selectedOption.capability]}</Text>}
+        <Text style={styles.heading}>Recommended:</Text>
+        <Text style={styles.body} selectable>{recommended?.model.displayName ?? "No recommendation"}</Text>
         {current && <Text style={styles.details} selectable>{fallbackProvenance(current)}</Text>}
         {current && !missing && <Text style={styles.details}>Practicality: {resolveFallbackSelection(lane, current, choices)?.candidate.practicality}</Text>}
-        {missing && <Text style={styles.error}>Saved choice unavailable: installation, provenance or positive lane evidence no longer matches. It has been kept; no replacement is selected.</Text>}
-        {draft.mode === "custom" && openLane === lane && <View accessibilityRole="list">
-          <TouchableOpacity accessibilityRole="button" accessibilityState={{ selected: current === null }}
+        {missing && <Text style={styles.error}>Saved choice unavailable: installation, provenance or lane admission no longer matches. It has been kept; no replacement is selected.</Text>}
+        <Text style={styles.heading}>Available choices:</Text>
+        {refreshing || !snapshot?.input ? <Text style={styles.details}>Model choices unavailable until evidence is read.</Text> : <View accessibilityRole="list">
+          {draft.mode === "custom" && <TouchableOpacity accessibilityRole="radio"
+            accessibilityLabel={`${FALLBACK_LANE_LABELS[lane]}: None`}
+            disabled={disabled || refreshing} accessibilityState={{ selected: current === null, checked: current === null, disabled: disabled || refreshing }}
             testID={`fallback-${lane}-none`} style={[styles.option, current === null && styles.selected]}
-            onPress={() => choose(lane, null)}><Text style={styles.body}>None</Text></TouchableOpacity>
-          {choices.options[lane].map((option) => <TouchableOpacity accessibilityRole="button"
+            onPress={() => choose(lane, null)}><Text style={styles.body}>None — omit this lane</Text></TouchableOpacity>}
+          {choices.options[lane].map((option) => <TouchableOpacity accessibilityRole="radio"
             key={`${option.selection.model.id}/${option.selection.model.backend}/${option.selection.computeUnit}`}
-            accessibilityState={{ selected: !!current && sameFallbackSelection(current, option.selection) }}
+            disabled={disabled || refreshing || draft.mode !== "custom"}
+            accessibilityState={{ selected: !!current && sameFallbackSelection(current, option.selection),
+              checked: !!current && sameFallbackSelection(current, option.selection), disabled: disabled || refreshing || draft.mode !== "custom" }}
             testID={`fallback-${lane}-${option.selection.model.id}`} style={[styles.option,
               current && sameFallbackSelection(current, option.selection) && styles.selected]}
             onPress={() => choose(lane, option.selection)}>
             <Text style={styles.body}>{option.selection.model.displayName}{option.recommended ? " — Recommended" : ""}</Text>
+            <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[option.capability]}</Text>
+            <Text style={styles.details}>{option.capabilityReason}</Text>
             <Text style={styles.details} selectable>{fallbackProvenance(option.selection)}</Text>
             <Text style={styles.details}>Practicality: {option.candidate.practicality}</Text>
           </TouchableOpacity>)}
-          {choices.options[lane].length === 0 && <Text style={styles.body}>No installed models with positive evidence for this lane.</Text>}
+          {choices.options[lane].length === 0 && <Text style={styles.body}>No available models</Text>}
+          {choices.unavailable[lane].map((option) => <View key={option.selection.model.id} style={styles.option}
+            testID={`fallback-${lane}-${option.selection.model.id}-unavailable`}>
+            <Text style={styles.body} selectable>{option.selection.model.displayName} — Unavailable</Text>
+            <Text style={styles.details}>{option.capabilityReason}</Text>
+            <Text style={styles.details} selectable>{fallbackProvenance(option.selection)}</Text>
+          </View>)}
         </View>}
       </View>;
     })}
@@ -169,7 +181,7 @@ export default function FallbackProfileScreen() {
         <Text style={styles.button}>{saving ? "Saving…" : "Save profile"}</Text>
       </TouchableOpacity>
       <TouchableOpacity accessibilityRole="button" disabled={disabled} style={styles.control}
-        onPress={() => { setDraft(saved); setOpenLane(null); setSaveError(null); }}><Text style={styles.button}>Discard profile changes</Text></TouchableOpacity>
+        onPress={() => { setDraft(saved); setSaveError(null); }}><Text style={styles.button}>Discard profile changes</Text></TouchableOpacity>
     </View>}
   </ScrollView>;
 }

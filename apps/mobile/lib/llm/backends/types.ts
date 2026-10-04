@@ -23,6 +23,8 @@ export interface BackendModelRef {
    * compute preference. Absent for a caller holding a bare path.
    */
   id?: string;
+  /** Recorded installation provenance at load; diagnostics only. */
+  installationKey?: string | null;
   filePath: string;
   artifact: ModelArtifact;
   // The runtime the REGISTRY ROW declares — written at install or import, and

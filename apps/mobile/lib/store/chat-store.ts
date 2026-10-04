@@ -241,6 +241,7 @@ export const useChatStore = create<ChatState>((set, get) => {
             // Routes an NPU row to the Qualcomm backend. Absent for a GGUF,
             // which is what keeps every other caller on llama.cpp.
             backendModel: backendModelRef({
+              ...active,
               // Carried so a run record can name the installed model, not just
               // whatever it was called at generation time.
               id: active.id,

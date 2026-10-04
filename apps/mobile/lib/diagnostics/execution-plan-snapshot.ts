@@ -9,6 +9,7 @@ import {
   planModelExecution, type PlannerInput, type ExecutionPlan, type ComputeCapability,
 } from "../models/execution-planner";
 import type { InstalledModel } from "../models/types";
+import { installationIdentity } from "../models/installation-identity";
 
 export interface ExecutionPlanRuntimeState {
   npu: NpuReadiness;
@@ -55,15 +56,29 @@ function computeEvidence(installed: InstalledModel[], backends: BackendDiagnosti
   const d = backend?.details;
   return installed.filter((m) => m.backend === "geniex_llama_cpp").flatMap((model) => {
     const matches = backend?.available && backend.loaded && d?.runtimeModelName === model.runtimeModelName &&
-      !!model.runtimeModelName && d?.modelPath === model.filePath && d?.manifestRuntime === "llama_cpp";
+      !!model.runtimeModelName && d?.modelPath === model.filePath && d?.manifestRuntime === "llama_cpp" &&
+      (!d.installationKey || d.installationKey === installationIdentity(model));
+    const execution = matches && d?.successfulGeneration === true &&
+      !!d.installationKey && d.installationKey === installationIdentity(model) &&
+      typeof d.soc === "string" && d.soc !== "unknown" &&
+      typeof d.runtimeVersion === "string" && d.runtimeVersion !== "n/a"
+      ? { installationKey: d.installationKey as string, soc: d.soc, runtimeVersion: d.runtimeVersion } : undefined;
     return (["npu", "gpu", "cpu"] as const).map((computeUnit): ComputeCapability => {
+      if (matches && d?.requestedComputeUnit === computeUnit &&
+          d.deviceEvidenceScoped === true && d.sawNoValidDevices === true) {
+        return { modelId: model.id, computeUnit, status: "unavailable",
+          reason: "Current exact GenieX load reported no valid devices for this pinned compute unit." };
+      }
       if (matches && computeUnit === "npu" && d?.requestedComputeUnit === "npu" &&
           d.deviceEvidenceScoped === true && d.sawHtpDevice === true && d.sawNoValidDevices === false) {
         return { modelId: model.id, computeUnit, status: "available",
-          reason: "Current matching GenieX load: scoped HTP0 binding with pinned npu; configuration evidence, compute not attested." };
+          ...(execution ? { execution } : {}),
+          reason: execution ? "Successful generation on this exact installation/device/runtime with scoped pinned HTP0 binding; per-operation accelerator placement is not attested."
+            : "Current matching GenieX load: scoped HTP0 binding with pinned npu; configuration evidence, compute not attested." };
       }
       if (matches && computeUnit === "cpu" && d?.requestedComputeUnit === "cpu") {
         return { modelId: model.id, computeUnit, status: "available",
+          ...(execution ? { execution } : {}),
           reason: "Current matching GenieX session loaded with pinned cpu; no claim about another model or unit." };
       }
       return { modelId: model.id, computeUnit, status: "unknown",
@@ -92,7 +107,7 @@ export async function gatherModelExecutionSnapshot(
   const device = caps.status === "fulfilled" ? { ...caps.value } : null;
   const evidenceNotes = [
     "QAIRT/NPU candidates predict existing compatibility admission; load success and compute are not attested.",
-    "GenieX has no per-model compute support matrix or GPU binding report. Only an exact current pinned CPU session or scoped pinned HTP0 binding supplies positive evidence.",
+    "GenieX has no per-model compute support matrix or GPU binding report. Exact successful pinned-session evidence can confirm execution; this is transient and does not attest per-operation placement. Untested structurally plausible profile choices remain experimental.",
     "Practicality uses installed minRamMb and DeviceCaps.totalRamMb. No measured backend latency/size budgets are available; none are invented.",
     "Model files and integrity are not rechecked. Recorded row state/trust and activation errors are observations, not load guarantees.",
   ];
@@ -111,10 +126,13 @@ export async function gatherModelExecutionSnapshot(
   const selected = active ?? installed.find((m) => m.isActive);
   const requested = selected ? { modelId: selected.id, displayName: selected.displayName,
     source: active ? "active" as const : "selected" as const } : null;
-  const llama = runtime.backends.find((b) => b.id === "llama_cpp");
+  const llama = runtime.backends.find((b) => b.id === "llama_cpp" || b.id === "llama.cpp");
+  const geniex = runtime.backends.find((b) => b.id === "geniex_llama_cpp")?.details;
   const input: PlannerInput = {
     installed, requestedModelId: requested?.modelId ?? null, device: { totalRamMb: device?.totalRamMb ?? null },
     npu: runtime.npu, geniexCompute: computeEvidence(installed, runtime.backends),
+    ...(typeof geniex?.soc === "string" && typeof geniex.runtimeVersion === "string"
+      ? { geniexEnvironment: { soc: geniex.soc, runtimeVersion: geniex.runtimeVersion } } : {}),
     // Preserve the planner's existing bundled-CPU default when no report exists.
     ...(llama ? { llamaCpp: { available: llama.available, reason: llama.unavailableReason } } : {}),
   };

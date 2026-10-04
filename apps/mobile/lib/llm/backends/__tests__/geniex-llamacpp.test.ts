@@ -59,6 +59,8 @@ jest.mock("../../../native/npu", () => ({
 import { GenieXLlamaCppBackend } from "../geniex-llamacpp-backend";
 import { backendModelRef } from "../registry";
 import { getLastRun, clearLastRun } from "../../run-record";
+import { model } from "../../../diagnostics/__tests__/execution-plan-fixtures";
+import { installationIdentity } from "../../../models/installation-identity";
 
 /** A GGUF the GenieX model manager owns — the only thing this lane claims. */
 const owned = (over: Partial<Parameters<typeof backendModelRef>[0]> = {}) =>
@@ -184,6 +186,38 @@ describe("the load", () => {
 });
 
 describe("what it says about the hardware", () => {
+  it("carries a detached exact installed identity into session diagnostics", async () => {
+    const row = model("hifi", { backend: "geniex_llama_cpp", runtimeModelName: "local/exact-hifi", sha256: "digest" });
+    const expected = installationIdentity(row);
+    const ref = backendModelRef(row);
+    row.sha256 = "changed-after-ref";
+    const backend = new GenieXLlamaCppBackend(); await backend.load(ref);
+    expect(backend.getDiagnostics().details.installationKey).toBe(expected);
+    expect(backendModelRef({ filePath: "/bare.gguf", contextSize: 4096 }).installationKey).toBeNull();
+  });
+  it("reports successful generation only for the current load, clearing it on reload and unload", async () => {
+    const backend = new GenieXLlamaCppBackend(); backend.setComputeUnit("npu");
+    await backend.load(owned());
+    expect(backend.getDiagnostics().details.successfulGeneration).toBe(false);
+    await backend.generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
+    expect(backend.getDiagnostics().details.successfulGeneration).toBe(true);
+    expect(backend.getDiagnostics().details.computeAttested).toBe(false);
+    await backend.load(owned());
+    expect(backend.getDiagnostics().details.successfulGeneration).toBe(false);
+    await backend.generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
+    await backend.unload();
+    expect(backend.getDiagnostics().details.successfulGeneration).toBe(false);
+  });
+
+  it.each(["cancelled", "empty", "failed"])("does not confirm a %s generation", async (kind) => {
+    const backend = new GenieXLlamaCppBackend(); await backend.load(owned());
+    if (kind === "failed") mockGenerate.mockRejectedValueOnce(new Error("generation failed"));
+    else mockGenerate.mockResolvedValueOnce({ text: kind === "empty" ? "" : "partial", generatedTokens: 1,
+      promptTokens: 42, decodeSpeed: 1, prefillSpeed: 1, ttftMs: 1, stopReason: "eos",
+      canceled: kind === "cancelled" } as Awaited<ReturnType<typeof mockGenerate>>);
+    await backend.generate([{ role: "user", content: "hi" }], { purpose: "foreground" }).catch(() => {});
+    expect(backend.getDiagnostics().details.successfulGeneration).toBe(false);
+  });
   it("never calls a hybrid run NPU, and never attests the compute", async () => {
     const backend = new GenieXLlamaCppBackend();
     await backend.load(owned());

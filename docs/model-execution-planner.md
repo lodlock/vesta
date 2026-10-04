@@ -203,25 +203,67 @@ target, runtime version, manager key, tokenizer path, bundle file evidence,
 recorded chipset override and creation time, plus its pinned compute unit.
 There is no logical-name resolution or transfer of an artifact between owners.
 QAIRT and HTP have separate rows; different sizes/families can be selected in
-each custom lane. CPU may contain either llama.rn CPU or an evidenced GenieX CPU
+each custom lane. CPU may contain either llama.rn CPU or a plausible GenieX CPU
 pairing. The UI shows their distinct provenance. There is no hybrid slot.
 
 Custom options reuse planner admission with a null requested ID, so the planner's
 stronger-model exclusion relative to the primary does not hide an explicit
 custom choice. All state/role, owner/artifact, runtime, strict target/override
-and conflict checks remain in force. Ordinary CPU requires a positive runtime
-availability report in this UI (the planner's bundled-CPU default alone is not
-enough). QAIRT uses existing compatibility admission, not a physical load
-guarantee. GenieX requires the adapter's exact per-model/unit evidence; readiness
-or GPU/hybrid labels are insufficient. Impractical custom options remain labelled.
+and explicit refusal checks remain in force. Recommendation confidence is separate
+from Custom selectability. Only GenieX's `compute-unknown` planner exclusion may
+be offered as Experimental in Custom; every other exclusion remains unavailable.
+The execution planner itself retains its existing positive-evidence admission.
+Impractical Custom options remain labelled and are excluded from recommendations.
 
-Recommendations are the first admitted option per lane in the unchanged planner
-order for the actual selected primary, skipping unclassified relationships and
+Each installed model/lane pairing has an explicit capability state:
+
+| State | Meaning | Recommended | Custom |
+| --- | --- | --- | --- |
+| CONFIRMED | Exact recorded installation successfully generated in this process/device/runtime on this pinned lane, with matching binding evidence. | First confidence tier, subject to existing relationship/practicality policy. | Selectable. |
+| SUPPORTED | Authoritative backend structure/admission or matching successful session creation supports the pairing, without exact successful execution here. | Second confidence tier, subject to the same policy. | Selectable. |
+| EXPERIMENTAL | Backend can legitimately attempt the pairing; exact model support is untested or uncertain. | Never recommended by default. | Selectable with Experimental / YMMV warning. |
+| UNAVAILABLE | Known admission, artifact/owner, readiness, registration, runtime or compute refusal. | Never. | Disabled and shown with refusal reason. |
+
+QAIRT retains unchanged strict artifact/runtime/chipset admission, including only
+the exact row's previously recorded local import override. Passing admission is
+Supported, not Confirmed. Ordinary installed llama.cpp GGUFs are Supported by the
+bundled CPU backend without any loaded-session proof; an explicit runtime refusal
+still makes them unavailable. The adapter recognizes the production `llama.cpp`
+diagnostic ID as well as `llama_cpp`.
+
+Registered GenieX GGUFs require existing runtime readiness. The inspected GenieX
+0.6.1 `sdk/src/device.cpp` resolves `npu` to HTP0, `gpu` to GPUOpenCL, and `cpu`
+to zero offloaded layers. These are legitimate attempt paths, not a per-model
+support matrix. Untested HTP/GPU/GenieX CPU pairings are Experimental. GPU never
+becomes Supported or Confirmed merely from a pending/loaded GPU label. Scoped
+"no valid devices" or explicit negative compute evidence is Unavailable; unknown
+evidence cannot erase a negative. Hybrid has no fallback lane and supplies no
+pinned HTP confirmation.
+
+The backend reports a successful, non-cancelled generation with text and positive
+native token count scoped to its current load. At load, installed callers carry a
+detached canonical installation key containing every saved provenance field and
+bundle entry. The read-only adapter confirms HTP only when that key, exact manager
+key/path, pinned unit, scoped HTP0 evidence, device SoC and plugin runtime match.
+Load alone is Supported. Bare-path/partial-provenance callers cannot confirm an
+installed row. Confirmation means successful execution with the pinned binding;
+`computeAttested` remains false because the runtime does not report placement of
+each operation. No hashes/files are rechecked and no capability is hardcoded for
+HiFi names or related Qwen models.
+
+`ComputeCapability.execution` plus `PlannerInput.geniexEnvironment` is the pure
+scoped evidence input. A future durable reader may replace the current session
+reader using the same exact identity/lane and current-environment checks. Durable
+storage, a full device identity and evidence invalidation remain future work;
+current confirmation disappears on reload/unload/process restart.
+
+Recommendations prefer Confirmed then Supported, using unchanged planner order
+within each confidence tier for the selected primary, skipping unclassified relationships and
 known-impractical candidates. No primary means no recommendation. Unknown RAM
 practicality is labelled, not converted into a measured latency budget. Missing
-lane evidence means no recommendation. A supported HiFi fine-tune is not assumed
-logically equivalent to the base QAIRT model: it can be custom-selectable with
-HTP evidence while its recommendation remains absent. There is no fabricated GPU
+lane evidence can leave no recommendation while Experimental choices remain available.
+A confirmed HiFi fine-tune is not assumed logically equivalent to the base QAIRT
+model: it can be Custom-selectable while its recommendation remains absent. There is no fabricated GPU
 evidence or hardcoded model-size ladder.
 
 The read-only preview shows the selected primary and lane choices in QAIRT → HTP
@@ -229,9 +271,16 @@ NPU → GPU → CPU order, omitting the identical primary pairing from the fallb
 list. This is an advisory profile lane order, not a new executor or a replacement
 for the full planner's global candidate ranking. Unknown primary evidence is
 explicitly unavailable. Absent recommended lanes show No recommendation; custom
-null slots show None. Saved selections that no longer match installation,
-provenance or positive evidence remain visible as unavailable and are not
-silently cleared or replaced.
+null slots show None. Lane cards separately display Selected, Recommended and
+Available choices with always-visible full-name radio rows, capability/reason,
+recommendation badge, provenance and practicality. Recommended mode shows the
+same choices read-only. None explicitly omits a lane and is distinct from
+No recommendation and No available models. Read failures show unavailable
+evidence rather than claiming zero installed models. Controls retain 48-point
+minimum targets and wrapping text; physical layout/touch acceptance is pending.
+Saved choices survive confirmation loss as Experimental where still attemptable.
+Removed, provenance-changed or refused choices remain visibly unavailable and
+are never silently cleared or replaced.
 
 Controls edit a draft; Save profile writes one validated JSON value. Discard or
 leaving without saving drops the draft. Mode changes retain custom slots.
@@ -239,6 +288,12 @@ Read/unknown-schema errors disable profile editing rather than overwriting the
 stored value; write failures keep the unsaved draft for retry. Snapshot refresh
 does not write profile data or modify active models. Recommendations are derived
 at read time, never persisted as an invented installed capability registry.
+Only `fallback_profile_v1` is written; per-model/global primary GenieX compute
+preferences, activation behavior and Try anyway remain separate and unchanged.
+The isolated future execution contract explicitly rejects Experimental choices
+and still requires positive ordinary CPU availability, even though advisory
+Custom selection may use bundled CPU metadata. No production executor/caller
+imports that contract.
 
 The isolated contract below defines consent, failures, cleanup requirements and
 attempt provenance. Execution still needs trustworthy native cleanup receipts,
@@ -248,7 +303,7 @@ can disappear when that exact pinned session unloads; a saved profile does not
 preserve or manufacture it. Physical/UI acceptance, measured practicality budgets
 and execution-specific tests remain pending.
 
-### Profile UI readiness audit — 2026-10-04
+### Earlier profile UI readiness audit — 2026-10-04
 
 Audited the actual `app/fallback-profile.tsx`, profile/admission/persistence code,
 settings navigation and Stack route. This is source/component-test validation,

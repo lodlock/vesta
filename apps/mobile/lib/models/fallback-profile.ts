@@ -1,6 +1,7 @@
 // Advisory preferences only. No execution, activation or backend selection.
 import { planModelExecution, type PlanCandidate, type PlannerInput } from "./execution-planner";
 import type { InstalledModel } from "./types";
+import { installationIdentity } from "./installation-identity";
 
 export const FALLBACK_LANES = ["qairt", "htp", "gpu", "cpu"] as const;
 export type FallbackLane = typeof FALLBACK_LANES[number];
@@ -63,37 +64,61 @@ export interface FallbackOption {
   selection: FallbackSelection;
   candidate: PlanCandidate;
   recommended: boolean;
+  capability: FallbackCapability;
+  capabilityReason: string;
 }
+export type FallbackCapability = "CONFIRMED" | "SUPPORTED" | "EXPERIMENTAL" | "UNAVAILABLE";
+export const FALLBACK_CAPABILITY_LABELS: Record<FallbackCapability, string> = {
+  CONFIRMED: "Confirmed on this device", SUPPORTED: "Supported; not confirmed on this device",
+  EXPERIMENTAL: "Experimental / YMMV — may fail or perform poorly", UNAVAILABLE: "Unavailable; cannot select",
+};
 export interface FallbackChoices {
   options: Record<FallbackLane, FallbackOption[]>;
+  unavailable: Record<FallbackLane, FallbackOption[]>;
   recommended: FallbackSlots;
   primary: FallbackSelection | null;
   requestedName: string | null;
 }
 
 /**
- * Custom choices are independent of the primary's size/family. Reuse planner
- * admission with a null request, so its stronger-model fallback scope does not
- * hide a compatible installed model from a user's explicit custom selection.
- * Recommendation order comes from the unchanged planner with the real request.
+ * Reuse strict planner admission without a primary-size constraint. Only the
+ * compute-unknown refusal is relaxed for advisory Custom attemptability. It
+ * remains a refusal in the planner/execution contract; no execution is enabled.
  */
 export function buildFallbackChoices(input: PlannerInput | null): FallbackChoices {
   const choices: FallbackChoices = {
     options: { qairt: [], htp: [], gpu: [], cpu: [] }, recommended: emptyFallbackSlots(),
+    unavailable: { qairt: [], htp: [], gpu: [], cpu: [] },
     primary: null, requestedName: null,
   };
   if (!input) return choices;
   const requested = input.installed.find((m) => m.id === input.requestedModelId);
   choices.requestedName = requested?.displayName ?? null;
   const admitted = planModelExecution({ ...input, requestedModelId: null });
-  for (const candidate of admitted.candidates) {
+  const entries = [...admitted.candidates.map((candidate) => ({ candidate, code: null, reason: null })),
+    ...admitted.excluded];
+  for (const { candidate, code, reason } of entries) {
     const lane = fallbackLane(candidate);
-    // Unlike planner's bundled-CPU default, the selectable UI needs a positive report.
-    if (!lane || (candidate.backend === "llama_cpp" && input.llamaCpp?.available !== true)) continue;
+    if (!lane) continue;
     const model = input.installed.find((m) => m.id === candidate.modelId)!;
-    choices.options[lane].push({ selection: fallbackSelection(model, candidate), candidate, recommended: false });
+    const evidence = (input.geniexCompute ?? []).filter((e) => e.modelId === model.id && e.computeUnit === candidate.computeUnit);
+    const confirmed = evidence.length > 0 && evidence.every((e) => e.status === "available") &&
+      evidence.some((e) => e.execution && e.execution.installationKey === installationIdentity(model) &&
+        e.execution.soc === input.geniexEnvironment?.soc &&
+        e.execution.runtimeVersion === input.geniexEnvironment?.runtimeVersion);
+    const capability: FallbackCapability = code && code !== "compute-unknown" ? "UNAVAILABLE"
+      : code === "compute-unknown" ? "EXPERIMENTAL" : confirmed ? "CONFIRMED" : "SUPPORTED";
+    const option: FallbackOption = { selection: fallbackSelection(model, candidate), candidate, recommended: false,
+      capability, capabilityReason: reason ?? (confirmed ? evidence.map((e) => e.reason).join("; ")
+        : candidate.backend === "llama_cpp" ? "Bundled llama.cpp CPU backend accepts installed GGUF; load success is not guaranteed."
+        : candidate.backend === "qualcomm_npu" ? "Existing strict QAIRT artifact/runtime admission passes; execution is not confirmed."
+        : evidence.map((e) => e.reason).join("; ")) };
+    if (capability === "EXPERIMENTAL") option.capabilityReason =
+      `GenieX llama.cpp can attempt ${candidate.computeUnit === "npu" ? "pinned HTP0" : candidate.computeUnit === "gpu" ? "GPUOpenCL" : "CPU with zero offloaded layers"}; exact model support is untested. ${reason ?? ""}`;
+    choices[capability === "UNAVAILABLE" ? "unavailable" : "options"][lane].push(option);
   }
   const preferred = planModelExecution(input);
+  const recommendedCandidates: FallbackOption[] = [];
   for (const candidate of preferred.candidates) {
     const lane = fallbackLane(candidate);
     if (!lane) continue;
@@ -103,11 +128,22 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
     if (candidate.modelId === requested?.id && !choices.primary) choices.primary = option.selection;
     // Unknown relationships and known-impractical plans are not recommendations.
     if (!requested || candidate.relation === "unclassified" || candidate.practicality === "impractical" ||
-        choices.recommended[lane]) continue;
+        option.capability === "EXPERIMENTAL") continue;
+    recommendedCandidates.push(option);
+  }
+  // Confidence first, then unchanged planner order. Family/name is never proof.
+  recommendedCandidates.sort((a, b) => Number(b.capability === "CONFIRMED") - Number(a.capability === "CONFIRMED"));
+  for (const option of recommendedCandidates) {
+    const lane = fallbackLane(option.candidate)!;
+    if (choices.recommended[lane]) continue;
     option.recommended = true;
     choices.recommended[lane] = option.selection;
   }
-  for (const lane of FALLBACK_LANES) choices.options[lane].sort((a, b) => Number(b.recommended) - Number(a.recommended));
+  for (const lane of FALLBACK_LANES) {
+    choices.options[lane].sort((a, b) => Number(b.recommended) - Number(a.recommended) ||
+      Number(b.capability === "CONFIRMED") - Number(a.capability === "CONFIRMED") ||
+      (a.selection.model.id < b.selection.model.id ? -1 : a.selection.model.id > b.selection.model.id ? 1 : 0));
+  }
   return choices;
 }
 
