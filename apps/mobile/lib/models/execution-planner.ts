@@ -27,7 +27,7 @@ export interface BackendBudget {
 }
 export interface PlannerInput {
   installed: readonly InstalledModel[];
-  requestedModelId: string;
+  requestedModelId: string | null;
   device: Pick<DeviceCaps, "totalRamMb">;
   npu: Pick<NpuReadiness, "inBuild" | "probed" | "available" | "reason" | "soc" | "runtimeVersion" | "chipsets">;
   /** Existing probe has no per-model/per-unit support matrix. Absent = unknown. */
@@ -58,7 +58,7 @@ export interface ExcludedPlan {
   reason: string;
 }
 export interface ExecutionPlan {
-  requested: { modelId: string; identity: PlannerIdentity | null; found: boolean };
+  requested: { modelId: string | null; identity: PlannerIdentity | null; found: boolean };
   candidates: PlanCandidate[];
   /** Includes requested/higher-preference refusals without hiding their identity. */
   excluded: ExcludedPlan[];

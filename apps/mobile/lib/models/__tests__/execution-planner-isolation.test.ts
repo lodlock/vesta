@@ -12,13 +12,19 @@ function sources(dir: string): string[] {
 }
 
 describe("planner stays advisory", () => {
-  it("has no production callers, including activation, execution and settings", () => {
+  it("is consumed only by the read-only diagnostics adapter and presentation types", () => {
     const files = ["lib", "app", "components"].flatMap((dir) => sources(path.join(root, dir)));
     expect(files.length).toBeGreaterThan(0);
     const callers = files.filter((file) => !plannerFiles.includes(path.basename(file)))
       .filter((file) => /(?:from\s*|require\s*\(|import\s*\()['"][^'"]*(?:execution-planner|planner-identity)/
         .test(fs.readFileSync(file, "utf8")));
-    expect(callers).toEqual([]);
+    expect(callers.map((file) => path.relative(root, file).replace(/\\/g, "/")).sort()).toEqual([
+      "lib/diagnostics/execution-plan-report.ts", "lib/diagnostics/execution-plan-snapshot.ts",
+    ]);
+    const report = fs.readFileSync(path.join(root, "lib/diagnostics/execution-plan-report.ts"), "utf8");
+    expect(report).toMatch(/import type \{ PlanCandidate \}/);
+    const adapter = fs.readFileSync(path.join(root, "lib/diagnostics/execution-plan-snapshot.ts"), "utf8");
+    expect(adapter).not.toMatch(/\.(?:activate|refresh|ensureNpuReadiness|loadCachedNpuHub|setState|setComputeUnit)\s*\(/);
   });
 
   it("has only pure runtime imports; native/storage/backend references are types only", () => {

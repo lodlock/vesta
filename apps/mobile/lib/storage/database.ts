@@ -378,6 +378,11 @@ export async function runMigrations(database: SQLite.SQLiteDatabase): Promise<vo
   }
 }
 
+/** Diagnostics may SELECT from an established handle, never initialise/migrate it. */
+export function getInitializedDatabase(): Pick<SQLite.SQLiteDatabase, "getAllAsync"> | null {
+  return db;
+}
+
 export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
   if (db) return db;
   if (dbPromise) return dbPromise;

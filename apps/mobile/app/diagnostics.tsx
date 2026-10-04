@@ -28,7 +28,7 @@ import {
   accountGeneratedTokens,
   describeGeneratedTokens,
 } from "../lib/llm/token-accounting";
-import { backendDiagnostics, genieXLlamaCpp } from "../lib/llm/backends/registry";
+import { genieXLlamaCpp } from "../lib/llm/backends/registry";
 import type { BackendDiagnostics } from "../lib/llm/backends/types";
 import { getStartupTrace, type StartupTrace } from "../lib/dev/startup-trace";
 import {
@@ -38,7 +38,9 @@ import {
 } from "../lib/assist/assist-trace";
 import * as FileSystem from "expo-file-system/legacy";
 import { getDatabaseSizeBytes } from "../lib/storage/database";
-import { getActiveModel } from "../lib/models/model-registry";
+import { gatherModelExecutionSnapshot, type ModelExecutionSnapshot } from "../lib/diagnostics/execution-plan-snapshot";
+import { executionPlanSection } from "../lib/diagnostics/execution-plan-report";
+import { ModelExecutionPlan } from "../components/ModelExecutionPlan";
 import type { InstalledModel, ModelBackendId } from "../lib/models/types";
 import { useModelStore } from "../lib/store/model-store";
 import { breakDownHubModels, isVisionType } from "../lib/models/npu-hub";
@@ -97,6 +99,7 @@ import { formatBytes } from "../lib/models/format";
 import { colors, spacing, typography, radii } from "../lib/theme";
 
 interface Diag {
+  executionPlan: ModelExecutionSnapshot;
   modelLoaded: boolean;
   modelName: string | null;
   modelPath: string | null;
@@ -144,13 +147,15 @@ async function gather(): Promise<Diag> {
     store.ensureNpuReadiness(),
     store.loadCachedNpuHub(),
   ]);
-  const [active, cache, dbBytes] = await Promise.all([
-    getActiveModel(),
+  const [executionPlan, cache, dbBytes] = await Promise.all([
+    gatherModelExecutionSnapshot(),
     getSessionCacheInfo(),
     getDatabaseSizeBytes(),
   ]);
+  const active = executionPlan.input?.installed.find((m) => m.isActive && m.state === "ready") ?? null;
   const info = getModelInfo();
   return {
+    executionPlan,
     modelLoaded: info.loaded,
     modelName: active?.displayName ?? null,
     modelPath: info.path ?? null,
@@ -165,7 +170,7 @@ async function gather(): Promise<Diag> {
     // after most turns, and the screen used to present its numbers as the
     // answer's — see [RunPurpose] in lib/llm/run-record.
     extractionRun: getLastRun("extraction"),
-    backends: backendDiagnostics(),
+    backends: executionPlan.runtime.backends,
     startup: getStartupTrace(),
     assist: getLastAssistTurn(),
     assistTurns: getAssistModelTurns(),
@@ -411,6 +416,7 @@ function reportSections(
       essential: true,
     },
     ...probe,
+    ...(diag ? [executionPlanSection(diag.executionPlan)] : []),
     // Printed only where there is a Qualcomm runtime to have a hub for. An
     // empty summary drops the section, which is what a phone with no NPU
     // should produce — but the emptiness is decided by the BUILD, never by
@@ -784,6 +790,7 @@ export default function DiagnosticsScreen() {
 
       {diag && (
         <>
+          <ModelExecutionPlan snapshot={diag.executionPlan} />
         {/* The GLOBAL newest foreground generation, whichever runtime produced
             it. Written at the point of execution by the lane that ran it — the
             QAIRT and GenieX backends file their own, llm-engine files llama.rn's

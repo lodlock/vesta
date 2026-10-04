@@ -2,7 +2,8 @@
 
 `apps/mobile/lib/models/execution-planner.ts` exports
 `planModelExecution(input: PlannerInput): ExecutionPlan`. It is a synchronous,
-pure function over snapshots. It has no production callers, writes no registry
+pure function over snapshots. Its only production caller is the read-only
+Diagnostics snapshot adapter described below. It writes no registry
 or setting, performs no probes or loads, and does not change `selectBackend`,
 `routeModel`, activation, chat execution or the local import's “Try anyway”.
 There are no policy modes or user-facing controls yet.
@@ -10,7 +11,7 @@ There are no policy modes or user-facing controls yet.
 ## Inputs and result
 
 - `installed`: existing `InstalledModel` rows, not catalog/download candidates.
-- `requestedModelId`: an installed-row id. A missing id is reported explicitly;
+- `requestedModelId`: an installed-row id, or `null` for no request. A missing id is reported explicitly;
   other runnable rows remain `unclassified`, not invented replacements.
 - `device`: the existing `DeviceCaps.totalRamMb` hint.
 - `npu`: existing `NpuReadiness` build/probe/runtime/chipset/version facts.
@@ -98,16 +99,81 @@ Instruct/release variants are not equivalent. Ambiguous MoE active/total size,
 E2B-style names and absent size tokens remain unknown; file bytes, quantization
 and chipset never become guessed parameter counts.
 
+## Read-only Diagnostics snapshot adapter
+
+`apps/mobile/lib/diagnostics/execution-plan-snapshot.ts` exports:
+
+```ts
+gatherModelExecutionSnapshot(readers?: ExecutionPlanReaders): Promise<ModelExecutionSnapshot>
+```
+
+With no arguments it reads real current installed rows, device capabilities and
+the existing in-memory runtime state. `ExecutionPlanReaders` supplies three narrow
+read ports (`installed`, `device`, `runtime`) for focused testing. The returned
+snapshot contains `requested` (id/name and `active` or `selected` source), the
+exact `input` passed to `planModelExecution`, its unmodified `plan`, full device
+and runtime observations, evidence notes and an `unavailableReason`. No timestamp,
+locale ordering, random identity or fabricated budgets are added. Snapshot values
+are copied so subsequent store/row edits do not rewrite the displayed evidence.
+Candidates and exclusions remain in the exact planner order.
+
+### Exact sources and boundaries
+
+| Fact | Read source and interpretation |
+|---|---|
+| Installed models | `model-registry.listInstalledForDiagnostics()` uses the existing `SELECT` and row mapper over `storage/database.getInitializedDatabase()`. Only `getAllAsync` is exposed. No `getDatabase`, database opening, migrations or legacy backfill. An uninitialized handle or failed SELECT yields an unavailable plan, never a fabricated empty registry. |
+| Request | Ready `models.is_active` row, matching the `getActiveModel()` predicate; otherwise an existing non-ready `is_active` row is the selected identity and retains its activation exclusion. There is no separate preferred installed-model setting. `active_model_id` is a write-only recovery breadcrumb and is not read. With no selected row, request and planner requested id are `null`; no model is invented. |
+| Device/RAM | `getDeviceCaps()` reads Android `getDeviceInfo()` (total memory, manufacturer/model and raw SoC) and `getFreeBytes()` (filesystem free-space getter). Only `totalRamMb` feeds planner practicality, alongside each installed row's `minRamMb` and existing `ramFit`. Failed DeviceCaps reads preserve unknown RAM. No backend/unit parameter-size budgets exist today; the adapter supplies none. |
+| NPU readiness | `useModelStore.getState().npu`: existing `NpuReadiness` build/probe/availability/refusal/version/SoC/chipset-table facts. Diagnostics already establishes this through its pre-existing local readiness step. The adapter itself does not probe, prepare backends, restore compute settings or refresh store/cache state. An unprobed/failed snapshot retains planner refusals. These are process-cached readiness observations, not a new live native test. |
+| Backend availability | `backendDiagnostics()` getters. The `llama_cpp` availability/refusal feeds `llamaCpp`; its existing bundled CPU default is preserved if no report exists. Qualcomm readiness feeds its existing gates. Backend availability alone does not certify a particular model/unit. |
+| GenieX compute | Existing `geniex_llama_cpp` diagnostics: available + loaded, exact manager key AND path, manifest runtime `llama_cpp`, and the loaded session's `requestedComputeUnit`, never `pendingComputeUnit`. Positive HTP evidence additionally requires pinned `npu`, `deviceEvidenceScoped=true`, `sawHtpDevice=true`, `sawNoValidDevices=false`. A matching successfully loaded pinned `cpu` session supplies CPU configuration evidence. All other units/models remain explicitly unknown. No GPU binding evidence is exposed today; loaded GPU labels alone are insufficient. Hybrid is never promoted to pinned NPU. |
+| Activation/runnability | Installed `state` and `role` flow through the planner's existing `canActivate`. Recorded `trust`, `chipsetOverride`, `activationErrors`, `runtimeFault`, `activating` and `unloading` are displayed. Historical activation errors do not become a new permanent incompatibility gate. A current runtime fault is labelled as blocking activation; the unchanged planner does not model runtime-slot cleanup or wait for in-flight operations. |
+
+The adapter performs no activation, loading, inference, downloads, model file
+verification/stat, DB mutation or repairs. Its read ports are independent local
+reads, not a transaction spanning SQLite and the native runtime. A refresh gives
+another advisory snapshot; it does not try any candidate. It does not call
+`routeModel`, change ownership, add policy settings or change “Try anyway”.
+
+### Diagnostics presentation
+
+`components/ModelExecutionPlan.tsx` adds **Model execution plan (advisory)** on
+every build, independent of the Qualcomm/Hub cards. It has selectable, wrapping
+text and no action handlers. It shows the request/source, device and runtime
+observations, ordered candidates, and ordered exclusions with refusal code and
+reason. Each entry shows name/id, requested/equivalent/weaker/unclassified
+relationship, artifact/quant, backend/unit, parameter strength and source,
+logical identity/source, practicality/RAM hint, required and recorded override,
+original artifact target and manager key, recorded row state/trust and ranking
+reason. Original target/cache identities are never replaced by logical names:
+Galaxy `SM8850-AD` and generic `SM8850` rows remain visibly distinct.
+
+The “If requested unavailable” line is the same ordered candidate sequence with
+that requested row's entries omitted. It does not rerank or execute anything;
+the complete original sequence remains visible below it. If there is no request,
+other relationships remain unclassified. Empty candidates, unknown compute and
+registry read unavailability have explicit text.
+
+`execution-plan-report.ts` supplies the same full text/order to Diagnostics'
+shared full report. The clipboard summary contains only request/counts and a
+pointer to the complete card/report, keeping installed-model inventories out of
+the bounded summary. Existing report delivery remains a separate user action.
+
 ## Validation and next step
 
 Focused planner tests cover order, CPU practicality, refusals, unknown strength,
-identity preservation and determinism. Isolation tests prevent a production
-caller and native/storage runtime imports. Existing backend/activation/startup
-suites verify the current paths remain unchanged; TypeScript checks the surface.
+identity preservation and determinism. Isolation tests restrict planner consumers
+to the Diagnostics adapter and presentation types and prevent native/storage
+runtime imports in the planner. Focused adapter/registry/card tests cover real
+row-shaped state, read-only ports/SELECTs, null and selected requests, unknown
+HTP/GPU, narrow scoped compute evidence, failures, exact ordering, exclusions,
+Galaxy provenance, and deterministic snapshots. TypeScript checks the surface.
 
-Next, review the name-equivalence assumptions and define a read-only snapshot
-adapter that can supply trustworthy per-model compute evidence and measured
-backend budgets for diagnostics. Do not wire automatic fallback until execution
+Next, review a device's advisory card/full report against its installed rows and
+known runtime observations, and design a genuinely per-model/per-unit capability
+report plus measured backend practicality inputs. A GPU label or successful
+hybrid session is insufficient evidence for those additions. Do not wire automatic
+fallback until execution
 consent, failures/session cleanup and provenance have their own design. Explicit
 canonical logical identity at import/install would improve equivalence without
 creating a second installed-model registry.

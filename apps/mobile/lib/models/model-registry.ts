@@ -4,7 +4,7 @@
 
 import * as FileSystem from "expo-file-system/legacy";
 import { v4 as uuid } from "uuid";
-import { getDatabase, getConfig, setConfig } from "../storage/database";
+import { getDatabase, getInitializedDatabase, getConfig, setConfig } from "../storage/database";
 import type {
   BundleFile,
   DownloadStatus,
@@ -174,6 +174,14 @@ export async function listInstalled(): Promise<InstalledModel[]> {
   const rows = await d.getAllAsync<ModelRow>(
     `${SELECT} ORDER BY is_active DESC, created_at DESC`,
   );
+  return rows.map(mapRow);
+}
+
+/** No opening, migration, legacy backfill or writes. Null means not established. */
+export async function listInstalledForDiagnostics(): Promise<InstalledModel[] | null> {
+  const d = getInitializedDatabase();
+  if (!d) return null;
+  const rows = await d.getAllAsync<ModelRow>(`${SELECT} ORDER BY is_active DESC, created_at DESC`);
   return rows.map(mapRow);
 }
 
