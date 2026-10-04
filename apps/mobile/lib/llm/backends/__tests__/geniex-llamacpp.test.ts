@@ -42,6 +42,7 @@ const mockGenerate = jest.fn(async () => ({
   stopReason: "eos",
 }));
 let mockRuntimeAvailable = true;
+jest.mock("../../../storage/compute-evidence-store", () => ({ saveComputeEvidence: jest.fn() }));
 
 jest.mock("../../../native/npu", () => ({
   isNpuBuild: jest.fn(() => true),

@@ -4,7 +4,7 @@ import { listInstalledForDiagnostics } from "../../models/model-registry";
 import { getDeviceCaps } from "../../models/device-caps";
 import { backendDiagnostics } from "../../llm/backends/registry";
 import { useModelStore } from "../../store/model-store";
-import { model, device, installed, runtime } from "./execution-plan-fixtures";
+import { model, device, installed, runtime, evidence } from "./execution-plan-fixtures";
 import { installationIdentity } from "../../models/installation-identity";
 import { buildFallbackChoices } from "../../models/fallback-profile";
 
@@ -16,9 +16,9 @@ jest.mock("../../models/device-caps", () => ({ getDeviceCaps: jest.fn() }));
 jest.mock("../../llm/backends/registry", () => ({ backendDiagnostics: jest.fn(), selectBackend: jest.fn() }));
 jest.mock("../../store/model-store", () => ({ useModelStore: { getState: jest.fn(), setState: jest.fn() } }));
 jest.mock("../../native/npu", () => ({ npuLoad: jest.fn(), npuLoadLlamaCpp: jest.fn(), npuGenerate: jest.fn(),
-  npuPull: jest.fn(), probeNpuRuntime: jest.fn() }));
+  npuPull: jest.fn(), probeNpuRuntime: jest.fn(), npuRuntimeInfo: jest.fn(() => null) }));
 jest.mock("../../llm/llm-engine", () => ({ loadModel: jest.fn(), generate: jest.fn(), unloadModel: jest.fn() }));
-jest.mock("../../storage/database", () => ({ getDatabase: jest.fn(), setConfig: jest.fn() }));
+jest.mock("../../storage/database", () => ({ getDatabase: jest.fn(), setConfig: jest.fn(), getInitializedDatabase: jest.fn(() => null) }));
 
 function setup() {
   const rows = installed();
@@ -58,7 +58,7 @@ describe("read-only execution snapshot", () => {
       require("../../storage/database"), require("../../models/model-registry"),
       require("../../llm/backends/registry")]) {
       for (const [name, fn] of Object.entries(module)) {
-        if (!["listInstalledForDiagnostics", "backendDiagnostics"].includes(name)) expect(fn).not.toHaveBeenCalled();
+        if (!["listInstalledForDiagnostics", "backendDiagnostics", "getInitializedDatabase", "npuRuntimeInfo"].includes(name)) expect(fn).not.toHaveBeenCalled();
       }
     }
     expect(useModelStore.setState).not.toHaveBeenCalled();
@@ -128,7 +128,8 @@ describe("read-only execution snapshot", () => {
     backend.details = { runtimeModelName: hifi.runtimeModelName!, modelPath: hifi.filePath,
       installationKey: installationIdentity(hifi)!, manifestRuntime: "llama_cpp", requestedComputeUnit: "npu",
       pendingComputeUnit: "hybrid", deviceEvidenceScoped: true, sawHtpDevice: true, sawNoValidDevices: false,
-      successfulGeneration: true, soc: "SM8850", runtimeVersion: "0.6.1", computeAttested: false };
+      successfulGeneration: true, soc: "SM8850", runtimeVersion: "2.45", runtimePluginVersion: "llama-test-build-1",
+      successEvidence: JSON.stringify(evidence(hifi)), computeAttested: false };
     const capability = async () => buildFallbackChoices((await gatherModelExecutionSnapshot(readers)).input)
       .options.htp.find((o) => o.selection.model.id === hifi.id)?.capability;
     expect(await capability()).toBe("CONFIRMED");

@@ -431,6 +431,10 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
     ): WritableMap {
         val info = Arguments.createMap()
         info.putString("version", pluginVersion)
+        // Additional evidence-only field. Preserve QAIRT version/admission semantics.
+        info.putString("llamaCppVersion", try {
+            GenieXSdk.Companion.getInstance().getPluginVersion(RuntimeIdValue.LLAMA_CPP.value)?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) { null })
         info.putString("computeUnit", computeUnit)
         info.putString("runtimeId", runtimeId)
         info.putString("soc", socModel())

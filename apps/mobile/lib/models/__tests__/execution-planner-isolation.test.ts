@@ -37,7 +37,7 @@ describe("planner stays advisory", () => {
     ]);
     const pure = fs.readFileSync(path.join(root, "lib/models/fallback-profile.ts"), "utf8");
     const imports = [...pure.matchAll(/^import (?!type\b).*?from "([^"]+)";/gm)];
-    expect(imports.map((m) => m[1])).toEqual(["./execution-planner", "./installation-identity"]);
+    expect(imports.map((m) => m[1])).toEqual(["./execution-planner", "./compute-evidence"]);
     expect(pure).not.toMatch(/\b(?:fetch|setTimeout|setInterval|require)\s*\(|Date\.now\(|Math\.random\(/);
     const settings = fs.readFileSync(path.join(root, "lib/models/fallback-profile-settings.ts"), "utf8");
     const screen = fs.readFileSync(path.join(root, "app/fallback-profile.tsx"), "utf8");

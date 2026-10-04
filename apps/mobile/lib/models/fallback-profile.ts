@@ -1,7 +1,7 @@
 // Advisory preferences only. No execution, activation or backend selection.
 import { planModelExecution, type PlanCandidate, type PlannerInput } from "./execution-planner";
 import type { InstalledModel } from "./types";
-import { installationIdentity } from "./installation-identity";
+import { matchingComputeEvidence } from "./compute-evidence";
 
 export const FALLBACK_LANES = ["qairt", "htp", "gpu", "cpu"] as const;
 export type FallbackLane = typeof FALLBACK_LANES[number];
@@ -103,9 +103,8 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
     const model = input.installed.find((m) => m.id === candidate.modelId)!;
     const evidence = (input.geniexCompute ?? []).filter((e) => e.modelId === model.id && e.computeUnit === candidate.computeUnit);
     const confirmed = evidence.length > 0 && evidence.every((e) => e.status === "available") &&
-      evidence.some((e) => e.execution && e.execution.installationKey === installationIdentity(model) &&
-        e.execution.soc === input.geniexEnvironment?.soc &&
-        e.execution.runtimeVersion === input.geniexEnvironment?.runtimeVersion);
+      evidence.some((e) => e.execution && matchingComputeEvidence(e.execution, model,
+        candidate.computeUnit, input.geniexEnvironment));
     const capability: FallbackCapability = code && code !== "compute-unknown" ? "UNAVAILABLE"
       : code === "compute-unknown" ? "EXPERIMENTAL" : confirmed ? "CONFIRMED" : "SUPPORTED";
     const option: FallbackOption = { selection: fallbackSelection(model, candidate), candidate, recommended: false,

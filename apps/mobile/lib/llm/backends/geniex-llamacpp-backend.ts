@@ -59,6 +59,9 @@ import {
   type NpuRuntimeInfo,
 } from "../../native/npu";
 import { recordRun } from "../run-record";
+import { getDeviceInfo } from "../../native/system-actions";
+import { successfulComputeEvidence } from "./geniex-compute-evidence";
+import type { ComputeEvidence } from "../../models/compute-evidence";
 import type {
   BackendDiagnostics,
   BackendGenerateOptions,
@@ -121,6 +124,8 @@ export class GenieXLlamaCppBackend implements ModelBackend {
   private lastLoadMs: number | null = null;
   private turnsSinceLoad = 0;
   private successfulGeneration = false;
+  private successEvidence: ComputeEvidence | null = null;
+  private evidencePersistenceError: string | null = null;
 
   /**
    * Chooses the compute unit the NEXT load will use.
@@ -243,6 +248,8 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.lastLoadMs = Date.now() - started;
       this.turnsSinceLoad = 0;
       this.successfulGeneration = false;
+      this.successEvidence = null;
+      this.evidencePersistenceError = null;
       this.loadedRef = model;
       // The session's own compute unit, taken from what the native side echoed
       // back rather than from what we asked for — VestaNpuModule resolves and
@@ -258,6 +265,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.loadedComputeUnit = null;
       this.lastError = err instanceof Error ? err.message : String(err);
       this.successfulGeneration = false;
+      this.successEvidence = null;
       throw err;
     }
   }
@@ -269,6 +277,8 @@ export class GenieXLlamaCppBackend implements ModelBackend {
   ): Promise<BackendGenerateResult> {
     const model = this.loadedRef;
     if (!model) throw new Error("No GenieX llama.cpp model loaded.");
+    const observedRuntime = this.runtime;
+    const observedUnit = this.loadedComputeUnit;
     const started = Date.now();
     const unsubscribe = onToken ? onNpuToken(onToken) : null;
     try {
@@ -282,9 +292,9 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       });
       this.lastError = null;
       this.lastProfile = result;
-      if (result.canceled !== true && !!result.text && (result.generatedTokens ?? 0) > 0) {
-        this.successfulGeneration = true;
-      }
+      const successful = result.canceled !== true && !!result.text && (result.generatedTokens ?? 0) > 0;
+      const successAt = Date.now();
+      if (successful) this.successfulGeneration = true;
 
       const coldLoad = this.turnsSinceLoad === 0;
       this.turnsSinceLoad++;
@@ -315,6 +325,24 @@ export class GenieXLlamaCppBackend implements ModelBackend {
         // lets the runtime refuse. `false` is therefore a fact about the run.
         historyTrimmed: false,
       });
+      // Record execution metrics before storage I/O; evidence does not become generation latency.
+      // Evidence failure must never turn a successful answer into execution failure.
+      if (successful && model.id && model.installationKey) {
+        try {
+          const evidence = successfulComputeEvidence(model, observedRuntime, observedUnit,
+            result, await getDeviceInfo(), successAt);
+          if (evidence) {
+            if (this.loadedRef === model && this.runtime === observedRuntime) this.successEvidence = evidence;
+            // Storage is needed only for a complete successful installed scope.
+            const { saveComputeEvidence }: typeof import("../../storage/compute-evidence-store") =
+              require("../../storage/compute-evidence-store");
+            await saveComputeEvidence(evidence);
+            this.evidencePersistenceError = null;
+          }
+        } catch (error) {
+          this.evidencePersistenceError = error instanceof Error ? error.message : String(error);
+        }
+      }
       return {
         run,
         text: result.text,
@@ -348,6 +376,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.lastLoadMs = null;
       this.turnsSinceLoad = 0;
       this.successfulGeneration = false;
+      this.successEvidence = null;
     }
   }
 
@@ -405,10 +434,13 @@ export class GenieXLlamaCppBackend implements ModelBackend {
           this.loadedComputeUnit !== this.getComputeUnit(this.loadedRef?.id),
         manifestRuntime: this.runtime?.manifestRuntimeId ?? "n/a",
         runtimeVersion: this.runtime?.version ?? "n/a",
+        runtimePluginVersion: this.runtime?.llamaCppVersion ?? "n/a",
         soc: this.runtime?.soc ?? "unknown",
         modelPath: this.loadedRef?.filePath ?? "",
         installationKey: this.loadedRef?.installationKey ?? "",
         successfulGeneration: this.successfulGeneration,
+        successEvidence: this.successEvidence ? JSON.stringify(this.successEvidence) : "",
+        evidencePersistenceError: this.evidencePersistenceError ?? "",
         runtimeModelName: this.loadedRef?.runtimeModelName ?? "",
         contextSize: this.runtime?.contextSize ?? -1,
         // The device-binding evidence, and its own caveat. `hybrid` logs no

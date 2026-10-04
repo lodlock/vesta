@@ -1,10 +1,9 @@
 import { buildFallbackChoices, defaultFallbackProfile, fallbackSelectionLabel, fallbackProvenance,
   resolveFallbackSelection, sameFallbackSelection, type FallbackSelection } from "../fallback-profile";
 import { getFallbackProfile, setFallbackProfile, parseFallbackProfile, FALLBACK_PROFILE_KEY } from "../fallback-profile-settings";
-import { model, runtime } from "../../diagnostics/__tests__/execution-plan-fixtures";
+import { model, runtime, evidence, environment } from "../../diagnostics/__tests__/execution-plan-fixtures";
 import type { PlannerInput } from "../execution-planner";
 import { getConfig, setConfig } from "../../storage/database";
-import { installationIdentity } from "../installation-identity";
 
 const mockConfig: Record<string, string> = {};
 jest.mock("../../storage/database", () => ({ getConfig: jest.fn(async (k: string) => mockConfig[k] ?? null),
@@ -30,15 +29,15 @@ it("confirms the exact HiFi HTP execution, without transferring name/family evid
   const hifi = i.installed[1];
   hifi.displayName = "Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0";
   hifi.runtimeModelName = "local/exact-hifi";
-  i.geniexEnvironment = { soc: "SM8850", runtimeVersion: "0.6.1" };
+  i.geniexEnvironment = environment;
   i.geniexCompute = [{ modelId: hifi.id, computeUnit: "npu", status: "available", reason: "Exact successful pinned HTP0 generation",
-    execution: { installationKey: installationIdentity(hifi)!, ...i.geniexEnvironment } }];
+    execution: evidence(hifi) }];
   const c = buildFallbackChoices(i);
   expect(c.options.htp.find((o) => o.selection.model.id === hifi.id)?.capability).toBe("CONFIRMED");
   expect(c.options.htp.find((o) => o.selection.model.id === "gpu1.7")?.capability).toBe("EXPERIMENTAL");
   expect(c.recommended.htp).toBeNull(); // HiFi is not equivalent to the QAIRT base.
-  for (const changed of [{ ...i, geniexEnvironment: { soc: "other", runtimeVersion: "0.6.1" } },
-    { ...i, geniexEnvironment: { soc: "SM8850", runtimeVersion: "other" } },
+  for (const changed of [{ ...i, geniexEnvironment: { ...environment, soc: "other" } },
+    { ...i, geniexEnvironment: { ...environment, runtimeVersion: "other" } },
     { ...i, installed: i.installed.map((m) => m.id === hifi.id ? { ...m, sha256: "changed" } : m) }]) {
     expect(buildFallbackChoices(changed).options.htp.find((o) => o.selection.model.id === hifi.id)?.capability).toBe("SUPPORTED");
   }
@@ -47,9 +46,9 @@ it("confirms the exact HiFi HTP execution, without transferring name/family evid
 it("recommends confirmed before supported, and never experimental", () => {
   const i = input();
   const smaller = i.installed[2];
-  i.geniexEnvironment = { soc: "SM8850", runtimeVersion: "0.6.1" };
+  i.geniexEnvironment = environment;
   i.geniexCompute = [...i.geniexCompute!, { modelId: smaller.id, computeUnit: "npu", status: "available", reason: "Exact execution",
-    execution: { installationKey: installationIdentity(smaller)!, ...i.geniexEnvironment } }];
+    execution: evidence(smaller) }];
   expect(buildFallbackChoices(i).recommended.htp?.model.id).toBe(smaller.id);
   const untested = buildFallbackChoices({ ...i, geniexCompute: [] });
   expect(untested.recommended.gpu).toBeNull();

@@ -355,6 +355,31 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE models ADD COLUMN chipset_override INTEGER;
     `,
   },
+  {
+    version: 11,
+    sql: `
+      CREATE TABLE IF NOT EXISTS compute_evidence (
+        scope_key TEXT PRIMARY KEY,
+        model_id TEXT NOT NULL,
+        installation_key TEXT NOT NULL,
+        backend TEXT NOT NULL,
+        compute_unit TEXT NOT NULL CHECK(compute_unit IN ('npu','gpu','hybrid','cpu')),
+        device_key TEXT NOT NULL,
+        device_name TEXT NOT NULL,
+        soc TEXT NOT NULL,
+        runtime TEXT NOT NULL,
+        runtime_version TEXT NOT NULL,
+        runtime_plugin_version TEXT NOT NULL,
+        success_at INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        binding TEXT NOT NULL,
+        context_size INTEGER NOT NULL,
+        generated_tokens INTEGER NOT NULL,
+        device_lines TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_compute_evidence_model ON compute_evidence(model_id, success_at DESC);
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's

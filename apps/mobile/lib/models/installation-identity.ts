@@ -2,7 +2,7 @@ import type { InstalledModel } from "./types";
 
 // Recorded identity only, never a file-integrity claim. Fixed ordering permits
 // exact comparisons independent of object insertion order and mutable row state.
-const fields = ["id", "displayName", "backend", "artifact", "filePath", "hfRepo", "hfFile",
+const fields = ["id", "displayName", "backend", "artifact", "filePath", "sizeBytes", "hfRepo", "hfFile",
   "sha256", "quant", "targetSoc", "runtimeVersion", "runtimeModelName", "tokenizerPath",
   "trust", "chipsetOverride", "createdAt"] as const;
 export function installationIdentity(model: Partial<InstalledModel>): string | null {

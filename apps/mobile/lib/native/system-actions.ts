@@ -158,6 +158,8 @@ export async function createEvent(
 }
 
 export interface NativeDeviceInfo {
+  /** Local capability scope only; never uploaded or rendered in diagnostics. */
+  evidenceDeviceId?: string | null;
   totalMemMb: number;
   availMemMb: number;
   lowRam: boolean;

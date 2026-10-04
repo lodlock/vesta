@@ -7,8 +7,11 @@
 
 import { getFreeBytes } from "./download-manager";
 import { getDeviceInfo } from "../native/system-actions";
+import { computeDeviceIdentity } from "./compute-device-identity";
 
 export interface DeviceCaps {
+  /** Hashed app-scoped Android device identity; absent on older bridges. */
+  evidenceDeviceKey?: string | null;
   freeBytes: number;
   totalRamMb: number | null;
   deviceName: string | null;
@@ -23,6 +26,7 @@ export async function getDeviceCaps(): Promise<DeviceCaps> {
     ? [info.manufacturer, info.model].filter(Boolean).join(" ").trim() || null
     : null;
   return {
+    evidenceDeviceKey: computeDeviceIdentity(info)?.deviceKey ?? null,
     freeBytes,
     totalRamMb: info ? Math.round(info.totalMemMb) : null,
     deviceName,

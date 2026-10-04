@@ -1,6 +1,8 @@
 import type { InstalledModel } from "../../models/types";
 import type { DeviceCaps } from "../../models/device-caps";
 import type { ExecutionPlanRuntimeState } from "../execution-plan-snapshot";
+import type { ComputeEvidence } from "../../models/compute-evidence";
+import { installationIdentity } from "../../models/installation-identity";
 
 export function model(id: string, over: Partial<InstalledModel> = {}): InstalledModel {
   return { id, displayName: "Qwen3-4B-Instruct-2507", hfRepo: null, hfFile: null,
@@ -10,9 +12,18 @@ export function model(id: string, over: Partial<InstalledModel> = {}): Installed
     targetSoc: null, runtimeVersion: null, runtimeModelName: null, tokenizerPath: null,
     bundleFiles: [], chipsetOverride: false, isActive: false, createdAt: 1, ...over };
 }
-export const device: DeviceCaps = { freeBytes: 500e9, totalRamMb: 16384, deviceName: "OnePlus 15", soc: "SM8850" };
+export const device: DeviceCaps = { evidenceDeviceKey: "device-a", freeBytes: 500e9, totalRamMb: 16384, deviceName: "OnePlus 15", soc: "SM8850" };
+export const environment = { deviceKey: "device-a", deviceName: "OnePlus 15", soc: "SM8850",
+  runtimeVersion: "2.45", runtimePluginVersion: "llama-test-build-1" };
+export function evidence(model: InstalledModel, computeUnit: ComputeEvidence["computeUnit"] = "npu",
+  over: Partial<ComputeEvidence> = {}): ComputeEvidence {
+  return { ...environment, modelId: model.id, installationKey: installationIdentity(model)!,
+    backend: "geniex_llama_cpp", computeUnit, runtime: "geniex/llama_cpp", successAt: 1791100000000,
+    source: "successful-generation", contextSize: 4096, generatedTokens: 3, deviceLines: "",
+    binding: ({ npu: "pinned-HTP0", gpu: "requested-GPUOpenCL", hybrid: "hybrid-scheduler", cpu: "cpu-zero-offload" } as const)[computeUnit], ...over };
+}
 export function runtime(): ExecutionPlanRuntimeState {
-  return { npu: { inBuild: true, probed: true, available: true, reason: null,
+  return { geniexVersions: { ...environment }, npu: { inBuild: true, probed: true, available: true, reason: null,
     soc: "SM8850", canonicalSoc: "SM8850", runtimeVersion: "2.45", chipsets: [], runtimeChipset: null },
     backends: [
       { id: "llama_cpp", displayName: "llama.cpp", available: true, loaded: false, unavailableReason: null, details: {} },

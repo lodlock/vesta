@@ -7,6 +7,7 @@ import type { DeviceCaps } from "./device-caps";
 import type { NpuReadiness } from "./npu-ready";
 import type { GenieXComputeUnit } from "../native/npu";
 import type { InstalledModel, ModelArtifact, ModelBackendId } from "./types";
+import type { ComputeEnvironment, ComputeEvidence } from "./compute-evidence";
 
 /** Pinned targets only: hybrid cannot honestly be described as NPU execution. */
 export type PlanComputeUnit = Exclude<GenieXComputeUnit, "hybrid">;
@@ -18,7 +19,7 @@ export interface ComputeCapability {
   /** Provenance or the runtime's refusal, not a capability inferred by the planner. */
   reason: string;
   /** Successful exact execution; supplied by a scoped reader, never inferred from a name. */
-  execution?: { installationKey: string; soc: string; runtimeVersion: string };
+  execution?: ComputeEvidence;
 }
 export interface BackendBudget {
   backend: ModelBackendId;
@@ -35,7 +36,7 @@ export interface PlannerInput {
   /** Existing probe has no per-model/per-unit support matrix. Absent = unknown. */
   geniexCompute?: readonly ComputeCapability[];
   /** Current GenieX plugin scope, distinct from the QAIRT compatibility version. */
-  geniexEnvironment?: { soc: string; runtimeVersion: string };
+  geniexEnvironment?: ComputeEnvironment;
   /** llama.rn is bundled/CPU-only; may be refused by supplied runtime evidence. */
   llamaCpp?: { available: boolean; reason: string | null };
   budgets?: readonly BackendBudget[];

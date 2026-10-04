@@ -121,6 +121,8 @@ export interface NpuDeviceSelection {
 }
 
 export interface NpuRuntimeInfo {
+  /** Actual llama_cpp plugin version; evidence only, never QAIRT admission. */
+  llamaCppVersion?: string | null;
   /** Whether the Hexagon path is actually usable. */
   available?: boolean;
   /** The QAIRT plugin's version, as the SDK reports it. */

@@ -44,6 +44,8 @@ export function executionPlanBlocks(snapshot: ModelExecutionSnapshot): { key: st
     `GenieX readiness: build=${runtime.npu.inBuild}, probed=${runtime.npu.probed}, available=${runtime.npu.available}; version=${runtime.npu.runtimeVersion ?? "unknown"}`,
     ...(runtime.npu.reason ? [`Runtime reason: ${runtime.npu.reason}`] : []),
     ...runtime.backends.map((b) => `Backend evidence: ${b.id}, available=${b.available}, loaded=${b.loaded}${b.unavailableReason ? `; ${b.unavailableReason}` : ""}`),
+    ...runtime.backends.flatMap((b) => b.details.lastError ? [`Current backend error (${b.id}): ${b.details.lastError}; historical successes are retained.`] : []),
+    ...runtime.backends.flatMap((b) => b.details.evidencePersistenceError ? [`Evidence persistence error (${b.id}): ${b.details.evidencePersistenceError}; current session proof may be transient.`] : []),
     ...(runtime.runtimeFault ? [`Activation blocked by current runtime fault: ${runtime.runtimeFault}. Planner order below does not model session cleanup.`] : []),
     ...(runtime.activating ? [`Activation in progress: ${runtime.activating}; this snapshot does not wait or intervene.`] : []),
     ...(runtime.unloading ? ["Unload in progress; this snapshot does not wait or intervene."] : []),
@@ -54,6 +56,19 @@ export function executionPlanBlocks(snapshot: ModelExecutionSnapshot): { key: st
   ].filter(Boolean).join("\n");
   return [
     { key: "state", title: "Request and evidence", text: state },
+    ...(snapshot.computeEvidence ?? []).map(({ evidence: e, current, origin, mismatches }, i) => ({
+      key: `compute-evidence/${i}`, title: `Compute success — ${current ? "current scope" : "historical; scope mismatch or unknown"}`,
+      text: [`Model ID: ${e.modelId}; backend: ${e.backend}; mode: ${e.computeUnit}`,
+        `Source: ${e.source} (${origin}); success: ${new Date(e.successAt).toISOString()}`,
+        `Device: ${e.deviceName}; SoC: ${e.soc}; device identity: ${current ? "matches local device" : "not currently matched"}`,
+        `Runtime: ${e.runtime}; reported version (QAIRT): ${e.runtimeVersion}; llama plugin: ${e.runtimePluginVersion}`,
+        ...(mismatches.length ? [`Historical because: ${mismatches.join("; ")}`] : ["Confirmation scope: all exact identity fields match."]),
+        `Binding: ${e.binding}; context: ${e.contextSize}; generated tokens: ${e.generatedTokens}`,
+        `Recorded installation provenance: ${e.installationKey}`,
+        ...(e.deviceLines ? [`Load binding lines: ${e.deviceLines}`] : []),
+        "Scope match is successful execution evidence, subject to current admission/refusals. Hybrid does not confirm an HTP-only fallback. Per-operation placement is not attested.",
+      ].join("\n"),
+    })),
     ...(plan?.candidates.map((c, i) => ({ key: `candidate/${c.modelId}/${c.backend}/${c.computeUnit}`,
       title: `Candidate ${i + 1}`, text: candidateText(c, snapshot) })) ?? []),
     ...(plan && !plan.candidates.length ? [{ key: "empty", title: "Candidates", text: "No candidates admitted by the current planner evidence." }] : []),

@@ -126,7 +126,7 @@ Candidates and exclusions remain in the exact planner order.
 | Device/RAM | `getDeviceCaps()` reads Android `getDeviceInfo()` (total memory, manufacturer/model and raw SoC) and `getFreeBytes()` (filesystem free-space getter). Only `totalRamMb` feeds planner practicality, alongside each installed row's `minRamMb` and existing `ramFit`. Failed DeviceCaps reads preserve unknown RAM. No backend/unit parameter-size budgets exist today; the adapter supplies none. |
 | NPU readiness | `useModelStore.getState().npu`: existing `NpuReadiness` build/probe/availability/refusal/version/SoC/chipset-table facts. Diagnostics already establishes this through its pre-existing local readiness step. The adapter itself does not probe, prepare backends, restore compute settings or refresh store/cache state. An unprobed/failed snapshot retains planner refusals. These are process-cached readiness observations, not a new live native test. |
 | Backend availability | `backendDiagnostics()` getters. The `llama_cpp` availability/refusal feeds `llamaCpp`; its existing bundled CPU default is preserved if no report exists. Qualcomm readiness feeds its existing gates. Backend availability alone does not certify a particular model/unit. |
-| GenieX compute | Existing `geniex_llama_cpp` diagnostics: available + loaded, exact manager key AND path, manifest runtime `llama_cpp`, and the loaded session's `requestedComputeUnit`, never `pendingComputeUnit`. Positive HTP evidence additionally requires pinned `npu`, `deviceEvidenceScoped=true`, `sawHtpDevice=true`, `sawNoValidDevices=false`. A matching successfully loaded pinned `cpu` session supplies CPU configuration evidence. All other units/models remain explicitly unknown. No GPU binding evidence is exposed today; loaded GPU labels alone are insufficient. Hybrid is never promoted to pinned NPU. |
+| GenieX compute | Successful session observations and SQLite `compute_evidence` rows share exact installation/device/SoC/runtime/mode matching. HTP success additionally requires scoped HTP0 binding without a no-valid-device report. GPU success records the requested GPUOpenCL session; a loaded/pending GPU label alone is insufficient. Matching pinned CPU/HTP loads still supply configuration evidence without confirmation. Hybrid is recorded independently and has no fallback lane. Current scoped compute refusal takes precedence over success history. |
 | Activation/runnability | Installed `state` and `role` flow through the planner's existing `canActivate`. Recorded `trust`, `chipsetOverride`, `activationErrors`, `runtimeFault`, `activating` and `unloading` are displayed. Historical activation errors do not become a new permanent incompatibility gate. A current runtime fault is labelled as blocking activation; the unchanged planner does not model runtime-slot cleanup or wait for in-flight operations. |
 
 The adapter performs no activation, loading, inference, downloads, model file
@@ -219,7 +219,7 @@ Each installed model/lane pairing has an explicit capability state:
 
 | State | Meaning | Recommended | Custom |
 | --- | --- | --- | --- |
-| CONFIRMED | Exact recorded installation successfully generated in this process/device/runtime on this pinned lane, with matching binding evidence. | First confidence tier, subject to existing relationship/practicality policy. | Selectable. |
+| CONFIRMED | Exact recorded installation successfully generated on this device/runtime/mode, with matching current session or durable evidence. | First confidence tier, subject to existing relationship/practicality policy. | Selectable. |
 | SUPPORTED | Authoritative backend structure/admission or matching successful session creation supports the pairing, without exact successful execution here. | Second confidence tier, subject to the same policy. | Selectable. |
 | EXPERIMENTAL | Backend can legitimately attempt the pairing; exact model support is untested or uncertain. | Never recommended by default. | Selectable with Experimental / YMMV warning. |
 | UNAVAILABLE | Known admission, artifact/owner, readiness, registration, runtime or compute refusal. | Never. | Disabled and shown with refusal reason. |
@@ -240,22 +240,89 @@ becomes Supported or Confirmed merely from a pending/loaded GPU label. Scoped
 evidence cannot erase a negative. Hybrid has no fallback lane and supplies no
 pinned HTP confirmation.
 
-The backend reports a successful, non-cancelled generation with text and positive
-native token count scoped to its current load. At load, installed callers carry a
-detached canonical installation key containing every saved provenance field and
-bundle entry. The read-only adapter confirms HTP only when that key, exact manager
-key/path, pinned unit, scoped HTP0 evidence, device SoC and plugin runtime match.
-Load alone is Supported. Bare-path/partial-provenance callers cannot confirm an
-installed row. Confirmation means successful execution with the pinned binding;
-`computeAttested` remains false because the runtime does not report placement of
-each operation. No hashes/files are rechecked and no capability is hardcoded for
-HiFi names or related Qwen models.
+The backend records successful, non-cancelled generation with text and positive
+native token count from the loaded session, never the pending selector. Installed
+callers carry a detached canonical installation key including recorded byte size,
+all prior provenance fields and bundle entries. The native-resolved model path must
+match the installed path; the manifest and echoed runtime must declare `llama_cpp`,
+and the native echoed compute mode must match the loaded mode. Bare-path or
+partial-provenance callers cannot confirm an installed row. HTP also requires
+scoped HTP0 binding. Load alone remains configuration evidence. GPU records success
+under the requested GPUOpenCL configuration, not operation placement.
+`computeAttested` remains false. Files/hashes are not rechecked; undetected external
+file modification is outside this recorded-identity claim. No named model or family
+is hardcoded as supported.
 
-`ComputeCapability.execution` plus `PlannerInput.geniexEnvironment` is the pure
-scoped evidence input. A future durable reader may replace the current session
-reader using the same exact identity/lane and current-environment checks. Durable
-storage, a full device identity and evidence invalidation remain future work;
-current confirmation disappears on reload/unload/process restart.
+`ComputeCapability.execution` plus `PlannerInput.geniexEnvironment` remains the
+single scoped input to the existing planner/profile confidence logic. Durable and
+session observations both use `compute-evidence.ts` matching rules. No independent
+ranker, automatic fallback, activation, QAIRT admission, Try anyway or primary
+compute-selection behavior is added or changed.
+
+### Durable local compute evidence — 2026-10-04
+
+Migration **11** adds structured SQLite `compute_evidence` rows. The version-1
+composite `scope_key` contains, in fixed order: exact installed model ID, canonical
+recorded installation key, backend, compute mode, device key, manufacturer/model,
+SoC, runtime (`geniex/llama_cpp`), legacy reported version and actual llama plugin
+version. Typed columns retain these scope values plus success timestamp (epoch
+milliseconds), source (`successful-generation`), binding, context size, native
+generated-token count and load binding lines. No prompt or generated content is
+stored. The installation key includes ID/name/backend/artifact/path/size, repository
+and file, recorded SHA-256 and trust, quantization, target/runtime provenance,
+manager/tokenizer keys, override flag, creation timestamp and ordered bundle file
+path/digest/size entries. Reinstall with a new ID or creation time and any recorded
+artifact/provenance change creates a different scope.
+
+The device key is a locally domain-separated SHA-256 of Android's app/signing-key/
+user-scoped Android ID. Manufacturer/model and SoC must match independently. Raw
+Android ID is neither stored in evidence nor rendered by diagnostics. This is
+entirely offline/local with no telemetry or upload. Unknown device identity,
+manufacturer/model, SoC or runtime version cannot confirm. Older native bridges
+that lack the new evidence fields preserve Supported/Experimental semantics.
+
+The existing native `version` field actually reports the QAIRT plugin version,
+including on a llama load. It is preserved exactly for compatibility and recorded
+as an additional drift boundary. The additive `llamaCppVersion` field reads
+GenieX's `getPluginVersion("llama_cpp")` after existing SDK initialization. Evidence
+requires exact equality of **both** version strings; no normalization, major/minor
+range or inheritance from an unknown/new version is permitted. After restart,
+diagnostics uses this field from the existing cached startup probe; it initiates
+no new probe and never substitutes QAIRT's version for the llama plugin version.
+Native additions are source-reviewed only; no native build was run in this task.
+
+Each valid successful observation upserts only its own exact scope, retaining the
+latest success timestamp and execution details. Different lanes, devices, runtime
+versions and artifact identities keep separate history. HTP cannot confirm GPU;
+GPU cannot confirm HTP; hybrid's `hybrid-scheduler` success cannot confirm either
+fallback lane. Hybrid remains outside fallback policy. CPU evidence can also be
+recorded independently for this backend. No reported physical observation is
+preseeded without an actual matching session and complete scope.
+
+The successful-generation writer establishes storage through the existing
+database infrastructure. Run metrics are captured before evidence I/O. Storage
+failure does not fail the answer; exact transient proof remains usable and the
+write error is diagnostic. Reload/unload clears session proof, not SQLite history.
+Current matching success yields Confirmed subject to existing admission/refusals.
+Related mismatches are historical only. Missing/malformed/incomplete evidence
+uses existing Supported/Experimental semantics. Explicit current runtime/compute
+refusal wins without deleting history; generation errors are displayed separately
+and do not blindly erase successful observations.
+
+Profile/diagnostics use SELECT-only reads on an already initialized database:
+no initialization, migration, repair, timestamp refresh or evidence write occurs
+from reading. The advisory diagnostics card/full report lists durable/session
+origin, exact model/backend/mode, timestamp/source, installation provenance,
+device model/SoC, both runtime versions, binding and execution details. Scope
+mismatches explain historical status; current failures/write errors remain visible.
+The device key is not printed. Confidence recommendations retain the existing
+Confirmed/Supported ordering and relationship/practicality policy.
+
+Focused tests exercise real on-disk SQLite writes and close/reopen restoration,
+transient/durable convergence, lane independence, identity/version/artifact drift,
+history retention, malformed observations, storage failures, and zero read-time
+writes, alongside existing profile, selection, activation and isolation regressions.
+Physical restart acceptance on OnePlus 15 remains a later authorized-build step.
 
 Recommendations prefer Confirmed then Supported, using unchanged planner order
 within each confidence tier for the selected primary, skipping unclassified relationships and
@@ -288,7 +355,8 @@ Read/unknown-schema errors disable profile editing rather than overwriting the
 stored value; write failures keep the unsaved draft for retry. Snapshot refresh
 does not write profile data or modify active models. Recommendations are derived
 at read time, never persisted as an invented installed capability registry.
-Only `fallback_profile_v1` is written; per-model/global primary GenieX compute
+Profile saves write only `fallback_profile_v1`; successful generation independently
+writes structured compute evidence. Per-model/global primary GenieX compute
 preferences, activation behavior and Try anyway remain separate and unchanged.
 The isolated future execution contract explicitly rejects Experimental choices
 and still requires positive ordinary CPU availability, even though advisory
@@ -297,10 +365,10 @@ imports that contract.
 
 The isolated contract below defines consent, failures, cleanup requirements and
 attempt provenance. Execution still needs trustworthy native cleanup receipts,
-fresh-check readers, selected-primary compute provenance and durable exact-model/
-unit/device capability records (including real GPU evidence). Current HTP evidence
-can disappear when that exact pinned session unloads; a saved profile does not
-preserve or manufacture it. Physical/UI acceptance, measured practicality budgets
+fresh-check readers and selected-primary compute provenance. Durable exact-model/
+unit/device capability records are implemented above; physical restart acceptance
+and native-field delivery remain pending. A saved profile does not manufacture
+success evidence. Physical/UI acceptance, measured practicality budgets
 and execution-specific tests remain pending.
 
 ### Earlier profile UI readiness audit — 2026-10-04
@@ -483,7 +551,7 @@ cannot prove freshness or atomicity. The future I/O owner must acquire honest fr
 receipts under its execution lock, not wrap a minutes-old snapshot with a new time.
 
 Recommended next work: physically accept the screen when a build is authorized,
-then make native cleanup and durable scoped compute evidence trustworthy and add
+then make native cleanup receipts trustworthy, physically validate durable scoped compute evidence and add
 fresh-check readers. Only then implement/test a cancellable executor in isolation,
 with explicit consent UX and attempt diagnostics, before proposing chat/activation
 integration. GGUF tuning remains blocked on its existing prerequisites.

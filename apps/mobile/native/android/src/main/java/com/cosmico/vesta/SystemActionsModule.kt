@@ -152,6 +152,10 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
             map.putBoolean("lowRam", am.isLowRamDevice)
             map.putString("model", Build.MODEL)
             map.putString("manufacturer", Build.MANUFACTURER)
+            // App/signing-key/user-scoped ID, used only to scope local compute evidence.
+            map.putString("evidenceDeviceId", try {
+                Settings.Secure.getString(reactApplicationContext.contentResolver, Settings.Secure.ANDROID_ID)
+            } catch (_: Exception) { null })
             // The chipset, e.g. "SM8850" for Snapdragon 8 Elite Gen 5. An NPU
             // artifact is compiled for one of these and is unusable on another,
             // so this is what a compatibility check compares against. API 31+;
