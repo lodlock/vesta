@@ -2,11 +2,11 @@
 
 `apps/mobile/lib/models/execution-planner.ts` exports
 `planModelExecution(input: PlannerInput): ExecutionPlan`. It is a synchronous,
-pure function over snapshots. Its only production caller is the read-only
-Diagnostics snapshot adapter described below. It writes no registry
+pure function over snapshots. Its production consumers are the read-only
+Diagnostics snapshot adapter and advisory profile composition described below. It writes no registry
 or setting, performs no probes or loads, and does not change `selectBackend`,
 `routeModel`, activation, chat execution or the local import's “Try anyway”.
-There are no policy modes or user-facing controls yet.
+User-facing fallback profile controls are advisory settings only; execution remains unwired.
 
 ## Inputs and result
 
@@ -177,3 +177,76 @@ fallback until execution
 consent, failures/session cleanup and provenance have their own design. Explicit
 canonical logical identity at import/install would improve equivalence without
 creating a second installed-model registry.
+
+## User-selectable fallback profile (advisory only)
+
+Settings → Configure Fallback Profile opens `apps/mobile/app/fallback-profile.tsx`.
+It reads the existing execution snapshot and writes only `fallback_profile_v1`
+in the existing SQLite config table. No chat, activation, backend load, compute
+selection or Try anyway caller reads this setting. No automatic fallback runs.
+
+`lib/models/fallback-profile.ts` defines a version-1 profile:
+
+```ts
+{
+  version: 1,
+  mode: "recommended" | "custom",
+  custom: { qairt: selection | null, htp: selection | null,
+            gpu: selection | null, cpu: selection | null },
+  askBeforeFallback: boolean // defaults true; reserved, not executed
+}
+```
+
+Each selection captures the exact installed UUID, original name, owning backend,
+artifact, path, source repository/file, recorded digest/trust, quantization,
+target, runtime version, manager key, tokenizer path, bundle file evidence,
+recorded chipset override and creation time, plus its pinned compute unit.
+There is no logical-name resolution or transfer of an artifact between owners.
+QAIRT and HTP have separate rows; different sizes/families can be selected in
+each custom lane. CPU may contain either llama.rn CPU or an evidenced GenieX CPU
+pairing. The UI shows their distinct provenance. There is no hybrid slot.
+
+Custom options reuse planner admission with a null requested ID, so the planner's
+stronger-model exclusion relative to the primary does not hide an explicit
+custom choice. All state/role, owner/artifact, runtime, strict target/override
+and conflict checks remain in force. Ordinary CPU requires a positive runtime
+availability report in this UI (the planner's bundled-CPU default alone is not
+enough). QAIRT uses existing compatibility admission, not a physical load
+guarantee. GenieX requires the adapter's exact per-model/unit evidence; readiness
+or GPU/hybrid labels are insufficient. Impractical custom options remain labelled.
+
+Recommendations are the first admitted option per lane in the unchanged planner
+order for the actual selected primary, skipping unclassified relationships and
+known-impractical candidates. No primary means no recommendation. Unknown RAM
+practicality is labelled, not converted into a measured latency budget. Missing
+lane evidence means no recommendation. A supported HiFi fine-tune is not assumed
+logically equivalent to the base QAIRT model: it can be custom-selectable with
+HTP evidence while its recommendation remains absent. There is no fabricated GPU
+evidence or hardcoded model-size ladder.
+
+The read-only preview shows the selected primary and lane choices in QAIRT → HTP
+NPU → GPU → CPU order, omitting the identical primary pairing from the fallback
+list. This is an advisory profile lane order, not a new executor or a replacement
+for the full planner's global candidate ranking. Unknown primary evidence is
+explicitly unavailable. Absent recommended lanes show No recommendation; custom
+null slots show None. Saved selections that no longer match installation,
+provenance or positive evidence remain visible as unavailable and are not
+silently cleared or replaced.
+
+Controls edit a draft; Save profile writes one validated JSON value. Discard or
+leaving without saving drops the draft. Mode changes retain custom slots.
+Read/unknown-schema errors disable profile editing rather than overwriting the
+stored value; write failures keep the unsaved draft for retry. Snapshot refresh
+does not write profile data or modify active models. Recommendations are derived
+at read time, never persisted as an invented installed capability registry.
+
+Before execution can consume this profile, design consent semantics, supported
+failure classes and stop conditions, runtime cleanup/single-flight/session handling,
+fresh artifact and admission checks, selected-primary compute provenance, a
+durable exact-model/unit/device capability record (including real GPU evidence),
+measured practicality budgets and honest run/attempt provenance. Current HTP
+evidence can disappear when that exact pinned session unloads; a saved profile
+does not preserve or manufacture that evidence. Physical/UI acceptance and
+execution-specific tests are still required. None of these execution changes is
+wired by this task.
+

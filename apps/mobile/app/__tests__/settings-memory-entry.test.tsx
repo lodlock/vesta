@@ -71,6 +71,15 @@ async function render(): Promise<ReactTestRenderer> {
 
 beforeEach(() => jest.clearAllMocks());
 
+test("Settings links to the advisory fallback profile", async () => {
+  const tree = await render();
+  const button = tree.root.findAllByType(TouchableOpacity).find((b) =>
+    b.findAllByType(Text).some((t) => textOf(t) === "Configure Fallback Profile"));
+  expect(button).toBeDefined();
+  await act(async () => { button!.props.onPress(); });
+  expect(mockPush).toHaveBeenCalledWith("/fallback-profile");
+});
+
 test("Settings has a Memory section that explains what it is for", async () => {
   const tree = await render();
   const labels = tree.root.findAllByType(Text).map(textOf);

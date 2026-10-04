@@ -1,0 +1,184 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ScrollView, View, Text, TouchableOpacity, StyleSheet } from "react-native";
+import { gatherModelExecutionSnapshot, type ModelExecutionSnapshot } from "../lib/diagnostics/execution-plan-snapshot";
+import { getFallbackProfile, setFallbackProfile } from "../lib/models/fallback-profile-settings";
+import { FALLBACK_LANES, FALLBACK_LANE_LABELS, buildFallbackChoices, defaultFallbackProfile,
+  fallbackSelectionLabel, fallbackProvenance, resolveFallbackSelection, sameFallbackSelection,
+  type FallbackProfile, type FallbackLane, type FallbackSelection } from "../lib/models/fallback-profile";
+import { colors, spacing, radii, typography } from "../lib/theme";
+
+/** Settings only: reads advisory snapshots and writes one preference, never activates. */
+export default function FallbackProfileScreen() {
+  const [saved, setSaved] = useState<FallbackProfile>(defaultFallbackProfile);
+  const [draft, setDraft] = useState<FallbackProfile>(defaultFallbackProfile);
+  const [loaded, setLoaded] = useState(false);
+  const [snapshot, setSnapshot] = useState<ModelExecutionSnapshot | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [evidenceError, setEvidenceError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [openLane, setOpenLane] = useState<FallbackLane | null>(null);
+  const mounted = useRef(true);
+  const busy = useRef(false);
+  const evidenceBusy = useRef(false);
+
+  const refresh = async () => {
+    if (evidenceBusy.current) return;
+    evidenceBusy.current = true;
+    setRefreshing(true);
+    setSnapshot(null);
+    setEvidenceError(null);
+    try {
+      const next = await gatherModelExecutionSnapshot();
+      if (mounted.current) setSnapshot(next);
+    } catch (e) {
+      if (mounted.current) setEvidenceError(`Could not read model evidence: ${String(e)}`);
+    } finally {
+      evidenceBusy.current = false;
+      if (mounted.current) setRefreshing(false);
+    }
+  };
+  const readProfile = async () => {
+    setProfileError(null);
+    try {
+      const next = await getFallbackProfile();
+      if (mounted.current) { setSaved(next); setDraft(next); setLoaded(true); }
+    } catch (e) {
+      if (mounted.current) setProfileError(`Could not read saved profile: ${String(e)}`);
+    }
+  };
+  useEffect(() => {
+    mounted.current = true;
+    // Config uses the existing settings database. Read it before the read-only
+    // registry snapshot, which intentionally cannot initialize a database itself.
+    void (async () => { await readProfile(); if (mounted.current) await refresh(); })();
+    return () => { mounted.current = false; };
+  }, []);
+
+  const choices = useMemo(() => buildFallbackChoices(snapshot?.input ?? null), [snapshot]);
+  const dirty = JSON.stringify(saved) !== JSON.stringify(draft);
+  const disabled = !loaded || saving;
+  const slots = draft.mode === "custom" ? draft.custom : choices.recommended;
+  const choose = (lane: FallbackLane, value: FallbackSelection | null) => {
+    setDraft((p) => ({ ...p, custom: { ...p.custom, [lane]: value } }));
+    setOpenLane(null);
+    setSaveError(null);
+  };
+  const save = async () => {
+    if (!loaded || !dirty || busy.current) return;
+    busy.current = true;
+    setSaving(true);
+    setSaveError(null);
+    const next = draft;
+    try {
+      await setFallbackProfile(next);
+      if (mounted.current) setSaved(next);
+    } catch (e) {
+      if (mounted.current) setSaveError(`Could not save profile: ${String(e)}`);
+    } finally {
+      busy.current = false;
+      if (mounted.current) setSaving(false);
+    }
+  };
+  const unavailable = (lane: FallbackLane, s: FallbackSelection | null) =>
+    !!s && !resolveFallbackSelection(lane, s, choices);
+
+  return <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <Text style={styles.title}>Fallback profile</Text>
+    <Text style={styles.body}>Plan which installed models you would use if the primary is unavailable.
+      Saving this profile does not switch models. Automatic fallback is not enabled.</Text>
+    {profileError && <View><Text style={styles.error}>{profileError}</Text>
+      <TouchableOpacity accessibilityRole="button" onPress={() => void readProfile()}><Text style={styles.button}>Retry profile read</Text></TouchableOpacity>
+    </View>}
+    {!loaded && !profileError && <Text style={styles.body}>Loading saved profile…</Text>}
+    <View style={styles.row}>
+      {(["recommended", "custom"] as const).map((mode) => <TouchableOpacity key={mode}
+        accessibilityRole="radio" accessibilityState={{ checked: draft.mode === mode, disabled }}
+        disabled={disabled} style={[styles.control, draft.mode === mode && styles.selected]}
+        onPress={() => { setDraft((p) => ({ ...p, mode })); setOpenLane(null); }}>
+        <Text style={styles.button}>{mode === "recommended" ? "Vesta recommended" : "Custom"}</Text>
+      </TouchableOpacity>)}
+    </View>
+    <TouchableOpacity accessibilityRole="button" disabled={refreshing} style={styles.control} onPress={() => void refresh()}>
+      <Text style={styles.button}>{refreshing ? "Reading evidence…" : "Refresh model evidence"}</Text>
+    </TouchableOpacity>
+    {(evidenceError || snapshot?.unavailableReason) && <Text style={styles.error}>{evidenceError ?? snapshot?.unavailableReason}</Text>}
+    <Text style={styles.body}>Choices use recorded installation and backend evidence. Missing evidence gives no recommendation.
+      Models can differ in size between lanes. Hybrid is not offered.</Text>
+    {FALLBACK_LANES.map((lane) => {
+      const current = slots[lane];
+      const missing = unavailable(lane, current);
+      const label = current ? current.model.displayName : draft.mode === "custom" ? "None" : "No recommendation";
+      return <View key={lane} style={styles.card}>
+        <Text style={styles.heading}>{FALLBACK_LANE_LABELS[lane]}</Text>
+        {draft.mode === "custom" ? <TouchableOpacity accessibilityRole="button"
+          accessibilityLabel={`Select ${FALLBACK_LANE_LABELS[lane]}`}
+          accessibilityState={{ expanded: openLane === lane, disabled: disabled || refreshing }}
+          disabled={disabled || refreshing} style={styles.control}
+          onPress={() => setOpenLane(openLane === lane ? null : lane)}>
+          <Text style={styles.body}>{label}{missing ? " — Unavailable" : ""} ▾</Text>
+        </TouchableOpacity> : <Text style={styles.body}>{label}</Text>}
+        {current && <Text style={styles.details} selectable>{fallbackProvenance(current)}</Text>}
+        {current && !missing && <Text style={styles.details}>Practicality: {resolveFallbackSelection(lane, current, choices)?.candidate.practicality}</Text>}
+        {missing && <Text style={styles.error}>Saved choice unavailable: installation, provenance or positive lane evidence no longer matches. It has been kept; no replacement is selected.</Text>}
+        {draft.mode === "custom" && openLane === lane && <View accessibilityRole="list">
+          <TouchableOpacity accessibilityRole="button" testID={`fallback-${lane}-none`} style={styles.option}
+            onPress={() => choose(lane, null)}><Text style={styles.body}>None</Text></TouchableOpacity>
+          {choices.options[lane].map((option) => <TouchableOpacity accessibilityRole="button"
+            key={`${option.selection.model.id}/${option.selection.model.backend}/${option.selection.computeUnit}`}
+            testID={`fallback-${lane}-${option.selection.model.id}`} style={styles.option}
+            onPress={() => choose(lane, option.selection)}>
+            <Text style={styles.body}>{option.selection.model.displayName}{option.recommended ? " — Recommended" : ""}</Text>
+            <Text style={styles.details} selectable>{fallbackProvenance(option.selection)}</Text>
+            <Text style={styles.details}>Practicality: {option.candidate.practicality}</Text>
+          </TouchableOpacity>)}
+          {choices.options[lane].length === 0 && <Text style={styles.body}>No installed models with positive evidence for this lane.</Text>}
+        </View>}
+      </View>;
+    })}
+    <View style={styles.card}>
+      <Text style={styles.heading}>Preview (read only){dirty ? " — unsaved changes" : ""}</Text>
+      <Text style={styles.heading}>Primary:</Text>
+      <Text style={styles.body} selectable>{choices.primary ? fallbackSelectionLabel(choices.primary)
+        : choices.requestedName ? `${choices.requestedName} — primary lane unavailable or unconfirmed`
+        : snapshot?.input ? "No primary model selected" : "Primary unavailable: model evidence not available"}</Text>
+      <Text style={styles.heading}>If unavailable:</Text>
+      {FALLBACK_LANES.map((lane) => {
+        const s = slots[lane];
+        if (s && choices.primary && sameFallbackSelection(s, choices.primary)) return null;
+        return <Text key={lane} style={styles.body} selectable>{s ? `${fallbackSelectionLabel(s)}${unavailable(lane, s) ? " — Unavailable; not eligible" : ""}`
+          : `${FALLBACK_LANE_LABELS[lane]}: ${draft.mode === "custom" ? "None" : "No recommendation"}`}</Text>;
+      })}
+      <Text style={styles.details}>Advisory lane order: QAIRT, HTP NPU, GPU, CPU. Load success is not guaranteed.</Text>
+      {snapshot?.runtime.runtimeFault && <Text style={styles.error}>Runtime fault: {snapshot.runtime.runtimeFault}</Text>}
+      {(snapshot?.runtime.activating || snapshot?.runtime.unloading) && <Text style={styles.body}>Model activation or unloading is in progress; refresh when it finishes.</Text>}
+    </View>
+    <Text style={styles.body}>Unsaved edits are discarded when you leave this page. Custom choices are retained when changing modes.</Text>
+    {saveError && <Text style={styles.error}>{saveError}</Text>}
+    {dirty && <View style={styles.row}>
+      <TouchableOpacity accessibilityRole="button" disabled={disabled} style={styles.control} onPress={() => void save()}>
+        <Text style={styles.button}>{saving ? "Saving…" : "Save profile"}</Text>
+      </TouchableOpacity>
+      <TouchableOpacity accessibilityRole="button" disabled={disabled} style={styles.control}
+        onPress={() => { setDraft(saved); setOpenLane(null); setSaveError(null); }}><Text style={styles.button}>Discard profile changes</Text></TouchableOpacity>
+    </View>}
+  </ScrollView>;
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: colors.bg },
+  content: { padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xxl },
+  title: { ...typography.heading, color: colors.textPrimary },
+  heading: { ...typography.body, fontWeight: "600", color: colors.textPrimary, marginVertical: spacing.sm },
+  body: { ...typography.body, color: colors.textPrimary, flexShrink: 1 },
+  details: { ...typography.bodySmall, color: colors.textSecondary, marginVertical: spacing.xs },
+  error: { ...typography.bodySmall, color: colors.error },
+  row: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm },
+  card: { backgroundColor: colors.surface, borderRadius: radii.lg, padding: spacing.lg,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
+  control: { padding: spacing.md, borderRadius: radii.sm, borderWidth: 1, borderColor: colors.border },
+  selected: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
+  button: { ...typography.button, color: colors.textPrimary },
+  option: { paddingVertical: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
+});

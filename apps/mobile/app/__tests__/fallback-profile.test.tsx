@@ -1,0 +1,163 @@
+import React from "react";
+import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
+import { Text, TouchableOpacity } from "react-native";
+import FallbackProfileScreen from "../fallback-profile";
+import { gatherModelExecutionSnapshot, type ModelExecutionSnapshot } from "../../lib/diagnostics/execution-plan-snapshot";
+import { model, device, runtime } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
+import { planModelExecution, type PlannerInput } from "../../lib/models/execution-planner";
+import { buildFallbackChoices, defaultFallbackProfile } from "../../lib/models/fallback-profile";
+import { getFallbackProfile, FALLBACK_PROFILE_KEY } from "../../lib/models/fallback-profile-settings";
+import { setConfig } from "../../lib/storage/database";
+
+jest.mock("../../lib/diagnostics/execution-plan-snapshot", () => ({ gatherModelExecutionSnapshot: jest.fn() }));
+const mockConfig: Record<string, string> = {};
+jest.mock("../../lib/storage/database", () => ({ getConfig: jest.fn(async (k: string) => mockConfig[k] ?? null),
+  setConfig: jest.fn(async (k: string, v: string) => { mockConfig[k] = v; }) }));
+jest.mock("../../lib/store/model-store", () => ({ useModelStore: { getState: jest.fn(), setState: jest.fn() } }));
+jest.mock("../../lib/llm/llm-engine", () => ({ loadModel: jest.fn(), unloadModel: jest.fn(), generate: jest.fn() }));
+jest.mock("../../lib/native/npu", () => ({ npuLoad: jest.fn(), npuGenerate: jest.fn(), npuLoadLlamaCpp: jest.fn(),
+  npuSetComputeUnit: jest.fn(), probeNpuRuntime: jest.fn() }));
+jest.mock("../../lib/models/model-registry", () => ({ setActiveModel: jest.fn(), setModelState: jest.fn() }));
+
+function snapshot(): ModelExecutionSnapshot {
+  const input: PlannerInput = { installed: [
+    model("primary", { isActive: true, backend: "qualcomm_npu", artifact: "qairt_context", targetSoc: "SM8850", quant: "w4a16" }),
+    model("hifi", { displayName: "Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0", backend: "geniex_llama_cpp", runtimeModelName: "local/exact-hifi" }),
+    model("cpu", { displayName: "Qwen3-1.7B", minRamMb: 2048 }),
+    model("broken", { state: "error" }),
+  ], requestedModelId: "primary", device, npu: runtime().npu, llamaCpp: { available: true, reason: null },
+    geniexCompute: [{ modelId: "hifi", computeUnit: "npu", status: "available", reason: "Matching scoped HTP0, pinned npu" }] };
+  return { input, plan: planModelExecution(input), requested: { modelId: "primary", displayName: input.installed[0].displayName, source: "active" },
+    device, runtime: runtime(), unavailableReason: null, evidenceNotes: [] };
+}
+const trees: ReactTestRenderer[] = [];
+const labels = (tree: ReactTestRenderer) => tree.root.findAllByType(Text).map((t) => {
+  const walk = (v: unknown): string => Array.isArray(v) ? v.map(walk).join("") : typeof v === "string" || typeof v === "number" ? String(v) : "";
+  return walk(t.props.children);
+});
+const button = (tree: ReactTestRenderer, label: string) => tree.root.findAllByType(TouchableOpacity)
+  .find((b) => b.props.accessibilityLabel === label || b.findAllByType(Text).some((t) => t.props.children === label))!;
+async function mount() {
+  let tree!: ReactTestRenderer;
+  await act(async () => { tree = renderer.create(<FallbackProfileScreen />); });
+  trees.push(tree); return tree;
+}
+async function press(tree: ReactTestRenderer, label: string) {
+  await act(async () => { await button(tree, label).props.onPress(); });
+}
+async function select(tree: ReactTestRenderer, lane: "qairt" | "htp" | "gpu" | "cpu", id: string) {
+  const laneLabels = { qairt: "QAIRT / NPU", htp: "llama / HTP NPU", gpu: "GPU", cpu: "CPU" };
+  await press(tree, `Select ${laneLabels[lane]}`);
+  await act(async () => { tree.root.findByProps({ testID: `fallback-${lane}-${id}` }).props.onPress(); });
+}
+beforeEach(() => {
+  jest.clearAllMocks(); for (const k of Object.keys(mockConfig)) delete mockConfig[k];
+  jest.mocked(gatherModelExecutionSnapshot).mockResolvedValue(snapshot());
+});
+afterEach(async () => {
+  await act(async () => { while (trees.length) trees.pop()!.unmount(); });
+  for (const module of ["../../lib/llm/llm-engine", "../../lib/native/npu", "../../lib/models/model-registry"]) {
+    for (const fn of Object.values(require(module))) expect(fn).not.toHaveBeenCalled();
+  }
+  expect(require("../../lib/store/model-store").useModelStore.setState).not.toHaveBeenCalled();
+});
+
+it("defaults to recommended, previews the real primary, and never writes or executes on mount", async () => {
+  const tree = await mount();
+  expect(labels(tree)).toContain("Vesta recommended");
+  expect(labels(tree)).toContain("Qwen3-4B-Instruct-2507 / QAIRT / NPU");
+  expect(labels(tree)).toContain("Qwen3-1.7B / CPU");
+  expect(labels(tree)).toContain("GPU: No recommendation");
+  expect(labels(tree)).toContain("llama / HTP NPU: No recommendation");
+  expect(labels(tree).filter((s) => s === "Qwen3-4B-Instruct-2507 / QAIRT / NPU")).toHaveLength(1);
+  expect(labels(tree).some((s) => s.includes("Automatic fallback is not enabled"))).toBe(true);
+  expect(setConfig).not.toHaveBeenCalled();
+});
+
+it("exposes installed evidence-backed dropdowns, Recommended labels and explicit None", async () => {
+  const tree = await mount(); await press(tree, "Custom");
+  await press(tree, "Select CPU");
+  expect(labels(tree)).toContain("Qwen3-1.7B — Recommended");
+  expect(tree.root.findAllByProps({ testID: "fallback-cpu-broken" })).toHaveLength(0);
+  await select(tree, "htp", "hifi");
+  expect(labels(tree)).toContain("Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0 / llama / HTP NPU");
+  expect(labels(tree).some((s) => s.includes("Manager key: local/exact-hifi"))).toBe(true);
+  await press(tree, "Select GPU");
+  expect(tree.root.findAllByProps({ testID: "fallback-gpu-hifi" })).toHaveLength(0);
+  expect(labels(tree)).toContain("No installed models with positive evidence for this lane.");
+  await act(async () => { tree.root.findByProps({ testID: "fallback-gpu-none" }).props.onPress(); });
+  expect(setConfig).not.toHaveBeenCalled();
+});
+
+it("saves independent selections once, restores them, and keeps custom choices through mode changes", async () => {
+  const tree = await mount(); await press(tree, "Custom");
+  await select(tree, "qairt", "primary"); await select(tree, "htp", "hifi"); await select(tree, "cpu", "cpu");
+  await press(tree, "Save profile");
+  expect(setConfig).toHaveBeenCalledTimes(1);
+  expect(await getFallbackProfile()).toMatchObject({ mode: "custom", askBeforeFallback: true, custom: {
+    qairt: { model: { id: "primary", artifact: "qairt_context" } }, htp: { model: { id: "hifi", backend: "geniex_llama_cpp" } },
+    gpu: null, cpu: { model: { id: "cpu" } } } });
+  await press(tree, "Vesta recommended"); await press(tree, "Save profile");
+  expect((await getFallbackProfile()).custom.htp?.model.id).toBe("hifi");
+  const restored = await mount(); await press(restored, "Custom");
+  expect(labels(restored)).toContain("Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0 / llama / HTP NPU");
+});
+
+it("discards drafts and leaves saved profiles untouched until explicit Save", async () => {
+  const tree = await mount(); await press(tree, "Custom"); await select(tree, "cpu", "cpu");
+  await press(tree, "Discard profile changes");
+  expect((await getFallbackProfile()).mode).toBe("recommended");
+  await press(tree, "Custom"); await select(tree, "cpu", "cpu");
+  await act(async () => { tree.unmount(); }); trees.splice(trees.indexOf(tree), 1);
+  const next = await mount();
+  expect(button(next, "Vesta recommended").props.accessibilityState.checked).toBe(true);
+  expect(setConfig).not.toHaveBeenCalled();
+});
+
+it.each(["removed", "evidence-lost", "provenance-changed"])("preserves unavailable custom choices after %s without silent replacement", async (kind) => {
+  const profile = defaultFallbackProfile(); profile.mode = "custom";
+  profile.custom.htp = buildFallbackChoices(snapshot().input).options.htp[0].selection;
+  mockConfig[FALLBACK_PROFILE_KEY] = JSON.stringify(profile);
+  const tree = await mount();
+  const next = snapshot();
+  if (kind === "removed") next.input!.installed = next.input!.installed.filter((m) => m.id !== "hifi");
+  if (kind === "evidence-lost") next.input!.geniexCompute = [];
+  if (kind === "provenance-changed") next.input!.installed.find((m) => m.id === "hifi")!.filePath = "/replacement.gguf";
+  jest.mocked(gatherModelExecutionSnapshot).mockResolvedValue(next);
+  await press(tree, "Refresh model evidence");
+  expect(labels(tree).some((s) => s.includes("Unavailable; not eligible"))).toBe(true);
+  expect((await getFallbackProfile()).custom.htp).toEqual(profile.custom.htp);
+  expect(setConfig).not.toHaveBeenCalled();
+  await select(tree, "htp", "none"); await press(tree, "Save profile");
+  expect((await getFallbackProfile()).custom.htp).toBeNull();
+});
+
+it("surfaces save failures and retains the unsaved draft for retry", async () => {
+  const tree = await mount(); await press(tree, "Custom");
+  jest.mocked(setConfig).mockRejectedValueOnce(new Error("database locked"));
+  await press(tree, "Save profile");
+  expect(labels(tree).some((s) => s.includes("Could not save profile") && s.includes("database locked"))).toBe(true);
+  expect(button(tree, "Save profile")).toBeDefined();
+  expect((await getFallbackProfile()).mode).toBe("recommended");
+  await press(tree, "Save profile"); expect((await getFallbackProfile()).mode).toBe("custom");
+});
+
+it("does not overwrite unknown schema settings after a read failure", async () => {
+  mockConfig[FALLBACK_PROFILE_KEY] = '{"version":2}';
+  const tree = await mount();
+  expect(button(tree, "Custom").props.disabled).toBe(true);
+  expect(labels(tree).some((s) => s.includes("Could not read saved profile"))).toBe(true);
+  expect(setConfig).not.toHaveBeenCalled();
+  expect(mockConfig[FALLBACK_PROFILE_KEY]).toBe('{"version":2}');
+  delete mockConfig[FALLBACK_PROFILE_KEY]; await press(tree, "Retry profile read");
+  expect(button(tree, "Custom").props.disabled).toBe(false);
+});
+
+it("shows missing snapshot evidence without inventing primary or recommendations", async () => {
+  jest.mocked(gatherModelExecutionSnapshot).mockRejectedValueOnce(new Error("reader unavailable"));
+  const tree = await mount();
+  expect(labels(tree)).toContain("Primary unavailable: model evidence not available");
+  expect(labels(tree)).toContain("GPU: No recommendation");
+  expect(labels(tree).some((s) => s.includes("Could not read model evidence"))).toBe(true);
+  expect(setConfig).not.toHaveBeenCalled();
+});

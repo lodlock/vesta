@@ -353,6 +353,14 @@ export default function SettingsScreen() {
         </View>
       </View>
 
+      <Text style={styles.sectionTitle}>Fallback profile</Text>
+      <View style={styles.card}>
+        <Text style={styles.knowledgeDesc}>Choose an advisory profile for installed models in each compute lane. Automatic fallback is not enabled.</Text>
+        <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={() => router.push("/fallback-profile")} activeOpacity={0.7}>
+          <Text style={styles.btnPrimaryText}>Configure Fallback Profile</Text>
+        </TouchableOpacity>
+      </View>
+
       {/* Language section */}
       <Text style={styles.sectionTitle}>Language</Text>
       <View style={styles.card}>
