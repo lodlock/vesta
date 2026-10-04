@@ -433,7 +433,9 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
         info.putString("version", pluginVersion)
         // Additional evidence-only field. Preserve QAIRT version/admission semantics.
         info.putString("llamaCppVersion", try {
-            GenieXSdk.Companion.getInstance().getPluginVersion(RuntimeIdValue.LLAMA_CPP.value)?.takeIf { it.isNotBlank() }
+            RuntimeIdValue.LLAMA_CPP.value?.let { pluginId ->
+                GenieXSdk.Companion.getInstance().getPluginVersion(pluginId)?.takeIf { it.isNotBlank() }
+            }
         } catch (_: Throwable) { null })
         info.putString("computeUnit", computeUnit)
         info.putString("runtimeId", runtimeId)
