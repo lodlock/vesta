@@ -10,6 +10,11 @@
 // is that such a lie cannot be told.
 
 const mockInitLlama = jest.fn(async () => mockLlamaContext);
+const mockConfig: Record<string, string> = {};
+jest.mock("../../storage/database", () => ({
+  getConfig: jest.fn(async (key: string) => mockConfig[key] ?? null),
+  setConfig: jest.fn(async (key: string, value: string) => { mockConfig[key] = value; }),
+}));
 const mockLlamaContext = {
   completion: jest.fn(async () => ({
     text: "Providence.",
@@ -82,6 +87,7 @@ import {
 } from "../llm-engine";
 import { backendModelRef, setDeviceSoc, genieXLlamaCpp } from "../backends/registry";
 import { getLastRun, clearLastRun } from "../run-record";
+import { saveGenieXModelComputeUnit } from "../../models/geniex-compute";
 
 const bundle = () =>
   backendModelRef({
@@ -105,6 +111,7 @@ const gguf = () =>
   });
 
 beforeEach(async () => {
+  for (const key of Object.keys(mockConfig)) delete mockConfig[key];
   jest.clearAllMocks();
   clearLastRun();
   setDeviceSoc("SM8850");
@@ -113,6 +120,50 @@ beforeEach(async () => {
   // test that changed it would otherwise leak into the next one.
   genieXLlamaCpp().setComputeUnit("hybrid");
   jest.clearAllMocks();
+});
+
+describe("persisted primary compute mode", () => {
+  const primary = (id = "primary-hifi") => backendModelRef({
+    id, artifact: "gguf", backend: "geniex_llama_cpp", contextSize: 4096,
+    displayName: "Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0",
+    filePath: `/files/geniex/${id}/model.gguf`, runtimeModelName: `local/${id}`,
+  });
+
+  it("reloads the same GGUF with the saved HTP-only mode", async () => {
+    const model = primary();
+    await loadModel(model.filePath, { backendModel: model });
+    expect(mockNpuLoadLlamaCpp).toHaveBeenLastCalledWith(expect.objectContaining({ computeUnit: "hybrid" }));
+    await saveGenieXModelComputeUnit(model.id!, "npu");
+    await loadModel(model.filePath, { backendModel: model });
+    expect(mockNpuUnload).toHaveBeenCalledTimes(1);
+    expect(mockNpuLoadLlamaCpp).toHaveBeenCalledTimes(2);
+    expect(mockNpuLoadLlamaCpp).toHaveBeenLastCalledWith(expect.objectContaining({ modelName: model.runtimeModelName, computeUnit: "npu" }));
+    expect(genieXLlamaCpp().getLoadedComputeUnit()).toBe("npu");
+    expect(sessionMatches(model)).toBe(true);
+    genieXLlamaCpp().setModelComputeUnit(model.id!, null);
+  });
+
+  it("restores per-model compute after unloading and clearing pending process state", async () => {
+    const model = primary();
+    await saveGenieXModelComputeUnit(model.id!, "npu");
+    genieXLlamaCpp().setModelComputeUnit(model.id!, null);
+    await loadModel(model.filePath, { backendModel: model });
+    await unloadModel();
+    genieXLlamaCpp().setModelComputeUnit(model.id!, null);
+    await loadModel(model.filePath, { backendModel: model });
+    expect(mockNpuLoadLlamaCpp).toHaveBeenLastCalledWith(expect.objectContaining({ computeUnit: "npu" }));
+    genieXLlamaCpp().setModelComputeUnit(model.id!, null);
+  });
+
+  it("keeps two model choices independent and leaves the legacy default intact", async () => {
+    const a = primary("hifi-a"), b = primary("hifi-b"), c = primary("hifi-c");
+    await saveGenieXModelComputeUnit(a.id!, "npu");
+    await saveGenieXModelComputeUnit(b.id!, "hybrid");
+    for (const model of [a, b, c, a]) await loadModel(model.filePath, { backendModel: model });
+    expect(mockNpuLoadLlamaCpp.mock.calls.map(([request]) => request?.computeUnit)).toEqual(["npu", "hybrid", "hybrid", "npu"]);
+    expect(genieXLlamaCpp().getComputeUnit()).toBe("hybrid");
+    for (const model of [a, b, c]) genieXLlamaCpp().setModelComputeUnit(model.id!, null);
+  });
 });
 
 describe("a context bundle goes to QAIRT", () => {

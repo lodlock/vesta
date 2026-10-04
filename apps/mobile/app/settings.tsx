@@ -30,6 +30,9 @@ import type { RouterBackendId } from "../lib/router/types";
 import { getConfig, setConfig } from "../lib/storage/database";
 import type { KnowledgeFile } from "../lib/storage/database";
 import { useModelStore } from "../lib/store/model-store";
+import { GenieXComputeSelector } from "../components/GenieXComputeSelector";
+import { getActiveModel } from "../lib/models/model-registry";
+import type { InstalledModel } from "../lib/models/types";
 import {
   getPerfSettings,
   setPerfSettings,
@@ -136,6 +139,21 @@ export default function SettingsScreen() {
   };
 
   const reloadActive = useModelStore((s) => s.reloadActive);
+  const installedModels = useModelStore((s) => s.installed);
+  const [restoredPrimary, setRestoredPrimary] = useState<InstalledModel | null>(null);
+  const [primaryReadError, setPrimaryReadError] = useState<string | null>(null);
+  const primaryModel = installedModels?.length
+    ? installedModels.find((m) => m.isActive)
+    : restoredPrimary;
+  useEffect(() => {
+    // Cold-starting Settings need not have visited Models or populated its store.
+    if (installedModels?.length) return;
+    let alive = true;
+    getActiveModel().then((model) => {
+      if (alive) { setRestoredPrimary(model); setPrimaryReadError(null); }
+    }).catch((e) => { if (alive) setPrimaryReadError(`Could not read selected model: ${String(e)}`); });
+    return () => { alive = false; };
+  }, [installedModels]);
   // Two copies on purpose. `savedPerf` is what the config table holds;
   // `draftPerf` is what the controls show. They diverge until Save, so moving
   // the thread count from 4 to 7 costs one write and at most one model load —
@@ -351,6 +369,13 @@ export default function SettingsScreen() {
             </Text>
           </TouchableOpacity>
         </View>
+        {primaryModel && (
+          <>
+            <Text style={[styles.fileValue, styles.primaryModelName]}>{primaryModel.displayName}</Text>
+            <GenieXComputeSelector model={primaryModel} />
+          </>
+        )}
+        {primaryReadError && <Text style={styles.toggleHint}>{primaryReadError}</Text>}
       </View>
 
       <Text style={styles.sectionTitle}>Fallback profile</Text>
@@ -1060,6 +1085,7 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     maxWidth: "60%",
   },
+  primaryModelName: { maxWidth: "100%", marginTop: spacing.md },
   // Progress
   progressContainer: {
     marginBottom: spacing.md,

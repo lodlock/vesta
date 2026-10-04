@@ -367,6 +367,16 @@ export function loadModel(
     // cannot load fails here with the lane's own words rather than landing
     // below. Every other GGUF still reaches llama.rn by falling through.
     if (backendModel && lane === "geniex_llama_cpp") {
+      // Hydrate this exact row before comparing or building the session.
+      // Load storage lazily; bare-path engine callers need no config database.
+      if (backendModel.id) {
+        const { loadGenieXModelComputeUnit } = require("../models/geniex-compute") as
+          typeof import("../models/geniex-compute");
+        genieXLlamaCppBackend.setModelComputeUnit(
+          backendModel.id,
+          await loadGenieXModelComputeUnit(backendModel.id),
+        );
+      }
       const fingerprint = fingerprintFor(genieXLlamaCppBackend, backendModel);
       // The reason this is not a path comparison: the compute unit is chosen
       // per load, so the same file loaded as `npu` and as `hybrid` are two

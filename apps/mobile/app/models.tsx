@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import { ModelName } from "../components/ModelName";
+import { GenieXComputeSelector } from "../components/GenieXComputeSelector";
 import { useModelStore, type NpuStatus } from "../lib/store/model-store";
 import { CATALOG } from "../lib/models/catalog";
 import { listGgufFiles, type HfFile } from "../lib/models/hf-client";
@@ -875,6 +876,7 @@ function InstalledRow({
         <Text style={styles.rowHint}>{model.hfRepo}</Text>
       )}
       {!downloading && <Provenance model={model} />}
+      {!downloading && <GenieXComputeSelector model={model} />}
       {!downloading && !activation.ok && (
         <Text style={styles.rowError}>{activation.message}</Text>
       )}

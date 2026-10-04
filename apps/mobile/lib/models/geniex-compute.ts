@@ -1,4 +1,5 @@
-// The GenieX llama.cpp compute unit, remembered across restarts.
+// GenieX llama.cpp compute preferences, remembered across restarts.
+// Per-model choices override the legacy global default without rewriting it.
 //
 // It was process state and nothing else: a field on the backend, set from the
 // Diagnostics buttons, gone the moment the app was killed. Every restart came
@@ -19,6 +20,28 @@ import {
 
 /** The config key. One place, so a typo cannot silently mean "always default". */
 export const GENIEX_COMPUTE_UNIT_KEY = "geniex_compute_unit";
+
+export function genieXModelComputeKey(modelId: string): string {
+  return `${GENIEX_COMPUTE_UNIT_KEY}:${modelId}`;
+}
+
+/** Missing per-model preferences retain the pre-existing global choice. */
+export async function loadGenieXModelComputeUnit(
+  modelId: string,
+): Promise<GenieXComputeUnit | null> {
+  const raw = await getConfig(genieXModelComputeKey(modelId));
+  if (raw == null) return null;
+  const unit = parseComputeUnit(raw);
+  if (!unit) throw new Error("Unsupported saved GenieX compute mode.");
+  return unit;
+}
+
+export async function saveGenieXModelComputeUnit(
+  modelId: string,
+  unit: GenieXComputeUnit,
+): Promise<void> {
+  await setConfig(genieXModelComputeKey(modelId), unit);
+}
 
 const UNITS: readonly GenieXComputeUnit[] = ["cpu", "gpu", "npu", "hybrid"];
 

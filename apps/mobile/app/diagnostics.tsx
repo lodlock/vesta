@@ -1078,8 +1078,8 @@ export default function DiagnosticsScreen() {
                 A test harness, not a feature. It exists so the second GenieX
                 runtime can be driven on a real device; there is no catalog
                 behind it and nothing on the Models screen offers it. The
-                compute-unit buttons are here and ONLY here for the same
-                reason — `npu` is the alias that makes GenieX log the explicit
+                compute-unit buttons here set the legacy default for models
+                without a saved primary choice. `npu` makes GenieX log the explicit
                 "Found device: HTP0" sentence, so it is the one that proves
                 binding, while `hybrid` is the one that should be fast. */}
             <Text style={styles.sectionTitle}>GenieX llama.cpp (spike)</Text>
@@ -1088,7 +1088,7 @@ export default function DiagnosticsScreen() {
               <Text style={styles.probeVal} selectable>
                 {spikeDir ? `${spikeDir}/${GENIEX_SPIKE_DIR}/` : "…"}
               </Text>
-              <Row label="Compute unit" value={spikeCompute} />
+              <Row label="Default compute unit" value={spikeCompute} />
               {spikeNote && <Text style={styles.hint}>{spikeNote}</Text>}
               <View style={styles.probeActions}>
                 {(["hybrid", "npu"] as const).map((unit) => (
@@ -1123,8 +1123,9 @@ export default function DiagnosticsScreen() {
               <Text style={styles.hint}>
                 Registers the directory with the GenieX model manager
                 (HubSource.LOCALFS) and adds it as a geniex_llama_cpp row —
-                then activate it from Models like any other. The compute unit
-                applies to the NEXT load, so switch it before activating.
+                then activate it from Models like any other. This default
+                applies to the NEXT load of a model without a saved primary
+                compute mode. Per-model choices are in Models and Settings.
                 &ldquo;hybrid&rdquo; is HTP + CPU by design and logs no device
                 list; &ldquo;npu&rdquo; pins HTP0 and says so in the log.
                 {"\n\n"}

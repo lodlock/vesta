@@ -19,10 +19,8 @@ export interface BackendModelRef {
   /**
    * The registry row's id, for callers that have a row.
    *
-   * Nothing about routing or loading reads it — it is carried purely so a run
-   * record can name WHICH installed model produced a turn, rather than only
-   * what that model was called at the time. Absent for a caller holding a bare
-   * path, and absent is the honest answer there.
+   * Names the installed model in run records and scopes its saved GenieX
+   * compute preference. Absent for a caller holding a bare path.
    */
   id?: string;
   filePath: string;

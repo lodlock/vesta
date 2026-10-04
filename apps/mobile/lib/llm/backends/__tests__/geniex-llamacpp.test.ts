@@ -280,6 +280,22 @@ describe("what it says about the hardware", () => {
 //      silently discarded.
 
 describe("the loaded session owns its compute unit", () => {
+  it("reports the loaded model's scoped pending choice, independent of the legacy default", async () => {
+    const backend = new GenieXLlamaCppBackend();
+    const model = { ...owned(), id: "hifi" };
+    backend.setModelComputeUnit("hifi", "hybrid");
+    await backend.load(model);
+    backend.setModelComputeUnit("hifi", "npu");
+    backend.setComputeUnit("cpu");
+    expect(backend.getDiagnostics().details).toMatchObject({
+      requestedComputeUnit: "hybrid", pendingComputeUnit: "npu", computeUnitStale: true,
+    });
+    expect(backend.getComputeUnit("hifi")).toBe("npu");
+    expect(backend.getComputeUnit("other")).toBe("cpu");
+    await backend.load(model);
+    expect(backend.getLoadedComputeUnit()).toBe("npu");
+  });
+
   it("labels a turn with the unit the SESSION was built with", async () => {
     const backend = new GenieXLlamaCppBackend();
     backend.setComputeUnit("npu");

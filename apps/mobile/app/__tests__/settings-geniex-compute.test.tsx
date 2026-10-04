@@ -1,0 +1,197 @@
+import React from "react";
+import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
+import { Text, TouchableOpacity } from "react-native";
+import SettingsScreen from "../settings";
+import { GenieXComputeSelector } from "../../components/GenieXComputeSelector";
+import { genieXLlamaCppBackend } from "../../lib/llm/backends/geniex-llamacpp-instance";
+import {
+  GENIEX_COMPUTE_UNIT_KEY, genieXModelComputeKey, loadGenieXModelComputeUnit,
+} from "../../lib/models/geniex-compute";
+import { getConfig, setConfig } from "../../lib/storage/database";
+import { setFallbackProfile } from "../../lib/models/fallback-profile-settings";
+import { defaultFallbackProfile } from "../../lib/models/fallback-profile";
+import type { InstalledModel } from "../../lib/models/types";
+import { getActiveModel } from "../../lib/models/model-registry";
+import { model as installedModel } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
+
+const mockConfig: Record<string, string> = {};
+jest.mock("../../lib/storage/database", () => ({
+  getConfig: jest.fn(async (key: string) => mockConfig[key] ?? null),
+  setConfig: jest.fn(async (key: string, value: string) => { mockConfig[key] = value; }),
+}));
+jest.mock("../../lib/models/model-registry", () => ({ getActiveModel: jest.fn(async () => null) }));
+const mockReload = jest.fn(async (_id?: string) => {});
+const mockState: { installed: InstalledModel[]; activating: string | null; unloading: boolean; reloadActive: typeof mockReload } = {
+  installed: [], activating: null, unloading: false, reloadActive: mockReload,
+};
+jest.mock("../../lib/store/model-store", () => ({
+  useModelStore: (select: (s: typeof mockState) => unknown) => select(mockState),
+}));
+const mockEngine = { loaded: true, path: "/geniex/hifi/model.gguf", backend: "geniex_llama_cpp" };
+jest.mock("../../lib/llm/llm-engine", () => ({
+  getModelInfo: () => ({ loaded: mockEngine.loaded, path: mockEngine.path }),
+  loadedBackendId: () => mockEngine.loaded ? mockEngine.backend : null,
+}));
+jest.mock("../../lib/store/chat-store", () => ({
+  useChatStore: (select: (s: unknown) => unknown) => select({
+    language: "en", modelLoaded: false, modelPath: null, setLanguage: jest.fn(),
+    metadataVisibility: "compact", setMetadataVisibility: jest.fn(),
+  }),
+}));
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }) }));
+jest.mock("expo-document-picker", () => ({ getDocumentAsync: jest.fn() }));
+jest.mock("../../lib/orchestrator/knowledge-manager", () => ({
+  importKnowledgeFile: jest.fn(), removeKnowledgeFile: jest.fn(), listKnowledgeFiles: jest.fn(async () => []),
+  KnowledgeTooLargeError: class extends Error {},
+}));
+jest.mock("../../lib/native/assist", () => ({ isDefaultAssistant: jest.fn(async () => false), requestAssistantRole: jest.fn() }));
+
+const hifi = (): InstalledModel => installedModel("hifi", {
+  displayName: "Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0",
+  backend: "geniex_llama_cpp", artifact: "gguf", runtimeModelName: "local/hifi",
+  filePath: mockEngine.path, isActive: true, state: "ready", role: "primary",
+});
+const trees: ReactTestRenderer[] = [];
+async function mount(node: React.ReactElement = <SettingsScreen />) {
+  let tree!: ReactTestRenderer;
+  await act(async () => { tree = renderer.create(node); });
+  trees.push(tree);
+  return tree;
+}
+const button = (tree: ReactTestRenderer, label: string) => tree.root.findAllByType(TouchableOpacity)
+  .find((n) => n.props.accessibilityLabel === label)!;
+const labels = (tree: ReactTestRenderer) => tree.root.findAllByType(Text).map((t) => React.Children.toArray(t.props.children).join(""));
+async function press(tree: ReactTestRenderer, label: string) {
+  await act(async () => { await button(tree, label).props.onPress(); });
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  for (const k of Object.keys(mockConfig)) delete mockConfig[k];
+  mockConfig[GENIEX_COMPUTE_UNIT_KEY] = "hybrid";
+  mockState.installed = [hifi()]; mockState.activating = null; mockState.unloading = false;
+  mockEngine.loaded = true; mockEngine.backend = "geniex_llama_cpp";
+  genieXLlamaCppBackend.setComputeUnit("hybrid");
+  genieXLlamaCppBackend.setModelComputeUnit("hifi", null);
+});
+afterEach(async () => {
+  await act(async () => { while (trees.length) trees.pop()!.unmount(); });
+  jest.restoreAllMocks();
+});
+
+it("shows the inherited hybrid selection in primary Settings with the exact model name", async () => {
+  const tree = await mount();
+  expect(labels(tree)).toContain(hifi().displayName);
+  expect(labels(tree)).toContain("Selected: HTP + CPU hybrid");
+  expect(button(tree, "HTP + CPU hybrid").props.accessibilityState.checked).toBe(true);
+  expect(button(tree, "HTP / NPU only").props.accessibilityState.checked).toBe(false);
+  expect(setConfig).not.toHaveBeenCalled();
+  expect(mockReload).not.toHaveBeenCalled();
+});
+
+it("shows the primary control on cold start before Models has populated its store", async () => {
+  mockState.installed = [];
+  jest.mocked(getActiveModel).mockResolvedValueOnce(hifi());
+  const tree = await mount();
+  expect(button(tree, "HTP + CPU hybrid").props.accessibilityState.checked).toBe(true);
+  expect(setConfig).not.toHaveBeenCalled();
+  expect(mockReload).not.toHaveBeenCalled();
+});
+
+it("selects and persists HTP-only per model, then restores it on remount", async () => {
+  const tree = await mount();
+  await press(tree, "HTP / NPU only");
+  expect(await loadGenieXModelComputeUnit("hifi")).toBe("npu");
+  expect(mockConfig[GENIEX_COMPUTE_UNIT_KEY]).toBe("hybrid");
+  expect(button(tree, "HTP / NPU only").props.accessibilityState.checked).toBe(true);
+  expect(genieXLlamaCppBackend.getComputeUnit("hifi")).toBe("npu");
+  expect(mockState.installed[0].id).toBe("hifi");
+  expect(mockReload).not.toHaveBeenCalled();
+  genieXLlamaCppBackend.setModelComputeUnit("hifi", null);
+  const restored = await mount();
+  expect(button(restored, "HTP / NPU only").props.accessibilityState.checked).toBe(true);
+  expect(genieXLlamaCppBackend.getComputeUnit("hifi")).toBe("npu");
+});
+
+it("keeps loaded hybrid distinct from saved HTP-only until an explicit scoped reload", async () => {
+  jest.spyOn(genieXLlamaCppBackend, "getLoadedComputeUnit").mockReturnValue("hybrid");
+  const tree = await mount();
+  await press(tree, "HTP / NPU only");
+  expect(labels(tree)).toContain("Loaded: HTP + CPU hybrid");
+  expect(labels(tree)).toContain("Selected: HTP / NPU only");
+  await press(tree, "Reload selected model");
+  expect(mockReload).toHaveBeenCalledTimes(1);
+  expect(mockReload).toHaveBeenCalledWith("hifi");
+});
+
+it("does not offer a reload or load anything when the model is unloaded", async () => {
+  mockEngine.loaded = false;
+  const tree = await mount();
+  await press(tree, "HTP / NPU only");
+  expect(button(tree, "Reload selected model")).toBeUndefined();
+  expect(mockReload).not.toHaveBeenCalled();
+  expect(mockState.installed[0].isActive).toBe(true);
+});
+
+it("fallback profile changes cannot alter the primary selection", async () => {
+  const tree = await mount();
+  await press(tree, "HTP + CPU hybrid");
+  const profile = defaultFallbackProfile(); profile.mode = "custom"; profile.askBeforeFallback = false;
+  profile.custom.htp = { computeUnit: "npu", model: hifi() };
+  await setFallbackProfile(profile);
+  const restored = await mount();
+  expect(button(restored, "HTP + CPU hybrid").props.accessibilityState.checked).toBe(true);
+  expect(await loadGenieXModelComputeUnit("hifi")).toBe("hybrid");
+  expect(genieXLlamaCppBackend.getComputeUnit("hifi")).toBe("hybrid");
+  expect(mockReload).not.toHaveBeenCalled();
+});
+
+it.each([
+  { backend: "qualcomm_npu", artifact: "qairt_context" },
+  { backend: "qualcomm_npu", artifact: "geniex_bundle" },
+  { backend: "llama_cpp", artifact: "gguf", runtimeModelName: null },
+] as const)("does not show llama compute controls for $backend/$artifact", async (over) => {
+  mockState.installed = [{ ...hifi(), ...over }];
+  const tree = await mount();
+  expect(button(tree, "HTP / NPU only")).toBeUndefined();
+  expect(setConfig).not.toHaveBeenCalled();
+});
+
+it("the installed-row control saves an inactive model without activating it", async () => {
+  const tree = await mount(<GenieXComputeSelector model={{ ...hifi(), isActive: false }} />);
+  await press(tree, "HTP / NPU only");
+  expect(mockConfig[genieXModelComputeKey("hifi")]).toBe("npu");
+  expect(button(tree, "Reload selected model")).toBeUndefined();
+  expect(mockReload).not.toHaveBeenCalled();
+});
+
+it("a write failure retains the previous choice and pending mode", async () => {
+  const tree = await mount();
+  jest.mocked(setConfig).mockRejectedValueOnce(new Error("disk full"));
+  await press(tree, "HTP / NPU only");
+  expect(button(tree, "HTP + CPU hybrid").props.accessibilityState.checked).toBe(true);
+  expect(genieXLlamaCppBackend.getComputeUnit("hifi")).toBe("hybrid");
+  expect(await loadGenieXModelComputeUnit("hifi")).toBeNull();
+  expect(labels(tree).some((s) => s.includes("Could not save compute mode") && s.includes("disk full"))).toBe(true);
+});
+
+it("a reload failure retains the saved choice and reports it without a retry", async () => {
+  const tree = await mount();
+  await press(tree, "HTP / NPU only");
+  mockReload.mockRejectedValueOnce(new Error("load failed"));
+  await press(tree, "Reload selected model");
+  expect(await loadGenieXModelComputeUnit("hifi")).toBe("npu");
+  expect(mockReload).toHaveBeenCalledTimes(1);
+  expect(labels(tree).some((s) => s.includes("Compute mode saved, but reload failed"))).toBe(true);
+});
+
+it("a read failure disables choices instead of displaying a fabricated selection", async () => {
+  jest.mocked(getConfig).mockImplementation(async (key) => {
+    if (key === genieXModelComputeKey("hifi")) throw new Error("database locked");
+    return mockConfig[key] ?? null;
+  });
+  const tree = await mount();
+  expect(button(tree, "HTP / NPU only").props.disabled).toBe(true);
+  expect(labels(tree).some((s) => s.includes("Could not read compute mode"))).toBe(true);
+  expect(setConfig).not.toHaveBeenCalled();
+});

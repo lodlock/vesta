@@ -8,6 +8,8 @@ import { CATALOG } from "../../lib/models/catalog";
 import { NPU_CATALOG, pullIdentifier } from "../../lib/models/npu-catalog";
 import { hubModelLabel, type HubModel } from "../../lib/models/npu-hub";
 import type { InstalledModel } from "../../lib/models/types";
+import { genieXModelComputeKey } from "../../lib/models/geniex-compute";
+import { setConfig } from "../../lib/storage/database";
 
 // Only the store boundary is replaced: render the real Models screen, its
 // compatibility breakdown, InstalledRow and all existing action controls.
@@ -106,6 +108,21 @@ it("renders the installed Qualcomm models when the cached Hub has zero compatibl
     expect(button(installedRow(m)[0], "Verify")).toBeDefined();
     expect(button(installedRow(m)[0], "Delete")).toBeDefined();
   });
+});
+
+it("exposes primary compute choices on the installed HiFi GGUF row independently of the Hub", async () => {
+  const hifi = model("hifi", {
+    displayName: "Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0", artifact: "gguf",
+    backend: "geniex_llama_cpp", runtimeModelName: "local/hifi", targetSoc: null, quant: "Q4_0",
+  });
+  await renderScreen([hifi, QWEN]);
+  const row = installedRow(hifi)[0];
+  expect(button(row, "HTP + CPU hybrid").props.accessibilityState.checked).toBe(true);
+  await act(async () => { await button(row, "HTP / NPU only").props.onPress(); });
+  expect(setConfig).toHaveBeenCalledWith(genieXModelComputeKey(hifi.id), "npu");
+  expect(button(row, "HTP / NPU only").props.accessibilityState.checked).toBe(true);
+  expect(button(installedRow(QWEN)[0], "HTP / NPU only")).toBeUndefined();
+  expect(mockState.activate).not.toHaveBeenCalled();
 });
 
 it("keeps imported Galaxy override and generic Qualcomm provenance distinct", async () => {

@@ -20,6 +20,7 @@ import renderer, {
 } from "react-test-renderer";
 import { StyleSheet, Text, TouchableOpacity } from "react-native";
 import SettingsScreen from "../settings";
+jest.mock("../../lib/models/model-registry", () => ({ getActiveModel: jest.fn(async () => null) }));
 
 const configStore: Record<string, string> = {};
 jest.mock("../../lib/storage/database", () => ({

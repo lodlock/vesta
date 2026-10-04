@@ -381,7 +381,7 @@ interface ModelState {
   ) => Promise<void>;
   verifyIntegrity: (id: string) => Promise<void>;
   activate: (id: string) => Promise<void>;
-  reloadActive: () => Promise<void>;
+  reloadActive: (expectedModelId?: string) => Promise<void>;
   unload: () => Promise<void>;
   remove: (id: string) => Promise<void>;
   cancel: (id: string) => Promise<void>;
@@ -2126,7 +2126,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
   // Reload the active model so changed perf settings (threads/mlock/KV quant)
   // take effect — a no-op if nothing is active, and a no-op if nothing is
   // LOADED.
-  reloadActive: async () => {
+  reloadActive: async (expectedModelId) => {
     // Never unload from underneath a load that is already running. Without
     // this, a perf change landing during an activation would release the
     // session GenieX is still building, and the activate() below would join
@@ -2155,6 +2155,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
     if (!isLoaded()) return;
     const active = await getActiveModel();
     if (!active) return;
+    if (expectedModelId && (active.id !== expectedModelId || getModelInfo().path !== active.filePath)) return;
     // Deliberately NOT get().unload(): a reload is not a deselection. unload()
     // clears is_active, so a reload whose re-activation then fails — an OOM on
     // a perf change is the realistic case — left the registry with no active

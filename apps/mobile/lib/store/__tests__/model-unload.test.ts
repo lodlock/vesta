@@ -775,6 +775,28 @@ describe("Model Unload Operation", () => {
   });
 
   describe("reloadActive through the unload path", () => {
+    it("reloads the explicitly requested model without deselecting it", async () => {
+      await useModelStore.getState().reloadActive("m1");
+      expect(mockUnload).toHaveBeenCalledTimes(1);
+      expect(mockLoad).toHaveBeenCalledWith(M1_PATH, expect.anything());
+      expect(mockClearActive).not.toHaveBeenCalled();
+      expect(installedList.find((m) => m.id === "m1")?.isActive).toBe(true);
+    });
+
+    it("does not reload another model after the primary selection changed", async () => {
+      await useModelStore.getState().reloadActive("m2");
+      expect(mockUnload).not.toHaveBeenCalled();
+      expect(mockLoad).not.toHaveBeenCalled();
+      expect(mockSetActive).not.toHaveBeenCalled();
+    });
+
+    it("does not release a different resident model for a scoped reload", async () => {
+      mockEngine.path = M2_PATH;
+      await useModelStore.getState().reloadActive("m1");
+      expect(mockUnload).not.toHaveBeenCalled();
+      expect(mockLoad).not.toHaveBeenCalled();
+    });
+
     it("rebuilds the session and keeps the model selected", async () => {
       await useModelStore.getState().reloadActive();
 

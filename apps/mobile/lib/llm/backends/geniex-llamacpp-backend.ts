@@ -102,6 +102,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
    * describe that session. See {@link loadedComputeUnit}.
    */
   private computeUnit: GenieXComputeUnit = DEFAULT_GENIEX_COMPUTE_UNIT;
+  private modelComputeUnits = new Map<string, GenieXComputeUnit>();
   /**
    * The compute unit the LOADED session was actually created with, or null when
    * nothing is loaded.
@@ -139,8 +140,13 @@ export class GenieXLlamaCppBackend implements ModelBackend {
   }
 
   /** The compute unit the next load will use — NOT necessarily the loaded one. */
-  getComputeUnit(): GenieXComputeUnit {
-    return this.computeUnit;
+  getComputeUnit(modelId?: string): GenieXComputeUnit {
+    return (modelId ? this.modelComputeUnits.get(modelId) : null) ?? this.computeUnit;
+  }
+
+  setModelComputeUnit(modelId: string, unit: GenieXComputeUnit | null): void {
+    if (unit === null) this.modelComputeUnits.delete(modelId);
+    else this.modelComputeUnits.set(modelId, unit);
   }
 
   /** What the loaded session was created with, or null when nothing is loaded. */
@@ -156,7 +162,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
    * stop meaning "same session". See ModelBackend.loadFingerprint.
    */
   loadFingerprint(model: BackendModelRef): string {
-    return `computeUnit=${this.computeUnit};contextSize=${model.contextSize}`;
+    return `computeUnit=${this.getComputeUnit(model.id)};contextSize=${model.contextSize}`;
   }
 
   isAvailable(): boolean {
@@ -211,7 +217,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
     // Read ONCE, before the await. The selector is mutable and a load takes
     // seconds; re-reading the field afterwards would let a tap that arrived
     // mid-load decide how we describe a session it did not configure.
-    const requested = this.computeUnit;
+    const requested = this.getComputeUnit(model.id);
     try {
       const started = Date.now();
       const runtime = await npuLoadLlamaCpp({
@@ -386,10 +392,10 @@ export class GenieXLlamaCppBackend implements ModelBackend {
         // What a load right now would use. Shown beside the above precisely so
         // a disagreement between them is visible instead of being resolved
         // silently in favour of whichever field a screen happened to read.
-        pendingComputeUnit: this.computeUnit,
+        pendingComputeUnit: this.getComputeUnit(this.loadedRef?.id),
         computeUnitStale:
           this.loadedComputeUnit !== null &&
-          this.loadedComputeUnit !== this.computeUnit,
+          this.loadedComputeUnit !== this.getComputeUnit(this.loadedRef?.id),
         manifestRuntime: this.runtime?.manifestRuntimeId ?? "n/a",
         runtimeVersion: this.runtime?.version ?? "n/a",
         soc: this.runtime?.soc ?? "unknown",
