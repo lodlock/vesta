@@ -1,6 +1,6 @@
 import React from "react";
 import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
-import { Text, TouchableOpacity } from "react-native";
+import { Text, TouchableOpacity, StyleSheet } from "react-native";
 import FallbackProfileScreen from "../fallback-profile";
 import { gatherModelExecutionSnapshot, type ModelExecutionSnapshot } from "../../lib/diagnostics/execution-plan-snapshot";
 import { model, device, runtime } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
@@ -160,4 +160,40 @@ it("shows missing snapshot evidence without inventing primary or recommendations
   expect(labels(tree)).toContain("GPU: No recommendation");
   expect(labels(tree).some((s) => s.includes("Could not read model evidence"))).toBe(true);
   expect(setConfig).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("shows reserved saved consent policy %s without an execution control", async (askBeforeFallback) => {
+  const profile = defaultFallbackProfile(); profile.askBeforeFallback = askBeforeFallback;
+  mockConfig[FALLBACK_PROFILE_KEY] = JSON.stringify(profile);
+  const tree = await mount();
+  expect(labels(tree).some((s) => s.includes(askBeforeFallback
+    ? "Ask before each fallback switch." : "Allow automatic eligible fallback switches."))).toBe(true);
+  expect(labels(tree).some((s) => s.includes("read only here and is not executed yet"))).toBe(true);
+  expect(labels(tree).some((s) => s.includes("not a confirmation of the currently loaded compute setting"))).toBe(true);
+  expect(setConfig).not.toHaveBeenCalled();
+});
+
+it("keeps full long names/targets, marks dropdown selection and None, and exposes usable touch sizing", async () => {
+  const next = snapshot();
+  const row = next.input!.installed.find((m) => m.id === "hifi")!;
+  row.displayName += "-with-a-very-long-installed-revision-and-quantization-name";
+  row.targetSoc = "SM8850-AD"; row.chipsetOverride = true;
+  jest.mocked(gatherModelExecutionSnapshot).mockResolvedValue(next);
+  const tree = await mount(); await press(tree, "Custom");
+  await press(tree, "Select llama / HTP NPU");
+  const none = tree.root.findByProps({ testID: "fallback-htp-none" });
+  expect(none.props.accessibilityState.selected).toBe(true);
+  expect(StyleSheet.flatten(none.props.style).minHeight).toBeGreaterThanOrEqual(48);
+  await act(async () => { tree.root.findByProps({ testID: "fallback-htp-hifi" }).props.onPress(); });
+  await press(tree, "Select llama / HTP NPU");
+  const option = tree.root.findByProps({ testID: "fallback-htp-hifi" });
+  expect(option.props.accessibilityState.selected).toBe(true);
+  expect(tree.root.findByProps({ testID: "fallback-htp-none" }).props.accessibilityState.selected).toBe(false);
+  expect(labels(tree)).toContain(row.displayName);
+  const fullName = option.findAllByType(Text).find((t) => t.props.children[0] === row.displayName)!;
+  expect(fullName.props.numberOfLines).toBeUndefined();
+  expect(labels(tree).some((s) => s.includes("Target: SM8850-AD") && s.includes("Recorded chipset override: yes"))).toBe(true);
+  expect(button(tree, "Select llama / HTP NPU").props.accessibilityHint).toContain(row.displayName);
+  expect(StyleSheet.flatten(button(tree, "Select llama / HTP NPU").props.style).maxWidth).toBe("100%");
+  expect(labels(tree).some((s) => s.includes("Selecting a lane choice edits this profile"))).toBe(true);
 });

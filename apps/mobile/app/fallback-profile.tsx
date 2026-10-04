@@ -88,6 +88,9 @@ export default function FallbackProfileScreen() {
     <Text style={styles.title}>Fallback profile</Text>
     <Text style={styles.body}>Plan which installed models you would use if the primary is unavailable.
       Saving this profile does not switch models. Automatic fallback is not enabled.</Text>
+    <Text style={styles.details}>Saved consent policy (reserved): {draft.askBeforeFallback
+      ? "Ask before each fallback switch."
+      : "Allow automatic eligible fallback switches."} This policy is read only here and is not executed yet.</Text>
     {profileError && <View><Text style={styles.error}>{profileError}</Text>
       <TouchableOpacity accessibilityRole="button" onPress={() => void readProfile()}><Text style={styles.button}>Retry profile read</Text></TouchableOpacity>
     </View>}
@@ -105,7 +108,7 @@ export default function FallbackProfileScreen() {
     </TouchableOpacity>
     {(evidenceError || snapshot?.unavailableReason) && <Text style={styles.error}>{evidenceError ?? snapshot?.unavailableReason}</Text>}
     <Text style={styles.body}>Choices use recorded installation and backend evidence. Missing evidence gives no recommendation.
-      Models can differ in size between lanes. Hybrid is not offered.</Text>
+      Models can differ in size between lanes. Hybrid is not offered. Selecting a lane choice edits this profile; it does not activate that model.</Text>
     {FALLBACK_LANES.map((lane) => {
       const current = slots[lane];
       const missing = unavailable(lane, current);
@@ -114,6 +117,7 @@ export default function FallbackProfileScreen() {
         <Text style={styles.heading}>{FALLBACK_LANE_LABELS[lane]}</Text>
         {draft.mode === "custom" ? <TouchableOpacity accessibilityRole="button"
           accessibilityLabel={`Select ${FALLBACK_LANE_LABELS[lane]}`}
+          accessibilityHint={`Current profile choice: ${label}${missing ? ", unavailable" : ""}. Opens installed choices.`}
           accessibilityState={{ expanded: openLane === lane, disabled: disabled || refreshing }}
           disabled={disabled || refreshing} style={styles.control}
           onPress={() => setOpenLane(openLane === lane ? null : lane)}>
@@ -123,11 +127,14 @@ export default function FallbackProfileScreen() {
         {current && !missing && <Text style={styles.details}>Practicality: {resolveFallbackSelection(lane, current, choices)?.candidate.practicality}</Text>}
         {missing && <Text style={styles.error}>Saved choice unavailable: installation, provenance or positive lane evidence no longer matches. It has been kept; no replacement is selected.</Text>}
         {draft.mode === "custom" && openLane === lane && <View accessibilityRole="list">
-          <TouchableOpacity accessibilityRole="button" testID={`fallback-${lane}-none`} style={styles.option}
+          <TouchableOpacity accessibilityRole="button" accessibilityState={{ selected: current === null }}
+            testID={`fallback-${lane}-none`} style={[styles.option, current === null && styles.selected]}
             onPress={() => choose(lane, null)}><Text style={styles.body}>None</Text></TouchableOpacity>
           {choices.options[lane].map((option) => <TouchableOpacity accessibilityRole="button"
             key={`${option.selection.model.id}/${option.selection.model.backend}/${option.selection.computeUnit}`}
-            testID={`fallback-${lane}-${option.selection.model.id}`} style={styles.option}
+            accessibilityState={{ selected: !!current && sameFallbackSelection(current, option.selection) }}
+            testID={`fallback-${lane}-${option.selection.model.id}`} style={[styles.option,
+              current && sameFallbackSelection(current, option.selection) && styles.selected]}
             onPress={() => choose(lane, option.selection)}>
             <Text style={styles.body}>{option.selection.model.displayName}{option.recommended ? " — Recommended" : ""}</Text>
             <Text style={styles.details} selectable>{fallbackProvenance(option.selection)}</Text>
@@ -143,6 +150,7 @@ export default function FallbackProfileScreen() {
       <Text style={styles.body} selectable>{choices.primary ? fallbackSelectionLabel(choices.primary)
         : choices.requestedName ? `${choices.requestedName} — primary lane unavailable or unconfirmed`
         : snapshot?.input ? "No primary model selected" : "Primary unavailable: model evidence not available"}</Text>
+      <Text style={styles.details}>Primary lane is planner inferred from evidence, not a confirmation of the currently loaded compute setting. Vesta recommended and Custom describe profile choices, not active models.</Text>
       <Text style={styles.heading}>If unavailable:</Text>
       {FALLBACK_LANES.map((lane) => {
         const s = slots[lane];
@@ -177,8 +185,9 @@ const styles = StyleSheet.create({
   row: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm },
   card: { backgroundColor: colors.surface, borderRadius: radii.lg, padding: spacing.lg,
     borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
-  control: { padding: spacing.md, borderRadius: radii.sm, borderWidth: 1, borderColor: colors.border },
+  control: { padding: spacing.md, minHeight: 48, maxWidth: "100%", justifyContent: "center",
+    borderRadius: radii.sm, borderWidth: 1, borderColor: colors.border },
   selected: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
-  button: { ...typography.button, color: colors.textPrimary },
-  option: { paddingVertical: spacing.md, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
+  button: { ...typography.button, color: colors.textPrimary, flexShrink: 1 },
+  option: { padding: spacing.md, minHeight: 48, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
 });

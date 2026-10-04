@@ -20,7 +20,7 @@ describe("planner stays advisory", () => {
         .test(fs.readFileSync(file, "utf8")));
     expect(callers.map((file) => path.relative(root, file).replace(/\\/g, "/")).sort()).toEqual([
       "lib/diagnostics/execution-plan-report.ts", "lib/diagnostics/execution-plan-snapshot.ts",
-      "lib/models/fallback-profile.ts",
+      "lib/models/fallback-execution-contract.ts", "lib/models/fallback-profile.ts",
     ]);
     const report = fs.readFileSync(path.join(root, "lib/diagnostics/execution-plan-report.ts"), "utf8");
     expect(report).toMatch(/import type \{ PlanCandidate \}/);
@@ -33,7 +33,7 @@ describe("planner stays advisory", () => {
     const callers = files.filter((file) => /(?:from\s*|require\s*\(|import\s*\()['"][^'"]*\/fallback-profile(?:-settings)?['"]/
       .test(fs.readFileSync(file, "utf8")));
     expect(callers.map((file) => path.relative(root, file).replace(/\\/g, "/")).sort()).toEqual([
-      "app/fallback-profile.tsx", "lib/models/fallback-profile-settings.ts",
+      "app/fallback-profile.tsx", "lib/models/fallback-execution-contract.ts", "lib/models/fallback-profile-settings.ts",
     ]);
     const pure = fs.readFileSync(path.join(root, "lib/models/fallback-profile.ts"), "utf8");
     const imports = [...pure.matchAll(/^import (?!type\b).*?from "([^"]+)";/gm)];

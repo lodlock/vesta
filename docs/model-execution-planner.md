@@ -193,7 +193,7 @@ selection or Try anyway caller reads this setting. No automatic fallback runs.
   mode: "recommended" | "custom",
   custom: { qairt: selection | null, htp: selection | null,
             gpu: selection | null, cpu: selection | null },
-  askBeforeFallback: boolean // defaults true; reserved, not executed
+  askBeforeFallback: boolean // defaults true; contract defined, execution unwired
 }
 ```
 
@@ -240,15 +240,198 @@ stored value; write failures keep the unsaved draft for retry. Snapshot refresh
 does not write profile data or modify active models. Recommendations are derived
 at read time, never persisted as an invented installed capability registry.
 
-Before execution can consume this profile, design consent semantics, supported
-failure classes and stop conditions, runtime cleanup/single-flight/session handling,
-fresh artifact and admission checks, selected-primary compute provenance, a
-durable exact-model/unit/device capability record (including real GPU evidence),
-measured practicality budgets and honest run/attempt provenance. Current HTP
-evidence can disappear when that exact pinned session unloads; a saved profile
-does not preserve or manufacture that evidence. Physical/UI acceptance and
-execution-specific tests are still required. None of these execution changes is
-wired by this task.
+The isolated contract below defines consent, failures, cleanup requirements and
+attempt provenance. Execution still needs trustworthy native cleanup receipts,
+fresh-check readers, selected-primary compute provenance and durable exact-model/
+unit/device capability records (including real GPU evidence). Current HTP evidence
+can disappear when that exact pinned session unloads; a saved profile does not
+preserve or manufacture it. Physical/UI acceptance, measured practicality budgets
+and execution-specific tests remain pending.
+
+### Profile UI readiness audit — 2026-10-04
+
+Audited the actual `app/fallback-profile.tsx`, profile/admission/persistence code,
+settings navigation and Stack route. This is source/component-test validation,
+**not physical screen acceptance**. No APK was built or device operated.
+
+| Concern | Implementation / bounded adjustment |
+| --- | --- |
+| Long names | Full wrapping Text, no line limit; full name retained in options and preview. Controls have maximum width 100%, shrinking labels and minimum height 48 logical pixels. |
+| Dropdown usability | One inline expanding list at a time inside the page ScrollView; complete provenance makes lists tall. Current choice/None now have selected accessibility state and a background marker. Selector hint includes the full choice and unavailable status. |
+| Recommended labels | Derived from existing planner order; a recommendation is not the active model or the current custom selection. HiFi fine-tune equivalence is not presumed. |
+| None / unavailable saved choice | None is explicit and nullable. Removed, changed or unsupported saved choices remain visible/unavailable, with original provenance; no implicit None or substitution. |
+| Provenance / target | Full selectable path, manager key, source, owning backend/artifact, quant, target/runtime, digest/trust and recorded override. SM8850 and SM8850-AD remain distinct. |
+| Primary / recommended / custom | Preview now explicitly says the primary lane is planner inferred, not confirmation of currently loaded compute. The snapshot selects a primary registry row; the first admitted requested pairing cannot establish actual active compute. |
+| Preview readability | Complete wrapping labels, explicit unavailable rows, separate Primary/If unavailable sections, fixed advisory lane order and unsaved-draft notice. |
+| Activation confusion | Existing no-switch explanation retained; added explicit explanation that selecting a lane edits the profile and does not activate a model. |
+| Consent visibility | Read-only text now displays the actual saved/draft askBeforeFallback value, labels it reserved, and explains it is not executed. No consent toggle, prompt or runtime interaction added. |
+
+Physical follow-up must check portrait/narrow width and large system text, longest
+name/path/digest, many installed options, scroll-to-None/selection/Save, target
+provenance copying, selected/Recommended distinction, accessibility announcements,
+back navigation/discard, and bottom system-inset reachability. Component tests
+cannot establish native text layout, touch/scroll interaction or physical fit.
+The reported successful SM8850 HiFi/HTP generation is runtime evidence for that
+exact setup; it is not evidence of this screen's usability or arbitrary GPU/HTP
+capability. Advanced GGUF tuning remains roadmap-only.
+
+## Fallback execution contract — isolated, no executor callers
+
+`lib/models/fallback-execution-contract.ts` exports pure types and decision helpers.
+It performs no I/O or candidate ranking and has **zero production consumers**,
+including chat, activation, diagnostics and the profile screen. Isolation tests
+scan imports, re-exports, require and dynamic imports, and restrict its runtime
+imports to existing pure profile helpers. No automatic execution is implemented.
+
+### Eligible failures and stop conditions
+
+Eligibility permits considering another installed target; it never waives
+candidate admission, cleanup, consent or fresh checks. Failure classes must come
+from typed backend results with original reason/native code, not error-message
+regexes. Unknown classification stops. Use separate infrastructure admission and
+policy/guard refusal categories; do not relabel a security refusal as compatibility.
+
+| Failure class | Fallback eligibility |
+| --- | --- |
+| backend-unavailable | Eligible with confirmed zero output. |
+| native-load-failed | Eligible with confirmed zero output and confirmed teardown/no session. |
+| compatibility-refused | Eligible for an alternate admitted target; no relaxation of target/owner/artifact/role/trust/runtime rules or invented Try anyway override. |
+| resource-exhausted (OOM) | Eligible only after confirmed cleanup plus a positive fresh resource check for the next candidate. Unknown resources block recovery from OOM. |
+| compute-unavailable | Eligible for another evidenced model/backend/compute pair; no implicit CPU or hybrid reinterpretation. |
+| generation-failed-before-output | Eligible only when zero output is positively known and failed session is cleanly released. |
+| generation-failed-after-output | Terminal for this run. |
+| user-cancelled | Terminal, including cancellation during load, cleanup, confirmation or fresh checks. |
+| malformed-output | Terminal; model-output quality/format repair requires a separate explicit retry UX. |
+| policy-guard-refused | Terminal; switching models must not bypass a refusal. No exception defined. |
+| unknown | Terminal. |
+
+**Partial-output rule:** any emitted tokens/text, complete output, or unknown
+output state prevents fallback regardless of failure class or consent policy.
+Count output even if it has not yet been persisted or painted. Preserve a partial
+answer and surface its failure; never concatenate a second model's answer or
+erase it to pretend the run emitted nothing. A future explicit retry UX would
+create a separately attributed answer/run; none exists here. Do not replay
+committed tool/action side effects as part of a generation retry.
+
+### Request, attempts and provenance
+
+`FallbackRequest` captures run/conversation/original user-message IDs, the exact
+original `ExecutionTarget` (model provenance + owner/backend + pinned compute +
+lane), and the profile policy. A future caller must copy/freeze this request;
+settings edits during a run affect the next run. Capture the actual requested
+compute intent, not the profile preview's inferred primary pairing.
+
+`ExecutionAttempt` records number, exact target, consent required/given, bound
+fresh evidence, output state and success or typed failure with original reason/
+code and cleanup status. Actual attempts accept only granted/not-required consent;
+pending/declined proposals belong to the run outcome, not a loaded attempt.
+`FallbackRunRecord` retains all attempts and a pending proposal, final successful
+candidate/attempt number, or terminal reason/detail (including a declined proposal).
+Admission refusals can be recorded as failures without native load, with explicit
+no-session cleanup evidence; skipped None/missing choices must not imply a load.
+The types are a diagnostic contract, not a persistent database migration or an
+implemented ledger writer. A future writer must validate sequence/outcome consistency.
+
+Example diagnostic rendering from these fields (no renderer wired here):
+
+```text
+Requested: Qwen 4B QAIRT/NPU [exact installed ID, target and provenance]
+Attempt 1: failed — native-load-failed, LOAD_ERROR, native model load error
+           cleanup: confirmed-clean; output: none
+Fallback 1 (attempt 2): Qwen 4B HiFi / HTP [different exact installed ID]
+                       consent: required, user approved for this run/target
+                       result: success
+Final: attempt 2, HiFi / HTP
+```
+
+No candidate-ranking system is added. Future traversal uses the existing selected
+profile's QAIRT → HTP → GPU → CPU slots and existing planner/profile admission;
+recommendations come from existing planner order, custom choices remain exact
+explicit selections, and None/unavailable choices are skipped with explanations.
+Do not silently fill a missing custom slot. Each fallback lane may be attempted
+once; each model/backend/compute pair may be attempted once, including the original
+request. Maximum is original request plus four lanes, so recommendation drift
+cannot create an unbounded retry loop. Exhaustion is terminal. The transition
+helper validates a proposed target; it does not choose the next lane.
+
+### Consent semantics
+
+`askBeforeFallback: true` requires confirmation before every switch away from the
+original requested execution plan, including backend/compute changes for the same
+model. Approval names this run and exact proposed installed provenance/compute
+pair; approval of one fallback does not approve the next. Decline terminates.
+If provenance or target changes while waiting, the old approval is invalid.
+Original requested execution requires no extra fallback confirmation.
+
+`false` permits a future executor to advance automatically through eligible,
+selected and freshly admitted fallbacks. It does not bypass partial-output,
+cancellation, guard, cleanup, evidence or resource rules. Default stays true.
+The read-only settings explanation is the only UI addition; no prompt or execution
+reads the policy yet. Pending confirmation must remain cancellable; late approval
+cannot revive a cancelled run. The caller must keep the cancellation latch for
+the entire run and recheck it after each awaited operation.
+
+### Cleanup and conversation/session isolation
+
+The future executor must share the existing runtime/activation ownership and
+single-flight boundary; no overlapping generation, activation, unload or fallback
+loads. Stop/join the failed work, release the failed model/backend when a session
+was created or could have been created, and positively confirm native ownership
+is empty/clean before another load. A pre-load refusal may instead prove no session
+was created. Unknown/failed cleanup is terminal; do not open another session.
+No dirty KV/session cache or incompatible backend/compute fingerprint may be
+reused. Preserve cancellation while joining cleanup; cleanup is not permission
+to continue inference after cancellation.
+
+Preserve original conversation/system/user history and message IDs across attempts;
+append the user message once, build each model prompt from the same committed
+history, and publish only the successful answer. Keep failed attempt diagnostics
+outside assistant conversation content. Do not persist fallback as a new preferred
+model, mutate artifacts/registry ownership or reuse an unrelated live session.
+
+**Current cleanup proof gap:** `llm-engine.ts` `releaseAll()` catches QAIRT/GenieX
+backend unload errors and clears JS session/fingerprint markers. The store's
+`releaseNativeSession()` observes engine `isLoaded()` after unload; those JS markers
+alone do not attest native destruction after a swallowed error. A future cleanup
+reader must provide authoritative native completion/ownership evidence or refuse
+the transition as unknown. No runtime cleanup behavior is changed by this task.
+
+### Fresh checks before every attempt
+
+After prior work has settled/cleaned and after confirmation has returned, acquire
+new observations immediately before each attempt, including the originally
+requested attempt. After any intervening wait, repeat the checks. Recheck:
+
+1. Exact row is still installed/ready and its complete saved provenance matches;
+   verify relevant payload/tokenizer/bundle/manager registration through its owner.
+2. Fresh existing compatibility/admission, runtime readiness and recorded local
+   override. Preserve exact targets; no SM8850/SM8850-AD aliases or guard bypass.
+3. Positive exact-model/backend/compute evidence (pinned HTP0 for HTP, real GPU
+   evidence for GPU, positive CPU runtime evidence). Conflicting/unknown compute
+   evidence refuses. Releasing a matching HTP session can erase current evidence;
+   do not recycle the old diagnostic snapshot as proof.
+4. Current RAM/practicality and backend resource pressure/budgets where available.
+   Known impracticality/refusal blocks even an explicit custom choice. Unknown
+   resource observations remain labelled and may proceed for other eligible
+   failures if fresh admission/payload pass; OOM recovery requires positive evidence.
+5. Run cancellation, shared execution ownership and clean-session state again
+   before native load/generation. If these change, stop/reacquire checks.
+
+`FreshAttemptEvidence` binds observations to run ID, attempt number, exact target,
+original requested model ID, check time, planner input, explicit payload/resource/
+session results and cancellation latch. `freshAttemptDecision` reuses `buildFallbackChoices`/exact selection
+resolution, hence existing planner admission, rather than adding compatibility or
+ranking logic. `fallbackTransitionDecision` also enforces eligible preceding
+failure, no output, cleanup, finite non-repeating selected targets and exact consent.
+These are pure decisions over supplied observations: a timestamp/binding alone
+cannot prove freshness or atomicity. The future I/O owner must acquire honest fresh
+receipts under its execution lock, not wrap a minutes-old snapshot with a new time.
+
+Recommended next work: physically accept the screen when a build is authorized,
+then make native cleanup and durable scoped compute evidence trustworthy and add
+fresh-check readers. Only then implement/test a cancellable executor in isolation,
+with explicit consent UX and attempt diagnostics, before proposing chat/activation
+integration. GGUF tuning remains blocked on its existing prerequisites.
 
 ## Advanced GGUF Runtime Tuning (planned future work)
 
