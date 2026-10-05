@@ -11,6 +11,7 @@ import { installationIdentity } from "../../models/installation-identity";
 import { computeDeviceIdentity } from "../../models/compute-device-identity";
 import { evidence, model, runtime, device } from "./execution-plan-fixtures";
 import type { ComputeEvidence } from "../../models/compute-evidence";
+import type { InstalledModel } from "../../models/types";
 import type { GenieXComputeUnit } from "../../native/npu";
 import { getDeviceCaps } from "../../models/device-caps";
 import { listInstalledForDiagnostics } from "../../models/model-registry";
@@ -23,10 +24,17 @@ let mockProbe: { version: string; llamaCppVersion: string; soc: string } | null 
 const mockWrites = jest.fn();
 const mockInfo = { manufacturer: "OnePlus", model: "15", evidenceDeviceId: "local-device-a",
   soc: "SM8850", totalMemMb: 16384, availMemMb: 10000, lowRam: false };
+// The production path convention, which the old fixture did not reproduce:
+// `genieXImportedRow` records `genieXModelUri(bundle.modelPath)` - a `file://`
+// URI - while the native load echoes the same path through `stripScheme`.
+// Comparing the two forms with `===` declined every observation on device while
+// a bare-path fixture passed, so the fixture now uses both real forms.
+const HIFI_FILE = "/data/user/0/com.cosmico.vesta/files/geniex/exact-hifi/model.gguf";
+const HIFI_URI = `file://${HIFI_FILE}`;
 const mockNativeLoad = jest.fn(async (config: { computeUnit: string }) => ({
   version: "2.45", llamaCppVersion: "llama-test-build-1", computeUnit: config.computeUnit,
   runtimeId: "llama_cpp", manifestRuntimeId: "llama_cpp", soc: "SM8850",
-  modelPath: "/models/hifi.gguf", contextSize: 4096,
+  modelPath: HIFI_FILE, contextSize: 4096,
   deviceSelection: { scopedToThisLoad: true, sawHtpDevice: true, sawNoValidDevices: false,
     lines: ["Found device: HTP0"] },
 }));
@@ -52,9 +60,13 @@ jest.mock("../../storage/database", () => ({ ...jest.requireActual("../../storag
 }));
 
 const hifi = () => model("188f5b6f-2579-4321-ad41-e315059beb4c", {
-  displayName: "Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0", filePath: "/models/hifi.gguf",
+  displayName: "Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0", filePath: HIFI_URI,
   backend: "geniex_llama_cpp", runtimeModelName: "local/exact-hifi", sha256: "recorded-artifact-digest", isActive: true,
 });
+const ref = (over: Partial<InstalledModel> = {}) => {
+  const installed = { ...hifi(), ...over };
+  return { ...installed, installationKey: installationIdentity(installed) };
+};
 const localDevice = () => ({ ...device, evidenceDeviceKey: computeDeviceIdentity(mockInfo)!.deviceKey });
 const rowEvidence = (unit: GenieXComputeUnit = "npu", over: Partial<ComputeEvidence> = {}) =>
   evidence(hifi(), unit, { deviceKey: localDevice().evidenceDeviceKey!, ...over });
@@ -201,7 +213,7 @@ it.each(["model-id", "device-id", "device-model", "soc", "reported-version", "pl
   if (kind === "manager-key") installed.runtimeModelName = "local/reinstalled";
   if (kind === "created-at") installed.createdAt++;
   if (kind === "bundle-provenance") installed.bundleFiles = [{ path: "weights", sha256: "changed" }];
-  if (kind === "artifact-path") installed.filePath = "/replaced.gguf";
+  if (kind === "artifact-path") installed.filePath = "file:///replaced.gguf";
   r.installed = async () => [installed]; r.device = async () => caps; r.runtime = () => state;
   const snapshot = await gatherModelExecutionSnapshot(r);
   expect(confidence(buildFallbackChoices(snapshot.input), "htp")).toBe("EXPERIMENTAL");
@@ -280,16 +292,126 @@ it("does not promote cancellation, empty output, generation failure, or incomple
 });
 
 it("older bridges and mismatched native-resolved artifacts cannot create success observations", async () => {
-  const installed = hifi(); const ref = { ...installed, installationKey: installationIdentity(installed) };
   const info = await mockNativeLoad({ computeUnit: "gpu" }); const result = { text: "answer", generatedTokens: 3 };
-  expect(successfulComputeEvidence(ref, { ...info, llamaCppVersion: null }, "gpu", result, mockInfo, Date.now())).toBeNull();
-  expect(successfulComputeEvidence(ref, info, "gpu", result, { ...mockInfo, evidenceDeviceId: null }, Date.now())).toBeNull();
-  expect(successfulComputeEvidence(ref, { ...info, modelPath: "/different.gguf" }, "gpu", result, mockInfo, Date.now())).toBeNull();
-  expect(successfulComputeEvidence(ref, { ...info, computeUnit: null }, "gpu", result, mockInfo, Date.now())).toBeNull();
-  expect(successfulComputeEvidence(ref, { ...info, runtimeId: "qairt" }, "gpu", result, mockInfo, Date.now())).toBeNull();
-  expect(successfulComputeEvidence(ref, { ...info, deviceSelection: { ...info.deviceSelection, sawNoValidDevices: true } },
-    "gpu", result, mockInfo, Date.now())).toBeNull();
+  // Every refusal now NAMES itself, so "no confirmation was recorded" can be
+  // told apart from "a row exists and does not match the current scope".
+  const refused = (runtime: unknown, device: unknown = mockInfo) =>
+    successfulComputeEvidence(ref(), runtime as never, "gpu", result, device as never, Date.now());
+  expect(refused({ ...info, llamaCppVersion: null })).toEqual({ evidence: null,
+    declined: expect.stringContaining("no llama_cpp plugin version") });
+  expect(refused(info, { ...mockInfo, evidenceDeviceId: null })).toEqual({ evidence: null,
+    declined: expect.stringContaining("no usable identity") });
+  expect(refused({ ...info, modelPath: "/different.gguf" })).toEqual({ evidence: null,
+    declined: expect.stringContaining("/different.gguf") });
+  expect(refused({ ...info, computeUnit: null })).toEqual({ evidence: null,
+    declined: expect.stringContaining("compute mode") });
+  expect(refused({ ...info, runtimeId: "qairt" })).toEqual({ evidence: null,
+    declined: expect.stringContaining("qairt") });
+  expect(refused({ ...info, deviceSelection: { ...info.deviceSelection, sawNoValidDevices: true } }))
+    .toEqual({ evidence: null, declined: expect.stringContaining("no valid devices") });
+  expect(refused({ ...info, computeUnit: "npu" }, mockInfo).declined).toBeNull;
+  // A bare-path caller and an incompletely provenanced row are refusals too,
+  // and they were previously indistinguishable from a cancelled generation.
+  expect(successfulComputeEvidence({ ...ref(), id: undefined }, info as never, "gpu", result, mockInfo, 1))
+    .toEqual({ evidence: null, declined: expect.stringContaining("bare path") });
+  expect(successfulComputeEvidence({ ...ref(), installationKey: null }, info as never, "gpu", result, mockInfo, 1))
+    .toEqual({ evidence: null, declined: expect.stringContaining("incomplete recorded provenance") });
   expect(mockWrites).not.toHaveBeenCalled();
+});
+
+// The defect this fixture now reproduces: the row records a `file://` URI and
+// the runtime echoes the stripped path, so a `===` comparison declined EVERY
+// successful generation on device - HTP, GPU, CPU and hybrid alike - silently
+// and with no row to restore after a restart.
+it.each(["npu", "gpu", "cpu"] as const)(
+  "records a successful %s generation through the production path and restores it after close/reopen", async (unit) => {
+  const backend = new GenieXLlamaCppBackend(); backend.setComputeUnit(unit);
+  await backend.load(ref());
+  await backend.generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
+  // Recorded, and recorded without complaint.
+  const diag = backend.getDiagnostics();
+  expect(diag.details.evidenceDeclinedReason).toBeUndefined();
+  expect(diag.details.evidencePersistenceError).toBe("");
+  expect(diag.details.nativeModelPath).toBe(HIFI_FILE);
+  expect(diag.details.modelPath).toBe(HIFI_URI);
+  const rows = await listComputeEvidenceForDiagnostics();
+  expect(rows).toHaveLength(1);
+  expect(rows?.[0]).toMatchObject({ modelId: hifi().id, computeUnit: unit,
+    source: "successful-generation", runtimeVersion: "2.45", runtimePluginVersion: "llama-test-build-1",
+    binding: { npu: "pinned-HTP0", gpu: "requested-GPUOpenCL", cpu: "cpu-zero-offload" }[unit] });
+  // Process restart: unload, close and reopen the database, read with no session.
+  await backend.unload(); mockSqlite.close(); mockSqlite = new Sqlite(file);
+  const restored = await choices();
+  const expected = { npu: "htp", gpu: "gpu", cpu: "cpu" }[unit] as "htp" | "gpu" | "cpu";
+  expect(lane(restored, expected)).toBe("CONFIRMED");
+  // And only that mode. Nothing else inherits it.
+  for (const other of ["htp", "gpu", "cpu"] as const) {
+    if (other !== expected) expect(lane(restored, other)).not.toBe("CONFIRMED");
+  }
+});
+
+it("reports the condition that declined a successful run instead of recording nothing silently", async () => {
+  // A row whose recorded path is not the file the session was created over.
+  const backend = new GenieXLlamaCppBackend(); backend.setComputeUnit("gpu");
+  await backend.load(ref({ filePath: "file:///data/user/0/com.cosmico.vesta/files/geniex/other/model.gguf" }));
+  await expect(backend.generate([], { purpose: "foreground" })).resolves.toMatchObject({ text: "Answer" });
+  const reason = String(backend.getDiagnostics().details.evidenceDeclinedReason);
+  expect(reason).toContain(HIFI_FILE);
+  expect(reason).toContain("/geniex/other/model.gguf");
+  expect(await listComputeEvidenceForDiagnostics()).toEqual([]);
+  const r = readers(); r.runtime = () => ({ ...runtime(), backends: [backend.getDiagnostics()] });
+  const report = executionPlanSection(await gatherModelExecutionSnapshot(r)).full;
+  expect(report).toContain("No compute observation recorded (geniex_llama_cpp)");
+  expect(report).toContain("The generation itself succeeded");
+  expect(report).toContain("Session artifact (geniex_llama_cpp)");
+});
+
+it("declines an incomplete scope and names the unreadable field rather than storing a hole", async () => {
+  mockNativeLoad.mockResolvedValueOnce({ ...await mockNativeLoad({ computeUnit: "gpu" }), llamaCppVersion: null } as never);
+  const backend = new GenieXLlamaCppBackend(); backend.setComputeUnit("gpu");
+  await backend.load(ref());
+  await expect(backend.generate([], { purpose: "foreground" })).resolves.toMatchObject({ text: "Answer" });
+  const reason = String(backend.getDiagnostics().details.evidenceDeclinedReason);
+  expect(reason).toContain("no llama_cpp plugin version");
+  expect(reason).toContain("could never be confirmed or refuted later");
+  expect(await listComputeEvidenceForDiagnostics()).toEqual([]);
+  expect(mockWrites).not.toHaveBeenCalled();
+});
+
+it("recommends a confirmed GPU pairing for the GPU lane, and says why practicality is unknown", async () => {
+  const backend = new GenieXLlamaCppBackend(); backend.setComputeUnit("gpu");
+  await backend.load(ref());
+  await backend.generate([], { purpose: "foreground" });
+  await backend.unload(); mockSqlite.close(); mockSqlite = new Sqlite(file);
+  const snapshot = await gatherModelExecutionSnapshot(readers());
+  const c = buildFallbackChoices(snapshot.input);
+  const option = c.options.gpu.find((o) => o.selection.model.id === hifi().id)!;
+  expect(option.capability).toBe("CONFIRMED");
+  // The requested row is this exact model, so nothing in the ranking withholds
+  // the recommendation once the pairing is confirmed.
+  expect(option.recommended).toBe(true);
+  expect(c.recommended.gpu?.model.id).toBe(hifi().id);
+  expect(c.recommended.gpu?.computeUnit).toBe("gpu");
+  // Practicality stays unknown, and for one stated reason: the installed row
+  // records no minRamMb and no caller supplies a measured budget. Capability
+  // is not practicality and confirmation does not supply one.
+  // Practicality has exactly two inputs and a GenieX-imported row supplies
+  // neither: `genieXImportedRow` records no minRamMb, and no caller ever
+  // supplies `budgets`. Capability is not practicality, and confirming a
+  // pairing does not produce a RAM minimum.
+  expect(snapshot.input?.budgets).toBeUndefined();
+  const unsized = readers(); unsized.installed = async () => [{ ...hifi(), minRamMb: null }];
+  const unsizedOption = buildFallbackChoices((await gatherModelExecutionSnapshot(unsized)).input)
+    .options.gpu.find((o) => o.selection.model.id === hifi().id)!;
+  expect(unsizedOption.candidate.practicality).toBe("unknown");
+  expect(unsizedOption.candidate.reasons).toContain("RAM fit: unknown");
+  // Unknown practicality still does not withhold the recommendation; only
+  // "impractical" does. So the lane is recommended either way.
+  expect(unsizedOption.capability).toBe("CONFIRMED");
+  expect(unsizedOption.recommended).toBe(true);
+  // A row that DOES record a minimum is practical, with nothing else changed.
+  expect(option.candidate.practicality).toBe("practical");
+  expect(hifi().minRamMb).toBe(4096);
 });
 
 it("generation failure after a success retains the observation and exposes the current failure separately", async () => {

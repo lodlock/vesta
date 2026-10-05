@@ -52,6 +52,12 @@ export function executionPlanBlocks(snapshot: ModelExecutionSnapshot): { key: st
     ...runtime.backends.map((b) => `Backend evidence: ${b.id}, available=${b.available}, loaded=${b.loaded}${b.unavailableReason ? `; ${b.unavailableReason}` : ""}`),
     ...runtime.backends.flatMap((b) => b.details.lastError ? [`Current backend error (${b.id}): ${b.details.lastError}; historical successes are retained.`] : []),
     ...runtime.backends.flatMap((b) => b.details.evidencePersistenceError ? [`Evidence persistence error (${b.id}): ${b.details.evidencePersistenceError}; current session proof may be transient.`] : []),
+    // "No confirmation was recorded" with the condition that declined it,
+    // which is a different fact from "a row exists and does not match".
+    ...runtime.backends.flatMap((b) => b.details.evidenceDeclinedReason
+      ? [`No compute observation recorded (${b.id}): ${b.details.evidenceDeclinedReason} The generation itself succeeded; this is about what could be recorded, not about the answer.`] : []),
+    ...runtime.backends.flatMap((b) => b.details.nativeModelPath && b.details.nativeModelPath !== "n/a"
+      ? [`Session artifact (${b.id}): runtime created over ${b.details.nativeModelPath}; row records ${b.details.modelPath}`] : []),
     ...(runtime.runtimeFault ? [`Activation blocked by current runtime fault: ${runtime.runtimeFault}. Planner order below does not model session cleanup.`] : []),
     ...(runtime.activating ? [`Activation in progress: ${runtime.activating}; this snapshot does not wait or intervene.`] : []),
     ...(runtime.unloading ? ["Unload in progress; this snapshot does not wait or intervene."] : []),

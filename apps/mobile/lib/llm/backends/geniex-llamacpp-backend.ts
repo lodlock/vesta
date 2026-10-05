@@ -126,6 +126,17 @@ export class GenieXLlamaCppBackend implements ModelBackend {
   private successfulGeneration = false;
   private successEvidence: ComputeEvidence | null = null;
   private evidencePersistenceError: string | null = null;
+  /**
+   * Why the last successful generation recorded no observation, or null when it
+   * recorded one.
+   *
+   * Separate from {@link evidencePersistenceError}, which is a storage failure.
+   * This is the other half, and it was the invisible one: a run that generated
+   * text and then failed one identity condition produced no row, no error and
+   * no trace, so "nothing was recorded" and "nothing matches" looked identical
+   * on the profile screen.
+   */
+  private evidenceDeclinedReason: string | null = null;
 
   /**
    * Chooses the compute unit the NEXT load will use.
@@ -250,6 +261,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.successfulGeneration = false;
       this.successEvidence = null;
       this.evidencePersistenceError = null;
+      this.evidenceDeclinedReason = null;
       this.loadedRef = model;
       // The session's own compute unit, taken from what the native side echoed
       // back rather than from what we asked for — VestaNpuModule resolves and
@@ -327,16 +339,21 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       });
       // Record execution metrics before storage I/O; evidence does not become generation latency.
       // Evidence failure must never turn a successful answer into execution failure.
-      if (successful && model.id && model.installationKey) {
+      // Attempted for EVERY successful generation, including one from a bare
+      // path or an incompletely provenanced row: the attempt is what produces
+      // the reason, and the reason is the only thing that distinguishes "could
+      // not record" from "recorded but does not match the current scope".
+      if (successful) {
         try {
-          const evidence = successfulComputeEvidence(model, observedRuntime, observedUnit,
+          const attempt = successfulComputeEvidence(model, observedRuntime, observedUnit,
             result, await getDeviceInfo(), successAt);
-          if (evidence) {
-            if (this.loadedRef === model && this.runtime === observedRuntime) this.successEvidence = evidence;
+          this.evidenceDeclinedReason = attempt.declined;
+          if (attempt.evidence) {
+            if (this.loadedRef === model && this.runtime === observedRuntime) this.successEvidence = attempt.evidence;
             // Storage is needed only for a complete successful installed scope.
             const { saveComputeEvidence }: typeof import("../../storage/compute-evidence-store") =
               require("../../storage/compute-evidence-store");
-            await saveComputeEvidence(evidence);
+            await saveComputeEvidence(attempt.evidence);
             this.evidencePersistenceError = null;
           }
         } catch (error) {
@@ -377,6 +394,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.turnsSinceLoad = 0;
       this.successfulGeneration = false;
       this.successEvidence = null;
+      this.evidenceDeclinedReason = null;
     }
   }
 
@@ -437,6 +455,15 @@ export class GenieXLlamaCppBackend implements ModelBackend {
         runtimePluginVersion: this.runtime?.llamaCppVersion ?? "n/a",
         soc: this.runtime?.soc ?? "unknown",
         modelPath: this.loadedRef?.filePath ?? "",
+        // What the RUNTIME created the session over, beside what the row
+        // records. Shown separately because they are stored by two different
+        // conventions and the one place they were compared with `===` silently
+        // declined every observation - see sameArtifactPath.
+        nativeModelPath: this.runtime?.modelPath ?? "n/a",
+        // Omitted rather than null when a record WAS made: `details` has no
+        // null, and an empty string there would read as a reason nobody wrote.
+        ...(this.evidenceDeclinedReason
+          ? { evidenceDeclinedReason: this.evidenceDeclinedReason } : {}),
         installationKey: this.loadedRef?.installationKey ?? "",
         successfulGeneration: this.successfulGeneration,
         successEvidence: this.successEvidence ? JSON.stringify(this.successEvidence) : "",

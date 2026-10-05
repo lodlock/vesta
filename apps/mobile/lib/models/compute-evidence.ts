@@ -66,6 +66,32 @@ export interface ComputeScopeComparison {
   pending: string[];
 }
 
+/**
+ * Whether a path the RUNTIME reported and a path a ROW recorded name the same
+ * file, across the one scheme difference the two sides legitimately have.
+ *
+ * Vesta records the GenieX manager's model path as a `file://` URI, because
+ * expo-file-system addresses files by URI and a bare path reads as a missing
+ * file to `getInfoAsync()`. The native side hands the same path back with the
+ * scheme stripped, because it uses it on the filesystem (`VestaNpuModule`'s
+ * own `stripScheme`). Both conventions are deliberate; comparing them with
+ * `===` is not, and it was true for every GenieX-managed GGUF.
+ *
+ * Only a leading `file://` is removed, matching the native side exactly.
+ * Nothing else is normalized - no basename comparison, no case folding, no
+ * link or `..` resolution - because this comparison is the attestation that
+ * the session was created over THIS row's artifact, and every relaxation
+ * beyond the scheme would weaken that into a resemblance.
+ */
+export function sameArtifactPath(a: string | null | undefined, b: string | null | undefined): boolean {
+  const bare = (value: string | null | undefined) =>
+    typeof value === "string" && value.length > 0
+      ? (value.startsWith("file://") ? value.slice("file://".length) : value)
+      : null;
+  const left = bare(a);
+  return left !== null && left === bare(b);
+}
+
 export function knownScopeValue(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 &&
     !["unknown", "n/a"].includes(value.toLowerCase());

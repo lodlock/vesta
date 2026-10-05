@@ -329,11 +329,73 @@ OnePlus 15 / SM8850, GenieX runtime 2.45, installed ID
 | HTP pinned HTP0, first turn | 1758 | 20 | 1.37 s | 1283 tok/s | 13.4 tok/s | no |
 | HTP + CPU hybrid, first turn | 1754 | 48 | 5.49 s | 320 tok/s | 9.79 tok/s | no |
 | HTP + CPU hybrid, reused turn | 24 | 25 | 225 ms | 107 tok/s | 6.02 tok/s | yes |
+| Adreno GPU (OpenCL), first turn | 1753 | 72 | 7.18 s | 244 tok/s | 18.2 tok/s | no |
+| Adreno GPU (OpenCL), reused turn | 26 | 60 | 356 ms | 73.1 tok/s | 17.6 tok/s | yes |
+| CPU (GenieX llama.cpp), first turn | 1745 | 20 | 24.2 s | 72.2 tok/s | 13.1 tok/s | no |
+| CPU (GenieX llama.cpp), second turn | 1787 | 21 | 24.5 s | 73.1 tok/s | 13 tok/s | no |
 
-On this device and this model hybrid was substantially slower than pinned HTP0,
-most sharply on prefill (320 vs 1283 tok/s). Qualcomm documents hybrid as the
-fast path; this pairing does not behave that way. No default was changed on the
-strength of one device.
+On this device and this model, pinned HTP0 prefills far faster than anything else
+(1283 tok/s against 320 hybrid, 244 GPU, 72 CPU) while GPU decodes fastest
+(18.2 tok/s against 13.4 HTP). Qualcomm documents hybrid as the fast path; this
+pairing does not behave that way. No default, ranking rule or recording rule was
+changed on the strength of one device, and nothing in the planner reads a
+measured number. Each mode's evidence is recorded only under its own scope: HTP
+confirms neither GPU nor CPU, GPU confirms neither of the others, and hybrid
+confirms no fallback lane at all.
+
+**These are latency observations, not practicality inputs.** See the practicality
+note below: the planner has no measured-budget input and none is invented from
+these numbers.
+
+### Recording a successful run — path conventions and declined reasons — 2026-10-05
+
+The recorder's artifact comparison is **scheme-insensitive**, via
+`sameArtifactPath` in `compute-evidence.ts`. The two sides store the same path by
+two deliberate conventions: `genieXImportedRow` records
+`genieXModelUri(bundle.modelPath)`, a `file://` URI, because expo-file-system
+addresses files by URI and a bare path reads as a missing file to
+`getInfoAsync()`; the native side echoes the same path through its own
+`stripScheme`, because it uses it on the filesystem. The recorder compared the
+two with `!==`, which was true for **every GenieX-managed GGUF**, so every
+successful HTP, GPU, CPU and hybrid generation was declined and no row was ever
+written. Only a leading `file://` is removed, matching the native side exactly;
+no basename comparison, case folding or link resolution, because this comparison
+is the attestation that the session was created over this row's artifact.
+
+A recording attempt now returns a **reason** rather than a bare null
+(`ComputeEvidenceAttempt`), the backend keeps the last one, and diagnostics
+prints it beside the session's two path forms. This is what distinguishes
+**"could not record a confirmation"** from **"a row exists and does not match the
+current scope"** — previously both looked identical on the profile screen,
+because a declined record produced no row, no error and no trace. Every
+condition names itself, and a comparison names both values.
+
+A successful run whose scope has an **unreadable field is still declined, and the
+field is named.** This is deliberate and is not relaxed: exact version equality
+is what keeps confirmation from being inherited across a runtime upgrade, so a
+row with a hole in its scope could never be confirmed *or* refuted later — it
+would either match nothing forever or have to be matched loosely. Nothing is
+fabricated and nothing is stored with a gap; the reason is surfaced instead.
+
+### Practicality is a separate signal, and its inputs are missing — 2026-10-05
+
+`practicality` has exactly two inputs: the installed row's `minRamMb` and a
+caller-supplied `budgets` array. A GenieX-imported GGUF supplies neither —
+`genieXImportedRow` records no `minRamMb` (the figure comes from the curated
+catalog, and an import has no catalog entry), and no caller anywhere constructs
+`PlannerInput.budgets`. `ramFit(null, totalRamMb)` is therefore `"unknown"` and
+the candidate is `practicality: "unknown"`, which is reported as unknown and
+never converted into a guess. Only `"impractical"` withholds a recommendation,
+so unknown practicality does not suppress a confirmed lane.
+
+**Capability and practicality are not the same claim** and must not be merged:
+capability is "this exact pairing executed successfully here", practicality is
+"this is a sensible thing to fall back to". A measured
+*observed-practicality* signal derived from recorded runs (TTFT, prefill and
+decode rates already captured per success) is a plausible future addition and
+would be a **third** field beside them, never a substitute for either — a lane
+that is confirmed and slow is still confirmed, and a lane that is fast on one
+device says nothing about another. PLANNED; nothing reads a measured number today.
 
 ### Primary compute modes — 2026-10-05
 
