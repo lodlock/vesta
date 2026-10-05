@@ -19,6 +19,26 @@ const LABELS: Record<GenieXComputeUnit, string> = {
   cpu: "CPU (GenieX llama.cpp)",
 };
 
+/**
+ * Every compute unit the EXISTING GenieX llama.cpp lane can actually be asked
+ * for, in the order they are offered.
+ *
+ * All four are aliases the native side already accepts and validates against
+ * the SDK's own `ComputeUnitValue` before building `LlmCreateInput` - no new
+ * runtime path, no invented mode, and nothing that bypasses the per-model load
+ * lifecycle. Two of them were simply not reachable from here: `gpu` and `cpu`
+ * were listed in LABELS and understood by the parser and the stored
+ * preference, while this radio group hard-coded `npu` and `hybrid`. GPU was
+ * therefore impossible to select as a model's PRIMARY execution mode, so no
+ * GPU run could ever produce evidence for it.
+ *
+ * Selecting one still only records the choice for this model's NEXT load (see
+ * `loadFingerprint`); it changes no fallback-profile slot and confirms nothing.
+ * A mode becomes Confirmed when it has generated successfully under its own
+ * exact scope, and never because it was selectable.
+ */
+const PRIMARY_COMPUTE_MODES = ["npu", "hybrid", "gpu", "cpu"] as const;
+
 export function GenieXComputeSelector({ model }: { model: InstalledModel }) {
   if (model.backend !== "geniex_llama_cpp" || model.artifact !== "gguf" || !model.runtimeModelName) return null;
   return <ModelComputeSelector key={model.id} model={model} />;
@@ -86,7 +106,7 @@ function ModelComputeSelector({ model }: { model: InstalledModel }) {
       <Text style={styles.title}>Primary compute mode</Text>
       <Text style={styles.hint}>Selected: {selected ? LABELS[selected] : "Reading saved mode..."}</Text>
       <View accessibilityRole="radiogroup" style={styles.choices}>
-        {(["npu", "hybrid"] as const).map((unit) => (
+        {PRIMARY_COMPUTE_MODES.map((unit) => (
           <TouchableOpacity
             key={unit}
             accessibilityRole="radio"
@@ -101,7 +121,8 @@ function ModelComputeSelector({ model }: { model: InstalledModel }) {
         ))}
       </View>
       {loaded && <Text style={styles.hint}>Loaded: {LABELS[loaded]}</Text>}
-      <Text style={styles.hint}>Saved for this model's next load.</Text>
+      <Text style={styles.hint}>Saved for this model's next load. Selecting a mode is not a claim that it works;
+        a mode is confirmed only after it has generated successfully on this device.</Text>
       {resident && (
         <TouchableOpacity accessibilityRole="button" accessibilityLabel="Reload selected model" disabled={disabled}
           accessibilityState={{ disabled }} onPress={reload} style={[styles.choice, disabled && styles.disabled]}>

@@ -67,10 +67,24 @@ export interface FallbackOption {
   capability: FallbackCapability;
   capabilityReason: string;
 }
-export type FallbackCapability = "CONFIRMED" | "SUPPORTED" | "EXPERIMENTAL" | "UNAVAILABLE";
+/**
+ * Five answers, because "we have not looked" is not one of the other four.
+ *
+ * CONFIRMED_PREVIOUSLY and PENDING both describe a lane whose CURRENT scope is
+ * not established. They exist because the alternative was UNAVAILABLE, and a
+ * lane that has physically generated on this exact model, device and runtime
+ * was being described as ineligible on a cold start purely because the GenieX
+ * runtime had not been probed yet in that process. Neither claims a current
+ * confirmation, and neither is ever recommended.
+ */
+export type FallbackCapability = "CONFIRMED" | "CONFIRMED_PREVIOUSLY" | "SUPPORTED"
+  | "EXPERIMENTAL" | "PENDING" | "UNAVAILABLE";
 export const FALLBACK_CAPABILITY_LABELS: Record<FallbackCapability, string> = {
   CONFIRMED: "Confirmed on this device", SUPPORTED: "Supported; not confirmed on this device",
-  EXPERIMENTAL: "Experimental / YMMV — may fail or perform poorly", UNAVAILABLE: "Unavailable; cannot select",
+  CONFIRMED_PREVIOUSLY: "Confirmed previously on this device; current runtime scope not yet observable",
+  EXPERIMENTAL: "Experimental / YMMV — may fail or perform poorly",
+  PENDING: "Not evaluated: Qualcomm runtime scope not established this launch",
+  UNAVAILABLE: "Unavailable; cannot select",
 };
 export interface FallbackChoices {
   options: Record<FallbackLane, FallbackOption[]>;
@@ -81,9 +95,12 @@ export interface FallbackChoices {
 }
 
 /**
- * Reuse strict planner admission without a primary-size constraint. Only the
- * compute-unknown refusal is relaxed for advisory Custom attemptability. It
- * remains a refusal in the planner/execution contract; no execution is enabled.
+ * Reuse strict planner admission without a primary-size constraint. Two codes
+ * are relaxed for advisory Custom attemptability, and only because neither is
+ * a statement about this device: `compute-unknown` (nothing has tested this
+ * pairing) and `runtime-unprobed` (nothing has asked the runtime yet this
+ * launch). Both remain refusals in the planner/execution contract; no
+ * execution is enabled, and neither can be recommended.
  */
 export function buildFallbackChoices(input: PlannerInput | null): FallbackChoices {
   const choices: FallbackChoices = {
@@ -105,8 +122,24 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
     const confirmed = evidence.length > 0 && evidence.every((e) => e.status === "available") &&
       evidence.some((e) => e.execution && matchingComputeEvidence(e.execution, model,
         candidate.computeUnit, input.geniexEnvironment));
-    const capability: FallbackCapability = code && code !== "compute-unknown" ? "UNAVAILABLE"
-      : code === "compute-unknown" ? "EXPERIMENTAL" : confirmed ? "CONFIRMED" : "SUPPORTED";
+    // A successful exact run that is not a CURRENT confirmation: either its
+    // only unmatched scope fields are unreadable ones (the reader says so), or
+    // its scope matches and the runtime itself has not been evaluated this
+    // launch. Both are supplied; nothing is inferred here.
+    const recorded = evidence.find((e) => e.historical)?.historical
+      ?? (confirmed ? { evidence: evidence.find((e) => e.execution)!.execution!, pending: [] } : undefined);
+    // `runtime-unprobed` is "nobody has asked", which is not a refusal about
+    // this device. Treated like the compute-unknown relaxation below: still not
+    // admitted by the planner, still not recommended, but not presented as an
+    // ineligible lane either — and a saved choice in it stays resolvable.
+    const unprobed = code === "runtime-unprobed";
+    // Order matters: a current confirmation outranks a historical one, and a
+    // genuine refusal outranks both.
+    const capability: FallbackCapability = code && code !== "compute-unknown" && !unprobed ? "UNAVAILABLE"
+      : !code && confirmed ? "CONFIRMED"
+      : recorded ? "CONFIRMED_PREVIOUSLY"
+      : unprobed ? "PENDING"
+      : code === "compute-unknown" ? "EXPERIMENTAL" : "SUPPORTED";
     const option: FallbackOption = { selection: fallbackSelection(model, candidate), candidate, recommended: false,
       capability, capabilityReason: reason ?? (confirmed ? evidence.map((e) => e.reason).join("; ")
         : candidate.backend === "llama_cpp" ? "Bundled llama.cpp CPU backend accepts installed GGUF; load success is not guaranteed."
@@ -114,6 +147,15 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
         : evidence.map((e) => e.reason).join("; ")) };
     if (capability === "EXPERIMENTAL") option.capabilityReason =
       `GenieX llama.cpp can attempt ${candidate.computeUnit === "npu" ? "pinned HTP0" : candidate.computeUnit === "gpu" ? "GPUOpenCL" : "CPU with zero offloaded layers"}; exact model support is untested. ${reason ?? ""}`;
+    if (capability === "PENDING") option.capabilityReason =
+      `${reason ?? "Qualcomm runtime scope is not established."} No execution history for this exact pairing is currently readable either.`;
+    if (capability === "CONFIRMED_PREVIOUSLY") option.capabilityReason = [
+      `Successful ${recorded!.evidence.binding} generation for this exact installation on this device at ${new Date(recorded!.evidence.successAt).toISOString()}.`,
+      recorded!.pending.length
+        ? `Current confirmation is pending: ${recorded!.pending.join("; ")}.`
+        : "The recorded scope still matches; what is unevaluated is the runtime itself this launch.",
+      reason ?? "", "Per-operation placement is not attested.",
+    ].filter(Boolean).join(" ");
     choices[capability === "UNAVAILABLE" ? "unavailable" : "options"][lane].push(option);
   }
   const preferred = planModelExecution(input);
@@ -127,7 +169,8 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
     if (candidate.modelId === requested?.id && !choices.primary) choices.primary = option.selection;
     // Unknown relationships and known-impractical plans are not recommendations.
     if (!requested || candidate.relation === "unclassified" || candidate.practicality === "impractical" ||
-        option.capability === "EXPERIMENTAL") continue;
+        option.capability === "EXPERIMENTAL" || option.capability === "PENDING" ||
+        option.capability === "CONFIRMED_PREVIOUSLY") continue;
     recommendedCandidates.push(option);
   }
   // Confidence first, then unchanged planner order. Family/name is never proof.

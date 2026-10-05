@@ -7,7 +7,7 @@ import type { DeviceCaps } from "./device-caps";
 import type { NpuReadiness } from "./npu-ready";
 import type { GenieXComputeUnit } from "../native/npu";
 import type { InstalledModel, ModelArtifact, ModelBackendId } from "./types";
-import type { ComputeEnvironment, ComputeEvidence } from "./compute-evidence";
+import type { ObservedComputeEnvironment, ComputeEvidence } from "./compute-evidence";
 
 /** Pinned targets only: hybrid cannot honestly be described as NPU execution. */
 export type PlanComputeUnit = Exclude<GenieXComputeUnit, "hybrid">;
@@ -20,6 +20,16 @@ export interface ComputeCapability {
   reason: string;
   /** Successful exact execution; supplied by a scoped reader, never inferred from a name. */
   execution?: ComputeEvidence;
+  /**
+   * A successful exact run whose only unmatched scope fields are ones nothing
+   * can read yet — historical confirmation, runtime validation pending.
+   *
+   * Reported so an advisory screen can say that rather than describing a
+   * previously confirmed pairing as untested. The planner itself ignores it:
+   * admission still needs the CURRENT scope, and a field that cannot be read
+   * is not a field that agrees.
+   */
+  historical?: { evidence: ComputeEvidence; pending: string[] };
 }
 export interface BackendBudget {
   backend: ModelBackendId;
@@ -35,8 +45,8 @@ export interface PlannerInput {
   npu: Pick<NpuReadiness, "inBuild" | "probed" | "available" | "reason" | "soc" | "runtimeVersion" | "chipsets">;
   /** Existing probe has no per-model/per-unit support matrix. Absent = unknown. */
   geniexCompute?: readonly ComputeCapability[];
-  /** Current GenieX plugin scope, distinct from the QAIRT compatibility version. */
-  geniexEnvironment?: ComputeEnvironment;
+  /** Current GenieX plugin scope as observed; an unreadable field is null. */
+  geniexEnvironment?: ObservedComputeEnvironment;
   /** llama.rn is bundled/CPU-only; may be refused by supplied runtime evidence. */
   llamaCpp?: { available: boolean; reason: string | null };
   budgets?: readonly BackendBudget[];
@@ -76,6 +86,38 @@ function backendRank(backend: ModelBackendId, unit: PlanComputeUnit): number {
   if (backend === "qualcomm_npu") return 0;
   return unit === "npu" ? 1 : unit === "gpu" ? 2 : 3;
 }
+/**
+ * Why a Qualcomm lane cannot be evaluated — distinguishing "nobody has asked"
+ * from "the runtime did not start".
+ *
+ * `runtime-unprobed` is not a fact about the device. The one-time native probe
+ * is what makes the GenieX plugin versions and the runtime's chipset table
+ * readable at all, so a reader that has not established readiness is reporting
+ * the pessimistic reading of an unasked question. It is a separate code
+ * precisely so an advisory screen can say so, instead of printing "this build
+ * has no Qualcomm runtime" on a build that has one — and so a lane with an
+ * exact historical success is not described as unavailable because of it.
+ *
+ * It is still an exclusion: nothing is admitted on an unestablished scope.
+ */
+function qualcommReadinessRefusal(
+  npu: PlannerInput["npu"],
+): { code: string; reason: string } | null {
+  if (!npu.inBuild) {
+    return { code: "runtime-missing",
+      reason: npu.reason ?? "This build has no Qualcomm runtime - see docs/NPU-BACKEND.md for how to build one in." };
+  }
+  if (!npu.probed) {
+    return { code: "runtime-unprobed",
+      reason: "The Qualcomm runtime has not been probed in this process, so this lane has not been evaluated. No claim either way." };
+  }
+  if (!npu.available) {
+    return { code: "runtime-missing",
+      reason: npu.reason ?? "The Qualcomm runtime did not start on this device." };
+  }
+  return null;
+}
+
 function compare(a: PlanCandidate, b: PlanCandidate): number {
   for (let i = 0; i < a.ranking.length; i++) {
     if (a.ranking[i] !== b.ranking[i]) return a.ranking[i] - b.ranking[i];
@@ -137,6 +179,12 @@ export function planModelExecution(input: PlannerInput): ExecutionPlan {
         exclude("stronger-model", "Larger member of the requested family, outside fallback scope."); continue;
       }
       if (model.backend === "qualcomm_npu") {
+        // Before the compatibility check, which takes one boolean and therefore
+        // cannot tell an unprobed runtime from an absent one: it answers
+        // "runtime-missing" for both, and said so about an NPU build whose
+        // probe simply had not run yet.
+        const readiness = qualcommReadinessRefusal(input.npu);
+        if (readiness) { exclude(readiness.code, readiness.reason); continue; }
         const device = { soc: input.npu.soc, runtimeAvailable: input.npu.inBuild && input.npu.probed && input.npu.available,
           runtimeVersion: input.npu.runtimeVersion, chipsets: input.npu.chipsets };
         const strict = checkNpuCompatibility(model, device, { installed: true });
@@ -151,9 +199,8 @@ export function planModelExecution(input: PlannerInput): ExecutionPlan {
         if (!model.runtimeModelName) {
           exclude("manager-name-missing", "GGUF is not registered with the GenieX model manager."); continue;
         }
-        if (!input.npu.inBuild || !input.npu.probed || !input.npu.available) {
-          exclude("runtime-missing", input.npu.reason ?? "GenieX runtime is unavailable or unprobed."); continue;
-        }
+        const readiness = qualcommReadinessRefusal(input.npu);
+        if (readiness) { exclude(readiness.code, readiness.reason); continue; }
         const evidence = (input.geniexCompute ?? []).filter((c) => c.modelId === model.id && c.computeUnit === computeUnit);
         // A conflicting/unknown report cannot be erased by an optimistic one.
         if (!evidence.length || evidence.some((c) => c.status !== "available")) {

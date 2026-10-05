@@ -133,7 +133,14 @@ it("preserves existing readiness/role/state and strict chipset admission", () =>
   i.installed = [...i.installed, model("router", { role: "router" }), model("not-ready", { state: "error" })];
   expect(buildFallbackChoices(i).options.cpu.map((o) => o.selection.model.id)).toEqual(["cpu1.7", "gpu1.7", "htp4"]);
   expect(buildFallbackChoices({ ...i, npu: { ...i.npu, available: false } }).options.qairt).toEqual([]);
-  expect(buildFallbackChoices({ ...i, npu: { ...i.npu, probed: false } }).options.htp).toEqual([]);
+  // Unprobed is not unavailable: the lane is offered as unevaluated rather
+  // than removed, and it is still never recommended.
+  const unprobed = buildFallbackChoices({ ...i, npu: { ...i.npu, probed: false } });
+  expect(unprobed.options.htp.map((o) => o.capability)).toEqual(["PENDING", "PENDING"]);
+  expect(unprobed.unavailable.htp).toEqual([]);
+  expect(unprobed.recommended.htp).toBeNull();
+  expect(unprobed.recommended.qairt).toBeNull();
+  expect(unprobed.options.qairt.every((o) => o.capability === "PENDING")).toBe(true);
   const qairt = i.installed[0]; qairt.targetSoc = "SM8850-AD";
   expect(buildFallbackChoices(i).options.qairt).toEqual([]);
   qairt.chipsetOverride = true;

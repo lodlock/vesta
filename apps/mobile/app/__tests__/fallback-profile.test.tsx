@@ -8,8 +8,10 @@ import { planModelExecution, type PlannerInput } from "../../lib/models/executio
 import { buildFallbackChoices, defaultFallbackProfile } from "../../lib/models/fallback-profile";
 import { getFallbackProfile, FALLBACK_PROFILE_KEY } from "../../lib/models/fallback-profile-settings";
 import { setConfig } from "../../lib/storage/database";
+import { prepareNpuBackend } from "../../lib/models/npu-ready";
 
 jest.mock("../../lib/diagnostics/execution-plan-snapshot", () => ({ gatherModelExecutionSnapshot: jest.fn() }));
+jest.mock("../../lib/models/npu-ready", () => ({ prepareNpuBackend: jest.fn(async () => undefined) }));
 const mockConfig: Record<string, string> = {};
 jest.mock("../../lib/storage/database", () => ({ getConfig: jest.fn(async (k: string) => mockConfig[k] ?? null),
   setConfig: jest.fn(async (k: string, v: string) => { mockConfig[k] = v; }) }));
@@ -58,6 +60,43 @@ afterEach(async () => {
     for (const fn of Object.values(require(module))) expect(fn).not.toHaveBeenCalled();
   }
   expect(require("../../lib/store/model-store").useModelStore.setState).not.toHaveBeenCalled();
+});
+
+it("establishes runtime readiness before reading evidence, and reports a failure to establish it", async () => {
+  // The cold-start defect: this screen read a snapshot that deliberately never
+  // probes, so an unestablished readiness - which is all-false, meaning
+  // "nobody has asked" - described every Qualcomm lane as ineligible.
+  const order: string[] = [];
+  jest.mocked(prepareNpuBackend).mockImplementation(async () => { order.push("readiness"); return undefined as never; });
+  jest.mocked(gatherModelExecutionSnapshot).mockImplementation(async () => { order.push("snapshot"); return snapshot(); });
+  const tree = await mount();
+  expect(order).toEqual(["readiness", "snapshot"]);
+  await press(tree, "Refresh model evidence");
+  expect(order).toEqual(["readiness", "snapshot", "readiness", "snapshot"]);
+
+  // A readiness failure is reported and never blocks the read: the planner
+  // still refuses an unestablished scope, which is the honest answer.
+  jest.mocked(prepareNpuBackend).mockRejectedValueOnce(new Error("probe exploded"));
+  await press(tree, "Refresh model evidence");
+  expect(labels(tree).some((s) => s.includes("Could not establish runtime readiness") && s.includes("probe exploded"))).toBe(true);
+  expect(labels(tree)).toContain("Qwen3-4B-Instruct-2507 / QAIRT / NPU");
+});
+
+it("says a lane is unevaluated rather than unavailable when readiness is not established", async () => {
+  const base = snapshot();
+  jest.mocked(gatherModelExecutionSnapshot).mockResolvedValue({ ...base, computeScope: {
+    environment: { deviceKey: "k", deviceName: "OnePlus 15", soc: "SM8850",
+      runtimeVersion: null, runtimePluginVersion: null },
+    fields: [], unobservable: ["llama_cpp plugin version (cached GenieX runtime probe)"],
+    readiness: { inBuild: true, probed: false, available: false, nativeInBuild: true,
+      nativeProbed: false, established: false },
+    durableRows: 2,
+  } });
+  const tree = await mount();
+  expect(labels(tree).some((s) => s.includes("Qualcomm runtime readiness is not established"))).toBe(true);
+  expect(labels(tree).some((s) => s.includes("Current confirmation pending")
+    && s.includes("llama_cpp plugin version"))).toBe(true);
+  expect(labels(tree).some((s) => s.includes("not treated as incompatible"))).toBe(true);
 });
 
 it("defaults to recommended, previews the real primary, and never writes or executes on mount", async () => {

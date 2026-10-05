@@ -168,6 +168,28 @@ export async function prepareNpuBackend(
   return cached;
 }
 
+/**
+ * The readiness ALREADY established in this process, or null when nothing has
+ * established any.
+ *
+ * Starts nothing: no probe, no device-info read, no chipset query, no compute
+ * restore. It exists because the pessimistic answer and the unasked question
+ * were indistinguishable to readers. `prepareNpuBackend` writes its result both
+ * here and into the model store, but only for the caller that awaited it --
+ * the model store's own initial value is `inBuild: false, probed: false,
+ * available: false`, which a screen that never called `refresh()` or
+ * `ensureNpuReadiness()` reads as "this device has no Qualcomm runtime". That
+ * is how a cold start into the Fallback profile described every QAIRT and
+ * GenieX lane as ineligible, including lanes with a recorded successful
+ * generation on this exact model, device and runtime.
+ *
+ * Null is the honest answer when nothing has looked, and callers treat it as
+ * unestablished rather than as a refusal.
+ */
+export function npuReadinessSnapshot(): NpuReadiness | null {
+  return cached;
+}
+
 /** Forgets the cached readiness. Only for tests. */
 export function resetNpuReadinessForTests(): void {
   cached = null;

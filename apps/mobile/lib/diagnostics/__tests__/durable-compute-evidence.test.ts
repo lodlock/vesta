@@ -33,6 +33,7 @@ const mockNativeLoad = jest.fn(async (config: { computeUnit: string }) => ({
 const mockNativeGenerate = jest.fn(async (): Promise<any> => ({ text: "Answer", generatedTokens: 3 }));
 const mockNativeUnload = jest.fn(async () => {});
 jest.mock("../../native/npu", () => ({ isNpuBuild: () => true, isNpuRuntimeAvailable: () => true,
+  npuProbeHasRun: () => mockProbe !== null,
   npuUnavailableReason: () => null, DEFAULT_GENIEX_COMPUTE_UNIT: "hybrid", npuRuntimeInfo: () => mockProbe,
   npuLoadLlamaCpp: (...args: unknown[]) => mockNativeLoad(...args as [{ computeUnit: string }]),
   npuGenerate: () => mockNativeGenerate(), npuUnload: () => mockNativeUnload(),
@@ -76,6 +77,9 @@ function readers(): ExecutionPlanReaders {
 }
 async function choices(r = readers()) { return buildFallbackChoices((await gatherModelExecutionSnapshot(r)).input); }
 const confidence = (c: Awaited<ReturnType<typeof choices>>, lane: "htp" | "gpu") => c.options[lane][0]?.capability;
+/** Where a lane's only option landed: an offered choice, or an ineligible one. */
+const lane = (c: Awaited<ReturnType<typeof choices>>, name: "qairt" | "htp" | "gpu" | "cpu") =>
+  c.options[name][0]?.capability ?? (c.unavailable[name].length ? "UNAVAILABLE" : "ABSENT");
 
 it("the production snapshot reader restores durable confidence using only the cached startup probe", async () => {
   await saveComputeEvidence(rowEvidence()); mockSqlite.close(); mockSqlite = new Sqlite(file);
@@ -86,9 +90,68 @@ it("the production snapshot reader restores durable confidence using only the ca
   mockProbe = { version: "2.45", llamaCppVersion: "llama-test-build-1", soc: "SM8850" };
   mockWrites.mockClear();
   expect(confidence(buildFallbackChoices((await gatherModelExecutionSnapshot()).input), "htp")).toBe("CONFIRMED");
+  // The realistic cold start: the row survived, and the GenieX plugin versions
+  // are not readable until the one-time probe completes. That is history
+  // awaiting runtime validation - not an untested pairing, and above all not
+  // an incompatible one.
   mockProbe = null;
-  expect(confidence(buildFallbackChoices((await gatherModelExecutionSnapshot()).input), "htp")).toBe("EXPERIMENTAL");
+  const cold = await gatherModelExecutionSnapshot();
+  expect(confidence(buildFallbackChoices(cold.input), "htp")).toBe("CONFIRMED_PREVIOUSLY");
+  expect(cold.computeEvidence?.[0]).toMatchObject({ status: "pending", current: false, mismatches: [] });
+  expect(cold.computeEvidence?.[0].pending).toEqual([
+    "Reported runtime version (QAIRT plugin) is not observable yet",
+    "llama_cpp plugin version is not observable yet",
+  ]);
+  // The SoC still compares: Android reports it without GenieX.
+  expect(cold.computeScope?.environment.soc).toBe("SM8850");
+  const report = executionPlanSection(cold).full;
+  expect(report).toContain("Current compute evidence scope");
+  expect(report).toContain("Durable rows read: 1");
+  expect(report).toContain("llama_cpp plugin version: NOT OBSERVABLE YET");
+  expect(report).toContain("historical; current runtime scope not yet observable");
+  expect(report).not.toContain("historical; scope mismatch\n");
+  // And it comes back without reloading the model.
+  mockProbe = { version: "2.45", llamaCppVersion: "llama-test-build-1", soc: "SM8850" };
+  expect(confidence(buildFallbackChoices((await gatherModelExecutionSnapshot()).input), "htp")).toBe("CONFIRMED");
   expect(mockNativeLoad).not.toHaveBeenCalled(); expect(mockWrites).not.toHaveBeenCalled();
+});
+
+it("a cold start with unestablished readiness leaves every Qualcomm lane unevaluated, never ineligible", async () => {
+  await saveComputeEvidence(rowEvidence()); await saveComputeEvidence(rowEvidence("gpu"));
+  mockSqlite.close(); mockSqlite = new Sqlite(file);
+  const galaxy = model("galaxy-qairt", { displayName: "Qwen3-4B-Instruct-2507 (SM8850-AD)",
+    backend: "qualcomm_npu", artifact: "qairt_context", targetSoc: "SM8850-AD", quant: "w4a16",
+    runtimeModelName: "imported/qwen3-4b-instruct-2507-w4a16-sm8850-ad", chipsetOverride: true });
+  const r = readers(); r.installed = async () => [hifi(), galaxy];
+  // What the model store actually holds before anybody calls prepareNpuBackend.
+  const unestablished = { ...runtime(), nativeNpu: { inBuild: true, probed: false },
+    // Nothing has probed, so GenieX has reported no version to anybody.
+    geniexVersions: { runtimeVersion: null, runtimePluginVersion: null, soc: null },
+    npu: { inBuild: false, probed: false, available: false,
+    reason: null, runtimeVersion: null, soc: null, runtimeChipset: undefined, canonicalSoc: null,
+    chipsets: undefined } };
+  r.runtime = () => unestablished; mockProbe = null; mockWrites.mockClear();
+  const cold = await gatherModelExecutionSnapshot(r);
+  const c = buildFallbackChoices(cold.input);
+  // Previously confirmed lanes say so; the QAIRT override row - which has no
+  // GenieX evidence lane at all - is unevaluated rather than refused.
+  expect(lane(c, "htp")).toBe("CONFIRMED_PREVIOUSLY");
+  expect(lane(c, "gpu")).toBe("CONFIRMED_PREVIOUSLY");
+  expect(lane(c, "qairt")).toBe("PENDING");
+  expect(c.unavailable.qairt).toEqual([]); expect(c.unavailable.htp).toEqual([]);
+  expect(cold.plan?.excluded.filter((e) => e.candidate.backend !== "llama_cpp")
+    .every((e) => e.code === "runtime-unprobed")).toBe(true);
+  // Unevaluated is never recommended, and nothing was probed, loaded or written.
+  expect(c.recommended.qairt).toBeNull(); expect(c.recommended.htp).toBeNull();
+  expect(mockNativeLoad).not.toHaveBeenCalled(); expect(mockWrites).not.toHaveBeenCalled();
+  // Once readiness IS established, the same rows resolve normally: the QAIRT
+  // override row is admitted by its existing installed admission rules.
+  mockProbe = { version: "2.45", llamaCppVersion: "llama-test-build-1", soc: "SM8850" };
+  r.runtime = () => ({ ...runtime(), npu: { ...runtime().npu, soc: "SM8850" } });
+  const warm = buildFallbackChoices((await gatherModelExecutionSnapshot(r)).input);
+  expect(lane(warm, "qairt")).toBe("SUPPORTED");
+  expect(lane(warm, "htp")).toBe("CONFIRMED");
+  expect(lane(warm, "gpu")).toBe("CONFIRMED");
 });
 
 it("records exact pinned HTP generation, survives process-style reload and converges with session evidence", async () => {
@@ -121,7 +184,9 @@ it.each(["gpu", "hybrid"] as const)("persists %s independently without confirmin
   expect((await listComputeEvidenceForDiagnostics())?.[0].computeUnit).toBe(unit);
 });
 
-it.each(["model-id", "device-id", "device-model", "soc", "reported-version", "plugin-version", "unknown-version",
+// Genuine drift: a field that IS readable and differs. Confirmation is never
+// inherited across one, and an unreadable field elsewhere cannot soften it.
+it.each(["model-id", "device-id", "device-model", "soc", "reported-version", "plugin-version",
   "artifact-digest", "artifact-size", "manager-key", "created-at", "bundle-provenance", "artifact-path"])("retains %s drift only as historical evidence", async (kind) => {
   await saveComputeEvidence(rowEvidence()); const r = readers();
   const installed = hifi(); const caps = localDevice(); const state = runtime();
@@ -131,7 +196,6 @@ it.each(["model-id", "device-id", "device-model", "soc", "reported-version", "pl
   if (kind === "soc") { caps.soc = "SM8750"; state.geniexVersions!.soc = "SM8750"; }
   if (kind === "reported-version") state.geniexVersions!.runtimeVersion = "2.46";
   if (kind === "plugin-version") state.geniexVersions!.runtimePluginVersion = "different-build";
-  if (kind === "unknown-version") state.geniexVersions!.runtimePluginVersion = null;
   if (kind === "artifact-digest") installed.sha256 = "replaced";
   if (kind === "artifact-size") installed.sizeBytes++;
   if (kind === "manager-key") installed.runtimeModelName = "local/reinstalled";
@@ -141,8 +205,32 @@ it.each(["model-id", "device-id", "device-model", "soc", "reported-version", "pl
   r.installed = async () => [installed]; r.device = async () => caps; r.runtime = () => state;
   const snapshot = await gatherModelExecutionSnapshot(r);
   expect(confidence(buildFallbackChoices(snapshot.input), "htp")).toBe("EXPERIMENTAL");
-  expect(snapshot.computeEvidence?.[0].current).toBe(false);
-  expect(executionPlanSection(snapshot).full).toContain("historical; scope mismatch or unknown");
+  expect(snapshot.computeEvidence?.[0]).toMatchObject({ current: false, status: "mismatch", pending: [] });
+  expect(executionPlanSection(snapshot).full).toContain("historical; scope mismatch");
+});
+
+// A field nothing can read yet is neither agreement nor difference. It must not
+// read as a drifted version, and it must not read as a current confirmation.
+it.each([["reported-version", "Reported runtime version (QAIRT plugin)"],
+  ["plugin-version", "llama_cpp plugin version"]])(
+  "treats an unreadable %s as pending runtime validation, not incompatibility", async (kind, label) => {
+  await saveComputeEvidence(rowEvidence()); const r = readers(); const state = runtime();
+  if (kind === "reported-version") state.geniexVersions!.runtimeVersion = null;
+  else state.geniexVersions!.runtimePluginVersion = null;
+  r.runtime = () => state;
+  const snapshot = await gatherModelExecutionSnapshot(r);
+  const c = buildFallbackChoices(snapshot.input);
+  expect(confidence(c, "htp")).toBe("CONFIRMED_PREVIOUSLY");
+  expect(c.unavailable.htp).toEqual([]);
+  expect(snapshot.computeEvidence?.[0]).toMatchObject({ status: "pending", current: false, mismatches: [] });
+  expect(snapshot.computeEvidence?.[0].pending).toEqual([`${label} is not observable yet`]);
+  expect(c.options.htp[0].capabilityReason).toContain("pinned-HTP0");
+  expect(c.options.htp[0].capabilityReason).toContain(label);
+  const report = executionPlanSection(snapshot).full;
+  expect(report).toContain(`${label}: NOT OBSERVABLE YET`);
+  expect(report).toContain("Pending runtime validation:");
+  // Still not a current confirmation, and still not a recommendation.
+  expect(c.recommended.htp).toBeNull();
 });
 
 it("preserves latest exact-scope success and independent lane/runtime history without read-time writes", async () => {
@@ -235,4 +323,13 @@ it("leaves an uninitialized database untouched and declines malformed stored evi
   mockSqlite.close(); mockSqlite = null; mockWrites.mockClear();
   expect(await listComputeEvidenceForDiagnostics()).toBeNull();
   expect(confidence(await choices(), "htp")).toBe("EXPERIMENTAL"); expect(mockWrites).not.toHaveBeenCalled();
+});
+
+it("does not create history out of an unreadable scope when no row exists", async () => {
+  const r = readers(); const state = runtime();
+  state.geniexVersions!.runtimePluginVersion = null; r.runtime = () => state;
+  const snapshot = await gatherModelExecutionSnapshot(r);
+  expect(snapshot.computeEvidence).toEqual([]);
+  expect(confidence(buildFallbackChoices(snapshot.input), "htp")).toBe("EXPERIMENTAL");
+  expect(executionPlanSection(snapshot).full).toContain("Durable rows read: 0");
 });

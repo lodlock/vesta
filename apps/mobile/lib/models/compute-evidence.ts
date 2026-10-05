@@ -13,6 +13,26 @@ export interface ComputeEnvironment {
   /** Actual llama_cpp plugin version, independently reported by GenieX. */
   runtimePluginVersion: string;
 }
+
+/**
+ * The same scope as it can actually be OBSERVED right now, where a field
+ * nothing has been able to read yet is null instead of absent.
+ *
+ * Distinct from {@link ComputeEnvironment}, which is what a RECORDED success
+ * carries and where every field is known by construction. The distinction is
+ * load-bearing: "known and different" and "not readable yet" are different
+ * answers, and collapsing them is what turned an exact historical success into
+ * an unavailable lane on a cold start. Both GenieX plugin versions are
+ * unreadable until the one-time native runtime probe has run, so an all-or-
+ * nothing environment check reads an unasked question as a scope mismatch.
+ */
+export interface ObservedComputeEnvironment {
+  deviceKey: string | null;
+  deviceName: string | null;
+  soc: string | null;
+  runtimeVersion: string | null;
+  runtimePluginVersion: string | null;
+}
 export interface ComputeEvidence extends ComputeEnvironment {
   modelId: string;
   installationKey: string;
@@ -27,11 +47,31 @@ export interface ComputeEvidence extends ComputeEnvironment {
   deviceLines: string;
 }
 
+/**
+ * What a recorded success means against the scope observable right now.
+ *
+ *   confirmed — every field is known and every field agrees.
+ *   pending   — nothing disagrees, and at least one field cannot be read yet.
+ *               Historical confirmation awaiting runtime validation. NOT a
+ *               current confirmation, and never admission on its own.
+ *   mismatch  — a field that IS known differs. Confirmation is never inherited
+ *               across one, and an unknown field elsewhere does not soften it.
+ */
+export type ComputeScopeStatus = "confirmed" | "pending" | "mismatch";
+export interface ComputeScopeComparison {
+  status: ComputeScopeStatus;
+  /** Known now and different. Each entry names the field. */
+  mismatches: string[];
+  /** Not observable yet. Evidence of neither agreement nor difference. */
+  pending: string[];
+}
+
 export function knownScopeValue(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0 &&
     !["unknown", "n/a"].includes(value.toLowerCase());
 }
 
+/** A RECORDED scope: complete by construction, so every field must be known. */
 export function validEnvironment(env: ComputeEnvironment | undefined): env is ComputeEnvironment {
   return !!env && [env.deviceKey, env.deviceName, env.soc, env.runtimeVersion,
     env.runtimePluginVersion].every(knownScopeValue);
@@ -43,30 +83,45 @@ export function computeEvidenceKey(e: ComputeEvidence): string {
     e.deviceKey, e.deviceName, e.soc, e.runtime, e.runtimeVersion, e.runtimePluginVersion]);
 }
 
-export function matchingComputeEvidence(e: ComputeEvidence, model: InstalledModel,
-  unit: GenieXComputeUnit, env: ComputeEnvironment | undefined): boolean {
-  return computeEvidenceMismatches(e, model, unit, env).length === 0;
+/** Field order is also the diagnostics order; the labels name the source, not the column. */
+const SCOPE_FIELDS: readonly [keyof ObservedComputeEnvironment, string][] = [
+  ["deviceKey", "Local device identity"],
+  ["deviceName", "Device manufacturer/model"],
+  ["soc", "Device SoC"],
+  ["runtimeVersion", "Reported runtime version (QAIRT plugin)"],
+  ["runtimePluginVersion", "llama_cpp plugin version"],
+];
+
+/**
+ * One comparison, three answers. Registry-derived fields can only match or
+ * differ — they are read from the same database as the row itself — so they are
+ * never pending. Only the device/runtime scope has fields that become readable
+ * at different times, and they are compared one at a time.
+ */
+export function compareComputeEvidence(e: ComputeEvidence, model: InstalledModel | undefined,
+  unit: GenieXComputeUnit, env: ObservedComputeEnvironment | undefined): ComputeScopeComparison {
+  const mismatches: string[] = [];
+  const pending: string[] = [];
+  if (!model || e.modelId !== model.id) mismatches.push("Exact installed model ID is absent or different");
+  else {
+    if (e.backend !== model.backend) mismatches.push("Backend changed");
+    if (e.installationKey !== installationIdentity(model)) mismatches.push("Recorded installation/artifact provenance changed or is incomplete");
+  }
+  if (e.computeUnit !== unit) mismatches.push("Compute mode differs");
+  if (e.runtime !== "geniex/llama_cpp") mismatches.push("Runtime differs");
+  for (const [field, label] of SCOPE_FIELDS) {
+    const observed = env?.[field];
+    if (!knownScopeValue(observed)) pending.push(`${label} is not observable yet`);
+    else if (observed !== e[field]) mismatches.push(`${label} differs`);
+  }
+  return { status: mismatches.length ? "mismatch" : pending.length ? "pending" : "confirmed",
+    mismatches, pending };
 }
 
-export function computeEvidenceMismatches(e: ComputeEvidence, model: InstalledModel | undefined,
-  unit: GenieXComputeUnit, env: ComputeEnvironment | undefined): string[] {
-  const reasons: string[] = [];
-  if (!model || e.modelId !== model.id) reasons.push("Exact installed model ID is absent or different");
-  else {
-    if (e.backend !== model.backend) reasons.push("Backend changed");
-    if (e.installationKey !== installationIdentity(model)) reasons.push("Recorded installation/artifact provenance changed or is incomplete");
-  }
-  if (e.computeUnit !== unit) reasons.push("Compute mode differs");
-  if (e.runtime !== "geniex/llama_cpp") reasons.push("Runtime differs");
-  if (!validEnvironment(env)) reasons.push("Current device/runtime scope is incomplete or inconsistent");
-  else {
-    if (e.deviceKey !== env.deviceKey) reasons.push("Local device identity differs");
-    if (e.deviceName !== env.deviceName) reasons.push("Device manufacturer/model differs");
-    if (e.soc !== env.soc) reasons.push("Device SoC differs");
-    if (e.runtimeVersion !== env.runtimeVersion) reasons.push("Reported runtime version differs");
-    if (e.runtimePluginVersion !== env.runtimePluginVersion) reasons.push("llama_cpp plugin version differs");
-  }
-  return reasons;
+/** Current confirmation: exact scope, every field known. Unchanged semantics. */
+export function matchingComputeEvidence(e: ComputeEvidence, model: InstalledModel,
+  unit: GenieXComputeUnit, env: ObservedComputeEnvironment | undefined): boolean {
+  return compareComputeEvidence(e, model, unit, env).status === "confirmed";
 }
 
 /** Decline malformed/unknown observations, including older incomplete scopes. */

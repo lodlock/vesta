@@ -79,6 +79,52 @@ afterEach(async () => {
   jest.restoreAllMocks();
 });
 
+it("offers every compute mode the GenieX lane accepts, in order", async () => {
+  const tree = await mount();
+  // GPU and CPU used to be unreachable here: the radio group hard-coded npu
+  // and hybrid, so a GGUF could not be loaded on the GPU as its PRIMARY mode
+  // and no GPU run could ever produce evidence for one.
+  const offered = tree.root.findAllByType(TouchableOpacity)
+    .map((n) => n.props.accessibilityLabel).filter(Boolean)
+    .filter((l: string) => l !== "Reload selected model");
+  expect(offered).toEqual(["HTP / NPU only", "HTP + CPU hybrid", "Adreno GPU (OpenCL)", "CPU (GenieX llama.cpp)"]);
+  expect(setConfig).not.toHaveBeenCalled();
+  expect(mockReload).not.toHaveBeenCalled();
+});
+
+it.each([["Adreno GPU (OpenCL)", "gpu"], ["CPU (GenieX llama.cpp)", "cpu"]])(
+  "persists %s per model and reloads it through the existing lifecycle", async (label, unit) => {
+  const tree = await mount();
+  await press(tree, label);
+  expect(await loadGenieXModelComputeUnit("hifi")).toBe(unit);
+  // Per model, and the legacy global default is left alone.
+  expect(mockConfig[GENIEX_COMPUTE_UNIT_KEY]).toBe("hybrid");
+  expect(mockConfig[genieXModelComputeKey("hifi")]).toBe(unit);
+  expect(genieXLlamaCppBackend.getComputeUnit("hifi")).toBe(unit);
+  // Saving alone never rebuilds the session; the existing reload does.
+  expect(mockReload).not.toHaveBeenCalled();
+  expect(labels(tree)).toContain(`Selected: ${label}`);
+  await press(tree, "Reload selected model");
+  expect(mockReload).toHaveBeenCalledTimes(1);
+  expect(mockReload).toHaveBeenCalledWith("hifi");
+  // And it survives a remount, which is what the next load reads.
+  genieXLlamaCppBackend.setModelComputeUnit("hifi", null);
+  const restored = await mount();
+  expect(button(restored, label).props.accessibilityState.checked).toBe(true);
+  expect(genieXLlamaCppBackend.getComputeUnit("hifi")).toBe(unit);
+});
+
+it("a selected mode is a request for the next load, never a capability claim", async () => {
+  const tree = await mount();
+  await press(tree, "Adreno GPU (OpenCL)");
+  expect(labels(tree).some((s) => s.includes("Selecting a mode is not a claim that it works"))).toBe(true);
+  // The session keeps describing itself; the pending choice does not relabel it.
+  jest.spyOn(genieXLlamaCppBackend, "getLoadedComputeUnit").mockReturnValue("hybrid");
+  const relabelled = await mount();
+  expect(labels(relabelled)).toContain("Loaded: HTP + CPU hybrid");
+  expect(labels(relabelled)).toContain("Selected: Adreno GPU (OpenCL)");
+});
+
 it("shows the inherited hybrid selection in primary Settings with the exact model name", async () => {
   const tree = await mount();
   expect(labels(tree)).toContain(hifi().displayName);

@@ -210,8 +210,12 @@ Custom options reuse planner admission with a null requested ID, so the planner'
 stronger-model exclusion relative to the primary does not hide an explicit
 custom choice. All state/role, owner/artifact, runtime, strict target/override
 and explicit refusal checks remain in force. Recommendation confidence is separate
-from Custom selectability. Only GenieX's `compute-unknown` planner exclusion may
-be offered as Experimental in Custom; every other exclusion remains unavailable.
+from Custom selectability. Exactly two planner exclusions may be offered in
+Custom, and only because neither is a statement about this device:
+`compute-unknown` (nothing has tested this pairing) as Experimental, and
+`runtime-unprobed` (nothing has asked the runtime yet this launch) as Pending or,
+where exact history exists, Confirmed previously. Every other exclusion remains
+unavailable, and neither relaxed code is admitted by the planner or recommended.
 The execution planner itself retains its existing positive-evidence admission.
 Impractical Custom options remain labelled and are excluded from recommendations.
 
@@ -221,8 +225,10 @@ Each installed model/lane pairing has an explicit capability state:
 | --- | --- | --- | --- |
 | CONFIRMED | Exact recorded installation successfully generated on this device/runtime/mode, with matching current session or durable evidence. | First confidence tier, subject to existing relationship/practicality policy. | Selectable. |
 | SUPPORTED | Authoritative backend structure/admission or matching successful session creation supports the pairing, without exact successful execution here. | Second confidence tier, subject to the same policy. | Selectable. |
+| CONFIRMED_PREVIOUSLY | A recorded successful generation for this exact installation, device and mode whose current confirmation is blocked only by a scope field nothing can read yet, or whose scope still matches while the runtime itself is unevaluated this launch. | Never — it is not a current confirmation. | Selectable; shown with the recorded success and the field being awaited. |
 | EXPERIMENTAL | Backend can legitimately attempt the pairing; exact model support is untested or uncertain. | Never recommended by default. | Selectable with Experimental / YMMV warning. |
-| UNAVAILABLE | Known admission, artifact/owner, readiness, registration, runtime or compute refusal. | Never. | Disabled and shown with refusal reason. |
+| PENDING | The Qualcomm runtime has not been probed in this process, so the lane has not been evaluated and no execution history for it is readable either. Not a statement about this device. | Never. | Selectable; shown as unevaluated. |
+| UNAVAILABLE | Known admission, artifact/owner, registration, runtime-did-not-start or compute refusal. | Never. | Disabled and shown with refusal reason. |
 
 QAIRT retains unchanged strict artifact/runtime/chipset admission, including only
 the exact row's previously recorded local import override. Passing admission is
@@ -254,10 +260,94 @@ file modification is outside this recorded-identity claim. No named model or fam
 is hardcoded as supported.
 
 `ComputeCapability.execution` plus `PlannerInput.geniexEnvironment` remains the
-single scoped input to the existing planner/profile confidence logic. Durable and
-session observations both use `compute-evidence.ts` matching rules. No independent
-ranker, automatic fallback, activation, QAIRT admission, Try anyway or primary
-compute-selection behavior is added or changed.
+single scoped input to the existing planner/profile confidence logic;
+`ComputeCapability.historical` carries a recorded success the current scope does
+not contradict and cannot yet confirm, and the planner ignores it for admission.
+Durable and session observations both use `compute-evidence.ts` matching rules.
+No independent ranker, automatic fallback, activation, QAIRT admission or
+Try anyway behavior is added or changed.
+
+### Readiness, observable scope and three-valued comparison — 2026-10-05
+
+Scope comparison answers three things, not two. A field that is **known and
+different** is a mismatch and confirmation is never inherited across one. A field
+nothing can **read yet** is pending: evidence of neither agreement nor
+difference. Everything known and equal is confirmed. `ObservedComputeEnvironment`
+therefore carries `string | null` per field and is compared field by field;
+the previous all-or-nothing environment check collapsed one unreadable plugin
+version into a single "scope incomplete or inconsistent" mismatch, which made
+every recorded success read as drift after a restart.
+
+Which fields are readable when is not uniform. The hashed device identity, the
+manufacturer/model and Android's `Build.SOC_MODEL` come from the device-info
+bridge and need no GenieX. Both GenieX plugin versions — QAIRT's `version` and
+`llamaCppVersion` — are unreadable until the one-time native runtime probe has
+completed, so a process that has not probed can compare the device half of the
+scope and nothing else. The SoC prefers the runtime's own word, falls back to
+Android's, and when both are known and disagree no field is treated as
+established.
+
+Readiness itself is reported from two sources side by side. `prepareNpuBackend`
+caches its result in `npu-ready` and, separately, the awaiting caller writes it
+into the model store; the store's initial value is `inBuild/probed/available =
+false`, which means "nobody has asked in this process" and not "this device has
+no runtime". The read-only `npuReadinessSnapshot()` returns the established
+readiness without starting anything, the diagnostics reader prefers it over the
+store's copy, and `isNpuBuild()`/`npuProbeHasRun()` are reported beside both so a
+disagreement is visible rather than silently pessimistic. `inBuild` — and only
+`inBuild` — is reconciled from the native module, because "the bridge was
+compiled in" cannot be stale; `probed` and `available` are about this device and
+only a completed probe answers them.
+
+The planner distinguishes the two accordingly: `runtime-missing` for a build
+without the bridge or a probe that ran and failed, and `runtime-unprobed` for a
+bridge that nothing has asked yet. Both still exclude — nothing is admitted on an
+unestablished scope — but only the first is a refusal about the device. A cold
+start never has to load a model to discover that an exact historical success
+exists: the SELECT-only read plus the cached probe is enough, and where the probe
+has not run the lane is reported as unevaluated or previously confirmed rather
+than ineligible.
+
+Diagnostics prints the scope that decides all of this: durable rows read, both
+readiness readings, every scope field with its value and its source, which fields
+are not observable yet, and per recorded row whether it is confirmed, pending
+(with the awaited fields named) or mismatched (with the differing fields named).
+
+### Measured compute modes on one device — 2026-10-05
+
+One device, one model, reported by the user from a physical build. **Not a
+universal rule and not a ranking rule**: nothing in the planner, the profile or
+the recording path reads these numbers, and hybrid keeps its own independent
+evidence lane.
+
+OnePlus 15 / SM8850, GenieX runtime 2.45, installed ID
+`188f5b6f-2579-4321-ad41-e315059beb4c`,
+`Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0`:
+
+| Run | Prompt | Generated | TTFT | Prefill | Decode | Session reused |
+| --- | --- | --- | --- | --- | --- | --- |
+| HTP pinned HTP0, first turn | 1758 | 20 | 1.37 s | 1283 tok/s | 13.4 tok/s | no |
+| HTP + CPU hybrid, first turn | 1754 | 48 | 5.49 s | 320 tok/s | 9.79 tok/s | no |
+| HTP + CPU hybrid, reused turn | 24 | 25 | 225 ms | 107 tok/s | 6.02 tok/s | yes |
+
+On this device and this model hybrid was substantially slower than pinned HTP0,
+most sharply on prefill (320 vs 1283 tok/s). Qualcomm documents hybrid as the
+fast path; this pairing does not behave that way. No default was changed on the
+strength of one device.
+
+### Primary compute modes — 2026-10-05
+
+The per-model primary compute selector offers every alias the existing GenieX
+llama.cpp lane accepts: HTP/NPU only, HTP + CPU hybrid, Adreno GPU (OpenCL) and
+CPU. All four are validated natively against the SDK's own `ComputeUnitValue`
+before `LlmCreateInput` is built; none is a new runtime path. `gpu` and `cpu` were
+already understood by the label map, the stored-preference parser and the load
+fingerprint, and were simply unreachable from the radio group — so GPU could not
+be chosen as a model's primary execution mode and no GPU run could produce
+evidence for one. Selection remains per model, remains a request for the next
+load through the existing reload lifecycle, and is separate from every
+fallback-profile slot. A selectable mode is not a supported mode: a mode becomes
+Confirmed only after a successful generation under its own exact scope.
 
 ### Durable local compute evidence — 2026-10-04
 
@@ -304,8 +394,10 @@ database infrastructure. Run metrics are captured before evidence I/O. Storage
 failure does not fail the answer; exact transient proof remains usable and the
 write error is diagnostic. Reload/unload clears session proof, not SQLite history.
 Current matching success yields Confirmed subject to existing admission/refusals.
-Related mismatches are historical only. Missing/malformed/incomplete evidence
-uses existing Supported/Experimental semantics. Explicit current runtime/compute
+Related mismatches are historical only. A row whose only unmatched fields are
+unreadable is historical too, and is labelled Confirmed previously rather than
+being presented as untested or incompatible. Missing/malformed/incomplete
+evidence uses existing Supported/Experimental semantics. Explicit current runtime/compute
 refusal wins without deleting history; generation errors are displayed separately
 and do not blindly erase successful observations.
 

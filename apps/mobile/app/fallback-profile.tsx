@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, View, Text, TouchableOpacity, StyleSheet } from "react-native";
 import { gatherModelExecutionSnapshot, type ModelExecutionSnapshot } from "../lib/diagnostics/execution-plan-snapshot";
+import { prepareNpuBackend } from "../lib/models/npu-ready";
 import { getFallbackProfile, setFallbackProfile } from "../lib/models/fallback-profile-settings";
 import { FALLBACK_LANES, FALLBACK_LANE_LABELS, buildFallbackChoices, defaultFallbackProfile,
   fallbackSelectionLabel, fallbackProvenance, resolveFallbackSelection, sameFallbackSelection,
@@ -17,6 +18,7 @@ export default function FallbackProfileScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
+  const [readinessError, setReadinessError] = useState<string | null>(null);
   const [evidenceError, setEvidenceError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const mounted = useRef(true);
@@ -29,7 +31,28 @@ export default function FallbackProfileScreen() {
     setRefreshing(true);
     setSnapshot(null);
     setEvidenceError(null);
+    setReadinessError(null);
     try {
+      // Establish the Qualcomm runtime's state BEFORE reading anything that
+      // describes it, exactly as Diagnostics does.
+      //
+      // gatherModelExecutionSnapshot reads established readiness and
+      // deliberately never probes, and an unestablished readiness is all-false
+      // -- which means "nobody has asked in this process", not "this device has
+      // no runtime". Reading the snapshot without this call reported every
+      // QAIRT and GenieX lane as ineligible after a cold start, including lanes
+      // with an exact recorded successful generation, and left only the bundled
+      // llama.cpp CPU lane standing.
+      //
+      // Local and cached for the process: a device-info read plus the one-time
+      // native probe. No network, no activation, no model load, no download.
+      // A failure is reported and does not block the snapshot - the planner
+      // still refuses an unestablished scope, which is the honest answer.
+      try {
+        await prepareNpuBackend();
+      } catch (e) {
+        if (mounted.current) setReadinessError(`Could not establish runtime readiness: ${String(e)}`);
+      }
       const next = await gatherModelExecutionSnapshot();
       if (mounted.current) setSnapshot(next);
     } catch (e) {
@@ -106,6 +129,12 @@ export default function FallbackProfileScreen() {
       <Text style={styles.button}>{refreshing ? "Reading evidence…" : "Refresh model evidence"}</Text>
     </TouchableOpacity>
     {(evidenceError || snapshot?.unavailableReason) && <Text style={styles.error}>{evidenceError ?? snapshot?.unavailableReason}</Text>}
+    {readinessError && <Text style={styles.error}>{readinessError}</Text>}
+    {snapshot?.computeScope && !snapshot.computeScope.readiness.established &&
+      (snapshot.computeScope.readiness.inBuild || snapshot.computeScope.readiness.nativeInBuild) &&
+      <Text style={styles.error}>Qualcomm runtime readiness is not established in this process, so Qualcomm lanes are not evaluated. Previously confirmed pairings are shown as such; nothing here says those lanes failed.</Text>}
+    {!!snapshot?.computeScope?.unobservable.length &&
+      <Text style={styles.details} selectable>Current confirmation pending: {snapshot.computeScope.unobservable.join("; ")}. Recorded successes for this exact model, device and runtime stay historical until these can be read; they are not treated as incompatible.</Text>}
     <Text style={styles.body}>Recommendations use confirmed or supported pairings. Custom also allows Experimental / YMMV choices with a risk of failure or poor performance.
       No recommendation does not mean no available models.
       Models can differ in size between lanes. Hybrid is not offered. Selecting a lane choice edits this profile; it does not activate that model.</Text>

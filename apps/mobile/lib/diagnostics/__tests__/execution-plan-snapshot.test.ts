@@ -16,7 +16,12 @@ jest.mock("../../models/device-caps", () => ({ getDeviceCaps: jest.fn() }));
 jest.mock("../../llm/backends/registry", () => ({ backendDiagnostics: jest.fn(), selectBackend: jest.fn() }));
 jest.mock("../../store/model-store", () => ({ useModelStore: { getState: jest.fn(), setState: jest.fn() } }));
 jest.mock("../../native/npu", () => ({ npuLoad: jest.fn(), npuLoadLlamaCpp: jest.fn(), npuGenerate: jest.fn(),
-  npuPull: jest.fn(), probeNpuRuntime: jest.fn(), npuRuntimeInfo: jest.fn(() => null) }));
+  npuPull: jest.fn(), probeNpuRuntime: jest.fn(), npuRuntimeInfo: jest.fn(() => null),
+  // Read-only observers of module state: a linked-module check and the
+  // completion flag of the one-time probe. Neither starts anything.
+  isNpuBuild: jest.fn(() => true), npuProbeHasRun: jest.fn(() => false) }));
+jest.mock("../../models/npu-ready", () => ({ npuReadinessSnapshot: jest.fn(() => null),
+  prepareNpuBackend: jest.fn() }));
 jest.mock("../../llm/llm-engine", () => ({ loadModel: jest.fn(), generate: jest.fn(), unloadModel: jest.fn() }));
 jest.mock("../../storage/database", () => ({ getDatabase: jest.fn(), setConfig: jest.fn(), getInitializedDatabase: jest.fn(() => null) }));
 
@@ -58,7 +63,12 @@ describe("read-only execution snapshot", () => {
       require("../../storage/database"), require("../../models/model-registry"),
       require("../../llm/backends/registry")]) {
       for (const [name, fn] of Object.entries(module)) {
-        if (!["listInstalledForDiagnostics", "backendDiagnostics", "getInitializedDatabase", "npuRuntimeInfo"].includes(name)) expect(fn).not.toHaveBeenCalled();
+        // The allowed names are reads: a registry SELECT, the backends' own
+        // diagnostics, an already-open database handle, the cached probe
+        // result, and the two synchronous module-state observers. Everything
+        // else - probe, load, pull, generate, write - must stay untouched.
+        if (!["listInstalledForDiagnostics", "backendDiagnostics", "getInitializedDatabase",
+          "npuRuntimeInfo", "isNpuBuild", "npuProbeHasRun"].includes(name)) expect(fn).not.toHaveBeenCalled();
       }
     }
     expect(useModelStore.setState).not.toHaveBeenCalled();
@@ -186,13 +196,26 @@ describe("read-only execution snapshot", () => {
     ]);
   });
 
-  it.each(["unprobed", "failed"])("retains runtime refusal when readiness is %s", async (kind) => {
+  // "the probe has not run" and "the probe ran and the runtime did not start"
+  // are different facts and only the second is about this device. Both exclude;
+  // they must not share one code, because the advisory screen presents the
+  // first as unevaluated and the second as unavailable.
+  it.each([["unprobed", "runtime-unprobed"], ["failed", "runtime-missing"]])(
+    "retains runtime refusal when readiness is %s, under its own code", async (kind, code) => {
     const { state, readers } = setup();
     state.npu.probed = kind === "failed"; state.npu.available = false;
     state.npu.reason = kind === "failed" ? "libGenieX.so failed" : null;
     const s = await gatherModelExecutionSnapshot(readers);
     expect(s.plan?.candidates.every((c) => c.backend === "llama_cpp")).toBe(true);
-    expect(s.plan?.excluded.filter((e) => e.candidate.modelId === "geniex").every((e) => e.code === "runtime-missing")).toBe(true);
+    const refusals = s.plan?.excluded.filter((e) =>
+      e.candidate.backend === "geniex_llama_cpp" || e.candidate.backend === "qualcomm_npu");
+    expect(refusals?.length).toBeGreaterThan(0);
+    expect(refusals?.every((e) => e.code === code)).toBe(true);
+    // An unprobed runtime is never described as a build without one.
+    if (kind === "unprobed") {
+      expect(refusals?.every((e) => /has not been probed/.test(e.reason))).toBe(true);
+      expect(s.computeScope?.readiness.established).toBe(false);
+    }
   });
 
   it("is deterministic and detached from later state changes, including registry order", async () => {

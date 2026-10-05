@@ -23,7 +23,11 @@ export function evidence(model: InstalledModel, computeUnit: ComputeEvidence["co
     binding: ({ npu: "pinned-HTP0", gpu: "requested-GPUOpenCL", hybrid: "hybrid-scheduler", cpu: "cpu-zero-offload" } as const)[computeUnit], ...over };
 }
 export function runtime(): ExecutionPlanRuntimeState {
-  return { geniexVersions: { ...environment }, npu: { inBuild: true, probed: true, available: true, reason: null,
+  return { geniexVersions: { ...environment },
+    // What the production reader also supplies: the native module's own answer
+    // beside the store's cached one.
+    nativeNpu: { inBuild: true, probed: true },
+    npu: { inBuild: true, probed: true, available: true, reason: null,
     soc: "SM8850", canonicalSoc: "SM8850", runtimeVersion: "2.45", chipsets: [], runtimeChipset: null },
     backends: [
       { id: "llama_cpp", displayName: "llama.cpp", available: true, loaded: false, unavailableReason: null, details: {} },
