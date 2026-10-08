@@ -142,18 +142,33 @@ export default function FallbackProfileScreen() {
       const current = slots[lane];
       const missing = unavailable(lane, current);
       const label = current ? current.model.displayName : "None";
-      const recommended = choices.recommended[lane];
       const selectedOption = resolveFallbackSelection(lane, current, choices);
-      return <View key={lane} style={styles.card}>
+      // ONE object per block. The recommendation is read off the option that
+      // carries the badge -- the same object `choices.recommended[lane]` was
+      // taken from -- so the name, installed ID, provenance, capability and
+      // practicality under "Recommended" cannot come from different models.
+      //
+      // They did. The provenance and practicality lines described `current`,
+      // the SELECTED slot, while sitting under the "Recommended:" heading and
+      // its name, so a custom CPU slot of Qwen3 1.7B printed its own installed
+      // ID, source and practicality directly beneath the recommended HiFi 4B's
+      // display name. Both values were correct; only the grouping was a lie.
+      const recommendedOption = choices.options[lane].find((o) => o.recommended) ?? null;
+      return <View key={lane} testID={`fallback-lane-${lane}`} style={styles.card}>
         <Text style={styles.heading}>{FALLBACK_LANE_LABELS[lane]}</Text>
         <Text style={styles.heading}>Selected:</Text>
         <Text style={styles.body} selectable>{label}{missing ? " — Unavailable" : ""}</Text>
         {selectedOption && <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[selectedOption.capability]}</Text>}
-        <Text style={styles.heading}>Recommended:</Text>
-        <Text style={styles.body} selectable>{recommended?.model.displayName ?? "No recommendation"}</Text>
         {current && <Text style={styles.details} selectable>{fallbackProvenance(current)}</Text>}
-        {current && !missing && <Text style={styles.details}>Practicality: {resolveFallbackSelection(lane, current, choices)?.candidate.practicality}</Text>}
+        {selectedOption && <Text style={styles.details}>Practicality: {selectedOption.candidate.practicality}</Text>}
         {missing && <Text style={styles.error}>Saved choice unavailable: installation, provenance or lane admission no longer matches. It has been kept; no replacement is selected.</Text>}
+        <Text style={styles.heading}>Recommended:</Text>
+        {recommendedOption ? <View>
+          <Text style={styles.body} selectable>{recommendedOption.selection.model.displayName}</Text>
+          <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[recommendedOption.capability]}</Text>
+          <Text style={styles.details} selectable>{fallbackProvenance(recommendedOption.selection)}</Text>
+          <Text style={styles.details}>Practicality: {recommendedOption.candidate.practicality}</Text>
+        </View> : <Text style={styles.body}>No recommendation</Text>}
         <Text style={styles.heading}>Available choices:</Text>
         {refreshing || !snapshot?.input ? <Text style={styles.details}>Model choices unavailable until evidence is read.</Text> : <View accessibilityRole="list">
           {draft.mode === "custom" && <TouchableOpacity accessibilityRole="radio"

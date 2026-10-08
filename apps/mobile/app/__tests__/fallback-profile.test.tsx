@@ -3,7 +3,7 @@ import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { Text, TouchableOpacity, StyleSheet } from "react-native";
 import FallbackProfileScreen from "../fallback-profile";
 import { gatherModelExecutionSnapshot, type ModelExecutionSnapshot } from "../../lib/diagnostics/execution-plan-snapshot";
-import { model, device, runtime } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
+import { model, device, runtime, evidence, environment } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
 import { planModelExecution, type PlannerInput } from "../../lib/models/execution-planner";
 import { buildFallbackChoices, defaultFallbackProfile } from "../../lib/models/fallback-profile";
 import { getFallbackProfile, FALLBACK_PROFILE_KEY } from "../../lib/models/fallback-profile-settings";
@@ -47,6 +47,15 @@ async function mount() {
 async function press(tree: ReactTestRenderer, label: string) {
   await act(async () => { await button(tree, label).props.onPress(); });
 }
+/** Every Text inside one lane card, in render order, so block boundaries hold. */
+function cardLines(tree: ReactTestRenderer, lane: "qairt" | "htp" | "gpu" | "cpu"): string[] {
+  const card = tree.root.findAllByProps({ testID: `fallback-lane-${lane}` })[0];
+  return card.findAllByType(Text).map((t) => {
+    const walk = (v: unknown): string => Array.isArray(v) ? v.map(walk).join("")
+      : typeof v === "string" || typeof v === "number" ? String(v) : "";
+    return walk(t.props.children);
+  });
+}
 async function select(tree: ReactTestRenderer, lane: "qairt" | "htp" | "gpu" | "cpu", id: string) {
   await act(async () => { tree.root.findByProps({ testID: `fallback-${lane}-${id}` }).props.onPress(); });
 }
@@ -60,6 +69,121 @@ afterEach(async () => {
     for (const fn of Object.values(require(module))) expect(fn).not.toHaveBeenCalled();
   }
   expect(require("../../lib/store/model-store").useModelStore.setState).not.toHaveBeenCalled();
+});
+
+// The CPU lane, with two candidates that differ in EVERY field a cross-binding
+// could borrow: display name, installed ID, backend, artifact source, quant,
+// capability and practicality. The recommended HiFi row carries no minRamMb, so
+// its practicality is unknown, while the smaller llama.cpp row is practical -
+// which is exactly the pair that made the bug legible on device.
+function twoCpuCandidates(): ModelExecutionSnapshot {
+  const hifi = model("188f5b6f-2579-4321-ad41-e315059beb4c", {
+    displayName: "Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0", isActive: true,
+    backend: "geniex_llama_cpp", runtimeModelName: "local/exact-hifi", quant: "Q4_0",
+    filePath: "file:///data/geniex/exact-hifi/model.gguf", minRamMb: null, hfRepo: null,
+  });
+  const small = model("8b7cb3f2-1111-4222-8333-444455556666", {
+    displayName: "Qwen3-1.7B", minRamMb: 2048, quant: "Q4_K_M",
+    hfRepo: "unsloth/Qwen3-1.7B-GGUF", hfFile: "Qwen3-1.7B-Q4_K_M.gguf",
+    filePath: "file:///models/qwen3-1.7b.gguf",
+  });
+  const input: PlannerInput = { installed: [hifi, small], requestedModelId: hifi.id, device,
+    npu: runtime().npu, llamaCpp: { available: true, reason: null }, geniexEnvironment: environment,
+    geniexCompute: (["npu", "gpu", "cpu"] as const).map((computeUnit) => ({
+      modelId: hifi.id, computeUnit, status: "available" as const,
+      reason: `Successful generation for ${computeUnit}`,
+      execution: evidence(hifi, computeUnit, { deviceKey: device.evidenceDeviceKey! }),
+    })) };
+  return { input, plan: planModelExecution(input), device, runtime: runtime(),
+    requested: { modelId: hifi.id, displayName: hifi.displayName, source: "active" },
+    unavailableReason: null, evidenceNotes: [] };
+}
+
+it("binds one candidate per block when two CPU candidates differ in every field", async () => {
+  const snap = twoCpuCandidates();
+  const hifi = snap.input!.installed[0];
+  const small = snap.input!.installed[1];
+  jest.mocked(gatherModelExecutionSnapshot).mockResolvedValue(snap);
+  const choices = buildFallbackChoices(snap.input);
+
+  // The planner's CPU recommendation, established before any rendering: the
+  // requested row, confirmed on CPU, outranks the smaller supported one.
+  expect(choices.recommended.cpu?.model.id).toBe(hifi.id);
+  expect(choices.recommended.cpu?.model.displayName).toBe(hifi.displayName);
+  // And it is the same object that carries the badge the screen reads.
+  const badged = choices.options.cpu.filter((o) => o.recommended);
+  expect(badged).toHaveLength(1);
+  expect(badged[0].selection.model.id).toBe(hifi.id);
+  expect(badged[0].candidate.practicality).toBe("unknown");
+  expect(badged[0].capability).toBe("CONFIRMED");
+
+  // Custom mode with the OTHER model saved in the CPU slot: the selected block
+  // describes the small row and the recommended block the HiFi row, and neither
+  // borrows a field from the other.
+  const tree = await mount();
+  await press(tree, "Custom");
+  await select(tree, "cpu", small.id);
+  const lines = cardLines(tree, "cpu");
+  const at = (needle: string) => lines.findIndex((l) => l.includes(needle));
+  const selectedHeading = at("Selected:");
+  const recommendedHeading = at("Recommended:");
+  const choicesHeading = at("Available choices:");
+  expect(selectedHeading).toBeGreaterThanOrEqual(0);
+  expect(recommendedHeading).toBeGreaterThan(selectedHeading);
+  expect(choicesHeading).toBeGreaterThan(recommendedHeading);
+  const selectedBlock = lines.slice(selectedHeading, recommendedHeading).join("\n");
+  const recommendedBlock = lines.slice(recommendedHeading, choicesHeading).join("\n");
+
+  // The SELECTED block describes the small row, whole.
+  expect(selectedBlock).toContain("Qwen3-1.7B");
+  expect(selectedBlock).toContain(small.id);
+  expect(selectedBlock).toContain("unsloth/Qwen3-1.7B-GGUF");
+  expect(selectedBlock).toContain("Q4_K_M");
+  expect(selectedBlock).toContain("Practicality: practical");
+  expect(selectedBlock).toContain("Supported; not confirmed on this device");
+
+  // The RECOMMENDED block describes the HiFi row, whole - including its own
+  // practicality, which is unknown, and its own capability, which is confirmed.
+  expect(recommendedBlock).toContain(hifi.displayName);
+  expect(recommendedBlock).toContain(hifi.id);
+  expect(recommendedBlock).toContain("local/exact-hifi");
+  expect(recommendedBlock).toContain("Q4_0");
+  expect(recommendedBlock).toContain("Practicality: unknown");
+  expect(recommendedBlock).toContain("Confirmed on this device");
+
+  // And neither block carries one field of the other. This is the assertion the
+  // bug failed: the small row's installed ID, source, quant and practicality
+  // were printed under the recommended HiFi name.
+  expect(recommendedBlock).not.toContain(small.id);
+  expect(recommendedBlock).not.toContain("unsloth/Qwen3-1.7B-GGUF");
+  expect(recommendedBlock).not.toContain("Q4_K_M");
+  expect(recommendedBlock).not.toContain("Practicality: practical");
+  expect(selectedBlock).not.toContain(hifi.id);
+  expect(selectedBlock).not.toContain("local/exact-hifi");
+  expect(selectedBlock).not.toContain("Practicality: unknown");
+  expect(selectedBlock).not.toContain(hifi.displayName);
+});
+
+it("resolves the Preview and the lane Recommended block to the same candidate in recommended mode", async () => {
+  const snap = twoCpuCandidates();
+  const hifi = snap.input!.installed[0];
+  const small = snap.input!.installed[1];
+  jest.mocked(gatherModelExecutionSnapshot).mockResolvedValue(snap);
+  const tree = await mount();
+  const text = labels(tree).join("\n");
+  // Recommended mode: the profile IS the recommendation, so the Preview names
+  // the same model the lane's Recommended block does.
+  expect(text).toContain(`${hifi.displayName} / CPU`);
+  expect(text).not.toContain("Qwen3-1.7B / CPU");
+
+  // Custom mode with the other row: the Preview follows the PROFILE, which is
+  // the saved choice, while the Recommended block keeps naming the planner's.
+  // They legitimately differ here, and each stays internally consistent.
+  await press(tree, "Custom");
+  await select(tree, "cpu", small.id);
+  const custom = labels(tree).join("\n");
+  expect(custom).toContain("Qwen3-1.7B / CPU");
+  expect(buildFallbackChoices(snap.input).recommended.cpu?.model.id).toBe(hifi.id);
 });
 
 it("establishes runtime readiness before reading evidence, and reports a failure to establish it", async () => {
