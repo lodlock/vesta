@@ -10,6 +10,11 @@ import { hubModelLabel, type HubModel } from "../../lib/models/npu-hub";
 import type { InstalledModel } from "../../lib/models/types";
 import { genieXModelComputeKey } from "../../lib/models/geniex-compute";
 import { setConfig } from "../../lib/storage/database";
+import {
+  THINKING_RECORD_VERSION,
+  thinkingScopeKey,
+  type ThinkingStructuralRecord,
+} from "../../lib/models/thinking-capability";
 
 // Only the store boundary is replaced: render the real Models screen, its
 // compatibility breakdown, InstalledRow and all existing action controls.
@@ -34,7 +39,7 @@ function model(id: string, overrides: Partial<InstalledModel> = {}): InstalledMo
     backend: "qualcomm_npu", artifact: "qairt_context", targetSoc: "SM8850",
     runtimeVersion: "2.45", runtimeModelName: `qualcomm/${id}`,
     tokenizerPath: null, bundleFiles: [{ path: "weights.bin", sizeBytes: 100, sha256: null }],
-    chipsetOverride: false, thinking: null, isActive: false, createdAt: 0,
+    chipsetOverride: false, thinking: null, thinkingPreference: null, isActive: false, createdAt: 0,
     ...overrides,
   };
 }
@@ -83,6 +88,7 @@ beforeEach(() => {
     },
     npuHub: { snapshot: null, checking: false, error: null },
     refresh: jest.fn(), loadThinkingEvidence: jest.fn(async () => {}),
+    setThinkingPreference: jest.fn(async () => {}),
     loadCachedNpuHub: jest.fn(), loadNpuHub: jest.fn(),
     downloadFromCatalog: jest.fn(), downloadFromRepo: jest.fn(),
     importLocalModel: jest.fn(), importNpuBundle: jest.fn(),
@@ -320,4 +326,86 @@ it("does not execute actions or mutate rows on render; existing handlers run onl
   const actions = alert.mock.calls[0][2]!;
   await act(async () => actions.find((a) => a.style === "destructive")!.onPress!());
   expect(mockState.remove).toHaveBeenCalledWith(QWEN.id);
+});
+
+// ── The per-model reasoning control ─────────────────────────────────────────
+//
+// Three rows, three different answers, one screen. The row that got this wrong
+// on the device is the third: a QAIRT package of Qwen3-4B-Instruct-2507, read
+// as "Thinking" from a template that only parses reasoning out of history.
+
+/** A GGUF whose OWN template carries Qwen3's `enable_thinking`. */
+const OPTIONAL_TEMPLATE =
+  "{%- if add_generation_prompt %}{{- '<|im_start|>assistant\\n' }}" +
+  "{%- if enable_thinking is defined and enable_thinking is false %}" +
+  "{{- '<think>\\n\\n</think>\\n\\n' }}{%- endif %}{%- endif %}";
+
+function templateRecord(m: InstalledModel, template: string): ThinkingStructuralRecord {
+  return {
+    v: THINKING_RECORD_VERSION, scopeKey: thinkingScopeKey(m)!, derivedAt: 1,
+    provenance: null, probeError: null,
+    evidence: [{
+      source: "gguf-chat-template",
+      capability: "OPTIONAL_THINKING",
+      detail: `GGUF metadata key \`tokenizer.chat_template\` carries the reasoning switch enable_thinking.`,
+      weak: false,
+      switchNames: ["enable_thinking"],
+    }],
+  };
+}
+
+it("offers the reasoning control on a switchable GGUF row, and persists the choice", async () => {
+  const base = model("qwen-1.7b-gguf", {
+    displayName: "Qwen3 1.7B", artifact: "gguf", backend: "llama_cpp",
+    targetSoc: null, quant: "Q4_K_M", runtimeModelName: null, bundleFiles: [],
+  });
+  const row = { ...base, thinking: templateRecord(base, OPTIONAL_TEMPLATE) };
+  await renderScreen([row]);
+  const card = installedRow(row)[0];
+  expect(textLines(card)).toEqual(expect.arrayContaining(["Thinking optional"]));
+
+  const pill = (label: string) => card.findAllByType(TouchableOpacity)
+    .find((b) => b.props.accessibilityLabel === `Reasoning: ${label}`)!;
+  expect(pill("Model default").props.accessibilityState.checked).toBe(true);
+  await act(async () => { pill("Thinking off").props.onPress(); });
+  expect(mockState.setThinkingPreference).toHaveBeenCalledWith(row.id, "off");
+  // And back to the model's own default, which is a choice of its own.
+  await act(async () => { pill("Model default").props.onPress(); });
+  expect(mockState.setThinkingPreference).toHaveBeenLastCalledWith(row.id, null);
+  // Nothing about a reasoning setting activates or unloads anything.
+  expect(mockState.activate).not.toHaveBeenCalled();
+  expect(mockState.unload).not.toHaveBeenCalled();
+});
+
+it("marks the stored choice on the row it belongs to", async () => {
+  const base = model("qwen-1.7b-gguf", {
+    displayName: "Qwen3 1.7B", artifact: "gguf", backend: "llama_cpp",
+    targetSoc: null, runtimeModelName: null, bundleFiles: [],
+  });
+  const row = { ...base, thinking: templateRecord(base, OPTIONAL_TEMPLATE),
+    thinkingPreference: "on" as const };
+  await renderScreen([row]);
+  const card = installedRow(row)[0];
+  const checked = card.findAllByType(TouchableOpacity)
+    .filter((b) => String(b.props.accessibilityLabel ?? "").startsWith("Reasoning: "))
+    .filter((b) => b.props.accessibilityState.checked)
+    .map((b) => b.props.accessibilityLabel);
+  expect(checked).toEqual(["Reasoning: Thinking on"]);
+});
+
+it("offers no control for a QAIRT package of a non-thinking model, and no Thinking badge", async () => {
+  // The exact device case: identified as Qwen3-4B-Instruct-2507 by the model
+  // manager's own key, with no readable chat template anywhere in the bundle.
+  const row = model("qairt-2507", {
+    displayName: "Qwen3 4B Instruct (2507)",
+    runtimeModelName: "ai-hub-models/Qwen3-4B-Instruct-2507",
+  });
+  await renderScreen([row]);
+  const card = installedRow(row)[0];
+  const lines = textLines(card);
+  expect(lines).not.toContain("Thinking");
+  expect(lines).not.toContain("Thinking optional");
+  expect(lines.join(" ")).toContain("Qwen/Qwen3-4B-Instruct-2507");
+  expect(card.findAllByType(TouchableOpacity)
+    .filter((b) => String(b.props.accessibilityLabel ?? "").startsWith("Reasoning: "))).toEqual([]);
 });

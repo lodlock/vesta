@@ -34,7 +34,7 @@ function model(overrides: Partial<InstalledModel> = {}): InstalledModel {
     tokenizerPath: null,
     bundleFiles: [],
     chipsetOverride: false,
-    thinking: null,
+    thinking: null, thinkingPreference: null,
     isActive: false,
     createdAt: 0,
     ...overrides,

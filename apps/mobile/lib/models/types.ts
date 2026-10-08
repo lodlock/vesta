@@ -134,6 +134,16 @@ export interface InstalledModel {
   // produced is not re-derivable, so it lives in `thinking_evidence` where a
   // re-derivation of this row cannot overwrite it.
   thinking: import("./thinking-capability").ThinkingStructuralRecord | null;
+  // The user's own ON/OFF choice for a model whose reasoning is switchable, or
+  // null for the model's own default — which is what Vesta sends when nothing
+  // was chosen, rather than restating a default as if it were a decision.
+  //
+  // Stored per installed row and deliberately NOT scoped by artifact bytes
+  // like `thinking` is: it is a preference about a model, not a fact about a
+  // file, so a re-download keeps it. It reaches a generation only where the
+  // artifact's own chat template was read to carry a switch and the lane
+  // forwards one — see `thinkingSwitchControl`.
+  thinkingPreference: import("./thinking-capability").ThinkingPreference;
   isActive: boolean;
   createdAt: number;
 }

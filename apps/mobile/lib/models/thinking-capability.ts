@@ -27,15 +27,29 @@
 // text, and the state stays UNKNOWN. That keeps "we read the model's own
 // template" and "we read its file name" from ever looking alike.
 //
-// ## Why HuggingFace repo metadata is not a source here
+// ## Why HuggingFace repo metadata is not FETCHED here
 //
 // It was audited and deliberately left out. `hf-client.ts` fetches a repo's
-// `.gguf` tree and an LFS oid, and nothing else; reading `config.json` or
-// `tokenizer_config.json` off the Hub would add an outbound request for an
-// answer the downloaded GGUF already carries in `tokenizer.chat_template` —
-// and carries BETTER, because it is the template of the exact file on disk
-// rather than of whatever the repo's main branch says today. There is no
-// `repo-metadata` evidence source for that reason, not by omission.
+// `.gguf` tree and an LFS oid, and nothing else; reading `config.json` off the
+// Hub would add an outbound request for an answer the downloaded GGUF already
+// carries in its own `general.*` metadata and in `tokenizer.chat_template` —
+// and carries BETTER, because it describes the exact file on disk rather than
+// whatever the repo's main branch says today. What the artifact itself states
+// about which published model it is becomes an `ArtifactProvenance`, which
+// `upstream-variants.ts` resolves. There is no network evidence source for
+// that reason, not by omission.
+//
+// ## What this module does NOT decide: which model it is
+//
+// A chat template says what will be RENDERED. It does not say which published
+// variant the weights are, and the two come apart: `unsloth/Qwen3-4B-Instruct-
+// 2507-GGUF` embeds the original Qwen3 hybrid template with the
+// `enable_thinking` branch deleted, so it mentions `<think>`, `</think>` and
+// `reasoning_content` while never opening a reasoning channel for its own
+// turn — and the model it packages is the one Qwen documents as non-thinking.
+// So identity lives in `upstream-variants.ts`, and the item it produces
+// (`upstream-variant`) is resolved HERE, between a template that opens a
+// channel and a template that only mentions one.
 
 import type { InstalledModel } from "./types";
 
@@ -63,21 +77,27 @@ export type ThinkingCapability =
 
 /**
  * Where a conclusion came from. Ordered weakest-last, and the order is not
- * the precedence order — see {@link thinkingCapabilityFor}.
+ * the precedence order — see {@link resolveThinkingCapability}.
  *
  *   gguf-chat-template  `tokenizer.chat_template` (or a named variant) out of
  *                       the GGUF's own metadata KV section.
  *   tokenizer-config    `chat_template` in a `tokenizer_config.json` that sits
  *                       beside a QAIRT bundle's weights.
- *   curated-metadata    Vesta's own catalog, for a repo Vesta itself ships.
+ *   upstream-variant    the exact published model this artifact is, identified
+ *                       from provenance its publisher wrote, plus what that
+ *                       publisher says about the variant's reasoning channel.
+ *                       See `upstream-variants.ts`.
  *   observed-generation a distinct, non-empty reasoning block in a real
  *                       successful generation on this device.
- *   filename-heuristic  the artifact's file name. ALWAYS weak.
+ *   filename-heuristic  the WORD "thinking" in the artifact's file name.
+ *                       ALWAYS weak — and not to be confused with identifying
+ *                       a whole published model name, which is an identity and
+ *                       arrives as `upstream-variant`.
  */
 export type ThinkingEvidenceSource =
   | "gguf-chat-template"
   | "tokenizer-config"
-  | "curated-metadata"
+  | "upstream-variant"
   | "observed-generation"
   | "filename-heuristic";
 
@@ -91,7 +111,7 @@ export const THINKING_CAPABILITY_LABELS: Record<ThinkingCapability, string> = {
 export const THINKING_EVIDENCE_LABELS: Record<ThinkingEvidenceSource, string> = {
   "gguf-chat-template": "GGUF embedded chat template",
   "tokenizer-config": "tokenizer_config.json chat template",
-  "curated-metadata": "Vesta curated catalog metadata",
+  "upstream-variant": "the published model this artifact is, and its publisher's own statement",
   "observed-generation": "observed in a successful generation on this device",
   "filename-heuristic": "file name only — heuristic, decides nothing",
 };
@@ -124,6 +144,21 @@ export function thinkingBadgeLabel(capability: ThinkingCapability): string | nul
     : null;
 }
 
+/**
+ * Identity strings an artifact states about ITSELF, captured verbatim.
+ *
+ * A GGUF's `general.basename` / `general.base_model.0.repo_url`, or a bundle
+ * neighbour's `_name_or_path`. Each carries the key it was read from, because
+ * a claim whose origin is lost cannot be judged — and because two keys naming
+ * two different models must be detectable as the disagreement they are.
+ *
+ * Stored inside the structural record: it is derived from the same read, for
+ * the same bytes, and is re-derivable with them.
+ */
+export interface ArtifactProvenance {
+  claims: { key: string; value: string }[];
+}
+
 export interface ThinkingEvidenceItem {
   source: ThinkingEvidenceSource;
   /** What this one source, on its own, establishes. Never UNKNOWN. */
@@ -132,6 +167,26 @@ export interface ThinkingEvidenceItem {
   detail: string;
   /** True when this item must never decide a state by itself. */
   weak: boolean;
+  /**
+   * The switch variables this item found, when it found any.
+   *
+   * Carried as data rather than left inside `detail`, because the per-model
+   * thinking control is only offered when a switch is evidenced in THIS
+   * artifact's own chat template — and reading that back out of a sentence is
+   * how a toggle ends up offered for a model nothing can apply it to. See
+   * {@link thinkingSwitchControl}.
+   */
+  switchNames?: string[];
+  /**
+   * The template mentions a reasoning channel only to PARSE or RE-RENDER one
+   * from a prior turn, and never opens one for the model's own turn.
+   *
+   * Always paired with `weak: true`. It is the shape
+   * `unsloth/Qwen3-4B-Instruct-2507-GGUF` ships: the original Qwen3 hybrid
+   * template with its `enable_thinking` branch deleted, so the reasoning
+   * plumbing for history survives with nothing left to produce it.
+   */
+  representational?: boolean;
 }
 
 export interface ThinkingCapabilityReport {
@@ -205,6 +260,84 @@ export interface ChatTemplateSignals {
   markers: string[];
   /** Switch variables found, verbatim and de-duplicated. */
   switches: string[];
+  /**
+   * Markers the GENERATION PROMPT opens: the channel this template actually
+   * asks the model to produce on its own turn.
+   *
+   * This is the distinction that separates "the format can carry reasoning"
+   * from "this model is being asked to reason", and every case below was read
+   * out of the publisher's own template rather than guessed:
+   *
+   *   Qwen3-4B-Thinking-2507   the generation prompt is
+   *                            `'<|im_start|>assistant\n<think>\n'` — opened,
+   *                            always on, no switch.
+   *   Qwen3-0.6B/1.7B/4B/8B    the generation prompt emits a CLOSED, EMPTY
+   *                            `<think>\n\n</think>` and only when
+   *                            `enable_thinking is false`. Hybrid, and the
+   *                            switch decides before this does.
+   *   unsloth/Qwen3-4B-Instruct-2507-GGUF
+   *                            `'<|im_start|>assistant\n'` and nothing else.
+   *                            Its `<think>`, `</think>` and
+   *                            `reasoning_content` occurrences are all in the
+   *                            history loop. Nothing is opened.
+   */
+  openedInGenerationPrompt: string[];
+  /**
+   * There are markers, but none of them is opened for this model's own turn:
+   * the template can represent a reasoning channel it never asks for.
+   */
+  representationalOnly: boolean;
+}
+
+/**
+ * The tail of a template that is emitted AFTER the last message — what the
+ * model continues from.
+ *
+ * Every HuggingFace chat template gates it on `add_generation_prompt`, so the
+ * region runs from the last mention of that variable to the end. A template
+ * that never mentions it has no separable generation prompt and the whole
+ * template is used: the conservative reading, and the one that keeps the
+ * previous behaviour for a format that does not follow the convention.
+ */
+export function generationPromptRegion(template: string): string {
+  const at = template.lastIndexOf("add_generation_prompt");
+  return at === -1 ? template : template.slice(at);
+}
+
+/**
+ * Whether a region OPENS a reasoning channel rather than closing an empty one.
+ *
+ * Qwen3's suppression branch emits `<think>\n\n</think>`: an open marker
+ * immediately followed by its close with nothing in between. That is the
+ * template saying "do not think", and counting it as an opened channel would
+ * invert the one case that proves reasoning was switched off.
+ */
+function openedMarkers(region: string): string[] {
+  const out: string[] = [];
+  for (const { open, close } of THINKING_MARKER_PAIRS) {
+    let from = 0;
+    for (;;) {
+      const at = region.indexOf(open, from);
+      if (at === -1) break;
+      const after = region.slice(at + open.length);
+      // Whitespace, Jinja's escaped newlines and its string quoting still make
+      // the pair empty: `'<think>\n\n</think>\n\n'`.
+      const emptyClose = new RegExp(
+        '^(?:\\s|\\\\n|\\\\t|\'|"|\\+)*' + close.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+      );
+      if (!emptyClose.test(after) && !out.includes(open)) out.push(open);
+      from = at + open.length;
+    }
+  }
+  // A channel NAME is opened wherever it appears: `<|channel|>analysis` has no
+  // closing counterpart that could be empty.
+  for (const construct of REASONING_CONSTRUCTS) {
+    if (!construct.startsWith("<|channel|>")) continue;
+    if (region.toLowerCase().includes(construct.toLowerCase()) && !out.includes(construct)) {
+      out.push(construct);
+    }
+  }
+  return out;
 }
 
 export function chatTemplateSignals(template: string): ChatTemplateSignals {
@@ -226,19 +359,45 @@ export function chatTemplateSignals(template: string): ChatTemplateSignals {
     }
   }
   if (switches.length === 0 && BARE_THINKING_USE.test(lower)) switches.push("thinking");
-  return { markers, switches };
+  const openedInGenerationPrompt = openedMarkers(generationPromptRegion(template));
+  return {
+    markers,
+    switches,
+    openedInGenerationPrompt,
+    representationalOnly: markers.length > 0 && openedInGenerationPrompt.length === 0,
+  };
 }
 
 /**
  * What a chat template establishes on its own, or null when there is no
  * template to read.
  *
- * A switch outranks a marker: a template carrying both is the hybrid shape,
- * and reporting it as always-on would make Vesta's own `enableThinking: false`
- * look like it was fighting the model. A marker with no switch is always-on —
- * including the case where the only occurrences are a template STRIPPING
- * reasoning out of prior assistant turns, because a template only strips what
- * its model emits.
+ * Four answers, and the third is the fix for a real misclassification:
+ *
+ *  1. **A switch outranks everything else here.** A template carrying both a
+ *     switch and a marker is the hybrid shape, and reporting it as always-on
+ *     would make Vesta's own `enableThinking: false` look like it was fighting
+ *     the model.
+ *  2. **A channel OPENED in the generation prompt is always-on.** The template
+ *     puts the model inside a reasoning block before it writes a token.
+ *  3. **Markers that are only PARSED or RE-RENDERED decide nothing.** They used
+ *     to be read as always-on, on the reasoning that "a template only strips
+ *     what its model emits". That reasoning is false for a repack:
+ *     `unsloth/Qwen3-4B-Instruct-2507-GGUF` inherited the hybrid template's
+ *     entire history loop — `{%- if '</think>' in content %}`,
+ *     `content.split('</think>')`, a `reasoning_content` re-render — with the
+ *     `enable_thinking` branch deleted, while Qwen's own 2507-Instruct
+ *     template contains none of those strings at all. So the item comes back
+ *     `weak` and `representational`: recorded, shown, and never a state. What
+ *     a reasoning-capable template proves is that the FORMAT can carry a
+ *     channel; which variant the weights are is `upstream-variants.ts`'s
+ *     question, and its item is what decides instead.
+ *  4. **No marker at all is the structural negative**, unchanged.
+ *
+ * Case 3 is deliberately not turned into a negative either: a format whose
+ * model opens its own channel (gpt-oss harmony's `<|channel|>analysis` in the
+ * model's output rather than in the prompt) looks the same from here, and
+ * calling that non-thinking would be the mirror of the bug being fixed.
  */
 export function analyzeChatTemplate(
   template: string | null | undefined,
@@ -246,7 +405,8 @@ export function analyzeChatTemplate(
   origin: string,
 ): ThinkingEvidenceItem | null {
   if (typeof template !== "string" || template.trim().length === 0) return null;
-  const { markers, switches } = chatTemplateSignals(template);
+  const { markers, switches, openedInGenerationPrompt, representationalOnly } =
+    chatTemplateSignals(template);
   if (switches.length > 0) {
     return {
       source,
@@ -255,14 +415,30 @@ export function analyzeChatTemplate(
         markers.length > 0 ? ` and the marker ${markers.join(", ")}` : ""
       }.`,
       weak: false,
+      switchNames: [...switches],
     };
   }
-  if (markers.length > 0) {
+  if (openedInGenerationPrompt.length > 0) {
     return {
       source,
       capability: "CONFIRMED_THINKING",
-      detail: `${origin} expresses a reasoning channel (${markers.join(", ")}) with no switch to disable it.`,
+      detail:
+        `${origin} opens a reasoning channel (${openedInGenerationPrompt.join(", ")}) in its own ` +
+        "generation prompt, with no switch to disable it.",
       weak: false,
+    };
+  }
+  if (representationalOnly) {
+    return {
+      source,
+      capability: "CONFIRMED_THINKING",
+      detail:
+        `${origin} mentions a reasoning channel (${markers.join(", ")}) only where it parses or ` +
+        "re-renders a previous turn's reasoning: its generation prompt opens no channel and it " +
+        "carries no switch. That says the chat FORMAT can represent reasoning, not that this " +
+        "model variant produces it, so on its own it establishes nothing.",
+      weak: true,
+      representational: true,
     };
   }
   return {
@@ -310,6 +486,87 @@ export function thinkingFromGgufMetadata(
     CONFIRMED_NON_THINKING: 2,
   };
   return items.sort((a, b) => rank[a.capability] - rank[b.capability])[0];
+}
+
+/**
+ * Identity keys a GGUF states about itself, verbatim.
+ *
+ * These are written by whoever converted the model and are the reason a local
+ * `.gguf` import with no `hfRepo` can still be identified exactly. The ones
+ * read are the ones that name a MODEL:
+ *
+ *   general.basename                  "Qwen3-4B-Instruct-2507"
+ *   general.name                      "Qwen3-4B-Instruct-2507"
+ *   general.base_model.0.name         "Qwen3 4B Instruct 2507"
+ *   general.base_model.0.repo_url     "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507"
+ *
+ * (Values above are the real ones in `unsloth/Qwen3-4B-Instruct-2507-GGUF`'s
+ * Q4_K_M file, read out of its header.)
+ *
+ * `general.quantized_by`, `general.size_label` and the rest are deliberately
+ * not here: they identify a packager and a size, not a model. The bound worth
+ * knowing is that a FINETUNE of a known base carries its base's keys, so it
+ * can be identified as the base — but only while nothing else in the artifact
+ * disagrees (two claims naming different variants resolve to NOTHING), and
+ * only while its own chat template says nothing, which outranks this.
+ */
+export function ggufArtifactProvenance(
+  info: Record<string, unknown> | null | undefined,
+): ArtifactProvenance | null {
+  if (!info) return null;
+  const keys = [
+    "general.basename",
+    "general.name",
+    "general.base_model.0.name",
+    "general.base_model.0.repo_url",
+  ];
+  const claims = keys.flatMap((key) => {
+    const value = info[key];
+    return typeof value === "string" && value.trim().length > 0
+      ? [{ key, value: value.trim() }]
+      : [];
+  });
+  return claims.length > 0 ? { claims } : null;
+}
+
+/**
+ * Identity keys a bundle neighbour states, verbatim.
+ *
+ * A QAIRT bundle embeds no chat template, but the HuggingFace files beside its
+ * weights sometimes carry `_name_or_path` — the repo the export was made from.
+ * Read opportunistically: its absence is the normal case and is not an error.
+ */
+export function jsonArtifactProvenance(
+  raw: string | null | undefined,
+  file: string,
+): ArtifactProvenance | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return null;
+    const claims = ["_name_or_path", "name_or_path"].flatMap((key) => {
+      const value = parsed[key];
+      return typeof value === "string" && value.trim().length > 0
+        ? [{ key: `${file} ${key}`, value: value.trim() }]
+        : [];
+    });
+    return claims.length > 0 ? { claims } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Every claim from several reads, de-duplicated by key and value. */
+export function mergeArtifactProvenance(
+  ...parts: (ArtifactProvenance | null | undefined)[]
+): ArtifactProvenance | null {
+  const claims: { key: string; value: string }[] = [];
+  for (const part of parts) {
+    for (const claim of part?.claims ?? []) {
+      if (!claims.some((c) => c.key === claim.key && c.value === claim.value)) claims.push(claim);
+    }
+  }
+  return claims.length > 0 ? { claims } : null;
 }
 
 // ── The file-name hint, which decides nothing ───────────────────────────────
@@ -456,7 +713,16 @@ export function thinkingScopeKey(model: Partial<ThinkingScopedModel>): string | 
 
 // ── The persisted pre-run record ────────────────────────────────────────────
 
-export const THINKING_RECORD_VERSION = 1;
+/**
+ * Bumped to 2 by the addition of `provenance`.
+ *
+ * A version bump is also the backfill: `parseThinkingRecord` reads a v1 value
+ * as NO record, `needsThinkingDerivation` compares the record's scope key
+ * against the row's and finds none, and the next `refresh()` re-derives from
+ * the artifact. Nothing migrates a stored JSON blob — the thing it describes
+ * is still on disk and is cheaper to read again than to rewrite blind.
+ */
+export const THINKING_RECORD_VERSION = 2;
 
 /**
  * What was derived WITHOUT running the model, stored on the registry row.
@@ -465,18 +731,26 @@ export const THINKING_RECORD_VERSION = 1;
  * re-derivable, so it lives in its own table and cannot be overwritten by a
  * re-derivation. `scopeKey` is carried so a record left behind by different
  * bytes is detected and ignored instead of inherited.
+ *
+ * `provenance` is kept RAW rather than resolved. Which published variant a
+ * claim names is a question about Vesta's own table — a table that changes
+ * when a model is added to it — so resolving at install would freeze an answer
+ * that a later build knows better. The claims are facts about the bytes; the
+ * conclusion is computed on every read.
  */
 export interface ThinkingStructuralRecord {
   v: number;
   scopeKey: string;
   derivedAt: number;
   evidence: ThinkingEvidenceItem[];
+  /** Identity the artifact states about itself. Null when it states none. */
+  provenance: ArtifactProvenance | null;
   /** Why nothing could be read. Null when the read succeeded. */
   probeError: string | null;
 }
 
 const SOURCES = new Set<string>([
-  "gguf-chat-template", "tokenizer-config", "curated-metadata",
+  "gguf-chat-template", "tokenizer-config", "upstream-variant",
   "observed-generation", "filename-heuristic",
 ]);
 const CAPABILITIES = new Set<string>([
@@ -490,7 +764,36 @@ function parseEvidenceItem(value: unknown): ThinkingEvidenceItem | null {
   if (typeof i.detail !== "string" || typeof i.weak !== "boolean") return null;
   // An observation is never a structural item; see ThinkingStructuralRecord.
   if (i.source === "observed-generation") return null;
-  return i;
+  // An upstream-variant item is DERIVED from `provenance` on every read and is
+  // never stored: storing it would let a build's table be frozen into a row.
+  if (i.source === "upstream-variant") return null;
+  const switchNames = Array.isArray(i.switchNames)
+    ? i.switchNames.filter((n): n is string => typeof n === "string" && n.length > 0)
+    : [];
+  return {
+    source: i.source,
+    capability: i.capability,
+    detail: i.detail,
+    weak: i.weak,
+    ...(switchNames.length > 0 ? { switchNames } : {}),
+    ...(i.representational === true ? { representational: true as const } : {}),
+  };
+}
+
+/** Claims an artifact made about itself, or null. A malformed one is null. */
+export function parseArtifactProvenance(value: unknown): ArtifactProvenance | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = (value as ArtifactProvenance).claims;
+  if (!Array.isArray(raw)) return null;
+  const claims = raw.flatMap((c) =>
+    c && typeof c === "object" &&
+    typeof (c as { key?: unknown }).key === "string" &&
+    typeof (c as { value?: unknown }).value === "string" &&
+    (c as { value: string }).value.length > 0
+      ? [{ key: (c as { key: string }).key, value: (c as { value: string }).value }]
+      : [],
+  );
+  return claims.length > 0 ? { claims } : null;
 }
 
 /** A malformed or foreign record reads as no record, never as a pass. */
@@ -510,6 +813,7 @@ export function parseThinkingRecord(raw: string | null | undefined): ThinkingStr
       scopeKey: parsed.scopeKey,
       derivedAt: parsed.derivedAt,
       evidence,
+      provenance: parseArtifactProvenance(parsed.provenance),
       probeError: typeof parsed.probeError === "string" ? parsed.probeError : null,
     };
   } catch {
@@ -521,52 +825,36 @@ export function serializeThinkingRecord(record: ThinkingStructuralRecord): strin
   return JSON.stringify(record);
 }
 
-// ── Curated knowledge Vesta owns ────────────────────────────────────────────
-
-/**
- * Vesta's own authoritative statement about a repo it ships in its catalog.
- *
- * Keyed by `hfRepo`, exactly as the row records it, because a repo is one
- * model while `preferredFile` is only a hint about which quant. A repo Vesta
- * does not ship gets no curated item and falls through to the structural read,
- * which is the better evidence anyway.
- */
-export function curatedThinking(
-  hfRepo: string | null | undefined,
-  table: Readonly<Record<string, { capability: Exclude<ThinkingCapability, "UNKNOWN">; detail: string }>>,
-): ThinkingEvidenceItem | null {
-  if (!hfRepo) return null;
-  const entry = table[hfRepo.toLowerCase()];
-  if (!entry) return null;
-  return {
-    source: "curated-metadata",
-    capability: entry.capability,
-    detail: entry.detail,
-    weak: false,
-  };
-}
-
 // ── Resolution ──────────────────────────────────────────────────────────────
 
 /**
  * Precedence, highest first. Each step exists because the one below it can be
  * wrong in a way this one is not:
  *
- *   1. a structural POSITIVE — the model's own chat template expressing a
- *      reasoning channel. Model-authored, exact, and about the bytes on disk.
+ *   1. a structural POSITIVE from the artifact's own chat template — a
+ *      reasoning switch, or a channel the template OPENS in its generation
+ *      prompt. Model-authored, exact, and about what will actually be rendered
+ *      for the bytes on disk, which is why nothing overrides it.
  *   2. a runtime OBSERVATION — a real non-empty reasoning block this device
- *      produced. It outranks a structural NEGATIVE because a negative is an
- *      inference from absence while an observation is a thing that happened.
- *      It never downgrades a positive: seeing reasoning on a model whose
- *      template says OPTIONAL leaves it OPTIONAL, which is what it is.
- *   3. CURATED metadata — authoritative, but about a repo rather than a file.
+ *      produced. It outranks the two steps below because they are claims about
+ *      a model while this is a thing that happened. It never downgrades a
+ *      positive: seeing reasoning on a model whose template says OPTIONAL
+ *      leaves it OPTIONAL, which is what it is.
+ *   3. the UPSTREAM VARIANT — which published model this artifact is, from
+ *      provenance its publisher wrote, plus that publisher's own statement.
+ *      It sits above the structural negative because a negative is an
+ *      inference from absence, and above a REPRESENTATIONAL template item
+ *      (which is weak and decides nothing at all) because a template that can
+ *      carry a reasoning channel is not a variant documented to use one. That
+ *      ordering is the whole fix for `Qwen3-4B-Instruct-2507` read through
+ *      unsloth's repacked template.
  *   4. a structural NEGATIVE — a template that was read and carries nothing.
  *   5. nothing → UNKNOWN. A weak item never reaches this list.
  *
  * Disagreement between a step that decided and one that did not is recorded in
- * `conflict` and surfaced, never dropped: the two interesting cases are a
- * curated claim contradicted by the artifact's own template, and a template
- * that says non-thinking under a model that was seen reasoning.
+ * `conflict` and surfaced, never dropped: the interesting cases are a publisher
+ * statement contradicted by the artifact's own template, and a template that
+ * says non-thinking under a model that was seen reasoning.
  */
 export function resolveThinkingCapability(
   items: readonly ThinkingEvidenceItem[],
@@ -577,11 +865,11 @@ export function resolveThinkingCapability(
     (i) => i.source === "gguf-chat-template" || i.source === "tokenizer-config",
   );
   const observed = usable.find((i) => i.source === "observed-generation") ?? null;
-  const curated = usable.find((i) => i.source === "curated-metadata") ?? null;
+  const upstream = usable.find((i) => i.source === "upstream-variant") ?? null;
   const positive = structural.find((i) => i.capability !== "CONFIRMED_NON_THINKING") ?? null;
   const negative = structural.find((i) => i.capability === "CONFIRMED_NON_THINKING") ?? null;
 
-  const decidedBy = positive ?? observed ?? curated ?? negative ?? null;
+  const decidedBy = positive ?? observed ?? upstream ?? negative ?? null;
   const capability: ThinkingCapability = decidedBy?.capability ?? "UNKNOWN";
 
   const disagreeing = usable.filter(
@@ -599,7 +887,7 @@ export function resolveThinkingCapability(
   const ordered = [
     ...(positive ? [positive] : []),
     ...(observed ? [observed] : []),
-    ...(curated ? [curated] : []),
+    ...(upstream ? [upstream] : []),
     ...(negative ? [negative] : []),
     ...items.filter((i) => i.weak),
   ];
@@ -609,16 +897,20 @@ export function resolveThinkingCapability(
 /**
  * The whole answer for one installed model.
  *
- * Takes the stored structural record and the newest observation for this
- * artifact. A record whose `scopeKey` does not match the model's current scope
- * is IGNORED — that is how a replaced artifact fails to inherit a conclusion
+ * Takes the stored structural record, the newest observation for this
+ * artifact, and the upstream-variant item resolved from the record's
+ * provenance (`upstreamVariantEvidence` in `upstream-variants.ts` — passed in
+ * rather than imported, because this module decides and owns no table).
+ *
+ * A record whose `scopeKey` does not match the model's current scope is
+ * IGNORED — that is how a replaced artifact fails to inherit a conclusion
  * about different bytes — and so is an observation from another scope.
  */
 export function thinkingCapabilityFor(
   model: ThinkingScopedModel & Pick<InstalledModel, "hfRepo" | "hfFile">,
   record: ThinkingStructuralRecord | null,
   observation: ThinkingObservation | null,
-  curatedTable: Readonly<Record<string, { capability: Exclude<ThinkingCapability, "UNKNOWN">; detail: string }>>,
+  identity: ThinkingEvidenceItem | null,
 ): ThinkingCapabilityReport {
   const scope = thinkingScopeKey(model);
   const inScope = record && scope !== null && record.scopeKey === scope ? record : null;
@@ -636,8 +928,7 @@ export function thinkingCapabilityFor(
     });
   }
 
-  const curated = curatedThinking(model.hfRepo, curatedTable);
-  if (curated) items.push(curated);
+  if (identity) items.push(identity);
 
   const hint = thinkingFromFileName(model.hfFile ?? model.filePath);
   if (hint) items.push(hint);
@@ -645,13 +936,200 @@ export function thinkingCapabilityFor(
   return resolveThinkingCapability(items, inScope?.probeError ?? null);
 }
 
+// ── The per-model thinking switch ───────────────────────────────────────────
+
 /**
- * The detail text under a badge: the state, then where it came from.
+ * What the user chose for a model whose reasoning can be switched.
  *
- * All four states say something here, including the two that never get a
- * badge, because the detail line is where there is room for the qualifier that
- * makes "No thinking mode" and "unknown" honest.
+ * `null` is a value, not a missing one: it means "whatever the model's own
+ * chat template does by default", and it is what every row starts at. Vesta
+ * passes NOTHING to the runtime for it, so the default is upstream's rather
+ * than Vesta's opinion of upstream's — which for Qwen3 is reasoning ON.
  */
+export type ThinkingPreference = "on" | "off" | null;
+
+export function parseThinkingPreference(value: unknown): ThinkingPreference {
+  return value === "on" || value === "off" ? value : null;
+}
+
+export const THINKING_PREFERENCE_LABELS: Record<"on" | "off", string> = {
+  on: "Thinking on",
+  off: "Thinking off",
+};
+
+/**
+ * Which lanes can actually carry the switch to a model, and what each does
+ * with it. A lane that cannot carry it gets no control, however optional the
+ * model is — see {@link thinkingSwitchControl}.
+ *
+ * Every entry is a call that exists in this repository, not a capability
+ * claimed on a runtime's behalf:
+ *
+ *   llama_cpp          `llm-engine.generate` passes `enable_thinking` into
+ *                      llama.rn's `completion`, which hands it to
+ *                      `getFormattedChat` and so to the Jinja renderer as the
+ *                      template variable of that name. Attested: Vesta's
+ *                      assist surface has driven it as `false` since the
+ *                      surface existed.
+ *   geniex_llama_cpp   `npuGenerate` forwards `enableThinking` to
+ *   qualcomm_npu       `VestaNpuModule.generate`, which calls GenieX's
+ *                      `applyChatTemplate(messages, tools, enableThinking,
+ *                      addGenerationPrompt)` — the SDK's own parameter, read
+ *                      out of the AAR. So the runtime API does expose a way to
+ *                      apply it, and it is applied. What Vesta cannot do is
+ *                      attest the RESULT: GenieX renders the template itself
+ *                      and reports nothing about what it did with the flag,
+ *                      and QAIRT's reasoning output is still an open audit
+ *                      (`docs/BUGS.md`). `attested: false` says exactly that
+ *                      and is shown to the user.
+ */
+export interface ThinkingSwitchLane {
+  /** Does this lane pass the value to the model at all? */
+  appliesSwitch: boolean;
+  /** Can Vesta show that the runtime honoured it? */
+  attested: boolean;
+  /** How it travels, in one phrase. */
+  via: string;
+}
+
+export const THINKING_SWITCH_LANES: Readonly<Record<string, ThinkingSwitchLane>> = {
+  llama_cpp: {
+    appliesSwitch: true,
+    attested: true,
+    via: "llama.rn renders the chat template with `enable_thinking`",
+  },
+  geniex_llama_cpp: {
+    appliesSwitch: true,
+    attested: false,
+    via: "GenieX's own `applyChatTemplate(..., enableThinking, ...)`",
+  },
+  qualcomm_npu: {
+    appliesSwitch: true,
+    attested: false,
+    via: "GenieX's own `applyChatTemplate(..., enableThinking, ...)`",
+  },
+};
+
+export function thinkingSwitchLane(backend: string): ThinkingSwitchLane {
+  return (
+    THINKING_SWITCH_LANES[backend] ?? {
+      appliesSwitch: false,
+      attested: false,
+      via: "this backend has no chat-template switch to pass it to",
+    }
+  );
+}
+
+export type ThinkingSwitchBlocked =
+  | "not-optional"
+  | "no-switch-in-artifact"
+  | "backend-cannot-apply";
+
+export interface ThinkingSwitchControl {
+  /** Offer the control, or do not. There is no third answer. */
+  exposed: boolean;
+  /** Why not, when it is not. */
+  blocked: ThinkingSwitchBlocked | null;
+  /** The template variable that would carry it. */
+  switchName: string | null;
+  lane: ThinkingSwitchLane;
+  /** One sentence for the UI, in every case. */
+  note: string;
+}
+
+/**
+ * Whether a per-model thinking control may be offered for this model.
+ *
+ * THREE conditions, all required, and each rules out a control that would lie:
+ *
+ *  1. the resolved capability is OPTIONAL_THINKING. A thinking-only model gets
+ *     no fake disable, a non-thinking model gets no fake enable, and UNKNOWN
+ *     gets nothing because nothing was established.
+ *  2. a switch is evidenced in THIS ARTIFACT's own chat template. A model that
+ *     is OPTIONAL because its PUBLISHER says so — a QAIRT bundle identified by
+ *     provenance whose own tokenizer config exposed no template — has nothing
+ *     here to carry the value, and offering the control would be Vesta
+ *     pretending it read a template it did not. The identity is still honoured
+ *     for the STATE; it just cannot produce a switch.
+ *  3. the lane passes the value to the model at all.
+ */
+export function thinkingSwitchControl(
+  report: ThinkingCapabilityReport,
+  backend: string,
+): ThinkingSwitchControl {
+  const lane = thinkingSwitchLane(backend);
+  const templateSwitch = report.evidence.find(
+    (i) =>
+      (i.source === "gguf-chat-template" || i.source === "tokenizer-config") &&
+      (i.switchNames?.length ?? 0) > 0,
+  );
+  const switchName = templateSwitch?.switchNames?.[0] ?? null;
+  const blocked: ThinkingSwitchBlocked | null =
+    report.capability !== "OPTIONAL_THINKING"
+      ? "not-optional"
+      : !switchName
+        ? "no-switch-in-artifact"
+        : !lane.appliesSwitch
+          ? "backend-cannot-apply"
+          : null;
+  const note =
+    blocked === null
+      ? `Sent as \`${switchName}\` — ${lane.via}.` +
+        (lane.attested
+          ? ""
+          : " This lane renders the template itself and reports nothing back, so Vesta cannot" +
+            " confirm the runtime honoured it.")
+      : blocked === "not-optional"
+        ? `${THINKING_CAPABILITY_LABELS[report.capability]}: there is no switch to offer.`
+        : blocked === "no-switch-in-artifact"
+          ? "This model's reasoning is switchable upstream, but no chat template carrying the" +
+            " switch was read from this artifact, so Vesta has nothing to send it through."
+          : `This backend cannot apply a chat-template switch: ${lane.via}.`;
+  return { exposed: blocked === null, blocked, switchName, lane, note };
+}
+
+/**
+ * What to hand the runtime for this turn: `true`, `false`, or nothing at all.
+ *
+ * `undefined` is the third answer and the default one — it leaves the model's
+ * own template default standing instead of restating it, which is also what
+ * keeps this change invisible for every user who never touches the control.
+ *
+ * `suppressed` is Vesta's own stronger policy and wins over the preference:
+ * the spoken assist surface has no room to think out loud, and a background
+ * memory extraction is not a conversation. Both have passed `false` since
+ * before there was a preference, and a user's "Thinking on" must not turn
+ * reasoning on inside them.
+ */
+export function enableThinkingForTurn(args: {
+  preference: ThinkingPreference;
+  suppressed: boolean;
+}): boolean | undefined {
+  if (args.suppressed) return false;
+  if (args.preference === "on") return true;
+  if (args.preference === "off") return false;
+  return undefined;
+}
+
+/**
+ * The compact "Thinking optional · Thinking off" line.
+ *
+ * One function so a card, a fallback candidate row and the saved fallback
+ * PREVIEW cannot describe the same model differently. The preference is only
+ * named when it has been set AND the control is actually exposed: a stored
+ * value nothing can apply is not something to print as if it were in effect.
+ */
+export function thinkingStateSummary(
+  report: ThinkingCapabilityReport,
+  preference: ThinkingPreference = null,
+  backend?: string,
+): string {
+  const head = THINKING_CAPABILITY_LABELS[report.capability];
+  if (!preference) return head;
+  const applies = backend === undefined || thinkingSwitchControl(report, backend).exposed;
+  return applies ? `${head} · ${THINKING_PREFERENCE_LABELS[preference]}` : head;
+}
+
 export function describeThinkingCapability(report: ThinkingCapabilityReport): string {
   const head = THINKING_CAPABILITY_LABELS[report.capability];
   if (!report.decidedBy) {

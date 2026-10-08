@@ -32,8 +32,12 @@ import * as FileSystem from "expo-file-system/legacy";
 import {
   THINKING_RECORD_VERSION,
   analyzeChatTemplate,
+  ggufArtifactProvenance,
+  jsonArtifactProvenance,
+  mergeArtifactProvenance,
   thinkingFromGgufMetadata,
   thinkingScopeKey,
+  type ArtifactProvenance,
   type ThinkingEvidenceItem,
   type ThinkingScopedModel,
   type ThinkingStructuralRecord,
@@ -158,6 +162,10 @@ export function thinkingRecordFromGgufInfo(
     scopeKey,
     derivedAt: Date.now(),
     evidence: item ? [item] : [],
+    // Captured even when a template WAS read: which published model this is
+    // and what its template renders are two different facts, and the second
+    // one being available is no reason to drop the first.
+    provenance: ggufArtifactProvenance(info),
     probeError: item
       ? null
       : "This GGUF carries no `tokenizer.chat_template` in its metadata, so there is " +
@@ -186,14 +194,19 @@ export async function deriveThinkingRecord(
   if (model.artifact === "gguf") {
     const read = await deps.ggufInfo(model.filePath);
     if (!read.ok) {
-      return { ...base, evidence: [], probeError: read.error ?? "The GGUF metadata could not be read." };
+      return {
+        ...base, evidence: [], provenance: null,
+        probeError: read.error ?? "The GGUF metadata could not be read.",
+      };
     }
     const item = thinkingFromGgufMetadata(read.info);
+    const provenance = ggufArtifactProvenance(read.info);
     return item
-      ? { ...base, evidence: [item], probeError: null }
+      ? { ...base, evidence: [item], provenance, probeError: null }
       : {
           ...base,
           evidence: [],
+          provenance,
           probeError:
             "This GGUF carries no `tokenizer.chat_template` in its metadata, so there is " +
             "nothing to read either way. (Absence of a template is not evidence of absence " +
@@ -202,20 +215,37 @@ export async function deriveThinkingRecord(
   }
 
   // A QAIRT context bundle or a GenieX bundle: the template is a neighbouring
-  // file, and `npu-bundle.ts` already warns when it is missing.
+  // file, and `npu-bundle.ts` already warns when it is missing. The same
+  // neighbours are the only place such a bundle states which model it is, so
+  // both are read in one pass — and the identity read happens whether or not
+  // a template turns up, because "no template here" is exactly the case the
+  // identity exists to answer.
   const candidates = tokenizerConfigCandidates(model);
+  let provenance: ArtifactProvenance | null = null;
+  let template: ThinkingEvidenceItem | null = null;
   for (const uri of candidates) {
-    const template = chatTemplateFromTokenizerConfig(await deps.readSmallText(uri));
-    const item: ThinkingEvidenceItem | null = analyzeChatTemplate(
-      template,
-      "tokenizer-config",
-      `\`chat_template\` in ${uri}`,
-    );
-    if (item) return { ...base, evidence: [item], probeError: null };
+    const raw = await deps.readSmallText(uri);
+    provenance = mergeArtifactProvenance(provenance, jsonArtifactProvenance(raw, "tokenizer_config.json"));
+    const dir = parentDir(uri);
+    if (dir) {
+      provenance = mergeArtifactProvenance(
+        provenance,
+        jsonArtifactProvenance(await deps.readSmallText(`${dir}/config.json`), "config.json"),
+      );
+    }
+    if (!template) {
+      template = analyzeChatTemplate(
+        chatTemplateFromTokenizerConfig(raw),
+        "tokenizer-config",
+        `\`chat_template\` in ${uri}`,
+      );
+    }
   }
+  if (template) return { ...base, evidence: [template], provenance, probeError: null };
   return {
     ...base,
     evidence: [],
+    provenance,
     probeError:
       candidates.length > 0
         ? `No readable \`chat_template\` in ${candidates.join(" or ")}. A QAIRT bundle embeds no ` +

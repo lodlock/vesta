@@ -696,7 +696,12 @@ export function generate(
           conversationId: options.conversationId,
           maxTokens: options.maxTokens,
           temperature: options.temperature,
-          ...(options.enableThinking === false ? { enableThinking: false } : {}),
+          // Both booleans travel; only `undefined` is dropped, so "the
+          // user asked for thinking ON" is a thing the lane can be told
+          // rather than a silence that happens to mean the same today.
+          ...(typeof options.enableThinking === "boolean"
+            ? { enableThinking: options.enableThinking }
+            : {}),
         },
         onToken,
       );
@@ -758,8 +763,14 @@ export function generate(
         penalty_repeat: opts.penaltyRepeat,
         penalty_last_n: opts.penaltyLastN,
         stop: opts.stopSequences.length > 0 ? opts.stopSequences : undefined,
-        // Pass through only when explicitly set, so the model's default stands otherwise.
-        ...(options.enableThinking === false ? { enable_thinking: false } : {}),
+        // Pass through only when explicitly set, so the model's default stands
+        // otherwise. llama.rn's own default for an unset value is `true`, which
+        // is why "unset" and "on" behave alike today and are still kept apart:
+        // a template whose default is off would make them differ, and the value
+        // Vesta sends should be the value the user chose.
+        ...(typeof options.enableThinking === "boolean"
+          ? { enable_thinking: options.enableThinking }
+          : {}),
       },
       onToken
         ? (data: TokenData) => {

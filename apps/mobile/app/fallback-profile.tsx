@@ -4,10 +4,16 @@ import { gatherModelExecutionSnapshot, type ModelExecutionSnapshot } from "../li
 import { prepareNpuBackend } from "../lib/models/npu-ready";
 import { getFallbackProfile, setFallbackProfile } from "../lib/models/fallback-profile-settings";
 import { FALLBACK_LANES, FALLBACK_LANE_LABELS, buildFallbackChoices, defaultFallbackProfile,
-  fallbackSelectionLabel, fallbackProvenance, resolveFallbackSelection, sameFallbackSelection,
+  fallbackSelectionLabel, fallbackProvenance, fallbackThinkingSummary, fallbackLane,
+  resolveFallbackSelection, sameFallbackSelection,
   FALLBACK_CAPABILITY_LABELS,
-  type FallbackProfile, type FallbackLane, type FallbackSelection } from "../lib/models/fallback-profile";
-import { describeThinkingCapability } from "../lib/models/thinking-capability";
+  type FallbackProfile, type FallbackLane, type FallbackOption,
+  type FallbackSelection } from "../lib/models/fallback-profile";
+import {
+  describeThinkingCapability,
+  THINKING_PREFERENCE_LABELS,
+  thinkingSwitchControl,
+} from "../lib/models/thinking-capability";
 import { ThinkingBadge } from "../components/ThinkingBadge";
 import { colors, spacing, radii, typography } from "../lib/theme";
 
@@ -107,6 +113,27 @@ export default function FallbackProfileScreen() {
   };
   const unavailable = (lane: FallbackLane, s: FallbackSelection | null) =>
     !!s && !resolveFallbackSelection(lane, s, choices);
+  // The stored ON/OFF choice for a candidate row, or nothing.
+  //
+  // Only printed where the switch can actually reach that model: a stored
+  // preference on a lane or artifact that cannot carry it is not in effect,
+  // and printing it beside the model's name would say it was. The capability
+  // itself is the badge above it, so this line adds the preference and never
+  // repeats the state.
+  // The primary's own thinking line. Resolved through its OWN lane so the
+  // report, the preference and the name are one model's: reading it off
+  // another lane's option is how the recommended/selected mix-up happened in
+  // the cards above.
+  const primaryLane = choices.primary
+    ? fallbackLane({ backend: choices.primary.model.backend, computeUnit: choices.primary.computeUnit })
+    : null;
+  const primaryThinking = primaryLane
+    ? fallbackThinkingSummary(primaryLane, choices.primary, choices)
+    : null;
+  const preferenceLine = (option: FallbackOption): string | null =>
+    option.thinkingPreference && thinkingSwitchControl(option.thinking, option.selection.model.backend).exposed
+      ? THINKING_PREFERENCE_LABELS[option.thinkingPreference]
+      : null;
 
   return <ScrollView style={styles.container} contentContainerStyle={styles.content}>
     <Text style={styles.title}>Fallback profile</Text>
@@ -162,6 +189,8 @@ export default function FallbackProfileScreen() {
         <Text style={styles.body} selectable>{label}{missing ? " — Unavailable" : ""}</Text>
         {selectedOption && <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[selectedOption.capability]}</Text>}
         {selectedOption && <ThinkingBadge report={selectedOption.thinking} style={styles.badge} />}
+        {selectedOption && preferenceLine(selectedOption) &&
+          <Text style={styles.details}>{preferenceLine(selectedOption)}</Text>}
         {selectedOption && <Text style={styles.details}>{describeThinkingCapability(selectedOption.thinking)}</Text>}
         {current && <Text style={styles.details} selectable>{fallbackProvenance(current)}</Text>}
         {selectedOption && <Text style={styles.details}>Practicality: {selectedOption.candidate.practicality}</Text>}
@@ -171,6 +200,8 @@ export default function FallbackProfileScreen() {
           <Text style={styles.body} selectable>{recommendedOption.selection.model.displayName}</Text>
           <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[recommendedOption.capability]}</Text>
           <ThinkingBadge report={recommendedOption.thinking} style={styles.badge} />
+          {preferenceLine(recommendedOption) &&
+            <Text style={styles.details}>{preferenceLine(recommendedOption)}</Text>}
           <Text style={styles.details}>{describeThinkingCapability(recommendedOption.thinking)}</Text>
           <Text style={styles.details} selectable>{fallbackProvenance(recommendedOption.selection)}</Text>
           <Text style={styles.details}>Practicality: {recommendedOption.candidate.practicality}</Text>
@@ -193,6 +224,7 @@ export default function FallbackProfileScreen() {
             <Text style={styles.body}>{option.selection.model.displayName}{option.recommended ? " — Recommended" : ""}</Text>
             <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[option.capability]}</Text>
             <ThinkingBadge report={option.thinking} style={styles.badge} />
+            {preferenceLine(option) && <Text style={styles.details}>{preferenceLine(option)}</Text>}
             <Text style={styles.details}>{describeThinkingCapability(option.thinking)}</Text>
             <Text style={styles.details}>{option.capabilityReason}</Text>
             <Text style={styles.details} selectable>{fallbackProvenance(option.selection)}</Text>
@@ -214,13 +246,26 @@ export default function FallbackProfileScreen() {
       <Text style={styles.body} selectable>{choices.primary ? fallbackSelectionLabel(choices.primary)
         : choices.requestedName ? `${choices.requestedName} — primary lane unavailable or unconfirmed`
         : snapshot?.input ? "No primary model selected" : "Primary unavailable: model evidence not available"}</Text>
+      {/* The Preview is what a reader checks the SAVED profile against, and it
+          used to print a name and a lane only — so the one
+          decision-relevant property the rows above spell out was the one thing
+          the summary dropped. Each entry now carries the resolved state and,
+          where it is in effect, the stored ON/OFF choice. Both come from the
+          same formatter the rows use, so a lane's card and this summary cannot
+          describe one model two ways. */}
+      {choices.primary && primaryThinking &&
+        <Text style={styles.details} selectable>{primaryThinking}</Text>}
       <Text style={styles.details}>Primary lane is planner inferred from evidence, not a confirmation of the currently loaded compute setting. Vesta recommended and Custom describe profile choices, not active models.</Text>
       <Text style={styles.heading}>If unavailable:</Text>
       {FALLBACK_LANES.map((lane) => {
         const s = slots[lane];
         if (s && choices.primary && sameFallbackSelection(s, choices.primary)) return null;
-        return <Text key={lane} style={styles.body} selectable>{s ? `${fallbackSelectionLabel(s)}${unavailable(lane, s) ? " — Unavailable; not eligible" : ""}`
-          : `${FALLBACK_LANE_LABELS[lane]}: ${draft.mode === "custom" ? "None" : "No recommendation"}`}</Text>;
+        const thinking = fallbackThinkingSummary(lane, s, choices);
+        return <View key={lane}>
+          <Text style={styles.body} selectable>{s ? `${fallbackSelectionLabel(s)}${unavailable(lane, s) ? " — Unavailable; not eligible" : ""}`
+            : `${FALLBACK_LANE_LABELS[lane]}: ${draft.mode === "custom" ? "None" : "No recommendation"}`}</Text>
+          {thinking && <Text style={styles.details} selectable>{thinking}</Text>}
+        </View>;
       })}
       <Text style={styles.details}>Advisory lane order: QAIRT, HTP NPU, GPU, CPU. Load success is not guaranteed.</Text>
       {snapshot?.runtime.runtimeFault && <Text style={styles.error}>Runtime fault: {snapshot.runtime.runtimeFault}</Text>}

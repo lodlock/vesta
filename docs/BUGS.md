@@ -79,6 +79,61 @@ When a turn reasons, calls a tool, and then resumes generation with the tool res
 
 **Desired:** preserve the ordered reasoning → tool call → tool result → reasoning → answer sequence for the turn, both in what is rendered and in what is persisted, rather than treating the post-tool generation as the whole turn.
 
+
+### 38. A repacked chat template made a non-thinking model read as "Thinking"
+**Status:** Fixed (2026-10-08). Regression tests in
+`lib/models/__tests__/thinking-capability.test.ts` ("the misclassification this
+fixes") and `lib/models/__tests__/upstream-variants.test.ts`
+
+Found by reading the new thinking UI on device. The installed
+`unsloth/Qwen3-4B-Instruct-2507-GGUF` carried a **Thinking** badge, and the
+detail line said the artifact's own chat template had decided it — overriding
+Vesta's curated claim that the repo is non-thinking. Qwen publishes
+`Qwen3-4B-Instruct-2507` as the non-thinking half of the 2507 split
+(`Qwen3-4B-Thinking-2507` is the separate sibling, and the Instruct variant
+generates no `<think></think>` block and takes no `enable_thinking`), so the
+badge was wrong about the model.
+
+The template was not wrong about itself. Read out of that file's own GGUF
+metadata header, it is the ORIGINAL Qwen3 hybrid template with the
+`enable_thinking` branch deleted: `{%- if '</think>' in content %}`,
+`content.split('</think>')`, `.split('<think>')` and a `reasoning_content`
+re-render, all inside the history loop for a PRIOR assistant turn — and a
+generation prompt that is exactly `{{- '<|im_start|>assistant\n' }}`. Qwen's own
+`Qwen/Qwen3-4B-Instruct-2507` template contains none of those strings.
+
+So the cause was a rule, not a parse: markers whose only occurrences were a
+template *stripping* reasoning out of history counted as `CONFIRMED_THINKING`,
+on the reasoning that "a template only strips what its model emits". That holds
+for a template somebody wrote; it does not hold for inherited plumbing.
+
+Two changes, and the second is why the three installed representations of this
+model now agree:
+
+1. **Where a marker appears decides what it means.** The structural read asks
+   whether the **generation prompt** opens a channel. A switch is still
+   OPTIONAL; an opened channel is always-on; Qwen3's empty closed
+   `<think>\n\n</think>` suppression branch is not an opened channel; and
+   markers that only parse or re-render a prior turn come back `weak: true,
+   representational: true` — recorded, shown, deciding nothing. Deliberately
+   not a NEGATIVE either, because a format whose MODEL opens its own channel
+   (gpt-oss harmony) looks identical from here.
+2. **Exact published identity, from provenance the publisher wrote.**
+   `lib/models/upstream-variants.ts` replaces the per-repo curated table, which
+   could answer for neither a QAIRT bundle (no `hfRepo`) nor a repacker (repo
+   name ≠ model name). It resolves a GGUF's `general.basename` /
+   `general.base_model.0.repo_url`, the GenieX manager's
+   `ai-hub-models/Qwen3-4B-Instruct-2507`, or an AI Hub export's own name, and
+   refuses on ambiguity. `Qwen3-4B-Instruct-2507` and `Qwen3-4B-Thinking-2507`
+   stay two rows with opposite answers, and nothing matches "2507" on its own.
+
+The GGUF and both QAIRT packages of this model now read `No thinking mode` with
+the publisher's page named in the detail line; the QAIRT package whose bundle
+exposes no template keeps its probe error and is offered no switch, so the
+identity is honoured without claiming a template was read. Qwen3 1.7B stays
+`Thinking optional` on its own `enable_thinking`. See
+`docs/thinking-capability.md` §3 and §3a.
+
 ## Memory extraction quality
 
 ### 8. Memory extractor saves non-user facts and conversational debris

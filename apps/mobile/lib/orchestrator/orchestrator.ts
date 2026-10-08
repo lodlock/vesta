@@ -20,6 +20,7 @@ import type {
 } from "./types";
 import { dispatchToolCall } from "./tool-dispatcher";
 import { generationMetadataFromRun } from "../llm/generation-metadata";
+import { turnThinkingMode } from "../llm/thinking-mode";
 import type { GenerationMetadata } from "../llm/generation-metadata";
 import type { RunRecord } from "../llm/run-record";
 import type { Grounding } from "../scheduling/grounding";
@@ -583,6 +584,12 @@ export async function processMessage(
     // immediately instead of waiting for the extraction to finish (ORCH-1).
     cancelExtraction();
 
+    // Read once for the whole turn, before the first generation: a turn that
+    // generates twice (a read/query tool, a malformed-JSON retry) must render
+    // both passes the same way, and re-reading between them could pick up a
+    // change made mid-turn and re-prefill in the middle of an answer.
+    const thinkingMode = await turnThinkingMode({ suppressed: !!options.assistMode });
+
     // Lower temperature than the engine default: this turn must emit clean
     // tool-call JSON, and near-deterministic sampling improves validity and
     // tool-selection consistency without hurting chat quality much (LLM-5).
@@ -595,10 +602,17 @@ export async function processMessage(
         conversationId: options.conversationId ?? null,
         maxTokens: options.assistMode ? ASSIST_MAX_TOKENS : 4096,
         temperature: 0.3,
-        // The runtime's own switch (llama.rn `enable_thinking`), which stops a
-        // reasoning model from producing the block at all rather than hiding it
-        // afterwards. Left undefined for chat so the model's default stands.
-        ...(options.assistMode ? { enableThinking: false } : {}),
+        // The runtime's own switch (llama.rn `enable_thinking`, GenieX's
+        // `applyChatTemplate(..., enableThinking, ...)`), which stops a
+        // reasoning model producing the block at all rather than hiding it
+        // afterwards.
+        //
+        // Three values, not two. `false` for assist mode, which is spoken
+        // aloud and has no room to think out loud and whose suppression wins
+        // over any preference; otherwise the loaded model's own stored
+        // preference; otherwise UNDEFINED, which leaves the model's template
+        // default standing exactly as it did before the preference existed.
+        ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
       },
       onToken,
     );
@@ -688,6 +702,12 @@ export async function processMessage(
             conversationId: options.conversationId ?? null,
             maxTokens: 1024,
             temperature: 0.4,
+            // The SAME value the first pass used. A turn that generates twice
+            // must render both passes the same way: a second pass under a
+            // different reasoning setting is a different prompt prefix, which
+            // re-prefills mid-answer — and on the assist surface it was how a
+            // suppressed first pass could still be followed by a thinking one.
+            ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
           },
           onToken,
         );
@@ -796,6 +816,7 @@ export async function processMessage(
           conversationId: options.conversationId ?? null,
           maxTokens: 512,
           temperature: 0.2,
+          ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
         });
         noteRun(retry);
         if (retry.stoppedByUser) {

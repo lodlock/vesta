@@ -9,7 +9,6 @@ import {
   BADGED_CAPABILITIES,
   analyzeChatTemplate,
   chatTemplateSignals,
-  curatedThinking,
   describeThinkingCapability,
   observedThinkingBlock,
   parseThinkingObservation,
@@ -21,18 +20,24 @@ import {
   thinkingFromFileName,
   thinkingFromGgufMetadata,
   thinkingScopeKey,
+  thinkingStateSummary,
+  thinkingSwitchControl,
+  enableThinkingForTurn,
+  ggufArtifactProvenance,
+  generationPromptRegion,
   THINKING_RECORD_VERSION,
+  type ArtifactProvenance,
   type ThinkingEvidenceItem,
   type ThinkingObservation,
   type ThinkingStructuralRecord,
 } from "../thinking-capability";
+import { upstreamVariantEvidence } from "../upstream-variants";
 import {
   chatTemplateFromTokenizerConfig,
   deriveThinkingRecord,
   thinkingRecordFromGgufInfo,
   tokenizerConfigCandidates,
 } from "../thinking-probe";
-import { CURATED_THINKING } from "../catalog";
 import type { InstalledModel } from "../types";
 
 // ── Fixtures: the shapes real templates actually have ───────────────────────
@@ -53,7 +58,46 @@ const OPTIONAL_TEMPLATE = `
 {%- endif %}
 `;
 
-/** Qwen3-4B-Instruct-2507 style: no reasoning construct anywhere. */
+/**
+ * `unsloth/Qwen3-4B-Instruct-2507-GGUF`'s ACTUAL embedded template, abridged
+ * to its reasoning-relevant lines and otherwise verbatim — read out of the
+ * Q4_K_M file's own GGUF metadata header.
+ *
+ * This is the artifact that was being reported as "Thinking". Every marker is
+ * in the history loop: a `</think>` test, two splits, and a re-render of a
+ * PRIOR assistant turn's `reasoning_content`. The generation prompt opens
+ * nothing. Qwen's own 2507-Instruct template contains none of these strings.
+ */
+const REPACKED_HISTORY_ONLY = `
+{%- for message in messages %}
+    {%- if message.role == "assistant" %}
+        {%- set reasoning_content = '' %}
+        {%- if message.reasoning_content is string %}
+            {%- set reasoning_content = message.reasoning_content %}
+        {%- else %}
+            {%- if '</think>' in content %}
+                {%- set reasoning_content = ((content.split('</think>')|first).rstrip('\\n').split('<think>')|last).lstrip('\\n') %}
+                {%- set content = (content.split('</think>')|last).lstrip('\\n') %}
+            {%- endif %}
+        {%- endif %}
+        {{- '<|im_start|>' + message.role + '\\n<think>\\n' + reasoning_content.strip('\\n') + '\\n</think>\\n\\n' + content.lstrip('\\n') }}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}
+    {{- '<|im_start|>assistant\\n' }}
+{%- endif %}
+`;
+
+/**
+ * `Qwen/Qwen3-4B-Thinking-2507`'s tail, verbatim: the same history loop as
+ * above AND a generation prompt that opens the channel.
+ */
+const THINKING_2507 = REPACKED_HISTORY_ONLY.replace(
+  "{{- '<|im_start|>assistant\\n' }}",
+  "{{- '<|im_start|>assistant\\n<think>\\n' }}",
+);
+
+/** Qwen3-4B-Instruct-2507 style, as QWEN publishes it: no construct anywhere. */
 const PLAIN_TEMPLATE = `
 {%- for message in messages %}
   {{- '<|im_start|>' + message.role + '\\n' + message.content + '<|im_end|>\\n' }}
@@ -70,16 +114,24 @@ function model(over: Partial<InstalledModel> = {}): InstalledModel {
     role: "primary", state: "ready", resumeToken: null, sha256: "a".repeat(64),
     trust: "verified_upstream", backend: "llama_cpp", artifact: "gguf", targetSoc: null,
     runtimeVersion: null, runtimeModelName: null, tokenizerPath: null, bundleFiles: [],
-    chipsetOverride: false, thinking: null, isActive: false, createdAt: 1, ...over,
+    chipsetOverride: false, thinking: null, thinkingPreference: null, isActive: false, createdAt: 1, ...over,
   };
 }
 
-function record(m: InstalledModel, evidence: ThinkingEvidenceItem[]): ThinkingStructuralRecord {
+function record(
+  m: InstalledModel,
+  evidence: ThinkingEvidenceItem[],
+  provenance: ArtifactProvenance | null = null,
+): ThinkingStructuralRecord {
   return {
     v: THINKING_RECORD_VERSION, scopeKey: thinkingScopeKey(m)!, derivedAt: 10,
-    evidence, probeError: null,
+    evidence, provenance, probeError: null,
   };
 }
+
+/** The identity half, resolved the way both production call sites resolve it. */
+const identity = (m: InstalledModel, r: ThinkingStructuralRecord | null = null) =>
+  upstreamVariantEvidence(m, r?.provenance);
 
 function observation(m: InstalledModel, over: Partial<ThinkingObservation> = {}): ThinkingObservation {
   return {
@@ -188,7 +240,7 @@ describe("file name", () => {
   it("never outranks the artifact's own template", () => {
     const m = model({ hfRepo: null, hfFile: "Something-Thinking.gguf" });
     const report = thinkingCapabilityFor(
-      m, record(m, [ggufItem(PLAIN_TEMPLATE)]), null, {},
+      m, record(m, [ggufItem(PLAIN_TEMPLATE)]), null, null,
     );
     expect(report.capability).toBe("CONFIRMED_NON_THINKING");
     expect(report.decidedBy!.source).toBe("gguf-chat-template");
@@ -241,7 +293,7 @@ describe("precedence", () => {
     // happened. The disagreement is surfaced, not dropped.
     const m = model();
     const report = thinkingCapabilityFor(
-      m, record(m, [ggufItem(PLAIN_TEMPLATE)]), observation(m), {},
+      m, record(m, [ggufItem(PLAIN_TEMPLATE)]), observation(m), null,
     );
     expect(report.capability).toBe("CONFIRMED_THINKING");
     expect(report.decidedBy!.source).toBe("observed-generation");
@@ -251,7 +303,7 @@ describe("precedence", () => {
   it("does not let an observation downgrade OPTIONAL to always-on", () => {
     const m = model();
     const report = thinkingCapabilityFor(
-      m, record(m, [ggufItem(OPTIONAL_TEMPLATE)]), observation(m), {},
+      m, record(m, [ggufItem(OPTIONAL_TEMPLATE)]), observation(m), null,
     );
     expect(report.capability).toBe("OPTIONAL_THINKING");
     expect(report.decidedBy!.source).toBe("gguf-chat-template");
@@ -260,25 +312,29 @@ describe("precedence", () => {
     expect(report.evidence.map((e) => e.source)).toContain("observed-generation");
   });
 
-  it("lets the artifact's own template outrank a curated claim about the repo", () => {
+  it("lets a template that OPENS a channel outrank the publisher's statement", () => {
+    // A publisher statement is about the variant; a template that opens a
+    // reasoning channel in its generation prompt is about what this file will
+    // actually render. The second wins, and the disagreement is surfaced.
     const m = model({ hfRepo: "unsloth/Qwen3-4B-Instruct-2507-GGUF" });
     const report = thinkingCapabilityFor(
-      m, record(m, [ggufItem(ALWAYS_THINKING)]), null, CURATED_THINKING,
+      m, record(m, [ggufItem(ALWAYS_THINKING)]), null, identity(m),
     );
     expect(report.capability).toBe("CONFIRMED_THINKING");
-    expect(report.conflict).toContain("curated");
+    expect(report.decidedBy!.source).toBe("gguf-chat-template");
+    expect(report.conflict).toContain("CONFIRMED_NON_THINKING");
   });
 
-  it("falls back to curated metadata when nothing structural could be read", () => {
+  it("falls back to the publisher's statement when nothing structural could be read", () => {
     const m = model({ hfRepo: "unsloth/Qwen3-4B-Instruct-2507-GGUF" });
-    const report = thinkingCapabilityFor(m, null, null, CURATED_THINKING);
+    const report = thinkingCapabilityFor(m, null, null, identity(m));
     expect(report.capability).toBe("CONFIRMED_NON_THINKING");
-    expect(report.decidedBy!.source).toBe("curated-metadata");
+    expect(report.decidedBy!.source).toBe("upstream-variant");
   });
 
   it("is UNKNOWN when nothing readable said either way", () => {
     const m = model({ hfRepo: null, hfFile: "model.gguf" });
-    const report = thinkingCapabilityFor(m, null, null, {});
+    const report = thinkingCapabilityFor(m, null, null, null);
     expect(report.capability).toBe("UNKNOWN");
     expect(report.evidence).toEqual([]);
     expect(describeThinkingCapability(report)).toContain("no chat template or recorded observation");
@@ -289,29 +345,260 @@ describe("precedence", () => {
     const report = thinkingCapabilityFor(
       m,
       { v: THINKING_RECORD_VERSION, scopeKey: thinkingScopeKey(m)!, derivedAt: 1,
-        evidence: [], probeError: "Not a valid GGUF file." },
-      null, {},
+        evidence: [], provenance: null, probeError: "Not a valid GGUF file." },
+      null, null,
     );
     expect(report.capability).toBe("UNKNOWN");
     expect(describeThinkingCapability(report)).toContain("Not a valid GGUF file.");
   });
 });
 
-describe("curated metadata", () => {
-  it("is per repo and never a family rule", () => {
-    // Both are "Qwen3" and the answers are opposite. A name match would get one
-    // of them wrong whichever way it leaned.
-    expect(curatedThinking("unsloth/Qwen3-1.7B-GGUF", CURATED_THINKING)!.capability)
-      .toBe("OPTIONAL_THINKING");
-    expect(curatedThinking("unsloth/Qwen3-4B-Instruct-2507-GGUF", CURATED_THINKING)!.capability)
-      .toBe("CONFIRMED_NON_THINKING");
-    // A Qwen3 repo Vesta does not ship gets nothing, and reads its own template.
-    expect(curatedThinking("Qwen/Qwen3-1.7B-GGUF", CURATED_THINKING)).toBeNull();
-    expect(curatedThinking(null, CURATED_THINKING)).toBeNull();
+describe("the misclassification this fixes", () => {
+  // The whole bug, as one test. The artifact is the exact one that was on the
+  // device: the unsloth repack of a model Qwen documents as non-thinking.
+  const m = () => model({
+    displayName: "Qwen3 4B Instruct (2507)",
+    hfRepo: "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+    hfFile: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    filePath: "file:///models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    sizeBytes: 2_500_000_000,
+  });
+  // The real `general.*` keys out of that file's own header.
+  const provenance: ArtifactProvenance = { claims: [
+    { key: "general.basename", value: "Qwen3-4B-Instruct-2507" },
+    { key: "general.name", value: "Qwen3-4B-Instruct-2507" },
+    { key: "general.base_model.0.name", value: "Qwen3 4B Instruct 2507" },
+    { key: "general.base_model.0.repo_url",
+      value: "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507" },
+  ] };
+
+  it("reads the repacked template's markers as representational, deciding nothing", () => {
+    const item = ggufItem(REPACKED_HISTORY_ONLY);
+    expect(item.weak).toBe(true);
+    expect(item.representational).toBe(true);
+    expect(item.detail).toContain("parses or re-renders");
+    // On its own: nothing established. NOT a wrong positive, and not a
+    // negative either — a format that can carry a channel says neither.
+    expect(resolveThinkingCapability([item], null).capability).toBe("UNKNOWN");
   });
 
-  it("says nothing about the embedding model, which has no chat format", () => {
-    expect(curatedThinking("nomic-ai/nomic-embed-text-v1.5-GGUF", CURATED_THINKING)).toBeNull();
+  it("resolves CONFIRMED_NON_THINKING from exact upstream identity", () => {
+    const row = m();
+    const report = thinkingCapabilityFor(
+      row, record(row, [ggufItem(REPACKED_HISTORY_ONLY)], provenance), null,
+      identity(row, record(row, [], provenance)),
+    );
+    expect(report.capability).toBe("CONFIRMED_NON_THINKING");
+    expect(report.decidedBy!.source).toBe("upstream-variant");
+    expect(report.decidedBy!.detail).toContain("Qwen/Qwen3-4B-Instruct-2507");
+    // No badge, which is the user-visible half of the fix.
+    expect(thinkingBadgeLabel(report.capability)).toBeNull();
+    // The template evidence is kept and shown, never discarded.
+    expect(report.evidence.map((e) => e.source)).toContain("gguf-chat-template");
+  });
+
+  it("keeps Qwen3-4B-Thinking-2507 thinking, from the same history loop", () => {
+    // Identical history handling; the difference is one `<think>` in the
+    // generation prompt. The two variants must never collapse into one rule.
+    const item = ggufItem(THINKING_2507);
+    expect(item.capability).toBe("CONFIRMED_THINKING");
+    expect(item.weak).toBe(false);
+    expect(item.detail).toContain("opens a reasoning channel");
+    const row = model({ hfRepo: "unsloth/Qwen3-4B-Thinking-2507-GGUF" });
+    expect(upstreamVariantEvidence(row, null)!.capability).toBe("CONFIRMED_THINKING");
+    expect(thinkingCapabilityFor(row, record(row, [item]), null, identity(row)).capability)
+      .toBe("CONFIRMED_THINKING");
+  });
+
+  it("keeps Qwen3 1.7B's enable_thinking as OPTIONAL_THINKING", () => {
+    const row = model();
+    const item = ggufItem(OPTIONAL_TEMPLATE);
+    expect(item.capability).toBe("OPTIONAL_THINKING");
+    expect(item.switchNames).toEqual(["enable_thinking"]);
+    const report = thinkingCapabilityFor(row, record(row, [item]), null, identity(row));
+    expect(report.capability).toBe("OPTIONAL_THINKING");
+    // Publisher and artifact agree here, so there is nothing to report.
+    expect(upstreamVariantEvidence(row, null)!.capability).toBe("OPTIONAL_THINKING");
+    expect(report.conflict).toBeNull();
+  });
+
+  it("reads a QAIRT bundle with no template at all from its runtime key", () => {
+    // The hub pull: no hfRepo, no readable chat template, a probe error — and
+    // the manager's own key for the model. Previously "Thinking mode unknown".
+    const row = model({
+      displayName: "Qwen3 4B Instruct (2507)", hfRepo: null, hfFile: null,
+      backend: "qualcomm_npu", artifact: "qairt_context", targetSoc: "SM8850",
+      runtimeModelName: "ai-hub-models/Qwen3-4B-Instruct-2507",
+      filePath: "file:///geniex/Qwen3-4B-Instruct-2507/model.bin",
+      tokenizerPath: "file:///geniex/Qwen3-4B-Instruct-2507/tokenizer.json",
+      sizeBytes: 3_000_000_000, sha256: null, trust: "user_supplied_baseline",
+    });
+    const stored: ThinkingStructuralRecord = {
+      v: THINKING_RECORD_VERSION, scopeKey: thinkingScopeKey(row)!, derivedAt: 1,
+      evidence: [], provenance: null, probeError: "No readable `chat_template` in …",
+    };
+    const report = thinkingCapabilityFor(row, stored, null, identity(row, stored));
+    expect(report.capability).toBe("CONFIRMED_NON_THINKING");
+    expect(report.decidedBy!.detail).toContain("runtime model manager");
+    // And it does NOT pretend a template was read: the probe error survives,
+    // and no control is offered.
+    expect(report.probeError).toContain("No readable");
+    expect(thinkingSwitchControl(report, "qualcomm_npu").exposed).toBe(false);
+  });
+
+  it("identifies a locally imported AI Hub bundle from its export name", () => {
+    const row = model({
+      displayName: "qwen3_4b_instruct_2507-genie-w4a16-snapdragon_8_elite_gen5",
+      hfRepo: null, hfFile: null, runtimeModelName: null,
+      backend: "qualcomm_npu", artifact: "qairt_context",
+      filePath: "file:///imported/qwen3_4b_instruct_2507-genie-w4a16/model.bin",
+      sizeBytes: 3_000_000_000,
+    });
+    const report = thinkingCapabilityFor(row, null, null, identity(row));
+    expect(report.capability).toBe("CONFIRMED_NON_THINKING");
+    expect(report.decidedBy!.detail).toContain("published name");
+  });
+
+  it("identifies a local GGUF import from the file's own general.* keys", () => {
+    // No repo, no catalog entry: the metadata the converter wrote is the only
+    // provenance there is, and it is enough.
+    const row = model({ hfRepo: null, hfFile: null, displayName: "my-import",
+      filePath: "file:///models/model.gguf" });
+    const stored = record(row, [ggufItem(REPACKED_HISTORY_ONLY)], provenance);
+    const report = thinkingCapabilityFor(row, stored, null, identity(row, stored));
+    expect(report.capability).toBe("CONFIRMED_NON_THINKING");
+    expect(report.decidedBy!.detail).toContain("general.basename");
+  });
+
+  it("reads those keys off a GGUF metadata map, and only the identity ones", () => {
+    const captured = ggufArtifactProvenance({
+      "general.basename": "Qwen3-4B-Instruct-2507",
+      "general.quantized_by": "Unsloth",
+      "general.size_label": "4B",
+      "general.base_model.0.repo_url": "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507",
+      "tokenizer.chat_template": REPACKED_HISTORY_ONLY,
+    })!;
+    expect(captured.claims.map((c) => c.key))
+      .toEqual(["general.basename", "general.base_model.0.repo_url"]);
+    expect(ggufArtifactProvenance({})).toBeNull();
+  });
+
+  it("finds the generation prompt even in a template that has no gate", () => {
+    expect(generationPromptRegion(PLAIN_TEMPLATE)).toContain("im_start|>assistant");
+    // No `add_generation_prompt` anywhere: the whole template is the region,
+    // which is the conservative reading rather than a silent negative.
+    expect(generationPromptRegion("{{ '<think>' }}")).toBe("{{ '<think>' }}");
+  });
+});
+
+// ── The per-model thinking control ──────────────────────────────────────────
+
+describe("the thinking switch control", () => {
+  const optional = (over: Partial<InstalledModel> = {}) => {
+    const row = model(over);
+    return thinkingCapabilityFor(row, record(row, [ggufItem(OPTIONAL_TEMPLATE)]), null, identity(row));
+  };
+
+  it("is offered for an OPTIONAL model on a lane that forwards the switch", () => {
+    const control = thinkingSwitchControl(optional(), "llama_cpp");
+    expect(control.exposed).toBe(true);
+    expect(control.switchName).toBe("enable_thinking");
+    expect(control.lane.attested).toBe(true);
+    expect(control.note).toContain("enable_thinking");
+  });
+
+  it("is not offered for a thinking-only model — there is no fake disable", () => {
+    const row = model();
+    const report = thinkingCapabilityFor(row, record(row, [ggufItem(ALWAYS_THINKING)]), null, null);
+    const control = thinkingSwitchControl(report, "llama_cpp");
+    expect(report.capability).toBe("CONFIRMED_THINKING");
+    expect(control.exposed).toBe(false);
+    expect(control.blocked).toBe("not-optional");
+  });
+
+  it("is not offered for a non-thinking model or an unknown one", () => {
+    const row = model();
+    for (const report of [
+      thinkingCapabilityFor(row, record(row, [ggufItem(PLAIN_TEMPLATE)]), null, null),
+      thinkingCapabilityFor(row, null, null, null),
+    ]) {
+      expect(thinkingSwitchControl(report, "llama_cpp").exposed).toBe(false);
+      expect(thinkingSwitchControl(report, "llama_cpp").blocked).toBe("not-optional");
+    }
+  });
+
+  it("is not offered when OPTIONAL came from the publisher and no template was read", () => {
+    // A QAIRT bundle identified as Qwen3-8B by its runtime key: the STATE is
+    // honoured, and Vesta still has no template of its own to send a switch
+    // through. It must not pretend otherwise.
+    const row = model({
+      hfRepo: null, hfFile: null, backend: "qualcomm_npu", artifact: "qairt_context",
+      runtimeModelName: "ai-hub-models/Qwen3-8B", filePath: "file:///b/model.bin",
+    });
+    const report = thinkingCapabilityFor(row, null, null, identity(row));
+    expect(report.capability).toBe("OPTIONAL_THINKING");
+    const control = thinkingSwitchControl(report, "qualcomm_npu");
+    expect(control.exposed).toBe(false);
+    expect(control.blocked).toBe("no-switch-in-artifact");
+    expect(control.note).toContain("no chat template carrying the switch was read");
+  });
+
+  it("is not offered on a lane that cannot apply it", () => {
+    const control = thinkingSwitchControl(optional(), "some_future_backend");
+    expect(control.exposed).toBe(false);
+    expect(control.blocked).toBe("backend-cannot-apply");
+    expect(control.lane.appliesSwitch).toBe(false);
+  });
+
+  it("says a GenieX lane applies it but is not attested", () => {
+    for (const backend of ["geniex_llama_cpp", "qualcomm_npu"]) {
+      const row = model({ backend: backend as InstalledModel["backend"] });
+      const control = thinkingSwitchControl(optional({ backend: row.backend }), backend);
+      expect(control.exposed).toBe(true);
+      expect(control.lane.attested).toBe(false);
+      expect(control.note).toContain("cannot confirm");
+    }
+  });
+});
+
+describe("what a turn is told", () => {
+  it("sends nothing at all when no preference was set", () => {
+    expect(enableThinkingForTurn({ preference: null, suppressed: false })).toBeUndefined();
+  });
+
+  it("sends the preference when there is one", () => {
+    expect(enableThinkingForTurn({ preference: "on", suppressed: false })).toBe(true);
+    expect(enableThinkingForTurn({ preference: "off", suppressed: false })).toBe(false);
+  });
+
+  it("lets Vesta's own suppression win over the preference", () => {
+    // The assist surface is spoken aloud; a background extraction is not a
+    // conversation. Neither may start reasoning because a chat preference says
+    // so.
+    for (const preference of ["on", "off", null] as const) {
+      expect(enableThinkingForTurn({ preference, suppressed: true })).toBe(false);
+    }
+  });
+});
+
+describe("the one-line state summary", () => {
+  const row = model();
+  const optionalReport = () =>
+    thinkingCapabilityFor(row, record(row, [ggufItem(OPTIONAL_TEMPLATE)]), null, null);
+
+  it("names the state, and the preference only when it is in effect", () => {
+    expect(thinkingStateSummary(optionalReport(), null, "llama_cpp")).toBe("Thinking optional");
+    expect(thinkingStateSummary(optionalReport(), "off", "llama_cpp"))
+      .toBe("Thinking optional · Thinking off");
+    expect(thinkingStateSummary(optionalReport(), "on", "llama_cpp"))
+      .toBe("Thinking optional · Thinking on");
+  });
+
+  it("drops a stored preference nothing can apply", () => {
+    // Same stored value, a lane that cannot carry it: the state is still true,
+    // the preference is not in effect, and the line must not claim it is.
+    expect(thinkingStateSummary(optionalReport(), "off", "some_future_backend"))
+      .toBe("Thinking optional");
   });
 });
 
@@ -344,7 +631,7 @@ describe("artifact scope", () => {
     const seen = observation(before);
     // Same registry row id, new bytes: a re-download or a replaced local file.
     const after = model({ sizeBytes: 2_000_000_000, sha256: "b".repeat(64) });
-    const report = thinkingCapabilityFor(after, record(before, [ggufItem(ALWAYS_THINKING)]), seen, {});
+    const report = thinkingCapabilityFor(after, record(before, [ggufItem(ALWAYS_THINKING)]), seen, null);
     expect(report.capability).toBe("UNKNOWN");
     expect(report.evidence).toEqual([]);
   });
@@ -352,14 +639,14 @@ describe("artifact scope", () => {
   it("does not let one installation's observation reach another", () => {
     const a = model();
     const b = model({ id: "m2", filePath: "file:///models/other.gguf" });
-    const report = thinkingCapabilityFor(b, record(b, [ggufItem(PLAIN_TEMPLATE)]), observation(a), {});
+    const report = thinkingCapabilityFor(b, record(b, [ggufItem(PLAIN_TEMPLATE)]), observation(a), null);
     expect(report.capability).toBe("CONFIRMED_NON_THINKING");
     expect(report.evidence.map((e) => e.source)).not.toContain("observed-generation");
   });
 
   it("does inherit across a byte-identical re-download, which is the same template", () => {
     const m = model();
-    const report = thinkingCapabilityFor(m, record(m, [ggufItem(OPTIONAL_TEMPLATE)]), observation(m), {});
+    const report = thinkingCapabilityFor(m, record(m, [ggufItem(OPTIONAL_TEMPLATE)]), observation(m), null);
     expect(report.capability).toBe("OPTIONAL_THINKING");
   });
 });
@@ -416,7 +703,7 @@ describe("install paths", () => {
     for (let i = 0; i < rows.length; i++) {
       expect(direct[i].evidence).toEqual(probed[i]!.evidence);
       expect(direct[i].scopeKey).toBe(probed[i]!.scopeKey);
-      expect(thinkingCapabilityFor(rows[i], direct[i], null, {}).capability)
+      expect(thinkingCapabilityFor(rows[i], direct[i], null, null).capability)
         .toBe("OPTIONAL_THINKING");
     }
   });
@@ -445,7 +732,7 @@ describe("install paths", () => {
       readSmallText: async () => JSON.stringify({ chat_template: ALWAYS_THINKING }),
     }))!;
     expect(probed.evidence[0].source).toBe("tokenizer-config");
-    expect(thinkingCapabilityFor(bundle, probed, null, {}).capability).toBe("CONFIRMED_THINKING");
+    expect(thinkingCapabilityFor(bundle, probed, null, null).capability).toBe("CONFIRMED_THINKING");
   });
 
   it("says a bundle with no readable tokenizer config is unknown, and why", async () => {
@@ -457,7 +744,7 @@ describe("install paths", () => {
       ggufInfo: async () => ({ ok: false }),
       readSmallText: async () => null,
     }))!;
-    expect(thinkingCapabilityFor(bundle, probed, null, {}).capability).toBe("UNKNOWN");
+    expect(thinkingCapabilityFor(bundle, probed, null, null).capability).toBe("UNKNOWN");
     expect(probed.probeError).toContain("tokenizer_config.json");
   });
 
@@ -487,10 +774,10 @@ describe("badges", () => {
   it("still describes all four states in the detail line", () => {
     const m = model();
     const states = [
-      thinkingCapabilityFor(m, record(m, [ggufItem(ALWAYS_THINKING)]), null, {}),
-      thinkingCapabilityFor(m, record(m, [ggufItem(OPTIONAL_TEMPLATE)]), null, {}),
-      thinkingCapabilityFor(m, record(m, [ggufItem(PLAIN_TEMPLATE)]), null, {}),
-      thinkingCapabilityFor(model({ hfRepo: null, hfFile: "x.gguf" }), null, null, {}),
+      thinkingCapabilityFor(m, record(m, [ggufItem(ALWAYS_THINKING)]), null, null),
+      thinkingCapabilityFor(m, record(m, [ggufItem(OPTIONAL_TEMPLATE)]), null, null),
+      thinkingCapabilityFor(m, record(m, [ggufItem(PLAIN_TEMPLATE)]), null, null),
+      thinkingCapabilityFor(model({ hfRepo: null, hfFile: "x.gguf" }), null, null, null),
     ];
     for (const report of states) {
       expect(describeThinkingCapability(report).length).toBeGreaterThan(20);

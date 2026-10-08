@@ -246,7 +246,7 @@ function sampleModel(overrides: Partial<InstalledModel> = {}): InstalledModel {
     tokenizerPath: null,
     bundleFiles: [],
     chipsetOverride: false,
-    thinking: null,
+    thinking: null, thinkingPreference: null,
     isActive: true,
     createdAt: 1000,
     ...overrides,

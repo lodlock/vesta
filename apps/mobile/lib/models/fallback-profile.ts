@@ -2,8 +2,14 @@
 import { planModelExecution, type PlanCandidate, type PlannerInput } from "./execution-planner";
 import type { InstalledModel } from "./types";
 import { matchingComputeEvidence } from "./compute-evidence";
-import { CURATED_THINKING } from "./catalog";
-import { thinkingCapabilityFor, thinkingScopeKey, type ThinkingCapabilityReport } from "./thinking-capability";
+import { upstreamVariantEvidence } from "./upstream-variants";
+import {
+  thinkingCapabilityFor,
+  thinkingScopeKey,
+  thinkingStateSummary,
+  type ThinkingCapabilityReport,
+  type ThinkingPreference,
+} from "./thinking-capability";
 
 export const FALLBACK_LANES = ["qairt", "htp", "gpu", "cpu"] as const;
 export type FallbackLane = typeof FALLBACK_LANES[number];
@@ -81,6 +87,16 @@ export interface FallbackOption {
    * and then on unchanged planner order, and nothing here reads it.
    */
   thinking: ThinkingCapabilityReport;
+  /**
+   * The user's stored ON/OFF choice for this model's reasoning channel, or
+   * null for the model's own default.
+   *
+   * Derived from the installed row for the same reason `thinking` is: a key on
+   * `FallbackSelection` would change what `sameFallbackSelection` compares, so
+   * flipping a thinking toggle would make every saved profile resolve as
+   * Unavailable. A preference describes a model, not which lane was chosen.
+   */
+  thinkingPreference: ThinkingPreference;
 }
 /**
  * Five answers, because "we have not looked" is not one of the other four.
@@ -160,7 +176,9 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
       // Scoped by ARTIFACT: an observation recorded against bytes that have
       // since been replaced does not reach the row that replaced them.
       thinking: thinkingCapabilityFor(model, model.thinking,
-        observations.get(thinkingScopeKey(model) ?? "") ?? null, CURATED_THINKING),
+        observations.get(thinkingScopeKey(model) ?? "") ?? null,
+        upstreamVariantEvidence(model, model.thinking?.provenance)),
+      thinkingPreference: model.thinkingPreference,
       capability, capabilityReason: reason ?? (confirmed ? evidence.map((e) => e.reason).join("; ")
         : candidate.backend === "llama_cpp" ? "Bundled llama.cpp CPU backend accepts installed GGUF; load success is not guaranteed."
         : candidate.backend === "qualcomm_npu" ? "Existing strict QAIRT artifact/runtime admission passes; execution is not confirmed."
@@ -220,6 +238,31 @@ export function fallbackSelectionLabel(selection: FallbackSelection): string {
   const lane = fallbackLane({ backend: selection.model.backend, computeUnit: selection.computeUnit });
   return `${selection.model.displayName} / ${lane ? FALLBACK_LANE_LABELS[lane] : "Unconfirmed lane"}`;
 }
+/**
+ * The thinking line for a saved selection in the read-only Preview.
+ *
+ * The Preview prints `FallbackSelection`s, which deliberately carry no
+ * capability — so the report is looked up from the resolved OPTION for that
+ * lane, exactly as the candidate rows above do, and the summary comes from the
+ * one shared formatter. A selection that no longer resolves has no report to
+ * read, and says that instead of guessing: a profile whose saved choice has
+ * become ineligible must not also start claiming a reasoning property for it.
+ */
+export function fallbackThinkingSummary(
+  lane: FallbackLane,
+  selection: FallbackSelection | null,
+  choices: FallbackChoices,
+): string | null {
+  if (!selection) return null;
+  const option = resolveFallbackSelection(lane, selection, choices);
+  if (!option) return null;
+  return thinkingStateSummary(
+    option.thinking,
+    option.thinkingPreference,
+    option.selection.model.backend,
+  );
+}
+
 export function fallbackProvenance(selection: FallbackSelection): string {
   const m = selection.model;
   return [`Installed ID: ${m.id}`, `${m.backend} · ${m.artifact} · ${m.quant ?? "quant unknown"}`,

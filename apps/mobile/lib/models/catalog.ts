@@ -9,7 +9,6 @@
 // for the free-space preflight). Keep this list small and high-signal — it is
 // just a typed constant and is trivial to extend.
 
-import type { ThinkingCapability } from "./thinking-capability";
 import type { CatalogModel } from "./types";
 
 const APACHE = "https://www.apache.org/licenses/LICENSE-2.0";
@@ -93,44 +92,13 @@ export function getCatalogModel(id: string): CatalogModel | undefined {
   return CATALOG.find((m) => m.id === id);
 }
 
-/**
- * What Vesta itself knows about the reasoning channel of the repos it ships.
- *
- * Keyed by `hfRepo`, LOWERCASED, because that is what an installed row records
- * and what `curatedThinking()` looks up. A repo is one model; `preferredFile`
- * only says which quantization, so the key is deliberately not the file.
- *
- * This is authoritative where it exists and absent everywhere else. It is NOT
- * a family rule: `unsloth/Qwen3-1.7B-GGUF` and
- * `unsloth/Qwen3-4B-Instruct-2507-GGUF` are both "Qwen3" and have opposite
- * answers, which is exactly why this is a per-repo table and not a name match.
- * A Qwen3 repo Vesta does not ship gets no entry and is read from its own
- * embedded chat template instead — better evidence, since it describes the
- * file on disk.
- *
- * It never decides against the artifact's own template: see the precedence in
- * `resolveThinkingCapability`.
- */
-export const CURATED_THINKING: Readonly<
-  Record<string, { capability: Exclude<ThinkingCapability, "UNKNOWN">; detail: string }>
-> = {
-  "unsloth/qwen3-1.7b-gguf": {
-    capability: "OPTIONAL_THINKING",
-    detail:
-      "Qwen3 1.7B is a hybrid-reasoning release: its chat template carries an " +
-      "`enable_thinking` switch, which is the option Vesta's own `enableThinking` drives.",
-  },
-  "unsloth/qwen3-4b-instruct-2507-gguf": {
-    capability: "CONFIRMED_NON_THINKING",
-    detail:
-      "Qwen3 4B Instruct 2507 is the non-thinking half of the 2507 split — Qwen " +
-      "publishes Qwen3-4B-Thinking-2507 as a separate model. This repo has no " +
-      "reasoning mode to enable.",
-  },
-  "qwen/qwen3-8b-gguf": {
-    capability: "OPTIONAL_THINKING",
-    detail:
-      "Qwen3 8B is a hybrid-reasoning release with an `enable_thinking` switch in " +
-      "its chat template.",
-  },
-};
+// What Vesta knows about a model's reasoning channel is NOT here any more.
+//
+// It used to be `CURATED_THINKING`, keyed by `hfRepo`. That shape could not
+// answer the two questions that matter: a QAIRT bundle has no `hfRepo` at all,
+// and a repo name is not a model name once a repacker is involved. It now
+// lives in `upstream-variants.ts`, keyed by the exact published variant and
+// resolved from whatever provenance an installed row actually has — the repo,
+// the GGUF's own `general.*` metadata, the runtime manager's key, or the
+// artifact's published name. The repos this catalog ships are pinned there by
+// name (`REPO_VARIANT_PINS`).

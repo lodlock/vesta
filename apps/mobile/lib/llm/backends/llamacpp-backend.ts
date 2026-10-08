@@ -72,7 +72,9 @@ export class LlamaCppBackend implements ModelBackend {
       purpose: options.purpose,
       maxTokens: options.maxTokens,
       temperature: options.temperature,
-      ...(options.enableThinking === false ? { enableThinking: false } : {}),
+      ...(typeof options.enableThinking === "boolean"
+        ? { enableThinking: options.enableThinking }
+        : {}),
     });
     return {
       text: result.text,

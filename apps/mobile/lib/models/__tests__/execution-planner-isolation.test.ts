@@ -38,12 +38,15 @@ describe("planner stays advisory", () => {
       "app/fallback-profile.tsx", "lib/models/fallback-execution-contract.ts", "lib/models/fallback-profile-settings.ts",
     ]);
     const pure = fs.readFileSync(path.join(root, "lib/models/fallback-profile.ts"), "utf8");
-    const imports = [...pure.matchAll(/^import (?!type\b).*?from "([^"]+)";/gm)];
-    // `./catalog` and `./thinking-capability` are both pure constants and pure
-    // functions, asserted below, so composing a thinking conclusion here does
-    // not cost the profile layer its purity.
+    // Multi-line tolerant: a value import spanning several lines is still a
+    // dependency this layer decides with, and must be listed.
+    const imports = [...pure.matchAll(/^import (?!type\b)[\s\S]*?from "([^"]+)";/gm)];
+    // `./upstream-variants` and `./thinking-capability` are both pure tables
+    // and pure functions — asserted below and in thinking-capability.test.ts —
+    // so composing a thinking conclusion here does not cost the profile layer
+    // its purity.
     expect(imports.map((m) => m[1])).toEqual(["./execution-planner", "./compute-evidence",
-      "./catalog", "./thinking-capability"]);
+      "./upstream-variants", "./thinking-capability"]);
     expect(pure).not.toMatch(/\b(?:fetch|setTimeout|setInterval|require)\s*\(|Date\.now\(|Math\.random\(/);
     const settings = fs.readFileSync(path.join(root, "lib/models/fallback-profile-settings.ts"), "utf8");
     const screen = fs.readFileSync(path.join(root, "app/fallback-profile.tsx"), "utf8");

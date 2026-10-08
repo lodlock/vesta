@@ -414,6 +414,24 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       CREATE INDEX IF NOT EXISTS idx_thinking_evidence_model ON thinking_evidence(model_id, observed_at DESC);
     `,
   },
+  {
+    // The user's own choice for a model whose reasoning channel can be
+    // switched: 'on', 'off', or NULL for "whatever the model's own template
+    // does", which is what every row starts and stays at until someone picks.
+    //
+    // A preference, not a derived fact — which is why it is a column of its
+    // own beside `thinking_capability` rather than part of it, and why
+    // `finalizeModel` / `finalizeBundle` do NOT clear it. Those clear the
+    // derived record because a re-download's bytes may say something
+    // different; a user's choice about a model is not retracted by
+    // re-downloading it. A stale value is harmless on its own: a preference is
+    // only ever OFFERED where a switch was read from the artifact, and a
+    // template with no such variable ignores it.
+    version: 13,
+    sql: `
+      ALTER TABLE models ADD COLUMN thinking_preference TEXT;
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's

@@ -31,8 +31,10 @@ import { deriveThinkingRecord, thinkingRecordFromGgufInfo } from "../models/thin
 import {
   thinkingScopeKey,
   type ThinkingObservation,
+  type ThinkingPreference,
 } from "../models/thinking-capability";
 import { byScope, listThinkingObservations } from "../storage/thinking-evidence-store";
+import { writeThinkingPreference } from "../storage/thinking-preference-store";
 import {
   downloadModel,
   cancelDownload as cancelTask,
@@ -379,6 +381,17 @@ interface ModelState {
    * Never throws: an unreadable table leaves the map as it was.
    */
   loadThinkingEvidence: () => Promise<void>;
+  /**
+   * Sets (or clears) one model's ON/OFF choice for a switchable reasoning
+   * channel. Persisted first, then reflected in the list — so a failed write
+   * leaves the UI describing what is actually stored.
+   *
+   * It loads nothing, activates nothing and reloads nothing: the value is read
+   * per turn when a generation is about to run, so there is no session to
+   * invalidate. The next generation renders a different prompt and pays one
+   * re-prefill; no model is unloaded for it.
+   */
+  setThinkingPreference: (modelId: string, preference: ThinkingPreference) => Promise<void>;
   /**
    * The Qualcomm runtime's own state, and nothing else.
    *
@@ -1335,6 +1348,15 @@ export const useModelStore = create<ModelState>((set, get) => ({
   loadThinkingEvidence: async () => {
     const thinkingObservations = await readThinkingObservations();
     set({ thinkingObservations });
+  },
+
+  setThinkingPreference: async (modelId, preference) => {
+    await writeThinkingPreference(modelId, preference);
+    set((state) => ({
+      installed: state.installed.map((m) =>
+        m.id === modelId ? { ...m, thinkingPreference: preference } : m,
+      ),
+    }));
   },
 
   // -- NPU install --------------------------------------------------------

@@ -9,6 +9,7 @@ import { buildFallbackChoices, defaultFallbackProfile } from "../../lib/models/f
 import { getFallbackProfile, FALLBACK_PROFILE_KEY } from "../../lib/models/fallback-profile-settings";
 import { setConfig } from "../../lib/storage/database";
 import { prepareNpuBackend } from "../../lib/models/npu-ready";
+import { thinkingScopeKey } from "../../lib/models/thinking-capability";
 
 jest.mock("../../lib/diagnostics/execution-plan-snapshot", () => ({ gatherModelExecutionSnapshot: jest.fn() }));
 jest.mock("../../lib/models/npu-ready", () => ({ prepareNpuBackend: jest.fn(async () => undefined) }));
@@ -390,4 +391,58 @@ it("saves an experimental GPU choice only to the profile, leaving primary comput
   expect(mockConfig["geniex_compute_unit:hifi"]).toBe("npu");
   expect(setConfig).toHaveBeenCalledTimes(1);
   expect(setConfig).toHaveBeenCalledWith(FALLBACK_PROFILE_KEY, expect.any(String));
+});
+
+// ── The Preview carries the thinking decision ──────────────────────────────
+//
+// The candidate rows showed a model's reasoning state; the saved Preview — the
+// part a reader checks the profile against — printed a name and a lane only,
+// dropping the one decision-relevant property the rows spell out.
+
+/** Everything rendered from the "Preview (read only)" heading onwards. */
+function previewLines(tree: ReactTestRenderer): string[] {
+  const all = labels(tree);
+  const at = all.findIndex((line) => line.startsWith("Preview (read only)"));
+  expect(at).toBeGreaterThanOrEqual(0);
+  return all.slice(at);
+}
+
+/** The snapshot above, with the CPU row made switchable and switched off. */
+function switchableCpu(): ModelExecutionSnapshot {
+  const snap = snapshot();
+  const installed = [...snap.input!.installed];
+  const cpu = installed[2];
+  const template = {
+    v: 2, scopeKey: thinkingScopeKey(cpu)!, derivedAt: 1, provenance: null, probeError: null,
+    evidence: [{ source: "gguf-chat-template" as const, capability: "OPTIONAL_THINKING" as const,
+      detail: "carries the reasoning switch enable_thinking", weak: false,
+      switchNames: ["enable_thinking"] }],
+  };
+  installed[2] = { ...cpu, thinking: template, thinkingPreference: "off" };
+  return { ...snap, input: { ...snap.input!, installed } };
+}
+
+it("names each Preview entry's thinking state, and the stored choice where it is in effect", async () => {
+  jest.mocked(gatherModelExecutionSnapshot).mockResolvedValue(switchableCpu());
+  const tree = await mount();
+  const preview = previewLines(tree).join("\n");
+  // The CPU row: switchable by its own template, and switched off.
+  expect(preview).toContain("Qwen3-1.7B / CPU");
+  expect(preview).toContain("Thinking optional · Thinking off");
+  // The QAIRT primary: identified as Qwen3-4B-Instruct-2507 by the model
+  // manager's key, so the Preview says what it is rather than nothing.
+  expect(preview).toContain("No thinking mode");
+  // And the lane cards still say the same thing, from the same formatter.
+  expect(cardLines(tree, "cpu")).toEqual(expect.arrayContaining(["Thinking off"]));
+});
+
+it("says nothing about thinking for a lane with no saved or recommended model", async () => {
+  jest.mocked(gatherModelExecutionSnapshot).mockResolvedValue(switchableCpu());
+  const tree = await mount();
+  await press(tree, "Custom");
+  const preview = previewLines(tree).join("\n");
+  // Custom mode starts with empty slots: four "None" lines and no claim about
+  // a model's reasoning channel, because no model is chosen to have one.
+  expect(preview).toContain("None");
+  expect(preview).not.toContain("Thinking optional · Thinking off");
 });

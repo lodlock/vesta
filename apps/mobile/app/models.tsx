@@ -14,12 +14,16 @@ import * as DocumentPicker from "expo-document-picker";
 import { ModelName } from "../components/ModelName";
 import { GenieXComputeSelector } from "../components/GenieXComputeSelector";
 import { useModelStore, type NpuStatus } from "../lib/store/model-store";
-import { CATALOG, CURATED_THINKING } from "../lib/models/catalog";
+import { CATALOG } from "../lib/models/catalog";
+import { upstreamVariantEvidence } from "../lib/models/upstream-variants";
 import { ThinkingBadge } from "../components/ThinkingBadge";
+import { ThinkingSwitch } from "../components/ThinkingSwitch";
 import {
   describeThinkingCapability,
   thinkingCapabilityFor,
   thinkingScopeKey,
+  thinkingSwitchControl,
+  type ThinkingPreference,
 } from "../lib/models/thinking-capability";
 import { listGgufFiles, type HfFile } from "../lib/models/hf-client";
 import {
@@ -861,11 +865,28 @@ function Thinking({ model }: { model: InstalledModel }) {
   // Tolerant of an absent map on purpose: this is a diagnostics line, and the
   // whole Models screen must not fail to render because one evidence read did.
   const observations = useModelStore((s) => s.thinkingObservations) ?? {};
+  const setThinkingPreference = useModelStore((s) => s.setThinkingPreference);
+  const [prefError, setPrefError] = useState<string | null>(null);
   const report = useMemo(
     () => thinkingCapabilityFor(model, model.thinking,
-      observations[thinkingScopeKey(model) ?? ""] ?? null, CURATED_THINKING),
+      observations[thinkingScopeKey(model) ?? ""] ?? null,
+      // Which published model this artifact is, from provenance the publisher
+      // wrote. It is what gives a QAIRT bundle with no readable template an
+      // answer, and what stops a repacked hybrid template claiming a reasoning
+      // channel its variant does not have.
+      upstreamVariantEvidence(model, model.thinking?.provenance)),
     [model, observations],
   );
+  const control = useMemo(
+    () => thinkingSwitchControl(report, model.backend),
+    [report, model.backend],
+  );
+  const choose = (next: ThinkingPreference) => {
+    setPrefError(null);
+    void setThinkingPreference(model.id, next).catch((err: unknown) =>
+      setPrefError(`Could not save the reasoning setting: ${String(err)}`),
+    );
+  };
   // An embedding model has no chat format, so it has no thinking mode to have
   // or lack. "Thinking mode unknown" there is a sentence about a question that
   // does not apply.
@@ -880,6 +901,16 @@ function Thinking({ model }: { model: InstalledModel }) {
       <Text style={styles.rowHint} selectable>
         {describeThinkingCapability(report)}
       </Text>
+      {/* Renders only where the switch can actually reach the model: see
+          `thinkingSwitchControl`. A thinking-only model gets no fake disable,
+          and a model that is switchable upstream but whose artifact exposed no
+          template gets no control it cannot honour. */}
+      <ThinkingSwitch
+        control={control}
+        preference={model.thinkingPreference}
+        onChange={choose}
+      />
+      {prefError && <Text style={styles.rowError}>{prefError}</Text>}
     </>
   );
 }
@@ -1131,7 +1162,16 @@ function NpuSection({
               <Text style={styles.rowHint}>Vesta&rsquo;s preferred NPU model</Text>
 
               {row && !downloading && (
-                <Provenance model={row} />
+                <>
+                  <Provenance model={row} />
+                  {/* The same line the GGUF entry and an imported bundle get.
+                      Without it this card was the one representation of a
+                      model that said nothing about its reasoning channel,
+                      while the other two said "No thinking mode" — and three
+                      packagings of one upstream model must not disagree about
+                      a property of the model. */}
+                  <Thinking model={row} />
+                </>
               )}
               {row && !downloading && activation && !activation.ok && (
                 <Text style={styles.rowError}>{activation.message}</Text>

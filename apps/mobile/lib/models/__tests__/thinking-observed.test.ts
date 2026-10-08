@@ -25,7 +25,7 @@ function model(over: Partial<InstalledModel> = {}): InstalledModel {
     contextSize: 4096, role: "primary", state: "ready", resumeToken: null,
     sha256: "a".repeat(64), trust: "verified_upstream", backend: "llama_cpp",
     artifact: "gguf", targetSoc: null, runtimeVersion: null, runtimeModelName: null,
-    tokenizerPath: null, bundleFiles: [], chipsetOverride: false, thinking: null,
+    tokenizerPath: null, bundleFiles: [], chipsetOverride: false, thinking: null, thinkingPreference: null,
     isActive: true, createdAt: 1, ...over,
   };
 }

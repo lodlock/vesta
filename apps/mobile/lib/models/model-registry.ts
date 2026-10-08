@@ -9,6 +9,7 @@ import {
   parseThinkingRecord,
   serializeThinkingRecord,
   type ThinkingStructuralRecord,
+  parseThinkingPreference,
 } from "./thinking-capability";
 import type {
   BundleFile,
@@ -45,6 +46,7 @@ interface ModelRow {
   bundle_files: string | null;
   chipset_override: number | null;
   thinking_capability: string | null;
+  thinking_preference: string | null;
   is_active: number;
   created_at: number;
 }
@@ -81,6 +83,10 @@ function mapRow(r: ModelRow): InstalledModel {
     // Pre-v12 rows, and rows nothing has probed, read as null. A malformed or
     // foreign-version value also reads as null — never as an answer.
     thinking: parseThinkingRecord(r.thinking_capability),
+    // Pre-v13 rows, and every row nobody has chosen for, read as null — the
+    // model's own default. An unrecognised value reads as null too: a
+    // preference nothing can honour is not a preference.
+    thinkingPreference: parseThinkingPreference(r.thinking_preference),
     isActive: r.is_active === 1,
     createdAt: r.created_at,
   };
@@ -91,7 +97,7 @@ const SELECT =
           min_ram_mb, chat_template, context_size, role, state, resume_token,
           sha256, trust, backend, artifact, target_soc, runtime_version,
           runtime_model_name, tokenizer_path, bundle_files, chipset_override,
-          thinking_capability, is_active, created_at FROM models`;
+          thinking_capability, thinking_preference, is_active, created_at FROM models`;
 
 // Bundle manifests are stored as JSON. A corrupt value must not take the whole
 // model list down with it — an unreadable manifest reads as "no bundle", which
@@ -326,6 +332,11 @@ export async function setModelThinkingCapability(
     id,
   );
 }
+
+// The user's ON/OFF reasoning choice is READ here (mapRow) and written in
+// `lib/storage/thinking-preference-store.ts`, which the generation path can
+// import without pulling in this module's installer dependencies. One parser
+// serves both, so the UI and a turn cannot disagree about what is stored.
 
 // Records the outcome of an on-demand integrity re-check (Models → Verify).
 //

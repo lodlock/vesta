@@ -388,6 +388,45 @@ the candidate is `practicality: "unknown"`, which is reported as unknown and
 never converted into a guess. Only `"impractical"` withholds a recommendation,
 so unknown practicality does not suppress a confirmed lane.
 
+### Where each `minRamMb` figure comes from — audit, 2026-10-08
+
+Two cards for what is, upstream, the same model showed `~4 GB RAM` (the GGUF)
+and `~12 GB RAM` (the QAIRT bundle). Both numbers are correct for what they
+describe and **neither was changed**; what follows is the provenance, because
+the two are not the same quantity and the screen invites them to be compared.
+
+| | GGUF card | QAIRT card |
+|---|---|---|
+| Value | `4096` MB → `~4 GB RAM` | `12288` MB → `~12 GB RAM` |
+| Source | `CATALOG[].minRamMb` in `lib/models/catalog.ts` (`qwen3-4b-instruct-2507`) | `NPU_CATALOG[].minRamMb` in `lib/models/npu-catalog.ts` (`qwen3-4b-instruct-2507-npu-sm8850`) |
+| Kind | A **hand-authored constant.** `CatalogModel.minRamMb` is documented as "RAM the device should have to run this comfortably" | A **hand-authored constant**, documented in place: "A 4B w4a16 context bundle is far more demanding than its download size suggests: the weights are resident and the KV cache is preallocated at the context length baked into the bundle" |
+| Formula | None. Rendered as `~${Math.round(minRamMb / 1024)} GB RAM` (`app/models.tsx`) | The same expression, in the Qualcomm section of the same screen |
+| Measured? | **No.** Nothing on device produces or revises it | **No.** Nothing on device produces or revises it |
+| What it is about | A 2.5 GB Q4_K_M file decoded by llama.cpp on the CPU at a 4096-token context Vesta chooses | A ~3 GB int4 bundle whose weights are resident on the NPU and whose KV cache is preallocated at a context length **baked into the graph**, which Vesta cannot configure or read back |
+
+**They are backend-specific estimates, not comparable quantities.** The GGUF
+figure is a headroom recommendation for a runtime whose context size Vesta
+sets; the QAIRT figure is a conservative floor for an artifact that allocates
+its own, at a size Vesta does not control. The same model name on both cards is
+the only thing they share.
+
+**Where the numbers do have teeth**, so the asymmetry is not purely cosmetic:
+each is copied onto the installed row at install and is then read by
+`ramFit(model.minRamMb, totalRamMb)` for the fit badge and for planner
+`practicality`. `ramFit` wants `totalRamMb >= minRamMb * 1.5` for `"ok"`, so on
+a 12 GB device the QAIRT row is `"tight"` (12288 ≥ 12288, not ≥ 18432) while
+the GGUF row is `"ok"`. That is the conservative direction for an artifact that
+cannot fall back to the CPU, and is a deliberate consequence of the authored
+figure rather than of a calculation.
+
+**Neither is demonstrably wrong**, so both stand. What would replace them is a
+measurement rather than a better guess: the device-resource instrumentation
+already named in `docs/ROADMAP.md` (process and native memory, model footprint,
+before/after load snapshots) is the only thing that can turn either into a
+number with provenance. Until then the right correction is to the *label* — an
+authored estimate should not be presented in the same breath as a measured
+figure — and not to the value.
+
 **Capability and practicality are not the same claim** and must not be merged:
 capability is "this exact pairing executed successfully here", practicality is
 "this is a sensible thing to fall back to". A measured

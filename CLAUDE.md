@@ -788,20 +788,60 @@ because a build has an identity whether or not a model is loaded.
 `CONFIRMED_THINKING`, `OPTIONAL_THINKING`, `CONFIRMED_NON_THINKING`, `UNKNOWN` — from the
 artifact's own chat template (`tokenizer.chat_template` out of the GGUF metadata via
 `loadLlamaModelInfo`, which loads no weights; `chat_template` in a QAIRT bundle's
-`tokenizer_config.json`), from Vesta's per-repo curated table, and from a reasoning block a
-real generation produced. Load-bearing rules: a **switch outranks a marker**, so Qwen3's
-`enable_thinking` template is OPTIONAL rather than always-on; an **observation outranks a
-structural negative** but never downgrades a positive; a **file name decides nothing** and is
-carried as `weak: true`; `CONFIRMED_NON_THINKING` is a statement about the chat format, not
-a promise about the weights. Evidence is scoped by ARTIFACT
-(`thinkingScopeKey` — backend, artifact, path, size, digest, runtime name, tokenizer path),
-not by `installationIdentity`, so a rename or a Verify keeps a conclusion and a replacement
-does not inherit one. The pre-run record lives on the `models` row and is re-derivable; a
-runtime observation lives in `thinking_evidence` where a re-derivation cannot overwrite it,
-and **only positive observations are ever written** — an absent thinking block proves nothing.
-Badges exist for the two positive states only. **It changes no generation behaviour and no
-fallback ranking**: `planModelExecution` is handed `thinkingObservations` and reads it
-nowhere. See `docs/thinking-capability.md`.
+`tokenizer_config.json`), from the exact published model the artifact says it is, and from a
+reasoning block a real generation produced. Load-bearing rules: a **switch outranks a
+marker**, so Qwen3's `enable_thinking` template is OPTIONAL rather than always-on; **where a
+marker appears decides what it means** (below); an **observation outranks a structural
+negative** but never downgrades a positive; a **file name decides nothing** and is carried as
+`weak: true`; `CONFIRMED_NON_THINKING` is a statement about the chat format, not a promise
+about the weights. Evidence is scoped by ARTIFACT (`thinkingScopeKey` — backend, artifact,
+path, size, digest, runtime name, tokenizer path), not by `installationIdentity`, so a rename
+or a Verify keeps a conclusion and a replacement does not inherit one. The pre-run record
+lives on the `models` row and is re-derivable; a runtime observation lives in
+`thinking_evidence` where a re-derivation cannot overwrite it, and **only positive
+observations are ever written** — an absent thinking block proves nothing. Badges exist for
+the two positive states only. **Detection changes no generation behaviour and no fallback
+ranking**: `planModelExecution` is handed `thinkingObservations` and reads it nowhere.
+See `docs/thinking-capability.md`.
+
+**A template that MENTIONS a reasoning channel is not a model that produces one.**
+`unsloth/Qwen3-4B-Instruct-2507-GGUF` embeds the original Qwen3 hybrid template with the
+`enable_thinking` branch deleted, so it carries `<think>`, `</think>` and `reasoning_content`
+in its history loop while its generation prompt is a bare `'<|im_start|>assistant\n'` —
+and Qwen's own 2507-Instruct template contains none of those strings. So the structural read
+asks whether the **generation prompt** opens a channel (`generationPromptRegion`): a switch is
+OPTIONAL, an opened channel is always-on, Qwen3's empty closed `<think>\n\n</think>`
+suppression branch is not an opened channel, and markers that only PARSE or RE-RENDER a prior
+turn come back `weak: true, representational: true` — recorded, shown, deciding nothing. They
+are deliberately not a NEGATIVE either, because a format whose model opens its own channel
+(gpt-oss harmony) looks the same from here.
+
+**Which published model an artifact IS is a separate, pure question**
+(`lib/models/upstream-variants.ts`). `UPSTREAM_VARIANTS` is keyed by the exact published name,
+every row read from the publisher's own template and model card with a `source` URL, and
+`resolveUpstreamVariant` tries five routes strongest-first — a repo pin, the artifact's own
+identity metadata (`general.basename`, `general.base_model.0.repo_url`, a bundle's
+`_name_or_path`), the repo name, the GenieX manager's key, then the published name matched
+WHOLE. It is **exact variants, never families**: `qwen3-4b-instruct-2507` and
+`qwen3-4b-thinking-2507` are two rows with opposite answers, nothing matches "qwen3", "4b" or
+"2507", two claims naming different models resolve to NOTHING, a shorter match inside a longer
+one is subsumed, and a match followed by a variant qualifier or a four-digit release code is
+refused. This is what gives a QAIRT bundle with no readable template an answer — without
+pretending a template was read: the probe error stays, and no switch is offered. Identity is
+resolved on every read, never stored; the record keeps the raw provenance claims.
+
+**The one thing that reaches a generation is the user's own choice, and only where it can be
+honoured.** `models.thinking_preference` (migration 13) is `on` | `off` | NULL per installed
+row; NULL is the default and sends NOTHING, so the model's template default stands and a user
+who never touches it gets the prompt they got before. `thinkingSwitchControl` offers the
+control only when ALL THREE hold: the state is OPTIONAL_THINKING, a switch was read from THIS
+artifact's own template (a model that is optional because its PUBLISHER says so has nothing to
+carry the value), and the lane forwards the flag. All three lanes do forward it —
+llama.rn's `enable_thinking`, GenieX's `applyChatTemplate(..., enableThinking, ...)` — but the
+GenieX lanes are `attested: false` and say so: they render the template themselves and report
+nothing back. `lib/llm/thinking-mode.ts` reads the preference once per turn for the LOADED
+session's model id (never the registry's `is_active` row) and Vesta's own suppression
+(assist, extraction) wins over it. No reload; one re-prefill on the next message.
 
 - PLANNED: model capability metadata (vision / context length / backend compatibility) shown
   in Manage Models instead of inferred from model names, and one normalized reasoning
@@ -847,7 +887,8 @@ goes through a numbered migration, never an edit to the baseline `CREATE TABLE`)
 
 Current tables: `messages` (with `tool_call`, `tool_result`, `model_used`, `latency_ms`,
 `generation_meta`), `conversations`, `memories`, `pending_extractions`, `knowledge_files`,
-`config`, `models` (with `thinking_capability`), `documents`, `chunks` (embedding BLOBs),
+`config`, `models` (with `thinking_capability` and `thinking_preference`), `documents`,
+`chunks` (embedding BLOBs),
 `mcp_clients`, `router_models`, `compute_evidence`, `thinking_evidence`.
 
 `compute_evidence` and `thinking_evidence` are both durable RUNTIME observations, kept out of
@@ -908,7 +949,8 @@ vesta/
 │       │   │                        #   generation-metadata, session-cache, perf-config
 │       │   ├── models/              # registry, catalog, downloads, integrity, NPU hub,
 │       │   │                        #   bundles, chipset identity, compute unit,
-│       │   │                        #   thinking capability (pure) + probe + observation
+│       │   │                        #   thinking capability (pure) + probe + observation,
+│       │   │                        #   upstream variants (exact published identity)
 │       │   ├── router-model/       # the deployable-artifact contract: manifest, compat,
 │       │   │                        #   versioning, slots. Pure, no I/O
 │       │   ├── router-lifecycle/   # install, verify, activate, roll back, over ports

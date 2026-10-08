@@ -374,8 +374,13 @@ export class QualcommNpuBackend implements ModelBackend {
         result = await npuGenerate(messages, {
           maxTokens: options.maxTokens,
           temperature: options.temperature,
-          // Assist mode turns the reasoning pass off at the runtime, exactly as
-          // llama.rn does — GenieX takes the same flag on its chat template.
+          // Forwarded verbatim, including `undefined`: the bridge reads it
+          // with `optBoolean("enableThinking", true)`, so an absent value is
+          // the SDK's own default rather than a Vesta decision. Assist mode
+          // and a user's "Thinking off" both arrive here as `false`, and
+          // GenieX applies it in `applyChatTemplate(..., enableThinking, ...)`.
+          // What this lane cannot do is report back what it did with it — see
+          // THINKING_SWITCH_LANES.
           enableThinking: options.enableThinking,
           streamTokens: !!onToken,
         });

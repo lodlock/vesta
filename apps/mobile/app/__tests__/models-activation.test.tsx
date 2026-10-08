@@ -156,7 +156,7 @@ function model(id: string, displayName: string): InstalledModel {
     tokenizerPath: null,
     bundleFiles: [],
     chipsetOverride: false,
-    thinking: null,
+    thinking: null, thinkingPreference: null,
     isActive: false,
     createdAt: 0,
   } as InstalledModel;
