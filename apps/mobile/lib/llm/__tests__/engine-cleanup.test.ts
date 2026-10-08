@@ -1,0 +1,209 @@
+// `llm-engine.releaseAll()` as the place the swallowed error actually lived.
+//
+// The two GenieX branches were `await backend.unload().catch(() => {})`, so the
+// native teardown result was discarded here even before the backends cleared
+// their own `loadedRef` over it. Between the two, an allocation that never went
+// away reached `model-store.releaseNativeSession()` as a clean slot. These
+// tests drive the real engine with the native bridge mocked and assert the
+// result the store now reads, plus that an ordinary load/unload/reload is
+// unchanged.
+
+const mockInitLlama = jest.fn(async () => mockLlamaContext);
+const mockConfig: Record<string, string> = {};
+jest.mock("../../storage/database", () => ({
+  getConfig: jest.fn(async (key: string) => mockConfig[key] ?? null),
+  setConfig: jest.fn(async (key: string, value: string) => { mockConfig[key] = value; }),
+}));
+const mockRelease = jest.fn(async () => {});
+const mockLlamaContext = {
+  completion: jest.fn(async () => ({
+    text: "Providence.", content: "Providence.", tokens_predicted: 3, tokens_evaluated: 42,
+    timings: { prompt_ms: 100, predicted_ms: 400, predicted_per_second: 7.5, cache_n: 0 },
+    stopped_limit: 0,
+  })),
+  release: () => mockRelease(),
+  stopCompletion: jest.fn(async () => {}),
+};
+jest.mock("llama.rn", () => ({
+  initLlama: (...args: unknown[]) => mockInitLlama(...(args as [])),
+  loadLlamaModelInfo: jest.fn(),
+}));
+
+const mockNativeUnload = jest.fn();
+const mockNpuLoad = jest.fn(async () => ({
+  version: "0.4.0", computeUnit: "npu", runtimeId: "qairt", soc: "SM8850",
+  manifestRuntimeId: "qairt", bundleContextTokens: 4096,
+}));
+const mockNpuLoadLlamaCpp = jest.fn(async (config?: { computeUnit?: string }) => ({
+  version: "0.4.0", computeUnit: config?.computeUnit ?? "hybrid", runtimeId: "llama_cpp",
+  soc: "SM8850", manifestRuntimeId: "llama_cpp", contextSize: 4096,
+  deviceSelection: { sawHtpDevice: true, scopedToThisLoad: true },
+}));
+jest.mock("../../native/npu", () => ({
+  isNpuBuild: jest.fn(() => true),
+  isNpuRuntimeAvailable: jest.fn(() => true),
+  npuUnavailableReason: jest.fn(() => null),
+  npuRuntimeInfo: jest.fn(() => ({ version: "0.4.0", computeUnit: "npu", soc: "SM8850" })),
+  npuLoad: (...args: unknown[]) => mockNpuLoad(...(args as [])),
+  npuLoadLlamaCpp: (...args: unknown[]) => mockNpuLoadLlamaCpp(...(args as [{ computeUnit?: string }])),
+  npuGenerate: jest.fn(),
+  npuUnload: () => mockNativeUnload(),
+  npuResetSession: jest.fn(async () => {}),
+  npuCancel: jest.fn(),
+  onNpuToken: jest.fn(() => () => {}),
+  DEFAULT_GENIEX_COMPUTE_UNIT: "hybrid",
+}));
+jest.mock("../../storage/compute-evidence-store", () => ({ saveComputeEvidence: jest.fn() }));
+jest.mock("../../native/system-actions", () => ({
+  getDeviceInfo: jest.fn(async () => ({ manufacturer: "OnePlus", model: "15" })),
+}));
+
+import {
+  loadModel, unloadModel, isLoaded, loadedSession, lastCleanupReceipts, loadedBackendId,
+} from "../llm-engine";
+import { backendModelRef, setDeviceSoc } from "../backends/registry";
+import { releasedTeardown, failedTeardown } from "./teardown-fixtures";
+import { cleanupAuthorization } from "../cleanup-receipt";
+
+const bundle = () =>
+  backendModelRef({
+    filePath: "/files/geniex/models/qwen3/model", artifact: "qairt_context",
+    backend: "qualcomm_npu", displayName: "Qwen3 4B (NPU)", targetSoc: "SM8850",
+    runtimeModelName: "ai-hub-models/Qwen3-4B", contextSize: 4096,
+  } as never);
+const cpuGguf = () =>
+  backendModelRef({
+    filePath: "/files/models/qwen3-1.7b.gguf", artifact: "gguf", backend: "llama_cpp",
+    displayName: "Qwen3 1.7B", contextSize: 4096,
+  } as never);
+
+beforeEach(async () => {
+  jest.clearAllMocks();
+  setDeviceSoc("SM8850");
+  mockNativeUnload.mockResolvedValue(releasedTeardown());
+  mockRelease.mockResolvedValue(undefined);
+  // Leave the engine empty between tests without asserting on the teardown.
+  await unloadModel();
+});
+
+describe("ordinary load / unload / reload does not regress", () => {
+  it("releases a llama.rn session and reports it released", async () => {
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    expect(isLoaded()).toBe(true);
+    expect(loadedBackendId()).toBe("llama_cpp");
+    const session = loadedSession()!;
+    expect(session.backend).toBe("llama_cpp");
+    expect(session.computeUnit).toBe("cpu");
+
+    const result = await unloadModel();
+    expect(mockRelease).toHaveBeenCalledTimes(1);
+    expect(result.released).toBe(true);
+    expect(result.live).toBeNull();
+    expect(isLoaded()).toBe(false);
+    expect(result.receipts).toHaveLength(1);
+    expect(result.receipts[0].backend).toBe("llama_cpp");
+    expect(result.receipts[0].outcome).toBe("released");
+    // llama.rn has no ownership query, so its attestation is its own release
+    // call resolving — labelled for what it is rather than borrowed from the
+    // stronger lane.
+    expect(result.receipts[0].native!.proof).toBe("runtime-release");
+    // That receipt authorizes the next attempt for that exact session.
+    expect(cleanupAuthorization(result.receipts[0], session, null).authorized).toBe(true);
+  });
+
+  it("reloads after a clean release, with a new serial", async () => {
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    const first = loadedSession()!;
+    await unloadModel();
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    const second = loadedSession()!;
+    expect(isLoaded()).toBe(true);
+    expect(second.serial).toBeGreaterThan(first.serial);
+    expect(mockInitLlama).toHaveBeenCalledTimes(2);
+  });
+
+  it("releases a QAIRT session through the backend and reports it released", async () => {
+    await loadModel("/files/geniex/models/qwen3/model", { backendModel: bundle() });
+    expect(loadedBackendId()).toBe("qualcomm_npu");
+    const result = await unloadModel();
+    expect(result.released).toBe(true);
+    expect(result.receipts.map((r) => r.backend)).toEqual(["qualcomm_npu"]);
+    expect(isLoaded()).toBe(false);
+    expect(loadedSession()).toBeNull();
+  });
+
+  it("returns no receipts and a clean result when nothing was loaded", async () => {
+    const result = await unloadModel();
+    // Vacuously released: `releaseAll` on an empty engine achieved everything
+    // it was asked to, and there is no session to make a claim about. The
+    // refusal for an empty slot lives in `cleanupAuthorization`, which needs a
+    // session to match against — see the receipt-level `nothing-loaded`.
+    expect(result.receipts).toEqual([]);
+    expect(result.released).toBe(true);
+    expect(result.live).toBeNull();
+    expect(cleanupAuthorization(null, null, null).authorized).toBe(false);
+  });
+});
+
+describe("a native teardown failure is no longer swallowed", () => {
+  it("surfaces the failed receipt and keeps the session live", async () => {
+    await loadModel("/files/geniex/models/qwen3/model", { backendModel: bundle() });
+    const session = loadedSession()!;
+    mockNativeUnload.mockResolvedValue(failedTeardown("QairtLlm::destroy returned 14"));
+
+    const result = await unloadModel();
+    expect(result.released).toBe(false);
+    expect(result.receipts[0].outcome).toBe("failed");
+    expect(result.receipts[0].reasons.join(" ")).toContain("destroy returned 14");
+    // The reads the store makes. Both were false before: the backend cleared
+    // `loadedRef` in a `finally` and the engine discarded the error, so
+    // `isLoaded()` said no over resident weights and no fault was raised.
+    expect(isLoaded()).toBe(true);
+    expect(result.live).not.toBeNull();
+    expect(result.live!.serial).toBe(session.serial);
+    expect(cleanupAuthorization(result.receipts[0], session, result.live).authorized).toBe(false);
+  });
+
+  it("surfaces a failed llama.rn release instead of resolving quietly", async () => {
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    mockRelease.mockRejectedValue(new Error("native context release failed"));
+
+    const result = await unloadModel();
+    expect(result.released).toBe(false);
+    expect(result.receipts[0].outcome).toBe("failed");
+    expect(result.receipts[0].native!.errorCode).toBe("LLAMA_RN_RELEASE_FAILED");
+    expect(result.receipts[0].native!.proof).toBe("none");
+    expect(isLoaded()).toBe(true);
+  });
+
+  it("retries the teardown, and a later success produces the authoritative receipt", async () => {
+    await loadModel("/files/geniex/models/qwen3/model", { backendModel: bundle() });
+    const session = loadedSession()!;
+    mockNativeUnload.mockResolvedValue(failedTeardown());
+    expect((await unloadModel()).released).toBe(false);
+
+    // A retried unload reaches the same wrapper, which is the only thing that
+    // can still free it — which is why the backend keeps its state on failure
+    // rather than dropping the reference.
+    mockNativeUnload.mockResolvedValue(releasedTeardown());
+    const retry = await unloadModel();
+    expect(retry.released).toBe(true);
+    expect(retry.receipts[0].session!.serial).toBe(session.serial);
+    expect(isLoaded()).toBe(false);
+    expect(cleanupAuthorization(retry.receipts[0], session, null).authorized).toBe(true);
+  });
+
+  it("keeps the ledger readable, newest first, without releasing anything", async () => {
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    await unloadModel();
+    await loadModel("/files/geniex/models/qwen3/model", { backendModel: bundle() });
+    await unloadModel();
+
+    const ledger = lastCleanupReceipts();
+    expect(ledger[0].backend).toBe("qualcomm_npu");
+    expect(ledger[1].backend).toBe("llama_cpp");
+    // A read is a read: nothing was loaded or released by asking.
+    expect(isLoaded()).toBe(false);
+    expect(lastCleanupReceipts()).toBe(ledger);
+  });
+});

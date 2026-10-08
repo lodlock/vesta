@@ -46,7 +46,8 @@ jest.mock("../../../native/npu", () => ({
   npuLoad: jest.fn(),
   npuLoadLlamaCpp: jest.fn(),
   npuGenerate: jest.fn(),
-  npuUnload: jest.fn(async () => {}),
+  npuUnload: jest.fn(async () =>
+    (require("../../__tests__/teardown-fixtures") as typeof import("../../__tests__/teardown-fixtures")).releasedTeardown()),
   npuCancel: jest.fn(),
   onNpuToken: jest.fn(() => () => {}),
   DEFAULT_GENIEX_COMPUTE_UNIT: "hybrid",
@@ -185,8 +186,15 @@ describe("a refused NPU model does not silently run somewhere else", () => {
     await expect(
       npu.generate([], { purpose: "foreground" }),
     ).rejects.toThrow(/No NPU model loaded/i);
-    // Unload stays a no-op so callers can tear everything down uniformly.
-    await expect(npu.unload()).resolves.toBeUndefined();
+    // Unload stays safe to call with nothing loaded so callers can tear
+    // everything down uniformly - but it no longer resolves `undefined`, and
+    // the receipt it hands back is NOT a release. `nothing-loaded` is its own
+    // outcome precisely so an empty slot cannot stand in for a teardown that
+    // failed earlier; see lib/llm/cleanup-receipt.ts.
+    const receipt = await npu.unload();
+    expect(receipt.outcome).toBe("nothing-loaded");
+    expect(receipt.released).toBe(false);
+    expect(receipt.session).toBeNull();
   });
 });
 

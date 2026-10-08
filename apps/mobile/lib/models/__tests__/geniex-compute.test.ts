@@ -37,7 +37,8 @@ jest.mock("../../native/npu", () => ({
   npuDeviceChipset: jest.fn(async () => ({ known: [] })),
   npuLoadLlamaCpp: jest.fn(),
   npuGenerate: jest.fn(),
-  npuUnload: jest.fn(async () => {}),
+  npuUnload: jest.fn(async () =>
+    (require("../../llm/__tests__/teardown-fixtures") as typeof import("../../llm/__tests__/teardown-fixtures")).releasedTeardown()),
   npuCancel: jest.fn(),
   onNpuToken: jest.fn(() => () => {}),
   DEFAULT_GENIEX_COMPUTE_UNIT: "hybrid",

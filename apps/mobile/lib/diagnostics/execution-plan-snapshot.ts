@@ -14,6 +14,8 @@ import { compareComputeEvidence, parseComputeEvidence, knownScopeValue,
   type ComputeEvidence, type ObservedComputeEnvironment, type ComputeScopeStatus } from "../models/compute-evidence";
 import { listComputeEvidenceForDiagnostics } from "../storage/compute-evidence-store";
 import { npuRuntimeInfo, npuProbeHasRun, isNpuBuild } from "../native/npu";
+import { loadedSession, lastCleanupReceipts } from "../llm/llm-engine";
+import type { BackendCleanupReceipt, LoadedSessionIdentity } from "../llm/cleanup-receipt";
 
 export interface ExecutionPlanRuntimeState {
   /** Cached existing probe only; never initiate a probe from this reader. */
@@ -32,6 +34,17 @@ export interface ExecutionPlanRuntimeState {
   nativeNpu?: { inBuild: boolean; probed: boolean };
   npu: NpuReadiness;
   backends: BackendDiagnostics[];
+  /**
+   * The engine's live session and the last release's receipts.
+   *
+   * Read straight from the engine rather than from the backends' `loaded`
+   * flags, because those are what a swallowed native failure used to falsify:
+   * both GenieX lanes cleared their `loadedRef` in a `finally`, so a wrapper
+   * that never let go was reported as an empty slot. The serial is what makes
+   * a receipt matchable to the session it is about. Optional so a reader that
+   * supplies its own runtime state need not fabricate one.
+   */
+  cleanup?: { live: LoadedSessionIdentity | null; receipts: readonly BackendCleanupReceipt[] };
   runtimeFault: string | null;
   activating: string | null;
   unloading: boolean;
@@ -106,6 +119,8 @@ const defaults: ExecutionPlanReaders = {
       // about the device. Null means nothing has established readiness at all,
       // and then the store's value is the only answer there is.
       npu: npuReadinessSnapshot() ?? state.npu,
+      // Synchronous engine reads of module state. Neither releases anything.
+      cleanup: { live: loadedSession(), receipts: lastCleanupReceipts() },
       backends: backendDiagnostics(), runtimeFault: state.runtimeFault,
       activating: state.activating, unloading: state.unloading, activationErrors: state.activationErrors };
   },

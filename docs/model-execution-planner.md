@@ -666,12 +666,122 @@ history, and publish only the successful answer. Keep failed attempt diagnostics
 outside assistant conversation content. Do not persist fallback as a new preferred
 model, mutate artifacts/registry ownership or reuse an unrelated live session.
 
-**Current cleanup proof gap:** `llm-engine.ts` `releaseAll()` catches QAIRT/GenieX
-backend unload errors and clears JS session/fingerprint markers. The store's
-`releaseNativeSession()` observes engine `isLoaded()` after unload; those JS markers
-alone do not attest native destruction after a swallowed error. A future cleanup
-reader must provide authoritative native completion/ownership evidence or refuse
-the transition as unknown. No runtime cleanup behavior is changed by this task.
+### Authoritative backend cleanup receipts — 2026-10-08
+
+**The cleanup proof gap above is closed.** `unload()` no longer returns `void` on
+any lane; it returns a `BackendCleanupReceipt` whose `released` field is DERIVED
+from the native report and cannot be assigned by a caller. `lib/llm/cleanup-receipt.ts`
+is the whole of it, and it is a pure leaf (no runtime imports at all — both of its
+dependencies are `import type` and are erased), which is what lets the execution
+contract read it without acquiring a port.
+
+**What the gap actually was: three silences in a row, each turning a failed native
+teardown into an apparent success.**
+
+1. `VestaNpuModule.releaseLlm()` caught a failed `destroy()`/`close()`, logged it
+   at WARN, and then nulled `llm` **unconditionally**. So `unload()` resolved over
+   a wrapper still holding a multi-gigabyte allocation.
+2. Both GenieX backends cleared `loadedRef` in a `finally`, so after a native
+   failure `getDiagnostics().loaded` and `llm-engine.isLoaded()` were false.
+3. `llm-engine.releaseAll()` wrapped each backend unload in `.catch(() => {})`.
+
+Any one of them is sufficient on its own. Together, `releaseNativeSession()` saw a
+clean slot and raised no `runtimeFault`.
+
+**Exact meaning of authoritative success** (`deriveCleanup`, in order; a reported
+error outranks everything, and a cleared JavaScript reference outranks nothing):
+
+| Condition | Outcome |
+|---|---|
+| no session was loaded | `nothing-loaded` — **not** a release |
+| no native report at all | `unconfirmed` |
+| `attempted: false` | `unconfirmed` (its message explains why nothing was tried) |
+| `errorCode`/`errorMessage`/any failed step | `failed` |
+| `proof: "none"`, or `ownershipEmpty !== true` | `unconfirmed` |
+| this process still holds the session's state | `unconfirmed` |
+| otherwise | `released` |
+
+`ownershipEmpty` is three-valued for the same reason the compute scope comparison
+is: "the holder says it holds nothing" and "the holder could not say" are different
+answers. Only a real boolean `true` passes; a string `"true"` or a `1` does not.
+
+**Attestation differs by lane and is labelled, never borrowed.** `native-ownership`
+is `VestaNpuModule` answering about its own `llm` slot after tearing down — the
+holder of the allocation reporting that it is no longer holding it. `runtime-release`
+is llama.rn's `LlamaContext.release()` resolving, which is the whole of the evidence
+available there because llama.rn exposes no ownership query; weaker, and said so
+rather than dressed up as the stronger one. `none` never releases.
+
+**Clearing JS state is recorded and is never sufficient.** `jsStateCleared` is on
+the receipt and the diagnostics line carries its own disclaimer, because it is this
+process's bookkeeping and says nothing about the runtime's allocation. It is also
+*necessary*: a native release with the engine still pointing at the session is
+`unconfirmed`, since the engine would keep describing it as loaded.
+
+**A failed teardown now keeps its session.** Kotlin nulls `llm` only when
+`destroy()` and `close()` both returned cleanly, and the TypeScript backends clear
+their state only on `ownershipEmpty === true`. Three consequences, all intended:
+`isLoaded()` is true over resident weights so the existing `runtimeFault` fires; a
+**retried** unload reaches the same wrapper, which is the only thing that can still
+free it; and the three Kotlin load paths plus `removeBundle` now call
+`releaseLlmOrReject`, which refuses with `NPU_CLEANUP_FAILED` rather than assigning
+`llm = wrapper` over a wrapper that never let go. The last is this contract's
+"Unknown/failed cleanup is terminal" enforced where a session would be created.
+
+**Stale receipts authorize nothing.** `LoadedSessionIdentity.serial` is a
+process-wide monotonic counter issued at load and never reused. Every other field
+can repeat exactly — same model, same path, same compute unit, same fingerprint,
+reloaded after a teardown — so the serial is what separates a receipt for the first
+session from the second. `receiptAppliesToSession` compares the serial **and** the
+identity fields: a serial match with a disagreeing model or compute unit means the
+issuer and the engine disagree about what was loaded, which is not a state to
+resolve in favour of either. Serials do not survive a restart, which is why no
+receipt is persisted — a durable one would invite comparison against a serial from
+a different process, the exact mistake the serial exists to prevent.
+
+**Idempotency, honestly.** Repeating an unload is safe and produces a *weaker*
+answer: `nothing-loaded`, with `released: false`. An empty slot is the state left
+behind by a successful release **and** by a failed one that dropped its reference,
+so it proves neither; if it counted as success, a second call would launder the
+first failure into permission to load again. The first receipt remains the proof,
+which is why the engine retains a short ledger (`lastCleanupReceipts()`, newest
+first, capped at 8).
+
+**Cancellation stays orthogonal.** `cancellation` rides on the receipt and is never
+cleared by it. A cancelled attempt can release its resources perfectly, and the
+receipt says so — degrading an honest release would lose that fact. The latch is
+enforced at the gate instead: `cleanupAuthorization` refuses a cancelled receipt
+with "cleanup is not permission to continue".
+
+**The one gate.** `cleanupAuthorization(receipt, required, live)` is the only
+reader, so there is one place to change if an explicit unsafe override is ever
+defined. **No override exists and none was added**; a test asserts the module
+exports no name matching `override|force|unsafe|bypass`. It refuses when anything
+is live (a live session is a fact about the present, a receipt a claim about the
+past), when no session was named as requiring release, when there is no receipt at
+all (a missing receipt is not a clean start), when the receipt is stale, when
+cancellation is in force, and when `released` is false.
+`attemptCleanupFromReceipt` is the only route to the contract's
+`cleanup.status === "confirmed-clean"` for an attempt that created a session; it
+maps a reported native error to `failed` and everything merely unprovable to
+`unknown`, keeping the two distinguishable.
+
+**The store's fault and a receipt answer different questions, and are printed side
+by side rather than merged.** `runtimeFault` is "the runtime is in a state nobody
+can describe", which gates activation and delete. A receipt is "was THIS teardown
+proved". A release that threw on its way out but did let go raises no fault and
+still proves nothing, and neither answer is softened to agree with the other — so
+existing unload/reload behaviour is unchanged while the proof becomes available.
+
+**Read-only diagnostics** (`lib/diagnostics/cleanup-report.ts`, rendered inside the
+execution-plan card before the candidate order, because a candidate's admission says
+nothing about whether the slot it would load into is free) answers: what is loaded
+now, what the last receipt was, whether native cleanup succeeded, whether the
+receipt was for the exact current session, and — when unconfirmed — why, in the
+deriver's own words.
+
+**Fallback execution remains unwired**: nothing in production imports the execution
+contract, and a test enforces that.
 
 ### Fresh checks before every attempt
 
@@ -705,8 +815,9 @@ cannot prove freshness or atomicity. The future I/O owner must acquire honest fr
 receipts under its execution lock, not wrap a minutes-old snapshot with a new time.
 
 Recommended next work: physically accept the screen when a build is authorized,
-then make native cleanup receipts trustworthy, physically validate durable scoped compute evidence and add
-fresh-check readers. Only then implement/test a cancellable executor in isolation,
+then physically validate the cleanup receipts on device (a successful unload per
+lane, and a forced destroy failure if one can be provoked) and add
+fresh-check readers. Native cleanup receipts are implemented; see above. Only then implement/test a cancellable executor in isolation,
 with explicit consent UX and attempt diagnostics, before proposing chat/activation
 integration. GGUF tuning remains blocked on its existing prerequisites.
 

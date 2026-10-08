@@ -2,6 +2,8 @@
 import { FALLBACK_LANES, buildFallbackChoices, resolveFallbackSelection, sameFallbackSelection,
   fallbackLane, type FallbackLane, type FallbackProfile, type FallbackSelection } from "./fallback-profile";
 import type { PlannerInput } from "./execution-planner";
+import { cleanupAuthorization, type BackendCleanupReceipt,
+  type LoadedSessionIdentity } from "../llm/cleanup-receipt";
 
 export type FallbackFailureClass =
   | "backend-unavailable" | "native-load-failed" | "compatibility-refused"
@@ -119,6 +121,55 @@ export interface AttemptCleanup {
   /** confirmed-clean means work settled and no dirty/live failed session remains.
    * No-session failures can satisfy it by proving no session was created. */
   reason: string;
+  /**
+   * The receipt `confirmed-clean` was read from, where a session existed.
+   *
+   * Optional only for the no-session case, which has no teardown to attest —
+   * and `attemptCleanupFromReceipt` is the only way to reach `confirmed-clean`
+   * with a session, so a hand-written `{ status: "confirmed-clean" }` cannot
+   * smuggle one past the gate by asserting it.
+   */
+  receipt?: BackendCleanupReceipt;
+}
+
+/**
+ * Turn a teardown receipt into the contract's cleanup status.
+ *
+ * The ONLY way a future executor may reach `confirmed-clean` for an attempt
+ * that created a session. It delegates the decision to `cleanupAuthorization`
+ * rather than re-deriving one, so there is exactly one definition of
+ * authoritative release and exactly one place an explicit unsafe override
+ * would ever go. No such override exists, and none is added here.
+ *
+ * The mapping keeps the three answers distinct, because the gate above treats
+ * them identically only by accident of both being "not confirmed-clean":
+ * `failed` is a reported native error, `unknown` is everything that merely
+ * could not be proved — a missing receipt, a stale one, an unanswerable
+ * ownership question, or an empty slot being offered as evidence of an earlier
+ * teardown.
+ *
+ * @param receipt  The receipt for the session the failed attempt created.
+ * @param required The session that had to be released, or null when the
+ *                 caller believes none was created.
+ * @param live     What the engine reports loaded now.
+ */
+export function attemptCleanupFromReceipt(
+  receipt: BackendCleanupReceipt | null,
+  required: LoadedSessionIdentity | null,
+  live: LoadedSessionIdentity | null,
+): AttemptCleanup {
+  const auth = cleanupAuthorization(receipt, required, live);
+  if (auth.authorized && receipt) {
+    return { status: "confirmed-clean", reason: auth.reason, receipt };
+  }
+  // A reported native error is a different situation from an unprovable one,
+  // and the diagnostics above this distinguish them. `failed` is claimed only
+  // where the runtime actually said so.
+  return {
+    status: receipt?.outcome === "failed" ? "failed" : "unknown",
+    reason: auth.reason,
+    ...(receipt ? { receipt } : {}),
+  };
 }
 interface AttemptBase {
   number: number;

@@ -33,11 +33,39 @@ it("has no production imports, re-exports, requires or dynamic imports into the 
   expect(callers).toEqual([]);
 });
 
-it("allows only pure profile helpers at runtime; execution/store/storage/native ports stay absent", () => {
-  const source = fs.readFileSync(path.join(root, "lib/models/fallback-execution-contract.ts"), "utf8");
-  const ast = ts.createSourceFile("contract.ts", source, ts.ScriptTarget.Latest, true);
-  const imports = ast.statements.filter(ts.isImportDeclaration);
-  expect(imports.filter((node) => !node.importClause?.isTypeOnly).map((node) =>
-    (node.moduleSpecifier as ts.StringLiteral).text)).toEqual(["./fallback-profile"]);
-  expect(source).not.toMatch(/\b(?:fetch|setTimeout|setInterval|require|loadModel|unloadModel|generate|activate|setComputeUnit)\s*\(|Date\.now\(|Math\.random\(/);
+/**
+ * The contract's runtime imports, and why there are now two.
+ *
+ * `../llm/cleanup-receipt` is the authoritative-teardown gate, and the contract
+ * reads it so that `confirmed-clean` has exactly one definition instead of
+ * being a string a caller supplies. It lives under `lib/llm/`, which is where
+ * the engine lives - so the allowance is ENFORCED rather than asserted: the
+ * test below requires that module to be a pure leaf with no runtime imports of
+ * its own. A port smuggled into it would fail here, not pass by being listed.
+ */
+const PURE_RUNTIME_IMPORTS = ["./fallback-profile", "../llm/cleanup-receipt"];
+
+function runtimeImports(file: string): string[] {
+  const source = fs.readFileSync(file, "utf8");
+  const ast = ts.createSourceFile(path.basename(file), source, ts.ScriptTarget.Latest, true);
+  return ast.statements
+    .filter(ts.isImportDeclaration)
+    .filter((node) => !node.importClause?.isTypeOnly)
+    .map((node) => (node.moduleSpecifier as ts.StringLiteral).text);
+}
+
+it("allows only pure profile/cleanup helpers at runtime; execution/store/storage/native ports stay absent", () => {
+  const contract = path.join(root, "lib/models/fallback-execution-contract.ts");
+  expect(runtimeImports(contract)).toEqual(PURE_RUNTIME_IMPORTS);
+  expect(fs.readFileSync(contract, "utf8")).not.toMatch(/\b(?:fetch|setTimeout|setInterval|require|loadModel|unloadModel|generate|activate|setComputeUnit)\s*\(|Date\.now\(|Math\.random\(/);
+});
+
+it("keeps the cleanup gate a pure leaf, so importing it adds no port", () => {
+  const gate = path.join(root, "lib/llm/cleanup-receipt.ts");
+  // No runtime imports at all: its two dependencies are `import type` and are
+  // erased, so this module pulls in neither the native bridge nor the registry.
+  expect(runtimeImports(gate)).toEqual([]);
+  // The decisions are taken over supplied values. The module's only state is
+  // the session-serial counter, which issues numbers and reads nothing.
+  expect(fs.readFileSync(gate, "utf8")).not.toMatch(/\b(?:fetch|setTimeout|setInterval|require|loadModel|unloadModel|activate)\s*\(|Math\.random\(/);
 });

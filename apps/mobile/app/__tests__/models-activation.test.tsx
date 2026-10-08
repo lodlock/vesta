@@ -86,7 +86,11 @@ jest.mock("../../lib/models/gguf-header", () => ({
 }));
 jest.mock("../../lib/llm/llm-engine", () => ({
   loadModel: jest.fn(async () => {}),
-  unloadModel: jest.fn(async () => {}),
+  // `unloadModel` returns teardown receipts now. A clean release with nothing
+  // loaded has no receipts and nothing live, which is what this screen's
+  // happy path exercises; the failure test below rejects instead.
+  unloadModel: jest.fn(async () => ({ receipts: [], released: true, live: null })),
+  lastCleanupReceipts: jest.fn(() => []),
   validateGguf: jest.fn(async () => ({ ok: true })),
   getModelInfo: jest.fn(() => ({ loaded: false })),
   isLoaded: jest.fn(() => false),
@@ -250,7 +254,7 @@ beforeEach(() => {
   const engine = jest.requireMock("../../lib/llm/llm-engine");
   engine.isLoaded.mockReturnValue(false);
   engine.getModelInfo.mockReturnValue({ loaded: false });
-  engine.unloadModel.mockResolvedValue(undefined);
+  engine.unloadModel.mockResolvedValue({ receipts: [], released: true, live: null });
   jest.requireMock("../../lib/native/npu").npuBundleInfo.mockResolvedValue(null);
   jest.requireMock("../../lib/models/npu-ready").prepareNpuBackend.mockResolvedValue({
     inBuild: false, available: false, reason: null, runtimeVersion: null,

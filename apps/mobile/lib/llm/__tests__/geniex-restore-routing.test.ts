@@ -59,7 +59,12 @@ const mockNpuLoadLlamaCpp = jest.fn(async (config?: { computeUnit?: string }) =>
   contextSize: 4096,
   deviceSelection: { sawHtpDevice: true, scopedToThisLoad: true },
 }));
-const mockNpuUnload = jest.fn(async () => {});
+// Resolves the native teardown report the module really returns: an
+// `ownershipEmpty: true` slot answer. A bare `undefined` here would make
+// every unload in this suite UNCONFIRMED, which is the correct reading of
+// a layer that said nothing - see lib/llm/cleanup-receipt.ts.
+const mockNpuUnload = jest.fn(async () =>
+  (require("./teardown-fixtures") as typeof import("./teardown-fixtures")).releasedTeardown());
 
 jest.mock("../../native/npu", () => ({
   isNpuBuild: jest.fn(() => true),

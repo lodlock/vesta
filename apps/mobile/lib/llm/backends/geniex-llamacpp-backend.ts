@@ -61,6 +61,12 @@ import {
 import { recordRun } from "../run-record";
 import { getDeviceInfo } from "../../native/system-actions";
 import { successfulComputeEvidence } from "./geniex-compute-evidence";
+import {
+  cleanupReceipt,
+  issueSessionSerial,
+  type BackendCleanupReceipt,
+  type LoadedSessionIdentity,
+} from "../cleanup-receipt";
 import type { ComputeEvidence } from "../../models/compute-evidence";
 import type {
   BackendDiagnostics,
@@ -98,6 +104,16 @@ export class GenieXLlamaCppBackend implements ModelBackend {
   readonly displayName = "Qualcomm GenieX / llama.cpp";
 
   private loadedRef: BackendModelRef | null = null;
+  /**
+   * The identity of the LIVE session, with its process-wide serial.
+   *
+   * It carries the LOADED compute unit, not the pending one, for the same
+   * reason {@link loadedComputeUnit} exists: a receipt that named the unit a
+   * load would use now would describe a session that was never created. The
+   * serial is what tells a receipt for this session apart from one for the
+   * same model reloaded on the same unit afterwards.
+   */
+  private session: LoadedSessionIdentity | null = null;
   private runtime: NpuRuntimeInfo | null = null;
   /**
    * The compute unit the NEXT load will use. Mutable at any time, including
@@ -248,9 +264,17 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       // mirror of the QAIRT backend's check: a bundle that is not a GGUF must
       // never be run — or labelled — by this lane.
       if (runtime.manifestRuntimeId && runtime.manifestRuntimeId !== LLAMA_CPP_RUNTIME) {
-        await npuUnload().catch(() => {});
+        // A session WAS created before this refusal, so it has to go — and the
+        // teardown's own answer goes into the message. `.catch(() => {})` here
+        // meant a wrong-runtime refusal and a wrong-runtime refusal that ALSO
+        // leaked a live session read identically to every layer above.
+        const abort = await npuUnload();
+        const stranded =
+          abort.ownershipEmpty === true && !abort.errorCode && !abort.errorMessage
+            ? ""
+            : ` The refused session could not be released (${abort.errorMessage ?? "the runtime still reports ownership"}).`;
         throw new Error(
-          `${model.displayName} is a ${runtime.manifestRuntimeId} model, not a GenieX llama.cpp (GGUF) model.`,
+          `${model.displayName} is a ${runtime.manifestRuntimeId} model, not a GenieX llama.cpp (GGUF) model.${stranded}`,
         );
       }
 
@@ -269,9 +293,20 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       // the one that describes the session. `requested` is the fallback for a
       // runtime that does not echo, and never the pending selector value.
       this.loadedComputeUnit = asComputeUnit(runtime.computeUnit) ?? requested;
+      this.session = {
+        serial: issueSessionSerial(),
+        backend: "geniex_llama_cpp",
+        modelId: model.id ?? null,
+        installationKey: model.installationKey ?? null,
+        filePath: model.filePath,
+        computeUnit: this.loadedComputeUnit,
+        loadFingerprint: this.loadFingerprint(model),
+        loadedAt: Date.now(),
+      };
       this.lastError = null;
     } catch (err) {
       this.loadedRef = null;
+      this.session = null;
       this.runtime = null;
       this.devices = null;
       this.loadedComputeUnit = null;
@@ -280,6 +315,10 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.successEvidence = null;
       throw err;
     }
+  }
+
+  loadedSession(): LoadedSessionIdentity | null {
+    return this.session;
   }
 
   async generate(
@@ -381,12 +420,47 @@ export class GenieXLlamaCppBackend implements ModelBackend {
     npuCancel();
   }
 
-  async unload(): Promise<void> {
-    if (!this.loadedRef) return;
-    try {
-      await npuUnload();
-    } finally {
+  /**
+   * Releases the GenieX llama.cpp session and reports what the runtime said.
+   *
+   * The old body cleared every field in a `finally`, so a native teardown
+   * failure left this backend reporting `loaded: false` with the weights still
+   * resident — and returned `void`, so no caller could have told. This lane
+   * carries the extra hazard that all four compute units share one native
+   * `LlmWrapper` with the QAIRT lane: an HTP session that did not let go holds
+   * the CDSP domain the next load needs, and reporting that as released is how
+   * a fallback would walk straight into it.
+   *
+   * State is dropped only on a native ownership answer of empty. Does not
+   * throw; see the `unload` contract in ./types.ts.
+   */
+  async unload(): Promise<BackendCleanupReceipt> {
+    const requestedAt = Date.now();
+    const session = this.session;
+    if (!this.loadedRef || !session) {
+      return cleanupReceipt({
+        backend: "geniex_llama_cpp",
+        session: null,
+        requestedAt,
+        completedAt: Date.now(),
+        jsStateCleared: true,
+        native: null,
+        details: {
+          lane: "geniex_llama_cpp",
+          note: "No GenieX llama.cpp session was held by this backend.",
+        },
+      });
+    }
+    // Read before teardown: these describe the session being released, and
+    // after a successful one there is nothing left to read them from.
+    const unit = session.computeUnit;
+    const deviceLines = this.devices?.lines?.join("\n") ?? "";
+    const sawNoValidDevices = this.devices?.sawNoValidDevices === true;
+    const native = await npuUnload();
+    const released = native.ownershipEmpty === true && !native.errorCode && !native.errorMessage;
+    if (released) {
       this.loadedRef = null;
+      this.session = null;
       this.runtime = null;
       this.devices = null;
       this.loadedComputeUnit = null;
@@ -396,6 +470,25 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.successEvidence = null;
       this.evidenceDeclinedReason = null;
     }
+    return cleanupReceipt({
+      backend: "geniex_llama_cpp",
+      session,
+      requestedAt,
+      completedAt: Date.now(),
+      jsStateCleared: released,
+      native,
+      details: {
+        lane: "geniex_llama_cpp",
+        // The unit matters to a reader of a FAILED receipt: "HTP did not let
+        // go" and "CPU did not let go" are different amounts of trouble for
+        // the next load, because only the first is holding a CDSP session.
+        computeUnit: unit,
+        pinnedHtp: unit === "npu",
+        sharesNativeWrapperWithQairt: true,
+        sawNoValidDevices,
+        deviceLines,
+      },
+    });
   }
 
   /**

@@ -1,6 +1,7 @@
 import type { ModelExecutionSnapshot } from "./execution-plan-snapshot";
 import type { PlanCandidate } from "../models/execution-planner";
 import type { DiagnosticsSection } from "./report";
+import { cleanupBlocks, cleanupSummaryLine } from "./cleanup-report";
 
 export const EXECUTION_PLAN_TITLE = "Model execution plan (advisory)";
 export const EXECUTION_PLAN_READ_ONLY = "Read-only: no activation, loading, downloads, fallback execution, database writes or repairs.";
@@ -101,6 +102,10 @@ export function executionPlanBlocks(snapshot: ModelExecutionSnapshot): { key: st
         "Scope match is successful execution evidence, subject to current admission/refusals. Hybrid does not confirm an HTP-only fallback. Per-operation placement is not attested.",
       ].join("\n"),
     })),
+    // Before the candidate order, because a candidate's admission says nothing
+    // about whether the slot it would load into is actually free.
+    ...(runtime.cleanup ? cleanupBlocks({ live: runtime.cleanup.live,
+      receipts: runtime.cleanup.receipts, runtimeFault: runtime.runtimeFault }) : []),
     ...(plan?.candidates.map((c, i) => ({ key: `candidate/${c.modelId}/${c.backend}/${c.computeUnit}`,
       title: `Candidate ${i + 1}`, text: candidateText(c, snapshot) })) ?? []),
     ...(plan && !plan.candidates.length ? [{ key: "empty", title: "Candidates", text: "No candidates admitted by the current planner evidence." }] : []),
@@ -114,6 +119,8 @@ export function executionPlanSection(snapshot: ModelExecutionSnapshot): Diagnost
     name: EXECUTION_PLAN_TITLE,
     summary: [EXECUTION_PLAN_TITLE, EXECUTION_PLAN_READ_ONLY,
       snapshot.unavailableReason ?? `Requested: ${snapshot.requested?.modelId ?? "none"}; candidates: ${snapshot.plan?.candidates.length ?? 0}; excluded: ${snapshot.plan?.excluded.length ?? 0}`,
+      ...(snapshot.runtime.cleanup ? [cleanupSummaryLine({ live: snapshot.runtime.cleanup.live,
+        receipts: snapshot.runtime.cleanup.receipts, runtimeFault: snapshot.runtime.runtimeFault })] : []),
       "Complete ordering, evidence and exclusions appear in the advisory card and full report."].join("\n"),
     full: [EXECUTION_PLAN_TITLE, ...executionPlanBlocks(snapshot).map((b) => `${b.title}\n${b.text}`)].join("\n\n"),
   };

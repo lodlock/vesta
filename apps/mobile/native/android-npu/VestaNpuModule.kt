@@ -1902,7 +1902,10 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
                     promise.resolve(null)
                     return@launch
                 }
-                if (loadedModelName == modelName) releaseLlm()
+                // Removing the files under a session that would not let go
+                // is how a half-removed bundle happens. The refusal names the
+                // reason; the existing runtime-fault retry is the way out.
+                if (loadedModelName == modelName && !releaseLlmOrReject(promise)) return@launch
                 val rc = ModelManagerWrapper.remove(modelName)
                 if (rc != 0) {
                     promise.reject("NPU_REMOVE_FAILED", "GenieX could not remove $modelName (rc=$rc)")
@@ -1985,7 +1988,7 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
                     return@launch
                 }
 
-                releaseLlm()
+                if (!releaseLlmOrReject(promise)) return@launch
 
                 // QAIRT rejects a non-zero n_ctx and n_gpu_layers: both are
                 // fixed at compile time inside the bundle, and the Kotlin
@@ -2204,7 +2207,7 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
                 // QAIRT collide on the same CDSP domain, and the SDK only hands
                 // HTP sessions over when no llama.cpp session is still holding
                 // one (htp_session.cpp, release_sessions_if_idle).
-                releaseLlm()
+                if (!releaseLlmOrReject(promise)) return@launch
 
                 // llama.cpp's own defaults, stated where they differ from
                 // QAIRT's: a real context, and nGpuLayers LEFT ALONE at -1.
@@ -2495,41 +2498,204 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /**
+     * Tear down the session and SAY WHAT HAPPENED.
+     *
+     * Resolves a structured teardown report rather than `null`, because `null`
+     * could only ever mean "no exception escaped" - and nothing escaped from
+     * the old [releaseLlm] either: it caught a failed `destroy()`/`close()`,
+     * logged it at WARN and nulled `llm` regardless. So `unload()` resolved
+     * successfully over a wrapper that was still holding a multi-gigabyte
+     * allocation, and every layer above read that resolution as proof of
+     * release. The report is the proof instead, and the one field that decides
+     * it is `ownershipEmpty`: this module answering a question about its own
+     * session slot AFTER tearing down.
+     *
+     * Still resolves (never rejects) on a failed teardown. A rejection carries
+     * a message and nothing else, and the caller needs the steps, the slot
+     * state and the identity of what was loaded in order to refuse honestly.
+     */
     @ReactMethod
     fun unload(promise: Promise) {
         scope.launch {
             try {
-                releaseLlm()
-                promise.resolve(null)
+                promise.resolve(releaseLlm().toMap())
             } catch (e: Throwable) {
-                promise.reject("NPU_UNLOAD_FAILED", e.message, e)
+                // A throw from the teardown scaffolding itself, not from a
+                // destroy this already reports on. Still an answer, not a
+                // silence: the slot state is read and reported as it stands.
+                val failure = Arguments.createMap()
+                failure.putBoolean("attempted", true)
+                failure.putString("proof", "native-ownership")
+                failure.putBoolean("ownershipEmpty", llm == null)
+                failure.putString("errorCode", "NPU_UNLOAD_FAILED")
+                failure.putString("errorMessage", e.message ?: e.toString())
+                failure.putArray("steps", Arguments.createArray())
+                failure.putMap("details", Arguments.createMap())
+                promise.resolve(failure)
             }
         }
     }
 
-    private suspend fun releaseLlm() {
-        generateJob?.let {
-            it.cancelAndJoin()
-            generateJob = null
+    /**
+     * One teardown's outcome, assembled from the steps that were actually run.
+     *
+     * `ownershipEmpty` is read from `llm` after the attempt rather than assumed
+     * from the absence of a throw, and it is the only thing the TypeScript side
+     * treats as proof.
+     */
+    private class TeardownOutcome(
+        val hadSession: Boolean,
+        val ownershipEmpty: Boolean,
+        val loadedModel: String?,
+        val runtimeId: String?,
+        val computeUnit: String?,
+    ) {
+        val steps = mutableListOf<Triple<String, Boolean, String?>>()
+        var errorCode: String? = null
+        var errorMessage: String? = null
+
+        fun step(name: String, ok: Boolean, detail: String? = null) {
+            steps.add(Triple(name, ok, detail))
         }
-        llm?.let { wrapper ->
-            try {
-                wrapper.destroy()
-                wrapper.close()
-            } catch (e: Throwable) {
-                android.util.Log.w(TAG, "destroy failed", e)
+
+        fun toMap(): WritableMap {
+            val map = Arguments.createMap()
+            map.putBoolean("attempted", true)
+            // This module holds the wrapper, so it can answer for its own slot.
+            map.putString("proof", "native-ownership")
+            map.putBoolean("ownershipEmpty", ownershipEmpty)
+            map.putString("errorCode", errorCode)
+            map.putString("errorMessage", errorMessage)
+            val array = Arguments.createArray()
+            for ((name, ok, detail) in steps) {
+                val entry = Arguments.createMap()
+                entry.putString("step", name)
+                entry.putBoolean("ok", ok)
+                entry.putString("detail", detail)
+                array.pushMap(entry)
             }
+            map.putArray("steps", array)
+            val details = Arguments.createMap()
+            // Identity of what was torn down, as THIS module recorded it at
+            // load - so the receipt above can be matched against the session
+            // the engine thought it had, instead of trusting that they agree.
+            details.putBoolean("hadSession", hadSession)
+            details.putString("loadedModel", loadedModel ?: "")
+            details.putString("runtimeId", runtimeId ?: "")
+            details.putString("computeUnit", computeUnit ?: "")
+            map.putMap("details", details)
+            return map
         }
-        llm = null
-        loadedModelName = null
-        loadedRuntimeId = null
-        loadedComputeUnit = null
+    }
+
+    /**
+     * Destroys the session, keeping a wrapper that FAILED to destroy.
+     *
+     * `llm` is nulled only when `destroy()` and `close()` both came back
+     * cleanly. Dropping the reference after a failed destroy is what made the
+     * failure unobservable: the allocation stayed resident and every reader
+     * above - `probe`'s `loaded`, the backends' `loadedRef`, the store's
+     * `isLoaded()` - went on to describe an empty slot. Keeping it means
+     * `ownershipEmpty` is false, the store raises its existing `runtimeFault`,
+     * and a retried unload gets to attempt `destroy()` on the same wrapper
+     * again, which is the only thing that can still free it.
+     */
+    private suspend fun releaseLlm(): TeardownOutcome {
+        val wrapper = llm
+        val hadSession = wrapper != null
+        val wasModel = loadedModelName
+        val wasRuntime = loadedRuntimeId
+        val wasUnit = loadedComputeUnit
+        try {
+            generateJob?.let {
+                it.cancelAndJoin()
+                generateJob = null
+            }
+        } catch (e: Throwable) {
+            // Recorded, not swallowed: a generation that would not join may
+            // still be touching the KV this teardown is about to free, so the
+            // wrapper is left exactly as it is and the failure is reported.
+            val joinFailed = TeardownOutcome(hadSession, llm == null, wasModel, wasRuntime, wasUnit)
+            joinFailed.step("cancel-and-join-generation", false, e.message ?: e.toString())
+            joinFailed.errorCode = "NPU_UNLOAD_JOIN_FAILED"
+            joinFailed.errorMessage = e.message ?: e.toString()
+            return joinFailed
+        }
+        if (wrapper == null) {
+            // Nothing was loaded. The markers are cleared and the slot is
+            // empty, and that is reported as `hadSession = false` rather than
+            // as a release - an empty slot is also what a failed teardown that
+            // dropped its reference used to leave behind.
+            loadedModelName = null
+            loadedRuntimeId = null
+            loadedComputeUnit = null
+            val empty = TeardownOutcome(false, true, wasModel, wasRuntime, wasUnit)
+            empty.step("cancel-and-join-generation", true)
+            empty.step("destroy-and-close-llm", true, "No session was loaded.")
+            return empty
+        }
+        var destroyed = true
+        var failure: Throwable? = null
+        try {
+            wrapper.destroy()
+            wrapper.close()
+        } catch (e: Throwable) {
+            android.util.Log.w(TAG, "destroy failed", e)
+            destroyed = false
+            failure = e
+        }
+        if (destroyed) {
+            llm = null
+            loadedModelName = null
+            loadedRuntimeId = null
+            loadedComputeUnit = null
+        }
+        val outcome = TeardownOutcome(true, llm == null, wasModel, wasRuntime, wasUnit)
+        outcome.step("cancel-and-join-generation", true)
+        outcome.step("destroy-and-close-llm", destroyed, failure?.let { it.message ?: it.toString() })
+        if (!destroyed) {
+            outcome.errorCode = "NPU_DESTROY_FAILED"
+            outcome.errorMessage = failure?.let { it.message ?: it.toString() }
+                ?: "GenieX destroy/close failed without a message"
+        }
+        return outcome
+    }
+
+    /**
+     * Release before building a session, and REFUSE if the release failed.
+     *
+     * The three load paths called `releaseLlm()` for its effect and read
+     * nothing back. With a wrapper now retained after a failed destroy, an
+     * unchecked call would assign `llm = wrapper` straight over it and leak
+     * the old allocation for the life of the process. Rejecting instead is the
+     * existing contract - "Unknown/failed cleanup is terminal; do not open
+     * another session" - enforced where the session would be created.
+     */
+    private suspend fun releaseLlmOrReject(promise: Promise): Boolean {
+        val outcome = releaseLlm()
+        if (!outcome.ownershipEmpty) {
+            promise.reject(
+                "NPU_CLEANUP_FAILED",
+                "The previous GenieX session could not be released (" +
+                    (outcome.errorMessage ?: "the runtime still reports ownership") +
+                    "); refusing to create another on top of it.",
+            )
+            return false
+        }
+        return true
     }
 
     override fun invalidate() {
         // The NPU session holds a large allocation; a torn-down React context
-        // must not leave it behind.
-        runBlocking { releaseLlm() }
+        // must not leave it behind. Nothing to report to - the context is
+        // going away - so the outcome is logged rather than returned.
+        runBlocking {
+            val outcome = releaseLlm()
+            if (!outcome.ownershipEmpty) {
+                android.util.Log.w(TAG, "invalidate: GenieX session was not released")
+            }
+        }
         super.invalidate()
     }
 

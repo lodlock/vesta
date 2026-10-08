@@ -14,6 +14,11 @@ import { NativeEventEmitter, NativeModules, Platform } from "react-native";
 
 import { aiHubDisplayName } from "../models/npu-hub";
 import type { PullabilityReport } from "../models/npu-pullability";
+import {
+  parseNativeTeardown,
+  unattemptedTeardown,
+  type NativeTeardownReport,
+} from "../llm/cleanup-receipt";
 
 const Npu = NativeModules.VestaNpuModule as NpuNativeModule | undefined;
 
@@ -40,7 +45,8 @@ interface NpuNativeModule {
   generate(messagesJson: string, optionsJson: string): Promise<NpuRawResult>;
   cancel(): void;
   resetSession(): Promise<void>;
-  unload(): Promise<void>;
+  /** Resolves a structured teardown report; see `npuUnload`. Never rejects. */
+  unload(): Promise<unknown>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 }
@@ -659,9 +665,40 @@ export function npuCancel(): void {
   }
 }
 
-export async function npuUnload(): Promise<void> {
-  if (!moduleAvailable()) return;
-  await Npu!.unload();
+/**
+ * Tears down the GenieX session and returns WHAT THE NATIVE LAYER SAID.
+ *
+ * This used to be `Promise<void>`, and a resolved void was read all the way up
+ * the stack as proof of release. It never was: `VestaNpuModule.releaseLlm()`
+ * caught a failed `destroy()`/`close()`, logged it and nulled its wrapper
+ * anyway, so the promise resolved over an allocation that was still resident.
+ * The module now reports its own session slot and this returns that report
+ * unchanged, for `deriveCleanup` to judge.
+ *
+ * A build with no bridge returns an UNATTEMPTED report rather than returning
+ * quietly. There is nobody to ask, which is "unconfirmed" — the previous bare
+ * `return` meant "released" to every caller, on a device where this code path
+ * can be reached by an engine that believes a GenieX session exists.
+ */
+export async function npuUnload(): Promise<NativeTeardownReport> {
+  if (!moduleAvailable()) {
+    return unattemptedTeardown("No Qualcomm GenieX runtime in this build; nothing could be asked.");
+  }
+  try {
+    return parseNativeTeardown(await Npu!.unload());
+  } catch (err) {
+    // The native method resolves even on a failed teardown, so a rejection
+    // here is the bridge itself failing. That is not a release either.
+    return {
+      attempted: true,
+      proof: "none",
+      ownershipEmpty: null,
+      steps: [],
+      errorCode: "NPU_UNLOAD_BRIDGE_FAILED",
+      errorMessage: err instanceof Error ? err.message : String(err),
+      details: {},
+    };
+  }
 }
 
 /**

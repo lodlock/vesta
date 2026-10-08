@@ -62,7 +62,9 @@ import {
   getModelInfo,
   loadedBackendId,
   isLoaded,
+  type EngineCleanupResult,
 } from "../../llm/llm-engine";
+import { cleanupReceipt, type LoadedSessionIdentity } from "../../llm/cleanup-receipt";
 import { deleteModelFile } from "../../models/download-manager";
 import { describeLoadedRuntime } from "../../diagnostics/sections";
 import type { InstalledModel } from "../../models/types";
@@ -143,7 +145,41 @@ jest.mock("../../llm/llm-engine", () => ({
   sessionMatches: jest.fn(() => false),
   loadedBackendId: jest.fn(),
   isLoaded: jest.fn(),
+  lastCleanupReceipts: jest.fn(() => []),
 }));
+
+/** The fake's session identity, so its receipts name something real. */
+function fakeSession(path: string): LoadedSessionIdentity {
+  return { serial: 1, backend: "llama_cpp", modelId: null, installationKey: null,
+    filePath: path, computeUnit: "cpu", loadFingerprint: null, loadedAt: 1 };
+}
+
+/**
+ * The engine result the fake returns, derived from the fake's OWN state.
+ *
+ * `unloadModel` returns receipts now, and the fake has to keep agreeing with
+ * itself: a release that left the path resident must not hand back a receipt
+ * claiming otherwise, or the fake would reintroduce in the test the exact
+ * confusion the receipts exist to remove.
+ */
+function engineCleanup(path: string | null, resident: boolean): EngineCleanupResult {
+  const session = path !== null ? fakeSession(path) : null;
+  const receipt = cleanupReceipt({
+    backend: "llama_cpp",
+    session,
+    requestedAt: 1,
+    completedAt: 2,
+    jsStateCleared: !resident,
+    native: session
+      ? { attempted: true, proof: resident ? "none" : "runtime-release",
+          ownershipEmpty: resident ? false : true, steps: [], errorCode: null,
+          errorMessage: resident ? "the fake left the session resident" : null, details: {} }
+      : null,
+    details: {},
+  });
+  return { receipts: [receipt], released: receipt.released && !resident,
+    live: resident ? session : null };
+}
 
 jest.mock("../../models/device-caps", () => ({
   getDeviceCaps: jest.fn(async () => ({ freeBytes: 500e9, totalRamMb: 16384 })),
@@ -263,7 +299,10 @@ describe("Model Unload Operation", () => {
       mockEngine.path !== null ? "llama_cpp" : null,
     );
     mockUnload.mockImplementation(async () => {
-      if (!mockEngine.releaseLeavesResident) mockEngine.path = null;
+      const was = mockEngine.path;
+      const resident = mockEngine.releaseLeavesResident;
+      if (!resident) mockEngine.path = null;
+      return engineCleanup(was, resident);
     });
     mockLoad.mockImplementation(async (path: string) => {
       mockEngine.path = path;
@@ -350,10 +389,11 @@ describe("Model Unload Operation", () => {
       let resolveUnload!: () => void;
       mockUnload.mockImplementationOnce(
         () =>
-          new Promise<void>((resolve) => {
+          new Promise<EngineCleanupResult>((resolve) => {
             resolveUnload = () => {
+              const was = mockEngine.path;
               mockEngine.path = null;
-              resolve();
+              resolve(engineCleanup(was, false));
             };
           }),
       );
@@ -448,10 +488,11 @@ describe("Model Unload Operation", () => {
       let resolveUnload!: () => void;
       mockUnload.mockImplementationOnce(
         () =>
-          new Promise<void>((resolve) => {
+          new Promise<EngineCleanupResult>((resolve) => {
             resolveUnload = () => {
+              const was = mockEngine.path;
               mockEngine.path = null;
-              resolve();
+              resolve(engineCleanup(was, false));
             };
           }),
       );
@@ -673,7 +714,7 @@ describe("Model Unload Operation", () => {
       mockEngine.releaseLeavesResident = true;
       let rejectUnload!: (e: Error) => void;
       mockUnload.mockImplementationOnce(
-        () => new Promise<void>((_, reject) => { rejectUnload = reject; }),
+        () => new Promise<EngineCleanupResult>((_, reject) => { rejectUnload = reject; }),
       );
 
       const unloadPromise = useModelStore.getState().unload().catch(() => {});

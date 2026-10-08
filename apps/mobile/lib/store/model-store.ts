@@ -110,11 +110,13 @@ import { getDeviceCaps, type DeviceCaps } from "../models/device-caps";
 import {
   loadModel,
   unloadModel,
+  lastCleanupReceipts,
   validateGguf,
   getModelInfo,
   isLoaded,
   sessionMatches,
 } from "../llm/llm-engine";
+import type { BackendCleanupReceipt } from "../llm/cleanup-receipt";
 import { warmSessionCache } from "../orchestrator/session-warmer";
 import { getPerfSettings, perfToLlmOptions } from "../llm/perf-config";
 import { useChatStore } from "./chat-store";
@@ -187,23 +189,42 @@ export function getRuntimeFault(): string | null {
  * rather than assumed from the throw.
  */
 async function releaseNativeSession(): Promise<
-  { ok: true } | { ok: false; message: string; stillLoaded: boolean }
+  | { ok: true; receipts: readonly BackendCleanupReceipt[] }
+  | { ok: false; message: string; stillLoaded: boolean; receipts: readonly BackendCleanupReceipt[] }
 > {
   try {
-    await unloadModel();
+    const result = await unloadModel();
+    // The receipts are recorded whatever the fault verdict is, because they
+    // answer a different question. This function decides whether the runtime
+    // is in a state nobody can describe (which gates activation and delete);
+    // the receipts decide whether a teardown was authoritatively proved, which
+    // is what a future fallback attempt has to require. A release that threw
+    // on its way out but did let go stays a clean slot here AND stays
+    // unproved there, and neither answer is softened to agree with the other.
+    useModelStore.setState({ cleanupReceipts: result.receipts });
     if (isLoaded()) {
+      // Now reachable where it was not. Both GenieX backends used to clear
+      // `loadedRef` in a `finally`, so after a failed native destroy this read
+      // was false and the fault never fired over resident weights.
+      const failed = result.receipts.filter((r) => !r.released);
       return {
         ok: false,
-        message: "the runtime still reports a session after unload",
+        message: failed.length
+          ? `the runtime still reports a session after unload: ${failed
+              .map((r) => `${r.backend} ${r.outcome} (${r.reasons.join(" ")})`)
+              .join("; ")}`
+          : "the runtime still reports a session after unload",
         stillLoaded: true,
+        receipts: result.receipts,
       };
     }
-    return { ok: true };
+    return { ok: true, receipts: result.receipts };
   } catch (err) {
     return {
       ok: false,
       message: err instanceof Error ? err.message : String(err),
       stillLoaded: isLoaded(),
+      receipts: lastCleanupReceipts(),
     };
   }
 }
@@ -308,6 +329,17 @@ interface ModelState {
    * until a successful subsequent unload establishes a clean state.
    */
   runtimeFault: string | null;
+  /**
+   * The receipts from the most recent release, newest first, for Diagnostics.
+   *
+   * Separate from `runtimeFault`: the fault is "the runtime is in a state
+   * nobody can describe", which gates activation and delete, while a receipt
+   * is "was THIS session's teardown proved". A release that threw on its way
+   * out but did let go raises no fault and still produces no proof, and a
+   * future fallback attempt must read the second, never infer it from the
+   * first. Read-only below; nothing routes or executes on it.
+   */
+  cleanupReceipts: readonly BackendCleanupReceipt[];
   /**
    * The last activation failure, per model id.
    *
@@ -1086,6 +1118,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
   activating: null,
   unloading: false,
   runtimeFault: null,
+  cleanupReceipts: [],
   activationErrors: {},
 
   /**

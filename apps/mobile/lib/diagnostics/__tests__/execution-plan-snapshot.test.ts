@@ -22,7 +22,10 @@ jest.mock("../../native/npu", () => ({ npuLoad: jest.fn(), npuLoadLlamaCpp: jest
   isNpuBuild: jest.fn(() => true), npuProbeHasRun: jest.fn(() => false) }));
 jest.mock("../../models/npu-ready", () => ({ npuReadinessSnapshot: jest.fn(() => null),
   prepareNpuBackend: jest.fn() }));
-jest.mock("../../llm/llm-engine", () => ({ loadModel: jest.fn(), generate: jest.fn(), unloadModel: jest.fn() }));
+jest.mock("../../llm/llm-engine", () => ({ loadModel: jest.fn(), generate: jest.fn(), unloadModel: jest.fn(),
+  // Two synchronous module-state reads the default runtime reader makes for the
+  // cleanup card. Neither releases, loads or probes anything.
+  loadedSession: jest.fn(() => null), lastCleanupReceipts: jest.fn(() => []) }));
 jest.mock("../../storage/database", () => ({ getDatabase: jest.fn(), setConfig: jest.fn(), getInitializedDatabase: jest.fn(() => null) }));
 
 function setup() {
@@ -67,8 +70,13 @@ describe("read-only execution snapshot", () => {
         // diagnostics, an already-open database handle, the cached probe
         // result, and the two synchronous module-state observers. Everything
         // else - probe, load, pull, generate, write - must stay untouched.
+        // `loadedSession` and `lastCleanupReceipts` join the allowed reads: the
+        // first names the live session, the second returns the retained
+        // receipts. Both are module-state getters - and `unloadModel`, the one
+        // function in that file that releases anything, stays forbidden below.
         if (!["listInstalledForDiagnostics", "backendDiagnostics", "getInitializedDatabase",
-          "npuRuntimeInfo", "isNpuBuild", "npuProbeHasRun"].includes(name)) expect(fn).not.toHaveBeenCalled();
+          "npuRuntimeInfo", "isNpuBuild", "npuProbeHasRun",
+          "loadedSession", "lastCleanupReceipts"].includes(name)) expect(fn).not.toHaveBeenCalled();
       }
     }
     expect(useModelStore.setState).not.toHaveBeenCalled();

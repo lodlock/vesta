@@ -15,9 +15,15 @@ import {
   unloadModel,
   generate,
   loadedBackendId,
+  loadedSession,
   getModelInfo,
   getLastCompletion,
 } from "../llm-engine";
+import {
+  cleanupReceipt,
+  type BackendCleanupReceipt,
+  type LoadedSessionIdentity,
+} from "../cleanup-receipt";
 import type {
   BackendDiagnostics,
   BackendGenerateOptions,
@@ -78,8 +84,40 @@ export class LlamaCppBackend implements ModelBackend {
     };
   }
 
-  unload(): Promise<void> {
-    return unloadModel();
+  /**
+   * The engine releases every lane at once, so this returns THIS lane's receipt.
+   *
+   * `unloadModel()` is `releaseAll` under the engine lock: it tears down
+   * whatever is loaded, which is at most one session, and hands back one
+   * receipt per lane that was holding something. Picking this backend's own
+   * receipt out of that is the honest answer to "did MY session go away" —
+   * returning another lane's would attribute a GenieX teardown to llama.rn,
+   * which is the same class of mistake as this backend's diagnostics reading
+   * `isLoaded()` instead of `loadedBackendId()`.
+   *
+   * When nothing of this lane's was loaded there is no receipt to pick, and a
+   * `nothing-loaded` one is synthesized rather than inventing a release.
+   */
+  async unload(): Promise<BackendCleanupReceipt> {
+    const requestedAt = Date.now();
+    const result = await unloadModel();
+    const mine = result.receipts.find((r) => r.backend === "llama_cpp");
+    return (
+      mine ??
+      cleanupReceipt({
+        backend: "llama_cpp",
+        session: null,
+        requestedAt,
+        completedAt: Date.now(),
+        jsStateCleared: true,
+        native: null,
+        details: { lane: "llama_cpp", note: "No llama.rn session was loaded." },
+      })
+    );
+  }
+
+  loadedSession(): LoadedSessionIdentity | null {
+    return loadedBackendId() === "llama_cpp" ? loadedSession() : null;
   }
 
   /**

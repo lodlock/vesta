@@ -13,6 +13,7 @@
 // the one that can always run — that fallback is a requirement, not a nicety.
 
 import type { ModelArtifact, ModelBackendId } from "../../models/types";
+import type { BackendCleanupReceipt, LoadedSessionIdentity } from "../cleanup-receipt";
 
 /** What a backend needs to know about a model to answer `supports()`. */
 export interface BackendModelRef {
@@ -170,6 +171,18 @@ export interface ModelBackend {
   loadFingerprint?(model: BackendModelRef): string;
 
   load(model: BackendModelRef): Promise<void>;
+
+  /**
+   * The exact live session this backend holds, or null when it holds none.
+   *
+   * Carries the process-wide serial issued at load, which is what makes a
+   * cleanup receipt matchable to the session it is about. Optional only so a
+   * backend that has not been taught to issue one says so by omission rather
+   * than by returning a session identity it made up; such a backend can never
+   * produce an authoritative receipt, which is the correct consequence.
+   */
+  loadedSession?(): LoadedSessionIdentity | null;
+
   generate(
     messages: BackendMessage[],
     // Not optional: it carries `purpose`, and a backend with no purpose has
@@ -181,7 +194,24 @@ export interface ModelBackend {
     // work entirely.
     onToken?: (token: string) => void,
   ): Promise<BackendGenerateResult>;
-  unload(): Promise<void>;
+  /**
+   * Releases the session and RETURNS WHAT THE RUNTIME SAID.
+   *
+   * `Promise<void>` was not a contract: a resolved void meant only that no
+   * exception escaped, and nothing escaped here either — both GenieX lanes
+   * cleared `loadedRef` in a `finally`, and `llm-engine.releaseAll()` wrapped
+   * the call in `.catch(() => {})`. So a native teardown failure arrived at
+   * the store as a clean slot. The receipt is the answer instead, and its
+   * `released` field is derived from the native report rather than from the
+   * absence of a throw — see lib/llm/cleanup-receipt.ts.
+   *
+   * Must not throw for a teardown failure: a rejection loses the steps, the
+   * ownership answer and the identity of what was being released, which is
+   * exactly what a caller needs in order to refuse the next load honestly. An
+   * unload with nothing loaded returns a `nothing-loaded` receipt, which is
+   * NOT a release — idempotent to call, never retroactive proof.
+   */
+  unload(): Promise<BackendCleanupReceipt>;
 
   /** Stops an in-flight generation, where the runtime supports it. */
   stop?(): void;

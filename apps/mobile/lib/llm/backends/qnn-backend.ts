@@ -66,6 +66,12 @@ import {
   type NpuRuntimeInfo,
   type NpuRawResult,
 } from "../../native/npu";
+import {
+  cleanupReceipt,
+  issueSessionSerial,
+  type BackendCleanupReceipt,
+  type LoadedSessionIdentity,
+} from "../cleanup-receipt";
 import type {
   BackendDiagnostics,
   BackendGenerateOptions,
@@ -81,6 +87,16 @@ export class QualcommNpuBackend implements ModelBackend {
 
   private runtime: NpuRuntimeInfo | null = null;
   private loadedRef: BackendModelRef | null = null;
+  /**
+   * The identity of the LIVE session, with its process-wide serial.
+   *
+   * Kept beside `loadedRef` rather than derived from it on demand, because a
+   * cleanup receipt has to name the session that existed when teardown was
+   * requested — and after a successful teardown `loadedRef` is gone. The
+   * serial is what distinguishes a receipt for this session from one for the
+   * identical model reloaded afterwards.
+   */
+  private session: LoadedSessionIdentity | null = null;
   private lastError: string | null = null;
   private lastProfile: NpuRawResult | null = null;
   private lastLoadMs: number | null = null;
@@ -261,9 +277,15 @@ export class QualcommNpuBackend implements ModelBackend {
         runtime.manifestRuntimeId &&
         runtime.manifestRuntimeId !== "qairt"
       ) {
-        await npuUnload().catch(() => {});
+        // As on the GenieX lane: the session exists by now, so the refusal
+        // reports whether it actually went away.
+        const abort = await npuUnload();
+        const stranded =
+          abort.ownershipEmpty === true && !abort.errorCode && !abort.errorMessage
+            ? ""
+            : ` The refused session could not be released (${abort.errorMessage ?? "the runtime still reports ownership"}).`;
         throw new Error(
-          `${model.displayName} is a ${runtime.manifestRuntimeId} model, not a Qualcomm NPU bundle.`,
+          `${model.displayName} is a ${runtime.manifestRuntimeId} model, not a Qualcomm NPU bundle.${stranded}`,
         );
       }
 
@@ -271,6 +293,22 @@ export class QualcommNpuBackend implements ModelBackend {
       this.lastLoadMs = Date.now() - started;
       this.turnsSinceLoad = 0;
       this.loadedRef = model;
+      this.session = {
+        serial: issueSessionSerial(),
+        backend: "qualcomm_npu",
+        modelId: model.id ?? null,
+        installationKey: model.installationKey ?? null,
+        filePath: model.filePath,
+        // QAIRT is only ever created with compute_unit = "npu"; the unit is
+        // pinned in Kotlin and is not a per-load choice on this lane.
+        computeUnit: "npu",
+        // This lane declares no `loadFingerprint`: QAIRT's compute unit and
+        // context length are fixed inside the bundle's own graph metadata, so
+        // nothing outside the model ref varies its session. Null is the same
+        // answer `fingerprintFor` gives for it in the engine.
+        loadFingerprint: null,
+        loadedAt: Date.now(),
+      };
       this.lastError = null;
       // A fresh create starts at n_past = 0 with is_first_turn set, so the
       // session holds nothing and the first generation may claim it without
@@ -287,10 +325,15 @@ export class QualcommNpuBackend implements ModelBackend {
           : null;
     } catch (err) {
       this.loadedRef = null;
+      this.session = null;
       this.runtime = null;
       this.lastError = err instanceof Error ? err.message : String(err);
       throw err;
     }
+  }
+
+  loadedSession(): LoadedSessionIdentity | null {
+    return this.session;
   }
 
   isLoaded(): boolean {
@@ -461,12 +504,44 @@ export class QualcommNpuBackend implements ModelBackend {
     return this.loadedRef?.contextSize ?? DEFAULT_QAIRT_CONTEXT_TOKENS;
   }
 
-  async unload(): Promise<void> {
-    if (!this.loadedRef) return;
-    try {
-      await npuUnload();
-    } finally {
+  /**
+   * Releases the QAIRT session and reports what the runtime said.
+   *
+   * Two things changed here and both are the point. The old body cleared
+   * `loadedRef` in a `finally`, so a native teardown failure left this backend
+   * reporting `loaded: false` — which made `llm-engine.isLoaded()` false and
+   * the store's `runtimeFault` check see a clean slot, over weights that were
+   * still resident. And it returned `void`, so there was nothing for a caller
+   * to read even if it had wanted to. Now the native report decides: this
+   * process's state is dropped only when the native layer says its own session
+   * slot is empty, and otherwise everything is left exactly as it stands so
+   * the existing fault path fires and a retried unload can try `destroy()`
+   * again.
+   *
+   * Does not throw. A teardown failure is a receipt, because a rejection loses
+   * the steps and the ownership answer the caller has to refuse on.
+   */
+  async unload(): Promise<BackendCleanupReceipt> {
+    const requestedAt = Date.now();
+    const session = this.session;
+    if (!this.loadedRef || !session) {
+      // Idempotent, and honest about it: nothing was loaded, which is not a
+      // release and must never stand in for one that failed earlier.
+      return cleanupReceipt({
+        backend: "qualcomm_npu",
+        session: null,
+        requestedAt,
+        completedAt: Date.now(),
+        jsStateCleared: true,
+        native: null,
+        details: { lane: "qairt", note: "No QAIRT session was held by this backend." },
+      });
+    }
+    const native = await npuUnload();
+    const released = native.ownershipEmpty === true && !native.errorCode && !native.errorMessage;
+    if (released) {
       this.loadedRef = null;
+      this.session = null;
       this.runtime = null;
       this.lastLoadMs = null;
       this.turnsSinceLoad = 0;
@@ -474,6 +549,25 @@ export class QualcommNpuBackend implements ModelBackend {
       this.sessionDirty = false;
       this.bundleContextTokens = null;
     }
+    return cleanupReceipt({
+      backend: "qualcomm_npu",
+      session,
+      requestedAt,
+      completedAt: Date.now(),
+      // Reported, never used as the proof: the derivation requires the native
+      // ownership answer as well, so a cleared reference cannot promote itself.
+      jsStateCleared: released,
+      native,
+      details: {
+        lane: "qairt",
+        runtimeId: this.runtime?.runtimeId ?? "qairt",
+        // Carried because QAIRT's KV is append-only and conversation-scoped:
+        // a session that did not go away still holds this conversation's cache.
+        sessionConversationId: session && !released ? (this.sessionConversationId ?? "none") : "cleared",
+        sessionDirty: released ? false : this.sessionDirty,
+        bundleContextTokens: this.bundleContextTokens ?? -1,
+      },
+    });
   }
 
   getDiagnostics(): BackendDiagnostics {

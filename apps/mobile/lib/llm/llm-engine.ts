@@ -16,6 +16,12 @@ import { routeModel } from "./backends/routing";
 import type { BackendModelRef, ModelBackend } from "./backends/types";
 import type { ModelBackendId } from "../models/types";
 import { recordRun } from "./run-record";
+import {
+  cleanupReceipt,
+  issueSessionSerial,
+  type BackendCleanupReceipt,
+  type LoadedSessionIdentity,
+} from "./cleanup-receipt";
 
 export interface CompletionMessage {
   role: "system" | "user" | "assistant";
@@ -121,6 +127,26 @@ let genieXLlamaModel: import("./backends/types").BackendModelRef | null = null;
 let llamaCppModel: import("./backends/types").BackendModelRef | null = null;
 let llamaCppLoadMs: number | null = null;
 let llamaCppTurnsSinceLoad = 0;
+// The llama.rn session's cleanup identity, with its process-wide serial.
+//
+// The GenieX lanes keep theirs inside their backend objects, which is where
+// their receipts are built. llama.rn has no backend object in this path -
+// `initLlama` and `context.release()` are driven here - so its session
+// identity lives beside the context it describes, for the same reason its run
+// record fields do.
+let llamaCppSession: LoadedSessionIdentity | null = null;
+/**
+ * The receipts from the most recent release, newest first, and nothing older.
+ *
+ * Capped and in-memory on purpose: this is read by Diagnostics to answer "what
+ * was the last cleanup, and was it for the session that is gone?", not kept as
+ * durable evidence. A receipt is about one process's session serials, and a
+ * serial does not survive a restart - persisting one would invite a reader to
+ * match it against a serial from a different process, which is precisely the
+ * stale-receipt mistake the serial exists to prevent.
+ */
+let cleanupLedger: BackendCleanupReceipt[] = [];
+const CLEANUP_LEDGER_LIMIT = 8;
 let currentContextSize: number = DEFAULT_OPTIONS.contextSize;
 // Set by stopGeneration(), read+cleared by the active generate(). Distinguishes a
 // user-initiated Stop from a natural finish (the native layer exposes no such flag).
@@ -445,6 +471,20 @@ export function loadModel(
     llamaCppModel = backendModel ?? null;
     llamaCppLoadMs = Date.now() - loadStartedAt;
     llamaCppTurnsSinceLoad = 0;
+    llamaCppSession = {
+      serial: issueSessionSerial(),
+      backend: "llama_cpp",
+      modelId: backendModel?.id ?? null,
+      installationKey: backendModel?.installationKey ?? null,
+      filePath: modelPath,
+      // llama.rn runs on the CPU here: `gpuLayers` defaults to 0 and no caller
+      // sets it otherwise. The lane's own label says CPU, and so does this.
+      computeUnit: "cpu",
+      // This lane declares no fingerprint either; context-changing options are
+      // already folded into the path-keyed reload by its callers.
+      loadFingerprint: null,
+      loadedAt: Date.now(),
+    };
     currentKvCacheType = options?.kvCacheType ?? "f16";
     kvStateDirty = false;
   });
@@ -474,38 +514,145 @@ export async function validateGguf(
   }
 }
 
-export function unloadModel(): Promise<void> {
+/**
+ * What a release actually achieved, per lane that was holding something.
+ *
+ * `released` is the conjunction of every receipt AND the engine's own answer
+ * afterwards, because those are two different questions: a lane can report a
+ * clean teardown while another lane still holds a session, and a load must not
+ * proceed on either count.
+ */
+export interface EngineCleanupResult {
+  receipts: readonly BackendCleanupReceipt[];
+  /** Every lane that held something reported an authoritative release. */
+  released: boolean;
+  /** What the engine reports loaded AFTER the attempt. Null is the clean case. */
+  live: LoadedSessionIdentity | null;
+}
+
+export function unloadModel(): Promise<EngineCleanupResult> {
   return withLock(releaseAll);
 }
 
 /**
- * Releases whichever runtime is holding memory. Always called under the lock.
+ * The receipts from the most recent release, newest first.
+ *
+ * Read-only; a reader of this never causes a release. Empty before the first
+ * one in this process - which is not the same as a clean start, and the
+ * cleanup authorization treats a missing receipt as a refusal for exactly that
+ * reason.
+ */
+export function lastCleanupReceipts(): readonly BackendCleanupReceipt[] {
+  return cleanupLedger;
+}
+
+/**
+ * The exact session the engine is holding, with its serial, or null.
+ *
+ * The identity half of `isLoaded()`. `isLoaded()` answers whether anything is
+ * loaded; this answers WHICH session, which is what a receipt has to be
+ * matched against. Both are read from the same lane state, so they cannot
+ * disagree.
+ */
+export function loadedSession(): LoadedSessionIdentity | null {
+  if (npuModel) return npuBackend.loadedSession?.() ?? null;
+  if (genieXLlamaModel) return genieXLlamaCppBackend.loadedSession?.() ?? null;
+  return context !== null ? llamaCppSession : null;
+}
+
+/**
+ * Releases whichever runtime is holding memory, and returns the receipts.
+ * Always called under the lock.
  *
  * Both branches run: the two are meant to be mutually exclusive, and if a
  * previous failure ever left both set, "release the one I think is loaded"
  * would strand gigabytes.
+ *
+ * What changed is what happens to a failure. The GenieX branches were
+ * `.catch(() => {})`, so a native teardown error was discarded here even
+ * before the backends cleared their own `loadedRef` over it; between the two,
+ * a wrapper that never let go reached the store as a clean slot. Now each lane
+ * returns a receipt, this clears its own markers ONLY for a lane that was
+ * authoritatively released, and the result says what is still live.
  */
-async function releaseAll(): Promise<void> {
+async function releaseAll(): Promise<EngineCleanupResult> {
+  const receipts: BackendCleanupReceipt[] = [];
   if (context) {
-    await context.release();
-    context = null;
+    const requestedAt = Date.now();
+    const session = llamaCppSession;
+    let errorMessage: string | null = null;
+    try {
+      await context.release();
+      context = null;
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    }
+    const ok = errorMessage === null;
+    if (ok) {
+      llamaCppModel = null;
+      llamaCppLoadMs = null;
+      llamaCppTurnsSinceLoad = 0;
+      llamaCppSession = null;
+      currentModelPath = null;
+    }
+    receipts.push(
+      cleanupReceipt({
+        backend: "llama_cpp",
+        session,
+        requestedAt,
+        completedAt: Date.now(),
+        jsStateCleared: ok,
+        native: {
+          attempted: true,
+          // llama.rn exposes no ownership query to ask after the fact, so the
+          // resolution of its own `release()` is the whole of the evidence -
+          // labelled for what it is rather than borrowed from the stronger
+          // lane. See CleanupProof.
+          proof: ok ? "runtime-release" : "none",
+          ownershipEmpty: ok ? true : null,
+          steps: [{ step: "llama.rn:LlamaContext.release", ok, detail: errorMessage }],
+          errorCode: ok ? null : "LLAMA_RN_RELEASE_FAILED",
+          errorMessage,
+          details: {},
+        },
+        details: { lane: "llama_cpp" },
+      }),
+    );
   }
   if (npuModel) {
-    await npuBackend.unload().catch(() => {});
-    npuModel = null;
+    const receipt = await npuBackend.unload();
+    receipts.push(receipt);
+    if (receipt.released) {
+      npuModel = null;
+      // A released session has no configuration. Leaving the fingerprint behind
+      // would let the next load match against a session that is gone - and
+      // clearing it after a FAILED release would do the opposite, hiding a live
+      // session from `sessionMatches`, so each is cleared with its own lane.
+      npuFingerprint = null;
+      currentModelPath = null;
+    }
   }
   if (genieXLlamaModel) {
-    await genieXLlamaCppBackend.unload().catch(() => {});
-    genieXLlamaModel = null;
+    const receipt = await genieXLlamaCppBackend.unload();
+    receipts.push(receipt);
+    if (receipt.released) {
+      genieXLlamaModel = null;
+      genieXLlamaFingerprint = null;
+      currentModelPath = null;
+    }
   }
-  // A released session has no configuration. Leaving these behind would let the
-  // next load match against a fingerprint whose session is gone.
-  npuFingerprint = null;
-  genieXLlamaFingerprint = null;
-  llamaCppModel = null;
-  llamaCppLoadMs = null;
-  llamaCppTurnsSinceLoad = 0;
-  currentModelPath = null;
+  cleanupLedger = [...receipts, ...cleanupLedger].slice(0, CLEANUP_LEDGER_LIMIT);
+  const live = loadedSession();
+  return {
+    receipts,
+    // Vacuously true when nothing was loaded, which is correct HERE and is not
+    // a release claim: `releaseAll` with an empty engine achieved everything it
+    // was asked to. The receipt-level `nothing-loaded` is what refuses to stand
+    // in for an earlier failed teardown, and that judgement belongs to
+    // `cleanupAuthorization`, which is given a session to match against.
+    released: receipts.every((r) => r.released) && live === null,
+    live,
+  };
 }
 
 /**

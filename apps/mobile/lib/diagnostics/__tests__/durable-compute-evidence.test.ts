@@ -39,7 +39,12 @@ const mockNativeLoad = jest.fn(async (config: { computeUnit: string }) => ({
     lines: ["Found device: HTP0"] },
 }));
 const mockNativeGenerate = jest.fn(async (): Promise<any> => ({ text: "Answer", generatedTokens: 3 }));
-const mockNativeUnload = jest.fn(async () => {});
+// Resolves the native teardown report the module really returns: an
+// `ownershipEmpty: true` slot answer. A bare `undefined` here would make
+// every unload in this suite UNCONFIRMED, which is the correct reading of
+// a layer that said nothing - see lib/llm/cleanup-receipt.ts.
+const mockNativeUnload = jest.fn(async () =>
+  (require("../../llm/__tests__/teardown-fixtures") as typeof import("../../llm/__tests__/teardown-fixtures")).releasedTeardown());
 jest.mock("../../native/npu", () => ({ isNpuBuild: () => true, isNpuRuntimeAvailable: () => true,
   npuProbeHasRun: () => mockProbe !== null,
   npuUnavailableReason: () => null, DEFAULT_GENIEX_COMPUTE_UNIT: "hybrid", npuRuntimeInfo: () => mockProbe,

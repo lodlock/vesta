@@ -42,7 +42,12 @@ const okResult = {
 };
 
 const mockGenerate = jest.fn(async (..._a: unknown[]) => okResult);
-const mockUnload = jest.fn(async () => {});
+// Resolves the native teardown report the module really returns: an
+// `ownershipEmpty: true` slot answer. A bare `undefined` here would make
+// every unload in this suite UNCONFIRMED, which is the correct reading of
+// a layer that said nothing - see lib/llm/cleanup-receipt.ts.
+const mockUnload = jest.fn(async () =>
+  (require("../../__tests__/teardown-fixtures") as typeof import("../../__tests__/teardown-fixtures")).releasedTeardown());
 const mockReset = jest.fn(async () => {});
 const mockCancel = jest.fn();
 
