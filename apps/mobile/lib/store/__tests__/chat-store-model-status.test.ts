@@ -24,6 +24,7 @@ jest.mock("../../models/model-registry", () => ({
   ensureLegacyMigration: jest.fn(async () => {}),
   getActiveModel: jest.fn(async () => null),
   setModelState: jest.fn(async () => {}),
+  setModelThinkingCapability: jest.fn(async () => {}),
 }));
 jest.mock("expo-file-system/legacy", () => ({
   documentDirectory: "file:///docs/",

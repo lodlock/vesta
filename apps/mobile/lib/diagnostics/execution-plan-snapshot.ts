@@ -13,6 +13,8 @@ import { installationIdentity } from "../models/installation-identity";
 import { compareComputeEvidence, parseComputeEvidence, knownScopeValue,
   type ComputeEvidence, type ObservedComputeEnvironment, type ComputeScopeStatus } from "../models/compute-evidence";
 import { listComputeEvidenceForDiagnostics } from "../storage/compute-evidence-store";
+import { listThinkingObservationsForDiagnostics } from "../storage/thinking-evidence-store";
+import type { ThinkingObservation } from "../models/thinking-capability";
 import { npuRuntimeInfo, npuProbeHasRun, isNpuBuild } from "../native/npu";
 import { loadedSession, lastCleanupReceipts } from "../llm/llm-engine";
 import type { BackendCleanupReceipt, LoadedSessionIdentity } from "../llm/cleanup-receipt";
@@ -54,6 +56,12 @@ export interface ExecutionPlanRuntimeState {
 /** Narrow read ports also make the side-effect boundary testable. */
 export interface ExecutionPlanReaders {
   evidence?: () => Promise<ComputeEvidence[] | null>;
+  /**
+   * Observed thinking blocks, so the profile layer can state a model's
+   * reasoning capability. Optional, and a failed read is simply no
+   * observations — nothing in a plan depends on it.
+   */
+  thinking?: () => Promise<ThinkingObservation[] | null>;
   installed: () => Promise<InstalledModel[] | null>;
   device: () => Promise<DeviceCaps>;
   runtime: () => ExecutionPlanRuntimeState;
@@ -101,6 +109,7 @@ export interface ModelExecutionSnapshot {
 
 const defaults: ExecutionPlanReaders = {
   evidence: listComputeEvidenceForDiagnostics,
+  thinking: listThinkingObservationsForDiagnostics,
   installed: listInstalledForDiagnostics,
   device: getDeviceCaps,
   runtime: () => {
@@ -191,8 +200,9 @@ function computeEvidence(installed: InstalledModel[], backends: BackendDiagnosti
 export async function gatherModelExecutionSnapshot(
   readers: ExecutionPlanReaders = defaults,
 ): Promise<ModelExecutionSnapshot> {
-  const [rows, caps, stored] = await Promise.allSettled([readers.installed(), readers.device(),
-    readers.evidence ? readers.evidence() : Promise.resolve([])]);
+  const [rows, caps, stored, thinking] = await Promise.allSettled([readers.installed(), readers.device(),
+    readers.evidence ? readers.evidence() : Promise.resolve([]),
+    readers.thinking ? readers.thinking() : Promise.resolve([])]);
   const observed = readers.runtime();
   const runtime: ExecutionPlanRuntimeState = {
     ...observed,
@@ -322,6 +332,9 @@ export async function gatherModelExecutionSnapshot(
     ...(env ? { geniexEnvironment: env } : {}),
     // Preserve the planner's existing bundled-CPU default when no report exists.
     ...(llama ? { llamaCpp: { available: llama.available, reason: llama.unavailableReason } } : {}),
+    // Carried for the profile layer and read by no planner rule. See the field
+    // comment on PlannerInput.
+    thinkingObservations: thinking.status === "fulfilled" ? thinking.value ?? [] : [],
   };
   return { requested, input, plan: planModelExecution(input), device, runtime, unavailableReason: null,
     evidenceNotes, computeEvidence: history, computeScope };

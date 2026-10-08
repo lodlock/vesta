@@ -62,6 +62,7 @@ jest.mock("../../lib/models/model-registry", () => ({
   setModelState: jest.fn(async () => {}),
   setResumeToken: jest.fn(async () => {}),
   finalizeModel: jest.fn(async () => {}),
+  setModelThinkingCapability: jest.fn(async () => {}),
   finalizeBundle: jest.fn(async () => {}),
   setModelIntegrity: jest.fn(async () => {}),
   setActiveModel: jest.fn(async () => {}),
@@ -155,6 +156,7 @@ function model(id: string, displayName: string): InstalledModel {
     tokenizerPath: null,
     bundleFiles: [],
     chipsetOverride: false,
+    thinking: null,
     isActive: false,
     createdAt: 0,
   } as InstalledModel;

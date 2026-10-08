@@ -34,7 +34,7 @@ function model(id: string, overrides: Partial<InstalledModel> = {}): InstalledMo
     backend: "qualcomm_npu", artifact: "qairt_context", targetSoc: "SM8850",
     runtimeVersion: "2.45", runtimeModelName: `qualcomm/${id}`,
     tokenizerPath: null, bundleFiles: [{ path: "weights.bin", sizeBytes: 100, sha256: null }],
-    chipsetOverride: false, isActive: false, createdAt: 0,
+    chipsetOverride: false, thinking: null, isActive: false, createdAt: 0,
     ...overrides,
   };
 }
@@ -72,6 +72,7 @@ function button(node: ReactTestInstance, label: string) {
 beforeEach(() => {
   mockState = {
     installed: [], caps: null, freeBytes: null, busy: false, error: null,
+    thinkingObservations: {},
     progress: {}, activating: null, unloading: false, runtimeFault: null,
     activationErrors: {}, npuInstallErrors: {}, npuCanceling: {},
     npuCatalog: [], npuPullability: null,
@@ -81,7 +82,8 @@ beforeEach(() => {
       runtimeVersion: "2.45", chipsets: [],
     },
     npuHub: { snapshot: null, checking: false, error: null },
-    refresh: jest.fn(), loadCachedNpuHub: jest.fn(), loadNpuHub: jest.fn(),
+    refresh: jest.fn(), loadThinkingEvidence: jest.fn(async () => {}),
+    loadCachedNpuHub: jest.fn(), loadNpuHub: jest.fn(),
     downloadFromCatalog: jest.fn(), downloadFromRepo: jest.fn(),
     importLocalModel: jest.fn(), importNpuBundle: jest.fn(),
     installNpuModel: jest.fn(), installHubModel: jest.fn(),

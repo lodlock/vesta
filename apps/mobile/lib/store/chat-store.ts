@@ -54,6 +54,7 @@ import {
   setModelState,
 } from "../models/model-registry";
 import type { InstalledModel } from "../models/types";
+import { recordThinkingObservation } from "../models/thinking-observed";
 
 // A destructive tool call parsed but not yet executed — awaiting the user's
 // explicit confirmation. Held in memory only: a restart never auto-executes it.
@@ -513,6 +514,18 @@ export const useChatStore = create<ChatState>((set, get) => {
     } catch (err) {
       notePersistFailure("assistant message", err);
     }
+
+    // Did this model just produce a distinct reasoning block? Recorded here
+    // rather than in the orchestrator because this is where the turn's raw
+    // text and its generation metadata are both in hand, and because it is a
+    // diagnostics side effect that must not sit in the request pipeline.
+    //
+    // Fire-and-forget and positive-only. A turn WITHOUT a thinking block is
+    // never recorded as anything: the assist surface asks for no thinking at
+    // all, a model may simply not have reasoned, and a runtime may drop the
+    // closing tag -- none of which is evidence of a non-thinking model. See
+    // lib/models/thinking-observed.ts for the five cases it refuses.
+    void recordThinkingObservation(assistantMsg.content, assistantMsg.generation);
   },
 
   stopGenerating: () => {

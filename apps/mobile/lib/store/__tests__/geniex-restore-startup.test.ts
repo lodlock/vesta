@@ -32,6 +32,7 @@ jest.mock("../../models/model-registry", () => ({
   ensureLegacyMigration: jest.fn(async () => {}),
   getActiveModel: jest.fn(async () => null),
   setModelState: jest.fn(async () => {}),
+  setModelThinkingCapability: jest.fn(async () => {}),
 }));
 jest.mock("../../models/npu-ready", () => ({
   prepareNpuBackend: jest.fn(async () => ({})),

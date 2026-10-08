@@ -5,6 +5,11 @@
 import * as FileSystem from "expo-file-system/legacy";
 import { v4 as uuid } from "uuid";
 import { getDatabase, getInitializedDatabase, getConfig, setConfig } from "../storage/database";
+import {
+  parseThinkingRecord,
+  serializeThinkingRecord,
+  type ThinkingStructuralRecord,
+} from "./thinking-capability";
 import type {
   BundleFile,
   DownloadStatus,
@@ -39,6 +44,7 @@ interface ModelRow {
   tokenizer_path: string | null;
   bundle_files: string | null;
   chipset_override: number | null;
+  thinking_capability: string | null;
   is_active: number;
   created_at: number;
 }
@@ -72,6 +78,9 @@ function mapRow(r: ModelRow): InstalledModel {
     bundleFiles: parseBundleFiles(r.bundle_files),
     // Pre-v10 rows have no value, and absent means nothing was overridden.
     chipsetOverride: r.chipset_override === 1,
+    // Pre-v12 rows, and rows nothing has probed, read as null. A malformed or
+    // foreign-version value also reads as null — never as an answer.
+    thinking: parseThinkingRecord(r.thinking_capability),
     isActive: r.is_active === 1,
     createdAt: r.created_at,
   };
@@ -82,7 +91,7 @@ const SELECT =
           min_ram_mb, chat_template, context_size, role, state, resume_token,
           sha256, trust, backend, artifact, target_soc, runtime_version,
           runtime_model_name, tokenizer_path, bundle_files, chipset_override,
-          is_active, created_at FROM models`;
+          thinking_capability, is_active, created_at FROM models`;
 
 // Bundle manifests are stored as JSON. A corrupt value must not take the whole
 // model list down with it — an unreadable manifest reads as "no bundle", which
@@ -124,6 +133,7 @@ export interface NewModel {
   tokenizerPath?: string | null;
   bundleFiles?: BundleFile[];
   chipsetOverride?: boolean;
+  thinking?: ThinkingStructuralRecord | null;
 }
 
 export async function insertModel(m: NewModel): Promise<InstalledModel> {
@@ -136,8 +146,8 @@ export async function insertModel(m: NewModel): Promise<InstalledModel> {
         min_ram_mb, chat_template, context_size, role, state, resume_token,
         sha256, trust, backend, artifact, target_soc, runtime_version,
         runtime_model_name, tokenizer_path, bundle_files, chipset_override,
-        is_active, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+        thinking_capability, is_active, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
     id,
     m.displayName,
     m.hfRepo ?? null,
@@ -163,6 +173,7 @@ export async function insertModel(m: NewModel): Promise<InstalledModel> {
       ? JSON.stringify(m.bundleFiles)
       : null,
     m.chipsetOverride ? 1 : 0,
+    m.thinking ? serializeThinkingRecord(m.thinking) : null,
     now,
   );
   const row = await d.getFirstAsync<ModelRow>(`${SELECT} WHERE id = ?`, id);
@@ -241,6 +252,7 @@ export async function finalizeModel(
            size_bytes = COALESCE(?, size_bytes),
            sha256 = COALESCE(?, sha256),
            chat_template = COALESCE(?, chat_template),
+           thinking_capability = NULL,
            trust = ?
      WHERE id = ?`,
     fields.filePath ?? null,
@@ -280,12 +292,37 @@ export async function finalizeBundle(
     `UPDATE models
        SET state = 'ready', resume_token = NULL,
            file_path = ?, tokenizer_path = ?, size_bytes = ?,
-           bundle_files = ?, sha256 = NULL, trust = 'user_supplied_baseline'
+           bundle_files = ?, sha256 = NULL, trust = 'user_supplied_baseline',
+           thinking_capability = NULL
      WHERE id = ?`,
     fields.filePath,
     fields.tokenizerPath,
     fields.sizeBytes,
     fields.bundleFiles.length > 0 ? JSON.stringify(fields.bundleFiles) : null,
+    id,
+  );
+}
+
+/**
+ * Records what the artifact's own metadata says about a reasoning channel.
+ *
+ * Written UNCONDITIONALLY, like `trust` and for the same reason: it is a
+ * statement about the bytes on disk right now, so a re-derivation that could
+ * read nothing must replace a previous answer rather than leave it standing.
+ * `null` therefore means "nothing is claimed", not "keep what was there".
+ *
+ * It does not touch `thinking_evidence`. A reasoning block a real generation
+ * produced is not something a metadata read can confirm or retract, so the two
+ * never write to each other's storage.
+ */
+export async function setModelThinkingCapability(
+  id: string,
+  record: ThinkingStructuralRecord | null,
+): Promise<void> {
+  const d = await getDatabase();
+  await d.runAsync(
+    "UPDATE models SET thinking_capability = ? WHERE id = ?",
+    record ? serializeThinkingRecord(record) : null,
     id,
   );
 }

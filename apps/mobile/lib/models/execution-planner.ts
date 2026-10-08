@@ -8,6 +8,7 @@ import type { NpuReadiness } from "./npu-ready";
 import type { GenieXComputeUnit } from "../native/npu";
 import type { InstalledModel, ModelArtifact, ModelBackendId } from "./types";
 import type { ObservedComputeEnvironment, ComputeEvidence } from "./compute-evidence";
+import type { ThinkingObservation } from "./thinking-capability";
 
 /** Pinned targets only: hybrid cannot honestly be described as NPU execution. */
 export type PlanComputeUnit = Exclude<GenieXComputeUnit, "hybrid">;
@@ -50,6 +51,17 @@ export interface PlannerInput {
   /** llama.rn is bundled/CPU-only; may be refused by supplied runtime evidence. */
   llamaCpp?: { available: boolean; reason: string | null };
   budgets?: readonly BackendBudget[];
+  /**
+   * Reasoning blocks real generations have produced, newest per artifact scope.
+   *
+   * Supplied so the profile layer can state a model's thinking capability
+   * without a second async read, and so a future policy has it in hand.
+   * `planModelExecution` DELIBERATELY NEVER READS IT: thinking capability is
+   * not a quality or compatibility axis, and admitting or ranking a lane by it
+   * would be a ranking change nobody asked for. Held by
+   * `execution-planner-isolation`.
+   */
+  thinkingObservations?: readonly ThinkingObservation[];
 }
 export interface PlanCandidate {
   modelId: string;

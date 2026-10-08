@@ -2,6 +2,8 @@ import fs from "fs";
 import path from "path";
 
 const root = path.resolve(__dirname, "../../..");
+/** A clock read, a timer, a network call or a lazy require. */
+const CLOCK_OR_IO = /(?:fetch|setTimeout|setInterval|require)\s*\(|Date\.now\(|Math\.random\(/;
 const plannerFiles = ["execution-planner.ts", "planner-identity.ts"];
 function sources(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -37,7 +39,11 @@ describe("planner stays advisory", () => {
     ]);
     const pure = fs.readFileSync(path.join(root, "lib/models/fallback-profile.ts"), "utf8");
     const imports = [...pure.matchAll(/^import (?!type\b).*?from "([^"]+)";/gm)];
-    expect(imports.map((m) => m[1])).toEqual(["./execution-planner", "./compute-evidence"]);
+    // `./catalog` and `./thinking-capability` are both pure constants and pure
+    // functions, asserted below, so composing a thinking conclusion here does
+    // not cost the profile layer its purity.
+    expect(imports.map((m) => m[1])).toEqual(["./execution-planner", "./compute-evidence",
+      "./catalog", "./thinking-capability"]);
     expect(pure).not.toMatch(/\b(?:fetch|setTimeout|setInterval|require)\s*\(|Date\.now\(|Math\.random\(/);
     const settings = fs.readFileSync(path.join(root, "lib/models/fallback-profile-settings.ts"), "utf8");
     const screen = fs.readFileSync(path.join(root, "app/fallback-profile.tsx"), "utf8");
@@ -55,6 +61,26 @@ describe("planner stays advisory", () => {
       expect(imports.length).toBeGreaterThan(0);
       for (const match of imports) expect(allowed.has(match[1])).toBe(true);
       expect(source).not.toMatch(/\b(?:fetch|setTimeout|setInterval|require)\s*\(|Date\.now\(|Math\.random\(/);
+    }
+  });
+
+  it("keeps thinking capability decisions pure and out of the planner", () => {
+    const decide = fs.readFileSync(path.join(root, "lib/models/thinking-capability.ts"), "utf8");
+    // Every reader of a clock, a file or a native module lives in
+    // thinking-probe, thinking-observed or the store. The DECIDING module must
+    // not grow one: the same evidence has to produce the same report on device,
+    // in Jest and in a diagnostics replay.
+    expect(decide).not.toMatch(CLOCK_OR_IO);
+    // Type-only imports are fine; a VALUE import would be a dependency this
+    // module decides with.
+    const valueImports = [...decide.matchAll(/^import (?!type )[^;]*?from "([^"]+)";/gm)];
+    expect(valueImports.map((m) => m[1])).toEqual([]);
+    // The planner may be HANDED observations and must never read them. Thinking
+    // capability is not a compatibility or quality axis, and ranking on it
+    // would be a ranking change nobody asked for.
+    for (const name of plannerFiles) {
+      const source = fs.readFileSync(path.join(root, "lib/models", name), "utf8");
+      expect(source).not.toMatch(/thinkingObservations\s*[.[]|thinkingCapabilityFor|thinkingScopeKey/);
     }
   });
 });

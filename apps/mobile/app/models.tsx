@@ -14,7 +14,13 @@ import * as DocumentPicker from "expo-document-picker";
 import { ModelName } from "../components/ModelName";
 import { GenieXComputeSelector } from "../components/GenieXComputeSelector";
 import { useModelStore, type NpuStatus } from "../lib/store/model-store";
-import { CATALOG } from "../lib/models/catalog";
+import { CATALOG, CURATED_THINKING } from "../lib/models/catalog";
+import { ThinkingBadge } from "../components/ThinkingBadge";
+import {
+  describeThinkingCapability,
+  thinkingCapabilityFor,
+  thinkingScopeKey,
+} from "../lib/models/thinking-capability";
 import { listGgufFiles, type HfFile } from "../lib/models/hf-client";
 import {
   pullIdentifier,
@@ -63,6 +69,7 @@ export default function ModelsScreen() {
   const error = useModelStore((s) => s.error);
   const busy = useModelStore((s) => s.busy);
   const refresh = useModelStore((s) => s.refresh);
+  const loadThinkingEvidence = useModelStore((s) => s.loadThinkingEvidence);
   const downloadFromCatalog = useModelStore((s) => s.downloadFromCatalog);
   const downloadFromRepo = useModelStore((s) => s.downloadFromRepo);
   const activate = useModelStore((s) => s.activate);
@@ -102,12 +109,16 @@ export default function ModelsScreen() {
 
   useEffect(() => {
     refresh();
+    // The runtime half of thinking capability. Its own read, not part of
+    // refresh(): refresh is awaited by the NPU install flow, and this answers
+    // nothing an install depends on.
+    void loadThinkingEvidence();
     // The last catalogue and its pullability, both from disk. Deliberately NOT
     // loadNpuHub(): opening Models must not decide on the user's behalf to go
     // to Qualcomm. Without this the rows arrived only if Diagnostics had been
     // opened first, and they arrived with pullability unknown.
     void loadCachedNpuHub();
-  }, [refresh, loadCachedNpuHub]);
+  }, [refresh, loadCachedNpuHub, loadThinkingEvidence]);
 
   const installedByRepo = useCallback(
     (repo: string): InstalledModel | undefined =>
@@ -785,7 +796,10 @@ function CatalogRow({
       </View>
 
       {installed && !downloading && (
-        <Provenance model={installed} />
+        <>
+          <Provenance model={installed} />
+          <Thinking model={installed} />
+        </>
       )}
       {/* Why a downloaded model can't be selected. Without this the row simply
           lost its button and the only visible difference was a trust label —
@@ -827,6 +841,46 @@ function CatalogRow({
         )}
       </View>
     </View>
+  );
+}
+
+/**
+ * A model's thinking capability: the compact badge, then the evidence.
+ *
+ * Both halves come from one resolved report, so the badge and the sentence
+ * under it can never describe different conclusions. The detail line is shown
+ * for ALL FOUR states — including the two that get no badge — because it is
+ * the place with room for the qualifier that makes "No thinking mode" and
+ * "unknown" honest rather than a verdict.
+ *
+ * The observation is looked up by ARTIFACT SCOPE, which is what keeps a row
+ * whose bytes were replaced from inheriting a reasoning block that a different
+ * file produced.
+ */
+function Thinking({ model }: { model: InstalledModel }) {
+  // Tolerant of an absent map on purpose: this is a diagnostics line, and the
+  // whole Models screen must not fail to render because one evidence read did.
+  const observations = useModelStore((s) => s.thinkingObservations) ?? {};
+  const report = useMemo(
+    () => thinkingCapabilityFor(model, model.thinking,
+      observations[thinkingScopeKey(model) ?? ""] ?? null, CURATED_THINKING),
+    [model, observations],
+  );
+  // An embedding model has no chat format, so it has no thinking mode to have
+  // or lack. "Thinking mode unknown" there is a sentence about a question that
+  // does not apply.
+  if (model.role === "embedding") return null;
+  return (
+    <>
+      {report.capability !== "UNKNOWN" && (
+        <View style={styles.fitRow}>
+          <ThinkingBadge report={report} />
+        </View>
+      )}
+      <Text style={styles.rowHint} selectable>
+        {describeThinkingCapability(report)}
+      </Text>
+    </>
   );
 }
 
@@ -938,6 +992,7 @@ function InstalledRow({
         <Text style={styles.rowHint}>{model.hfRepo}</Text>
       )}
       {!downloading && <Provenance model={model} />}
+      {!downloading && <Thinking model={model} />}
       {!downloading && <GenieXComputeSelector model={model} />}
       {!downloading && !activation.ok && (
         <Text style={styles.rowError}>{activation.message}</Text>

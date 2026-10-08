@@ -10,7 +10,7 @@ function model(id: string, over: Partial<InstalledModel> = {}): InstalledModel {
     minRamMb: 4096, chatTemplate: null, contextSize: 4096, role: "primary", state: "ready",
     resumeToken: null, sha256: null, trust: "unverified", backend: "llama_cpp", artifact: "gguf",
     targetSoc: null, runtimeVersion: null, runtimeModelName: null, tokenizerPath: null,
-    bundleFiles: [], chipsetOverride: false, isActive: false, createdAt: 1, ...over,
+    bundleFiles: [], chipsetOverride: false, thinking: null, isActive: false, createdAt: 1, ...over,
   };
 }
 const qairt = model("qairt", {

@@ -2,6 +2,8 @@
 import { planModelExecution, type PlanCandidate, type PlannerInput } from "./execution-planner";
 import type { InstalledModel } from "./types";
 import { matchingComputeEvidence } from "./compute-evidence";
+import { CURATED_THINKING } from "./catalog";
+import { thinkingCapabilityFor, thinkingScopeKey, type ThinkingCapabilityReport } from "./thinking-capability";
 
 export const FALLBACK_LANES = ["qairt", "htp", "gpu", "cpu"] as const;
 export type FallbackLane = typeof FALLBACK_LANES[number];
@@ -66,6 +68,19 @@ export interface FallbackOption {
   recommended: boolean;
   capability: FallbackCapability;
   capabilityReason: string;
+  /**
+   * Whether this model has a distinct thinking/reasoning channel, and on what
+   * evidence.
+   *
+   * DERIVED, never persisted: it is deliberately not a field of
+   * `FallbackSelection`, whose every key participates in
+   * `sameFallbackSelection`. A new key there would make every profile saved
+   * before this change compare unequal and resolve as Unavailable.
+   *
+   * It takes part in no ordering. `recommendedCandidates` sorts on confirmation
+   * and then on unchanged planner order, and nothing here reads it.
+   */
+  thinking: ThinkingCapabilityReport;
 }
 /**
  * Five answers, because "we have not looked" is not one of the other four.
@@ -112,6 +127,7 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
   const requested = input.installed.find((m) => m.id === input.requestedModelId);
   choices.requestedName = requested?.displayName ?? null;
   const admitted = planModelExecution({ ...input, requestedModelId: null });
+  const observations = new Map((input.thinkingObservations ?? []).map((o) => [o.scopeKey, o]));
   const entries = [...admitted.candidates.map((candidate) => ({ candidate, code: null, reason: null })),
     ...admitted.excluded];
   for (const { candidate, code, reason } of entries) {
@@ -141,6 +157,10 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
       : unprobed ? "PENDING"
       : code === "compute-unknown" ? "EXPERIMENTAL" : "SUPPORTED";
     const option: FallbackOption = { selection: fallbackSelection(model, candidate), candidate, recommended: false,
+      // Scoped by ARTIFACT: an observation recorded against bytes that have
+      // since been replaced does not reach the row that replaced them.
+      thinking: thinkingCapabilityFor(model, model.thinking,
+        observations.get(thinkingScopeKey(model) ?? "") ?? null, CURATED_THINKING),
       capability, capabilityReason: reason ?? (confirmed ? evidence.map((e) => e.reason).join("; ")
         : candidate.backend === "llama_cpp" ? "Bundled llama.cpp CPU backend accepts installed GGUF; load success is not guaranteed."
         : candidate.backend === "qualcomm_npu" ? "Existing strict QAIRT artifact/runtime admission passes; execution is not confirmed."

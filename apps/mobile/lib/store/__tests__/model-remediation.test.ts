@@ -43,6 +43,7 @@ jest.mock("../../models/model-registry", () => ({
   setModelState: jest.fn(async () => {}),
   setResumeToken: jest.fn(async () => {}),
   finalizeModel: jest.fn(async () => {}),
+  setModelThinkingCapability: jest.fn(async () => {}),
   setModelIntegrity: jest.fn(async () => {}),
   setActiveModel: jest.fn(async () => {}),
   removeModel: jest.fn(async () => {}),

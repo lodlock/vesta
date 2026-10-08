@@ -80,6 +80,7 @@ jest.mock("../../models/model-registry", () => ({
   ensureLegacyMigration: jest.fn(async () => {}),
   getActiveModel: jest.fn(async () => null),
   setModelState: jest.fn(async () => {}),
+  setModelThinkingCapability: jest.fn(async () => {}),
 }));
 
 const mockSaveMessage = saveMessage as jest.MockedFunction<typeof saveMessage>;

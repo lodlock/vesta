@@ -783,9 +783,30 @@ because a build has an identity whether or not a model is loaded.
   (`docs/BUGS.md`).
 - `enableThinking: false` suppresses reasoning per turn (used by the spoken assist surface,
   which has no room for thinking out loud).
-- PLANNED: model capability metadata (reasoning / vision / context length / backend
-  compatibility) shown in Manage Models instead of inferred from model names, and one
-  normalized reasoning structure across backends.
+**Whether a model HAS a thinking mode is now detected from evidence, before it runs.**
+`lib/models/thinking-capability.ts` is pure and decides between four states —
+`CONFIRMED_THINKING`, `OPTIONAL_THINKING`, `CONFIRMED_NON_THINKING`, `UNKNOWN` — from the
+artifact's own chat template (`tokenizer.chat_template` out of the GGUF metadata via
+`loadLlamaModelInfo`, which loads no weights; `chat_template` in a QAIRT bundle's
+`tokenizer_config.json`), from Vesta's per-repo curated table, and from a reasoning block a
+real generation produced. Load-bearing rules: a **switch outranks a marker**, so Qwen3's
+`enable_thinking` template is OPTIONAL rather than always-on; an **observation outranks a
+structural negative** but never downgrades a positive; a **file name decides nothing** and is
+carried as `weak: true`; `CONFIRMED_NON_THINKING` is a statement about the chat format, not
+a promise about the weights. Evidence is scoped by ARTIFACT
+(`thinkingScopeKey` — backend, artifact, path, size, digest, runtime name, tokenizer path),
+not by `installationIdentity`, so a rename or a Verify keeps a conclusion and a replacement
+does not inherit one. The pre-run record lives on the `models` row and is re-derivable; a
+runtime observation lives in `thinking_evidence` where a re-derivation cannot overwrite it,
+and **only positive observations are ever written** — an absent thinking block proves nothing.
+Badges exist for the two positive states only. **It changes no generation behaviour and no
+fallback ranking**: `planModelExecution` is handed `thinkingObservations` and reads it
+nowhere. See `docs/thinking-capability.md`.
+
+- PLANNED: model capability metadata (vision / context length / backend compatibility) shown
+  in Manage Models instead of inferred from model names, and one normalized reasoning
+  structure across backends. Reasoning capability itself is no longer planned — it is
+  implemented, above.
 
 ---
 
@@ -826,7 +847,13 @@ goes through a numbered migration, never an edit to the baseline `CREATE TABLE`)
 
 Current tables: `messages` (with `tool_call`, `tool_result`, `model_used`, `latency_ms`,
 `generation_meta`), `conversations`, `memories`, `pending_extractions`, `knowledge_files`,
-`config`, `models`, `documents`, `chunks` (embedding BLOBs), `mcp_clients`, `router_models`.
+`config`, `models` (with `thinking_capability`), `documents`, `chunks` (embedding BLOBs),
+`mcp_clients`, `router_models`, `compute_evidence`, `thinking_evidence`.
+
+`compute_evidence` and `thinking_evidence` are both durable RUNTIME observations, kept out of
+`models` for the same reason: a row update must not be able to overwrite a fact about
+something that happened, and a re-derivable claim about an artifact must not be able to
+retract one. Each is keyed by a scope, not by a model id.
 
 `router_models` is the router-model inventory and is deliberately NOT part of `models`: a
 router model has a different artifact format, a different runtime, a separate process, its
@@ -880,7 +907,8 @@ vesta/
 │       │   ├── llm/                 # llm-engine, backends/ (3 lanes), run-record,
 │       │   │                        #   generation-metadata, session-cache, perf-config
 │       │   ├── models/              # registry, catalog, downloads, integrity, NPU hub,
-│       │   │                        #   bundles, chipset identity, compute unit
+│       │   │                        #   bundles, chipset identity, compute unit,
+│       │   │                        #   thinking capability (pure) + probe + observation
 │       │   ├── router-model/       # the deployable-artifact contract: manifest, compat,
 │       │   │                        #   versioning, slots. Pure, no I/O
 │       │   ├── router-lifecycle/   # install, verify, activate, roll back, over ports
@@ -919,6 +947,7 @@ There is **no `apps/mac-hub/`** — the Mac Hub was parked and never created.
 | `docs/ROADMAP.md` | **Current** — planned work for this fork |
 | `docs/BUGS.md` | **Current** — confirmed bugs, investigations and parked issues |
 | `docs/NPU-BACKEND.md` | **Current** — GenieX/QAIRT licensing, setup, artifacts, errors, session semantics |
+| `docs/thinking-capability.md` | **Current** — evidence-backed thinking/reasoning detection: the metadata sources audited per lane, the four capability states, the precedence that puts a chat template above an observation above a file name, the artifact scope that stops a reinstall inheriting evidence, and why the planner is handed the metadata and never reads it |
 | `docs/router-backends.md` | **Current** — the selectable tool-routing lane: backend registry, persisted choice, tool-schema-v2 grounding, the one orchestrator call site, canonical `RouterDecision`, router protocol v3 and its `code` vocabulary, the LiteRT-LM FunctionGemma host, and per-engine availability |
 | `docs/router-temporal-rules.md` | **Current** — the authoritative temporal rules a router must mirror: same-weekday semantics, passed times, the six meridiem rules, `set_alarm.date`, DST, what Vesta constrains and what it cannot, the protocol-3 request contract and the pinned context block |
 | `docs/router-model-contract.md` | **Current** — what a deployable router model is: manifest, versioning, verification, offline-first updates, rollback, eval gates |

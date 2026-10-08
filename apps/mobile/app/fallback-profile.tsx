@@ -7,6 +7,8 @@ import { FALLBACK_LANES, FALLBACK_LANE_LABELS, buildFallbackChoices, defaultFall
   fallbackSelectionLabel, fallbackProvenance, resolveFallbackSelection, sameFallbackSelection,
   FALLBACK_CAPABILITY_LABELS,
   type FallbackProfile, type FallbackLane, type FallbackSelection } from "../lib/models/fallback-profile";
+import { describeThinkingCapability } from "../lib/models/thinking-capability";
+import { ThinkingBadge } from "../components/ThinkingBadge";
 import { colors, spacing, radii, typography } from "../lib/theme";
 
 /** Settings only: reads advisory snapshots and writes one preference, never activates. */
@@ -159,6 +161,8 @@ export default function FallbackProfileScreen() {
         <Text style={styles.heading}>Selected:</Text>
         <Text style={styles.body} selectable>{label}{missing ? " — Unavailable" : ""}</Text>
         {selectedOption && <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[selectedOption.capability]}</Text>}
+        {selectedOption && <ThinkingBadge report={selectedOption.thinking} style={styles.badge} />}
+        {selectedOption && <Text style={styles.details}>{describeThinkingCapability(selectedOption.thinking)}</Text>}
         {current && <Text style={styles.details} selectable>{fallbackProvenance(current)}</Text>}
         {selectedOption && <Text style={styles.details}>Practicality: {selectedOption.candidate.practicality}</Text>}
         {missing && <Text style={styles.error}>Saved choice unavailable: installation, provenance or lane admission no longer matches. It has been kept; no replacement is selected.</Text>}
@@ -166,6 +170,8 @@ export default function FallbackProfileScreen() {
         {recommendedOption ? <View>
           <Text style={styles.body} selectable>{recommendedOption.selection.model.displayName}</Text>
           <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[recommendedOption.capability]}</Text>
+          <ThinkingBadge report={recommendedOption.thinking} style={styles.badge} />
+          <Text style={styles.details}>{describeThinkingCapability(recommendedOption.thinking)}</Text>
           <Text style={styles.details} selectable>{fallbackProvenance(recommendedOption.selection)}</Text>
           <Text style={styles.details}>Practicality: {recommendedOption.candidate.practicality}</Text>
         </View> : <Text style={styles.body}>No recommendation</Text>}
@@ -186,6 +192,8 @@ export default function FallbackProfileScreen() {
             onPress={() => choose(lane, option.selection)}>
             <Text style={styles.body}>{option.selection.model.displayName}{option.recommended ? " — Recommended" : ""}</Text>
             <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[option.capability]}</Text>
+            <ThinkingBadge report={option.thinking} style={styles.badge} />
+            <Text style={styles.details}>{describeThinkingCapability(option.thinking)}</Text>
             <Text style={styles.details}>{option.capabilityReason}</Text>
             <Text style={styles.details} selectable>{fallbackProvenance(option.selection)}</Text>
             <Text style={styles.details}>Practicality: {option.candidate.practicality}</Text>
@@ -246,4 +254,7 @@ const styles = StyleSheet.create({
   selected: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
   button: { ...typography.button, color: colors.textPrimary, flexShrink: 1 },
   option: { padding: spacing.md, minHeight: 48, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
+  // Aligned left with the rest of the block rather than stretched: a badge that
+  // fills the row width stops reading as a badge.
+  badge: { alignSelf: "flex-start", marginVertical: spacing.xs },
 });

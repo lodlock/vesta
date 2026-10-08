@@ -25,7 +25,14 @@ import {
   setActiveModel,
   clearActiveModel,
   removeModel,
+  setModelThinkingCapability,
 } from "../models/model-registry";
+import { deriveThinkingRecord, thinkingRecordFromGgufInfo } from "../models/thinking-probe";
+import {
+  thinkingScopeKey,
+  type ThinkingObservation,
+} from "../models/thinking-capability";
+import { byScope, listThinkingObservations } from "../storage/thinking-evidence-store";
 import {
   downloadModel,
   cancelDownload as cancelTask,
@@ -265,6 +272,15 @@ export type NpuStatus = NpuReadiness;
 
 interface ModelState {
   installed: InstalledModel[];
+  /**
+   * Reasoning blocks real generations have produced, newest per artifact scope.
+   *
+   * Read alongside `installed` so a card can show the runtime half of a
+   * thinking conclusion without a second async hop. Keyed by artifact SCOPE,
+   * not by model id: a row whose bytes were replaced must not pick up an
+   * observation about the bytes that are gone.
+   */
+  thinkingObservations: Record<string, ThinkingObservation>;
   progress: Record<string, DownloadProgress>;
   freeBytes: number | null;
   caps: DeviceCaps | null;
@@ -351,6 +367,18 @@ interface ModelState {
   activationErrors: Record<string, string>;
 
   refresh: () => Promise<void>;
+  /**
+   * Observed thinking blocks, read from the diagnostics table.
+   *
+   * A separate action rather than part of `refresh()` on purpose. `refresh()`
+   * is on the NPU install critical path — the install flow awaits it — so a
+   * read that answers nothing an install depends on must not sit in front of
+   * it. The pre-run record IS derived in refresh, because it belongs to the
+   * rows refresh returns and the steady state costs nothing.
+   *
+   * Never throws: an unreadable table leaves the map as it was.
+   */
+  loadThinkingEvidence: () => Promise<void>;
   /**
    * The Qualcomm runtime's own state, and nothing else.
    *
@@ -1092,8 +1120,66 @@ async function runActivation(
   }
 }
 
+/**
+ * The newest thinking observation per artifact scope, or nothing.
+ *
+ * A read failure is empty rather than fatal: an unreadable diagnostics table
+ * must not stop the Models screen from listing models.
+ */
+async function readThinkingObservations(): Promise<Record<string, ThinkingObservation>> {
+  try {
+    return Object.fromEntries(byScope(await listThinkingObservations()));
+  } catch (err) {
+    console.warn("[thinking] could not read observations:", err);
+    return {};
+  }
+}
+
+/**
+ * Derive the pre-run thinking record for every row that has none for its
+ * CURRENT bytes, and return the rows with it attached.
+ *
+ * Why it runs here rather than only at install: a row installed before this
+ * field existed has no record, and nothing else would ever give it one.
+ * Deriving at refresh is also what repairs a row whose artifact was replaced,
+ * because the stored record's scope no longer matches and is therefore not
+ * merely stale but ignored.
+ *
+ * Three properties keep it cheap and safe. It skips any row that is not
+ * `ready` (bytes still arriving are not evidence of anything) and any row whose
+ * record already matches its scope, so the steady state is zero work. It runs
+ * the rows in sequence, not in parallel, so a long model list cannot fan out
+ * into simultaneous native reads. And a per-row failure is swallowed: that row
+ * keeps whatever it had and the rest of the list still renders.
+ */
+/** A ready row with no thinking record for the bytes it currently holds. */
+function needsThinkingDerivation(model: InstalledModel): boolean {
+  if (model.state !== "ready") return false;
+  const scopeKey = thinkingScopeKey(model);
+  return scopeKey !== null && model.thinking?.scopeKey !== scopeKey;
+}
+
+async function deriveMissingThinkingRecords(
+  installed: InstalledModel[],
+): Promise<InstalledModel[]> {
+  const out = [...installed];
+  for (let i = 0; i < out.length; i++) {
+    const model = out[i];
+    if (!needsThinkingDerivation(model)) continue;
+    try {
+      const record = await deriveThinkingRecord(model);
+      await setModelThinkingCapability(model.id, record);
+      out[i] = { ...model, thinking: record };
+    } catch (err) {
+      console.warn(`[thinking] could not derive capability for ${model.id}:`, err);
+    }
+  }
+  return out;
+}
+
 export const useModelStore = create<ModelState>((set, get) => ({
   installed: [],
+  thinkingObservations: {},
   progress: {},
   freeBytes: null,
   caps: null,
@@ -1219,9 +1305,23 @@ export const useModelStore = create<ModelState>((set, get) => ({
     // works. Until this has run the backend knows neither, and therefore
     // claims nothing. Cached per process, and free in a default build.
     const npu = await prepareNpuBackend(caps.soc);
+    // Thinking capability's pre-run half. Derivation is the backfill for every
+    // row that predates this field and the repair for every row whose bytes
+    // changed -- without it, a model installed before this existed would read
+    // UNKNOWN forever and no amount of using it would help. It reads a GGUF's
+    // metadata KV section or a bundle's tokenizer config; it loads no model
+    // and generates nothing.
+    //
+    // The steady state costs NOTHING, not even an await: once every ready row
+    // carries a record for its current bytes there is nothing to derive, and
+    // refresh must not grow a turn of the event loop per call for a question
+    // that was already answered.
+    const derived = installed.some(needsThinkingDerivation)
+      ? await deriveMissingThinkingRecords(installed)
+      : installed;
 
     set({
-      installed,
+      installed: derived,
       caps,
       freeBytes: Number.isFinite(caps.freeBytes) ? caps.freeBytes : null,
       npu,
@@ -1230,6 +1330,11 @@ export const useModelStore = create<ModelState>((set, get) => ({
       // phone is not a harmless extra option.
       npuCatalog: npu.available ? npuCatalogFor(caps.soc, npu.chipsets) : [],
     });
+  },
+
+  loadThinkingEvidence: async () => {
+    const thinkingObservations = await readThinkingObservations();
+    set({ thinkingObservations });
   },
 
   // -- NPU install --------------------------------------------------------
@@ -1947,17 +2052,38 @@ export const useModelStore = create<ModelState>((set, get) => ({
       }
 
       const info = await FileSystem.getInfoAsync(finalPath);
+      const sizeBytes = info.exists ? (info.size ?? 0) : 0;
       const model = await insertModel({
         displayName: fileName.replace(/\.gguf$/i, ""),
         filePath: finalPath,
         hfFile: finalPath.split("/").pop() ?? fileName,
-        sizeBytes: info.exists ? (info.size ?? 0) : 0,
+        sizeBytes,
         contextSize: 4096,
         role: "primary",
         state: "ready",
         sha256: digest,
         trust,
       });
+
+      // What this file's own chat template says about a reasoning channel,
+      // read out of the metadata `validateGguf` just returned: no second
+      // native read, no model load, and nothing inferred from the name the
+      // user's file happens to have.
+      //
+      // Scoped off the INSERTED ROW rather than off the values above, so the
+      // scope matches what `deriveMissingThinkingRecords` will compute on the
+      // next refresh. A scope assembled by hand that disagreed by one field
+      // would re-derive on every refresh forever.
+      // In its own try: the file is imported and the row exists by now, so a
+      // diagnostics write that fails must not report the import as failed.
+      try {
+        await setModelThinkingCapability(
+          model.id,
+          thinkingRecordFromGgufInfo(model, valid.info),
+        );
+      } catch (err) {
+        console.warn("[thinking] could not record capability:", err);
+      }
 
       await get().refresh();
       const active = await getActiveModel();
@@ -2569,6 +2695,25 @@ async function runDownload(
     sha256: outcome.sha256 ?? null,
     trust: outcome.verified ? "verified_upstream" : "unverified",
   });
+
+  // Thinking capability for the bytes that just landed. `finalizeModel` clears
+  // the column first, so a re-download cannot inherit the previous file's
+  // answer even if this write fails -- an unwritten record reads as UNKNOWN,
+  // which is honest, while a kept one would be a claim about bytes that are
+  // gone. Derived from the metadata `validateGguf` read a few lines above, and
+  // scoped off the FINALIZED ROW so the scope matches the one the next
+  // refresh computes.
+  try {
+    const finalized = await getModelById(id);
+    if (finalized) {
+      await setModelThinkingCapability(
+        id,
+        thinkingRecordFromGgufInfo(finalized, valid.info),
+      );
+    }
+  } catch (err) {
+    console.warn("[thinking] could not record capability:", err);
+  }
 
   // Reaching here unverified means one thing only: the repo published no
   // SHA-256, so there was nothing authoritative to check (a failed or

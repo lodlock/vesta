@@ -380,6 +380,40 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       CREATE INDEX IF NOT EXISTS idx_compute_evidence_model ON compute_evidence(model_id, success_at DESC);
     `,
   },
+  {
+    // Thinking/reasoning capability, in the two halves it actually has.
+    //
+    // `models.thinking_capability` holds the PRE-RUN structural record — what
+    // the artifact's own chat template says, derived at install or on a later
+    // refresh, re-derivable at any time. It carries the artifact scope it was
+    // derived for, so a record left behind by different bytes is detected and
+    // ignored rather than inherited.
+    //
+    // `thinking_evidence` holds the opposite kind: a reasoning block a real
+    // generation produced on this device. That is not re-derivable, so it gets
+    // its own table and cannot be overwritten by a re-derivation of the row —
+    // the same separation `compute_evidence` has, and for the same reason.
+    //
+    // Only POSITIVE observations are ever written. Absence of a thinking block
+    // proves nothing (the model may have been asked not to think, or simply
+    // did not), so there is no row that means "did not think".
+    version: 12,
+    sql: `
+      ALTER TABLE models ADD COLUMN thinking_capability TEXT;
+      CREATE TABLE IF NOT EXISTS thinking_evidence (
+        scope_key TEXT PRIMARY KEY,
+        model_id TEXT NOT NULL,
+        installation_key TEXT NOT NULL,
+        backend TEXT NOT NULL,
+        backend_label TEXT NOT NULL,
+        compute_label TEXT NOT NULL,
+        observed_at INTEGER NOT NULL,
+        marker TEXT NOT NULL,
+        thinking_chars INTEGER NOT NULL CHECK(thinking_chars > 0)
+      );
+      CREATE INDEX IF NOT EXISTS idx_thinking_evidence_model ON thinking_evidence(model_id, observed_at DESC);
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's

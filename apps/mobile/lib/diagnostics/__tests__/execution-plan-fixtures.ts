@@ -10,7 +10,7 @@ export function model(id: string, over: Partial<InstalledModel> = {}): Installed
     minRamMb: 4096, chatTemplate: null, contextSize: 4096, role: "primary", state: "ready",
     resumeToken: null, sha256: null, trust: "unverified", backend: "llama_cpp", artifact: "gguf",
     targetSoc: null, runtimeVersion: null, runtimeModelName: null, tokenizerPath: null,
-    bundleFiles: [], chipsetOverride: false, isActive: false, createdAt: 1, ...over };
+    bundleFiles: [], chipsetOverride: false, thinking: null, isActive: false, createdAt: 1, ...over };
 }
 export const device: DeviceCaps = { evidenceDeviceKey: "device-a", freeBytes: 500e9, totalRamMb: 16384, deviceName: "OnePlus 15", soc: "SM8850" };
 export const environment = { deviceKey: "device-a", deviceName: "OnePlus 15", soc: "SM8850",

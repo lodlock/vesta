@@ -125,6 +125,15 @@ export interface InstalledModel {
   // It does not change `targetSoc` — the declared target stays what the bundle
   // said — it records that one specific refusal was waived for this row.
   chipsetOverride: boolean;
+  // What the ARTIFACT's own metadata says about a distinct thinking/reasoning
+  // channel, derived without running the model. Null when nothing has derived
+  // it yet, and ignored when it was derived for different bytes — see
+  // `thinkingScopeKey` in thinking-capability.ts.
+  //
+  // Deliberately only the pre-run half. A reasoning block an actual generation
+  // produced is not re-derivable, so it lives in `thinking_evidence` where a
+  // re-derivation of this row cannot overwrite it.
+  thinking: import("./thinking-capability").ThinkingStructuralRecord | null;
   isActive: boolean;
   createdAt: number;
 }
