@@ -41,6 +41,34 @@ import { getDatabaseSizeBytes } from "../lib/storage/database";
 import { gatherModelExecutionSnapshot, type ModelExecutionSnapshot } from "../lib/diagnostics/execution-plan-snapshot";
 import { executionPlanSection } from "../lib/diagnostics/execution-plan-report";
 import { ModelExecutionPlan } from "../components/ModelExecutionPlan";
+import { CollapsibleSection } from "../components/CollapsibleSection";
+// Expansion state and the per-section defaults. Presentation only — see the
+// module header for why neither report can be shortened by a closed section.
+import {
+  INITIAL_COLLAPSE,
+  collapseAllSections,
+  diagnosticsSection,
+  expandAllSections,
+  isSectionExpanded,
+  toggleSection,
+  type CollapseState,
+  type DiagnosticsSectionId,
+} from "../lib/diagnostics/collapse";
+import {
+  assistHeadline,
+  backendsHeadline,
+  buildHeadline,
+  currentModelHeadline,
+  describeAgo,
+  extractionHeadline,
+  hubHeadline,
+  probeHeadline,
+  qualcommRuntimeHeadline,
+  runHeadline,
+  spikeHeadline,
+  startupHeadline,
+  storageHeadline,
+} from "../lib/diagnostics/section-summaries";
 import type { InstalledModel, ModelBackendId } from "../lib/models/types";
 import { useModelStore } from "../lib/store/model-store";
 import { breakDownHubModels, isVisionType } from "../lib/models/npu-hub";
@@ -251,21 +279,6 @@ function Row({ label, value, wrap = false }: { label: string; value: string; wra
  * useful one is regularly the one nobody thought to select.
  */
 /**
- * How long before the screen was read this record was filed.
- *
- * Seconds matter here and dates do not: the question is whether a card is
- * describing the turn just taken or one from before a model swap, and "4s ago"
- * answers it at a glance where a wall-clock time would need arithmetic.
- */
-function describeAgo(at: number, now: Date): string {
-  const seconds = Math.max(0, Math.round((now.getTime() - at) / 1000));
-  if (seconds < 60) return `${seconds}s ago`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
-  return `${Math.round(minutes / 60)}h ago`;
-}
-
-/**
  * A build instant, in the device's local time, to the minute.
  *
  * Minute precision because that is what distinguishes two test builds; seconds
@@ -392,6 +405,13 @@ function formatCacheHealth(diag: Diag | null): string {
  * is why Copy summary and Share full report are not inside the Qualcomm card:
  * a report of the model, the backends and the cache is worth having on a device
  * that has no NPU to ask about.
+ *
+ * It takes the gathered state and NOTHING about the screen's layout. There is
+ * no `CollapseState` parameter here and deliberately nowhere to put one: which
+ * sections happen to be open is a property of the viewport, and a report that
+ * quietly shrank because a card was shut is a report whose reader cannot tell
+ * what was asked. Both artefacts are built from exactly these sections whatever
+ * the screen looks like — asserted in lib/diagnostics/__tests__/collapse.test.ts.
  */
 function reportSections(
   diag: Diag | null,
@@ -453,6 +473,31 @@ export default function DiagnosticsScreen() {
   // device's identity, and a probe result with no device attached to it is
   // most of a page about a machine the reader cannot name.
   const [diag, setDiag] = useState<Diag | null>(null);
+
+  // ── Which sections are open ─────────────────────────────────────────
+  //
+  // Presentation, and nothing else. It is NOT part of `diag`, it is not passed
+  // to `reportSections`, and `refresh` does not reset it: a user who opened the
+  // cleanup ledger and then pressed Refresh should still be looking at it.
+  // Collapsing a section runs no probe, loads nothing and writes nothing —
+  // `toggleSection` is a pure function over this object.
+  const [collapse, setCollapse] = useState<CollapseState>(INITIAL_COLLAPSE);
+  const sectionExpanded = useCallback(
+    (id: string, defaultExpanded: boolean) => isSectionExpanded(collapse, id, defaultExpanded),
+    [collapse],
+  );
+  const toggle = useCallback((id: string, defaultExpanded: boolean) => {
+    setCollapse((prev) => toggleSection(prev, id, defaultExpanded));
+  }, []);
+  /** For the statically-declared screen sections, whose defaults live in one table. */
+  const screenExpanded = useCallback(
+    (id: DiagnosticsSectionId) => sectionExpanded(id, diagnosticsSection(id).defaultExpanded),
+    [sectionExpanded],
+  );
+  const toggleScreen = useCallback(
+    (id: string) => toggle(id, diagnosticsSection(id as DiagnosticsSectionId).defaultExpanded),
+    [toggle],
+  );
 
   // Which APK this is. Constant for the life of the process — it is read out
   // of the config embedded in the APK, so there is nothing to refresh and
@@ -731,13 +776,21 @@ export default function DiagnosticsScreen() {
           from the config embedded at build time (see lib/build/provenance.ts),
           never from the clock, never from git on the device, and never from
           anything a generation produced. */}
-      <Text style={styles.sectionTitle}>Build</Text>
-      <View style={styles.card}>
-        {buildProvenanceRows(build, (ms) => formatBuiltAt(ms)).map((row) => (
-          <Row key={row.label} label={row.label} value={row.value} />
-        ))}
-        {buildNote && <Text style={styles.hint}>{buildNote}</Text>}
-      </View>
+      <CollapsibleSection
+        id="build"
+        title={diagnosticsSection("build").title}
+        summary={buildHeadline(build).summary}
+        attention={buildHeadline(build).attention}
+        expanded={screenExpanded("build")}
+        onToggle={toggleScreen}
+      >
+        <View style={styles.card}>
+          {buildProvenanceRows(build, (ms) => formatBuiltAt(ms)).map((row) => (
+            <Row key={row.label} label={row.label} value={row.value} />
+          ))}
+          {buildNote && <Text style={styles.hint}>{buildNote}</Text>}
+        </View>
+      </CollapsibleSection>
 
       {/* Two actions, named for what they actually deliver, and high on the
           screen because they are what a diagnostics screen is FOR — only the
@@ -788,9 +841,44 @@ export default function DiagnosticsScreen() {
         </>
       )}
 
+      {/* View controls, kept well away from the two export actions above.
+          They change what is on the screen and nothing else: neither report is
+          built from this state (see `reportSections`), so "Collapse all" cannot
+          shorten what "Share full report" sends.
+
+          Both reach sections this component never enumerates — the execution
+          plan's groups come from the snapshot — which is why the state is an
+          override map plus one bulk answer rather than a map of every id. See
+          lib/diagnostics/collapse.ts. */}
+      <View style={styles.sectionControls}>
+        <Text style={styles.sectionControlsLabel}>Sections</Text>
+        <TouchableOpacity
+          style={styles.probeBtn}
+          onPress={() => setCollapse(expandAllSections())}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          testID="diag-expand-all"
+        >
+          <Text style={styles.probeBtnText}>Expand all</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.probeBtn}
+          onPress={() => setCollapse(collapseAllSections())}
+          activeOpacity={0.7}
+          accessibilityRole="button"
+          testID="diag-collapse-all"
+        >
+          <Text style={styles.probeBtnText}>Collapse all</Text>
+        </TouchableOpacity>
+      </View>
+
       {diag && (
         <>
-          <ModelExecutionPlan snapshot={diag.executionPlan} />
+          <ModelExecutionPlan
+            snapshot={diag.executionPlan}
+            isExpanded={sectionExpanded}
+            onToggle={toggle}
+          />
         {/* The GLOBAL newest foreground generation, whichever runtime produced
             it. Written at the point of execution by the lane that ran it — the
             QAIRT and GenieX backends file their own, llm-engine files llama.rn's
@@ -799,7 +887,13 @@ export default function DiagnosticsScreen() {
             The second half of that was the bug: the llama.rn path updated only
             engine-local stats and never this record, so switching from a QAIRT
             model to a CPU model left the NPU turn here indefinitely. */}
-        <Text style={styles.sectionTitle}>Last foreground turn</Text>
+        <CollapsibleSection
+          id="foreground-turn"
+          title={diagnosticsSection("foreground-turn").title}
+          summary={runHeadline(diag.run, capturedAt).summary}
+          expanded={screenExpanded("foreground-turn")}
+          onToggle={toggleScreen}
+        >
         <View style={styles.card}>
           {diag.run ? (
             <>
@@ -880,6 +974,7 @@ export default function DiagnosticsScreen() {
             </Text>
           )}
         </View>
+        </CollapsibleSection>
 
         {/* The background memory-extraction pass, kept and labelled rather than
             hidden. It is a real generation on the same runtime and its numbers
@@ -887,8 +982,13 @@ export default function DiagnosticsScreen() {
             what makes the section above unambiguous: if a reader sees a small
             token count, they can now see which run it belongs to. */}
         {diag.extractionRun && (
-          <>
-            <Text style={styles.sectionTitle}>Last background extraction</Text>
+          <CollapsibleSection
+            id="extraction-run"
+            title={diagnosticsSection("extraction-run").title}
+            summary={extractionHeadline(diag.extractionRun, capturedAt).summary}
+            expanded={screenExpanded("extraction-run")}
+            onToggle={toggleScreen}
+          >
             <View style={styles.card}>
               <Row label="Backend" value={diag.extractionRun.backendLabel} />
               <Row label="Compute" value={diag.extractionRun.computeLabel} />
@@ -923,7 +1023,7 @@ export default function DiagnosticsScreen() {
                 not a truncated turn.
               </Text>
             </View>
-          </>
+          </CollapsibleSection>
         )}
 
         {/* Everything below is gated on the BUILD having a Qualcomm runtime,
@@ -938,7 +1038,14 @@ export default function DiagnosticsScreen() {
                 the same runtime through each backend that uses it; this is the
                 one place that answers "is there a Qualcomm runtime here at
                 all", which is the question every section under it assumes. */}
-            <Text style={styles.sectionTitle}>Qualcomm runtime</Text>
+            <CollapsibleSection
+              id="qualcomm-runtime"
+              title={diagnosticsSection("qualcomm-runtime").title}
+              summary={qualcommRuntimeHeadline(diag.npu).summary}
+              attention={qualcommRuntimeHeadline(diag.npu).attention}
+              expanded={screenExpanded("qualcomm-runtime")}
+              onToggle={toggleScreen}
+            >
             <View style={styles.card}>
               <Row label="Runtime" value={describeNpuCapability(diag.npu)} />
               {npuCapabilityState(diag.npu) === "unprobed" && (
@@ -956,6 +1063,7 @@ export default function DiagnosticsScreen() {
                 </Text>
               )}
             </View>
+            </CollapsibleSection>
 
             {/* Qualcomm's catalogue, as state rather than as a list. The models
                 themselves live on the Models screen; what belongs here is
@@ -964,7 +1072,14 @@ export default function DiagnosticsScreen() {
                 list. Present from the first open, saying "never checked" when
                 that is the truth, because an absent section and an unasked
                 question look identical and are not. */}
-            <Text style={styles.sectionTitle}>Qualcomm Hub</Text>
+            <CollapsibleSection
+              id="qualcomm-hub"
+              title={diagnosticsSection("qualcomm-hub").title}
+              summary={hubHeadline(diag.hub, (ms) => new Date(ms).toLocaleString()).summary}
+              attention={hubHeadline(diag.hub, (ms) => new Date(ms).toLocaleString()).attention}
+              expanded={screenExpanded("qualcomm-hub")}
+              onToggle={toggleScreen}
+            >
             <View style={styles.card}>
               {/* One sentence covering all five states — never, failed,
                   cached, stale, checked — so that "never checked" is a visible
@@ -998,6 +1113,7 @@ export default function DiagnosticsScreen() {
                 own schedule.
               </Text>
             </View>
+            </CollapsibleSection>
 
             {/* An identity probe, on demand.
                 Three -100010s have now come from three different wrong strings,
@@ -1006,8 +1122,14 @@ export default function DiagnosticsScreen() {
                 resolveAlias() is the only public call that answers it. This
                 asks once per candidate spelling and prints every answer —
                 it decides nothing and changes nothing about what is pulled. */}
+            <CollapsibleSection
+              id="hub-probe"
+              title={diagnosticsSection("hub-probe").title}
+              summary={probeHeadline(probe).summary}
+              expanded={screenExpanded("hub-probe")}
+              onToggle={toggleScreen}
+            >
             <View style={styles.card}>
-              <Text style={styles.probeTitle}>Hub identity probe</Text>
               {probe ? (
                 <>
                   {/* The four values that must stay distinguishable. Each on
@@ -1073,6 +1195,7 @@ export default function DiagnosticsScreen() {
                 </TouchableOpacity>
               </View>
             </View>
+            </CollapsibleSection>
 
             {/* ── GenieX llama.cpp lane (SPIKE) ──────────────────────────
                 A test harness, not a feature. It exists so the second GenieX
@@ -1082,7 +1205,13 @@ export default function DiagnosticsScreen() {
                 without a saved primary choice. `npu` makes GenieX log the explicit
                 "Found device: HTP0" sentence, so it is the one that proves
                 binding, while `hybrid` is the one that should be fast. */}
-            <Text style={styles.sectionTitle}>GenieX llama.cpp (spike)</Text>
+            <CollapsibleSection
+              id="geniex-spike"
+              title={diagnosticsSection("geniex-spike").title}
+              summary={spikeHeadline(spikeCompute).summary}
+              expanded={screenExpanded("geniex-spike")}
+              onToggle={toggleScreen}
+            >
             <View style={styles.card}>
               <Text style={styles.probeKey}>Push a Q4_0 GGUF here:</Text>
               <Text style={styles.probeVal} selectable>
@@ -1135,12 +1264,21 @@ export default function DiagnosticsScreen() {
                 weights themselves are never inspected.
               </Text>
             </View>
+            </CollapsibleSection>
           </>
         )}
 
         {/* Every backend, whether or not it is in use — so a device with an NPU
             is told WHY it isn't being used rather than left guessing. */}
-        <Text style={styles.sectionTitle}>Backends</Text>
+        <CollapsibleSection
+          id="backends"
+          title={diagnosticsSection("backends").title}
+          summary={backendsHeadline(diag.backends).summary}
+          attention={backendsHeadline(diag.backends).attention}
+          expanded={screenExpanded("backends")}
+          onToggle={toggleScreen}
+        >
+          {() => (
         <View style={styles.card}>
           {diag.backends.map((backend) => (
             <View key={backend.id} style={styles.backendBlock}>
@@ -1314,10 +1452,18 @@ export default function DiagnosticsScreen() {
             </View>
           ))}
         </View>
+          )}
+        </CollapsibleSection>
 
         {/* Where the launch wait went. Measured, so the unavoidable part is
             separated from the part that is ours. */}
-        <Text style={styles.sectionTitle}>Startup</Text>
+        <CollapsibleSection
+          id="startup"
+          title={diagnosticsSection("startup").title}
+          summary={startupHeadline(diag.startup).summary}
+          expanded={screenExpanded("startup")}
+          onToggle={toggleScreen}
+        >
         <View style={styles.card}>
           <Row
             label="Process age at boot"
@@ -1345,6 +1491,7 @@ export default function DiagnosticsScreen() {
             few ms there means nothing was reloaded.
           </Text>
         </View>
+        </CollapsibleSection>
         </>
       )}
 
@@ -1353,7 +1500,14 @@ export default function DiagnosticsScreen() {
           foreground turn may have run on a model since swapped out, or on none
           if the user unloaded — and the two headings are what keep that
           difference visible instead of confusing. */}
-      <Text style={styles.sectionTitle}>Current model &amp; runtime</Text>
+      <CollapsibleSection
+        id="current-model"
+        title={diagnosticsSection("current-model").title}
+        summary={currentModelHeadline(diag, diag?.modelName ?? null).summary}
+        attention={currentModelHeadline(diag, diag?.modelName ?? null).attention}
+        expanded={screenExpanded("current-model")}
+        onToggle={toggleScreen}
+      >
       <View style={styles.card}>
         <Row
           label="Status"
@@ -1368,6 +1522,7 @@ export default function DiagnosticsScreen() {
         <Row label="Context" value={diag ? `${diag.contextSize} tokens` : "—"} />
         <Row label="KV cache" value={diag?.kvType ?? "—"} />
       </View>
+      </CollapsibleSection>
 
       {/* There used to be a second "Last turn" card here, reading llm-engine's
           `lastCompletion`. It was removed rather than relabelled: that slot is
@@ -1381,7 +1536,13 @@ export default function DiagnosticsScreen() {
           time" has three possible meanings and they need different fixes —
           these numbers say which one it is rather than leaving it to a
           stopwatch. See lib/assist/assist-trace. */}
-      <Text style={styles.sectionTitle}>Last assistant turn</Text>
+      <CollapsibleSection
+        id="assist-turn"
+        title={diagnosticsSection("assist-turn").title}
+        summary={assistHeadline(diag?.assist ?? null, diag?.assistTurns ?? 0).summary}
+        expanded={screenExpanded("assist-turn")}
+        onToggle={toggleScreen}
+      >
       <View style={styles.card}>
         {diag?.assist ? (
           <>
@@ -1426,8 +1587,15 @@ export default function DiagnosticsScreen() {
           </Text>
         )}
       </View>
+      </CollapsibleSection>
 
-      <Text style={styles.sectionTitle}>Storage</Text>
+      <CollapsibleSection
+        id="storage"
+        title={diagnosticsSection("storage").title}
+        summary={diag ? storageHeadline(diag.dbBytes, diag.cache).summary : "state not gathered"}
+        expanded={screenExpanded("storage")}
+        onToggle={toggleScreen}
+      >
       <View style={styles.card}>
         <Row label="Database" value={diag ? formatBytes(diag.dbBytes) : "—"} />
         <Row
@@ -1454,6 +1622,7 @@ export default function DiagnosticsScreen() {
           state).
         </Text>
       </View>
+      </CollapsibleSection>
 
       <TouchableOpacity
         style={[styles.btn, styles.btnPrimary]}
@@ -1477,8 +1646,21 @@ const styles = StyleSheet.create({
     alignSelf: "flex-start",
   },
   probeBtnText: { ...typography.bodySmall, color: colors.textPrimary },
-  probeTitle: { ...typography.body, color: colors.textPrimary },
   probeActions: { flexDirection: "row", gap: spacing.sm, flexWrap: "wrap" },
+  sectionControls: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    flexWrap: "wrap",
+    marginTop: spacing.lg,
+  },
+  // The buttons carry their own top margin (they are shared with the probe
+  // actions), so the label is nudged down to sit on the same line.
+  sectionControlsLabel: {
+    ...typography.sectionTitle,
+    color: colors.textMuted,
+    marginTop: spacing.md,
+  },
   probeEntry: {
     marginTop: spacing.md,
     paddingTop: spacing.sm,
