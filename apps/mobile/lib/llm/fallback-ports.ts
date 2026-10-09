@@ -1,0 +1,267 @@
+/**
+ * The real ports the fallback executor runs on, and the one entry point the
+ * request pipeline calls.
+ *
+ * Everything that touches the device lives here; `fallback-executor.ts` holds
+ * the sequencing and the contract calls and nothing else. That split is what
+ * makes the executor testable with fakes and keeps the dev failure-injection
+ * seam out of its call path entirely (see `fallback-failure-injection.ts`).
+ *
+ * Every reader below is an EXISTING one. Nothing here adds a second way to ask
+ * a question something already answers:
+ *
+ *   loaded session        `llm-engine.loadedSession()`
+ *   teardown + receipts   `llm-engine.unloadModel()`
+ *   planner input         `gatherModelExecutionSnapshot()` — the read-only
+ *                         adapter, re-run per attempt so no stale snapshot is
+ *                         treated as authority
+ *   profile               `getFallbackProfile()`
+ *   payload               `FileSystem.getInfoAsync` / `npuBundleInfo`, the same
+ *                         two checks `runActivation` makes before a load
+ *   thinking preference   `turnThinkingMode()`, which reads the LOADED row
+ *   cancellation          `llm-engine.userStopRequested()`
+ *   the load              `llm-engine.loadModel()` with `backendModel`, plus
+ *                         the pinned `computeUnit` for the GenieX lane
+ */
+
+import * as FileSystem from "expo-file-system/legacy";
+import {
+  generate,
+  loadModel,
+  loadedSession,
+  unloadModel,
+  userStopRequested,
+} from "./llm-engine";
+import { turnThinkingMode } from "./thinking-mode";
+import { recordFallbackExecution } from "./fallback-attempt-log";
+import {
+  runGenerationWithFallback,
+  type FallbackExecutorPorts,
+  type FallbackGenerationRequest,
+  type FallbackGenerationResult,
+} from "./fallback-executor";
+import { applyFailureInjection } from "./fallback-failure-injection";
+import { backendModelRef } from "./backends/registry";
+import { getFallbackProfile } from "../models/fallback-profile-settings";
+import { isNpuBuild, npuBundleInfo } from "../native/npu";
+import { isNpuModel } from "../models/npu-compat";
+import { getPerfSettings, perfToLlmOptions } from "./perf-config";
+import { requestFallbackConsent } from "../store/fallback-consent-store";
+import type { FreshCheck } from "../models/fallback-execution-contract";
+import type { InstalledModel } from "../models/types";
+
+/**
+ * Whether the fallback decision may ASK the user anything on this surface.
+ *
+ * Chat renders the dialog; the spoken assist surface does not. See
+ * `requestFallbackConsent`.
+ */
+export interface FallbackSurface {
+  interactive: boolean;
+}
+
+/**
+ * Does the payload this row names still resolve, through its own owner?
+ *
+ * The same two questions `runActivation` asks before a load, and deliberately
+ * not a third one of this module's invention:
+ *
+ *   a bundle is a DIRECTORY the GenieX model manager owns and resolves by
+ *   name, so the check is whether the manager still resolves the name;
+ *   a single file is checked for existence and for the size that was recorded
+ *   for it, which is the cheap integrity gate — re-hashing multi-GB weights
+ *   mid-turn is not a thing to do on a fallback path.
+ *
+ * `unknown` and `refused` are kept apart. A build with no Qualcomm bridge
+ * cannot ask the manager anything, so a null answer there is "nobody to ask",
+ * not "the bundle is gone" — and the fresh gate refuses on `unknown` anyway,
+ * for its own reason, which is the point of not conflating them.
+ */
+export async function devicePayloadCheck(model: InstalledModel): Promise<FreshCheck> {
+  if (isNpuModel(model) || model.backend === "geniex_llama_cpp") {
+    if (!model.runtimeModelName) {
+      return {
+        status: "refused",
+        reason: "This row names no GenieX model manager key, so its payload cannot be resolved.",
+      };
+    }
+    if (!isNpuBuild()) {
+      return {
+        status: "unknown",
+        reason:
+          "This build has no Qualcomm bridge, so the GenieX model manager cannot be " +
+          "asked whether it still resolves this name.",
+      };
+    }
+    const info = await npuBundleInfo(model.runtimeModelName);
+    if (!info) {
+      return {
+        status: "refused",
+        reason: `The GenieX model manager no longer resolves "${model.runtimeModelName}".`,
+      };
+    }
+    if (model.backend !== "geniex_llama_cpp") {
+      return {
+        status: "pass",
+        reason: `The GenieX model manager still resolves "${model.runtimeModelName}".`,
+      };
+    }
+    // A GenieX-owned GGUF is both: a manager name AND a file on disk that the
+    // plugin opens by path. Both have to hold, so fall through to the file
+    // check with the manager answer already in hand.
+  }
+  const file = await FileSystem.getInfoAsync(model.filePath);
+  if (!file.exists) {
+    return { status: "refused", reason: `The model file is gone: ${model.filePath}` };
+  }
+  if (model.sizeBytes > 0 && (file.size ?? 0) !== model.sizeBytes) {
+    return {
+      status: "refused",
+      reason:
+        `The model file changed on disk (${file.size ?? 0} bytes, expected ` +
+        `${model.sizeBytes}).`,
+    };
+  }
+  return {
+    status: "pass",
+    reason:
+      model.sizeBytes > 0
+        ? `The payload exists and is still ${model.sizeBytes} bytes.`
+        : "The payload exists; no recorded size to compare it against.",
+  };
+}
+
+/**
+ * Current backend pressure. `unknown`, honestly, because nothing measures it.
+ *
+ * The planner's `practicality` — installed `minRamMb` against
+ * `DeviceCaps.totalRamMb` — is read by `freshAttemptDecision` from the
+ * candidate itself, and that is the whole of the resource evidence this build
+ * has. There is no per-backend budget reader, no live memory-pressure signal
+ * and no thermal reading in the loop, so this returns `unknown` with that
+ * sentence rather than a `pass` nothing measured.
+ *
+ * The consequence is exactly what the contract asks for: `unknown` proceeds
+ * for an ordinary eligible failure and REFUSES for `resource-exhausted`, where
+ * recovery requires positive evidence.
+ */
+export function deviceResourceCheck(): FreshCheck {
+  return {
+    status: "unknown",
+    reason:
+      "No live backend pressure, budget or thermal reader exists in this build. The " +
+      "only resource evidence is the planner's RAM practicality for this candidate, " +
+      "which the fresh gate reads from the candidate itself.",
+  };
+}
+
+/** The real ports. `surface` decides only whether the user may be asked. */
+export function deviceFallbackPorts(surface: FallbackSurface): FallbackExecutorPorts {
+  return {
+    generate: (messages, options, onToken) => generate(messages, options, onToken),
+    loadedSession,
+    cleanup: async (required) => {
+      const result = await unloadModel();
+      return {
+        // The receipt for THAT session, matched by its serial. Never "the
+        // newest receipt": a release can produce several, one per lane that
+        // was holding something, and only the one about the failed session can
+        // attest to it.
+        receipt: result.receipts.find((r) => r.session?.serial === required.serial) ?? null,
+        live: result.live,
+      };
+    },
+    profile: getFallbackProfile,
+    plannerInput: async (requestedModelId) => {
+      // Required LAZILY, and for two separate reasons.
+      //
+      // It would be a require cycle as a static import: the snapshot adapter
+      // reads `useModelStore`, the model store reaches the chat store, the chat
+      // store imports the orchestrator, and the orchestrator imports this
+      // module. Metro tolerates a cycle by handing one side a half-built
+      // module, which is the worst possible failure for a reader whose whole
+      // job is to be authoritative.
+      //
+      // And it would put the model store — downloads, the hub, integrity — into
+      // the static graph of every request, for a reader only the failure path
+      // ever calls.
+      const { gatherModelExecutionSnapshot } =
+        require("../diagnostics/execution-plan-snapshot") as
+          typeof import("../diagnostics/execution-plan-snapshot");
+      const snapshot = await gatherModelExecutionSnapshot();
+      if (!snapshot.input) return null;
+      // The snapshot's `requestedModelId` is the registry's SELECTED row, which
+      // is the right default for a diagnostics screen and the wrong one here:
+      // for this run the requested model is the one whose session just failed,
+      // and the two come apart. Overriding it is what makes the planner's
+      // relation/recommendation answers describe this request.
+      return { ...snapshot.input, requestedModelId };
+    },
+    payloadCheck: devicePayloadCheck,
+    resourceCheck: deviceResourceCheck,
+    consent: (proposal) => requestFallbackConsent(proposal, surface.interactive),
+    load: async (target, row) => {
+      const perf = perfToLlmOptions(await getPerfSettings());
+      await loadModel(row.filePath, {
+        ...perf,
+        contextSize: row.contextSize,
+        gpuLayers: 0,
+        chatTemplate: row.chatTemplate ?? undefined,
+        // PINNED for this load. Without it the GenieX lane would hydrate the
+        // model's persisted preference and could execute a compute unit the
+        // fallback decision never admitted. See LlmOptions.computeUnit.
+        computeUnit: target.selection.computeUnit,
+        backendModel: backendModelRef({
+          ...row,
+          id: row.id,
+          filePath: row.filePath,
+          artifact: row.artifact,
+          backend: row.backend,
+          contextSize: row.contextSize,
+          displayName: row.displayName,
+          chatTemplate: row.chatTemplate,
+          targetSoc: row.targetSoc,
+          runtimeVersion: row.runtimeVersion,
+          quant: row.quant,
+          tokenizerPath: row.tokenizerPath,
+          runtimeModelName: row.runtimeModelName,
+          chipsetOverride: row.chipsetOverride,
+        }),
+      });
+      // Deliberately no `setActiveModel` and no `warmSessionCache`.
+      //
+      // The registry's selection is the user's choice and a fallback is not a
+      // change to it — "do not persist fallback as a new preferred model". And
+      // the prefix KV cache is keyed by the stable prompt prefix; restoring a
+      // file into a session built mid-turn is the one place the contract's "no
+      // dirty KV/session cache may be reused" rule is easiest to break, so the
+      // fallback attempt starts cold and says so in its own run record.
+    },
+    thinkingMode: turnThinkingMode,
+    cancelled: userStopRequested,
+    now: Date.now,
+    newRunId: () =>
+      `fb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+    record: recordFallbackExecution,
+  };
+}
+
+/**
+ * Run one generation with at most one fallback attempt, on the real device.
+ *
+ * The orchestrator's first-pass `generate` call goes through this. Every other
+ * generation in a turn — the read/query follow-up, the malformed-JSON retry,
+ * background extraction — keeps calling `generate` directly, because by then
+ * output has already been emitted and the contract forbids a fallback anyway.
+ */
+export function generateWithFallback(
+  request: FallbackGenerationRequest,
+  surface: FallbackSurface,
+): Promise<FallbackGenerationResult> {
+  return runGenerationWithFallback(
+    request,
+    // The decorator is the identity function unless a dev build has armed a
+    // case, so an ordinary build has no wrapper in the call path at all.
+    applyFailureInjection(deviceFallbackPorts(surface)),
+  );
+}

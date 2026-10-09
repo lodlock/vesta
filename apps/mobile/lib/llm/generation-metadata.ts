@@ -21,6 +21,8 @@
 //      a sibling of `content`, not part of it. See the prompt-isolation tests.
 
 import type { RunBackendId, RunRecord } from "./run-record";
+import type { FallbackTurnSummary } from "./fallback-attempt-log";
+import { FALLBACK_LANE_LABELS } from "../models/fallback-profile";
 
 /**
  * The envelope version stored with every record.
@@ -100,6 +102,23 @@ export interface GenerationMetadata {
    * The count is what makes that visible instead of puzzling.
    */
   generations?: number;
+
+  /**
+   * Set only when a FALLBACK attempt produced this answer.
+   *
+   * Absent — not `false`, not an empty object — on every ordinary turn, which
+   * is almost all of them, so the field costs nothing in the stored row and a
+   * reader can take its presence as the claim. Everything above it already
+   * describes the model that ANSWERED; this names the one that did not, so the
+   * two together say what happened.
+   *
+   * Deliberately small and serial-free: it is persisted beside the message and
+   * has to stay meaningful in a later process, where a session serial would
+   * mean nothing. The full execution provenance — receipts, serials, every
+   * fresh check — lives in the process-local
+   * `lib/llm/fallback-attempt-log.ts` and in Diagnostics, not here.
+   */
+  fallback?: FallbackTurnSummary;
 }
 
 /**
@@ -112,7 +131,7 @@ export interface GenerationMetadata {
  */
 export function generationMetadataFromRun(
   run: RunRecord,
-  extra: { generations?: number } = {},
+  extra: { generations?: number; fallback?: FallbackTurnSummary } = {},
 ): GenerationMetadata {
   const meta: GenerationMetadata = {
     v: GENERATION_METADATA_VERSION,
@@ -151,6 +170,9 @@ export function generationMetadataFromRun(
   if (run.historyTrimmed !== undefined) meta.historyTrimmed = run.historyTrimmed;
   if (run.reusedSession !== undefined) meta.reusedSession = run.reusedSession;
   if (extra.generations !== undefined) meta.generations = extra.generations;
+  // Only when a fallback actually produced this answer. The caller passes
+  // nothing on an ordinary turn, so the key is absent rather than falsy.
+  if (extra.fallback !== undefined) meta.fallback = extra.fallback;
   return meta;
 }
 
@@ -339,6 +361,28 @@ export function compactMetadataSegments(meta: GenerationMetadata): {
   };
 }
 
+/**
+ * "Fallback used · primary Qwen3 4B on QAIRT / NPU failed", or null.
+ *
+ * One line, shown whatever the visibility mode is (short of `off`), because
+ * which model answered is the single most surprising thing about such a turn:
+ * the model name above it is NOT the model the user selected, and without this
+ * line there is nothing to say so.
+ *
+ * It names the primary's LANE rather than a backend label. A failed attempt
+ * filed no run record, so there is no `backendLabel`/`computeLabel` to copy,
+ * and inventing one would be a hardware claim about a run that produced no
+ * tokens. See `FallbackTurnSummary`.
+ */
+export function fallbackNotice(meta: GenerationMetadata): string | null {
+  const fb = meta.fallback;
+  if (!fb) return null;
+  return (
+    `Fallback used · primary ${fb.primaryModelName} on ` +
+    `${FALLBACK_LANE_LABELS[fb.primaryLane]} failed (${fb.failureClass})`
+  );
+}
+
 export interface MetadataRow {
   label: string;
   value: string;
@@ -401,6 +445,15 @@ export function generationMetadataRows(meta: GenerationMetadata): MetadataRow[] 
       label: "Session reused",
       value: meta.reusedSession ? "yes" : "no (first turn after load)",
     });
+  }
+  if (meta.fallback) {
+    // Grouped together and in this order so the three rows read as one
+    // statement: a fallback was used, this is what it replaced, and this is why.
+    rows.push({ label: "Fallback", value: "yes — this answer came from a fallback attempt" });
+    rows.push({ label: "Primary model", value: meta.fallback.primaryModelName });
+    rows.push({ label: "Primary lane", value: FALLBACK_LANE_LABELS[meta.fallback.primaryLane] });
+    rows.push({ label: "Primary failure", value: meta.fallback.failureClass });
+    rows.push({ label: "Fallback reason", value: meta.fallback.reason });
   }
   if (measured(meta.generations) && meta.generations! > 1) {
     rows.push({

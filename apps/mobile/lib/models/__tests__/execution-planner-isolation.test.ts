@@ -20,10 +20,21 @@ describe("planner stays advisory", () => {
     const callers = files.filter((file) => !plannerFiles.includes(path.basename(file)))
       .filter((file) => /(?:from\s*|require\s*\(|import\s*\()['"][^'"]*(?:execution-planner|planner-identity)/
         .test(fs.readFileSync(file, "utf8")));
+    // The fallback executor and its provenance log name `PlannerInput` and
+    // `PlanComputeUnit` — as TYPES, to describe values they are handed. Neither
+    // calls `planModelExecution`: the executor composes candidates through
+    // `buildFallbackChoices`, which is the profile layer's job, so no ranking or
+    // admission rule exists outside the planner. Asserted below.
     expect(callers.map((file) => path.relative(root, file).replace(/\\/g, "/")).sort()).toEqual([
       "lib/diagnostics/execution-plan-report.ts", "lib/diagnostics/execution-plan-snapshot.ts",
+      "lib/llm/fallback-attempt-log.ts", "lib/llm/fallback-executor.ts",
       "lib/models/fallback-execution-contract.ts", "lib/models/fallback-profile.ts",
     ]);
+    for (const name of ["lib/llm/fallback-executor.ts", "lib/llm/fallback-attempt-log.ts"]) {
+      const source = fs.readFileSync(path.join(root, name), "utf8");
+      expect(source).toMatch(/import type \{[^}]*Plan/);
+      expect(source).not.toMatch(/planModelExecution|plannerIdentity/);
+    }
     const report = fs.readFileSync(path.join(root, "lib/diagnostics/execution-plan-report.ts"), "utf8");
     expect(report).toMatch(/import type \{ PlanCandidate \}/);
     const adapter = fs.readFileSync(path.join(root, "lib/diagnostics/execution-plan-snapshot.ts"), "utf8");
@@ -34,8 +45,35 @@ describe("planner stays advisory", () => {
     const files = ["lib", "app", "components"].flatMap((dir) => sources(path.join(root, dir)));
     const callers = files.filter((file) => /(?:from\s*|require\s*\(|import\s*\()['"][^'"]*\/fallback-profile(?:-settings)?['"]/
       .test(fs.readFileSync(file, "utf8")));
+    // The profile is now READ to act on, which it was not before: the executor
+    // resolves one target from it and `fallback-ports` reads the stored profile
+    // through the settings module. Everything else on this list names the lane
+    // vocabulary (`FALLBACK_LANE_LABELS`) to render it.
     expect(callers.map((file) => path.relative(root, file).replace(/\\/g, "/")).sort()).toEqual([
-      "app/fallback-profile.tsx", "lib/models/fallback-execution-contract.ts", "lib/models/fallback-profile-settings.ts",
+      "app/fallback-profile.tsx", "lib/diagnostics/fallback-report.ts",
+      "lib/llm/fallback-attempt-log.ts", "lib/llm/fallback-executor.ts",
+      "lib/llm/fallback-ports.ts", "lib/llm/generation-metadata.ts",
+      "lib/models/fallback-execution-contract.ts", "lib/models/fallback-profile-settings.ts",
+    ]);
+    // The profile is still only WRITTEN from the settings module, and the
+    // executor's I/O layer never persists one: a fallback is one attempt, not a
+    // change to what the user chose. `setActiveModel`/`clearActiveModel` are
+    // excluded for the same reason — the registry's selection is the user's.
+    const ports = fs.readFileSync(path.join(root, "lib/llm/fallback-ports.ts"), "utf8");
+    expect(ports).toMatch(/getFallbackProfile/);
+    // Matched as CALLS, not as mentions: the module says in prose that it
+    // deliberately does not call `setActiveModel`, and that sentence is the
+    // reason this assertion exists rather than something it should trip over.
+    expect(ports).not.toMatch(
+      /(?:setFallbackProfile|saveGenieXComputeUnit|saveGenieXModelComputeUnit|setActiveModel|clearActiveModel)\s*\(/,
+    );
+    expect(ports).not.toMatch(/from "[^"]*store\/model-store"/);
+    // And the executor itself reaches no I/O at all: every port is supplied.
+    const executor = fs.readFileSync(path.join(root, "lib/llm/fallback-executor.ts"), "utf8");
+    const executorImports = [...executor.matchAll(/^import (?!type\b)[\s\S]*?from "([^"]+)";/gm)];
+    expect(executorImports.map((m) => m[1]).sort()).toEqual([
+      "../models/fallback-execution-contract", "../models/fallback-profile",
+      "./attempt-failure", "./cleanup-receipt", "./fallback-attempt-log",
     ]);
     const pure = fs.readFileSync(path.join(root, "lib/models/fallback-profile.ts"), "utf8");
     // Multi-line tolerant: a value import spanning several lines is still a

@@ -591,13 +591,17 @@ The reported successful SM8850 HiFi/HTP generation is runtime evidence for that
 exact setup; it is not evidence of this screen's usability or arbitrary GPU/HTP
 capability. Advanced GGUF tuning remains roadmap-only.
 
-## Fallback execution contract — isolated, no executor callers
+## Fallback execution contract — pure, with exactly one consumer
 
 `lib/models/fallback-execution-contract.ts` exports pure types and decision helpers.
-It performs no I/O or candidate ranking and has **zero production consumers**,
-including chat, activation, diagnostics and the profile screen. Isolation tests
-scan imports, re-exports, require and dynamic imports, and restrict its runtime
-imports to existing pure profile helpers. No automatic execution is implemented.
+It performs no I/O or candidate ranking. It had **zero production consumers** while
+no executor existed; it now has **exactly one**, `lib/llm/fallback-executor.ts`
+(see *One-hop fallback executor* below), and the isolation test asserts that list
+by exact path rather than by count. Type-only importers — the provenance log, the
+dev injection seam, the diagnostics report — are classified separately, because a
+module that names `FreshCheck` to describe its own values has acquired the
+vocabulary and not the decisions. The contract's own runtime imports remain
+restricted to existing pure profile and cleanup helpers.
 
 ### Eligible failures and stop conditions
 
@@ -853,12 +857,233 @@ These are pure decisions over supplied observations: a timestamp/binding alone
 cannot prove freshness or atomicity. The future I/O owner must acquire honest fresh
 receipts under its execution lock, not wrap a minutes-old snapshot with a new time.
 
-Recommended next work: physically accept the screen when a build is authorized,
-then physically validate the cleanup receipts on device (a successful unload per
-lane, and a forced destroy failure if one can be provoked) and add
-fresh-check readers. Native cleanup receipts are implemented; see above. Only then implement/test a cancellable executor in isolation,
-with explicit consent UX and attempt diagnostics, before proposing chat/activation
-integration. GGUF tuning remains blocked on its existing prerequisites.
+Fresh-check readers are implemented; see *One-hop fallback executor* below.
+GGUF tuning remains blocked on its existing prerequisites.
+
+## One-hop fallback executor — implemented, 2026-10-08
+
+`lib/llm/fallback-executor.ts` is the first real executor and the contract's only
+consumer. It is **deliberately one hop**: a primary attempt and at most ONE
+fallback. The QAIRT → HTP → GPU → CPU chain is *not* implemented.
+
+### Entry point and shape
+
+The orchestrator's FIRST generation of a turn goes through
+`generateWithFallback` (`lib/llm/fallback-ports.ts`), which composes the pure
+executor with the device ports. Every other generation in a turn — the
+read/query follow-up, the malformed-JSON retry, background extraction — still
+calls `generate` directly: both of those are reached only *because* the first
+pass produced text, so the partial-output rule forbids a fallback there anyway.
+
+```
+runGenerationWithFallback(request, ports)
+  capture loaded SESSION (sync) + freeze the profile
+  attempt 1 — the caller's own options, through an output OBSERVER
+    ├─ resolves → return it. Nothing else runs.
+    └─ rejects  → classify (typed only), establish output state
+         eligibility      fallbackFailureDecision
+         cleanup          ports.cleanup(exact session) → attemptCleanupFromReceipt
+         fresh input      ports.plannerInput (re-read; never a cached snapshot)
+         ONE target       oneHopFallbackTarget(profile, choices)
+         pre-screen       freshAttemptDecision          ← before asking the user
+         consent          ports.consent (if askBeforeFallback)
+         re-acquire       fresh evidence again, because something was waited on
+         THE gate         fallbackTransitionDecision
+    attempt 2 — load the pinned target, re-read ITS thinking preference, generate
+         succeeds → return it, with a FallbackTurnSummary
+         fails    → STOP. No next lane, no recursion.
+  any terminal outcome rethrows the PRIMARY error unchanged
+```
+
+The one-hop bound is **structural**: there is no loop over attempts in the file.
+`FALLBACK_ATTEMPT_LIMIT = 2` is asserted before the fallback attempt and recorded
+in the provenance, so a second hop requires replacing the control flow rather
+than loosening a counter. The single loop in the module walks PROFILE SLOTS, not
+attempts.
+
+### The eligible path, exactly
+
+A fallback is considered only when all of these hold:
+
+1. the primary produced **positively known zero output**;
+2. the failure **declared its own class** and that class is eligible;
+3. the run's cancellation latch is clear;
+4. cleanup of **that exact session serial** returns an authoritative released
+   receipt, and `cleanupAuthorization` authorises continuation;
+5. one target resolves from the profile's own order;
+6. fresh checks pass immediately before the load;
+7. the user consents when `askBeforeFallback` is true.
+
+**Output state comes from a token observer and nothing else.** The executor wraps
+the caller's `onToken`; a caller that supplies none cannot be observed, so the
+state is `unknown`, which the contract treats exactly like partial output. The
+consequence is deliberate and is a real limitation: **the spoken assist surface
+streams no tokens and therefore never falls back.**
+
+**Failure classification is typed, never a message regex.**
+`lib/llm/attempt-failure.ts` classifies a thrown value only when it is an
+`AttemptFailureError` carrying `{ kind, reason, nativeCode? }`; everything else
+is `unknown`, which is terminal. **No lane throws one yet** — `qnn-backend`, the
+GenieX llama.cpp backend and llama.rn all reject with plain `Error`s — so in a
+release build today every real generation failure reaches `unknown` and nothing
+falls back. Teaching each lane to reject with its own native code is the next
+piece of work, and it is a change inside that lane.
+
+**Target selection descends.** `oneHopFallbackTarget` takes the first lane BELOW
+the primary's in `FALLBACK_LANES` order that has a selected choice (the custom
+slot, or the planner's recommendation). A lane left as None is skipped with its
+reason; a lane whose saved choice **no longer resolves** STOPS the search rather
+than moving on, because that is target identity drift. A primary already on CPU
+has nothing below it and gets no fallback — promoting a failed CPU turn to the
+NPU would be an escalation, not a fallback.
+
+**The primary's identity is read from the SESSION**, never from the registry's
+`is_active` row: those come apart, and a fallback decided from the registry
+would be a decision about a model that did not fail. A session with no registry
+row, a row that has since been uninstalled, or a `hybrid` compute unit (which is
+not a lane) yields no fallback.
+
+### Consent
+
+`askBeforeFallback: true` parks a proposal on `lib/store/fallback-consent-store.ts`
+— its own store, because the question is asked from inside a generation the
+orchestrator drives, and the orchestrator cannot import `chat-store`. The chat
+screen renders `components/FallbackConsentDialog.tsx`; the dialog names the
+failed model and its lane, the primary failure in the backend's own words, the
+exact fallback model and lane, the profile's own capability label and reason, the
+thinking state, and any warning the label does not imply (a recorded chipset
+override, an unconfirmed compute lane). The button says **Try fallback**, not
+Continue. Two answers, both terminal for the turn; there is no remembered choice
+and no unsafe override.
+
+A surface that cannot draw the dialog **declines immediately** rather than
+parking a promise nobody will answer (`requestFallbackConsent(proposal, false)`).
+Chat's Stop button calls `cancel()`, which declines a parked confirmation and
+latches the run as cancelled, so a late tap cannot revive it.
+
+The pre-consent screen runs `freshAttemptDecision` BEFORE asking, so a
+confirmation is never shown for a target Vesta already knows it will refuse —
+the same reasoning as the pre-confirmation contact screen in the orchestrator.
+Evidence is then **re-acquired after** the confirmation returns, which is what
+"after any intervening wait, repeat the checks" requires; with
+`askBeforeFallback: false` there is no wait and one acquisition is used.
+
+### Fresh checks, and what this build can actually observe
+
+- **payload** — `devicePayloadCheck`: the same two questions `runActivation`
+  asks. A bundle/GenieX-managed name must still resolve through
+  `npuBundleInfo`; a file must exist at its recorded size. A build with no
+  Qualcomm bridge answers `unknown` ("nobody to ask"), never `refused`.
+- **session ownership** — the engine must report NO loaded session after the
+  receipt.
+- **resources** — `unknown`, honestly: there is no live backend-pressure,
+  budget or thermal reader in this build, and the only resource evidence is the
+  planner's RAM practicality, which `freshAttemptDecision` reads off the
+  candidate. The contract's consequence is exactly right: `unknown` proceeds for
+  an ordinary eligible failure and REFUSES for `resource-exhausted`.
+- **cancellation** — a run-scoped latch kept by the executor. The engine's own
+  `userStopRequested()` flag is cleared at the start of every generation, so it
+  cannot serve as a run latch; it is consulted at each checkpoint and the latch,
+  once set, is never cleared.
+- **identity/admission/compatibility/compute** — not re-derived here. The target
+  must resolve to an eligible `FallbackOption` out of `buildFallbackChoices`
+  over a FRESHLY re-read `PlannerInput`, which is the existing planner admission.
+
+### Compute binding
+
+`LlmOptions.computeUnit` is new, and it is the one engine change the executor
+needed. The GenieX llama.cpp lane chooses its compute unit per load and
+`loadModel` hydrated it from the model's PERSISTED preference — so a fallback
+admitted for the GPU lane would have been loaded on whatever that model's stored
+preference happened to be, and then labelled with the lane the decision chose.
+The pin is read in that lane's branch only (QAIRT's unit is pinned in Kotlin,
+llama.rn is the CPU), is absent for every existing caller, and **writes
+nothing**: one load, no persisted preference, no `setActiveModel`. Held by
+`lib/llm/__tests__/fallback-compute-pinning.test.ts`.
+
+### History and output semantics
+
+There is ONE logical user turn. Both attempts are handed the same `messages`
+array — by reference — that the orchestrator built once; the executor appends no
+second copy of the user's message, builds no prompt of its own, and has no port
+through which it could write an assistant message. A terminal outcome rethrows
+the primary error, so `processMessage`'s existing catch produces the same
+`{ type: "error" }` it produced before the executor existed, and no assistant
+turn is persisted. Only a successful attempt's text ever becomes the turn.
+
+### Thinking preference
+
+The fallback model's own preference is read **after** its session exists, so
+`lib/llm/thinking-mode.ts` reads the LOADED row. The primary's resolved
+`enableThinking` is dropped, not reused. Vesta's own suppression (assist,
+extraction) is passed through and still wins.
+
+### Provenance
+
+`lib/llm/fallback-attempt-log.ts` holds one process-local
+`FallbackExecutionRecord` per run — the original requested model, the primary's
+exact id/backend/compute/lane with start, end, output state and failure class,
+the cleanup receipt's session serial/outcome/authorisation, whether consent was
+required and granted, every fresh-check round with its gate verdict, the
+proposed and attempted fallback, the final model, and the terminal reason. It is
+**not durable**: it is keyed in part by session serials, which mean nothing
+outside the process that issued them.
+
+The per-message half IS persisted, as the small serial-free
+`GenerationMetadata.fallback` summary written beside the message the fallback
+produced. The chat bubble shows **"Fallback used · primary <model> on <lane>
+failed (<class>)"** and the detailed rows add Primary model / Primary lane /
+Primary failure / Fallback reason. It names the primary's profile LANE rather
+than a backend label, because a failed attempt filed no run record and inventing
+a `computeLabel` for it would be a hardware claim about a run that produced no
+tokens.
+
+Diagnostics gains **Last fallback execution** (`lib/diagnostics/fallback-report.ts`),
+collapsed by default with an `attention` headline for every blocked or failed
+outcome. It keeps three answers apart: nothing recorded in this process, the
+primary succeeded, and blocked — named by STAGE, so "cleanup unconfirmed" and
+"the user declined" never read alike. The compact form is bounded by what
+happened rather than by how much a run had to say; the full report keeps every
+check.
+
+### Development failure injection
+
+`lib/llm/fallback-failure-injection.ts` DECORATES the ports, so the executor
+contains no injection logic, no dev flag and no test hook — what is exercised on
+device is the same code path a real backend failure takes. Four cases:
+`fail-before-output` (the success path), `fail-after-output` (a real partial
+stream, so the partial-output refusal is reachable), `cleanup-unconfirmed` (the
+teardown is SKIPPED, so the primary stays loaded and the device stays usable)
+and `cancel-before-fallback`.
+
+It is armed only by the `__DEV__`-gated `/fallback-inject <case>` chat command,
+beside the existing `/benchmark-prefill` and `/session-clear`;
+`armFallbackFailureInjection` refuses outright when `__DEV__` is false, it is
+one-shot, and when nothing is armed the decorator returns the ports unchanged so
+an ordinary build has no wrapper in the call path. There is no user-facing
+control, and no "break model" button.
+
+### Recommended physical acceptance
+
+On a device with a working primary and a configured fallback lane below it:
+`/fallback-inject fail-before-output`, send an ordinary message, and expect the
+consent dialog, the fallback load, an answer, and "Fallback used" under the
+bubble. Then read Diagnostics → *Last fallback execution* for the receipt serial
+and every check. `/fallback-inject cleanup-unconfirmed` should refuse and leave
+the primary loaded. No model installation needs to be corrupted.
+
+### Known limitations of this one hop
+
+- No multi-hop chain. A failed fallback is terminal.
+- No lane classifies its own failures yet, so a release build's real failures are
+  `unknown` and terminal.
+- The assist surface never falls back (it streams no tokens, so output state is
+  `unknown`).
+- A `hybrid` primary session has no lane and therefore no fallback.
+- Resource evidence is `unknown`, so OOM (`resource-exhausted`) can never recover.
+- The fallback load does not warm the prefix KV cache, so attempt 2 starts cold.
+- The registry's selection is untouched: after a fallback the next turn starts on
+  the fallback's session, and the next activation returns to the selected model.
 
 ## Advanced GGUF Runtime Tuning (planned future work)
 

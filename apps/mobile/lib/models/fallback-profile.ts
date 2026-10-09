@@ -50,7 +50,17 @@ export function fallbackLane(candidate: Pick<PlanCandidate, "backend" | "compute
   return candidate.backend === "llama_cpp" && candidate.computeUnit === "cpu" ? "cpu" : null;
 }
 
-export function fallbackSelection(model: InstalledModel, candidate: PlanCandidate): FallbackSelection {
+/**
+ * `candidate` is narrowed to the one field this reads.
+ *
+ * It took a whole `PlanCandidate` and used `computeUnit` and nothing else,
+ * which meant a caller holding a real (model, compute unit) pair — the fallback
+ * executor, reading the primary's identity off the LOADED SESSION — had to
+ * fabricate ten unrelated planner fields or cast. Narrowing the parameter is
+ * the same function for every existing caller and removes the cast.
+ */
+export function fallbackSelection(model: InstalledModel,
+  candidate: Pick<PlanCandidate, "computeUnit">): FallbackSelection {
   const { id, displayName, backend, artifact, filePath, hfRepo, hfFile, sha256, quant,
     targetSoc, runtimeVersion, runtimeModelName, tokenizerPath, trust, chipsetOverride, createdAt } = model;
   return { computeUnit: candidate.computeUnit, model: { id, displayName, backend, artifact,

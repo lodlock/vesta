@@ -16,6 +16,7 @@ import React, { useState } from "react";
 import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
 import {
   compactMetadataSegments,
+  fallbackNotice,
   generationMetadataRows,
   type GenerationMetadata,
   type MetadataVisibility,
@@ -66,6 +67,10 @@ export function GenerationMetadataLine({ metadata, visibility }: Props) {
 
   const { modelName, metrics } = compactMetadataSegments(metadata);
   const rows = expanded ? generationMetadataRows(metadata) : [];
+  // Shown in BOTH modes, because the model named above is not the one the user
+  // selected and nothing else on a collapsed line would say so. Null on every
+  // ordinary turn, which is almost all of them.
+  const fallback = fallbackNotice(metadata);
 
   return (
     <View style={styles.wrap}>
@@ -104,6 +109,15 @@ export function GenerationMetadataLine({ metadata, visibility }: Props) {
             {metrics && (
               <Text style={styles.metrics} numberOfLines={1} ellipsizeMode="tail">
                 {metrics}
+              </Text>
+            )}
+            {fallback && (
+              <Text
+                style={styles.fallback}
+                numberOfLines={2}
+                testID="metadata-fallback-notice"
+              >
+                {fallback}
               </Text>
             )}
           </View>
@@ -159,6 +173,13 @@ const styles = StyleSheet.create({
   metrics: {
     ...typography.caption,
     color: colors.textMuted,
+  },
+  // Warm amber rather than muted grey: a turn answered by a different model
+  // than the one selected is the news on this line, and the rest of it is
+  // deliberately quiet.
+  fallback: {
+    ...typography.caption,
+    color: colors.warning,
   },
   details: {
     marginTop: 6,

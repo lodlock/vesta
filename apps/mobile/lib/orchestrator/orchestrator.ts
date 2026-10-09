@@ -3,6 +3,8 @@
 // Now includes memory retrieval (inject into prompt) and extraction (post-response).
 
 import { generate, isLoaded } from "../llm/llm-engine";
+import { generateWithFallback } from "../llm/fallback-ports";
+import type { FallbackTurnSummary } from "../llm/fallback-attempt-log";
 import type { CompletionMessage } from "../llm/llm-engine";
 import {
   buildStablePrefix,
@@ -572,10 +574,23 @@ export async function processMessage(
     turnGenerations++;
     if (result.run) turnRun = result.run;
   };
+  /**
+   * Set only when a fallback attempt produced this turn's first pass.
+   *
+   * It stays set for a turn that then generates again (a read/query follow-up,
+   * a malformed-JSON retry), and that is correct: those passes run on the
+   * session the fallback loaded, so the whole turn was answered by the fallback
+   * model. Nothing here decides that — the executor returns the summary only
+   * when its own fallback attempt succeeded.
+   */
+  let turnFallback: FallbackTurnSummary | undefined;
   /** The turn's metadata, or nothing when no generation reported a record. */
   const turnMetadata = (): GenerationMetadata | undefined =>
     turnRun
-      ? generationMetadataFromRun(turnRun, { generations: turnGenerations })
+      ? generationMetadataFromRun(turnRun, {
+          generations: turnGenerations,
+          ...(turnFallback ? { fallback: turnFallback } : {}),
+        })
       : undefined;
 
   try {
@@ -593,29 +608,60 @@ export async function processMessage(
     // Lower temperature than the engine default: this turn must emit clean
     // tool-call JSON, and near-deterministic sampling improves validity and
     // tool-selection consistency without hurting chat quality much (LLM-5).
-    const result = await generate(
-      messages,
+    //
+    // THE one generation in a turn that may fall back, and the only one.
+    //
+    // A fallback requires positively known ZERO output (see the contract), and
+    // the two later passes in this function — the read/query follow-up and the
+    // malformed-JSON retry — are reached only because this pass produced text.
+    // So they keep calling `generate` directly: a fallback there would be
+    // forbidden by the output rule anyway, and routing them through the
+    // executor would only add a frozen profile read per pass.
+    //
+    // A terminal outcome rethrows THIS pass's original error, so the catch at
+    // the bottom of this function produces exactly the `{ type: "error" }` it
+    // produced before the executor existed.
+    const attempt = await generateWithFallback(
       {
-        // The assistant turn the user is watching. This is the run the
-        // diagnostics screen means by "Last run".
-        purpose: "foreground",
+        messages,
+        onToken,
+        // One logical user turn. The executor never appends another copy of the
+        // message and never writes an assistant turn of its own: both attempts
+        // render from this same `messages` array, built once above.
         conversationId: options.conversationId ?? null,
-        maxTokens: options.assistMode ? ASSIST_MAX_TOKENS : 4096,
-        temperature: 0.3,
-        // The runtime's own switch (llama.rn `enable_thinking`, GenieX's
-        // `applyChatTemplate(..., enableThinking, ...)`), which stops a
-        // reasoning model producing the block at all rather than hiding it
-        // afterwards.
-        //
-        // Three values, not two. `false` for assist mode, which is spoken
-        // aloud and has no room to think out loud and whose suppression wins
-        // over any preference; otherwise the loaded model's own stored
-        // preference; otherwise UNDEFINED, which leaves the model's template
-        // default standing exactly as it did before the preference existed.
-        ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
+        userMessageId: options.messageId ?? null,
+        // Vesta's own suppression, which wins over any model preference. The
+        // executor re-reads the FALLBACK model's preference after loading it
+        // and applies this flag to that, rather than carrying the primary's
+        // resolved value across.
+        suppressThinking: !!options.assistMode,
+        options: {
+          // The assistant turn the user is watching. This is the run the
+          // diagnostics screen means by "Last run".
+          purpose: "foreground",
+          conversationId: options.conversationId ?? null,
+          maxTokens: options.assistMode ? ASSIST_MAX_TOKENS : 4096,
+          temperature: 0.3,
+          // The runtime's own switch (llama.rn `enable_thinking`, GenieX's
+          // `applyChatTemplate(..., enableThinking, ...)`), which stops a
+          // reasoning model producing the block at all rather than hiding it
+          // afterwards.
+          //
+          // Three values, not two. `false` for assist mode, which is spoken
+          // aloud and has no room to think out loud and whose suppression wins
+          // over any preference; otherwise the loaded model's own stored
+          // preference; otherwise UNDEFINED, which leaves the model's template
+          // default standing exactly as it did before the preference existed.
+          ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
+        },
       },
-      onToken,
+      // Only the chat surface can draw a confirmation dialog. The spoken
+      // assistant cannot, so a consent-required fallback is declined there
+      // rather than parked on a promise nobody will ever answer.
+      { interactive: !options.assistMode },
     );
+    const result = attempt.result;
+    turnFallback = attempt.fallback;
     noteRun(result);
     const raw = result.text;
     if (__DEV__) {

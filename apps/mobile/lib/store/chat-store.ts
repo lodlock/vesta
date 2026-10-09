@@ -11,6 +11,12 @@ import type {
   ToolCallResult,
 } from "../orchestrator/types";
 import { processMessage, executeToolCall } from "../orchestrator/orchestrator";
+import { useFallbackConsentStore } from "./fallback-consent-store";
+import {
+  armFallbackFailureInjection,
+  FALLBACK_INJECTION_CASES,
+  type FallbackInjectionCase,
+} from "../llm/fallback-failure-injection";
 import type { Grounding } from "../scheduling/grounding";
 import { runSessionBoundary } from "../orchestrator/session-boundary";
 import {
@@ -304,6 +310,34 @@ export const useChatStore = create<ChatState>((set, get) => {
     // through the normal persistence path (conversation row + saveMessage):
     // state-only messages would break sendMessage's `currentMsgs.length === 0`
     // lazy-creation sentinel and orphan every later message of the chat.
+    // Arms the fallback failure injection for the NEXT generation. Dev only,
+    // one-shot, and refused outright in a release build by
+    // `armFallbackFailureInjection` itself — this call site is the only way to
+    // reach it, and there is deliberately no user-facing control.
+    if (__DEV__ && text.trim().startsWith("/fallback-inject")) {
+      const arg = text.trim().slice("/fallback-inject".length).trim();
+      const requested = arg === "" || arg === "off"
+        ? null
+        : (FALLBACK_INJECTION_CASES as readonly string[]).includes(arg)
+          ? (arg as FallbackInjectionCase)
+          : undefined;
+      if (requested === undefined) {
+        set({
+          error: `Unknown injection case "${arg}". One of: ${FALLBACK_INJECTION_CASES.join(", ")}, or "off".`,
+        });
+        return;
+      }
+      const outcome = armFallbackFailureInjection(requested);
+      set({
+        error:
+          outcome.refused ??
+          (outcome.armed
+            ? `Fallback failure injection armed: ${outcome.armed}. It applies to the next generation only.`
+            : "Fallback failure injection disarmed."),
+      });
+      return;
+    }
+
     if (__DEV__ && (text.trim() === "/benchmark-prefill" || text.trim() === "/session-clear")) {
       const postInfo = async (content: string) => {
         const msg: Message = {
@@ -533,6 +567,15 @@ export const useChatStore = create<ChatState>((set, get) => {
     // generate() then resolves with the partial text and sendMessage finishes
     // normally (appending what was produced and flipping isGenerating off).
     llmStopGeneration().catch(() => {});
+    // A fallback confirmation, if one is on screen, is DECLINED by Stop.
+    //
+    // Needed because the two signals reach different places: the native stop
+    // flag is read by a generation, and a parked consent promise is not a
+    // generation — nothing is running while the dialog waits, so without this
+    // the turn would sit there until the user answered a question they had
+    // just cancelled. Declining also latches the executor's run as cancelled,
+    // so a late tap cannot revive it.
+    useFallbackConsentStore.getState().cancel();
   },
 
   resolveConfirmation: async (confirmed: boolean) => {

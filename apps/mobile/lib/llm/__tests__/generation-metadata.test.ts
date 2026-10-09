@@ -16,6 +16,7 @@ import {
   GENERATION_METADATA_VERSION,
   DEFAULT_METADATA_VISIBILITY,
   compactMetadataSegments,
+  fallbackNotice,
   formatCompactMetadata,
   shortComputeLabel,
   MAX_SHORT_COMPUTE_CHARS,
@@ -443,5 +444,52 @@ describe("the type boundary that keeps this out of prompts", () => {
     expect(Object.keys(message).sort()).toEqual(["content", "role"]);
     expect(message.content).not.toContain(meta.backendLabel);
     expect(message.content).not.toContain(String(meta.totalMs));
+  });
+});
+
+describe("the fallback summary a turn carries when a fallback answered it", () => {
+  const summary = {
+    primaryModelName: "Qwen3 4B (NPU)",
+    primaryLane: "qairt" as const,
+    failureClass: "generation-failed-before-output" as const,
+    reason: "the runtime produced no tokens",
+  };
+
+  it("is absent on an ordinary turn — not false, not empty", () => {
+    const meta = generationMetadataFromRun(cpuRun());
+    expect("fallback" in meta).toBe(false);
+    expect(fallbackNotice(meta)).toBeNull();
+    expect(generationMetadataRows(meta).map((r) => r.label)).not.toContain("Fallback");
+  });
+
+  it("names the primary and its lane, never a backend label it never had", () => {
+    const meta = generationMetadataFromRun(cpuRun(), { fallback: summary });
+    // The lane's own label, because a failed attempt filed no run record and so
+    // has no backendLabel/computeLabel to copy.
+    expect(fallbackNotice(meta)).toBe(
+      "Fallback used · primary Qwen3 4B (NPU) on QAIRT / NPU failed (generation-failed-before-output)",
+    );
+    const rows = Object.fromEntries(generationMetadataRows(meta).map((r) => [r.label, r.value]));
+    expect(rows["Fallback"]).toMatch(/^yes/);
+    expect(rows["Primary model"]).toBe("Qwen3 4B (NPU)");
+    expect(rows["Primary lane"]).toBe("QAIRT / NPU");
+    expect(rows["Primary failure"]).toBe("generation-failed-before-output");
+    expect(rows["Fallback reason"]).toBe("the runtime produced no tokens");
+  });
+
+  it("survives the round-trip, and carries no session serial into a later process", () => {
+    const meta = generationMetadataFromRun(cpuRun(), { fallback: summary });
+    const read = parseGenerationMetadata(serializeGenerationMetadata(meta));
+    expect(read).toEqual(meta);
+    expect(read!.fallback).toEqual(summary);
+    // Session serials are meaningful only inside the process that issued them,
+    // so nothing shaped like one may be persisted beside a message.
+    expect(JSON.stringify(read)).not.toMatch(/serial/i);
+  });
+
+  it("leaves the compact metrics line alone: the notice is its own line", () => {
+    const meta = generationMetadataFromRun(cpuRun(), { fallback: summary });
+    const plain = generationMetadataFromRun(cpuRun());
+    expect(compactMetadataSegments(meta)).toEqual(compactMetadataSegments(plain));
   });
 });

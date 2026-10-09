@@ -395,13 +395,21 @@ export function loadModel(
     if (backendModel && lane === "geniex_llama_cpp") {
       // Hydrate this exact row before comparing or building the session.
       // Load storage lazily; bare-path engine callers need no config database.
+      //
+      // `options.computeUnit` PINS the unit for this one load and skips the
+      // read. Only the fallback executor passes it, and it passes the exact
+      // unit the fallback decision admitted — see LlmOptions.computeUnit. The
+      // persisted preference is not read and not written, so the user's own
+      // choice for this model is neither consulted for a lane they did not
+      // pick nor overwritten by one.
       if (backendModel.id) {
-        const { loadGenieXModelComputeUnit } = require("../models/geniex-compute") as
-          typeof import("../models/geniex-compute");
-        genieXLlamaCppBackend.setModelComputeUnit(
-          backendModel.id,
-          await loadGenieXModelComputeUnit(backendModel.id),
-        );
+        let unit = options?.computeUnit ?? null;
+        if (unit === null) {
+          const { loadGenieXModelComputeUnit } = require("../models/geniex-compute") as
+            typeof import("../models/geniex-compute");
+          unit = await loadGenieXModelComputeUnit(backendModel.id);
+        }
+        genieXLlamaCppBackend.setModelComputeUnit(backendModel.id, unit);
       }
       const fingerprint = fingerprintFor(genieXLlamaCppBackend, backendModel);
       // The reason this is not a path comparison: the compute unit is chosen
@@ -975,6 +983,21 @@ export function snapshotPrefixSession(opts: {
     await context.saveSession(rawPath, { tokenSize: boundary });
     return boundary;
   });
+}
+
+/**
+ * Whether a Stop was requested during the generation that is running, or the
+ * one that just finished.
+ *
+ * Read, never written, and deliberately NOT a run-scoped latch: this flag is
+ * cleared at the start of every `generate`, so it answers "was Stop pressed
+ * since this generation began". A caller that needs the answer for a whole run
+ * — the fallback executor, across a failure, a teardown and a confirmation —
+ * must keep its own latch and consult this at each checkpoint. See
+ * `fallback-executor.ts`.
+ */
+export function userStopRequested(): boolean {
+  return stopRequested;
 }
 
 export function stopGeneration(): Promise<void> {

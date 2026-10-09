@@ -7,6 +7,14 @@
 // uuid ships untransformed ESM that jest-expo can't parse — never load it.
 jest.mock("uuid", () => ({ v4: () => "test-uuid" }));
 jest.mock("../../llm/llm-engine", () => ({
+  // The three engine readers the fallback executor needs for its ports. The
+  // orchestrator's first generation now goes through `generateWithFallback`,
+  // which reads the loaded SESSION before it calls `generate` — `null` here
+  // means "no exact installed identity", so these suites exercise the real
+  // executor and it terminates at the primary failure exactly as before.
+  loadedSession: jest.fn(() => null),
+  unloadModel: jest.fn(async () => ({ receipts: [], released: true, live: null })),
+  userStopRequested: jest.fn(() => false),
   generate: jest.fn(),
   isLoaded: jest.fn(() => true),
   stopGeneration: jest.fn(),

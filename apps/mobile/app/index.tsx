@@ -17,6 +17,7 @@ import { ChatInput } from "../components/ChatInput";
 import type { ChatInputHandle } from "../components/ChatInput";
 import { FlameIndicator } from "../components/FlameIndicator";
 import { NoticeBanner } from "../components/NoticeBanner";
+import { FallbackConsentDialog } from "../components/FallbackConsentDialog";
 import { useKeyboardHeight } from "../lib/ui/keyboard";
 import { colors, spacing, typography, radii } from "../lib/theme";
 import type { Message } from "../lib/orchestrator/types";
@@ -248,6 +249,13 @@ export default function ChatScreen() {
         isGenerating={isGenerating}
         disabled={!modelLoaded}
       />
+
+      {/* Only renders when the fallback executor has parked a proposal, which
+          is the only thing that can open it. Mounted here rather than at the
+          root because this is the surface that declared itself interactive to
+          the executor — the spoken assistant does not draw it and is declined
+          instead of waiting. */}
+      <FallbackConsentDialog />
     </>
   );
 

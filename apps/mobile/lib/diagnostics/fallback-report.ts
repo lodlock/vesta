@@ -1,0 +1,261 @@
+/**
+ * "Last fallback execution", read-only.
+ *
+ * Pure: it takes the process-local {@link FallbackExecutionRecord} and renders
+ * it. Nothing here releases, loads, probes, generates or decides — the
+ * decisions were all taken by the contract during the run and are printed in
+ * the words the contract used.
+ *
+ * The question this section answers is "what happened the last time a
+ * generation failed, and why was there (or wasn't there) a fallback" — which
+ * is not answerable from anywhere else on the screen: the run record names the
+ * model that generated, the cleanup section names the last teardown, and
+ * neither says whether a switch was proposed, confirmed, refused or attempted.
+ *
+ * Three distinctions it keeps, because collapsing any of them was the failure
+ * mode in the sections this one is modelled on:
+ *
+ *   nothing recorded      no generation has gone through the executor in this
+ *                         process. NOT the same as "no fallback was attempted".
+ *   primary succeeded     a generation ran and did not need a fallback.
+ *   blocked               a fallback was eligible and something refused it,
+ *                         named by STAGE, so "cleanup unconfirmed" and "the
+ *                         user declined" never read alike.
+ */
+
+import {
+  lastFallbackExecution,
+  type FallbackAttemptProvenance,
+  type FallbackExecutionRecord,
+  type FallbackFreshProvenance,
+} from "../llm/fallback-attempt-log";
+import { FALLBACK_LANE_LABELS } from "../models/fallback-profile";
+import type { FreshCheck } from "../models/fallback-execution-contract";
+import { fallbackFailureInjection } from "../llm/fallback-failure-injection";
+
+/** Everything this section reads, so a test can supply it. */
+export interface FallbackReportSnapshot {
+  record: FallbackExecutionRecord | null;
+  /** The armed dev injection case, when a dev build has armed one. */
+  injected: string | null;
+}
+
+export function gatherFallbackReport(): FallbackReportSnapshot {
+  return {
+    record: lastFallbackExecution(),
+    injected: fallbackFailureInjection()?.case ?? null,
+  };
+}
+
+/**
+ * The one line a collapsed section shows, and whether it is a failure.
+ *
+ * `attention` is set from the STAGE, never from the rendered text: a closed
+ * section is exactly where a blocked fallback would go unnoticed, and a
+ * headline derived from prose can disagree with the body.
+ */
+export function fallbackHeadline(snapshot: FallbackReportSnapshot): {
+  summary: string;
+  attention: boolean;
+} {
+  const { record, injected } = snapshot;
+  const armed = injected ? ` · injection armed: ${injected}` : "";
+  if (!record) {
+    return {
+      summary: `no generation has run through the fallback executor in this process${armed}`,
+      attention: false,
+    };
+  }
+  const lane = (attempt: FallbackAttemptProvenance | null) =>
+    attempt?.lane ? FALLBACK_LANE_LABELS[attempt.lane] : "lane not resolved";
+  switch (record.stage) {
+    case "primary-succeeded":
+      return { summary: `no fallback attempted — the primary answered${armed}`, attention: false };
+    case "fallback-succeeded":
+      return {
+        summary:
+          `fallback succeeded: ${lane(record.primary)} → ${lane(record.fallback)}` +
+          ` (${record.fallback?.modelName ?? "unknown model"})${armed}`,
+        attention: false,
+      };
+    case "consent":
+      return {
+        summary: record.consent?.granted === false
+          ? `fallback declined by the user${armed}`
+          : `fallback stopped at confirmation${armed}`,
+        attention: true,
+      };
+    case "cleanup":
+      return { summary: `fallback blocked: cleanup unconfirmed${armed}`, attention: true };
+    case "ineligible":
+      return {
+        summary:
+          `no fallback: ${record.primary?.failure?.kind ?? "unknown"} with output ` +
+          `${record.primary?.output ?? "unknown"}${armed}`,
+        attention: true,
+      };
+    case "no-target":
+      return { summary: `no fallback: no eligible target${armed}`, attention: true };
+    case "no-primary-identity":
+      return { summary: `no fallback: the failed attempt had no exact identity${armed}`, attention: true };
+    case "fresh-checks":
+    case "transition-gate":
+      return { summary: `fallback blocked: a fresh check refused it${armed}`, attention: true };
+    case "fallback-load":
+      return { summary: `fallback failed to load${armed}`, attention: true };
+    case "fallback-generate":
+      return { summary: `fallback attempted and failed after primary failure${armed}`, attention: true };
+  }
+}
+
+function check(label: string, value: FreshCheck): string {
+  return `  ${label}: ${value.status} — ${value.reason}`;
+}
+
+function attemptLines(label: string, attempt: FallbackAttemptProvenance | null): string[] {
+  if (!attempt) return [`${label}: not recorded`];
+  return [
+    `${label} (attempt ${attempt.number}): ${attempt.modelName || attempt.modelId || "unknown"}`,
+    `  Exact identity: ${attempt.modelId || "none"} · ${attempt.backend} · ` +
+      `${attempt.computeUnit} · ${attempt.lane ? FALLBACK_LANE_LABELS[attempt.lane] : "lane not resolved"}`,
+    `  Started: ${new Date(attempt.startedAt).toISOString()}`,
+    `  Ended: ${attempt.endedAt === null ? "not recorded" : new Date(attempt.endedAt).toISOString()}`,
+    // The output state is the gate every eligibility rule passes through, so it
+    // is printed as the contract's own word rather than as "yes/no".
+    `  Emitted output: ${attempt.output}`,
+    `  Result: ${attempt.result}`,
+    ...(attempt.failure
+      ? [
+          `  Failure class: ${attempt.failure.kind}`,
+          `  Failure reason: ${attempt.failure.reason}`,
+          ...(attempt.failure.nativeCode ? [`  Native code: ${attempt.failure.nativeCode}`] : []),
+        ]
+      : []),
+  ];
+}
+
+function freshLines(fresh: FallbackFreshProvenance): string[] {
+  return [
+    `Fresh checks (${fresh.round}) at ${fresh.checkedAt}:`,
+    check("payload", fresh.payload),
+    check("session ownership", fresh.session),
+    check("resources", fresh.resources),
+    `  cancellation latch: ${fresh.cancelled ? "cancelled" : "clear"}`,
+    `  gate: ${fresh.decision.allowed ? "allowed" : "refused"} — ${fresh.decision.reason}`,
+  ];
+}
+
+/** The section body. One block, because the whole of it is one run. */
+export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
+  const { record, injected } = snapshot;
+  const header = [
+    "LAST FALLBACK EXECUTION",
+    "Read-only. Process-local: session serials are meaningful only inside the",
+    "process that issued them, so this is never persisted.",
+    `Attempt budget in force: ${record?.attemptLimit ?? 2} (primary + one fallback).`,
+    ...(injected
+      ? [
+          `DEVELOPMENT FAILURE INJECTION IS ARMED: ${injected}. The next generation's`,
+          "primary attempt will be failed deliberately; no real backend error occurred.",
+        ]
+      : []),
+  ];
+  if (!record) {
+    return [
+      ...header,
+      "",
+      "No generation has run through the fallback executor in this process.",
+      "That is not the same as 'no fallback was attempted' — nothing has been",
+      "observed either way.",
+    ].join("\n");
+  }
+  const headline = fallbackHeadline(snapshot);
+  return [
+    ...header,
+    "",
+    `Outcome: ${headline.summary}`,
+    `Stage reached: ${record.stage}`,
+    `Run: ${record.runId}`,
+    `Started: ${new Date(record.startedAt).toISOString()}`,
+    `Finished: ${record.finishedAt === null ? "not recorded" : new Date(record.finishedAt).toISOString()}`,
+    `Conversation: ${record.conversationId ?? "none"} · user message: ${record.userMessageId ?? "none"}`,
+    `Originally requested model: ${record.requestedModelName ?? "not recorded"} (${record.requestedModelId ?? "no row"})`,
+    "",
+    ...attemptLines("Primary", record.primary),
+    "",
+    ...(record.cleanup
+      ? [
+          `Cleanup: ${record.cleanup.status} — ${record.cleanup.reason}`,
+          `  Receipt session serial: ${record.cleanup.receiptSessionSerial ?? "no receipt"}`,
+          `  Receipt outcome: ${record.cleanup.receiptOutcome ?? "no receipt"}`,
+          `  Authorized to continue: ${record.cleanup.authorized ? "yes" : "no"}`,
+        ]
+      : ["Cleanup: not reached"]),
+    "",
+    ...(record.proposed
+      ? [
+          `Proposed fallback: ${record.proposed.modelName} · ${record.proposed.backend} · ${record.proposed.computeUnit} · ${FALLBACK_LANE_LABELS[record.proposed.lane]}`,
+          `  Exact installed id: ${record.proposed.modelId}`,
+          `  Capability: ${record.proposed.capability}`,
+        ]
+      : ["Proposed fallback: none"]),
+    "",
+    ...(record.consent
+      ? [
+          `Consent required: ${record.consent.required ? "yes" : "no"}`,
+          `Consent granted: ${record.consent.granted === null ? "not applicable" : record.consent.granted ? "yes" : "no"}`,
+          `  ${record.consent.reason}`,
+        ]
+      : ["Consent: not reached"]),
+    "",
+    ...(record.fresh.length
+      ? record.fresh.flatMap((fresh) => [...freshLines(fresh), ""])
+      : ["Fresh checks: not reached", ""]),
+    ...attemptLines("Fallback", record.fallback),
+    "",
+    `Final model: ${
+      record.finalModel
+        ? `${record.finalModel.modelName} (${record.finalModel.modelId}) · ${record.finalModel.backend} · ${record.finalModel.computeUnit} · attempt ${record.finalModel.attemptNumber}`
+        : "none — this run produced no answer"
+    }`,
+    `Terminal reason: ${record.terminal ? `${record.terminal.reason} — ${record.terminal.detail}` : "none"}`,
+  ].join("\n");
+}
+
+/**
+ * The compact form, for the clipboard summary.
+ *
+ * The outcome, the stage and the terminal reason — the three fields that say
+ * what happened — and none of the per-check detail, which is what makes the
+ * full block long. A summary section must not grow with how much a run had to
+ * say; see `SECTION_SUMMARY_MAX_BYTES` in report.ts.
+ */
+export function fallbackReportSummary(snapshot: FallbackReportSnapshot): string {
+  const { record, injected } = snapshot;
+  const lines = ["LAST FALLBACK EXECUTION", `Outcome: ${fallbackHeadline(snapshot).summary}`];
+  if (injected) lines.push(`Development failure injection armed: ${injected}.`);
+  if (!record) return lines.join("\n");
+  lines.push(
+    `Stage: ${record.stage}`,
+    `Primary: ${record.primary?.modelName || record.primary?.modelId || "not recorded"} · ${
+      record.primary?.lane ? FALLBACK_LANE_LABELS[record.primary.lane] : "lane not resolved"
+    } · output ${record.primary?.output ?? "unknown"} · ${record.primary?.failure?.kind ?? "no failure"}`,
+    `Cleanup: ${record.cleanup ? `${record.cleanup.status} (authorized: ${record.cleanup.authorized ? "yes" : "no"})` : "not reached"}`,
+    `Consent: ${
+      record.consent
+        ? record.consent.required
+          ? record.consent.granted
+            ? "granted"
+            : "declined"
+          : "not required"
+        : "not reached"
+    }`,
+    `Fallback: ${
+      record.fallback
+        ? `${record.fallback.modelName} · ${record.fallback.lane ? FALLBACK_LANE_LABELS[record.fallback.lane] : "lane not resolved"} · ${record.fallback.result}`
+        : "none"
+    }`,
+    `Terminal: ${record.terminal ? record.terminal.reason : "none"}`,
+  );
+  return lines.join("\n");
+}

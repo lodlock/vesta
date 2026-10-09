@@ -1,0 +1,796 @@
+/**
+ * The one-hop fallback executor, over fake ports.
+ *
+ * Fake ports rather than mocked modules on purpose: the executor's whole
+ * contract with the device is the port interface, so a test that supplies it
+ * directly is testing the sequencing and nothing else — and a port that is
+ * NEVER CALLED is as much of an assertion as one that returns a value. Most of
+ * the rules here ("no fallback when output was emitted", "no load after a
+ * declined consent") are expressed as call counts for exactly that reason.
+ */
+
+import {
+  FALLBACK_ATTEMPT_LIMIT,
+  oneHopFallbackTarget,
+  primaryExecutionTarget,
+  runGenerationWithFallback,
+  type FallbackExecutorPorts,
+  type FallbackGenerationRequest,
+} from "../fallback-executor";
+import { AttemptFailureError, classifyAttemptFailure } from "../attempt-failure";
+import {
+  applyFailureInjection,
+  armFallbackFailureInjection,
+  __resetFallbackInjectionForTests,
+  type FallbackInjection,
+} from "../fallback-failure-injection";
+import {
+  __resetFallbackExecutionLogForTests,
+  lastFallbackExecution,
+  type FallbackExecutionRecord,
+} from "../fallback-attempt-log";
+import { cleanupReceipt, type BackendCleanupReceipt, type LoadedSessionIdentity } from "../cleanup-receipt";
+import { buildFallbackChoices, defaultFallbackProfile, type FallbackProfile } from "../../models/fallback-profile";
+import { installationIdentity } from "../../models/installation-identity";
+import type { PlannerInput } from "../../models/execution-planner";
+import type { CompletionResult } from "../llm-engine";
+import { model, runtime } from "../../diagnostics/__tests__/execution-plan-fixtures";
+
+// ── Fixtures ─────────────────────────────────────────────────────────────
+
+function plannerInput(): PlannerInput {
+  return {
+    installed: [
+      model("qairt", {
+        backend: "qualcomm_npu",
+        artifact: "qairt_context",
+        targetSoc: "SM8850",
+        quant: "w4a16",
+        isActive: true,
+      }),
+      model("hifi", {
+        backend: "geniex_llama_cpp",
+        runtimeModelName: "local/hifi",
+        displayName: "Qwen3-4B HiFi",
+      }),
+      model("cpu", { displayName: "Qwen3-1.7B" }),
+    ],
+    requestedModelId: "qairt",
+    device: { totalRamMb: 16384 },
+    npu: runtime().npu,
+    llamaCpp: { available: true, reason: null },
+    geniexCompute: [
+      { modelId: "hifi", computeUnit: "npu", status: "available", reason: "Exact pinned HTP0 test evidence" },
+      { modelId: "hifi", computeUnit: "gpu", status: "available", reason: "Exact GPUOpenCL test evidence" },
+    ],
+  };
+}
+
+function primarySession(input: PlannerInput): LoadedSessionIdentity {
+  const row = input.installed.find((m) => m.id === "qairt")!;
+  return {
+    serial: 1,
+    backend: "qualcomm_npu",
+    modelId: "qairt",
+    installationKey: installationIdentity(row),
+    filePath: row.filePath,
+    computeUnit: "npu",
+    loadFingerprint: null,
+    loadedAt: 1_000,
+  };
+}
+
+/** A receipt that authorises continuation for exactly this session. */
+function releasedReceipt(session: LoadedSessionIdentity): BackendCleanupReceipt {
+  return cleanupReceipt({
+    backend: session.backend,
+    session,
+    requestedAt: 1,
+    completedAt: 2,
+    jsStateCleared: true,
+    native: {
+      attempted: true,
+      proof: "native-ownership",
+      ownershipEmpty: true,
+      steps: [{ step: "test:destroy", ok: true, detail: null }],
+      errorCode: null,
+      errorMessage: null,
+      details: {},
+    },
+  });
+}
+
+function htpProfile(input: PlannerInput): FallbackProfile {
+  const profile = defaultFallbackProfile();
+  profile.mode = "custom";
+  profile.custom.htp = buildFallbackChoices(input).options.htp[0].selection;
+  return profile;
+}
+
+function completion(text: string): CompletionResult {
+  return {
+    text,
+    content: text,
+    reasoningContent: "",
+    tokensPredicted: 3,
+    tokensEvaluated: 10,
+    timings: { promptMs: 1, predictedMs: 2, predictedPerSecond: 3 },
+    stoppedByLimit: false,
+    stoppedByUser: false,
+  };
+}
+
+interface Harness {
+  ports: FallbackExecutorPorts;
+  request: FallbackGenerationRequest;
+  calls: {
+    generate: { options: Record<string, unknown>; messages: unknown }[];
+    cleanup: number;
+    consent: number;
+    load: { modelId: string; computeUnit: string; lane: string }[];
+    thinkingMode: number;
+    order: string[];
+  };
+  /** The fresh planner input the next `plannerInput()` call returns. */
+  setInput: (input: PlannerInput) => void;
+  records: FallbackExecutionRecord[];
+}
+
+interface HarnessOptions {
+  profile?: FallbackProfile;
+  /** What each `generate` call does, in order. */
+  generate?: ((n: number, onToken?: (t: string) => void) => Promise<CompletionResult>)[];
+  receipt?: (session: LoadedSessionIdentity) => BackendCleanupReceipt | null;
+  live?: () => LoadedSessionIdentity | null;
+  consent?: () => Promise<boolean>;
+  cancelled?: (checkpoint: number) => boolean;
+  thinkingMode?: () => Promise<boolean | undefined>;
+  load?: () => Promise<void>;
+  onToken?: ((t: string) => void) | undefined;
+  session?: LoadedSessionIdentity | null;
+  suppressThinking?: boolean;
+  userMessageId?: string | null;
+}
+
+function harness(options: HarnessOptions = {}): Harness {
+  let input = plannerInput();
+  const session = options.session === undefined ? primarySession(input) : options.session;
+  const profile = options.profile ?? htpProfile(input);
+  const calls: Harness["calls"] = {
+    generate: [], cleanup: 0, consent: 0, load: [], thinkingMode: 0, order: [],
+  };
+  const records: FallbackExecutionRecord[] = [];
+  // After cleanup has run, the engine reports nothing loaded — unless the test
+  // says otherwise, which is how "a live session refuses" is expressed.
+  let released = false;
+  let checkpoint = 0;
+
+  const generators = options.generate ?? [
+    async () => {
+      throw new AttemptFailureError(
+        "generation-failed-before-output",
+        "the runtime produced no tokens",
+        "TEST_ZERO_OUTPUT",
+      );
+    },
+    async () => completion("the fallback's answer"),
+  ];
+
+  const ports: FallbackExecutorPorts = {
+    generate: async (messages, opts, onToken) => {
+      calls.order.push("generate");
+      calls.generate.push({ options: opts as unknown as Record<string, unknown>, messages });
+      const n = calls.generate.length;
+      const fn = generators[n - 1];
+      if (!fn) throw new Error(`unexpected generate call #${n}`);
+      return fn(n, onToken);
+    },
+    loadedSession: () => {
+      if (options.live) return options.live();
+      return released ? null : session;
+    },
+    cleanup: async (required) => {
+      calls.order.push("cleanup");
+      calls.cleanup++;
+      const receipt = options.receipt ? options.receipt(required) : releasedReceipt(required);
+      released = !!receipt?.released;
+      return { receipt, live: options.live ? options.live() : released ? null : session };
+    },
+    profile: async () => profile,
+    plannerInput: async (requestedModelId) => ({ ...input, requestedModelId }),
+    payloadCheck: async () => ({ status: "pass", reason: "test payload present" }),
+    resourceCheck: () => ({ status: "unknown", reason: "no live pressure reader in tests" }),
+    consent: async () => {
+      calls.order.push("consent");
+      calls.consent++;
+      return options.consent ? options.consent() : true;
+    },
+    load: async (target) => {
+      calls.order.push("load");
+      calls.load.push({
+        modelId: target.selection.model.id,
+        computeUnit: target.selection.computeUnit,
+        lane: target.lane,
+      });
+      if (options.load) await options.load();
+      released = false;
+    },
+    thinkingMode: async () => {
+      calls.order.push("thinkingMode");
+      calls.thinkingMode++;
+      return options.thinkingMode ? options.thinkingMode() : undefined;
+    },
+    cancelled: () => (options.cancelled ? options.cancelled(++checkpoint) : false),
+    now: () => 1_700_000_000_000,
+    newRunId: () => "run-test",
+    record: (r) => {
+      records.push(r);
+      __resetFallbackExecutionLogForTests();
+    },
+  };
+
+  return {
+    ports,
+    records,
+    calls,
+    setInput: (next) => { input = next; },
+    request: {
+      messages: [
+        { role: "system", content: "static prefix" },
+        { role: "user", content: "the one user turn" },
+      ],
+      options: { purpose: "foreground", conversationId: "conv-1", temperature: 0.3, enableThinking: false },
+      onToken: "onToken" in options ? options.onToken : () => {},
+      conversationId: "conv-1",
+      userMessageId: options.userMessageId === undefined ? "msg-1" : options.userMessageId,
+      suppressThinking: options.suppressThinking ?? false,
+    },
+  };
+}
+
+beforeEach(() => {
+  __resetFallbackExecutionLogForTests();
+  __resetFallbackInjectionForTests();
+});
+
+// ── The success path ─────────────────────────────────────────────────────
+
+it("falls back once after an eligible zero-output failure and returns only the fallback's answer", async () => {
+  const h = harness();
+  const out = await runGenerationWithFallback(h.request, h.ports);
+
+  expect(out.result.text).toBe("the fallback's answer");
+  expect(out.fallback).toEqual({
+    primaryModelName: "Qwen3-4B-Instruct-2507",
+    primaryLane: "qairt",
+    failureClass: "generation-failed-before-output",
+    reason: "the runtime produced no tokens",
+  });
+  // One primary, one fallback, nothing else — and in the contract's order:
+  // cleanup, then consent, then the load, then the fallback's generation.
+  expect(h.calls.order).toEqual([
+    "generate", "cleanup", "consent", "load", "thinkingMode", "generate",
+  ]);
+  expect(h.calls.load).toEqual([{ modelId: "hifi", computeUnit: "npu", lane: "htp" }]);
+
+  const record = h.records[0];
+  expect(record.stage).toBe("fallback-succeeded");
+  expect(record.terminal).toBeNull();
+  expect(record.primary).toMatchObject({
+    number: 1, modelId: "qairt", backend: "qualcomm_npu", computeUnit: "npu",
+    lane: "qairt", output: "none", result: "failed",
+    failure: { kind: "generation-failed-before-output", nativeCode: "TEST_ZERO_OUTPUT" },
+  });
+  expect(record.fallback).toMatchObject({
+    number: 2, modelId: "hifi", backend: "geniex_llama_cpp", computeUnit: "npu",
+    lane: "htp", result: "success",
+  });
+  expect(record.finalModel).toMatchObject({ modelId: "hifi", attemptNumber: 2 });
+  expect(record.attemptLimit).toBe(FALLBACK_ATTEMPT_LIMIT);
+  // The cleanup receipt is identified by the serial of the session that failed.
+  expect(record.cleanup).toMatchObject({
+    status: "confirmed-clean", receiptSessionSerial: 1, receiptOutcome: "released", authorized: true,
+  });
+});
+
+it("keeps ONE logical user turn: both attempts render the same messages, unmutated", async () => {
+  const h = harness();
+  const before = JSON.stringify(h.request.messages);
+  await runGenerationWithFallback(h.request, h.ports);
+
+  expect(h.calls.generate).toHaveLength(2);
+  // The same array, by reference: the executor builds no prompt of its own and
+  // appends no second copy of the user's message.
+  expect(h.calls.generate[1].messages).toBe(h.calls.generate[0].messages);
+  expect(h.calls.generate[0].messages).toBe(h.request.messages);
+  expect(JSON.stringify(h.request.messages)).toBe(before);
+  // And no port exists through which a failed attempt could have written an
+  // assistant message: persistence is the caller's, and the caller only sees a
+  // result when an attempt succeeded.
+  expect(Object.keys(h.ports)).not.toContain("saveMessage");
+});
+
+it("acquires fresh checks twice when it waited for a confirmation, once when it did not", async () => {
+  const asked = harness();
+  await runGenerationWithFallback(asked.request, asked.ports);
+  expect(asked.records[0].fresh.map((f) => f.round)).toEqual(["pre-consent", "final"]);
+  expect(asked.records[0].fresh.every((f) => f.decision.allowed)).toBe(true);
+
+  const input = plannerInput();
+  const profile = htpProfile(input);
+  profile.askBeforeFallback = false;
+  const auto = harness({ profile });
+  await runGenerationWithFallback(auto.request, auto.ports);
+  expect(auto.records[0].fresh.map((f) => f.round)).toEqual(["pre-consent"]);
+});
+
+// ── Consent ──────────────────────────────────────────────────────────────
+
+it("proceeds without a dialog when askBeforeFallback is off", async () => {
+  const input = plannerInput();
+  const profile = htpProfile(input);
+  profile.askBeforeFallback = false;
+  const h = harness({ profile });
+
+  const out = await runGenerationWithFallback(h.request, h.ports);
+  expect(out.result.text).toBe("the fallback's answer");
+  expect(h.calls.consent).toBe(0);
+  expect(h.records[0].consent).toMatchObject({ required: false, granted: null });
+});
+
+it("stops at the primary failure when the user declines, loading nothing", async () => {
+  const h = harness({ consent: async () => false });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow(
+    "the runtime produced no tokens",
+  );
+  expect(h.calls.load).toEqual([]);
+  expect(h.calls.generate).toHaveLength(1);
+  expect(h.records[0].stage).toBe("consent");
+  expect(h.records[0].terminal).toMatchObject({ reason: "consent-declined" });
+  expect(h.records[0].consent).toMatchObject({ required: true, granted: false });
+});
+
+it("declines rather than hanging on a surface that cannot ask", async () => {
+  // What `requestFallbackConsent(proposal, false)` does for the assist surface.
+  const h = harness({ consent: async () => false });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.records[0].terminal).toMatchObject({ reason: "consent-declined" });
+});
+
+// ── Output state ─────────────────────────────────────────────────────────
+
+it("forbids a fallback once any output was emitted, and never asks for cleanup", async () => {
+  const h = harness({
+    generate: [
+      async (_n, onToken) => {
+        onToken?.("half ");
+        throw new AttemptFailureError("generation-failed-before-output", "died mid-stream");
+      },
+    ],
+  });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow("died mid-stream");
+  expect(h.calls.cleanup).toBe(0);
+  expect(h.calls.consent).toBe(0);
+  expect(h.calls.load).toEqual([]);
+  expect(h.records[0].primary?.output).toBe("partial");
+  expect(h.records[0].terminal).toMatchObject({ reason: "partial-output" });
+});
+
+it("treats an unobservable output state as terminal, exactly like partial output", async () => {
+  // No token callback: the assist surface. Nothing can say whether tokens were
+  // produced, so nothing may be concluded from their absence.
+  const h = harness({ onToken: undefined });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.calls.cleanup).toBe(0);
+  expect(h.records[0].primary?.output).toBe("unknown");
+  expect(h.records[0].stage).toBe("ineligible");
+});
+
+it("treats an unclassified throw as unknown, which is terminal", async () => {
+  const h = harness({
+    generate: [async () => { throw new Error("some native string nobody typed"); }],
+  });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow(
+    "some native string nobody typed",
+  );
+  expect(h.calls.cleanup).toBe(0);
+  expect(h.records[0].primary?.failure?.kind).toBe("unknown");
+  expect(classifyAttemptFailure(new Error("x")).kind).toBe("unknown");
+});
+
+// ── Cleanup ──────────────────────────────────────────────────────────────
+
+it("blocks a fallback when no receipt was produced for the failed session", async () => {
+  const h = harness({ receipt: () => null, live: () => primarySession(plannerInput()) });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.calls.load).toEqual([]);
+  expect(h.records[0].stage).toBe("cleanup");
+  expect(h.records[0].terminal).toMatchObject({ reason: "cleanup-unconfirmed" });
+  expect(h.records[0].cleanup).toMatchObject({ authorized: false, receiptSessionSerial: null });
+});
+
+it("blocks a fallback on a STALE receipt — one about a different session serial", async () => {
+  const h = harness({
+    receipt: (required) => releasedReceipt({ ...required, serial: required.serial + 1 }),
+  });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.calls.load).toEqual([]);
+  expect(h.records[0].terminal).toMatchObject({ reason: "cleanup-unconfirmed" });
+  expect(h.records[0].cleanup?.reason).toMatch(/different session/i);
+});
+
+it("blocks a fallback when a FAILED teardown is reported", async () => {
+  const h = harness({
+    receipt: (session) =>
+      cleanupReceipt({
+        backend: session.backend, session, requestedAt: 1, completedAt: 2, jsStateCleared: false,
+        native: {
+          attempted: true, proof: "none", ownershipEmpty: false, steps: [],
+          errorCode: "DESTROY_FAILED", errorMessage: "the wrapper did not let go", details: {},
+        },
+      }),
+    live: () => primarySession(plannerInput()),
+  });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.records[0].cleanup?.status).toBe("failed");
+  expect(h.calls.load).toEqual([]);
+});
+
+it("blocks a fallback when a session is still live, whatever the receipt says", async () => {
+  const stillThere = primarySession(plannerInput());
+  const h = harness({ live: () => stillThere });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.records[0].cleanup?.authorized).toBe(false);
+  expect(h.calls.load).toEqual([]);
+});
+
+it("blocks a fallback when the teardown itself throws", async () => {
+  const h = harness();
+  const ports = { ...h.ports, cleanup: async () => { throw new Error("binder died"); } };
+  await expect(runGenerationWithFallback(h.request, ports)).rejects.toThrow(
+    "the runtime produced no tokens",
+  );
+  expect(h.records[0].terminal?.detail).toMatch(/binder died/);
+});
+
+// ── Cancellation ─────────────────────────────────────────────────────────
+
+it("stops before cleanup when the run is already cancelled", async () => {
+  const h = harness({ cancelled: () => true });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.calls.cleanup).toBe(0);
+  expect(h.records[0].terminal).toMatchObject({ reason: "cancelled" });
+});
+
+it("stops after cleanup when cancellation arrives during it, and does not ask for consent", async () => {
+  // Clear at the first checkpoint (before eligibility), set from the second on.
+  const h = harness({ cancelled: (n) => n > 1 });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.calls.cleanup).toBe(1);
+  expect(h.calls.consent).toBe(0);
+  expect(h.records[0].stage).toBe("cleanup");
+  expect(h.records[0].terminal).toMatchObject({ reason: "cancelled" });
+});
+
+it("keeps the cancellation latch once set, so a granted consent cannot revive the run", async () => {
+  // Cancelled only ONCE, while the confirmation is on screen. A latch that read
+  // the signal fresh at every checkpoint would see it clear again and proceed.
+  let seen = 0;
+  const h = harness({
+    consent: async () => { seen = 1; return true; },
+    cancelled: () => (seen === 1 ? ((seen = 2), true) : false),
+  });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.calls.load).toEqual([]);
+  expect(h.records[0].terminal).toMatchObject({ reason: "cancelled" });
+});
+
+// ── Target drift ─────────────────────────────────────────────────────────
+
+it("refuses a target whose row has been removed since the plan", async () => {
+  const h = harness();
+  const gone = plannerInput();
+  gone.installed = gone.installed.filter((m) => m.id !== "hifi");
+  h.setInput(gone);
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.calls.load).toEqual([]);
+  expect(h.calls.consent).toBe(0);
+  expect(h.records[0].stage).toBe("no-target");
+});
+
+it("refuses a target whose exact provenance changed since the plan", async () => {
+  const h = harness();
+  const replaced = plannerInput();
+  replaced.installed.find((m) => m.id === "hifi")!.filePath = "/models/replacement.gguf";
+  h.setInput(replaced);
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.calls.load).toEqual([]);
+  expect(h.records[0].stage).toBe("no-target");
+});
+
+it("refuses when a fresh check turns negative, without asking the user first", async () => {
+  const h = harness();
+  const ports = {
+    ...h.ports,
+    payloadCheck: async () => ({ status: "refused" as const, reason: "the bundle is gone" }),
+  };
+  await expect(runGenerationWithFallback(h.request, ports)).rejects.toThrow();
+  expect(h.calls.consent).toBe(0);
+  expect(h.calls.load).toEqual([]);
+  expect(h.records[0].stage).toBe("fresh-checks");
+  expect(h.records[0].fresh[0].decision.reason).toMatch(/the bundle is gone/);
+});
+
+it("refuses when no fresh planner input can be acquired", async () => {
+  const h = harness();
+  const ports = { ...h.ports, plannerInput: async () => null };
+  await expect(runGenerationWithFallback(h.request, ports)).rejects.toThrow();
+  expect(h.records[0].stage).toBe("fresh-checks");
+});
+
+// ── Compute lane ─────────────────────────────────────────────────────────
+
+it("loads the exact compute lane the profile selected, not the one that was loaded before", async () => {
+  const input = plannerInput();
+  const profile = defaultFallbackProfile();
+  profile.mode = "custom";
+  // GPU, with the HTP slot left empty: the primary ran on the NPU and nothing
+  // about that may reach the fallback's binding.
+  profile.custom.gpu = buildFallbackChoices(input).options.gpu.find(
+    (o) => o.selection.computeUnit === "gpu",
+  )!.selection;
+  const h = harness({ profile });
+  await runGenerationWithFallback(h.request, h.ports);
+  expect(h.calls.load).toEqual([{ modelId: "hifi", computeUnit: "gpu", lane: "gpu" }]);
+});
+
+// ── Thinking preference ──────────────────────────────────────────────────
+
+it("uses the FALLBACK model's own thinking preference and drops the primary's", async () => {
+  const h = harness({ thinkingMode: async () => true });
+  await runGenerationWithFallback(h.request, h.ports);
+  // The primary was asked with the value the caller computed for it.
+  expect(h.calls.generate[0].options.enableThinking).toBe(false);
+  // The fallback is asked with the value read AFTER its own session existed.
+  expect(h.calls.generate[1].options.enableThinking).toBe(true);
+  // And it is read after the load, never before: the preference belongs to the
+  // loaded row, and `thinking-mode` reads the loaded session.
+  expect(h.calls.order.indexOf("thinkingMode")).toBeGreaterThan(h.calls.order.indexOf("load"));
+});
+
+it("sends no thinking flag at all when the fallback model has no preference", async () => {
+  const h = harness({ thinkingMode: async () => undefined });
+  await runGenerationWithFallback(h.request, h.ports);
+  expect("enableThinking" in h.calls.generate[1].options).toBe(false);
+});
+
+it("passes the surface's own suppression through to the fallback model's reading", async () => {
+  const suppressed: boolean[] = [];
+  const h = harness({ suppressThinking: true });
+  const ports: FallbackExecutorPorts = {
+    ...h.ports,
+    thinkingMode: async (args) => { suppressed.push(args.suppressed); return false; },
+  };
+  await runGenerationWithFallback(h.request, ports);
+  expect(suppressed).toEqual([true]);
+  expect(h.calls.generate[1].options.enableThinking).toBe(false);
+});
+
+// ── The attempt limit ────────────────────────────────────────────────────
+
+it("attempts NO second fallback when the first one fails", async () => {
+  const h = harness({
+    generate: [
+      async () => { throw new AttemptFailureError("generation-failed-before-output", "primary died"); },
+      async () => { throw new AttemptFailureError("generation-failed-before-output", "fallback died too"); },
+    ],
+  });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow("primary died");
+  // Two generations, one load, one cleanup. Nothing repeats.
+  expect(h.calls.generate).toHaveLength(2);
+  expect(h.calls.load).toHaveLength(1);
+  expect(h.calls.cleanup).toBe(1);
+  expect(h.records[0].stage).toBe("fallback-generate");
+  expect(h.records[0].terminal).toMatchObject({ reason: "exhausted" });
+  expect(h.records[0].fallback).toMatchObject({ result: "failed", output: "none" });
+  expect(h.records[0].fallback?.failure?.reason).toBe("fallback died too");
+});
+
+it("stops when the fallback target fails to LOAD, without trying another lane", async () => {
+  const h = harness({ load: async () => { throw new Error("GenieX refused the bundle"); } });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow("the runtime produced no tokens");
+  expect(h.calls.load).toHaveLength(1);
+  expect(h.calls.generate).toHaveLength(1);
+  expect(h.records[0].stage).toBe("fallback-load");
+});
+
+it("bounds the budget at primary + one fallback", () => {
+  expect(FALLBACK_ATTEMPT_LIMIT).toBe(2);
+});
+
+// ── Target selection is one hop down the profile's own order ─────────────
+
+it("only ever proposes a lane BELOW the primary's, and never promotes", () => {
+  const input = plannerInput();
+  const choices = buildFallbackChoices(input);
+  const profile = defaultFallbackProfile();
+  profile.mode = "custom";
+  profile.custom.qairt = choices.options.qairt[0].selection;
+  profile.custom.htp = choices.options.htp[0].selection;
+
+  expect(oneHopFallbackTarget("qairt", profile, choices)).toMatchObject({ target: { lane: "htp" } });
+  // From HTP the only configured lane above is skipped, not chosen.
+  expect(oneHopFallbackTarget("htp", profile, choices).target).toBeNull();
+  // CPU is the floor: there is nothing below it.
+  const fromCpu = oneHopFallbackTarget("cpu", profile, choices);
+  expect(fromCpu.target).toBeNull();
+  expect((fromCpu as { reason: string }).reason).toMatch(/last lane/);
+});
+
+it("skips a lane left as None and stops at a saved choice that no longer resolves", () => {
+  const input = plannerInput();
+  const choices = buildFallbackChoices(input);
+  const profile = defaultFallbackProfile();
+  profile.mode = "custom";
+  profile.custom.cpu = choices.options.cpu[0].selection;
+  // htp and gpu are None, so the search reaches cpu.
+  expect(oneHopFallbackTarget("qairt", profile, choices)).toMatchObject({ target: { lane: "cpu" } });
+
+  // A saved HTP choice that has drifted stops the search; the CPU slot below it
+  // is NOT silently used instead.
+  profile.custom.htp = {
+    ...choices.options.htp[0].selection,
+    model: { ...choices.options.htp[0].selection.model, filePath: "/gone.gguf" },
+  };
+  const drifted = oneHopFallbackTarget("qairt", profile, choices);
+  expect(drifted.target).toBeNull();
+  expect((drifted as { reason: string }).reason).toMatch(/no longer resolves/);
+});
+
+it("has no fallback at all when the profile selects nothing below the primary", async () => {
+  // Custom mode with every slot left as None. Recommended mode is a different
+  // case and is covered below, because the planner DOES recommend a CPU lane.
+  const empty = defaultFallbackProfile();
+  empty.mode = "custom";
+  const h = harness({ profile: empty });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.calls.consent).toBe(0);
+  expect(h.calls.load).toEqual([]);
+  expect(h.records[0].stage).toBe("no-target");
+});
+
+it("uses the planner's own recommendation in recommended mode, without inventing one", async () => {
+  // The default profile. The planner recommends no HTP or GPU lane here (both
+  // need positive compute evidence it is not willing to recommend on), so the
+  // first lane below QAIRT with a recommendation is CPU.
+  const input = plannerInput();
+  const choices = buildFallbackChoices(input);
+  expect(choices.recommended.htp).toBeNull();
+  expect(choices.recommended.cpu).not.toBeNull();
+  const h = harness({ profile: defaultFallbackProfile() });
+  await runGenerationWithFallback(h.request, h.ports);
+  expect(h.calls.load).toEqual([
+    { modelId: choices.recommended.cpu!.model.id, computeUnit: "cpu", lane: "cpu" },
+  ]);
+});
+
+// ── The primary's identity ───────────────────────────────────────────────
+
+it("reads the primary target from the SESSION, and refuses what has no lane", () => {
+  const input = plannerInput();
+  const session = primarySession(input);
+  expect(primaryExecutionTarget(session, input)).toMatchObject({ target: { lane: "qairt" } });
+  expect(primaryExecutionTarget({ ...session, modelId: null }, input).target).toBeNull();
+  expect(primaryExecutionTarget({ ...session, modelId: "vanished" }, input).target).toBeNull();
+  // Hybrid is HTP *and* CPU; it is not a position in the lane order.
+  const hybrid = primaryExecutionTarget(
+    { ...session, modelId: "hifi", backend: "geniex_llama_cpp", computeUnit: "hybrid" },
+    input,
+  );
+  expect(hybrid.target).toBeNull();
+  expect((hybrid as { reason: string }).reason).toMatch(/hybrid/);
+});
+
+it("does not fall back for a turn with no conversation or message identity", async () => {
+  const h = harness({ userMessageId: null });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.calls.cleanup).toBe(0);
+  expect(h.records[0].stage).toBe("no-primary-identity");
+});
+
+// ── A successful primary ─────────────────────────────────────────────────
+
+it("records a successful primary and touches nothing else", async () => {
+  const h = harness({ generate: [async () => completion("answered first time")] });
+  const out = await runGenerationWithFallback(h.request, h.ports);
+  expect(out.result.text).toBe("answered first time");
+  expect(out.fallback).toBeUndefined();
+  expect(h.calls).toMatchObject({ cleanup: 0, consent: 0, load: [], thinkingMode: 0 });
+  expect(h.records[0].stage).toBe("primary-succeeded");
+  expect(h.records[0].primary).toBeNull();
+  expect(h.records[0].terminal).toBeNull();
+});
+
+// ── The dev failure-injection seam ───────────────────────────────────────
+
+describe("development failure injection", () => {
+  const inject = (c: FallbackInjection["case"]) => (): FallbackInjection => ({ case: c, oneShot: true });
+
+  it("is the identity function when nothing is armed", () => {
+    const h = harness();
+    expect(applyFailureInjection(h.ports, () => null)).toBe(h.ports);
+  });
+
+  it("drives the whole success path from a working primary", async () => {
+    // ONE generator: the injected failure replaces the primary call before it
+    // reaches the ports, so the first call the ports see is the fallback's.
+    const h = harness({ generate: [async () => completion("fallback answer")] });
+    const out = await runGenerationWithFallback(
+      h.request,
+      applyFailureInjection(h.ports, inject("fail-before-output")),
+    );
+    expect(out.result.text).toBe("fallback answer");
+    expect(out.fallback?.failureClass).toBe("generation-failed-before-output");
+    // The injected failure replaced the FIRST call, so the real generator for
+    // the second attempt ran. One generate reached the ports.
+    expect(h.calls.generate).toHaveLength(1);
+  });
+
+  it("produces a real partial stream for the after-output case", async () => {
+    const streamed: string[] = [];
+    const h = harness({ onToken: (t) => streamed.push(t) });
+    await expect(
+      runGenerationWithFallback(h.request, applyFailureInjection(h.ports, inject("fail-after-output"))),
+    ).rejects.toThrow(/fail-after-output/);
+    expect(streamed).toEqual(["…"]);
+    expect(h.calls.cleanup).toBe(0);
+  });
+
+  it("skips the teardown for the cleanup-unconfirmed case, leaving the primary loaded", async () => {
+    const h = harness();
+    await expect(
+      runGenerationWithFallback(h.request, applyFailureInjection(h.ports, inject("cleanup-unconfirmed"))),
+    ).rejects.toThrow();
+    // The real cleanup port was never reached, so nothing was released.
+    expect(h.calls.cleanup).toBe(0);
+    expect(h.ports.loadedSession()).not.toBeNull();
+    expect(h.calls.load).toEqual([]);
+  });
+
+  it("latches cancellation for the cancel-before-fallback case", async () => {
+    const h = harness();
+    await expect(
+      runGenerationWithFallback(h.request, applyFailureInjection(h.ports, inject("cancel-before-fallback"))),
+    ).rejects.toThrow();
+    expect(h.calls.cleanup).toBe(0);
+    expect(h.calls.load).toEqual([]);
+  });
+
+  it("is one-shot: picking it up disarms it", () => {
+    const h = harness();
+    expect(armFallbackFailureInjection("fail-before-output")).toEqual({
+      armed: "fail-before-output",
+      refused: null,
+    });
+    applyFailureInjection(h.ports);
+    // Armed state is consumed by the decorator, so the next turn is ordinary.
+    expect(applyFailureInjection(h.ports)).toBe(h.ports);
+  });
+});
+
+// ── The process log slot ─────────────────────────────────────────────────
+
+it("writes exactly one record per run into the process slot", async () => {
+  const input = plannerInput();
+  const profile = htpProfile(input);
+  profile.askBeforeFallback = false;
+  const h = harness({ profile });
+  // The real writer, rather than the harness's capture.
+  const ports: FallbackExecutorPorts = {
+    ...h.ports,
+    record: (r) => { require("../fallback-attempt-log").recordFallbackExecution(r); },
+  };
+  expect(lastFallbackExecution()).toBeNull();
+  await runGenerationWithFallback(h.request, ports);
+  expect(lastFallbackExecution()).toMatchObject({ runId: "run-test", stage: "fallback-succeeded" });
+});

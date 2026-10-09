@@ -33,6 +33,7 @@ export type DiagnosticsSectionId =
   | "backends"
   | "startup"
   | "current-model"
+  | "fallback-execution"
   | "assist-turn"
   | "storage";
 
@@ -64,6 +65,11 @@ export const DIAGNOSTICS_SECTIONS: readonly DiagnosticsSectionSpec[] = [
   { id: "backends", title: "Backends", defaultExpanded: false },
   { id: "startup", title: "Startup", defaultExpanded: false },
   { id: "current-model", title: "Current model & runtime", defaultExpanded: true },
+  // Closed by default, and the headline does the work. It is the right default
+  // because the common answer is "the primary answered" — but the headline
+  // carries `attention` for every blocked or failed outcome, so a closed
+  // section still shows a refusal conspicuously. See `fallbackHeadline`.
+  { id: "fallback-execution", title: "Last fallback execution", defaultExpanded: false },
   { id: "assist-turn", title: "Last assistant turn", defaultExpanded: false },
   { id: "storage", title: "Storage", defaultExpanded: false },
 ];

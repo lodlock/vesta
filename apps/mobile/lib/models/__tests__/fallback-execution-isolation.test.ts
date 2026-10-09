@@ -11,7 +11,43 @@ function sources(dir: string): string[] {
   });
 }
 
-it("has no production imports, re-exports, requires or dynamic imports into the fallback contract", () => {
+/**
+ * The contract's production consumers, by exact path.
+ *
+ * It had none, by design, while no executor existed. It now has ONE, and the
+ * list is exact rather than a count so that a second importer is a failing
+ * test naming itself: the whole value of a single consumer is that there is one
+ * place where eligibility, cleanup, consent and fresh admission are sequenced.
+ * A screen, a store or a second lane reaching for `fallbackTransitionDecision`
+ * directly would be a second sequencer with its own order of operations.
+ */
+const ALLOWED_CONTRACT_CONSUMERS = ["lib/llm/fallback-executor.ts"];
+
+/**
+ * Whether an import of the contract can CALL anything in it.
+ *
+ * A type-only import is erased: a module that names `FreshCheck` or
+ * `OutputState` to describe its own values has acquired the vocabulary, not the
+ * decisions, and cannot sequence an attempt. Several modules legitimately do
+ * that — the provenance log, the dev injection seam, the diagnostics report —
+ * and counting them as consumers would turn this test into a count of mentions
+ * rather than a statement about who decides.
+ *
+ * A declaration is runtime when it is not `import type`, and either takes a
+ * default/namespace binding or names at least one specifier that is not itself
+ * `type`-prefixed.
+ */
+function importsAtRuntime(node: ts.ImportDeclaration | ts.ExportDeclaration): boolean {
+  if (ts.isExportDeclaration(node)) return !node.isTypeOnly;
+  const clause = node.importClause;
+  if (!clause) return true; // a bare side-effecting import
+  if (clause.isTypeOnly) return false;
+  const bindings = clause.namedBindings;
+  if (!bindings || !ts.isNamedImports(bindings)) return true; // default, or * as
+  return bindings.elements.some((element) => !element.isTypeOnly);
+}
+
+it("has exactly one production consumer of the fallback contract: the executor", () => {
   const files = ["lib", "app", "components"].flatMap((dir) => sources(path.join(root, dir)));
   const callers: string[] = [];
   for (const file of files) {
@@ -23,14 +59,20 @@ it("has no production imports, re-exports, requires or dynamic imports into the 
         : ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
           ts.isIdentifier(node.expression) && node.expression.text === "require") ? node.arguments[0] : undefined;
       if (specifier && ts.isStringLiteralLike(specifier) && /fallback-execution-contract(?:\.[cm]?[jt]s)?$/.test(specifier.text)) {
-        callers.push(path.relative(root, file).replace(/\\/g, "/"));
+        // A `require()`/`import()` call expression can only be a runtime use;
+        // an import/export declaration is classified.
+        const runtime =
+          ts.isImportDeclaration(node) || ts.isExportDeclaration(node)
+            ? importsAtRuntime(node)
+            : true;
+        if (runtime) callers.push(path.relative(root, file).replace(/\\/g, "/"));
       }
       ts.forEachChild(node, visit);
     };
     visit(ast);
   }
   expect(files.some((file) => file.endsWith("fallback-execution-contract.ts"))).toBe(true);
-  expect(callers).toEqual([]);
+  expect([...new Set(callers)].sort()).toEqual(ALLOWED_CONTRACT_CONSUMERS);
 });
 
 /**

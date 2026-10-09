@@ -42,6 +42,13 @@ import { gatherModelExecutionSnapshot, type ModelExecutionSnapshot } from "../li
 import { executionPlanSection } from "../lib/diagnostics/execution-plan-report";
 import { ModelExecutionPlan } from "../components/ModelExecutionPlan";
 import { CollapsibleSection } from "../components/CollapsibleSection";
+import {
+  fallbackHeadline,
+  fallbackReportBlock,
+  fallbackReportSummary,
+  gatherFallbackReport,
+  type FallbackReportSnapshot,
+} from "../lib/diagnostics/fallback-report";
 // Expansion state and the per-section defaults. Presentation only — see the
 // module header for why neither report can be shortened by a closed section.
 import {
@@ -162,7 +169,25 @@ interface Diag {
    * the right gate and it is established locally.
    */
   npu: NpuCapability;
+  /**
+   * What the last fallback execution did, process-local.
+   *
+   * Read from the executor's own slot rather than derived from anything else
+   * on this screen: the run record names the model that generated, the cleanup
+   * section names the last teardown, and neither can say whether a switch was
+   * proposed, confirmed, refused or attempted.
+   */
+  fallback: FallbackReportSnapshot;
 }
+
+/**
+ * What the section shows before `gather()` has run.
+ *
+ * A real "nothing recorded" snapshot, not a placeholder: the report
+ * distinguishes "no generation has gone through the executor" from "no
+ * fallback was attempted", and this is the first of those.
+ */
+const EMPTY_FALLBACK: FallbackReportSnapshot = { record: null, injected: null };
 
 async function gather(): Promise<Diag> {
   // Establish the Qualcomm runtime's state before reading anything that
@@ -203,6 +228,8 @@ async function gather(): Promise<Diag> {
     assist: getLastAssistTurn(),
     assistTurns: getAssistModelTurns(),
     hub: gatherHub(active),
+    // Two synchronous module reads. Neither loads, releases nor arms anything.
+    fallback: gatherFallbackReport(),
     npu: {
       inBuild: npu.inBuild,
       probed: npu.probed,
@@ -447,6 +474,19 @@ function reportSections(
       essential: true,
     },
     { name: "cache health", summary: formatCacheHealth(diag), essential: true },
+    // After the plan and before nothing: it is the one section that explains a
+    // turn whose answer came from a model the user did not select. Present on
+    // every build, because a one-hop fallback is not a Qualcomm feature.
+    ...(diag
+      ? [
+          {
+            name: "last fallback execution",
+            summary: fallbackReportSummary(diag.fallback),
+            full: fallbackReportBlock(diag.fallback),
+            essential: true,
+          },
+        ]
+      : []),
   ];
 }
 
@@ -1522,6 +1562,27 @@ export default function DiagnosticsScreen() {
         <Row label="Context" value={diag ? `${diag.contextSize} tokens` : "—"} />
         <Row label="KV cache" value={diag?.kvType ?? "—"} />
       </View>
+      </CollapsibleSection>
+
+      {/* What happened the last time a generation failed — and, just as often,
+          that nothing failed. Rendered as the report's own text rather than as
+          labelled rows: the interesting part of a blocked fallback is the
+          REASON, which is a sentence the contract wrote, and re-typing those
+          sentences into a row grid is how the screen and the exported report
+          come to disagree. */}
+      <CollapsibleSection
+        id="fallback-execution"
+        title={diagnosticsSection("fallback-execution").title}
+        summary={fallbackHeadline(diag?.fallback ?? EMPTY_FALLBACK).summary}
+        attention={fallbackHeadline(diag?.fallback ?? EMPTY_FALLBACK).attention}
+        expanded={screenExpanded("fallback-execution")}
+        onToggle={toggleScreen}
+      >
+        <View style={styles.card}>
+          <Text style={styles.probeVal} selectable>
+            {fallbackReportBlock(diag?.fallback ?? EMPTY_FALLBACK)}
+          </Text>
+        </View>
       </CollapsibleSection>
 
       {/* There used to be a second "Last turn" card here, reading llm-engine's

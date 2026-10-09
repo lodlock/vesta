@@ -16,6 +16,24 @@ export interface LlmOptions {
   // loads a GGUF on llama.cpp, which is right for every path that hands over a
   // bare path (validation, the dev benchmark, the legacy migration).
   backendModel?: import("./backends/types").BackendModelRef;
+  /**
+   * PIN the GenieX llama.cpp compute unit for this one load, instead of reading
+   * the model's persisted preference.
+   *
+   * Only the GenieX llama.cpp lane varies its compute unit per load; QAIRT's is
+   * pinned in Kotlin and llama.rn is the CPU. So this is read in that lane's
+   * branch and nowhere else, and it is absent for every existing caller — the
+   * Models screen and the startup restore both WANT the user's saved
+   * preference, which stays the default.
+   *
+   * It exists for the fallback executor. A fallback target is an exact
+   * (model, compute unit) pair the profile selected and the planner admitted;
+   * loading it under whatever preference happens to be stored for that model
+   * would execute a lane the fallback decision never evaluated, and then label
+   * the run with the lane that was chosen. It does not WRITE the preference —
+   * one load, nothing persisted.
+   */
+  computeUnit?: import("../native/npu").GenieXComputeUnit;
 }
 
 export interface GenerateOptions {
