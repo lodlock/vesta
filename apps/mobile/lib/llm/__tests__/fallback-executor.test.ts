@@ -21,6 +21,7 @@ import { AttemptFailureError, classifyAttemptFailure } from "../attempt-failure"
 import {
   applyFailureInjection,
   armFallbackFailureInjection,
+  lastConsumedFallbackInjection,
   __resetFallbackInjectionForTests,
   type FallbackInjection,
 } from "../fallback-failure-injection";
@@ -711,9 +712,9 @@ it("records a successful primary and touches nothing else", async () => {
   expect(h.records[0].terminal).toBeNull();
 });
 
-// ── The dev failure-injection seam ───────────────────────────────────────
+// ── The failure-injection seam ───────────────────────────────────────────
 
-describe("development failure injection", () => {
+describe("failure injection", () => {
   const inject = (c: FallbackInjection["case"]) => (): FallbackInjection => ({ case: c, oneShot: true });
 
   it("is the identity function when nothing is armed", () => {
@@ -766,15 +767,19 @@ describe("development failure injection", () => {
     expect(h.calls.load).toEqual([]);
   });
 
-  it("is one-shot: picking it up disarms it", () => {
+  it("is one-shot: picking it up disarms it, and records what it consumed", () => {
     const h = harness();
-    expect(armFallbackFailureInjection("fail-before-output")).toEqual({
+    expect(armFallbackFailureInjection("fail-before-output", "user-typed-input")).toEqual({
       armed: "fail-before-output",
       refused: null,
     });
     applyFailureInjection(h.ports);
     // Armed state is consumed by the decorator, so the next turn is ordinary.
     expect(applyFailureInjection(h.ports)).toBe(h.ports);
+    // ...but the fact that a run WAS injected outlives the disarm, which is
+    // what lets diagnostics distinguish a synthetic failure from a real one
+    // after the fact. See lib/diagnostics/fallback-report.ts.
+    expect(lastConsumedFallbackInjection()?.case).toBe("fail-before-output");
   });
 });
 

@@ -31,19 +31,34 @@ import {
 } from "../llm/fallback-attempt-log";
 import { FALLBACK_LANE_LABELS } from "../models/fallback-profile";
 import type { FreshCheck } from "../models/fallback-execution-contract";
-import { fallbackFailureInjection } from "../llm/fallback-failure-injection";
+import {
+  fallbackFailureInjection,
+  lastConsumedFallbackInjection,
+} from "../llm/fallback-failure-injection";
 
 /** Everything this section reads, so a test can supply it. */
 export interface FallbackReportSnapshot {
   record: FallbackExecutionRecord | null;
-  /** The armed dev injection case, when a dev build has armed one. */
+  /** The armed injection case, when the test seam has been armed by hand. */
   injected: string | null;
+  /**
+   * The injection a run actually consumed in this process, if any.
+   *
+   * Reported separately from `injected` because the seam is one-shot: it
+   * disarms the instant a run picks it up, so by the time anyone reads this
+   * section for the run it caused, `injected` is already null. The seam works
+   * in release builds, which is exactly where an un-marked synthetic failure
+   * would be mistaken for a real backend fault — so the record outlives the
+   * arm rather than vanishing with it.
+   */
+  consumedInjection: string | null;
 }
 
 export function gatherFallbackReport(): FallbackReportSnapshot {
   return {
     record: lastFallbackExecution(),
     injected: fallbackFailureInjection()?.case ?? null,
+    consumedInjection: lastConsumedFallbackInjection()?.case ?? null,
   };
 }
 
@@ -58,8 +73,13 @@ export function fallbackHeadline(snapshot: FallbackReportSnapshot): {
   summary: string;
   attention: boolean;
 } {
-  const { record, injected } = snapshot;
-  const armed = injected ? ` · injection armed: ${injected}` : "";
+  const { record, injected, consumedInjection } = snapshot;
+  // Both, when both apply: a tester who armed a second case after the first
+  // fired needs to see that the run on screen was synthetic AND that the next
+  // one will be too.
+  const armed =
+    (injected ? ` · injection armed: ${injected}` : "") +
+    (consumedInjection ? ` · failure was injected: ${consumedInjection}` : "");
   if (!record) {
     return {
       summary: `no generation has run through the fallback executor in this process${armed}`,
@@ -147,16 +167,24 @@ function freshLines(fresh: FallbackFreshProvenance): string[] {
 
 /** The section body. One block, because the whole of it is one run. */
 export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
-  const { record, injected } = snapshot;
+  const { record, injected, consumedInjection } = snapshot;
   const header = [
     "LAST FALLBACK EXECUTION",
     "Read-only. Process-local: session serials are meaningful only inside the",
     "process that issued them, so this is never persisted.",
     `Attempt budget in force: ${record?.attemptLimit ?? 2} (primary + one fallback).`,
+    ...(consumedInjection
+      ? [
+          `THIS RUN'S PRIMARY FAILURE WAS INJECTED: ${consumedInjection}. It was`,
+          "synthesized by the test seam on purpose; no real backend error occurred,",
+          "and every fallback rule below ran exactly as it does for a real failure.",
+        ]
+      : []),
     ...(injected
       ? [
-          `DEVELOPMENT FAILURE INJECTION IS ARMED: ${injected}. The next generation's`,
-          "primary attempt will be failed deliberately; no real backend error occurred.",
+          `TEST FAILURE INJECTION IS ARMED: ${injected}. The next generation's primary`,
+          "attempt will be failed deliberately; no real backend error will occur.",
+          "The seam is one-shot, off by default, and cleared by restarting the app.",
         ]
       : []),
   ];
@@ -231,9 +259,12 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
  * say; see `SECTION_SUMMARY_MAX_BYTES` in report.ts.
  */
 export function fallbackReportSummary(snapshot: FallbackReportSnapshot): string {
-  const { record, injected } = snapshot;
+  const { record, injected, consumedInjection } = snapshot;
   const lines = ["LAST FALLBACK EXECUTION", `Outcome: ${fallbackHeadline(snapshot).summary}`];
-  if (injected) lines.push(`Development failure injection armed: ${injected}.`);
+  if (consumedInjection) {
+    lines.push(`This run's failure was INJECTED by the test seam: ${consumedInjection}.`);
+  }
+  if (injected) lines.push(`Test failure injection armed: ${injected}.`);
   if (!record) return lines.join("\n");
   lines.push(
     `Stage: ${record.stage}`,

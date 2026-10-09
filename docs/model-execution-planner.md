@@ -1046,31 +1046,81 @@ primary succeeded, and blocked — named by STAGE, so "cleanup unconfirmed" and
 happened rather than by how much a run had to say; the full report keeps every
 check.
 
-### Development failure injection
+### Failure injection — a test seam that works in a release APK
 
 `lib/llm/fallback-failure-injection.ts` DECORATES the ports, so the executor
-contains no injection logic, no dev flag and no test hook — what is exercised on
-device is the same code path a real backend failure takes. Four cases:
+contains no injection logic, no build flag and no test hook — what is exercised
+on device is the same code path a real backend failure takes. Four cases:
 `fail-before-output` (the success path), `fail-after-output` (a real partial
 stream, so the partial-output refusal is reachable), `cleanup-unconfirmed` (the
 teardown is SKIPPED, so the primary stays loaded and the device stays usable)
 and `cancel-before-fallback`.
 
-It is armed only by the `__DEV__`-gated `/fallback-inject <case>` chat command,
-beside the existing `/benchmark-prefill` and `/session-clear`;
-`armFallbackFailureInjection` refuses outright when `__DEV__` is false, it is
-one-shot, and when nothing is armed the decorator returns the ports unchanged so
-an ordinary build has no wrapper in the call path. There is no user-facing
-control, and no "break model" button.
+**It is not build-type gated.** It used to refuse unless `__DEV__`, which gated
+the seam out of release APKs — the only environment where QAIRT, GenieX, native
+teardown and model switching behave as they ship, and therefore the only place
+this path can actually be validated. Requiring Metro to arm an injected failure
+meant the release build's fallback path was never exercised end to end.
+
+**What replaces the build gate is a gate on the ORIGIN of the arm.**
+`armFallbackFailureInjection(case, origin)` accepts only
+`origin: "user-typed-input"`; `"replayed-content"` — model output, tool output,
+restored history, imported conversation content — is refused at the mutation
+rather than trusted never to reach it. The recognition rule itself lives in the
+pure `lib/llm/fallback-inject-command.ts`, the one production caller.
+
+Reachability is structural as well as declared. `chat-store.submitUserInput` is
+the composer's submit handler and the only action that recognizes a slash
+command; `sendMessage` recognizes none, so every programmatic caller — a
+resend, a replayed conversation, an import, a model- or tool-produced string —
+treats the command as prose. `"user-typed-input"` is a true statement at exactly
+one call site.
+
+The seam is OFF in every build by default, process-local and never persisted (so
+a restart is always disarmed), one-shot, and `off` or a bare `/fallback-inject`
+clears it. A mistyped case reports the mistake and leaves the armed slot alone.
+Recognition is case-insensitive, because the composer's `autoCapitalize`
+default makes `/Fallback-inject` the normal thing an Android keyboard produces
+and a release device has no Metro log to explain why nothing happened. It
+injects only the four failure SHAPES: no fallback rule is relaxed and nothing is
+overridden — eligibility, cleanup authorization, consent and the fresh checks
+all run as they do for a real failure. There is no Settings control and no
+"break model" button.
+
+**An injected failure is marked, and stays marked after the one-shot disarms.**
+`lastConsumedFallbackInjection()` records what a run actually consumed, so
+Diagnostics → *Last fallback execution* prints `THIS RUN'S PRIMARY FAILURE WAS
+INJECTED: <case>` in the body and `failure was injected: <case>` in the
+headline, alongside `TEST FAILURE INJECTION IS ARMED` for a case armed for the
+NEXT run. Reporting only the armed slot would have left the release-build case
+— where the arm is consumed before anyone opens Diagnostics — reading exactly
+like a real backend fault.
+
+`/benchmark-prefill` and `/session-clear` stay `__DEV__`-gated: the former
+exists to compare the frozen historical prompt builders under `lib/dev/`, which
+are deliberately kept out of the release bundle, and neither says anything about
+a release build's native behaviour.
+
+What `"user-typed-input"` claims is that a person SUBMITTED the line from the
+composer, not that every character was keyed by hand. The widget's
+`vesta://chat?voice_text=…` deep link is BROWSABLE and can PRE-FILL the
+composer; `app/index.tsx` never auto-sends it, so a person still reads the line
+and presses send. That is the app's existing posture for all chat content, and
+the worst a successful trick achieves is one deliberately failed generation,
+announced in the error banner and in Diagnostics, with every fallback rule
+still enforced.
 
 ### Recommended physical acceptance
 
-On a device with a working primary and a configured fallback lane below it:
+On a device with a working primary and a configured fallback lane below it —
+**a release APK is the intended environment**:
 `/fallback-inject fail-before-output`, send an ordinary message, and expect the
 consent dialog, the fallback load, an answer, and "Fallback used" under the
-bubble. Then read Diagnostics → *Last fallback execution* for the receipt serial
-and every check. `/fallback-inject cleanup-unconfirmed` should refuse and leave
-the primary loaded. No model installation needs to be corrupted.
+bubble. Then read Diagnostics → *Last fallback execution* for the receipt serial,
+every check, and the line saying the failure was injected.
+`/fallback-inject cleanup-unconfirmed` should refuse and leave the primary
+loaded. `/fallback-inject off` disarms, and so does restarting the app. No model
+installation needs to be corrupted.
 
 ### Known limitations of this one hop
 

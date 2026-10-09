@@ -12,11 +12,7 @@ import type {
 } from "../orchestrator/types";
 import { processMessage, executeToolCall } from "../orchestrator/orchestrator";
 import { useFallbackConsentStore } from "./fallback-consent-store";
-import {
-  armFallbackFailureInjection,
-  FALLBACK_INJECTION_CASES,
-  type FallbackInjectionCase,
-} from "../llm/fallback-failure-injection";
+import { runFallbackInjectCommand } from "../llm/fallback-inject-command";
 import type { Grounding } from "../scheduling/grounding";
 import { runSessionBoundary } from "../orchestrator/session-boundary";
 import {
@@ -108,6 +104,16 @@ interface ChatState {
   // Actions
   init: (opts?: { loadModel?: boolean }) => Promise<void>;
   ensureModelLoaded: () => Promise<void>;
+  /**
+   * The chat composer's submit handler: text a person typed, this session.
+   * The only entry point that recognizes a slash command — see its definition.
+   */
+  submitUserInput: (text: string) => Promise<void>;
+  /**
+   * Send `text` as a message. Recognizes NO commands: any caller that forwards
+   * stored, replayed or model-produced text uses this, and such text can never
+   * arm a test seam.
+   */
   sendMessage: (text: string) => Promise<void>;
   stopGenerating: () => void;
   resolveConfirmation: (confirmed: boolean) => Promise<void>;
@@ -303,41 +309,44 @@ export const useChatStore = create<ChatState>((set, get) => {
     if (info.loaded) void runSessionBoundary();
   },
 
-  sendMessage: async (text: string) => {
+  /**
+   * The chat composer's submit handler, and the ONLY entry point that treats
+   * its text as something a person just typed.
+   *
+   * It exists so that "a line that begins with a slash" is recognized in
+   * exactly one place, reachable from exactly one surface. `sendMessage` used
+   * to do the recognition itself, which made every present and future
+   * programmatic caller — a resend button, a replayed conversation, a suggested
+   * prompt, anything that forwards a stored message — a path that could arm the
+   * fallback failure seam by accident. `sendMessage` now recognizes no commands
+   * at all: text handed to it is a message, whatever it looks like.
+   *
+   * Result messages go through the normal persistence path (conversation row +
+   * saveMessage): state-only messages would break sendMessage's
+   * `currentMsgs.length === 0` lazy-creation sentinel and orphan every later
+   * message of the chat.
+   */
+  submitUserInput: async (text: string) => {
     if (get().isGenerating) return; // prevent concurrent sends
 
-    // Dev-only diagnostics, driven from the chat input. Result messages go
-    // through the normal persistence path (conversation row + saveMessage):
-    // state-only messages would break sendMessage's `currentMsgs.length === 0`
-    // lazy-creation sentinel and orphan every later message of the chat.
-    // Arms the fallback failure injection for the NEXT generation. Dev only,
-    // one-shot, and refused outright in a release build by
-    // `armFallbackFailureInjection` itself — this call site is the only way to
-    // reach it, and there is deliberately no user-facing control.
-    if (__DEV__ && text.trim().startsWith("/fallback-inject")) {
-      const arg = text.trim().slice("/fallback-inject".length).trim();
-      const requested = arg === "" || arg === "off"
-        ? null
-        : (FALLBACK_INJECTION_CASES as readonly string[]).includes(arg)
-          ? (arg as FallbackInjectionCase)
-          : undefined;
-      if (requested === undefined) {
-        set({
-          error: `Unknown injection case "${arg}". One of: ${FALLBACK_INJECTION_CASES.join(", ")}, or "off".`,
-        });
-        return;
-      }
-      const outcome = armFallbackFailureInjection(requested);
-      set({
-        error:
-          outcome.refused ??
-          (outcome.armed
-            ? `Fallback failure injection armed: ${outcome.armed}. It applies to the next generation only.`
-            : "Fallback failure injection disarmed."),
-      });
+    // Arms the fallback failure injection for the NEXT generation. Available in
+    // EVERY build, release APKs included, because a release build is the only
+    // place the fallback path's native behaviour can be validated; what keeps
+    // it safe is the origin, not the build type. `"user-typed-input"` is a true
+    // statement here and nowhere else in the app — see
+    // lib/llm/fallback-inject-command.ts. Off by default, one-shot, cleared by
+    // a restart, and it relaxes no fallback rule.
+    const injection = runFallbackInjectCommand(text, "user-typed-input");
+    if (injection) {
+      set({ error: injection.message });
       return;
     }
 
+    // Dev-only diagnostics. These stay `__DEV__`-gated: `/benchmark-prefill`
+    // exists to compare the frozen historical prompt builders, which are
+    // deliberately kept out of the release bundle (see the lazy import below),
+    // and neither command has anything to do with validating a release build's
+    // native behaviour.
     if (__DEV__ && (text.trim() === "/benchmark-prefill" || text.trim() === "/session-clear")) {
       const postInfo = async (content: string) => {
         const msg: Message = {
@@ -385,6 +394,12 @@ export const useChatStore = create<ChatState>((set, get) => {
       }
       return;
     }
+
+    await get().sendMessage(text);
+  },
+
+  sendMessage: async (text: string) => {
+    if (get().isGenerating) return; // prevent concurrent sends
 
     // Moving on with a new message implicitly declines any unconfirmed action.
     if (get().pendingConfirmation) {

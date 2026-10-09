@@ -52,7 +52,10 @@ export default function ChatScreen() {
   const error = useChatStore((s) => s.error);
   const notice = useChatStore((s) => s.notice);
   const dismissNotice = useChatStore((s) => s.dismissNotice);
-  const sendMessage = useChatStore((s) => s.sendMessage);
+  // The composer's submit handler, not `sendMessage`: this is the one path
+  // whose text a person just typed, and the only one that recognizes a slash
+  // command. See chat-store.submitUserInput.
+  const submitUserInput = useChatStore((s) => s.submitUserInput);
   const stopGenerating = useChatStore((s) => s.stopGenerating);
   const conversationTitle = useChatStore((s) => s.conversationTitle);
   const clearConversation = useChatStore((s) => s.clearConversation);
@@ -244,7 +247,7 @@ export default function ChatScreen() {
 
       <ChatInput
         ref={chatInputRef}
-        onSend={sendMessage}
+        onSend={submitUserInput}
         onStop={stopGenerating}
         isGenerating={isGenerating}
         disabled={!modelLoaded}

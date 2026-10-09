@@ -94,14 +94,15 @@ function record(over: Partial<FallbackExecutionRecord> = {}): FallbackExecutionR
 const snapshot = (over: Partial<FallbackReportSnapshot> = {}): FallbackReportSnapshot => ({
   record: record(),
   injected: null,
+  consumedInjection: null,
   ...over,
 });
 
 it("distinguishes nothing-recorded from no-fallback-attempted", () => {
-  const empty = fallbackHeadline({ record: null, injected: null });
+  const empty = fallbackHeadline({ record: null, injected: null, consumedInjection: null });
   expect(empty.summary).toMatch(/no generation has run through the fallback executor/);
   expect(empty.attention).toBe(false);
-  expect(fallbackReportBlock({ record: null, injected: null })).toMatch(
+  expect(fallbackReportBlock({ record: null, injected: null, consumedInjection: null })).toMatch(
     /not the same as 'no fallback was attempted'/,
   );
 
@@ -167,11 +168,39 @@ it("prints every provenance field the contract asks a reader to be able to answe
   }
 });
 
-it("says plainly when a development failure injection is armed", () => {
+it("says plainly when a failure injection is armed", () => {
   const armed = snapshot({ injected: "fail-before-output" });
   expect(fallbackHeadline(armed).summary).toMatch(/injection armed: fail-before-output/);
-  expect(fallbackReportBlock(armed)).toMatch(/DEVELOPMENT FAILURE INJECTION IS ARMED/);
+  expect(fallbackReportBlock(armed)).toMatch(/TEST FAILURE INJECTION IS ARMED/);
   expect(fallbackReportSummary(armed)).toMatch(/injection armed/i);
+});
+
+// The seam is one-shot and works in release builds, so the run on screen is
+// routinely one whose arm has already been consumed. If only `injected` were
+// reported, that run would read exactly like a real backend fault.
+it("marks a run whose failure was injected, after the one-shot has disarmed", () => {
+  const consumed = snapshot({ injected: null, consumedInjection: "fail-before-output" });
+  expect(fallbackHeadline(consumed).summary).toMatch(
+    /failure was injected: fail-before-output/,
+  );
+  expect(fallbackReportBlock(consumed)).toMatch(
+    /THIS RUN'S PRIMARY FAILURE WAS INJECTED: fail-before-output/,
+  );
+  expect(fallbackReportBlock(consumed)).not.toMatch(/IS ARMED/);
+  expect(fallbackReportSummary(consumed)).toMatch(/failure was INJECTED/);
+});
+
+it("reports both when a second case was armed after the first fired", () => {
+  const both = snapshot({
+    injected: "cleanup-unconfirmed",
+    consumedInjection: "fail-before-output",
+  });
+  const headline = fallbackHeadline(both).summary;
+  expect(headline).toMatch(/injection armed: cleanup-unconfirmed/);
+  expect(headline).toMatch(/failure was injected: fail-before-output/);
+  const block = fallbackReportBlock(both);
+  expect(block).toMatch(/THIS RUN'S PRIMARY FAILURE WAS INJECTED: fail-before-output/);
+  expect(block).toMatch(/TEST FAILURE INJECTION IS ARMED: cleanup-unconfirmed/);
 });
 
 it("keeps the compact form small and bounded by what happened, not by how much", () => {

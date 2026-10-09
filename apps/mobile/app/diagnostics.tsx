@@ -187,7 +187,11 @@ interface Diag {
  * distinguishes "no generation has gone through the executor" from "no
  * fallback was attempted", and this is the first of those.
  */
-const EMPTY_FALLBACK: FallbackReportSnapshot = { record: null, injected: null };
+const EMPTY_FALLBACK: FallbackReportSnapshot = {
+  record: null,
+  injected: null,
+  consumedInjection: null,
+};
 
 async function gather(): Promise<Diag> {
   // Establish the Qualcomm runtime's state before reading anything that

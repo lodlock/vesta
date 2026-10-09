@@ -1,5 +1,5 @@
 /**
- * The DEV-only seam that makes the fallback path physically testable without
+ * The test seam that makes the fallback path physically testable without
  * breaking a real model installation.
  *
  * Four cases, chosen because each exercises a decision the others cannot reach:
@@ -25,19 +25,38 @@
  * ## Why it is a decorator and not a branch in the executor
  *
  * The executor takes its I/O as ports. This module WRAPS a set of ports, so
- * the executor contains no injection logic, no dev flag and no test hook at
+ * the executor contains no injection logic, no build flag and no test hook at
  * all — the thing being tested on device is the same code path a real backend
- * failure takes. A reader of `fallback-executor.ts` cannot find an `if
- * (injected)` in it, because there is none.
+ * failure takes. A reader of `fallback-executor.ts` cannot find an
+ * `if (injected)` in it, because there is none.
  *
- * ## Release behaviour
+ * ## Availability: every build, including a release APK
  *
- * `armFallbackFailureInjection` REFUSES unless `__DEV__`, so a release build
- * cannot be armed even by code that calls it. There is no user-facing control:
- * the only caller is the `__DEV__`-gated `/fallback-inject` chat command, which
- * sits beside the existing `/benchmark-prefill` and `/session-clear` commands
- * in chat-store. `applyFailureInjection` returns the ports UNCHANGED when
- * nothing is armed, so an unarmed build has no wrapper in the call path.
+ * This used to refuse unless `__DEV__`, which made the seam unusable in the
+ * only environment the fallback path is actually validated in — a release APK
+ * is where QAIRT, GenieX, native teardown and model switching behave as they
+ * ship. Requiring Metro in order to arm an injected failure meant the release
+ * build's fallback path was never exercised end to end.
+ *
+ * What replaces the build gate is a gate on WHERE the arm came from, which is
+ * the property that was actually wanted:
+ *
+ *   - the slot starts `null` in every build and nothing arms it implicitly;
+ *   - it is process-local and never persisted, so a restart is always disarmed;
+ *   - the only accepted origin is {@link FallbackInjectionOrigin}
+ *     `"user-typed-input"` — text a person typed into the chat composer. Model
+ *     output, tool output, restored history and imported conversation content
+ *     are `"replayed-content"` and are refused HERE, at the mutation, rather
+ *     than trusted not to reach it;
+ *   - it is one-shot, and what it injects is only the failure shapes above. No
+ *     fallback RULE is relaxed: eligibility, cleanup authorization, consent and
+ *     the fresh checks all run exactly as they do for a real failure.
+ *
+ * There is no Settings control and no "break model" button; the chat command in
+ * `lib/llm/fallback-inject-command.ts` is the one way in. An armed slot, and
+ * the last injection a run actually consumed, are both reported by
+ * Diagnostics → *Last fallback execution*, so an injected failure can never be
+ * read as a real one.
  */
 
 import { AttemptFailureError } from "./attempt-failure";
@@ -51,6 +70,18 @@ export const FALLBACK_INJECTION_CASES = [
 ] as const;
 export type FallbackInjectionCase = typeof FALLBACK_INJECTION_CASES[number];
 
+/**
+ * Where an arm request came from. Declared by the caller, checked here.
+ *
+ * `"user-typed-input"` means a person typed the text into the chat composer in
+ * this process, in this session. Everything else — a model's own output, a tool
+ * result, a message replayed out of SQLite, an imported conversation — is
+ * `"replayed-content"`, which cannot arm anything. The union has two members on
+ * purpose: a future caller that wants to pass content it did not watch a person
+ * type has to write down the word that refuses.
+ */
+export type FallbackInjectionOrigin = "user-typed-input" | "replayed-content";
+
 export interface FallbackInjection {
   case: FallbackInjectionCase;
   /**
@@ -63,32 +94,63 @@ export interface FallbackInjection {
   oneShot: true;
 }
 
+/** What a run actually consumed, kept after the one-shot has disarmed itself. */
+export interface ConsumedFallbackInjection {
+  case: FallbackInjectionCase;
+  /** Epoch ms at which the decorator picked the case up. */
+  at: number;
+}
+
 let armed: FallbackInjection | null = null;
+// Process-local, like `lastFallbackExecution`: it describes something that
+// happened in THIS process, and a persisted copy would outlive the run it
+// describes and start labelling honest failures as injected.
+let consumed: ConsumedFallbackInjection | null = null;
 
 export function fallbackFailureInjection(): FallbackInjection | null {
   return armed;
 }
 
 /**
- * Arm one case, or disarm with null. Refuses outside a dev build.
+ * The last injection a generation actually consumed in this process, or null.
+ *
+ * Separate from {@link fallbackFailureInjection} because the slot disarms the
+ * instant the decorator picks it up: by the time anyone reads diagnostics for
+ * the run it caused, nothing is armed any more. Without this, the one report
+ * that matters most would describe a synthetic failure in exactly the words it
+ * uses for a real one.
+ */
+export function lastConsumedFallbackInjection(): ConsumedFallbackInjection | null {
+  return consumed;
+}
+
+/**
+ * Arm one case, or disarm with null.
  *
  * Returns what it did, because the caller is a chat command that has to print
- * something — and because "refused in a release build" must be visible rather
- * than looking like a successful arm that then did nothing.
+ * something — and because a refusal must be visible rather than looking like a
+ * successful arm that then did nothing.
  */
 export function armFallbackFailureInjection(
   injected: FallbackInjectionCase | null,
+  origin: FallbackInjectionOrigin,
 ): { armed: FallbackInjectionCase | null; refused: string | null } {
-  if (!__DEV__) {
-    return { armed: null, refused: "Failure injection is available only in a development build." };
+  if (origin !== "user-typed-input") {
+    return {
+      armed: null,
+      refused:
+        "Failure injection can only be armed from text typed into the chat composer, " +
+        "never from model output, tool output or stored conversation content.",
+    };
   }
   armed = injected ? { case: injected, oneShot: true } : null;
   return { armed: injected, refused: null };
 }
 
-/** Tests only. */
+/** Tests only. Clears both the armed slot and the consumed record. */
 export function __resetFallbackInjectionForTests(): void {
   armed = null;
+  consumed = null;
 }
 
 /**
@@ -104,8 +166,10 @@ export function applyFailureInjection(
   const injected = read();
   if (!injected) return ports;
   // Disarmed as soon as it is picked up, so a second turn is ordinary even if
-  // the first never reached the generate call.
+  // the first never reached the generate call. Recorded in the same breath, so
+  // the disarm cannot lose the fact that this run was synthetic.
   armed = null;
+  consumed = { case: injected.case, at: Date.now() };
 
   let primaryAttempted = false;
   let cancelAfterPrimary = false;
@@ -123,7 +187,7 @@ export function applyFailureInjection(
       if (injected.case === "cancel-before-fallback") cancelAfterPrimary = true;
       throw new AttemptFailureError(
         "generation-failed-before-output",
-        `Injected ${injected.case} (development failure injection; no real backend error occurred).`,
+        `Injected ${injected.case} (test failure injection; no real backend error occurred).`,
         "VESTA_INJECTED_FAILURE",
       );
     },
