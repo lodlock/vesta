@@ -223,6 +223,82 @@ Reuse cannot exceed the prompt it is reused against, so at least one of the two 
 
 **Desired:** audit the definition and the label of every token figure on the diagnostics/metadata surfaces, and either report them against a common basis or name them for what the runtime actually measures. Do not clamp the display to hide the disagreement.
 
+### 39. A GenieX llama.cpp session was never reset, so a background extraction pass kept answering for the chat
+**Status:** Fixed (2026-10-09), physical re-test outstanding
+
+On device, after a one-hop fallback and `/fallback-inject off`, an ordinary chat
+turn rendered:
+
+```json
+[{"turn": 2, "category": "routine", "content": "Fallback failure injection is now disarmed."}]
+```
+
+Two further unrelated messages in the same conversation ("This is a follow-up
+message", "So, how's it going?") produced the same array and the same content
+again. Diagnostics at the time reported the registered active model as the QAIRT
+Qwen3 4B import while the loaded backend was GenieX llama.cpp on HTP.
+
+That array is the **memory-extraction output format**, verbatim
+(`lib/orchestrator/memory-manager.ts` → `buildExtractionPrompt`: `{"turn":
+<number>, "category": <one of five words>, "content": "..."}`), and `routine` is
+one of the five categories.
+
+**Cause.** Both GenieX lanes drive ONE native `LlmWrapper`, whose chat template
+is incremental: after the first turn it renders only the messages following the
+last assistant one and trusts the session to hold the rest. `QnnBackend` guarded
+that by owning the session — it read `options.conversationId` and reset on a
+mismatch — and `GenieXLlamaCppBackend` guarded it not at all:
+
+- `generate()` never read `options.conversationId`, so no conversation boundary
+  reset anything;
+- the class defined no `resetSession()`, so `resetConversationSession()`'s
+  `gx?.backend.resetSession?.()` was a silent no-op on that lane and the session
+  boundary's reset never happened either;
+- neither lane asked whether the OTHER lane last drove the wrapper, which is
+  exactly what a fallback changes inside one conversation.
+
+So the extraction pass — a standalone prompt sent with `conversationId: null`
+whose instruction is "Reply with ONLY a valid JSON array" — was appended to the
+live KV and never cleared, and every later ordinary message added only a tail
+onto it. `runSessionBoundary` runs the drain FIRST *because* the reset that
+follows is supposed to erase it; on this lane that reset did nothing.
+
+**What was NOT the cause**, each checked rather than assumed: the response
+parser is pure (`parseResponse(raw)` takes only the string; `orchestrator.ts`,
+`response-parser.ts` and `prompt-builder.ts` hold no module-level mutable
+state), so no parsed object, tool result or structured value is cached between
+turns and none could have been replayed. The chat template comes from the
+fallback TARGET's own registry row (`fallback-ports.ts` → `load`), and
+`chatTemplate` is consumed only by the llama.rn lane, so the active-model /
+loaded-backend mismatch selected no wrong template or parser. That mismatch is
+the documented consequence of a fallback leaving `is_active` untouched; it made
+the bug much harder to see and contributed nothing to causing it.
+
+**Fix.** `lib/llm/backends/geniex-session-scope.ts` now owns the one native
+session's conversation scope for BOTH lanes, with three reset rules — dirty, a
+different conversation (including the `null` background pass), and a different
+LANE. `GenieXLlamaCppBackend` gained `resetSession()`, the per-generation scope
+check, dirty marking on cancel and on failure, and scope clearing on load and on
+a confirmed release. `resetConversationSession()` returns a
+`ConversationResetOutcome` instead of `void`, so a stateful lane that declares no
+`resetSession` is reported as `unsupported-by-backend` and logged by
+`runSessionBoundary` rather than resolving like a success.
+
+**Diagnostics added**, because none of the above was answerable after the fact:
+`lib/orchestrator/turn-trace.ts` keeps the last 8 turns' raw backend text, the
+structured parse, the rendered content and the session-scope decision per
+generation pass, each stamped with its turn id — so a turn that ran no
+generation, a turn whose raw and rendered disagree, and a turn that re-generated
+an earlier turn's bytes are three visibly different things. Shown as Diagnostics
+→ *Recent turns (raw → parsed → rendered)*.
+
+**Outstanding:** the physical re-test on a release APK. The device turns
+themselves were never instrumented, so which of the two mechanisms this cause
+permits — the extraction prompt sitting in the KV, or a history-window slide
+desynchronising the incremental tail — actually produced those three answers is
+not established from the repository. The new section distinguishes them: check
+each pass's `Session:` line for one that CONTINUED when it should have reset.
+
 ## Model management / downloads
 
 ### 18. Original (CPU/GGUF) model downloader cannot resume an interrupted download

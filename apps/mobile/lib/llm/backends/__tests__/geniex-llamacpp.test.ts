@@ -57,6 +57,9 @@ jest.mock("../../../native/npu", () => ({
     mockLoadLlamaCpp(...(args as [{ computeUnit?: string }])),
   npuGenerate: (...args: unknown[]) => mockGenerate(...(args as [])),
   npuUnload: () => mockUnload(),
+  // Present because the lane now has a resetSession and a per-generation scope
+  // check; a mock without it turns a required reset into a TypeError.
+  npuResetSession: jest.fn(async () => {}),
   npuCancel: jest.fn(),
   onNpuToken: jest.fn(() => () => {}),
   DEFAULT_GENIEX_COMPUTE_UNIT: "hybrid",

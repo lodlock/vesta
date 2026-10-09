@@ -51,6 +51,7 @@ import {
   npuGenerate,
   npuUnload,
   npuCancel,
+  npuResetSession,
   onNpuToken,
   DEFAULT_GENIEX_COMPUTE_UNIT,
   type GenieXComputeUnit,
@@ -58,6 +59,15 @@ import {
   type NpuRawResult,
   type NpuRuntimeInfo,
 } from "../../native/npu";
+import {
+  clearGenieXScope,
+  genieXScopeDecision,
+  markGenieXScopeDirty,
+  noteGenieXScopeTurn,
+  genieXScopeSnapshot,
+  type GenieXScopeDecision,
+  type GenieXScopeSnapshot,
+} from "./geniex-session-scope";
 import { recordRun } from "../run-record";
 import { getDeviceInfo } from "../../native/system-actions";
 import { successfulComputeEvidence } from "./geniex-compute-evidence";
@@ -136,6 +146,14 @@ export class GenieXLlamaCppBackend implements ModelBackend {
   private loadedComputeUnit: GenieXComputeUnit | null = null;
   private devices: NpuDeviceSelection | null = null;
   private lastError: string | null = null;
+  /**
+   * What the shared session scope decided before the last generation, kept so
+   * Diagnostics can show whether a turn continued the native KV or re-prefilled
+   * it — the distinction a reader needs to tell a stale-session answer from a
+   * fresh one. Describes the last generation only; the live scope itself is
+   * `genieXScopeSnapshot()`.
+   */
+  private lastScopeDecision: GenieXScopeDecision | null = null;
   private lastProfile: NpuRawResult | null = null;
   private lastLoadMs: number | null = null;
   private turnsSinceLoad = 0;
@@ -287,6 +305,11 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.evidencePersistenceError = null;
       this.evidenceDeclinedReason = null;
       this.loadedRef = model;
+      // A new native session: whatever the shared scope believed the wrapper
+      // held is gone with the old one. Cleared here rather than left for the
+      // first generation to notice, because a stale owner would make that
+      // generation reset a session that is already on its first turn.
+      clearGenieXScope();
       // The session's own compute unit, taken from what the native side echoed
       // back rather than from what we asked for — VestaNpuModule resolves and
       // validates the alias before building LlmCreateInput, so its answer is
@@ -331,10 +354,36 @@ export class GenieXLlamaCppBackend implements ModelBackend {
     const observedRuntime = this.runtime;
     const observedUnit = this.loadedComputeUnit;
     const started = Date.now();
+
+    // Whose tokens are in the wrapper? This lane used to ask nothing: it read
+    // no `conversationId`, had no `resetSession` for `resetConversationSession`
+    // to call, and so appended every generation it was ever handed onto
+    // whatever the shared native session already held. Because GenieX's chat
+    // template is incremental after the first turn, that meant a background
+    // memory-extraction pass — a standalone prompt whose instruction is "reply
+    // with ONLY a valid JSON array", sent with `conversationId: null` — stayed
+    // in the KV and kept the model answering ordinary messages in extraction
+    // JSON. The decision also covers the lane handoff a one-hop fallback
+    // performs, which no backend was asking about. See ./geniex-session-scope.
+    const scope = genieXScopeDecision("geniex_llama_cpp", options.conversationId);
+    this.lastScopeDecision = scope;
+    if (scope.reset) {
+      // Not caught: if the session cannot be cleared we must not generate into
+      // it. Continuing would answer from a history the prompt does not contain,
+      // which is the failure this decision exists to prevent.
+      await npuResetSession();
+      clearGenieXScope();
+    }
+    // Recorded BEFORE the generation, so a generation that throws still leaves
+    // an owner behind rather than an empty scope the next turn reads as a first
+    // turn.
+    noteGenieXScopeTurn("geniex_llama_cpp", options.conversationId);
+
     const unsubscribe = onToken ? onNpuToken(onToken) : null;
     try {
       // The same native session the QAIRT lane drives — one LlmWrapper per
-      // process, whichever runtime created it.
+      // process, whichever runtime created it. Which is exactly why the scope
+      // above is shared with that lane rather than tracked here.
       const result = await npuGenerate(messages, {
         maxTokens: options.maxTokens,
         temperature: options.temperature,
@@ -342,6 +391,14 @@ export class GenieXLlamaCppBackend implements ModelBackend {
         streamTokens: !!onToken,
       });
       this.lastError = null;
+      // A cancelled decode advanced `n_past` through the prefill and some
+      // number of decoded tokens, but Vesta persists no assistant message for
+      // an interrupted turn — so the next array's last assistant is EARLIER
+      // than the KV's and the incremental render would duplicate messages the
+      // cache already holds. Same rule as the QAIRT lane.
+      if (result.canceled === true) {
+        markGenieXScopeDirty("the previous generation was cancelled mid-decode");
+      }
       this.lastProfile = result;
       const successful = result.canceled !== true && !!result.text && (result.generatedTokens ?? 0) > 0;
       const successAt = Date.now();
@@ -410,10 +467,30 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       };
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : String(err);
+      // The failure may have landed part-way through a prefill, so the next
+      // turn cannot trust the incremental path.
+      markGenieXScopeDirty("the previous generation failed part-way through");
       throw err;
     } finally {
       unsubscribe?.();
     }
+  }
+
+  /**
+   * Drops the GenieX conversation state, keeping the model loaded.
+   *
+   * The method whose ABSENCE was the defect: `resetConversationSession()` in
+   * llm-engine calls `backend.resetSession?.()`, so a lane that does not define
+   * it turns the session boundary's reset into a silent no-op — and the memory
+   * extraction that boundary deliberately runs FIRST, relying on that reset to
+   * erase it, stayed in the KV instead.
+   *
+   * Idempotent. The cost lands on the next generation, which re-prefills its
+   * whole prompt rather than a tail.
+   */
+  async resetSession(): Promise<void> {
+    await npuResetSession();
+    clearGenieXScope();
   }
 
   stop(): void {
@@ -466,6 +543,11 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.loadedComputeUnit = null;
       this.lastLoadMs = null;
       this.turnsSinceLoad = 0;
+      // The wrapper is gone, so the shared scope owns nothing. Only inside
+      // `released`: a teardown that did not let go may still hold tokens, and
+      // claiming an empty scope there would let the next generation skip the
+      // reset it needs.
+      clearGenieXScope();
       this.successfulGeneration = false;
       this.successEvidence = null;
       this.evidenceDeclinedReason = null;
@@ -578,7 +660,30 @@ export class GenieXLlamaCppBackend implements ModelBackend {
         prefillTokensPerSecond: this.lastProfile?.prefillSpeed ?? -1,
         decodeTokensPerSecond: this.lastProfile?.decodeSpeed ?? -1,
         stopReason: this.lastProfile?.stopReason ?? "n/a",
+        // Session state, for the same reason the QAIRT lane reports it: this
+        // lane shares that native session, and an answer rendered from a tail
+        // of someone else's KV is unreadable without knowing whether the last
+        // turn continued the session or re-prefilled it.
+        sessionScopeRule: this.lastScopeDecision?.rule ?? "no generation yet",
+        sessionScopeReset: this.lastScopeDecision?.reset ?? false,
+        sessionScopeReason: this.lastScopeDecision?.reason ?? "",
+        sessionHolds: describeScope(genieXScopeSnapshot()),
       },
     };
   }
+}
+
+/** The shared scope as one line, for the probe details above. */
+function describeScope(scope: GenieXScopeSnapshot): string {
+  if (scope.lane === null && scope.conversationId === undefined) return "nothing";
+  const owner =
+    scope.conversationId === undefined
+      ? "no conversation state"
+      : scope.conversationId === null
+        ? "a pass belonging to no conversation"
+        : scope.conversationId;
+  return (
+    `${scope.lane ?? "unknown lane"} · ${owner} · ${scope.turnsHeld} turn(s)` +
+    `${scope.dirty ? ` · DIRTY (${scope.dirtyReason ?? "reason not recorded"})` : ""}`
+  );
 }

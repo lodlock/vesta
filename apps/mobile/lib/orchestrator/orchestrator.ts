@@ -13,6 +13,15 @@ import {
 } from "./prompt-builder";
 import { schedulePrefixPersist } from "./session-warmer";
 import { parseResponse, stripThinkTags, looksLikeToolAttempt } from "./response-parser";
+import {
+  beginTurn,
+  finishTurn,
+  noteTurnParse,
+  noteTurnPass,
+  type TurnPassSessionScope,
+} from "./turn-trace";
+import { loadedBackendId } from "../llm/llm-engine";
+import { genieXScopeDecision, genieXScopeSnapshot } from "../llm/backends/geniex-session-scope";
 import type {
   Language,
   OrchestratorResponse,
@@ -440,7 +449,101 @@ export async function processDeterministic(
   return tryDeterministicAnswer(userText, lang, sentAt, confirmEnabled);
 }
 
+/**
+ * The user-facing text of a response, for the turn trace.
+ *
+ * Every variant has exactly one string the user reads; which field it is
+ * differs, and the trace records that field rather than a stringified object,
+ * because "what was rendered" is the question it answers.
+ */
+function renderedText(response: OrchestratorResponse): string {
+  switch (response.type) {
+    case "text":
+      return response.content;
+    case "tool_call":
+    case "pending_tool_call":
+      return response.message;
+    case "error":
+      return response.error;
+  }
+}
+
+/**
+ * One user turn, traced.
+ *
+ * A thin shell around {@link runTurn} so that EVERY return path — the
+ * deterministic layers, the router lane, the no-model error, each of the model
+ * route's many returns, and a throw — closes the turn with what it rendered.
+ * Instrumenting the returns individually is how a path gets missed, and a
+ * missed path is a turn whose passes get attributed to the next one.
+ *
+ * The trace is process-local and never reaches the model; see ./turn-trace.
+ */
 export async function processMessage(
+  userText: string,
+  history: Message[],
+  lang: Language,
+  onToken?: (token: string) => void,
+  onStreamReset?: () => void,
+  sentAt: Date = new Date(),
+  options: ProcessOptions = {},
+): Promise<OrchestratorResponse> {
+  beginTurn({
+    conversationId: options.conversationId ?? null,
+    userMessageId: options.messageId ?? null,
+    userText,
+  });
+  let rendered: OrchestratorResponse | null = null;
+  try {
+    rendered = await runTurn(userText, history, lang, onToken, onStreamReset, sentAt, options);
+    return rendered;
+  } finally {
+    // A null `rendered` means the turn threw: the trace then shows a turn whose
+    // passes ran and which rendered nothing, which is the honest record.
+    finishTurn(rendered ? { kind: rendered.type, content: renderedText(rendered) } : null);
+  }
+}
+
+/**
+ * The session state the next generation on the loaded lane will run against.
+ *
+ * Read BEFORE the generation, because the decision is what the backend is
+ * about to act on; reading afterwards would report the state the pass itself
+ * established. Returns undefined on a lane with no retained conversation
+ * (llama.rn), where there is nothing to report and `0`/"none" would be a claim.
+ */
+function sessionScopeForTrace(
+  conversationId: string | null,
+): TurnPassSessionScope | undefined {
+  // Wrapped, and the catch is load-bearing rather than defensive habit: this is
+  // instrumentation, and a diagnostics read must never be able to cost the user
+  // an answer. Everything inside is a pure state read today, so a throw here
+  // means an engine or scope module that is not what this build expects — which
+  // is worth a log and an absent trace field, never a failed turn.
+  try {
+    const backend = loadedBackendId();
+    if (backend !== "qualcomm_npu" && backend !== "geniex_llama_cpp") return undefined;
+    // QAIRT collapses "never said" onto null; both lanes are asked the same way
+    // here so the trace matches what the backend will decide.
+    const decision = genieXScopeDecision(backend, conversationId);
+    const held = genieXScopeSnapshot();
+    return {
+      backend,
+      rule: decision.rule,
+      reset: decision.reset,
+      reason: `${decision.reason} Session holds: ${
+        held.lane === null && held.conversationId === undefined
+          ? "nothing"
+          : `${held.lane ?? "unknown lane"}, ${held.turnsHeld} turn(s)${held.dirty ? ", DIRTY" : ""}`
+      }.`,
+    };
+  } catch (err) {
+    console.warn("[Orchestrator] Could not read the session scope for the trace:", err);
+    return undefined;
+  }
+}
+
+async function runTurn(
   userText: string,
   history: Message[],
   lang: Language,
@@ -621,6 +724,11 @@ export async function processMessage(
     // A terminal outcome rethrows THIS pass's original error, so the catch at
     // the bottom of this function produces exactly the `{ type: "error" }` it
     // produced before the executor existed.
+    // Read before the pass: what the loaded lane is about to do with its
+    // retained conversation state. A pass that CONTINUED a session it should
+    // have reset is how a previous pass's answer reappears, and it is
+    // unreadable after the fact.
+    const primaryScope = sessionScopeForTrace(options.conversationId ?? null);
     const attempt = await generateWithFallback(
       {
         messages,
@@ -664,6 +772,20 @@ export async function processMessage(
     turnFallback = attempt.fallback;
     noteRun(result);
     const raw = result.text;
+    noteTurnPass({
+      kind: "primary",
+      raw,
+      ...(primaryScope ? { sessionScope: primaryScope } : {}),
+      // From the run record, whose fields are genuinely optional: a lane that
+      // reports no count leaves them undefined, and the report says "not
+      // reported" rather than showing a 0 that reads as "nothing generated".
+      ...(result.run?.promptTokens === undefined
+        ? {}
+        : { promptTokens: result.run.promptTokens }),
+      ...(result.run?.generatedTokens === undefined
+        ? {}
+        : { generatedTokens: result.run.generatedTokens }),
+    });
     if (__DEV__) {
       console.log(
         `[Perf] promptMs=${Math.round(result.timings.promptMs)} predictedPerSecond=${result.timings.predictedPerSecond.toFixed(1)}`,
@@ -739,6 +861,7 @@ export async function processMessage(
             ),
           },
         ];
+        const followupScope = sessionScopeForTrace(options.conversationId ?? null);
         const followup = await generate(
           followupMessages,
           // Still the user's turn: this is the prose they end up reading, so
@@ -758,6 +881,17 @@ export async function processMessage(
           onToken,
         );
         noteRun(followup);
+        noteTurnPass({
+          kind: "query-followup",
+          raw: followup.text,
+          ...(followupScope ? { sessionScope: followupScope } : {}),
+      ...(followup.run?.promptTokens === undefined
+        ? {}
+        : { promptTokens: followup.run.promptTokens }),
+      ...(followup.run?.generatedTokens === undefined
+        ? {}
+        : { generatedTokens: followup.run.generatedTokens }),
+        });
         // Guard: if the model answered with a tool-call JSON instead of prose
         // (it shouldn't, but the system prompt still allows JSON), don't dump
         // raw JSON at the user — fall back to a plain message.
@@ -811,6 +945,10 @@ export async function processMessage(
 
     // Try to parse as tool call
     const toolCall = parseResponse(raw);
+    // Attached to the primary pass recorded above. A pass with raw text and a
+    // null parse is prose, or JSON the parser rejected — both real states, and
+    // both different from "nobody parsed this".
+    noteTurnParse(toolCall);
 
     let response: OrchestratorResponse;
 
@@ -856,6 +994,7 @@ export async function processMessage(
         // Silent correction pass (no onToken): don't stream a second raw-JSON
         // attempt at the user; the first streamed attempt was cleared above. A
         // tool-call JSON is short, so a tight token cap keeps the wait small.
+        const retryScope = sessionScopeForTrace(options.conversationId ?? null);
         const retry = await generate(correction, {
           // Not streamed, but still part of the turn the user asked for.
           purpose: "foreground",
@@ -865,10 +1004,22 @@ export async function processMessage(
           ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
         });
         noteRun(retry);
+        noteTurnPass({
+          kind: "malformed-retry",
+          raw: retry.text,
+          ...(retryScope ? { sessionScope: retryScope } : {}),
+      ...(retry.run?.promptTokens === undefined
+        ? {}
+        : { promptTokens: retry.run.promptTokens }),
+      ...(retry.run?.generatedTokens === undefined
+        ? {}
+        : { generatedTokens: retry.run.generatedTokens }),
+        });
         if (retry.stoppedByUser) {
           response = { type: "text", content: truncatedHint };
         } else {
           const retryToolCall = parseResponse(retry.text);
+          noteTurnParse(retryToolCall);
           if (retryToolCall) {
             response = await handleToolCall(retryToolCall, retry.text);
           } else if (

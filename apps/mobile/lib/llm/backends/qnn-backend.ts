@@ -49,6 +49,14 @@ import {
   type ChipsetIdentity,
   type RuntimeChipset,
 } from "../../models/chipset-identity";
+import {
+  clearGenieXScope,
+  genieXScopeDecision,
+  genieXScopeSnapshot,
+  markGenieXScopeDirty,
+  noteGenieXScopeTurn,
+  type GenieXScopeDecision,
+} from "./geniex-session-scope";
 import { recordRun } from "../run-record";
 import { isPromptTooLong } from "../../models/npu-errors";
 import { trimHistoryToFit, DEFAULT_QAIRT_CONTEXT_TOKENS } from "../context-budget";
@@ -121,7 +129,16 @@ export class QualcommNpuBackend implements ModelBackend {
    * previous chat still in its attention. So the session gets an owner, and a
    * generation for anyone else resets it first.
    */
-  private sessionConversationId: string | null | undefined = undefined;
+  // The session's conversation owner and its dirty flag moved to
+  // ./geniex-session-scope: both are properties of the ONE native LlmWrapper,
+  // which the GenieX llama.cpp lane drives too. Tracked per backend instance,
+  // the two lanes could disagree about one shared resource — and did, because
+  // that lane tracked nothing at all.
+  /**
+   * What the shared scope decided before the last generation on THIS lane, for
+   * Diagnostics. A fact about one generation, so it stays per instance.
+   */
+  private lastScopeDecision: GenieXScopeDecision | null = null;
 
   /**
    * Set when the session may hold tokens that no message array accounts for —
@@ -136,7 +153,7 @@ export class QualcommNpuBackend implements ModelBackend {
    * message the cache already holds — silently duplicated at the wrong
    * positions, with no error anywhere.
    */
-  private sessionDirty = false;
+
 
   /**
    * The bundle's own context capacity, as the loader read it out of
@@ -313,8 +330,7 @@ export class QualcommNpuBackend implements ModelBackend {
       // A fresh create starts at n_past = 0 with is_first_turn set, so the
       // session holds nothing and the first generation may claim it without
       // paying for a reset.
-      this.sessionConversationId = undefined;
-      this.sessionDirty = false;
+      clearGenieXScope();
       this.lastTurnTrimmed = false;
       // -1 is the loader's "could not read the bundle", which must stay null
       // here rather than becoming a number nobody measured.
@@ -351,18 +367,19 @@ export class QualcommNpuBackend implements ModelBackend {
 
     // Whose tokens are in the cache? The incremental chat template will render
     // only the tail of `messages` unless the session is on its first turn, so a
-    // session holding someone else's conversation — or holding tokens from a
-    // cancelled turn that no message array accounts for — has to be cleared
-    // BEFORE the prompt is built, not after it goes wrong.
+    // session holding someone else's conversation — or another LANE's tokens,
+    // or tokens from a cancelled turn that no message array accounts for — has
+    // to be cleared BEFORE the prompt is built, not after it goes wrong.
+    //
+    // The rule itself lives in ./geniex-session-scope because the session is
+    // shared with the GenieX llama.cpp lane. `?? null` is kept: this lane has
+    // always collapsed "never said" onto "no conversation", and widening that
+    // here would change its reset behaviour rather than the other lane's.
     const conversationId = options.conversationId ?? null;
-    const holdsSomething = this.sessionConversationId !== undefined;
-    if (
-      this.sessionDirty ||
-      (holdsSomething && conversationId !== this.sessionConversationId)
-    ) {
-      await this.resetSession();
-    }
-    this.sessionConversationId = conversationId;
+    const scope = genieXScopeDecision("qualcomm_npu", conversationId);
+    this.lastScopeDecision = scope;
+    if (scope.reset) await this.resetSession();
+    noteGenieXScopeTurn("qualcomm_npu", conversationId);
 
     // Subscribe only when someone is watching, so an unwatched turn doesn't pay
     // a bridge hop per token.
@@ -388,7 +405,7 @@ export class QualcommNpuBackend implements ModelBackend {
         if (!isPromptTooLong(err)) {
           // Anything else may have left the session part-way through a prefill,
           // so the next turn cannot trust the incremental path.
-          this.sessionDirty = true;
+          markGenieXScopeDirty("the previous generation failed part-way through");
           throw err;
         }
         // Refused at prefill: nothing was generated and the KV is untouched by
@@ -403,7 +420,7 @@ export class QualcommNpuBackend implements ModelBackend {
           options.maxTokens ?? 0,
         );
         this.lastTurnTrimmed = trim.trimmed;
-        this.sessionConversationId = conversationId;
+        noteGenieXScopeTurn("qualcomm_npu", conversationId);
         result = await npuGenerate(trim.messages, {
           maxTokens: options.maxTokens,
           temperature: options.temperature,
@@ -453,7 +470,9 @@ export class QualcommNpuBackend implements ModelBackend {
       // array will account for — Vesta persists no assistant message for it. So
       // the session is no longer a continuation of any history we can send, and
       // the next generation must start it over.
-      if (result.canceled === true) this.sessionDirty = true;
+      if (result.canceled === true) {
+        markGenieXScopeDirty("the previous generation was cancelled mid-decode");
+      }
 
       return {
         run,
@@ -482,7 +501,7 @@ export class QualcommNpuBackend implements ModelBackend {
    * knowable here, and guessing wrong leaves the cache silently desynced.
    */
   stop(): void {
-    this.sessionDirty = true;
+    markGenieXScopeDirty("a teardown did not confirm release of this session");
     npuCancel();
   }
 
@@ -494,8 +513,7 @@ export class QualcommNpuBackend implements ModelBackend {
    */
   async resetSession(): Promise<void> {
     await npuResetSession();
-    this.sessionConversationId = undefined;
-    this.sessionDirty = false;
+    clearGenieXScope();
   }
 
   /**
@@ -550,8 +568,7 @@ export class QualcommNpuBackend implements ModelBackend {
       this.runtime = null;
       this.lastLoadMs = null;
       this.turnsSinceLoad = 0;
-      this.sessionConversationId = undefined;
-      this.sessionDirty = false;
+      clearGenieXScope();
       this.bundleContextTokens = null;
     }
     return cleanupReceipt({
@@ -568,8 +585,11 @@ export class QualcommNpuBackend implements ModelBackend {
         runtimeId: this.runtime?.runtimeId ?? "qairt",
         // Carried because QAIRT's KV is append-only and conversation-scoped:
         // a session that did not go away still holds this conversation's cache.
-        sessionConversationId: session && !released ? (this.sessionConversationId ?? "none") : "cleared",
-        sessionDirty: released ? false : this.sessionDirty,
+        sessionConversationId:
+          session && !released
+            ? (genieXScopeSnapshot().conversationId ?? "none")
+            : "cleared",
+        sessionDirty: released ? false : genieXScopeSnapshot().dirty,
         bundleContextTokens: this.bundleContextTokens ?? -1,
       },
     });
@@ -637,10 +657,16 @@ export class QualcommNpuBackend implements ModelBackend {
         // the same prompt fits or does not depending on what the KV already
         // holds and on the bundle's own ceiling.
         sessionConversation:
-          this.sessionConversationId === undefined
+          genieXScopeSnapshot().conversationId === undefined
             ? "empty"
-            : (this.sessionConversationId ?? "background pass"),
-        sessionDirty: this.sessionDirty,
+            : (genieXScopeSnapshot().conversationId ?? "background pass"),
+        sessionDirty: genieXScopeSnapshot().dirty,
+        // Which lane's tokens the shared native session holds, and whether the
+        // last generation continued it or re-prefilled. One wrapper, two lanes.
+        sessionScopeLane: genieXScopeSnapshot().lane ?? "none",
+        sessionScopeRule: this.lastScopeDecision?.rule ?? "no generation yet",
+        sessionScopeReset: this.lastScopeDecision?.reset ?? false,
+        sessionScopeReason: this.lastScopeDecision?.reason ?? "",
         // The bundle's own number where it could be read, so a disagreement
         // with the model row is visible rather than fatal-and-silent.
         bundleContextTokens: this.bundleContextTokens ?? -1,

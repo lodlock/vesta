@@ -34,6 +34,7 @@ export type DiagnosticsSectionId =
   | "startup"
   | "current-model"
   | "fallback-execution"
+  | "turn-trace"
   | "assist-turn"
   | "storage";
 
@@ -70,6 +71,11 @@ export const DIAGNOSTICS_SECTIONS: readonly DiagnosticsSectionSpec[] = [
   // carries `attention` for every blocked or failed outcome, so a closed
   // section still shows a refusal conspicuously. See `fallbackHeadline`.
   { id: "fallback-execution", title: "Last fallback execution", defaultExpanded: false },
+  // Closed by default for the same reason, and with the same escape hatch: the
+  // headline carries `attention` when a turn re-generated an earlier turn's raw
+  // output, which is the shape of a stale-session bug and must not need a tap
+  // to be noticed. See `turnTraceHeadline`.
+  { id: "turn-trace", title: "Recent turns (raw → parsed → rendered)", defaultExpanded: false },
   { id: "assist-turn", title: "Last assistant turn", defaultExpanded: false },
   { id: "storage", title: "Storage", defaultExpanded: false },
 ];

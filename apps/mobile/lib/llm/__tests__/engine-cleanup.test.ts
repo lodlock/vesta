@@ -60,6 +60,7 @@ jest.mock("../../native/system-actions", () => ({
 
 import {
   loadModel, unloadModel, isLoaded, loadedSession, lastCleanupReceipts, loadedBackendId,
+  resetConversationSession,
 } from "../llm-engine";
 import { backendModelRef, setDeviceSoc } from "../backends/registry";
 import { releasedTeardown, failedTeardown } from "./teardown-fixtures";
@@ -75,6 +76,12 @@ const cpuGguf = () =>
   backendModelRef({
     filePath: "/files/models/qwen3-1.7b.gguf", artifact: "gguf", backend: "llama_cpp",
     displayName: "Qwen3 1.7B", contextSize: 4096,
+  } as never);
+const genieXGguf = () =>
+  backendModelRef({
+    filePath: "/files/geniex/models/local/gemma/gemma.gguf", artifact: "gguf",
+    backend: "geniex_llama_cpp", displayName: "gemma-4-E2B-it", contextSize: 4096,
+    runtimeModelName: "local/gemma-4-e2b-it-q4_0",
   } as never);
 
 beforeEach(async () => {
@@ -205,5 +212,50 @@ describe("a native teardown failure is no longer swallowed", () => {
     // A read is a read: nothing was loaded or released by asking.
     expect(isLoaded()).toBe(false);
     expect(lastCleanupReceipts()).toBe(ledger);
+  });
+});
+
+// A reset that reported nothing was how the structured-output bug stayed
+// invisible. `resetConversationSession` used to be `Promise<void>` over two
+// optional calls, so a stateful backend with no `resetSession` resolved exactly
+// like a successful reset — and the GenieX llama.cpp lane was that backend.
+describe("resetConversationSession says what it actually did", () => {
+  it("distinguishes nothing-loaded from a successful reset", async () => {
+    expect(isLoaded()).toBe(false);
+    expect(await resetConversationSession()).toEqual({
+      reset: false,
+      reason: "nothing-loaded",
+    });
+  });
+
+  it("calls a stateful lane's reset and says so", async () => {
+    await loadModel("/files/geniex/models/qwen3/model", { backendModel: bundle() });
+    expect(await resetConversationSession()).toEqual({
+      reset: true,
+      backend: "qualcomm_npu",
+    });
+  });
+
+  it("resets the GenieX llama.cpp lane too — the lane that could not before", async () => {
+    await loadModel("/files/geniex/models/local/gemma/gemma.gguf", {
+      backendModel: genieXGguf(),
+    });
+    expect(loadedBackendId()).toBe("geniex_llama_cpp");
+    expect(await resetConversationSession()).toEqual({
+      reset: true,
+      backend: "geniex_llama_cpp",
+    });
+  });
+
+  it("names a stateless lane as stateless rather than as reset", async () => {
+    // llama.rn retains no conversation: the prompt is sent in full every turn
+    // and its cache is an optimization over those bytes. "Not reset" here is
+    // correct and is a different answer from "could not reset".
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    expect(await resetConversationSession()).toEqual({
+      reset: false,
+      reason: "stateless-lane",
+      backend: "llama_cpp",
+    });
   });
 });

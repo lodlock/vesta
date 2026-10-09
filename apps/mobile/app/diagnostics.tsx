@@ -49,6 +49,13 @@ import {
   gatherFallbackReport,
   type FallbackReportSnapshot,
 } from "../lib/diagnostics/fallback-report";
+import {
+  gatherTurnTraceReport,
+  turnTraceHeadline,
+  turnTraceReportBlock,
+  turnTraceReportSummary,
+  type TurnTraceSnapshot,
+} from "../lib/diagnostics/turn-trace-report";
 // Expansion state and the per-section defaults. Presentation only — see the
 // module header for why neither report can be shortened by a closed section.
 import {
@@ -151,6 +158,15 @@ interface Diag {
   /** The background memory-extraction pass, shown beside the turn, never as it. */
   extractionRun: RunRecord | null;
   backends: BackendDiagnostics[];
+  /**
+   * Where each recent turn's answer came from: raw backend text, the structured
+   * parse, the rendered content, each stamped with its turn.
+   *
+   * A sibling of `run` rather than part of it: the run record answers "what ran
+   * most recently per purpose", which cannot say whether a given turn generated
+   * anything at all.
+   */
+  turnTrace: TurnTraceSnapshot;
   startup: StartupTrace;
   assist: AssistTurnTrace | null;
   assistTurns: number;
@@ -193,6 +209,8 @@ const EMPTY_FALLBACK: FallbackReportSnapshot = {
   consumedInjection: null,
 };
 
+const EMPTY_TURN_TRACE: TurnTraceSnapshot = { turns: [], openTurnId: null };
+
 async function gather(): Promise<Diag> {
   // Establish the Qualcomm runtime's state before reading anything that
   // describes it. Both calls are local: the first is a device-info read plus
@@ -234,6 +252,7 @@ async function gather(): Promise<Diag> {
     hub: gatherHub(active),
     // Two synchronous module reads. Neither loads, releases nor arms anything.
     fallback: gatherFallbackReport(),
+    turnTrace: gatherTurnTraceReport(),
     npu: {
       inBuild: npu.inBuild,
       probed: npu.probed,
@@ -487,6 +506,15 @@ function reportSections(
             name: "last fallback execution",
             summary: fallbackReportSummary(diag.fallback),
             full: fallbackReportBlock(diag.fallback),
+            essential: true,
+          },
+          // Immediately after it: when a turn renders the wrong thing, the two
+          // questions a reader has are "which model answered" and "where did
+          // this text come from", and they are answered by adjacent sections.
+          {
+            name: "recent turns (raw -> parsed -> rendered)",
+            summary: turnTraceReportSummary(diag.turnTrace),
+            full: turnTraceReportBlock(diag.turnTrace),
             essential: true,
           },
         ]
@@ -1585,6 +1613,28 @@ export default function DiagnosticsScreen() {
         <View style={styles.card}>
           <Text style={styles.probeVal} selectable>
             {fallbackReportBlock(diag?.fallback ?? EMPTY_FALLBACK)}
+          </Text>
+        </View>
+      </CollapsibleSection>
+
+      {/* Where a turn's answer came from: the raw backend text, what the
+          structured parser made of it, and what the user was finally shown —
+          each stamped with the turn that produced it. The section exists
+          because those three were previously unrecoverable after the fact, so
+          a turn that showed a stale structured object could not be told apart
+          from one that re-generated it. Rendered as the report's own text for
+          the same reason as the fallback section above. */}
+      <CollapsibleSection
+        id="turn-trace"
+        title={diagnosticsSection("turn-trace").title}
+        summary={turnTraceHeadline(diag?.turnTrace ?? EMPTY_TURN_TRACE).summary}
+        attention={turnTraceHeadline(diag?.turnTrace ?? EMPTY_TURN_TRACE).attention}
+        expanded={screenExpanded("turn-trace")}
+        onToggle={toggleScreen}
+      >
+        <View style={styles.card}>
+          <Text style={styles.probeVal} selectable>
+            {turnTraceReportBlock(diag?.turnTrace ?? EMPTY_TURN_TRACE)}
           </Text>
         </View>
       </CollapsibleSection>

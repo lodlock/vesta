@@ -313,21 +313,64 @@ export function isNpuSession(): boolean {
 }
 
 /**
+ * What a reset request actually did, because "nothing happened" has three
+ * different causes and they are not interchangeable.
+ */
+export type ConversationResetOutcome =
+  /** Nothing is loaded. There is no conversation state to drop. */
+  | { reset: false; reason: "nothing-loaded" }
+  /**
+   * A stateless lane: llama.rn rebuilds its cache from the prompt every time
+   * and retains no conversation, so there is nothing to forget.
+   */
+  | { reset: false; reason: "stateless-lane"; backend: ModelBackendId }
+  /**
+   * A STATEFUL lane that declares no `resetSession`. This is a defect in that
+   * backend, not a successful reset, and it is reported as one.
+   */
+  | { reset: false; reason: "unsupported-by-backend"; backend: ModelBackendId }
+  | { reset: true; backend: ModelBackendId };
+
+/**
  * Drop the loaded runtime's retained conversation state, keeping it loaded.
  *
- * A no-op on stateless backends, which is why the call is unconditional at the
- * call sites: llama.rn rebuilds its cache from the prompt each time and has
- * nothing to forget, while QAIRT holds a KV cache whose write offset only
- * `reset()` can rewind.
+ * Returns what it DID, and that return value is the fix for the bug this
+ * function used to hide. The body was `await gx?.backend.resetSession?.()`:
+ * two optional calls and a `Promise<void>`, so a stateful backend that simply
+ * did not define `resetSession` made every caller's reset a silent success.
+ * The GenieX llama.cpp lane was exactly that backend — it shares one native
+ * `LlmWrapper` with QAIRT, and nothing ever rewound it. The memory-extraction
+ * pass that `runSessionBoundary` deliberately runs BEFORE this call, relying on
+ * it to erase the pass from the KV, therefore stayed in the session and kept
+ * the model answering later ordinary messages in extraction JSON.
+ *
+ * `unsupported-by-backend` can now be logged by a caller rather than resolving
+ * as if the work had been done.
  *
  * Takes the engine lock so it cannot land between a generation's prefill and
  * its decode — a reset mid-turn would leave the runtime decoding against a
  * cache it no longer has.
  */
-export async function resetConversationSession(): Promise<void> {
-  await withLock(async () => {
+export async function resetConversationSession(): Promise<ConversationResetOutcome> {
+  return withLock(async () => {
     const gx = genieXSession();
-    await gx?.backend.resetSession?.();
+    if (!gx) {
+      // llama.rn holds a prefix cache, not a conversation: the prompt is sent
+      // in full every turn and the cache is an optimization over its bytes, so
+      // there is no retained history for a later turn to inherit.
+      return context !== null
+        ? ({ reset: false, reason: "stateless-lane", backend: "llama_cpp" } as const)
+        : ({ reset: false, reason: "nothing-loaded" } as const);
+    }
+    // Not `gx.backend.id`, which the ModelBackend interface types as a plain
+    // string: this is the engine's own answer to "which lane owns the live
+    // session", and inside a non-null `genieXSession()` it is never null.
+    const backend = (loadedBackendId() ?? "qualcomm_npu") as ModelBackendId;
+    if (!gx.backend.resetSession) {
+      return { reset: false, reason: "unsupported-by-backend", backend } as const;
+    }
+    await gx.backend.resetSession();
+    return { reset: true, backend } as const;
   });
 }
 

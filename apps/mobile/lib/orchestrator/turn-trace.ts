@@ -1,0 +1,259 @@
+/**
+ * What this turn's answer was actually made of: raw → parsed → rendered.
+ *
+ * ## The question it exists to answer
+ *
+ * A turn can produce wrong user-facing text in four different ways, and from
+ * the outside they look identical:
+ *
+ *   1. the backend returned that text on this turn (the model misbehaved);
+ *   2. the backend returned something else and the parser rendered this;
+ *   3. no generation ran at all and something earlier was shown again;
+ *   4. a generation ran but against a session holding another pass's tokens,
+ *      so the model continued a conversation the prompt does not contain.
+ *
+ * Nothing in Vesta could previously tell those apart after the fact.
+ * `lib/llm/run-record.ts` says what ran most recently per purpose,
+ * `generation-metadata.ts` says what produced a stored message — neither keeps
+ * the RAW text, neither keeps the parse outcome, and neither says which turn a
+ * value belongs to. So a conversation that kept reproducing one structured
+ * object could not be shown to be re-generating it rather than replaying it.
+ *
+ * This module keeps all three artifacts, per generation pass, each stamped with
+ * the turn that produced it. Case 3 then shows up as a turn with no passes;
+ * case 1 as distinct turn ids with identical `rawFingerprint`; case 2 as a raw
+ * and a rendered value that disagree; case 4 as a pass whose `sessionScope`
+ * says the native session was continued when it should have been reset.
+ *
+ * ## Rules it follows, which are the house rules
+ *
+ * - **Nothing is invented.** A metric a pass did not report stays `undefined`
+ *   and renders as not reported. There is no `0` standing in for "unknown".
+ * - **It never reaches the model.** A trace is a sibling of the conversation,
+ *   never a message in it; held by `__tests__/turn-trace-isolation.test.ts`.
+ * - **Process-local and never persisted.** It describes runtime events in this
+ *   process, like `lastFallbackExecution`. A stored copy would outlive the
+ *   session it describes and start explaining turns it never saw.
+ * - **Bounded.** The last {@link TURN_TRACE_CAPACITY} turns, each pass's text
+ *   truncated to {@link TRACE_TEXT_LIMIT} characters, with the fingerprint
+ *   taken over the FULL text so truncation cannot make two different outputs
+ *   look like a repeat.
+ */
+
+import { sha256Utf8 } from "../crypto/sha256";
+
+/** Turns kept. Enough to see a repeat establish itself, small enough to read. */
+export const TURN_TRACE_CAPACITY = 8;
+/** Per-field character cap. A trace is evidence, not a transcript. */
+export const TRACE_TEXT_LIMIT = 600;
+
+/** Which generation inside a turn produced a record. */
+export type TurnPassKind =
+  /** The first-pass answer — the only one a fallback may replace. */
+  | "primary"
+  /** The second pass that answers from a read/query tool's data. */
+  | "query-followup"
+  /** The retry after unparseable tool-call JSON. */
+  | "malformed-retry";
+
+/** The session state a pass generated against, as the backend decided it. */
+export interface TurnPassSessionScope {
+  /** The lane that generated, from the engine's loaded-session reader. */
+  backend: string;
+  /** Which scope rule fired: `reuse`, `conversation-changed`, … */
+  rule: string;
+  /** True when the native conversation state was dropped before this pass. */
+  reset: boolean;
+  reason: string;
+}
+
+/** One generation inside a turn: what came back, and what was made of it. */
+export interface TurnPassTrace {
+  kind: TurnPassKind;
+  startedAt: number;
+  /** RAW backend text, truncated. The bytes before any parsing. */
+  rawPreview: string;
+  /** Characters in the untruncated raw text. */
+  rawLength: number;
+  /**
+   * SHA-256 of the FULL raw text, first 12 hex characters.
+   *
+   * Over the full text, not the preview, so two long answers that differ only
+   * past the truncation point are not reported as a repeat. Its only job is
+   * equality: identical fingerprints on two different turn ids means the model
+   * really did generate the same bytes twice, which is a session/prompt
+   * problem — not a replayed object.
+   */
+  rawFingerprint: string;
+  /** What the structured parser made of it, or null for prose. */
+  parsed: { tool: string; parameterKeys: string[] } | null;
+  /** The lane and session scope this pass ran against, when reported. */
+  sessionScope?: TurnPassSessionScope;
+  promptTokens?: number;
+  generatedTokens?: number;
+}
+
+/** One user turn, with every pass it ran and the text it finally showed. */
+export interface TurnTrace {
+  /** Unique to this turn in this process. The identity every record carries. */
+  turnId: string;
+  conversationId: string | null;
+  /** The user message this turn answers, when the caller knows its id. */
+  userMessageId: string | null;
+  userTextPreview: string;
+  startedAt: number;
+  finishedAt: number | null;
+  /**
+   * Every generation this turn ran, in order. EMPTY means no generation ran —
+   * a deterministic answer, a routed tool call, or a turn that showed something
+   * without producing it.
+   */
+  passes: TurnPassTrace[];
+  /** What the user was finally shown, truncated, and how it was classified. */
+  rendered: { kind: string; contentPreview: string; contentLength: number } | null;
+}
+
+function truncate(text: string): string {
+  return text.length <= TRACE_TEXT_LIMIT ? text : `${text.slice(0, TRACE_TEXT_LIMIT)}…`;
+}
+
+/**
+ * The value {@link TurnPassTrace.rawFingerprint} carries when it could not be
+ * computed.
+ *
+ * Exported because every consumer has to EXCLUDE it from equality: it is a
+ * constant, so two passes that both failed to hash would otherwise compare
+ * equal and manufacture exactly the repeat the field exists to detect. See
+ * `repeatedRawTurns` in `lib/diagnostics/turn-trace-report.ts`.
+ */
+export const FINGERPRINT_UNAVAILABLE = "unavailable";
+
+function fingerprint(text: string): string {
+  // The only call in this module that runs anything but object construction,
+  // so it is the only one that could throw — and a trace must never be able to
+  // fail the turn it is describing.
+  try {
+    return sha256Utf8(text).slice(0, 12);
+  } catch {
+    return FINGERPRINT_UNAVAILABLE;
+  }
+}
+
+const traces: TurnTrace[] = [];
+let openTurn: TurnTrace | null = null;
+let counter = 0;
+
+/**
+ * Open a turn. Returns its id.
+ *
+ * An already-open turn is CLOSED first rather than nested: a turn that never
+ * reached {@link finishTurn} failed or was cancelled, and leaving it open would
+ * attribute the next turn's passes to it — exactly the confusion this module
+ * exists to remove.
+ */
+export function beginTurn(entry: {
+  conversationId: string | null;
+  userMessageId: string | null;
+  userText: string;
+  now?: number;
+}): string {
+  if (openTurn) finishTurn(null);
+  counter += 1;
+  const startedAt = entry.now ?? Date.now();
+  openTurn = {
+    turnId: `turn-${counter}-${startedAt.toString(36)}`,
+    conversationId: entry.conversationId,
+    userMessageId: entry.userMessageId,
+    userTextPreview: truncate(entry.userText),
+    startedAt,
+    finishedAt: null,
+    passes: [],
+    rendered: null,
+  };
+  traces.push(openTurn);
+  while (traces.length > TURN_TRACE_CAPACITY) traces.shift();
+  return openTurn.turnId;
+}
+
+/**
+ * Record one generation's raw output against the open turn.
+ *
+ * A no-op when no turn is open, because a trace with no turn to belong to is
+ * precisely the unattributable record this module replaces. Instrumentation
+ * must never be able to fail a turn, so nothing here throws.
+ */
+export function noteTurnPass(pass: {
+  kind: TurnPassKind;
+  raw: string;
+  sessionScope?: TurnPassSessionScope;
+  promptTokens?: number;
+  generatedTokens?: number;
+  now?: number;
+}): void {
+  if (!openTurn) return;
+  openTurn.passes.push({
+    kind: pass.kind,
+    startedAt: pass.now ?? Date.now(),
+    rawPreview: truncate(pass.raw),
+    rawLength: pass.raw.length,
+    rawFingerprint: fingerprint(pass.raw),
+    parsed: null,
+    ...(pass.sessionScope ? { sessionScope: pass.sessionScope } : {}),
+    ...(pass.promptTokens === undefined ? {} : { promptTokens: pass.promptTokens }),
+    ...(pass.generatedTokens === undefined
+      ? {}
+      : { generatedTokens: pass.generatedTokens }),
+  });
+}
+
+/**
+ * Attach the structured parse of the most recent pass.
+ *
+ * Separate from {@link noteTurnPass} because the parse happens after the raw
+ * text is in hand, and because a pass with raw text and NO parse is a real and
+ * interesting state (prose, or JSON the parser rejected) that must be
+ * distinguishable from a pass nobody parsed.
+ */
+export function noteTurnParse(
+  parsed: { tool: string; parameters: Record<string, unknown> } | null,
+): void {
+  const pass = openTurn?.passes[openTurn.passes.length - 1];
+  if (!pass) return;
+  pass.parsed = parsed
+    ? { tool: parsed.tool, parameterKeys: Object.keys(parsed.parameters).sort() }
+    : null;
+}
+
+/** Close the open turn with what the user was shown. */
+export function finishTurn(
+  rendered: { kind: string; content: string } | null,
+  now?: number,
+): void {
+  if (!openTurn) return;
+  openTurn.finishedAt = now ?? Date.now();
+  openTurn.rendered = rendered
+    ? {
+        kind: rendered.kind,
+        contentPreview: truncate(rendered.content),
+        contentLength: rendered.content.length,
+      }
+    : null;
+  openTurn = null;
+}
+
+/** Newest last. A copy, so a reader cannot mutate the log. */
+export function turnTraces(): TurnTrace[] {
+  return traces.map((turn) => ({ ...turn, passes: turn.passes.map((p) => ({ ...p })) }));
+}
+
+/** The turn currently open, if any — for a report drawn mid-turn. */
+export function openTurnId(): string | null {
+  return openTurn?.turnId ?? null;
+}
+
+/** Tests only. */
+export function __resetTurnTracesForTests(): void {
+  traces.length = 0;
+  openTurn = null;
+  counter = 0;
+}

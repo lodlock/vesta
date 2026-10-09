@@ -119,7 +119,20 @@ Rules that are load-bearing, not stylistic:
   prefill rate but no prompt-eval wall time. QAIRT keeps a stateful KV cache with an
   append-only `n_past` and renders only the tail of the message array after its first turn,
   so **every generation must declare its `conversationId`** or it is appended onto another
-  conversation's context with no error. QAIRT's context length comes from the bundle's own
+  conversation's context with no error.
+- **The two GenieX lanes share ONE native session, and one scope owns it.** `qualcomm_npu`
+  and `geniex_llama_cpp` both drive a single `LlmWrapper` through the same `npuGenerate` /
+  `npuResetSession` bridge, so "whose tokens are in it" is a property of one shared
+  resource and lives in `lib/llm/backends/geniex-session-scope.ts` rather than in either
+  backend. Three rules force a reset: a **dirty** session (a cancelled or part-way
+  generation left tokens no message array accounts for), a **different conversation**
+  (`null` included — that is the background extraction pass declaring it owns none), and a
+  **different lane**, which is what a one-hop fallback performs inside one conversation
+  with the same id throughout. Tracked per backend instance, the two lanes could disagree
+  about one wrapper; `geniex_llama_cpp` tracked nothing at all, which is `docs/BUGS.md`
+  #39. A lane that retains conversation state MUST define `resetSession()`:
+  `resetConversationSession()` returns a `ConversationResetOutcome`, and a stateful lane
+  without the method is `unsupported-by-backend` rather than a silent success. QAIRT's context length comes from the bundle's own
   graph metadata and cannot be configured; the model row's `contextSize` reaches nothing there.
 - **NPU execution through QAIRT is verified on device**, and the claim is bounded on
   purpose: GenieX offers no post-hoc attestation, so a run is labelled NPU only when the
@@ -607,7 +620,7 @@ injected into a turn.
 
 ## Diagnostics and generation metadata
 
-Two different questions, deliberately answered by two different modules:
+Three different questions, deliberately answered by three different modules:
 
 - `lib/llm/run-record.ts` — **what ran most recently**, one mutable slot *per purpose*
   (`foreground` | `extraction` | `benchmark`). The purpose is declared by the caller and
@@ -616,6 +629,16 @@ Two different questions, deliberately answered by two different modules:
 - `lib/llm/generation-metadata.ts` — **what produced THIS message**, copied out of the run
   record at the instant of generation, persisted in `messages.generation_meta`
   (schema-versioned envelope) and never touched again.
+- `lib/orchestrator/turn-trace.ts` — **where THIS TURN's answer came from**: the raw backend
+  text, the structured parse, the rendered content and the session-scope decision, per
+  generation pass, each stamped with its turn id. The last 8 turns, process-local, never
+  persisted, bounded per field, and never reaching the model
+  (`__tests__/turn-trace-isolation.test.ts`). It exists because neither module above can
+  answer it: the run record keeps no raw text and generation metadata describes a stored
+  message, so a turn that rendered a structured object could not be shown to have
+  *re-generated* it rather than replayed it. A turn with **zero passes** ran no generation
+  at all, which is a different fact from a turn whose answer was wrong — see `docs/BUGS.md`
+  #39. Rendered as Diagnostics → *Recent turns (raw → parsed → rendered)*.
 
 Per-turn metadata records, where the runtime reports it: model id/name, backend id and label
 (`llama.cpp`, `Qualcomm GenieX / QAIRT`, `Qualcomm GenieX / llama.cpp`), compute label
