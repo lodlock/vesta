@@ -5,6 +5,7 @@
 import { generate, isLoaded } from "../llm/llm-engine";
 import { generateWithFallback } from "../llm/fallback-ports";
 import type { FallbackTurnSummary } from "../llm/fallback-attempt-log";
+import { currentFallbackSessionSummary } from "../llm/fallback-session";
 import type { CompletionMessage } from "../llm/llm-engine";
 import {
   buildStablePrefix,
@@ -688,13 +689,20 @@ async function runTurn(
    */
   let turnFallback: FallbackTurnSummary | undefined;
   /** The turn's metadata, or nothing when no generation reported a record. */
-  const turnMetadata = (): GenerationMetadata | undefined =>
-    turnRun
-      ? generationMetadataFromRun(turnRun, {
-          generations: turnGenerations,
-          ...(turnFallback ? { fallback: turnFallback } : {}),
-        })
-      : undefined;
+  const turnMetadata = (): GenerationMetadata | undefined => {
+    if (!turnRun) return undefined;
+    // Read at the END of the turn, after every generation, and only when this
+    // turn did not open a fallback itself: the question is whether the session
+    // that just answered is one a fallback still owns. The claim is keyed by
+    // the engine's session serial, so a turn that ran after the primary was
+    // reloaded gets nothing — see lib/llm/fallback-session.
+    const inherited = turnFallback ? undefined : currentFallbackSessionSummary();
+    return generationMetadataFromRun(turnRun, {
+      generations: turnGenerations,
+      ...(turnFallback ? { fallback: turnFallback } : {}),
+      ...(inherited ? { fallbackSession: inherited } : {}),
+    });
+  };
 
   try {
     // A background memory-extraction pass may still hold the engine lock.
@@ -729,6 +737,13 @@ async function runTurn(
     // have reset is how a previous pass's answer reappears, and it is
     // unreadable after the fact.
     const primaryScope = sessionScopeForTrace(options.conversationId ?? null);
+    // One entry per generation the executor actually ran, in order, each read
+    // immediately before that generation on whichever lane was loaded at the
+    // time. The LAST one is the pass that produced the text below, which is
+    // the attribution the trace used to get wrong: it printed the scope read
+    // before the executor started — the PRIMARY lane's — above output a
+    // fallback on another lane had generated.
+    const attemptScopes: (TurnPassSessionScope | undefined)[] = [];
     const attempt = await generateWithFallback(
       {
         messages,
@@ -767,25 +782,63 @@ async function runTurn(
       // assistant cannot, so a consent-required fallback is declined there
       // rather than parked on a promise nobody will ever answer.
       { interactive: !options.assistMode },
+      {
+        beforeGenerate: () => {
+          attemptScopes.push(sessionScopeForTrace(options.conversationId ?? null));
+        },
+      },
     );
     const result = attempt.result;
     turnFallback = attempt.fallback;
     noteRun(result);
     const raw = result.text;
-    noteTurnPass({
-      kind: "primary",
-      raw,
-      ...(primaryScope ? { sessionScope: primaryScope } : {}),
-      // From the run record, whose fields are genuinely optional: a lane that
-      // reports no count leaves them undefined, and the report says "not
-      // reported" rather than showing a 0 that reads as "nothing generated".
-      ...(result.run?.promptTokens === undefined
-        ? {}
-        : { promptTokens: result.run.promptTokens }),
-      ...(result.run?.generatedTokens === undefined
-        ? {}
-        : { generatedTokens: result.run.generatedTokens }),
-    });
+    // The scope belonging to the generation that produced `raw`. The observer
+    // fires once per generation the executor ran, so the last entry is this
+    // text's own lane; `primaryScope` is the fallback only when the executor
+    // reached no generate call at all, which it cannot while returning a
+    // result, and is kept as the safe floor rather than left undefined.
+    const producingScope = attemptScopes.length
+      ? attemptScopes[attemptScopes.length - 1]
+      : primaryScope;
+    if (turnFallback) {
+      // Two passes, because two generations ran on two lanes. The failed one is
+      // recorded FIRST and in its own right: it carries the primary's session
+      // decision and the failure that ended it, and it produced no bytes at
+      // all. Attaching it to the fallback's output — the previous behaviour —
+      // made a trace that said a QAIRT session had generated GenieX text.
+      noteTurnPass({
+        kind: "primary",
+        raw: "",
+        failure: { class: turnFallback.failureClass, reason: turnFallback.reason },
+        ...(primaryScope ? { sessionScope: primaryScope } : {}),
+      });
+      noteTurnPass({
+        kind: "fallback",
+        raw,
+        ...(producingScope ? { sessionScope: producingScope } : {}),
+        ...(result.run?.promptTokens === undefined
+          ? {}
+          : { promptTokens: result.run.promptTokens }),
+        ...(result.run?.generatedTokens === undefined
+          ? {}
+          : { generatedTokens: result.run.generatedTokens }),
+      });
+    } else {
+      noteTurnPass({
+        kind: "primary",
+        raw,
+        ...(producingScope ? { sessionScope: producingScope } : {}),
+        // From the run record, whose fields are genuinely optional: a lane that
+        // reports no count leaves them undefined, and the report says "not
+        // reported" rather than showing a 0 that reads as "nothing generated".
+        ...(result.run?.promptTokens === undefined
+          ? {}
+          : { promptTokens: result.run.promptTokens }),
+        ...(result.run?.generatedTokens === undefined
+          ? {}
+          : { generatedTokens: result.run.generatedTokens }),
+      });
+    }
     if (__DEV__) {
       console.log(
         `[Perf] promptMs=${Math.round(result.timings.promptMs)} predictedPerSecond=${result.timings.predictedPerSecond.toFixed(1)}`,

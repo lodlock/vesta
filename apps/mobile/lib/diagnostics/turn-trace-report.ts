@@ -26,6 +26,7 @@
  */
 
 import {
+  FINGERPRINT_NO_OUTPUT,
   FINGERPRINT_UNAVAILABLE,
   openTurnId,
   turnTraces,
@@ -60,7 +61,15 @@ export function repeatedRawTurns(turns: TurnTrace[]): string[] {
       // A fingerprint that could not be computed is a constant, so comparing it
       // would report every pair of unhashed passes as a repeat — inventing the
       // signal this function exists to find. Skipped, not treated as unequal.
-      if (pass.rawFingerprint === FINGERPRINT_UNAVAILABLE) continue;
+      // The no-output sentinel is skipped for exactly the same reason: two
+      // attempts that each failed before emitting a byte are not one answer
+      // produced twice.
+      if (
+        pass.rawFingerprint === FINGERPRINT_UNAVAILABLE ||
+        pass.rawFingerprint === FINGERPRINT_NO_OUTPUT
+      ) {
+        continue;
+      }
       const first = seen.get(pass.rawFingerprint);
       if (first === undefined) {
         seen.set(pass.rawFingerprint, turn.turnId);
@@ -100,10 +109,15 @@ export function turnTraceHeadline(snapshot: TurnTraceSnapshot): {
   const continued = turns.filter((t) =>
     t.passes.some((p) => p.sessionScope && !p.sessionScope.reset),
   ).length;
+  // Counted separately rather than folded into `generated`: an attempt that
+  // failed before output DID run, and on a fallback turn it is the pass that
+  // explains why the answer came from another lane.
+  const failed = turns.filter((t) => t.passes.some((p) => p.failure)).length;
   return {
     summary:
       `${turns.length} turn(s) traced · ${generated} ran a generation · ` +
-      `${continued} continued a retained session`,
+      `${continued} continued a retained session` +
+      (failed > 0 ? ` · ${failed} had an attempt fail before output` : ""),
     attention: false,
   };
 }
@@ -113,16 +127,32 @@ function tokens(value: number | undefined): string {
 }
 
 function passLines(pass: TurnPassTrace, index: number): string[] {
+  // A failed attempt is printed as what it is. The "Parsed:" line's fallback
+  // wording ("prose, or JSON the parser rejected") would be a claim about text
+  // that never existed, and a raw preview of "" reads as an empty answer
+  // rather than as an attempt that never got to answer.
+  const body = pass.failure
+    ? [
+        `    Produced NO OUTPUT — this attempt failed: ${pass.failure.class}`,
+        `      ${pass.failure.reason}`,
+      ]
+    : [
+        `    Raw fingerprint: ${pass.rawFingerprint} · ${pass.rawLength} chars`,
+        `    Raw output: ${JSON.stringify(pass.rawPreview)}`,
+        `    Parsed: ${
+          pass.parsed
+            ? `${pass.parsed.tool}(${pass.parsed.parameterKeys.join(", ") || "no arguments"})`
+            : "no tool call — prose, or JSON the parser rejected"
+        }`,
+        `    Prompt tokens: ${tokens(pass.promptTokens)} · generated: ${tokens(pass.generatedTokens)}`,
+      ];
   return [
     `  Pass ${index + 1} (${pass.kind}) at ${new Date(pass.startedAt).toISOString()}`,
-    `    Raw fingerprint: ${pass.rawFingerprint} · ${pass.rawLength} chars`,
-    `    Raw output: ${JSON.stringify(pass.rawPreview)}`,
-    `    Parsed: ${
-      pass.parsed
-        ? `${pass.parsed.tool}(${pass.parsed.parameterKeys.join(", ") || "no arguments"})`
-        : "no tool call — prose, or JSON the parser rejected"
-    }`,
-    `    Prompt tokens: ${tokens(pass.promptTokens)} · generated: ${tokens(pass.generatedTokens)}`,
+    ...body,
+    // Read immediately before THIS pass's own generation, on the lane that was
+    // about to run it. On a fallback turn the two passes therefore name two
+    // different backends, which is the point: the session decision printed
+    // here belongs to the output printed above it.
     ...(pass.sessionScope
       ? [
           `    Session: ${pass.sessionScope.backend} · ${pass.sessionScope.rule} · ` +
@@ -211,6 +241,7 @@ export function turnTraceReportSummary(snapshot: TurnTraceSnapshot): string {
     const pass = turn.passes[turn.passes.length - 1];
     lines.push(
       `${turn.turnId}: ${turn.passes.length} pass(es)` +
+        `${turn.passes.some((p) => p.failure) ? " · an attempt failed before output" : ""}` +
         `${pass ? ` · raw ${pass.rawFingerprint}` : " · no generation"}` +
         `${pass?.sessionScope ? ` · ${pass.sessionScope.reset ? "reset" : "continued"}` : ""}` +
         ` · rendered ${turn.rendered?.kind ?? "nothing"}`,

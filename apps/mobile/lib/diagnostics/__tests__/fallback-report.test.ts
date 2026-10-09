@@ -6,11 +6,13 @@
 // collapsed section still shows a refusal.
 
 import {
+  consumedInjectionRelation,
   fallbackHeadline,
   fallbackReportBlock,
   fallbackReportSummary,
   type FallbackReportSnapshot,
 } from "../fallback-report";
+import type { ConsumedFallbackInjection } from "../../llm/fallback-failure-injection";
 import { SECTION_SUMMARY_MAX_BYTES } from "../report";
 import { utf8ByteLength } from "../clipboard-safe";
 import type { FallbackExecutionRecord } from "../../llm/fallback-attempt-log";
@@ -90,6 +92,22 @@ function record(over: Partial<FallbackExecutionRecord> = {}): FallbackExecutionR
     ...over,
   };
 }
+
+/**
+ * A consumed injection, attributed to a run BY ID.
+ *
+ * `run-1` is `record()`'s own run id, so the default is the correctly
+ * correlated case; a test that wants the mismatch passes another id, which is
+ * the device state that produced the contradictory report.
+ */
+const consumed = (
+  over: Partial<ConsumedFallbackInjection> = {},
+): ConsumedFallbackInjection => ({
+  case: "fail-before-output",
+  at: 1_700_000_000_000,
+  runId: "run-1",
+  ...over,
+});
 
 const snapshot = (over: Partial<FallbackReportSnapshot> = {}): FallbackReportSnapshot => ({
   record: record(),
@@ -179,21 +197,73 @@ it("says plainly when a failure injection is armed", () => {
 // routinely one whose arm has already been consumed. If only `injected` were
 // reported, that run would read exactly like a real backend fault.
 it("marks a run whose failure was injected, after the one-shot has disarmed", () => {
-  const consumed = snapshot({ injected: null, consumedInjection: "fail-before-output" });
-  expect(fallbackHeadline(consumed).summary).toMatch(
+  const injected = snapshot({ injected: null, consumedInjection: consumed() });
+  expect(consumedInjectionRelation(injected)).toBe("this-run");
+  expect(fallbackHeadline(injected).summary).toMatch(
     /failure was injected: fail-before-output/,
   );
-  expect(fallbackReportBlock(consumed)).toMatch(
+  expect(fallbackReportBlock(injected)).toMatch(
     /THIS RUN'S PRIMARY FAILURE WAS INJECTED: fail-before-output/,
   );
-  expect(fallbackReportBlock(consumed)).not.toMatch(/IS ARMED/);
-  expect(fallbackReportSummary(consumed)).toMatch(/failure was INJECTED/);
+  expect(fallbackReportBlock(injected)).not.toMatch(/IS ARMED/);
+  expect(fallbackReportSummary(injected)).toMatch(/failure was INJECTED/);
+});
+
+// The device contradiction this correlation exists to remove: Diagnostics said
+// both "THIS RUN'S PRIMARY FAILURE WAS INJECTED: fail-before-output" and
+// "Outcome: no fallback attempted — the primary answered / Stage reached:
+// primary-succeeded". Those cannot describe one run, and they did not: the
+// consumed record was the earlier fallback run's and the execution record was
+// a later ordinary turn's.
+it("does not claim the run on screen was injected when an EARLIER run consumed it", () => {
+  const later = snapshot({
+    record: record({ runId: "run-9", stage: "primary-succeeded" }),
+    consumedInjection: consumed({ runId: "run-1" }),
+  });
+  expect(consumedInjectionRelation(later)).toBe("earlier-run");
+
+  const headline = fallbackHeadline(later).summary;
+  expect(headline).toMatch(/no fallback attempted — the primary answered/);
+  expect(headline).toMatch(/an EARLIER run consumed an injected fail-before-output/);
+  expect(headline).not.toMatch(/ \u00b7 failure was injected/);
+
+  const block = fallbackReportBlock(later);
+  // The fact is still reported — a tester needs to know a synthetic failure
+  // happened in this process — but never as a claim about the run below.
+  expect(block).not.toMatch(/THIS RUN'S PRIMARY FAILURE WAS INJECTED/);
+  expect(block).toMatch(/AN EARLIER RUN IN THIS PROCESS CONSUMED AN INJECTED FAILURE/);
+  expect(block).toMatch(/run run-1/);
+  expect(block).toMatch(/THE RUN DESCRIBED BELOW IS NOT THAT RUN/);
+  expect(fallbackReportSummary(later)).toMatch(/An EARLIER run \(run-1\)/);
+});
+
+it("says so, rather than guessing, when the consuming run filed no id", () => {
+  const unattributed = snapshot({ consumedInjection: consumed({ runId: null }) });
+  expect(consumedInjectionRelation(unattributed)).toBe("unattributed");
+  const block = fallbackReportBlock(unattributed);
+  expect(block).not.toMatch(/THIS RUN'S PRIMARY FAILURE WAS INJECTED/);
+  expect(block).not.toMatch(/AN EARLIER RUN/);
+  expect(block).toMatch(/by a run that filed/);
+  expect(block).toMatch(/not\n *guessed at in either direction/);
+});
+
+it("treats a consumed injection with no execution record as an earlier run", () => {
+  // Nothing has been recorded, so there is no run to be "this" one. The
+  // injection still happened and is still reported.
+  const none = snapshot({ record: null, consumedInjection: consumed() });
+  expect(consumedInjectionRelation(none)).toBe("earlier-run");
+  expect(fallbackReportBlock(none)).toMatch(/AN EARLIER RUN IN THIS PROCESS/);
+});
+
+it("reports nothing about injection when nothing was consumed", () => {
+  expect(consumedInjectionRelation(snapshot())).toBe("none");
+  expect(fallbackReportBlock(snapshot())).not.toMatch(/INJECTED/);
 });
 
 it("reports both when a second case was armed after the first fired", () => {
   const both = snapshot({
     injected: "cleanup-unconfirmed",
-    consumedInjection: "fail-before-output",
+    consumedInjection: consumed(),
   });
   const headline = fallbackHeadline(both).summary;
   expect(headline).toMatch(/injection armed: cleanup-unconfirmed/);

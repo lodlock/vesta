@@ -99,6 +99,20 @@ export interface ConsumedFallbackInjection {
   case: FallbackInjectionCase;
   /** Epoch ms at which the decorator picked the case up. */
   at: number;
+  /**
+   * The executor run that consumed it, by the id that run filed under.
+   *
+   * Without it, "this run's failure was injected" was a claim about the
+   * PROCESS, printed beside a record describing whichever run finished last.
+   * After an injected fallback followed by two ordinary turns, Diagnostics said
+   * both "the primary failure was injected: fail-before-output" and "no
+   * fallback attempted — the primary answered", which cannot both describe one
+   * run. The id is what lets the report say which of the two it is looking at.
+   *
+   * Null when the decorator was applied but the run never minted an id — it
+   * cannot be guessed, and a wrong id would be worse than none.
+   */
+  runId: string | null;
 }
 
 let armed: FallbackInjection | null = null;
@@ -169,13 +183,28 @@ export function applyFailureInjection(
   // the first never reached the generate call. Recorded in the same breath, so
   // the disarm cannot lose the fact that this run was synthetic.
   armed = null;
-  consumed = { case: injected.case, at: Date.now() };
+  const record: ConsumedFallbackInjection = {
+    case: injected.case,
+    at: Date.now(),
+    runId: null,
+  };
+  consumed = record;
 
   let primaryAttempted = false;
   let cancelAfterPrimary = false;
 
   return {
     ...ports,
+    // Not decoration for its own sake: this is the ONE point at which the
+    // decorator and the run it is about share a value. The executor mints its
+    // id once, at the top of the run, before any attempt — so stamping the
+    // consumed record here ties the injection to that exact run and to no
+    // other. The id itself is the executor's; nothing here invents one.
+    newRunId: () => {
+      const id = ports.newRunId();
+      record.runId = id;
+      return id;
+    },
     generate: async (messages, options, onToken) => {
       if (primaryAttempted) return ports.generate(messages, options, onToken);
       primaryAttempted = true;

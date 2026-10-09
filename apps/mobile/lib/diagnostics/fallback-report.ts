@@ -34,6 +34,7 @@ import type { FreshCheck } from "../models/fallback-execution-contract";
 import {
   fallbackFailureInjection,
   lastConsumedFallbackInjection,
+  type ConsumedFallbackInjection,
 } from "../llm/fallback-failure-injection";
 
 /** Everything this section reads, so a test can supply it. */
@@ -50,16 +51,58 @@ export interface FallbackReportSnapshot {
    * in release builds, which is exactly where an un-marked synthetic failure
    * would be mistaken for a real backend fault — so the record outlives the
    * arm rather than vanishing with it.
+   *
+   * It carries the RUN it was consumed by, because the record above describes
+   * the LAST run and the two are regularly not the same one: an injected
+   * fallback followed by an ordinary turn left this section asserting both
+   * "this run's primary failure was injected" and "no fallback attempted — the
+   * primary answered". {@link consumedInjectionRelation} is the one place that
+   * decides which of the three things is true, and both the headline and the
+   * body ask it rather than each deciding for itself.
    */
-  consumedInjection: string | null;
+  consumedInjection: ConsumedFallbackInjection | null;
 }
 
 export function gatherFallbackReport(): FallbackReportSnapshot {
   return {
     record: lastFallbackExecution(),
     injected: fallbackFailureInjection()?.case ?? null,
-    consumedInjection: lastConsumedFallbackInjection()?.case ?? null,
+    consumedInjection: lastConsumedFallbackInjection(),
   };
+}
+
+/**
+ * Whether the injection this process consumed is the one the RECORD describes.
+ *
+ * Four answers, and the second-to-last is the whole reason this function
+ * exists:
+ *
+ *   none          nothing has been consumed in this process.
+ *   this-run      the consumed injection's run id is the record's run id. Only
+ *                 here may the report say "this run's primary failure was
+ *                 injected".
+ *   earlier-run   something was injected, and the run below is not it. The fact
+ *                 is still worth printing — a tester needs to know a synthetic
+ *                 failure happened in this process — but as a different claim.
+ *   unattributed  the injection was consumed by a run that never minted an id,
+ *                 so it cannot be matched either way. Said plainly rather than
+ *                 resolved by guessing, in both directions: claiming the run
+ *                 below is innocent would be as wrong as claiming it is guilty.
+ */
+export type ConsumedInjectionRelation =
+  | "none"
+  | "this-run"
+  | "earlier-run"
+  | "unattributed";
+
+export function consumedInjectionRelation(
+  snapshot: FallbackReportSnapshot,
+): ConsumedInjectionRelation {
+  const { record, consumedInjection } = snapshot;
+  if (!consumedInjection) return "none";
+  if (consumedInjection.runId === null) return "unattributed";
+  if (!record) return "earlier-run";
+  return consumedInjection.runId === record.runId ? "this-run" : "earlier-run";
 }
 
 /**
@@ -76,10 +119,18 @@ export function fallbackHeadline(snapshot: FallbackReportSnapshot): {
   const { record, injected, consumedInjection } = snapshot;
   // Both, when both apply: a tester who armed a second case after the first
   // fired needs to see that the run on screen was synthetic AND that the next
-  // one will be too.
-  const armed =
-    (injected ? ` · injection armed: ${injected}` : "") +
-    (consumedInjection ? ` · failure was injected: ${consumedInjection}` : "");
+  // one will be too. What the second clause may CLAIM depends on whether the
+  // consumed injection belongs to the run this headline is about.
+  const relation = consumedInjectionRelation(snapshot);
+  const consumedClause =
+    consumedInjection === null
+      ? ""
+      : relation === "this-run"
+        ? ` · failure was injected: ${consumedInjection.case}`
+        : relation === "earlier-run"
+          ? ` · an EARLIER run consumed an injected ${consumedInjection.case}`
+          : ` · an unidentified run consumed an injected ${consumedInjection.case}`;
+  const armed = (injected ? ` · injection armed: ${injected}` : "") + consumedClause;
   if (!record) {
     return {
       summary: `no generation has run through the fallback executor in this process${armed}`,
@@ -168,18 +219,35 @@ function freshLines(fresh: FallbackFreshProvenance): string[] {
 /** The section body. One block, because the whole of it is one run. */
 export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
   const { record, injected, consumedInjection } = snapshot;
+  const relation = consumedInjectionRelation(snapshot);
   const header = [
     "LAST FALLBACK EXECUTION",
     "Read-only. Process-local: session serials are meaningful only inside the",
     "process that issued them, so this is never persisted.",
     `Attempt budget in force: ${record?.attemptLimit ?? 2} (primary + one fallback).`,
-    ...(consumedInjection
-      ? [
-          `THIS RUN'S PRIMARY FAILURE WAS INJECTED: ${consumedInjection}. It was`,
-          "synthesized by the test seam on purpose; no real backend error occurred,",
-          "and every fallback rule below ran exactly as it does for a real failure.",
-        ]
-      : []),
+    ...(consumedInjection === null
+      ? []
+      : relation === "this-run"
+        ? [
+            `THIS RUN'S PRIMARY FAILURE WAS INJECTED: ${consumedInjection.case}. It was`,
+            "synthesized by the test seam on purpose; no real backend error occurred,",
+            "and every fallback rule below ran exactly as it does for a real failure.",
+          ]
+        : relation === "earlier-run"
+          ? [
+              "AN EARLIER RUN IN THIS PROCESS CONSUMED AN INJECTED FAILURE: " +
+                `${consumedInjection.case}`,
+              `(run ${consumedInjection.runId}, at ` +
+                `${new Date(consumedInjection.at).toISOString()}).`,
+              "THE RUN DESCRIBED BELOW IS NOT THAT RUN, so nothing about it was",
+              "synthetic: whatever it reports, it reports about a real generation.",
+            ]
+          : [
+              `AN INJECTED FAILURE WAS CONSUMED IN THIS PROCESS: ${consumedInjection.case}`,
+              `(at ${new Date(consumedInjection.at).toISOString()}), by a run that filed`,
+              "no id. It cannot be matched to the run below either way, and is not",
+              "guessed at in either direction.",
+            ]),
     ...(injected
       ? [
           `TEST FAILURE INJECTION IS ARMED: ${injected}. The next generation's primary`,
@@ -260,9 +328,18 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
  */
 export function fallbackReportSummary(snapshot: FallbackReportSnapshot): string {
   const { record, injected, consumedInjection } = snapshot;
+  const relation = consumedInjectionRelation(snapshot);
   const lines = ["LAST FALLBACK EXECUTION", `Outcome: ${fallbackHeadline(snapshot).summary}`];
   if (consumedInjection) {
-    lines.push(`This run's failure was INJECTED by the test seam: ${consumedInjection}.`);
+    lines.push(
+      relation === "this-run"
+        ? `This run's failure was INJECTED by the test seam: ${consumedInjection.case}.`
+        : relation === "earlier-run"
+          ? `An EARLIER run (${consumedInjection.runId}) consumed an injected ` +
+            `${consumedInjection.case}; the run below is not it.`
+          : `An injected ${consumedInjection.case} was consumed by a run that filed no ` +
+            "id; it cannot be matched to the run below.",
+    );
   }
   if (injected) lines.push(`Test failure injection armed: ${injected}.`);
   if (!record) return lines.join("\n");

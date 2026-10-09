@@ -1,0 +1,90 @@
+// The fallback-session claim: who owns the live session after a fallback took
+// it, and for exactly how long.
+//
+// The property under test is the one that makes the feature maintainable: the
+// claim is keyed by the engine's SESSION SERIAL, so nothing has to remember to
+// clear it. Any later load, reload or unload mints a different serial (or no
+// serial at all) and the claim stops applying on the next read.
+
+import {
+  activeFallbackSession,
+  fallbackSessionStillLive,
+  markFallbackSession,
+  __resetFallbackSessionForTests,
+  type FallbackSessionClaim,
+} from "../fallback-session";
+
+const claim = (over: Partial<FallbackSessionClaim> = {}): FallbackSessionClaim => ({
+  sessionSerial: 7,
+  openedAt: 1_700_000_000_000,
+  primaryModelName: "Qwen3 4B Instruct 2507 (QAIRT)",
+  primaryLane: "qairt",
+  failureClass: "generation-failed-before-output",
+  reason: "no tokens were produced",
+  fallbackModelId: "geniex-gguf",
+  fallbackModelName: "Qwen3 4B Instruct 2507 (GenieX GGUF)",
+  fallbackBackend: "geniex_llama_cpp",
+  fallbackComputeUnit: "hybrid",
+  ...over,
+});
+
+beforeEach(() => {
+  __resetFallbackSessionForTests();
+});
+
+describe("the staleness rule", () => {
+  it("applies to the session it was opened for, and to no other", () => {
+    expect(fallbackSessionStillLive(claim({ sessionSerial: 7 }), 7)).toBe(true);
+    expect(fallbackSessionStillLive(claim({ sessionSerial: 7 }), 8)).toBe(false);
+  });
+
+  it("never applies when nothing is loaded", () => {
+    // An unloaded session is not a fallback session; it is no session. Reading
+    // a claim against null must not resurrect one.
+    expect(fallbackSessionStillLive(claim(), null)).toBe(false);
+  });
+
+  it("is false with no claim at all", () => {
+    expect(fallbackSessionStillLive(null, 7)).toBe(false);
+    expect(fallbackSessionStillLive(null, null)).toBe(false);
+  });
+});
+
+describe("the slot", () => {
+  it("is empty until a fallback marks it", () => {
+    expect(activeFallbackSession(7)).toBeNull();
+  });
+
+  it("returns the claim while the session it describes is loaded", () => {
+    markFallbackSession(claim());
+    expect(activeFallbackSession(7)).toMatchObject({
+      primaryModelName: "Qwen3 4B Instruct 2507 (QAIRT)",
+      fallbackBackend: "geniex_llama_cpp",
+    });
+    // Repeated reads are stable: reading is not consuming.
+    expect(activeFallbackSession(7)).not.toBeNull();
+  });
+
+  it("DROPS the claim once another session is loaded, with no hook to call", () => {
+    markFallbackSession(claim({ sessionSerial: 7 }));
+    // The intended primary is re-activated: a new load, a new serial.
+    expect(activeFallbackSession(8)).toBeNull();
+    // And it stays dropped, so a later load that happens to reuse the serial
+    // cannot inherit an explanation it did not earn.
+    expect(activeFallbackSession(7)).toBeNull();
+  });
+
+  it("drops the claim on an unload", () => {
+    markFallbackSession(claim());
+    expect(activeFallbackSession(null)).toBeNull();
+    expect(activeFallbackSession(7)).toBeNull();
+  });
+
+  it("replaces a claim when a second fallback opens another session", () => {
+    markFallbackSession(claim({ sessionSerial: 7, primaryModelName: "first" }));
+    markFallbackSession(claim({ sessionSerial: 9, primaryModelName: "second" }));
+    expect(activeFallbackSession(7)).toBeNull();
+    markFallbackSession(claim({ sessionSerial: 9, primaryModelName: "second" }));
+    expect(activeFallbackSession(9)?.primaryModelName).toBe("second");
+  });
+});

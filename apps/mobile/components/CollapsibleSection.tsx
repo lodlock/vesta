@@ -73,10 +73,16 @@ export function CollapsibleSection({
           {showSummary && (
             <Text
               style={[styles.summary, attention && styles.summaryAttention]}
-              // Two lines, not one: a backend error is the thing worth seeing
-              // here and most of them do not fit on a phone in one. Still
-              // bounded, because the point of the header is that it is short.
-              numberOfLines={2}
+              // Bounded only while CLOSED. Closed, this line stands in for the
+              // body and the header has to stay short, so two lines — not one,
+              // because most backend errors do not fit on a phone in one.
+              //
+              // Open, it is shown only when the section is reporting a failure,
+              // and there it is the sentence naming the failure with the whole
+              // body underneath it: clipping it with an ellipsis hid the half
+              // that said what was wrong, in the one state where it matters
+              // most. An expanded section has room, so it wraps in full.
+              numberOfLines={expanded ? undefined : 2}
             >
               {summary}
             </Text>

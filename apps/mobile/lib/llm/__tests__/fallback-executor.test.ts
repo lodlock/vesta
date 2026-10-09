@@ -781,6 +781,31 @@ describe("failure injection", () => {
     // after the fact. See lib/diagnostics/fallback-report.ts.
     expect(lastConsumedFallbackInjection()?.case).toBe("fail-before-output");
   });
+
+  // Diagnostics said both "THIS RUN'S PRIMARY FAILURE WAS INJECTED" and "no
+  // fallback attempted — the primary answered" about one screen, because the
+  // consumed record was process-wide and the execution record was per run. The
+  // decorator stamps the run that minted an id, which is the run it is about.
+  it("stamps the consumed record with the run that consumed it", async () => {
+    const h = harness({ generate: [async () => completion("fallback answer")] });
+    await runGenerationWithFallback(
+      h.request,
+      applyFailureInjection(h.ports, inject("fail-before-output")),
+    );
+    expect(lastConsumedFallbackInjection()).toMatchObject({
+      case: "fail-before-output",
+      runId: "run-test",
+    });
+    expect(h.records[0].runId).toBe("run-test");
+  });
+
+  it("leaves the run id null when the decorated run never minted one", () => {
+    const h = harness();
+    // Decorated and consumed, but no run started, so there is no id to carry.
+    // Null rather than a guess: a wrong id would be worse than none.
+    applyFailureInjection(h.ports, inject("fail-before-output"));
+    expect(lastConsumedFallbackInjection()).toMatchObject({ runId: null });
+  });
 });
 
 // ── The process log slot ─────────────────────────────────────────────────

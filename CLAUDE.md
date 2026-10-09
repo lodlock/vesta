@@ -640,6 +640,20 @@ Three different questions, deliberately answered by three different modules:
   at all, which is a different fact from a turn whose answer was wrong — see `docs/BUGS.md`
   #39. Rendered as Diagnostics → *Recent turns (raw → parsed → rendered)*.
 
+A fourth question — **which model is loaded versus which one the user selected** — is
+answered by `lib/diagnostics/current-model.ts` (pure) over the engine's
+`loadedSession()` and the registry's selected row, and never by merging them. The two
+agree on nearly every turn and a one-hop fallback makes them disagree *by design*, so
+the card names both, always, and `CurrentModelRelation` says which of seven states it
+is: `selected`, `nothing-loaded`, `different-lane` (a session on a runtime the row does
+not declare — a defect), `fallback` (abnormal and EXPLAINED), `unexplained`,
+`no-selection`, `unidentified-session`. The explanation comes from
+`lib/llm/fallback-session.ts`, a process-local claim — "the live session was opened by a
+fallback, replacing this primary" — **keyed by the engine's session serial**, so any
+later load, reload or unload expires it with no hook to remember to call. The same claim
+stamps `GenerationMetadata.fallbackSession` on later turns, which is how a conversation
+still running on a fallback says so quietly instead of only on the turn that switched.
+
 Per-turn metadata records, where the runtime reports it: model id/name, backend id and label
 (`llama.cpp`, `Qualcomm GenieX / QAIRT`, `Qualcomm GenieX / llama.cpp`), compute label
 (`CPU`, `Hexagon HTP / NPU`, `Hexagon HTP + CPU (hybrid)`), artifact label, SoC, runtime

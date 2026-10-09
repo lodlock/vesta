@@ -16,6 +16,7 @@
 import {
   beginTurn,
   finishTurn,
+  FINGERPRINT_NO_OUTPUT,
   noteTurnParse,
   noteTurnPass,
   openTurnId,
@@ -231,5 +232,80 @@ describe("bounds and honesty", () => {
     copy[0].turnId = "tampered";
     expect(turnTraces()[0].passes[0].rawPreview).toBe("answer");
     expect(turnTraces()[0].turnId).not.toBe("tampered");
+  });
+});
+
+// ── A fallback turn: two generations, two lanes ───────────────────────────
+//
+// The device report this exists for: the first turn after a QAIRT → GenieX
+// fallback rendered a GenieX/HTP answer whose trace said
+// `Session: qualcomm_npu · empty · continued`. The scope had been read before
+// the executor started, on the lane that then failed, and printed above output
+// another lane had generated.
+
+describe("a fallback turn", () => {
+  const scope = (backend: string, rule: string, reset: boolean) => ({
+    backend,
+    rule,
+    reset,
+    reason: `${rule} on ${backend}.`,
+  });
+
+  it("keeps the failed primary and the answering fallback as separate passes", () => {
+    turn();
+    noteTurnPass({
+      kind: "primary",
+      raw: "",
+      failure: { class: "generation-failed-before-output", reason: "no tokens" },
+      sessionScope: scope("qualcomm_npu", "empty", false),
+    });
+    noteTurnPass({
+      kind: "fallback",
+      raw: "the fallback's answer",
+      sessionScope: scope("geniex_llama_cpp", "lane-changed", true),
+      generatedTokens: 12,
+    });
+    finishTurn({ kind: "text", content: "the fallback's answer" });
+
+    const [trace] = turnTraces();
+    expect(trace.passes.map((p) => p.kind)).toEqual(["primary", "fallback"]);
+    // Each pass's session line belongs to that pass's own output.
+    expect(trace.passes[0].sessionScope?.backend).toBe("qualcomm_npu");
+    expect(trace.passes[0].rawLength).toBe(0);
+    expect(trace.passes[0].failure).toEqual({
+      class: "generation-failed-before-output",
+      reason: "no tokens",
+    });
+    expect(trace.passes[1].sessionScope?.backend).toBe("geniex_llama_cpp");
+    expect(trace.passes[1].rawPreview).toBe("the fallback's answer");
+    expect(trace.passes[1].failure).toBeUndefined();
+  });
+
+  it("attaches the parse to the pass that produced text, not to the failed one", () => {
+    turn();
+    noteTurnPass({ kind: "primary", raw: "", failure: { class: "x", reason: "y" } });
+    noteTurnPass({ kind: "fallback", raw: '{"tool":"set_alarm"}' });
+    noteTurnParse({ tool: "set_alarm", parameters: { time: "07:00" } });
+    finishTurn({ kind: "tool", content: "ok" });
+
+    const [trace] = turnTraces();
+    expect(trace.passes[0].parsed).toBeNull();
+    expect(trace.passes[1].parsed).toEqual({ tool: "set_alarm", parameterKeys: ["time"] });
+  });
+
+  it("gives a pass that emitted nothing a sentinel, never a digest of the empty string", () => {
+    // sha256("") is a perfectly good constant, which is the problem: two
+    // attempts that each failed before emitting a byte would compare equal and
+    // be reported as one answer the backend produced twice.
+    turn();
+    noteTurnPass({ kind: "primary", raw: "", failure: { class: "a", reason: "b" } });
+    finishTurn(null);
+    turn({ userMessageId: "m2" });
+    noteTurnPass({ kind: "primary", raw: "", failure: { class: "a", reason: "b" } });
+    finishTurn(null);
+
+    const prints = turnTraces().map((t) => t.passes[0].rawFingerprint);
+    expect(prints).toEqual([FINGERPRINT_NO_OUTPUT, FINGERPRINT_NO_OUTPUT]);
+    expect(prints[0]).not.toMatch(/^[0-9a-f]{12}$/);
   });
 });

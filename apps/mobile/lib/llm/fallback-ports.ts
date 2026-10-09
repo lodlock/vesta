@@ -41,6 +41,7 @@ import {
   type FallbackGenerationResult,
 } from "./fallback-executor";
 import { applyFailureInjection } from "./fallback-failure-injection";
+import { markFallbackSession } from "./fallback-session";
 import { backendModelRef } from "./backends/registry";
 import { getFallbackProfile } from "../models/fallback-profile-settings";
 import { isNpuBuild, npuBundleInfo } from "../native/npu";
@@ -155,10 +156,45 @@ export function deviceResourceCheck(): FreshCheck {
   };
 }
 
+/**
+ * Told, immediately before each attempt's generation, that one is about to run.
+ *
+ * The one thing a caller cannot observe from outside: a turn gets ONE result
+ * back, and a fallback attempt's generation runs on a lane that was loaded
+ * during the run. The orchestrator's turn trace reads the session scope in this
+ * callback, so each pass's session decision belongs to the output that pass
+ * actually produced rather than to the lane the turn started on.
+ *
+ * Deliberately a callback and not an import: `lib/orchestrator/turn-trace` has
+ * exactly two importers and is asserted to (see its isolation test), so the
+ * instrumentation is handed down rather than reached for.
+ *
+ * It is told nothing about WHICH attempt this is, because the ports cannot
+ * honestly say: with failure injection armed, the primary attempt never reaches
+ * this port at all. The caller correlates by ORDER — the last call before the
+ * result is the generation that produced it — which is true in both cases.
+ */
+export interface FallbackGenerationObserver {
+  beforeGenerate?(): void;
+}
+
 /** The real ports. `surface` decides only whether the user may be asked. */
-export function deviceFallbackPorts(surface: FallbackSurface): FallbackExecutorPorts {
+export function deviceFallbackPorts(
+  surface: FallbackSurface,
+  observer?: FallbackGenerationObserver,
+): FallbackExecutorPorts {
   return {
-    generate: (messages, options, onToken) => generate(messages, options, onToken),
+    generate: (messages, options, onToken) => {
+      // Before the call, not after: what is interesting is the state the lane
+      // is about to act on. Wrapped, because a reporting callback must never
+      // be able to fail the generation it is reporting on.
+      try {
+        observer?.beforeGenerate?.();
+      } catch (err) {
+        console.warn("[Fallback] A generation observer threw and was ignored:", err);
+      }
+      return generate(messages, options, onToken);
+    },
     loadedSession,
     cleanup: async (required) => {
       const result = await unloadModel();
@@ -254,14 +290,45 @@ export function deviceFallbackPorts(surface: FallbackSurface): FallbackExecutorP
  * background extraction — keeps calling `generate` directly, because by then
  * output has already been emitted and the contract forbids a fallback anyway.
  */
-export function generateWithFallback(
+export async function generateWithFallback(
   request: FallbackGenerationRequest,
   surface: FallbackSurface,
+  observer?: FallbackGenerationObserver,
 ): Promise<FallbackGenerationResult> {
-  return runGenerationWithFallback(
+  const outcome = await runGenerationWithFallback(
     request,
-    // The decorator is the identity function unless a dev build has armed a
-    // case, so an ordinary build has no wrapper in the call path at all.
-    applyFailureInjection(deviceFallbackPorts(surface)),
+    // The decorator is the identity function unless a case has been armed, so
+    // an ordinary build has no wrapper in the call path at all.
+    applyFailureInjection(deviceFallbackPorts(surface, observer)),
   );
+  // A fallback answered, so the session the engine now holds is not the
+  // selected model's. Recorded HERE rather than in the executor, which holds no
+  // global state by design: this is the one place that has both the executor's
+  // summary and the engine's live session identity.
+  //
+  // Keyed by the live serial, so the claim expires the moment anything else
+  // loads — see ./fallback-session. A run that reports a fallback but whose
+  // session cannot be read records nothing: a claim with no serial could never
+  // be invalidated.
+  if (outcome.fallback) {
+    const live = loadedSession();
+    if (live) {
+      markFallbackSession({
+        sessionSerial: live.serial,
+        openedAt: Date.now(),
+        primaryModelName: outcome.fallback.primaryModelName,
+        primaryLane: outcome.fallback.primaryLane,
+        failureClass: outcome.fallback.failureClass,
+        reason: outcome.fallback.reason,
+        fallbackModelId: live.modelId,
+        // From the run record of the generation that just answered, which is
+        // the name the lane itself filed. Null rather than invented when the
+        // lane reported none.
+        fallbackModelName: outcome.result.run?.modelName || null,
+        fallbackBackend: live.backend,
+        fallbackComputeUnit: live.computeUnit,
+      });
+    }
+  }
+  return outcome;
 }

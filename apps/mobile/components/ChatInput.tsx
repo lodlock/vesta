@@ -7,6 +7,8 @@ import {
   StyleSheet,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SlashCommandPicker } from "./SlashCommandPicker";
+import { slashPickerState } from "../lib/chat/slash-commands";
 import { colors, radii, spacing } from "../lib/theme";
 
 interface Props {
@@ -42,8 +44,30 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
 
     const canSend = text.trim().length > 0 && !disabled && !isGenerating;
 
+    // Derived from the text on every render rather than held as state: the
+    // picker is a view OF the composer, and a second copy of "what is being
+    // typed" is a second thing that can disagree with the first. Tapping a row
+    // only rewrites `text`, so the next state falls out of the same rule — and
+    // nothing is sent, which is what keeps `submitUserInput` the single entry
+    // point for a typed command. `__DEV__` decides only whether the two
+    // dev-only commands are offered; they do nothing in a release bundle.
+    const picker = slashPickerState(text, __DEV__);
+
     return (
       <View style={[styles.container, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+        {/* Above the composer, so it does not cover the line being composed.
+            Hidden for everything that is not a command, which is almost all
+            input. */}
+        <SlashCommandPicker
+          state={picker}
+          onPick={(next) => {
+            setText(next);
+            // Kept focused: the next thing a person does is either tap an
+            // argument row or press Send, and losing the keyboard between the
+            // two makes the picker feel like it submitted something.
+            inputRef.current?.focus();
+          }}
+        />
         <View style={styles.inputRow}>
           <TextInput
             ref={inputRef}

@@ -15,7 +15,11 @@ import {
 } from "../turn-trace-report";
 import { SECTION_SUMMARY_MAX_BYTES } from "../report";
 import { utf8ByteLength } from "../clipboard-safe";
-import { FINGERPRINT_UNAVAILABLE, type TurnTrace } from "../../orchestrator/turn-trace";
+import {
+  FINGERPRINT_NO_OUTPUT,
+  FINGERPRINT_UNAVAILABLE,
+  type TurnTrace,
+} from "../../orchestrator/turn-trace";
 
 const EXTRACTION_JSON =
   '[{"turn": 2, "category": "routine", "content": "Fallback failure injection is now disarmed."}]';
@@ -286,5 +290,89 @@ describe("the compact form", () => {
       snapshot({ turns: [turnTrace({ passes: [] })] }),
     );
     expect(compact).toMatch(/0 pass\(es\) · no generation/);
+  });
+});
+
+// ── A fallback turn, rendered ─────────────────────────────────────────────
+
+describe("a turn whose primary failed and whose fallback answered", () => {
+  const fallbackTurn = turnTrace({
+    passes: [
+      pass({
+        kind: "primary",
+        rawPreview: "",
+        rawLength: 0,
+        rawFingerprint: FINGERPRINT_NO_OUTPUT,
+        failure: { class: "generation-failed-before-output", reason: "no tokens" },
+        sessionScope: {
+          backend: "qualcomm_npu",
+          rule: "empty",
+          reset: false,
+          reason: "First generation on qualcomm_npu. Session holds: nothing.",
+        },
+        promptTokens: undefined,
+        generatedTokens: undefined,
+      }),
+      pass({
+        kind: "fallback",
+        rawPreview: "the fallback's answer",
+        rawLength: 21,
+        rawFingerprint: "bbbbbbbbbbbb",
+        sessionScope: {
+          backend: "geniex_llama_cpp",
+          rule: "lane-changed",
+          reset: true,
+          reason: "The other GenieX lane last drove this wrapper.",
+        },
+      }),
+    ],
+    rendered: { kind: "text", contentPreview: "the fallback's answer", contentLength: 21 },
+  });
+
+  it("prints each pass's session beside that pass's own output", () => {
+    const block = turnTraceReportBlock(snapshot({ turns: [fallbackTurn] }));
+    const lines = block.split("\n");
+    const primaryAt = lines.findIndex((l) => l.includes("Pass 1 (primary)"));
+    const fallbackAt = lines.findIndex((l) => l.includes("Pass 2 (fallback)"));
+    expect(primaryAt).toBeGreaterThan(-1);
+    expect(fallbackAt).toBeGreaterThan(primaryAt);
+    // The primary's session line falls between the two pass headers; the
+    // fallback's falls after the second. That ordering is the whole fix.
+    const primaryBlock = lines.slice(primaryAt, fallbackAt).join("\n");
+    const fallbackBlock = lines.slice(fallbackAt).join("\n");
+    expect(primaryBlock).toMatch(/Session: qualcomm_npu/);
+    expect(primaryBlock).not.toMatch(/geniex_llama_cpp/);
+    expect(fallbackBlock).toMatch(/Session: geniex_llama_cpp · lane-changed · RESET/);
+    expect(fallbackBlock).not.toMatch(/qualcomm_npu/);
+  });
+
+  it("prints a failed attempt as a failure, not as an empty answer", () => {
+    const block = turnTraceReportBlock(snapshot({ turns: [fallbackTurn] }));
+    expect(block).toMatch(
+      /Produced NO OUTPUT — this attempt failed: generation-failed-before-output/,
+    );
+    // The "Parsed:" fallback wording would be a claim about text that never
+    // existed, and a raw preview of "" reads as an empty answer.
+    expect(block).not.toMatch(/Raw output: ""/);
+    expect(block).not.toMatch(/Prompt tokens: not reported · generated: not reported/);
+  });
+
+  it("counts the failed attempt in the headline without calling it a repeat", () => {
+    const headline = turnTraceHeadline(snapshot({ turns: [fallbackTurn] }));
+    expect(headline.attention).toBe(false);
+    expect(headline.summary).toMatch(/1 had an attempt fail before output/);
+  });
+
+  it("never reports two no-output attempts on different turns as a repeat", () => {
+    const first = turnTrace({ turnId: "turn-1", passes: [fallbackTurn.passes[0]] });
+    const second = turnTrace({ turnId: "turn-2", passes: [fallbackTurn.passes[0]] });
+    expect(repeatedRawTurns([first, second])).toEqual([]);
+    expect(turnTraceHeadline(snapshot({ turns: [first, second] })).attention).toBe(false);
+  });
+
+  it("says in the compact form that an attempt failed", () => {
+    expect(turnTraceReportSummary(snapshot({ turns: [fallbackTurn] }))).toMatch(
+      /an attempt failed before output/,
+    );
   });
 });

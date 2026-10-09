@@ -18,12 +18,10 @@ import type { StartupTrace } from "../dev/startup-trace";
 import type { AssistTurnTrace } from "../assist/assist-trace";
 import type { SessionCacheInfo } from "../llm/session-cache";
 import type { BuildProvenance } from "../build/provenance";
-import type { ModelBackendId } from "../models/types";
 import type { HubIdentityProbe } from "../models/npu-hub-probe";
 import { formatBytes } from "../models/format";
 import {
   describeHubCheck,
-  describeLoadedRuntime,
   describeNpuCapability,
   npuCapabilityState,
   type HubDiag,
@@ -162,19 +160,12 @@ export function startupHeadline(startup: StartupTrace): SectionHeadline {
   };
 }
 
-export function currentModelHeadline(
-  loaded: { runtimeOwner: ModelBackendId | null; declaredBackend: ModelBackendId | null } | null,
-  modelName: string | null,
-): SectionHeadline {
-  if (!loaded) return { summary: "state not gathered", attention: false };
-  const status = describeLoadedRuntime(loaded.runtimeOwner, loaded.declaredBackend);
-  return {
-    summary: `${modelName ?? "no active model"} — loaded: ${status}`,
-    // A session running on a runtime the row is not registered for is the one
-    // thing in this card that is a defect rather than a state.
-    attention: status.includes("BACKEND MISMATCH"),
-  };
-}
+// `currentModelHeadline` used to live here. It now lives in
+// ./current-model.ts, with the rows and the explanatory note, because the
+// headline cannot be written correctly in isolation: it has to name the
+// SELECTED model and the LOADED session separately, and this module had only
+// the selection's name plus two backend ids. See that module's header for the
+// fallback card it produced.
 
 export function assistHeadline(
   assist: AssistTurnTrace | null,

@@ -17,6 +17,7 @@ import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
 import {
   compactMetadataSegments,
   fallbackNotice,
+  fallbackSessionNotice,
   generationMetadataRows,
   type GenerationMetadata,
   type MetadataVisibility,
@@ -71,6 +72,11 @@ export function GenerationMetadataLine({ metadata, visibility }: Props) {
   // selected and nothing else on a collapsed line would say so. Null on every
   // ordinary turn, which is almost all of them.
   const fallback = fallbackNotice(metadata);
+  // The quieter sibling: this turn did not switch models, it ran on a session
+  // an earlier turn's fallback opened and nothing has reloaded since. At most
+  // one of the two is ever non-null (`fallbackSessionNotice` returns null when
+  // `fallback` is set), so a message never carries both.
+  const fallbackSession = fallbackSessionNotice(metadata);
 
   return (
     <View style={styles.wrap}>
@@ -118,6 +124,15 @@ export function GenerationMetadataLine({ metadata, visibility }: Props) {
                 testID="metadata-fallback-notice"
               >
                 {fallback}
+              </Text>
+            )}
+            {fallbackSession && (
+              <Text
+                style={styles.fallbackSession}
+                numberOfLines={2}
+                testID="metadata-fallback-session-notice"
+              >
+                {fallbackSession}
               </Text>
             )}
           </View>
@@ -180,6 +195,14 @@ const styles = StyleSheet.create({
   fallback: {
     ...typography.caption,
     color: colors.warning,
+  },
+  // Muted, not amber. The switch itself was the warning; this is a standing
+  // statement of fact on every later turn, and a line that shouts on every
+  // message of a long conversation is a line that stops being read.
+  fallbackSession: {
+    ...typography.caption,
+    color: colors.textMuted,
+    fontStyle: "italic",
   },
   details: {
     marginTop: 6,

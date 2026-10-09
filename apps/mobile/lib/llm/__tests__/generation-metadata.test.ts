@@ -17,6 +17,7 @@ import {
   DEFAULT_METADATA_VISIBILITY,
   compactMetadataSegments,
   fallbackNotice,
+  fallbackSessionNotice,
   formatCompactMetadata,
   shortComputeLabel,
   MAX_SHORT_COMPUTE_CHARS,
@@ -491,5 +492,72 @@ describe("the fallback summary a turn carries when a fallback answered it", () =
     const meta = generationMetadataFromRun(cpuRun(), { fallback: summary });
     const plain = generationMetadataFromRun(cpuRun());
     expect(compactMetadataSegments(meta)).toEqual(compactMetadataSegments(plain));
+  });
+});
+
+// ── Every turn AFTER the switch, while the fallback's session is still live ──
+//
+// The gap: the turn that caused a fallback said so, and the next three turns in
+// the same conversation said nothing — they named the fallback model and its
+// lane as if that were the model the user had selected. The selection is
+// deliberately untouched by a fallback, so nothing on the screen disagreed with
+// anything, and nothing said why the named model was not the chosen one.
+
+describe("the quieter notice a turn carries when it RAN ON a fallback session", () => {
+  const session = {
+    primaryModelName: "Qwen3 4B (NPU)",
+    primaryLane: "qairt" as const,
+  };
+  const summary = {
+    primaryModelName: "Qwen3 4B (NPU)",
+    primaryLane: "qairt" as const,
+    failureClass: "generation-failed-before-output" as const,
+    reason: "the runtime produced no tokens",
+  };
+
+  it("is absent on an ordinary turn", () => {
+    const meta = generationMetadataFromRun(cpuRun());
+    expect("fallbackSession" in meta).toBe(false);
+    expect(fallbackSessionNotice(meta)).toBeNull();
+  });
+
+  it("names the primary, and does not repeat the switch's warning wording", () => {
+    const meta = generationMetadataFromRun(cpuRun(), { fallbackSession: session });
+    expect(fallbackSessionNotice(meta)).toBe(
+      "Fallback session active · primary Qwen3 4B (NPU) (QAIRT / NPU)",
+    );
+    // The loud line belongs to the turn where the switch happened.
+    expect(fallbackNotice(meta)).toBeNull();
+    const rows = Object.fromEntries(generationMetadataRows(meta).map((r) => [r.label, r.value]));
+    expect(rows["Fallback session"]).toMatch(/^yes/);
+    expect(rows["Primary model"]).toBe("Qwen3 4B (NPU)");
+    expect(rows["Primary lane"]).toBe("QAIRT / NPU");
+    expect(rows["Fallback"]).toBeUndefined();
+  });
+
+  it("never appears beside the switch's own notice on one message", () => {
+    // The turn that opened the fallback gets the full statement and nothing
+    // else: two lines about one event read as two events.
+    const meta = generationMetadataFromRun(cpuRun(), {
+      fallback: summary,
+      fallbackSession: session,
+    });
+    expect("fallbackSession" in meta).toBe(false);
+    expect(fallbackNotice(meta)).not.toBeNull();
+    expect(fallbackSessionNotice(meta)).toBeNull();
+  });
+
+  it("survives the round-trip and carries no serial", () => {
+    const meta = generationMetadataFromRun(cpuRun(), { fallbackSession: session });
+    const read = parseGenerationMetadata(serializeGenerationMetadata(meta));
+    expect(read).toEqual(meta);
+    expect(read!.fallbackSession).toEqual(session);
+    expect(JSON.stringify(read)).not.toMatch(/serial/i);
+  });
+
+  it("leaves the compact metrics line alone", () => {
+    expect(
+      compactMetadataSegments(generationMetadataFromRun(cpuRun(), { fallbackSession: session })),
+    ).toEqual(compactMetadataSegments(generationMetadataFromRun(cpuRun())));
   });
 });

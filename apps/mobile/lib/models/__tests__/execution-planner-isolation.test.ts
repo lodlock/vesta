@@ -50,9 +50,11 @@ describe("planner stays advisory", () => {
     // through the settings module. Everything else on this list names the lane
     // vocabulary (`FALLBACK_LANE_LABELS`) to render it.
     expect(callers.map((file) => path.relative(root, file).replace(/\\/g, "/")).sort()).toEqual([
-      "app/fallback-profile.tsx", "lib/diagnostics/fallback-report.ts",
+      "app/fallback-profile.tsx", "lib/diagnostics/current-model.ts",
+      "lib/diagnostics/fallback-report.ts",
       "lib/llm/fallback-attempt-log.ts", "lib/llm/fallback-executor.ts",
-      "lib/llm/fallback-ports.ts", "lib/llm/generation-metadata.ts",
+      "lib/llm/fallback-ports.ts", "lib/llm/fallback-session.ts",
+      "lib/llm/generation-metadata.ts",
       "lib/models/fallback-execution-contract.ts", "lib/models/fallback-profile-settings.ts",
     ]);
     // The profile is still only WRITTEN from the settings module, and the

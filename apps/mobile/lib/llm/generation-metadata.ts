@@ -22,6 +22,7 @@
 
 import type { RunBackendId, RunRecord } from "./run-record";
 import type { FallbackTurnSummary } from "./fallback-attempt-log";
+import type { FallbackSessionSummary } from "./fallback-session";
 import { FALLBACK_LANE_LABELS } from "../models/fallback-profile";
 
 /**
@@ -119,6 +120,23 @@ export interface GenerationMetadata {
    * `lib/llm/fallback-attempt-log.ts` and in Diagnostics, not here.
    */
   fallback?: FallbackTurnSummary;
+
+  /**
+   * Set when this turn ran ON a fallback session it did not itself open.
+   *
+   * Mutually exclusive with `fallback` above, and the distinction is the point.
+   * `fallback` is the turn where the switch HAPPENED — it is news, and it is
+   * announced. This is every turn after it, while the fallback's session is
+   * still the loaded one: not news, but not nothing either, because the model
+   * named beside it is still not the model the user selected and the registry's
+   * selection is deliberately left untouched by a fallback.
+   *
+   * Without it, the second turn of a fallback conversation was
+   * indistinguishable from an ordinary turn on a deliberately chosen model.
+   * With it, the line stays quiet and factual rather than repeating the warning
+   * — see {@link fallbackSessionNotice}.
+   */
+  fallbackSession?: FallbackSessionSummary;
 }
 
 /**
@@ -131,7 +149,11 @@ export interface GenerationMetadata {
  */
 export function generationMetadataFromRun(
   run: RunRecord,
-  extra: { generations?: number; fallback?: FallbackTurnSummary } = {},
+  extra: {
+    generations?: number;
+    fallback?: FallbackTurnSummary;
+    fallbackSession?: FallbackSessionSummary;
+  } = {},
 ): GenerationMetadata {
   const meta: GenerationMetadata = {
     v: GENERATION_METADATA_VERSION,
@@ -173,6 +195,13 @@ export function generationMetadataFromRun(
   // Only when a fallback actually produced this answer. The caller passes
   // nothing on an ordinary turn, so the key is absent rather than falsy.
   if (extra.fallback !== undefined) meta.fallback = extra.fallback;
+  // One or the other, never both: a turn that OPENED the fallback already says
+  // so in full, and a second, quieter line about the same fact on the same
+  // message would read as two different events. `fallback` wins because it is
+  // the stronger statement — it names the failure as well as the primary.
+  if (extra.fallback === undefined && extra.fallbackSession !== undefined) {
+    meta.fallbackSession = extra.fallbackSession;
+  }
   return meta;
 }
 
@@ -383,6 +412,27 @@ export function fallbackNotice(meta: GenerationMetadata): string | null {
   );
 }
 
+/**
+ * "Fallback session active · primary Qwen3 4B (QAIRT / NPU)", or null.
+ *
+ * The subtle half of the pair. {@link fallbackNotice} announces the switch on
+ * the turn it happened; this one keeps the fact visible on the turns after it
+ * WITHOUT repeating a warning on every message — a banner that fires on every
+ * turn of a long conversation stops being read, and the thing worth reading is
+ * that the session is still not the selected model's.
+ *
+ * Null when this turn opened the fallback itself (that is `fallbackNotice`'s
+ * line) and on every ordinary turn.
+ */
+export function fallbackSessionNotice(meta: GenerationMetadata): string | null {
+  const fb = meta.fallbackSession;
+  if (!fb || meta.fallback) return null;
+  return (
+    `Fallback session active · primary ${fb.primaryModelName} ` +
+    `(${FALLBACK_LANE_LABELS[fb.primaryLane]})`
+  );
+}
+
 export interface MetadataRow {
   label: string;
   value: string;
@@ -454,6 +504,17 @@ export function generationMetadataRows(meta: GenerationMetadata): MetadataRow[] 
     rows.push({ label: "Primary lane", value: FALLBACK_LANE_LABELS[meta.fallback.primaryLane] });
     rows.push({ label: "Primary failure", value: meta.fallback.failureClass });
     rows.push({ label: "Fallback reason", value: meta.fallback.reason });
+  }
+  if (meta.fallbackSession && !meta.fallback) {
+    rows.push({
+      label: "Fallback session",
+      value: "yes — this turn ran on a session a fallback opened earlier",
+    });
+    rows.push({ label: "Primary model", value: meta.fallbackSession.primaryModelName });
+    rows.push({
+      label: "Primary lane",
+      value: FALLBACK_LANE_LABELS[meta.fallbackSession.primaryLane],
+    });
   }
   if (measured(meta.generations) && meta.generations! > 1) {
     rows.push({

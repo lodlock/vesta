@@ -12,7 +12,6 @@ import {
   assistHeadline,
   backendsHeadline,
   buildHeadline,
-  currentModelHeadline,
   describeAgo,
   extractionHeadline,
   hubHeadline,
@@ -128,17 +127,6 @@ describe("headlines keep the verdict and lose only the detail", () => {
     // A third answer, never a quiet "clean".
     expect(buildHeadline({ ...build, dirty: null }).summary).toContain("tree state not recorded");
     expect(buildHeadline({ ...build, stamped: false }).attention).toBe(true);
-  });
-
-  it("flags a session running on a runtime its row is not registered for", () => {
-    expect(currentModelHeadline({ runtimeOwner: null, declaredBackend: null }, null))
-      .toEqual({ summary: "no active model — loaded: no", attention: false });
-    expect(currentModelHeadline({ runtimeOwner: "llama_cpp", declaredBackend: "llama_cpp" }, "Qwen3-4B").attention)
-      .toBe(false);
-    const mismatch = currentModelHeadline(
-      { runtimeOwner: "llama_cpp", declaredBackend: "qualcomm_npu" }, "Qwen3-4B");
-    expect(mismatch.attention).toBe(true);
-    expect(mismatch.summary).toContain("BACKEND MISMATCH");
   });
 
   it("summarizes the remaining detail sections without inventing a measurement", () => {

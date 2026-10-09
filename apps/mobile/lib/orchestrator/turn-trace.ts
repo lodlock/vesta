@@ -51,6 +51,16 @@ export const TRACE_TEXT_LIMIT = 600;
 export type TurnPassKind =
   /** The first-pass answer — the only one a fallback may replace. */
   | "primary"
+  /**
+   * The one fallback attempt, which generated after the primary failed.
+   *
+   * A separate kind rather than a flag on `primary`, because the two ran on
+   * DIFFERENT lanes against different session state: a fallback is the only
+   * thing in a turn that moves the live session from one backend to another,
+   * and recording both under one kind is what let the primary's session
+   * decision be printed above the fallback's output.
+   */
+  | "fallback"
   /** The second pass that answers from a read/query tool's data. */
   | "query-followup"
   /** The retry after unparseable tool-call JSON. */
@@ -87,6 +97,15 @@ export interface TurnPassTrace {
   rawFingerprint: string;
   /** What the structured parser made of it, or null for prose. */
   parsed: { tool: string; parameterKeys: string[] } | null;
+  /**
+   * Set when this pass produced NO text because the attempt FAILED.
+   *
+   * A failed attempt is still a generation that ran, and it is the half of a
+   * fallback turn that explains the other half — so it is a pass of its own
+   * rather than a note on the pass that succeeded. Its `rawFingerprint` is
+   * {@link FINGERPRINT_NO_OUTPUT}, because there are no bytes to hash.
+   */
+  failure?: { class: string; reason: string };
   /** The lane and session scope this pass ran against, when reported. */
   sessionScope?: TurnPassSessionScope;
   promptTokens?: number;
@@ -128,7 +147,21 @@ function truncate(text: string): string {
  */
 export const FINGERPRINT_UNAVAILABLE = "unavailable";
 
+/**
+ * The value a pass that emitted NOTHING carries instead of a digest.
+ *
+ * `sha256("")` is a perfectly good constant, and that is exactly the problem:
+ * two passes that each produced no text would compare equal and be reported as
+ * the backend re-generating one turn's answer on another. A failed attempt
+ * emits no bytes, so it gets a sentinel every consumer excludes from equality
+ * for the same reason as {@link FINGERPRINT_UNAVAILABLE} — and the two are kept
+ * apart, because "there was nothing to hash" and "there were bytes and hashing
+ * failed" are different facts.
+ */
+export const FINGERPRINT_NO_OUTPUT = "no-output";
+
 function fingerprint(text: string): string {
+  if (text.length === 0) return FINGERPRINT_NO_OUTPUT;
   // The only call in this module that runs anything but object construction,
   // so it is the only one that could throw — and a trace must never be able to
   // fail the turn it is describing.
@@ -185,6 +218,8 @@ export function beginTurn(entry: {
 export function noteTurnPass(pass: {
   kind: TurnPassKind;
   raw: string;
+  /** Present when the attempt failed instead of answering. `raw` is then "". */
+  failure?: { class: string; reason: string };
   sessionScope?: TurnPassSessionScope;
   promptTokens?: number;
   generatedTokens?: number;
@@ -198,6 +233,7 @@ export function noteTurnPass(pass: {
     rawLength: pass.raw.length,
     rawFingerprint: fingerprint(pass.raw),
     parsed: null,
+    ...(pass.failure ? { failure: pass.failure } : {}),
     ...(pass.sessionScope ? { sessionScope: pass.sessionScope } : {}),
     ...(pass.promptTokens === undefined ? {} : { promptTokens: pass.promptTokens }),
     ...(pass.generatedTokens === undefined

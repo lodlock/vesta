@@ -72,7 +72,6 @@ import {
   assistHeadline,
   backendsHeadline,
   buildHeadline,
-  currentModelHeadline,
   describeAgo,
   extractionHeadline,
   hubHeadline,
@@ -83,6 +82,14 @@ import {
   startupHeadline,
   storageHeadline,
 } from "../lib/diagnostics/section-summaries";
+import {
+  currentModelHeadline,
+  currentModelNote,
+  currentModelReportLines,
+  currentModelRows,
+  type CurrentModelState,
+} from "../lib/diagnostics/current-model";
+import { currentFallbackSession } from "../lib/llm/fallback-session";
 import type { InstalledModel, ModelBackendId } from "../lib/models/types";
 import { useModelStore } from "../lib/store/model-store";
 import { breakDownHubModels, isVisionType } from "../lib/models/npu-hub";
@@ -149,6 +156,14 @@ interface Diag {
   runtimeOwner: ModelBackendId | null;
   /** Which runtime the active row is registered for. */
   declaredBackend: ModelBackendId | null;
+  /**
+   * The SELECTED row and the LOADED session, as two separate facts.
+   *
+   * Not derivable from the four fields above, which is why it exists: those
+   * mix a registry name with an engine file path, and a fallback makes the two
+   * describe different models. See lib/diagnostics/current-model.
+   */
+  currentModel: CurrentModelState;
   contextSize: number;
   kvType: string;
   dbBytes: number;
@@ -229,6 +244,17 @@ async function gather(): Promise<Diag> {
   ]);
   const active = executionPlan.input?.installed.find((m) => m.isActive && m.state === "ready") ?? null;
   const info = getModelInfo();
+  // The ENGINE's live session, already read by the execution-plan snapshot, so
+  // this screen does not ask the engine the same question twice and cannot get
+  // two answers from one render.
+  const live = executionPlan.runtime.cleanup?.live ?? null;
+  // Resolved from the registry BY ID. Never filled in from the selected row:
+  // a session whose id matches no installed row is a fact worth seeing, and
+  // borrowing the selection's name is exactly how the card came to present two
+  // models as one.
+  const liveRow = live?.modelId
+    ? (executionPlan.input?.installed.find((m) => m.id === live.modelId) ?? null)
+    : null;
   return {
     executionPlan,
     modelLoaded: info.loaded,
@@ -236,6 +262,22 @@ async function gather(): Promise<Diag> {
     modelPath: info.path ?? null,
     runtimeOwner: loadedBackendId(),
     declaredBackend: active?.backend ?? null,
+    currentModel: {
+      selected: active
+        ? {
+            modelId: active.id,
+            displayName: active.displayName,
+            backend: active.backend,
+          }
+        : null,
+      live,
+      liveModelName: liveRow?.displayName ?? null,
+      // Serial-checked inside: a claim that no longer describes the loaded
+      // session is dropped rather than shown.
+      fallback: currentFallbackSession(),
+      contextSize: getContextSize(),
+      kvType: getKvCacheType(),
+    },
     contextSize: getContextSize(),
     kvType: getKvCacheType(),
     dbBytes,
@@ -304,11 +346,27 @@ function gatherHub(active: InstalledModel | null): HubDiag {
   };
 }
 
+/**
+ * One label/value row in an expanded section.
+ *
+ * It no longer takes `numberOfLines`, in either layout. Every Row on this
+ * screen lives inside an EXPANDED section, and an expanded diagnostic value
+ * that ends in an ellipsis is the one thing this screen must never do — the
+ * truncated half is regularly the half that identifies what is wrong (a model
+ * name, a file, a status sentence). A collapsed section's one-line summary is
+ * still allowed to ellipsize; see CollapsibleSection.
+ *
+ * `wrap` now chooses the LAYOUT and nothing else: stacked label-above-value at
+ * full width for long values, or the two-column grid for short ones, where a
+ * long value wraps inside its column instead of being cut. Everything is
+ * selectable, because a value worth reading on this screen is usually one
+ * worth pasting into a report.
+ */
 function Row({ label, value, wrap = false }: { label: string; value: string; wrap?: boolean }) {
   return (
     <View style={[styles.row, wrap && styles.wrappedRow]}>
       <Text style={styles.label}>{label}</Text>
-      <Text style={[styles.value, wrap && styles.wrappedValue]} numberOfLines={wrap ? undefined : 1} selectable={wrap}>
+      <Text style={[styles.value, wrap && styles.wrappedValue]} selectable>
         {value}
       </Text>
     </View>
@@ -363,6 +421,10 @@ function formatDeviceState(
   lines.push(
     `loaded: ${describeLoadedRuntime(diag.runtimeOwner, diag.declaredBackend)}`,
   );
+  // The selected row and the live session, side by side, in both reports. The
+  // single "loaded:" line above cannot say which model is resident when a
+  // fallback has moved the session off the selected one.
+  lines.push(...currentModelReportLines(diag.currentModel));
   lines.push(`context: ${diag.contextSize} tokens, KV ${diag.kvType}`);
 
   // The GLOBAL newest foreground turn, whichever lane produced it — named as
@@ -830,8 +892,6 @@ export default function DiagnosticsScreen() {
       setTimeout(() => setSharedNote(null), 6000);
     }
   }, [reports]);
-
-  const fileName = diag?.modelPath?.split("/").pop() ?? "—";
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -1575,24 +1635,28 @@ export default function DiagnosticsScreen() {
       <CollapsibleSection
         id="current-model"
         title={diagnosticsSection("current-model").title}
-        summary={currentModelHeadline(diag, diag?.modelName ?? null).summary}
-        attention={currentModelHeadline(diag, diag?.modelName ?? null).attention}
+        summary={currentModelHeadline(diag?.currentModel ?? null).summary}
+        attention={currentModelHeadline(diag?.currentModel ?? null).attention}
         expanded={screenExpanded("current-model")}
         onToggle={toggleScreen}
       >
       <View style={styles.card}>
-        <Row
-          label="Status"
-          value={
-            diag
-              ? describeLoadedRuntime(diag.runtimeOwner, diag.declaredBackend)
-              : "no"
-          }
-        />
-        <Row label="Name" value={diag?.modelName ?? "—"} wrap />
-        <Row label="File" value={fileName} />
-        <Row label="Context" value={diag ? `${diag.contextSize} tokens` : "—"} />
-        <Row label="KV cache" value={diag?.kvType ?? "—"} />
+        {/* Two models, named separately, always. The card used to merge the
+            selected row's NAME with the live session's FILE and runtime into
+            one "current model"; a fallback makes those describe different
+            models, and the result was a QAIRT model name over a GenieX GGUF
+            with an unexplained warning badge. Nothing here is merged, and
+            `Reason` says what the relationship is. */}
+        {diag
+          ? currentModelRows(diag.currentModel).map((row) => (
+              <Row key={row.label} label={row.label} value={row.value} wrap />
+            ))
+          : <Row label="Status" value="state not gathered" wrap />}
+        {/* The sentence the warning badge used to lack. Present for every
+            relation except the two that need no explaining. */}
+        {diag && currentModelNote(diag.currentModel) && (
+          <Text style={styles.hint}>{currentModelNote(diag.currentModel)}</Text>
+        )}
       </View>
       </CollapsibleSection>
 
