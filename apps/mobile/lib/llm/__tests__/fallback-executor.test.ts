@@ -30,6 +30,7 @@ import {
   lastFallbackExecution,
   type FallbackExecutionRecord,
 } from "../fallback-attempt-log";
+import { describeTurnFailure, turnFailureFromExecution } from "../turn-failure";
 import { cleanupReceipt, type BackendCleanupReceipt, type LoadedSessionIdentity } from "../cleanup-receipt";
 import { buildFallbackChoices, defaultFallbackProfile, type FallbackProfile } from "../../models/fallback-profile";
 import { installationIdentity } from "../../models/installation-identity";
@@ -756,6 +757,72 @@ describe("failure injection", () => {
     expect(h.calls.cleanup).toBe(0);
     expect(h.ports.loadedSession()).not.toBeNull();
     expect(h.calls.load).toEqual([]);
+  });
+
+  // The device-side companion to the failure bubble this record now feeds: the
+  // bubble says "nothing was generated, no fallback was loaded, cleanup was not
+  // confirmed", and these are the assertions that make each clause true rather
+  // than reassuring. Stated as call counts on purpose — a port that is never
+  // reached is the strongest form of "it did not happen".
+  it("cleanup-unconfirmed stops dead: no second generation, no consent, no fresh checks, no receipt", async () => {
+    const streamed: string[] = [];
+    const h = harness({ onToken: (t) => streamed.push(t) });
+    await expect(
+      runGenerationWithFallback(h.request, applyFailureInjection(h.ports, inject("cleanup-unconfirmed"))),
+    ).rejects.toThrow();
+
+    // Zero model output. Not one token reached the observer, and the real
+    // generate port was never reached at all: the decorator stood in for the
+    // primary, and no second attempt followed it.
+    expect(streamed).toEqual([]);
+    expect(h.calls.generate).toHaveLength(0);
+    expect(h.calls.order).toEqual([]);
+    // No fallback, no consent dialog, no fresh planner evidence acquired.
+    expect(h.calls.load).toEqual([]);
+    expect(h.calls.consent).toBe(0);
+    expect(h.records[0].fresh).toEqual([]);
+    expect(h.records[0].consent).toBeNull();
+    expect(h.records[0].proposed).toBeNull();
+    expect(h.records[0].fallback).toBeNull();
+    expect(h.records[0].finalModel).toBeNull();
+    // And no cleanup receipt was invented for a teardown that never ran.
+    expect(h.records[0].cleanup).toMatchObject({
+      status: "unknown",
+      receiptSessionSerial: null,
+      receiptOutcome: null,
+      authorized: false,
+    });
+    expect(h.records[0].stage).toBe("cleanup");
+    expect(h.records[0].terminal).toMatchObject({ reason: "cleanup-unconfirmed" });
+    // The record is bound to the ONE user turn, which is what lets the chat
+    // attribute the bubble to that message and refuse to attribute it to any
+    // other. See lib/llm/turn-failure.ts.
+    expect(h.records[0].userMessageId).toBe(h.request.userMessageId);
+  });
+
+  it("builds the chat's failure record from exactly that run, marked as injected", async () => {
+    const h = harness();
+    await expect(
+      runGenerationWithFallback(h.request, applyFailureInjection(h.ports, inject("cleanup-unconfirmed"))),
+    ).rejects.toThrow();
+
+    const failure = turnFailureFromExecution({
+      reason: "Injected cleanup-unconfirmed (test failure injection).",
+      userMessageId: h.request.userMessageId,
+      record: h.records[0],
+      consumedInjection: lastConsumedFallbackInjection(),
+    });
+    expect(failure).toMatchObject({
+      stage: "cleanup",
+      terminal: "cleanup-unconfirmed",
+      fallbackAttempted: false,
+      cleanupConfirmed: false,
+      injectedCase: "cleanup-unconfirmed",
+    });
+    const copy = describeTurnFailure(failure, "en");
+    expect(copy.body).toMatch(/refused to continue/i);
+    expect(copy.details).toContain("Fallback model: not loaded");
+    expect(copy.testInjection).toMatch(/TEST INJECTION/);
   });
 
   it("latches cancellation for the cancel-before-fallback case", async () => {

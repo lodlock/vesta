@@ -36,6 +36,10 @@ import {
   lastConsumedFallbackInjection,
   type ConsumedFallbackInjection,
 } from "../llm/fallback-failure-injection";
+import {
+  consumedInjectionRelation,
+  type ConsumedInjectionRelation,
+} from "../llm/turn-failure";
 
 /** Everything this section reads, so a test can supply it. */
 export interface FallbackReportSnapshot {
@@ -74,36 +78,14 @@ export function gatherFallbackReport(): FallbackReportSnapshot {
 /**
  * Whether the injection this process consumed is the one the RECORD describes.
  *
- * Four answers, and the second-to-last is the whole reason this function
- * exists:
- *
- *   none          nothing has been consumed in this process.
- *   this-run      the consumed injection's run id is the record's run id. Only
- *                 here may the report say "this run's primary failure was
- *                 injected".
- *   earlier-run   something was injected, and the run below is not it. The fact
- *                 is still worth printing — a tester needs to know a synthetic
- *                 failure happened in this process — but as a different claim.
- *   unattributed  the injection was consumed by a run that never minted an id,
- *                 so it cannot be matched either way. Said plainly rather than
- *                 resolved by guessing, in both directions: claiming the run
- *                 below is innocent would be as wrong as claiming it is guilty.
+ * Re-exported rather than defined here: the chat's own deterministic failure
+ * bubble asks the same question about the same two values, and two definitions
+ * of this rule would let the thread and this screen disagree about whether a
+ * failure was synthetic. The rule now lives beside the record it reads, in
+ * lib/llm/turn-failure.ts, and this module keeps the name it has always
+ * exported so its callers and tests are unaffected.
  */
-export type ConsumedInjectionRelation =
-  | "none"
-  | "this-run"
-  | "earlier-run"
-  | "unattributed";
-
-export function consumedInjectionRelation(
-  snapshot: FallbackReportSnapshot,
-): ConsumedInjectionRelation {
-  const { record, consumedInjection } = snapshot;
-  if (!consumedInjection) return "none";
-  if (consumedInjection.runId === null) return "unattributed";
-  if (!record) return "earlier-run";
-  return consumedInjection.runId === record.runId ? "this-run" : "earlier-run";
-}
+export { consumedInjectionRelation, type ConsumedInjectionRelation };
 
 /**
  * The one line a collapsed section shows, and whether it is a failure.

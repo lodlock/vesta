@@ -5,6 +5,9 @@
 import { generate, isLoaded } from "../llm/llm-engine";
 import { generateWithFallback } from "../llm/fallback-ports";
 import type { FallbackTurnSummary } from "../llm/fallback-attempt-log";
+import { lastFallbackExecution } from "../llm/fallback-attempt-log";
+import { lastConsumedFallbackInjection } from "../llm/fallback-failure-injection";
+import { turnFailureFromExecution } from "../llm/turn-failure";
 import { currentFallbackSessionSummary } from "../llm/fallback-session";
 import type { CompletionMessage } from "../llm/llm-engine";
 import {
@@ -633,6 +636,15 @@ async function runTurn(
         content: annotateUserMessage(lang, new Date(msg.createdAt), msg.content),
       });
     } else if (msg.role === "assistant") {
+      // A deterministic failure bubble is Vesta's own record that the turn
+      // produced NO answer (see Message.failure). It is not model output, so it
+      // is not replayed as an assistant turn: doing that would put prose Vesta
+      // wrote into the KV prefix as something the model had said, and would
+      // change the prompt of every turn after a failure. Skipping it keeps the
+      // next turn's prompt byte-identical to the one it built when a failed
+      // turn left no bubble at all, which is what makes the recovery behaviour
+      // observed on device unchanged by this bubble existing.
+      if (msg.failure) continue;
       let content = msg.content;
       // Append tool result so the LLM can see what happened in follow-up turns
       if (msg.toolCall && msg.toolResult) {
@@ -1162,6 +1174,21 @@ async function runTurn(
     return generation ? { ...response, generation } : response;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { type: "error", error: message };
+    // A turn that threw rendered nothing, so it has to say so IN the thread and
+    // not only in the banner above it. The structured half is built here, where
+    // the turn's own message identity is in hand: that identity is what decides
+    // whether the executor's process-local record describes THIS turn or an
+    // earlier one, and the builder refuses to attribute it otherwise. Nothing
+    // here is fetched twice or interpreted — see lib/llm/turn-failure.ts.
+    return {
+      type: "error",
+      error: message,
+      failure: turnFailureFromExecution({
+        reason: message,
+        userMessageId: options.messageId ?? null,
+        record: lastFallbackExecution(),
+        consumedInjection: lastConsumedFallbackInjection(),
+      }),
+    };
   }
 }

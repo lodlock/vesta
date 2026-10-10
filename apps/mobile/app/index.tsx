@@ -61,6 +61,11 @@ export default function ChatScreen() {
   const clearConversation = useChatStore((s) => s.clearConversation);
   const pendingConfirmation = useChatStore((s) => s.pendingConfirmation);
   const metadataVisibility = useChatStore((s) => s.metadataVisibility);
+  // Vesta's OWN words inside a bubble — today the deterministic failure notice
+  // — are rendered at display time rather than stored, so the bubble needs the
+  // language. It joins extraData below for the same reason the visibility
+  // setting does: ChatBubble is memoized on its props.
+  const language = useChatStore((s) => s.language);
   const resolveConfirmation = useChatStore((s) => s.resolveConfirmation);
 
   // Dynamic header with history + new chat buttons
@@ -210,7 +215,7 @@ export default function ChatScreen() {
         // ChatBubble is memoized on its props, so the visibility setting has to
         // be part of extraData or flipping it in Settings would leave an open
         // chat rendering the previous choice until something else re-rendered.
-        extraData={`${pendingConfirmation?.messageId}|${metadataVisibility}`}
+        extraData={`${pendingConfirmation?.messageId}|${metadataVisibility}|${language}`}
         keyExtractor={(item) => item.id}
         renderItem={({ item }) => {
           const awaiting = pendingConfirmation?.messageId === item.id;
@@ -220,6 +225,7 @@ export default function ChatScreen() {
               awaitingConfirmation={awaiting}
               onResolve={awaiting ? resolveConfirmation : undefined}
               metadataVisibility={metadataVisibility}
+              language={language}
             />
           );
         }}

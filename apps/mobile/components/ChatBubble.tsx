@@ -1,8 +1,9 @@
 import React, { useMemo, useState } from "react";
 import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
-import type { Message } from "../lib/orchestrator/types";
+import type { Language, Message } from "../lib/orchestrator/types";
 import { Markdown } from "./Markdown";
 import { GenerationMetadataLine } from "./GenerationMetadataLine";
+import { TurnFailureNotice } from "./TurnFailureNotice";
 import type { MetadataVisibility } from "../lib/llm/generation-metadata";
 import { colors, radii, typography } from "../lib/theme";
 
@@ -15,6 +16,12 @@ interface Props {
    * does not opt in renders exactly what it rendered before.
    */
   metadataVisibility?: MetadataVisibility;
+  /**
+   * Which language to render Vesta's OWN words in — today only the deterministic
+   * failure notice, whose text is generated at display time rather than stored.
+   * Defaults to "en"; the chat screen passes the store's language.
+   */
+  language?: Language;
 }
 
 /** Split text into thinking and visible content parts. */
@@ -43,6 +50,7 @@ export const ChatBubble = React.memo(function ChatBubble({
   awaitingConfirmation = false,
   onResolve,
   metadataVisibility = "off",
+  language = "en",
 }: Props) {
   const isUser = message.role === "user";
   const [thinkExpanded, setThinkExpanded] = useState(false);
@@ -70,6 +78,10 @@ export const ChatBubble = React.memo(function ChatBubble({
         style={[
           styles.bubble,
           isUser ? styles.bubbleUser : styles.bubbleAssistant,
+          // The failure notice is its own bordered card, so the bubble around
+          // it drops its padding (which would otherwise nest) and takes more
+          // width: the explanation is a sentence or two, not a chat line.
+          message.failure ? styles.bubbleFailure : null,
         ]}
       >
         {/* Thinking block */}
@@ -87,6 +99,14 @@ export const ChatBubble = React.memo(function ChatBubble({
               <Text style={styles.thinkText}>{thinking}</Text>
             )}
           </View>
+        )}
+
+        {/* A turn that produced no answer. Rendered INSTEAD of content and of
+            the tool badge, because there is neither: `content` is empty on such
+            a message and no tool ran. Never Markdown — nothing about this may
+            read as something a model wrote. See ./TurnFailureNotice. */}
+        {message.failure && (
+          <TurnFailureNotice failure={message.failure} language={language} />
         )}
 
         {/* Main content — markdown for the assistant, plain text for the user */}
@@ -201,6 +221,13 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: 4,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
+  },
+  bubbleFailure: {
+    maxWidth: "96%",
+    paddingHorizontal: 0,
+    paddingVertical: 0,
+    backgroundColor: "transparent",
+    borderWidth: 0,
   },
   text: {
     ...typography.body,

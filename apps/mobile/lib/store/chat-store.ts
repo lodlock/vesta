@@ -546,9 +546,34 @@ export const useChatStore = create<ChatState>((set, get) => {
         };
         break;
 
-      case "error":
+      case "error": {
+        // The banner stays — it is the fastest read, and it is where a failure
+        // with no structured record still lands. What is new is that the TURN
+        // now visibly completes: a terminal pre-answer failure used to leave the
+        // thread showing the user's message with nothing under it, which reads
+        // as a generation still in flight or one silently dropped.
+        //
+        // The bubble is Vesta's own deterministic record, not model output: no
+        // `content`, no `generation`, and its prose is rendered from
+        // `response.failure` at display time in the user's language. It is held
+        // in memory only (saveMessage has no column for it), and the
+        // orchestrator's history replay skips it — so the next ordinary turn
+        // builds exactly the prompt it would have built without it, and the
+        // post-failure recovery observed on device is unchanged.
         set({ isGenerating: false, streamingText: "", error: response.error });
+        if (response.failure) {
+          const failureMsg: Message = {
+            id: uuid(),
+            conversationId,
+            role: "assistant",
+            content: "",
+            failure: response.failure,
+            createdAt: Date.now(),
+          };
+          set((s) => ({ messages: [...s.messages, failureMsg] }));
+        }
         return;
+      }
     }
 
     set((s) => ({
