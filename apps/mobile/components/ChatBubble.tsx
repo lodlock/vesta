@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
 import type { Language, Message } from "../lib/orchestrator/types";
 import { Markdown } from "./Markdown";
+import { splitReasoning } from "../lib/orchestrator/output-channels";
 import { GenerationMetadataLine } from "./GenerationMetadataLine";
 import { TurnFailureNotice } from "./TurnFailureNotice";
 import type { MetadataVisibility } from "../lib/llm/generation-metadata";
@@ -24,25 +25,38 @@ interface Props {
   language?: Language;
 }
 
-/** Split text into thinking and visible content parts. */
+/**
+ * Vesta's own words in this component. Two phrases, both about a channel
+ * rather than about content, so neither can be mistaken for model output.
+ */
+const LABELS = {
+  en: { thinking: "Thinking", thinkingOpen: "Thinking...", action: "Preparing an action…" },
+  it: { thinking: "Ragionamento", thinkingOpen: "Ragionamento...", action: "Preparo un'azione…" },
+} as const;
+
+/**
+ * The display split: reasoning for the Thinking block, prose for the bubble.
+ *
+ * Delegates to `lib/orchestrator/output-channels`, which is the one place that
+ * decides where a reasoning block ends and whether bytes are protocol. The
+ * local parser this replaces got two cases wrong, and both reached the user:
+ *
+ *   - an UNCLOSED `<think>` fell through to `{ thinking: null, content: text }`,
+ *     so the raw opening tag was rendered as the answer. While a reply streams
+ *     that is every reasoning turn until the close tag arrives, which is why
+ *     `docs/BUGS.md` #6 reproduced intermittently.
+ *   - a structured tool-call payload was ordinary content, so partial JSON
+ *     flashed into the bubble token by token.
+ *
+ * Both are now withheld up front rather than erased afterwards.
+ */
 function parseThinking(text: string): {
   thinking: string | null;
   content: string;
+  open: boolean;
+  protocolWithheld: boolean;
 } {
-  // Matched pair: <think>...</think>
-  const matched = text.match(/<think>([\s\S]*?)<\/think>/);
-  if (matched) {
-    const thinking = matched[1].trim() || null;
-    const content = text.replace(/<think>[\s\S]*?<\/think>/, "").trim();
-    return { thinking, content };
-  }
-  // Orphan close tag (model started thinking before capture)
-  const orphanEnd = text.lastIndexOf("</think>");
-  if (orphanEnd !== -1) {
-    const content = text.substring(orphanEnd + "</think>".length).trim();
-    return { thinking: null, content };
-  }
-  return { thinking: null, content: text };
+  return splitReasoning(text);
 }
 
 export const ChatBubble = React.memo(function ChatBubble({
@@ -68,7 +82,10 @@ export const ChatBubble = React.memo(function ChatBubble({
   }, [message.toolResult]);
 
   const { thinking, content } = useMemo(
-    () => (isUser ? { thinking: null, content: message.content } : parseThinking(message.content)),
+    () =>
+      isUser
+        ? { thinking: null, content: message.content }
+        : parseThinking(message.content),
     [message.content, isUser],
   );
 
@@ -92,7 +109,9 @@ export const ChatBubble = React.memo(function ChatBubble({
               activeOpacity={0.7}
             >
               <Text style={styles.thinkLabel}>
-                {thinkExpanded ? "▾ Thinking" : "▸ Thinking..."}
+                {thinkExpanded
+                  ? `▾ ${LABELS[language].thinking}`
+                  : `▸ ${LABELS[language].thinkingOpen}`}
               </Text>
             </TouchableOpacity>
             {thinkExpanded && (
@@ -175,21 +194,49 @@ export const ChatBubble = React.memo(function ChatBubble({
   );
 });
 
-export function StreamingBubble({ text }: { text: string }) {
-  const { thinking, content } = parseThinking(text);
+/**
+ * The reply as it arrives, by channel.
+ *
+ * Three states and they are mutually exclusive by construction, because
+ * `splitReasoning` never puts protocol bytes in `content`:
+ *
+ *   reasoning          shown in the Thinking block, live, as Vesta's policy
+ *                      allows. Labelled as still open while it is.
+ *   protocol withheld  a structured payload is accumulating. The user is told
+ *                      an action is being prepared; the payload itself is NOT
+ *                      rendered, not even partially, and so never has to be
+ *                      erased. `onStreamReset` only ever covered two of the
+ *                      paths that need it.
+ *   prose              ordinary text, the only channel that becomes an answer.
+ */
+export function StreamingBubble({
+  text,
+  language = "en",
+}: {
+  text: string;
+  language?: Language;
+}) {
+  const { thinking, content, open, protocolWithheld } = parseThinking(text);
+  const labels = LABELS[language];
 
   return (
     <View style={[styles.row, styles.rowAssistant]}>
       <View style={[styles.bubble, styles.bubbleAssistant]}>
         {thinking && (
           <View style={styles.thinkBlock}>
-            <Text style={styles.thinkLabel}>▾ Thinking</Text>
+            <Text style={styles.thinkLabel}>
+              {open ? `▾ ${labels.thinkingOpen}` : `▾ ${labels.thinking}`}
+            </Text>
             <Text style={styles.thinkText}>{thinking}</Text>
           </View>
         )}
-        <Text style={[styles.text, styles.textAssistant]}>
-          {content || "..."}
-        </Text>
+        {protocolWithheld ? (
+          <Text style={[styles.text, styles.textAssistant, styles.protocolNotice]}>
+            {labels.action}
+          </Text>
+        ) : (
+          <Text style={[styles.text, styles.textAssistant]}>{content || "..."}</Text>
+        )}
       </View>
     </View>
   );
@@ -221,6 +268,10 @@ const styles = StyleSheet.create({
     borderBottomLeftRadius: 4,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.border,
+  },
+  protocolNotice: {
+    fontStyle: "italic",
+    opacity: 0.75,
   },
   bubbleFailure: {
     maxWidth: "96%",

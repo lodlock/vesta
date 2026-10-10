@@ -208,7 +208,11 @@ user message
   ├─ 4. MODEL — generate() on the selected backend, with a declared purpose
   │      ("foreground" | "extraction" | "benchmark") and conversationId
   │
-  ├─ 5. PARSE — tool-call JSON vs prose; reasoning/<think> separated (response-parser.ts)
+  ├─ 5. PARSE — ONE classification per pass into three channels (output-channels.ts):
+  │      reasoning / structured protocol / final prose. A span that could still be
+  │      protocol is WITHHELD from prose rather than shown and erased, so partial
+  │      tool JSON never flashes into the bubble and an unclosed <think> never
+  │      renders as the answer. Only `prose` may become visible assistant text
   │
   ├─ 6. DISPATCH — tool-dispatcher.ts: parameter validation/normalization, the grounding
   │      guard (a time the model produced that the user never said is REFUSED), the

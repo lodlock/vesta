@@ -1,19 +1,40 @@
 // Parses LLM responses into structured tool calls or plain text.
 // Ported from scripts/benchmark/run.ts — the same logic that was validated
 // against real model outputs in Fase 0.
+//
+// `parseResponse` is still the authority on what a COMPLETE tool call is, and
+// its three routes are unchanged. What a pass's bytes may be SHOWN as is a
+// different question and lives in ./output-channels, which also owns
+// `asToolCall` — the one normalization boundary all parse routes pass through.
+// `__tests__/output-channels.test.ts` asserts the two never disagree about the
+// same text.
 
+import { asToolCall, classifyOutput } from "./output-channels";
 import type { ParsedToolCall } from "./types";
 
-/** Strip <think>...</think> blocks and orphan tags from LLM output. */
+/**
+ * Strip reasoning blocks and orphan tags from LLM output.
+ *
+ * Three cases, and the third used to fall through untouched:
+ *
+ *   paired         `<think>…</think>` removed.
+ *   orphan close   everything up to the last `</think>` removed — the open was
+ *                  never captured.
+ *   orphan OPEN    `<think>` with no close: the model is still reasoning, or
+ *                  the runtime dropped the closing tag. Everything from the
+ *                  opener is reasoning, so it all goes. Leaving it in is what
+ *                  put a literal `<think>` into tool-call parsing and into the
+ *                  chat bubble (`docs/BUGS.md` #6).
+ *
+ * Delegates to {@link classifyOutput} so that "where does reasoning end" has
+ * exactly one answer in this codebase. It returns the `visible` channel —
+ * reasoning removed and nothing else — because that is this function's
+ * long-standing contract and because its callers are a tool-call parser and a
+ * memory-extraction parser, both of which are looking for the structured
+ * payload that `prose` deliberately withholds.
+ */
 export function stripThinkTags(text: string): string {
-  // Remove paired <think>...</think> blocks
-  let cleaned = text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
-  // Handle orphan </think> (model started thinking before output capture)
-  const thinkEnd = cleaned.lastIndexOf("</think>");
-  if (thinkEnd !== -1) {
-    cleaned = cleaned.substring(thinkEnd + "</think>".length).trim();
-  }
-  return cleaned;
+  return classifyOutput(text).visible;
 }
 
 /**
@@ -51,56 +72,22 @@ function extractBalancedJson(text: string): string | null {
   return null;
 }
 
-// True when the (think-stripped) text is clearly an attempted-but-unparseable
-// tool call — e.g. a JSON object that was truncated by the token limit. Used to
-// avoid dumping raw partial JSON like `{"tool":"set_alarm","parameters":{...`
-// into the chat as if it were a normal reply.
-export function looksLikeToolAttempt(raw: string): boolean {
-  const cleaned = stripThinkTags(raw).trimStart();
-  // Strip a leading ```json fence if present.
-  const body = cleaned.replace(/^```(?:json)?\s*/i, "");
-  return body.startsWith("{") && /"tool"\s*:/.test(body);
-}
-
 /**
- * A parsed JSON value as a `ParsedToolCall`, or null when it is not one.
+ * True when the output was an attempted tool call that did not parse.
  *
- * The cast this replaces was `parsed as ParsedToolCall` guarded only by
- * `typeof parsed.tool === "string"`. So `{"tool":"general_chat"}` — which a
- * model can and does emit, since the prompt's example shows `parameters` but
- * nothing refuses a reply without one — became a `ParsedToolCall` whose
- * `parameters` was `undefined` while the type declares it required. Readers
- * then took fields off it: `turn-trace.noteTurnParse` calls
- * `Object.keys(parameters)` and threw, and the orchestrator's catch turned
- * that into a terminal `{ type: "error" }` turn. A reply the dispatcher would
- * have reported as "Invalid parameters" was reported as a failed turn instead.
+ * Reads the protocol channel rather than the first characters of the text. The
+ * prefix test it replaces (`body.startsWith("{") && /"tool":/`) missed two real
+ * shapes: a payload the model introduced with a sentence ("Sure, setting that:
+ * \n{\"tool\":…" truncated), which then reached the user as raw partial JSON,
+ * and a payload behind a fence that had prose above it.
  *
- * So `parameters` is normalized HERE, at the one boundary all three parse
- * routes pass through, rather than defended against at each reader. An absent
- * or non-object value becomes `{}`, which is the honest reading: the model
- * named a tool and supplied no arguments. `validateParams` then names the
- * missing required field, which is what a caller can act on.
- *
- * Nothing is invented and nothing is dropped: a well-formed call comes back
- * with the same tool, the same parameters and the same message.
+ * Requires `toolKeySeen`: an incomplete object that never got as far as naming
+ * a tool is withheld from prose by the classifier, but it is not evidence that
+ * a TOOL CALL was attempted, so it must not trigger the correction retry.
  */
-function asToolCall(parsed: unknown): ParsedToolCall | null {
-  if (!parsed || typeof parsed !== "object") return null;
-  const value = parsed as {
-    tool?: unknown;
-    parameters?: unknown;
-    message?: unknown;
-  };
-  if (typeof value.tool !== "string") return null;
-  const parameters =
-    value.parameters && typeof value.parameters === "object"
-      ? (value.parameters as Record<string, unknown>)
-      : {};
-  return {
-    tool: value.tool,
-    parameters,
-    ...(typeof value.message === "string" ? { message: value.message } : {}),
-  };
+export function looksLikeToolAttempt(raw: string): boolean {
+  const protocol = classifyOutput(raw).protocol;
+  return protocol !== null && protocol.call === null && protocol.toolKeySeen;
 }
 
 export function parseResponse(raw: string): ParsedToolCall | null {

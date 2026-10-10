@@ -20,20 +20,24 @@ import { NoticeBanner } from "../components/NoticeBanner";
 import { FallbackConsentDialog } from "../components/FallbackConsentDialog";
 import { useKeyboardHeight } from "../lib/ui/keyboard";
 import { colors, spacing, typography, radii } from "../lib/theme";
-import type { Message } from "../lib/orchestrator/types";
+import type { Language, Message } from "../lib/orchestrator/types";
 
 const StreamingFooter = React.memo(function StreamingFooter({
   isGenerating,
   streamingText,
+  language,
 }: {
   isGenerating: boolean;
   streamingText: string;
+  language: Language;
 }) {
   if (!isGenerating) return null;
 
   // Show flame indicator when waiting for first token, streaming bubble once text arrives
   if (!streamingText) return <FlameIndicator />;
-  return <StreamingBubble text={streamingText} />;
+  // The language is Vesta's own, for the two channel labels the bubble draws
+  // ("Thinking...", "Preparing an action…") — never for model output.
+  return <StreamingBubble text={streamingText} language={language} />;
 });
 
 export default function ChatScreen() {
@@ -247,7 +251,11 @@ export default function ChatScreen() {
           </View>
         }
         ListFooterComponent={
-          <StreamingFooter isGenerating={isGenerating} streamingText={streamingText} />
+          <StreamingFooter
+            isGenerating={isGenerating}
+            streamingText={streamingText}
+            language={language}
+          />
         }
       />
 

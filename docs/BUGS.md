@@ -58,7 +58,30 @@ The resume state that exists for this (`DeterministicResult.resume`) is honored 
 ## Thinking / reasoning rendering
 
 ### 6. NPU-backed thinking output has intermittently leaked raw `<think>` markup
-**Status:** Historical/intermittent reproduction — needs audit
+**Status:** **Cause found and fixed (2026-10-10)** for the reproducing case —
+the remaining unknowns below stay open as an audit
+
+The leak was not NPU-specific and not a stream-boundary artifact. Both the
+display split (`ChatBubble.parseThinking`) and `stripThinkTags` handled a
+matched pair and an orphan **close** tag, and fell through on an orphan
+**open** tag — returning the whole string as content, raw markup included.
+While a reply streams, an unclosed `<think>` is the state of *every* reasoning
+turn until the close tag arrives, which is exactly why this reproduced
+"intermittently": it depended on when the bubble was looked at, and on whether
+the close tag ever arrived at all.
+
+`lib/orchestrator/output-channels.ts` now reads an orphan open tag as reasoning
+all the way to the end of the text, and both the live stream and a stored
+message go through that one function (`splitReasoning`). Asserted in
+`lib/orchestrator/__tests__/output-channels.test.ts` ("treats an UNCLOSED block
+as reasoning all the way to the end") and in the pipeline suite.
+
+Still open, and genuinely unknown: whether QAIRT ever OMITS the closing tag for
+a completed block, whether it uses a different chat template, and whether
+reasoning is reported the same way across lanes. Those need the raw-stream
+comparison below. What is no longer unknown is why raw markup reached the user.
+
+**Original report, for the record:**
 
 CPU Qwen3 1.7B correctly renders a collapsible `Thinking` section with reasoning separated from the final answer. Earlier NPU-backed runs exposed a literal opening `<think>` tag in the assistant output, but the current device build has also shown Qwen3 1.7B NPU rendering a proper collapsible Thinking block for a single reasoning segment.
 
