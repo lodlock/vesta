@@ -102,6 +102,23 @@ jest.mock("../../native/npu", () => ({
   DEFAULT_GENIEX_COMPUTE_UNIT: "hybrid",
 }));
 
+// The persisted per-model GenieX compute preference.
+//
+// Mocked because `loadModel` hydrates it for any row that carries an `id`, and
+// the GenieX ref below carries one (the test asserts `meta.modelId`). The real
+// module reaches `lib/storage/database` → `expo-sqlite`, which does not resolve
+// under Jest — so this suite failed at the GenieX case with "Cannot find module
+// 'expo-asset'" from the moment per-model compute selection landed, and the one
+// assertion that this lane's metadata is never QAIRT's went unasserted for 17
+// commits. `null` is what the real reader returns for a model with no stored
+// preference, which leaves the backend's own pending unit (`hybrid`) standing —
+// the state `beforeEach` sets up and the case asserts.
+jest.mock("../../models/geniex-compute", () => ({
+  loadGenieXModelComputeUnit: jest.fn(async () => null),
+  saveGenieXModelComputeUnit: jest.fn(),
+  genieXModelComputeKey: (id: string) => `geniex_compute_unit:${id}`,
+}));
+
 import { loadModel, generate, unloadModel } from "../llm-engine";
 import { backendModelRef, setDeviceSoc, genieXLlamaCpp } from "../backends/registry";
 import { clearLastRun, getLastRun, recordRun } from "../run-record";

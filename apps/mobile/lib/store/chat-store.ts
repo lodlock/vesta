@@ -447,26 +447,52 @@ export const useChatStore = create<ChatState>((set, get) => {
     // before userMsg was appended). processMessage appends the current text
     // itself — passing post-append state here sent the user's message to the
     // model TWICE (once from history, once appended).
-    const response: OrchestratorResponse = await processMessage(
-      text,
-      currentMsgs,
-      language,
-      (token) => {
-        set((s) => ({ streamingText: s.streamingText + token }));
-      },
-      // Read tools generate twice; clear the tool-call JSON so only the
-      // grounded answer streams.
-      () => set({ streamingText: "" }),
-      // The persisted timestamp: history replays of this turn render their
-      // time context from createdAt, so the live turn must render from the
-      // same instant to keep the KV prefix byte-identical.
-      new Date(userMsg.createdAt),
-      // Who this turn belongs to. The conversation id is what lets a stateful
-      // backend know whether its KV cache may be continued or must be reset;
-      // the message id is the provenance a queued memory extraction is filed
-      // under, so a batched pass can still attribute a fact to its own turn.
-      { conversationId, messageId: userMsg.id },
-    );
+    //
+    // Wrapped, and the catch is the whole point rather than a precaution.
+    // `runTurn` has its own catch, but it opens AFTER the deterministic layers,
+    // the router lane and the prompt build — so a throw from any of those (the
+    // scheduling parser, world time, `buildStablePrefix`, `annotateUserMessage`)
+    // escapes `processMessage` untouched. Nothing below caught it: the promise
+    // rejected, `isGenerating` was never cleared, and `sendMessage`'s own
+    // `if (get().isGenerating) return` then refused every later message for the
+    // life of the process. A soft-locked composer is a worse report of the same
+    // failure than the banner the `error` case already draws, so a throw lands
+    // there instead.
+    let response: OrchestratorResponse;
+    try {
+      response = await processMessage(
+        text,
+        currentMsgs,
+        language,
+        (token) => {
+          set((s) => ({ streamingText: s.streamingText + token }));
+        },
+        // Read tools generate twice; clear the tool-call JSON so only the
+        // grounded answer streams.
+        () => set({ streamingText: "" }),
+        // The persisted timestamp: history replays of this turn render their
+        // time context from createdAt, so the live turn must render from the
+        // same instant to keep the KV prefix byte-identical.
+        new Date(userMsg.createdAt),
+        // Who this turn belongs to. The conversation id is what lets a stateful
+        // backend know whether its KV cache may be continued or must be reset;
+        // the message id is the provenance a queued memory extraction is filed
+        // under, so a batched pass can still attribute a fact to its own turn.
+        { conversationId, messageId: userMsg.id },
+      );
+    } catch (err) {
+      // No `failure` bubble: that record is built by the orchestrator from the
+      // executor's own run, and a throw that escaped `runTurn` never reached
+      // one. There is nothing to attribute, so nothing is attributed — the
+      // banner carries the error and the turn stops being in flight.
+      console.error("[chat-store] the turn threw outside the orchestrator:", err);
+      set({
+        isGenerating: false,
+        streamingText: "",
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
 
     // Create assistant message based on response type
     let assistantMsg: Message;

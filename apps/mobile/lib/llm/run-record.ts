@@ -194,7 +194,18 @@ export function getLastRun(purpose: RunPurpose = "foreground"): RunRecord | null
   return lastRunByPurpose.get(purpose) ?? null;
 }
 
-/** Forgets every run — used when a model is unloaded or swapped. */
+/**
+ * Forgets every run.
+ *
+ * NOT called by app code — a claim this comment used to make ("used when a
+ * model is unloaded or swapped") and which no caller has ever honoured. An
+ * unload deliberately leaves the slots alone: "what ran most recently" stays
+ * true after the session that ran it is gone, and Diagnostics names the model
+ * in the record rather than assuming it is the loaded one. Per-message
+ * provenance does not depend on this either, because a record travels by value
+ * (see `recordRun`). Its only callers are the tests, which need a fresh
+ * process's slots.
+ */
 export function clearLastRun(): void {
   lastRunByPurpose.clear();
 }

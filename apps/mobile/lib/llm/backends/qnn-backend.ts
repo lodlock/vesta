@@ -545,7 +545,11 @@ export class QualcommNpuBackend implements ModelBackend {
    * knowable here, and guessing wrong leaves the cache silently desynced.
    */
   stop(): void {
-    markGenieXScopeDirty("a teardown did not confirm release of this session");
+    // The reason describes THIS event. It used to read "a teardown did not
+    // confirm release of this session", copied from the unload path, so the
+    // one line Diagnostics prints to explain a reset named an event that had
+    // not happened. The flag itself is unchanged.
+    markGenieXScopeDirty("a generation was stopped mid-turn");
     npuCancel();
   }
 

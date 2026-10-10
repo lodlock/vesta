@@ -882,6 +882,270 @@ Friday" is Friday 00:00 or Saturday 00:00, and rule 4 already treats a bare
 "twelve" as two-way ambiguous. `noon`/`midday` → 12:00 explicit is unambiguous and
 could land on its own; `midnight` needs the boundary decided first.
 
+## Model execution architecture audit — 2026-10-10
+
+Found by reading the implementation end to end (chat submission → orchestrator →
+registry → session → the three lanes → diagnostics), not by a device run. Each
+entry says whether it is reproducible and what it would take.
+
+### 40. A tool call with no `parameters` key turned a working reply into a failed turn
+**Status:** Fixed (2026-10-10)
+
+`parseResponse` returned `parsed as ParsedToolCall` guarded only by
+`typeof parsed.tool === "string"`, so a model reply of `{"tool":"general_chat"}`
+— no `parameters` key, which the prompt's example shows but nothing refuses —
+produced a value whose REQUIRED `parameters` field was `undefined`. The first
+reader in the orchestrator's order was the trace: `noteTurnParse` calls
+`Object.keys(parameters)`, which throws, inside the try whose catch renders
+`{ type: "error" }`. So a reply the dispatcher would have reported as "Invalid
+parameters" was reported to the user as a failed turn instead — and the module
+whose own stated rule is that instrumentation must never fail the turn it
+describes was what failed it.
+
+`send_sms`/`make_call` had a second crash site behind it:
+`guards/admission.ts` → `ambiguousContactRefusal` reads `parameters.contact`.
+
+**Fix.** `response-parser.asToolCall` normalizes at the one boundary all three
+parse routes pass through (absent or non-object → `{}`), and `noteTurnParse`
+reads defensively as its own independent guard. A non-object `parameters` is
+replaced rather than spread, which also closes
+`{"tool":"set_timer","parameters":"oops"}` arriving as four invented arguments.
+`lib/orchestrator/__tests__/parsed-tool-call-shape.test.ts`.
+
+### 41. A throw out of `processMessage` soft-locked the composer for the process
+**Status:** Fixed (2026-10-10)
+
+`runTurn` has its own catch, and it is what builds the structured
+`{ type: "error" }` the failure bubble is rendered from — but that try opens
+AFTER the deterministic layers, the router lane and the prompt build. A throw
+from any of those (`parseSchedulingCommand`, `answerIfTimeQuestion`,
+`buildStablePrefix`, `annotateUserMessage`) escaped `processMessage` as a
+rejection, and `chat-store.sendMessage` awaited it with no catch.
+
+The failure mode was invisible rather than loud: `isGenerating` is set before
+the call and cleared only on the paths below it, so the rejection left it
+`true` — and `sendMessage`'s own `if (get().isGenerating) return` then refused
+every later message for the life of the process. No banner, no bubble, a
+composer that looked permanently busy, and no way back but restarting the app.
+
+**Fix.** The call is wrapped; a throw sets the banner, clears `isGenerating`
+and appends nothing (a throw that escaped `runTurn` reached no executor record,
+so there is nothing to attribute). `lib/store/__tests__/chat-store-turn-throw.test.ts`.
+
+### 42. Switching or clearing the conversation mid-generation misfiles the answer
+**Status:** Confirmed by reading; physically reproducible
+
+`chat-store.loadConversation` and `clearConversation` have no `isGenerating`
+guard, and neither does their caller: `app/index.tsx`'s header button calls
+`clearConversation` unconditionally and `app/history.tsx` calls
+`loadConversation` unconditionally. `sendMessage` captured `conversationId` at
+the top of the turn, so when the turn returns it appends the assistant message
+into whatever `s.messages` now holds — the NEW conversation's list — while
+`saveMessage` writes it against the OLD conversation id.
+
+The result is an assistant reply shown under a chat it does not belong to,
+which moves to the other chat on the next reload. The native KV is NOT
+corrupted: the shared GenieX scope sees `conversation-changed` and resets, so
+the model's own answer is correct; it is the message's filing that is wrong.
+
+**Repro:** send a message, tap "new chat" (or open another chat from History)
+before the answer arrives.
+
+**Desired:** either refuse the switch while `isGenerating` (the pattern
+`app/documents.tsx` already uses) or drop a returning answer whose
+`conversationId` is no longer the live one — the same liveness check
+`assist-store.isCurrent` applies to its own session id.
+
+### 43. The assist surface and thread chat can run turns concurrently
+**Status:** Confirmed by reading; physically reproducible
+
+Nothing serializes the two surfaces. `assist-store.runModel` calls
+`processMessage` while `chat-store.isGenerating` may be true; the engine lock
+serializes the generations themselves, so output is not corrupted, but three
+pieces of per-process state are shared and unguarded:
+
+* `turn-trace.beginTurn` CLOSES any open turn, so an assist invocation closes
+  the chat turn's trace and the chat's later passes (query follow-up,
+  malformed-JSON retry) are attributed to the assist turn;
+* `fallback-attempt-log` is one slot, written by whichever run finishes last;
+* `assist-store.abandonGeneration` calls the global `stopGeneration()` whenever
+  the assist phase is `thinking` — which stops whatever generation the engine is
+  actually running, including the chat's.
+
+The assist turn also declares `conversationId: null`, so it correctly resets the
+shared GenieX session — and therefore costs the chat conversation a full
+re-prefill in each direction. That part is by design and documented; the trace
+and log corruption is not.
+
+**Desired:** a single "who owns the engine" claim both surfaces take, or at
+minimum a surface id on the trace and the execution log so neither can be read
+as the other's.
+
+### 44. A failed prompt-too-long RETRY leaves the QAIRT scope marked clean
+**Status:** Confirmed by reading
+
+`qnn-backend.generate`'s inner catch handles `isPromptTooLong` by resetting the
+session, trimming, calling `noteGenieXScopeTurn` and generating once more. If
+that second `npuGenerate` throws, the throw lands in the OUTER catch, which
+classifies and rethrows but does NOT call `markGenieXScopeDirty` — the mark is
+only on the non-prompt-too-long branch of the inner catch. So the scope records
+a clean continuation of this conversation while the session may hold a prefill
+that stopped part-way, and the next turn takes the `reuse` path and renders only
+a tail.
+
+This is exactly the state the dirty flag exists for, and the one existing test
+("does not loop: a second refusal propagates") asserts only the call count.
+
+**Desired:** mark the scope dirty on the retry's own failure, and assert the
+snapshot in that test.
+
+### 45. `stop()` marks the shared scope dirty on one GenieX lane and not the other
+**Status:** Confirmed by reading
+
+`QnnBackend.stop()` marks the scope dirty unconditionally, on the stated
+grounds that whether the runtime had already prefilled is not knowable from
+there. `GenieXLlamaCppBackend.stop()` only calls `npuCancel()` and relies on the
+generation resolving with `canceled: true` (or throwing) to mark it. Both lanes
+drive the SAME native wrapper, so the two have different ideas about when one
+shared resource is dirty — the class of divergence
+`geniex-session-scope.ts` was created to end.
+
+A cancel that resolves WITHOUT the `canceled` flag therefore leaves the GenieX
+lane continuing incrementally from tokens no message array accounts for. There
+is no test for `GenieXLlamaCppBackend.stop()` at all.
+
+**Desired:** one rule for both lanes. The QAIRT behaviour is the conservative
+one and is the one to copy.
+
+### 46. A trimmed QAIRT turn leaves the native KV permanently short of the sent history
+**Status:** Confirmed by reading
+
+After a prompt-too-long retry, the session holds the TRIMMED history. The next
+turn's message array is the full sliding window again, the scope says `reuse`,
+and the incremental template renders only the tail — so the model goes on
+answering from a history Vesta believes it sent in full. Nothing records it:
+`lastTurnTrimmed` is reset to `false` at the top of the next generate, so
+`historyTrimmed: false` is reported for every turn after the trim while the
+session is still trimmed.
+
+The direction is safe (less context, never another conversation's), so this is
+a fidelity and diagnostics defect rather than a contamination one. It is the one
+remaining place where displayed history and native KV diverge.
+
+**Desired:** carry "this session's history is trimmed" on the scope rather than
+per-turn, and either report it or reset at the next boundary.
+
+### 47. The malformed-JSON retry's output cap is a no-op on both GenieX lanes
+**Status:** Confirmed by reading
+
+The retry appends `{ role: "assistant", content: raw.slice(0, 800) }`
+specifically so a runaway first attempt "can't dominate the retry context or
+re-seed the same degenerate pattern". On llama.rn, which is handed the whole
+array every call, it works. On both GenieX lanes the incremental template
+renders only the messages AFTER the last assistant one — so the truncated copy
+is never sent, and the model is still attending to the FULL bad output already
+resident in the KV.
+
+So the mitigation for the loop is absent on the two lanes where the loop was
+observed (BUGS #3).
+
+**Desired:** on a stateful lane the cap has to be a reset plus a full re-render,
+or the retry has to be declared llama.rn-only. Either way it should not look
+like it is working.
+
+### 48. `loadModel` discards the teardown receipt it just asked for
+**Status:** Confirmed by reading
+
+`llm-engine.loadModel` calls `await releaseAll()` and ignores the
+`EngineCleanupResult`. For the two GenieX lanes this is covered one layer down —
+`VestaNpuModule.releaseLlmOrReject` refuses to create a session while the
+previous one still reports ownership (`NPU_CLEANUP_FAILED`) — but llama.rn has
+no such guard. A `LlamaContext.release()` that rejects leaves `context`
+non-null, and the very next statement overwrites it with a fresh
+`initLlamaClassified` result, orphaning the old context and its
+`llamaCppSession` identity. The orphan can then never be matched by a receipt,
+because the only record of its serial has been overwritten.
+
+llama.rn's own `"Context limit reached"` literal is classified as exactly this
+("reaching it means Vesta leaked a context"), so the leak is already recognised
+as a defect on this side — this is a path that produces one.
+
+**Desired:** `loadModel` should refuse on a release that was not authoritatively
+confirmed, with the lane's own words, rather than building a second session over
+it. This is a behaviour change on an error path and wants its own commit.
+
+### 49. A Stop during the fallback model's load is silently dropped
+**Status:** Confirmed by reading
+
+The executor's cancellation latch is consulted after the primary failure, after
+cleanup, and after consent — but not between `ports.load(target, row)` and the
+fallback `ports.generate`. The load is the longest wait in the run (a
+multi-gigabyte session), and the engine's stop flag is CLEARED at the top of
+every `generate`, so a Stop pressed during that load sets `stopRequested`, is
+never observed by `latch()`, and is cleared by the generation it was meant to
+prevent. The fallback then answers a turn the user cancelled.
+
+**Desired:** one `if (latch())` after the load, before the generation. It is one
+line, but it changes a user-visible outcome on the cancellation path, so it
+belongs in its own commit with its own test.
+
+### 50. `BackendCleanupReceipt.cancellation` is never set to `cancelled`
+**Status:** Confirmed by reading / debt
+
+`cleanupAuthorization` refuses a receipt whose `cancellation` is `"cancelled"`,
+and no producer in the repository ever passes it: every `cleanupReceipt(...)`
+call omits the field, so it defaults to `"none"`. The rule is enforced instead
+by the executor's own latch checks around cleanup, which is adequate — but the
+receipt type permits a state nothing constructs, the diagnostics line
+("Cancellation in force: none") is a constant, and a reader auditing the gate
+will believe a check is live that has never fired.
+
+**Desired:** either have the teardown path stamp the latch, or delete the field
+and the branch and leave the latch as the single rule.
+
+### 51. The llama.cpp backend object's execution surface is unreachable, and would violate the conversation invariant if it were not
+**Status:** Confirmed by reading / debt
+
+`selectBackend()` has no production caller — `routeModel()` in
+`backends/routing.ts` replaced it — so of `LlamaCppBackend` only `supports()`
+and `getDiagnostics()` are reached, via `backendDiagnostics()`. `load()`,
+`generate()`, `unload()` and `loadedSession()` are dead.
+
+`generate()` is the one worth recording rather than just deleting: it forwards
+to `llm-engine.generate` and DROPS `conversationId`. The engine routes by what
+is loaded, not by which adapter asked, so wiring this up while a GenieX session
+were resident would send a generation with no conversation declared onto the
+shared wrapper — the exact failure `geniex-session-scope.ts` exists to prevent,
+reachable through a lane named "llama.cpp".
+
+Also: `LlamaCppBackend.id` is `"llama.cpp"` while every other backend's id is
+its `ModelBackendId` (`"llama_cpp"`), which
+`diagnostics/execution-plan-snapshot.ts:240` already papers over with
+`b.id === "llama_cpp" || b.id === "llama.cpp"`.
+
+**Desired:** make `conversationId` non-optional on `BackendGenerateOptions` (the
+compiler then asks the question at every adapter), align the id, and either
+delete the dead methods or mark the class diagnostics-only.
+
+### 52. `loadModel` reads the config database from inside the engine's load path
+**Status:** Confirmed by reading / debt
+
+The GenieX branch of `llm-engine.loadModel` lazily `require`s
+`models/geniex-compute`, which imports `storage/database`, to hydrate the
+per-model compute preference. The engine is the one choke point every lane's
+load passes through, and it now has a storage dependency that only one lane and
+only one caller needs — the fallback executor already supplies the unit
+explicitly via `options.computeUnit`, which is the shape the rest of the system
+uses.
+
+The concrete cost so far is a test: `generation-metadata-backends.test.ts`
+reached `expo-sqlite` through this require and failed for 17 commits (see the
+handoff's test section), leaving the GenieX lane's generation-metadata contract
+unasserted.
+
+**Desired:** have the CALLER resolve the preference and pass `computeUnit`, as
+the fallback path does, so the engine reads no database.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

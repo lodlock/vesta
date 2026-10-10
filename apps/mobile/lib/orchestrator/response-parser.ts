@@ -62,15 +62,54 @@ export function looksLikeToolAttempt(raw: string): boolean {
   return body.startsWith("{") && /"tool"\s*:/.test(body);
 }
 
+/**
+ * A parsed JSON value as a `ParsedToolCall`, or null when it is not one.
+ *
+ * The cast this replaces was `parsed as ParsedToolCall` guarded only by
+ * `typeof parsed.tool === "string"`. So `{"tool":"general_chat"}` — which a
+ * model can and does emit, since the prompt's example shows `parameters` but
+ * nothing refuses a reply without one — became a `ParsedToolCall` whose
+ * `parameters` was `undefined` while the type declares it required. Readers
+ * then took fields off it: `turn-trace.noteTurnParse` calls
+ * `Object.keys(parameters)` and threw, and the orchestrator's catch turned
+ * that into a terminal `{ type: "error" }` turn. A reply the dispatcher would
+ * have reported as "Invalid parameters" was reported as a failed turn instead.
+ *
+ * So `parameters` is normalized HERE, at the one boundary all three parse
+ * routes pass through, rather than defended against at each reader. An absent
+ * or non-object value becomes `{}`, which is the honest reading: the model
+ * named a tool and supplied no arguments. `validateParams` then names the
+ * missing required field, which is what a caller can act on.
+ *
+ * Nothing is invented and nothing is dropped: a well-formed call comes back
+ * with the same tool, the same parameters and the same message.
+ */
+function asToolCall(parsed: unknown): ParsedToolCall | null {
+  if (!parsed || typeof parsed !== "object") return null;
+  const value = parsed as {
+    tool?: unknown;
+    parameters?: unknown;
+    message?: unknown;
+  };
+  if (typeof value.tool !== "string") return null;
+  const parameters =
+    value.parameters && typeof value.parameters === "object"
+      ? (value.parameters as Record<string, unknown>)
+      : {};
+  return {
+    tool: value.tool,
+    parameters,
+    ...(typeof value.message === "string" ? { message: value.message } : {}),
+  };
+}
+
 export function parseResponse(raw: string): ParsedToolCall | null {
   const cleaned = stripThinkTags(raw);
 
   // Try direct JSON parse
   try {
-    const parsed = JSON.parse(cleaned);
-    if (parsed && typeof parsed.tool === "string") {
-      return parsed as ParsedToolCall;
-    }
+    const call = asToolCall(JSON.parse(cleaned));
+    if (call) return call;
   } catch {
     // not pure JSON
   }
@@ -79,10 +118,8 @@ export function parseResponse(raw: string): ParsedToolCall | null {
   const jsonMatch = cleaned.match(/```(?:json)?\s*\n?([\s\S]*?)\n?```/);
   if (jsonMatch) {
     try {
-      const parsed = JSON.parse(jsonMatch[1]);
-      if (parsed && typeof parsed.tool === "string") {
-        return parsed as ParsedToolCall;
-      }
+      const call = asToolCall(JSON.parse(jsonMatch[1]));
+      if (call) return call;
     } catch {
       // failed
     }
@@ -94,10 +131,8 @@ export function parseResponse(raw: string): ParsedToolCall | null {
   const toolObj = extractBalancedJson(cleaned);
   if (toolObj) {
     try {
-      const parsed = JSON.parse(toolObj);
-      if (parsed && typeof parsed.tool === "string") {
-        return parsed as ParsedToolCall;
-      }
+      const call = asToolCall(JSON.parse(toolObj));
+      if (call) return call;
     } catch {
       // failed
     }

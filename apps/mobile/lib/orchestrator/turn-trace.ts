@@ -249,14 +249,29 @@ export function noteTurnPass(pass: {
  * text is in hand, and because a pass with raw text and NO parse is a real and
  * interesting state (prose, or JSON the parser rejected) that must be
  * distinguishable from a pass nobody parsed.
+ *
+ * `parameters` is read defensively, and that is not habit. The module's rule is
+ * that instrumentation must never be able to fail the turn it describes, and
+ * this line could: `Object.keys(undefined)` throws, the orchestrator calls this
+ * inside the try whose catch produces `{ type: "error" }`, and a model reply of
+ * `{"tool":"general_chat"}` with no `parameters` key was therefore reported as a
+ * failed turn. `response-parser.asToolCall` now normalizes that at the parse
+ * boundary; this is the second, independent reason it cannot happen — a trace
+ * must hold even for a caller that builds a call some other way.
  */
 export function noteTurnParse(
-  parsed: { tool: string; parameters: Record<string, unknown> } | null,
+  parsed: { tool: string; parameters?: Record<string, unknown> } | null,
 ): void {
   const pass = openTurn?.passes[openTurn.passes.length - 1];
   if (!pass) return;
   pass.parsed = parsed
-    ? { tool: parsed.tool, parameterKeys: Object.keys(parsed.parameters).sort() }
+    ? {
+        tool: parsed.tool,
+        parameterKeys:
+          parsed.parameters && typeof parsed.parameters === "object"
+            ? Object.keys(parsed.parameters).sort()
+            : [],
+      }
     : null;
 }
 
