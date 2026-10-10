@@ -182,6 +182,37 @@ function attemptLines(label: string, attempt: FallbackAttemptProvenance | null):
           `  Failure class: ${attempt.failure.kind}`,
           `  Failure reason: ${attempt.failure.reason}`,
           ...(attempt.failure.nativeCode ? [`  Native code: ${attempt.failure.nativeCode}`] : []),
+          // Where the class came from. The three lines below are the whole
+          // answer to "is this a real backend fault, a recognised state the
+          // executor deliberately refuses to recover from, or something
+          // nothing in this build understands" — which is one question that
+          // `kind` alone cannot answer, because `unknown` is two of the three.
+          ...(attempt.failure.evidence
+            ? [
+                `  Observed by: ${attempt.failure.evidence.backend} during ` +
+                  `${attempt.failure.evidence.operation}`,
+                `  Evidence: ${attempt.failure.evidence.source}` +
+                  (attempt.failure.evidence.source === "injected"
+                    ? " — SYNTHETIC, no real backend error occurred"
+                    : attempt.failure.evidence.recognised
+                      ? " (a table row matched)"
+                      : " (NOTHING matched: unrecognised by this build)"),
+                `  Why this class: ${attempt.failure.evidence.rationale}`,
+              ]
+            : [
+                "  Evidence: none — the lane threw a value that declared no class, " +
+                  "so this is terminal",
+              ]),
+          // The contract's own sentence over (class, output), recorded during
+          // the run rather than re-evaluated here.
+          ...(attempt.eligibility
+            ? [
+                `  Fallback eligible: ${attempt.eligibility.allowed ? "yes" : "no"}` +
+                  (attempt.eligibility.reason
+                    ? ` — ${attempt.eligibility.reason}`
+                    : " — the contract permits considering another target"),
+              ]
+            : ["  Fallback eligible: not evaluated"]),
         ]
       : []),
   ];
@@ -330,6 +361,18 @@ export function fallbackReportSummary(snapshot: FallbackReportSnapshot): string 
     `Primary: ${record.primary?.modelName || record.primary?.modelId || "not recorded"} · ${
       record.primary?.lane ? FALLBACK_LANE_LABELS[record.primary.lane] : "lane not resolved"
     } · output ${record.primary?.output ?? "unknown"} · ${record.primary?.failure?.kind ?? "no failure"}`,
+    // The evidence source belongs in the SUMMARY and not only in the body: the
+    // clipboard summary is what gets pasted into a bug report, and "unknown"
+    // without it cannot be acted on.
+    `Failure evidence: ${
+      record.primary?.failure
+        ? record.primary.failure.evidence
+          ? `${record.primary.failure.evidence.source}` +
+            `${record.primary.failure.evidence.recognised ? "" : " (unrecognised)"}` +
+            `${record.primary.failure.nativeCode ? ` · ${record.primary.failure.nativeCode}` : ""}`
+          : "none — the lane declared no class"
+        : "no failure"
+    }`,
     `Cleanup: ${record.cleanup ? `${record.cleanup.status} (authorized: ${record.cleanup.authorized ? "yes" : "no"})` : "not reached"}`,
     `Consent: ${
       record.consent

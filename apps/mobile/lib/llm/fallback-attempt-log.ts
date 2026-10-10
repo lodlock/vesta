@@ -28,6 +28,7 @@ import type {
   FreshCheck,
   OutputState,
 } from "../models/fallback-execution-contract";
+import type { AttemptFailureEvidence } from "./attempt-failure";
 import type { FallbackLane } from "../models/fallback-profile";
 import type { CleanupOutcome } from "./cleanup-receipt";
 import type { ModelBackendId } from "../models/types";
@@ -57,7 +58,33 @@ export interface FallbackAttemptProvenance {
   /** What the observer saw, not what was persisted or painted. */
   output: OutputState;
   result: "success" | "failed";
-  failure?: { kind: FallbackFailureClass; reason: string; nativeCode?: string };
+  failure?: {
+    kind: FallbackFailureClass;
+    reason: string;
+    nativeCode?: string;
+    /**
+     * Where the class came from, when the lane said.
+     *
+     * Optional because it is a statement by the OBSERVING lane and a value
+     * that nobody classified has none. No decision reads it: eligibility is
+     * decided from `kind` and `output` exactly as before. It is here because
+     * `kind: "unknown"` has two completely different meanings — a code that
+     * was recognised and deliberately left terminal, and a failure nothing
+     * recognised at all — and a report that could not tell them apart sent
+     * the reader looking for a bug in the wrong place.
+     */
+    evidence?: AttemptFailureEvidence;
+  };
+  /**
+   * The contract's own verdict over (`failure`, `output`), recorded rather
+   * than re-derived.
+   *
+   * `fallbackFailureDecision` is asked once, by the executor, before any I/O.
+   * Printing its answer means a diagnostics reader sees the sentence that
+   * actually governed the run instead of a second evaluation that could drift
+   * from it. Null when no failure was classified for this attempt.
+   */
+  eligibility?: { allowed: boolean; reason: string };
 }
 
 /**

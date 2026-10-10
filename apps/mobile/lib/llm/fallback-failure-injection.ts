@@ -59,16 +59,147 @@
  * read as a real one.
  */
 
-import { AttemptFailureError } from "./attempt-failure";
+import { AttemptFailureError, backendAttemptFailure } from "./attempt-failure";
+import type { FailureOperation } from "./backend-failure-classification";
+import type { ModelBackendId } from "../models/types";
 import type { FallbackExecutorPorts } from "./fallback-executor";
 
-export const FALLBACK_INJECTION_CASES = [
+/**
+ * The four SHAPE cases, which exercise the executor's own sequencing.
+ *
+ * Each one exists because it reaches a decision the others cannot, and none of
+ * them says anything about classification: they all arrive pre-classified as
+ * an eligible generation failure, which is the input the sequencing needs.
+ */
+const SHAPE_CASES = [
   "fail-before-output",
   "fail-after-output",
   "cleanup-unconfirmed",
   "cancel-before-fallback",
 ] as const;
+
+/**
+ * The four EVIDENCE cases, which exercise the real classifier.
+ *
+ * These were added with real-failure classification, and they are a different
+ * kind of fixture from the four above. Each one synthesizes the exact VALUE a
+ * real backend throws — a React Native rejection carrying its `code`, or the
+ * bare string llama.rn's JSI layer rejects with — and then hands it to
+ * {@link backendAttemptFailure}, which is the SAME function the three backend
+ * adapters call in their own `catch`. Nothing here decides a class, declares
+ * one, or carries a table of its own: delete
+ * `backend-failure-classification.ts` and these fixtures stop working, which
+ * is the property that makes them worth having.
+ *
+ * What they therefore prove on a device, with no model touched: that a real
+ * native code reaches the executor as the class the table says, that the class
+ * reaches the contract, and that the contract's answer reaches the screen.
+ * What they do NOT prove is the one hop above them — that the backend's own
+ * `catch` is wired to the classifier — because this decorator sits above the
+ * backends. That hop is covered by the deterministic tests, which drive the
+ * real adapters.
+ *
+ * Their failure REASON is the runtime's own sentence, verbatim and unmarked,
+ * because a fixture whose message was decorated would be a fixture the
+ * classifier reads differently from the real thing. "This was injected" is
+ * carried where it already was: {@link ConsumedFallbackInjection}, which is
+ * run-attributed and printed in full by Diagnostics → *Last fallback
+ * execution*.
+ */
+const EVIDENCE_CASES = [
+  "native-qairt-generate-failed",
+  "native-qairt-prompt-too-long",
+  "native-llama-context-full",
+  "native-unrecognised-code",
+] as const;
+
+export const FALLBACK_INJECTION_CASES = [...SHAPE_CASES, ...EVIDENCE_CASES] as const;
 export type FallbackInjectionCase = typeof FALLBACK_INJECTION_CASES[number];
+export type FallbackInjectionShapeCase = typeof SHAPE_CASES[number];
+export type FallbackInjectionEvidenceCase = typeof EVIDENCE_CASES[number];
+
+/** A synthesized native throw, in the shape its own runtime produces. */
+interface EvidenceFixture {
+  backend: ModelBackendId;
+  operation: FailureOperation;
+  /** Exactly what the runtime would have thrown. Built fresh per use. */
+  thrown: () => unknown;
+  /** What this fixture is for, in one line. Shown by the slash-command picker. */
+  description: string;
+}
+
+/**
+ * A React Native promise rejection, as JavaScript receives one.
+ *
+ * `promise.reject(code, message, throwable)` reaches JS as an `Error` whose
+ * `message` is the second argument and whose `code` is the first. Reproduced
+ * here rather than described, so a fixture is wrong in exactly the way a real
+ * rejection would be if the bridge ever changed shape.
+ */
+function bridgeRejection(code: string, message: string): Error {
+  const err = new Error(message) as Error & { code: string };
+  err.code = code;
+  return err;
+}
+
+const EVIDENCE_FIXTURES: Record<FallbackInjectionEvidenceCase, EvidenceFixture> = {
+  // The one that should RECOVER. `NPU_GENERATE_FAILED` with a message that is
+  // neither of the SDK's two context sentences is a real generation failure,
+  // classified `generation-failed-before-output` — eligible, subject to the
+  // zero-output and cleanup gates exactly as before.
+  "native-qairt-generate-failed": {
+    backend: "qualcomm_npu",
+    operation: "generate",
+    thrown: () =>
+      bridgeRejection("NPU_GENERATE_FAILED", "LLM generate failed: Text generation failed"),
+    description: "real QAIRT generate code → eligible, should reach a fallback",
+  },
+  // The same code, refined by the SDK's own prefill-refusal sentence into a
+  // deterministic request error. Proves the refinement is what decides, not
+  // the code alone, and that a recognised failure can still be terminal.
+  "native-qairt-prompt-too-long": {
+    backend: "qualcomm_npu",
+    operation: "generate",
+    thrown: () =>
+      bridgeRejection("NPU_GENERATE_FAILED", "LLM generate failed: Input prompt too long"),
+    description: "same code, prefill refusal → request-invalid, terminal",
+  },
+  // The llama.rn SHAPE: a bare string, no code, no Error. Proves the lane
+  // whose runtime carries no code is classified by exact literal, and that a
+  // thrown string survives the whole path.
+  "native-llama-context-full": {
+    backend: "llama_cpp",
+    operation: "generate",
+    thrown: () => "Context is full",
+    description: "llama.rn bare-string reject → request-invalid, terminal",
+  },
+  // A code with no table row. The honest answer is `unknown`, and the report
+  // must say `unrecognised` rather than leaving it indistinguishable from a
+  // code that was recognised and deliberately refused.
+  "native-unrecognised-code": {
+    backend: "qualcomm_npu",
+    operation: "generate",
+    thrown: () =>
+      bridgeRejection("NPU_SOMETHING_THIS_BUILD_HAS_NEVER_SEEN", "a code with no table row"),
+    description: "unknown native code → unrecognised, terminal",
+  },
+};
+
+/** What each evidence fixture is for. Read by the slash-command picker. */
+export function fallbackInjectionDescription(
+  injected: FallbackInjectionCase,
+): string | null {
+  return injected in EVIDENCE_FIXTURES
+    ? EVIDENCE_FIXTURES[injected as FallbackInjectionEvidenceCase].description
+    : null;
+}
+
+/** Whether a case synthesizes native evidence rather than a sequencing shape. */
+export function isEvidenceInjectionCase(
+  injected: FallbackInjectionCase,
+): injected is FallbackInjectionEvidenceCase {
+  return injected in EVIDENCE_FIXTURES;
+}
 
 /**
  * Where an arm request came from. Declared by the caller, checked here.
@@ -214,10 +345,36 @@ export function applyFailureInjection(
         onToken?.("…");
       }
       if (injected.case === "cancel-before-fallback") cancelAfterPrimary = true;
+      if (isEvidenceInjectionCase(injected.case)) {
+        // The PRODUCTION classification entry point, over a synthesized native
+        // value. Nothing is asserted about the class here — whatever the table
+        // says is what the executor gets, so a table edit changes this fixture
+        // and a fixture can never disagree with the table.
+        const fixture = EVIDENCE_FIXTURES[injected.case];
+        throw backendAttemptFailure(fixture.thrown(), {
+          backend: fixture.backend,
+          operation: fixture.operation,
+        });
+      }
       throw new AttemptFailureError(
         "generation-failed-before-output",
         `Injected ${injected.case} (test failure injection; no real backend error occurred).`,
         "VESTA_INJECTED_FAILURE",
+        {
+          // The lane the session is actually on, read rather than assumed: the
+          // four shape cases say nothing about which backend they stand in for,
+          // and naming one that is not loaded would put a false lane in the
+          // provenance. Null-safe — a run with no session stops before this
+          // matters, and the executor records no primary identity for it.
+          backend: ports.loadedSession()?.backend ?? "llama_cpp",
+          operation: "generate",
+          source: "injected",
+          recognised: true,
+          rationale:
+            "Synthesized by the test seam as an eligible zero-output generation " +
+            "failure. No native error occurred and no classification table was " +
+            "consulted; every fallback rule downstream ran unchanged.",
+        },
       );
     },
     cleanup: async (required) => {

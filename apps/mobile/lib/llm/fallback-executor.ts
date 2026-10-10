@@ -75,6 +75,7 @@ import {
   fallbackTransitionDecision,
   freshAttemptDecision,
   type AttemptCleanup,
+  type AttemptFailure,
   type ContractDecision,
   type ExecutionAttempt,
   type ExecutionTarget,
@@ -435,6 +436,9 @@ export async function runGenerationWithFallback(
             kind: failure.kind,
             reason: failure.reason,
             ...(failure.nativeCode !== undefined ? { nativeCode: failure.nativeCode } : {}),
+            // The lane's own statement about how it reached that class, when
+            // it made one. Copied, never derived here.
+            ...(failure.evidence !== undefined ? { evidence: failure.evidence } : {}),
           },
         }
       : null;
@@ -469,6 +473,11 @@ export async function runGenerationWithFallback(
     // Is this failure, with this output state, one the contract permits
     // considering another target for at all? Asked before any I/O.
     const eligible = fallbackFailureDecision(failure, output);
+    // Recorded for EVERY classified failure, not only a refused one. The
+    // allowed case used to leave diagnostics inferring eligibility from the
+    // fact that the run went on to cleanup — which is true but is not the
+    // contract's sentence, and said nothing at all when a later stage refused.
+    if (primary) primary.eligibility = eligibilityOf(failure, output);
     if (!eligible.allowed) {
       terminal(
         output === "none" ? "ineligible-failure" : "partial-output",
@@ -796,6 +805,11 @@ export async function runGenerationWithFallback(
       const loadFailure = classifyAttemptFailure(loadErr);
       record.fallback.endedAt = ports.now();
       record.fallback.failure = loadFailure;
+      // A fallback attempt's own failure is terminal in this executor, so this
+      // is provenance rather than a gate — but it is the contract's sentence
+      // either way, and a reader deciding whether a second hop would have been
+      // admissible needs to see it rather than infer it.
+      record.fallback.eligibility = eligibilityOf(loadFailure, record.fallback.output);
       terminal(
         "exhausted",
         `The fallback target failed to load: ${loadFailure.reason}. No further lane is ` +
@@ -865,6 +879,7 @@ export async function runGenerationWithFallback(
           ? "partial"
           : "none";
       record.fallback.failure = fallbackFailure;
+      record.fallback.eligibility = eligibilityOf(fallbackFailure, record.fallback.output);
       terminal(
         "exhausted",
         `The fallback attempt failed (${fallbackFailure.kind}: ${fallbackFailure.reason}). ` +
@@ -873,6 +888,21 @@ export async function runGenerationWithFallback(
       );
     }
   }
+}
+
+/**
+ * The contract's eligibility sentence for one recorded failure.
+ *
+ * A thin wrapper so the two fallback-attempt sites read the same way as the
+ * primary's, and so there is no second place that decides what "eligible"
+ * means. It asks `fallbackFailureDecision`; it defines nothing.
+ */
+function eligibilityOf(
+  failure: AttemptFailure,
+  output: OutputState,
+): { allowed: boolean; reason: string } {
+  const decision = fallbackFailureDecision(failure, output);
+  return { allowed: decision.allowed, reason: decision.allowed ? "" : decision.reason };
 }
 
 /** The process log's writer, as a port, so the executor holds no global. */

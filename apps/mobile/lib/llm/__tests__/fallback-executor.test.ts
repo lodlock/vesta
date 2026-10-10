@@ -873,6 +873,81 @@ describe("failure injection", () => {
     applyFailureInjection(h.ports, inject("fail-before-output"));
     expect(lastConsumedFallbackInjection()).toMatchObject({ runId: null });
   });
+
+  // ── The native-evidence fixtures ───────────────────────────────────────
+  //
+  // A different kind of fixture from the four above: these synthesize the
+  // VALUE a real backend throws and hand it to the production classifier, so
+  // what the executor receives is decided by the table and not by the seam.
+  // The assertions are therefore about the table's verdict reaching the
+  // contract — which is the whole claim the on-device fixtures make.
+
+  it("marks the four shape cases as synthetic, and names the loaded lane", async () => {
+    const h = harness();
+    await expect(
+      runGenerationWithFallback(h.request, applyFailureInjection(h.ports, inject("fail-after-output"))),
+    ).rejects.toThrow();
+    expect(h.records[0].primary?.failure).toMatchObject({
+      nativeCode: "VESTA_INJECTED_FAILURE",
+      evidence: { source: "injected", operation: "generate" },
+    });
+    // Read off the live session rather than assumed, so the provenance never
+    // names a lane that is not loaded.
+    expect(h.records[0].primary?.failure?.evidence?.backend).toBe(
+      h.ports.loadedSession()?.backend,
+    );
+  });
+
+  it("native-qairt-generate-failed reaches the fallback through the real classifier", async () => {
+    const h = harness({ generate: [async () => completion("fallback answer")] });
+    const out = await runGenerationWithFallback(
+      h.request,
+      applyFailureInjection(h.ports, inject("native-qairt-generate-failed")),
+    );
+    expect(out.result.text).toBe("fallback answer");
+    expect(h.records[0].primary?.failure).toMatchObject({
+      kind: "generation-failed-before-output",
+      // The runtime's own sentence, undecorated: a fixture whose message was
+      // marked would be read differently by the classifier than the real thing.
+      reason: "LLM generate failed: Text generation failed",
+      nativeCode: "NPU_GENERATE_FAILED",
+      evidence: { source: "native-code", recognised: true, backend: "qualcomm_npu" },
+    });
+    expect(h.records[0].primary?.eligibility).toEqual({ allowed: true, reason: "" });
+    // Still marked as injected, by the channel that is run-attributed.
+    expect(lastConsumedFallbackInjection()).toMatchObject({
+      case: "native-qairt-generate-failed",
+      runId: "run-test",
+    });
+  });
+
+  it.each([
+    ["native-qairt-prompt-too-long", "request-invalid"],
+    ["native-llama-context-full", "request-invalid"],
+    ["native-unrecognised-code", "unknown"],
+  ] as const)("%s is terminal: %s, with no teardown and no consent", async (injected, kind) => {
+    const h = harness();
+    await expect(
+      runGenerationWithFallback(h.request, applyFailureInjection(h.ports, inject(injected))),
+    ).rejects.toThrow();
+    expect(h.records[0].primary?.failure?.kind).toBe(kind);
+    expect(h.records[0].stage).toBe("ineligible");
+    expect(h.records[0].terminal).toMatchObject({ reason: "ineligible-failure" });
+    expect(h.records[0].primary?.eligibility?.allowed).toBe(false);
+    // Nothing was released, nobody was asked, nothing was loaded.
+    expect(h.calls).toMatchObject({ cleanup: 0, consent: 0, load: [] });
+  });
+
+  it("says whether an unknown was recognised, which is the whole point of two of them", async () => {
+    const h = harness();
+    await expect(
+      runGenerationWithFallback(h.request, applyFailureInjection(h.ports, inject("native-unrecognised-code"))),
+    ).rejects.toThrow();
+    expect(h.records[0].primary?.failure?.evidence).toMatchObject({
+      recognised: false,
+      source: "unrecognised",
+    });
+  });
 });
 
 // ── The process log slot ─────────────────────────────────────────────────

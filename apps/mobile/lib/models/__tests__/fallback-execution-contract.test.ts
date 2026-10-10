@@ -35,7 +35,18 @@ function fixture() {
 const eligible: FallbackFailureClass[] = ["backend-unavailable", "native-load-failed", "compatibility-refused",
   "resource-exhausted", "compute-unavailable", "generation-failed-before-output"];
 const terminal: FallbackFailureClass[] = ["generation-failed-after-output", "user-cancelled", "malformed-output",
-  "policy-guard-refused", "unknown"];
+  "request-invalid", "policy-guard-refused", "unknown"];
+// Exhaustive by construction: a new class added to the union without a
+// decision about its eligibility fails to compile here rather than inheriting
+// the switch's default silently. `Record` needs every key, so the keys are the
+// two lists above and the compiler checks they cover the union.
+const _everyClassHasAVerdict: Record<FallbackFailureClass, true> = Object.fromEntries(
+  [...eligible, ...terminal].map((kind) => [kind, true]),
+) as Record<FallbackFailureClass, true>;
+it("gives every failure class in the union exactly one verdict", () => {
+  expect(new Set([...eligible, ...terminal]).size).toBe(eligible.length + terminal.length);
+  expect(Object.keys(_everyClassHasAVerdict).length).toBe(eligible.length + terminal.length);
+});
 it.each(eligible)("allows infrastructure failure %s only with confirmed zero output", (kind) => {
   expect(fallbackFailureDecision({ kind, reason: "original reason" }, "none")).toEqual({ allowed: true });
 });

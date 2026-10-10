@@ -9,6 +9,15 @@ export type FallbackFailureClass =
   | "backend-unavailable" | "native-load-failed" | "compatibility-refused"
   | "resource-exhausted" | "compute-unavailable" | "generation-failed-before-output"
   | "generation-failed-after-output" | "user-cancelled" | "malformed-output"
+  // A deterministic request error: an invalid context, a prompt that does not
+  // fit, a chat template that failed over these exact messages, an unsupported
+  // option. TERMINAL, and the reason is that the request is what another lane
+  // would be handed unchanged — so a fallback re-sends the same input and
+  // fails the same way, after a teardown and a confirmation dialog nobody
+  // gained anything from. Kept distinct from `unknown` because the two have
+  // different answers: this one says what is wrong, and says it is not
+  // infrastructure.
+  | "request-invalid"
   | "policy-guard-refused" | "unknown";
 export interface AttemptFailure {
   kind: FallbackFailureClass;

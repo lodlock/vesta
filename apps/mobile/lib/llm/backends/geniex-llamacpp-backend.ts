@@ -69,6 +69,7 @@ import {
   type GenieXScopeSnapshot,
 } from "./geniex-session-scope";
 import { recordRun } from "../run-record";
+import { adapterAttemptFailure, backendAttemptFailure } from "../attempt-failure";
 import { getDeviceInfo } from "../../native/system-actions";
 import { successfulComputeEvidence } from "./geniex-compute-evidence";
 import {
@@ -263,7 +264,16 @@ export class GenieXLlamaCppBackend implements ModelBackend {
     const refusal = this.refusalFor(model);
     if (refusal) {
       this.lastError = refusal;
-      throw new Error(refusal);
+      // Refused before the runtime was called, so there is no native code to
+      // read and the class is stated rather than looked up. The mirror of the
+      // QAIRT lane's own pre-flight refusal.
+      throw adapterAttemptFailure(
+        new Error(refusal),
+        { backend: "geniex_llama_cpp", operation: "load" },
+        "compatibility-refused",
+        "The GenieX llama.cpp lane refused this artifact before calling the runtime: " +
+          "it is not a model the GenieX model manager owns, or the runtime is absent.",
+      );
     }
     // Read ONCE, before the await. The selector is mutable and a load takes
     // seconds; re-reading the field afterwards would let a tap that arrived
@@ -336,7 +346,13 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.lastError = err instanceof Error ? err.message : String(err);
       this.successfulGeneration = false;
       this.successEvidence = null;
-      throw err;
+      // Classified where the native rejection code is still attached. The
+      // message is carried verbatim, which is what `describeGenieXFailure`
+      // needs to find `rc=` in it on the Models screen.
+      throw backendAttemptFailure(err, {
+        backend: "geniex_llama_cpp",
+        operation: "load",
+      });
     }
   }
 
@@ -350,7 +366,16 @@ export class GenieXLlamaCppBackend implements ModelBackend {
     onToken?: (token: string) => void,
   ): Promise<BackendGenerateResult> {
     const model = this.loadedRef;
-    if (!model) throw new Error("No GenieX llama.cpp model loaded.");
+    if (!model) {
+      throw adapterAttemptFailure(
+        new Error("No GenieX llama.cpp model loaded."),
+        { backend: "geniex_llama_cpp", operation: "generate" },
+        "backend-unavailable",
+        "This lane holds no loaded model, so it cannot generate. A run that reaches " +
+          "this has no session for a cleanup receipt to attest to either, which is " +
+          "where it stops.",
+      );
+    }
     const observedRuntime = this.runtime;
     const observedUnit = this.loadedComputeUnit;
     const started = Date.now();
@@ -368,10 +393,21 @@ export class GenieXLlamaCppBackend implements ModelBackend {
     const scope = genieXScopeDecision("geniex_llama_cpp", options.conversationId);
     this.lastScopeDecision = scope;
     if (scope.reset) {
-      // Not caught: if the session cannot be cleared we must not generate into
-      // it. Continuing would answer from a history the prompt does not contain,
-      // which is the failure this decision exists to prevent.
-      await npuResetSession();
+      // Still not swallowed: if the session cannot be cleared we must not
+      // generate into it. Continuing would answer from a history the prompt
+      // does not contain, which is the failure this decision exists to
+      // prevent. What the catch adds is the CLASS — a reset failure is a
+      // different operation from a generation, and `NPU_RESET_FAILED` is
+      // recognised and terminal rather than an eligible generation failure,
+      // because no lane may generate on a wrapper holding unaccounted tokens.
+      try {
+        await npuResetSession();
+      } catch (err) {
+        throw backendAttemptFailure(err, {
+          backend: "geniex_llama_cpp",
+          operation: "session-reset",
+        });
+      }
       clearGenieXScope();
     }
     // Recorded BEFORE the generation, so a generation that throws still leaves
@@ -470,7 +506,12 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       // The failure may have landed part-way through a prefill, so the next
       // turn cannot trust the incremental path.
       markGenieXScopeDirty("the previous generation failed part-way through");
-      throw err;
+      // Idempotent, so a reset failure thrown above keeps its own
+      // `session-reset` operation instead of being relabelled here.
+      throw backendAttemptFailure(err, {
+        backend: "geniex_llama_cpp",
+        operation: "generate",
+      });
     } finally {
       unsubscribe?.();
     }

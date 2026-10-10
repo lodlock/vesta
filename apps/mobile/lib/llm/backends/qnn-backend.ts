@@ -58,6 +58,7 @@ import {
   type GenieXScopeDecision,
 } from "./geniex-session-scope";
 import { recordRun } from "../run-record";
+import { adapterAttemptFailure, backendAttemptFailure } from "../attempt-failure";
 import { isPromptTooLong } from "../../models/npu-errors";
 import { trimHistoryToFit, DEFAULT_QAIRT_CONTEXT_TOKENS } from "../context-budget";
 import {
@@ -273,7 +274,18 @@ export class QualcommNpuBackend implements ModelBackend {
     if (!this.supports(model)) {
       const reason = this.refusalFor(model) ?? "Not supported on this device.";
       this.lastError = reason;
-      throw new Error(reason);
+      // A refusal taken before the runtime was called at all, so there is no
+      // native code to read and the class is stated rather than looked up.
+      // `compatibility-refused` is exactly what it is, and the contract makes
+      // it eligible — which costs nothing here, because a refusal that created
+      // no session cannot satisfy the executor's cleanup gate either.
+      throw adapterAttemptFailure(
+        new Error(reason),
+        { backend: "qualcomm_npu", operation: "load" },
+        "compatibility-refused",
+        "The QAIRT lane refused this artifact before calling the runtime: " +
+          "chipset, artifact or installation admission did not accept it.",
+      );
     }
     try {
       const started = Date.now();
@@ -344,7 +356,11 @@ export class QualcommNpuBackend implements ModelBackend {
       this.session = null;
       this.runtime = null;
       this.lastError = err instanceof Error ? err.message : String(err);
-      throw err;
+      // Classified HERE, where the native rejection code is still attached and
+      // where the lane and the operation are known for certain. The message is
+      // carried verbatim: `model-store` renders an activation failure through
+      // `describeGenieXFailure`, which reads `rc=` out of it.
+      throw backendAttemptFailure(err, { backend: "qualcomm_npu", operation: "load" });
     }
   }
 
@@ -362,7 +378,16 @@ export class QualcommNpuBackend implements ModelBackend {
     onToken?: (token: string) => void,
   ): Promise<BackendGenerateResult> {
     const model = this.loadedRef;
-    if (!model) throw new Error("No NPU model loaded.");
+    if (!model) {
+      throw adapterAttemptFailure(
+        new Error("No NPU model loaded."),
+        { backend: "qualcomm_npu", operation: "generate" },
+        "backend-unavailable",
+        "This lane holds no loaded model, so it cannot generate. A run that reaches " +
+          "this has no session for a cleanup receipt to attest to either, which is " +
+          "where it stops.",
+      );
+    }
     const started = Date.now();
 
     // Whose tokens are in the cache? The incremental chat template will render
@@ -378,7 +403,20 @@ export class QualcommNpuBackend implements ModelBackend {
     const conversationId = options.conversationId ?? null;
     const scope = genieXScopeDecision("qualcomm_npu", conversationId);
     this.lastScopeDecision = scope;
-    if (scope.reset) await this.resetSession();
+    if (scope.reset) {
+      try {
+        await this.resetSession();
+      } catch (err) {
+        // A reset is a DIFFERENT operation from a generation, and the class
+        // differs with it: a wrapper whose retained state could not be dropped
+        // may not be generated on by any lane, so `NPU_RESET_FAILED` is
+        // recognised and terminal rather than an eligible generation failure.
+        throw backendAttemptFailure(err, {
+          backend: "qualcomm_npu",
+          operation: "session-reset",
+        });
+      }
+    }
     noteGenieXScopeTurn("qualcomm_npu", conversationId);
 
     // Subscribe only when someone is watching, so an unwatched turn doesn't pay
@@ -486,7 +524,13 @@ export class QualcommNpuBackend implements ModelBackend {
       };
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : String(err);
-      throw err;
+      // Classified at the point of observation. Idempotent, so the reset
+      // failure thrown above keeps its own `session-reset` operation rather
+      // than being relabelled a generation failure on the way out.
+      throw backendAttemptFailure(err, {
+        backend: "qualcomm_npu",
+        operation: "generate",
+      });
     } finally {
       unsubscribe?.();
     }

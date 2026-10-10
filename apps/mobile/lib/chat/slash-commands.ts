@@ -38,6 +38,7 @@
 
 import {
   FALLBACK_INJECTION_CASES,
+  fallbackInjectionDescription,
   type FallbackInjectionCase,
 } from "../llm/fallback-failure-injection";
 import { FALLBACK_INJECT_COMMAND } from "../llm/fallback-inject-command";
@@ -68,7 +69,17 @@ export interface SlashCommandSpec {
   devOnly: boolean;
 }
 
-/** What each injected failure shape exercises, in one line each. */
+/**
+ * What each injected case exercises, in one line each.
+ *
+ * Two groups. The first four inject a SHAPE — a pre-classified eligible
+ * failure, arranged so one of the executor's sequencing decisions is the only
+ * thing under test. The `native-*` four inject EVIDENCE: the exact value a
+ * real backend throws, classified by the production classifier, so the lines
+ * describing them say what the classifier should conclude rather than what the
+ * executor should do about it. Their text is read from the seam itself, so a
+ * fixture and its description cannot drift apart.
+ */
 const INJECTION_CASE_DESCRIPTIONS: Record<FallbackInjectionCase, string> = {
   "fail-before-output":
     "Eligible zero-output failure — the success path: cleanup, consent, fresh checks, one fallback.",
@@ -78,6 +89,18 @@ const INJECTION_CASE_DESCRIPTIONS: Record<FallbackInjectionCase, string> = {
     "The eligible failure, then no teardown and no receipt. The fallback must be blocked.",
   "cancel-before-fallback":
     "The eligible failure, then the run's cancellation latch reads true at the next checkpoint.",
+  "native-qairt-generate-failed":
+    "Real native evidence: " +
+    (fallbackInjectionDescription("native-qairt-generate-failed") ?? ""),
+  "native-qairt-prompt-too-long":
+    "Real native evidence: " +
+    (fallbackInjectionDescription("native-qairt-prompt-too-long") ?? ""),
+  "native-llama-context-full":
+    "Real native evidence: " +
+    (fallbackInjectionDescription("native-llama-context-full") ?? ""),
+  "native-unrecognised-code":
+    "Real native evidence: " +
+    (fallbackInjectionDescription("native-unrecognised-code") ?? ""),
 };
 
 /**

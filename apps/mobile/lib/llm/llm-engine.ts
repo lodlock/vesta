@@ -16,12 +16,48 @@ import { routeModel } from "./backends/routing";
 import type { BackendModelRef, ModelBackend } from "./backends/types";
 import type { ModelBackendId } from "../models/types";
 import { recordRun } from "./run-record";
+import { adapterAttemptFailure, backendAttemptFailure } from "./attempt-failure";
 import {
   cleanupReceipt,
   issueSessionSerial,
   type BackendCleanupReceipt,
   type LoadedSessionIdentity,
 } from "./cleanup-receipt";
+
+// ── The llama.rn lane's failure classification boundary ──────────────────
+//
+// The other two lanes have a backend object with its own `catch`, which is
+// where they declare their failure class. llama.rn has none in this path —
+// `initLlama` and `context.completion` are driven here, inline — so these two
+// one-line wrappers ARE this lane's adapter boundary, and they exist so that
+// "every lane declares its own failures" is true of all three rather than of
+// two. `LlamaCppBackend.generate` forwards to `generate()` below, so it
+// inherits the same classification without a second call site.
+
+type InitLlama = typeof initLlama;
+
+/** `initLlama`, with the lane's load failures classified. */
+async function initLlamaClassified(
+  ...args: Parameters<InitLlama>
+): Promise<Awaited<ReturnType<InitLlama>>> {
+  try {
+    return await initLlama(...args);
+  } catch (err) {
+    throw backendAttemptFailure(err, { backend: "llama_cpp", operation: "load" });
+  }
+}
+
+/** `context.completion`, with the lane's generation failures classified. */
+async function completionClassified(
+  ctx: LlamaContext,
+  ...args: Parameters<LlamaContext["completion"]>
+): Promise<NativeCompletionResult> {
+  try {
+    return await ctx.completion(...args);
+  } catch (err) {
+    throw backendAttemptFailure(err, { backend: "llama_cpp", operation: "generate" });
+  }
+}
 
 export interface CompletionMessage {
   role: "system" | "user" | "assistant";
@@ -489,7 +525,13 @@ export function loadModel(
     const opts = { ...DEFAULT_OPTIONS, ...options };
     currentContextSize = opts.contextSize;
     const loadStartedAt = Date.now();
-    context = await initLlama(
+    // Wrapped so the llama.rn lane declares its own failure class, like the
+    // other two. llama.rn is JSI, not a React Native module: `createPromiseTask`
+    // in `cpp/jsi/JSIUtils.cpp` rejects with a BARE STRING built from
+    // `e.what()`, so there is no code to read and the classification rests on
+    // exact equality against that runtime's own literals. See
+    // ./backend-failure-classification.
+    context = await initLlamaClassified(
       {
         model: modelPath,
         n_ctx: opts.contextSize,
@@ -794,7 +836,18 @@ export function generate(
       };
     }
 
-    if (!context) throw new Error("No model loaded");
+    if (!context) {
+      // Vesta's own guard, before any runtime: no session exists, so there is
+      // no native evidence and the class is stated. It is eligible, and that
+      // costs nothing — a run with no loaded session has nothing for a cleanup
+      // receipt to attest to, which is where the executor stops it.
+      throw adapterAttemptFailure(
+        new Error("No model loaded"),
+        { backend: "llama_cpp", operation: "generate" },
+        "backend-unavailable",
+        "The engine holds no llama.rn context, so this lane cannot generate.",
+      );
+    }
 
     const generateStartedAt = Date.now();
     const opts = { ...DEFAULT_GENERATE, ...options };
@@ -805,7 +858,8 @@ export function generate(
       content: m.content,
     }));
 
-    const result: NativeCompletionResult = await context.completion(
+    const result: NativeCompletionResult = await completionClassified(
+      context,
       {
         messages: llamaMessages,
         n_predict: opts.maxTokens,

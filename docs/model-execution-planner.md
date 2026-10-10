@@ -622,6 +622,7 @@ policy/guard refusal categories; do not relabel a security refusal as compatibil
 | generation-failed-after-output | Terminal for this run. |
 | user-cancelled | Terminal, including cancellation during load, cleanup, confirmation or fresh checks. |
 | malformed-output | Terminal; model-output quality/format repair requires a separate explicit retry UX. |
+| request-invalid | Terminal. A deterministic request error — an invalid context, a prompt that does not fit, a chat template that failed over these exact messages, an unsupported option. Another lane is handed the SAME request, so a fallback re-sends it and fails the same way after a teardown and a confirmation nobody gained anything from. |
 | policy-guard-refused | Terminal; switching models must not bypass a refusal. No exception defined. |
 | unknown | Terminal. |
 
@@ -923,11 +924,13 @@ streams no tokens and therefore never falls back.**
 **Failure classification is typed, never a message regex.**
 `lib/llm/attempt-failure.ts` classifies a thrown value only when it is an
 `AttemptFailureError` carrying `{ kind, reason, nativeCode? }`; everything else
-is `unknown`, which is terminal. **No lane throws one yet** — `qnn-backend`, the
-GenieX llama.cpp backend and llama.rn all reject with plain `Error`s — so in a
-release build today every real generation failure reaches `unknown` and nothing
-falls back. Teaching each lane to reject with its own native code is the next
-piece of work, and it is a change inside that lane.
+is `unknown`, which is terminal. **All three lanes now throw one**, from native
+evidence — a React Native rejection code for the two GenieX lanes, an exact
+literal from the pinned runtime's own source for llama.rn, which rejects with a
+bare string and carries no code. The tables, the per-lane matrix and what
+remains deliberately unclassified are in *Real backend failure classification*
+below. The sentence above this paragraph still governs: a classified eligible
+failure is the FIRST of three gates, not permission.
 
 **Target selection descends.** `oneHopFallbackTarget` takes the first lane BELOW
 the primary's in `FALLBACK_LANES` order that has a selected choice (the custom
@@ -1125,8 +1128,10 @@ installation needs to be corrupted.
 ### Known limitations of this one hop
 
 - No multi-hop chain. A failed fallback is terminal.
-- No lane classifies its own failures yet, so a release build's real failures are
-  `unknown` and terminal.
+- All three lanes now classify their own failures from native evidence — see
+  *Real backend failure classification* below. What remains unreachable from a
+  real failure is `resource-exhausted`, `compute-unavailable` and
+  `user-cancelled`, for the reasons recorded there.
 - The assist surface never falls back (it streams no tokens, so output state is
   `unknown`).
 - A `hybrid` primary session has no lane and therefore no fallback.
@@ -1134,6 +1139,281 @@ installation needs to be corrupted.
 - The fallback load does not warm the prefix KV cache, so attempt 2 starts cold.
 - The registry's selection is untouched: after a fallback the next turn starts on
   the fallback's session, and the next activation returns to the selected model.
+
+## Real backend failure classification — implemented, 2026-10-10
+
+Until this landed, `attempt-failure.ts` classified a failure only if the
+thrower declared a class, and **no lane did**: all three rejected with plain
+errors, so in a release build every real generation failure reached the
+executor as `unknown` and was terminal. The fallback path existed and was
+physically validated, but only through the injection seam.
+
+This closes that gap and relaxes nothing. Eligibility is still the FIRST of
+three gates — a classified eligible failure, then positively observed zero
+output, then an authoritative cleanup receipt for the exact failed session, in
+that order — and this work decides only the first.
+
+### Where classification happens, and what it is allowed to read
+
+`lib/llm/backend-failure-classification.ts` is a pure leaf: evidence in, class
+out, no state and no clock. Each lane calls it from its own `catch`, which is
+the only layer that knows both the lane and the operation:
+
+| Lane | Call site | Operations classified |
+| --- | --- | --- |
+| `qualcomm_npu` | `backends/qnn-backend.ts` | `load`, `generate`, `session-reset` |
+| `geniex_llama_cpp` | `backends/geniex-llamacpp-backend.ts` | `load`, `generate`, `session-reset` |
+| `llama_cpp` | `llm-engine.ts` (`initLlamaClassified`, `completionClassified`) | `load`, `generate` |
+
+`backendAttemptFailure` is **idempotent**, so a failure is classified once, by
+the layer that saw the native error, and is never re-decided above it — a reset
+failure keeps its `session-reset` operation through the generate `catch`, and
+the engine never relabels a GenieX failure as its own lane's.
+
+It is also **message-preserving**: `reason` is the runtime's own sentence,
+verbatim. `model-store` renders an activation failure through
+`describeGenieXFailure`, which reads `rc=` out of that string, so not one
+character may move.
+
+Three evidence sources, declared per row:
+
+- **`native-code`** — a React Native rejection code. Every failure out of
+  `VestaNpuModule` carries one in `err.code`, each has one or two throw sites,
+  and a test asserts every classified code exists in `VestaNpuModule.kt`.
+- **`pinned-runtime-message`** — EXACT string equality against a literal a
+  pinned runtime's own source constructs. This is llama.rn's only option and it
+  is not a fallback to regex matching: llama.rn 0.11.4 is JSI, and
+  `cpp/jsi/JSIUtils.cpp` rejects with `jsi::String::createFromUtf8(rt,
+  e.what())` — a **bare string**, no `Error`, no `code`. Matching is on the
+  whole value, never a substring, so the `e.what()` passthrough at
+  `RNLlamaJSI.cpp:1018` (an arbitrary prompt-loading error) stays unrecognised
+  instead of inheriting a class from a phrase inside it. A test asserts every
+  classified literal exists in the pinned sources.
+- **`adapter-refusal`** — Vesta's own pre-flight refusal, before the runtime
+  was called. The evidence is that we wrote the throw.
+
+The one place a message is read for a failure that already matched a code is
+the `NPU_GENERATE_FAILED` refinement, which uses `npu-errors`' own
+`isPromptTooLong` / `isContextLengthExceeded` predicates rather than a second
+copy of those sentences. `npu-errors.ts` documents why reading them is sound:
+the integer never crosses the bridge, and the strings are a fixed switch in the
+SDK's `error.cpp`.
+
+### Recognised, and still terminal
+
+`recognised: true` with `kind: "unknown"` is deliberate, and the distinction it
+preserves is the point of the whole evidence record: a code that has exactly
+one known meaning which is **not** a licence to tear down a session, versus a
+failure nothing in this build understands. Both are terminal; they need
+completely different follow-up, and before this they printed identically.
+
+### The backend matrix
+
+Eligibility below is the contract's answer for that class with **confirmed zero
+output**; every row is asserted against `fallbackFailureDecision` rather than
+written down twice.
+
+#### `qualcomm_npu` and `geniex_llama_cpp` — one code vocabulary
+
+One table, because there is one `VestaNpuModule`, one code vocabulary and one
+shared `LlmWrapper`. Lane-specific codes name their lane.
+
+| Native code | Op | Class | Eligible | Evidence |
+| --- | --- | --- | --- | --- |
+| `NPU_UNAVAILABLE` | load | `backend-unavailable` | yes | native-code |
+| `NPU_LLAMA_CPP_PLUGIN_MISSING` | load | `backend-unavailable` | yes | native-code |
+| `NPU_MODEL_MISSING` | load | `native-load-failed` | yes | native-code |
+| `NPU_WRONG_RUNTIME` | load | `compatibility-refused` | yes | native-code |
+| `NPU_LOAD_FAILED` | load | `native-load-failed` | yes | native-code |
+| `NPU_LLAMA_CPP_LOAD_FAILED` | load | `native-load-failed` | yes | native-code |
+| `NPU_CLEANUP_FAILED` | load | `unknown` (recognised) | **no** | native-code |
+| `NPU_NOT_LOADED` | generate | `backend-unavailable` | yes | native-code |
+| `NPU_TEMPLATE_FAILED` | generate | `request-invalid` | no | native-code |
+| `NPU_GENERATE_FAILED` | generate | `generation-failed-before-output` | yes | native-code |
+| `NPU_GENERATE_FAILED` + *input prompt too long* | generate | `request-invalid` | no | native-code + SDK sentence |
+| `NPU_GENERATE_FAILED` + *context length exceeded* | generate | `generation-failed-after-output` | no | native-code + SDK sentence |
+| `NPU_RESET_FAILED` | session-reset | `unknown` (recognised) | **no** | native-code |
+| pre-flight refusal | load | `compatibility-refused` | yes | adapter-refusal |
+| nothing loaded | generate | `backend-unavailable` | yes | adapter-refusal |
+| anything else | any | `unknown` (unrecognised) | no | — |
+
+Why the two recognised-and-terminal rows are terminal rather than eligible:
+
+- `NPU_CLEANUP_FAILED` means `releaseLlmOrReject` refused to create a session
+  because the previous one still reports ownership. **Both** Qualcomm lanes
+  create sessions through that one wrapper and through that same guard, so a
+  fallback load hits it identically while a multi-gigabyte allocation stays
+  resident. This is the one code where eligibility would actively make things
+  worse.
+- `NPU_RESET_FAILED` means the shared session still holds tokens no message
+  array accounts for. Generating anywhere on that wrapper would answer from a
+  history the prompt does not contain, which is what the reset exists to
+  prevent.
+
+`NPU_MODEL_MISSING` is deliberately narrowed to `load`: the same code arriving
+from a generate call is a shape this build has no account of, and carrying a
+load row's class onto an operation it was never observed on is cheaper to
+refuse than to debug later. Model-hub codes (`NPU_PULL_*`, `NPU_IMPORT_*`,
+`NPU_BUNDLE_FAILED`, `NPU_REMOVE_FAILED`, `NPU_CHIPSET_*`) are **absent** from
+the table: no generation attempt can reach them, and a row for one would be a
+claim about a path this module is never on.
+
+#### `llama_cpp` (llama.rn 0.11.4) — exact literals, no codes
+
+| Thrown literal | Op | Class | Eligible | Source line |
+| --- | --- | --- | --- | --- |
+| `Failed to load model` | load | `native-load-failed` | yes | `RNLlamaJSI.cpp:585` |
+| `Context limit reached` | load | `unknown` (recognised) | no | `RNLlamaJSI.cpp:469` |
+| `Context not found` | any | `unknown` (recognised) | no | `RNLlamaJSI.cpp:351` |
+| `Context was released` | any | `unknown` (recognised) | no | `RNLlamaJSI.cpp:647` |
+| `Context is busy` | any | `unknown` (recognised) | no | `RNLlamaJSI.cpp:957` |
+| `Completion not initialized` | any | `unknown` (recognised) | no | `RNLlamaJSI.cpp:995` |
+| `Failed to initialize sampling` | generate | `unknown` (recognised) | no | `RNLlamaJSI.cpp:1005` |
+| `Context is full` | generate | `request-invalid` | no | `RNLlamaJSI.cpp:1023` |
+| `Prompt is required` | generate | `request-invalid` | no | `index.ts:811` |
+| nothing loaded | generate | `backend-unavailable` | yes | adapter-refusal |
+| anything else | any | `unknown` (unrecognised) | no | — |
+
+**This lane's eligible classes are largely unactionable, and that is
+structural, not an oversight.** `oneHopFallbackTarget` only ever proposes a
+lane strictly BELOW the primary's in the `qairt -> htp -> gpu -> cpu` order, and
+`llama_cpp` is always the `cpu` lane. A llama.rn primary therefore has no lane
+below it and terminates at `no-target` whatever its failure class. The lane's
+classification matters as a **fallback target's** load failure, where it is
+provenance rather than a gate, and for the honesty of the record.
+
+### Three classes no real failure produces, and why
+
+- **`resource-exhausted` (OOM).** No lane reports memory pressure, a budget or
+  an OOM code. QAIRT and the GenieX llama.cpp plugin both surface a failed
+  create as `NPU_LOAD_FAILED` / `NPU_LLAMA_CPP_LOAD_FAILED` with the runtime's
+  sentence and no code; llama.rn rejects a failed `initLlama` with the literal
+  `"Failed to load model"` whether the file was absent, truncated, an
+  incompatible quant or too large for the device. There is no evidence from
+  which OOM could be read, and inventing one is the exact mistake
+  `npu-errors.ts` refuses for unverified return codes. llama.rn's
+  `"Context limit reached"` IS an exact resource signal, and is deliberately
+  not relabelled: the shortage is a slot llama.rn allocates, so reaching it
+  means Vesta leaked a context, and loading a second model is not the repair.
+  (It would also have been behaviourally worse: `resource-exhausted` is
+  eligible, so it would pay for a teardown and a confirmation dialog before
+  `fallbackTransitionDecision` refused it for want of positive resource
+  evidence, which this build never has.)
+- **`compute-unavailable`.** The GenieX llama.cpp lane validates its compute
+  alias in Kotlin before the FFI, which makes a bad alias a request error; a
+  device that cannot honour an admitted alias reports nothing but the advisory
+  device-selection log, which `deviceSelectionReport` is explicit about not
+  gating on.
+- **`user-cancelled`.** Cancellation does not arrive as a failure at all. Both
+  GenieX lanes RESOLVE a cancelled generation (`VestaNpuModule.generate` catches
+  `CancellationException` and resolves `canceled = true`), and llama.rn's
+  `stopCompletion` lets the completion resolve with its stop flags. The executor
+  reads that through `result.stoppedByUser` and its own permanent latch, which
+  it consults BEFORE eligibility.
+
+### Diagnostics
+
+`FallbackAttemptProvenance.failure` gained an optional `evidence` (observing
+backend, operation, source, `recognised`, rationale), and the attempt gained
+`eligibility` — the contract's own sentence over (class, output), recorded
+during the run rather than re-derived by the screen. *Last fallback execution*
+prints, per attempt:
+
+```
+  Failure class: generation-failed-before-output
+  Failure reason: LLM generate failed: Text generation failed
+  Native code: NPU_GENERATE_FAILED
+  Observed by: qualcomm_npu during generate
+  Evidence: native-code (a table row matched)
+  Why this class: <the table row's own sentence>
+  Fallback eligible: yes
+```
+
+`Evidence:` reads `(NOTHING matched: unrecognised by this build)` for an
+unrecognised failure, `injected — SYNTHETIC, no real backend error occurred`
+for a shape fixture, and the whole block reads
+`Evidence: none — the lane threw a value that declared no class` for a value
+nobody wrapped. The clipboard summary carries a one-line `Failure evidence:`
+for the same reason: a summary pasted into a report that says only `unknown`
+cannot be acted on.
+
+Injected versus real is unchanged and still authoritative: the run-attributed
+`ConsumedFallbackInjection` and `consumedInjectionRelation` decide it, and only
+`this-run` may say *THIS RUN'S PRIMARY FAILURE WAS INJECTED*.
+
+### The `/fallback-inject` fixtures
+
+The four original SHAPE cases are unchanged in behaviour; they now also carry
+`evidence.source: "injected"` and name the lane the session is actually on,
+read rather than assumed.
+
+Four EVIDENCE cases were added. Each synthesizes the exact value a real backend
+throws — a bridge rejection carrying its `code`, or the bare string llama.rn
+rejects with — and hands it to `backendAttemptFailure`, the **same function the
+three adapters call**. Nothing in the seam decides or declares a class, and no
+table is duplicated: edit the table and these fixtures change with it.
+
+| Case | Synthesized value | Expected verdict |
+| --- | --- | --- |
+| `native-qairt-generate-failed` | `NPU_GENERATE_FAILED` / *Text generation failed* | eligible -> should reach a fallback |
+| `native-qairt-prompt-too-long` | `NPU_GENERATE_FAILED` / *Input prompt too long* | `request-invalid`, terminal |
+| `native-llama-context-full` | the bare string `Context is full` | `request-invalid`, terminal |
+| `native-unrecognised-code` | a code with no table row | `unknown`, unrecognised, terminal |
+
+Their failure REASON is the runtime's own sentence, verbatim and **unmarked**,
+because a fixture whose message was decorated is a fixture the classifier reads
+differently from the real thing. "This was injected" is carried by the
+run-attributed consumed record, exactly as before.
+
+What they prove on a device, with no model touched: that a real native code
+reaches the executor as the class the table says, that the class reaches the
+contract, and that the contract's answer reaches the screen. What they do NOT
+prove is the hop above them — that each backend's own `catch` is wired to the
+classifier — because the decorator sits above the backends. That hop is covered
+by `lib/llm/__tests__/backend-failure-wiring.test.ts`, which drives the real
+adapters with the native bridges mocked to reject as they do on device.
+
+### Safe physical validation
+
+Nothing here requires corrupting or deleting a model, and nothing requires
+Metro. In order, on a release APK:
+
+1. `/fallback-inject native-qairt-generate-failed` -> send an ordinary message.
+   Expect: the consent dialog, the fallback load, an answer, *Fallback used*,
+   and in Diagnostics -> *Last fallback execution*
+   `Evidence: native-code (a table row matched)` with
+   `Native code: NPU_GENERATE_FAILED` and `Fallback eligible: yes`.
+2. `/fallback-inject native-qairt-prompt-too-long` -> send a message. Expect:
+   NO consent dialog, NO teardown, the terminal failure bubble in the thread,
+   `Failure class: request-invalid`, `Fallback eligible: no`, and
+   `Stage reached: ineligible`.
+3. `/fallback-inject native-llama-context-full` -> same shape as (2), with
+   `Observed by: llama_cpp during generate` and
+   `Evidence: pinned-runtime-message`.
+4. `/fallback-inject native-unrecognised-code` -> terminal, and the evidence
+   line must read `(NOTHING matched: unrecognised by this build)`.
+5. `/fallback-inject off`, then an ordinary turn, to confirm normal generation
+   is unaffected.
+
+Naturally reproducible real failures, none destructive:
+
+- **A genuine QAIRT context overflow** — hold one conversation until the prompt
+  exceeds the bundle's compiled `max_cl`. The lane resets and retries once with
+  the oldest turns trimmed (existing behaviour); if the retry also fails the
+  turn surfaces as `request-invalid` with the SDK's own sentence. Reversible:
+  start a new conversation.
+- **A lane with no runtime** — install a default (non-NPU) build and select a
+  GenieX-managed row. Expect `backend-unavailable` from `NPU_UNAVAILABLE` or
+  the plugin-missing code, with no Qualcomm binaries involved.
+- **A wrong-runtime import** — import a GGUF through the QAIRT entrypoint, or a
+  bundle through the llama.cpp one. Expect `NPU_WRONG_RUNTIME` ->
+  `compatibility-refused`. Nothing is deleted and the refused session's
+  teardown is reported.
+
+**Deliberately NOT in the plan:** renaming, truncating or deleting an installed
+artifact to force `NPU_MODEL_MISSING` or llama.rn's `"Failed to load model"`.
+Both are covered deterministically by the wiring tests, and the device
+equivalent risks a quarantined install for no extra evidence.
 
 ## Advanced GGUF Runtime Tuning (planned future work)
 

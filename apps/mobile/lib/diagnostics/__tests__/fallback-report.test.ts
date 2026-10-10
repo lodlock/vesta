@@ -333,3 +333,140 @@ it("says a lane was not resolved rather than naming one nobody established", () 
   expect(block).toContain("Primary (attempt 1): qairt");
   expect(fallbackReportSummary(unresolved)).toContain("lane not resolved");
 });
+
+// ── Failure evidence ─────────────────────────────────────────────────────
+//
+// `kind: "unknown"` has two completely different meanings after real-failure
+// classification — a code that was recognised and deliberately left terminal,
+// and a failure nothing in the build recognised — and this section is where
+// the two have to stop looking alike.
+
+it("prints where a class came from, and whether anything matched", () => {
+  const classified = snapshot({
+    record: record({
+      primary: {
+        ...record().primary!,
+        failure: {
+          kind: "generation-failed-before-output",
+          reason: "LLM generate failed: Text generation failed",
+          nativeCode: "NPU_GENERATE_FAILED",
+          evidence: {
+            backend: "qualcomm_npu",
+            operation: "generate",
+            source: "native-code",
+            recognised: true,
+            rationale: "The runtime's generation stream reported an error.",
+          },
+        },
+        eligibility: { allowed: true, reason: "" },
+      },
+    }),
+  });
+  const block = fallbackReportBlock(classified);
+  expect(block).toContain("Native code: NPU_GENERATE_FAILED");
+  expect(block).toContain("Observed by: qualcomm_npu during generate");
+  expect(block).toContain("Evidence: native-code (a table row matched)");
+  expect(block).toContain("Why this class: The runtime's generation stream reported an error.");
+  expect(block).toContain("Fallback eligible: yes");
+  expect(fallbackReportSummary(classified)).toContain(
+    "Failure evidence: native-code · NPU_GENERATE_FAILED",
+  );
+});
+
+it("distinguishes a recognised-and-terminal unknown from an unrecognised one", () => {
+  const terminalButKnown = snapshot({
+    record: record({
+      stage: "ineligible",
+      primary: {
+        ...record().primary!,
+        failure: {
+          kind: "unknown",
+          reason: "Llm reset returned -1",
+          nativeCode: "NPU_RESET_FAILED",
+          evidence: {
+            backend: "geniex_llama_cpp",
+            operation: "session-reset",
+            source: "native-code",
+            recognised: true,
+            rationale: "The shared GenieX session's retained state could not be dropped.",
+          },
+        },
+        eligibility: { allowed: false, reason: "Terminal failure class: unknown." },
+      },
+    }),
+  });
+  expect(fallbackReportBlock(terminalButKnown)).toContain("(a table row matched)");
+  expect(fallbackReportBlock(terminalButKnown)).toContain(
+    "Fallback eligible: no — Terminal failure class: unknown.",
+  );
+
+  const unrecognised = snapshot({
+    record: record({
+      stage: "ineligible",
+      primary: {
+        ...record().primary!,
+        failure: {
+          kind: "unknown",
+          reason: "a code with no table row",
+          nativeCode: "NPU_SOMETHING_NEW",
+          evidence: {
+            backend: "qualcomm_npu",
+            operation: "generate",
+            source: "unrecognised",
+            recognised: false,
+            rationale: "Nothing in the qualcomm_npu failure table matches this.",
+          },
+        },
+      },
+    }),
+  });
+  expect(fallbackReportBlock(unrecognised)).toContain(
+    "(NOTHING matched: unrecognised by this build)",
+  );
+  expect(fallbackReportSummary(unrecognised)).toContain("unrecognised");
+});
+
+it("says a lane declared no class at all, rather than printing nothing", () => {
+  // The pre-classification state, and still reachable: a lane that throws a
+  // value carrying no class. The report must not look like a classification.
+  const bare = snapshot({
+    record: record({
+      stage: "ineligible",
+      primary: {
+        ...record().primary!,
+        failure: { kind: "unknown", reason: "something threw [unclassified: …]" },
+      },
+    }),
+  });
+  const block = fallbackReportBlock(bare);
+  expect(block).toContain("Evidence: none — the lane threw a value that declared no class");
+  expect(block).toContain("Fallback eligible: not evaluated");
+  expect(fallbackReportSummary(bare)).toContain(
+    "Failure evidence: none — the lane declared no class",
+  );
+});
+
+it("marks a synthesized failure as synthetic in the evidence line too", () => {
+  const injected = snapshot({
+    record: record({
+      primary: {
+        ...record().primary!,
+        failure: {
+          kind: "generation-failed-before-output",
+          reason: "Injected fail-before-output (test failure injection…).",
+          nativeCode: "VESTA_INJECTED_FAILURE",
+          evidence: {
+            backend: "qualcomm_npu",
+            operation: "generate",
+            source: "injected",
+            recognised: true,
+            rationale: "Synthesized by the test seam.",
+          },
+        },
+      },
+    }),
+  });
+  expect(fallbackReportBlock(injected)).toContain(
+    "Evidence: injected — SYNTHETIC, no real backend error occurred",
+  );
+});
