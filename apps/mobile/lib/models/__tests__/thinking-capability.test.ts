@@ -15,7 +15,8 @@ import {
   parseThinkingRecord,
   resolveThinkingCapability,
   serializeThinkingRecord,
-  thinkingBadgeLabel,
+  thinkingStatusBadgeLabel,
+  thinkingStatus,
   thinkingCapabilityFor,
   thinkingFromFileName,
   thinkingFromGgufMetadata,
@@ -392,7 +393,7 @@ describe("the misclassification this fixes", () => {
     expect(report.decidedBy!.source).toBe("upstream-variant");
     expect(report.decidedBy!.detail).toContain("Qwen/Qwen3-4B-Instruct-2507");
     // No badge, which is the user-visible half of the fix.
-    expect(thinkingBadgeLabel(report.capability)).toBeNull();
+    expect(thinkingStatusBadgeLabel(thinkingStatus(report, "llama_cpp").status)).toBeNull();
     // The template evidence is kept and shown, never discarded.
     expect(report.evidence.map((e) => e.source)).toContain("gguf-chat-template");
   });
@@ -550,13 +551,42 @@ describe("the thinking switch control", () => {
     expect(control.lane.appliesSwitch).toBe(false);
   });
 
-  it("says a GenieX lane applies it but is not attested", () => {
+  it("is not offered on a GenieX lane, because the control is not attested", () => {
+    // The judgement this pins: a value being passed into a backend is not
+    // enough to present the switch as a reliable user-facing control. The flag
+    // IS forwarded into `applyChatTemplate`, and GenieX renders the template
+    // itself and reports nothing back, so nothing in the build can say what
+    // happened to it. `applied` keeps that plumbing fact available — for a
+    // preference stored before the control was withdrawn, and for validating a
+    // lane before it is trusted — without gating the control on it.
     for (const backend of ["geniex_llama_cpp", "qualcomm_npu"]) {
       const row = model({ backend: backend as InstalledModel["backend"] });
       const control = thinkingSwitchControl(optional({ backend: row.backend }), backend);
-      expect(control.exposed).toBe(true);
+      expect(control.exposed).toBe(false);
+      expect(control.controllable).toBe(false);
+      expect(control.blocked).toBe("control-not-attested");
+      expect(control.applied).toBe(true);
+      expect(control.lane.appliesSwitch).toBe(true);
       expect(control.lane.attested).toBe(false);
       expect(control.note).toContain("cannot confirm");
+    }
+  });
+
+  it("keeps `applied` false wherever the value genuinely cannot travel", () => {
+    // `applied` is a plumbing claim, so it must be false for every OTHER
+    // reason a control is withheld — otherwise the diagnostics line "a stored
+    // preference reaches the runtime" would be wrong in three more places.
+    const row = model();
+    for (const control of [
+      thinkingSwitchControl(
+        thinkingCapabilityFor(row, record(row, [ggufItem(ALWAYS_THINKING)]), null, null),
+        "llama_cpp",
+      ),
+      thinkingSwitchControl(thinkingCapabilityFor(row, null, null, null), "llama_cpp"),
+      thinkingSwitchControl(optional(), "some_future_backend"),
+    ]) {
+      expect(control.exposed).toBe(false);
+      expect(control.applied).toBe(false);
     }
   });
 });
@@ -595,10 +625,22 @@ describe("the one-line state summary", () => {
   });
 
   it("drops a stored preference nothing can apply", () => {
-    // Same stored value, a lane that cannot carry it: the state is still true,
-    // the preference is not in effect, and the line must not claim it is.
+    // Same stored value, a lane that cannot carry it: the preference is not in
+    // effect and the line must not claim it is. The HEAD also changes, and
+    // that is the point of the five-state status: a lane that cannot carry the
+    // switch cannot make reasoning controllable, so this model is "capable"
+    // rather than "optional" there, on the same evidence.
     expect(thinkingStateSummary(optionalReport(), "off", "some_future_backend"))
-      .toBe("Thinking optional");
+      .toBe("Thinking capable");
+  });
+
+  it("names the preference on a lane that sends it but cannot attest it", () => {
+    // Both GenieX lanes forward `enableThinking` into GenieX's own
+    // `applyChatTemplate`, so the value IS applied and the user's choice is
+    // named. What they cannot do is report back, so the state is not stated as
+    // controllable. The two halves are deliberately separate.
+    expect(thinkingStateSummary(optionalReport(), "off", "qualcomm_npu"))
+      .toBe("Thinking capable · Thinking off");
   });
 });
 
@@ -761,14 +803,18 @@ describe("install paths", () => {
 // ── What the UI is allowed to draw ──────────────────────────────────────────
 
 describe("badges", () => {
-  it("exist only for the two states that are a positive claim", () => {
+  it("exist only for the three statuses that are a positive claim", () => {
+    // The evidence level still names its own two positive conclusions, and is
+    // deliberately NOT what a badge is drawn from — a capability cannot say
+    // whether reasoning is controllable, and the badge has to.
     expect([...BADGED_CAPABILITIES]).toEqual(["CONFIRMED_THINKING", "OPTIONAL_THINKING"]);
-    expect(thinkingBadgeLabel("CONFIRMED_THINKING")).toBe("Thinking");
-    expect(thinkingBadgeLabel("OPTIONAL_THINKING")).toBe("Thinking optional");
+    expect(thinkingStatusBadgeLabel("optional")).toBe("Thinking optional");
+    expect(thinkingStatusBadgeLabel("observed")).toBe("Thinking observed");
+    expect(thinkingStatusBadgeLabel("capable")).toBe("Thinking capable");
     // "No thinking mode" on every instruct model is noise, and a badge on
-    // UNKNOWN would be a claim about a model nothing examined.
-    expect(thinkingBadgeLabel("CONFIRMED_NON_THINKING")).toBeNull();
-    expect(thinkingBadgeLabel("UNKNOWN")).toBeNull();
+    // unknown would be a claim about a model nothing examined.
+    expect(thinkingStatusBadgeLabel("none")).toBeNull();
+    expect(thinkingStatusBadgeLabel("unknown")).toBeNull();
   });
 
   it("still describes all four states in the detail line", () => {

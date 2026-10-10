@@ -131,7 +131,11 @@ export default function FallbackProfileScreen() {
     ? fallbackThinkingSummary(primaryLane, choices.primary, choices)
     : null;
   const preferenceLine = (option: FallbackOption): string | null =>
-    option.thinkingPreference && thinkingSwitchControl(option.thinking, option.selection.model.backend).exposed
+    option.thinkingPreference &&
+    // `applied`, not `exposed`: an unattested lane offers no control and
+    // still sends a preference stored before it was withdrawn, so hiding it
+    // here would drop a choice that is in effect.
+    thinkingSwitchControl(option.thinking, option.selection.model.backend).applied
       ? THINKING_PREFERENCE_LABELS[option.thinkingPreference]
       : null;
 
@@ -188,10 +192,23 @@ export default function FallbackProfileScreen() {
         <Text style={styles.heading}>Selected:</Text>
         <Text style={styles.body} selectable>{label}{missing ? " — Unavailable" : ""}</Text>
         {selectedOption && <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[selectedOption.capability]}</Text>}
-        {selectedOption && <ThinkingBadge report={selectedOption.thinking} style={styles.badge} />}
+        {selectedOption && (
+          <ThinkingBadge
+            report={selectedOption.thinking}
+            backend={selectedOption.selection.model.backend}
+            style={styles.badge}
+          />
+        )}
         {selectedOption && preferenceLine(selectedOption) &&
           <Text style={styles.details}>{preferenceLine(selectedOption)}</Text>}
-        {selectedOption && <Text style={styles.details}>{describeThinkingCapability(selectedOption.thinking)}</Text>}
+        {selectedOption && (
+          <Text style={styles.details}>
+            {describeThinkingCapability(
+              selectedOption.thinking,
+              selectedOption.selection.model.backend,
+            )}
+          </Text>
+        )}
         {current && <Text style={styles.details} selectable>{fallbackProvenance(current)}</Text>}
         {selectedOption && <Text style={styles.details}>Practicality: {selectedOption.candidate.practicality}</Text>}
         {missing && <Text style={styles.error}>Saved choice unavailable: installation, provenance or lane admission no longer matches. It has been kept; no replacement is selected.</Text>}
@@ -199,10 +216,19 @@ export default function FallbackProfileScreen() {
         {recommendedOption ? <View>
           <Text style={styles.body} selectable>{recommendedOption.selection.model.displayName}</Text>
           <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[recommendedOption.capability]}</Text>
-          <ThinkingBadge report={recommendedOption.thinking} style={styles.badge} />
+          <ThinkingBadge
+            report={recommendedOption.thinking}
+            backend={recommendedOption.selection.model.backend}
+            style={styles.badge}
+          />
           {preferenceLine(recommendedOption) &&
             <Text style={styles.details}>{preferenceLine(recommendedOption)}</Text>}
-          <Text style={styles.details}>{describeThinkingCapability(recommendedOption.thinking)}</Text>
+          <Text style={styles.details}>
+            {describeThinkingCapability(
+              recommendedOption.thinking,
+              recommendedOption.selection.model.backend,
+            )}
+          </Text>
           <Text style={styles.details} selectable>{fallbackProvenance(recommendedOption.selection)}</Text>
           <Text style={styles.details}>Practicality: {recommendedOption.candidate.practicality}</Text>
         </View> : <Text style={styles.body}>No recommendation</Text>}
@@ -223,9 +249,15 @@ export default function FallbackProfileScreen() {
             onPress={() => choose(lane, option.selection)}>
             <Text style={styles.body}>{option.selection.model.displayName}{option.recommended ? " — Recommended" : ""}</Text>
             <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[option.capability]}</Text>
-            <ThinkingBadge report={option.thinking} style={styles.badge} />
+            <ThinkingBadge
+              report={option.thinking}
+              backend={option.selection.model.backend}
+              style={styles.badge}
+            />
             {preferenceLine(option) && <Text style={styles.details}>{preferenceLine(option)}</Text>}
-            <Text style={styles.details}>{describeThinkingCapability(option.thinking)}</Text>
+            <Text style={styles.details}>
+              {describeThinkingCapability(option.thinking, option.selection.model.backend)}
+            </Text>
             <Text style={styles.details}>{option.capabilityReason}</Text>
             <Text style={styles.details} selectable>{fallbackProvenance(option.selection)}</Text>
             <Text style={styles.details}>Practicality: {option.candidate.practicality}</Text>

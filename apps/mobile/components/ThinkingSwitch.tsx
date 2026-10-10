@@ -12,9 +12,12 @@ import { colors, radii, spacing, typography } from "../lib/theme";
  * The per-model reasoning control, or nothing.
  *
  * Nothing is the normal case. It renders ONLY when `thinkingSwitchControl`
- * says the switch can actually reach the model — the capability is
- * OPTIONAL_THINKING, a switch variable was read from THIS artifact's own chat
- * template, and the lane passes the value to the runtime. Deciding that here
+ * says the switch can actually reach the model AND the lane can show what the
+ * runtime did with it — the capability is OPTIONAL_THINKING, a switch variable
+ * was read from THIS artifact's own chat template, the lane passes the value
+ * to the runtime, and the lane is attested. A value that is demonstrably sent
+ * but whose effect nothing can observe is not a reliable user-facing control,
+ * which is why both GenieX lanes render no switch. Deciding that here
  * would be the wrong place twice over: the rule is pure and belongs with the
  * evidence, and a component that decides its own existence is a component that
  * can be given a reason and ignore it.

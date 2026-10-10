@@ -844,6 +844,35 @@ because a build has an identity whether or not a model is loaded.
   (`docs/BUGS.md`).
 - `enableThinking: false` suppresses reasoning per turn (used by the spoken assist surface,
   which has no room for thinking out loud).
+**"Does it think?" is answered at TWO levels, and conflating them put a wrong label on a
+real device.** `ThinkingCapability` is the **evidence** conclusion about an artifact — what
+its chat format expresses and what its publisher says about the exact variant. `ThinkingStatus`
+is the **user-facing** answer, derived per lane, and it adds the one thing a capability can
+never state: whether *this build, on this lane*, can actually turn the channel on and off.
+Five statuses: **`optional`** (controllable — the switch is offered AND the lane can show the
+runtime honoured it), **`observed`** (this exact artifact HAS produced reasoning on this
+device, and Vesta cannot control whether it does), **`capable`** (supported by evidence, not
+observed here, no attested control), **`none`**, **`unknown`**. Precedence is in that order,
+because `observed` means in so many words that the channel is not controllable, and because
+one of them is a thing that happened while the other is a claim about a model. Three rules
+hold over the type: capability ≠ controllability, observation ≠ controllability, and an
+absence of observed reasoning is NEVER evidence of a non-thinking model. The status is
+**derived, never stored** — a pure function of the capability report and the backend id, so
+no column and nothing that can go stale — and an absent backend is an answer rather than a
+default, since with no lane named nothing can attest a switch. The QAIRT case is why it
+exists: a Qwen3 bundle's template carries `enable_thinking`, the lane forwards the flag into
+GenieX's own `applyChatTemplate`, and GenieX reports nothing back — so the label is not
+"optional" AND **no control is offered there at all**. A value being passed into a backend is
+not enough to present a switch as a reliable user-facing control: flipping it would be a
+promise this build cannot keep. `thinkingSwitchControl` therefore requires FOUR conditions
+(optional capability, a switch read from THIS artifact, a lane that carries it, and a lane
+that can attest the result), and `exposed === controllable`. The plumbing is preserved and
+reported separately as `applied` — "would a stored preference reach the runtime" — which is
+true on the GenieX lanes, so a choice stored before the control was withdrawn is still sent
+and still named rather than silently dropped, and attesting a lane later is a change to one
+table entry. Badges are drawn for the three positive statuses. See
+`docs/thinking-capability.md` §2a and §10.
+
 **Whether a model HAS a thinking mode is now detected from evidence, before it runs.**
 `lib/models/thinking-capability.ts` is pure and decides between four states —
 `CONFIRMED_THINKING`, `OPTIONAL_THINKING`, `CONFIRMED_NON_THINKING`, `UNKNOWN` — from the
@@ -860,8 +889,8 @@ path, size, digest, runtime name, tokenizer path), not by `installationIdentity`
 or a Verify keeps a conclusion and a replacement does not inherit one. The pre-run record
 lives on the `models` row and is re-derivable; a runtime observation lives in
 `thinking_evidence` where a re-derivation cannot overwrite it, and **only positive
-observations are ever written** — an absent thinking block proves nothing. Badges exist for
-the two positive states only. **Detection changes no generation behaviour and no fallback
+observations are ever written** — an absent thinking block proves nothing. Badges are drawn from the
+five-state STATUS above, for its three positive members. **Detection changes no generation behaviour and no fallback
 ranking**: `planModelExecution` is handed `thinkingObservations` and reads it nowhere.
 See `docs/thinking-capability.md`.
 
@@ -895,12 +924,15 @@ resolved on every read, never stored; the record keeps the raw provenance claims
 honoured.** `models.thinking_preference` (migration 13) is `on` | `off` | NULL per installed
 row; NULL is the default and sends NOTHING, so the model's template default stands and a user
 who never touches it gets the prompt they got before. `thinkingSwitchControl` offers the
-control only when ALL THREE hold: the state is OPTIONAL_THINKING, a switch was read from THIS
+control only when ALL FOUR hold: the state is OPTIONAL_THINKING, a switch was read from THIS
 artifact's own template (a model that is optional because its PUBLISHER says so has nothing to
-carry the value), and the lane forwards the flag. All three lanes do forward it —
-llama.rn's `enable_thinking`, GenieX's `applyChatTemplate(..., enableThinking, ...)` — but the
-GenieX lanes are `attested: false` and say so: they render the template themselves and report
-nothing back. `lib/llm/thinking-mode.ts` reads the preference once per turn for the LOADED
+carry the value), the lane forwards the flag, and the lane can ATTEST what the runtime did
+with it. All three lanes do forward it — llama.rn's `enable_thinking`, GenieX's
+`applyChatTemplate(..., enableThinking, ...)` — but the GenieX lanes are `attested: false`,
+which is what withholds the control: they render the template themselves and report nothing
+back, so the switch is offered on llama.rn only and the detail line says why it is absent elsewhere.
+The value still travels where a preference is already stored (`applied`), which is reported
+and never used to draw a control. `lib/llm/thinking-mode.ts` reads the preference once per turn for the LOADED
 session's model id (never the registry's `is_active` row) and Vesta's own suppression
 (assist, extraction) wins over it. No reload; one re-prefill on the next message.
 

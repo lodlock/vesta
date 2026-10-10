@@ -80,9 +80,18 @@ it("says what the value does and when it takes effect", () => {
   act(() => tree.unmount());
 });
 
-it("says a GenieX lane applies it but cannot confirm it did", () => {
-  const { tree } = render({ control: control([switchItem], "qualcomm_npu") });
-  expect(texts(tree).join(" ")).toContain("cannot confirm");
+it("renders NOTHING on a GenieX lane, where the control is not attested", () => {
+  // The lane does forward the flag, and that is not enough: nothing in the
+  // build can show what the runtime did with it, so there is no reliable
+  // control to offer. The reason is still readable on the control object, and
+  // the detail line under the badge is where the user is told.
+  const unattested = control([switchItem], "qualcomm_npu");
+  expect(unattested.exposed).toBe(false);
+  expect(unattested.blocked).toBe("control-not-attested");
+  expect(unattested.applied).toBe(true);
+  expect(unattested.note).toContain("cannot confirm");
+  const { tree } = render({ control: unattested });
+  expect(tree.toJSON()).toBeNull();
   act(() => tree.unmount());
 });
 

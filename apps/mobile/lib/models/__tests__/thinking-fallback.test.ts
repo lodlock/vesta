@@ -166,7 +166,11 @@ it("summarises a saved selection's state and preference for the Preview", () => 
   });
   const choices = buildFallbackChoices(i);
   const saved = choices.options.gpu.find((o) => o.selection.model.id === "gpu1.7")!.selection;
-  expect(fallbackThinkingSummary("gpu", saved, choices)).toBe("Thinking optional · Thinking off");
+  // "capable", not "optional": the GPU lane is GenieX's llama.cpp, which
+  // forwards the switch and reports nothing back, so Vesta names the stored
+  // preference (the value is sent) without claiming reasoning is controllable
+  // (nothing can confirm the runtime honoured it). See `thinkingStatus`.
+  expect(fallbackThinkingSummary("gpu", saved, choices)).toBe("Thinking capable · Thinking off");
   // A lane with nothing saved, and a saved selection that no longer resolves,
   // both say nothing rather than claiming a property for a model the profile
   // cannot use.

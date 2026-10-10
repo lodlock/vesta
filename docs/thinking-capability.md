@@ -35,16 +35,79 @@ never touches it is served exactly the prompt they were served before.
 
 ---
 
-## 2. Capability state model
+## 2. Two layers: capability (evidence) and status (what the user is told)
+
+There are **two** state models and keeping them apart is load-bearing.
+
+`ThinkingCapability` is the **evidence** conclusion about an artifact: what its
+chat format expresses, and what its publisher says about the exact variant.
+`ThinkingStatus` is the **user-facing** answer, derived per lane, and it adds
+the one thing a capability can never state — whether *this build, on this lane*
+can actually turn the channel on and off.
+
+### 2a. `ThinkingStatus` — the five meanings, derived and never stored
+
+| Status | Label | Means |
+|---|---|---|
+| `optional` | **Thinking optional** | Vesta can actually control reasoning on and off for this artifact on this lane: a switch was read from the artifact, the lane carries it, **and** the lane can show the runtime honoured it. This is the only status with a control on screen |
+| `observed` | **Thinking observed** | This exact installed artifact **has** physically emitted reasoning on this device, and Vesta cannot currently control whether it does |
+| `capable` | **Thinking capable** | Artifact or publisher evidence says a reasoning channel is supported; this artifact has not been observed using one here; there is no attested control |
+| `none` | **No thinking mode** | Exact variant / artifact / lane evidence says it is non-thinking. See the limitation below |
+| `unknown` | **Thinking mode unknown** | Evidence insufficient, ambiguous or conflicting |
+
+Three rules hold over the whole type:
+
+- **Capability is not controllability.** A switch in a template is not a switch
+  Vesta can attest.
+- **Observation is not controllability.** Seeing reasoning says the model
+  reasons, never that it can be stopped.
+- **Absence of observed thinking NEVER proves non-thinking.** `none` comes only
+  from positive negative evidence, never from "we have not seen it".
+
+Precedence is `optional` > `observed` > `capable` > `none` > `unknown`.
+`optional` outranks `observed` because the definition of `observed` says in so
+many words that Vesta cannot control the channel. `observed` outranks `capable`
+because one is a thing that happened and the other is a claim about a model.
+
+**Why this layer exists — the QAIRT case, from device evidence.** A Qwen3
+bundle's template carries `enable_thinking`, so the capability is
+`OPTIONAL_THINKING`; the lane forwards the flag into GenieX's own
+`applyChatTemplate`, so the control is offered; and GenieX renders the template
+itself and reports nothing back, so nothing in the build can attest that the
+flag did anything (`THINKING_SWITCH_LANES[...].attested === false`). Labelling
+that model "Thinking optional" is a claim about Vesta's control that Vesta
+cannot make. It **has** been seen producing a reasoning block on device — which
+is a fact — so it reads **Thinking observed**.
+
+**A control is offered only where control can be ATTESTED, which is why
+`applied` exists.** `ThinkingSwitchControl.exposed` (draw the control) and
+`.controllable` (make the claim) are the same condition on purpose: a value
+being passed into a backend is not enough to present the switch as a reliable
+user-facing control, so both GenieX lanes render no switch at all
+(`blocked: "control-not-attested"`). The plumbing is preserved and reported
+separately as `.applied` — "would a stored preference reach the runtime on
+this lane" — which is `true` there, and it must never gate a control or a
+label. It has exactly two uses: a preference stored before the control was
+withdrawn is still applied by `lib/llm/thinking-mode.ts`, so the summary line
+and the diagnostics report say so rather than quietly dropping a choice that is
+in effect ("Thinking observed · Thinking off"); and a lane being considered for
+attestation needs the plumbing demonstrably intact before it is trusted.
+
+The status is **derived, never stored**: a pure function of the capability
+report and the backend id. No column, no migration, nothing that can go stale.
+An absent backend is an answer and not a default — with no lane named nothing
+can attest a switch, so the status cannot be `optional`.
+
+### 2b. `ThinkingCapability` — the evidence layer
 
 Four states (`ThinkingCapability` in `lib/models/thinking-capability.ts`):
 
-| State | Means | Badge |
+| State | Means | Status it feeds |
 |---|---|---|
-| `CONFIRMED_THINKING` | The chat format expresses a reasoning channel with no switch to turn it off, **or** a real generation produced one | **Thinking** |
-| `OPTIONAL_THINKING` | The chat format carries a reasoning channel *and* a variable that enables or disables it. The Qwen3 hybrid shape, and the state in which Vesta's own `enableThinking` is meaningful | **Thinking optional** |
-| `CONFIRMED_NON_THINKING` | A chat template **was read** and expresses no reasoning channel at all | none |
-| `UNKNOWN` | Nothing readable said either way | none |
+| `CONFIRMED_THINKING` | The chat format expresses a reasoning channel with no switch to turn it off, **or** a real generation produced one | `observed` if an in-scope observation exists, else `capable` |
+| `OPTIONAL_THINKING` | The chat format carries a reasoning channel *and* a variable that enables or disables it. The Qwen3 hybrid shape, and the state in which Vesta's own `enableThinking` is meaningful | `optional` on an attested lane only, else `observed`/`capable` — and on an unattested lane no control is offered either |
+| `CONFIRMED_NON_THINKING` | A chat template **was read** and expresses no reasoning channel at all | `none` |
+| `UNKNOWN` | Nothing readable said either way | `unknown` |
 
 **The naming was kept as specified.** The four names map cleanly onto what the
 evidence can actually distinguish, and the one nuance worth stating is a
@@ -386,18 +449,27 @@ write time, because the write is asynchronous and may land well after the turn.
 
 ## 7. UI
 
-- **Badge** (`components/ThinkingBadge.tsx`): rendered **only** for
-  `CONFIRMED_THINKING` ("Thinking") and `OPTIONAL_THINKING`
-  ("Thinking optional") — the set is the exported `BADGED_CAPABILITIES`, and the
-  component reads the *resolved capability*, never the evidence items, so a weak
-  file-name hint cannot put a badge on screen by any route.
+- **Badge** (`components/ThinkingBadge.tsx`): rendered **only** for the three
+  statuses that are a positive claim — `optional`, `observed`, `capable`. The
+  set is the exported `BADGED_STATUSES`, and the component reads the *derived
+  status* (capability **and** the lane's ability to attest a switch), never the
+  evidence items, so a weak file-name hint cannot put a badge on screen by any
+  route. `backend` is an optional prop and its absence is an answer: with no
+  lane named the badge cannot say "optional".
   - "No thinking mode" on every ordinary instruct model is noise, and the
     phrasing reads as a shortcoming rather than as a fact about a chat template.
-  - A badge on `UNKNOWN` would be a claim about a model nothing has examined.
-- **Detail line** (`describeThinkingCapability`): shown for **all four** states,
-  because it is the place with room for the qualifier that makes "No thinking
-  mode" and "unknown" honest. It names the state, the evidence source, the exact
-  detail (which GGUF key, which file, which switch or marker), and any conflict.
+  - A badge on `unknown` would be a claim about a model nothing has examined.
+- **Detail line** (`describeThinkingCapability(report, backend?)`): shown for
+  **all five** statuses, because it is the place with room for the qualifier
+  that makes "No thinking mode" and "unknown" honest. It names the status, the
+  evidence source, the exact detail (which GGUF key, which file, which switch or
+  marker), the controllability sentence, and any conflict.
+- **Diagnostics** → *Recent turns*: the loaded model's status, its meaning, its
+  evidence source, whether it is user-controllable, whether a stored
+  preference reaches the runtime at all (`applied`, which is wider than the
+  control), and whether this exact artifact has been seen reasoning before. Read
+  at REPORT time from the registry, never during a turn — resolving it needs
+  database work that has no business in the request pipeline.
   An `UNKNOWN` with a probe error says what the error was.
 - **Control** (`components/ThinkingSwitch.tsx`): three pills — Model default /
   Thinking on / Thinking off — rendered **only** where
@@ -472,9 +544,9 @@ The one part of this feature that reaches a generation. It exists because
 `OPTIONAL_THINKING` is a real state with a real consequence: the user can decide
 whether a hybrid model reasons, and before this they could not.
 
-### What may be offered, and the three conditions
+### What may be offered, and the four conditions
 
-`thinkingSwitchControl(report, backend)` decides, and **all three** must hold.
+`thinkingSwitchControl(report, backend)` decides, and **all four** must hold.
 Each rules out a control that would lie:
 
 1. **the resolved capability is `OPTIONAL_THINKING`.** A thinking-only model gets
@@ -490,6 +562,13 @@ Each rules out a control that would lie:
    (`blocked: "no-switch-in-artifact"`)
 3. **the lane passes the value to the model at all.**
    (`blocked: "backend-cannot-apply"`)
+4. **the lane can ATTEST what the runtime did with it.** A value that is
+   demonstrably sent but whose effect nothing in the build can observe is not a
+   control a user can rely on — it is an unverifiable request. Both GenieX
+   lanes are in exactly that position, so neither offers the switch; the lever
+   is withheld until it can be verified rather than presented with a caveat.
+   (`blocked: "control-not-attested"`, and `applied: true` — the one case where
+   the two come apart)
 
 ### What each lane actually does with it — `THINKING_SWITCH_LANES`
 
@@ -503,12 +582,24 @@ on a runtime's behalf:
 | `qualcomm_npu` | yes | **no** | the same native call; one `LlmWrapper` serves both GenieX lanes |
 | anything else | **no** | no | there is nothing to pass it to, and no control is offered |
 
-**`attested: false` is surfaced, not hidden.** The GenieX lanes do apply the
-flag — the runtime API takes it — but GenieX renders the template itself and
-reports nothing about what it did, and QAIRT's reasoning output is still an open
-audit (`docs/BUGS.md`). The control says so in words: *"This lane renders the
-template itself and reports nothing back, so Vesta cannot confirm the runtime
-honoured it."* What is deliberately NOT claimed is that QAIRT honoured it.
+**`attested: false` WITHHOLDS the control, and says why.** The GenieX lanes do
+apply the flag — the runtime API takes it — but GenieX renders the template
+itself and reports nothing about what it did, and QAIRT's reasoning output is
+still an open audit (`docs/BUGS.md`). So no switch is drawn there, and the
+detail line under the badge says both halves: *"This lane would send it as
+`enable_thinking` — GenieX's own `applyChatTemplate(..., enableThinking, ...)`
+— but it renders the template itself and reports nothing back, so Vesta cannot
+confirm the runtime honoured it. No reasoning control is offered here until that
+can be verified."*
+
+This is a deliberate narrowing from the first version of this feature, which
+offered the control on those lanes on the grounds that the value genuinely is
+sent. It is not: a switch presented to the user is a promise that flipping it
+changes what the model does, and on an unattested lane nothing in the build can
+say that it did. The plumbing is kept whole (`appliesSwitch`, `applied`, the
+Kotlin call, the per-turn read) so that attesting a lane is a change to one
+table entry and a test, rather than a feature to rebuild. **What must still
+never be claimed is that QAIRT honoured it.**
 
 ### The three values, and why the default is a third one
 
@@ -538,8 +629,13 @@ silently make every switchable model Vesta's choice on first render.
 - **NOT cleared by `finalizeModel` / `finalizeBundle`**, unlike the derived
   record. That clearing exists because a re-download's bytes may say something
   different about the artifact; a user's decision about a model is not retracted
-  by re-downloading it. A stale value is inert: it is only ever offered, or
-  applied, where a switch was actually read from the artifact.
+  by re-downloading it. A stale value is inert: it is only ever applied where a
+  switch was actually read from the artifact and the lane carries it. Note the
+  one consequence of withdrawing the control from the unattested lanes: a
+  preference stored on such a row while the control WAS offered is still sent,
+  and can no longer be changed from the Models screen. It is reported rather
+  than hidden (`applied`, the summary line, the diagnostics report), and
+  clearing it silently would be Vesta retracting a user's choice on its own.
 - **Read** by `lib/llm/thinking-mode.ts`, once per turn, for the **LOADED
   session's** model id (`loadedSession().modelId`) — never for the registry's
   `is_active` row. Those come apart, and reading the wrong one applies one
@@ -587,7 +683,7 @@ the first turn after a change re-reads the prompt once").
 | `lib/storage/thinking-evidence-store.ts` | The `thinking_evidence` table |
 | `lib/storage/thinking-preference-store.ts` | `models.thinking_preference`, read and written without the installer's dependencies (§10) |
 | `lib/llm/thinking-mode.ts` | The per-turn decision: the LOADED session's preference, plus the caller's suppression |
-| `components/ThinkingBadge.tsx` | The badge, for two states only |
+| `components/ThinkingBadge.tsx` | The badge, for the three positive **statuses** only |
 | `components/ThinkingSwitch.tsx` | The three-way control, rendered only where the value can reach the model |
 | `lib/models/__tests__/thinking-capability.test.ts` | The core, the probe, the misclassification, the control and the turn decision |
 | `lib/models/__tests__/upstream-variants.test.ts` | Identity: what resolves, and what must not |
@@ -595,5 +691,6 @@ the first turn after a change re-reads the prompt once").
 | `lib/models/__tests__/thinking-fallback.test.ts` | Ranking unchanged; no scope leakage; the Preview summary |
 | `lib/llm/__tests__/thinking-switch.test.ts` | The value reaching llama.rn and the GenieX bridge, and whose preference it is |
 | `lib/storage/__tests__/thinking-preference.test.ts` | Persistence, including NULL as a value |
-| `components/__tests__/ThinkingBadge.test.tsx` | Badges render only from the supported states |
+| `components/__tests__/ThinkingBadge.test.tsx` | Badges render only from the supported statuses, and the same artifact badges differently per lane |
+| `lib/models/__tests__/thinking-status.test.ts` | The five statuses, the three device cases, and the three rules (capability ≠ controllability, observation ≠ controllability, absence ≠ negative) |
 | `components/__tests__/ThinkingSwitch.test.tsx` | The control renders nothing when it cannot be honoured |

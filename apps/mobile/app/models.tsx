@@ -895,16 +895,18 @@ function Thinking({ model }: { model: InstalledModel }) {
     <>
       {report.capability !== "UNKNOWN" && (
         <View style={styles.fitRow}>
-          <ThinkingBadge report={report} />
+          <ThinkingBadge report={report} backend={model.backend} />
         </View>
       )}
       <Text style={styles.rowHint} selectable>
-        {describeThinkingCapability(report)}
+        {describeThinkingCapability(report, model.backend)}
       </Text>
-      {/* Renders only where the switch can actually reach the model: see
-          `thinkingSwitchControl`. A thinking-only model gets no fake disable,
-          and a model that is switchable upstream but whose artifact exposed no
-          template gets no control it cannot honour. */}
+      {/* Renders only where the switch can reach the model AND the lane can
+          attest what the runtime did with it: see `thinkingSwitchControl`. A
+          thinking-only model gets no fake disable, a model that is switchable
+          upstream but whose artifact exposed no template gets no control it
+          cannot honour, and an unattested lane gets none either — a value
+          being passed in is not a control the user can rely on. */}
       <ThinkingSwitch
         control={control}
         preference={model.thinkingPreference}

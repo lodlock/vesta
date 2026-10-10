@@ -9,6 +9,17 @@ import {
   type ThinkingEvidenceItem,
 } from "../../lib/models/thinking-capability";
 
+/** A template item carrying a real switch, which is what makes a model controllable. */
+function switchItem(): ThinkingEvidenceItem {
+  return {
+    source: "gguf-chat-template",
+    capability: "OPTIONAL_THINKING",
+    detail: "fixture",
+    switchNames: ["enable_thinking"],
+    weak: false,
+  };
+}
+
 /** A non-weak item that establishes exactly `capability`. */
 function item(capability: Exclude<ThinkingCapability, "UNKNOWN">): ThinkingEvidenceItem {
   return { source: "gguf-chat-template", capability, detail: "fixture", weak: false };
@@ -16,24 +27,41 @@ function item(capability: Exclude<ThinkingCapability, "UNKNOWN">): ThinkingEvide
 
 type Report = Parameters<typeof ThinkingBadge>[0]["report"];
 
-function render(report: Report): ReactTestRenderer {
+function render(report: Report, backend = "llama_cpp"): ReactTestRenderer {
   let tree!: ReactTestRenderer;
-  act(() => { tree = renderer.create(<ThinkingBadge report={report} />); });
+  act(() => { tree = renderer.create(<ThinkingBadge report={report} backend={backend} />); });
   return tree;
 }
 
-function labels(report: Report): string[] {
-  const tree = render(report);
+function labels(report: Report, backend = "llama_cpp"): string[] {
+  const tree = render(report, backend);
   const found = tree.root.findAllByType(Text).map((node) => node.props.children as string);
   act(() => tree.unmount());
   return found;
 }
 
-it("draws a badge for the two states that are a positive claim", () => {
+it("draws a badge for the statuses that are a positive claim", () => {
+  // A template that opens the channel with no switch: supported, never
+  // observed here, nothing to control it with.
   expect(labels(resolveThinkingCapability([item("CONFIRMED_THINKING")], null)))
-    .toEqual(["Thinking"]);
-  expect(labels(resolveThinkingCapability([item("OPTIONAL_THINKING")], null)))
+    .toEqual(["Thinking capable"]);
+  // A switch in this artifact's own template, on the one lane that can show
+  // the runtime honoured it.
+  expect(labels(resolveThinkingCapability([switchItem()], null)))
     .toEqual(["Thinking optional"]);
+  // The SAME artifact on a lane that forwards the flag but attests nothing is
+  // not "optional": Vesta cannot claim control it cannot confirm.
+  expect(labels(resolveThinkingCapability([switchItem()], null), "qualcomm_npu"))
+    .toEqual(["Thinking capable"]);
+});
+
+it("draws 'observed' for an artifact that has been seen reasoning, uncontrollably", () => {
+  const observation: ThinkingEvidenceItem = {
+    source: "observed-generation", capability: "CONFIRMED_THINKING",
+    detail: "A 120-character `<think>` block was produced.", weak: false,
+  };
+  expect(labels(resolveThinkingCapability([observation], null), "qualcomm_npu"))
+    .toEqual(["Thinking observed"]);
 });
 
 it("draws nothing for non-thinking or unknown", () => {
@@ -57,8 +85,8 @@ it("draws nothing from a weak file-name hint, whatever the hint claims", () => {
   expect(labels(report)).toEqual([]);
 });
 
-it("names the capability for a screen reader rather than leaving a bare word", () => {
-  const tree = render(resolveThinkingCapability([item("OPTIONAL_THINKING")], null));
+it("names the status for a screen reader rather than leaving a bare word", () => {
+  const tree = render(resolveThinkingCapability([switchItem()], null));
   expect(tree.root.findByType(Text).props.accessibilityLabel)
     .toBe("Reasoning: Thinking optional");
   act(() => tree.unmount());

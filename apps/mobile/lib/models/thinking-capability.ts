@@ -126,23 +126,21 @@ export const CAPABILITY_LIMITS =
   "promise that the weights never emit reasoning prose.";
 
 /**
- * Only the states a badge is drawn for.
+ * Only the capability conclusions that are a positive claim.
  *
  * CONFIRMED_NON_THINKING is deliberately not here. "No thinking mode" on every
  * ordinary instruct model is noise that reads as a shortcoming, and UNKNOWN
  * with a badge would be a claim about a model nothing examined. Both still say
  * what they are in the detail line, where there is room for the qualifier.
+ *
+ * This is the EVIDENCE level and it is not what a badge is drawn from —
+ * {@link BADGED_STATUSES} is, because a badge has to say whether reasoning is
+ * controllable and a capability cannot.
  */
 export const BADGED_CAPABILITIES: readonly ThinkingCapability[] = [
   "CONFIRMED_THINKING",
   "OPTIONAL_THINKING",
 ];
-
-export function thinkingBadgeLabel(capability: ThinkingCapability): string | null {
-  return BADGED_CAPABILITIES.includes(capability)
-    ? THINKING_CAPABILITY_LABELS[capability]
-    : null;
-}
 
 /**
  * Identity strings an artifact states about ITSELF, captured verbatim.
@@ -980,8 +978,13 @@ export const THINKING_PREFERENCE_LABELS: Record<"on" | "off", string> = {
  *                      attest the RESULT: GenieX renders the template itself
  *                      and reports nothing about what it did with the flag,
  *                      and QAIRT's reasoning output is still an open audit
- *                      (`docs/BUGS.md`). `attested: false` says exactly that
- *                      and is shown to the user.
+ *                      (`docs/BUGS.md`). `attested: false` says exactly that,
+ *                      and it is what WITHHOLDS the control: a value being
+ *                      passed into a backend is not enough to present the
+ *                      control as user-facing and reliable. The plumbing stays
+ *                      (`appliesSwitch`, `applied`) so that attesting a lane
+ *                      later is a change to this table rather than a feature
+ *                      to rebuild.
  */
 export interface ThinkingSwitchLane {
   /** Does this lane pass the value to the model at all? */
@@ -1023,11 +1026,45 @@ export function thinkingSwitchLane(backend: string): ThinkingSwitchLane {
 export type ThinkingSwitchBlocked =
   | "not-optional"
   | "no-switch-in-artifact"
-  | "backend-cannot-apply";
+  | "backend-cannot-apply"
+  | "control-not-attested";
 
 export interface ThinkingSwitchControl {
   /** Offer the control, or do not. There is no third answer. */
   exposed: boolean;
+  /**
+   * Whether Vesta can say this model's reasoning is actually under the user's
+   * control: a switch exists in this artifact, the lane carries it, AND the
+   * lane can show the runtime honoured it.
+   *
+   * This is the SAME condition as `exposed`, deliberately: a control is
+   * offered only where control can be attested. The two names are kept apart
+   * because they answer two different questions — draw the control, and make
+   * the claim — and because the one way they could come apart is a lane that
+   * becomes attested before it has a UI, which must not silently start
+   * labelling models "Thinking optional".
+   */
+  controllable: boolean;
+  /**
+   * Whether a stored preference would actually REACH the runtime on this lane.
+   *
+   * Wider than `exposed`, and the two come apart on exactly the lanes where it
+   * matters. Both GenieX lanes forward `enableThinking` into
+   * `applyChatTemplate` — the call exists and is made — but they render the
+   * template themselves and report nothing back, so `attested` is false and
+   * nothing in the build can state what the runtime did with the flag. The
+   * control is therefore NOT offered there: a value being passed in is not
+   * enough to present the switch as user-facing and reliable.
+   *
+   * The field exists for two honest uses and no third one. A preference stored
+   * before the control was withdrawn is still applied by
+   * `lib/llm/thinking-mode.ts`, so the summary line and the diagnostics report
+   * must be able to say the value is being sent rather than quietly drop a
+   * choice that is still in effect. And a lane being considered for
+   * attestation needs the plumbing demonstrably intact before it is trusted.
+   * It must never gate a control or a label.
+   */
+  applied: boolean;
   /** Why not, when it is not. */
   blocked: ThinkingSwitchBlocked | null;
   /** The template variable that would carry it. */
@@ -1040,7 +1077,7 @@ export interface ThinkingSwitchControl {
 /**
  * Whether a per-model thinking control may be offered for this model.
  *
- * THREE conditions, all required, and each rules out a control that would lie:
+ * FOUR conditions, all required, and each rules out a control that would lie:
  *
  *  1. the resolved capability is OPTIONAL_THINKING. A thinking-only model gets
  *     no fake disable, a non-thinking model gets no fake enable, and UNKNOWN
@@ -1052,6 +1089,13 @@ export interface ThinkingSwitchControl {
  *     pretending it read a template it did not. The identity is still honoured
  *     for the STATE; it just cannot produce a switch.
  *  3. the lane passes the value to the model at all.
+ *  4. the lane can ATTEST what the runtime did with it. A value that is
+ *     demonstrably sent but whose effect nothing in the build can observe is
+ *     not a control a user can rely on — it is an unverifiable request. Both
+ *     GenieX lanes are in exactly that position: `applyChatTemplate` is called
+ *     with the flag, GenieX renders the template itself, and nothing comes
+ *     back. The plumbing is preserved and reported (`applied`), so attesting a
+ *     lane is a change to one table entry and not a feature to rebuild.
  */
 export function thinkingSwitchControl(
   report: ThinkingCapabilityReport,
@@ -1071,21 +1115,35 @@ export function thinkingSwitchControl(
         ? "no-switch-in-artifact"
         : !lane.appliesSwitch
           ? "backend-cannot-apply"
-          : null;
+          : !lane.attested
+            ? "control-not-attested"
+            : null;
   const note =
     blocked === null
-      ? `Sent as \`${switchName}\` — ${lane.via}.` +
-        (lane.attested
-          ? ""
-          : " This lane renders the template itself and reports nothing back, so Vesta cannot" +
-            " confirm the runtime honoured it.")
+      ? `Sent as \`${switchName}\` — ${lane.via}.`
       : blocked === "not-optional"
         ? `${THINKING_CAPABILITY_LABELS[report.capability]}: there is no switch to offer.`
         : blocked === "no-switch-in-artifact"
           ? "This model's reasoning is switchable upstream, but no chat template carrying the" +
             " switch was read from this artifact, so Vesta has nothing to send it through."
-          : `This backend cannot apply a chat-template switch: ${lane.via}.`;
-  return { exposed: blocked === null, blocked, switchName, lane, note };
+          : blocked === "backend-cannot-apply"
+            ? `This backend cannot apply a chat-template switch: ${lane.via}.`
+            : `This lane would send it as \`${switchName}\` — ${lane.via} — but it renders the` +
+              " template itself and reports nothing back, so Vesta cannot confirm the runtime" +
+              " honoured it. No reasoning control is offered here until that can be verified.";
+  return {
+    // A control is offered only where control can be ATTESTED. `applied` keeps
+    // the plumbing fact separate: a preference stored before the control was
+    // withdrawn is still sent, and a lane can be validated before it is
+    // trusted.
+    exposed: blocked === null,
+    controllable: blocked === null,
+    applied: blocked === null || blocked === "control-not-attested",
+    blocked,
+    switchName,
+    lane,
+    note,
+  };
 }
 
 /**
@@ -1124,14 +1182,31 @@ export function thinkingStateSummary(
   preference: ThinkingPreference = null,
   backend?: string,
 ): string {
-  const head = THINKING_CAPABILITY_LABELS[report.capability];
+  const head = THINKING_STATUS_LABELS[thinkingStatus(report, backend).status];
   if (!preference) return head;
-  const applies = backend === undefined || thinkingSwitchControl(report, backend).exposed;
+  // Named when the value is actually SENT, which is `applied` and not
+  // `exposed`: an unattested lane offers no control but still applies a
+  // preference stored before it was withdrawn, and a user who chose "Thinking
+  // off" there should see their choice rather than have it disappear because
+  // the runtime will not confirm it.
+  const applies = backend === undefined || thinkingSwitchControl(report, backend).applied;
   return applies ? `${head} · ${THINKING_PREFERENCE_LABELS[preference]}` : head;
 }
 
-export function describeThinkingCapability(report: ThinkingCapabilityReport): string {
-  const head = THINKING_CAPABILITY_LABELS[report.capability];
+/**
+ * The detail line under the badge.
+ *
+ * `backend` is optional and its absence is a real answer rather than a
+ * default: with no lane named, nothing can say whether the switch reaches the
+ * model, so the status can never be `optional`. Every caller that has a lane
+ * passes it.
+ */
+export function describeThinkingCapability(
+  report: ThinkingCapabilityReport,
+  backend?: string,
+): string {
+  const status = thinkingStatus(report, backend);
+  const head = THINKING_STATUS_LABELS[status.status];
   if (!report.decidedBy) {
     return report.probeError
       ? `${head} — nothing readable said either way: ${report.probeError}`
@@ -1142,6 +1217,170 @@ export function describeThinkingCapability(report: ThinkingCapabilityReport): st
   return [
     `${head} — ${THINKING_EVIDENCE_LABELS[report.decidedBy.source]}.`,
     report.decidedBy.detail,
+    status.controllabilityNote,
     report.conflict,
   ].filter((s): s is string => !!s).join(" ");
+}
+
+// ── The user-facing status: capability AND controllability ──────────────────
+
+/**
+ * What Vesta says about a model's reasoning, in the five meanings that are
+ * actually distinguishable.
+ *
+ * This is a SEPARATE question from {@link ThinkingCapability}, and conflating
+ * them is what produced a wrong label on a real device. A capability is a
+ * conclusion about an artifact's chat format and its published identity: it
+ * can say a reasoning channel exists and that a switch exists in the template.
+ * It cannot say whether THIS BUILD, on THIS LANE, can actually turn that
+ * channel on and off — and "Thinking optional" means exactly that it can.
+ *
+ * On QAIRT the two come apart. A Qwen3 bundle's template carries
+ * `enable_thinking`, so the capability is OPTIONAL_THINKING; the lane forwards
+ * the flag into GenieX's own `applyChatTemplate`, so the value is applied; and
+ * GenieX renders the template itself and reports nothing back, so nothing in
+ * the build can attest that the flag did anything — which is why no control is
+ * offered there at all. Calling that model
+ * "Thinking optional" is a claim about Vesta's control that Vesta cannot make.
+ * It has, however, physically produced a reasoning block on device — which is
+ * a fact, and the one this status names.
+ *
+ *   optional   Vesta can actually control reasoning on and off for THIS
+ *              artifact on THIS lane: the switch is offered AND the lane can
+ *              show the runtime honoured it.
+ *   observed   this exact installed artifact HAS physically emitted reasoning
+ *              on this device, and Vesta cannot currently control whether it
+ *              does so.
+ *   capable    artifact or publisher evidence says a reasoning channel is
+ *              supported, this exact artifact has not been observed using one,
+ *              and there is no attested control.
+ *   none       exact variant / artifact / lane evidence says this is
+ *              non-thinking. See {@link CAPABILITY_LIMITS} for what that does
+ *              and does not claim.
+ *   unknown    the evidence is insufficient, ambiguous or conflicting.
+ *
+ * Three rules hold over the whole type, and each rules out a claim the old
+ * two-level labelling could make:
+ *
+ *   - **capability is not controllability.** A switch in a template is not a
+ *     switch Vesta can attest.
+ *   - **observation is not controllability.** Seeing reasoning says the model
+ *     reasons, never that it can be stopped.
+ *   - **absence of observed thinking NEVER proves non-thinking.** `none` comes
+ *     only from positive negative evidence (a template that was read and
+ *     carries nothing, or a publisher's own statement about the exact
+ *     variant), never from "we have not seen it".
+ */
+export type ThinkingStatus = "optional" | "observed" | "capable" | "none" | "unknown";
+
+export const THINKING_STATUS_LABELS: Record<ThinkingStatus, string> = {
+  optional: "Thinking optional",
+  observed: "Thinking observed",
+  capable: "Thinking capable",
+  none: "No thinking mode",
+  unknown: "Thinking mode unknown",
+};
+
+/**
+ * What each status means, in one sentence, in the one place the UI, the
+ * diagnostics report and the docs all read it from.
+ */
+export const THINKING_STATUS_MEANINGS: Record<ThinkingStatus, string> = {
+  optional:
+    "Vesta can turn this model's reasoning on and off, and the lane can show the runtime honoured it.",
+  observed:
+    "This exact artifact has produced a reasoning block on this device. Vesta cannot currently control whether it does.",
+  capable:
+    "Evidence says this model supports a reasoning channel. It has not been observed using one here, and there is no attested control.",
+  none:
+    "Evidence about this exact variant and artifact says it has no dedicated reasoning channel in the format Vesta drives it with.",
+  unknown: "Nothing readable said either way.",
+};
+
+/**
+ * The statuses a badge is drawn for: the three that are a positive claim.
+ *
+ * `none` stays unbadged because "No thinking mode" on every ordinary instruct
+ * model is noise that reads as a shortcoming, and `unknown` stays unbadged
+ * because a badge there would be a claim about a model nothing examined. Both
+ * still say what they are in the detail line, where there is room for the
+ * qualifier.
+ */
+export const BADGED_STATUSES: readonly ThinkingStatus[] = ["optional", "observed", "capable"];
+
+export function thinkingStatusBadgeLabel(status: ThinkingStatus): string | null {
+  return BADGED_STATUSES.includes(status) ? THINKING_STATUS_LABELS[status] : null;
+}
+
+export interface ThinkingStatusReport {
+  status: ThinkingStatus;
+  /** A positive runtime observation for THIS artifact is among the evidence. */
+  observed: boolean;
+  /** The switch is offered, which is only where control can be attested. */
+  controllable: boolean;
+  /** The whole switch answer, including the sent-but-unattested case. */
+  control: ThinkingSwitchControl;
+  /** The evidence-level conclusion this was derived from. */
+  capability: ThinkingCapability;
+  /** Which evidence item decided the capability, when one did. */
+  decidedBy: ThinkingEvidenceItem | null;
+  /** One sentence about control, or null when there is nothing to say. */
+  controllabilityNote: string | null;
+}
+
+/**
+ * The five-state status for one resolved capability report on one lane.
+ *
+ * PURE, and derived rather than stored: it is a function of the capability
+ * report (which carries its own evidence) and the backend. Nothing new is
+ * persisted for it, so no migration and nothing that can go stale.
+ *
+ * Precedence, and why it is this way round: `optional` outranks `observed`
+ * because the definition of `observed` says in so many words that Vesta cannot
+ * control the channel, so a controllable model is never `observed`. `observed`
+ * outranks `capable` because one is a thing that happened and the other is a
+ * claim about a model. Both outrank `none`, which is unreachable from a
+ * positive observation anyway — `resolveThinkingCapability` already puts an
+ * observation above a structural negative.
+ */
+export function thinkingStatus(
+  report: ThinkingCapabilityReport,
+  backend?: string,
+): ThinkingStatusReport {
+  // No lane named is not a default: with no lane there is nothing that could
+  // carry the switch, so the control is not attested and the status cannot be
+  // `optional`. `thinkingSwitchLane` returns the honest no-switch lane for an
+  // unrecognised id, which is what an absent one is.
+  const control = thinkingSwitchControl(report, backend ?? "");
+  const observed = report.evidence.some(
+    (i) => i.source === "observed-generation" && !i.weak,
+  );
+  const positive =
+    report.capability === "CONFIRMED_THINKING" || report.capability === "OPTIONAL_THINKING";
+  const status: ThinkingStatus = control.controllable
+    ? "optional"
+    : observed
+      ? "observed"
+      : positive
+        ? "capable"
+        : report.capability === "CONFIRMED_NON_THINKING"
+          ? "none"
+          : "unknown";
+  // The control's own sentence already says why, in every case that needs one.
+  // `observed` and `capable` cannot be controllable by definition, so there is
+  // no case where it would contradict the status — including the
+  // sent-but-unattested lane, which is the one a user most needs spelled out.
+  // `none` and `unknown` get nothing: "there is no switch to offer" only
+  // repeats the label above it.
+  const controllabilityNote =
+    status === "none" || status === "unknown" ? null : control.note;
+  return {
+    status,
+    observed,
+    controllable: control.controllable,
+    control,
+    capability: report.capability,
+    decidedBy: report.decidedBy,
+    controllabilityNote,
+  };
 }
