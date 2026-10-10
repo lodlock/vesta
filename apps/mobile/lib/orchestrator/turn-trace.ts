@@ -77,6 +77,65 @@ export interface TurnPassSessionScope {
   reason: string;
 }
 
+/**
+ * How a pass's raw output divided into the three channels.
+ *
+ * Booleans, lengths and a marker name — never the reasoning TEXT. A reasoning
+ * block is the most private thing a model produces, and recording it for
+ * diagnostics would be storing chain-of-thought for no reason: the questions
+ * this screen answers are "did it reason", "how much" and "was the payload
+ * kept out of the prose", and a count answers all three. (`rawPreview` is a
+ * different, pre-existing field: it is the raw bytes, bounded and
+ * process-local, and it is what "raw -> parsed -> rendered" means.)
+ */
+export interface TurnPassChannels {
+  /** A reasoning block was detected in this pass's output. */
+  reasoning: boolean;
+  /** Characters inside it. Absent when there was none. */
+  reasoningChars?: number;
+  /** The opening marker, verbatim. */
+  reasoningMarker?: string;
+  /** The block never closed: truncated, or the runtime dropped the tag. */
+  reasoningOpen: boolean;
+  /**
+   * What the structured channel held.
+   *
+   *   none         no payload at all; the output was prose.
+   *   complete     the object closed and parsed as a tool call.
+   *   incomplete   it never closed — truncated by the token limit or a stop.
+   *   unparseable  it closed, named a tool, and is not JSON.
+   */
+  protocol: "none" | "complete" | "incomplete" | "unparseable";
+  /** Characters in the payload. Absent when there was none. */
+  protocolChars?: number;
+  /** Characters of ordinary prose left after both channels were removed. */
+  proseChars: number;
+  /**
+   * The payload was withheld from everything the user can read.
+   *
+   * True whenever a payload was detected, because the classifier withholds it
+   * up front rather than showing it and erasing it. Recorded explicitly so a
+   * regression here is visible rather than inferred from an absence.
+   */
+  protocolHidden: boolean;
+}
+
+/** What happened to a tool call this pass produced. */
+export interface TurnPassTool {
+  name: string;
+  /** Tool plus normalized arguments, so a repeat is detectable. */
+  fingerprint: string;
+  /** Which dispatch of this turn it was, 1-based. */
+  hop: number;
+  /** The loop ledger's verdict: `admitted`, or the rule that refused. */
+  loop: string;
+  /**
+   * What the dispatch did. Absent when nothing was dispatched — a confirm gate
+   * and a refusal are both recorded here in words, never as a silent absence.
+   */
+  outcome?: string;
+}
+
 /** One generation inside a turn: what came back, and what was made of it. */
 export interface TurnPassTrace {
   kind: TurnPassKind;
@@ -108,6 +167,10 @@ export interface TurnPassTrace {
   failure?: { class: string; reason: string };
   /** The lane and session scope this pass ran against, when reported. */
   sessionScope?: TurnPassSessionScope;
+  /** The three channels this pass's output divided into. */
+  channels?: TurnPassChannels;
+  /** The tool this pass produced, and what happened to it. */
+  tool?: TurnPassTool;
   promptTokens?: number;
   generatedTokens?: number;
 }
@@ -128,8 +191,26 @@ export interface TurnTrace {
    * without producing it.
    */
   passes: TurnPassTrace[];
-  /** What the user was finally shown, truncated, and how it was classified. */
-  rendered: { kind: string; contentPreview: string; contentLength: number } | null;
+  /**
+   * What Vesta asked the runtime to do about reasoning on this turn.
+   *
+   * Three values, and the third is not a missing one: `true`/`false` is a
+   * switch Vesta sent, and `null` means it sent NOTHING and the model's own
+   * chat-template default stood. Undefined means the turn never got as far as
+   * resolving it — a deterministic answer, or a routed call.
+   */
+  thinkingRequested?: boolean | null;
+  /**
+   * What the user was finally shown, truncated, and how it was classified.
+   *
+   * `source` says which CHANNEL the text came from, which `kind` cannot: an
+   * `OrchestratorResponse` of `type: "text"` is model prose on one path, a
+   * guard's own refusal sentence on another and a loop-protection message on a
+   * third, and telling them apart afterwards was impossible.
+   */
+  rendered:
+    | { kind: string; contentPreview: string; contentLength: number; source?: string }
+    | null;
 }
 
 function truncate(text: string): string {
@@ -159,6 +240,17 @@ export const FINGERPRINT_UNAVAILABLE = "unavailable";
  * failed" are different facts.
  */
 export const FINGERPRINT_NO_OUTPUT = "no-output";
+
+/**
+ * The fingerprint this module records for a pass's raw output.
+ *
+ * Exported because the per-turn loop ledger has to compare the SAME value: a
+ * second, independently-computed digest of the same bytes would be a second
+ * definition of "identical output", and the two would eventually disagree.
+ */
+export function rawOutputFingerprint(text: string): string {
+  return fingerprint(text);
+}
 
 function fingerprint(text: string): string {
   if (text.length === 0) return FINGERPRINT_NO_OUTPUT;
@@ -221,6 +313,7 @@ export function noteTurnPass(pass: {
   /** Present when the attempt failed instead of answering. `raw` is then "". */
   failure?: { class: string; reason: string };
   sessionScope?: TurnPassSessionScope;
+  channels?: TurnPassChannels;
   promptTokens?: number;
   generatedTokens?: number;
   now?: number;
@@ -235,6 +328,7 @@ export function noteTurnPass(pass: {
     parsed: null,
     ...(pass.failure ? { failure: pass.failure } : {}),
     ...(pass.sessionScope ? { sessionScope: pass.sessionScope } : {}),
+    ...(pass.channels ? { channels: pass.channels } : {}),
     ...(pass.promptTokens === undefined ? {} : { promptTokens: pass.promptTokens }),
     ...(pass.generatedTokens === undefined
       ? {}
@@ -275,9 +369,40 @@ export function noteTurnParse(
     : null;
 }
 
+/**
+ * Attach what happened to the most recent pass's tool call.
+ *
+ * Separate from the parse for the same reason the parse is separate from the
+ * raw text: a call can be parsed and then refused by a guard, gated for
+ * confirmation, bounded by loop protection, or dispatched — four different
+ * outcomes that all look like "a tool was parsed" from the parse alone.
+ */
+export function noteTurnTool(tool: TurnPassTool): void {
+  const pass = openTurn?.passes[openTurn.passes.length - 1];
+  if (!pass) return;
+  pass.tool = { ...tool };
+}
+
+/** Record the outcome on a tool already noted for the most recent pass. */
+export function noteTurnToolOutcome(outcome: string): void {
+  const pass = openTurn?.passes[openTurn.passes.length - 1];
+  if (!pass?.tool) return;
+  pass.tool.outcome = outcome;
+}
+
+/**
+ * Record what Vesta asked the runtime about reasoning for this turn.
+ *
+ * `null` is "nothing was sent", which is a different fact from `false`.
+ */
+export function noteTurnThinking(requested: boolean | null): void {
+  if (!openTurn) return;
+  openTurn.thinkingRequested = requested;
+}
+
 /** Close the open turn with what the user was shown. */
 export function finishTurn(
-  rendered: { kind: string; content: string } | null,
+  rendered: { kind: string; content: string; source?: string } | null,
   now?: number,
 ): void {
   if (!openTurn) return;
@@ -287,6 +412,7 @@ export function finishTurn(
         kind: rendered.kind,
         contentPreview: truncate(rendered.content),
         contentLength: rendered.content.length,
+        ...(rendered.source ? { source: rendered.source } : {}),
       }
     : null;
   openTurn = null;
@@ -294,7 +420,14 @@ export function finishTurn(
 
 /** Newest last. A copy, so a reader cannot mutate the log. */
 export function turnTraces(): TurnTrace[] {
-  return traces.map((turn) => ({ ...turn, passes: turn.passes.map((p) => ({ ...p })) }));
+  return traces.map((turn) => ({
+    ...turn,
+    passes: turn.passes.map((p) => ({
+      ...p,
+      ...(p.tool ? { tool: { ...p.tool } } : {}),
+      ...(p.channels ? { channels: { ...p.channels } } : {}),
+    })),
+  }));
 }
 
 /** The turn currently open, if any — for a report drawn mid-turn. */

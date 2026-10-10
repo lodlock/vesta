@@ -16,12 +16,24 @@ import {
   needsTimeContext,
 } from "./prompt-builder";
 import { schedulePrefixPersist } from "./session-warmer";
-import { parseResponse, stripThinkTags, looksLikeToolAttempt } from "./response-parser";
+import { parseResponse, stripThinkTags } from "./response-parser";
+import { classifyOutput, type OutputChannels } from "./output-channels";
+import {
+  createToolLoopLedger,
+  toolCallFingerprint,
+  toolLoopMessage,
+  type ToolLoopLedger,
+} from "./tool-loop";
 import {
   beginTurn,
   finishTurn,
   noteTurnParse,
   noteTurnPass,
+  noteTurnThinking,
+  noteTurnTool,
+  noteTurnToolOutcome,
+  rawOutputFingerprint,
+  type TurnPassChannels,
   type TurnPassSessionScope,
 } from "./turn-trace";
 import { loadedBackendId } from "../llm/llm-engine";
@@ -497,16 +509,78 @@ export async function processMessage(
     userMessageId: options.messageId ?? null,
     userText,
   });
-  let rendered: OrchestratorResponse | null = null;
+  let rendered: { response: OrchestratorResponse; source: RenderSource } | null = null;
   try {
     rendered = await runTurn(userText, history, lang, onToken, onStreamReset, sentAt, options);
-    return rendered;
+    return rendered.response;
   } finally {
     // A null `rendered` means the turn threw: the trace then shows a turn whose
     // passes ran and which rendered nothing, which is the honest record.
-    finishTurn(rendered ? { kind: rendered.type, content: renderedText(rendered) } : null);
+    finishTurn(
+      rendered
+        ? {
+            kind: rendered.response.type,
+            content: renderedText(rendered.response),
+            source: rendered.source,
+          }
+        : null,
+    );
   }
 }
+
+/**
+ * One pass's channel split, as the trace records it.
+ *
+ * Lengths and a marker name only — never the reasoning text. See
+ * `TurnPassChannels`: the questions the screen answers are "did it reason",
+ * "how much" and "was the payload kept out of the prose", and persisting
+ * chain-of-thought to answer them would be collecting it for no reason.
+ */
+function channelsForTrace(channels: OutputChannels): TurnPassChannels {
+  const protocol = channels.protocol;
+  return {
+    reasoning: channels.reasoning !== null,
+    ...(channels.reasoning === null ? {} : { reasoningChars: channels.reasoning.length }),
+    ...(channels.reasoningMarker === null
+      ? {}
+      : { reasoningMarker: channels.reasoningMarker }),
+    reasoningOpen: channels.reasoningOpen,
+    protocol: !protocol
+      ? "none"
+      : protocol.call
+        ? "complete"
+        : protocol.defect === "unparseable"
+          ? "unparseable"
+          : "incomplete",
+    ...(protocol ? { protocolChars: protocol.raw.length } : {}),
+    proseChars: channels.prose.length,
+    // Always true when a payload was found, because the classifier withholds
+    // it up front rather than rendering it and erasing it afterwards. Recorded
+    // explicitly so a regression is visible rather than inferred.
+    protocolHidden: protocol !== null,
+  };
+}
+
+/**
+ * Which CHANNEL the text the user ended up reading came from.
+ *
+ * `OrchestratorResponse.type` cannot answer this: `{ type: "text" }` is model
+ * prose on one path, a guard's refusal sentence on another, a loop-protection
+ * message on a third and a canned "could not phrase an answer" on a fourth.
+ * Recorded per turn so a wrong answer can be traced to the layer that wrote
+ * it instead of being assumed to be the model's.
+ */
+type RenderSource =
+  | "deterministic"
+  | "router-lane"
+  | "no-model"
+  | "model-prose"
+  | "tool-result"
+  | "tool-confirmation"
+  | "guard-refusal"
+  | "loop-protection"
+  | "protocol-failure"
+  | "turn-failure";
 
 /**
  * The session state the next generation on the loaded lane will run against.
@@ -566,7 +640,19 @@ async function runTurn(
   // generation time (the runtime's own switch, not a post-hoc strip) and keeps
   // the answer short. Ordinary chat passes nothing and is unchanged.
   options: ProcessOptions = {},
-): Promise<OrchestratorResponse> {
+): Promise<{ response: OrchestratorResponse; source: RenderSource }> {
+  // Which layer wrote the sentence the user reads. Assigned where the response
+  // is built, not inferred afterwards — see RenderSource.
+  const out = (
+    response: OrchestratorResponse,
+    source: RenderSource,
+  ): { response: OrchestratorResponse; source: RenderSource } => ({ response, source });
+
+  // Tool accounting for THIS turn, and nothing wider. A fresh ledger per turn
+  // is what keeps "the same tool again" from being refused on the next
+  // message, which is the most ordinary thing in the product. See ./tool-loop.
+  const loop: ToolLoopLedger = createToolLoopLedger();
+
   // The confirmation setting gates both routes below (default ON for safety).
   let confirmEnabled = true;
   try {
@@ -586,16 +672,16 @@ async function runTurn(
   );
   // Chat renders a question and an answer the same way, so it only needs the
   // response. The assistant surface needs `resume` as well — see the type.
-  if (deterministic) return deterministic.response;
+  if (deterministic) return out(deterministic.response, "deterministic");
 
   // Tool routing, before the model and before the model-loaded check — a routed
   // action must work while a chat model is downloading, failed to load, or was
   // never installed. Null means the model route, unchanged; see the header.
   const routed = await tryRoutedToolCall(userText, lang, sentAt, confirmEnabled);
-  if (routed) return routed;
+  if (routed) return out(routed, "router-lane");
 
   if (!isLoaded()) {
-    return { type: "error", error: "No model loaded" };
+    return out({ type: "error", error: "No model loaded" }, "no-model");
   }
 
   // Fetch relevant memories and knowledge files for context injection.
@@ -727,6 +813,10 @@ async function runTurn(
     // both passes the same way, and re-reading between them could pick up a
     // change made mid-turn and re-prefill in the middle of an answer.
     const thinkingMode = await turnThinkingMode({ suppressed: !!options.assistMode });
+    // Three values, and the third is not a missing one: `null` on the trace
+    // means Vesta sent NOTHING and the model's own template default stood,
+    // which is a different fact from having sent `false`.
+    noteTurnThinking(thinkingMode === undefined ? null : thinkingMode);
 
     // Lower temperature than the engine default: this turn must emit clean
     // tool-call JSON, and near-deterministic sampling improves validity and
@@ -804,6 +894,11 @@ async function runTurn(
     turnFallback = attempt.fallback;
     noteRun(result);
     const raw = result.text;
+    // The three channels, separated ONCE for this pass and reused by the
+    // parse decision, the rendered text and the trace. Reading them in three
+    // places with three predicates is how the same bytes came to be prose in
+    // one of them and protocol in another.
+    const channels = classifyOutput(raw);
     // The scope belonging to the generation that produced `raw`. The observer
     // fires once per generation the executor ran, so the last entry is this
     // text's own lane; `primaryScope` is the fallback only when the executor
@@ -827,6 +922,7 @@ async function runTurn(
       noteTurnPass({
         kind: "fallback",
         raw,
+        channels: channelsForTrace(channels),
         ...(producingScope ? { sessionScope: producingScope } : {}),
         ...(result.run?.promptTokens === undefined
           ? {}
@@ -839,6 +935,7 @@ async function runTurn(
       noteTurnPass({
         kind: "primary",
         raw,
+        channels: channelsForTrace(channels),
         ...(producingScope ? { sessionScope: producingScope } : {}),
         // From the run record, whose fields are genuinely optional: a lane that
         // reports no count leaves them undefined, and the report says "not
@@ -867,6 +964,11 @@ async function runTurn(
     // parse and the malformed-JSON retry below reuse the same dispatch logic:
     // read/query tools run inline (the query loop), destructive tools are gated
     // for confirmation, everything else dispatches directly.
+    // Which layer wrote the sentence the user reads. Assigned at the point
+    // that knows, including inside handleToolCall below, which is a closure
+    // over this scope for exactly that reason.
+    let renderSource: RenderSource = "model-prose";
+
     const handleToolCall = async (
       call: ParsedToolCall,
       callRaw: string,
@@ -886,7 +988,40 @@ async function runTurn(
         console.warn(
           `[Orchestrator] refusing ${call.tool} (${inadmissible.rule}): ${inadmissible.reason}`,
         );
+        // Recorded as a call that was PARSED and then refused, which the parse
+        // line alone cannot say. `loop: "not-reached"` because the ledger was
+        // never consulted: a refused call is not a hop and must not consume
+        // this turn's budget.
+        noteTurnTool({
+          name: call.tool,
+          fingerprint: toolCallFingerprint(call.tool, call.parameters),
+          hop: loop.hops() + 1,
+          loop: "not-reached",
+        });
+        noteTurnToolOutcome(
+          `refused by lib/guards (${inadmissible.rule}): ${inadmissible.reason}`,
+        );
+        renderSource = "guard-refusal";
         return { type: "text", content: inadmissible.message };
+      }
+
+      // Bounded, per turn, and backend-neutral. Asked AFTER the admission
+      // guard so that a call Vesta would refuse anyway does not consume a hop,
+      // and BEFORE anything is dispatched or offered for confirmation — both
+      // of which end the turn, so both count. See ./tool-loop for what this
+      // can and cannot bound.
+      const admitted = loop.admit(call.tool, call.parameters);
+      noteTurnTool({
+        name: call.tool,
+        fingerprint: admitted.fingerprint,
+        hop: admitted.hop,
+        loop: admitted.allowed ? "admitted" : admitted.rule,
+      });
+      if (!admitted.allowed) {
+        console.warn(`[Orchestrator] loop protection refused ${call.tool}: ${admitted.reason}`);
+        noteTurnToolOutcome(`refused by loop protection: ${admitted.reason}`);
+        renderSource = "loop-protection";
+        return { type: "text", content: toolLoopMessage(admitted.rule, lang) };
       }
 
       if (toolReturnsData(call.tool)) {
@@ -900,8 +1035,11 @@ async function runTurn(
         );
         if (!toolResult.success) {
           // e.g. permission denied or no data — surface the reason as text.
+          noteTurnToolOutcome(`read tool failed: ${toolResult.error ?? toolResult.message}`);
+          renderSource = "tool-result";
           return { type: "text", content: toolResult.message };
         }
+        noteTurnToolOutcome("read tool ran; the answer is re-generated from its data");
         // Clear the streamed tool-call JSON, then stream the real answer.
         onStreamReset?.();
         extraGenerationRan = true;
@@ -946,9 +1084,11 @@ async function runTurn(
           onToken,
         );
         noteRun(followup);
+        const followupChannels = classifyOutput(followup.text);
         noteTurnPass({
           kind: "query-followup",
           raw: followup.text,
+          channels: channelsForTrace(followupChannels),
           ...(followupScope ? { sessionScope: followupScope } : {}),
       ...(followup.run?.promptTokens === undefined
         ? {}
@@ -957,16 +1097,44 @@ async function runTurn(
         ? {}
         : { generatedTokens: followup.run.generatedTokens }),
         });
-        // Guard: if the model answered with a tool-call JSON instead of prose
-        // (it shouldn't, but the system prompt still allows JSON), don't dump
-        // raw JSON at the user — fall back to a plain message.
-        const answer =
-          parseResponse(followup.text) || looksLikeToolAttempt(followup.text)
-            ? lang === "it"
-              ? "Ho recuperato i dati ma non sono riuscito a formulare una risposta. Riprova."
-              : "I fetched the data but couldn't phrase an answer. Please try again."
-            : followup.text;
-        return { type: "text", content: answer };
+        // The model was asked for prose and answered with protocol: the
+        // "tool result causes immediate re-emission of the tool call" shape.
+        // The payload is NOT dispatched — this loop answers from data and does
+        // not dispatch, so the ledger is not consulted and no hop is consumed
+        // — but it is recorded, because a re-emission with the SAME
+        // fingerprint as the call above is the loop and is invisible
+        // otherwise.
+        const reemitted = followupChannels.protocol;
+        if (reemitted) {
+          const fingerprint = reemitted.call
+            ? toolCallFingerprint(reemitted.call.tool, reemitted.call.parameters)
+            : rawOutputFingerprint(reemitted.raw);
+          noteTurnTool({
+            name: reemitted.call?.tool ?? "(unparsed payload)",
+            fingerprint,
+            hop: loop.hops(),
+            loop: "not-dispatched — the query loop answers from data",
+          });
+          noteTurnToolOutcome(
+            fingerprint === admitted.fingerprint
+              ? "the model re-emitted the IDENTICAL call after seeing its own result"
+              : "a payload where prose was asked for; withheld",
+          );
+          renderSource = "protocol-failure";
+          return {
+            type: "text",
+            content:
+              lang === "it"
+                ? "Ho recuperato i dati ma non sono riuscito a formulare una risposta. Riprova."
+                : "I fetched the data but couldn't phrase an answer. Please try again.",
+          };
+        }
+        renderSource = "model-prose";
+        // The raw text, not the prose channel: reasoning markup belongs in the
+        // persisted message (the Thinking UI and `observedThinkingBlock` both
+        // read it back out of stored content) and there is no payload to
+        // remove — `reemitted` above is null.
+        return { type: "text", content: followup.text };
       }
 
       const confirmMessage = call.message || (lang === "it" ? "Fatto!" : "Done!");
@@ -979,8 +1147,12 @@ async function runTurn(
         const unresolved = await unresolvedContactTarget(call.tool, call.parameters, lang);
         if (unresolved) {
           console.warn(`[Orchestrator] withholding ${call.tool}: ${unresolved.reason}`);
+          noteTurnToolOutcome(`withheld before the confirm card: ${unresolved.reason}`);
+          renderSource = "guard-refusal";
           return { type: "text", content: unresolved.message };
         }
+        noteTurnToolOutcome("confirm gate: proposed, nothing dispatched yet");
+        renderSource = "tool-confirmation";
         // Don't touch the device yet — hand the proposed action to the UI for
         // explicit user confirmation. The store dispatches it via executeToolCall.
         return {
@@ -999,6 +1171,12 @@ async function runTurn(
         utterance: userText,
         lang,
       });
+      noteTurnToolOutcome(
+        toolResult.success
+          ? "dispatched: succeeded"
+          : `dispatched: failed — ${toolResult.error ?? toolResult.message}`,
+      );
+      renderSource = "tool-result";
       return {
         type: "tool_call",
         tool: call.tool,
@@ -1008,8 +1186,9 @@ async function runTurn(
       };
     };
 
-    // Try to parse as tool call
-    const toolCall = parseResponse(raw);
+    // The protocol channel's own verdict, which `parseResponse` is asserted to
+    // agree with over the same bytes (see __tests__/output-channels.test.ts).
+    const toolCall = channels.protocol?.call ?? null;
     // Attached to the primary pass recorded above. A pass with raw text and a
     // null parse is prose, or JSON the parser rejected — both real states, and
     // both different from "nobody parsed this".
@@ -1017,9 +1196,31 @@ async function runTurn(
 
     let response: OrchestratorResponse;
 
+    // Whether this turn has already produced these exact bytes. Recorded for
+    // every pass, so the retry below can tell "the model said something else"
+    // from "the correction changed nothing".
+    loop.notePass(rawOutputFingerprint(raw));
+
+    const protocolDefect = channels.protocol?.defect ?? null;
+    // A payload that never closed and never named a tool is NOT evidence that
+    // a tool call was attempted, so it earns no correction retry — but it is
+    // still withheld, which is the EOS-during-partial-JSON leak closed. The
+    // user is told the reply was cut off, which is what happened.
+    const truncatedWithoutIntent =
+      protocolDefect === "incomplete" && channels.protocol?.toolKeySeen === false;
+
     if (toolCall) {
       response = await handleToolCall(toolCall, raw);
-    } else if (looksLikeToolAttempt(raw)) {
+    } else if (truncatedWithoutIntent) {
+      renderSource = "protocol-failure";
+      response = {
+        type: "text",
+        content:
+          lang === "it"
+            ? "La risposta si è interrotta a metà. Riprova."
+            : "The reply was cut off part-way through. Please try again.",
+      };
+    } else if (protocolDefect !== null) {
       // The model tried to emit a tool call but it didn't parse — malformed or
       // truncated. Per the Fase 2 exit gate, retry ONCE with a correction prompt
       // demanding valid JSON only; if it still fails, degrade gracefully instead
@@ -1032,6 +1233,7 @@ async function runTurn(
       if (result.stoppedByUser) {
         // The user tapped Stop mid-stream — don't launch a fresh generation they
         // just asked to cancel; show the hint (matches the pre-retry behavior).
+        renderSource = "protocol-failure";
         response = { type: "text", content: truncatedHint };
       } else {
         onStreamReset?.();
@@ -1069,9 +1271,11 @@ async function runTurn(
           ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
         });
         noteRun(retry);
+        const retryChannels = classifyOutput(retry.text);
         noteTurnPass({
           kind: "malformed-retry",
           raw: retry.text,
+          channels: channelsForTrace(retryChannels),
           ...(retryScope ? { sessionScope: retryScope } : {}),
       ...(retry.run?.promptTokens === undefined
         ? {}
@@ -1080,34 +1284,54 @@ async function runTurn(
         ? {}
         : { generatedTokens: retry.run.generatedTokens }),
         });
+        // Did the correction change anything at all? On llama.rn the capped
+        // copy of the bad output genuinely shapes the retry's context; on both
+        // GenieX lanes it is never sent, because the incremental template
+        // renders only the messages after the last assistant turn and the full
+        // bad output is already resident in the KV (`docs/BUGS.md` #47). So
+        // the only mitigation that holds on every lane is noticing that the
+        // bytes came back identical, and saying so instead of retrying the
+        // shape that produced them.
+        const repeated = loop.notePass(rawOutputFingerprint(retry.text));
+        const retryToolCall = retryChannels.protocol?.call ?? null;
+        noteTurnParse(retryToolCall);
         if (retry.stoppedByUser) {
+          renderSource = "protocol-failure";
           response = { type: "text", content: truncatedHint };
+        } else if (repeated) {
+          console.warn(`[Orchestrator] loop protection: ${repeated.reason}`);
+          renderSource = "loop-protection";
+          response = {
+            type: "text",
+            content: toolLoopMessage("identical-payload", lang),
+          };
+        } else if (retryToolCall) {
+          response = await handleToolCall(retryToolCall, retry.text);
+        } else if (retryChannels.prose.trim() && retryChannels.protocol === null) {
+          // Retry produced usable prose — fall back to general chat.
+          renderSource = "model-prose";
+          response = { type: "text", content: retryChannels.display };
         } else {
-          const retryToolCall = parseResponse(retry.text);
-          noteTurnParse(retryToolCall);
-          if (retryToolCall) {
-            response = await handleToolCall(retryToolCall, retry.text);
-          } else if (
-            stripThinkTags(retry.text).trim() &&
-            !looksLikeToolAttempt(retry.text)
-          ) {
-            // Retry produced usable prose — fall back to general chat.
-            response = { type: "text", content: retry.text };
-          } else {
-            // Still a broken or empty tool attempt — show the clean hint.
-            response = { type: "text", content: truncatedHint };
-          }
+          // Still a broken or empty tool attempt — show the clean hint.
+          renderSource = "protocol-failure";
+          response = { type: "text", content: truncatedHint };
         }
       }
     } else if (options.assistMode) {
       // Assist mode never shows reasoning. `content` is llama.rn's filtered
       // text; it is empty when the runtime didn't recognize the model's
-      // reasoning format, so fall back to the raw text and let the caller
-      // sanitize (see lib/assist/response-text).
-      response = { type: "text", content: result.content || raw };
+      // reasoning format, so fall back to the channel-separated text and let
+      // the caller sanitize (see lib/assist/response-text).
+      renderSource = "model-prose";
+      response = { type: "text", content: result.content || channels.display };
     } else {
-      // Plain text response — keep think tags for styled UI rendering
-      response = { type: "text", content: raw };
+      // Plain text response. `display` is the raw text with the protocol span
+      // removed and nothing else touched — think tags are kept for the styled
+      // UI, and there is nothing to remove on this branch anyway, since a
+      // detected payload took one of the branches above. Using it rather than
+      // `raw` makes that a property of the code instead of a coincidence.
+      renderSource = "model-prose";
+      response = { type: "text", content: channels.display };
     }
 
     // Fire-and-forget: persist the stable prefix's KV state for the next cold
@@ -1171,7 +1395,7 @@ async function runTurn(
     // `error` responses never reach here — a turn that threw has no assistant
     // message, so there is nothing for a failed attempt's metrics to stick to.
     const generation = turnMetadata();
-    return generation ? { ...response, generation } : response;
+    return out(generation ? { ...response, generation } : response, renderSource);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     // A turn that threw rendered nothing, so it has to say so IN the thread and
@@ -1180,15 +1404,18 @@ async function runTurn(
     // whether the executor's process-local record describes THIS turn or an
     // earlier one, and the builder refuses to attribute it otherwise. Nothing
     // here is fetched twice or interpreted — see lib/llm/turn-failure.ts.
-    return {
-      type: "error",
-      error: message,
-      failure: turnFailureFromExecution({
-        reason: message,
-        userMessageId: options.messageId ?? null,
-        record: lastFallbackExecution(),
-        consumedInjection: lastConsumedFallbackInjection(),
-      }),
-    };
+    return out(
+      {
+        type: "error",
+        error: message,
+        failure: turnFailureFromExecution({
+          reason: message,
+          userMessageId: options.messageId ?? null,
+          record: lastFallbackExecution(),
+          consumedInjection: lastConsumedFallbackInjection(),
+        }),
+      },
+      "turn-failure",
+    );
   }
 }

@@ -943,6 +943,36 @@ session's model id (never the registry's `is_active` row) and Vesta's own suppre
 
 ---
 
+**Raw output is separated into three channels ONCE per pass, and only one of them may
+be shown.** `lib/orchestrator/output-channels.ts` is pure and backend-neutral — the three
+lanes hand up text that differs in what it contains, never in how it must be read, so there
+is nowhere to add a per-lane case. `reasoning` (a published marker pair), `protocol` (the
+tool-call payload) and `prose` (everything left) come back with spans, plus `visible`
+(reasoning removed, payload intact — what a parser wants) and `display` (the payload's span
+removed and nothing else touched — what a message persists, so reasoning markup survives
+byte-for-byte for the Thinking UI and `observedThinkingBlock`). The rule is **classify up
+front, never show and then erase**: a candidate opens at a `{` that begins the text or a
+line, optionally behind a fence, and an INCOMPLETE one is withheld even before a `"tool"`
+key arrives, because the alternative is the EOS-during-partial-JSON leak. `toolKeySeen` is
+the only honest separator between a truncated tool call (which earns the correction retry)
+and a truncated JSON blob (which earns an honest "cut off" and no second generation).
+Ordinary JSON that is valid and is not a tool call stays prose, and arbitrary JSON is never
+turned into a call: `asToolCall` repairs exactly four things and everything else — an unknown
+tool, a wrongly-typed argument — is refused downstream BY NAME. `parseResponse`'s three
+routes are unchanged and a test asserts the two never disagree about the same bytes.
+`general_chat` is not special anywhere in this. See `docs/structured-output.md`.
+
+**Tool looping is bounded per turn, deterministically and without a backend id.**
+`lib/orchestrator/tool-loop.ts` is a ledger per logical user turn: a call fingerprint (tool
+plus arguments with object keys sorted at every depth), a hop count bounded by
+`MAX_TOOL_HOPS_PER_TURN`, and three rules — `repeat-in-turn`, `hop-limit`, and
+`identical-payload` for a pass whose raw bytes match an earlier pass. It must never refuse
+the same tool with DIFFERENT arguments (a timer and its earlier warning are one request) or
+the same call on a LATER turn, and a call the admission guard already refused consumes no
+hop. It bounds the loop BETWEEN generations; it cannot see inside one `generate` call, and
+the control for that — the sampler's repetition penalty — reaches llama.rn only
+(`docs/BUGS.md` #53), which is a native change.
+
 ## Tool system
 
 Tools are declared as JSON schemas (`lib/tools/tool-registry.ts`) injected into the system
@@ -1083,6 +1113,7 @@ There is **no `apps/mac-hub/`** — the Mac Hub was parked and never created.
 | `docs/BUGS.md` | **Current** — confirmed bugs, investigations and parked issues |
 | `docs/NPU-BACKEND.md` | **Current** — GenieX/QAIRT licensing, setup, artifacts, errors, session semantics |
 | `docs/thinking-capability.md` | **Current** — evidence-backed thinking/reasoning detection: the metadata sources audited per lane, the four capability states, the precedence that puts a chat template above an observation above a file name, the artifact scope that stops a reinstall inheriting evidence, and why the planner is handed the metadata and never reads it |
+| `docs/structured-output.md` | **Current** — the three output channels (reasoning / structured protocol / final prose), why a candidate payload is withheld up front instead of erased afterwards, the per-backend raw-output matrix, the per-turn tool-loop policy and what it cannot bound, parser hardening, what reaches model history, and the per-pass diagnostics |
 | `docs/router-backends.md` | **Current** — the selectable tool-routing lane: backend registry, persisted choice, tool-schema-v2 grounding, the one orchestrator call site, canonical `RouterDecision`, router protocol v3 and its `code` vocabulary, the LiteRT-LM FunctionGemma host, and per-engine availability |
 | `docs/router-temporal-rules.md` | **Current** — the authoritative temporal rules a router must mirror: same-weekday semantics, passed times, the six meridiem rules, `set_alarm.date`, DST, what Vesta constrains and what it cannot, the protocol-3 request contract and the pinned context block |
 | `docs/router-model-contract.md` | **Current** — what a deployable router model is: manifest, versioning, verification, offline-first updates, rollback, eval gates |

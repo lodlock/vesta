@@ -34,15 +34,51 @@ import {
   type TurnTrace,
 } from "../orchestrator/turn-trace";
 
+/**
+ * What is established about the LOADED model's reasoning channel.
+ *
+ * An artifact-level fact, not a per-turn one, and read at REPORT time rather
+ * than during a turn: resolving it needs the registry row, the stored
+ * observation and the upstream-variant table, and a diagnostics read has no
+ * business adding database work to the request pipeline. The turn itself
+ * contributes the two things only it knows — what Vesta asked the runtime for
+ * (`thinkingRequested`) and whether reasoning actually appeared
+ * (`channels.reasoning`).
+ *
+ * Absent when no model is loaded, which prints as not recorded.
+ */
+export interface TurnTraceThinking {
+  modelName: string;
+  backend: string;
+  /** The five-state status label, e.g. "Thinking observed". */
+  statusLabel: string;
+  /** What that status means, from THINKING_STATUS_MEANINGS. */
+  meaning: string;
+  /** Which evidence source decided it, in words. Null when nothing did. */
+  evidence: string | null;
+  /** Can Vesta show the runtime honoured a switch for this artifact+lane? */
+  controllable: boolean;
+  /** Does a stored preference reach the runtime at all (sent, unattested)? */
+  switchSent: boolean;
+  /** Has THIS artifact been seen producing reasoning on this device? */
+  observedBefore: boolean;
+}
+
 /** Everything this section reads, so a test can supply it. */
 export interface TurnTraceSnapshot {
   turns: TurnTrace[];
   /** A turn still in flight when the report was taken, if any. */
   openTurnId: string | null;
+  /** The loaded model's reasoning status, when a model is loaded. */
+  thinking?: TurnTraceThinking | null;
 }
 
-export function gatherTurnTraceReport(): TurnTraceSnapshot {
-  return { turns: turnTraces(), openTurnId: openTurnId() };
+export function gatherTurnTraceReport(thinking?: TurnTraceThinking | null): TurnTraceSnapshot {
+  return {
+    turns: turnTraces(),
+    openTurnId: openTurnId(),
+    ...(thinking === undefined ? {} : { thinking }),
+  };
 }
 
 /**
@@ -126,6 +162,48 @@ function tokens(value: number | undefined): string {
   return value === undefined ? "not reported" : String(value);
 }
 
+/**
+ * The channel split for one pass.
+ *
+ * `protocolHidden` is printed even when it is the only possible answer,
+ * because "the payload was kept out of the prose" is the property the whole
+ * classifier exists to hold and a silent absence would not say it.
+ */
+function channelLines(pass: TurnPassTrace): string[] {
+  const c = pass.channels;
+  if (!c) return ["    Channels: not recorded for this pass"];
+  const reasoning = c.reasoning
+    ? `yes · ${c.reasoningChars ?? "?"} chars · ${c.reasoningMarker ?? "marker not recorded"}` +
+      (c.reasoningOpen ? " · BLOCK NEVER CLOSED" : "")
+    : "no — which proves nothing about the model: absence of a block is not evidence";
+  const protocol =
+    c.protocol === "none"
+      ? "none — this pass was prose"
+      : c.protocol === "complete"
+        ? `complete · ${c.protocolChars ?? "?"} chars · parsed as a tool call`
+        : c.protocol === "incomplete"
+          ? `INCOMPLETE · ${c.protocolChars ?? "?"} chars · the object never closed`
+          : `UNPARSEABLE · ${c.protocolChars ?? "?"} chars · it closed, named a tool, and is not JSON`;
+  return [
+    `    Reasoning detected: ${reasoning}`,
+    `    Structured payload: ${protocol}`,
+    `    Prose: ${c.proseChars} chars · protocol hidden from ordinary prose: ${
+      c.protocolHidden ? "yes" : "no payload to hide"
+    }`,
+  ];
+}
+
+/** What the pass's tool call was, and what was done with it. */
+function toolLines(pass: TurnPassTrace): string[] {
+  const t = pass.tool;
+  if (!t) return [];
+  return [
+    `    Tool: ${t.name} · args fingerprint ${t.fingerprint} · hop ${t.hop}`,
+    `    Loop protection: ${t.loop}`,
+    `    Execution: ${t.outcome ?? "not recorded"}`,
+  ];
+}
+
 function passLines(pass: TurnPassTrace, index: number): string[] {
   // A failed attempt is printed as what it is. The "Parsed:" line's fallback
   // wording ("prose, or JSON the parser rejected") would be a claim about text
@@ -149,6 +227,8 @@ function passLines(pass: TurnPassTrace, index: number): string[] {
   return [
     `  Pass ${index + 1} (${pass.kind}) at ${new Date(pass.startedAt).toISOString()}`,
     ...body,
+    ...(pass.failure ? [] : channelLines(pass)),
+    ...toolLines(pass),
     // Read immediately before THIS pass's own generation, on the lane that was
     // about to run it. On a fallback turn the two passes therefore name two
     // different backends, which is the point: the session decision printed
@@ -170,6 +250,15 @@ function turnBlock(turn: TurnTrace, repeats: string[]): string[] {
     `  Started: ${new Date(turn.startedAt).toISOString()}`,
     `  Finished: ${turn.finishedAt === null ? "not recorded (still open, or the turn threw)" : new Date(turn.finishedAt).toISOString()}`,
     `  User said: ${JSON.stringify(turn.userTextPreview)}`,
+    `  Thinking asked of the runtime: ${
+      turn.thinkingRequested === undefined
+        ? "not recorded — the turn answered before a model was consulted"
+        : turn.thinkingRequested === null
+          ? "nothing was sent; the model's own chat-template default stood"
+          : turn.thinkingRequested
+            ? "on"
+            : "off"
+    }`,
     ...(turn.passes.length === 0
       ? [
           "  Generations: NONE. Nothing was generated on this turn — a",
@@ -179,9 +268,33 @@ function turnBlock(turn: TurnTrace, repeats: string[]): string[] {
       : turn.passes.flatMap((pass, i) => passLines(pass, i))),
     `  Rendered: ${
       turn.rendered
-        ? `${turn.rendered.kind} · ${turn.rendered.contentLength} chars · ${JSON.stringify(turn.rendered.contentPreview)}`
+        ? `${turn.rendered.kind} · from ${turn.rendered.source ?? "not recorded"} · ` +
+          `${turn.rendered.contentLength} chars · ${JSON.stringify(turn.rendered.contentPreview)}`
         : "nothing — the turn produced no response"
     }`,
+  ];
+}
+
+/** The loaded model's reasoning status, as the header prints it. */
+function thinkingLines(thinking: TurnTraceThinking | null | undefined): string[] {
+  if (thinking === undefined) return [];
+  if (thinking === null) {
+    return ["", "REASONING STATUS: no model is loaded, so there is nothing to report."];
+  }
+  return [
+    "",
+    `REASONING STATUS: ${thinking.statusLabel} — ${thinking.modelName} on ${thinking.backend}`,
+    `  ${thinking.meaning}`,
+    `  Evidence: ${thinking.evidence ?? "nothing readable said either way"}`,
+    `  User-controllable (Vesta can show the runtime honoured a switch): ${
+      thinking.controllable ? "yes" : "no"
+    }`,
+    `  A stored preference reaches the runtime: ${thinking.switchSent ? "yes" : "no"}`,
+    `  This exact artifact has been seen reasoning before: ${
+      thinking.observedBefore ? "yes" : "not on this device"
+    }`,
+    "  Capability is not controllability, and an absence of observed reasoning",
+    "  is never evidence of a non-thinking model.",
   ];
 }
 
@@ -189,13 +302,16 @@ function turnBlock(turn: TurnTrace, repeats: string[]): string[] {
 export function turnTraceReportBlock(snapshot: TurnTraceSnapshot): string {
   const { turns, openTurnId } = snapshot;
   const repeats = repeatedRawTurns(turns);
-  const header = [
+  const header: string[] = [
     "RECENT TURNS: RAW → PARSED → RENDERED",
     "Read-only and process-local: this describes turns taken in THIS process",
     "and is never persisted. It never reaches the model.",
     "Every record carries the turn that produced it, so an answer that was not",
     "generated on its own turn is visible as such.",
     ...(openTurnId ? [`A turn is in flight as this was read: ${openTurnId}.`] : []),
+    "Reasoning TEXT is never recorded here — only whether there was a block,",
+    "how long it was, and which marker delimited it.",
+    ...thinkingLines(snapshot.thinking),
     ...(repeats.length > 0
       ? [
           "",
@@ -237,14 +353,29 @@ export function turnTraceReportSummary(snapshot: TurnTraceSnapshot): string {
     lines.push(`Turns that re-generated an earlier turn's raw output: ${repeats.join(", ")}.`);
   }
   // Newest first and capped: a summary must not grow with the trace capacity.
+  if (snapshot.thinking) {
+    lines.push(
+      `Reasoning status: ${snapshot.thinking.statusLabel} · controllable: ` +
+        `${snapshot.thinking.controllable ? "yes" : "no"}`,
+    );
+  }
   for (const turn of turns.slice(-4).reverse()) {
     const pass = turn.passes[turn.passes.length - 1];
+    const loop = turn.passes.find((p) => p.tool && p.tool.loop !== "admitted");
     lines.push(
       `${turn.turnId}: ${turn.passes.length} pass(es)` +
         `${turn.passes.some((p) => p.failure) ? " · an attempt failed before output" : ""}` +
         `${pass ? ` · raw ${pass.rawFingerprint}` : " · no generation"}` +
+        `${pass?.channels?.reasoning ? " · reasoned" : ""}` +
+        `${
+          pass?.channels && pass.channels.protocol !== "none"
+            ? ` · payload ${pass.channels.protocol}`
+            : ""
+        }` +
+        `${loop?.tool ? ` · loop: ${loop.tool.loop}` : ""}` +
         `${pass?.sessionScope ? ` · ${pass.sessionScope.reset ? "reset" : "continued"}` : ""}` +
-        ` · rendered ${turn.rendered?.kind ?? "nothing"}`,
+        ` · rendered ${turn.rendered?.kind ?? "nothing"}` +
+        `${turn.rendered?.source ? ` from ${turn.rendered.source}` : ""}`,
     );
   }
   return lines.join("\n");

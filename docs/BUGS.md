@@ -1076,6 +1076,17 @@ observed (BUGS #3).
 or the retry has to be declared llama.rn-only. Either way it should not look
 like it is working.
 
+**Partially mitigated, 2026-10-10 — the cap itself is unchanged.** A correct
+fix is the reset plus full re-render, which belongs with the session-state
+parity work (#44–#46) and was deliberately not attempted here. What landed
+instead is the one mitigation that holds on every lane: the per-turn ledger
+(`lib/orchestrator/tool-loop.ts`) fingerprints each pass's raw output, and a
+correction pass that comes back **byte-identical** stops the turn with
+`identical-payload` and its own sentence rather than retrying the shape that
+produced it. That catches the observed symptom without pretending the cap
+works. The cap is still a no-op on both GenieX lanes and this entry stays open
+until it is a reset.
+
 ### 48. `loadModel` discards the teardown receipt it just asked for
 **Status:** Confirmed by reading
 
@@ -1168,6 +1179,64 @@ unasserted.
 
 **Desired:** have the CALLER resolve the preference and pass `computeUnit`, as
 the fallback path does, so the engine reads no database.
+
+## Structured output / thinking semantics — 2026-10-10
+
+### 53. No anti-loop sampler control reaches either GenieX lane
+**Status:** Confirmed by reading. **Needs a native change — not fixable in TypeScript**
+
+`DEFAULT_GENERATE` in `lib/llm/llm-engine.ts` sets `penaltyRepeat: 1.1` and
+`penaltyLastN: 256`, with the comment that the engine default of 1.0 "lets
+greedy/low-temp decoding degenerate into endless repetition". Those values, and
+`stopSequences`, are applied **only** in llama.rn's own `completionClassified`
+call. They are not part of `BackendGenerateOptions`, `NpuGenerateOptions`
+(`lib/native/npu.ts`) has no field for them, and `VestaNpuModule.generate`
+builds `GenerationConfig { samplerConfig = SamplerConfig { temperature, topP } }`
+and nothing else.
+
+So the only intra-generation loop control in the build is structurally
+unreachable on both GenieX lanes — and BUGS #3 (the severe reasoning/tool loop)
+was observed on QAIRT. The per-turn ledger added for #47 cannot help here: it
+cannot see inside a single `generate` call.
+
+**Desired:** confirm whether GenieX's `com.geniex.sdk.bean.SamplerConfig`
+exposes a repetition penalty and/or stop sequences (the AAR is not vendored, so
+this cannot be answered from the repository), then carry them through
+`BackendGenerateOptions` → `NpuGenerateOptions` → Kotlin. If the SDK exposes
+neither, say so in `docs/NPU-BACKEND.md` rather than leaving the asymmetry
+implicit.
+
+### 54. Reasoning markup is replayed into model history
+**Status:** Confirmed by reading. **A prompt-stability decision, not a drive-by fix**
+
+For a prose turn, the stored assistant `content` is the raw model text with its
+`<think>…</think>` markup intact (deliberately — the Thinking UI and
+`observedThinkingBlock` both read it back out of stored content). The
+orchestrator's history replay pushes `content` verbatim, so every later turn in
+that conversation re-sends the model its own prior reasoning.
+
+Upstream chat templates strip prior reasoning from history; Vesta sends plain
+strings per message, so nothing strips it. The cost is prefix tokens on every
+subsequent turn and reasoning fed back as context.
+
+**Desired:** strip reasoning from REPLAYED assistant turns only, keeping it in
+the stored message. The replay would stay a pure function of stored content, so
+the KV-cache invariant holds — but it changes the prefix of every existing
+conversation once, which is a deliberate prompt change and wants its own
+change, measurement and entry rather than riding along with a parser fix.
+
+### 55. `CompletionResult.reasoningContent` is plumbed and never read
+**Status:** Confirmed by reading. Low severity
+
+llama.rn reports a separated reasoning channel, and `llm-engine` carries it as
+`reasoningContent` into `CompletionResult` (`""` for every backend-routed
+lane). Nothing in production reads it; Vesta re-derives reasoning from the raw
+text for all three lanes instead, which is the right call while two of them
+report nothing.
+
+**Desired:** either use it as a cross-check on llama.rn's split (a disagreement
+with `classifyOutput` would be worth seeing) or drop the field. Left as an
+unread claim it looks like a working channel separation that is not in use.
 
 ## Existing parked issues
 

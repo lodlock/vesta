@@ -127,10 +127,33 @@ describe("processMessage — malformed-JSON retry-once-with-correction", () => {
     expect(mockDispatch).not.toHaveBeenCalled();
   });
 
-  it("shows the truncation hint when the retry is still a broken tool attempt", async () => {
+  it("stops when the retry comes back byte-identical, and says that is why", async () => {
+    // The same bad payload twice. The generic "cut off" hint was true but
+    // uninformative, and on both GenieX lanes the retry's capped copy of the
+    // bad output is never sent at all (docs/BUGS.md #47) — so an identical
+    // repeat is the one loop signal that holds on every lane, and it gets its
+    // own sentence rather than being reported as a truncation.
     mockGenerate
       .mockResolvedValueOnce(gen('{"tool":"set_alarm","parameters":{"time":"07:'))
       .mockResolvedValueOnce(gen('{"tool":"set_alarm","parameters":{"time":"07:'));
+
+    const res = await processMessage("help me out here", [], "en");
+
+    expect(mockGenerate).toHaveBeenCalledTimes(2);
+    expect(res.type).toBe("text");
+    if (res.type === "text") {
+      expect(res.content).toMatch(/same reply twice/i);
+    }
+    expect(mockDispatch).not.toHaveBeenCalled();
+  });
+
+  it("shows the truncation hint when the retry is broken but DIFFERENT", async () => {
+    // Not a loop — the model did produce something else, it just still does
+    // not parse. This is the case the generic hint is for, and it must survive
+    // loop protection existing.
+    mockGenerate
+      .mockResolvedValueOnce(gen('{"tool":"set_alarm","parameters":{"time":"07:'))
+      .mockResolvedValueOnce(gen('{"tool":"set_alarm","parameters":{"label":"gym'));
 
     const res = await processMessage("help me out here", [], "en");
 

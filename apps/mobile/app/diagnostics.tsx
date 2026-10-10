@@ -92,6 +92,17 @@ import {
 import { currentFallbackSession } from "../lib/llm/fallback-session";
 import type { InstalledModel, ModelBackendId } from "../lib/models/types";
 import { useModelStore } from "../lib/store/model-store";
+import {
+  thinkingCapabilityFor,
+  thinkingScopeKey,
+  thinkingStatus,
+  THINKING_EVIDENCE_LABELS,
+  THINKING_STATUS_LABELS,
+  THINKING_STATUS_MEANINGS,
+} from "../lib/models/thinking-capability";
+import { upstreamVariantEvidence } from "../lib/models/upstream-variants";
+import type { ThinkingObservation } from "../lib/models/thinking-capability";
+import type { TurnTraceThinking } from "../lib/diagnostics/turn-trace-report";
 import { breakDownHubModels, isVisionType } from "../lib/models/npu-hub";
 import {
   probeHubIdentity,
@@ -294,7 +305,11 @@ async function gather(): Promise<Diag> {
     hub: gatherHub(active),
     // Two synchronous module reads. Neither loads, releases nor arms anything.
     fallback: gatherFallbackReport(),
-    turnTrace: gatherTurnTraceReport(),
+    // The loaded row where one is identified, else the selected one. Null
+    // prints as "no model is loaded", never as an absent field.
+    turnTrace: gatherTurnTraceReport(
+      gatherThinkingStatus(liveRow ?? active, store.thinkingObservations ?? {}),
+    ),
     npu: {
       inBuild: npu.inBuild,
       probed: npu.probed,
@@ -302,6 +317,54 @@ async function gather(): Promise<Diag> {
       reason: npu.reason,
     },
   };
+}
+
+/**
+ * The loaded model's reasoning status, for the turn-trace section.
+ *
+ * Resolved HERE and not during a turn. It needs the registry row, the stored
+ * observation for that artifact's scope and the upstream-variant table, and a
+ * diagnostics read must not add database work to the request pipeline — the
+ * turn contributes only the two things it alone knows (what Vesta asked the
+ * runtime for, and whether a block actually appeared).
+ *
+ * The row is the one that GENERATED where that is known — the engine's live
+ * session — and only then the selected row. The two come apart by design after
+ * a one-hop fallback, and reporting the selection's reasoning status over a
+ * fallback's output would be describing the wrong artifact.
+ */
+function gatherThinkingStatus(
+  row: InstalledModel | null,
+  observations: Record<string, ThinkingObservation>,
+): TurnTraceThinking | null {
+  if (!row) return null;
+  try {
+    const report = thinkingCapabilityFor(
+      row,
+      row.thinking,
+      observations[thinkingScopeKey(row) ?? ""] ?? null,
+      upstreamVariantEvidence(row, row.thinking?.provenance),
+    );
+    const status = thinkingStatus(report, row.backend);
+    return {
+      modelName: row.displayName,
+      backend: row.backend,
+      statusLabel: THINKING_STATUS_LABELS[status.status],
+      meaning: THINKING_STATUS_MEANINGS[status.status],
+      evidence: status.decidedBy
+        ? THINKING_EVIDENCE_LABELS[status.decidedBy.source]
+        : null,
+      controllable: status.controllable,
+      // The plumbing fact, not the control: an unattested lane offers no
+      // switch and still applies a preference stored before it was withdrawn.
+      switchSent: status.control.applied,
+      observedBefore: status.observed,
+    };
+  } catch (err) {
+    // A diagnostics read must never be able to fail the screen it describes.
+    console.warn("[Diagnostics] Could not resolve the reasoning status:", err);
+    return null;
+  }
 }
 
 /**
