@@ -530,6 +530,25 @@ engine lock is free), and that is why the executor re-checks BOTH halves after
 the wait — `ownerStillLive()` for the turn, and "nothing was loaded while the
 dialog was open" for the engine. Either failing refuses with `fresh-check-refused`
 and asks for a fresh turn rather than executing a stale approval.
+**`loading` is the fifth state and the one the device needed.** The executor used
+to set `generating` the moment consent returned, so two fresh checks, the
+transition gate and a multi-gigabyte load were all reported as decoding — and a
+turn stranded in the load looked exactly like a turn producing tokens for 260
+seconds (`docs/BUGS.md` #63). Each long wait now names itself: `loading` before
+`ports.load`, `generating` before `ports.generate`.
+**Releasing the engine and RECORDING what happened are different guarantees, and
+only the first one held.** `FallbackExecutionRecord.stage` is now a CURSOR: the
+record is published when the run begins (`primary-generating`) and republished as
+the cursor advances, so a run still in flight — or stranded — is the record a
+reader sees, with `finishedAt === null` and the exact stage, instead of whichever
+earlier run finished last (#62). It is still ONE writer for ONE run; the slot
+holds the executor's own object by reference. And `terminal()` throws a
+module-private sentinel, so a guard around the post-primary sequence can record a
+`not-attempted` terminal naming the cursor's stage for any throw nothing
+anticipated — there is exactly one `throw err`, so the caller still hears the
+PRIMARY failure on every path. **No timeout was added**: a watchdog would make a
+deterministic internal strand and a slow native decode end in the same recovered
+state with the same sentence.
 The turn trace keeps one open turn PER SURFACE and every `noteTurn*` says which,
 because an assist turn may legitimately exist while a chat turn generates;
 `FallbackExecutionRecord` carries `surface` and `turnId` for the same reason.
@@ -753,16 +772,30 @@ stamps `GenerationMetadata.fallbackSession` on later turns, which is how a conve
 still running on a fallback says so quietly instead of only on the turn that switched.
 
 **That a fallback KEEPS answering is now a policy, not a leftover.**
-`lib/llm/fallback-stickiness.ts` is pure and says four things: a successful fallback is
-sticky (the selected primary is **never** retried automatically — not next turn, not
-after a cooldown, not on a conversation switch, because the failure is a property of the
-device and the model rather than of the turn, a retry costs a teardown plus a cold load,
-the consent dialog would re-ask, and nothing in this build observes recovery); the scope
+`lib/llm/fallback-stickiness.ts` is pure and says four things: a fallback's session is
+sticky **from the moment it exists** (the selected primary is **never** retried
+automatically — not next turn, not after a cooldown, not on a conversation switch,
+because the failure is a property of the device and the model rather than of the turn, a
+retry costs a teardown plus a cold load, the consent dialog would re-ask, and nothing in
+this build observes recovery); the scope
 is the **session serial**, hence the process, and is never persisted; **one hop per
 SESSION** — a session a fallback opened may not itself fall back, which is `docs/BUGS.md`
 #60, where `qairt → htp` on one turn and `htp → gpu` on the next walked two lanes with
 each run honestly reporting one; and recovery is the user's, through
-`/fallback-retry-primary`. Routing is EXPLICIT: `nextTurnRoute` names which of seven
+`/fallback-retry-primary`.
+**The claim is written at the LOAD, not at the answer.** It used to be written after the
+fallback's generation resolved, so every path in between — a failed fallback generation, a
+Stop during the load (where the target deliberately stays loaded), a generation that never
+returns — left a fallback model resident with nothing claiming it: `unexplained-session`,
+an `attention` badge on a session Vesta had just built on purpose, AND no claim for
+`stickyFallbackRefusal`, so #60's one-hop bound did not apply on the failure path at all
+(`docs/BUGS.md` #61). `FallbackExecutorPorts.noteFallbackSession` is the one writer, called
+after a successful load and again after a generation that answers; the claim's identity is
+the serial read from the ENGINE, so a lane that names no session is not claimed and is
+`unidentified-session` rather than a defect. A load cannot say the fallback WORKS, so
+`FallbackSessionClaim.generated` is a separate field — `false` at the load, `true` after an
+answer — read by every sentence the claim appears in and routed on by nothing, because the
+session is used either way. Routing is EXPLICIT: `nextTurnRoute` names which of seven
 bases a turn runs on, and **only `nothing-loaded` loads** — it takes `isLoaded()` and
 `loadedSession()` as separate inputs, because the first is true for a resident session
 whose lane records no identity and deriving one from the other would build a second
@@ -1043,7 +1076,16 @@ is nowhere to add a per-lane case. `reasoning` (a published marker pair), `proto
 tool-call payload) and `prose` (everything left) come back with spans, plus `visible`
 (reasoning removed, payload intact — what a parser wants) and `display` (the payload's span
 removed and nothing else touched — what a message persists, so reasoning markup survives
-byte-for-byte for the Thinking UI and `observedThinkingBlock`). The rule is **classify up
+byte-for-byte for the Thinking UI and `observedThinkingBlock`). **A turn whose visible
+answer is NOT the model's prose keeps its reasoning in a sibling instead**: a tool turn's
+`content` is the tool's own sentence, so the block the user watched stream lived only in
+the streaming buffer and vanished when the tool finished (`docs/BUGS.md` #64, observed on
+a `general_chat` turn). `Message.reasoning` is that sibling, on exactly the terms
+`Message.failure` and `Message.generation` are — every path that turns messages into a
+prompt reads `content`, so it structurally cannot reach the model and cannot widen #54 —
+attached by the orchestrator only where `renderSource !== "model-prose"`, bounded at
+`MAX_RETAINED_REASONING_CHARS`, held in memory for the session and deliberately NOT
+persisted. The rule is **classify up
 front, never show and then erase**: a candidate opens at a `{` that begins the text or a
 line, optionally behind a fence, and an INCOMPLETE one is withheld even before a `"tool"`
 key arrives, because the alternative is the EOS-during-partial-JSON leak. `toolKeySeen` is

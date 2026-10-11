@@ -93,6 +93,47 @@ that it was cut off instead of showing the fragment.
 
 The third fell through untouched before, returning the whole string as content.
 
+### Where the block LIVES after the turn completes (#64)
+
+Separating the channels is not the same as keeping them. `display` — the raw
+text with the payload's span removed — is what a **prose** turn persists, so
+its reasoning markup survives byte-for-byte and `ChatBubble` finds the block in
+`content`. Every other render source replaces that text:
+
+| Render source | Visible text | Where the reasoning was |
+|---|---|---|
+| `model-prose` | the raw text | **in `content`** |
+| `tool-result` | the tool's confirmation or its result | the streaming buffer only |
+| `tool-confirmation` | the proposal's own sentence | the streaming buffer only |
+| `guard-refusal` | `lib/guards/`'s sentence | the streaming buffer only |
+| `loop-protection` | the ledger's sentence | the streaming buffer only |
+| `protocol-failure` | "the reply was cut off" | the streaming buffer only |
+
+So the block the user watched stream was discarded the moment the buffer was
+cleared. Physically observed on a QAIRT `general_chat` turn: 766 characters of
+reasoning, protocol hidden, tool executed, `general chat ✓` rendered, Thinking
+block gone.
+
+`Message.reasoning` is the fix, and it is **presentation state, not a channel**:
+
+* the orchestrator tracks `renderedReasoning` beside `renderSource` — the two
+  are decided by the same pass at the same point — and attaches it only where
+  `renderSource !== "model-prose"`, because a prose turn would otherwise draw
+  the block twice;
+* it is the reasoning TEXT, marker-free, capped at
+  `MAX_RETAINED_REASONING_CHARS` (4000). A collapsible block, not a transcript;
+* it is a **sibling of `content`**, on the terms `Message.failure` and
+  `Message.generation` already are, so §7's rule holds unchanged: every path
+  that turns messages into a prompt reads `content`, and reasoning replayed
+  into history (#54) is not widened by one byte;
+* it is held in memory for the session and **not persisted** — `saveMessage`
+  writes no column for it. A reloaded conversation shows the tool turn without
+  its block, which is the accepted limitation: persisting it would be a schema
+  migration whose content is raw chain-of-thought.
+
+`ChatBubble` prefers the block `content` carries itself and falls back to the
+sibling, so there is one Thinking UI and it stays collapsible.
+
 ---
 
 ## 3. Per-backend pipeline: the matrix
@@ -312,7 +353,9 @@ rendered" means.)
 | `lib/orchestrator/tool-loop.ts` | **Pure.** The per-turn ledger, the fingerprint, the three rules, the user sentence |
 | `lib/orchestrator/turn-trace.ts` | The per-pass channel and tool records, and the render source |
 | `lib/diagnostics/turn-trace-report.ts` | The section, and the loaded model's reasoning status |
-| `components/ChatBubble.tsx` | `splitReasoning` for both the live stream and a stored message; the payload notice |
+| `components/ChatBubble.tsx` | `splitReasoning` for both the live stream and a stored message; `Message.reasoning` as the fallback block; the payload notice |
+| `lib/orchestrator/types.ts` | `WithRetainedReasoning`, `MAX_RETAINED_REASONING_CHARS` and `Message.reasoning` |
+| `lib/orchestrator/__tests__/retained-reasoning.test.ts` | The retained block: tool turn, confirm card, prose turn, the bound, and the two prompt-isolation claims |
 | `lib/orchestrator/__tests__/output-channels.test.ts` | The channels, the per-prefix no-leak property, and agreement with `parseResponse` |
 | `lib/orchestrator/__tests__/structured-output-pipeline.test.ts` | The pipeline end to end through `processMessage` |
 | `lib/orchestrator/__tests__/tool-loop.test.ts` | The ledger: what it refuses, and what it must never refuse |

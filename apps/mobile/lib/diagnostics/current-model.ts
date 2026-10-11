@@ -167,7 +167,16 @@ export function currentModelNote(state: CurrentModelState): string | null {
         `A FALLBACK SESSION IS ACTIVE. ${fallback!.primaryModelName} on ` +
         `${FALLBACK_LANE_LABELS[fallback!.primaryLane]} failed ` +
         `(${fallback!.failureClass}: ${fallback!.reason}), so this session was opened on ` +
-        "the lane below it. The selection above is untouched on purpose — a fallback is " +
+        "the lane below it. " +
+        // A claim is made when the session is opened, so it can be read before
+        // anything has generated on it. Saying so is the difference between a
+        // working fallback and one that loaded and then went nowhere, which
+        // this card is exactly where a reader looks for.
+        (fallback!.generated
+          ? ""
+          : "Nothing has generated on it yet — the load finished and the fallback's own " +
+            "generation was cancelled, failed or has not returned. ") +
+        "The selection above is untouched on purpose — a fallback is " +
         "not a change to the user's choice — which is why the two rows differ. Every " +
         "turn in this conversation keeps running on the fallback until the model is " +
         "re-activated, reloaded or unloaded."
@@ -283,7 +292,8 @@ export function currentModelHeadline(state: CurrentModelState | null): {
     case "fallback":
       return {
         summary:
-          `FALLBACK SESSION: selected ${selectedName}, running ` +
+          `FALLBACK SESSION: selected ${selectedName}, ` +
+          (fallback!.generated ? "running " : "loaded but nothing generated on ") +
           `${liveModelName ?? "another model"} on ${RUNTIME_LABELS[live!.backend]} ` +
           `after ${fallback!.primaryModelName} failed`,
         attention: true,

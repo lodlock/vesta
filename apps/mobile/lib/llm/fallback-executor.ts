@@ -122,6 +122,16 @@ import type { InstalledModel } from "../models/types";
  */
 export const FALLBACK_ATTEMPT_LIMIT = 2;
 
+/**
+ * The unwind token a recorded terminal path throws.
+ *
+ * A module-private identity, so "this run stopped for a reason it has already
+ * written down" is distinguishable from "something in this sequence threw and
+ * nobody wrote anything down". Never seen outside this module: the single
+ * `throw err` at the end of the run is what a caller hears, exactly as before.
+ */
+const TERMINAL: unique symbol = Symbol("fallback-terminal");
+
 // ── What the user is asked ────────────────────────────────────────────────
 
 /**
@@ -199,6 +209,28 @@ export interface FallbackExecutorPorts {
    * instead of having to install one.
    */
   stickySession(): FallbackSessionClaim | null;
+  /**
+   * Record that the live session was opened by this fallback run.
+   *
+   * Called at TWO moments, with the same serial, and both are deliberate:
+   * immediately after a successful {@link load}, so a resident fallback
+   * session is accounted for before anything can go wrong with it, and again
+   * after a generation that produced text, to add the name the lane filed and
+   * flip `generated`.
+   *
+   * The first call is the fix for a resident session nothing explained. Every
+   * terminal path AFTER a successful load — a Stop during the load, a
+   * generation that failed, a generation that never returned — used to leave a
+   * fallback model loaded with no claim on it, which Diagnostics reports as
+   * `unexplained-session` (a defect) and which leaves the one-hop bound of
+   * `fallback-stickiness.ts` rule 3 not applying to a session a fallback
+   * plainly opened.
+   *
+   * A port rather than an import because the executor holds no global state:
+   * the claim's slot lives in `./fallback-session`, and a test states what it
+   * holds instead of having to install one.
+   */
+  noteFallbackSession(claim: FallbackSessionClaim): void;
   /** The run's cancellation latch, scoped to the turn that asked for it. */
   cancelled(): boolean;
   /**
@@ -250,33 +282,22 @@ export interface FallbackGenerationRequest {
 }
 
 /**
- * What a generation produced, and — when a fallback produced it — the two
- * provenance shapes that go with it.
- *
- * A union rather than one shape with two optional fields, because the two
- * fields are not independently optional: a run either answered from its
- * primary (neither) or from a fallback (both). With them optional, the one
- * caller that writes the sticky claim had to invent a value for a run id it
- * could not be missing, and `runId: ""` is a claim that names no run.
+ * What a generation produced, and — when a fallback produced it — the summary
+ * that is persisted beside the message.
  *
  * `FallbackTurnSummary` is written beside the message and has to stay
- * meaningful in a later process, so it holds no run id and no row id. The
- * sticky claim is process-local and needs both — the run id to link it to
- * `lastFallbackExecution()`, and the primary's row id to decide whether it
- * excuses leaving the SELECTED model unloaded. Kept as siblings so neither
- * requirement contaminates the other.
+ * meaningful in a later process, so it holds no run id and no row id.
+ *
+ * The process-local sticky claim, which DOES need both, is no longer returned
+ * here for the caller to write: it is written through
+ * {@link FallbackExecutorPorts.noteFallbackSession} at the moment the fallback
+ * session is opened, because by the time this result exists the session has
+ * already been resident — and unaccounted for — for the whole of the
+ * generation.
  */
 export type FallbackGenerationResult =
-  | {
-      result: CompletionResult;
-      fallback?: undefined;
-      stickiness?: undefined;
-    }
-  | {
-      result: CompletionResult;
-      fallback: FallbackTurnSummary;
-      stickiness: { runId: string; primaryModelId: string | null };
-    };
+  | { result: CompletionResult; fallback?: undefined }
+  | { result: CompletionResult; fallback: FallbackTurnSummary };
 
 // ── Target selection ─────────────────────────────────────────────────────
 
@@ -439,10 +460,24 @@ export async function runGenerationWithFallback(
     fresh: [],
     proposed: null,
     fallback: null,
-    stage: "primary-succeeded",
+    // A CURSOR, not an outcome. It names the step the run is on, and `finish`
+    // overwrites it with the step the run stopped at. Published immediately
+    // below so that a run which never reaches a terminal path is still the
+    // record a reader sees — see `recordFallbackExecution`.
+    stage: "primary-generating",
     terminal: null,
     finalModel: null,
     attemptLimit: FALLBACK_ATTEMPT_LIMIT,
+  };
+  // The slot holds this object by reference, so every mutation below is
+  // visible to Diagnostics as it happens. Published before the first attempt
+  // because the alternative is what the device showed: a stranded run, and a
+  // "Last fallback execution" section describing an unrelated earlier one.
+  ports.record(record);
+  /** Advance the cursor and republish. Diagnostics only; decides nothing. */
+  const setStage = (stage: FallbackStage): void => {
+    record.stage = stage;
+    ports.record(record);
   };
   // Once true, never cleared for the rest of the run — the contract's
   // "permanent cancellation latch". The engine's own stop flag is cleared at
@@ -522,12 +557,21 @@ export async function runGenerationWithFallback(
     record.primary = primary;
 
     /**
-     * Record why there is no answer, then rethrow the PRIMARY failure.
+     * Record why there is no answer, then unwind to the one rethrow below.
      *
      * The type annotation is on the VARIABLE, not just the arrow's return
      * type: TypeScript only treats a call as terminating control flow when the
      * `never` is declared on the declaration, and without it every narrowing
      * below this point collapses.
+     *
+     * It throws a private SENTINEL rather than `err` itself, which is what
+     * lets the guard below tell a recorded terminal path from an unexpected
+     * throw out of this block — a port that rejected in a way nothing
+     * anticipated, a reader that threw on a shape it did not expect. Those
+     * used to leave the run with no record at all and no stage, which is the
+     * one thing a stranded fallback most needs to have said about it. The
+     * caller still hears the PRIMARY failure either way; see the single
+     * `throw err` at the end.
      */
     const terminal: (
       reason: FallbackTerminalReason | "not-attempted",
@@ -535,519 +579,619 @@ export async function runGenerationWithFallback(
       stage: FallbackStage,
     ) => never = (reason, detail, stage) => {
       finish(null, stage, { reason, detail });
-      throw err;
+      throw TERMINAL;
     };
-
-    // The cancellation latch first: a cancelled run may not be continued by
-    // cleanup, consent or a fresh check, whatever else is true.
-    if (latch()) {
-      terminal(
-        "cancelled",
-        "The run was cancelled; nothing downstream may continue it.",
-        "ineligible",
-      );
-    }
-    // Is this failure, with this output state, one the contract permits
-    // considering another target for at all? Asked before any I/O.
-    const eligible = fallbackFailureDecision(failure, output);
-    // Recorded for EVERY classified failure, not only a refused one. The
-    // allowed case used to leave diagnostics inferring eligibility from the
-    // fact that the run went on to cleanup — which is true but is not the
-    // contract's sentence, and said nothing at all when a later stage refused.
-    if (primary) primary.eligibility = eligibilityOf(failure, output);
-    if (!eligible.allowed) {
-      terminal(
-        output === "none" ? "ineligible-failure" : "partial-output",
-        `${eligible.reason} (class ${failure.kind}, output ${output})`,
-        "ineligible",
-      );
-    }
-    if (!profile) {
-      terminal(
-        "not-attempted",
-        "The fallback profile could not be read, so no target is selected.",
-        "no-target",
-      );
-    }
-    if (!primarySession || !primary) {
-      terminal(
-        "not-attempted",
-        "No loaded session was recorded for the failed attempt, so nothing can be " +
-          "released or attested.",
-        "no-primary-identity",
-      );
-    }
-    if (!request.conversationId || !request.userMessageId) {
-      terminal(
-        "not-attempted",
-        "This turn has no conversation/message identity, so a fallback attempt could " +
-          "not be bound to one user turn.",
-        "no-primary-identity",
-      );
-    }
-    // ── One hop per SESSION ─────────────────────────────────────────────
-    //
-    // Before the cleanup, deliberately. There is no point releasing a session
-    // for a transition that is already refused — and leaving it loaded is what
-    // keeps the recovery coherent: the claim stays live (the serial has not
-    // changed), so `/fallback-retry-primary` can still name what it is
-    // replacing, and the next ordinary turn runs on the same session rather
-    // than on a cold load of a primary nobody retried.
-    const sticky = stickyFallbackRefusal(ports.stickySession(), primarySession!);
-    if (sticky) {
-      terminal("exhausted", sticky.reason, "no-target");
-    }
-
-    // ── Cleanup of the EXACT failed session ─────────────────────────────
-    ports.noteOwnerState("cleaning-up");
-    let cleanup: AttemptCleanup;
     try {
-      const released = await ports.cleanup(primarySession!);
-      cleanup = attemptCleanupFromReceipt(released.receipt, primarySession!, released.live);
-      const auth = cleanupAuthorization(released.receipt, primarySession!, released.live);
-      record.cleanup = {
-        status: cleanup.status,
-        reason: cleanup.reason,
-        receiptSessionSerial: released.receipt?.session?.serial ?? null,
-        receiptOutcome: released.receipt?.outcome ?? null,
-        authorized: auth.authorized,
-      };
-    } catch (cleanupErr) {
-      const reason = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
-      record.cleanup = {
-        status: "unknown",
-        reason,
-        receiptSessionSerial: null,
-        receiptOutcome: null,
-        authorized: false,
-      };
-      terminal("cleanup-unconfirmed", `The teardown threw: ${reason}`, "cleanup");
-    }
-    if (cleanup.status !== "confirmed-clean") {
-      terminal("cleanup-unconfirmed", `Cleanup ${cleanup.status}: ${cleanup.reason}`, "cleanup");
-    }
-    if (latch()) {
-      terminal(
-        "cancelled",
-        "The run was cancelled during cleanup; cleanup is not permission to continue.",
-        "cleanup",
-      );
-    }
 
-    // ── A fresh planner input, and the one candidate ────────────────────
-    const input = await ports.plannerInput(primarySession!.modelId!).catch(() => null);
-    if (!input) {
-      terminal(
-        "fresh-check-refused",
-        "A fresh planner input could not be acquired, and a previous snapshot is not " +
-          "authority for a new attempt.",
-        "fresh-checks",
-      );
-    }
-    const primaryResolved = primaryExecutionTarget(primarySession!, input!);
-    if (primaryResolved.target === null) {
-      terminal("not-attempted", primaryResolved.reason, "no-primary-identity");
-    }
-    const { target: requested, row: primaryRow } = primaryResolved;
-    record.requestedModelName = primaryRow.displayName;
-    primary!.modelName = primaryRow.displayName;
-    primary!.lane = requested.lane;
-
-    const fallbackRequest: FallbackRequest = {
-      runId,
-      conversationId: request.conversationId!,
-      userMessageId: request.userMessageId!,
-      requested,
-      profile: profile!,
-    };
-    const choices = buildFallbackChoices(input!);
-    const chosen = oneHopFallbackTarget(requested.lane, profile!, choices);
-    if (chosen.target === null) {
-      terminal("exhausted", [chosen.reason, ...chosen.skipped].join(" "), "no-target");
-    }
-    const { target, option } = chosen;
-    const fallbackRow = input!.installed.find((m) => m.id === target.selection.model.id)!;
-    record.proposed = {
-      modelId: target.selection.model.id,
-      modelName: target.selection.model.displayName,
-      lane: target.lane,
-      backend: target.selection.model.backend,
-      computeUnit: target.selection.computeUnit,
-      capability: option.capability,
-    };
-
-    /**
-     * The failed primary as the contract's attempt 1.
-     *
-     * Synthesised HERE, for the gate, and stored nowhere. The gate reads its
-     * number, target, result, failure, output and cleanup — all of which were
-     * observed. Its `fresh` and `consent` fields are structural requirements
-     * of `ExecutionAttempt` that the gate does not read, and they carry what
-     * was actually true: the requested plan needs no consent, and no fresh
-     * evidence was acquired for a session the ordinary activation path had
-     * already loaded.
-     */
-    const attemptOne = (fresh: FreshAttemptEvidence): ExecutionAttempt => ({
-      number: 1,
-      target: requested,
-      consent: { required: false, status: "not-required", reason: "requested-plan" },
-      fresh: { ...fresh, attemptNumber: 1, target: requested },
-      output,
-      result: "failed",
-      failure,
-      cleanup,
-    });
-
-    const acquireFresh = async (
-      round: FallbackFreshProvenance["round"],
-      freshInput: PlannerInput,
-    ): Promise<FreshAttemptEvidence> => {
-      const payload = await ports.payloadCheck(fallbackRow).catch((e: unknown) => ({
-        status: "unknown" as const,
-        reason: `The payload check threw: ${e instanceof Error ? e.message : String(e)}`,
-      }));
-      const live = ports.loadedSession();
-      const session: FreshCheck = live
-        ? {
-            status: "refused",
-            reason:
-              `A session is loaded (serial ${live.serial}, ${live.backend}/` +
-              `${live.computeUnit}); execution ownership is not clean.`,
-          }
-        : {
-            status: "pass",
-            reason:
-              "The engine reports no loaded session, so this attempt owns the single " +
-              "runtime slot.",
-          };
-      const evidence: FreshAttemptEvidence = {
-        runId,
-        attemptNumber: 2,
-        target,
-        checkedAt: new Date(ports.now()).toISOString(),
-        input: freshInput,
-        payload,
-        session,
-        cancelled: latch(),
-        resources: ports.resourceCheck(option),
-      };
-      record.fresh.push({
-        checkedAt: evidence.checkedAt,
-        round,
-        payload: evidence.payload,
-        session: evidence.session,
-        resources: evidence.resources,
-        cancelled: evidence.cancelled,
-        // Filled in by `noteDecision` once the gate has answered.
-        decision: { allowed: false, reason: "not evaluated" },
-      });
-      return evidence;
-    };
-    // A `ContractDecision` carries a reason only when it refuses; an allowed
-    // one is `{ allowed: true }` and nothing else. Recorded as a pair so the
-    // report has a sentence either way, without inventing a refusal reason.
-    const noteDecision = (decision: ContractDecision) => {
-      record.fresh[record.fresh.length - 1].decision = {
-        allowed: decision.allowed,
-        reason: decision.allowed
-          ? "Every fresh check this build can make passed."
-          : decision.reason,
-      };
-    };
-
-    // ── Pre-consent screen ──────────────────────────────────────────────
-    // Asked before the user is, so a confirmation is never shown for a target
-    // Vesta already knows it will refuse — the same reasoning as the
-    // pre-confirmation contact screen in the orchestrator.
-    const preFresh = await acquireFresh("pre-consent", input!);
-    const preDecision = freshAttemptDecision(fallbackRequest, target, 2, preFresh);
-    noteDecision(preDecision);
-    if (!preDecision.allowed) {
-      terminal("fresh-check-refused", preDecision.reason, "fresh-checks");
-    }
-
-    // ── Consent ─────────────────────────────────────────────────────────
-    const needed = fallbackConsent(fallbackRequest, target, null);
-    let approval: UserApproval | null = null;
-    if (!needed.required) {
-      record.consent = {
-        required: false,
-        granted: null,
-        reason:
-          needed.reason === "automatic-policy"
-            ? "askBeforeFallback is off, so an eligible fallback proceeds automatically."
-            : "The proposed target is the originally requested plan.",
-      };
-    } else {
-      const proposal: FallbackConsentProposal = {
-        runId,
-        primary: {
-          modelName: primaryRow.displayName,
-          lane: requested.lane,
-          laneLabel: FALLBACK_LANE_LABELS[requested.lane],
-        },
-        fallback: {
-          modelName: target.selection.model.displayName,
-          lane: target.lane,
-          laneLabel: FALLBACK_LANE_LABELS[target.lane],
-          capability: option.capability,
-          capabilityLabel: FALLBACK_CAPABILITY_LABELS[option.capability],
-          capabilityReason: option.capabilityReason,
-          thinking: fallbackThinkingSummary(target.lane, target.selection, choices),
-          warnings: [
-            ...(target.selection.model.chipsetOverride
-              ? [
-                  "This model was imported with a recorded chipset override: its " +
-                    "declared target is not this device's chipset.",
-                ]
-              : []),
-            ...(option.capability === "EXPERIMENTAL" || option.capability === "PENDING"
-              ? ["This compute lane has not been confirmed on this device."]
-              : []),
-          ],
-        },
-        reason:
-          `${primaryRow.displayName} on ${FALLBACK_LANE_LABELS[requested.lane]} failed ` +
-          `before producing any output: ${failure.reason}`,
-      };
-      // What the engine held when the question was asked. Nothing should be
-      // loaded here: the primary attempt's session was released by the
-      // cleanup above, and this run has not loaded its target yet. So a
-      // non-null session after the wait is positive evidence that something
-      // else built one while the dialog was open — a model activation from
-      // Manage Models, which takes the engine lock and knows nothing about a
-      // parked promise. Consent given against that state is stale.
-      const sessionAtAsk = ports.loadedSession();
-      ports.noteOwnerState("awaiting-consent");
-      const granted = await ports.consent(proposal).catch(() => false);
-      // Back to the state the rest of the run is in, whatever the answer was:
-      // a decline is terminal below, and an approval generates.
-      ports.noteOwnerState("generating");
-      record.consent = {
-        required: true,
-        granted,
-        reason: granted
-          ? "The user approved this exact run and target."
-          : "The user declined, or there was no surface able to ask.",
-      };
-      if (!granted) {
-        terminal("consent-declined", "The user declined this fallback target.", "consent");
-      }
-      approval = { runId, target };
-
-      // ── The consent is only good for the state it was given about ────
-      //
-      // Two ways it can go stale while the dialog is open, and neither is a
-      // cancellation, so neither is caught by the latch below.
-      //
-      // The turn can END. The engine claim is held across the wait — that is
-      // what stops another chat message, an assist invocation or a background
-      // extraction starting — but a teardown, the app being backgrounded or a
-      // superseding invocation can still end it. There is then nobody left to
-      // show an answer to, and nobody whose approval this was.
-      if (!ports.ownerStillLive()) {
+      // The cancellation latch first: a cancelled run may not be continued by
+      // cleanup, consent or a fresh check, whatever else is true.
+      if (latch()) {
         terminal(
-          "fresh-check-refused",
-          "The turn that asked for this fallback no longer owns the engine; the " +
-            "confirmation cannot be executed on its behalf. Send the message again.",
-          "consent",
+          "cancelled",
+          "The run was cancelled; nothing downstream may continue it.",
+          "ineligible",
         );
       }
-      // Or the ENGINE can change under it. A model activation is not a turn
-      // and does not take the claim: it waits on the engine lock, which is
-      // free while a promise is parked, and builds a session. The target was
-      // chosen, and the user was asked, about an engine holding nothing.
-      const sessionNow = ports.loadedSession();
-      if (sessionAtAsk === null && sessionNow !== null) {
+      // Is this failure, with this output state, one the contract permits
+      // considering another target for at all? Asked before any I/O.
+      const eligible = fallbackFailureDecision(failure, output);
+      // Recorded for EVERY classified failure, not only a refused one. The
+      // allowed case used to leave diagnostics inferring eligibility from the
+      // fact that the run went on to cleanup — which is true but is not the
+      // contract's sentence, and said nothing at all when a later stage refused.
+      if (primary) primary.eligibility = eligibilityOf(failure, output);
+      if (!eligible.allowed) {
         terminal(
-          "fresh-check-refused",
-          `A ${sessionNow.backend} session was created while the confirmation was ` +
-            "open, so this fallback would be loaded over it. Send the message again.",
-          "consent",
+          output === "none" ? "ineligible-failure" : "partial-output",
+          `${eligible.reason} (class ${failure.kind}, output ${output})`,
+          "ineligible",
         );
       }
-    }
-    if (latch()) {
-      terminal(
-        "cancelled",
-        "The run was cancelled while confirmation was pending; a late approval cannot " +
-          "revive it.",
-        "consent",
-      );
-    }
+      if (!profile) {
+        terminal(
+          "not-attempted",
+          "The fallback profile could not be read, so no target is selected.",
+          "no-target",
+        );
+      }
+      if (!primarySession || !primary) {
+        terminal(
+          "not-attempted",
+          "No loaded session was recorded for the failed attempt, so nothing can be " +
+            "released or attested.",
+          "no-primary-identity",
+        );
+      }
+      if (!request.conversationId || !request.userMessageId) {
+        terminal(
+          "not-attempted",
+          "This turn has no conversation/message identity, so a fallback attempt could " +
+            "not be bound to one user turn.",
+          "no-primary-identity",
+        );
+      }
+      // ── One hop per SESSION ─────────────────────────────────────────────
+      //
+      // Before the cleanup, deliberately. There is no point releasing a session
+      // for a transition that is already refused — and leaving it loaded is what
+      // keeps the recovery coherent: the claim stays live (the serial has not
+      // changed), so `/fallback-retry-primary` can still name what it is
+      // replacing, and the next ordinary turn runs on the same session rather
+      // than on a cold load of a primary nobody retried.
+      const sticky = stickyFallbackRefusal(ports.stickySession(), primarySession!);
+      if (sticky) {
+        terminal("exhausted", sticky.reason, "no-target");
+      }
 
-    // ── Final checks, acquired after the wait ───────────────────────────
-    // A second acquisition when, and only when, something was waited on. The
-    // contract: "After any intervening wait, repeat the checks."
-    let finalFresh = preFresh;
-    if (approval) {
-      const freshInput = await ports.plannerInput(primarySession!.modelId!).catch(() => null);
-      if (!freshInput) {
+      // ── Cleanup of the EXACT failed session ─────────────────────────────
+      setStage("cleanup");
+      ports.noteOwnerState("cleaning-up");
+      let cleanup: AttemptCleanup;
+      try {
+        const released = await ports.cleanup(primarySession!);
+        cleanup = attemptCleanupFromReceipt(released.receipt, primarySession!, released.live);
+        const auth = cleanupAuthorization(released.receipt, primarySession!, released.live);
+        record.cleanup = {
+          status: cleanup.status,
+          reason: cleanup.reason,
+          receiptSessionSerial: released.receipt?.session?.serial ?? null,
+          receiptOutcome: released.receipt?.outcome ?? null,
+          authorized: auth.authorized,
+        };
+      } catch (cleanupErr) {
+        const reason = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr);
+        record.cleanup = {
+          status: "unknown",
+          reason,
+          receiptSessionSerial: null,
+          receiptOutcome: null,
+          authorized: false,
+        };
+        terminal("cleanup-unconfirmed", `The teardown threw: ${reason}`, "cleanup");
+      }
+      if (cleanup.status !== "confirmed-clean") {
+        terminal("cleanup-unconfirmed", `Cleanup ${cleanup.status}: ${cleanup.reason}`, "cleanup");
+      }
+      if (latch()) {
+        terminal(
+          "cancelled",
+          "The run was cancelled during cleanup; cleanup is not permission to continue.",
+          "cleanup",
+        );
+      }
+
+      // ── A fresh planner input, and the one candidate ────────────────────
+      const input = await ports.plannerInput(primarySession!.modelId!).catch(() => null);
+      if (!input) {
         terminal(
           "fresh-check-refused",
-          "A fresh planner input could not be re-acquired after confirmation returned.",
+          "A fresh planner input could not be acquired, and a previous snapshot is not " +
+            "authority for a new attempt.",
           "fresh-checks",
         );
       }
-      finalFresh = await acquireFresh("final", freshInput!);
-    }
-    const attempts: readonly ExecutionAttempt[] = [attemptOne(finalFresh)];
-    // The ONE gate. Eligibility, output, cleanup, the finite non-repeating
-    // target set, consent and the fresh admission, all in the contract's own
-    // words. Nothing above replaces it; the pre-consent screen only avoids
-    // asking the user about a target this would refuse.
-    const gate = fallbackTransitionDecision(
-      fallbackRequest,
-      target,
-      attempts,
-      finalFresh,
-      approval,
-      latch(),
-    );
-    if (approval) noteDecision(gate);
-    if (!gate.allowed) {
-      terminal("fresh-check-refused", gate.reason, "transition-gate");
-    }
-    if (attempts.length + 1 > FALLBACK_ATTEMPT_LIMIT) {
-      // Unreachable with one recorded attempt, and kept as the explicit bound
-      // rather than left implicit in the straight-line flow: this is the line
-      // that would have to change for a second hop to exist.
-      terminal(
-        "exhausted",
-        `This executor allows ${FALLBACK_ATTEMPT_LIMIT} attempts (primary + one fallback).`,
-        "transition-gate",
-      );
-    }
+      const primaryResolved = primaryExecutionTarget(primarySession!, input!);
+      if (primaryResolved.target === null) {
+        terminal("not-attempted", primaryResolved.reason, "no-primary-identity");
+      }
+      const { target: requested, row: primaryRow } = primaryResolved;
+      record.requestedModelName = primaryRow.displayName;
+      primary!.modelName = primaryRow.displayName;
+      primary!.lane = requested.lane;
 
-    // ── Attempt 2: the one fallback ─────────────────────────────────────
-    const fallbackStartedAt = ports.now();
-    record.fallback = {
-      number: 2,
-      modelId: target.selection.model.id,
-      modelName: target.selection.model.displayName,
-      backend: target.selection.model.backend,
-      computeUnit: target.selection.computeUnit,
-      lane: target.lane,
-      startedAt: fallbackStartedAt,
-      endedAt: null,
-      output: "none",
-      result: "failed",
-    };
-    try {
-      await ports.load(target, fallbackRow);
-    } catch (loadErr) {
-      const loadFailure = classifyAttemptFailure(loadErr);
-      record.fallback.endedAt = ports.now();
-      record.fallback.failure = loadFailure;
-      // A fallback attempt's own failure is terminal in this executor, so this
-      // is provenance rather than a gate — but it is the contract's sentence
-      // either way, and a reader deciding whether a second hop would have been
-      // admissible needs to see it rather than infer it.
-      record.fallback.eligibility = eligibilityOf(loadFailure, record.fallback.output);
-      terminal(
-        "exhausted",
-        `The fallback target failed to load: ${loadFailure.reason}. No further lane is ` +
-          "attempted.",
-        "fallback-load",
-      );
-    }
-    // The last checkpoint, and the one that was missing (`docs/BUGS.md` #49).
-    //
-    // The load is the longest wait in the run — a multi-gigabyte session — and
-    // it was the only wait with no latch after it. The engine's stop flag is
-    // CLEARED at the top of every generation, so a Stop pressed during the
-    // load set a flag that the generation it was meant to prevent then
-    // destroyed, and the fallback answered a turn the user had cancelled.
-    //
-    // The target stays loaded. It is a legitimately loaded session that the
-    // next message will use, and tearing it down here would turn a Stop into
-    // a second multi-gigabyte load.
-    if (latch()) {
-      record.fallback.endedAt = ports.now();
-      record.fallback.output = "none";
-      terminal(
-        "cancelled",
-        "The run was cancelled while the fallback target was loading; the target is " +
-          "loaded but nothing was generated.",
-        "fallback-load",
-      );
-    }
-    // Read AFTER the load, so `thinking-mode` asks the row of the model that is
-    // now loaded. The primary's value in `request.options.enableThinking` is
-    // deliberately dropped rather than reused.
-    let enableThinking: boolean | undefined;
-    try {
-      enableThinking = await ports.thinkingMode({ suppressed: request.suppressThinking });
-    } catch {
-      // Unreadable means "say nothing and let the model's template default
-      // stand" — the same answer `turnThinkingMode` gives on failure.
-      enableThinking = undefined;
-    }
-    const { enableThinking: primaryThinking, ...baseOptions } = request.options;
-    void primaryThinking;
-    let emittedFallback = 0;
-    const observeFallback = request.onToken
-      ? (token: string) => {
-          emittedFallback++;
-          request.onToken!(token);
+      const fallbackRequest: FallbackRequest = {
+        runId,
+        conversationId: request.conversationId!,
+        userMessageId: request.userMessageId!,
+        requested,
+        profile: profile!,
+      };
+      const choices = buildFallbackChoices(input!);
+      const chosen = oneHopFallbackTarget(requested.lane, profile!, choices);
+      if (chosen.target === null) {
+        terminal("exhausted", [chosen.reason, ...chosen.skipped].join(" "), "no-target");
+      }
+      const { target, option } = chosen;
+      const fallbackRow = input!.installed.find((m) => m.id === target.selection.model.id)!;
+      record.proposed = {
+        modelId: target.selection.model.id,
+        modelName: target.selection.model.displayName,
+        lane: target.lane,
+        backend: target.selection.model.backend,
+        computeUnit: target.selection.computeUnit,
+        capability: option.capability,
+      };
+
+      /**
+       * The failed primary as the contract's attempt 1.
+       *
+       * Synthesised HERE, for the gate, and stored nowhere. The gate reads its
+       * number, target, result, failure, output and cleanup — all of which were
+       * observed. Its `fresh` and `consent` fields are structural requirements
+       * of `ExecutionAttempt` that the gate does not read, and they carry what
+       * was actually true: the requested plan needs no consent, and no fresh
+       * evidence was acquired for a session the ordinary activation path had
+       * already loaded.
+       */
+      const attemptOne = (fresh: FreshAttemptEvidence): ExecutionAttempt => ({
+        number: 1,
+        target: requested,
+        consent: { required: false, status: "not-required", reason: "requested-plan" },
+        fresh: { ...fresh, attemptNumber: 1, target: requested },
+        output,
+        result: "failed",
+        failure,
+        cleanup,
+      });
+
+      const acquireFresh = async (
+        round: FallbackFreshProvenance["round"],
+        freshInput: PlannerInput,
+      ): Promise<FreshAttemptEvidence> => {
+        const payload = await ports.payloadCheck(fallbackRow).catch((e: unknown) => ({
+          status: "unknown" as const,
+          reason: `The payload check threw: ${e instanceof Error ? e.message : String(e)}`,
+        }));
+        const live = ports.loadedSession();
+        const session: FreshCheck = live
+          ? {
+              status: "refused",
+              reason:
+                `A session is loaded (serial ${live.serial}, ${live.backend}/` +
+                `${live.computeUnit}); execution ownership is not clean.`,
+            }
+          : {
+              status: "pass",
+              reason:
+                "The engine reports no loaded session, so this attempt owns the single " +
+                "runtime slot.",
+            };
+        const evidence: FreshAttemptEvidence = {
+          runId,
+          attemptNumber: 2,
+          target,
+          checkedAt: new Date(ports.now()).toISOString(),
+          input: freshInput,
+          payload,
+          session,
+          cancelled: latch(),
+          resources: ports.resourceCheck(option),
+        };
+        record.fresh.push({
+          checkedAt: evidence.checkedAt,
+          round,
+          payload: evidence.payload,
+          session: evidence.session,
+          resources: evidence.resources,
+          cancelled: evidence.cancelled,
+          // Filled in by `noteDecision` once the gate has answered.
+          decision: { allowed: false, reason: "not evaluated" },
+        });
+        return evidence;
+      };
+      // A `ContractDecision` carries a reason only when it refuses; an allowed
+      // one is `{ allowed: true }` and nothing else. Recorded as a pair so the
+      // report has a sentence either way, without inventing a refusal reason.
+      const noteDecision = (decision: ContractDecision) => {
+        record.fresh[record.fresh.length - 1].decision = {
+          allowed: decision.allowed,
+          reason: decision.allowed
+            ? "Every fresh check this build can make passed."
+            : decision.reason,
+        };
+      };
+
+      // ── Pre-consent screen ──────────────────────────────────────────────
+      // Asked before the user is, so a confirmation is never shown for a target
+      // Vesta already knows it will refuse — the same reasoning as the
+      // pre-confirmation contact screen in the orchestrator.
+      setStage("fresh-checks");
+      const preFresh = await acquireFresh("pre-consent", input!);
+      const preDecision = freshAttemptDecision(fallbackRequest, target, 2, preFresh);
+      noteDecision(preDecision);
+      if (!preDecision.allowed) {
+        terminal("fresh-check-refused", preDecision.reason, "fresh-checks");
+      }
+
+      // ── Consent ─────────────────────────────────────────────────────────
+      const needed = fallbackConsent(fallbackRequest, target, null);
+      let approval: UserApproval | null = null;
+      if (!needed.required) {
+        record.consent = {
+          required: false,
+          granted: null,
+          reason:
+            needed.reason === "automatic-policy"
+              ? "askBeforeFallback is off, so an eligible fallback proceeds automatically."
+              : "The proposed target is the originally requested plan.",
+        };
+      } else {
+        const proposal: FallbackConsentProposal = {
+          runId,
+          primary: {
+            modelName: primaryRow.displayName,
+            lane: requested.lane,
+            laneLabel: FALLBACK_LANE_LABELS[requested.lane],
+          },
+          fallback: {
+            modelName: target.selection.model.displayName,
+            lane: target.lane,
+            laneLabel: FALLBACK_LANE_LABELS[target.lane],
+            capability: option.capability,
+            capabilityLabel: FALLBACK_CAPABILITY_LABELS[option.capability],
+            capabilityReason: option.capabilityReason,
+            thinking: fallbackThinkingSummary(target.lane, target.selection, choices),
+            warnings: [
+              ...(target.selection.model.chipsetOverride
+                ? [
+                    "This model was imported with a recorded chipset override: its " +
+                      "declared target is not this device's chipset.",
+                  ]
+                : []),
+              ...(option.capability === "EXPERIMENTAL" || option.capability === "PENDING"
+                ? ["This compute lane has not been confirmed on this device."]
+                : []),
+            ],
+          },
+          reason:
+            `${primaryRow.displayName} on ${FALLBACK_LANE_LABELS[requested.lane]} failed ` +
+            `before producing any output: ${failure.reason}`,
+        };
+        // What the engine held when the question was asked. Nothing should be
+        // loaded here: the primary attempt's session was released by the
+        // cleanup above, and this run has not loaded its target yet. So a
+        // non-null session after the wait is positive evidence that something
+        // else built one while the dialog was open — a model activation from
+        // Manage Models, which takes the engine lock and knows nothing about a
+        // parked promise. Consent given against that state is stale.
+        const sessionAtAsk = ports.loadedSession();
+        setStage("consent");
+        ports.noteOwnerState("awaiting-consent");
+        const granted = await ports.consent(proposal).catch(() => false);
+        // Deliberately NOT back to `generating` here. Nothing generates for
+        // the rest of this stretch — there are two more fresh checks, the
+        // transition gate and a multi-gigabyte load to go — and declaring
+        // `generating` across all of it is what made a turn stranded in the
+        // load indistinguishable from a turn producing tokens. Each of the two
+        // waits below now names itself: `loading` before the load,
+        // `generating` immediately before the generation.
+        record.consent = {
+          required: true,
+          granted,
+          reason: granted
+            ? "The user approved this exact run and target."
+            : "The user declined, or there was no surface able to ask.",
+        };
+        if (!granted) {
+          terminal("consent-declined", "The user declined this fallback target.", "consent");
         }
-      : undefined;
-    try {
-      const result = await ports.generate(
-        request.messages,
-        { ...baseOptions, ...(enableThinking === undefined ? {} : { enableThinking }) },
-        observeFallback,
+        approval = { runId, target };
+
+        // ── The consent is only good for the state it was given about ────
+        //
+        // Two ways it can go stale while the dialog is open, and neither is a
+        // cancellation, so neither is caught by the latch below.
+        //
+        // The turn can END. The engine claim is held across the wait — that is
+        // what stops another chat message, an assist invocation or a background
+        // extraction starting — but a teardown, the app being backgrounded or a
+        // superseding invocation can still end it. There is then nobody left to
+        // show an answer to, and nobody whose approval this was.
+        if (!ports.ownerStillLive()) {
+          terminal(
+            "fresh-check-refused",
+            "The turn that asked for this fallback no longer owns the engine; the " +
+              "confirmation cannot be executed on its behalf. Send the message again.",
+            "consent",
+          );
+        }
+        // Or the ENGINE can change under it. A model activation is not a turn
+        // and does not take the claim: it waits on the engine lock, which is
+        // free while a promise is parked, and builds a session. The target was
+        // chosen, and the user was asked, about an engine holding nothing.
+        const sessionNow = ports.loadedSession();
+        if (sessionAtAsk === null && sessionNow !== null) {
+          terminal(
+            "fresh-check-refused",
+            `A ${sessionNow.backend} session was created while the confirmation was ` +
+              "open, so this fallback would be loaded over it. Send the message again.",
+            "consent",
+          );
+        }
+      }
+      if (latch()) {
+        terminal(
+          "cancelled",
+          "The run was cancelled while confirmation was pending; a late approval cannot " +
+            "revive it.",
+          "consent",
+        );
+      }
+
+      // ── Final checks, acquired after the wait ───────────────────────────
+      // A second acquisition when, and only when, something was waited on. The
+      // contract: "After any intervening wait, repeat the checks."
+      let finalFresh = preFresh;
+      if (approval) {
+        setStage("fresh-checks");
+        const freshInput = await ports.plannerInput(primarySession!.modelId!).catch(() => null);
+        if (!freshInput) {
+          terminal(
+            "fresh-check-refused",
+            "A fresh planner input could not be re-acquired after confirmation returned.",
+            "fresh-checks",
+          );
+        }
+        finalFresh = await acquireFresh("final", freshInput!);
+      }
+      setStage("transition-gate");
+      const attempts: readonly ExecutionAttempt[] = [attemptOne(finalFresh)];
+      // The ONE gate. Eligibility, output, cleanup, the finite non-repeating
+      // target set, consent and the fresh admission, all in the contract's own
+      // words. Nothing above replaces it; the pre-consent screen only avoids
+      // asking the user about a target this would refuse.
+      const gate = fallbackTransitionDecision(
+        fallbackRequest,
+        target,
+        attempts,
+        finalFresh,
+        approval,
+        latch(),
       );
-      record.fallback.endedAt = ports.now();
-      record.fallback.output =
-        emittedFallback > 0 ? "complete" : request.onToken ? "none" : "unknown";
-      record.fallback.result = "success";
-      record.finalModel = {
+      if (approval) noteDecision(gate);
+      if (!gate.allowed) {
+        terminal("fresh-check-refused", gate.reason, "transition-gate");
+      }
+      if (attempts.length + 1 > FALLBACK_ATTEMPT_LIMIT) {
+        // Unreachable with one recorded attempt, and kept as the explicit bound
+        // rather than left implicit in the straight-line flow: this is the line
+        // that would have to change for a second hop to exist.
+        terminal(
+          "exhausted",
+          `This executor allows ${FALLBACK_ATTEMPT_LIMIT} attempts (primary + one fallback).`,
+          "transition-gate",
+        );
+      }
+
+      // ── Attempt 2: the one fallback ─────────────────────────────────────
+      const fallbackStartedAt = ports.now();
+      record.fallback = {
+        number: 2,
         modelId: target.selection.model.id,
         modelName: target.selection.model.displayName,
         backend: target.selection.model.backend,
         computeUnit: target.selection.computeUnit,
-        attemptNumber: 2,
+        lane: target.lane,
+        startedAt: fallbackStartedAt,
+        endedAt: null,
+        output: "none",
+        result: "failed",
       };
-      return finish(
-        {
-          result,
-          fallback: {
-            primaryModelName: primaryRow.displayName,
-            primaryLane: requested.lane,
-            failureClass: failure.kind,
-            reason: failure.reason,
+      setStage("fallback-load");
+      // Not `generating`: nothing decodes for the length of a multi-gigabyte
+      // load, and this is the longest wait in the run.
+      ports.noteOwnerState("loading");
+      try {
+        await ports.load(target, fallbackRow);
+      } catch (loadErr) {
+        const loadFailure = classifyAttemptFailure(loadErr);
+        record.fallback.endedAt = ports.now();
+        record.fallback.failure = loadFailure;
+        // A fallback attempt's own failure is terminal in this executor, so this
+        // is provenance rather than a gate — but it is the contract's sentence
+        // either way, and a reader deciding whether a second hop would have been
+        // admissible needs to see it rather than infer it.
+        record.fallback.eligibility = eligibilityOf(loadFailure, record.fallback.output);
+        terminal(
+          "exhausted",
+          `The fallback target failed to load: ${loadFailure.reason}. No further lane is ` +
+            "attempted.",
+          "fallback-load",
+        );
+      }
+      // The last checkpoint, and the one that was missing (`docs/BUGS.md` #49).
+      //
+      // The load is the longest wait in the run — a multi-gigabyte session — and
+      // it was the only wait with no latch after it. The engine's stop flag is
+      // CLEARED at the top of every generation, so a Stop pressed during the
+      // load set a flag that the generation it was meant to prevent then
+      // destroyed, and the fallback answered a turn the user had cancelled.
+      //
+      // The target stays loaded. It is a legitimately loaded session that the
+      // next message will use, and tearing it down here would turn a Stop into
+      // a second multi-gigabyte load.
+      //
+      // And because it stays loaded, it is CLAIMED here — before the latch
+      // below, before the thinking read and before the generation. A session a
+      // fallback opened is a fallback session from the moment it exists, and
+      // every path from here on can end without a generation: a Stop during
+      // the load, a generation that fails, a generation that never returns. On
+      // each of those the claim used to be absent, so Diagnostics reported a
+      // resident GenieX session for a model nobody selected as
+      // `unexplained-session` — a defect badge on a session Vesta had just
+      // built on purpose — and `stickyFallbackRefusal` found no claim either,
+      // which left the next turn free to descend a SECOND profile lane from
+      // it. `generated: false` keeps the claim from saying the session
+      // answered; it is refined below when one actually does.
+      //
+      // Read from the ENGINE rather than assumed: the serial is the claim's
+      // identity and a lane that names no session cannot be claimed at all,
+      // which is honest — that state is `unidentified-session`, not a defect.
+      const openedSession = ports.loadedSession();
+      const openedAt = ports.now();
+      /**
+       * The claim for the session this load opened.
+       *
+       * One builder for both calls so the two cannot disagree about anything
+       * except the two fields a generation is allowed to change, and so
+       * `openedAt` keeps meaning when the SESSION was opened rather than when
+       * the claim was last written.
+       */
+      const sessionClaim = (
+        answered: { modelName: string | null } | null,
+      ): FallbackSessionClaim | null =>
+        openedSession === null
+          ? null
+          : {
+              sessionSerial: openedSession.serial,
+              openedAt,
+              runId,
+              primaryModelName: primaryRow.displayName,
+              // Non-null here: `primaryExecutionTarget` refused the whole run
+              // otherwise.
+              primaryModelId: primarySession!.modelId,
+              primaryLane: requested.lane,
+              failureClass: failure.kind,
+              reason: failure.reason,
+              fallbackModelId: openedSession.modelId,
+              // Only a generation can supply this, and inventing the
+              // registry's display name at the load would make the field stop
+              // meaning "what the lane filed".
+              fallbackModelName: answered?.modelName ?? null,
+              fallbackBackend: openedSession.backend,
+              fallbackComputeUnit: openedSession.computeUnit,
+              generated: answered !== null,
+              originConversationId: request.conversationId,
+            };
+      const openedClaim = sessionClaim(null);
+      if (openedClaim) ports.noteFallbackSession(openedClaim);
+      if (latch()) {
+        record.fallback.endedAt = ports.now();
+        record.fallback.output = "none";
+        terminal(
+          "cancelled",
+          "The run was cancelled while the fallback target was loading; the target is " +
+            "loaded but nothing was generated.",
+          "fallback-load",
+        );
+      }
+      // Read AFTER the load, so `thinking-mode` asks the row of the model that is
+      // now loaded. The primary's value in `request.options.enableThinking` is
+      // deliberately dropped rather than reused.
+      let enableThinking: boolean | undefined;
+      try {
+        enableThinking = await ports.thinkingMode({ suppressed: request.suppressThinking });
+      } catch {
+        // Unreadable means "say nothing and let the model's template default
+        // stand" — the same answer `turnThinkingMode` gives on failure.
+        enableThinking = undefined;
+      }
+      const { enableThinking: primaryThinking, ...baseOptions } = request.options;
+      void primaryThinking;
+      let emittedFallback = 0;
+      const observeFallback = request.onToken
+        ? (token: string) => {
+            emittedFallback++;
+            request.onToken!(token);
+          }
+        : undefined;
+      setStage("fallback-generate");
+      ports.noteOwnerState("generating");
+      try {
+        const result = await ports.generate(
+          request.messages,
+          { ...baseOptions, ...(enableThinking === undefined ? {} : { enableThinking }) },
+          observeFallback,
+        );
+        record.fallback.endedAt = ports.now();
+        record.fallback.output =
+          emittedFallback > 0 ? "complete" : request.onToken ? "none" : "unknown";
+        record.fallback.result = "success";
+        record.finalModel = {
+          modelId: target.selection.model.id,
+          modelName: target.selection.model.displayName,
+          backend: target.selection.model.backend,
+          computeUnit: target.selection.computeUnit,
+          attemptNumber: 2,
+        };
+        // The same claim, refined by the one thing only a generation can
+        // supply: that this session HAS answered, and the name the lane filed
+        // for it. Same serial, so this replaces rather than adds — and if the
+        // lane names no session (nothing to key a claim by) there is nothing
+        // to refine, exactly as at the load.
+        const answeredClaim = sessionClaim({
+          // From the run record of the generation that just answered, which is
+          // the name the lane itself filed.
+          modelName: result.run?.modelName || null,
+        });
+        if (answeredClaim) ports.noteFallbackSession(answeredClaim);
+        return finish(
+          {
+            result,
+            fallback: {
+              primaryModelName: primaryRow.displayName,
+              primaryLane: requested.lane,
+              failureClass: failure.kind,
+              reason: failure.reason,
+            },
           },
-          // The session the fallback just opened is now sticky, and these are
-          // the two facts the claim needs that the persisted summary must not
-          // carry. The primary's row id is `primarySession.modelId`, which is
-          // non-null here: `primaryExecutionTarget` refused the whole run
-          // otherwise.
-          stickiness: { runId, primaryModelId: primarySession!.modelId },
-        },
-        "fallback-succeeded",
-      );
-    } catch (fallbackErr) {
-      // STOP. One fallback attempt is the whole budget: no second target, no
-      // next lane, no recursion. The PRIMARY failure is what the caller hears,
-      // because it is what started this; the fallback's own failure is recorded
-      // beside it rather than substituted for it.
-      const fallbackFailure = classifyAttemptFailure(fallbackErr);
-      record.fallback.endedAt = ports.now();
-      record.fallback.output = !request.onToken
-        ? "unknown"
-        : emittedFallback > 0
-          ? "partial"
-          : "none";
-      record.fallback.failure = fallbackFailure;
-      record.fallback.eligibility = eligibilityOf(fallbackFailure, record.fallback.output);
-      terminal(
-        "exhausted",
-        `The fallback attempt failed (${fallbackFailure.kind}: ${fallbackFailure.reason}). ` +
-          "This executor attempts no further lane.",
-        "fallback-generate",
-      );
+          "fallback-succeeded",
+        );
+      } catch (fallbackErr) {
+        // STOP. One fallback attempt is the whole budget: no second target, no
+        // next lane, no recursion. The PRIMARY failure is what the caller hears,
+        // because it is what started this; the fallback's own failure is recorded
+        // beside it rather than substituted for it.
+        const fallbackFailure = classifyAttemptFailure(fallbackErr);
+        record.fallback.endedAt = ports.now();
+        record.fallback.output = !request.onToken
+          ? "unknown"
+          : emittedFallback > 0
+            ? "partial"
+            : "none";
+        record.fallback.failure = fallbackFailure;
+        record.fallback.eligibility = eligibilityOf(fallbackFailure, record.fallback.output);
+        terminal(
+          "exhausted",
+          `The fallback attempt failed (${fallbackFailure.kind}: ${fallbackFailure.reason}). ` +
+            "This executor attempts no further lane.",
+          "fallback-generate",
+        );
+      }
+    } catch (unexpected) {
+      // A recorded terminal path, unwound. The caller hears the primary.
+      if (unexpected !== TERMINAL) {
+        // Anything else is a throw this sequence did not anticipate, and the
+        // run would otherwise end with NO record: the slot would still hold
+        // the partially-filled object this run published, with a stage cursor
+        // and no terminal, and nothing would ever say why it stopped there.
+        // Recorded with the cursor's own stage, which is the exact step that
+        // threw, and never as a fallback RULE: no decision was taken here.
+        const reason =
+          unexpected instanceof Error ? unexpected.message : String(unexpected);
+        finish(null, record.stage, {
+          reason: "not-attempted",
+          detail:
+            `The fallback run threw at stage "${record.stage}" without reaching a ` +
+            `decision: ${reason}. No fallback rule was relaxed or applied; the ` +
+            "primary failure below is what the caller hears.",
+        });
+      }
     }
+    // The ONE rethrow. Every terminal path, recorded or unexpected, arrives
+    // here, so a caller sees exactly the error it would have seen with no
+    // executor present.
+    throw err;
   }
 }
 

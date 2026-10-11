@@ -306,6 +306,13 @@ export function deviceFallbackPorts(
     // engine's live serial itself, so a claim from an older session is already
     // gone by the time this returns.
     stickySession: currentFallbackSession,
+    // The claim's one writer, reached only from the executor. It is written
+    // when the fallback's session is OPENED and again when a generation on it
+    // answers — see FallbackExecutorPorts.noteFallbackSession. It used to be
+    // written here instead, after `runGenerationWithFallback` resolved, which
+    // meant a fallback session that loaded and then did not answer was never
+    // claimed at all.
+    noteFallbackSession: markFallbackSession,
     // Only a Stop aimed at THIS turn. See FallbackSurface.owner.
     cancelled: () => stopRequestedBy(surface.owner),
     ownerStillLive: () => claimIsLive(surface.owner),
@@ -339,44 +346,14 @@ export async function generateWithFallback(
     // an ordinary build has no wrapper in the call path at all.
     applyFailureInjection(deviceFallbackPorts(surface, observer)),
   );
-  // A fallback answered, so the session the engine now holds is not the
-  // selected model's. Recorded HERE rather than in the executor, which holds no
-  // global state by design: this is the one place that has both the executor's
-  // summary and the engine's live session identity.
-  //
-  // Keyed by the live serial, so the claim expires the moment anything else
-  // loads — see ./fallback-session. A run that reports a fallback but whose
-  // session cannot be read records nothing: a claim with no serial could never
-  // be invalidated.
-  if (outcome.fallback) {
-    const live = loadedSession();
-    if (live) {
-      markFallbackSession({
-        sessionSerial: live.serial,
-        openedAt: Date.now(),
-        // Process-local provenance the persisted summary deliberately omits.
-        // Both are present whenever `fallback` is — the result type binds them
-        // together — so there is nothing to default here.
-        runId: outcome.stickiness.runId,
-        primaryModelId: outcome.stickiness.primaryModelId,
-        primaryModelName: outcome.fallback.primaryModelName,
-        primaryLane: outcome.fallback.primaryLane,
-        failureClass: outcome.fallback.failureClass,
-        reason: outcome.fallback.reason,
-        fallbackModelId: live.modelId,
-        // From the run record of the generation that just answered, which is
-        // the name the lane itself filed. Null rather than invented when the
-        // lane reported none.
-        fallbackModelName: outcome.result.run?.modelName || null,
-        fallbackBackend: live.backend,
-        fallbackComputeUnit: live.computeUnit,
-        // Where it came from. Recorded, never compared — see the field's own
-        // doc comment and `lib/llm/fallback-stickiness.ts` → why the scope is
-        // not the conversation.
-        originConversationId: request.conversationId,
-      });
-    }
-  }
+  // Nothing to record here any more. The sticky claim is written by the
+  // executor through `noteFallbackSession`, at the moment the fallback's
+  // session is opened and again when a generation on it answers — which is
+  // what closed the window this function used to leave open: between a
+  // successful load and a resolved generation the session was resident and
+  // unclaimed, so a run that was stranded, cancelled or failed in its
+  // generation left a fallback model loaded that Diagnostics could only call
+  // `unexplained-session`.
   return outcome;
 }
 

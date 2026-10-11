@@ -121,7 +121,26 @@ export function fallbackHeadline(snapshot: FallbackReportSnapshot): {
   }
   const lane = (attempt: FallbackAttemptProvenance | null) =>
     attempt?.lane ? FALLBACK_LANE_LABELS[attempt.lane] : "lane not resolved";
+  // A run with no `finishedAt` has not reached a terminal path. It is either
+  // in flight or stranded, which this cannot tell apart and must not pretend
+  // to — so it reports the STAGE, which is the fact that was missing when a
+  // fallback loaded a model and then produced neither tokens nor a record.
+  // `attention` stays false: an ordinary run is in this state for as long as
+  // its generation takes, and the elapsed hold is Engine ownership's row.
+  if (record.finishedAt === null) {
+    return {
+      summary: `fallback run in flight — stage: ${record.stage}${armed}`,
+      attention: false,
+    };
+  }
   switch (record.stage) {
+    case "primary-generating":
+      // Terminal and still on the primary cursor: `finish` always overwrites
+      // the cursor, so this is a record whose stage was never advanced.
+      return {
+        summary: `fallback run ended on the primary attempt${armed}`,
+        attention: true,
+      };
     case "primary-succeeded":
       return { summary: `no fallback attempted — the primary answered${armed}`, attention: false };
     case "fallback-succeeded":

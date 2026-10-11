@@ -21,10 +21,45 @@ export type GeneratedBy = {
   generation?: import("../llm/generation-metadata").GenerationMetadata;
 };
 
+/**
+ * Reasoning the model produced for this turn, when Vesta replaced its answer.
+ *
+ * A tool turn's visible text is the tool's own confirmation or its result, and
+ * a guard's refusal, a loop-protection message and the "cut off" notice are
+ * Vesta's own sentences. In every one of those cases the reasoning the model
+ * had just streamed into the Thinking block was simply gone when the turn
+ * completed: it lived only in the streaming buffer, and the message that
+ * replaced it carried no trace of it. Physically observed on a `general_chat`
+ * turn, where a 766-character block streamed, the tool ran, and the block
+ * vanished with it.
+ *
+ * Present ONLY when the rendered answer is not the model's own prose — a prose
+ * turn persists its raw text, so its reasoning markup is already in `content`
+ * and duplicating it here would draw the block twice.
+ *
+ * It is the reasoning TEXT, without markers, capped at
+ * {@link MAX_RETAINED_REASONING_CHARS}: a presentation value for a collapsible
+ * block, not a transcript. It never enters `content`, so no path that turns
+ * messages into a prompt can pick it up and no stored bytes change — the same
+ * arrangement, and the same reason, as `Message.failure`.
+ */
+export type WithRetainedReasoning = {
+  reasoning?: string;
+};
+
+/**
+ * The cap on a retained reasoning block, in characters.
+ *
+ * A bound rather than the whole thing, because this is display state for a
+ * collapsible block and a runaway reasoning loop can produce thousands of
+ * tokens of it. Generous enough that an ordinary block is never touched.
+ */
+export const MAX_RETAINED_REASONING_CHARS = 4000;
+
 export type OrchestratorResponse =
-  | ({ type: "tool_call"; tool: string; parameters: Record<string, unknown>; message: string; result: ToolCallResult } & GeneratedBy)
-  | ({ type: "pending_tool_call"; tool: string; parameters: Record<string, unknown>; message: string } & GeneratedBy)
-  | ({ type: "text"; content: string } & GeneratedBy)
+  | ({ type: "tool_call"; tool: string; parameters: Record<string, unknown>; message: string; result: ToolCallResult } & GeneratedBy & WithRetainedReasoning)
+  | ({ type: "pending_tool_call"; tool: string; parameters: Record<string, unknown>; message: string } & GeneratedBy & WithRetainedReasoning)
+  | ({ type: "text"; content: string } & GeneratedBy & WithRetainedReasoning)
   /**
    * The turn produced no answer.
    *
@@ -91,5 +126,27 @@ export interface Message {
    * it meaning, which is the same mistake `fallback-attempt-log` refuses.
    */
   failure?: import("../llm/turn-failure").TurnFailure;
+  /**
+   * The reasoning block to show for this message, when `content` does not
+   * carry one itself.
+   *
+   * Set on a turn whose visible answer is NOT the model's own prose — a tool
+   * result, a confirm card, a guard's refusal — where the reasoning the user
+   * watched stream would otherwise be discarded with the streaming buffer.
+   * A prose turn needs none: its raw text is persisted, markers and all.
+   *
+   * A sibling of `content` for exactly the reason `generation` and `failure`
+   * are: every path that turns messages into a prompt reads `content`, so this
+   * structurally cannot reach the model and cannot widen the reasoning-replay
+   * problem in `docs/BUGS.md` #54.
+   *
+   * Held in memory for the session and deliberately NOT persisted —
+   * `saveMessage` writes no column for it. The block is therefore available
+   * for the rest of the session, as display state, and a conversation reloaded
+   * from SQLite is exactly what it was before this existed. Persisting it would
+   * mean a schema migration whose content is raw chain-of-thought, which is a
+   * decision about storing reasoning rather than about showing it.
+   */
+  reasoning?: string;
   createdAt: number; // Unix timestamp ms
 }

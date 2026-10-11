@@ -1695,6 +1695,283 @@ conversation that nothing compares, a Diagnostics section, and a per-turn
 runs on it. See `docs/model-execution-planner.md` → *Fallback session
 stickiness*.
 
+## Physical validation of build 1080 — 2026-10-11
+
+Four steps run against the release APK (build 1080, commit `76f29f4` plus the
+then-uncommitted ownership, stickiness and #53 work, so the build was dirty and
+its reported SHA does not describe its behaviour). Step 3 (exact Qwen3 2507
+variants, "No thinking mode") passed. The other three produced #61–#64.
+
+### 61. A loaded fallback session was unaccounted for until a generation on it answered
+**Status:** **Fixed (2026-10-11)** — JS only; device re-test outstanding
+
+`markFallbackSession` was called by `generateWithFallback`
+(`lib/llm/fallback-ports.ts`) AFTER `runGenerationWithFallback` resolved with a
+`fallback` summary. So the claim existed only for a fallback that had
+*answered*, and every path between a successful load and a resolved generation
+left a fallback model resident with nothing claiming it:
+
+- the fallback's own generation failed (`stage: "fallback-generate"`);
+- a Stop landed while the target was loading — where the executor
+  **deliberately leaves the target loaded**, so that a Stop does not cost a
+  second multi-gigabyte load;
+- the generation did not return at all, which is what was physically observed.
+
+Two consequences, and the second is the serious one:
+
+1. `lib/diagnostics/current-model.ts` reported the relation as `unexplained`
+   and `nextTurnRoute` as `unexplained-session` — both marked `attention`,
+   both saying "nothing accounts for it" about a session Vesta had just built
+   on purpose. The device export read: *selected QAIRT primary, loaded HiFi
+   fallback, no live fallback claim accounting for the resident session*.
+2. `stickyFallbackRefusal` found no claim, so the **one-hop-per-session bound
+   of #60 did not apply on the failure path.** A fallback whose generation
+   failed left a session whose hop nobody had spent, and the next turn in that
+   conversation was free to descend a second profile lane from it — #60's exact
+   shape, surviving on the branch #60 did not cover.
+
+**Fix.** The claim is written when the fallback's session is **opened**, not
+when it answers. `FallbackExecutorPorts.noteFallbackSession` is a new port with
+one implementation (`markFallbackSession`), called by the executor immediately
+after a successful `ports.load` and again after a generation that produced
+text; `generateWithFallback` no longer writes it and
+`FallbackGenerationResult.stickiness` is gone with it, so the claim has one
+writer instead of two.
+
+A load cannot say that the fallback WORKS, so that is a separate field rather
+than folded into the claim's existence: `FallbackSessionClaim.generated` is
+`false` at the load and `true` after a generation answers. Nothing routes on it
+— the session is used either way, which is the policy — and every sentence the
+claim appears in reads it, so no screen says a fallback "answered" when it did
+not. `fallbackModelName` stays null until a run record supplies one.
+
+Asserted by four cases in `lib/llm/__tests__/fallback-executor.test.ts` →
+*a fallback session that loaded is accounted for, whatever happens next*:
+the success path's two writes with one serial, a failed fallback generation, a
+Stop during the load, and a port that throws after the load. Each checks the
+real `nextTurnRoute` answer (`sticky-fallback`, not `unexplained-session`) and
+the real `stickyFallbackRefusal`.
+
+### 62. The fallback execution record was invisible until the run finished
+**Status:** **Fixed (2026-10-11)** — JS only; device re-test outstanding
+
+`recordFallbackExecution` was called once per run, by `finish`. A run that was
+still in flight — or that stopped without reaching a terminal path — was
+therefore not in the slot at all, and Diagnostics → *Last fallback execution*
+described whichever earlier run had finished last.
+
+That is exactly what the device export showed. A run was stranded after loading
+its fallback target; the section still described a *primary-succeeded* run from
+seven minutes earlier, while *Engine ownership* showed the chat turn holding the
+engine for 260 s and the turn trace showed a turn with **zero generations and
+nothing rendered**. The one fact needed to localize it — the stage the run had
+reached — was the one fact nobody had.
+
+**Fix.** `FallbackExecutionRecord.stage` becomes a **cursor**. The record is
+published when the run begins (`stage: "primary-generating"`, a new
+`FallbackStage` member) and republished as the cursor advances: `cleanup`,
+`fresh-checks`, `consent`, `fresh-checks`, `transition-gate`, `fallback-load`,
+`fallback-generate`. `finish` still overwrites it with the stage the run stopped
+at, so a terminal record reads exactly as before. The slot holds the executor's
+own object by reference, so there is still ONE writer for ONE run; what changed
+is when it becomes readable.
+
+`finishedAt === null` is now a live state rather than an impossible one, and
+`fallbackHeadline` reports it as *fallback run in flight — stage: X* without
+`attention` (an ordinary run is in that state for as long as its generation
+takes; the elapsed hold is *Engine ownership*'s row).
+
+Separately, **an unexpected throw inside the post-primary sequence recorded
+nothing.** Every refusal goes through `terminal()`, which records; a throw from
+a port or a reader that nothing anticipated unwound past all of it and left the
+slot holding a partially-filled record with no terminal. `terminal()` now
+throws a module-private sentinel, and a guard around the sequence records a
+`not-attempted` terminal naming the **cursor's own stage** and the thrown
+message for anything else. The caller still hears the PRIMARY failure on every
+path — there is now exactly one `throw err`.
+
+Asserted by `lib/llm/__tests__/fallback-executor.test.ts` → *a run in flight is
+readable before it finishes* (a parked fallback generation, read through the
+real slot and the real headline) and *records a stage and a reason when a port
+throws after the load*.
+
+### 63. `generating` was reported across the fallback's cleanup, checks and load
+**Status:** **Fixed (2026-10-11)** — JS only; device re-test outstanding
+
+`EngineOwnerState` had no value for "a model is being built for this turn".
+The executor set `generating` the moment the consent dialog returned, and the
+whole of what followed — two fresh checks, the transition gate and a
+multi-gigabyte load — was reported as decoding. The device export showed
+`state: generating` held for 260 s, which was consistent with a turn producing
+tokens, with a turn stranded in the load, and with a turn stranded in its
+generation; it could not distinguish them.
+
+**Fix.** A fifth state, `loading`. The post-consent blanket transition is gone:
+the executor now says `loading` immediately before `ports.load` and
+`generating` immediately before `ports.generate`, so each of the two long waits
+names itself and the no-consent path (`askBeforeFallback` off) is covered by
+the same two lines. Asserted by the owner-state sequence in
+`lib/llm/__tests__/fallback-executor.test.ts`.
+
+### 64. A completed tool turn discarded the Thinking block it had streamed
+**Status:** **Fixed (2026-10-11)** — JS only; device re-test outstanding
+
+QAIRT Qwen3 0.6B, prompt "How are you doing?". A 766-character reasoning block
+streamed into the Thinking block, the model emitted a `general_chat` call, the
+tool ran, `general chat ✓` appeared — and the Thinking block vanished with it.
+
+Nothing was wrong with the channel separation, and the diagnostics for the turn
+say so: reasoning detected 766 chars, structured payload complete 137 chars,
+payload parsed as a tool, prose 0, protocol hidden yes, hop 1, execution
+succeeded, final rendered source the tool result. It is a completed-turn
+presentation failure, not a protocol-separation failure.
+
+The cause: for a tool turn the persisted `content` is the tool's own
+confirmation or result, so the reasoning existed only in `chat-store`'s
+streaming buffer and was dropped when the buffer was cleared. The same is true
+of every render source that replaces the model's prose — a `lib/guards/`
+refusal, a loop-protection message, the "cut off" notice — and of a confirm
+card, where the reasoning behind a proposal disappears before the user decides.
+
+**Fix.** `Message.reasoning`, a sibling of `content` on exactly the terms
+`Message.failure` and `Message.generation` are: every path that turns messages
+into a prompt reads `content`, so it structurally cannot reach the model and
+cannot widen #54. The orchestrator tracks `renderedReasoning` beside
+`renderSource` (the two are decided by the same pass at the same point) and
+attaches it to the response **only** where `renderSource !== "model-prose"` — a
+prose turn persists its raw text, markers and all, so a second copy would draw
+the block twice. Bounded at `MAX_RETAINED_REASONING_CHARS` (4000): this is
+display state for a collapsible block, not a transcript. `ChatBubble` prefers
+the block `content` carries itself and falls back to the sibling, so the block
+is collapsible exactly as it already was.
+
+**Known limitation, deliberate.** It is held in memory for the session and NOT
+persisted — `saveMessage` writes no column for it — so a conversation reloaded
+from SQLite shows the tool turn without its Thinking block, while a prose turn
+(whose reasoning is inside `content`) keeps one. Persisting it would mean a
+schema migration whose content is raw chain-of-thought, which is a decision
+about storing reasoning rather than about showing it, and is not this fix.
+
+Asserted by `lib/orchestrator/__tests__/retained-reasoning.test.ts`: the tool
+turn, the confirm card, the prose turn that must add nothing, the bound, and two
+isolation claims — the prompt built from a history containing the sibling is
+byte-identical to the prompt built without it, and none of the reasoning text
+appears in it.
+
+### 65. A tool turn's reasoning is not evidence for thinking-capability observation
+**Status:** Open — found while fixing #64, not fixed
+
+`chat-store` calls `recordThinkingObservation(assistantMsg.content, …)`. On a
+tool turn `content` is the tool's own sentence, so `observedThinkingBlock` finds
+no marker pair and nothing is recorded. A model that produced reasoning only on
+tool turns would therefore never reach `ThinkingStatus: "observed"`, however
+many blocks the user had watched.
+
+Not fixed with #64 deliberately: the observation path takes TEXT WITH MARKERS
+and `Message.reasoning` is marker-free display text, so feeding it would mean
+either reconstructing a marker pair (inventing bytes the runtime did not emit)
+or widening `observedThinkingBlock`'s input contract. Both are decisions about
+the evidence rules in `docs/thinking-capability.md`, not about showing a block.
+Harmless today — the device had already recorded `observed` for that bundle
+from a prose turn.
+
+### Not reproduced in code: the stranded fallback generation itself
+**Status:** Open — needs a device re-test with #62's staging in place
+
+#61–#63 are the three reasons the strand could not be localized, and all three
+are fixed. The strand's own cause is NOT established, and the executor was
+audited for it rather than guessed at:
+
+- **No self-deadlock exists on the post-consent path.** `llm-engine.withLock`
+  is a plain chaining mutex with no re-entrancy, and the executor's four engine
+  calls — the primary `generate`, `unloadModel`, `loadModel`, the fallback
+  `generate` — are strictly sequential, each acquiring and releasing before the
+  next. `releaseForLoad` calls `releaseAll()` directly rather than
+  `unloadModel()`, so the one nested-lock shape that would deadlock is already
+  avoided. Nothing in the fallback path calls `resetConversationSession()`
+  (which does take the lock) from inside a locked section.
+- **Our own fallback load is not mistaken for an external one.** The
+  post-consent staleness screens (`sessionAtAsk === null && sessionNow !== null`,
+  and the `final` fresh check's session clause) all run BEFORE `ports.load`;
+  nothing re-reads the engine for admission afterwards.
+- **No post-consent terminal path fails to close the turn.** Each goes through
+  `terminal()` → one `throw err` → the orchestrator's `catch` → its `finally`
+  → `releaseEngine(owner)` exactly once, and an unexpected throw now does the
+  same with a recorded stage (#62).
+- **What remains is between a successful load and the first streamed token**:
+  `ports.thinkingMode` (a SQLite read of the loaded row) and
+  `npuGenerate` → `VestaNpuModule.generate` → `generateStreamFlow(...).collect`.
+  The last is a native call that resolves its promise only when the flow
+  completes, and the GenieX llama.cpp plugin's own decode loop is bounded by
+  `cfg.max_tokens` — which the chat route sets to **4096**, against the bridge's
+  own default of 320. A 4B Q4_0 on that lane, with the repeat penalty of #53
+  **not yet in the tested APK** (so decoding at penalty 1.0, where the #3 loop
+  was observed), can legitimately spend a very long time before its first token
+  and far longer before 4096 of them.
+
+So the honest reading is "either a native hang or a legitimately enormous
+generation, and build 1080 could not tell them apart". After a rebuild, the
+strand reproduces with a stage (`fallback-generate`), an owner state
+(`generating` rather than `loading`), and a claimed resident session — which
+distinguishes the three candidates on the first attempt. **No timeout was
+added**: a generic one here would have hidden exactly the state-machine
+questions above.
+
+### Not a bug: the "thinking off" turn ran on a model that offers no switch
+**Status:** **Explained (2026-10-11)** — no code change; reconstruction only
+
+Step 2 toggled thinking off and the next reply still showed a Thinking block.
+A screenshot of that reply identifies the generating model as **Qwen3 0.6B on
+QAIRT**, not the llama.rn Qwen3 1.7B whose toggle had been flipped. With that,
+every layer behaved as specified:
+
+- `thinkingSwitchControl` requires FOUR conditions, one of which is a lane that
+  can ATTEST the runtime honoured the flag. **The GenieX lanes are
+  `attested: false`**, so no switch is offered for a QAIRT model at all — which
+  is why Step 1 correctly read *"Thinking observed" with no toggle* for the same
+  bundle.
+- `lib/llm/thinking-mode.ts` reads the preference of the **loaded session's**
+  model id, never the registry's `is_active` row. The 0.6B row carries no
+  preference, so `undefined` was sent, the bundle's own template default stood,
+  and the model reasoned. The turn trace's *Thinking asked of the runtime* row
+  reads `nothing — the model's own default stood` for such a turn, which is a
+  third value distinct from `false`.
+- Selecting the 1.7B row does not load it while a session is resident:
+  `nextTurnRoute` answers `load: true` for `nothing-loaded` ONLY, by design, so
+  a selection change over a live session is reported (`unexplained-session` /
+  `superseded-selection`) and recovered by the user, not acted on.
+
+So llama.rn was never asked to honour `thinking=false` on that turn, and no
+conclusion about llama.rn's handling of the flag can be drawn from it. What the
+session genuinely lacks is a *chat-side* statement that the model answering is
+not the model selected; Diagnostics says it on two cards, the thread does not.
+
+### Not a bug: the cross-conversation "fallback test" reasoning
+**Status:** **Explained (2026-10-11)** — no code change; #54 is not the cause
+
+The same reply's reasoning referred to "running a fallback test" although no
+fallback test had happened in that conversation. It is not a KV leak and not
+#54 (which is within-conversation):
+
+- the GenieX session scope resets on `conversation-changed` and on `unowned`
+  (`lib/llm/backends/geniex-session-scope.ts`), and a reset that cannot be
+  confirmed marks the scope dirty, which forces a reset on the next turn. A
+  turn in conversation B therefore re-renders its whole array;
+- **`getMemoriesForPrompt()` takes no conversation id.** Durable memories are
+  global and are injected into the system prompt of *every* conversation, as a
+  broad top-15. The fallback testing in the other thread was ordinary chat
+  text, and extraction quality is a known live problem (questions, pasted text
+  and corrections have been stored as durable facts). A memory naming the
+  fallback test is therefore a **supplied, model-visible, cross-conversation
+  source** — by design, and the first place to look.
+
+The check that settles it is on the device, not in the code: Memories screen →
+look for a row mentioning the fallback test, and delete it. If no such row
+exists, the remaining supplied sources are the conversation's own history and
+the knowledge section (also global); only with all three excluded is this
+ordinary hallucination. Narrowing broad injection to relevance-based retrieval
+is `docs/ROADMAP.md` → *Memory system v2*.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

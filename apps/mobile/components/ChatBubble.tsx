@@ -81,13 +81,18 @@ export const ChatBubble = React.memo(function ChatBubble({
     catch { return null; }
   }, [message.toolResult]);
 
-  const { thinking, content } = useMemo(
-    () =>
-      isUser
-        ? { thinking: null, content: message.content }
-        : parseThinking(message.content),
-    [message.content, isUser],
-  );
+  const { thinking, content } = useMemo(() => {
+    if (isUser) return { thinking: null, content: message.content };
+    const split = parseThinking(message.content);
+    // `message.reasoning` is set only where `content` is NOT the model's own
+    // prose — a tool result, a confirm card, a guard's refusal — so there is
+    // nothing in `content` for the parser to find and the block would simply
+    // not be drawn. It never overrides a block the content carries itself:
+    // that one is the answer's own reasoning, byte-for-byte.
+    return split.thinking
+      ? split
+      : { ...split, thinking: message.reasoning ?? null };
+  }, [message.content, message.reasoning, isUser]);
 
   return (
     <View style={[styles.row, isUser ? styles.rowUser : styles.rowAssistant]}>

@@ -174,6 +174,15 @@ export function fallbackStickinessRows(
         `${claim.fallbackBackend}/${claim.fallbackComputeUnit}`,
     },
     { label: "Opened", value: ago(claim.openedAt, now) },
+    {
+      label: "Has answered on it",
+      value: claim.generated
+        ? "yes — a generation on this session produced text"
+        : "NO — the session was opened for the fallback and has produced nothing on it " +
+          "yet (the load finished; the generation was cancelled, failed, or has not " +
+          "returned). It is claimed anyway: an unclaimed resident fallback reads as a " +
+          "defect and spends no hop.",
+    },
     { label: "Session serial relation", value: serialRelation(claim, live, snapshot.resident) },
     {
       label: "Still valid because",
@@ -219,7 +228,11 @@ export function fallbackStickinessSummary(snapshot: FallbackStickinessSnapshot):
   const route = stickinessRoute(snapshot);
   switch (route.basis) {
     case "sticky-fallback":
-      return `sticky fallback · ${snapshot.claim?.fallbackModelName ?? "fallback session"} · primary ${snapshot.claim?.primaryModelName ?? "unknown"} not retried`;
+      return (
+        `sticky fallback · ${snapshot.claim?.fallbackModelName ?? "fallback session"}` +
+        (snapshot.claim?.generated === false ? " (nothing generated on it yet)" : "") +
+        ` · primary ${snapshot.claim?.primaryModelName ?? "unknown"} not retried`
+      );
     case "superseded-selection":
       return "SELECTION NOT LOADED · a stale fallback claim does not cover it";
     case "unexplained-session":

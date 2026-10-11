@@ -43,6 +43,7 @@ const fallbackClaim = (over: Partial<FallbackSessionClaim> = {}): FallbackSessio
   fallbackModelName: "HiFi GGUF (GenieX)",
   fallbackBackend: "geniex_llama_cpp",
   fallbackComputeUnit: "hybrid",
+  generated: true,
   originConversationId: "conv-1",
   ...over,
 });

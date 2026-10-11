@@ -1798,6 +1798,16 @@ before it loads anything:
 The consent store's resolver also carries its `runId` now, so a late tap cannot
 settle the next proposal (#59).
 
+**The wait is not followed by `generating`, and that was #63.** The executor
+used to set `generating` the moment consent returned, so the two fresh checks,
+the transition gate and a multi-gigabyte load were all reported as decoding —
+and a turn stranded in the load was indistinguishable from a turn producing
+tokens. There is now a fifth state, `loading`, set immediately before
+`ports.load`, with `generating` set immediately before `ports.generate`. Each
+of the two long waits names itself, and the no-consent path
+(`askBeforeFallback` off) is covered by the same two lines rather than by a
+transition that only happens when a dialog was shown.
+
 ### Every terminal path releases exactly once
 
 `processMessage`'s `finally` covers all of them: a rendered answer, a tool
@@ -1812,6 +1822,40 @@ was, in the store).
 A release that cannot find its own turn is a no-op. A restart begins with no
 owner, whatever model the registry still has selected, because the slot is the
 only state and nothing is persisted.
+
+### Every post-primary path RECORDS exactly once, too (#62)
+
+Releasing the engine and recording what happened are different guarantees, and
+only the first one held. `FallbackExecutionRecord` was published once, by
+`finish`, so two states produced no record at all: a run still in flight, and a
+run that stopped without reaching a terminal path. Diagnostics then showed
+whichever earlier run had finished last — which on device meant a stranded
+fallback was read beside a *primary-succeeded* record from seven minutes
+earlier.
+
+Two changes, both inside `fallback-executor.ts`:
+
+* **`stage` is a cursor.** The record is published when the run begins
+  (`primary-generating`) and republished as the cursor advances — `cleanup`,
+  `fresh-checks`, `consent`, `fresh-checks`, `transition-gate`,
+  `fallback-load`, `fallback-generate`. `finish` still overwrites it with the
+  stage the run stopped at, so a terminal record reads exactly as before, and
+  the slot holds the executor's own object by reference, so there is still ONE
+  writer for ONE run. `finishedAt === null` is now a live state, reported by
+  `fallbackHeadline` as *in flight — stage: X* and without `attention`.
+* **An unexpected throw is recorded with the cursor's stage.** Every refusal
+  goes through `terminal()`, which records; a throw from a port or a reader
+  that nothing anticipated unwound past all of it. `terminal()` now throws a
+  module-private sentinel and a guard around the post-primary sequence records
+  a `not-attempted` terminal naming the stage and the thrown message for
+  anything else. There is exactly one `throw err`, so the caller still hears
+  the PRIMARY failure on every path.
+
+**No timeout was added.** A generic watchdog on the fallback generation would
+have made every one of the questions above unanswerable: a deterministic
+internal strand and a slow native decode would both have ended in the same
+recovered state with the same sentence. The staging is what distinguishes them,
+and it costs nothing.
 
 ### The trace and the execution log
 
@@ -1879,9 +1923,11 @@ changed is that there is now a decision with a name.
 
 ### The policy, in four rules
 
-1. **A successful fallback is sticky.** The loaded fallback session keeps
-   answering. The selected primary is not retried automatically — not on the
-   next turn, not after N turns, not on a timer, not on a conversation switch.
+1. **A fallback's session is sticky from the moment it exists.** The loaded
+   fallback session keeps answering. The selected primary is not retried
+   automatically — not on the next turn, not after N turns, not on a timer, not
+   on a conversation switch. The claim is written at the LOAD, not at the
+   answer: see *The claim, and when it is written* below (#61).
 2. **The scope is the SESSION, which makes it the process.** The claim is keyed
    by the engine's session serial, so it ends when that session ends and no
    sooner, and never survives a restart.
@@ -1995,15 +2041,46 @@ the model it replaced. A display name cannot answer that — two rows can share
 one — and without the id the claim would excuse withholding any selection,
 including one chosen after the failure.
 
-### The claim, and what was added to it
+### The claim, and when it is written (#61)
 
-Three fields, each because the policy needs it and none for decoration:
+**At the load, and again when a generation on it answers.** It used to be
+written by `generateWithFallback` after `runGenerationWithFallback` resolved
+with a `fallback` summary — so it existed only for a fallback that had
+*answered*, and every path between a successful load and a resolved generation
+left a fallback model resident with nothing claiming it: a failed fallback
+generation, a Stop during the load (where the target deliberately stays
+loaded), and a generation that never returns.
+
+That cost two things. Diagnostics called the resident session `unexplained` and
+`nextTurnRoute` called it `unexplained-session`, both marked `attention`, both
+saying "nothing accounts for it" about a session Vesta had just built on
+purpose. And `stickyFallbackRefusal` found no claim, so **rule 3 did not apply
+on the failure path** — a fallback whose generation failed left a session whose
+hop nobody had spent, and the next turn could descend a second profile lane
+from it, which is #60 surviving on the branch #60 did not cover.
+
+`FallbackExecutorPorts.noteFallbackSession` is the one writer, called by the
+executor after a successful `ports.load` and again after a generation that
+produced text. The claim's identity is the serial read from the ENGINE, so a
+lane that names no session is not claimed at all — which is honest: that state
+is `unidentified-session`, not a defect. `FallbackGenerationResult.stickiness`
+is gone, because nothing outside the executor writes the claim any more.
+
+A load cannot say that the fallback WORKS, so `generated` is a separate field
+rather than folded into the claim's existence: `false` at the load, `true`
+after an answer. **Nothing routes on it** — the session is used either way,
+which is the policy — and every sentence the claim appears in reads it, so no
+screen says a fallback "answered" when it did not. `fallbackModelName` stays
+null until a run record supplies one.
+
+Four fields, each because the policy needs it and none for decoration:
 
 | Field | Why |
 |---|---|
 | `runId` | The link to `lastFallbackExecution()`. That is one mutable slot written by whichever run finished last on any surface, so a later refused run overwrites it while this claim still describes the session answering. Without the id the two cannot be told apart. |
 | `primaryModelId` | The routing comparison above. |
 | `originConversationId` | Provenance. Recorded, never compared. |
+| `generated` | Whether anything has answered on this session. Read by every sentence, routed on by nothing. Without it a claim written at the load would assert an answer that does not exist. |
 
 The invalidation conditions are a single exported list
 (`STICKY_FALLBACK_INVALIDATORS`), and four of the five are one rule: an explicit

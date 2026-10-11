@@ -24,9 +24,16 @@
  *
  * ## The policy, in four rules
  *
- * 1. **A successful fallback is sticky.** The loaded fallback session keeps
- *    answering. The selected primary is NOT retried automatically on the next
- *    turn, on a timer, after N turns, or on a conversation switch.
+ * 1. **A fallback's session is sticky from the moment it exists.** The loaded
+ *    fallback session keeps answering, and the selected primary is NOT retried
+ *    automatically on the next turn, on a timer, after N turns, or on a
+ *    conversation switch. The claim is made when the session is OPENED rather
+ *    than when it answers: a fallback that loaded and then did not answer is
+ *    still a resident fallback session, and an unclaimed one reads as
+ *    `unexplained-session` — a defect badge on a session Vesta built on
+ *    purpose — while rule 3 silently fails to apply to it.
+ *    {@link FallbackSessionClaim.generated} carries the difference, so no
+ *    sentence claims an answer that does not exist.
  * 2. **The scope is the SESSION, which makes it the process.** A claim is
  *    keyed by the engine's session serial (`lib/llm/fallback-session.ts`), so
  *    it ends when that session ends and no sooner — and never survives a
@@ -268,7 +275,14 @@ export function nextTurnRoute(input: SessionRouteInput): SessionRoute {
       attention: false,
       sentence:
         `${claim.primaryModelName} failed (${claim.failureClass}) and a fallback session ` +
-        `(serial ${claim.sessionSerial}) answered. Policy: stay on it. The selection is ` +
+        `(serial ${claim.sessionSerial}) ` +
+        // A claim made at the load cannot say the session answered, and saying
+        // it anyway would be the one thing this project does not do. Both
+        // readings route identically: the session is used either way.
+        (claim.generated
+          ? "answered"
+          : "was opened for it but has not produced an answer yet") +
+        ". Policy: stay on it. The selection is " +
         "unchanged and is not retried automatically — use /fallback-retry-primary.",
     };
   }
@@ -327,7 +341,14 @@ export function stickyFallbackRefusal(
   return {
     reason:
       `This session (serial ${session.serial}) was itself opened by a fallback run ` +
-      `(${claim.runId}) after ${claim.primaryModelName} failed, so its one hop is already ` +
+      `(${claim.runId}) after ${claim.primaryModelName} failed` +
+      // A session whose fallback generation itself failed is the case this
+      // refusal most needs to cover and the one it used to miss entirely: the
+      // claim was only written after a SUCCESSFUL generation, so a failed
+      // fallback left a resident session with a hop nobody had spent, and the
+      // next turn descended a second lane from it.
+      (claim.generated ? "" : " and has not produced an answer on it") +
+      `, so its one hop is already ` +
       "spent. One hop per session: a second one would descend another profile lane with " +
       "nothing recording that two were taken. The failure is terminal — retry the primary " +
       "with /fallback-retry-primary, or select another model.",

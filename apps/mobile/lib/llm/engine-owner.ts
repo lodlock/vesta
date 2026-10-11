@@ -95,6 +95,17 @@ export type EngineSurface = "chat" | "assist" | "background" | "system";
  */
 export type EngineOwnerState =
   | "generating"
+  /**
+   * A model is being built for this turn, and nothing is decoding.
+   *
+   * The fallback path's longest wait, and the one that used to be reported as
+   * `generating`: the executor set that state the moment consent returned, so
+   * a diagnostics reader watching a turn that was loading several gigabytes
+   * saw a turn that claimed to be producing tokens. Distinguishing them is
+   * what makes "stranded before the generation began" a readable state rather
+   * than an inference from the absence of output.
+   */
+  | "loading"
   | "awaiting-consent"
   | "resetting"
   | "cleaning-up";

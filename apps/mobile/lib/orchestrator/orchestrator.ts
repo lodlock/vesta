@@ -55,6 +55,7 @@ import type {
   ToolCallResult,
   ParsedToolCall,
 } from "./types";
+import { MAX_RETAINED_REASONING_CHARS } from "./types";
 import { dispatchToolCall } from "./tool-dispatcher";
 import { generationMetadataFromRun } from "../llm/generation-metadata";
 import { turnThinkingMode } from "../llm/thinking-mode";
@@ -1042,6 +1043,19 @@ async function runTurn(
     // over this scope for exactly that reason.
     let renderSource: RenderSource = "model-prose";
 
+    /**
+     * The reasoning channel of the pass whose output became this turn's answer.
+     *
+     * Tracked beside {@link renderSource} and for the same reason: the two are
+     * decided at the same point, by the same pass, and the pair is what says
+     * whether the answer the user reads carries the reasoning they watched
+     * stream. A prose turn persists its raw text, so its reasoning is already
+     * in `content`; every other render source replaces that text with a tool
+     * result or a sentence of Vesta's own, and the reasoning would be gone
+     * with the streaming buffer. See `WithRetainedReasoning`.
+     */
+    let renderedReasoning: string | null = channels.reasoning;
+
     const handleToolCall = async (
       call: ParsedToolCall,
       callRaw: string,
@@ -1203,6 +1217,12 @@ async function runTurn(
           };
         }
         renderSource = "model-prose";
+        // This pass's own reasoning is in the text below, so there is nothing
+        // to retain beside it. The TOOL-DETECTION pass's reasoning is
+        // deliberately dropped: `onStreamReset` already cleared it from the
+        // bubble before this answer streamed, and showing it under the
+        // followup's own block would attribute two passes' reasoning to one.
+        renderedReasoning = followupChannels.reasoning;
         // The raw text, not the prose channel: reasoning markup belongs in the
         // persisted message (the Thinking UI and `observedThinkingBlock` both
         // read it back out of stored content) and there is no payload to
@@ -1397,10 +1417,14 @@ async function runTurn(
             content: toolLoopMessage("identical-payload", lang),
           };
         } else if (retryToolCall) {
+          // The retry is the pass that produced the call, so its reasoning is
+          // the one belonging to whatever this renders.
+          renderedReasoning = retryChannels.reasoning;
           response = await handleToolCall(retryToolCall, retry.text);
         } else if (retryChannels.prose.trim() && retryChannels.protocol === null) {
           // Retry produced usable prose — fall back to general chat.
           renderSource = "model-prose";
+          renderedReasoning = retryChannels.reasoning;
           response = { type: "text", content: retryChannels.display };
         } else {
           // Still a broken or empty tool attempt — show the clean hint.
@@ -1486,7 +1510,23 @@ async function runTurn(
     // `error` responses never reach here — a turn that threw has no assistant
     // message, so there is nothing for a failed attempt's metrics to stick to.
     const generation = turnMetadata();
-    return out(generation ? { ...response, generation } : response, renderSource);
+    // Attached on the same terms, and only where the rendered text is not the
+    // model's own: a prose turn's `content` already carries its reasoning
+    // markup byte-for-byte, and a second copy here would draw the Thinking
+    // block twice. Bounded, because this is display state for a collapsible
+    // block and a reasoning loop can produce thousands of tokens of it.
+    const reasoning =
+      renderSource === "model-prose" || !renderedReasoning
+        ? null
+        : renderedReasoning.slice(0, MAX_RETAINED_REASONING_CHARS);
+    return out(
+      {
+        ...response,
+        ...(generation ? { generation } : {}),
+        ...(reasoning ? { reasoning } : {}),
+      },
+      renderSource,
+    );
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     // A turn that threw rendered nothing, so it has to say so IN the thread and

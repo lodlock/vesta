@@ -41,6 +41,7 @@ const claim = (over: Partial<FallbackSessionClaim> = {}): FallbackSessionClaim =
   fallbackModelName: "GenieX GGUF 4B",
   fallbackBackend: "geniex_llama_cpp",
   fallbackComputeUnit: "hybrid",
+  generated: true,
   originConversationId: "conv-a",
   ...over,
 });

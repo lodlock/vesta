@@ -28,6 +28,7 @@ const claim = (over: Partial<FallbackSessionClaim> = {}): FallbackSessionClaim =
   fallbackModelName: "Qwen3 4B Instruct 2507 (GenieX GGUF)",
   fallbackBackend: "geniex_llama_cpp",
   fallbackComputeUnit: "hybrid",
+  generated: true,
   originConversationId: "conv-a",
   ...over,
 });

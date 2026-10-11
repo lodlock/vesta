@@ -97,6 +97,18 @@ export interface FallbackAttemptProvenance {
  * different findings about the same device.
  */
 export type FallbackStage =
+  /**
+   * The primary attempt is running, or the run has not got past it yet.
+   *
+   * The CURSOR's initial value, and the reason the stage is now a cursor at
+   * all. The record used to be published once, by `finish`, so a run that was
+   * still in flight — or that never reached a terminal path — was not in the
+   * slot at all and Diagnostics showed whichever earlier run had finished
+   * last. A fallback that loaded a model and then produced neither tokens nor
+   * a record was therefore unreadable: the stage it stopped at was exactly the
+   * fact nobody had. See {@link FallbackExecutionRecord.finishedAt}.
+   */
+  | "primary-generating"
   | "primary-succeeded"
   | "ineligible"
   | "no-primary-identity"
@@ -135,6 +147,15 @@ export interface FallbackExecutionRecord {
   version: 1;
   runId: string;
   startedAt: number;
+  /**
+   * When the run ended, or null while it is still running.
+   *
+   * Null is now a live state rather than an impossible one: the executor
+   * publishes this record when the run begins and advances {@link stage} as it
+   * goes, so a reader can always see where a run IS and not only where it
+   * stopped. A null `finishedAt` means the run has not reached a terminal path
+   * — it is either in flight or stranded — and the stage says at which step.
+   */
   finishedAt: number | null;
   /**
    * Which surface and which logical turn ran it.
@@ -177,7 +198,17 @@ export interface FallbackExecutionRecord {
 
 let last: FallbackExecutionRecord | null = null;
 
-/** Replace the slot. The only writer is the executor, once per run. */
+/**
+ * Replace the slot. The only writer is the executor.
+ *
+ * Called when a run BEGINS and again whenever its stage advances, not once at
+ * the end. The slot holds the executor's own record object by reference, so a
+ * run that is still in flight is visible with its current stage — which is the
+ * whole point: a run that stopped without reaching a terminal path used to
+ * leave the slot describing an older, unrelated run, and the stage it stopped
+ * at was the one fact nobody could read. The record is still written by ONE
+ * owner (the executor) for ONE run; what changed is when it becomes readable.
+ */
 export function recordFallbackExecution(record: FallbackExecutionRecord): void {
   last = record;
 }

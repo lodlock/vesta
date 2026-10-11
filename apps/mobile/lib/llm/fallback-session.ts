@@ -101,6 +101,26 @@ export interface FallbackSessionClaim {
   fallbackModelId: string | null;
   /** The name the run record gave it, when a generation reported one. */
   fallbackModelName: string | null;
+  /**
+   * Whether this session has actually produced an answer yet.
+   *
+   * The claim is now made when the fallback's session is OPENED, not when it
+   * answers — because a session that loaded and then did not answer is still a
+   * resident fallback session, and leaving it unclaimed is what made it
+   * `unexplained-session`: a defect badge on a session Vesta had deliberately
+   * built, with the stickiness policy's one-hop bound silently not applying to
+   * it. Claiming it at the load closes both.
+   *
+   * What a load cannot say is that the fallback WORKS, so that is a separate
+   * field rather than folded into the claim's existence. `false` means the
+   * session exists and nothing has generated on it (a Stop during the load, a
+   * generation that failed or never returned); the executor sets it `true`
+   * after a generation that produced text. Nothing routes on it — the session
+   * is used either way, which is the policy — and every sentence this claim
+   * appears in reads it, so a reader is never told that a fallback "answered"
+   * when it did not.
+   */
+  generated: boolean;
   fallbackBackend: ModelBackendId;
   fallbackComputeUnit: GenieXComputeUnit;
   /**

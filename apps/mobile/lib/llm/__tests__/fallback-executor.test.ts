@@ -28,10 +28,14 @@ import {
 import {
   __resetFallbackExecutionLogForTests,
   lastFallbackExecution,
+  recordFallbackExecution,
   type FallbackExecutionRecord,
+  type FallbackStage,
 } from "../fallback-attempt-log";
 import { describeTurnFailure, turnFailureFromExecution } from "../turn-failure";
 import type { FallbackSessionClaim } from "../fallback-session";
+import { nextTurnRoute, stickyFallbackRefusal } from "../fallback-stickiness";
+import { fallbackHeadline } from "../../diagnostics/fallback-report";
 import { cleanupReceipt, type BackendCleanupReceipt, type LoadedSessionIdentity } from "../cleanup-receipt";
 import { buildFallbackChoices, defaultFallbackProfile, type FallbackProfile } from "../../models/fallback-profile";
 import { installationIdentity } from "../../models/installation-identity";
@@ -134,6 +138,10 @@ interface Harness {
     thinkingMode: number;
     order: string[];
     ownerStates: string[];
+    /** Every sticky claim the run wrote, in order. */
+    fallbackSessions: FallbackSessionClaim[];
+    /** `record.stage` at every publish, in order — the cursor's own history. */
+    stages: FallbackStage[];
   };
   /** The fresh planner input the next `plannerInput()` call returns. */
   setInput: (input: PlannerInput) => void;
@@ -171,13 +179,23 @@ function harness(options: HarnessOptions = {}): Harness {
   const profile = options.profile ?? htpProfile(input);
   const calls: Harness["calls"] = {
     generate: [], cleanup: 0, consent: 0, load: [], thinkingMode: 0, order: [],
-    ownerStates: [],
+    ownerStates: [], fallbackSessions: [], stages: [],
   };
   const records: FallbackExecutionRecord[] = [];
   // After cleanup has run, the engine reports nothing loaded — unless the test
   // says otherwise, which is how "a live session refuses" is expressed.
   let released = false;
   let checkpoint = 0;
+  /**
+   * What the engine reports once the FALLBACK target has been loaded.
+   *
+   * A different model on a different lane with a NEW serial, because that is
+   * what a load is: the serial is minted per load and is the sticky claim's
+   * whole identity. The harness used to report the primary's session again
+   * after a load, which made "the fallback session" and "the session that just
+   * failed" indistinguishable to anything reading the engine afterwards.
+   */
+  let loadedFallback: LoadedSessionIdentity | null = null;
 
   const generators = options.generate ?? [
     async () => {
@@ -201,6 +219,7 @@ function harness(options: HarnessOptions = {}): Harness {
     },
     loadedSession: () => {
       if (options.live) return options.live();
+      if (loadedFallback) return loadedFallback;
       return released ? null : session;
     },
     cleanup: async (required) => {
@@ -228,6 +247,17 @@ function harness(options: HarnessOptions = {}): Harness {
       });
       if (options.load) await options.load();
       released = false;
+      const row = input.installed.find((m) => m.id === target.selection.model.id)!;
+      loadedFallback = {
+        serial: (session?.serial ?? 0) + 1,
+        backend: row.backend,
+        modelId: row.id,
+        installationKey: installationIdentity(row),
+        filePath: row.filePath,
+        computeUnit: target.selection.computeUnit,
+        loadFingerprint: null,
+        loadedAt: 2_000,
+      };
     },
     thinkingMode: async () => {
       calls.order.push("thinkingMode");
@@ -235,6 +265,10 @@ function harness(options: HarnessOptions = {}): Harness {
       return options.thinkingMode ? options.thinkingMode() : undefined;
     },
     stickySession: () => (options.stickySession ? options.stickySession() : null),
+    noteFallbackSession: (claim) => {
+      calls.order.push("noteFallbackSession");
+      calls.fallbackSessions.push(claim);
+    },
     cancelled: () => (options.cancelled ? options.cancelled(++checkpoint) : false),
     ownerStillLive: () => (options.ownerStillLive ? options.ownerStillLive() : true),
     owner: { surface: "chat", turnId: "chat-turn-test", conversationId: "c1" },
@@ -244,7 +278,11 @@ function harness(options: HarnessOptions = {}): Harness {
     now: () => 1_700_000_000_000,
     newRunId: () => "run-test",
     record: (r) => {
-      records.push(r);
+      // The executor publishes the SAME record object as the run advances, so
+      // this keeps one entry (every assertion on `records[0]` reads the live
+      // object) and captures the cursor separately.
+      calls.stages.push(r.stage);
+      if (!records.includes(r)) records.push(r);
       __resetFallbackExecutionLogForTests();
     },
   };
@@ -288,8 +326,11 @@ it("falls back once after an eligible zero-output failure and returns only the f
   });
   // One primary, one fallback, nothing else — and in the contract's order:
   // cleanup, then consent, then the load, then the fallback's generation.
+  // The claim is written TWICE and the first write is immediately after the
+  // load, before anything else can go wrong with the session it describes.
   expect(h.calls.order).toEqual([
-    "generate", "cleanup", "consent", "load", "thinkingMode", "generate",
+    "generate", "cleanup", "consent", "load", "noteFallbackSession",
+    "thinkingMode", "generate", "noteFallbackSession",
   ]);
   expect(h.calls.load).toEqual([{ modelId: "hifi", computeUnit: "npu", lane: "htp" }]);
 
@@ -497,6 +538,7 @@ it("refuses a second hop from a session a fallback itself opened", async () => {
       fallbackModelName: "GenieX GGUF 4B",
       fallbackBackend: live.backend,
       fallbackComputeUnit: "hybrid",
+      generated: true,
       originConversationId: "conv-a",
     }),
   });
@@ -533,6 +575,7 @@ it("still refuses after the eligibility screen, so the record says it was eligib
       fallbackModelName: null,
       fallbackBackend: live.backend,
       fallbackComputeUnit: "hybrid",
+      generated: true,
       originConversationId: null,
     }),
   });
@@ -559,6 +602,7 @@ it("permits a hop when the claim describes another session", async () => {
       fallbackModelName: null,
       fallbackBackend: "llama_cpp",
       fallbackComputeUnit: "cpu",
+      generated: true,
       originConversationId: null,
     }),
   });
@@ -696,7 +740,13 @@ it("records the owner state as awaiting-consent while the dialog is up", async (
   // Cleaning up, then parked on the question, then generating again. The
   // middle one is the state that cannot be derived from anything else: nothing
   // is decoding and the turn is still live.
-  expect(h.calls.ownerStates).toEqual(["cleaning-up", "awaiting-consent", "generating"]);
+  // Four states, and `loading` is the one the device needed: the executor used
+  // to go straight back to `generating` when consent returned, so a turn
+  // stranded in a multi-gigabyte load was indistinguishable from one producing
+  // tokens.
+  expect(h.calls.ownerStates).toEqual([
+    "cleaning-up", "awaiting-consent", "loading", "generating",
+  ]);
 });
 
 it("stamps the run with the surface and the logical turn that asked for it", async () => {
@@ -1183,4 +1233,237 @@ it("writes exactly one record per run into the process slot", async () => {
   expect(lastFallbackExecution()).toBeNull();
   await runGenerationWithFallback(h.request, ports);
   expect(lastFallbackExecution()).toMatchObject({ runId: "run-test", stage: "fallback-succeeded" });
+});
+
+// ── The post-load boundary ───────────────────────────────────────────────
+//
+// Physical validation found a fallback run that loaded its target and then
+// produced nothing: no tokens, no turn completion, and a resident GenieX
+// session that Diagnostics could only describe as `unexplained-session` — a
+// defect badge on a session Vesta had built on purpose — while "Last fallback
+// execution" still showed an older, unrelated run.
+//
+// Three separate properties were missing, and each gets its own assertions
+// below:
+//
+//   1. the loaded fallback session was not CLAIMED until a generation on it
+//      resolved, so every path between the load and that resolution left it
+//      unaccounted for — and left `stickyFallbackRefusal` with no claim, so
+//      the next turn was free to descend a SECOND profile lane from it;
+//   2. the execution record was published only by `finish`, so a run that was
+//      still running, or that stopped without reaching a terminal path, was
+//      not in the slot at all;
+//   3. the owner state said `generating` from the moment consent returned, so
+//      a multi-gigabyte load was indistinguishable from decoding.
+
+/** The route the next turn would take, decided by the real policy. */
+function routeFor(claim: FallbackSessionClaim | null, live: LoadedSessionIdentity | null) {
+  return nextTurnRoute({
+    selected: { modelId: "qairt", displayName: "Qwen3-4B-Instruct-2507" },
+    resident: live !== null,
+    live,
+    claim,
+  });
+}
+
+describe("a fallback session that loaded is accounted for, whatever happens next", () => {
+  it("claims it at the load and refines the claim when a generation answers", async () => {
+    const h = harness();
+    const out = await runGenerationWithFallback(h.request, h.ports);
+    expect(out.fallback).toBeDefined();
+
+    // Two writes, same serial: the session is claimed before anything can go
+    // wrong with it, and the second adds only what a generation can say.
+    expect(h.calls.fallbackSessions).toHaveLength(2);
+    const [opened, answered] = h.calls.fallbackSessions;
+    expect(opened.sessionSerial).toBe(answered.sessionSerial);
+    // The load minted a NEW serial — the claim is about the fallback's own
+    // session, never the one that just failed.
+    expect(opened.sessionSerial).not.toBe(1);
+    expect(opened.generated).toBe(false);
+    expect(answered.generated).toBe(true);
+    expect(opened.runId).toBe(answered.runId);
+    expect(answered.primaryModelId).toBe("qairt");
+    expect(answered.fallbackModelId).toBe("hifi");
+    expect(answered.fallbackBackend).toBe("geniex_llama_cpp");
+    // `openedAt` keeps meaning when the SESSION was opened, not when the claim
+    // was last written.
+    expect(answered.openedAt).toBe(opened.openedAt);
+
+    // What the next turn does about it, decided by the real policy.
+    const route = routeFor(answered, h.ports.loadedSession());
+    expect(route.basis).toBe("sticky-fallback");
+    expect(route.attention).toBe(false);
+    expect(route.load).toBe(false);
+  });
+
+  it("still claims it when the fallback's own generation FAILS", async () => {
+    const h = harness({
+      generate: [
+        async () => {
+          throw new AttemptFailureError(
+            "generation-failed-before-output",
+            "the runtime produced no tokens",
+            "TEST_ZERO_OUTPUT",
+          );
+        },
+        async () => {
+          throw new AttemptFailureError(
+            "generation-failed-before-output",
+            "the fallback lane died too",
+            "TEST_FALLBACK_DEAD",
+          );
+        },
+      ],
+    });
+    // The PRIMARY failure is what the caller hears, unchanged.
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow(
+      "the runtime produced no tokens",
+    );
+
+    // One write, at the load, and it does not claim an answer that never came.
+    expect(h.calls.fallbackSessions).toHaveLength(1);
+    const claim = h.calls.fallbackSessions[0];
+    expect(claim.generated).toBe(false);
+    expect(claim.fallbackModelName).toBeNull();
+
+    // The whole point: a resident fallback session is NOT a defect, and its
+    // one hop is spent, so the next turn cannot walk a second lane from it.
+    const live = h.ports.loadedSession();
+    expect(routeFor(claim, live).basis).toBe("sticky-fallback");
+    expect(routeFor(null, live).basis).toBe("unexplained-session");
+    const refusal = stickyFallbackRefusal(claim, live!);
+    expect(refusal).not.toBeNull();
+    expect(refusal?.reason).toMatch(/one hop per session/i);
+    expect(refusal?.reason).toMatch(/has not produced an answer on it/);
+
+    // And the record names the exact stage it stopped at.
+    expect(h.records[0].stage).toBe("fallback-generate");
+    expect(h.records[0].terminal).toMatchObject({ reason: "exhausted" });
+    expect(h.records[0].finishedAt).not.toBeNull();
+  });
+
+  it("still claims it when a Stop lands while the target is loading", async () => {
+    // The latch reads true at the checkpoint AFTER the load, which is the one
+    // the load's own duration makes reachable.
+    let loaded = false;
+    const h = harness({
+      load: async () => {
+        loaded = true;
+      },
+      cancelled: () => loaded,
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow(
+      "the runtime produced no tokens",
+    );
+    expect(h.calls.load).toHaveLength(1);
+    // The target deliberately stays loaded — tearing it down would turn a Stop
+    // into a second multi-gigabyte load — so it has to be accounted for.
+    expect(h.calls.fallbackSessions).toHaveLength(1);
+    expect(h.calls.fallbackSessions[0].generated).toBe(false);
+    expect(routeFor(h.calls.fallbackSessions[0], h.ports.loadedSession()).basis).toBe(
+      "sticky-fallback",
+    );
+    expect(h.records[0].stage).toBe("fallback-load");
+    expect(h.records[0].terminal).toMatchObject({ reason: "cancelled" });
+  });
+
+  it("records a stage and a reason when a port throws after the load", async () => {
+    const h = harness();
+    const ports: FallbackExecutorPorts = {
+      ...h.ports,
+      noteFallbackSession: () => {
+        throw new Error("a reader nobody wrapped blew up");
+      },
+    };
+    // The contract is unchanged: the caller hears the PRIMARY failure, never
+    // the unexpected one.
+    await expect(runGenerationWithFallback(h.request, ports)).rejects.toThrow(
+      "the runtime produced no tokens",
+    );
+    const record = h.records[0];
+    // The cursor's own stage, which is the exact step that threw — and a
+    // terminal, so the run is not left looking like one still in flight.
+    expect(record.stage).toBe("fallback-load");
+    expect(record.finishedAt).not.toBeNull();
+    expect(record.terminal?.reason).toBe("not-attempted");
+    expect(record.terminal?.detail).toMatch(/threw at stage/);
+    expect(record.terminal?.detail).toMatch(/fallback-load/);
+    expect(record.terminal?.detail).toMatch(/a reader nobody wrapped blew up/);
+    expect(record.terminal?.detail).toMatch(/No fallback rule was relaxed/);
+  });
+});
+
+describe("a run in flight is readable before it finishes", () => {
+  it("publishes the record with its current stage while the fallback generates", async () => {
+    // A fallback generation that never resolves: the exact shape physically
+    // observed, where the turn stayed on the animated generating state and the
+    // diagnostics export described an older run instead of this one.
+    let release!: (result: CompletionResult) => void;
+    const parked = new Promise<CompletionResult>((resolve) => {
+      release = resolve;
+    });
+    const h = harness({
+      generate: [
+        async () => {
+          throw new AttemptFailureError(
+            "generation-failed-before-output",
+            "the runtime produced no tokens",
+            "TEST_ZERO_OUTPUT",
+          );
+        },
+        () => parked,
+      ],
+    });
+    // The real slot, so this asserts what Diagnostics would actually read.
+    const ports: FallbackExecutorPorts = { ...h.ports, record: recordFallbackExecution };
+    const run = runGenerationWithFallback(h.request, ports);
+    // Let the run reach the parked generation.
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    const inFlight = lastFallbackExecution();
+    expect(inFlight).not.toBeNull();
+    expect(inFlight?.runId).toBe("run-test");
+    expect(inFlight?.stage).toBe("fallback-generate");
+    expect(inFlight?.finishedAt).toBeNull();
+    expect(inFlight?.terminal).toBeNull();
+    // The fallback session it is generating on is already claimed.
+    expect(h.calls.fallbackSessions).toHaveLength(1);
+    // And the collapsed headline says so, rather than describing a stage the
+    // run has long left or an older run entirely.
+    const headline = fallbackHeadline({
+      record: inFlight,
+      injected: null,
+      consumedInjection: null,
+    });
+    expect(headline.summary).toMatch(/in flight/);
+    expect(headline.summary).toMatch(/fallback-generate/);
+    expect(headline.attention).toBe(false);
+
+    release(completion("finally"));
+    await run;
+    expect(lastFallbackExecution()?.stage).toBe("fallback-succeeded");
+    expect(lastFallbackExecution()?.finishedAt).not.toBeNull();
+  });
+
+  it("advances the cursor through every stage it passes", async () => {
+    const h = harness();
+    await runGenerationWithFallback(h.request, h.ports);
+    // The first publish is the run's own beginning, before any attempt.
+    expect(h.calls.stages[0]).toBe("primary-generating");
+    // Deduplicated, because `finish` republishes the stage it stops on.
+    const seen = h.calls.stages.filter((s, i) => s !== h.calls.stages[i - 1]);
+    expect(seen).toEqual([
+      "primary-generating",
+      "cleanup",
+      "fresh-checks",
+      "consent",
+      "fresh-checks",
+      "transition-gate",
+      "fallback-load",
+      "fallback-generate",
+      "fallback-succeeded",
+    ]);
+  });
 });
