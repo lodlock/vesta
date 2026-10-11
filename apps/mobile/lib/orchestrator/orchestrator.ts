@@ -37,7 +37,11 @@ import {
   type TurnPassSessionScope,
 } from "./turn-trace";
 import { loadedBackendId } from "../llm/llm-engine";
-import { genieXScopeDecision, genieXScopeSnapshot } from "../llm/backends/geniex-session-scope";
+import {
+  describeScope,
+  genieXScopeDecision,
+  genieXScopeSnapshot,
+} from "../llm/backends/geniex-session-scope";
 import type {
   Language,
   OrchestratorResponse,
@@ -93,6 +97,16 @@ export interface ProcessOptions {
 // Spoken answers are short by construction: a cap here is what stops the
 // assistant reading out three paragraphs.
 const ASSIST_MAX_TOKENS = 320;
+
+/**
+ * How much of a malformed first attempt the correction retry replays back.
+ *
+ * A runaway tool-call attempt can be thousands of characters of repetition, and
+ * replaying it whole re-seeds the pattern it is meant to correct. Whether the
+ * cap removed anything is also what decides whether the retry's array still
+ * continues the loaded session — see the retry below.
+ */
+const MALFORMED_RETRY_OUTPUT_CAP = 800;
 
 const MAX_HISTORY_MESSAGES = 20;
 // Once the conversation exceeds the window, `slice(-MAX)` would re-slice to a
@@ -592,6 +606,7 @@ type RenderSource =
  */
 function sessionScopeForTrace(
   conversationId: string | null,
+  request?: { requireFullRender?: boolean },
 ): TurnPassSessionScope | undefined {
   // Wrapped, and the catch is load-bearing rather than defensive habit: this is
   // instrumentation, and a diagnostics read must never be able to cost the user
@@ -601,19 +616,25 @@ function sessionScopeForTrace(
   try {
     const backend = loadedBackendId();
     if (backend !== "qualcomm_npu" && backend !== "geniex_llama_cpp") return undefined;
-    // QAIRT collapses "never said" onto null; both lanes are asked the same way
-    // here so the trace matches what the backend will decide.
-    const decision = genieXScopeDecision(backend, conversationId);
+    // Both lanes are asked the same way, with the same request, so the trace
+    // records the decision the backend is about to take rather than an
+    // approximation of it. The decision is pure with respect to the scope's
+    // state, so asking costs nothing and changes nothing.
+    const decision = genieXScopeDecision(
+      backend,
+      conversationId,
+      request?.requireFullRender ? { requireFullRender: true } : undefined,
+    );
     const held = genieXScopeSnapshot();
     return {
       backend,
       rule: decision.rule,
       reset: decision.reset,
-      reason: `${decision.reason} Session holds: ${
-        held.lane === null && held.conversationId === undefined
-          ? "nothing"
-          : `${held.lane ?? "unknown lane"}, ${held.turnsHeld} turn(s)${held.dirty ? ", DIRTY" : ""}`
-      }.`,
+      dirty: held.dirty,
+      ...(held.dirtyReason === null ? {} : { dirtyReason: held.dirtyReason }),
+      historyTrimmed: held.historyTrimmed,
+      turnsHeld: held.turnsHeld,
+      reason: `${decision.reason} Session holds: ${describeScope(held)}.`,
     };
   } catch (err) {
     console.warn("[Orchestrator] Could not read the session scope for the trace:", err);
@@ -1238,11 +1259,26 @@ async function runTurn(
       } else {
         onStreamReset?.();
         extraGenerationRan = true;
+        // Cap the (possibly runaway/repetitive) bad output so it can't dominate
+        // the retry context or re-seed the same degenerate pattern.
+        const cappedRaw = raw.slice(0, MALFORMED_RETRY_OUTPUT_CAP);
+        // Whether the cap actually removed anything — which is exactly whether
+        // this array still CONTINUES what the session holds.
+        //
+        // On llama.rn it makes no difference: the whole array is re-sent every
+        // call and the cap simply works. On both GenieX lanes the chat template
+        // renders only the messages after the last assistant one, so a capped
+        // copy of an output already resident in the KV is never sent at all and
+        // the model is still attending to the full bad output — `docs/BUGS.md`
+        // #47. Declaring it here is what lets a stateful lane reset and render
+        // the whole corrected array instead of appending the correction onto
+        // the very text it is correcting. Computed rather than passed
+        // unconditionally so an UNCAPPED retry, whose array does match the KV,
+        // keeps the cheap incremental path.
+        const rawWasCapped = cappedRaw.length < raw.length;
         const correction: CompletionMessage[] = [
           ...messages,
-          // Cap the (possibly runaway/repetitive) bad output so it can't dominate
-          // the retry context or re-seed the same degenerate pattern.
-          { role: "assistant", content: raw.slice(0, 800) },
+          { role: "assistant", content: cappedRaw },
           {
             // Carries the time context on the same terms as the turn it is
             // correcting: this retry may re-emit date-bearing tool JSON, and
@@ -1261,11 +1297,17 @@ async function runTurn(
         // Silent correction pass (no onToken): don't stream a second raw-JSON
         // attempt at the user; the first streamed attempt was cleared above. A
         // tool-call JSON is short, so a tight token cap keeps the wait small.
-        const retryScope = sessionScopeForTrace(options.conversationId ?? null);
+        const retryScope = sessionScopeForTrace(options.conversationId ?? null, {
+          requireFullRender: rawWasCapped,
+        });
         const retry = await generate(correction, {
           // Not streamed, but still part of the turn the user asked for.
           purpose: "foreground",
           conversationId: options.conversationId ?? null,
+          // The turn's own conversation is unchanged, so ownership is
+          // preserved across the reset this may cause: the retry is still this
+          // conversation's turn, it simply renders from scratch.
+          ...(rawWasCapped ? { renderFullHistory: true } : {}),
           maxTokens: 512,
           temperature: 0.2,
           ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
@@ -1284,14 +1326,11 @@ async function runTurn(
         ? {}
         : { generatedTokens: retry.run.generatedTokens }),
         });
-        // Did the correction change anything at all? On llama.rn the capped
-        // copy of the bad output genuinely shapes the retry's context; on both
-        // GenieX lanes it is never sent, because the incremental template
-        // renders only the messages after the last assistant turn and the full
-        // bad output is already resident in the KV (`docs/BUGS.md` #47). So
-        // the only mitigation that holds on every lane is noticing that the
-        // bytes came back identical, and saying so instead of retrying the
-        // shape that produced them.
+        // Did the correction change anything at all? Kept alongside the reset
+        // above rather than replaced by it: the reset makes the capped copy
+        // actually reach a stateful lane, and this notices the case where the
+        // model emits the same bytes regardless. The two answer different
+        // questions and the second is the one that holds on every lane.
         const repeated = loop.notePass(rawOutputFingerprint(retry.text));
         const retryToolCall = retryChannels.protocol?.call ?? null;
         noteTurnParse(retryToolCall);

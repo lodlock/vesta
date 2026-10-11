@@ -75,6 +75,24 @@ export interface TurnPassSessionScope {
   /** True when the native conversation state was dropped before this pass. */
   reset: boolean;
   reason: string;
+  /**
+   * The shared session held tokens no message array accounted for when this
+   * pass was decided. Recorded beside `rule` rather than left to be read out of
+   * the sentence: `rule: "dirty"` says a reset happened, and this says the
+   * state that made it necessary — which is still worth printing on a pass that
+   * reset for some other reason.
+   */
+  dirty?: boolean;
+  /** Why it was dirty, verbatim from the shared list. Absent when it was not. */
+  dirtyReason?: string;
+  /**
+   * The session's KV had been built from a history Vesta trimmed. Carried from
+   * the scope, so a turn after the trim says so instead of reporting the
+   * per-turn `historyTrimmed: false` that `docs/BUGS.md` #46 is about.
+   */
+  historyTrimmed?: boolean;
+  /** Turns the session had already accumulated before this pass. */
+  turnsHeld?: number;
 }
 
 /**

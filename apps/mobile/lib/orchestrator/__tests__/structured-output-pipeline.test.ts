@@ -259,6 +259,67 @@ describe("a defective payload fails honestly instead of leaking", () => {
   });
 });
 
+describe("the correction retry is corrected against clean state", () => {
+  // `docs/BUGS.md` #47. The retry caps the runaway first attempt specifically so
+  // it cannot dominate the retry context or re-seed the same degenerate
+  // pattern. On llama.rn, handed the whole array every call, the cap works. On
+  // both GenieX lanes the chat template renders only the messages after the last
+  // assistant one — so the capped copy was never sent at all and the model was
+  // still attending to the full bad output resident in the KV, which is the
+  // mitigation being absent on the two lanes where the loop was observed.
+  //
+  // The retry therefore declares that its array is NOT a continuation, and the
+  // flag is derived from whether the cap actually removed anything rather than
+  // passed unconditionally: an uncapped retry's array does match the session,
+  // and making it re-prefill would cost a full render for nothing.
+  const runaway = (): string =>
+    `{"tool":"set_timer","parameters":{"label":"${"loop ".repeat(400)}`;
+
+  it("asks for a full re-render when the cap truncated the bad output", async () => {
+    mockGenerate
+      .mockResolvedValueOnce(gen(runaway()))
+      .mockResolvedValueOnce(gen('{"tool":"set_timer","parameters":{"minutes":5}}'));
+
+    await processMessage("do the thing", [], "en", undefined, undefined, undefined, {
+      conversationId: "c1",
+    });
+
+    expect(mockGenerate).toHaveBeenCalledTimes(2);
+    expect(mockGenerate.mock.calls[1][1]).toMatchObject({
+      renderFullHistory: true,
+      // Ownership is preserved across the reset this causes: still this
+      // conversation's turn, simply rendered from scratch.
+      conversationId: "c1",
+      purpose: "foreground",
+    });
+  });
+
+  it("sends the capped copy, not the whole runaway output", async () => {
+    mockGenerate
+      .mockResolvedValueOnce(gen(runaway()))
+      .mockResolvedValueOnce(gen('{"tool":"set_timer","parameters":{"minutes":5}}'));
+
+    await processMessage("do the thing", [], "en");
+
+    const correction = mockGenerate.mock.calls[1][0];
+    const replayed = correction[correction.length - 2];
+    expect(replayed.role).toBe("assistant");
+    expect(replayed.content.length).toBe(800);
+  });
+
+  it("stays on the incremental path when the cap removed nothing", async () => {
+    // A short malformed attempt: the array it replays IS what the session
+    // holds, so there is nothing for a reset to fix.
+    mockGenerate
+      .mockResolvedValueOnce(gen('{"tool":"set_timer","parameters":{"minu'))
+      .mockResolvedValueOnce(gen('{"tool":"set_timer","parameters":{"minutes":5}}'));
+
+    await processMessage("do the thing", [], "en");
+
+    expect(mockGenerate.mock.calls[1][1]).not.toHaveProperty("renderFullHistory");
+  });
+});
+
 describe("loop protection is honest and bounded", () => {
   it("stops when the correction pass returns byte-identical output", async () => {
     const bad = '{"tool":"set_timer","parameters":{"minu';
