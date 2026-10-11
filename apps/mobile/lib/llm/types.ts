@@ -55,6 +55,18 @@ export interface GenerateOptions {
    * silently appended onto someone else's context.
    */
   conversationId?: string | null;
+  /**
+   * This pass's message array is NOT a continuation of what the loaded session
+   * produced, so a stateful lane must re-render the whole array.
+   *
+   * Only the caller knows: the orchestrator's correction retry rewrites the
+   * previous assistant output (capping a runaway one) before asking again, and
+   * on a lane whose template renders only the tail that rewrite would never be
+   * sent at all. llama.rn is handed the whole array every call, so it is a
+   * no-op there — which is why the flag describes the ARRAY rather than naming
+   * a backend.
+   */
+  renderFullHistory?: boolean;
   maxTokens?: number;
   temperature?: number;
   topP?: number;

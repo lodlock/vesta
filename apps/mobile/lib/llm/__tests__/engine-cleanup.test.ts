@@ -30,6 +30,7 @@ jest.mock("llama.rn", () => ({
 }));
 
 const mockNativeUnload = jest.fn();
+const mockNpuResetSession = jest.fn(async () => {});
 const mockNpuLoad = jest.fn(async () => ({
   version: "0.4.0", computeUnit: "npu", runtimeId: "qairt", soc: "SM8850",
   manifestRuntimeId: "qairt", bundleContextTokens: 4096,
@@ -48,7 +49,7 @@ jest.mock("../../native/npu", () => ({
   npuLoadLlamaCpp: (...args: unknown[]) => mockNpuLoadLlamaCpp(...(args as [{ computeUnit?: string }])),
   npuGenerate: jest.fn(),
   npuUnload: () => mockNativeUnload(),
-  npuResetSession: jest.fn(async () => {}),
+  npuResetSession: () => mockNpuResetSession(),
   npuCancel: jest.fn(),
   onNpuToken: jest.fn(() => () => {}),
   DEFAULT_GENIEX_COMPUTE_UNIT: "hybrid",
@@ -65,6 +66,12 @@ import {
 import { backendModelRef, setDeviceSoc } from "../backends/registry";
 import { releasedTeardown, failedTeardown } from "./teardown-fixtures";
 import { cleanupAuthorization } from "../cleanup-receipt";
+import {
+  genieXScopeSnapshot,
+  noteGenieXScopeTurn,
+  GENIEX_DIRTY_REASONS,
+  __resetGenieXScopeForTests,
+} from "../backends/geniex-session-scope";
 
 const bundle = () =>
   backendModelRef({
@@ -256,6 +263,46 @@ describe("resetConversationSession says what it actually did", () => {
       reset: false,
       reason: "stateless-lane",
       backend: "llama_cpp",
+    });
+  });
+
+  it("leaves the shared session DIRTY when the native reset does not confirm", async () => {
+    // The session boundary calls this, having just drained a background
+    // extraction pass into the KV precisely because this reset is going to
+    // erase it. A reset that fails there must not leave the scope describing
+    // the session it was asked to clear as a clean continuation — otherwise the
+    // next foreground turn in the SAME conversation takes the incremental path
+    // over the extraction prompt, which is the original defect.
+    await loadModel("/files/geniex/models/qwen3/model", { backendModel: bundle() });
+    __resetGenieXScopeForTests();
+    noteGenieXScopeTurn("qualcomm_npu", null);
+    mockNpuResetSession.mockRejectedValueOnce(
+      Object.assign(new Error("Llm reset returned 3"), { code: "NPU_RESET_FAILED" }),
+    );
+
+    await expect(resetConversationSession()).rejects.toThrow(/reset returned 3/);
+
+    expect(genieXScopeSnapshot()).toMatchObject({
+      dirty: true,
+      dirtyReason: GENIEX_DIRTY_REASONS.resetFailed,
+      conversationId: null,
+    });
+  });
+
+  it("clears the shared session on a reset that did confirm", async () => {
+    await loadModel("/files/geniex/models/local/gemma/gemma.gguf", {
+      backendModel: genieXGguf(),
+    });
+    noteGenieXScopeTurn("geniex_llama_cpp", "c1");
+
+    expect(await resetConversationSession()).toEqual({
+      reset: true,
+      backend: "geniex_llama_cpp",
+    });
+    expect(genieXScopeSnapshot()).toMatchObject({
+      lane: null,
+      conversationId: undefined,
+      dirty: false,
     });
   });
 });

@@ -84,6 +84,23 @@ export interface BackendGenerateOptions {
    * honest way to infer it.
    */
   conversationId?: string | null;
+  /**
+   * This pass's message array is NOT a continuation of what the session
+   * produced, so a stateful lane must render the whole array again.
+   *
+   * Declared by the caller because nothing downstream can tell. The one caller
+   * today is the orchestrator's malformed-JSON correction retry, which replaces
+   * a runaway assistant output with a capped copy of it: on llama.rn the whole
+   * array is re-sent every call and the cap simply works, while on both GenieX
+   * lanes the incremental template renders only the messages after the last
+   * assistant one, so the capped copy is never sent and the model is still
+   * attending to the full bad output resident in the KV
+   * (`docs/BUGS.md` #47).
+   *
+   * Absent means "this array continues the session", which is the ordinary
+   * case and the one the incremental path exists for.
+   */
+  requireFullRender?: boolean;
   maxTokens?: number;
   temperature?: number;
   enableThinking?: boolean;

@@ -68,6 +68,11 @@ jest.mock("../../../native/npu", () => ({
 import { QualcommNpuBackend } from "../qnn-backend";
 import { backendModelRef } from "../registry";
 import { clearLastRun } from "../../run-record";
+import {
+  genieXScopeSnapshot,
+  GENIEX_DIRTY_REASONS,
+  __resetGenieXScopeForTests,
+} from "../geniex-session-scope";
 import type { BackendMessage } from "../types";
 
 const bundle = () =>
@@ -106,7 +111,11 @@ async function loaded() {
 beforeEach(() => {
   jest.clearAllMocks();
   mockGenerate.mockImplementation(async () => okResult);
+  mockReset.mockImplementation(async () => {});
   clearLastRun();
+  // Process-local shared state: a case that left an owner or a dirty mark
+  // behind would make the next one reset before its first generation.
+  __resetGenieXScopeForTests();
 });
 
 describe("session ownership", () => {
@@ -224,6 +233,74 @@ describe("overflow recovery", () => {
 
     // Re-trimming a prompt already at its floor would just hammer the device.
     expect(mockGenerate).toHaveBeenCalledTimes(2);
+    // `docs/BUGS.md` #44: the retry's OWN failure left the scope recording a
+    // clean continuation. The dirty mark lived only on the non-overflow branch
+    // of the inner catch, so a second `npuGenerate` that threw was never
+    // described — and the next turn took the `reuse` path and rendered only a
+    // tail onto a session that may hold a prefill which stopped part-way.
+    expect(genieXScopeSnapshot()).toMatchObject({
+      dirty: true,
+      dirtyReason: GENIEX_DIRTY_REASONS.generationFailed,
+      lane: "qualcomm_npu",
+      conversationId: "c1",
+    });
+  });
+
+  it("resets the next turn after a failed retry instead of continuing it", async () => {
+    const backend = await loaded();
+    mockGenerate.mockImplementation(async () => {
+      throw promptTooLong();
+    });
+    await expect(
+      backend.generate(chat(), {
+        purpose: "foreground",
+        conversationId: "c1",
+        maxTokens: 320,
+      }),
+    ).rejects.toThrow();
+    mockReset.mockClear();
+    mockGenerate.mockImplementation(async () => okResult);
+
+    await backend.generate(chat(), {
+      purpose: "foreground",
+      conversationId: "c1",
+      maxTokens: 320,
+    });
+
+    expect(mockReset).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails in the RESET's own terms when the overflow retry cannot clear the session", async () => {
+    // The overflow path's `resetSession()` was unguarded, so a reset failure
+    // arrived at the generation catch and was classified as a generation
+    // failure — of a generation that never ran. `NPU_RESET_FAILED` is
+    // recognised and terminal; an eligible generation failure is not, and a
+    // fallback acting on one would be opening a session over a wrapper nobody
+    // could rewind.
+    const backend = await loaded();
+    mockGenerate.mockImplementationOnce(async () => {
+      throw promptTooLong();
+    });
+    mockReset.mockImplementationOnce(async () => {
+      throw Object.assign(new Error("Llm reset returned 3"), {
+        code: "NPU_RESET_FAILED",
+      });
+    });
+
+    await expect(
+      backend.generate(chat(), {
+        purpose: "foreground",
+        conversationId: "c1",
+        maxTokens: 320,
+      }),
+    ).rejects.toMatchObject({ evidence: { operation: "session-reset" } });
+
+    expect(genieXScopeSnapshot()).toMatchObject({
+      dirty: true,
+      dirtyReason: GENIEX_DIRTY_REASONS.resetFailed,
+    });
+    // No second generation was attempted on an unrewound wrapper.
+    expect(mockGenerate).toHaveBeenCalledTimes(1);
   });
 
   it("trims the oldest turns on the retry, keeping the system prefix", async () => {
@@ -272,6 +349,76 @@ describe("overflow recovery", () => {
     // Losing the start of a conversation is something the user is entitled to
     // know happened.
     expect(backend.getDiagnostics().details.lastTurnHistoryTrimmed).toBe(true);
+    // And it is a fact about the SESSION as well as about the turn: the KV is
+    // now built from a history shorter than the array Vesta keeps sending.
+    expect(genieXScopeSnapshot()).toMatchObject({
+      historyTrimmed: true,
+      historyTrimmedMessages: 1,
+    });
+  });
+
+  it("keeps saying the session is trimmed on the turns AFTER the trim", async () => {
+    // `docs/BUGS.md` #46: `lastTurnTrimmed` was reset to false at the top of
+    // every generation, so the next turn reported `History trimmed: no` while
+    // the session was still short of the sent history. The per-turn answer is
+    // still "no" — that turn trimmed nothing, which is true and is what the run
+    // record should carry — and the session-level answer is now "yes" beside it.
+    const backend = await loaded();
+    const long: BackendMessage[] = [
+      { role: "system", content: "S".repeat(3000) },
+      { role: "user", content: "A".repeat(6000) },
+      { role: "assistant", content: "B".repeat(6000) },
+      { role: "user", content: "hello there" },
+    ];
+    mockGenerate.mockImplementationOnce(async () => {
+      throw promptTooLong();
+    });
+    await backend.generate(long, {
+      purpose: "foreground",
+      conversationId: "c1",
+      maxTokens: 320,
+    });
+
+    await backend.generate(chat(), {
+      purpose: "foreground",
+      conversationId: "c1",
+      maxTokens: 320,
+    });
+
+    const details = backend.getDiagnostics().details;
+    expect(details.lastTurnHistoryTrimmed).toBe(false);
+    expect(details.sessionHistoryTrimmed).toBe(true);
+    expect(details.sessionHistoryTrimmedMessages).toBe(1);
+    // Still the cheap path: re-rendering an array already known not to fit
+    // would be refused and re-trimmed on every single turn.
+    expect(details.sessionScopeRule).toBe("reuse");
+    expect(details.sessionIncrementalReuse).toBe(true);
+  });
+
+  it("forgets the trim once the session is reset and rebuilt from the whole array", async () => {
+    const backend = await loaded();
+    const long: BackendMessage[] = [
+      { role: "system", content: "S".repeat(3000) },
+      { role: "user", content: "A".repeat(6000) },
+      { role: "assistant", content: "B".repeat(6000) },
+      { role: "user", content: "hello there" },
+    ];
+    mockGenerate.mockImplementationOnce(async () => {
+      throw promptTooLong();
+    });
+    await backend.generate(long, {
+      purpose: "foreground",
+      conversationId: "c1",
+      maxTokens: 320,
+    });
+    expect(genieXScopeSnapshot().historyTrimmed).toBe(true);
+
+    await backend.resetSession();
+
+    expect(genieXScopeSnapshot()).toMatchObject({
+      historyTrimmed: false,
+      historyTrimmedMessages: 0,
+    });
   });
 });
 

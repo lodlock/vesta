@@ -4,6 +4,7 @@ import path from "path";
 import { MIGRATIONS } from "../../storage/database";
 import { saveComputeEvidence, listComputeEvidenceForDiagnostics } from "../../storage/compute-evidence-store";
 import { GenieXLlamaCppBackend } from "../../llm/backends/geniex-llamacpp-backend";
+import { __resetGenieXScopeForTests } from "../../llm/backends/geniex-session-scope";
 import { gatherModelExecutionSnapshot, type ExecutionPlanReaders } from "../execution-plan-snapshot";
 import { executionPlanSection } from "../execution-plan-report";
 import { buildFallbackChoices } from "../../models/fallback-profile";
@@ -50,6 +51,7 @@ jest.mock("../../native/npu", () => ({ isNpuBuild: () => true, isNpuRuntimeAvail
   npuUnavailableReason: () => null, DEFAULT_GENIEX_COMPUTE_UNIT: "hybrid", npuRuntimeInfo: () => mockProbe,
   npuLoadLlamaCpp: (...args: unknown[]) => mockNativeLoad(...args as [{ computeUnit: string }]),
   npuGenerate: () => mockNativeGenerate(), npuUnload: () => mockNativeUnload(),
+  npuResetSession: jest.fn(async () => {}),
   npuCancel: jest.fn(), onNpuToken: () => () => {} }));
 jest.mock("../../native/system-actions", () => ({ getDeviceInfo: async () => mockInfo }));
 jest.mock("../../models/device-caps", () => ({ getDeviceCaps: jest.fn() }));
@@ -86,6 +88,10 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockWrites.mockReset();
   mockProbe = null;
+  // The shared GenieX session scope is process-local and these tests drive a
+  // real backend against it, so a case that left an owner behind would make the
+  // next one reset before its first generation.
+  __resetGenieXScopeForTests();
 });
 afterEach(() => { mockSqlite?.close(); mockSqlite = null; fs.unlinkSync(file); fs.rmdirSync(dir); });
 function readers(): ExecutionPlanReaders {

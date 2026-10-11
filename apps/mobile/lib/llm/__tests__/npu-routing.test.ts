@@ -77,6 +77,12 @@ jest.mock("../../native/npu", () => ({
     mockNpuLoadLlamaCpp(...(args as [{ computeUnit?: string }])),
   npuGenerate: (...args: unknown[]) => mockNpuGenerate(...(args as [])),
   npuUnload: () => mockNpuUnload(),
+  // Needed because the generations in this suite declare no `conversationId`,
+  // and an undeclared pass may not continue a session it cannot claim: the
+  // second one resets the shared scope before it generates. These tests are
+  // about which run-record slot each pass lands in, not about session
+  // ownership, so the reset just has to exist.
+  npuResetSession: jest.fn(async () => {}),
   npuCancel: jest.fn(),
   onNpuToken: jest.fn(() => () => {}),
   DEFAULT_GENIEX_COMPUTE_UNIT: "hybrid",

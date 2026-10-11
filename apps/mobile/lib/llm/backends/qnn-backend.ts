@@ -52,13 +52,20 @@ import {
 import {
   clearGenieXScope,
   genieXScopeDecision,
+  genieXScopeDiagnostics,
   genieXScopeSnapshot,
   markGenieXScopeDirty,
+  markGenieXScopeHistoryTrimmed,
   noteGenieXScopeTurn,
-  type GenieXScopeDecision,
+  recordGenieXScopeDecision,
+  GENIEX_DIRTY_REASONS,
 } from "./geniex-session-scope";
 import { recordRun } from "../run-record";
-import { adapterAttemptFailure, backendAttemptFailure } from "../attempt-failure";
+import {
+  adapterAttemptFailure,
+  backendAttemptFailure,
+  isSessionResetFailure,
+} from "../attempt-failure";
 import { isPromptTooLong } from "../../models/npu-errors";
 import { trimHistoryToFit, DEFAULT_QAIRT_CONTEXT_TOKENS } from "../context-budget";
 import {
@@ -135,11 +142,11 @@ export class QualcommNpuBackend implements ModelBackend {
   // which the GenieX llama.cpp lane drives too. Tracked per backend instance,
   // the two lanes could disagree about one shared resource — and did, because
   // that lane tracked nothing at all.
-  /**
-   * What the shared scope decided before the last generation on THIS lane, for
-   * Diagnostics. A fact about one generation, so it stays per instance.
-   */
-  private lastScopeDecision: GenieXScopeDecision | null = null;
+  // The decision the shared session last acted on moved to the scope module
+  // too. It used to live here as `lastScopeDecision`, and the GenieX llama.cpp
+  // lane kept its own copy of the same thing — so the two probe screens could
+  // name two different "last rule" values for one wrapper, which is the same
+  // divergence as tracking the owner twice.
 
   /**
    * Set when the session may hold tokens that no message array accounts for —
@@ -397,25 +404,20 @@ export class QualcommNpuBackend implements ModelBackend {
     // to be cleared BEFORE the prompt is built, not after it goes wrong.
     //
     // The rule itself lives in ./geniex-session-scope because the session is
-    // shared with the GenieX llama.cpp lane. `?? null` is kept: this lane has
-    // always collapsed "never said" onto "no conversation", and widening that
-    // here would change its reset behaviour rather than the other lane's.
-    const conversationId = options.conversationId ?? null;
-    const scope = genieXScopeDecision("qualcomm_npu", conversationId);
-    this.lastScopeDecision = scope;
+    // shared with the GenieX llama.cpp lane. The caller's value is passed
+    // through UNCHANGED — this lane used to collapse "never said" (`undefined`)
+    // onto "no conversation" (`null`) with a `?? null`, which wrote a different
+    // owner into one shared scope than the other lane writes for the same
+    // input. Both are unowned and both reset, so nothing about the behaviour
+    // changes; what changes is that one wrapper now has one description of what
+    // it holds.
+    const conversationId = options.conversationId;
+    const scope = genieXScopeDecision("qualcomm_npu", conversationId, {
+      ...(options.requireFullRender === true ? { requireFullRender: true } : {}),
+    });
+    recordGenieXScopeDecision(scope);
     if (scope.reset) {
-      try {
-        await this.resetSession();
-      } catch (err) {
-        // A reset is a DIFFERENT operation from a generation, and the class
-        // differs with it: a wrapper whose retained state could not be dropped
-        // may not be generated on by any lane, so `NPU_RESET_FAILED` is
-        // recognised and terminal rather than an eligible generation failure.
-        throw backendAttemptFailure(err, {
-          backend: "qualcomm_npu",
-          operation: "session-reset",
-        });
-      }
+      await this.resetSessionOrFail();
     }
     noteGenieXScopeTurn("qualcomm_npu", conversationId);
 
@@ -440,18 +442,20 @@ export class QualcommNpuBackend implements ModelBackend {
           streamTokens: !!onToken,
         });
       } catch (err) {
-        if (!isPromptTooLong(err)) {
-          // Anything else may have left the session part-way through a prefill,
-          // so the next turn cannot trust the incremental path.
-          markGenieXScopeDirty("the previous generation failed part-way through");
-          throw err;
-        }
+        // Anything that is not an overflow refusal may have left the session
+        // part-way through a prefill. Rethrown unmarked: the outer catch marks
+        // the scope dirty for EVERY failure out of this body, including the
+        // retry's own below, which is what `docs/BUGS.md` #44 was — the mark
+        // lived only here, so a second `npuGenerate` that threw left the scope
+        // recording a clean continuation of a session holding a part-way
+        // prefill.
+        if (!isPromptTooLong(err)) throw err;
         // Refused at prefill: nothing was generated and the KV is untouched by
         // this attempt, but it still holds whatever came before. Clear it, drop
         // the oldest turns so the prompt fits on its own, and try ONCE more.
         // Exactly once — a loop here would re-trim a prompt already at its
         // floor and hammer the device on a conversation that cannot fit.
-        await this.resetSession();
+        await this.resetSessionOrFail();
         const trim = trimHistoryToFit(
           messages,
           this.usableContextTokens(),
@@ -459,6 +463,12 @@ export class QualcommNpuBackend implements ModelBackend {
         );
         this.lastTurnTrimmed = trim.trimmed;
         noteGenieXScopeTurn("qualcomm_npu", conversationId);
+        // The trim is a fact about the SESSION, not about this turn: the KV is
+        // now built from a history shorter than the array Vesta keeps sending,
+        // and stays that way until a reset. `lastTurnTrimmed` above answers
+        // "did this turn trim", which is a different question and the only one
+        // the run record should carry.
+        if (trim.trimmed) markGenieXScopeHistoryTrimmed(trim.dropped);
         result = await npuGenerate(trim.messages, {
           maxTokens: options.maxTokens,
           temperature: options.temperature,
@@ -509,7 +519,7 @@ export class QualcommNpuBackend implements ModelBackend {
       // the session is no longer a continuation of any history we can send, and
       // the next generation must start it over.
       if (result.canceled === true) {
-        markGenieXScopeDirty("the previous generation was cancelled mid-decode");
+        markGenieXScopeDirty(GENIEX_DIRTY_REASONS.cancelled);
       }
 
       return {
@@ -524,6 +534,15 @@ export class QualcommNpuBackend implements ModelBackend {
       };
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : String(err);
+      // One mark for every way this body can fail, which is the dirty rule
+      // both lanes now share: a throw anywhere between the first `npuGenerate`
+      // and the return may have left the session part-way through a prefill,
+      // so the next turn cannot trust the incremental path. The exception is a
+      // reset that failed — `resetSessionOrFail` has already marked the scope
+      // with its own, more precise reason, and no generation ran to describe.
+      if (!isSessionResetFailure(err)) {
+        markGenieXScopeDirty(GENIEX_DIRTY_REASONS.generationFailed);
+      }
       // Classified at the point of observation. Idempotent, so the reset
       // failure thrown above keeps its own `session-reset` operation rather
       // than being relabelled a generation failure on the way out.
@@ -533,6 +552,35 @@ export class QualcommNpuBackend implements ModelBackend {
       });
     } finally {
       unsubscribe?.();
+    }
+  }
+
+  /**
+   * Reset the shared session, or fail in the reset's OWN terms.
+   *
+   * Both places a generation resets — the scope decision before the prompt is
+   * built, and the overflow retry — go through this, so a reset failure can
+   * never reach the generation catch as an unclassified error. Two things are
+   * load-bearing:
+   *
+   * - **The class.** A reset is a DIFFERENT operation from a generation: a
+   *   wrapper whose retained state could not be dropped may not be generated on
+   *   by any lane, so `NPU_RESET_FAILED` is recognised and terminal rather than
+   *   an eligible generation failure a fallback would act on.
+   * The dirty MARK is `resetSession`'s own, one layer down, so a reset asked
+   * for by the session boundary gets it too. It was the overflow retry's
+   * unguarded `resetSession()` that made the class a hole: the failure arrived
+   * at the generation catch and was labelled a generation failure of a
+   * generation that never ran.
+   */
+  private async resetSessionOrFail(): Promise<void> {
+    try {
+      await this.resetSession();
+    } catch (err) {
+      throw backendAttemptFailure(err, {
+        backend: "qualcomm_npu",
+        operation: "session-reset",
+      });
     }
   }
 
@@ -548,8 +596,10 @@ export class QualcommNpuBackend implements ModelBackend {
     // The reason describes THIS event. It used to read "a teardown did not
     // confirm release of this session", copied from the unload path, so the
     // one line Diagnostics prints to explain a reset named an event that had
-    // not happened. The flag itself is unchanged.
-    markGenieXScopeDirty("a generation was stopped mid-turn");
+    // not happened. It now comes from the shared list, so the other lane —
+    // which marks the same event on the same wrapper — cannot word it
+    // differently.
+    markGenieXScopeDirty(GENIEX_DIRTY_REASONS.cancelRequested);
     npuCancel();
   }
 
@@ -560,7 +610,17 @@ export class QualcommNpuBackend implements ModelBackend {
    * generation, which re-prefills its whole prompt rather than a tail.
    */
   async resetSession(): Promise<void> {
-    await npuResetSession();
+    try {
+      await npuResetSession();
+    } catch (err) {
+      // A reset nobody could confirm leaves a wrapper whose contents are
+      // unknown. Marked HERE rather than in the per-generation caller, so that
+      // every caller gets the rule: `resetConversationSession()` at the session
+      // boundary calls this method directly, and a failure there used to leave
+      // the scope describing the session the reset had been asked to erase.
+      markGenieXScopeDirty(GENIEX_DIRTY_REASONS.resetFailed);
+      throw err;
+    }
     clearGenieXScope();
   }
 
@@ -618,6 +678,14 @@ export class QualcommNpuBackend implements ModelBackend {
       this.turnsSinceLoad = 0;
       clearGenieXScope();
       this.bundleContextTokens = null;
+    } else {
+      // The wrapper survived a teardown that was supposed to destroy it, and
+      // `releaseLlm` cancels any in-flight generation BEFORE it tries — so
+      // whatever is still resident now includes a cancelled turn nothing
+      // accounts for. Leaving the scope as it stood described that session as a
+      // clean continuation; the next generation on either lane would have
+      // rendered a tail onto it.
+      markGenieXScopeDirty(GENIEX_DIRTY_REASONS.teardownUnconfirmed);
     }
     return cleanupReceipt({
       backend: "qualcomm_npu",
@@ -703,18 +771,10 @@ export class QualcommNpuBackend implements ModelBackend {
         stopReason: this.lastProfile?.stopReason ?? "n/a",
         // Session state, because "prompt too long" is unreadable without it:
         // the same prompt fits or does not depending on what the KV already
-        // holds and on the bundle's own ceiling.
-        sessionConversation:
-          genieXScopeSnapshot().conversationId === undefined
-            ? "empty"
-            : (genieXScopeSnapshot().conversationId ?? "background pass"),
-        sessionDirty: genieXScopeSnapshot().dirty,
-        // Which lane's tokens the shared native session holds, and whether the
-        // last generation continued it or re-prefilled. One wrapper, two lanes.
-        sessionScopeLane: genieXScopeSnapshot().lane ?? "none",
-        sessionScopeRule: this.lastScopeDecision?.rule ?? "no generation yet",
-        sessionScopeReset: this.lastScopeDecision?.reset ?? false,
-        sessionScopeReason: this.lastScopeDecision?.reason ?? "",
+        // holds and on the bundle's own ceiling. One block, read from the
+        // shared scope by the same function the other lane reads it with, so
+        // the two probe screens cannot describe one wrapper differently.
+        ...genieXScopeDiagnostics(),
         // The bundle's own number where it could be read, so a disagreement
         // with the model row is visible rather than fatal-and-silent.
         bundleContextTokens: this.bundleContextTokens ?? -1,

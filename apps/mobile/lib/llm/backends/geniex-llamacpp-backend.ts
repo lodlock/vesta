@@ -62,14 +62,18 @@ import {
 import {
   clearGenieXScope,
   genieXScopeDecision,
+  genieXScopeDiagnostics,
   markGenieXScopeDirty,
   noteGenieXScopeTurn,
-  genieXScopeSnapshot,
-  type GenieXScopeDecision,
-  type GenieXScopeSnapshot,
+  recordGenieXScopeDecision,
+  GENIEX_DIRTY_REASONS,
 } from "./geniex-session-scope";
 import { recordRun } from "../run-record";
-import { adapterAttemptFailure, backendAttemptFailure } from "../attempt-failure";
+import {
+  adapterAttemptFailure,
+  backendAttemptFailure,
+  isSessionResetFailure,
+} from "../attempt-failure";
 import { getDeviceInfo } from "../../native/system-actions";
 import { successfulComputeEvidence } from "./geniex-compute-evidence";
 import {
@@ -147,14 +151,11 @@ export class GenieXLlamaCppBackend implements ModelBackend {
   private loadedComputeUnit: GenieXComputeUnit | null = null;
   private devices: NpuDeviceSelection | null = null;
   private lastError: string | null = null;
-  /**
-   * What the shared session scope decided before the last generation, kept so
-   * Diagnostics can show whether a turn continued the native KV or re-prefilled
-   * it — the distinction a reader needs to tell a stale-session answer from a
-   * fresh one. Describes the last generation only; the live scope itself is
-   * `genieXScopeSnapshot()`.
-   */
-  private lastScopeDecision: GenieXScopeDecision | null = null;
+  // What the shared session last decided is no longer kept here. It was a
+  // per-instance copy of a fact about one shared wrapper, and the QAIRT lane
+  // kept the same copy — so the two probe screens could name two different
+  // "last rule" values for one native session. It lives on the scope now,
+  // beside the owner and the dirty flag.
   private lastProfile: NpuRawResult | null = null;
   private lastLoadMs: number | null = null;
   private turnsSinceLoad = 0;
@@ -390,25 +391,12 @@ export class GenieXLlamaCppBackend implements ModelBackend {
     // in the KV and kept the model answering ordinary messages in extraction
     // JSON. The decision also covers the lane handoff a one-hop fallback
     // performs, which no backend was asking about. See ./geniex-session-scope.
-    const scope = genieXScopeDecision("geniex_llama_cpp", options.conversationId);
-    this.lastScopeDecision = scope;
+    const scope = genieXScopeDecision("geniex_llama_cpp", options.conversationId, {
+      ...(options.requireFullRender === true ? { requireFullRender: true } : {}),
+    });
+    recordGenieXScopeDecision(scope);
     if (scope.reset) {
-      // Still not swallowed: if the session cannot be cleared we must not
-      // generate into it. Continuing would answer from a history the prompt
-      // does not contain, which is the failure this decision exists to
-      // prevent. What the catch adds is the CLASS — a reset failure is a
-      // different operation from a generation, and `NPU_RESET_FAILED` is
-      // recognised and terminal rather than an eligible generation failure,
-      // because no lane may generate on a wrapper holding unaccounted tokens.
-      try {
-        await npuResetSession();
-      } catch (err) {
-        throw backendAttemptFailure(err, {
-          backend: "geniex_llama_cpp",
-          operation: "session-reset",
-        });
-      }
-      clearGenieXScope();
+      await this.resetSessionOrFail();
     }
     // Recorded BEFORE the generation, so a generation that throws still leaves
     // an owner behind rather than an empty scope the next turn reads as a first
@@ -433,7 +421,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       // than the KV's and the incremental render would duplicate messages the
       // cache already holds. Same rule as the QAIRT lane.
       if (result.canceled === true) {
-        markGenieXScopeDirty("the previous generation was cancelled mid-decode");
+        markGenieXScopeDirty(GENIEX_DIRTY_REASONS.cancelled);
       }
       this.lastProfile = result;
       const successful = result.canceled !== true && !!result.text && (result.generatedTokens ?? 0) > 0;
@@ -504,8 +492,13 @@ export class GenieXLlamaCppBackend implements ModelBackend {
     } catch (err) {
       this.lastError = err instanceof Error ? err.message : String(err);
       // The failure may have landed part-way through a prefill, so the next
-      // turn cannot trust the incremental path.
-      markGenieXScopeDirty("the previous generation failed part-way through");
+      // turn cannot trust the incremental path. The exception is a reset that
+      // failed — `resetSessionOrFail` has already marked the scope with its
+      // own, more precise reason, and no generation ran to describe. Same rule,
+      // same wording and same exception as the QAIRT lane.
+      if (!isSessionResetFailure(err)) {
+        markGenieXScopeDirty(GENIEX_DIRTY_REASONS.generationFailed);
+      }
       // Idempotent, so a reset failure thrown above keeps its own
       // `session-reset` operation instead of being relabelled here.
       throw backendAttemptFailure(err, {
@@ -514,6 +507,29 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       });
     } finally {
       unsubscribe?.();
+    }
+  }
+
+  /**
+   * Reset the shared session, or fail in the reset's OWN terms.
+   *
+   * The QAIRT lane's method, word for word, because it is one wrapper and one
+   * rule. Not swallowed: if the session cannot be cleared we must not generate
+   * into it, because continuing would answer from a history the prompt does not
+   * contain, which is the failure the scope decision exists to prevent. What
+   * the catch adds is the CLASS: a reset failure is a different operation from
+   * a generation, and `NPU_RESET_FAILED` is recognised and terminal rather than
+   * an eligible generation failure. The dirty MARK is `resetSession`'s own, one
+   * layer down, so a reset asked for by the session boundary gets it too.
+   */
+  private async resetSessionOrFail(): Promise<void> {
+    try {
+      await this.resetSession();
+    } catch (err) {
+      throw backendAttemptFailure(err, {
+        backend: "geniex_llama_cpp",
+        operation: "session-reset",
+      });
     }
   }
 
@@ -530,11 +546,40 @@ export class GenieXLlamaCppBackend implements ModelBackend {
    * whole prompt rather than a tail.
    */
   async resetSession(): Promise<void> {
-    await npuResetSession();
+    try {
+      await npuResetSession();
+    } catch (err) {
+      // The QAIRT lane's rule, in the same place: a reset nobody could confirm
+      // leaves a wrapper whose contents are unknown, and marking it here rather
+      // than in the per-generation caller is what gives the session boundary's
+      // own reset the same treatment.
+      markGenieXScopeDirty(GENIEX_DIRTY_REASONS.resetFailed);
+      throw err;
+    }
     clearGenieXScope();
   }
 
+  /**
+   * Stops an in-flight turn. Safe when nothing is running.
+   *
+   * Marks the shared session dirty, exactly as the QAIRT lane does, and that
+   * parity is the fix rather than an extra precaution. This method used to call
+   * `npuCancel()` alone and rely on the generation coming back with
+   * `canceled: true` to mark the scope — so a cancel that landed after the
+   * decode had already resolved left the lane continuing incrementally from
+   * tokens no message array accounts for, while the other lane, driving the
+   * SAME native wrapper, considered the identical event dirtying
+   * (`docs/BUGS.md` #45).
+   *
+   * Unconditional for the reason the QAIRT lane states: by the time this
+   * returns the runtime may have prefilled the whole prompt and decoded part of
+   * an answer that will never be persisted as a message. Whether it actually
+   * did is not knowable here, and guessing wrong leaves the cache silently
+   * desynced. A mark that turns out to have been unnecessary costs one
+   * re-prefill.
+   */
   stop(): void {
+    markGenieXScopeDirty(GENIEX_DIRTY_REASONS.cancelRequested);
     npuCancel();
   }
 
@@ -592,6 +637,13 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       this.successfulGeneration = false;
       this.successEvidence = null;
       this.evidenceDeclinedReason = null;
+    } else {
+      // The wrapper survived a teardown meant to destroy it, and `releaseLlm`
+      // cancels any in-flight generation BEFORE it tries — so what is still
+      // resident includes a cancelled turn nothing accounts for. Same rule as
+      // the QAIRT lane: leaving the scope as it stood described that session as
+      // a clean continuation.
+      markGenieXScopeDirty(GENIEX_DIRTY_REASONS.teardownUnconfirmed);
     }
     return cleanupReceipt({
       backend: "geniex_llama_cpp",
@@ -704,27 +756,12 @@ export class GenieXLlamaCppBackend implements ModelBackend {
         // Session state, for the same reason the QAIRT lane reports it: this
         // lane shares that native session, and an answer rendered from a tail
         // of someone else's KV is unreadable without knowing whether the last
-        // turn continued the session or re-prefilled it.
-        sessionScopeRule: this.lastScopeDecision?.rule ?? "no generation yet",
-        sessionScopeReset: this.lastScopeDecision?.reset ?? false,
-        sessionScopeReason: this.lastScopeDecision?.reason ?? "",
-        sessionHolds: describeScope(genieXScopeSnapshot()),
+        // turn continued the session or re-prefilled it. The SAME block, from
+        // the same reader, so the two probe screens cannot describe one wrapper
+        // differently — which they could while each lane kept its own copy of
+        // the last decision.
+        ...genieXScopeDiagnostics(),
       },
     };
   }
-}
-
-/** The shared scope as one line, for the probe details above. */
-function describeScope(scope: GenieXScopeSnapshot): string {
-  if (scope.lane === null && scope.conversationId === undefined) return "nothing";
-  const owner =
-    scope.conversationId === undefined
-      ? "no conversation state"
-      : scope.conversationId === null
-        ? "a pass belonging to no conversation"
-        : scope.conversationId;
-  return (
-    `${scope.lane ?? "unknown lane"} · ${owner} · ${scope.turnsHeld} turn(s)` +
-    `${scope.dirty ? ` · DIRTY (${scope.dirtyReason ?? "reason not recorded"})` : ""}`
-  );
 }

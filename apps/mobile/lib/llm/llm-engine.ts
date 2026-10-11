@@ -787,6 +787,12 @@ export function generate(
           // no conversation. Both are passed through unchanged so the backend
           // can tell them apart.
           conversationId: options.conversationId,
+          // Forwarded only when the caller said so, so "this array continues
+          // the session" stays the default and the flag is never a boolean the
+          // engine invented. llama.rn below ignores it because it is handed the
+          // whole array on every call — the flag is about the ARRAY, not about
+          // a lane.
+          ...(options.renderFullHistory === true ? { requireFullRender: true } : {}),
           maxTokens: options.maxTokens,
           temperature: options.temperature,
           // Both booleans travel; only `undefined` is dropped, so "the

@@ -152,6 +152,23 @@ export function isAttemptFailureError(value: unknown): value is AttemptFailureEr
   );
 }
 
+/**
+ * Whether a thrown value is a failure of a SESSION RESET rather than of a
+ * generation.
+ *
+ * The two GenieX lanes reset the shared session from inside `generate`, so a
+ * reset failure travels out through the generation's own `catch`. That catch
+ * marks the shared scope dirty, and it must not overwrite the reset's more
+ * precise reason with "the previous generation failed part-way through" — the
+ * generation never ran. Asked of the evidence the thrower attached, never
+ * guessed from the message.
+ */
+export function isSessionResetFailure(value: unknown): boolean {
+  return (
+    isAttemptFailureError(value) && value.evidence?.operation === "session-reset"
+  );
+}
+
 /** An {@link AttemptFailure} with the provenance of its class beside it. */
 export interface ClassifiedAttemptFailure extends AttemptFailure {
   evidence?: AttemptFailureEvidence;

@@ -22,10 +22,16 @@
 
 import {
   clearGenieXScope,
+  genieXIncrementalReuse,
   genieXScopeDecision,
+  genieXScopeDiagnostics,
+  genieXScopeLastDecision,
   genieXScopeSnapshot,
   markGenieXScopeDirty,
+  markGenieXScopeHistoryTrimmed,
   noteGenieXScopeTurn,
+  recordGenieXScopeDecision,
+  GENIEX_DIRTY_REASONS,
   __resetGenieXScopeForTests,
 } from "../geniex-session-scope";
 
@@ -77,10 +83,15 @@ describe("a different conversation", () => {
     // THE case from the bug: `conversationId: null` is memory extraction
     // declaring that it belongs to no conversation. Appending it to a live chat
     // is how the extraction prompt came to condition every later answer.
+    //
+    // The rule that catches it is now `unowned` rather than
+    // `conversation-changed`, and the difference is not cosmetic: a pass that
+    // owns no conversation cannot continue ANY session, including one left by
+    // another unowned pass. See the assist case below.
     noteGenieXScopeTurn("geniex_llama_cpp", "c1");
     expect(genieXScopeDecision("geniex_llama_cpp", null)).toMatchObject({
       reset: true,
-      rule: "conversation-changed",
+      rule: "unowned",
     });
   });
 
@@ -96,15 +107,81 @@ describe("a different conversation", () => {
     });
   });
 
-  it("keeps `undefined` and `null` apart", () => {
+  it("keeps `undefined` and `null` apart in its WORDING, and resets for both", () => {
     // `undefined` is a caller that never said; `null` is a caller declaring the
-    // pass belongs to nothing. Collapsing them would make a background pass
-    // look like a continuation of whichever conversation came before it.
+    // pass belongs to nothing. Neither may continue a session — a caller who
+    // did not say cannot be known to be continuing anything either — so both
+    // take the same rule, and the distinction survives where it is useful: in
+    // the sentence Diagnostics prints.
     noteGenieXScopeTurn("geniex_llama_cpp", null);
-    expect(genieXScopeDecision("geniex_llama_cpp", undefined)).toMatchObject({
+    const decision = genieXScopeDecision("geniex_llama_cpp", undefined);
+    expect(decision).toMatchObject({ reset: true, rule: "unowned" });
+    expect(decision.reason).toMatch(/no conversation state/);
+    expect(decision.reason).toMatch(/belonging to no conversation/);
+  });
+});
+
+describe("a pass that owns no conversation", () => {
+  it("cannot continue the session another unowned pass left behind", () => {
+    // The assist surface passes no conversation id at all, so every assist turn
+    // arrives as `null`. Reusing the session for the second one appended a
+    // SECOND whole system prompt onto the first turn's KV: an array with no
+    // assistant message in it renders in full even on a non-first turn, because
+    // "the messages after the last assistant one" is all of them.
+    noteGenieXScopeTurn("qualcomm_npu", null);
+    expect(genieXScopeDecision("qualcomm_npu", null)).toMatchObject({
       reset: true,
-      rule: "conversation-changed",
+      rule: "unowned",
     });
+  });
+
+  it("still needs no reset as the FIRST pass on an empty session", () => {
+    // Nothing to clear, and the wrapper renders the whole array on its first
+    // turn anyway. Resetting here would buy a re-prefill for nothing.
+    expect(genieXScopeDecision("qualcomm_npu", null)).toMatchObject({
+      reset: false,
+      rule: "empty",
+    });
+  });
+
+  it("refuses an empty-string id, which is not an owner either", () => {
+    noteGenieXScopeTurn("qualcomm_npu", "c1");
+    expect(genieXScopeDecision("qualcomm_npu", "")).toMatchObject({
+      reset: true,
+      rule: "unowned",
+    });
+  });
+});
+
+describe("a pass that is not a continuation of what the session produced", () => {
+  it("resets when the caller requires a full render", () => {
+    // The malformed-JSON correction retry: its array replaces the runaway
+    // assistant output with a capped copy, so continuing incrementally would
+    // never send the cap and would leave the model attending to the full bad
+    // output already resident in the KV (`docs/BUGS.md` #47).
+    noteGenieXScopeTurn("qualcomm_npu", "c1");
+    const decision = genieXScopeDecision("qualcomm_npu", "c1", {
+      requireFullRender: true,
+    });
+    expect(decision).toMatchObject({ reset: true, rule: "full-render-required" });
+    expect(decision.reason).toMatch(/not a continuation/);
+  });
+
+  it("reuses the session when the caller does not ask", () => {
+    // The flag is per pass, never sticky: an ordinary next turn in the same
+    // conversation must stay on the incremental path.
+    noteGenieXScopeTurn("qualcomm_npu", "c1");
+    genieXScopeDecision("qualcomm_npu", "c1", { requireFullRender: true });
+    expect(genieXScopeDecision("qualcomm_npu", "c1")).toMatchObject({
+      reset: false,
+      rule: "reuse",
+    });
+  });
+
+  it("needs no reset on an empty session: the whole array renders anyway", () => {
+    expect(
+      genieXScopeDecision("qualcomm_npu", "c1", { requireFullRender: true }),
+    ).toMatchObject({ reset: false, rule: "empty" });
   });
 });
 
@@ -148,12 +225,147 @@ describe("a dirty session", () => {
     expect(genieXScopeSnapshot().dirty).toBe(false);
   });
 
-  it("is cleared by recording a turn, because that follows a completed reset", () => {
-    // `noteGenieXScopeTurn` runs after any required reset succeeded, so the
-    // session is known-clean at that point.
-    markGenieXScopeDirty("the previous generation failed part-way through");
+  it("is NOT cleared by recording a turn — one authority clears it", () => {
+    // `noteGenieXScopeTurn` used to clear the flag, on the grounds that it runs
+    // after any required reset succeeded. In every correct flow that is true
+    // and there was nothing to clear; what it also did was erase a mark that
+    // landed in between. A Stop pressed during the awaited native reset is
+    // exactly that window — `stop()` is called outside the engine lock — and
+    // the generation that followed then took the incremental path over tokens
+    // the cancel may have left. The flag is cleared only by the code that
+    // watched the native reset return.
+    markGenieXScopeDirty(GENIEX_DIRTY_REASONS.generationFailed);
     noteGenieXScopeTurn("qualcomm_npu", "c1");
+    expect(genieXScopeSnapshot().dirty).toBe(true);
+    expect(genieXScopeDecision("qualcomm_npu", "c1")).toMatchObject({
+      reset: true,
+      rule: "dirty",
+    });
+  });
+
+  it("is cleared by a reset that actually happened", () => {
+    markGenieXScopeDirty(GENIEX_DIRTY_REASONS.cancelRequested);
+    clearGenieXScope();
     expect(genieXScopeSnapshot()).toMatchObject({ dirty: false, dirtyReason: null });
+  });
+
+  it("words one event once, so the two lanes cannot describe it differently", () => {
+    // Both lanes drive the SAME wrapper, and `docs/BUGS.md` #45 was one lane
+    // marking a cancellation dirty while the other did not. The reasons are a
+    // shared table so neither can invent a second sentence for the same event
+    // either.
+    expect(Object.values(GENIEX_DIRTY_REASONS)).toEqual(
+      expect.arrayContaining([
+        GENIEX_DIRTY_REASONS.cancelRequested,
+        GENIEX_DIRTY_REASONS.cancelled,
+        GENIEX_DIRTY_REASONS.generationFailed,
+        GENIEX_DIRTY_REASONS.resetFailed,
+        GENIEX_DIRTY_REASONS.teardownUnconfirmed,
+        GENIEX_DIRTY_REASONS.notAContinuation,
+      ]),
+    );
+    expect(new Set(Object.values(GENIEX_DIRTY_REASONS)).size).toBe(
+      Object.values(GENIEX_DIRTY_REASONS).length,
+    );
+  });
+});
+
+describe("a trimmed session", () => {
+  it("records the trim on the SESSION, not on the turn", () => {
+    // `docs/BUGS.md` #46: the QAIRT lane reset its per-turn flag at the top of
+    // every generation, so `History trimmed: no` was reported for every turn
+    // after a trim while the session was still short of the sent history.
+    noteGenieXScopeTurn("qualcomm_npu", "c1");
+    markGenieXScopeHistoryTrimmed(2);
+    noteGenieXScopeTurn("qualcomm_npu", "c1");
+
+    expect(genieXScopeSnapshot()).toMatchObject({
+      historyTrimmed: true,
+      historyTrimmedMessages: 2,
+      turnsHeld: 2,
+    });
+  });
+
+  it("accumulates, because a long chat can be trimmed more than once", () => {
+    noteGenieXScopeTurn("qualcomm_npu", "c1");
+    markGenieXScopeHistoryTrimmed(2);
+    markGenieXScopeHistoryTrimmed(3);
+    expect(genieXScopeSnapshot().historyTrimmedMessages).toBe(5);
+  });
+
+  it("still reuses the session, and says so in the reason", () => {
+    // The trim drops the OLDEST messages and always keeps the final one, so
+    // the KV stays a valid prefix of the array Vesta sends and the incremental
+    // render stays correct. Forcing a full re-render instead would re-send an
+    // array already known not to fit, and be re-trimmed every single turn.
+    noteGenieXScopeTurn("qualcomm_npu", "c1");
+    markGenieXScopeHistoryTrimmed(2);
+    const decision = genieXScopeDecision("qualcomm_npu", "c1");
+    expect(decision).toMatchObject({ reset: false, rule: "reuse" });
+    expect(decision.reason).toMatch(/trimmed by 2 message\(s\)/);
+  });
+
+  it("is forgotten by a reset, which rebuilds the KV from the whole array", () => {
+    noteGenieXScopeTurn("qualcomm_npu", "c1");
+    markGenieXScopeHistoryTrimmed(2);
+    clearGenieXScope();
+    expect(genieXScopeSnapshot()).toMatchObject({
+      historyTrimmed: false,
+      historyTrimmedMessages: 0,
+    });
+  });
+});
+
+describe("what diagnostics may read", () => {
+  it("answers whether the session it holds could be continued right now", () => {
+    noteGenieXScopeTurn("geniex_llama_cpp", "c1");
+    expect(genieXIncrementalReuse()).toMatchObject({ allowed: true });
+
+    markGenieXScopeDirty(GENIEX_DIRTY_REASONS.cancelled);
+    const blocked = genieXIncrementalReuse();
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.reason).toMatch(/cancelled mid-decode/);
+  });
+
+  it("says an empty session cannot be continued, and why that is not a fault", () => {
+    const answer = genieXIncrementalReuse();
+    expect(answer.allowed).toBe(false);
+    expect(answer.reason).toMatch(/renders in full anyway/);
+  });
+
+  it("keeps the last rule the shared session acted on, for either lane", () => {
+    // Per-instance before, on both backends — so two probe screens could name
+    // two different "last rule" values for one native wrapper.
+    expect(genieXScopeLastDecision()).toBeNull();
+    const decision = genieXScopeDecision("qualcomm_npu", "c1");
+    recordGenieXScopeDecision(decision);
+    expect(genieXScopeLastDecision()).toMatchObject({ rule: "empty" });
+  });
+
+  it("survives a reset, because it describes what was last DONE to the wrapper", () => {
+    recordGenieXScopeDecision(genieXScopeDecision("qualcomm_npu", "c1"));
+    clearGenieXScope();
+    expect(genieXScopeLastDecision()).not.toBeNull();
+  });
+
+  it("reports one block of rows, read the same way by both lanes", () => {
+    noteGenieXScopeTurn("qualcomm_npu", "c1");
+    markGenieXScopeHistoryTrimmed(1);
+    markGenieXScopeDirty(GENIEX_DIRTY_REASONS.cancelRequested);
+    recordGenieXScopeDecision(genieXScopeDecision("qualcomm_npu", "c1"));
+
+    expect(genieXScopeDiagnostics()).toMatchObject({
+      sessionScopeLane: "qualcomm_npu",
+      sessionConversation: "c1",
+      sessionTurnsHeld: 1,
+      sessionDirty: true,
+      sessionDirtyReason: GENIEX_DIRTY_REASONS.cancelRequested,
+      sessionHistoryTrimmed: true,
+      sessionHistoryTrimmedMessages: 1,
+      sessionScopeRule: "dirty",
+      sessionScopeReset: true,
+      sessionIncrementalReuse: false,
+    });
   });
 });
 
@@ -178,7 +390,7 @@ describe("the repeated-unrelated-follow-up sequence", () => {
 
     expect(decisions).toEqual([
       "c1:empty",
-      "background:conversation-changed",
+      "background:unowned",
       "c1:conversation-changed",
       "c1:reuse",
     ]);
