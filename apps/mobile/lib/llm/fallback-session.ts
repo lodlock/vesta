@@ -33,11 +33,26 @@
  *     `lastFallbackExecution` and the turn trace. A stored copy would outlive
  *     the session and start labelling honest turns as fallback turns;
  *   - **a record, not a decision.** Nothing here loads, releases, routes or
- *     ranks. It is read by the orchestrator (to stamp a turn's metadata) and by
- *     diagnostics (to explain a selected/loaded mismatch), and by nothing else.
+ *     ranks. It is read by the orchestrator (to stamp a turn's metadata), by
+ *     diagnostics (to explain a selected/loaded mismatch), and by the
+ *     stickiness policy (to say why the next turn is allowed to leave the
+ *     selected model unloaded). It takes none of those decisions itself.
  *
  * The staleness rule is exported as a pure predicate so it is testable without
  * an engine: {@link fallbackSessionStillLive}.
+ *
+ * ## Its relationship to the stickiness POLICY
+ *
+ * This module answers "is the live session a fallback's, and whose".
+ * `lib/llm/fallback-stickiness.ts` answers "what may the next turn do about
+ * that" — which model it routes to, whether this session may fall back a
+ * second time, and what would invalidate the claim. The split is deliberate:
+ * the record is what happened and the policy is what follows from it, and a
+ * policy that could also WRITE the record would be able to make its own
+ * premise true. Three fields exist here only because the policy needs them,
+ * and each says so in its own doc comment: {@link FallbackSessionClaim.runId},
+ * {@link FallbackSessionClaim.primaryModelId} and
+ * {@link FallbackSessionClaim.originConversationId}.
  */
 
 import type { ModelBackendId } from "../models/types";
@@ -50,8 +65,35 @@ export interface FallbackSessionClaim {
   /** The engine session serial the fallback attempt opened. The identity. */
   sessionSerial: number;
   openedAt: number;
+  /**
+   * The fallback run that opened it, as its own record calls it.
+   *
+   * The link between this claim and `lastFallbackExecution()` — the failure
+   * evidence, the cleanup receipt, the fresh checks and the consent are all in
+   * that record and none of them belongs here. Without it, a diagnostics
+   * reader looking at a sticky session and at the last fallback execution had
+   * no way to say whether they were the same event: the record is one mutable
+   * slot, so a LATER run (a refused one, on another surface) overwrites it
+   * while this claim goes on describing the session the earlier run opened.
+   */
+  runId: string;
   /** What failed. The primary never generated, so it has no run record. */
   primaryModelName: string;
+  /**
+   * The registry row the primary attempt's session was built from.
+   *
+   * The routing question needs an id and not a name: "may the next turn leave
+   * the user's selected model unloaded?" is answerable only by comparing this
+   * with the selected row. A name cannot do it — two installed rows can share
+   * a display name — and without it the claim would excuse withholding ANY
+   * selection, including one the user chose after the failure. See
+   * `lib/llm/fallback-stickiness.ts`.
+   *
+   * Null where the failed session carried no row (a bare-path load). A null
+   * matches no selection, which is the safe direction: the claim then explains
+   * the loaded session without ever excusing an unloaded selection.
+   */
+  primaryModelId: string | null;
   primaryLane: FallbackLane;
   failureClass: FallbackFailureClass;
   reason: string;
@@ -61,6 +103,20 @@ export interface FallbackSessionClaim {
   fallbackModelName: string | null;
   fallbackBackend: ModelBackendId;
   fallbackComputeUnit: GenieXComputeUnit;
+  /**
+   * The conversation whose turn earned the switch. PROVENANCE, never a key.
+   *
+   * Recorded because "which chat did this come from" is the first question a
+   * reader of a sticky session has, and nothing else can answer it: the
+   * execution record holds it too, but that slot is overwritten by the next
+   * run on any surface. It is deliberately NOT part of
+   * {@link fallbackSessionStillLive} and nothing compares it: there is ONE
+   * native session, so scoping reuse of it by conversation would mean
+   * unloading and reloading multi-gigabyte weights on every conversation
+   * switch — and reloading, on each switch, a primary that has just been
+   * observed to fail. Null for a surface with no conversation.
+   */
+  originConversationId: string | null;
 }
 
 /**
@@ -154,11 +210,21 @@ export function currentFallbackSessionSummary(): FallbackSessionSummary | undefi
 /**
  * Drop the claim outright.
  *
- * Exists for a caller that KNOWS the fallback no longer owns anything without
- * waiting for a serial comparison to say so. Not required for correctness —
- * the serial rule covers every load and unload — and deliberately not wired
+ * For a caller that KNOWS the fallback no longer owns anything without waiting
+ * for a serial comparison to say so. Still not required for correctness — the
+ * serial rule covers every load and unload — and still deliberately not wired
  * into the engine, so there is one rule rather than one rule plus a hook that
  * can disagree with it.
+ *
+ * Its one caller is `/fallback-retry-primary`
+ * (`lib/llm/fallback-retry-primary.ts`), and the reason it calls this rather
+ * than relying on the serial rule is the failure case: a retry that releases
+ * the fallback session and then CANNOT load the primary leaves nothing loaded,
+ * and `activeFallbackSession(null)` already answers null for that — but the
+ * retry has to be able to say, in the same breath, that the claim is gone
+ * because the user ended it, not because a serial stopped matching. Calling it
+ * makes the two orders (release then load, or release then fail) end in one
+ * state.
  */
 export function clearFallbackSession(): void {
   claim = null;

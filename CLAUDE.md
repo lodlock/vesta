@@ -752,6 +752,25 @@ later load, reload or unload expires it with no hook to remember to call. The sa
 stamps `GenerationMetadata.fallbackSession` on later turns, which is how a conversation
 still running on a fallback says so quietly instead of only on the turn that switched.
 
+**That a fallback KEEPS answering is now a policy, not a leftover.**
+`lib/llm/fallback-stickiness.ts` is pure and says four things: a successful fallback is
+sticky (the selected primary is **never** retried automatically — not next turn, not
+after a cooldown, not on a conversation switch, because the failure is a property of the
+device and the model rather than of the turn, a retry costs a teardown plus a cold load,
+the consent dialog would re-ask, and nothing in this build observes recovery); the scope
+is the **session serial**, hence the process, and is never persisted; **one hop per
+SESSION** — a session a fallback opened may not itself fall back, which is `docs/BUGS.md`
+#60, where `qairt → htp` on one turn and `htp → gpu` on the next walked two lanes with
+each run honestly reporting one; and recovery is the user's, through
+`/fallback-retry-primary`. Routing is EXPLICIT: `nextTurnRoute` names which of seven
+bases a turn runs on, and **only `nothing-loaded` loads** — it takes `isLoaded()` and
+`loadedSession()` as separate inputs, because the first is true for a resident session
+whose lane records no identity and deriving one from the other would build a second
+session over a live one. The conversation is **provenance, never a key**: there is one
+native session, so conversation-scoping reuse would unload and cold-load on every switch,
+reloading each time a primary just observed to fail. See
+`docs/model-execution-planner.md` → *Fallback session stickiness*.
+
 Per-turn metadata records, where the runtime reports it: model id/name, backend id and label
 (`llama.cpp`, `Qualcomm GenieX / QAIRT`, `Qualcomm GenieX / llama.cpp`), compute label
 (`CPU`, `Hexagon HTP / NPU`, `Hexagon HTP + CPU (hybrid)`), artifact label, SoC, runtime

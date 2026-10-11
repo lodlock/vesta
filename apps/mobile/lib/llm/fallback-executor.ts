@@ -1,6 +1,6 @@
 /**
  * The first real fallback executor: one primary attempt, and at most ONE
- * fallback.
+ * fallback — per run AND per session.
  *
  * ## What this is
  *
@@ -37,6 +37,14 @@
  * lane because the first one was refused — a refused target is terminal, not a
  * reason to go shopping.
  *
+ * The bound is per run, and a run reads the LOADED session as its primary — so
+ * on the turn after a successful fallback the primary is the fallback, and
+ * descending one lane again would walk the session two lanes down with each
+ * run honestly reporting one hop. {@link FallbackExecutorPorts.stickySession}
+ * closes that: a session a fallback opened gets no fallback of its own. The
+ * rule and its sentence live in `lib/llm/fallback-stickiness.ts`, with the
+ * rest of the stickiness policy.
+ *
  * ## What it refuses to do
  *
  * - It never falls back when any output was observed, or when output could not
@@ -61,6 +69,8 @@ import type { BackendCleanupReceipt, LoadedSessionIdentity } from "./cleanup-rec
 import { cleanupAuthorization } from "./cleanup-receipt";
 import { classifyAttemptFailure } from "./attempt-failure";
 import type { EngineClaim, EngineOwnerState } from "./engine-owner";
+import type { FallbackSessionClaim } from "./fallback-session";
+import { stickyFallbackRefusal } from "./fallback-stickiness";
 import {
   recordFallbackExecution,
   type FallbackAttemptProvenance,
@@ -176,6 +186,19 @@ export interface FallbackExecutorPorts {
   load(target: ExecutionTarget, row: InstalledModel): Promise<void>;
   /** The LOADED model's own thinking preference, read after the load. */
   thinkingMode(args: { suppressed: boolean }): Promise<boolean | undefined>;
+  /**
+   * The sticky-fallback claim on the session this run would fall back FROM.
+   *
+   * Null in the ordinary case: the loaded session was built by the activation
+   * path, from the user's own selection, and has a hop to spend. Non-null when
+   * an earlier run in this process opened it — which is a refusal, not a
+   * ranking input. See `lib/llm/fallback-stickiness.ts` rule 3.
+   *
+   * A port rather than an import for the same reason every other reader here
+   * is one: the executor holds no global state, so a test states this fact
+   * instead of having to install one.
+   */
+  stickySession(): FallbackSessionClaim | null;
   /** The run's cancellation latch, scoped to the turn that asked for it. */
   cancelled(): boolean;
   /**
@@ -226,11 +249,34 @@ export interface FallbackGenerationRequest {
   suppressThinking: boolean;
 }
 
-export interface FallbackGenerationResult {
-  result: CompletionResult;
-  /** Present only when a fallback attempt produced this result. */
-  fallback?: FallbackTurnSummary;
-}
+/**
+ * What a generation produced, and — when a fallback produced it — the two
+ * provenance shapes that go with it.
+ *
+ * A union rather than one shape with two optional fields, because the two
+ * fields are not independently optional: a run either answered from its
+ * primary (neither) or from a fallback (both). With them optional, the one
+ * caller that writes the sticky claim had to invent a value for a run id it
+ * could not be missing, and `runId: ""` is a claim that names no run.
+ *
+ * `FallbackTurnSummary` is written beside the message and has to stay
+ * meaningful in a later process, so it holds no run id and no row id. The
+ * sticky claim is process-local and needs both — the run id to link it to
+ * `lastFallbackExecution()`, and the primary's row id to decide whether it
+ * excuses leaving the SELECTED model unloaded. Kept as siblings so neither
+ * requirement contaminates the other.
+ */
+export type FallbackGenerationResult =
+  | {
+      result: CompletionResult;
+      fallback?: undefined;
+      stickiness?: undefined;
+    }
+  | {
+      result: CompletionResult;
+      fallback: FallbackTurnSummary;
+      stickiness: { runId: string; primaryModelId: string | null };
+    };
 
 // ── Target selection ─────────────────────────────────────────────────────
 
@@ -538,6 +584,18 @@ export async function runGenerationWithFallback(
           "not be bound to one user turn.",
         "no-primary-identity",
       );
+    }
+    // ── One hop per SESSION ─────────────────────────────────────────────
+    //
+    // Before the cleanup, deliberately. There is no point releasing a session
+    // for a transition that is already refused — and leaving it loaded is what
+    // keeps the recovery coherent: the claim stays live (the serial has not
+    // changed), so `/fallback-retry-primary` can still name what it is
+    // replacing, and the next ordinary turn runs on the same session rather
+    // than on a cold load of a primary nobody retried.
+    const sticky = stickyFallbackRefusal(ports.stickySession(), primarySession!);
+    if (sticky) {
+      terminal("exhausted", sticky.reason, "no-target");
     }
 
     // ── Cleanup of the EXACT failed session ─────────────────────────────
@@ -960,6 +1018,12 @@ export async function runGenerationWithFallback(
             failureClass: failure.kind,
             reason: failure.reason,
           },
+          // The session the fallback just opened is now sticky, and these are
+          // the two facts the claim needs that the persisted summary must not
+          // carry. The primary's row id is `primarySession.modelId`, which is
+          // non-null here: `primaryExecutionTarget` refused the whole run
+          // otherwise.
+          stickiness: { runId, primaryModelId: primarySession!.modelId },
         },
         "fallback-succeeded",
       );

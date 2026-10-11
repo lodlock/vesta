@@ -76,6 +76,10 @@ describe("planner stays advisory", () => {
     expect(executorImports.map((m) => m[1]).sort()).toEqual([
       "../models/fallback-execution-contract", "../models/fallback-profile",
       "./attempt-failure", "./cleanup-receipt", "./fallback-attempt-log",
+      // The one-hop-per-session rule, as a pure predicate. The CLAIM it reads
+      // arrives through a port (`stickySession`), never by import, so the
+      // executor still reaches no process-global state and no I/O.
+      "./fallback-stickiness",
     ]);
     const pure = fs.readFileSync(path.join(root, "lib/models/fallback-profile.ts"), "utf8");
     // Multi-line tolerant: a value import spanning several lines is still a

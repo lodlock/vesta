@@ -1849,3 +1849,144 @@ can be followed up, not an ownership fix. #50 (the never-constructed
 `cancellation: "cancelled"` receipt field) is untouched: the executor's latch
 checks are the live rule, and the field is debt to delete or to stamp, which is
 a cleanup-receipt decision rather than an ownership one.
+
+## Fallback session stickiness — implemented, 2026-10-11
+
+What the turns AFTER a one-hop fallback do, and on whose decision.
+
+### What the behaviour was, and why it was not a policy
+
+A successful fallback leaves another model loaded and the user's selection
+untouched. Every turn after it ran on that fallback, correctly — and for a
+reason nothing in the app had decided. The whole of the mechanism was one
+condition in `chat-store.ensureModelLoaded`:
+
+```ts
+if (active && !isLoaded()) { ...load the selected model... }
+```
+
+`isLoaded()` asks whether ANYTHING is resident. So after a fallback the
+selection was never reconsidered again: not on the next turn, not in another
+conversation, not on the assist surface, not for the life of the process. The
+sentence describing it is "whatever happens to be loaded wins", which is a
+load-bearing policy expressed as the absence of one. Nothing could state it,
+refuse it or report it — and the one thing it implied that was genuinely wrong
+(`docs/BUGS.md` #60, a session descending a second profile lane on a later
+turn) could not be found by reading it.
+
+Everything below leaves the behaviour of the ordinary paths unchanged. What
+changed is that there is now a decision with a name.
+
+### The policy, in four rules
+
+1. **A successful fallback is sticky.** The loaded fallback session keeps
+   answering. The selected primary is not retried automatically — not on the
+   next turn, not after N turns, not on a timer, not on a conversation switch.
+2. **The scope is the SESSION, which makes it the process.** The claim is keyed
+   by the engine's session serial, so it ends when that session ends and no
+   sooner, and never survives a restart.
+3. **One hop per SESSION, not per turn.** A session a fallback opened may not
+   itself fall back. #60.
+4. **Recovery is user-driven and explicit.** `/fallback-retry-primary`.
+
+`lib/llm/fallback-stickiness.ts` is all four, pure: no engine, no registry, no
+store, no I/O. The claim (`lib/llm/fallback-session.ts`) is the record of what
+happened; this is what follows from it. A policy that could also write the
+record would be able to make its own premise true.
+
+### Why automatic retry of the primary was rejected
+
+The four options weighed were: stay (A), retry the primary every turn (B),
+retry after a cooldown or a condition (C), and ask the user at the end of a
+fallback (D). B and C lose on every axis this build can measure:
+
+- **the failure is a property of the device and the model, not of the turn.** A
+  bundle that will not load, a context that will not fit, a lane whose runtime
+  is absent — none becomes untrue because another message arrived. The expected
+  value of an automatic retry is another failure;
+- **it is not free.** A retry releases a working multi-gigabyte session and
+  builds another. A cold QAIRT prefill is measured on this device in tens of
+  seconds. Paying that per turn, to fail, is the worst available use of the
+  battery and the thermal budget;
+- **it re-asks.** `askBeforeFallback` defaults to on, so each failed automatic
+  retry raises the consent dialog again. A policy whose steady state is a modal
+  every turn is not a policy;
+- **nothing observes recovery.** There is no thermal reader, no memory-pressure
+  signal and no backend budget in this build — `deviceResourceCheck` returns
+  `unknown` and says so — so C has no condition to read. Elapsed time is not
+  evidence that anything changed.
+
+D was rejected for a narrower reason: the user has just answered one modal (the
+consent dialog) about this exact switch, and a second question immediately
+after it, about a turn that has not happened yet, is a worse way to ask than a
+command they can send when they actually want it. The ask-at-the-end variant
+also has nothing to offer the non-interactive surface, where consent is
+declined outright.
+
+So: A, with a one-gesture exit. The one case where the primary IS retried
+without being asked for is a restart, and that is not a policy — it is what
+having no session and no claim produces.
+
+### Why the scope is NOT the conversation
+
+Conversation-scoped stickiness is the intuitive answer and is not implementable
+as stated, for a physical reason rather than a limitation of this code: there is
+one native session. Honouring "conversation B uses the primary" means unloading
+the fallback and loading the primary on the switch into B, and the reverse on
+the switch back into A — a full teardown and a cold load each way, where the
+primary load is the one just observed to fail, and where `askBeforeFallback`
+then asks again. The likely end state of enforcing it is a dialog on every
+switch and the same fallback.
+
+The honest arrangement: **the session is sticky, the conversation is
+provenance.** `FallbackSessionClaim.originConversationId` records which
+conversation earned the switch and nothing compares it — it is deliberately not
+part of `fallbackSessionStillLive`. Each turn that runs on the session stamps
+its own `GenerationMetadata.fallbackSession`, in every conversation, which is
+the one property conversation scoping was wanted for and is a reporting
+property rather than a routing one. Audited as a leak and recorded as accepted
+in `docs/BUGS.md` → *Not a bug: a fallback session serves conversations it did
+not fall back for*.
+
+Assist and background extraction inherit the session for the same reason and
+with the same reporting. Neither can load a model: extraction calls `generate`
+and routes by what is resident, and the assist surface calls
+`chat-store.ensureModelLoaded`, which takes the same decision.
+
+### The claim, and what was added to it
+
+Three fields, each because the policy needs it and none for decoration:
+
+| Field | Why |
+|---|---|
+| `runId` | The link to `lastFallbackExecution()`. That is one mutable slot written by whichever run finished last on any surface, so a later refused run overwrites it while this claim still describes the session answering. Without the id the two cannot be told apart. |
+| `primaryModelId` | The routing comparison above. |
+| `originConversationId` | Provenance. Recorded, never compared. |
+
+The invalidation conditions are a single exported list
+(`STICKY_FALLBACK_INVALIDATORS`), and four of the five are one rule: an explicit
+activation, an explicit unload, any other load or reload, and a restart all
+change or remove the session serial, which is the whole of the staleness rule
+and cannot be forgotten because the comparison IS the read. The fifth is
+`/fallback-retry-primary` calling `clearFallbackSession` — not required for
+correctness, and called so that a retry whose load then fails ends in the same
+state as one that succeeds: the claim is gone because the user ended it, not
+because a serial stopped matching.
+
+### One hop per session (#60)
+
+`stickyFallbackRefusal(claim, session)` — pure, and re-checking the serial
+rather than trusting that the claim and the session were read at the same
+instant. Consulted through the `stickySession` port after the eligibility
+screen and BEFORE the cleanup:
+
+- **after eligibility**, so the record still says the failure WAS eligible and
+  a reader can see that only the session's spent hop stopped it;
+- **before cleanup**, because there is no point releasing a session for a
+  transition already refused — and leaving it loaded is what keeps the recovery
+  coherent. The claim stays live, so `/fallback-retry-primary` can still name
+  what it is replacing, and the next ordinary turn runs on the same session
+  rather than on a cold load of a primary nobody retried.
+
+Terminal as `reason: "exhausted"`, `stage: "no-target"`, with the originating
+run id in the detail. The primary failure is what the caller hears, unchanged.

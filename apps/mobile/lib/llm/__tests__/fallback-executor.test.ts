@@ -31,6 +31,7 @@ import {
   type FallbackExecutionRecord,
 } from "../fallback-attempt-log";
 import { describeTurnFailure, turnFailureFromExecution } from "../turn-failure";
+import type { FallbackSessionClaim } from "../fallback-session";
 import { cleanupReceipt, type BackendCleanupReceipt, type LoadedSessionIdentity } from "../cleanup-receipt";
 import { buildFallbackChoices, defaultFallbackProfile, type FallbackProfile } from "../../models/fallback-profile";
 import { installationIdentity } from "../../models/installation-identity";
@@ -149,6 +150,13 @@ interface HarnessOptions {
   cancelled?: (checkpoint: number) => boolean;
   /** Whether the turn that asked still owns the engine. Defaults to yes. */
   ownerStillLive?: () => boolean;
+  /**
+   * A sticky-fallback claim on the session this run would fall back FROM.
+   *
+   * Defaults to none, which is the ordinary case: the loaded session came from
+   * the activation path and has a hop to spend.
+   */
+  stickySession?: () => FallbackSessionClaim | null;
   thinkingMode?: () => Promise<boolean | undefined>;
   load?: () => Promise<void>;
   onToken?: ((t: string) => void) | undefined;
@@ -226,6 +234,7 @@ function harness(options: HarnessOptions = {}): Harness {
       calls.thinkingMode++;
       return options.thinkingMode ? options.thinkingMode() : undefined;
     },
+    stickySession: () => (options.stickySession ? options.stickySession() : null),
     cancelled: () => (options.cancelled ? options.cancelled(++checkpoint) : false),
     ownerStillLive: () => (options.ownerStillLive ? options.ownerStillLive() : true),
     owner: { surface: "chat", turnId: "chat-turn-test", conversationId: "c1" },
@@ -462,6 +471,100 @@ it("blocks a fallback when the teardown itself throws", async () => {
     "the runtime produced no tokens",
   );
   expect(h.records[0].terminal?.detail).toMatch(/binder died/);
+});
+
+// ── One hop per SESSION ──────────────────────────────────────────────────
+
+// The executor's bound is per RUN, and a run reads the LOADED session as its
+// primary — so on the turn after a successful fallback the primary IS the
+// fallback. Descending one lane again on each of two turns walks the session
+// two lanes down with every run honestly reporting one hop, which is the
+// multi-hop chain this project has deliberately not built.
+it("refuses a second hop from a session a fallback itself opened", async () => {
+  const live = primarySession(plannerInput());
+  const h = harness({
+    session: live,
+    stickySession: () => ({
+      sessionSerial: live.serial,
+      openedAt: 1_700_000_000_000,
+      runId: "fb-earlier",
+      primaryModelId: "qairt-row",
+      primaryModelName: "QAIRT 4B",
+      primaryLane: "qairt",
+      failureClass: "generation-failed-before-output",
+      reason: "no tokens were produced",
+      fallbackModelId: live.modelId,
+      fallbackModelName: "GenieX GGUF 4B",
+      fallbackBackend: live.backend,
+      fallbackComputeUnit: "hybrid",
+      originConversationId: "conv-a",
+    }),
+  });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow(
+    "the runtime produced no tokens",
+  );
+  expect(h.records[0].stage).toBe("no-target");
+  expect(h.records[0].terminal).toMatchObject({ reason: "exhausted" });
+  expect(h.records[0].terminal?.detail).toMatch(/one hop per session/i);
+  // The provenance a reader needs to find the run that made it sticky.
+  expect(h.records[0].terminal?.detail).toMatch(/fb-earlier/);
+  expect(h.calls.load).toEqual([]);
+  // Refused BEFORE the teardown, deliberately: there is no point releasing a
+  // session for a transition that is already refused, and leaving it loaded is
+  // what keeps the claim live for `/fallback-retry-primary` to name.
+  expect(h.calls.cleanup).toBe(0);
+  expect(h.calls.consent).toBe(0);
+});
+
+it("still refuses after the eligibility screen, so the record says it was eligible", async () => {
+  const live = primarySession(plannerInput());
+  const h = harness({
+    session: live,
+    stickySession: () => ({
+      sessionSerial: live.serial,
+      openedAt: 1,
+      runId: "fb-earlier",
+      primaryModelId: "qairt-row",
+      primaryModelName: "QAIRT 4B",
+      primaryLane: "qairt",
+      failureClass: "generation-failed-before-output",
+      reason: "none",
+      fallbackModelId: live.modelId,
+      fallbackModelName: null,
+      fallbackBackend: live.backend,
+      fallbackComputeUnit: "hybrid",
+      originConversationId: null,
+    }),
+  });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+  expect(h.records[0].primary?.eligibility?.allowed).toBe(true);
+});
+
+// A claim about an older session must not refuse a hop the loaded one is
+// entitled to: the two reads reach the rule separately.
+it("permits a hop when the claim describes another session", async () => {
+  const live = primarySession(plannerInput());
+  const h = harness({
+    session: live,
+    stickySession: () => ({
+      sessionSerial: live.serial + 100,
+      openedAt: 1,
+      runId: "fb-older",
+      primaryModelId: "qairt-row",
+      primaryModelName: "QAIRT 4B",
+      primaryLane: "qairt",
+      failureClass: "generation-failed-before-output",
+      reason: "none",
+      fallbackModelId: null,
+      fallbackModelName: null,
+      fallbackBackend: "llama_cpp",
+      fallbackComputeUnit: "cpu",
+      originConversationId: null,
+    }),
+  });
+  const outcome = await runGenerationWithFallback(h.request, h.ports);
+  expect(outcome.fallback).toBeTruthy();
+  expect(h.records[0].stage).toBe("fallback-succeeded");
 });
 
 // ── Cancellation ─────────────────────────────────────────────────────────

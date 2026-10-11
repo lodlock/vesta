@@ -33,6 +33,8 @@ const session = (over: Partial<LoadedSessionIdentity> = {}): LoadedSessionIdenti
 const fallbackClaim = (over: Partial<FallbackSessionClaim> = {}): FallbackSessionClaim => ({
   sessionSerial: 4,
   openedAt: 1_700_000_000_000,
+  runId: "fb-test-run",
+  primaryModelId: "qairt-row",
   primaryModelName: "QAIRT qwen3_4b_instruct_2507",
   primaryLane: "qairt",
   failureClass: "generation-failed-before-output",
@@ -41,6 +43,7 @@ const fallbackClaim = (over: Partial<FallbackSessionClaim> = {}): FallbackSessio
   fallbackModelName: "HiFi GGUF (GenieX)",
   fallbackBackend: "geniex_llama_cpp",
   fallbackComputeUnit: "hybrid",
+  originConversationId: "conv-1",
   ...over,
 });
 

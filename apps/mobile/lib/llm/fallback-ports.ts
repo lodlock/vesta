@@ -20,6 +20,9 @@
  *                         two checks `runActivation` makes before a load
  *   thinking preference   `turnThinkingMode()`, which reads the LOADED row
  *   cancellation          `llm-engine.stopRequestedBy(owner)`
+ *   sticky session        `fallback-session.currentFallbackSession()` — the
+ *                         claim on what is loaded, which is what makes "one
+ *                         hop per session" enforceable
  *   the load              `llm-engine.loadModel()` with `backendModel`, plus
  *                         the pinned `computeUnit` for the GenieX lane
  */
@@ -41,7 +44,10 @@ import {
   type FallbackGenerationResult,
 } from "./fallback-executor";
 import { applyFailureInjection } from "./fallback-failure-injection";
-import { markFallbackSession } from "./fallback-session";
+import {
+  currentFallbackSession,
+  markFallbackSession,
+} from "./fallback-session";
 import {
   claimIsLive,
   transitionEngineOwner,
@@ -291,6 +297,12 @@ export function deviceFallbackPorts(
       // fallback attempt starts cold and says so in its own run record.
     },
     thinkingMode: turnThinkingMode,
+    // The claim on whatever is loaded right now, which — read at the one
+    // moment the executor asks, before any teardown — is the session the
+    // primary attempt just failed on. `currentFallbackSession` compares the
+    // engine's live serial itself, so a claim from an older session is already
+    // gone by the time this returns.
+    stickySession: currentFallbackSession,
     // Only a Stop aimed at THIS turn. See FallbackSurface.owner.
     cancelled: () => stopRequestedBy(surface.owner),
     ownerStillLive: () => claimIsLive(surface.owner),
@@ -339,6 +351,11 @@ export async function generateWithFallback(
       markFallbackSession({
         sessionSerial: live.serial,
         openedAt: Date.now(),
+        // Process-local provenance the persisted summary deliberately omits.
+        // Both are present whenever `fallback` is — the result type binds them
+        // together — so there is nothing to default here.
+        runId: outcome.stickiness.runId,
+        primaryModelId: outcome.stickiness.primaryModelId,
         primaryModelName: outcome.fallback.primaryModelName,
         primaryLane: outcome.fallback.primaryLane,
         failureClass: outcome.fallback.failureClass,
@@ -350,6 +367,10 @@ export async function generateWithFallback(
         fallbackModelName: outcome.result.run?.modelName || null,
         fallbackBackend: live.backend,
         fallbackComputeUnit: live.computeUnit,
+        // Where it came from. Recorded, never compared — see the field's own
+        // doc comment and `lib/llm/fallback-stickiness.ts` → why the scope is
+        // not the conversation.
+        originConversationId: request.conversationId,
       });
     }
   }

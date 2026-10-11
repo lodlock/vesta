@@ -8,6 +8,7 @@
 
 import {
   activeFallbackSession,
+  clearFallbackSession,
   fallbackSessionStillLive,
   markFallbackSession,
   __resetFallbackSessionForTests,
@@ -17,6 +18,8 @@ import {
 const claim = (over: Partial<FallbackSessionClaim> = {}): FallbackSessionClaim => ({
   sessionSerial: 7,
   openedAt: 1_700_000_000_000,
+  runId: "fb-test-run",
+  primaryModelId: "qairt-row",
   primaryModelName: "Qwen3 4B Instruct 2507 (QAIRT)",
   primaryLane: "qairt",
   failureClass: "generation-failed-before-output",
@@ -25,6 +28,7 @@ const claim = (over: Partial<FallbackSessionClaim> = {}): FallbackSessionClaim =
   fallbackModelName: "Qwen3 4B Instruct 2507 (GenieX GGUF)",
   fallbackBackend: "geniex_llama_cpp",
   fallbackComputeUnit: "hybrid",
+  originConversationId: "conv-1",
   ...over,
 });
 
@@ -86,5 +90,36 @@ describe("the slot", () => {
     expect(activeFallbackSession(7)).toBeNull();
     markFallbackSession(claim({ sessionSerial: 9, primaryModelName: "second" }));
     expect(activeFallbackSession(9)?.primaryModelName).toBe("second");
+  });
+});
+
+describe("the provenance the stickiness policy reads", () => {
+  it("carries the run, the primary's row and the originating conversation", () => {
+    markFallbackSession(
+      claim({ runId: "fb-xyz", primaryModelId: "qairt-row", originConversationId: "conv-a" }),
+    );
+    expect(activeFallbackSession(7)).toMatchObject({
+      runId: "fb-xyz",
+      primaryModelId: "qairt-row",
+      originConversationId: "conv-a",
+    });
+  });
+
+  // The whole of the staleness rule is the serial. The conversation is
+  // provenance: there is ONE native session, so scoping reuse of it by
+  // conversation would unload and reload multi-gigabyte weights on every
+  // switch — and reload, each time, a primary just observed to fail.
+  it("is not scoped by the conversation it came from", () => {
+    markFallbackSession(claim({ originConversationId: "conv-a" }));
+    expect(fallbackSessionStillLive(activeFallbackSession(7), 7)).toBe(true);
+    // Nothing anywhere compares a conversation against this claim; the only
+    // thing that can end it is the serial.
+    expect(activeFallbackSession(7)?.originConversationId).toBe("conv-a");
+  });
+
+  it("is dropped outright by clearFallbackSession, for the retry command", () => {
+    markFallbackSession(claim());
+    clearFallbackSession();
+    expect(activeFallbackSession(7)).toBeNull();
   });
 });

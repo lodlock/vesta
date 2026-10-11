@@ -1574,6 +1574,71 @@ because a session appeared during the wait) and by
 `lib/diagnostics/__tests__/engine-ownership.test.ts`, which pins the three
 answers the screen gives for a parked confirmation.
 
+## Fallback session stickiness — 2026-10-11
+
+Found while reconstructing what the turns AFTER a fallback actually do. The
+stickiness itself was never designed — it was the consequence of one condition
+(`chat-store.ensureModelLoaded`'s `active && !isLoaded()`) — and #60 is what
+that absence of a policy allowed.
+
+### 60. A sticky fallback session could descend a second profile lane on a later turn
+**Status:** **Fixed (2026-10-11)** — JS only; device re-test outstanding
+
+The one-hop bound is structural in `fallback-executor.ts`: a straight line,
+primary then at most one fallback, asserted against `FALLBACK_ATTEMPT_LIMIT`.
+It is a bound per RUN, and a run reads its "primary" from the LOADED session
+(`primaryExecutionTarget`) — correctly, because a fallback decided from the
+registry's selected row would be a decision about a model that did not fail.
+
+But after a successful fallback the loaded session IS the fallback, and nothing
+said so. So on the next turn the executor treated the fallback as the primary,
+`oneHopFallbackTarget` looked for the first profile lane BELOW it, and a failure
+there descended again: `qairt → htp` on one turn, `htp → gpu` on the next, with
+each run honestly recording one hop and a `FallbackExecutionRecord` that named
+`htp` as the model the turn had asked for. Two lanes walked, nothing anywhere
+saying two had been walked — which is the multi-hop chain this project has
+deliberately not built, reached by a different route.
+
+With `askBeforeFallback` on (the default) each step still raises its own
+confirmation, so the descent is visible; with it off it is silent. Either way
+the provenance is wrong: the turn's metadata names a primary that was itself a
+fallback, and the only record of the first switch is a `fallbackSession` claim
+the reader has to join by hand.
+
+**Fix.** `stickyFallbackRefusal` (`lib/llm/fallback-stickiness.ts`) — a pure
+predicate over the claim and the session about to be fallen back from — and a
+`stickySession` port the executor consults after the eligibility screen and
+BEFORE the cleanup. A session a fallback opened gets no fallback of its own:
+the failure is terminal with `reason: "exhausted"`, `stage: "no-target"`, and a
+detail naming the run that made the session sticky. Refused before the teardown
+deliberately, so the session stays loaded and the claim stays live for
+`/fallback-retry-primary` to name.
+
+Asserted by `lib/llm/__tests__/fallback-stickiness.test.ts` (the rule) and the
+three one-hop-per-session cases in `lib/llm/__tests__/fallback-executor.test.ts`
+(refused, refused after being found eligible, and permitted when the claim
+describes another session). Verified to fail with the refusal removed.
+
+### Not a bug: a fallback session serves conversations it did not fall back for
+**Status:** **Evaluated and accepted (2026-10-11)** — stated, not changed
+
+Conversation A falls back; conversation B then runs on the fallback too, and so
+does the spoken assist surface and background extraction. That reads like a
+leak and was audited as one. It is not fixable as stated, for a physical
+reason: **there is one native session.** Scoping reuse by conversation means
+unloading the fallback and cold-loading the primary on the switch into B, the
+reverse on the switch back, a cold prefill measured in tens of seconds each
+way, and a primary load that has just been observed to fail — so the likely
+end state of honouring it is a confirmation dialog on every switch and the same
+fallback again.
+
+What was wrong was that the inheritance was silent and unnamed. It now has a
+scope (the session serial), a basis (`sticky-fallback`), a recorded origin
+conversation that nothing compares, a Diagnostics section, and a per-turn
+`GenerationMetadata.fallbackSession` on every turn in every conversation that
+runs on it. See `docs/model-execution-planner.md` → *Fallback session
+stickiness*.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat
