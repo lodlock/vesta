@@ -92,18 +92,18 @@ describe("nothing that builds a prompt knows about the trace", () => {
 
 describe("the prompt does not contain the trace, even when the trace is full", () => {
   it("keeps raw pass text out of the stable prefix and the message annotation", () => {
-    beginTurn({
+    beginTurn({ surface: "chat",
       conversationId: "c1",
       userMessageId: "m1",
       userText: "This is a follow-up message",
     });
-    noteTurnPass({
+    noteTurnPass("chat", {
       kind: "primary",
       // The exact shape the device produced: the extraction prompt's output.
       raw: '[{"turn": 2, "category": "routine", "content": "Fallback failure injection is now disarmed."}]',
     });
-    noteTurnParse(null);
-    finishTurn({ kind: "text", content: "an answer" });
+    noteTurnParse("chat", null);
+    finishTurn("chat", { kind: "text", content: "an answer" });
 
     const trace = turnTraces()[0];
     const prefix = buildStablePrefix("en");

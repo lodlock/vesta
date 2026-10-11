@@ -28,11 +28,12 @@
 import {
   FINGERPRINT_NO_OUTPUT,
   FINGERPRINT_UNAVAILABLE,
-  openTurnId,
+  openTurnIds,
   turnTraces,
   type TurnPassTrace,
   type TurnTrace,
 } from "../orchestrator/turn-trace";
+import type { EngineSurface } from "../llm/engine-owner";
 
 /**
  * What is established about the LOADED model's reasoning channel.
@@ -67,8 +68,8 @@ export interface TurnTraceThinking {
 /** Everything this section reads, so a test can supply it. */
 export interface TurnTraceSnapshot {
   turns: TurnTrace[];
-  /** A turn still in flight when the report was taken, if any. */
-  openTurnId: string | null;
+  /** The turns still in flight when the report was taken, by surface. */
+  openTurns: { surface: EngineSurface; turnId: string }[];
   /** The loaded model's reasoning status, when a model is loaded. */
   thinking?: TurnTraceThinking | null;
 }
@@ -76,7 +77,7 @@ export interface TurnTraceSnapshot {
 export function gatherTurnTraceReport(thinking?: TurnTraceThinking | null): TurnTraceSnapshot {
   return {
     turns: turnTraces(),
-    openTurnId: openTurnId(),
+    openTurns: openTurnIds(),
     ...(thinking === undefined ? {} : { thinking }),
   };
 }
@@ -261,7 +262,7 @@ function passLines(pass: TurnPassTrace, index: number): string[] {
 function turnBlock(turn: TurnTrace, repeats: string[]): string[] {
   return [
     `${turn.turnId}${repeats.includes(turn.turnId) ? "  ← RE-GENERATED AN EARLIER TURN'S OUTPUT" : ""}`,
-    `  Conversation: ${turn.conversationId ?? "none"} · user message: ${turn.userMessageId ?? "none"}`,
+    `  Surface: ${turn.surface} · conversation: ${turn.conversationId ?? "none"} · user message: ${turn.userMessageId ?? "none"}`,
     `  Started: ${new Date(turn.startedAt).toISOString()}`,
     `  Finished: ${turn.finishedAt === null ? "not recorded (still open, or the turn threw)" : new Date(turn.finishedAt).toISOString()}`,
     `  User said: ${JSON.stringify(turn.userTextPreview)}`,
@@ -315,7 +316,7 @@ function thinkingLines(thinking: TurnTraceThinking | null | undefined): string[]
 
 /** The section body. */
 export function turnTraceReportBlock(snapshot: TurnTraceSnapshot): string {
-  const { turns, openTurnId } = snapshot;
+  const { turns, openTurns } = snapshot;
   const repeats = repeatedRawTurns(turns);
   const header: string[] = [
     "RECENT TURNS: RAW → PARSED → RENDERED",
@@ -323,7 +324,13 @@ export function turnTraceReportBlock(snapshot: TurnTraceSnapshot): string {
     "and is never persisted. It never reaches the model.",
     "Every record carries the turn that produced it, so an answer that was not",
     "generated on its own turn is visible as such.",
-    ...(openTurnId ? [`A turn is in flight as this was read: ${openTurnId}.`] : []),
+    ...(openTurns.length > 0
+      ? [
+          "In flight as this was read: " +
+            openTurns.map((t) => `${t.surface} ${t.turnId}`).join(", ") +
+            ".",
+        ]
+      : []),
     "Reasoning TEXT is never recorded here — only whether there was a block,",
     "how long it was, and which marker delimited it.",
     ...thinkingLines(snapshot.thinking),

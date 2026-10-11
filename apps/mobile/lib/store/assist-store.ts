@@ -253,7 +253,12 @@ export const useAssistStore = create<AssistState>((set, get) => {
   // cancelled is the behaviour this removes.
   const abandonGeneration = () => {
     if (get().phase !== "thinking") return;
-    stopGeneration().catch(() => {});
+    // Only an assist generation. The previous process-global call cancelled
+    // whatever the engine was running — which, with thread chat generating in
+    // another surface, was the chat answer the user was watching stream
+    // (`docs/BUGS.md` #43). A Back pressed while the engine belongs to chat
+    // now stops nothing, which is correct: this turn has nothing running.
+    stopGeneration({ surface: "assist" }).catch(() => {});
   };
 
   // Fallback for a finish that never lands (no foreground Activity to close).
@@ -833,7 +838,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       // for the seconds it took the abandoned generation to finish. Signals
       // the native decode loop; never awaited, because waiting for the thing
       // being cancelled is the bug.
-      if (wasGenerating) stopGeneration().catch(() => {});
+      if (wasGenerating) stopGeneration({ surface: "assist" }).catch(() => {});
     },
 
     endIfSettled: () => {

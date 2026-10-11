@@ -482,8 +482,53 @@ Deterministic layers distinguish an **answer** from a **question** (`Determinist
 a clarification keeps the surface open and is resumed; a finished answer must not be carried
 into the next turn. Conflating these has caused real bugs twice — do not collapse the type.
 Note the current limit: that resume state exists on the assist surface, **not** in ordinary
-thread chat, where a deterministic clarification's follow-up is treated as a fresh turn
-(`docs/BUGS.md`).
+thread chat, where a deterministic clarification's follow-up is treated as a fresh turn (`docs/BUGS.md`).
+
+**One engine, four surfaces, and ONE claim that says whose turn it is.**
+`lib/llm/engine-owner.ts` answers "which logical turn owns the engine, and may
+this caller continue, cancel, reset or replace it" — a question five different
+pieces of state used to answer separately (`chat-store.isGenerating`,
+`assist-store.phase`, `memory-manager.extractionRunning`,
+`model-store.inFlightActivation`, and a process-global stop flag), which is what
+`docs/BUGS.md` #42, #43, #48, #49, #58 and #59 were. It is a pure leaf and it is
+**not a second lock**: `llm-engine.withLock` still serializes the native calls.
+The lock asks whether two NATIVE CALLS may overlap and QUEUES; the claim asks
+whose TURN this is and REFUSES, naming the holder — which is the right answer
+for a second surface, because running the user's assist question after the
+chat's thirty seconds finish is not what they asked for.
+The surfaces are `chat` (has a conversation id), `assist` (has none by design,
+and **two assist turns are two owners** — ids come from a monotonic counter and
+are prefixed with their surface, so identity never rests on a conversation id
+neither of them has), `background` (memory extraction, which must never be
+mistaken for assist merely because neither is chat) and `system` (load, unload,
+reset, benchmark: not a turn).
+`processMessage` acquires at the first thing that NEEDS the engine — not at the
+top, so a spoken "set a 30 second timer" answered by the deterministic parser is
+never refused because a chat answer is streaming — and releases in a `finally`,
+once, on every terminal path.
+**One pre-emption and only one:** a chat or assist turn takes the engine from a
+background extraction, because that was already the policy (ORCH-1) and the
+extraction's queue is durable. Background never takes it from a turn, and no two
+foreground surfaces ever pre-empt each other. A pre-empted claim is REVOKED, so
+its own release is a no-op rather than handing the engine away from the turn that
+took it. `drainPendingExtractions` refuses rather than queueing, and a refused
+drain clears no rows and counts no attempt.
+**Cancellation is per logical turn, never process-global.**
+`stopGeneration(authority)` signals nothing unless the authority matches the live
+owner, and the engine's stop flag is stamped with the turn it was aimed at, so a
+fallback run latches on `stopRequestedBy(owner)` rather than on
+`userStopRequested()`. A holder passes `{ claim }`; a Stop BUTTON is a gesture
+with no claim and passes `{ surface, conversationId }`. A chat Stop still reaches
+a turn whose conversation the user has left — the turn is theirs — but never
+another SURFACE's work. An unmatched Stop is ignored, which means an UNOWNED
+generation cannot be cancelled this way: the only one is the developer prefill
+benchmark, which offers no Stop.
+The turn trace keeps one open turn PER SURFACE and every `noteTurn*` says which,
+because an assist turn may legitimately exist while a chat turn generates;
+Diagnostics reads all of it through `lib/diagnostics/engine-ownership.ts`, which
+asks "which Stop would reach this owner" through the cancellation rule's own
+predicate rather than a second copy of it. See
+`docs/model-execution-planner.md` → *Global turn / engine ownership*.
 
 ## Request pipeline (PLANNED — not implemented)
 

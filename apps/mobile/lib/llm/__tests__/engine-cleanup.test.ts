@@ -62,7 +62,16 @@ jest.mock("../../native/system-actions", () => ({
 import {
   loadModel, unloadModel, isLoaded, loadedSession, lastCleanupReceipts, loadedBackendId,
   resetConversationSession,
+  stopGeneration,
+  stopRequestedBy,
+  userStopRequested,
+  generate,
 } from "../llm-engine";
+import {
+  acquireEngine,
+  releaseEngine,
+  __resetEngineOwnerForTests,
+} from "../engine-owner";
 import { backendModelRef, setDeviceSoc } from "../backends/registry";
 import { releasedTeardown, failedTeardown } from "./teardown-fixtures";
 import { cleanupAuthorization } from "../cleanup-receipt";
@@ -304,5 +313,87 @@ describe("resetConversationSession says what it actually did", () => {
       conversationId: undefined,
       dirty: false,
     });
+  });
+});
+
+describe("a Stop reaches only the surface that asked for it", () => {
+  // docs/BUGS.md #43. `stopGeneration()` took no argument and set a
+  // process-global flag, so three callers that each meant "stop my own work"
+  // all meant "stop whatever is running".
+  beforeEach(async () => {
+    __resetEngineOwnerForTests();
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    // The stop request is cleared at the top of every generation and nowhere
+    // else — that is the documented behaviour, not an accident — so a
+    // generation is how these cases start from a clear flag. A test-only
+    // reset helper would be a second clearing path nothing ships.
+    await generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
+    (mockLlamaContext.stopCompletion as jest.Mock).mockClear();
+  });
+
+  it("signals the native layer for the surface that owns the engine", async () => {
+    const chat = acquireEngine({ surface: "chat", conversationId: "c1" });
+    if (!chat.acquired) throw new Error("unreachable");
+
+    await stopGeneration({ surface: "chat", conversationId: "c1" });
+    expect(mockLlamaContext.stopCompletion).toHaveBeenCalled();
+    expect(stopRequestedBy(chat.claim)).toBe(true);
+  });
+
+  it("does NOT signal it for another surface's work", async () => {
+    const chat = acquireEngine({ surface: "chat", conversationId: "c1" });
+    if (!chat.acquired) throw new Error("unreachable");
+
+    // The assist overlay's Back button, with a chat answer streaming.
+    await stopGeneration({ surface: "assist" });
+    expect(mockLlamaContext.stopCompletion).not.toHaveBeenCalled();
+    expect(stopRequestedBy(chat.claim)).toBe(false);
+    expect(userStopRequested()).toBe(false);
+  });
+
+  it("does not let a background timeout cancel the foreground turn it waited on", async () => {
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    const background = acquireEngine({ surface: "background" });
+    if (!background.acquired) throw new Error("unreachable");
+    // The user sends a message, which pre-empts the drain.
+    const chat = acquireEngine({ surface: "chat", conversationId: "c1" });
+    if (!chat.acquired) throw new Error("unreachable");
+
+    // The extraction's 30 s timer fires, aimed at its own claim.
+    await stopGeneration({ claim: background.claim });
+    expect(mockLlamaContext.stopCompletion).not.toHaveBeenCalled();
+    expect(stopRequestedBy(chat.claim)).toBe(false);
+  });
+
+  it("ignores a Stop that arrives after the turn released the engine", async () => {
+    const chat = acquireEngine({ surface: "chat", conversationId: "c1" });
+    if (!chat.acquired) throw new Error("unreachable");
+    releaseEngine(chat.claim);
+
+    await stopGeneration({ surface: "chat", conversationId: "c1" });
+    // Nothing owns the engine, so there is nothing a Stop could have meant and
+    // the flag is not left set for the NEXT turn to read as its own.
+    expect(userStopRequested()).toBe(false);
+    expect(mockLlamaContext.stopCompletion).not.toHaveBeenCalled();
+  });
+
+  it("ignores a Stop when no turn owns the engine at all", async () => {
+    // Which means an UNOWNED generation cannot be stopped this way. The only
+    // one left is the developer prefill benchmark, which offers no Stop — so
+    // there is no caller to strand, and the alternative (setting a flag with
+    // no turn attached) is read by the NEXT generation as its own cancellation.
+    await stopGeneration({ surface: "system" });
+    expect(mockLlamaContext.stopCompletion).not.toHaveBeenCalled();
+    expect(userStopRequested()).toBe(false);
+  });
+
+  it("clears the request at the top of the next generation", async () => {
+    const chat = acquireEngine({ surface: "chat", conversationId: "c1" });
+    if (!chat.acquired) throw new Error("unreachable");
+    await stopGeneration({ claim: chat.claim });
+    expect(userStopRequested()).toBe(true);
+    await generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
+    expect(userStopRequested()).toBe(false);
+    expect(stopRequestedBy(chat.claim)).toBe(false);
   });
 });

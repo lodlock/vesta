@@ -9,6 +9,11 @@ import {
   resetConversationSession,
   stopGeneration,
 } from "../llm/llm-engine";
+import {
+  acquireEngine,
+  releaseEngine,
+  type EngineClaim,
+} from "../llm/engine-owner";
 import type { CompletionMessage } from "../llm/llm-engine";
 import {
   saveMemory,
@@ -88,6 +93,18 @@ let extractionRunning = false;
 // extraction's token callback checks this and stops the native completion so
 // the engine lock is released promptly instead of blocking the user's message.
 let extractionAbort = false;
+/**
+ * This pass's engine claim, while one is running.
+ *
+ * Held here rather than passed around because `cancelExtraction` and the
+ * timeout both have to be able to stop THIS pass and nothing else. Both used
+ * to call the process-global `stopGeneration()`, which cancelled whatever the
+ * engine was running: a drain queued behind a foreground turn (the
+ * conversation-switch path starts one without waiting) reached its 30 s
+ * timeout while the user's own answer was still decoding, and cancelled that
+ * instead. See `lib/llm/engine-owner.ts`.
+ */
+let extractionOwner: EngineClaim | null = null;
 const EXTRACTION_TIMEOUT_MS = 30_000;
 const EXTRACTION_MAX_TOKENS = 256;
 const CONTEXT_SAFETY_MARGIN = 128;
@@ -95,11 +112,16 @@ const CONTEXT_SAFETY_MARGIN = 128;
 /**
  * Cancel an in-flight extraction so the user's next message isn't queued
  * behind a background LLM pass. Safe to call when nothing is running.
+ *
+ * Aimed at the extraction's OWN claim, so a drain that has already been
+ * pre-empted — its claim revoked by the foreground turn that is now
+ * generating — cancels nothing rather than cancelling the turn that replaced
+ * it.
  */
 export function cancelExtraction(): void {
   if (!extractionRunning) return;
   extractionAbort = true;
-  stopGeneration().catch(() => {});
+  if (extractionOwner) stopGeneration({ claim: extractionOwner }).catch(() => {});
 }
 
 /**
@@ -241,14 +263,31 @@ export async function drainPendingExtractions(): Promise<number> {
   );
   if (pending.length === 0) return 0;
 
+  // Background work has an owner of its own, and REFUSES rather than queueing.
+  //
+  // `conversationId: null` was all this pass ever declared about itself, which
+  // said what it did not own and nothing about what it was. The assist surface
+  // declares the same thing, so "neither of these is chat" was the only fact a
+  // reader — or a cancel request — could establish about either.
+  //
+  // Refusing is right because the queue is durable: the rows stay, and the
+  // next boundary (a conversation switch, an unload, the next launch) runs
+  // them. Waiting would be worse than useless — the pass is only safe in a
+  // session that is about to be discarded, and by the time a foreground turn
+  // had finished, that is exactly what the session would no longer be.
+  const acquisition = acquireEngine({ surface: "background" });
+  if (!acquisition.acquired) return 0;
+  const owner = acquisition.claim;
+
   extractionRunning = true;
   extractionAbort = false;
+  extractionOwner = owner;
   let generationDone = false;
   const timeoutId = setTimeout(() => {
     if (generationDone) return;
     console.warn("[MemoryManager] Extraction timed out, stopping generation");
     extractionAbort = true;
-    stopGeneration().catch(() => {});
+    stopGeneration({ claim: owner }).catch(() => {});
   }, EXTRACTION_TIMEOUT_MS);
 
   const ids = pending.map((p) => p.id);
@@ -271,7 +310,7 @@ export async function drainPendingExtractions(): Promise<number> {
         enableThinking: false,
       },
       () => {
-        if (extractionAbort) stopGeneration().catch(() => {});
+        if (extractionAbort) stopGeneration({ claim: owner }).catch(() => {});
       },
     );
     generationDone = true;
@@ -322,6 +361,10 @@ export async function drainPendingExtractions(): Promise<number> {
     clearTimeout(timeoutId);
     extractionRunning = false;
     extractionAbort = false;
+    extractionOwner = null;
+    // A no-op when this pass was pre-empted: the claim is no longer live, so
+    // the foreground turn that took the engine keeps it.
+    releaseEngine(owner);
   }
 }
 

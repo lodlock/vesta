@@ -41,6 +41,7 @@
  */
 
 import { sha256Utf8 } from "../crypto/sha256";
+import type { EngineSurface } from "../llm/engine-owner";
 
 /** Turns kept. Enough to see a repeat establish itself, small enough to read. */
 export const TURN_TRACE_CAPACITY = 8;
@@ -197,6 +198,15 @@ export interface TurnPassTrace {
 export interface TurnTrace {
   /** Unique to this turn in this process. The identity every record carries. */
   turnId: string;
+  /**
+   * Which surface ran this turn.
+   *
+   * Recorded because "neither of them is chat" was the only thing a reader
+   * could tell about an assist turn and a background pass, and because a trace
+   * whose passes came from two surfaces is unreadable rather than merely
+   * incomplete — see `docs/BUGS.md` #43 and `lib/llm/engine-owner.ts`.
+   */
+  surface: EngineSurface;
   conversationId: string | null;
   /** The user message this turn answers, when the caller knows its id. */
   userMessageId: string | null;
@@ -283,28 +293,45 @@ function fingerprint(text: string): string {
 }
 
 const traces: TurnTrace[] = [];
-let openTurn: TurnTrace | null = null;
+/**
+ * The turn open on each surface, at most one apiece.
+ *
+ * One slot for the whole process is what made `docs/BUGS.md` #43 a trace
+ * corruption and not merely an interleaving: `beginTurn` CLOSED whatever was
+ * open, so an assist invocation closed the chat turn's trace and the chat's
+ * later passes — a read-tool follow-up, a malformed-JSON retry — were recorded
+ * against the assist turn. The engine claim now stops the two surfaces
+ * GENERATING at once, but it deliberately does not stop an assist turn
+ * existing while a chat turn generates: a spoken "set a 30 second timer" is
+ * answered by the deterministic parser, needs no engine, and must not be
+ * refused. So a surface is the key, and the surfaces cannot overwrite each
+ * other's record whether or not they ever touch the model.
+ */
+const openTurns = new Map<EngineSurface, TurnTrace>();
 let counter = 0;
 
 /**
- * Open a turn. Returns its id.
+ * Open a turn on one surface. Returns its id.
  *
- * An already-open turn is CLOSED first rather than nested: a turn that never
- * reached {@link finishTurn} failed or was cancelled, and leaving it open would
- * attribute the next turn's passes to it — exactly the confusion this module
- * exists to remove.
+ * An already-open turn ON THAT SURFACE is CLOSED first rather than nested: a
+ * turn that never reached {@link finishTurn} failed or was cancelled, and
+ * leaving it open would attribute the next turn's passes to it — exactly the
+ * confusion this module exists to remove. Another surface's open turn is left
+ * alone, which is the half that was missing.
  */
 export function beginTurn(entry: {
+  surface: EngineSurface;
   conversationId: string | null;
   userMessageId: string | null;
   userText: string;
   now?: number;
 }): string {
-  if (openTurn) finishTurn(null);
+  if (openTurns.has(entry.surface)) finishTurn(entry.surface, null);
   counter += 1;
   const startedAt = entry.now ?? Date.now();
-  openTurn = {
-    turnId: `turn-${counter}-${startedAt.toString(36)}`,
+  const turn: TurnTrace = {
+    turnId: `${entry.surface}-turn-${counter}-${startedAt.toString(36)}`,
+    surface: entry.surface,
     conversationId: entry.conversationId,
     userMessageId: entry.userMessageId,
     userTextPreview: truncate(entry.userText),
@@ -313,11 +340,11 @@ export function beginTurn(entry: {
     passes: [],
     rendered: null,
   };
-  traces.push(openTurn);
+  openTurns.set(entry.surface, turn);
+  traces.push(turn);
   while (traces.length > TURN_TRACE_CAPACITY) traces.shift();
-  return openTurn.turnId;
+  return turn.turnId;
 }
-
 /**
  * Record one generation's raw output against the open turn.
  *
@@ -325,17 +352,21 @@ export function beginTurn(entry: {
  * precisely the unattributable record this module replaces. Instrumentation
  * must never be able to fail a turn, so nothing here throws.
  */
-export function noteTurnPass(pass: {
-  kind: TurnPassKind;
-  raw: string;
-  /** Present when the attempt failed instead of answering. `raw` is then "". */
-  failure?: { class: string; reason: string };
-  sessionScope?: TurnPassSessionScope;
-  channels?: TurnPassChannels;
-  promptTokens?: number;
-  generatedTokens?: number;
-  now?: number;
-}): void {
+export function noteTurnPass(
+  surface: EngineSurface,
+  pass: {
+    kind: TurnPassKind;
+    raw: string;
+    /** Present when the attempt failed instead of answering. `raw` is then "". */
+    failure?: { class: string; reason: string };
+    sessionScope?: TurnPassSessionScope;
+    channels?: TurnPassChannels;
+    promptTokens?: number;
+    generatedTokens?: number;
+    now?: number;
+  },
+): void {
+  const openTurn = openTurns.get(surface);
   if (!openTurn) return;
   openTurn.passes.push({
     kind: pass.kind,
@@ -372,8 +403,10 @@ export function noteTurnPass(pass: {
  * must hold even for a caller that builds a call some other way.
  */
 export function noteTurnParse(
+  surface: EngineSurface,
   parsed: { tool: string; parameters?: Record<string, unknown> } | null,
 ): void {
+  const openTurn = openTurns.get(surface);
   const pass = openTurn?.passes[openTurn.passes.length - 1];
   if (!pass) return;
   pass.parsed = parsed
@@ -395,14 +428,16 @@ export function noteTurnParse(
  * confirmation, bounded by loop protection, or dispatched — four different
  * outcomes that all look like "a tool was parsed" from the parse alone.
  */
-export function noteTurnTool(tool: TurnPassTool): void {
+export function noteTurnTool(surface: EngineSurface, tool: TurnPassTool): void {
+  const openTurn = openTurns.get(surface);
   const pass = openTurn?.passes[openTurn.passes.length - 1];
   if (!pass) return;
   pass.tool = { ...tool };
 }
 
 /** Record the outcome on a tool already noted for the most recent pass. */
-export function noteTurnToolOutcome(outcome: string): void {
+export function noteTurnToolOutcome(surface: EngineSurface, outcome: string): void {
+  const openTurn = openTurns.get(surface);
   const pass = openTurn?.passes[openTurn.passes.length - 1];
   if (!pass?.tool) return;
   pass.tool.outcome = outcome;
@@ -413,16 +448,22 @@ export function noteTurnToolOutcome(outcome: string): void {
  *
  * `null` is "nothing was sent", which is a different fact from `false`.
  */
-export function noteTurnThinking(requested: boolean | null): void {
+export function noteTurnThinking(
+  surface: EngineSurface,
+  requested: boolean | null,
+): void {
+  const openTurn = openTurns.get(surface);
   if (!openTurn) return;
   openTurn.thinkingRequested = requested;
 }
 
-/** Close the open turn with what the user was shown. */
+/** Close this surface's open turn with what the user was shown. */
 export function finishTurn(
+  surface: EngineSurface,
   rendered: { kind: string; content: string; source?: string } | null,
   now?: number,
 ): void {
+  const openTurn = openTurns.get(surface);
   if (!openTurn) return;
   openTurn.finishedAt = now ?? Date.now();
   openTurn.rendered = rendered
@@ -433,7 +474,7 @@ export function finishTurn(
         ...(rendered.source ? { source: rendered.source } : {}),
       }
     : null;
-  openTurn = null;
+  openTurns.delete(surface);
 }
 
 /** Newest last. A copy, so a reader cannot mutate the log. */
@@ -448,14 +489,21 @@ export function turnTraces(): TurnTrace[] {
   }));
 }
 
-/** The turn currently open, if any — for a report drawn mid-turn. */
-export function openTurnId(): string | null {
-  return openTurn?.turnId ?? null;
+/**
+ * The turns open as this was read, by surface — for a report drawn mid-turn.
+ *
+ * A list rather than one id because there can legitimately be two: a chat turn
+ * generating while a spoken "set a timer" is answered deterministically. A
+ * reader that only ever saw one of them would describe the other's passes as
+ * belonging to a turn that had finished.
+ */
+export function openTurnIds(): { surface: EngineSurface; turnId: string }[] {
+  return [...openTurns.values()].map((t) => ({ surface: t.surface, turnId: t.turnId }));
 }
 
 /** Tests only. */
 export function __resetTurnTracesForTests(): void {
   traces.length = 0;
-  openTurn = null;
+  openTurns.clear();
   counter = 0;
 }

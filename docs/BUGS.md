@@ -980,7 +980,8 @@ before the answer arrives.
 `assist-store.isCurrent` applies to its own session id.
 
 ### 43. The assist surface and thread chat can run turns concurrently
-**Status:** Confirmed by reading; physically reproducible
+**Status:** **Fixed (2026-10-11)** — one engine ownership claim, taken by both
+surfaces. JS only; device re-test outstanding
 
 Nothing serializes the two surfaces. `assist-store.runModel` calls
 `processMessage` while `chat-store.isGenerating` may be true; the engine lock
@@ -1003,6 +1004,63 @@ and log corruption is not.
 **Desired:** a single "who owns the engine" claim both surfaces take, or at
 minimum a surface id on the trace and the execution log so neither can be read
 as the other's.
+
+
+**Fix — the first option: one claim both surfaces take.**
+`lib/llm/engine-owner.ts` is the single answer to "which logical turn owns the
+engine, and may this caller continue, cancel, reset or replace it". It is a
+pure leaf — a counter, a slot and the functions that read them — so the engine,
+the orchestrator, the stores and diagnostics all read ownership without a
+cycle, and it is NOT a second lock: `withLock` still serializes the native
+calls. The difference is that the lock QUEUES and ownership REFUSES, which is
+the right answer for a second surface's question: running the user's assist
+request after the chat's thirty seconds finish is not what they asked for.
+
+`processMessage` acquires it at the first thing that needs the engine — not at
+the top, deliberately, because the deterministic layers, the router lane and
+the no-model return generate nothing, and a spoken "set a 30 second timer" must
+not be refused because a chat answer is streaming. It releases in a `finally`,
+so every terminal path (a rendered answer, a tool call, a confirm card, a
+failure before or after output, a cancellation, a throw) gives it back exactly
+once.
+
+All three pieces of shared state the entry named are closed, two of them at the
+root and one directly:
+
+* **cancellation.** `stopGeneration` now takes a required `CancelAuthority` and
+  signals nothing for a request that does not match the live owner. Assist's
+  Back passes `{ surface: "assist" }`, the chat Stop passes
+  `{ surface: "chat", conversationId }` (a gesture states its surface; it holds
+  no claim), and the background drain passes its own `{ claim }`. The engine's
+  flag is stamped with the turn it was aimed at, so `stopRequestedBy(claim)`
+  replaces `userStopRequested()` as the fallback run's latch — an assist Back
+  used to latch a chat turn's fallback as cancelled.
+* **the turn trace.** `beginTurn` takes a surface and keeps one open turn PER
+  surface, and every `noteTurn*` says which surface it is recording against. A
+  surface key rather than the claim, because an assist turn may legitimately
+  exist while a chat turn generates — it just may not generate.
+* **`fallback-attempt-log`.** The record carries `surface` and `turnId`. With
+  the claim in place two runs can no longer overlap at all, so this is what
+  makes the record say whose run it was rather than leaving it to be inferred
+  from a `conversationId` that is `null` for both assist and background.
+
+One pre-emption, and only one: a `chat` or `assist` acquisition takes the
+engine from a `background` owner, because the orchestrator already cancels the
+extraction for exactly this reason (ORCH-1) and without it the new check would
+turn a documented pre-emption into a refusal the user reads as a stuck app. It
+goes only that way, and the revoked claim's own release is a no-op so it cannot
+hand the engine away from the turn that took it.
+
+The assist turn's `conversationId: null` is unchanged and still resets the
+shared GenieX session, which is by design. What assist still does NOT have is a
+conversation identity of its own — see #56.
+
+`lib/llm/__tests__/engine-ownership.test.ts` (30 cases on the claim itself),
+`lib/orchestrator/__tests__/engine-ownership-turns.test.ts` (10 through
+`processMessage`), the per-surface trace cases in
+`lib/orchestrator/__tests__/turn-trace.test.ts`, and the Stop-authority cases
+in `lib/llm/__tests__/engine-cleanup.test.ts`. Each group verified to fail with
+its own fix reverted.
 
 ### 44. A failed prompt-too-long RETRY leaves the QAIRT scope marked clean
 **Status:** **Fixed (2026-10-10)** — JS only; device re-test outstanding
@@ -1386,6 +1444,49 @@ even reported `sessionDirty: genieXScopeSnapshot().dirty`, which was `false`.
 
 **Fix.** Both lanes mark `teardownUnconfirmed` when the native ownership answer
 is anything but empty. Asserted for both by `geniex-session-parity.test.ts`.
+
+## Global turn / engine ownership — 2026-10-11
+
+Found while reconstructing the execution surfaces for the ownership milestone.
+Both are consequences of the same absence as #42/#43 — a process-global stop
+flag with no turn attached — and both were fixed with that.
+
+### 58. A background extraction's timeout cancelled the foreground turn it was queued behind
+**Status:** **Fixed (2026-10-11)** — JS only; device re-test outstanding
+
+`drainPendingExtractions` arms a 30 s timer and then calls `generate`, which
+takes the engine lock. The timer fires on wall-clock time, not on the
+generation: if the drain's `generate` is still WAITING for the lock, the
+timeout's `stopGeneration()` — process-global, no turn attached — cancelled
+whatever was holding it.
+
+That is reachable, and by an ordinary gesture. `chat-store.loadConversation`
+and `clearConversation` both call `runSessionBoundary()` without awaiting it
+(`docs/BUGS.md` #42 is about the same two call sites), so tapping "new chat"
+while an answer is generating starts a drain whose generation queues behind the
+user's turn. A turn that then takes longer than 30 s — a cold QAIRT prefill on
+a long conversation is in that range — was cancelled by the extraction's
+watchdog, and the user saw a truncated answer with `stoppedByUser` set and
+nothing to say who stopped it.
+
+The same shape applies to `cancelExtraction()`, which the orchestrator calls at
+the top of every model route: it meant "stop the extraction" and said "stop
+whatever is running".
+
+**Fix.** The drain takes a `background` engine claim, and both its timeout and
+`cancelExtraction` aim at that claim rather than at the engine. A claim that
+has been pre-empted — the foreground turn took the engine, which is now an
+explicit and documented pre-emption rather than a race — is no longer live, so
+neither cancels anything. The drain also REFUSES to start while a turn owns the
+engine, and refusing costs nothing because the queue is durable: the rows are
+neither cleared nor counted as a failed attempt, and the next boundary runs
+them.
+
+Asserted by `lib/orchestrator/__tests__/extraction-queue.test.ts` (the claim is
+taken and released, the refusal keeps the queue intact, a pre-empted release
+does not clear the foreground turn's claim) and by the Stop-authority cases in
+`lib/llm/__tests__/engine-cleanup.test.ts`. Verified to fail with the refusal
+removed.
 
 ## Existing parked issues
 

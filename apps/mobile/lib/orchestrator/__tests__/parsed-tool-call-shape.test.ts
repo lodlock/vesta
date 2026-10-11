@@ -92,26 +92,26 @@ describe("noteTurnParse cannot fail the turn it describes", () => {
   });
 
   it("records no parameter keys for a call that carries none", () => {
-    beginTurn({ conversationId: "c1", userMessageId: "m1", userText: "hi" });
-    noteTurnPass({ kind: "primary", raw: '{"tool":"general_chat"}' });
+    beginTurn({ surface: "chat", conversationId: "c1", userMessageId: "m1", userText: "hi" });
+    noteTurnPass("chat", { kind: "primary", raw: '{"tool":"general_chat"}' });
     // The shape a caller that bypassed the parser could still produce.
     expect(() =>
-      noteTurnParse({ tool: "general_chat" } as unknown as {
+      noteTurnParse("chat", { tool: "general_chat" } as unknown as {
         tool: string;
         parameters: Record<string, unknown>;
       }),
     ).not.toThrow();
-    finishTurn({ kind: "text", content: "hello" });
+    finishTurn("chat", { kind: "text", content: "hello" });
 
     const [turn] = turnTraces();
     expect(turn.passes[0].parsed).toEqual({ tool: "general_chat", parameterKeys: [] });
   });
 
   it("still records the keys of a call that has them, sorted", () => {
-    beginTurn({ conversationId: "c1", userMessageId: "m1", userText: "hi" });
-    noteTurnPass({ kind: "primary", raw: "{}" });
-    noteTurnParse({ tool: "set_alarm", parameters: { time: "07:30", label: "gym" } });
-    finishTurn({ kind: "tool_call", content: "Done" });
+    beginTurn({ surface: "chat", conversationId: "c1", userMessageId: "m1", userText: "hi" });
+    noteTurnPass("chat", { kind: "primary", raw: "{}" });
+    noteTurnParse("chat", { tool: "set_alarm", parameters: { time: "07:30", label: "gym" } });
+    finishTurn("chat", { kind: "tool_call", content: "Done" });
 
     expect(turnTraces()[0].passes[0].parsed).toEqual({
       tool: "set_alarm",

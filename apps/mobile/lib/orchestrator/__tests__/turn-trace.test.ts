@@ -16,10 +16,11 @@
 import {
   beginTurn,
   finishTurn,
+  noteTurnThinking,
   FINGERPRINT_NO_OUTPUT,
   noteTurnParse,
   noteTurnPass,
-  openTurnId,
+  openTurnIds,
   turnTraces,
   TRACE_TEXT_LIMIT,
   TURN_TRACE_CAPACITY,
@@ -31,7 +32,7 @@ beforeEach(() => {
 });
 
 const turn = (over: Partial<Parameters<typeof beginTurn>[0]> = {}) =>
-  beginTurn({
+  beginTurn({ surface: "chat",
     conversationId: "c1",
     userMessageId: "m1",
     userText: "This is a follow-up message",
@@ -41,12 +42,12 @@ const turn = (over: Partial<Parameters<typeof beginTurn>[0]> = {}) =>
 describe("turn identity", () => {
   it("stamps every pass with the turn that produced it", () => {
     const first = turn({ userMessageId: "m1" });
-    noteTurnPass({ kind: "primary", raw: "one" });
-    finishTurn({ kind: "text", content: "one" });
+    noteTurnPass("chat", { kind: "primary", raw: "one" });
+    finishTurn("chat", { kind: "text", content: "one" });
 
     const second = turn({ userMessageId: "m2" });
-    noteTurnPass({ kind: "primary", raw: "two" });
-    finishTurn({ kind: "text", content: "two" });
+    noteTurnPass("chat", { kind: "primary", raw: "two" });
+    finishTurn("chat", { kind: "text", content: "two" });
 
     expect(first).not.toBe(second);
     const traces = turnTraces();
@@ -61,9 +62,9 @@ describe("turn identity", () => {
     // the NEXT turn's passes would be attributed to it — exactly the confusion
     // this module exists to remove.
     turn();
-    noteTurnPass({ kind: "primary", raw: "abandoned" });
+    noteTurnPass("chat", { kind: "primary", raw: "abandoned" });
     const second = turn();
-    noteTurnPass({ kind: "primary", raw: "fresh" });
+    noteTurnPass("chat", { kind: "primary", raw: "fresh" });
 
     const traces = turnTraces();
     expect(traces).toHaveLength(2);
@@ -76,18 +77,18 @@ describe("turn identity", () => {
 
   it("reports the open turn, and nothing once it closes", () => {
     const id = turn();
-    expect(openTurnId()).toBe(id);
-    finishTurn({ kind: "text", content: "done" });
-    expect(openTurnId()).toBeNull();
+    expect(openTurnIds()).toEqual([{ surface: "chat", turnId: id }]);
+    finishTurn("chat", { kind: "text", content: "done" });
+    expect(openTurnIds()).toEqual([]);
   });
 
   it("drops a pass that belongs to no turn instead of attributing it to the last one", () => {
     turn();
-    noteTurnPass({ kind: "primary", raw: "mine" });
-    finishTurn({ kind: "text", content: "mine" });
+    noteTurnPass("chat", { kind: "primary", raw: "mine" });
+    finishTurn("chat", { kind: "text", content: "mine" });
 
-    noteTurnPass({ kind: "primary", raw: "orphan" });
-    noteTurnParse({ tool: "set_alarm", parameters: { time: "07:00" } });
+    noteTurnPass("chat", { kind: "primary", raw: "orphan" });
+    noteTurnParse("chat", { tool: "set_alarm", parameters: { time: "07:00" } });
 
     expect(turnTraces()[0].passes).toHaveLength(1);
     expect(turnTraces()[0].passes[0].rawPreview).toBe("mine");
@@ -97,7 +98,7 @@ describe("turn identity", () => {
 describe("a turn that ran no generation", () => {
   it("records zero passes, which is what distinguishes it from a model answer", () => {
     turn({ userText: "set a timer for 5 minutes" });
-    finishTurn({ kind: "tool_call", content: "Timer set for 5 minutes." });
+    finishTurn("chat", { kind: "tool_call", content: "Timer set for 5 minutes." });
 
     const trace = turnTraces()[0];
     expect(trace.passes).toEqual([]);
@@ -109,11 +110,11 @@ describe("raw, parsed and rendered stay separable", () => {
   it("keeps all three when they disagree", () => {
     // The case where the parser, not the model, produced what the user saw.
     turn();
-    noteTurnPass({ kind: "primary", raw: '{"tool":"get_time","parameters":{}}' });
-    noteTurnParse({ tool: "get_time", parameters: {} });
-    noteTurnPass({ kind: "query-followup", raw: "It is 14:05." });
-    noteTurnParse(null);
-    finishTurn({ kind: "text", content: "It is 14:05." });
+    noteTurnPass("chat", { kind: "primary", raw: '{"tool":"get_time","parameters":{}}' });
+    noteTurnParse("chat", { tool: "get_time", parameters: {} });
+    noteTurnPass("chat", { kind: "query-followup", raw: "It is 14:05." });
+    noteTurnParse("chat", null);
+    finishTurn("chat", { kind: "text", content: "It is 14:05." });
 
     const trace = turnTraces()[0];
     expect(trace.passes).toHaveLength(2);
@@ -124,8 +125,8 @@ describe("raw, parsed and rendered stay separable", () => {
 
   it("records parameter KEYS, never their values", () => {
     turn();
-    noteTurnPass({ kind: "primary", raw: "{}" });
-    noteTurnParse({
+    noteTurnPass("chat", { kind: "primary", raw: "{}" });
+    noteTurnParse("chat", {
       tool: "send_sms",
       parameters: { contact: "Noemi", message: "see you at 6" },
     });
@@ -137,8 +138,8 @@ describe("raw, parsed and rendered stay separable", () => {
 
   it("distinguishes prose from JSON the parser rejected, by keeping the raw text", () => {
     turn();
-    noteTurnPass({ kind: "primary", raw: '{"tool": "set_alarm", ' });
-    noteTurnParse(null);
+    noteTurnPass("chat", { kind: "primary", raw: '{"tool": "set_alarm", ' });
+    noteTurnParse("chat", null);
 
     const pass = turnTraces()[0].passes[0];
     expect(pass.parsed).toBeNull();
@@ -149,12 +150,12 @@ describe("raw, parsed and rendered stay separable", () => {
 describe("fingerprints", () => {
   it("match for identical raw output and differ otherwise", () => {
     turn();
-    noteTurnPass({ kind: "primary", raw: "same" });
-    finishTurn({ kind: "text", content: "same" });
+    noteTurnPass("chat", { kind: "primary", raw: "same" });
+    finishTurn("chat", { kind: "text", content: "same" });
     turn();
-    noteTurnPass({ kind: "primary", raw: "same" });
-    noteTurnPass({ kind: "query-followup", raw: "different" });
-    finishTurn({ kind: "text", content: "same" });
+    noteTurnPass("chat", { kind: "primary", raw: "same" });
+    noteTurnPass("chat", { kind: "query-followup", raw: "different" });
+    finishTurn("chat", { kind: "text", content: "same" });
 
     const [a, b] = turnTraces();
     expect(a.passes[0].rawFingerprint).toBe(b.passes[0].rawFingerprint);
@@ -167,11 +168,11 @@ describe("fingerprints", () => {
     // the reader at a cache that does not exist.
     const shared = "x".repeat(TRACE_TEXT_LIMIT + 50);
     turn();
-    noteTurnPass({ kind: "primary", raw: `${shared}FIRST` });
-    finishTurn({ kind: "text", content: "a" });
+    noteTurnPass("chat", { kind: "primary", raw: `${shared}FIRST` });
+    finishTurn("chat", { kind: "text", content: "a" });
     turn();
-    noteTurnPass({ kind: "primary", raw: `${shared}SECOND` });
-    finishTurn({ kind: "text", content: "b" });
+    noteTurnPass("chat", { kind: "primary", raw: `${shared}SECOND` });
+    finishTurn("chat", { kind: "text", content: "b" });
 
     const [a, b] = turnTraces();
     expect(a.passes[0].rawPreview).toBe(b.passes[0].rawPreview);
@@ -183,8 +184,8 @@ describe("bounds and honesty", () => {
   it("keeps only the most recent turns", () => {
     for (let i = 0; i < TURN_TRACE_CAPACITY + 4; i++) {
       turn({ userText: `message ${i}` });
-      noteTurnPass({ kind: "primary", raw: `answer ${i}` });
-      finishTurn({ kind: "text", content: `answer ${i}` });
+      noteTurnPass("chat", { kind: "primary", raw: `answer ${i}` });
+      finishTurn("chat", { kind: "text", content: `answer ${i}` });
     }
     const traces = turnTraces();
     expect(traces).toHaveLength(TURN_TRACE_CAPACITY);
@@ -196,8 +197,8 @@ describe("bounds and honesty", () => {
   it("truncates long text but reports the untruncated length", () => {
     const long = "y".repeat(TRACE_TEXT_LIMIT + 100);
     turn({ userText: long });
-    noteTurnPass({ kind: "primary", raw: long });
-    finishTurn({ kind: "text", content: long });
+    noteTurnPass("chat", { kind: "primary", raw: long });
+    finishTurn("chat", { kind: "text", content: long });
 
     const trace = turnTraces()[0];
     expect(trace.passes[0].rawLength).toBe(long.length);
@@ -208,7 +209,7 @@ describe("bounds and honesty", () => {
   it("leaves an unreported token count undefined rather than 0", () => {
     // A 0 on this screen would read as "generated nothing", which is a claim.
     turn();
-    noteTurnPass({ kind: "primary", raw: "answer" });
+    noteTurnPass("chat", { kind: "primary", raw: "answer" });
     const pass = turnTraces()[0].passes[0];
     expect(pass.promptTokens).toBeUndefined();
     expect(pass.generatedTokens).toBeUndefined();
@@ -217,7 +218,7 @@ describe("bounds and honesty", () => {
 
   it("keeps a reported count of 0", () => {
     turn();
-    noteTurnPass({ kind: "primary", raw: "", generatedTokens: 0, promptTokens: 12 });
+    noteTurnPass("chat", { kind: "primary", raw: "", generatedTokens: 0, promptTokens: 12 });
     expect(turnTraces()[0].passes[0]).toMatchObject({
       generatedTokens: 0,
       promptTokens: 12,
@@ -226,7 +227,7 @@ describe("bounds and honesty", () => {
 
   it("hands out copies, so a reader cannot mutate the log", () => {
     turn();
-    noteTurnPass({ kind: "primary", raw: "answer" });
+    noteTurnPass("chat", { kind: "primary", raw: "answer" });
     const copy = turnTraces();
     copy[0].passes[0].rawPreview = "tampered";
     copy[0].turnId = "tampered";
@@ -253,19 +254,19 @@ describe("a fallback turn", () => {
 
   it("keeps the failed primary and the answering fallback as separate passes", () => {
     turn();
-    noteTurnPass({
+    noteTurnPass("chat", {
       kind: "primary",
       raw: "",
       failure: { class: "generation-failed-before-output", reason: "no tokens" },
       sessionScope: scope("qualcomm_npu", "empty", false),
     });
-    noteTurnPass({
+    noteTurnPass("chat", {
       kind: "fallback",
       raw: "the fallback's answer",
       sessionScope: scope("geniex_llama_cpp", "lane-changed", true),
       generatedTokens: 12,
     });
-    finishTurn({ kind: "text", content: "the fallback's answer" });
+    finishTurn("chat", { kind: "text", content: "the fallback's answer" });
 
     const [trace] = turnTraces();
     expect(trace.passes.map((p) => p.kind)).toEqual(["primary", "fallback"]);
@@ -283,10 +284,10 @@ describe("a fallback turn", () => {
 
   it("attaches the parse to the pass that produced text, not to the failed one", () => {
     turn();
-    noteTurnPass({ kind: "primary", raw: "", failure: { class: "x", reason: "y" } });
-    noteTurnPass({ kind: "fallback", raw: '{"tool":"set_alarm"}' });
-    noteTurnParse({ tool: "set_alarm", parameters: { time: "07:00" } });
-    finishTurn({ kind: "tool", content: "ok" });
+    noteTurnPass("chat", { kind: "primary", raw: "", failure: { class: "x", reason: "y" } });
+    noteTurnPass("chat", { kind: "fallback", raw: '{"tool":"set_alarm"}' });
+    noteTurnParse("chat", { tool: "set_alarm", parameters: { time: "07:00" } });
+    finishTurn("chat", { kind: "tool", content: "ok" });
 
     const [trace] = turnTraces();
     expect(trace.passes[0].parsed).toBeNull();
@@ -298,14 +299,122 @@ describe("a fallback turn", () => {
     // attempts that each failed before emitting a byte would compare equal and
     // be reported as one answer the backend produced twice.
     turn();
-    noteTurnPass({ kind: "primary", raw: "", failure: { class: "a", reason: "b" } });
-    finishTurn(null);
+    noteTurnPass("chat", { kind: "primary", raw: "", failure: { class: "a", reason: "b" } });
+    finishTurn("chat", null);
     turn({ userMessageId: "m2" });
-    noteTurnPass({ kind: "primary", raw: "", failure: { class: "a", reason: "b" } });
-    finishTurn(null);
+    noteTurnPass("chat", { kind: "primary", raw: "", failure: { class: "a", reason: "b" } });
+    finishTurn("chat", null);
 
     const prints = turnTraces().map((t) => t.passes[0].rawFingerprint);
     expect(prints).toEqual([FINGERPRINT_NO_OUTPUT, FINGERPRINT_NO_OUTPUT]);
     expect(prints[0]).not.toMatch(/^[0-9a-f]{12}$/);
+  });
+});
+
+describe("one open turn per surface", () => {
+  // docs/BUGS.md #43. A single process-wide open slot meant `beginTurn` closed
+  // whatever was open, so an assist invocation closed the chat turn's trace and
+  // the chat's later passes — a read-tool follow-up, a correction retry — were
+  // recorded against the assist turn.
+  it("an assist turn does not close a chat turn", () => {
+    const chat = beginTurn({
+      surface: "chat",
+      conversationId: "c1",
+      userMessageId: "m1",
+      userText: "tell me about capybaras",
+    });
+    const assist = beginTurn({
+      surface: "assist",
+      conversationId: null,
+      userMessageId: null,
+      userText: "set a timer",
+    });
+    expect(openTurnIds()).toEqual([
+      { surface: "chat", turnId: chat },
+      { surface: "assist", turnId: assist },
+    ]);
+
+    finishTurn("assist", { kind: "tool_call", content: "Timer set" });
+    // The chat turn is STILL open, and still takes its own passes.
+    expect(openTurnIds()).toEqual([{ surface: "chat", turnId: chat }]);
+    noteTurnPass("chat", { kind: "primary", raw: "Capybaras are large rodents." });
+    finishTurn("chat", { kind: "text", content: "Capybaras are large rodents." });
+
+    const traces = turnTraces();
+    const chatTrace = traces.find((t) => t.turnId === chat)!;
+    const assistTrace = traces.find((t) => t.turnId === assist)!;
+    expect(chatTrace.passes.map((p) => p.rawPreview)).toEqual([
+      "Capybaras are large rodents.",
+    ]);
+    expect(assistTrace.passes).toEqual([]);
+    expect(assistTrace.rendered?.kind).toBe("tool_call");
+  });
+
+  it("files a pass against the surface that recorded it, not the newest turn", () => {
+    beginTurn({
+      surface: "chat",
+      conversationId: "c1",
+      userMessageId: "m1",
+      userText: "tell me about capybaras",
+    });
+    beginTurn({
+      surface: "assist",
+      conversationId: null,
+      userMessageId: null,
+      userText: "and wombats",
+    });
+
+    noteTurnPass("assist", { kind: "primary", raw: "Wombats are marsupials." });
+    noteTurnPass("chat", { kind: "primary", raw: "Capybaras are large rodents." });
+
+    const [chatTrace, assistTrace] = turnTraces();
+    expect(chatTrace.passes.map((p) => p.rawPreview)).toEqual([
+      "Capybaras are large rodents.",
+    ]);
+    expect(assistTrace.passes.map((p) => p.rawPreview)).toEqual([
+      "Wombats are marsupials.",
+    ]);
+  });
+
+  it("still closes a turn the SAME surface left open", () => {
+    const first = beginTurn({
+      surface: "chat",
+      conversationId: "c1",
+      userMessageId: "m1",
+      userText: "first",
+    });
+    const second = beginTurn({
+      surface: "chat",
+      conversationId: "c1",
+      userMessageId: "m2",
+      userText: "second",
+    });
+    expect(openTurnIds()).toEqual([{ surface: "chat", turnId: second }]);
+    expect(turnTraces().find((t) => t.turnId === first)!.finishedAt).not.toBeNull();
+  });
+
+  it("records the surface on the trace and in the id", () => {
+    beginTurn({
+      surface: "background",
+      conversationId: null,
+      userMessageId: null,
+      userText: "",
+    });
+    const trace = turnTraces()[turnTraces().length - 1];
+    expect(trace.surface).toBe("background");
+    expect(trace.turnId.startsWith("background-turn-")).toBe(true);
+  });
+
+  it("drops a note for a surface with no open turn, rather than another's", () => {
+    const chat = beginTurn({
+      surface: "chat",
+      conversationId: "c1",
+      userMessageId: "m1",
+      userText: "tell me about capybaras",
+    });
+    noteTurnPass("assist", { kind: "primary", raw: "not this turn's" });
+    noteTurnThinking("assist", true);
+    expect(turnTraces().find((t) => t.turnId === chat)!.passes).toEqual([]);
+    expect(turnTraces().find((t) => t.turnId === chat)!.thinkingRequested).toBeUndefined();
   });
 });

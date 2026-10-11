@@ -46,7 +46,8 @@ function pass(over: Partial<TurnTrace["passes"][number]> = {}): TurnTrace["passe
 
 function turnTrace(over: Partial<TurnTrace> = {}): TurnTrace {
   return {
-    turnId: "turn-1-abc",
+    turnId: "chat-turn-1-abc",
+    surface: "chat",
     conversationId: "c1",
     userMessageId: "m1",
     userTextPreview: "This is a follow-up message",
@@ -64,7 +65,7 @@ function turnTrace(over: Partial<TurnTrace> = {}): TurnTrace {
 
 const snapshot = (over: Partial<TurnTraceSnapshot> = {}): TurnTraceSnapshot => ({
   turns: [turnTrace()],
-  openTurnId: null,
+  openTurns: [],
   ...over,
 });
 
@@ -251,7 +252,7 @@ describe("raw, parsed and rendered are all printed", () => {
     );
     for (const expected of [
       "turn-1-abc",
-      "Conversation: c1 · user message: m1",
+      "Surface: chat · conversation: c1 · user message: m1",
       "Raw fingerprint: aaaaaaaaaaaa",
       "Raw output:",
       "Parsed: set_alarm(date, time)",
@@ -297,8 +298,9 @@ describe("raw, parsed and rendered are all printed", () => {
   });
 
   it("names a turn still in flight", () => {
-    expect(turnTraceReportBlock(snapshot({ openTurnId: "turn-9-zzz" }))).toMatch(
-      /A turn is in flight as this was read: turn-9-zzz/,
+    const open = [{ surface: "chat" as const, turnId: "chat-turn-9-zzz" }];
+    expect(turnTraceReportBlock(snapshot({ openTurns: open }))).toMatch(
+      /In flight as this was read: chat chat-turn-9-zzz/,
     );
   });
 });

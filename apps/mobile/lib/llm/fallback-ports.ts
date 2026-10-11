@@ -42,6 +42,11 @@ import {
 } from "./fallback-executor";
 import { applyFailureInjection } from "./fallback-failure-injection";
 import { markFallbackSession } from "./fallback-session";
+import {
+  claimIsLive,
+  transitionEngineOwner,
+  type EngineClaim,
+} from "./engine-owner";
 import { backendModelRef } from "./backends/registry";
 import { getFallbackProfile } from "../models/fallback-profile-settings";
 import { isNpuBuild, npuBundleInfo } from "../native/npu";
@@ -59,6 +64,18 @@ import type { InstalledModel } from "../models/types";
  */
 export interface FallbackSurface {
   interactive: boolean;
+  /**
+   * The engine claim the turn that asked for this run is holding.
+   *
+   * Required, and it is what makes the run's cancellation latch honest. The
+   * latch used to read `userStopRequested()` — a process-global flag — so a
+   * Stop aimed at ANOTHER surface latched this run as cancelled: assist's Back
+   * button, or the background extraction's timeout, ended a chat turn's
+   * fallback (`docs/BUGS.md` #43). It is also what the consent wait checks
+   * against, so an approval cannot be executed on behalf of a turn that has
+   * already ended. See `lib/llm/engine-owner.ts`.
+   */
+  owner: EngineClaim;
 }
 
 /**

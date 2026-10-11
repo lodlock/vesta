@@ -36,6 +36,12 @@ import {
   type TurnPassChannels,
   type TurnPassSessionScope,
 } from "./turn-trace";
+import {
+  acquireEngine,
+  releaseEngine,
+  type EngineClaim,
+  type EngineSurface,
+} from "../llm/engine-owner";
 import { loadedBackendId } from "../llm/llm-engine";
 import {
   describeScope,
@@ -518,7 +524,9 @@ export async function processMessage(
   sentAt: Date = new Date(),
   options: ProcessOptions = {},
 ): Promise<OrchestratorResponse> {
+  const surface: EngineSurface = options.assistMode ? "assist" : "chat";
   beginTurn({
+    surface,
     conversationId: options.conversationId ?? null,
     userMessageId: options.messageId ?? null,
     userText,
@@ -531,6 +539,7 @@ export async function processMessage(
     // A null `rendered` means the turn threw: the trace then shows a turn whose
     // passes ran and which rendered nothing, which is the honest record.
     finishTurn(
+      surface,
       rendered
         ? {
             kind: rendered.response.type,
@@ -588,6 +597,8 @@ type RenderSource =
   | "deterministic"
   | "router-lane"
   | "no-model"
+  /** Another surface owns the engine; nothing was generated. See engine-owner. */
+  | "engine-busy"
   | "model-prose"
   | "tool-result"
   | "tool-confirmation"
@@ -662,6 +673,11 @@ async function runTurn(
   // the answer short. Ordinary chat passes nothing and is unchanged.
   options: ProcessOptions = {},
 ): Promise<{ response: OrchestratorResponse; source: RenderSource }> {
+  // Which surface this turn belongs to. The one derivation, read from the one
+  // thing that distinguishes them, and used for both the trace key and the
+  // engine claim so the two cannot disagree about whose turn this is.
+  const surface: EngineSurface = options.assistMode ? "assist" : "chat";
+
   // Which layer wrote the sentence the user reads. Assigned where the response
   // is built, not inferred afterwards — see RenderSource.
   const out = (
@@ -823,11 +839,47 @@ async function runTurn(
     });
   };
 
+
+  /**
+   * The engine claim, once this turn has one.
+   *
+   * Null until the acquisition below and after a refusal, which is what makes
+   * the release in `finally` conditional: a turn that never took the engine
+   * must not be able to release somebody else's hold on it.
+   */
+  let owner: EngineClaim | null = null;
+
   try {
     // A background memory-extraction pass may still hold the engine lock.
     // Cancel it (it stops the native completion) so this user turn starts
     // immediately instead of waiting for the extraction to finish (ORCH-1).
+    // Before the acquisition, because that acquisition PRE-EMPTS a background
+    // owner and the native decode has to be told to stop as well.
     cancelExtraction();
+
+    // From here to the end of this function the engine belongs to this turn.
+    //
+    // Acquired here and not at the top of `processMessage`, deliberately. The
+    // deterministic layers, the router lane and the no-model return run no
+    // generation at all, and a "set a 30 second timer" spoken into the assist
+    // overlay must not be refused because a chat answer is streaming — the
+    // engine is not what that turn needs. So ownership begins at the first
+    // thing that needs the engine, which is the line below.
+    //
+    // A refusal is a real answer rather than a queue. Thread chat's own
+    // `isGenerating` guard already stops a second chat send; what this adds is
+    // the case nothing covered — an assist invocation and a chat turn
+    // generating at once, which corrupted the turn trace and the fallback
+    // execution log and let either surface's Stop cancel the other's work
+    // (`docs/BUGS.md` #43).
+    const acquisition = acquireEngine({
+      surface,
+      conversationId: options.conversationId ?? null,
+    });
+    if (!acquisition.acquired) {
+      return out({ type: "error", error: acquisition.reason }, "engine-busy");
+    }
+    owner = acquisition.claim;
 
     // Read once for the whole turn, before the first generation: a turn that
     // generates twice (a read/query tool, a malformed-JSON retry) must render
@@ -837,7 +889,7 @@ async function runTurn(
     // Three values, and the third is not a missing one: `null` on the trace
     // means Vesta sent NOTHING and the model's own template default stood,
     // which is a different fact from having sent `false`.
-    noteTurnThinking(thinkingMode === undefined ? null : thinkingMode);
+    noteTurnThinking(surface, thinkingMode === undefined ? null : thinkingMode);
 
     // Lower temperature than the engine default: this turn must emit clean
     // tool-call JSON, and near-deterministic sampling improves validity and
@@ -904,7 +956,7 @@ async function runTurn(
       // Only the chat surface can draw a confirmation dialog. The spoken
       // assistant cannot, so a consent-required fallback is declined there
       // rather than parked on a promise nobody will ever answer.
-      { interactive: !options.assistMode },
+      { interactive: !options.assistMode, owner },
       {
         beforeGenerate: () => {
           attemptScopes.push(sessionScopeForTrace(options.conversationId ?? null));
@@ -934,13 +986,13 @@ async function runTurn(
       // decision and the failure that ended it, and it produced no bytes at
       // all. Attaching it to the fallback's output — the previous behaviour —
       // made a trace that said a QAIRT session had generated GenieX text.
-      noteTurnPass({
+      noteTurnPass(surface, {
         kind: "primary",
         raw: "",
         failure: { class: turnFallback.failureClass, reason: turnFallback.reason },
         ...(primaryScope ? { sessionScope: primaryScope } : {}),
       });
-      noteTurnPass({
+      noteTurnPass(surface, {
         kind: "fallback",
         raw,
         channels: channelsForTrace(channels),
@@ -953,7 +1005,7 @@ async function runTurn(
           : { generatedTokens: result.run.generatedTokens }),
       });
     } else {
-      noteTurnPass({
+      noteTurnPass(surface, {
         kind: "primary",
         raw,
         channels: channelsForTrace(channels),
@@ -1013,13 +1065,13 @@ async function runTurn(
         // line alone cannot say. `loop: "not-reached"` because the ledger was
         // never consulted: a refused call is not a hop and must not consume
         // this turn's budget.
-        noteTurnTool({
+        noteTurnTool(surface, {
           name: call.tool,
           fingerprint: toolCallFingerprint(call.tool, call.parameters),
           hop: loop.hops() + 1,
           loop: "not-reached",
         });
-        noteTurnToolOutcome(
+        noteTurnToolOutcome(surface, 
           `refused by lib/guards (${inadmissible.rule}): ${inadmissible.reason}`,
         );
         renderSource = "guard-refusal";
@@ -1032,7 +1084,7 @@ async function runTurn(
       // of which end the turn, so both count. See ./tool-loop for what this
       // can and cannot bound.
       const admitted = loop.admit(call.tool, call.parameters);
-      noteTurnTool({
+      noteTurnTool(surface, {
         name: call.tool,
         fingerprint: admitted.fingerprint,
         hop: admitted.hop,
@@ -1040,7 +1092,7 @@ async function runTurn(
       });
       if (!admitted.allowed) {
         console.warn(`[Orchestrator] loop protection refused ${call.tool}: ${admitted.reason}`);
-        noteTurnToolOutcome(`refused by loop protection: ${admitted.reason}`);
+        noteTurnToolOutcome(surface, `refused by loop protection: ${admitted.reason}`);
         renderSource = "loop-protection";
         return { type: "text", content: toolLoopMessage(admitted.rule, lang) };
       }
@@ -1056,11 +1108,11 @@ async function runTurn(
         );
         if (!toolResult.success) {
           // e.g. permission denied or no data — surface the reason as text.
-          noteTurnToolOutcome(`read tool failed: ${toolResult.error ?? toolResult.message}`);
+          noteTurnToolOutcome(surface, `read tool failed: ${toolResult.error ?? toolResult.message}`);
           renderSource = "tool-result";
           return { type: "text", content: toolResult.message };
         }
-        noteTurnToolOutcome("read tool ran; the answer is re-generated from its data");
+        noteTurnToolOutcome(surface, "read tool ran; the answer is re-generated from its data");
         // Clear the streamed tool-call JSON, then stream the real answer.
         onStreamReset?.();
         extraGenerationRan = true;
@@ -1106,7 +1158,7 @@ async function runTurn(
         );
         noteRun(followup);
         const followupChannels = classifyOutput(followup.text);
-        noteTurnPass({
+        noteTurnPass(surface, {
           kind: "query-followup",
           raw: followup.text,
           channels: channelsForTrace(followupChannels),
@@ -1130,13 +1182,13 @@ async function runTurn(
           const fingerprint = reemitted.call
             ? toolCallFingerprint(reemitted.call.tool, reemitted.call.parameters)
             : rawOutputFingerprint(reemitted.raw);
-          noteTurnTool({
+          noteTurnTool(surface, {
             name: reemitted.call?.tool ?? "(unparsed payload)",
             fingerprint,
             hop: loop.hops(),
             loop: "not-dispatched — the query loop answers from data",
           });
-          noteTurnToolOutcome(
+          noteTurnToolOutcome(surface, 
             fingerprint === admitted.fingerprint
               ? "the model re-emitted the IDENTICAL call after seeing its own result"
               : "a payload where prose was asked for; withheld",
@@ -1168,11 +1220,11 @@ async function runTurn(
         const unresolved = await unresolvedContactTarget(call.tool, call.parameters, lang);
         if (unresolved) {
           console.warn(`[Orchestrator] withholding ${call.tool}: ${unresolved.reason}`);
-          noteTurnToolOutcome(`withheld before the confirm card: ${unresolved.reason}`);
+          noteTurnToolOutcome(surface, `withheld before the confirm card: ${unresolved.reason}`);
           renderSource = "guard-refusal";
           return { type: "text", content: unresolved.message };
         }
-        noteTurnToolOutcome("confirm gate: proposed, nothing dispatched yet");
+        noteTurnToolOutcome(surface, "confirm gate: proposed, nothing dispatched yet");
         renderSource = "tool-confirmation";
         // Don't touch the device yet — hand the proposed action to the UI for
         // explicit user confirmation. The store dispatches it via executeToolCall.
@@ -1192,7 +1244,7 @@ async function runTurn(
         utterance: userText,
         lang,
       });
-      noteTurnToolOutcome(
+      noteTurnToolOutcome(surface, 
         toolResult.success
           ? "dispatched: succeeded"
           : `dispatched: failed — ${toolResult.error ?? toolResult.message}`,
@@ -1213,7 +1265,7 @@ async function runTurn(
     // Attached to the primary pass recorded above. A pass with raw text and a
     // null parse is prose, or JSON the parser rejected — both real states, and
     // both different from "nobody parsed this".
-    noteTurnParse(toolCall);
+    noteTurnParse(surface, toolCall);
 
     let response: OrchestratorResponse;
 
@@ -1314,7 +1366,7 @@ async function runTurn(
         });
         noteRun(retry);
         const retryChannels = classifyOutput(retry.text);
-        noteTurnPass({
+        noteTurnPass(surface, {
           kind: "malformed-retry",
           raw: retry.text,
           channels: channelsForTrace(retryChannels),
@@ -1333,7 +1385,7 @@ async function runTurn(
         // questions and the second is the one that holds on every lane.
         const repeated = loop.notePass(rawOutputFingerprint(retry.text));
         const retryToolCall = retryChannels.protocol?.call ?? null;
-        noteTurnParse(retryToolCall);
+        noteTurnParse(surface, retryToolCall);
         if (retry.stoppedByUser) {
           renderSource = "protocol-failure";
           response = { type: "text", content: truncatedHint };
@@ -1456,5 +1508,18 @@ async function runTurn(
       },
       "turn-failure",
     );
+  } finally {
+    // Exactly once, on every terminal path this function has: a rendered
+    // answer, a tool call, a confirm card, a failure before output, a failure
+    // after output, a cancellation and a throw. In a `finally` rather than at
+    // each return for the reason the trace is: instrumenting the returns
+    // individually is how a path gets missed, and a missed path here is a
+    // "busy" state nothing can clear for the life of the process.
+    //
+    // A release that cannot find its own turn means this one was already
+    // superseded (a pre-empted background pass, a turn ended by a teardown).
+    // It is then a no-op, which is what stops it handing the engine away from
+    // whoever legitimately holds it now.
+    if (owner) releaseEngine(owner);
   }
 }

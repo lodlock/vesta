@@ -43,6 +43,14 @@ import { executionPlanSection } from "../lib/diagnostics/execution-plan-report";
 import { ModelExecutionPlan } from "../components/ModelExecutionPlan";
 import { CollapsibleSection } from "../components/CollapsibleSection";
 import {
+  engineOwnershipReportBlock,
+  engineOwnershipSummary,
+  gatherEngineOwnership,
+  engineOwnershipRows,
+  consentValidity,
+  type EngineOwnershipSnapshot,
+} from "../lib/diagnostics/engine-ownership";
+import {
   fallbackHeadline,
   fallbackReportBlock,
   fallbackReportSummary,
@@ -220,6 +228,16 @@ interface Diag {
    * proposed, confirmed, refused or attempted.
    */
   fallback: FallbackReportSnapshot;
+  /**
+   * Which logical turn holds the engine, and what it is doing.
+   *
+   * A sibling of `run` and `fallback` rather than part of either: the run
+   * record says what ran most recently per purpose and the fallback record
+   * says what the last switch did, and neither can say whose work is in
+   * flight right now — which is the question a stuck surface, an ignored Stop
+   * or a parked confirmation all turn on. See lib/diagnostics/engine-ownership.
+   */
+  ownership: EngineOwnershipSnapshot;
 }
 
 /**
@@ -235,7 +253,14 @@ const EMPTY_FALLBACK: FallbackReportSnapshot = {
   consumedInjection: null,
 };
 
-const EMPTY_TURN_TRACE: TurnTraceSnapshot = { turns: [], openTurnId: null };
+const EMPTY_TURN_TRACE: TurnTraceSnapshot = { turns: [], openTurns: [] };
+
+/** Before `gather()` has run. Idle is the honest answer, not a placeholder. */
+const EMPTY_OWNERSHIP: EngineOwnershipSnapshot = {
+  owner: null,
+  session: null,
+  pendingConsentRunId: null,
+};
 
 async function gather(): Promise<Diag> {
   // Establish the Qualcomm runtime's state before reading anything that
@@ -305,6 +330,7 @@ async function gather(): Promise<Diag> {
     hub: gatherHub(active),
     // Two synchronous module reads. Neither loads, releases nor arms anything.
     fallback: gatherFallbackReport(),
+    ownership: gatherEngineOwnership(),
     // The loaded row where one is identified, else the selected one. Null
     // prints as "no model is loaded", never as an absent field.
     turnTrace: gatherTurnTraceReport(
@@ -622,6 +648,20 @@ function reportSections(
       essential: true,
     },
     { name: "cache health", summary: formatCacheHealth(diag), essential: true },
+    // Before the fallback and turn sections, because it is the state they are
+    // both describing work inside: a run parked on a confirmation, or a turn
+    // whose passes were filed under another surface, is only readable once
+    // "whose turn is this" has an answer.
+    ...(diag
+      ? [
+          {
+            name: "engine ownership",
+            summary: engineOwnershipSummary(diag.ownership),
+            full: engineOwnershipReportBlock(diag.ownership),
+            essential: true,
+          },
+        ]
+      : []),
     // After the plan and before nothing: it is the one section that explains a
     // turn whose answer came from a model the user did not select. Present on
     // every build, because a one-hop fallback is not a Qualcomm feature.
@@ -1794,6 +1834,42 @@ export default function DiagnosticsScreen() {
       </View>
       </CollapsibleSection>
 
+
+      {/* Whose work the engine is doing. One card, read from one module, and
+          read-only — the screen acquires nothing and cancels nothing.
+
+          It is a separate section rather than rows on "Current model" because
+          the two answer different questions and were being conflated: that card
+          says WHICH model is loaded versus selected, this one says which
+          logical turn is allowed to use it. A turn can own the engine with
+          nothing loaded at all (a fallback between its cleanup and its load),
+          and that window used to be indistinguishable from idle. */}
+      <CollapsibleSection
+        id="engine-ownership"
+        title={diagnosticsSection("engine-ownership").title}
+        summary={engineOwnershipSummary(diag?.ownership ?? EMPTY_OWNERSHIP)}
+        attention={(() => {
+          const c = consentValidity(diag?.ownership ?? EMPTY_OWNERSHIP);
+          return c.pending && !c.valid;
+        })()}
+        expanded={screenExpanded("engine-ownership")}
+        onToggle={toggleScreen}
+      >
+        <View style={styles.card}>
+          {engineOwnershipRows(diag?.ownership ?? EMPTY_OWNERSHIP).map((row) => (
+            <Row key={row.label} label={row.label} value={row.value} wrap />
+          ))}
+          <Text style={styles.hint}>
+            {consentValidity(diag?.ownership ?? EMPTY_OWNERSHIP).reason}
+          </Text>
+          <Text style={styles.hint}>
+            Process-local. After a restart nothing owns the engine, whatever
+            model the registry still has selected — so this is never persisted.
+            A background extraction is the one owner a user turn may pre-empt;
+            no two foreground surfaces ever take the engine from each other.
+          </Text>
+        </View>
+      </CollapsibleSection>
       {/* What happened the last time a generation failed — and, just as often,
           that nothing failed. Rendered as the report's own text rather than as
           labelled rows: the interesting part of a blocked fallback is the

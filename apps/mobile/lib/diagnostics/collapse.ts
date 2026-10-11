@@ -33,6 +33,7 @@ export type DiagnosticsSectionId =
   | "backends"
   | "startup"
   | "current-model"
+  | "engine-ownership"
   | "fallback-execution"
   | "turn-trace"
   | "assist-turn"
@@ -66,6 +67,11 @@ export const DIAGNOSTICS_SECTIONS: readonly DiagnosticsSectionSpec[] = [
   { id: "backends", title: "Backends", defaultExpanded: false },
   { id: "startup", title: "Startup", defaultExpanded: false },
   { id: "current-model", title: "Current model & runtime", defaultExpanded: true },
+  // Closed by default: the common answer is "nothing owns the engine", which is
+  // what the headline says. It carries `attention` for a confirmation parked on
+  // a turn that has gone, because approving one of those cannot execute and the
+  // user has no other way to find that out. See `engineOwnershipSummary`.
+  { id: "engine-ownership", title: "Engine ownership", defaultExpanded: false },
   // Closed by default, and the headline does the work. It is the right default
   // because the common answer is "the primary answered" — but the headline
   // carries `attention` for every blocked or failed outcome, so a closed

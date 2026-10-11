@@ -1658,3 +1658,168 @@ history has been trimmed and by how much, and the dirty reason when there is
 one. The per-pass turn-trace session line carries `dirty`, `dirtyReason`,
 `historyTrimmed` and `turnsHeld` beside the rule. The session serial and the
 fallback-session claim relation are already on the Current model card.
+
+## Global turn / engine ownership — implemented, 2026-10-11
+
+There is one native engine and four surfaces that drive it. Before this,
+"whose work is running" was assembled from whatever each caller happened to
+have: `chat-store.isGenerating`, `assist-store.phase === "thinking"`,
+`memory-manager.extractionRunning`, `model-store.inFlightActivation`, and a
+process-global stop flag in the engine. Five claims about one resource, none of
+which could see the others.
+
+`lib/llm/engine-owner.ts` is now the single answer to:
+
+> Which logical turn or surface owns the engine, and is this caller allowed to
+> continue, cancel, reset or replace that work?
+
+It closes `docs/BUGS.md` #42, #43, #48, #49 and the two defects the
+reconstruction turned up (#58, #59). Nothing in fallback policy, stickiness,
+multi-hop, ranking, the sampler or reasoning-history replay changed.
+
+### What a claim is, and why it is not the lock
+
+`llm-engine.withLock` is unchanged and is not replaced. The two answer
+different questions:
+
+| | `withLock` | the engine claim |
+|---|---|---|
+| asks | may these two NATIVE CALLS overlap | whose TURN is this |
+| scope | one `generate` / `load` / `unload` / `reset` | a whole logical turn, across several generations, a teardown and a confirmation |
+| on contention | QUEUES | REFUSES, naming the holder |
+| can answer a cancel | no — the work a cancel is aimed at may not hold the lock yet | yes |
+
+Refusing is the right answer for a second surface's question. The user pressed
+the assistant button while a chat answer was streaming; running their question
+after the chat's thirty seconds finish is not what they asked for.
+
+### The four surfaces
+
+`chat` (a thread turn, has a conversation id), `assist` (one spoken
+invocation, has none by design, and two of them are two owners), `background`
+(memory extraction — never to be mistaken for assist, which is the only other
+surface with no conversation), and `system` (load, unload, reset, benchmark:
+not a turn, present so a maintenance operation cannot look like an idle
+engine).
+
+Turn ids are issued from a counter that only increases for the life of the JS
+context and are prefixed with their surface — `assist-7-...`. That is what
+makes "two assist turns are two owners" true by construction rather than by a
+conversation id neither of them has, and it is what makes a stale claim
+harmless: it can never match a later turn.
+
+### Where it is acquired, and where it is NOT
+
+`processMessage` takes it at the first thing that needs the engine, inside the
+turn's own `try`, and releases it in that `try`'s `finally`. Deliberately not
+at the top: the deterministic layers, the router lane and the no-model return
+generate nothing, and a spoken "set a 30 second timer" must not be refused
+because a chat answer is streaming. The engine is not what that turn needs.
+
+`drainPendingExtractions` takes a `background` claim and REFUSES when anything
+else holds it. Refusing costs nothing — the queue is durable, the rows are
+neither cleared nor counted as a failed attempt, and the next boundary runs
+them. Waiting would be worse than useless: the pass is only safe in a session
+about to be discarded, and by the time a foreground turn had finished that is
+exactly what the session would no longer be.
+
+`loadModel` / `unloadModel` / `resetConversationSession` take no claim and
+still WAIT on the engine lock, which is correct and was already working. What
+changed is that a load now refuses over an unconfirmed teardown (#48), and
+that a model activation during a parked fallback confirmation invalidates that
+confirmation rather than being executed against (below).
+
+### One pre-emption, and only one
+
+A `chat` or `assist` acquisition takes the engine from a `background` owner.
+That is already the policy — the orchestrator calls `cancelExtraction()` at the
+top of every model route for exactly this reason (ORCH-1) — and without it the
+ownership check would turn a documented pre-emption into a refusal the user
+reads as a stuck app.
+
+It goes only that way. Background never takes the engine from a turn, and no
+two foreground surfaces may ever pre-empt each other: the engine the assist
+overlay would be taking is a chat answer somebody is watching stream. A
+pre-empted claim is REVOKED, not released, so its own `releaseEngine` is a
+no-op and cannot hand the engine away from the turn that took it.
+
+### Cancellation authority
+
+`stopGeneration(authority)` takes a required `CancelAuthority` and signals
+nothing when it does not match the live owner. Three ways to not match, and in
+all three doing nothing is the answer: another surface's work is running
+(cancelling it is the bug), the engine is idle (a flag set now would be read by
+the NEXT generation as its own cancellation), or the claim is from a turn that
+has ended.
+
+| Caller | Authority | What it used to do |
+|---|---|---|
+| chat's Stop button | `{ surface: "chat", conversationId }` | cancelled an assist invocation or a background drain |
+| assist's Back / `abandonGeneration` | `{ surface: "assist" }` | cancelled the chat's turn whenever assist's own phase was `thinking` (#43) |
+| the extraction timeout and `cancelExtraction` | `{ claim }` | cancelled the foreground turn it was queued behind (#58) |
+| the fallback run's latch | `stopRequestedBy(owner)` | read `userStopRequested()`, so any surface's Stop latched the run |
+
+Two shapes, because the two kinds of caller know different things. A HOLDER
+knows its own turn exactly, which is what makes a stale cancel ignorable. The
+Stop BUTTON is a user gesture, not a continuation, and holds no claim — it
+knows only which surface it is drawn on and which conversation is on screen, so
+it says that and the match is made in one place. A chat Stop still reaches a
+turn whose conversation the user has left: the turn is the user's own and there
+is nothing else it could have meant. Only another SURFACE's work is protected.
+
+It follows that an UNOWNED generation cannot be cancelled this way. The only
+one left is the developer prefill benchmark, which offers no Stop — so there is
+no caller to strand, and giving it one would mean giving it a claim rather than
+a hole here.
+
+### Every terminal path releases exactly once
+
+`processMessage`'s `finally` covers all of them: a rendered answer, a tool
+call, a confirm card, a failure before output, a failure after output, a
+cleanup that was not confirmed, a tool-protocol failure, a fallback that
+succeeded, a fallback that failed, a cancellation and a throw. In a `finally`
+rather than at each return for the same reason the trace is: instrumenting the
+returns individually is how a path gets missed, and a missed path here is a
+"busy" state nothing can clear for the life of the process (which is what #41
+was, in the store).
+
+A release that cannot find its own turn is a no-op. A restart begins with no
+owner, whatever model the registry still has selected, because the slot is the
+only state and nothing is persisted.
+
+### The trace and the execution log
+
+`beginTurn` takes a surface and keeps one open turn PER surface; every
+`noteTurn*` says which surface it is recording against. A surface key rather
+than the claim, because an assist turn may legitimately EXIST while a chat turn
+generates — it just may not generate. `FallbackExecutionRecord` carries
+`surface` and `turnId`, which is what makes the one process slot readable now
+that two runs can no longer overlap.
+
+### Diagnostics — read-only, one block
+
+`lib/diagnostics/engine-ownership.ts` composes the claim, the loaded session
+and the parked proposal, because the two questions a reader has can only be
+answered side by side: can the Stop on screen reach this work, and is that
+confirmation still worth anything? One definition, read by both the screen's
+**Engine ownership** section and the text report, so the two cannot describe
+ownership differently. The headline carries `attention` for a stale
+confirmation, because approving one cannot execute and the user has no other
+way to find that out.
+
+Two rows exist because nothing else could state them. "Cancellable by" is
+asked through the same predicate the cancellation rule uses
+(`authorityMatches`), never re-derived — a second predicate there is how a
+screen comes to promise a Stop that does nothing. And a turn that owns the
+engine with NOTHING loaded is named as such rather than reading as idle: that
+is the window a fallback runs in between its cleanup and its load.
+
+### What was deliberately NOT done
+
+No job scheduler and no priority queue. One owner, one documented pre-emption,
+and refusal everywhere else. Assist still has no conversation identity of its
+own — see #56; giving it one is a product decision about whether a spoken turn
+can be followed up, not an ownership fix. #50 (the never-constructed
+`cancellation: "cancelled"` receipt field) is untouched: the executor's latch
+checks are the live rule, and the field is debt to delete or to stamp, which is
+a cleanup-receipt decision rather than an ownership one.

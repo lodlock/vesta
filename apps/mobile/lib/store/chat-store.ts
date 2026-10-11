@@ -632,7 +632,18 @@ export const useChatStore = create<ChatState>((set, get) => {
     // Signals the native layer to stop the active completion. The in-flight
     // generate() then resolves with the partial text and sendMessage finishes
     // normally (appending what was produced and flipping isGenerating off).
-    llmStopGeneration().catch(() => {});
+    //
+    // Scoped to the chat surface and the conversation on screen. This button
+    // is a gesture, not a continuation — it does not hold the turn's claim —
+    // so it says which surface it is drawn on and the match is made against
+    // the engine's owner. A Stop tapped while the engine belongs to the assist
+    // overlay or to a background extraction now stops neither: the first is
+    // another surface's work, the second is pre-empted by the next message
+    // anyway. See lib/llm/engine-owner.ts.
+    llmStopGeneration({
+      surface: "chat",
+      conversationId: get().conversationId,
+    }).catch(() => {});
     // A fallback confirmation, if one is on screen, is DECLINED by Stop.
     //
     // Needed because the two signals reach different places: the native stop

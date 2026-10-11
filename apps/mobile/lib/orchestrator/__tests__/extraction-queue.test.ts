@@ -60,6 +60,12 @@ import {
   drainPendingExtractions,
   parseExtractionResult,
 } from "../memory-manager";
+import {
+  acquireEngine,
+  currentEngineOwner,
+  releaseEngine,
+  __resetEngineOwnerForTests,
+} from "../../llm/engine-owner";
 
 const row = (n: number) => ({
   id: `p${n}`,
@@ -491,5 +497,82 @@ describe("the prompt spells the category vocabulary as a closed set", () => {
 
     expect(prompt).toMatch(/Non inventare mai una categoria/i);
     expect(prompt).toContain("topic_interest");
+  });
+});
+
+describe("background work has an owner of its own", () => {
+  beforeEach(() => {
+    __resetEngineOwnerForTests();
+  });
+
+  it("takes a background claim for the drain and gives it back", async () => {
+    mockDb.pending.mockResolvedValue([row(1)]);
+    let ownerDuringPass!: ReturnType<typeof currentEngineOwner>;
+    mockGenerate.mockImplementation(async () => {
+      ownerDuringPass = currentEngineOwner();
+      return replied("[]");
+    });
+
+    await drainPendingExtractions();
+    expect(ownerDuringPass?.surface).toBe("background");
+    // And NOT assist, which is the other surface with no conversation of its
+    // own — the only thing the old `conversationId: null` could say.
+    expect(ownerDuringPass?.conversationId).toBeNull();
+    expect(currentEngineOwner()).toBeNull();
+  });
+
+  it("REFUSES to run while a turn owns the engine, and keeps the queue", async () => {
+    mockDb.pending.mockResolvedValue([row(1)]);
+    const chat = acquireEngine({ surface: "chat", conversationId: "c1" });
+    if (!chat.acquired) throw new Error("unreachable");
+
+    expect(await drainPendingExtractions()).toBe(0);
+    // No generation, and — the part that matters — the rows are neither
+    // cleared nor counted as a failed attempt. The queue is durable, so the
+    // next boundary runs them.
+    expect(mockGenerate).not.toHaveBeenCalled();
+    expect(mockDb.clear).not.toHaveBeenCalled();
+    expect(mockDb.bump).not.toHaveBeenCalled();
+    // The turn still owns the engine: a refused drain takes nothing.
+    expect(currentEngineOwner()?.turnId).toBe(chat.claim.turnId);
+  });
+
+  it("runs on the next drain once the turn has released the engine", async () => {
+    mockDb.pending.mockResolvedValue([row(1)]);
+    const chat = acquireEngine({ surface: "chat", conversationId: "c1" });
+    if (!chat.acquired) throw new Error("unreachable");
+    expect(await drainPendingExtractions()).toBe(0);
+
+    releaseEngine(chat.claim);
+    mockGenerate.mockResolvedValue(
+      replied('[{"turn":1,"category":"fact","content":"a fact"}]'),
+    );
+    expect(await drainPendingExtractions()).toBe(1);
+    expect(mockDb.clear).toHaveBeenCalled();
+  });
+
+  it("releases the claim when the pass THREW", async () => {
+    mockDb.pending.mockResolvedValue([row(1)]);
+    mockGenerate.mockRejectedValue(new Error("the runtime fell over"));
+    expect(await drainPendingExtractions()).toBe(0);
+    expect(currentEngineOwner()).toBeNull();
+  });
+
+  it("does not clear a foreground turn's claim when it was pre-empted", async () => {
+    // The real sequence: a drain starts, the user sends a message, the
+    // orchestrator pre-empts the drain and takes the engine, and the drain's
+    // own generate then unwinds behind the engine lock. Its release must not
+    // hand the engine away from the turn that is now generating.
+    mockDb.pending.mockResolvedValue([row(1)]);
+    let preempting!: ReturnType<typeof acquireEngine>;
+    mockGenerate.mockImplementation(async () => {
+      preempting = acquireEngine({ surface: "chat", conversationId: "c1" });
+      return replied("[]");
+    });
+
+    await drainPendingExtractions();
+    if (!preempting.acquired) throw new Error("the pre-emption should have succeeded");
+    expect(currentEngineOwner()?.turnId).toBe(preempting.claim.turnId);
+    releaseEngine(preempting.claim);
   });
 });

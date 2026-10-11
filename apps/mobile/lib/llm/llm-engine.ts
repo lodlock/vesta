@@ -18,6 +18,12 @@ import type { ModelBackendId } from "../models/types";
 import { recordRun } from "./run-record";
 import { adapterAttemptFailure, backendAttemptFailure } from "./attempt-failure";
 import {
+  cancellableOwner,
+  currentEngineOwner,
+  type CancelAuthority,
+  type EngineClaim,
+} from "./engine-owner";
+import {
   cleanupReceipt,
   issueSessionSerial,
   type BackendCleanupReceipt,
@@ -184,9 +190,17 @@ let llamaCppSession: LoadedSessionIdentity | null = null;
 let cleanupLedger: BackendCleanupReceipt[] = [];
 const CLEANUP_LEDGER_LIMIT = 8;
 let currentContextSize: number = DEFAULT_OPTIONS.contextSize;
+// The Stop in force, and the turn it was aimed at.
+//
 // Set by stopGeneration(), read+cleared by the active generate(). Distinguishes a
 // user-initiated Stop from a natural finish (the native layer exposes no such flag).
-let stopRequested = false;
+//
+// It carries `turnId` because a bare boolean could not say WHOSE Stop it was,
+// and three callers that each meant "cancel my own work" therefore cancelled
+// whatever the engine happened to be running (`docs/BUGS.md` #43). A Stop that
+// matches no owner sets nothing at all, so this is never a cancellation the
+// next turn could read as its own.
+let stopRequest: { turnId: string; at: number } | null = null;
 // True once any completion has touched the KV cache since the last model load
 // (or explicit clear). Restoring a session file over live conversation state
 // would discard it and force a full history re-prefill on the next turn, so
@@ -774,7 +788,7 @@ export function generate(
 ): Promise<CompletionResult> {
   return withLock(async () => {
     // Fresh turn: clear any stale stop request so it can't leak across turns.
-    stopRequested = false;
+    stopRequest = null;
 
     const gx = genieXSession();
     if (gx) {
@@ -838,7 +852,7 @@ export function generate(
           predictedPerSecond: result.tokensPerSecond,
         },
         stoppedByLimit: false,
-        stoppedByUser: result.stoppedByUser === true || stopRequested,
+        stoppedByUser: result.stoppedByUser === true || stopRequest !== null,
       };
     }
 
@@ -969,7 +983,7 @@ export function generate(
         predictedPerSecond: result.timings.predicted_per_second,
       },
       stoppedByLimit: result.stopped_limit > 0,
-      stoppedByUser: stopRequested,
+      stoppedByUser: stopRequest !== null,
     };
   });
 }
@@ -1098,16 +1112,69 @@ export function snapshotPrefixSession(opts: {
  * — the fallback executor, across a failure, a teardown and a confirmation —
  * must keep its own latch and consult this at each checkpoint. See
  * `fallback-executor.ts`.
+ *
+ * It says nothing about WHOSE Stop it was, so almost every caller wants
+ * { stopRequestedBy} instead: a run that reads this bare flag treats a
+ * cancellation aimed at another surface as its own, which is how an assist
+ * Back button latched a chat turn's fallback run as cancelled (`docs/BUGS.md`
+ * #43). It is kept for the one honest use — "did the generation that just
+ * resolved end because somebody pressed Stop" — where the generation is the
+ * only one that can have been running.
  */
 export function userStopRequested(): boolean {
-  return stopRequested;
+  return stopRequest !== null;
 }
 
-export function stopGeneration(): Promise<void> {
+/**
+ * Whether the Stop in force is one THIS turn's holder may act on.
+ *
+ * The cancellation is stamped with the turn it was aimed at, so a run can tell
+ * "the user cancelled me" from "the user cancelled something else that was
+ * running". A stop with no turn to attribute it to (an unowned generation —
+ * the developer prefill benchmark) answers true for everyone, because there is
+ * no other turn it could have meant.
+ */
+export function stopRequestedBy(claim: EngineClaim): boolean {
+  return stopRequest !== null && stopRequest.turnId === claim.turnId;
+}
+
+/**
+ * Stop the generation this authority owns. Does nothing to anyone else's.
+ *
+ * `authority` is required, and that is the whole point of this signature. The
+ * previous one took no argument and set a process-global flag, so three
+ * callers that each meant "stop MY work" all meant "stop whatever is running":
+ * assist's Back button cancelled the chat's turn whenever its own phase was
+ * `thinking`, the background extraction's 30 s timeout cancelled the
+ * foreground answer it was queued behind, and the chat's Stop cancelled an
+ * assist invocation (`docs/BUGS.md` #43).
+ *
+ * A request that does not match the live owner is IGNORED — not queued, not
+ * applied to the owner anyway. Three ways to get there: the engine is idle
+ * (Stop pressed after the answer landed), another surface owns it, or the
+ * claim belongs to a turn that has already ended. Returning the owner it
+ * cancelled, or null, is what lets a caller report an ignored Stop instead of
+ * believing it worked.
+ */
+export function stopGeneration(authority: CancelAuthority): Promise<void> {
+  const target = cancellableOwner(authority);
+  if (!target) {
+    // Nothing is signalled and nothing is recorded. Three ways to get here,
+    // and in all three the right answer is to do nothing: somebody else's work
+    // is running and cancelling it is the bug; the engine is idle, so a flag
+    // set now would be read by the NEXT generation as its own cancellation;
+    // or the claim is from a turn that has already ended.
+    //
+    // It follows that an UNOWNED generation cannot be stopped this way. The
+    // only one left is the developer prefill benchmark, which offers no Stop,
+    // so there is no caller to strand — and giving it one would mean giving it
+    // a claim, which is the right fix rather than a hole here.
+    return Promise.resolve();
+  }
   // Record the user's intent so the active generate() reports stoppedByUser and
   // callers (e.g. the orchestrator's malformed-JSON retry) can avoid launching
   // follow-up work the user just asked to cancel.
-  stopRequested = true;
+  stopRequest = { turnId: target.turnId, at: Date.now() };
   // stopCompletion is safe to call outside the lock (it signals the native layer).
   // It's a JSI call typed Promise<void> but can return undefined at runtime, so
   // wrap in Promise.resolve to guarantee callers always get a thenable.
