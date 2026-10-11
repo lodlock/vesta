@@ -2032,3 +2032,82 @@ screen and BEFORE the cleanup:
 
 Terminal as `reason: "exhausted"`, `stage: "no-target"`, with the originating
 run id in the detail. The primary failure is what the caller hears, unchanged.
+
+### `/fallback-retry-primary`
+
+The smallest mechanism that is also honest. A slash command rather than a
+metadata action or a Models-screen button, because it belongs to the surface the
+state is visible on and to the system that already exists for exactly this kind
+of device-only operation (`/fallback-inject`). Available in every build, for the
+same reason: the state it undoes only exists on a real device. Tapping the
+picker row only fills the composer; Send stays explicit.
+
+The sequence, in `lib/llm/fallback-retry-primary.ts`, over ports:
+
+1. no claim → a deterministic, informative no-op naming what IS live. Nothing
+   released, nothing loaded;
+2. no selection → the same, with its own sentence. The target is the SELECTED
+   row and never the claim's recorded primary: the user's current choice is
+   what a retry restores;
+3. release the fallback session and require the release to be CONFIRMED,
+   through `cleanupAuthorization` — the same reader the fallback run uses, so a
+   retry cannot come to mean something different by "released". Unconfirmed
+   stops the command and LEAVES the claim, because the session it describes is
+   still there (#48's rule, applied before it can be broken);
+4. drop the claim;
+5. load the selection with `loadModel` + `warmSessionCache` — the activation
+   path's own pair, and deliberately with no pinned `computeUnit`, so the
+   GenieX lane hydrates the row's persisted compute preference exactly as
+   Manage Models' Activate does.
+
+What it does not do: it does not GENERATE. There is no call to
+`generateWithFallback` in the file, so "the retry must not trigger another
+fallback" is a property of the control flow rather than a flag. A later turn
+that fails on the restored primary gets the ordinary one-hop treatment, which
+is right — it is a new turn, not a continuation of the retry. It does not call
+`setActiveModel`: a retry of a choice is not a new choice. It takes no engine
+claim, because it is a model operation and not a turn — `withLock` serializes
+it, which is the same arrangement as Activate (see *Engine replacement rules*)
+— and its one entry point is the composer, which is inert while a turn is in
+flight and while the retry itself runs.
+
+A failed load reports the lane's own words with nothing loaded, and does not
+retry: the next ordinary message takes the ordinary path from an empty engine.
+
+### Diagnostics — read-only, one block
+
+A **Fallback stickiness** section (`lib/diagnostics/fallback-stickiness.ts`),
+closed by default, headline doing the work, `attention` on the two defect bases.
+It calls `nextTurnRoute` rather than describing it again, so the screen and the
+router cannot disagree about where the next turn goes.
+
+It is its own section because three existing ones describe something nearby and
+none can answer it: **Current model & runtime** states what is loaded versus
+selected NOW, **Last fallback execution** describes one run in a slot the next
+run overwrites, and **Engine ownership** says whose turn holds the engine — and
+a sticky session outlives all three.
+
+The row that earns the section is the BASIS. "Policy says use the fallback" and
+"a fallback model happens to be loaded" are the same physical state and produce
+the same screen if the only thing reported is what is loaded — and before this
+policy existed they were the same statement. One is a decision; the other
+carries `attention`.
+
+Rows: selected primary, sticky active yes/no, scope (and that it is not the
+conversation), originating run — with whether the record on screen is still
+that run — originating failure, originating conversation (labelled as
+provenance nothing compares), fallback target, opened, the session-serial
+RELATION rather than two numbers to compare by eye, why it is still valid, the
+next-turn routing basis and its sentence, that a second hop is refused, and the
+invalidation list.
+
+### What was deliberately NOT done
+
+No multi-hop fallback — #60 narrows what exists rather than extending it. No
+change to fallback ranking, to the profile, to the consent rules or to the
+contract. Nothing persisted: no migration, no column, no change to the
+`generation_meta` envelope. No monitoring of whether the primary has become
+viable again — the only automatic recovery is a restart, which needs none. No
+"change fallback profile" command, and no second routing input: the stickiness
+policy reads no profile, so no part of lane ranking can come to depend on it
+(asserted by `execution-planner-isolation.test.ts`).

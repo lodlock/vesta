@@ -36,6 +36,11 @@ import {
 } from "../llm/llm-engine";
 import { currentFallbackSession } from "../llm/fallback-session";
 import { nextTurnRoute } from "../llm/fallback-stickiness";
+import {
+  parseFallbackRetryPrimaryCommand,
+  runFallbackRetryPrimaryCommand,
+} from "../llm/fallback-retry-primary";
+import { deviceFallbackRetryPrimaryPorts } from "../llm/fallback-ports";
 import { getPerfSettings, perfToLlmOptions } from "../llm/perf-config";
 import { runMemoryDecay } from "../orchestrator/memory-manager";
 import { warmSessionCache } from "../orchestrator/session-warmer";
@@ -373,6 +378,55 @@ export const useChatStore = create<ChatState>((set, get) => {
     const injection = runFallbackInjectCommand(text, "user-typed-input");
     if (injection) {
       set({ error: injection.message });
+      return;
+    }
+
+    // Ends a sticky fallback on purpose: release the fallback session and load
+    // the SELECTED model again. Available in every build, for the same reason
+    // `/fallback-inject` is — the sticky state it undoes only exists on a real
+    // device — and it is the user's half of the stickiness policy, which
+    // otherwise has no exit inside a running process
+    // (`lib/llm/fallback-stickiness.ts`).
+    //
+    // `isGenerating` is set for the duration because a teardown plus a cold
+    // load is seconds of work, and the composer must not look idle through it.
+    // It also means a message sent during the retry is refused by the guard at
+    // the top of this function rather than queued behind a load — the same
+    // treatment a generation gets. Nothing here generates, so no fallback can
+    // be triggered by the retry itself.
+    //
+    // The consequence, deliberate and bounded: the Stop button is drawn while
+    // `isGenerating` is true, and pressing it during the retry does nothing —
+    // the retry takes no engine claim, so no cancel authority matches it (see
+    // lib/llm/engine-owner.ts). That is the same answer Manage Models'
+    // Activate gives, for the same reason: a native teardown and load are
+    // serialized by the engine lock and there is no point at which half of one
+    // could be abandoned safely.
+    // Recognized BEFORE `isGenerating` is set, so an ordinary message never
+    // passes through the spinner. `runFallbackRetryPrimaryCommand` applies the
+    // same rule again and returns null for anything else — this is the cheap
+    // half of one recognizer, not a second one.
+    if (parseFallbackRetryPrimaryCommand(text)) {
+      set({ isGenerating: true, error: null, notice: null });
+      try {
+        const outcome = await runFallbackRetryPrimaryCommand(
+          text,
+          get().language,
+          deviceFallbackRetryPrimaryPorts(),
+        );
+        if (outcome) {
+          set(outcome.failed ? { error: outcome.message } : { notice: outcome.message });
+        }
+      } catch (err) {
+        // The command reports every outcome it decides itself; this is only
+        // for a port that threw where the command does not catch.
+        set({ error: err instanceof Error ? err.message : String(err) });
+      } finally {
+        set({ isGenerating: false });
+        // The banner above says what happened; this keeps the model banner and
+        // the Send button agreeing with the engine.
+        get().updateModelStatus();
+      }
       return;
     }
 

@@ -51,6 +51,14 @@ import {
   type EngineOwnershipSnapshot,
 } from "../lib/diagnostics/engine-ownership";
 import {
+  EMPTY_FALLBACK_STICKINESS,
+  fallbackStickinessAttention,
+  fallbackStickinessReportBlock,
+  fallbackStickinessRows,
+  fallbackStickinessSummary,
+  type FallbackStickinessSnapshot,
+} from "../lib/diagnostics/fallback-stickiness";
+import {
   fallbackHeadline,
   fallbackReportBlock,
   fallbackReportSummary,
@@ -238,6 +246,16 @@ interface Diag {
    * or a parked confirmation all turn on. See lib/diagnostics/engine-ownership.
    */
   ownership: EngineOwnershipSnapshot;
+  /**
+   * Whether the NEXT turn runs on a fallback session, and on whose decision.
+   *
+   * A sibling of `currentModel`, `fallback` and `ownership` rather than part of
+   * any of them: that card says what is loaded versus selected NOW, the record
+   * says what the last switch did, ownership says whose turn holds the engine
+   * — and a sticky fallback outlives all three. See
+   * lib/diagnostics/fallback-stickiness.
+   */
+  stickiness: FallbackStickinessSnapshot;
 }
 
 /**
@@ -291,6 +309,10 @@ async function gather(): Promise<Diag> {
   const liveRow = live?.modelId
     ? (executionPlan.input?.installed.find((m) => m.id === live.modelId) ?? null)
     : null;
+  // One read, two sections. The record is a single mutable slot, so reading it
+  // twice could hand "Last fallback execution" and "Fallback stickiness"
+  // different runs and make the run-id comparison between them meaningless.
+  const fallbackReport = gatherFallbackReport();
   return {
     executionPlan,
     modelLoaded: info.loaded,
@@ -329,8 +351,20 @@ async function gather(): Promise<Diag> {
     assistTurns: getAssistModelTurns(),
     hub: gatherHub(active),
     // Two synchronous module reads. Neither loads, releases nor arms anything.
-    fallback: gatherFallbackReport(),
+    fallback: fallbackReport,
     ownership: gatherEngineOwnership(),
+    // The same three reads the routing decision itself makes, plus the run id
+    // of the record above — read from the SAME snapshot, so the two sections
+    // cannot be comparing different runs — so this section can say whether
+    // that slot still describes the run that made this session sticky. The
+    // claim is serial-checked inside `currentFallbackSession`.
+    stickiness: {
+      selected: active ? { modelId: active.id, displayName: active.displayName } : null,
+      resident: info.loaded,
+      live,
+      claim: currentFallbackSession(),
+      lastRecordRunId: fallbackReport.record?.runId ?? null,
+    },
     // The loaded row where one is identified, else the selected one. Null
     // prints as "no model is loaded", never as an absent field.
     turnTrace: gatherTurnTraceReport(
@@ -658,6 +692,17 @@ function reportSections(
             name: "engine ownership",
             summary: engineOwnershipSummary(diag.ownership),
             full: engineOwnershipReportBlock(diag.ownership),
+            essential: true,
+          },
+          // Immediately after it, and before the execution record: the record
+          // describes one run and this says whether that run's session is
+          // still the one answering. Reading them the other way round leaves
+          // the reader inferring stickiness from a run that may have been
+          // overwritten.
+          {
+            name: "fallback stickiness",
+            summary: fallbackStickinessSummary(diag.stickiness),
+            full: fallbackStickinessReportBlock(diag.stickiness),
             essential: true,
           },
         ]
@@ -1867,6 +1912,37 @@ export default function DiagnosticsScreen() {
             model the registry still has selected — so this is never persisted.
             A background extraction is the one owner a user turn may pre-empt;
             no two foreground surfaces ever take the engine from each other.
+          </Text>
+        </View>
+      </CollapsibleSection>
+      {/* Where the NEXT turn goes, and on whose decision.
+
+          Separate from "Current model" and from "Last fallback execution"
+          because neither can answer it: the first describes now, the second
+          describes one run in a slot the next run overwrites, and a sticky
+          fallback outlives both. The row that earns the section is the BASIS —
+          "policy says use the fallback" and "a fallback model happens to be
+          loaded" are the same screen until something names which one it is,
+          and before this policy existed they were the same statement. */}
+      <CollapsibleSection
+        id="fallback-stickiness"
+        title={diagnosticsSection("fallback-stickiness").title}
+        summary={fallbackStickinessSummary(diag?.stickiness ?? EMPTY_FALLBACK_STICKINESS)}
+        attention={fallbackStickinessAttention(diag?.stickiness ?? EMPTY_FALLBACK_STICKINESS)}
+        expanded={screenExpanded("fallback-stickiness")}
+        onToggle={toggleScreen}
+      >
+        <View style={styles.card}>
+          {fallbackStickinessRows(diag?.stickiness ?? EMPTY_FALLBACK_STICKINESS).map((row) => (
+            <Row key={row.label} label={row.label} value={row.value} wrap />
+          ))}
+          <Text style={styles.hint}>
+            Process-local, never persisted. A successful fallback stays loaded
+            and the selected model is never retried automatically — not on the
+            next turn, not after a cooldown and not on a conversation switch,
+            because the failure is a property of the device and the model
+            rather than of the turn. Send /fallback-retry-primary to release
+            the fallback session and load the selection again.
           </Text>
         </View>
       </CollapsibleSection>

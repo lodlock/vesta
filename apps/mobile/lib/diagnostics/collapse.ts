@@ -34,6 +34,7 @@ export type DiagnosticsSectionId =
   | "startup"
   | "current-model"
   | "engine-ownership"
+  | "fallback-stickiness"
   | "fallback-execution"
   | "turn-trace"
   | "assist-turn"
@@ -72,6 +73,12 @@ export const DIAGNOSTICS_SECTIONS: readonly DiagnosticsSectionSpec[] = [
   // a turn that has gone, because approving one of those cannot execute and the
   // user has no other way to find that out. See `engineOwnershipSummary`.
   { id: "engine-ownership", title: "Engine ownership", defaultExpanded: false },
+  // Closed by default: the common answer is "no sticky fallback", which the
+  // headline says. It carries `attention` when the SELECTED model is not
+  // loaded and nothing accounts for it — the one state in this area that is a
+  // defect rather than a policy, and one the user has no other way to see.
+  // See `fallbackStickinessSummary`.
+  { id: "fallback-stickiness", title: "Fallback stickiness", defaultExpanded: false },
   // Closed by default, and the headline does the work. It is the right default
   // because the common answer is "the primary answered" — but the headline
   // carries `attention` for every blocked or failed outcome, so a closed

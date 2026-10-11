@@ -45,9 +45,12 @@ import {
 } from "./fallback-executor";
 import { applyFailureInjection } from "./fallback-failure-injection";
 import {
+  clearFallbackSession,
   currentFallbackSession,
   markFallbackSession,
 } from "./fallback-session";
+import { cleanupAuthorization, type LoadedSessionIdentity } from "./cleanup-receipt";
+import type { FallbackRetryPrimaryPorts } from "./fallback-retry-primary";
 import {
   claimIsLive,
   transitionEngineOwner,
@@ -375,4 +378,79 @@ export async function generateWithFallback(
     }
   }
   return outcome;
+}
+
+/**
+ * The real ports for `/fallback-retry-primary`.
+ *
+ * Here rather than beside the command for the same reason the executor's ports
+ * are here: the command is the sequence and the decisions, and everything that
+ * touches the device is in this module. Every reader is an existing one, and
+ * two of them are deliberately the SAME readers the fallback run itself uses —
+ * `cleanupAuthorization` for "did it let go", and the activation path's
+ * `loadModel` + `warmSessionCache` pair for the load — so a retry cannot come
+ * to mean something different by "released" or "loaded" than the paths it is
+ * undoing and redoing.
+ */
+export function deviceFallbackRetryPrimaryPorts(): FallbackRetryPrimaryPorts {
+  return {
+    claim: currentFallbackSession,
+    // Required LAZILY, for the same reason `plannerInput` above is: this is a
+    // reader only one command ever calls, and a static import would put the
+    // whole model registry into the startup graph of every request that
+    // touches this module. (It also keeps `uuid`'s ESM entry point out of
+    // Jest's path for every suite that drives the orchestrator.)
+    selected: () => {
+      const { getActiveModel } =
+        require("../models/model-registry") as typeof import("../models/model-registry");
+      return getActiveModel();
+    },
+    loadedSession,
+    release: async (required: LoadedSessionIdentity) => {
+      const result = await unloadModel();
+      // The receipt for THAT session, matched by serial — never "the newest
+      // one", which on a release that produced several (one per lane holding
+      // something) could attest to a session this command was not about.
+      const receipt = result.receipts.find((r) => r.session?.serial === required.serial) ?? null;
+      const auth = cleanupAuthorization(receipt, required, result.live);
+      return { confirmed: auth.authorized, reason: auth.reason };
+    },
+    clearClaim: clearFallbackSession,
+    load: async (model) => {
+      const perf = perfToLlmOptions(await getPerfSettings());
+      await loadModel(model.filePath, {
+        ...perf,
+        contextSize: model.contextSize,
+        gpuLayers: 0,
+        chatTemplate: model.chatTemplate ?? undefined,
+        // Deliberately NO pinned `computeUnit`: unlike a fallback target, this
+        // is the user's own selected row being restored, so the GenieX lane
+        // should hydrate that row's persisted compute preference exactly as
+        // Manage Models' Activate does.
+        backendModel: backendModelRef({
+          ...model,
+          id: model.id,
+          filePath: model.filePath,
+          artifact: model.artifact,
+          backend: model.backend,
+          contextSize: model.contextSize,
+          displayName: model.displayName,
+          chatTemplate: model.chatTemplate,
+          targetSoc: model.targetSoc,
+          runtimeVersion: model.runtimeVersion,
+          quant: model.quant,
+          tokenizerPath: model.tokenizerPath,
+          runtimeModelName: model.runtimeModelName,
+          chipsetOverride: model.chipsetOverride,
+        }),
+      });
+      // The same cold-start saving an activation gets: this model's prefix KV
+      // is on disk, and restoring it is what stops the first message after a
+      // retry paying a full cold prefill. Failures start cold, as there.
+      // Lazy for the same reason as the registry read above.
+      const { warmSessionCache } =
+        require("../orchestrator/session-warmer") as typeof import("../orchestrator/session-warmer");
+      await warmSessionCache();
+    },
+  };
 }

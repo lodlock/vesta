@@ -42,6 +42,10 @@ import {
   type FallbackInjectionCase,
 } from "../llm/fallback-failure-injection";
 import { FALLBACK_INJECT_COMMAND } from "../llm/fallback-inject-command";
+import {
+  FALLBACK_RETRY_PRIMARY_COMMAND,
+  FALLBACK_RETRY_PRIMARY_SUMMARY,
+} from "../llm/fallback-retry-primary";
 
 /** One tappable argument row. */
 export interface SlashCommandParameter {
@@ -126,6 +130,16 @@ export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
       })),
       { value: "off", description: "Disarm. Nothing will be injected." },
     ],
+    devOnly: false,
+  },
+  {
+    // Ends a sticky fallback: the summary is imported from the command's own
+    // module rather than retyped, so the picker and the command cannot
+    // describe it differently. No arguments — the target is the selected
+    // model, and offering a choice here would be a second way to select one.
+    name: FALLBACK_RETRY_PRIMARY_COMMAND,
+    summary: FALLBACK_RETRY_PRIMARY_SUMMARY,
+    parameters: [],
     devOnly: false,
   },
   {

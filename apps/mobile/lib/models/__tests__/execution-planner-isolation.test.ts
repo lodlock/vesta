@@ -48,10 +48,15 @@ describe("planner stays advisory", () => {
     // The profile is now READ to act on, which it was not before: the executor
     // resolves one target from it and `fallback-ports` reads the stored profile
     // through the settings module. Everything else on this list names the lane
-    // vocabulary (`FALLBACK_LANE_LABELS`) to render it.
+    // vocabulary (`FALLBACK_LANE_LABELS`) to render it — including the
+    // stickiness section, which renders the lane a sticky session's primary
+    // failed on. Note what is NOT here: `lib/llm/fallback-stickiness.ts`, the
+    // policy itself. It decides which SESSION the next turn runs on and reads
+    // no profile, so no part of lane ranking or lane ordering can come to
+    // depend on the stickiness rules.
     expect(callers.map((file) => path.relative(root, file).replace(/\\/g, "/")).sort()).toEqual([
       "app/fallback-profile.tsx", "lib/diagnostics/current-model.ts",
-      "lib/diagnostics/fallback-report.ts",
+      "lib/diagnostics/fallback-report.ts", "lib/diagnostics/fallback-stickiness.ts",
       "lib/llm/fallback-attempt-log.ts", "lib/llm/fallback-executor.ts",
       "lib/llm/fallback-ports.ts", "lib/llm/fallback-session.ts",
       "lib/llm/generation-metadata.ts",

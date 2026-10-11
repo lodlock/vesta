@@ -19,6 +19,7 @@ import {
   FALLBACK_INJECT_COMMAND,
 } from "../../llm/fallback-inject-command";
 import { FALLBACK_INJECTION_CASES } from "../../llm/fallback-failure-injection";
+import { FALLBACK_RETRY_PRIMARY_COMMAND } from "../../llm/fallback-retry-primary";
 
 const inject = SLASH_COMMANDS.find((c) => c.name === FALLBACK_INJECT_COMMAND)!;
 
@@ -83,15 +84,44 @@ describe("when the picker opens", () => {
   });
 
   it("narrows by prefix as the name is typed", () => {
-    const state = slashPickerState("/fall", true);
+    const state = slashPickerState("/fallback-i", true);
     if (state.kind !== "commands") throw new Error("expected commands");
     expect(state.matches.map((c) => c.name)).toEqual([FALLBACK_INJECT_COMMAND]);
   });
 
-  it("is case-insensitive, because the keyboard capitalizes the first letter", () => {
-    const state = slashPickerState("/Fall", true);
+  // Two commands share `/fallback-`, which is why the narrowing test above
+  // uses a longer prefix. A shared prefix must offer BOTH rather than guess:
+  // the two do opposite things, and one of them loads a multi-gigabyte model.
+  it("offers every command a shared prefix could still become", () => {
+    const state = slashPickerState("/fallback-", true);
     if (state.kind !== "commands") throw new Error("expected commands");
-    expect(state.matches.map((c) => c.name)).toEqual([FALLBACK_INJECT_COMMAND]);
+    expect(state.matches.map((c) => c.name)).toEqual([
+      FALLBACK_INJECT_COMMAND,
+      FALLBACK_RETRY_PRIMARY_COMMAND,
+    ]);
+  });
+
+  it("is case-insensitive, because the keyboard capitalizes the first letter", () => {
+    const state = slashPickerState("/Fallback-R", true);
+    if (state.kind !== "commands") throw new Error("expected commands");
+    expect(state.matches.map((c) => c.name)).toEqual([FALLBACK_RETRY_PRIMARY_COMMAND]);
+  });
+
+  // A complete name with nothing after it stays shown as its one matching row,
+  // confirming the choice — the same behaviour as a fully typed argument. It
+  // closes once a space says the user has moved past the name, because this
+  // command has no arguments to offer there.
+  it("confirms the retry command's name, then closes past it", () => {
+    const typed = slashPickerState(FALLBACK_RETRY_PRIMARY_COMMAND, true);
+    if (typed.kind !== "commands") throw new Error("expected commands");
+    expect(typed.matches.map((c) => c.name)).toEqual([FALLBACK_RETRY_PRIMARY_COMMAND]);
+    expect(slashPickerState(`${FALLBACK_RETRY_PRIMARY_COMMAND} `, true).kind).toBe("hidden");
+  });
+
+  it("offers the retry command in a release bundle", () => {
+    expect(availableSlashCommands(false).map((c) => c.name)).toContain(
+      FALLBACK_RETRY_PRIMARY_COMMAND,
+    );
   });
 
   it("closes for a prefix no command can become", () => {
