@@ -1644,6 +1644,77 @@ export default function DiagnosticsScreen() {
                   </Text>
                 </>
               )}
+              {/* The shared native session, printed identically for BOTH GenieX
+                  lanes because there is only one of it. The two lanes drive one
+                  `LlmWrapper`, so these rows come from one reader
+                  (`genieXScopeDiagnostics`) and the card cannot say two
+                  different things about it depending on which lane the reader
+                  happened to expand.
+
+                  It is here rather than folded into the per-lane blocks because
+                  the question it answers — "would the next prompt continue this
+                  KV, and should it?" — is what makes a stale-session answer
+                  readable at all, and it has no lane-specific form. */}
+              {(backend.id === "qualcomm_npu" ||
+                backend.id === "geniex_llama_cpp") && (
+                <>
+                  <Text style={styles.probeKey}>Shared GenieX session</Text>
+                  <Row
+                    label="Holds"
+                    value={String(backend.details.sessionHolds)}
+                  />
+                  <Row
+                    label="Conversation owner"
+                    value={String(backend.details.sessionConversation)}
+                  />
+                  <Row
+                    label="Last scope rule"
+                    value={`${String(backend.details.sessionScopeRule)} · ${
+                      backend.details.sessionScopeReset
+                        ? "reset performed"
+                        : "session continued"
+                    }`}
+                  />
+                  <Row
+                    label="Incremental reuse"
+                    value={backend.details.sessionIncrementalReuse ? "yes" : "no"}
+                  />
+                  <Row
+                    label="History trimmed"
+                    value={
+                      backend.details.sessionHistoryTrimmed
+                        ? `yes (-${String(
+                            backend.details.sessionHistoryTrimmedMessages,
+                          )} message(s) since the last reset)`
+                        : "no"
+                    }
+                  />
+                  {String(backend.details.sessionScopeReason) !== "" && (
+                    <Text style={styles.hint}>
+                      {String(backend.details.sessionScopeReason)}
+                    </Text>
+                  )}
+                  {backend.details.sessionDirty === true && (
+                    <Text style={styles.hint}>
+                      DIRTY — the session may hold tokens no message array
+                      accounts for ({String(backend.details.sessionDirtyReason)}
+                      ). The next generation on either lane resets it and
+                      re-renders its whole prompt.
+                    </Text>
+                  )}
+                  {backend.details.sessionHistoryTrimmed === true && (
+                    <Text style={styles.hint}>
+                      This session&rsquo;s KV was built from a history shorter
+                      than the one Vesta keeps sending: a prompt-too-long retry
+                      dropped the oldest turns. The direction is safe — the
+                      newest turns and the system prefix are kept, so the cache
+                      stays a valid prefix of what is sent — but the model is
+                      answering from less than the visible conversation until
+                      the session is reset.
+                    </Text>
+                  )}
+                </>
+              )}
             </View>
           ))}
         </View>

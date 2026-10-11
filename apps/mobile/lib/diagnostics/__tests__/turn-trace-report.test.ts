@@ -189,6 +189,49 @@ describe("the session a pass generated against", () => {
     );
     expect(block).toMatch(/conversation-changed · RESET before this pass/);
   });
+
+  it("explains the shared GenieX session, not only which rule fired", () => {
+    // What a reader needs to attribute an answer to a session rather than to a
+    // prompt: who held it, whether it was dirty and why, whether its KV was
+    // built from a trimmed history, and whether the incremental path was taken.
+    // The rule alone cannot say the last three — a pass that reset for a lane
+    // change may still have been sitting on a dirty, trimmed session.
+    const block = turnTraceReportBlock(
+      snapshot({
+        turns: [
+          turnTrace({
+            passes: [
+              pass({
+                sessionScope: {
+                  backend: "qualcomm_npu",
+                  rule: "dirty",
+                  reset: true,
+                  dirty: true,
+                  dirtyReason: "a generation was stopped mid-turn",
+                  historyTrimmed: true,
+                  turnsHeld: 3,
+                  reason: "The session may hold tokens no message array accounts for.",
+                },
+              }),
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(block).toMatch(/held 3 turn\(s\)/);
+    expect(block).toMatch(/· DIRTY/);
+    expect(block).toMatch(/· history trimmed/);
+    expect(block).toMatch(/incremental reuse no/);
+    expect(block).toMatch(/Dirty because: a generation was stopped mid-turn/);
+  });
+
+  it("says incremental reuse was allowed on a continued pass", () => {
+    const block = turnTraceReportBlock(
+      snapshot({ turns: [turnTrace({ passes: [pass()] })] }),
+    );
+    expect(block).toMatch(/incremental reuse yes/);
+    expect(block).not.toMatch(/DIRTY/);
+  });
 });
 
 describe("raw, parsed and rendered are all printed", () => {

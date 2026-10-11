@@ -1494,3 +1494,167 @@ Implement Advanced GGUF Runtime Tuning **only after all three prerequisites**:
 Until then, this remains planned future work. No tuning controls, runtime
 application, profile schema changes or artifact changes are introduced here.
 
+
+## GenieX shared-session state parity — implemented, 2026-10-10
+
+Both GenieX lanes drive ONE native `LlmWrapper`.
+`lib/llm/backends/geniex-session-scope.ts` already owned the conversation OWNER
+for both; this milestone makes it own everything else about that wrapper, and
+makes the two lanes' rules identical where the wrapper's semantics are
+identical. It closes `docs/BUGS.md` #44, #45, #46 and #47, and the two defects
+the reconstruction turned up (#56, #57).
+
+Nothing in fallback policy, ranking, multi-hop, thinking semantics or the
+settings surface changed.
+
+### Why one module owns all of it
+
+The template is the reason. `VestaNpuModule.resetSession`'s own comment states
+it: `apply_chat_template` is **incremental** — "on a non-first turn it renders
+only the messages after the last assistant one, because the KV is assumed to
+already hold the prefix. Nothing in GenieX verifies that assumption." So every
+question of the form "may this prompt be appended?" is a question about one
+shared resource, and any copy of the answer is a second resource that can
+disagree with the first. Two copies existed and both are gone.
+
+| Was | Now |
+|---|---|
+| `QnnBackend.lastScopeDecision` and `GenieXLlamaCppBackend.lastScopeDecision` — two per-instance records of what the ONE wrapper last decided | `recordGenieXScopeDecision` / `genieXScopeLastDecision` on the scope |
+| `QnnBackend.lastTurnTrimmed` as the only record that a trim happened, reset to `false` at the top of every generation | `historyTrimmed` + `historyTrimmedMessages` on the scope; `lastTurnTrimmed` keeps its own, narrower meaning |
+| two hand-written dirty reasons per lane for the same events | `GENIEX_DIRTY_REASONS`, one table |
+| `describeScope` duplicated in one lane; two different diagnostics key sets | `genieXScopeDiagnostics()`, spread into both lanes' `details` |
+
+What deliberately stays OUTSIDE the scope: `loadedSession()` and its serial (a
+fact about a native session, not about its contents), `loadedComputeUnit` and
+`devices` (facts about a load), `lastTurnTrimmed` (a fact about one turn, which
+is what the run record must carry), and `lastProfile` / `lastError` (facts about
+one generation on one lane).
+
+### The reset rules, in order
+
+`genieXScopeDecision(lane, conversationId, { requireFullRender })`:
+
+1. **`dirty`** — the session may hold tokens no message array accounts for.
+2. **`empty`** — nothing this process put there; the wrapper is on its first
+   turn and renders the whole array, which is the state a reset would produce.
+   Checked second on purpose: every rule below asks for exactly that state, and
+   paying for it twice buys nothing.
+3. **`full-render-required`** — the caller declared its array is not a
+   continuation of what the session produced (#47).
+4. **`lane-changed`** — the other lane's tokens, rendered by the other lane's
+   template. What a fallback handoff inside one conversation performs.
+5. **`unowned`** — the pass owns no conversation (`null`, `undefined`, `""`).
+   Only a non-empty conversation id may reuse (#56).
+6. **`conversation-changed`** — a different conversation.
+7. **`reuse`** — none of the above. The common answer, and the point of the
+   incremental path: a scope that reset every turn would trade a contaminated
+   cache for a full re-prefill on every message.
+
+### The dirty rule, one for both lanes
+
+Every event is a member of `GENIEX_DIRTY_REASONS`, marked by whichever lane
+observed it:
+
+| Event | Marked by | Reason |
+|---|---|---|
+| Stop pressed | `stop()`, both lanes, unconditionally | `cancelRequested` |
+| the runtime reported `canceled: true` | `generate`, both lanes | `cancelled` |
+| a generation threw — anywhere in the body, including the overflow retry | the generation's OUTER catch, both lanes | `generationFailed` |
+| a native reset did not confirm | `resetSession()`, both lanes | `resetFailed` |
+| a teardown did not confirm release | `unload()`, both lanes | `teardownUnconfirmed` |
+| the next prompt replaces output the session still holds | the caller, via `requireFullRender` | `notAContinuation` |
+
+Three properties:
+
+- **A reset failure keeps its own reason.** The generation catch skips the mark
+  when the thrown value's evidence says `operation: "session-reset"`
+  (`isSessionResetFailure`), because no generation ran to describe. The same
+  exception is written identically in both lanes.
+- **Marked where observed, cleared in one place.** `clearGenieXScope()` is the
+  only thing that clears it, and it runs after a native reset returned, after a
+  fresh load, and after a confirmed release. `noteGenieXScopeTurn` used to clear
+  it as well and no longer does: in every correct flow the session is already
+  known-clean there, and what the clearing also did was erase a mark that landed
+  in between. A Stop pressed during the awaited native reset is exactly that
+  window — `stopGeneration()` is deliberately outside the engine lock — and the
+  generation that followed then took the incremental path over tokens the cancel
+  may have left behind.
+- **Cleanup that went normally does not dirty anything.** A confirmed reset, a
+  confirmed teardown and an ordinary conversation switch all leave
+  `dirty: false`, asserted per lane.
+
+### The `requireFullRender` seam (#47)
+
+`GenerateOptions.renderFullHistory` → `BackendGenerateOptions.requireFullRender`
+→ the `full-render-required` rule. The flag describes the **array**, never a
+backend, which is why llama.rn ignores it: it is handed the whole array on every
+call, which is precisely why the cap worked there and nowhere else.
+
+The one caller is the orchestrator's malformed-JSON correction retry, and it
+sets the flag from whether `raw.slice(0, 800)` **actually truncated**. An
+uncapped retry's array does match what the session holds, so it keeps the cheap
+path. A capped one resets, renders the whole corrected array, and keeps its
+`conversationId` — so turn ownership survives the reset and the session is still
+this conversation's afterwards.
+
+### History trimming — recorded, not reset
+
+After an overflow retry the KV is built from a trimmed history.
+`trimHistoryToFit` drops the OLDEST messages and never the final one, so the KV
+stays a valid **prefix** of the array Vesta sends: the array's last assistant
+message is the KV's last assistant message, and the incremental render sends
+exactly the new turn. Reuse therefore remains CORRECT, and forcing a full
+re-render instead would re-send an array already known not to fit, be refused,
+and be re-trimmed on every turn at a full re-prefill each time.
+
+So the session continues and the fact is reported: `historyTrimmed` and
+`historyTrimmedMessages` on the scope, cumulative, cleared only by a reset, a
+load or a confirmed teardown. `lastTurnTrimmed` keeps the different, narrower
+question — did THIS turn trim — which is the only one the run record should
+carry. `docs/BUGS.md` #12 (the persisted per-message `History trimmed` row) is a
+separate entry and is untouched: the `generation_meta` envelope was deliberately
+not changed by a session-state milestone.
+
+### Session serial and provenance — unchanged, and truthful
+
+A serial is issued at LOAD and identifies a native session. A conversation reset
+creates no new one (`QairtLlm::reset` zeroes `n_past_` on the wrapper that is
+already there), so:
+
+- a cleanup receipt still matches the live session by serial;
+- the serial-keyed `fallback-session` claim still describes the live session,
+  which is correct — a conversation reset does not stop the session having been
+  opened by a fallback, and expiring the claim there would make a conversation
+  still running on the fallback stop saying so;
+- `compute_evidence` is scoped by artifact and written on a successful
+  generation, so a reset neither creates nor retracts one.
+
+Asserted per lane: a reset does not change the serial; a new native session gets
+a strictly greater one.
+
+### Concurrency — the existing lock is sufficient
+
+`llm-engine`'s `withLock` serializes `generate`, `loadModel`, `unloadModel` and
+`resetConversationSession`, so none of these can interleave: a foreground
+generation ending while extraction starts, a load or unload during a reset, a
+fallback transition while a reset is pending, and two generations claiming the
+wrapper at once are all already single-file. No new mechanism was added.
+
+The one path deliberately OUTSIDE the lock is `stopGeneration()`, which must be
+able to interrupt the generation holding it. That is what makes the
+"`noteGenieXScopeTurn` no longer clears dirty" change load-bearing rather than
+tidy: it is the only window in which a dirty mark can land concurrently with the
+scope being updated, and the mark now survives it.
+
+### Diagnostics — read-only, one block, both lanes
+
+`genieXScopeDiagnostics()` is spread into both lanes'
+`BackendDiagnostics.details` and rendered as a **Shared GenieX session** block
+on the probe card: what it holds, the conversation owner, the last scope rule and
+whether a reset was performed, whether incremental reuse is allowed right now
+(`genieXIncrementalReuse()`, which is the same decision asked of the scope's own
+lane and owner, so there is no second definition to drift from), whether the
+history has been trimmed and by how much, and the dirty reason when there is
+one. The per-pass turn-trace session line carries `dirty`, `dirtyReason`,
+`historyTrimmed` and `turnsHeld` beside the rule. The session serial and the
+fallback-session claim relation are already on the Current model card.

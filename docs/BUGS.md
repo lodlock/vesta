@@ -1,6 +1,6 @@
 # Vesta — Bug / Investigation Backlog
 
-_Last updated: 2026-09-28_
+_Last updated: 2026-10-10_
 
 Status key: **Confirmed** = reproduced on device; **Likely** = evidence points strongly to it but root cause is not yet proven; **Needs audit** = observed behavior needs code/log inspection; **Parked** = intentionally deferred.
 
@@ -1005,7 +1005,7 @@ minimum a surface id on the trace and the execution log so neither can be read
 as the other's.
 
 ### 44. A failed prompt-too-long RETRY leaves the QAIRT scope marked clean
-**Status:** Confirmed by reading
+**Status:** **Fixed (2026-10-10)** — JS only; device re-test outstanding
 
 `qnn-backend.generate`'s inner catch handles `isPromptTooLong` by resetting the
 session, trimming, calling `noteGenieXScopeTurn` and generating once more. If
@@ -1019,11 +1019,29 @@ a tail.
 This is exactly the state the dirty flag exists for, and the one existing test
 ("does not loop: a second refusal propagates") asserts only the call count.
 
-**Desired:** mark the scope dirty on the retry's own failure, and assert the
-snapshot in that test.
+**Fix.** The mark moved to the generation's OUTER catch, which is the only place
+that sees every way the body can fail, so a throw anywhere between the first
+`npuGenerate` and the return marks the session dirty. One exception, and it is
+narrow: a failure whose own evidence says `operation: "session-reset"` keeps the
+reset's more precise reason, because no generation ran to describe
+(`isSessionResetFailure` in `lib/llm/attempt-failure.ts`). The GenieX llama.cpp
+lane already marked in its outer catch and now carries the identical exception,
+so the two lanes mark one wrapper for the same events with the same words.
+
+A second hole in the same path went with it: the overflow retry's
+`await this.resetSession()` was unguarded, so a reset failure arrived at the
+generation catch and was classified `operation: "generate"` — an ELIGIBLE
+failure class, for a generation that never ran, on a wrapper nobody could
+rewind. Both reset sites now go through `resetSessionOrFail`, which classifies
+it as `session-reset` (recognised and terminal).
+
+Asserted by `qnn-session-ownership.test.ts` — the existing "does not loop" case
+now asserts the snapshot, plus a case that the next turn resets rather than
+continuing, and one for the reset-failure class. Verified to fail with the mark
+removed.
 
 ### 45. `stop()` marks the shared scope dirty on one GenieX lane and not the other
-**Status:** Confirmed by reading
+**Status:** **Fixed (2026-10-10)** — JS only; device re-test outstanding
 
 `QnnBackend.stop()` marks the scope dirty unconditionally, on the stated
 grounds that whether the runtime had already prefilled is not knowable from
@@ -1037,11 +1055,27 @@ A cancel that resolves WITHOUT the `canceled` flag therefore leaves the GenieX
 lane continuing incrementally from tokens no message array accounts for. There
 is no test for `GenieXLlamaCppBackend.stop()` at all.
 
-**Desired:** one rule for both lanes. The QAIRT behaviour is the conservative
-one and is the one to copy.
+**Fix.** `GenieXLlamaCppBackend.stop()` marks the scope dirty, unconditionally,
+on the QAIRT lane's own stated grounds: by the time it returns the runtime may
+have prefilled the whole prompt and decoded part of an answer that will never be
+persisted as a message, and whether it actually did is not knowable from there.
+
+The wording is no longer per lane either. `GENIEX_DIRTY_REASONS` in
+`geniex-session-scope.ts` is the canonical list of every event that makes the
+shared session unsafe — cancel requested, cancelled result, generation failed,
+reset failed, teardown unconfirmed, not-a-continuation — so neither lane can
+invent a second sentence for one event on one wrapper. That mattered in
+practice: the QAIRT lane's `stop()` reason was once the unload path's sentence,
+copied, so the one line Diagnostics prints to explain a reset named an event
+that had not happened.
+
+Asserted for BOTH lanes by `geniex-session-parity.test.ts`, which is written as
+`describe.each` over the two so a case cannot be added for one of them only.
+Verified to fail with the mark removed.
 
 ### 46. A trimmed QAIRT turn leaves the native KV permanently short of the sent history
-**Status:** Confirmed by reading
+**Status:** **Fixed (2026-10-10)** — recorded and reported; the trim is
+deliberately NOT reset. JS only; device re-test outstanding
 
 After a prompt-too-long retry, the session holds the TRIMMED history. The next
 turn's message array is the full sliding window again, the scope says `reuse`,
@@ -1055,11 +1089,37 @@ The direction is safe (less context, never another conversation's), so this is
 a fidelity and diagnostics defect rather than a contamination one. It is the one
 remaining place where displayed history and native KV diverge.
 
-**Desired:** carry "this session's history is trimmed" on the scope rather than
-per-turn, and either report it or reset at the next boundary.
+**Fix — the first of the two options, and the reason the second was rejected.**
+`historyTrimmed` and `historyTrimmedMessages` are now on the shared scope,
+cumulative, set by the overflow retry and cleared only by a reset, a load or a
+confirmed teardown. `lastTurnTrimmed` stays and keeps its meaning — "did THIS
+turn trim", which is the only question the run record should carry — so the two
+answers sit beside each other instead of one standing in for the other.
+
+Resetting at the next boundary was considered and is wrong. The trim drops the
+OLDEST messages and always keeps the final one, so the KV remains a valid
+PREFIX of the array Vesta sends and the incremental render stays correct: the
+array's last assistant message is the KV's last assistant message, and the
+template renders exactly the new turn. Forcing a full re-render instead would
+re-send an array already known not to fit, be refused, and be re-trimmed — on
+every single turn, at a full re-prefill each time. So the session keeps
+continuing, and the fact is reported rather than paid for.
+
+Reported in three places: the shared `genieXScopeDiagnostics()` block on BOTH
+lanes' probe cards (`History trimmed: yes (-N message(s) since the last reset)`,
+with a sentence explaining the direction), the per-pass session line in the turn
+trace, and the full diagnostics report. Note that `docs/BUGS.md` #12 — the
+per-message `History trimmed: no` row in generation metadata being ambiguous
+after an earlier trim — is a SEPARATE entry and stays open: the persisted
+envelope was deliberately not changed here.
+
+Asserted by `qnn-session-ownership.test.ts` ("keeps saying the session is
+trimmed on the turns AFTER the trim", which pins `lastTurnHistoryTrimmed: false`
+beside `sessionHistoryTrimmed: true`) and by the scope's own suite.
 
 ### 47. The malformed-JSON retry's output cap is a no-op on both GenieX lanes
-**Status:** Confirmed by reading
+**Status:** **Fixed (2026-10-10)** — the cap now reaches both lanes, by a reset
+plus a full re-render. JS only; device re-test outstanding
 
 The retry appends `{ role: "assistant", content: raw.slice(0, 800) }`
 specifically so a runaway first attempt "can't dominate the retry context or
@@ -1084,8 +1144,33 @@ instead is the one mitigation that holds on every lane: the per-turn ledger
 correction pass that comes back **byte-identical** stops the turn with
 `identical-payload` and its own sentence rather than retrying the shape that
 produced it. That catches the observed symptom without pretending the cap
-works. The cap is still a no-op on both GenieX lanes and this entry stays open
-until it is a reset.
+works.
+
+**Fixed 2026-10-10, as the reset.** The retry declares that its array is not a
+continuation, and a stateful lane resets and renders the whole array:
+
+- `GenerateOptions.renderFullHistory` → `BackendGenerateOptions.requireFullRender`
+  → the scope's `full-render-required` rule, which fires ahead of the lane and
+  conversation checks (but after `empty`, where a reset would buy nothing). The
+  flag describes the ARRAY, never a backend, so llama.rn ignores it for the
+  reason it always worked there: it is handed the whole array on every call.
+- The orchestrator sets it from whether the cap **actually truncated**
+  (`rawWasCapped`), not unconditionally. An uncapped retry's array genuinely
+  does match what the session holds, and making that one re-prefill would be a
+  full render bought for nothing.
+- Turn ownership is preserved across it: the retry keeps the same
+  `conversationId`, so the reset is a re-render of this conversation's turn and
+  not a change of owner. The scope still records the conversation afterwards.
+- The `identical-payload` ledger check is kept, not replaced. The reset makes
+  the cap reach the model; the ledger catches the model emitting the same bytes
+  regardless. They answer different questions and only the second holds on every
+  lane.
+
+Asserted by `structured-output-pipeline.test.ts` (the flag is set when capped,
+absent when not, and the replayed assistant message is 800 characters) and by
+`geniex-session-parity.test.ts` for both lanes (the reset happens, ownership
+survives it, and the NEXT ordinary turn stays incremental). Verified to fail
+with the flag removed.
 
 ### 48. `loadModel` discards the teardown receipt it just asked for
 **Status:** Confirmed by reading
@@ -1237,6 +1322,70 @@ report nothing.
 **Desired:** either use it as a cross-check on llama.rn's split (a disagreement
 with `classifyOutput` would be worth seeing) or drop the field. Left as an
 unread claim it looks like a working channel separation that is not in use.
+
+### 56. Two passes that own no conversation reused the shared GenieX session
+**Status:** **Found and fixed (2026-10-10)** by the session-parity work; device
+re-test outstanding
+
+`conversationId: null` means "this pass belongs to no conversation". The scope
+caught it against a STRING owner — the background-extraction case #39 was about
+— and then reused the session when the previous owner was also `null`, because
+`null !== null` is false and the rule was a plain inequality.
+
+Two callers send `null`. One is memory extraction. The other is **the assist
+surface**, which calls `processMessage` with no `conversationId` at all, so every
+spoken turn arrives as an unowned pass. Two assist turns in a row therefore took
+the `reuse` path, and that is worse than it sounds: an assist array is
+`[system, user]` with **no assistant message in it**, and GenieX renders "the
+messages after the last assistant one" — which, when there is none, is all of
+them. So the second assist turn appended a second whole system prompt onto the
+first turn's KV, and the third a third.
+
+**Fix.** The rule is now `unowned`: **only a non-empty conversation id may
+reuse the session.** `null` (no owner), `undefined` (a caller that never said)
+and `""` all reset, and the distinction between them survives where it is useful
+— in the sentence Diagnostics prints. It still costs nothing on an EMPTY
+session, which is checked first, so the first unowned pass after a load pays no
+reset.
+
+A latent sibling went with it: `QnnBackend.generate` collapsed `undefined` onto
+`null` with a `?? null` before consulting the scope, so the two lanes wrote
+different owners into ONE shared scope for the same input. No production caller
+sends `undefined` today (every path goes through `?? null` in the orchestrator),
+so nothing observable changed — but one wrapper with two descriptions of what it
+holds is the exact class of defect the scope module exists to end, and the
+`?? null` is gone.
+
+Asserted by `geniex-session-scope.test.ts` and, for both lanes, by
+`geniex-session-parity.test.ts` ("resets for a SECOND unowned pass too"). The
+fix also surfaced two suites whose engine-level generations declare no
+conversation (`npu-routing`, `durable-compute-evidence`); both now mock
+`npuResetSession`, which is what the new rule makes them need.
+
+**Not fixed here:** the assist surface still has no conversation identity of its
+own. Giving it one is turn-ownership work (#42/#43) and out of this milestone's
+scope; what is fixed is that an unowned pass can no longer inherit a session.
+
+### 57. An unconfirmed GenieX teardown left the shared scope marked clean
+**Status:** **Found and fixed (2026-10-10)** by the session-parity work; device
+re-test outstanding
+
+Both lanes' `unload()` clear the shared scope only inside `if (released)`, which
+is right — a session that did not let go may still hold tokens, and claiming an
+empty scope would let the next generation skip the reset it needs. What neither
+did was mark it DIRTY in the other branch, so a failed teardown left the scope
+describing a clean continuation of the conversation it had been asked to
+destroy.
+
+That is not a theoretical reading of the native side. `VestaNpuModule.releaseLlm`
+**cancels and joins the in-flight generation first** and only then calls
+`destroy()`/`close()`; if the destroy throws, the wrapper is retained
+deliberately (so the load guard can refuse over it) — and what it is retaining
+at that point includes a cancelled generation nothing accounts for. The receipt
+even reported `sessionDirty: genieXScopeSnapshot().dirty`, which was `false`.
+
+**Fix.** Both lanes mark `teardownUnconfirmed` when the native ownership answer
+is anything but empty. Asserted for both by `geniex-session-parity.test.ts`.
 
 ## Existing parked issues
 

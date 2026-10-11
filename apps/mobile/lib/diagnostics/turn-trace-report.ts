@@ -236,8 +236,23 @@ function passLines(pass: TurnPassTrace, index: number): string[] {
     ...(pass.sessionScope
       ? [
           `    Session: ${pass.sessionScope.backend} · ${pass.sessionScope.rule} · ` +
-            `${pass.sessionScope.reset ? "RESET before this pass" : "continued"}`,
+            `${pass.sessionScope.reset ? "RESET before this pass" : "continued"}` +
+            // The scope state beside the rule, because the rule alone cannot
+            // say it: a pass that reset for a lane change may still have been
+            // sitting on a dirty or trimmed session, and "incremental reuse
+            // allowed" is the inverse of `reset`.
+            `${
+              pass.sessionScope.turnsHeld === undefined
+                ? ""
+                : ` · held ${pass.sessionScope.turnsHeld} turn(s)`
+            }` +
+            `${pass.sessionScope.dirty ? " · DIRTY" : ""}` +
+            `${pass.sessionScope.historyTrimmed ? " · history trimmed" : ""}` +
+            ` · incremental reuse ${pass.sessionScope.reset ? "no" : "yes"}`,
           `      ${pass.sessionScope.reason}`,
+          ...(pass.sessionScope.dirtyReason
+            ? [`      Dirty because: ${pass.sessionScope.dirtyReason}`]
+            : []),
         ]
       : ["    Session: the loaded lane retains no conversation state"]),
   ];

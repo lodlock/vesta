@@ -120,17 +120,38 @@ Rules that are load-bearing, not stylistic:
   append-only `n_past` and renders only the tail of the message array after its first turn,
   so **every generation must declare its `conversationId`** or it is appended onto another
   conversation's context with no error.
-- **The two GenieX lanes share ONE native session, and one scope owns it.** `qualcomm_npu`
-  and `geniex_llama_cpp` both drive a single `LlmWrapper` through the same `npuGenerate` /
-  `npuResetSession` bridge, so "whose tokens are in it" is a property of one shared
-  resource and lives in `lib/llm/backends/geniex-session-scope.ts` rather than in either
-  backend. Three rules force a reset: a **dirty** session (a cancelled or part-way
-  generation left tokens no message array accounts for), a **different conversation**
-  (`null` included — that is the background extraction pass declaring it owns none), and a
-  **different lane**, which is what a one-hop fallback performs inside one conversation
-  with the same id throughout. Tracked per backend instance, the two lanes could disagree
-  about one wrapper; `geniex_llama_cpp` tracked nothing at all, which is `docs/BUGS.md`
-  #39. A lane that retains conversation state MUST define `resetSession()`:
+- **The two GenieX lanes share ONE native session, and one scope owns EVERYTHING about
+  it.** `qualcomm_npu` and `geniex_llama_cpp` both drive a single `LlmWrapper` through the
+  same `npuGenerate` / `npuResetSession` bridge, so every fact about what it holds is a
+  fact about one shared resource and lives in
+  `lib/llm/backends/geniex-session-scope.ts` rather than in either backend: the owner, the
+  lane, the dirty flag and its reason, whether the session's history was trimmed, and which
+  rule the last decision applied. Any per-instance copy is a second resource that can
+  contradict the first — which is what `docs/BUGS.md` #44–#46 were, after `geniex_llama_cpp`
+  tracking nothing at all had been #39. **Seven rules, in order:** `dirty` → `empty`
+  (nothing this process put there; the wrapper renders the whole array anyway, so a reset
+  buys nothing) → `full-render-required` (the caller declared its array is not a
+  continuation of what the session produced — the correction retry, #47) →
+  `lane-changed` (what a one-hop fallback performs inside one conversation with the same id
+  throughout) → `unowned` (**only a non-empty conversation id may reuse**; `null`,
+  `undefined` and `""` all reset, because two unowned passes — a background extraction, or
+  two assist turns — are not one conversation) → `conversation-changed` → `reuse`. Reuse is
+  the common answer and must stay so: resetting every turn trades a contaminated cache for
+  a full re-prefill on every message.
+  **One dirty rule, one wording.** `GENIEX_DIRTY_REASONS` names every event that makes the
+  session unsafe — Stop pressed, a `canceled: true` result, a generation that threw
+  anywhere in the body, a reset that did not confirm, a teardown that did not confirm
+  release — and both lanes mark all of them. `clearGenieXScope()` is the only thing that
+  clears the flag, and `noteGenieXScopeTurn` deliberately does NOT: `stopGeneration()` is
+  outside the engine lock, so a Stop landing during an awaited native reset is a mark that
+  must survive the turn that follows it.
+  **A trimmed session keeps reusing, and says so.** An overflow retry drops the oldest
+  messages and never the final one, so the KV stays a valid prefix of the array Vesta sends
+  and the incremental render is still correct; re-rendering in full would re-send an array
+  already known not to fit and be re-trimmed every turn. `historyTrimmed` on the scope is
+  therefore reported, not paid for, and is a different question from the run record's
+  per-turn `historyTrimmed`.
+  A lane that retains conversation state MUST define `resetSession()`:
   `resetConversationSession()` returns a `ConversationResetOutcome`, and a stateful lane
   without the method is `unsupported-by-backend` rather than a silent success. QAIRT's context length comes from the bundle's own
   graph metadata and cannot be configured; the model row's `contextSize` reaches nothing there.
