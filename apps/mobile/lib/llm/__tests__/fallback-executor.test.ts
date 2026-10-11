@@ -132,6 +132,7 @@ interface Harness {
     load: { modelId: string; computeUnit: string; lane: string }[];
     thinkingMode: number;
     order: string[];
+    ownerStates: string[];
   };
   /** The fresh planner input the next `plannerInput()` call returns. */
   setInput: (input: PlannerInput) => void;
@@ -146,6 +147,8 @@ interface HarnessOptions {
   live?: () => LoadedSessionIdentity | null;
   consent?: () => Promise<boolean>;
   cancelled?: (checkpoint: number) => boolean;
+  /** Whether the turn that asked still owns the engine. Defaults to yes. */
+  ownerStillLive?: () => boolean;
   thinkingMode?: () => Promise<boolean | undefined>;
   load?: () => Promise<void>;
   onToken?: ((t: string) => void) | undefined;
@@ -160,6 +163,7 @@ function harness(options: HarnessOptions = {}): Harness {
   const profile = options.profile ?? htpProfile(input);
   const calls: Harness["calls"] = {
     generate: [], cleanup: 0, consent: 0, load: [], thinkingMode: 0, order: [],
+    ownerStates: [],
   };
   const records: FallbackExecutionRecord[] = [];
   // After cleanup has run, the engine reports nothing loaded — unless the test
@@ -223,6 +227,11 @@ function harness(options: HarnessOptions = {}): Harness {
       return options.thinkingMode ? options.thinkingMode() : undefined;
     },
     cancelled: () => (options.cancelled ? options.cancelled(++checkpoint) : false),
+    ownerStillLive: () => (options.ownerStillLive ? options.ownerStillLive() : true),
+    owner: { surface: "chat", turnId: "chat-turn-test", conversationId: "c1" },
+    noteOwnerState: (state) => {
+      calls.ownerStates.push(state);
+    },
     now: () => 1_700_000_000_000,
     newRunId: () => "run-test",
     record: (r) => {
@@ -485,6 +494,112 @@ it("keeps the cancellation latch once set, so a granted consent cannot revive th
   await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
   expect(h.calls.load).toEqual([]);
   expect(h.records[0].terminal).toMatchObject({ reason: "cancelled" });
+});
+
+
+it("stops after the fallback target's LOAD when the Stop landed during it", async () => {
+  // docs/BUGS.md #49. The load is the longest wait in the run and was the only
+  // one with no latch after it, and the engine's own stop flag is cleared at
+  // the top of every generation — so a Stop pressed during the load set a flag
+  // that the generation it was meant to prevent then destroyed, and the
+  // fallback answered a turn the user had cancelled.
+  //
+  // Cancelled only from the moment the load starts, so every checkpoint before
+  // it is clear and the run genuinely reaches the load.
+  let loading = false;
+  const h = harness({
+    load: async () => {
+      loading = true;
+    },
+    cancelled: () => loading,
+  });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow(
+    "the runtime produced no tokens",
+  );
+  // The load happened; the generation did not.
+  expect(h.calls.load).toHaveLength(1);
+  expect(h.calls.generate).toHaveLength(1);
+  expect(h.records[0].stage).toBe("fallback-load");
+  expect(h.records[0].terminal).toMatchObject({ reason: "cancelled" });
+  expect(h.records[0].terminal?.detail).toMatch(/while the fallback target was loading/);
+  // And the record says no bytes were produced, rather than leaving it unknown.
+  expect(h.records[0].fallback?.output).toBe("none");
+});
+
+// ── Awaiting consent: what the approval is good for ──────────────────────
+
+it("refuses an approval once the turn that asked no longer owns the engine", async () => {
+  // Not a cancellation: nobody pressed Stop. The turn ENDED — a teardown, the
+  // app backgrounded, a superseding assist invocation — so there is nobody to
+  // show an answer to and nobody whose approval this was.
+  const h = harness({
+    consent: async () => true,
+    ownerStillLive: () => false,
+  });
+  await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow(
+    "the runtime produced no tokens",
+  );
+  expect(h.calls.consent).toBe(1);
+  expect(h.calls.load).toEqual([]);
+  expect(h.records[0].stage).toBe("consent");
+  expect(h.records[0].terminal).toMatchObject({ reason: "fresh-check-refused" });
+  expect(h.records[0].terminal?.detail).toMatch(/no longer owns the engine/);
+  // The approval is recorded as given. It was — it is the state it was given
+  // about that went away, and erasing the grant would misreport the user.
+  expect(h.records[0].consent).toMatchObject({ required: true, granted: true });
+});
+
+it("refuses an approval when a session was created while the dialog was open", async () => {
+  // A model activation from Manage Models is not a turn and takes no claim: it
+  // waits on the engine lock, which is free while a promise is parked, and
+  // builds a session. The target was chosen, and the user asked, about an
+  // engine holding nothing.
+
+  let asked = false;
+  const intruder: LoadedSessionIdentity = {
+    serial: 99,
+    backend: "llama_cpp",
+    modelId: "something-else",
+    installationKey: null,
+    filePath: "/files/models/intruder.gguf",
+    computeUnit: "cpu",
+    loadFingerprint: null,
+    loadedAt: 1,
+  };
+  const h = harness({
+    consent: async () => {
+      asked = true;
+      return true;
+    },
+  });
+  // Delegating until the question has been answered, so the primary read and
+  // the cleanup authorization see exactly what they normally would: the
+  // intruder appears only in the window the dialog was open.
+  const ports = {
+    ...h.ports,
+    loadedSession: () => (asked ? intruder : h.ports.loadedSession()),
+  };
+  await expect(runGenerationWithFallback(h.request, ports)).rejects.toThrow(
+    "the runtime produced no tokens",
+  );
+  expect(h.calls.load).toEqual([]);
+  expect(h.records[0].terminal).toMatchObject({ reason: "fresh-check-refused" });
+  expect(h.records[0].terminal?.detail).toMatch(/created while the confirmation was open/);
+});
+
+it("records the owner state as awaiting-consent while the dialog is up", async () => {
+  const h = harness({ consent: async () => true });
+  await runGenerationWithFallback(h.request, h.ports);
+  // Cleaning up, then parked on the question, then generating again. The
+  // middle one is the state that cannot be derived from anything else: nothing
+  // is decoding and the turn is still live.
+  expect(h.calls.ownerStates).toEqual(["cleaning-up", "awaiting-consent", "generating"]);
+});
+
+it("stamps the run with the surface and the logical turn that asked for it", async () => {
+  const h = harness({ consent: async () => true });
+  await runGenerationWithFallback(h.request, h.ports);
+  expect(h.records[0]).toMatchObject({ surface: "chat", turnId: "chat-turn-test" });
 });
 
 // ── Target drift ─────────────────────────────────────────────────────────

@@ -1772,6 +1772,32 @@ one left is the developer prefill benchmark, which offers no Stop — so there i
 no caller to strand, and giving it one would mean giving it a claim rather than
 a hole here.
 
+### Awaiting consent
+
+While a fallback confirmation is on screen NOTHING is generating, the primary's
+session has been released, and the turn is unmistakably still live. Reporting
+that as idle is how a consent granted thirty seconds later executes against a
+session something else built in the meantime. So `awaiting-consent` is an owner
+STATE, set by the executor through `ports.noteOwnerState` and reported.
+
+The claim is held across the wait, so no other chat message, assist invocation
+or background extraction may start. A model activation still can — it is not a
+turn, takes no claim, and the engine lock is free while a promise is parked —
+and that is the staleness case. After the wait the executor checks both halves
+before it loads anything:
+
+* **the turn** — `ports.ownerStillLive()`. A teardown, the app being
+  backgrounded or a superseding invocation can end the turn without anyone
+  pressing Stop, and then there is nobody to show an answer to and nobody whose
+  approval it was.
+* **the engine** — nothing should be loaded at that point, so a non-null
+  session is positive evidence that something else built one. Both refuse with
+  `fresh-check-refused` and the sentence "Send the message again": a stale
+  consent fails honestly and requires a fresh turn rather than executing.
+
+The consent store's resolver also carries its `runId` now, so a late tap cannot
+settle the next proposal (#59).
+
 ### Every terminal path releases exactly once
 
 `processMessage`'s `finally` covers all of them: a rendered answer, a tool

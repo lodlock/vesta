@@ -38,7 +38,7 @@ export function FallbackConsentDialog() {
       animationType="fade"
       // Android's back gesture is a decline, like tapping Cancel. Dismissing
       // the dialog must never leave the promise parked.
-      onRequestClose={() => resolve(false)}
+      onRequestClose={() => resolve(false, pending.runId)}
     >
       <View style={styles.backdrop}>
         <View style={styles.card} testID="fallback-consent-card">
@@ -64,7 +64,7 @@ export function FallbackConsentDialog() {
           <View style={styles.actions}>
             <TouchableOpacity
               style={[styles.button, styles.cancel]}
-              onPress={() => resolve(false)}
+              onPress={() => resolve(false, pending.runId)}
               accessibilityRole="button"
               testID="fallback-consent-cancel"
             >
@@ -72,7 +72,7 @@ export function FallbackConsentDialog() {
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.button, styles.confirm]}
-              onPress={() => resolve(true)}
+              onPress={() => resolve(true, pending.runId)}
               accessibilityRole="button"
               testID="fallback-consent-confirm"
             >

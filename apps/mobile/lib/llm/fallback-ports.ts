@@ -19,7 +19,7 @@
  *   payload               `FileSystem.getInfoAsync` / `npuBundleInfo`, the same
  *                         two checks `runActivation` makes before a load
  *   thinking preference   `turnThinkingMode()`, which reads the LOADED row
- *   cancellation          `llm-engine.userStopRequested()`
+ *   cancellation          `llm-engine.stopRequestedBy(owner)`
  *   the load              `llm-engine.loadModel()` with `backendModel`, plus
  *                         the pinned `computeUnit` for the GenieX lane
  */
@@ -30,7 +30,7 @@ import {
   loadModel,
   loadedSession,
   unloadModel,
-  userStopRequested,
+  stopRequestedBy,
 } from "./llm-engine";
 import { turnThinkingMode } from "./thinking-mode";
 import { recordFallbackExecution } from "./fallback-attempt-log";
@@ -291,7 +291,13 @@ export function deviceFallbackPorts(
       // fallback attempt starts cold and says so in its own run record.
     },
     thinkingMode: turnThinkingMode,
-    cancelled: userStopRequested,
+    // Only a Stop aimed at THIS turn. See FallbackSurface.owner.
+    cancelled: () => stopRequestedBy(surface.owner),
+    ownerStillLive: () => claimIsLive(surface.owner),
+    owner: surface.owner,
+    noteOwnerState: (state) => {
+      transitionEngineOwner(surface.owner, state);
+    },
     now: Date.now,
     newRunId: () =>
       `fb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,

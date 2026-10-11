@@ -1272,7 +1272,8 @@ confirmed, with the lane's own words, rather than building a second session over
 it. This is a behaviour change on an error path and wants its own commit.
 
 ### 49. A Stop during the fallback model's load is silently dropped
-**Status:** Confirmed by reading
+**Status:** **Fixed (2026-10-11)** — one latch after the load. JS only; device
+re-test outstanding
 
 The executor's cancellation latch is consulted after the primary failure, after
 cleanup, and after consent — but not between `ports.load(target, row)` and the
@@ -1285,6 +1286,22 @@ prevent. The fallback then answers a turn the user cancelled.
 **Desired:** one `if (latch())` after the load, before the generation. It is one
 line, but it changes a user-visible outcome on the cancellation path, so it
 belongs in its own commit with its own test.
+
+
+**Fix.** Exactly that: `if (latch())` between `ports.load` and the fallback
+generation, recording `stage: "fallback-load"`, `output: "none"` and the
+cancelled terminal reason.
+
+The target stays **loaded**. It is a legitimately built session that the next
+message will use, and tearing it down here would turn a Stop into a second
+multi-gigabyte load. The latch itself is also no longer process-global: it
+reads `stopRequestedBy(owner)`, so another surface's Stop cannot latch this run
+(see #43).
+
+`lib/llm/__tests__/fallback-executor.test.ts` — "stops after the fallback
+target's LOAD when the Stop landed during it", asserting the load happened, the
+second generation did not, and the record says no bytes were produced. Verified
+to fail with the latch removed.
 
 ### 50. `BackendCleanupReceipt.cancellation` is never set to `cancelled`
 **Status:** Confirmed by reading / debt
@@ -1507,6 +1524,36 @@ taken and released, the refusal keeps the queue intact, a pre-empted release
 does not clear the foreground turn's claim) and by the Stop-authority cases in
 `lib/llm/__tests__/engine-cleanup.test.ts`. Verified to fail with the refusal
 removed.
+
+### 59. A fallback consent resolver could be handed to the wrong run
+**Status:** **Fixed (2026-10-11)** — JS only; device re-test outstanding
+
+`fallback-consent-store` held one bare `settle` function. `resolve()` settled
+whatever was in it, with no record of which run had parked it. A second
+`request()` while one is pending already resolves false immediately, so two
+dialogs cannot coexist — but a late `resolve` (the Android back gesture landing
+after `cancel()` had already run, a double tap) had no run to answer and would
+settle the NEXT proposal instead. That is an approval nobody gave, for a target
+nobody was shown.
+
+It is adjacent to, and narrower than, the staleness problem the ownership
+milestone was actually after: a consent is only good for the engine state and
+the turn it was given about. The executor now re-checks both after the wait —
+`ports.ownerStillLive()` for the turn, and "nothing was loaded while the dialog
+was open" for the engine, which is what catches a model activation from Manage
+Models taking the free engine lock during the wait.
+
+**Fix.** The resolver carries its `runId`, and a `resolve(granted, runId)` for
+a run that is not the pending one is dropped WITHOUT clearing the pending
+proposal — which still has a turn waiting on it. `cancel()` omits the id,
+because "whatever is pending" is what it means. The dialog passes
+`pending.runId` from the proposal it drew.
+
+Asserted by the consent cases in `lib/llm/__tests__/fallback-executor.test.ts`
+(an approval refused once the turn no longer owns the engine, and one refused
+because a session appeared during the wait) and by
+`lib/diagnostics/__tests__/engine-ownership.test.ts`, which pins the three
+answers the screen gives for a parked confirmation.
 
 ## Existing parked issues
 

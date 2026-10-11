@@ -23,6 +23,8 @@ function record(over: Partial<FallbackExecutionRecord> = {}): FallbackExecutionR
     runId: "run-1",
     startedAt: 1_700_000_000_000,
     finishedAt: 1_700_000_001_000,
+    surface: "chat",
+    turnId: "chat-turn-1-abc",
     conversationId: "conv-1",
     userMessageId: "msg-1",
     requestedModelId: "qairt",

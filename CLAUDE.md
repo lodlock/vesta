@@ -523,8 +523,16 @@ a turn whose conversation the user has left — the turn is theirs — but never
 another SURFACE's work. An unmatched Stop is ignored, which means an UNOWNED
 generation cannot be cancelled this way: the only one is the developer prefill
 benchmark, which offers no Stop.
+**`awaiting-consent` is an owner state, because nothing is generating and the
+turn is still live.** The claim is held across a parked fallback confirmation, so
+no other turn may start; a model activation still can (it is not a turn and the
+engine lock is free), and that is why the executor re-checks BOTH halves after
+the wait — `ownerStillLive()` for the turn, and "nothing was loaded while the
+dialog was open" for the engine. Either failing refuses with `fresh-check-refused`
+and asks for a fresh turn rather than executing a stale approval.
 The turn trace keeps one open turn PER SURFACE and every `noteTurn*` says which,
 because an assist turn may legitimately exist while a chat turn generates;
+`FallbackExecutionRecord` carries `surface` and `turnId` for the same reason.
 Diagnostics reads all of it through `lib/diagnostics/engine-ownership.ts`, which
 asks "which Stop would reach this owner" through the cancellation rule's own
 predicate rather than a second copy of it. See

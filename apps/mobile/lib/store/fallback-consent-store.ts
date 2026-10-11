@@ -30,8 +30,14 @@ interface FallbackConsentState {
   pending: FallbackConsentProposal | null;
   /** Park a proposal and wait for the user. Resolves false if one is pending. */
   request: (proposal: FallbackConsentProposal) => Promise<boolean>;
-  /** The dialog's two buttons. */
-  resolve: (granted: boolean) => void;
+  /**
+   * The dialog's two buttons.
+   *
+   * `runId` is the proposal the tap was aimed at, which the dialog reads off
+   * the proposal it drew. Omitted by `cancel()`, which means "whatever is
+   * pending" by definition.
+   */
+  resolve: (granted: boolean, runId?: string) => void;
   /** Decline whatever is pending, for a Stop or a screen teardown. */
   cancel: () => void;
 }
@@ -39,7 +45,15 @@ interface FallbackConsentState {
 export const useFallbackConsentStore = create<FallbackConsentState>((set, get) => {
   // Held outside the store's state: a function in zustand state would be
   // compared by identity on every render, and this one is not UI.
-  let settle: ((granted: boolean) => void) | null = null;
+  //
+  // It carries the run it belongs to for the same reason
+  // `assist-store.persistInFlight` carries its session id: a resolver handed
+  // to the WRONG run is how one turn's tap answers another turn's question.
+  // The dialog is drawn from `pending.runId`, so a tap can only ever mean the
+  // proposal on screen — but a late `resolve` arriving after the run was
+  // cancelled, declined or superseded has no run to answer, and settling the
+  // next one with it would be an approval nobody gave.
+  let settle: { runId: string; done: (granted: boolean) => void } | null = null;
 
   return {
     pending: null,
@@ -47,16 +61,20 @@ export const useFallbackConsentStore = create<FallbackConsentState>((set, get) =
     request: (proposal) => {
       if (get().pending) return Promise.resolve(false);
       return new Promise<boolean>((resolvePromise) => {
-        settle = resolvePromise;
+        settle = { runId: proposal.runId, done: resolvePromise };
         set({ pending: proposal });
       });
     },
 
-    resolve: (granted) => {
+    resolve: (granted, runId) => {
       const done = settle;
+      // A tap for a run that is no longer the pending one is dropped, and the
+      // pending proposal is left exactly as it is: it still has somebody
+      // waiting on it, and clearing it here would hang that turn forever.
+      if (runId !== undefined && done !== null && done.runId !== runId) return;
       settle = null;
       set({ pending: null });
-      done?.(granted);
+      done?.done(granted);
     },
 
     cancel: () => {

@@ -33,6 +33,7 @@ import type { FallbackLane } from "../models/fallback-profile";
 import type { CleanupOutcome } from "./cleanup-receipt";
 import type { ModelBackendId } from "../models/types";
 import type { PlanComputeUnit } from "../models/execution-planner";
+import type { EngineSurface } from "./engine-owner";
 
 /** One attempt, identified by the exact installed representation it ran. */
 export interface FallbackAttemptProvenance {
@@ -135,6 +136,18 @@ export interface FallbackExecutionRecord {
   runId: string;
   startedAt: number;
   finishedAt: number | null;
+  /**
+   * Which surface and which logical turn ran it.
+   *
+   * One mutable slot for the whole process was written by whichever run
+   * finished last, and a chat turn and an assist invocation could run at once,
+   * so a reader could not tell whose run this was — `conversationId: null` is
+   * what BOTH an assist turn and a background pass declare (`docs/BUGS.md`
+   * #43). The engine claim now stops the two generating concurrently; this is
+   * what makes the record say so rather than leaving it to be inferred.
+   */
+  surface: EngineSurface;
+  turnId: string;
   conversationId: string | null;
   userMessageId: string | null;
   /** The model the turn ASKED for — the registry row the session was built from. */

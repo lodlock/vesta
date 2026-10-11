@@ -60,6 +60,7 @@ import type { GenerateOptions } from "./types";
 import type { BackendCleanupReceipt, LoadedSessionIdentity } from "./cleanup-receipt";
 import { cleanupAuthorization } from "./cleanup-receipt";
 import { classifyAttemptFailure } from "./attempt-failure";
+import type { EngineClaim, EngineOwnerState } from "./engine-owner";
 import {
   recordFallbackExecution,
   type FallbackAttemptProvenance,
@@ -175,8 +176,36 @@ export interface FallbackExecutorPorts {
   load(target: ExecutionTarget, row: InstalledModel): Promise<void>;
   /** The LOADED model's own thinking preference, read after the load. */
   thinkingMode(args: { suppressed: boolean }): Promise<boolean | undefined>;
-  /** The run's cancellation latch, as the surface reports it. */
+  /** The run's cancellation latch, scoped to the turn that asked for it. */
   cancelled(): boolean;
+  /**
+   * Whether the turn that asked for this run still owns the engine.
+   *
+   * Distinct from { cancelled}, and both are needed. A cancel is the user
+   * saying stop; this is the turn having ENDED for some other reason — a
+   * teardown, a superseding assist invocation, the app being backgrounded — in
+   * which case there is nobody to show an answer to and nothing that could
+   * have approved the fallback about to run.
+   */
+  ownerStillLive(): boolean;
+  /**
+   * Who that turn is. Identity only, and constant for the run.
+   *
+   * A value rather than a function because, unlike {@link ownerStillLive}, it
+   * does not change: a claim names one logical turn for its whole life. It is
+   * what puts a surface and a turn id on the execution record.
+   */
+  readonly owner: EngineClaim;
+  /**
+   * Record what the owning turn is doing. Diagnostics only, never a decision.
+   *
+   * The executor is the only thing that knows a turn is parked on a question
+   * rather than generating, and `awaiting-consent` is the state that makes the
+   * difference legible: nothing is decoding, the primary session has been
+   * released, and the turn is still unmistakably live. Reported as idle, it
+   * looks like an engine anyone may take.
+   */
+  noteOwnerState(state: EngineOwnerState): void;
   now(): number;
   newRunId(): string;
   record(record: FallbackExecutionRecord): void;
@@ -352,6 +381,8 @@ export async function runGenerationWithFallback(
     runId,
     startedAt,
     finishedAt: null,
+    surface: ports.owner.surface,
+    turnId: ports.owner.turnId,
     conversationId: request.conversationId,
     userMessageId: request.userMessageId,
     requestedModelId: primarySession?.modelId ?? null,
@@ -510,6 +541,7 @@ export async function runGenerationWithFallback(
     }
 
     // ── Cleanup of the EXACT failed session ─────────────────────────────
+    ports.noteOwnerState("cleaning-up");
     let cleanup: AttemptCleanup;
     try {
       const released = await ports.cleanup(primarySession!);
@@ -720,7 +752,19 @@ export async function runGenerationWithFallback(
           `${primaryRow.displayName} on ${FALLBACK_LANE_LABELS[requested.lane]} failed ` +
           `before producing any output: ${failure.reason}`,
       };
+      // What the engine held when the question was asked. Nothing should be
+      // loaded here: the primary attempt's session was released by the
+      // cleanup above, and this run has not loaded its target yet. So a
+      // non-null session after the wait is positive evidence that something
+      // else built one while the dialog was open — a model activation from
+      // Manage Models, which takes the engine lock and knows nothing about a
+      // parked promise. Consent given against that state is stale.
+      const sessionAtAsk = ports.loadedSession();
+      ports.noteOwnerState("awaiting-consent");
       const granted = await ports.consent(proposal).catch(() => false);
+      // Back to the state the rest of the run is in, whatever the answer was:
+      // a decline is terminal below, and an approval generates.
+      ports.noteOwnerState("generating");
       record.consent = {
         required: true,
         granted,
@@ -732,6 +776,38 @@ export async function runGenerationWithFallback(
         terminal("consent-declined", "The user declined this fallback target.", "consent");
       }
       approval = { runId, target };
+
+      // ── The consent is only good for the state it was given about ────
+      //
+      // Two ways it can go stale while the dialog is open, and neither is a
+      // cancellation, so neither is caught by the latch below.
+      //
+      // The turn can END. The engine claim is held across the wait — that is
+      // what stops another chat message, an assist invocation or a background
+      // extraction starting — but a teardown, the app being backgrounded or a
+      // superseding invocation can still end it. There is then nobody left to
+      // show an answer to, and nobody whose approval this was.
+      if (!ports.ownerStillLive()) {
+        terminal(
+          "fresh-check-refused",
+          "The turn that asked for this fallback no longer owns the engine; the " +
+            "confirmation cannot be executed on its behalf. Send the message again.",
+          "consent",
+        );
+      }
+      // Or the ENGINE can change under it. A model activation is not a turn
+      // and does not take the claim: it waits on the engine lock, which is
+      // free while a promise is parked, and builds a session. The target was
+      // chosen, and the user was asked, about an engine holding nothing.
+      const sessionNow = ports.loadedSession();
+      if (sessionAtAsk === null && sessionNow !== null) {
+        terminal(
+          "fresh-check-refused",
+          `A ${sessionNow.backend} session was created while the confirmation was ` +
+            "open, so this fallback would be loaded over it. Send the message again.",
+          "consent",
+        );
+      }
     }
     if (latch()) {
       terminal(
@@ -814,6 +890,27 @@ export async function runGenerationWithFallback(
         "exhausted",
         `The fallback target failed to load: ${loadFailure.reason}. No further lane is ` +
           "attempted.",
+        "fallback-load",
+      );
+    }
+    // The last checkpoint, and the one that was missing (`docs/BUGS.md` #49).
+    //
+    // The load is the longest wait in the run — a multi-gigabyte session — and
+    // it was the only wait with no latch after it. The engine's stop flag is
+    // CLEARED at the top of every generation, so a Stop pressed during the
+    // load set a flag that the generation it was meant to prevent then
+    // destroyed, and the fallback answered a turn the user had cancelled.
+    //
+    // The target stays loaded. It is a legitimately loaded session that the
+    // next message will use, and tearing it down here would turn a Stop into
+    // a second multi-gigabyte load.
+    if (latch()) {
+      record.fallback.endedAt = ports.now();
+      record.fallback.output = "none";
+      terminal(
+        "cancelled",
+        "The run was cancelled while the fallback target was loading; the target is " +
+          "loaded but nothing was generated.",
         "fallback-load",
       );
     }
