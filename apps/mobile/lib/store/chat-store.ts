@@ -30,9 +30,12 @@ import {
 import {
   loadModel,
   isLoaded,
+  loadedSession,
   getModelInfo,
   stopGeneration as llmStopGeneration,
 } from "../llm/llm-engine";
+import { currentFallbackSession } from "../llm/fallback-session";
+import { nextTurnRoute } from "../llm/fallback-stickiness";
 import { getPerfSettings, perfToLlmOptions } from "../llm/perf-config";
 import { runMemoryDecay } from "../orchestrator/memory-manager";
 import { warmSessionCache } from "../orchestrator/session-warmer";
@@ -219,12 +222,43 @@ export const useChatStore = create<ChatState>((set, get) => {
   //
   // Idempotent: a model already loaded is left alone, so calling this from the
   // assistant's LLM fallback after an assist-only boot is safe.
+  //
+  // WHICH model the next turn runs on is decided by `nextTurnRoute`, not by
+  // this function. The condition here used to be `active && !isLoaded()` —
+  // "load the selection if nothing at all is resident" — which answered the
+  // routing question by accident: after a one-hop fallback something IS
+  // resident, so the selection was never reconsidered again, in any
+  // conversation, for the life of the process. That behaviour is still the
+  // right one and is now the stickiness POLICY's answer rather than a side
+  // effect, with a basis that can be named, reported and refused. See
+  // `lib/llm/fallback-stickiness.ts`.
   ensureModelLoaded: async () => {
     let active: InstalledModel | null = null;
     try {
       await ensureLegacyMigration();
       active = await getActiveModel();
-      if (active && !isLoaded()) {
+      // The engine answers "what is loaded" and the registry answers "what is
+      // selected"; the claim answers "and is there a reason they differ". All
+      // three are read here, together, and the decision is taken once.
+      const route = nextTurnRoute({
+        selected: active ? { modelId: active.id, displayName: active.displayName } : null,
+        // `isLoaded()` for residency and `loadedSession()` for identity, both,
+        // and never one derived from the other — see `SessionRouteInput`. With
+        // `resident` false and a row selected the basis is `nothing-loaded`,
+        // which is byte-for-byte the condition this call site used to test.
+        resident: isLoaded(),
+        live: loadedSession(),
+        claim: currentFallbackSession(),
+      });
+      if (route.attention) {
+        // The two bases that are defects rather than states. Reported and not
+        // corrected: tearing down a live session and spending a cold load on
+        // this path's own initiative — it is also called from a screen focus
+        // effect — is not something to do without being asked.
+        // `/fallback-retry-primary` is the gesture that does it.
+        console.warn(`[chat-store] session routing: ${route.sentence}`);
+      }
+      if (active && route.load) {
         // Before the load, not after, and awaited. The NPU backend refuses on
         // every unknown — no chipset, no probe — so a cold start straight into
         // the assistant would otherwise reach this line with neither and turn

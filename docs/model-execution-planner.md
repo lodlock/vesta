@@ -1953,6 +1953,48 @@ with the same reporting. Neither can load a model: extraction calls `generate`
 and routes by what is resident, and the assist surface calls
 `chat-store.ensureModelLoaded`, which takes the same decision.
 
+### Next-turn routing — `nextTurnRoute`
+
+Explicit, and never derived from "whatever backend happens to be loaded".
+Seven bases, for the same reason `CurrentModelRelation` has seven relations:
+each needs a different sentence, and a decision function that cannot name the
+state it is in is how the old condition became the rule.
+
+| Basis | Target | Loads? |
+|---|---|---|
+| `nothing-loaded` | the selection | **yes** — the only one |
+| `selected-is-loaded` | the live session | no |
+| `sticky-fallback` | the live session | no |
+| `no-selection` | the live session, or nothing | no |
+| `unidentified-session` | the live session | no |
+| `unexplained-session` | the live session | no — **attention** |
+| `superseded-selection` | the live session | no — **attention** |
+
+Two properties are load-bearing.
+
+**Residency and identity are separate inputs.** `resident` is
+`llm-engine.isLoaded()` and `live` is `loadedSession()`, and neither is derived
+from the other: the engine answers them from the same lane state but not with
+the same completeness — `isLoaded()` is true for a resident session whose lane
+records no identity, for which `loadedSession()` is null. Deriving residency
+from the identity would make that case read as "nothing is loaded", and the one
+basis that loads would then build a second session over a live one.
+`nothing-loaded` is therefore exactly the condition this decision replaced, and
+the ordinary paths behave as they always did.
+
+**Only `nothing-loaded` loads.** `superseded-selection` and
+`unexplained-session` are defects, and they are REPORTED rather than corrected:
+`ensureModelLoaded` is also called from a screen's focus effect, and tearing
+down a live session to spend a cold load on its own initiative is not something
+that path should decide. `/fallback-retry-primary` is the one gesture in the app
+allowed to replace a live session on purpose.
+
+`superseded-selection` is why the claim carries `primaryModelId` rather than
+only a name: a claim excuses leaving the SELECTED model unloaded only if it is
+the model it replaced. A display name cannot answer that — two rows can share
+one — and without the id the claim would excuse withholding any selection,
+including one chosen after the failure.
+
 ### The claim, and what was added to it
 
 Three fields, each because the policy needs it and none for decoration:

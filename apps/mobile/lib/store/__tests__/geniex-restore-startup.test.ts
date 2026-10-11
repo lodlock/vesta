@@ -25,6 +25,10 @@ jest.mock("uuid", () => ({ v4: () => "test-uuid" }));
 jest.mock("../../llm/llm-engine", () => ({
   loadModel: jest.fn(async () => {}),
   isLoaded: jest.fn(() => false),
+  // Read by `ensureModelLoaded` for the session-routing decision: the engine
+  // answers "what is loaded", never the registry. Nothing loaded here, which
+  // with a selected row is the `nothing-loaded` basis — the one that loads.
+  loadedSession: jest.fn(() => null),
   getModelInfo: jest.fn(() => ({ loaded: false })),
   stopGeneration: jest.fn(async () => {}),
 }));
