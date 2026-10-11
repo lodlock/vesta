@@ -61,6 +61,7 @@ import {
   GENIEX_DIRTY_REASONS,
 } from "./geniex-session-scope";
 import { recordRun } from "../run-record";
+import { requestedSampling } from "../sampling";
 import {
   adapterAttemptFailure,
   backendAttemptFailure,
@@ -424,6 +425,17 @@ export class QualcommNpuBackend implements ModelBackend {
     // Subscribe only when someone is watching, so an unwatched turn doesn't pay
     // a bridge hop per token.
     const unsubscribe = onToken ? onNpuToken(onToken) : null;
+
+    // Built ONCE, from the options this turn was handed, and used for both the
+    // bridge calls below and the run record further down — so the diagnostics
+    // line describes the bytes that crossed the bridge rather than a second
+    // reading of the same options that could drift from it. The lane's support
+    // table drops what QAIRT cannot carry: no penalty window, no stop list.
+    const sampling = requestedSampling("qualcomm_npu", {
+      temperature: options.temperature,
+      penaltyRepeat: options.penaltyRepeat,
+    });
+
     try {
       this.lastTurnTrimmed = false;
       let result;
@@ -431,6 +443,10 @@ export class QualcommNpuBackend implements ModelBackend {
         result = await npuGenerate(messages, {
           maxTokens: options.maxTokens,
           temperature: options.temperature,
+          // `SamplerConfig.repetitionPenalty`, the one anti-loop control this
+          // lane has. Genie's sampler, not llama.cpp's, so the convention is
+          // shared and the implementation is not — see SAMPLER_SUPPORT.
+          repetitionPenalty: sampling.penaltyRepeat,
           // Forwarded verbatim, including `undefined`: the bridge reads it
           // with `optBoolean("enableThinking", true)`, so an absent value is
           // the SDK's own default rather than a Vesta decision. Assist mode
@@ -472,6 +488,10 @@ export class QualcommNpuBackend implements ModelBackend {
         result = await npuGenerate(trim.messages, {
           maxTokens: options.maxTokens,
           temperature: options.temperature,
+          // The same sampler as the first attempt. A retry that silently
+          // dropped the penalty would be the one generation most likely to
+          // loop running with the control off.
+          repetitionPenalty: sampling.penaltyRepeat,
           enableThinking: options.enableThinking,
           streamTokens: !!onToken,
         });
@@ -513,6 +533,9 @@ export class QualcommNpuBackend implements ModelBackend {
         // Set above, for THIS turn: false on entry, true only if the
         // prompt-too-long retry actually dropped turns.
         historyTrimmed: this.lastTurnTrimmed,
+        // What was SENT, not what Genie applied: the plugin reports no sampler
+        // back, so there is nothing here to attest with.
+        requestedSampling: sampling,
       });
       // A cancelled turn leaves decoded tokens resident that no future message
       // array will account for — Vesta persists no assistant message for it. So

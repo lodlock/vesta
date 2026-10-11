@@ -1050,3 +1050,111 @@ prompt: … tokens, first-turn BOS=…, ids start with […]     ← BOS=false �
 For a model that sets a BOS id (Gemma does), `first-turn BOS=false` is proof
 that the session was not empty: on a genuine first turn the prepend branch makes
 it `true` by construction.
+
+---
+
+## 10. Sampling: what reaches each GenieX plugin, and what cannot
+
+`docs/BUGS.md` #53 was the whole of this section before it was written: Vesta's
+only intra-generation loop control (`DEFAULT_GENERATE.penaltyRepeat`, 1.1) was
+applied in llama.rn's own `completion` call and nowhere else, so both GenieX
+lanes decoded with the penalty at the plugin default of **1.0, which is off** —
+on the lane where a reasoning/tool loop had actually been observed.
+
+### What GenieX 0.6.1 exposes
+
+Read off the pinned version's own source (`com.qualcomm.qti:geniex-android:0.6.1`,
+the same version `plugins/with-system-actions.js` injects):
+
+| Symbol | File |
+|---|---|
+| `SamplerConfig` (Kotlin) | `bindings/android/app/src/main/java/com/geniex/sdk/bean/SamplerConfig.kt` |
+| `GenerationConfig` (Kotlin) | `bindings/android/app/src/main/java/com/geniex/sdk/bean/GenerationConfig.kt` |
+| `extract_sampler_config`, `extract_generation_config` | `bindings/android/app/src/main/cpp/jniutils.cpp` |
+| `geniex_SamplerConfig`, `geniex_GenerationConfig` | `sdk/include/geniex.h` |
+| `build_sampling_params` | `sdk/plugins/llama_cpp/src/params.cpp` |
+| `apply_sampler_config` | `sdk/plugins/qairt/include/sampler_config_utils.h` |
+| `QairtLlm::generate` | `sdk/plugins/qairt/src/llm.cpp` |
+| the `emit` lambda (stop matching) | `sdk/plugins/llama_cpp/src/llm.cpp` |
+
+`SamplerConfig` carries `temperature`, `topP`, `topK`, `minP`,
+**`repetitionPenalty`**, `presencePenalty`, `frequencyPenalty`, `seed`,
+`grammarPath`, `grammarString`. Every numeric field uses **0 as a
+"defer to the bundle/plugin default" sentinel**, which is why Vesta sends
+nothing rather than a zero for a value it has no opinion about. `jniutils.cpp`
+copies all of them by Kotlin field name, so the Kotlin surface is the real
+surface — there is no second config object behind it.
+
+### The matrix
+
+One row per execution lane, because the compute unit does **not** change the
+answer on the llama.cpp side: `build_sampling_params` is called identically for
+CPU, GPU, HTP/NPU and hybrid, and `Device` only reaches the model/context/thread
+params. QAIRT has one compute unit by construction.
+
+| Lane / runtime | Temp | Top-p | Repeat penalty | Repeat window (last-N) | Stop sequences | Other anti-loop control | Evidence |
+|---|---|---|---|---|---|---|---|
+| **llama.rn** (`llama_cpp`, CPU) | sent, exact | sent, exact | **sent, 1.1** | **sent, 256** | supported; none sent | — | `llm-engine.generate` → `context.completion` |
+| **QAIRT / NPU** (`qualcomm_npu`) | sent when a caller names one | carried, unused | **sent, 1.1 — approximate** | **no such parameter** | **refused by the plugin** | `presencePenalty`, `frequencyPenalty` (carried, unused) | `apply_sampler_config`; `QairtLlm::generate` |
+| **GenieX llama.cpp — HTP/NPU** (`geniex_llama_cpp`) | as above | as above | **sent, 1.1 — exact** | **no such parameter** | approximate only | `presencePenalty`, `frequencyPenalty` (carried, unused) | `build_sampling_params`; `classify_device` |
+| **GenieX llama.cpp — hybrid** | as above | as above | as above | as above | as above | as above | same `build_sampling_params` call |
+| **GenieX llama.cpp — GPU** | as above | as above | as above | as above | as above | as above | same `build_sampling_params` call |
+| **GenieX llama.cpp — CPU** | as above | as above | as above | as above | as above | as above | same `build_sampling_params` call |
+
+The qualifiers are load-bearing:
+
+- **`exact` on the GenieX llama.cpp lane.** `build_sampling_params` sets
+  `s.penalty_repeat` from `cfg->repetition_penalty`. That is llama.cpp's own
+  `common_params_sampling.penalty_repeat`, fed to the same
+  `common_sampler_init`, which is the same field llama.rn sets. The number means
+  the same thing on both.
+- **`approximate` on QAIRT.** `apply_sampler_config` picks
+  `out.repetition_penalty` user → bundle → `1.0`, and Genie's sampler — not
+  llama.cpp's — applies it. Same convention (above 1.0 discourages) and the same
+  off-by-default, different implementation.
+- **The repeat WINDOW does not exist on either GenieX lane, and this is an
+  asymmetry rather than an omission.** `geniex_SamplerConfig` has no last-N
+  member at all. The llama.cpp plugin never assigns `s.penalty_last_n`, so
+  llama.cpp's own default stands and nothing Vesta sends can widen it; the QAIRT
+  plugin sets `out.penalty_last_n` **only** from the context bundle's
+  `dialog.sampler` block, which no API reaches. So llama.rn's 256 stays a
+  llama.rn fact. Vesta sends no key for it, reports no row for it, and does not
+  approximate it out of another knob.
+- **Stop sequences are refused by QAIRT, not degraded.** `QairtLlm::generate`
+  returns `GENIEX_ERROR_COMMON_PARAM_NOT_SUPPORTED` when `stop_count > 0`, so
+  sending one is a **failed generation**, not a feature that quietly does
+  nothing. On the GenieX llama.cpp lane the matcher is
+  `strcmp(token_buf, s) == 0` against **one detokenized token**, so a
+  multi-token sequence llama.rn would catch never matches there. Vesta sends
+  none on any lane today — `DEFAULT_GENERATE.stopSequences` is `[]` and no
+  caller sets one — so this row is a capability statement, not a behaviour.
+- **`presencePenalty` / `frequencyPenalty` are real on both plugins and are
+  deliberately not wired.** llama.rn is not sent them either, so wiring them
+  would not be parity; it would be a new sampling policy.
+
+### Where it lives in Vesta
+
+`lib/llm/sampling.ts` holds the table as `SAMPLER_SUPPORT` with the source
+citations, and `requestedSampling(lane, …)` **drops every control the lane
+cannot carry** before anything is sent or reported — so a diagnostics line
+cannot claim Vesta asked QAIRT for a window that has no argument. The value
+travels `GenerateOptions.penaltyRepeat` → `BackendGenerateOptions.penaltyRepeat`
+→ `NpuGenerateOptions.repetitionPenalty` → `SamplerConfig.repetitionPenalty`,
+and the rename at the last TS hop is on purpose: the bridge speaks the SDK's
+vocabulary so the Kotlin side reads the field under the name it assigns.
+
+The engine defaults **only** `penaltyRepeat` on the backend-routed branch
+(`DEFAULT_PENALTY_REPEAT`). Hoisting the whole `DEFAULT_GENERATE` bag there
+would also push `maxTokens: 4096` and `temperature: 0.7` onto the GenieX lanes,
+where a caller that names neither currently gets the bridge's own 320 / 0.3 —
+a different change, made silently.
+
+### Diagnostics says REQUESTED, never attested
+
+`RunRecord.requestedSampling` is what Vesta **sent**. Neither plugin reports its
+applied sampler back through the SDK — `ProfilingData` carries timings, token
+counts and a stop reason and nothing about sampling — so there is nothing to
+attest with, and the section says so in those words. An absent control renders
+as *not sent (runtime default)* rather than as the default's value: on the
+repeat-penalty row those two readings are the entire difference between #53 and
+its fix.

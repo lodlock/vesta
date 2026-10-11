@@ -72,6 +72,13 @@ export class LlamaCppBackend implements ModelBackend {
       purpose: options.purpose,
       maxTokens: options.maxTokens,
       temperature: options.temperature,
+      // Forwarded only when the caller named one, so `DEFAULT_GENERATE` still
+      // supplies the anti-loop default inside `generate`. Present for the same
+      // reason the other two lanes carry it: the two option bags describing one
+      // generation should not differ in which controls they can express.
+      ...(options.penaltyRepeat !== undefined
+        ? { penaltyRepeat: options.penaltyRepeat }
+        : {}),
       ...(typeof options.enableThinking === "boolean"
         ? { enableThinking: options.enableThinking }
         : {}),

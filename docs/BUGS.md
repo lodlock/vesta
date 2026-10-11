@@ -1382,28 +1382,84 @@ the fallback path does, so the engine reads no database.
 ## Structured output / thinking semantics — 2026-10-10
 
 ### 53. No anti-loop sampler control reaches either GenieX lane
-**Status:** Confirmed by reading. **Needs a native change — not fixable in TypeScript**
+**Status:** FIXED, 2026-10-11 (TS + the NPU bridge). Awaiting physical validation
 
-`DEFAULT_GENERATE` in `lib/llm/llm-engine.ts` sets `penaltyRepeat: 1.1` and
+`DEFAULT_GENERATE` in `lib/llm/llm-engine.ts` set `penaltyRepeat: 1.1` and
 `penaltyLastN: 256`, with the comment that the engine default of 1.0 "lets
 greedy/low-temp decoding degenerate into endless repetition". Those values, and
-`stopSequences`, are applied **only** in llama.rn's own `completionClassified`
-call. They are not part of `BackendGenerateOptions`, `NpuGenerateOptions`
-(`lib/native/npu.ts`) has no field for them, and `VestaNpuModule.generate`
-builds `GenerationConfig { samplerConfig = SamplerConfig { temperature, topP } }`
-and nothing else.
+`stopSequences`, were applied **only** in llama.rn's own `completionClassified`
+call. They were not part of `BackendGenerateOptions`, `NpuGenerateOptions`
+(`lib/native/npu.ts`) had no field for them, and `VestaNpuModule.generate` built
+`GenerationConfig { samplerConfig = SamplerConfig { temperature, topP } }` and
+nothing else.
 
-So the only intra-generation loop control in the build is structurally
+So the only intra-generation loop control in the build was structurally
 unreachable on both GenieX lanes — and BUGS #3 (the severe reasoning/tool loop)
 was observed on QAIRT. The per-turn ledger added for #47 cannot help here: it
 cannot see inside a single `generate` call.
 
-**Desired:** confirm whether GenieX's `com.geniex.sdk.bean.SamplerConfig`
-exposes a repetition penalty and/or stop sequences (the AAR is not vendored, so
-this cannot be answered from the repository), then carry them through
-`BackendGenerateOptions` → `NpuGenerateOptions` → Kotlin. If the SDK exposes
-neither, say so in `docs/NPU-BACKEND.md` rather than leaving the asymmetry
-implicit.
+**What the SDK actually exposes.** Answered from the pinned version's own
+source rather than guessed: `com.qualcomm.qti:geniex-android:0.6.1`, read at
+the `v0.6.1` tag. `com.geniex.sdk.bean.SamplerConfig` carries
+**`repetitionPenalty`** (plus `presencePenalty`, `frequencyPenalty`, `topK`,
+`minP`, `seed`, grammar), `jniutils.cpp` copies every field by Kotlin name into
+`geniex_SamplerConfig`, and **both** plugins read the repeat penalty off it:
+`build_sampling_params` sets llama.cpp's own `common_params_sampling.penalty_repeat`
+(the identical field llama.rn sets), and `apply_sampler_config` sets QAIRT's
+`GenerationConfig.repetition_penalty`.
+
+**The fix.** `penaltyRepeat` now threads
+`GenerateOptions` → `BackendGenerateOptions` → `NpuGenerateOptions.repetitionPenalty`
+→ `SamplerConfig.repetitionPenalty`, defaulted on the backend-routed branch so a
+caller that says nothing still gets it, and sent on the QAIRT prompt-too-long
+retry as well as the first attempt. `lib/llm/sampling.ts` holds the per-lane
+support table with its source citations, and `RunRecord.requestedSampling` plus
+the Diagnostics sampler rows report what was **sent** — never attested, because
+neither plugin reports its applied sampler back. Full matrix:
+`docs/NPU-BACKEND.md` §10.
+
+**Two things deliberately NOT done, both with evidence:**
+
+- **The repeat WINDOW stays llama.rn-only.** `geniex_SamplerConfig` has no
+  last-N member at all. The llama.cpp plugin never assigns
+  `s.penalty_last_n`, so llama.cpp's own default stands; the QAIRT plugin sets
+  `out.penalty_last_n` only from the context bundle's `dialog.sampler` block,
+  which no API reaches. Nothing is emulated out of another knob, no key is sent,
+  and the Diagnostics row is absent rather than printed as "not sent".
+- **`presencePenalty` / `frequencyPenalty` stay unwired.** Both plugins support
+  them and llama.rn is not sent them either, so wiring them would be a new
+  sampling policy rather than parity.
+
+**Open:** whether 1.1 is enough to break the observed QAIRT loop is a device
+question, not a wiring one. The wiring is what was broken; if the loop persists
+with the penalty demonstrably sent, that is a separate finding about the model
+and the bundle — see #3 — and the next lever is `#54` (reasoning markup replayed
+into history), not a larger penalty.
+
+### 53b. Stop sequences: audited, nothing to wire, and QAIRT would refuse them
+**Status:** Audited 2026-10-11. Not a bug; recorded so it is not re-opened
+
+Traced while fixing #53, because a missing stop sequence would be a second
+reason loops differ per lane. Vesta sends **none, on any lane**:
+`DEFAULT_GENERATE.stopSequences` is `[]`, no caller anywhere sets
+`GenerateOptions.stopSequences`, and llama.rn is therefore passed
+`stop: undefined`. There is no asymmetry to correct, because there is no
+behaviour.
+
+Wiring them would also not be a free win:
+
+- `QairtLlm::generate` **refuses** a non-empty stop list outright with
+  `GENIEX_ERROR_COMMON_PARAM_NOT_SUPPORTED`. Sending one is a failed
+  generation, not a degraded feature. Since one Kotlin `generate` serves both
+  GenieX lanes, any future stop support must be lane-conditional in the bridge.
+- The GenieX llama.cpp plugin's matcher is
+  `strcmp(token_buf, s) == 0` against **one detokenized token**, not llama.rn's
+  antiprompt scan over the accumulated output. A multi-token sequence
+  (`</tool_call>`) that llama.rn would catch never matches there.
+
+Recorded in `SAMPLER_SUPPORT` (`unsupported` for QAIRT, `approximate` for the
+GenieX llama.cpp lane) so the Diagnostics row says *not supported by this
+runtime* rather than a bare `0`, which would read as a choice Vesta made.
 
 ### 54. Reasoning markup is replayed into model history
 **Status:** Confirmed by reading. **A prompt-stability decision, not a drive-by fix**

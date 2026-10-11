@@ -163,8 +163,8 @@ Rules that are load-bearing, not stylistic:
   from a failed NPU load — the error propagates.
 - **The Qualcomm binaries never enter the repository.** The NPU lane is an opt-in build
   (`VESTA_ENABLE_NPU=1`); a default build contains no Qualcomm dependency and no bridge.
-  See `docs/NPU-BACKEND.md` (licensing, setup, error codes, session semantics) and
-  ARCHITECTURE ADR-021/ADR-022.
+  See `docs/NPU-BACKEND.md` (licensing, setup, error codes, session semantics, sampler
+  support) and ARCHITECTURE ADR-021/ADR-022.
 
 ---
 
@@ -1063,8 +1063,27 @@ plus arguments with object keys sorted at every depth), a hop count bounded by
 the same tool with DIFFERENT arguments (a timer and its earlier warning are one request) or
 the same call on a LATER turn, and a call the admission guard already refused consumes no
 hop. It bounds the loop BETWEEN generations; it cannot see inside one `generate` call, and
-the control for that — the sampler's repetition penalty — reaches llama.rn only
-(`docs/BUGS.md` #53), which is a native change.
+the control for that is the sampler's repetition penalty, which is a different kind of
+bound — it makes repetition unlikely where the ledger makes a repeated CALL impossible.
+
+**The repeat penalty reaches all three lanes; its WINDOW reaches one, and that asymmetry
+is a fact about the SDK.** `GenerateOptions.penaltyRepeat` (1.1, the engine's long-standing
+anti-loop default) threads to `BackendGenerateOptions` → `NpuGenerateOptions.repetitionPenalty`
+→ GenieX's `SamplerConfig.repetitionPenalty`, which `build_sampling_params` maps to
+llama.cpp's own `common_params_sampling.penalty_repeat` on the `geniex_llama_cpp` lane — the
+identical field llama.rn sets — and `apply_sampler_config` maps to QAIRT's
+`GenerationConfig.repetition_penalty`, Genie's own sampler on the same >1.0 convention. It
+previously reached llama.rn alone, which was `docs/BUGS.md` #53. `penaltyLastN` stays
+llama.rn-only because **`geniex_SamplerConfig` has no last-N member at all**: the llama.cpp
+plugin never assigns `s.penalty_last_n` and the QAIRT plugin reads it from the context
+bundle only, so there is nothing to widen it with and nothing is emulated out of another
+knob. Stop sequences are sent on **no** lane today, and QAIRT would REFUSE one
+(`GENIEX_ERROR_COMMON_PARAM_NOT_SUPPORTED`) rather than ignore it. The per-lane table is
+`lib/llm/sampling.ts` (`SAMPLER_SUPPORT`, with its GenieX 0.6.1 source citations), and
+`requestedSampling` DROPS every control a lane cannot carry before anything is sent or
+reported — so `RunRecord.requestedSampling` and the Diagnostics sampler rows describe what
+Vesta **sent**, never what a runtime applied: neither plugin reports its sampler back, so
+there is nothing there to attest with. Full matrix: `docs/NPU-BACKEND.md` §10.
 
 ## Tool system
 
@@ -1204,7 +1223,7 @@ There is **no `apps/mac-hub/`** — the Mac Hub was parked and never created.
 |---|---|
 | `docs/ROADMAP.md` | **Current** — planned work for this fork |
 | `docs/BUGS.md` | **Current** — confirmed bugs, investigations and parked issues |
-| `docs/NPU-BACKEND.md` | **Current** — GenieX/QAIRT licensing, setup, artifacts, errors, session semantics |
+| `docs/NPU-BACKEND.md` | **Current** — GenieX/QAIRT licensing, setup, artifacts, errors, session semantics, and the per-lane sampler matrix (§10) |
 | `docs/thinking-capability.md` | **Current** — evidence-backed thinking/reasoning detection: the metadata sources audited per lane, the four capability states, the precedence that puts a chat template above an observation above a file name, the artifact scope that stops a reinstall inheriting evidence, and why the planner is handed the metadata and never reads it |
 | `docs/structured-output.md` | **Current** — the three output channels (reasoning / structured protocol / final prose), why a candidate payload is withheld up front instead of erased afterwards, the per-backend raw-output matrix, the per-turn tool-loop policy and what it cannot bound, parser hardening, what reaches model history, and the per-pass diagnostics |
 | `docs/router-backends.md` | **Current** — the selectable tool-routing lane: backend registry, persisted choice, tool-schema-v2 grounding, the one orchestrator call site, canonical `RouterDecision`, router protocol v3 and its `code` vocabulary, the LiteRT-LM FunctionGemma host, and per-engine availability |

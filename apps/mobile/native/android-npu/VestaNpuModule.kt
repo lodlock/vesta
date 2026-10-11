@@ -2374,6 +2374,28 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
                                 SamplerConfig().apply {
                                     temperature = options.optDouble("temperature", 0.3).toFloat()
                                     if (options.has("topP")) topP = options.optDouble("topP").toFloat()
+                                    // The only intra-generation loop control
+                                    // either GenieX plugin exposes. Both read
+                                    // it off this one field:
+                                    //   qairt  -> apply_sampler_config() sets
+                                    //            GenerationConfig.repetition_penalty
+                                    //   llama  -> build_sampling_params() sets
+                                    //            common_params_sampling.penalty_repeat
+                                    // There is NO penalty-window field on
+                                    // geniex_SamplerConfig, so llama.rn's
+                                    // penalty_last_n has no counterpart here
+                                    // and none is faked out of another knob.
+                                    //
+                                    // The `> 0` guard is the SDK's own
+                                    // sentinel, not a Vesta default: a 0 means
+                                    // "defer to the bundle/plugin default", so
+                                    // absent, null (optDouble -> NaN, which is
+                                    // not > 0) and 0 all leave the field alone.
+                                    val repeatPenalty =
+                                        options.optDouble("repetitionPenalty", 0.0)
+                                    if (repeatPenalty > 0.0) {
+                                        repetitionPenalty = repeatPenalty.toFloat()
+                                    }
                                 }
                         }
 

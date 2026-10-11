@@ -103,6 +103,24 @@ export interface BackendGenerateOptions {
   requireFullRender?: boolean;
   maxTokens?: number;
   temperature?: number;
+  /**
+   * Repeat penalty, on llama.cpp's convention: 1.0 is off, above 1.0
+   * discourages tokens the generation has already produced.
+   *
+   * Here because it is the ONE intra-generation loop control every lane in this
+   * build can be asked for — `geniex_SamplerConfig.repetition_penalty` carries
+   * it to both GenieX lanes and llama.rn's `penalty_repeat` to the third. It
+   * was absent, and that absence was the whole of `docs/BUGS.md` #53: the
+   * engine's own anti-loop default could only ever reach llama.rn.
+   *
+   * The companion WINDOW (`penaltyLastN`) is deliberately not here. No GenieX
+   * argument exists for it, so there is nothing a lane could do with the value
+   * but ignore it, and an ignored option is indistinguishable from a supported
+   * one at this boundary. The asymmetry lives in `lib/llm/sampling.ts`.
+   *
+   * Absent means Vesta sent nothing, and the runtime's own default stands.
+   */
+  penaltyRepeat?: number;
   enableThinking?: boolean;
 }
 

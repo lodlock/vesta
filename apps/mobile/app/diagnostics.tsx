@@ -147,6 +147,12 @@ import {
   type DiagnosticsSection,
 } from "../lib/diagnostics/report";
 import { copySummary, shareFullReport } from "../lib/diagnostics/deliver";
+import {
+  SAMPLING_ATTESTATION_NOTE,
+  samplingLimitNote,
+  samplingLines,
+  samplingReportLines,
+} from "../lib/diagnostics/sampling-report";
 // The summary/full pairing for every probe section lives out of this file, so a
 // test can feed it a populated device and measure what the compact form weighs.
 // That is the bug this module was extracted for — see its header.
@@ -563,6 +569,10 @@ function formatDeviceState(
   if (run?.runtimeVersion) {
     lines.push(`last foreground turn runtime: ${run.runtimeVersion}`);
   }
+  // In BOTH report forms, not only the full one: whether the anti-loop penalty
+  // reached the lane is among the first things a loop report needs, and it is
+  // one short line.
+  if (run) lines.push(...samplingReportLines(run.backend, run.requestedSampling));
   const extraction = diag.extractionRun;
   lines.push(
     extraction
@@ -1238,6 +1248,23 @@ export default function DiagnosticsScreen() {
                   the absence of a fact, not a missing measurement. */}
               {diag.run.stopReason && (
                 <Row label="Stop reason" value={diag.run.stopReason} />
+              )}
+              {/* What Vesta ASKED the sampler for. Rendered only when the lane
+                  that filed the record reported its request, and labelled as a
+                  request throughout — nothing here is attested, because no
+                  runtime in this build reports its applied sampler back. */}
+              {samplingLines(diag.run.backend, diag.run.requestedSampling).map(
+                (line) => (
+                  <Row key={line.label} label={line.label} value={line.value} />
+                ),
+              )}
+              {diag.run.requestedSampling && (
+                <Text style={styles.hint}>
+                  {SAMPLING_ATTESTATION_NOTE}
+                  {samplingLimitNote(diag.run.backend)
+                    ? ` ${samplingLimitNote(diag.run.backend)}`
+                    : ""}
+                </Text>
               )}
               {diag.run.cachedPromptTokens !== undefined && (
                 <Text style={styles.hint}>

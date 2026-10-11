@@ -139,6 +139,22 @@ export interface RunRecord {
    * which reads as "unknown" rather than as "no".
    */
   historyTrimmed?: boolean;
+  /**
+   * The sampler values Vesta SENT this run — never what the runtime applied.
+   *
+   * It belongs here and not in `GenerationMetadata` because it answers a
+   * question about this process's wiring rather than about a stored answer: "is
+   * the anti-loop penalty reaching this lane at all?" It is also the one field
+   * on this record that is not a measurement, so it is named for the request
+   * and the formatter says so — no lane in this build reports its applied
+   * sampler back, and labelling a sent value as honoured would be the same
+   * invention the rest of this record exists to avoid.
+   *
+   * A present object with an absent control means Vesta sent nothing for it, so
+   * the runtime's own default stood. Controls the lane cannot carry are dropped
+   * before they get here. See lib/llm/sampling.ts for the support table.
+   */
+  requestedSampling?: import("./sampling").RequestedSampling;
 }
 
 // One slot PER PURPOSE, and exactly one for all backends together. A

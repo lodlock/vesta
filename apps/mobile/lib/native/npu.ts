@@ -639,6 +639,20 @@ export interface NpuGenerateOptions {
   maxTokens?: number;
   temperature?: number;
   topP?: number;
+  /**
+   * `SamplerConfig.repetitionPenalty`, named as the SDK names it.
+   *
+   * The translation from Vesta's `penaltyRepeat` happens at the backend call
+   * site, so this boundary carries GenieX's own vocabulary and the Kotlin side
+   * reads the field under the name it will assign. The bridge treats absent,
+   * null and 0 alike — 0 is GenieX's own "defer to the bundle/plugin default"
+   * sentinel (`SamplerConfig.kt`), so an unsent value and a zero mean the same
+   * thing there and nothing has to invent a default on this side.
+   *
+   * There is NO companion window field, in this interface or in the SDK:
+   * `geniex_SamplerConfig` has no last-N parameter, on either plugin.
+   */
+  repetitionPenalty?: number;
   enableThinking?: boolean;
   /** Off when nothing is watching, to save a bridge hop per token. */
   streamTokens?: boolean;

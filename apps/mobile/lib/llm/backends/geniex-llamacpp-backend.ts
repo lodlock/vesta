@@ -69,6 +69,7 @@ import {
   GENIEX_DIRTY_REASONS,
 } from "./geniex-session-scope";
 import { recordRun } from "../run-record";
+import { requestedSampling } from "../sampling";
 import {
   adapterAttemptFailure,
   backendAttemptFailure,
@@ -404,6 +405,17 @@ export class GenieXLlamaCppBackend implements ModelBackend {
     noteGenieXScopeTurn("geniex_llama_cpp", options.conversationId);
 
     const unsubscribe = onToken ? onNpuToken(onToken) : null;
+
+    // One object for the bridge call and the run record both, so what is
+    // reported is what was sent. The lane's support table drops the penalty
+    // WINDOW: `build_sampling_params` in the GenieX llama.cpp plugin never
+    // assigns `penalty_last_n`, so llama.cpp's own default applies and nothing
+    // Vesta sends can widen it.
+    const sampling = requestedSampling("geniex_llama_cpp", {
+      temperature: options.temperature,
+      penaltyRepeat: options.penaltyRepeat,
+    });
+
     try {
       // The same native session the QAIRT lane drives — one LlmWrapper per
       // process, whichever runtime created it. Which is exactly why the scope
@@ -411,6 +423,10 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       const result = await npuGenerate(messages, {
         maxTokens: options.maxTokens,
         temperature: options.temperature,
+        // Lands on `common_params_sampling.penalty_repeat` — the same llama.cpp
+        // field llama.rn sets, through the same `common_sampler_init`. This is
+        // the one control that is genuinely identical across the two runtimes.
+        repetitionPenalty: sampling.penaltyRepeat,
         enableThinking: options.enableThinking,
         streamTokens: !!onToken,
       });
@@ -456,6 +472,9 @@ export class GenieXLlamaCppBackend implements ModelBackend {
         // This lane never trims: it sends the message array it was given and
         // lets the runtime refuse. `false` is therefore a fact about the run.
         historyTrimmed: false,
+        // Sent, not attested: the plugin rebuilds its sampler per generate and
+        // reports nothing about it back through the SDK.
+        requestedSampling: sampling,
       });
       // Record execution metrics before storage I/O; evidence does not become generation latency.
       // Evidence failure must never turn a successful answer into execution failure.

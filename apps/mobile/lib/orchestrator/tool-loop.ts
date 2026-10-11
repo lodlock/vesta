@@ -19,12 +19,14 @@
 //   **Inside a single generation** — degenerate decoding that re-processes the
 //   same material until the token limit or a failure ends it. Per-turn
 //   accounting cannot see inside one `generate` call, so it cannot bound that
-//   one. The control for it is the sampler's repetition penalty, and
-//   `DEFAULT_GENERATE`'s `penaltyRepeat: 1.1` reaches llama.rn only:
-//   `BackendGenerateOptions` carries no penalty field, `NpuGenerateOptions`
-//   has none, and `VestaNpuModule.generate` builds `SamplerConfig()` with
-//   temperature and topP alone. Closing that half is a native change and is
-//   NOT what this module claims to do.
+//   one. The control for it is the sampler's repetition penalty, which now
+//   reaches all three lanes — `GenerateOptions.penaltyRepeat` →
+//   `BackendGenerateOptions` → `NpuGenerateOptions.repetitionPenalty` →
+//   GenieX's `SamplerConfig.repetitionPenalty` (`docs/BUGS.md` #53). It is
+//   still NOT this module's bound: a penalty makes repetition unlikely, where
+//   this ledger makes a repeated CALL impossible. The penalty's companion
+//   window stays llama.rn-only because no GenieX argument exists for one; see
+//   lib/llm/sampling.ts.
 //
 // ## Why the bound is structural rather than generous
 //

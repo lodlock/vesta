@@ -16,6 +16,7 @@ import { routeModel } from "./backends/routing";
 import type { BackendModelRef, ModelBackend } from "./backends/types";
 import type { ModelBackendId } from "../models/types";
 import { recordRun } from "./run-record";
+import { requestedSampling } from "./sampling";
 import { adapterAttemptFailure, backendAttemptFailure } from "./attempt-failure";
 import {
   cancellableOwner,
@@ -113,6 +114,35 @@ const DEFAULT_OPTIONS: Required<
   useMlock: false,
 };
 
+/**
+ * The repeat penalty every lane that can carry one is sent.
+ *
+ * Named and exported rather than left inside `DEFAULT_GENERATE` because it is
+ * now applied in two places: the llama.rn path below folds the whole default
+ * bag in, and the backend-routed path above it applies THIS ONE value only.
+ * Hoisting the whole bag onto that branch would also push `maxTokens: 4096` and
+ * `temperature: 0.7` onto the GenieX lanes, where callers that say nothing
+ * currently get the bridge's own 320 / 0.3 — a behaviour change nobody asked
+ * for, in a change about repetition.
+ *
+ * 1.1 is the conventional llama.cpp value and is parity, not tuning: on the
+ * GenieX llama.cpp lane it lands on the identical `penalty_repeat` field, and
+ * on QAIRT the convention and the 1.0-is-off default are the same. See
+ * lib/llm/sampling.ts for what each lane does with it.
+ */
+export const DEFAULT_PENALTY_REPEAT = 1.1;
+
+/**
+ * The window llama.rn applies that penalty over, in tokens.
+ *
+ * llama.rn ONLY. Neither GenieX lane has an argument for a penalty window —
+ * `geniex_SamplerConfig` has no such field — so this value is deliberately not
+ * forwarded and not reported anywhere else. The asymmetry is recorded in
+ * `SAMPLER_SUPPORT` and in docs/NPU-BACKEND.md rather than being papered over
+ * with a different knob.
+ */
+export const DEFAULT_PENALTY_LAST_N = 256;
+
 const DEFAULT_GENERATE: Required<
   Pick<
     GenerateOptions,
@@ -131,8 +161,8 @@ const DEFAULT_GENERATE: Required<
   // Anti-loop defaults. 1.1 is the conventional llama.cpp repeat penalty; the
   // engine default is 1.0 (off), which lets greedy/low-temp decoding degenerate
   // into endless repetition on long chat answers.
-  penaltyRepeat: 1.1,
-  penaltyLastN: 256,
+  penaltyRepeat: DEFAULT_PENALTY_REPEAT,
+  penaltyLastN: DEFAULT_PENALTY_LAST_N,
 };
 
 // --- Async mutex: serializes load/unload/generate to prevent races ---
@@ -850,6 +880,16 @@ export function generate(
           ...(options.renderFullHistory === true ? { requireFullRender: true } : {}),
           maxTokens: options.maxTokens,
           temperature: options.temperature,
+          // The one anti-loop control both GenieX lanes can actually carry,
+          // defaulted HERE so a caller that says nothing still gets it — which
+          // is what `docs/BUGS.md` #53 was: the value existed, and reached
+          // llama.rn only. Only this field is defaulted on this branch; see
+          // DEFAULT_PENALTY_REPEAT for why the rest of the bag is not.
+          penaltyRepeat: options.penaltyRepeat ?? DEFAULT_PENALTY_REPEAT,
+          // `penaltyLastN` is deliberately absent: there is no argument for a
+          // penalty window on either GenieX lane, so passing it would be a
+          // value that goes nowhere and reads as support. SAMPLER_SUPPORT
+          // marks it `unsupported` and requestedSampling drops it.
           // Both booleans travel; only `undefined` is dropped, so "the
           // user asked for thinking ON" is a thing the lane can be told
           // rather than a silence that happens to mean the same today.
@@ -1005,6 +1045,16 @@ export function generate(
       totalMs: Date.now() - generateStartedAt,
       stopReason: llamaCppStopReason(result),
       contextSize: currentContextSize,
+      // Every value `completionClassified` was given above, after the
+      // defaults were folded in — the only lane that can report a penalty
+      // WINDOW, because it is the only one with an argument for one.
+      requestedSampling: requestedSampling("llama_cpp", {
+        temperature: opts.temperature,
+        topP: opts.topP,
+        penaltyRepeat: opts.penaltyRepeat,
+        penaltyLastN: opts.penaltyLastN,
+        stopSequences: opts.stopSequences,
+      }),
       // llama.rn is handed the whole message array and never drops turns here;
       // the sliding history window upstream is a different thing, and claiming
       // it as trimming would make every long chat look truncated.
