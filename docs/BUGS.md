@@ -956,7 +956,8 @@ and appends nothing (a throw that escaped `runTurn` reached no executor record,
 so there is nothing to attribute). `lib/store/__tests__/chat-store-turn-throw.test.ts`.
 
 ### 42. Switching or clearing the conversation mid-generation misfiles the answer
-**Status:** Confirmed by reading; physically reproducible
+**Status:** **Fixed (2026-10-11)** — the returning answer is dropped from the
+view, not the database. JS only; device re-test outstanding
 
 `chat-store.loadConversation` and `clearConversation` have no `isGenerating`
 guard, and neither does their caller: `app/index.tsx`'s header button calls
@@ -978,6 +979,25 @@ before the answer arrives.
 `app/documents.tsx` already uses) or drop a returning answer whose
 `conversationId` is no longer the live one — the same liveness check
 `assist-store.isCurrent` applies to its own session id.
+
+**Fix — the second option, and the first was rejected.** `sendMessage` captures
+a `stillLive()` predicate (`get().conversationId === conversationId`) and every
+append to `s.messages` goes through it: the assistant bubble, the
+`pending_tool_call` bubble and its confirm card, and the structured failure
+bubble. The answer is still **persisted** against its own conversation, because
+it is a real answer to a real message — only the display is dropped, and
+opening that chat shows it in the right place.
+
+Refusing the switch was rejected: navigation must not wait thirty seconds for a
+generation, and a header button that silently does nothing is a worse report of
+"busy" than a chat that simply does not show somebody else's answer. The
+confirm card is cleared as well as withheld, because a Confirm button for a
+message that is not on screen is a dispatch nobody can see the subject of.
+
+`lib/store/__tests__/chat-store-conversation-switch.test.ts` — six cases
+covering a new chat, a switch to an existing chat, the confirm card, the
+failure bubble, the composer not being left busy, and the unchanged case.
+Verified to fail with the predicate forced true.
 
 ### 43. The assist surface and thread chat can run turns concurrently
 **Status:** **Fixed (2026-10-11)** — one engine ownership claim, taken by both

@@ -425,6 +425,23 @@ export const useChatStore = create<ChatState>((set, get) => {
       error: null,
     }));
 
+    // Whether this turn's conversation is still the one on screen.
+    //
+    // `loadConversation` and `clearConversation` are deliberately NOT blocked
+    // while a turn is in flight — navigation must not wait 30 seconds for a
+    // generation — so the turn that returns has to ask whether its answer
+    // still belongs anywhere. It used to append into whatever `s.messages`
+    // held, which was the NEW conversation's list, while `saveMessage` wrote
+    // it against the OLD conversation id: an assistant reply shown under a
+    // chat it did not belong to, which then moved on the next reload
+    // (`docs/BUGS.md` #42).
+    //
+    // The answer is still PERSISTED, against its own conversation, because it
+    // is a real answer to a real message — only the display is dropped, and
+    // opening that chat shows it in the right place. This is the liveness
+    // check `assist-store.isCurrent` already applies to its own session id.
+    const stillLive = (): boolean => get().conversationId === conversationId;
+
     try {
       // Lazy creation: ensure conversation exists in DB before first message
       if (currentMsgs.length === 0) {
@@ -533,7 +550,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           createdAt: Date.now(),
         };
         set((s) => ({
-          messages: [...s.messages, pendingMsg],
+          messages: stillLive() ? [...s.messages, pendingMsg] : s.messages,
           isGenerating: false,
           streamingText: "",
           pendingConfirmation: {
@@ -552,6 +569,12 @@ export const useChatStore = create<ChatState>((set, get) => {
             grounding: { source: "model", utterance: text, lang: language },
           },
         }));
+        // A confirm card for a chat the user has left is a card they cannot
+        // see, attached to a message that is not on screen. The proposal is
+        // dropped with the bubble rather than left armed: both `loadConversation`
+        // and `clearConversation` already clear `pendingConfirmation`, so this
+        // only stops the returning turn from putting one back.
+        if (!stillLive()) set({ pendingConfirmation: null });
         try {
           await saveMessage(pendingMsg);
           await touchConversation(conversationId);
@@ -596,14 +619,14 @@ export const useChatStore = create<ChatState>((set, get) => {
             failure: response.failure,
             createdAt: Date.now(),
           };
-          set((s) => ({ messages: [...s.messages, failureMsg] }));
+          if (stillLive()) set((s) => ({ messages: [...s.messages, failureMsg] }));
         }
         return;
       }
     }
 
     set((s) => ({
-      messages: [...s.messages, assistantMsg],
+      messages: stillLive() ? [...s.messages, assistantMsg] : s.messages,
       isGenerating: false,
       streamingText: "",
     }));
