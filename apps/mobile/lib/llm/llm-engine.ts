@@ -460,7 +460,7 @@ export function loadModel(
       ) {
         return;
       }
-      await releaseAll();
+      await releaseForLoad("qualcomm_npu");
       // No fallback: if the NPU cannot take it, the caller hears why. Quietly
       // loading it on the CPU instead would make every later "NPU" label a lie.
       await npuBackend.load(backendModel);
@@ -517,7 +517,7 @@ export function loadModel(
       ) {
         return;
       }
-      await releaseAll();
+      await releaseForLoad("geniex_llama_cpp");
       await genieXLlamaCppBackend.load(backendModel);
       genieXLlamaModel = backendModel;
       genieXLlamaFingerprint = fingerprint;
@@ -534,7 +534,7 @@ export function loadModel(
 
     // Release whatever was loaded — including an NPU session, which a GGUF
     // load must not leave sitting in memory beside it.
-    await releaseAll();
+    await releaseForLoad("llama_cpp");
 
     const opts = { ...DEFAULT_OPTIONS, ...options };
     currentContextSize = opts.contextSize;
@@ -760,6 +760,47 @@ async function releaseAll(): Promise<EngineCleanupResult> {
     released: receipts.every((r) => r.released) && live === null,
     live,
   };
+}
+
+/**
+ * Release whatever is loaded, and REFUSE the load if it was not let go.
+ *
+ * `loadModel` used to call `releaseAll()` and discard the
+ * `EngineCleanupResult` it had just asked for (`docs/BUGS.md` #48). The two
+ * GenieX lanes are covered one layer down — `VestaNpuModule.releaseLlmOrReject`
+ * will not create a session while the previous one still reports ownership —
+ * but llama.rn has no such guard: a `LlamaContext.release()` that rejects
+ * leaves `context` non-null, and the next statement overwrote it with a fresh
+ * context, orphaning the old one AND the only record of its serial. Nothing
+ * could ever match a receipt to it afterwards, and llama.rn's own
+ * "Context limit reached" is classified here as a leak Vesta caused — so this
+ * was a path that produced one.
+ *
+ * The refusal is the lane's own words and `operation: "load"`, because that is
+ * the operation the caller asked for and did not get. It is an adapter refusal
+ * rather than a native failure: the native release may well have succeeded and
+ * simply failed to prove it, and building a second multi-gigabyte session over
+ * a teardown nobody can describe is the rule being enforced, not a runtime
+ * error being reported.
+ */
+async function releaseForLoad(lane: ModelBackendId): Promise<void> {
+  const result = await releaseAll();
+  if (result.released) return;
+  const live = result.live;
+  const unreleased = result.receipts.filter((r) => !r.released).map((r) => r.backend);
+  throw adapterAttemptFailure(
+    new Error(
+      "The previous model session was not confirmed released, so a new one was not " +
+        `built over it${
+          unreleased.length > 0 ? ` (${unreleased.join(", ")} did not release)` : ""
+        }${live ? `; the engine still reports a ${live.backend} session` : ""}. ` +
+        "Unload must succeed first.",
+    ),
+    { backend: lane, operation: "load" },
+    "policy-guard-refused",
+    "loadModel refuses to allocate a session over a teardown that was not " +
+      "authoritatively confirmed; see docs/BUGS.md #48.",
+  );
 }
 
 /**

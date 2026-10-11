@@ -1251,7 +1251,8 @@ survives it, and the NEXT ordinary turn stays incremental). Verified to fail
 with the flag removed.
 
 ### 48. `loadModel` discards the teardown receipt it just asked for
-**Status:** Confirmed by reading
+**Status:** **Fixed (2026-10-11)** — the load refuses. JS only; device re-test
+outstanding
 
 `llm-engine.loadModel` calls `await releaseAll()` and ignores the
 `EngineCleanupResult`. For the two GenieX lanes this is covered one layer down —
@@ -1270,6 +1271,24 @@ as a defect on this side — this is a path that produces one.
 **Desired:** `loadModel` should refuse on a release that was not authoritatively
 confirmed, with the lane's own words, rather than building a second session over
 it. This is a behaviour change on an error path and wants its own commit.
+
+
+**Fix.** All three `releaseAll()` calls in `loadModel` go through
+`releaseForLoad(lane)`, which reads the `EngineCleanupResult` and throws when
+`released` is false, naming the lanes that did not release and the session the
+engine still reports. It is an **adapter refusal** with
+`operation: "load"` and kind `policy-guard-refused`, not a native failure: the
+native release may well have succeeded and simply failed to prove it, so there
+is no code to read and what is being reported is Vesta's own rule.
+
+The refusal is what keeps the orphan recoverable. The session that would have
+been overwritten is still the one `loadedSession()` reports, so a receipt can
+still be matched to it and `model-store` can still ask for another unload —
+which is the state its existing `runtimeFault` banner and retry already handle.
+
+`lib/llm/__tests__/engine-cleanup.test.ts` — the refusal, its classification,
+the old session's identity surviving it, and a normal load once a release is
+confirmed. Verified to fail with the check removed.
 
 ### 49. A Stop during the fallback model's load is silently dropped
 **Status:** **Fixed (2026-10-11)** — one latch after the load. JS only; device

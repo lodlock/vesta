@@ -67,6 +67,7 @@ import {
   userStopRequested,
   generate,
 } from "../llm-engine";
+import { isAttemptFailureError } from "../attempt-failure";
 import {
   acquireEngine,
   releaseEngine,
@@ -313,6 +314,63 @@ describe("resetConversationSession says what it actually did", () => {
       conversationId: undefined,
       dirty: false,
     });
+  });
+});
+
+describe("a load refuses to build over a teardown nobody confirmed", () => {
+  // docs/BUGS.md #48. `loadModel` called `releaseAll()` and discarded the
+  // EngineCleanupResult it had just asked for. The two GenieX lanes are
+  // covered one layer down (`releaseLlmOrReject` refuses while the previous
+  // session still reports ownership), but llama.rn has no such guard: a
+  // `release()` that rejects leaves `context` non-null, and the next statement
+  // overwrote it — orphaning the context AND the only record of its serial, so
+  // nothing could ever match a receipt to it afterwards.
+  it("names the lane and leaves the old session's identity intact", async () => {
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    const orphanCandidate = loadedSession()!;
+
+    mockRelease.mockRejectedValue(new Error("JSI context busy"));
+    await expect(
+      loadModel("/files/models/qwen3-other.gguf", { backendModel: cpuGguf() }),
+    ).rejects.toThrow(/was not confirmed released/);
+
+    // The point of the refusal: the session that would have been orphaned is
+    // still the one the engine reports, so a receipt can still be matched to
+    // it and the store can still ask for another unload.
+    expect(loadedSession()?.serial).toBe(orphanCandidate.serial);
+    expect(isLoaded()).toBe(true);
+  });
+
+  it("classifies it as the load it refused, not as a generation failure", async () => {
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    mockRelease.mockRejectedValue(new Error("JSI context busy"));
+    const err = await loadModel("/files/models/qwen3-other.gguf", {
+      backendModel: cpuGguf(),
+    }).catch((e: unknown) => e);
+
+    expect(isAttemptFailureError(err)).toBe(true);
+    if (!isAttemptFailureError(err)) throw new Error("unreachable");
+    expect(err.evidence?.operation).toBe("load");
+    expect(err.evidence?.backend).toBe("llama_cpp");
+    // An adapter refusal: the native release may well have succeeded and
+    // simply failed to prove it, so there is no native code to read and the
+    // rule being enforced is Vesta's own.
+    expect(err.evidence?.source).toBe("adapter-refusal");
+    expect(err.kind).toBe("policy-guard-refused");
+  });
+
+  it("loads normally once a release is confirmed", async () => {
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    mockRelease.mockRejectedValue(new Error("JSI context busy"));
+    await expect(
+      loadModel("/files/models/other.gguf", { backendModel: cpuGguf() }),
+    ).rejects.toThrow();
+
+    mockRelease.mockResolvedValue(undefined);
+    await expect(
+      loadModel("/files/models/other.gguf", { backendModel: cpuGguf() }),
+    ).resolves.toBeUndefined();
+    expect(isLoaded()).toBe(true);
   });
 });
 
