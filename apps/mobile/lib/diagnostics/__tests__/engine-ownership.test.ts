@@ -49,6 +49,7 @@ const snapshot = (over: Partial<EngineOwnershipSnapshot> = {}): EngineOwnershipS
   session,
   pendingConsentRunId: null,
   pendingStallPrompt: null,
+  runtimeBlocked: null,
   generation: null,
   ...over,
 });
@@ -59,13 +60,21 @@ const value = (rows: { label: string; value: string }[], label: string): string 
 describe("an idle engine", () => {
   it("says nothing owns it, and does not invent a turn", () => {
     const rows = engineOwnershipRows(
-      { owner: null, session: null, pendingConsentRunId: null, pendingStallPrompt: null, generation: null },
+      {
+        owner: null,
+        session: null,
+        pendingConsentRunId: null,
+        pendingStallPrompt: null,
+        runtimeBlocked: null,
+        generation: null,
+      },
       NOW,
     );
     expect(value(rows, "Engine owner")).toContain("none");
     expect(rows.map((r) => r.label)).toEqual([
       "Engine owner",
       "Loaded session",
+      "Runtime",
       "Generation cursor",
     ]);
     expect(value(rows, "Loaded session")).toBe("nothing loaded");
@@ -73,7 +82,14 @@ describe("an idle engine", () => {
 
   it("still names a loaded session, which is a different fact from an owner", () => {
     const rows = engineOwnershipRows(
-      { owner: null, session, pendingConsentRunId: null, pendingStallPrompt: null, generation: null },
+      {
+        owner: null,
+        session,
+        pendingConsentRunId: null,
+        pendingStallPrompt: null,
+        runtimeBlocked: null,
+        generation: null,
+      },
       NOW,
     );
     expect(value(rows, "Loaded session")).toBe("qualcomm_npu · serial 3");
@@ -170,6 +186,7 @@ describe("the summary line", () => {
         session: null,
         pendingConsentRunId: null,
         pendingStallPrompt: null,
+        runtimeBlocked: null,
         generation: null,
       }),
     ).toContain("idle");

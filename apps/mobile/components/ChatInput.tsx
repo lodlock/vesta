@@ -14,7 +14,25 @@ import { colors, radii, spacing } from "../lib/theme";
 interface Props {
   onSend: (text: string) => void;
   onStop?: () => void;
+  /**
+   * A turn is in flight ANYWHERE. Refuses a second send, as it must: there is
+   * one engine, so a turn running in another thread still means this composer
+   * may not start one. Process-wide and deliberately not conversation-scoped.
+   */
   isGenerating?: boolean;
+  /**
+   * Whether a Stop here would reach the turn that is running — i.e. the turn
+   * belongs to the thread this composer is drawn in.
+   *
+   * Separate from {@link Props.isGenerating} because the two questions have
+   * different answers and conflating them offered a button that could not act.
+   * The engine refuses a chat Stop aimed at another thread's turn, so drawing
+   * one there promised something that did nothing to the generation — while
+   * still resolving that turn's stall-recovery prompt, which the user had
+   * never been shown (`docs/BUGS.md` #71). Defaults to `isGenerating`, which
+   * is the single-conversation case.
+   */
+  canStop?: boolean;
   // True when input is unavailable (no model loaded).
   disabled: boolean;
 }
@@ -25,7 +43,7 @@ export interface ChatInputHandle {
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(
-  function ChatInput({ onSend, onStop, isGenerating = false, disabled }, ref) {
+  function ChatInput({ onSend, onStop, isGenerating = false, canStop, disabled }, ref) {
     const [text, setText] = useState("");
     const insets = useSafeAreaInsets();
     const inputRef = useRef<TextInput>(null);
@@ -43,6 +61,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
     };
 
     const canSend = text.trim().length > 0 && !disabled && !isGenerating;
+    // The Stop affordance follows the TURN, the send refusal follows the
+    // ENGINE. Where a caller says nothing, they are the same thing.
+    const stoppable = canStop ?? isGenerating;
 
     // Derived from the text on every render rather than held as state: the
     // picker is a view OF the composer, and a second copy of "what is being
@@ -81,7 +102,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
             multiline
             maxLength={1000}
           />
-          {isGenerating ? (
+          {stoppable ? (
             <TouchableOpacity
               style={[styles.sendBtn, styles.stopBtn]}
               onPress={onStop}

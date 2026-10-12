@@ -53,6 +53,8 @@ import {
   clearFallbackSession,
   currentFallbackSession,
   markFallbackSession,
+  markFallbackSessionStalled,
+  releaseFallbackSessionClaim,
 } from "./fallback-session";
 import { cleanupAuthorization, type LoadedSessionIdentity } from "./cleanup-receipt";
 import type { FallbackRetryPrimaryPorts } from "./fallback-retry-primary";
@@ -67,7 +69,8 @@ import { isNpuBuild, npuBundleInfo } from "../native/npu";
 import { isNpuModel } from "../models/npu-compat";
 import { getPerfSettings, perfToLlmOptions } from "./perf-config";
 import { requestFallbackConsent } from "../store/fallback-consent-store";
-import { requestStallRecovery } from "../store/stall-recovery-store";
+import { closeStallRecovery, requestStallRecovery } from "../store/stall-recovery-store";
+import { clearRuntimeBlock, markRuntimeBlocked } from "./runtime-block";
 import type { FreshCheck } from "../models/fallback-execution-contract";
 import type { InstalledModel } from "../models/types";
 
@@ -363,12 +366,33 @@ export function deviceFallbackPorts(
     // establishes that for itself by waiting for the abandoned generation's
     // own promise, which is what every teardown and every further load is
     // gated on.
-    cancelGeneration: () => stopGeneration({ claim: surface.owner }),
+    //
+    // Issued with cause `"recovery"`, which is the whole of the distinction
+    // #69 needed: it stops the native call exactly as a Stop does, and it is
+    // NOT a cancellation of the run, so `cancelled` above does not report the
+    // executor's own recovery cancel back to it as the user's. A genuine Stop
+    // that lands anywhere around this one still wins — `stopGeneration` never
+    // downgrades a `"user"` cause.
+    cancelGeneration: () => stopGeneration({ claim: surface.owner }, "recovery"),
     // The stall-recovery prompt, which only the chat surface can draw. A
     // surface that declared itself non-interactive gets `stop`, which is
     // exactly what the threshold did before it became a question — so the
     // spoken assist surface is unchanged by this feature.
     stallRecovery: (prompt) => requestStallRecovery(prompt, surface.interactive),
+    // Withdrawing a prompt whose question has stopped applying. Safe to call
+    // when nothing is open, which is the ordinary case.
+    closeStallPrompt: closeStallRecovery,
+    // The mark that bounds the NEXT turn on a session the user stopped at the
+    // threshold and left loaded. Serial-keyed, so it expires with the session
+    // and cannot bound a turn on a different one.
+    noteSessionStalled: markFallbackSessionStalled,
+    // The explicit transition a user-authorized hop off a STICKY session
+    // needs: the claim that refuses a second AUTOMATIC hop is dropped, by
+    // serial, once that exact session's release has been confirmed by a
+    // receipt. Nothing else clears it, and a stale serial is refused.
+    releaseStickyClaim: releaseFallbackSessionClaim,
+    noteRuntimeBlocked: (block) => markRuntimeBlocked({ at: Date.now(), ...block }),
+    noteRuntimeUnblocked: clearRuntimeBlock,
     now: Date.now,
     newRunId: () =>
       `fb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,

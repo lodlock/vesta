@@ -31,6 +31,7 @@ import type {
 import type { AttemptFailureEvidence } from "./attempt-failure";
 import type {
   StallRecoveryChoice,
+  StallRecoveryInvalidation,
   StallRecoveryNextTarget,
 } from "./stall-recovery";
 import type { FallbackLane } from "../models/fallback-profile";
@@ -249,9 +250,43 @@ export interface StallRecoveryIntervalProvenance {
   /** The engine's generation cursor, in words, at the threshold. */
   progress: string;
   promptOpenedAt: number;
-  /** `unanswered` when the response did not match this prompt instance. */
-  choice: StallRecoveryChoice | "unanswered";
+  /**
+   * What happened to the prompt, filled in when something does.
+   *
+   * **`null` means the prompt is STILL OPEN** and this row is the one a reader
+   * sees while the user is deciding. The row is published the moment the
+   * threshold is crossed — not when the answer arrives — for the same reason
+   * `FallbackExecutionRecord.stage` is a cursor: a run parked on a question
+   * nobody can see is precisely the run whose provenance matters, and
+   * appending the row afterwards meant the record said nothing at all about a
+   * prompt that was on screen for minutes. It is one logical row, mutated and
+   * republished, never a second entry for the same interval.
+   *
+   * `unanswered` is a response that did not match this prompt instance.
+   * `invalidated` is a question that stopped applying — see
+   * {@link StallRecoveryIntervalProvenance.invalidation}.
+   */
+  choice: StallRecoveryChoice | "unanswered" | "invalidated" | null;
   choiceAt: number | null;
+  /**
+   * Why the prompt was withdrawn, when it was.
+   *
+   * Set only with `choice: "invalidated"`, and the two always agree. A reader
+   * needs the distinction because an invalidated interval did NOT end its
+   * attempt: the generation it was asking about went on to emit, answer or
+   * fail on its own, and the attempt's own `result` says which.
+   */
+  invalidation: { reason: StallRecoveryInvalidation; at: number } | null;
+  /**
+   * Whether this interval's cancellation left the runtime unusable.
+   *
+   * True when the cancel did not settle within the grace, which is the one
+   * state in which this process cannot touch the engine again: the abandoned
+   * native call still owns the mutex, so every later generate, load and unload
+   * is REFUSED outright rather than queued behind it. See
+   * `lib/llm/runtime-block.ts`.
+   */
+  runtimeBlocked: boolean;
   /** How many `wait`s this attempt had taken BEFORE this interval. */
   waitCountBefore: number;
   /** For `wait`: when the re-armed interval began. Null otherwise. */

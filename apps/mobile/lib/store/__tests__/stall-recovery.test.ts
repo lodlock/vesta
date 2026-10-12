@@ -81,7 +81,8 @@ it("lets exactly ONE action win for a prompt instance", async () => {
   useStallRecoveryStore.getState().respond("wait", p.promptId);
   // A double tap, a stale render, a Stop arriving in the same frame.
   useStallRecoveryStore.getState().respond("stop-and-unload", p.promptId);
-  useStallRecoveryStore.getState().stop();
+  useStallRecoveryStore.getState().stop({ conversationId: p.conversationId });
+  useStallRecoveryStore.getState().invalidate(p.promptId, "first-output");
   await expect(answer).resolves.toMatchObject({ choice: "wait" });
 });
 
@@ -137,14 +138,67 @@ it("survives navigation: nothing clears a pending prompt but an answer", async (
 it("reads the chat Stop button as option A, which is what the gesture means", async () => {
   const p = prompt();
   const answer = useStallRecoveryStore.getState().request(p);
-  useStallRecoveryStore.getState().stop();
+  useStallRecoveryStore.getState().stop({ conversationId: "conv-1" });
   await expect(answer).resolves.toMatchObject({ choice: "stop" });
   expect(useStallRecoveryStore.getState().pending).toBeNull();
 });
 
 it("does nothing when Stop arrives and no prompt is open", () => {
-  expect(() => useStallRecoveryStore.getState().stop()).not.toThrow();
+  expect(() =>
+    useStallRecoveryStore.getState().stop({ conversationId: "conv-1" }),
+  ).not.toThrow();
   expect(useStallRecoveryStore.getState().pending).toBeNull();
+});
+
+// ── A Stop belongs to the thread it was pressed in ───────────────────────
+
+it("refuses a Stop pressed in ANOTHER conversation, and leaves the prompt open", async () => {
+  const p = prompt();
+  const answer = useStallRecoveryStore.getState().request(p);
+  // The user is looking at conv-2. They never saw this question, and option A
+  // is a consequential answer to it (`docs/BUGS.md` #71).
+  useStallRecoveryStore.getState().stop({ conversationId: "conv-2" });
+  expect(useStallRecoveryStore.getState().pending).toEqual(p);
+  // And a Stop with no conversation at all is not a wildcard.
+  useStallRecoveryStore.getState().stop({ conversationId: null });
+  expect(useStallRecoveryStore.getState().pending).toEqual(p);
+
+  // Back in its own thread, the same gesture resolves it.
+  useStallRecoveryStore.getState().stop({ conversationId: "conv-1" });
+  await expect(answer).resolves.toMatchObject({ choice: "stop" });
+});
+
+// ── Withdrawing a question that stopped applying ─────────────────────────
+
+it("resolves a withdrawn prompt with NOTHING, which is not one of the four answers", async () => {
+  const p = prompt();
+  const answer = useStallRecoveryStore.getState().request(p);
+  useStallRecoveryStore.getState().invalidate(p.promptId, "settled-resolved");
+  await expect(answer).resolves.toBeNull();
+  expect(useStallRecoveryStore.getState().pending).toBeNull();
+  expect(useStallRecoveryStore.getState().lastInvalidation).toMatchObject({
+    promptId: p.promptId,
+    reason: "settled-resolved",
+  });
+});
+
+it("drops a tap that arrives after a withdrawal", async () => {
+  const p = prompt();
+  const answer = useStallRecoveryStore.getState().request(p);
+  useStallRecoveryStore.getState().invalidate(p.promptId, "first-output");
+  // The user's finger was already moving. One winner per instance.
+  useStallRecoveryStore.getState().respond("next-fallback", p.promptId);
+  useStallRecoveryStore.getState().stop({ conversationId: "conv-1" });
+  await expect(answer).resolves.toBeNull();
+});
+
+it("withdrawing an instance that is not pending leaves the pending one alone", async () => {
+  const p = prompt();
+  const answer = useStallRecoveryStore.getState().request(p);
+  useStallRecoveryStore.getState().invalidate("run-1-stall-99", "first-output");
+  expect(useStallRecoveryStore.getState().pending).toEqual(p);
+  useStallRecoveryStore.getState().respond("wait", p.promptId);
+  await expect(answer).resolves.toMatchObject({ choice: "wait" });
 });
 
 it("stops a second request rather than queueing a dialog nobody is waiting for", async () => {

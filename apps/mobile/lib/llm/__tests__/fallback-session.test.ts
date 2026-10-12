@@ -11,6 +11,8 @@ import {
   clearFallbackSession,
   fallbackSessionStillLive,
   markFallbackSession,
+  markFallbackSessionStalled,
+  releaseFallbackSessionClaim,
   __resetFallbackSessionForTests,
   type FallbackSessionClaim,
 } from "../fallback-session";
@@ -29,6 +31,7 @@ const claim = (over: Partial<FallbackSessionClaim> = {}): FallbackSessionClaim =
   fallbackBackend: "geniex_llama_cpp",
   fallbackComputeUnit: "hybrid",
   generated: true,
+  stoppedAtStall: null,
   originConversationId: "conv-1",
   ...over,
 });
@@ -122,5 +125,40 @@ describe("the provenance the stickiness policy reads", () => {
     markFallbackSession(claim());
     clearFallbackSession();
     expect(activeFallbackSession(7)).toBeNull();
+  });
+});
+
+describe("the serial-keyed release, for a confirmed teardown", () => {
+  it("drops the claim for the session that was released", () => {
+    markFallbackSession(claim());
+    expect(releaseFallbackSessionClaim(7)).toBe(true);
+    expect(activeFallbackSession(7)).toBeNull();
+  });
+
+  it("refuses a serial that is not the claimed one, and drops nothing", () => {
+    markFallbackSession(claim());
+    expect(releaseFallbackSessionClaim(8)).toBe(false);
+    // The explanation for whatever IS loaded survives a stale clear.
+    expect(activeFallbackSession(7)?.runId).toBe("fb-test-run");
+  });
+
+  it("answers false with no claim at all", () => {
+    expect(releaseFallbackSessionClaim(7)).toBe(false);
+  });
+
+  it("takes the stall mark with it, so a released session bounds nothing", () => {
+    markFallbackSession(claim());
+    expect(
+      markFallbackSessionStalled(7, {
+        at: 2,
+        waitedMs: 180_000,
+        intervals: 1,
+        progress: "lane-dispatch for 180.0s",
+      }),
+    ).toBe(true);
+    expect(releaseFallbackSessionClaim(7)).toBe(true);
+    // A later load mints a new serial and inherits neither the claim nor the
+    // mark: the bound belonged to the session, not to the model.
+    expect(activeFallbackSession(8)).toBeNull();
   });
 });

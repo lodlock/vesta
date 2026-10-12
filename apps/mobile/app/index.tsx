@@ -288,6 +288,14 @@ export default function ChatScreen() {
         onSend={submitUserInput}
         onStop={stopGenerating}
         isGenerating={isGenerating}
+        // The two halves of #68, now used for the two different questions
+        // they answer: the global flag refuses a second send (one engine), and
+        // the conversation-scoped claim decides whether a Stop drawn HERE
+        // could reach the turn that is running. Offering Stop from the global
+        // flag put a button in every thread that the engine's own authority
+        // check then refused — while it still answered that turn's hidden
+        // stall-recovery prompt (`docs/BUGS.md` #71).
+        canStop={responding}
         disabled={!modelLoaded}
       />
 

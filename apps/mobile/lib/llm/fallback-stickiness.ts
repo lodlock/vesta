@@ -38,12 +38,14 @@
  *    keyed by the engine's session serial (`lib/llm/fallback-session.ts`), so
  *    it ends when that session ends and no sooner — and never survives a
  *    restart, because a serial does not.
- * 3. **One hop per SESSION, not per turn.** A session a fallback opened may
- *    not itself fall back. See {@link stickyFallbackRefusal}.
+ * 3. **One AUTOMATIC hop per SESSION, not per turn.** A session a fallback
+ *    opened may not fall back BY ITSELF. See {@link stickyFallbackRefusal}.
  * 4. **Recovery is user-driven and explicit.** `/fallback-retry-primary`
- *    releases the fallback and loads the selected model. Nothing else retries
- *    the primary while the process lives; a restart starts from the selection
- *    because there is no session and no claim to inherit.
+ *    releases the fallback and loads the selected model, and a
+ *    `next-fallback` choice at a zero-output prompt advances one further
+ *    candidate. Nothing else retries the primary or descends a lane while the
+ *    process lives; a restart starts from the selection because there is no
+ *    session and no claim to inherit.
  *
  * ## Why automatic retry of the primary was rejected
  *
@@ -323,9 +325,19 @@ export function nextTurnRoute(input: SessionRouteInput): SessionRoute {
  * deliberately not built, arrived at by a different route and with no record
  * saying so.
  *
- * So a session a fallback opened gets no fallback of its own. The failure is
- * terminal, the provenance says which run made the session sticky, and the
- * recovery is the user's: retry the primary, or pick another model.
+ * So a session a fallback opened gets no AUTOMATIC fallback of its own. The
+ * failure is terminal, the provenance says which run made the session sticky,
+ * and the recovery is the user's: retry the primary, pick another model, or
+ * authorize one further candidate at a zero-output prompt.
+ *
+ * That last one is not an exception to this refusal and does not weaken it.
+ * This function is asked there too, and refuses there too — what changes is
+ * the state it is asked about: the stalled session is released with a receipt
+ * that authorizes continuing and the claim keyed by its serial is dropped on
+ * that confirmation (`releaseFallbackSessionClaim`), so by the time this runs
+ * there is no claim, because there is no session. Nothing here reads a choice,
+ * an authorization or a run; the rule is still only about what is claimed.
+ * `docs/BUGS.md` #73.
  *
  * Checked against the session that is about to be fallen back FROM, not
  * against the engine's current state, and the serial comparison is repeated

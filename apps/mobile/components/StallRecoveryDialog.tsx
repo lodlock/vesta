@@ -23,11 +23,23 @@
 //
 //   CONVERSATION-SCOPED. It is drawn only in the thread whose turn owns the
 //   stalled generation (`stallRecoveryVisibleIn`). Another conversation shows
-//   no prompt and no responding placeholder, and the composer's global
-//   engine-busy state is what tells the user something is occupying the model.
+//   no prompt, no responding placeholder and — since #71 — no Stop button
+//   either: a gesture there cannot answer a question the user has not been
+//   shown. The composer still refuses a second send, which is what tells them
+//   something is occupying the model.
 //
 // Try next fallback is disabled when the profile names no further lane, with
 // the reason shown rather than a silently dead button.
+//
+// WHERE IT APPEARS, explicitly. `app/index.tsx` stays mounted underneath a
+// pushed route (Settings, Models, History), and a React Native `Modal` is its
+// own native window, so a prompt that opens while the user is on one of those
+// screens is drawn over it. That is deliberate: the decision is about a native
+// call that is in flight right now, and the alternative is a question nobody
+// is shown until they happen to navigate back. Screen freezing
+// (`enableFreeze` / `freezeOnBlur`) would suspend the host screen's tree and
+// break that; it is not enabled in this app and must not be turned on for this
+// dialog's sake — the fix would be hoisting the modal, not freezing less.
 
 import React from "react";
 import { Modal, View, Text, StyleSheet, TouchableOpacity, ScrollView } from "react-native";
@@ -36,12 +48,34 @@ import {
   STALL_RECOVERY_CHOICES,
   describeStallRecoveryChoice,
   stallRecoveryChoiceLabel,
+  stallRecoveryElapsed,
   stallRecoveryVisibleIn,
   type StallRecoveryChoice,
 } from "../lib/llm/stall-recovery";
 import { colors, radii, spacing, typography } from "../lib/theme";
 
 const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;
+
+/**
+ * A clock that ticks while the dialog is up, and only while it is up.
+ *
+ * The prompt's own numbers are frozen at the threshold — the record needs them
+ * that way — so the headline would otherwise read "No output for 180s" after
+ * the user had been looking at it for ten minutes. Presentation only: nothing
+ * here decides anything and the record stays authoritative. Five seconds is
+ * fine for a figure rendered in whole seconds and keeps the modal from
+ * re-rendering once a second for no reason.
+ */
+function useTicker(active: boolean): number {
+  const [now, setNow] = React.useState(() => Date.now());
+  React.useEffect(() => {
+    if (!active) return;
+    setNow(Date.now());
+    const handle = setInterval(() => setNow(Date.now()), 5000);
+    return () => clearInterval(handle);
+  }, [active]);
+  return now;
+}
 
 export function StallRecoveryDialog({
   conversationId,
@@ -55,7 +89,11 @@ export function StallRecoveryDialog({
   // The scoping rule is `lib/llm/stall-recovery.ts`'s, not this screen's, so
   // the dialog, the store's tests and the diagnostics row cannot disagree
   // about where a prompt belongs.
-  if (!stallRecoveryVisibleIn(pending, conversationId) || !pending) return null;
+  const visible = stallRecoveryVisibleIn(pending, conversationId);
+  // Hooks run unconditionally; the ticker is inert when nothing is drawn.
+  const now = useTicker(visible);
+  if (!visible || !pending) return null;
+  const elapsed = stallRecoveryElapsed(pending, now);
 
   const canHop = pending.nextCandidate !== null;
   const disabled = (choice: StallRecoveryChoice) => choice === "next-fallback" && !canHop;
@@ -71,15 +109,16 @@ export function StallRecoveryDialog({
     >
       <View style={styles.backdrop}>
         <View style={styles.card} testID="stall-recovery-card">
-          <Text style={styles.title}>No output for {seconds(pending.totalWaitedMs)}</Text>
+          <Text style={styles.title}>No output for {seconds(elapsed.totalSilentMs)}</Text>
 
           <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
             <Row label="Silent" value={`${pending.modelName} · ${pending.laneLabel}`} />
             <Row
               label="Waiting"
               value={
-                `${seconds(pending.waitedThisIntervalMs)} in this interval · ` +
-                `${seconds(pending.totalWaitedMs)} in total · interval ` +
+                `${seconds(pending.waitedThisIntervalMs)} before this prompt · ` +
+                `${seconds(elapsed.promptOpenMs)} since · ` +
+                `${seconds(elapsed.totalSilentMs)} in total · interval ` +
                 `${pending.intervalNumber}`
               }
             />
@@ -110,7 +149,8 @@ export function StallRecoveryDialog({
             />
             <Text style={styles.note}>
               Vesta cannot tell a stuck runtime from a slow one. Nothing has been
-              cancelled, released or reloaded while this is open.
+              cancelled, released or reloaded while this is open — and if the model
+              starts answering, this prompt closes itself and the answer is kept.
             </Text>
           </ScrollView>
 

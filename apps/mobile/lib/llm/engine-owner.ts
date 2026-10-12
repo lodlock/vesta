@@ -176,9 +176,17 @@ export type CancelAuthority =
       /**
        * The conversation the Stop was pressed in, when the surface has one.
        *
-       * Checked only when both sides have one: a chat Stop pressed after the
-       * user switched conversations still stops the orphaned turn, because the
-       * turn is the user's own and there is nothing else it could mean.
+       * Checked only when both sides have one, and then it must MATCH: a chat
+       * Stop belongs to the thread it was pressed in, and a turn running in
+       * another thread is not what that gesture meant. A Stop with no
+       * conversation (or against an owner that has none) is not narrowed by
+       * this at all and reaches its surface's work wherever it is.
+       *
+       * It follows that the Stop affordance must only be drawn where it can
+       * act — which is `chat-store.generatingConversationId`, the claim #68
+       * introduced, and is why `ChatInput` takes a `canStop` separate from
+       * `isGenerating`. Drawing it from the process-wide flag offered a button
+       * this rule then refused, in every thread (`docs/BUGS.md` #71).
        */
       readonly conversationId?: string | null;
     };

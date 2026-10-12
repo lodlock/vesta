@@ -124,6 +124,40 @@ export interface FallbackSessionClaim {
   fallbackBackend: ModelBackendId;
   fallbackComputeUnit: GenieXComputeUnit;
   /**
+   * That this session was STOPPED at the zero-output threshold, and is still
+   * loaded because the user chose "Stop run" rather than "Stop + unload".
+   *
+   * Written by {@link markFallbackSessionStalled} at that moment, and the one
+   * thing on this claim that a LATER turn acts on rather than merely reports.
+   * Without it, option A left a resident session that had produced nothing for
+   * three minutes or more, the stickiness policy correctly refused it a second
+   * fallback — so the next message ran on that exact lane as an ordinary
+   * primary attempt, which has no zero-output bound at all. The next turn
+   * could therefore hang silently and indefinitely with no prompt and no
+   * recovery surface, which is `docs/BUGS.md` #70.
+   *
+   * What it buys is a bound, not a diagnosis and not an automatic cancellation:
+   * every later generation on this resident session gets the same 180 s
+   * first-output deadline the stalled attempt had, and crossing it opens a
+   * fresh A/B/C/D recovery prompt instead of waiting forever or auto-cancelling
+   * without asking. It says nothing about whether the lane is broken — Vesta
+   * still cannot tell — and it is deliberately NOT a reason to unload, because
+   * A's contract is "Stop run" and the model staying resident is the whole of
+   * what distinguishes it from B.
+   *
+   * Null on every ordinary fallback claim, and keyed by the serial like the
+   * rest of this record, so it expires with the session it is about.
+   */
+  stoppedAtStall: {
+    at: number;
+    /** The whole silence the user stopped, in ms. */
+    waitedMs: number;
+    /** How many zero-output intervals that silence spanned. */
+    intervals: number;
+    /** The engine's generation cursor at the last threshold crossing. */
+    progress: string;
+  } | null;
+  /**
    * The conversation whose turn earned the switch. PROVENANCE, never a key.
    *
    * Recorded because "which chat did this come from" is the first question a
@@ -173,6 +207,57 @@ export function fallbackSessionStillLive(
 /** Record that the live session was opened by a fallback attempt. */
 export function markFallbackSession(opened: FallbackSessionClaim): void {
   claim = opened;
+}
+
+/**
+ * Record that THIS session was stopped at the zero-output threshold.
+ *
+ * Keyed by serial and refused otherwise: a mark written against a session that
+ * is no longer the claimed one would bound a turn on a session that never
+ * stalled. It mutates the existing claim rather than replacing it, because
+ * everything else the claim says — what it replaced, whether it ever answered,
+ * which run opened it — is unchanged by the user having stopped it.
+ *
+ * Returns whether the mark was applied, so the caller can record that it was
+ * not rather than assuming it was.
+ */
+export function markFallbackSessionStalled(
+  sessionSerial: number,
+  stalled: NonNullable<FallbackSessionClaim["stoppedAtStall"]>,
+): boolean {
+  if (!claim || claim.sessionSerial !== sessionSerial) return false;
+  claim.stoppedAtStall = stalled;
+  return true;
+}
+
+/**
+ * Drop the claim for ONE exact session, because that session has just been
+ * released authoritatively.
+ *
+ * The serial-keyed sibling of {@link clearFallbackSession}, and the EXPLICIT
+ * half of a transition the serial rule already makes true implicitly: once the
+ * session is gone, {@link activeFallbackSession} stops returning its claim
+ * anyway. It exists because one caller needs to have MADE that transition
+ * rather than to have found it. When the user chooses "Try next fallback" at a
+ * zero-output prompt on a session that was itself opened by a fallback, this
+ * claim is the one thing that would otherwise refuse the hop
+ * (`stickyFallbackRefusal`) — so "the released session no longer blocks
+ * anything" has to be a step taken on confirmed evidence, in one place, and
+ * not a coincidence of the order two readers happen to run in.
+ *
+ * It says nothing about what may run next: the hop is still gated on the
+ * cancellation having settled, on the receipt having authorized the release,
+ * and on the contract's own fresh admission for whatever candidate follows.
+ *
+ * Refused — and answered false — for any other serial, which is the rule
+ * {@link markFallbackSessionStalled} applies for the same reason: a clear
+ * written against a session that is no longer the claimed one would drop an
+ * explanation that is still true of whatever IS loaded.
+ */
+export function releaseFallbackSessionClaim(sessionSerial: number): boolean {
+  if (!claim || claim.sessionSerial !== sessionSerial) return false;
+  claim = null;
+  return true;
 }
 
 /**
