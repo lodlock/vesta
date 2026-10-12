@@ -794,16 +794,21 @@ automatically — not next turn, not after a cooldown, not on a conversation swi
 because the failure is a property of the device and the model rather than of the turn, a
 retry costs a teardown plus a cold load, the consent dialog would re-ask, and nothing in
 this build observes recovery); the scope
-is the **session serial**, hence the process, and is never persisted; **one hop per
-SESSION** — a session a fallback opened may not itself fall back, which is `docs/BUGS.md`
-#60, where `qairt → htp` on one turn and `htp → gpu` on the next walked two lanes with
-each run honestly reporting one; and recovery is the user's, through
-`/fallback-retry-primary`.
+is the **session serial**, hence the process, and is never persisted; **one AUTOMATIC hop
+per SESSION** — a session a fallback opened may not fall back BY ITSELF, which is
+`docs/BUGS.md` #60, where `qairt → htp` on one turn and `htp → gpu` on the next walked two
+lanes with each run honestly reporting one; and recovery is the user's, through
+`/fallback-retry-primary` or an explicit `next-fallback` at a stall prompt. That last
+qualification is load-bearing and was missing: the bound is on what Vesta does unasked,
+and provenance alone must never refuse a hop the user chose and the runtime can prove is
+safe (`docs/BUGS.md` #73).
 
 **There are TWO bounded waits in the engine, both about zero output, and the first
 one ASKS rather than acting.** `STALL_RECOVERY_INTERVAL_MS` (180 s,
-`lib/llm/stall-recovery.ts`) applies to a FALLBACK attempt only and is cancelled by
-its first token — and the executor additionally refuses a raced deadline when any
+`lib/llm/stall-recovery.ts`) applies to a FALLBACK attempt, and to a PRIMARY
+attempt on a session a previous run already stopped at this threshold
+(`FallbackSessionClaim.stoppedAtStall` — see option A below), and to nothing
+else. It is cancelled by its first token — and the executor additionally refuses a raced deadline when any
 token was observed — so a legitimately enormous decode is never touched and a
 prefill that never answers is. The general "no timeout" rule stands everywhere else
 and is not reversed: its argument is that a watchdog makes a deterministic strand and
@@ -820,10 +825,62 @@ answers, flat, with no recommendation:
 
 | Choice | What it does | What it refuses to claim |
 |---|---|---|
-| **Stop run** | cancel; end the turn; model stays RESIDENT | nothing is said to be free unless the call came back |
+| **Stop run** | cancel; end the turn; model stays RESIDENT and is MARKED | nothing is said to be free unless the call came back |
 | **Stop + unload** | cancel, then tear the exact session down | never "unloaded" without a receipt that confirms it |
 | **Try next fallback** | cancel, prove release, load the next lane | refuses outright if the release is unproven |
 | **Wait another 3 min** | nothing at all; re-arm the same bound | — |
+
+**The prompt is only a question while its PREMISE holds, and that is enforced
+atomically.** It asks about one state — this attempt is in flight and has
+produced nothing — and the state can end while the dialog is on screen, which is
+exactly what a merely-slow lane does. Enforcing the zero-output rule only where
+the prompt OPENED let tokens stream into the bubble under a dialog reading
+`Tokens so far 0`, and let a later tap cancel a generation that was producing
+text or had already answered (`docs/BUGS.md`). The first token, a result and a
+rejection each WITHDRAW the open instance in the same synchronous step
+(`closeStallPrompt` → the store drops it and resolves its parked promise with
+`null`, which is not one of the four answers) and latch a
+`StallRecoveryInvalidation` reason: `first-output` leaves the generation running
+unbounded, `settled-resolved` delivers its result, `settled-rejected` keeps the
+REAL failure class instead of a stall. The executor re-asks the question itself
+after the await rather than trusting the store — `Promise.race` says which
+promise won, not what became true while nobody was looking — so a tap that
+arrived anyway is recorded as REFUSED. An invalidated interval did not END its
+attempt.
+
+**Option A MARKS the session it leaves loaded.** Resident is A's contract and is
+kept, but the resident session is the one that just said nothing for three
+minutes, and the stickiness policy correctly refuses it a second fallback — so
+the next message used to run on it as an ordinary primary attempt with no bound,
+no prompt and no recovery surface at all. `markFallbackSessionStalled` writes
+`stoppedAtStall` on the claim (serial-keyed, so it expires with the session), and
+the next run's PRIMARY attempt gets the same first-output deadline. Crossing it
+opens the same prompt, with the same four answers: `wait` and `stop` mean what
+they always do, `stop-and-unload` releases the resident session through the
+contract's own readers, and **`next-fallback` means what it says.** The mark is a
+bound, never a diagnosis, and never a reason to unload.
+
+**A later stall is a NEW stall event, and C is enabled for it.** That the
+resident session was itself opened by a fallback is not a reason to refuse the
+user another lane — the one-hop bound is on the AUTOMATIC budget, which an
+explicit recovery continuation does not spend, and refusing on provenance alone
+left a device whose only remaining options were restart or Manage Models
+(`docs/BUGS.md` #73). So the bounded primary's C is offered whenever a real
+candidate exists and performs the hop in this order, with no step skipped:
+cancel with recovery attribution, require the abandoned generation's own promise
+to settle, release that exact session and require a receipt that AUTHORIZES
+continuing, **drop the sticky claim keyed by that session's serial on that
+confirmation** (`releaseStickyClaim` — the explicit transition, so what follows
+is a fresh recovery continuation rather than a second hop on a session that no
+longer exists), then read a planner input for the device as it now is, take the
+first lane below the released one, and admit it through `freshAttemptDecision`.
+`stickyFallbackRefusal` is still ASKED afterwards and still refuses a claim that
+is somehow still live — nothing is bypassed. The attempt is filed in
+`recoveryHops` with `record.fallback` left null, because Vesta descended no lane
+by itself. C is disabled, with the reason in the dialog, only when there is no
+eligible candidate; and it is refused, in words, when the cancellation does not
+settle, when the release cannot be attested, or when a genuine Stop lands while
+the prompt is open. One candidate per choice, and chaining is still impossible.
 
 **`awaiting-stall-decision` is a fifth owner state and could not be either of the
 others.** During a consent wait nothing is running — the primary's session is
@@ -841,10 +898,35 @@ evidence this process has that the native call released the mutex, and it is bou
 by `STALL_CANCEL_SETTLE_GRACE_MS` (30 s). Until it is true, **nothing is torn down
 and no model is loaded** — a teardown or a `loadModel` issued then would queue
 behind a call nobody can account for, which is build 1085's own failure. Erring
-towards refusal is deliberate and is stated rather than tuned away. **Wait** is the
-one choice that touches none of this: the same generation, session, owner and native
+towards refusal is deliberate and is stated rather than tuned away.
+
+**And a cancellation that never settles BLOCKS the runtime, in so many words.**
+Refusing the teardown was right and was not enough: every engine operation takes
+the lock, so the next message queued behind the abandoned native call and never
+came back — a spinner whose cursor never left `lock-wait`, for the life of the
+process. `lib/llm/runtime-block.ts` names that condition, and `generate`,
+`loadModel` and `unloadModel` each refuse immediately, BEFORE the lock, with a
+`RuntimeBlockedError`. The unload is refused too, which is the harder half to
+argue and is deliberate: a release is exactly what somebody in this state wants,
+and it cannot be given, because it would queue like everything else. Nothing
+claims the runtime is clean, restart stays the escape hatch, and the block lifts
+on EVIDENCE — one handler on the abandoned promise clears it if that call ever
+returns — never on a timer. **Wait** is the one choice that touches none of this: the same generation, session, owner and native
 call stay exactly as they are, the bound is re-armed from the moment the user chose,
 one timer exists at a time, and there is no retry limit.
+
+**A recovery cancellation is not a user cancellation, and the engine records
+which it was.** The stall sequence must stop a generation in order to CONTINUE
+the same run — the cancel is what every teardown and every further load is gated
+on — and the engine has one stop flag. With no cause on it, `cancelGeneration`
+set the very flag the run's own latch reads through `stopRequestedBy`, so option
+C cancelled, proved the release, released the stalled session, counted the
+authorization and then refused to start the lane the user had just authorized,
+reporting the run as cancelled by them (`docs/BUGS.md` #69). `stopGeneration`
+now takes a `StopCause`: `stopRequestedBy` answers for `"user"` only, and a
+`"recovery"` cause never downgrades a `"user"` one for the same turn, so a Stop
+racing it wins in either order and nothing is cleared after the fact. Both reach
+the native layer identically.
 
 **Automatic fallback is still one hop; a second hop is a different thing with a
 different name.** `FALLBACK_ATTEMPT_LIMIT` (2) bounds what Vesta does unasked, and
@@ -869,12 +951,23 @@ stale `next-fallback` can never load a model. The prompt is drawn only in the
 conversation that owns the turn (`stallRecoveryVisibleIn`); dismissing it and
 navigating away resolve NOTHING and it is still pending on return; the chat Stop
 button is the one external resolution and is honoured as option A, which is what the
-gesture means.
+gesture means — and it is SCOPED to the thread it was pressed in, because a Stop
+in another conversation answering a question the user was never shown is a
+consequential choice nobody made (`docs/BUGS.md` #71). `ChatInput` therefore
+takes a `canStop` (the conversation-scoped `responding`) separate from
+`isGenerating` (the process-wide send refusal), which is the loose end #68 left:
+the engine already refused that Stop, so the button was drawn where it could not
+act.
 
 `FallbackExecutionRecord.stallRecovery` holds one entry per threshold crossing with
-everything needed to reconstruct it, and late settlement of an abandoned call is
-written once into `stall.lateSettlement` — diagnostic only, never resurrecting a
-terminalized turn. See `docs/model-execution-planner.md` → *The zero-output
+everything needed to reconstruct it, **published when the threshold is crossed
+rather than when the answer arrives** — `choice: null` means the prompt is still
+open — and then mutated and republished in place, one logical row per interval,
+never a second entry. Appending it afterwards meant the record said nothing at
+all about a run parked on a question for minutes, which is the reader problem
+#62 fixed elsewhere by making `record.stage` a cursor. Late settlement of an
+abandoned call is written once into `stall.lateSettlement` — diagnostic only,
+never resurrecting a terminalized turn. See `docs/model-execution-planner.md` → *The zero-output
 threshold, and who decides*.
 
 **The claim is written at the LOAD, not at the answer.** It used to be written after the

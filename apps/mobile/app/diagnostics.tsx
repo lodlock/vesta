@@ -286,6 +286,7 @@ const EMPTY_OWNERSHIP: EngineOwnershipSnapshot = {
   session: null,
   pendingConsentRunId: null,
   pendingStallPrompt: null,
+  runtimeBlocked: null,
   generation: null,
 };
 

@@ -32,6 +32,7 @@ import {
 } from "../llm/fallback-attempt-log";
 import {
   STALL_CANCEL_SETTLE_GRACE_MS,
+  describeStallInvalidation,
   stallRecoveryChoiceLabel,
 } from "../llm/stall-recovery";
 import { FALLBACK_LANE_LABELS } from "../models/fallback-profile";
@@ -224,6 +225,13 @@ export function fallbackHeadline(snapshot: FallbackReportSnapshot): {
 function stallChoiceClause(record: FallbackExecutionRecord): string {
   const last = record.stallRecovery[record.stallRecovery.length - 1];
   if (!last) return "no recovery decision was recorded";
+  // A row with no choice yet is a prompt that is STILL OPEN — the row is
+  // published when the threshold is crossed, so this is the live case rather
+  // than a gap.
+  if (last.choice === null) return "a recovery prompt is open and unanswered";
+  if (last.choice === "invalidated") {
+    return "the recovery prompt was withdrawn because the generation recovered";
+  }
   if (last.choice === "unanswered") return "nobody answered the recovery prompt";
   return `the user chose "${stallRecoveryChoiceLabel(last.choice)}"`;
 }
@@ -344,14 +352,32 @@ function intervalLines(interval: StallRecoveryIntervalProvenance): string[] {
     `  Engine cursor: ${interval.progress}`,
     `  Prompt opened: ${new Date(interval.promptOpenedAt).toISOString()}`,
     `  Choice: ${
-      interval.choice === "unanswered"
-        ? "UNANSWERED — no response matched this prompt instance"
-        : stallRecoveryChoiceLabel(interval.choice)
+      interval.choice === null
+        ? "STILL OPEN — the prompt is on screen and nothing has answered it"
+        : interval.choice === "invalidated"
+          ? "INVALIDATED — the question stopped applying"
+          : interval.choice === "unanswered"
+            ? "UNANSWERED — no response matched this prompt instance"
+            : stallRecoveryChoiceLabel(interval.choice)
     }${
       interval.choiceAt === null
         ? ""
         : ` at ${new Date(interval.choiceAt).toISOString()}`
     }`,
+    ...(interval.invalidation
+      ? [
+          `  Withdrawn (${interval.invalidation.reason}) at ` +
+            `${new Date(interval.invalidation.at).toISOString()}`,
+          `    ${describeStallInvalidation(interval.invalidation.reason)}`,
+        ]
+      : []),
+    ...(interval.runtimeBlocked
+      ? [
+          "  RUNTIME BLOCKED: the cancellation never settled, so every later " +
+            "generation, load and unload is refused until the abandoned call returns. " +
+            "Restarting the app clears it.",
+        ]
+      : []),
     `  Waits before this interval: ${interval.waitCountBefore}`,
     ...(interval.nextIntervalStartedAt === null
       ? []

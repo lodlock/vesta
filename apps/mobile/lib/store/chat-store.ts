@@ -819,7 +819,8 @@ export const useChatStore = create<ChatState>((set, get) => {
     // just cancelled. Declining also latches the executor's run as cancelled,
     // so a late tap cannot revive it.
     useFallbackConsentStore.getState().cancel();
-    // A stall-recovery prompt, if one is on screen, is answered as "Stop run".
+    // A stall-recovery prompt, if one is on screen HERE, is answered as
+    // "Stop run".
     //
     // Reached for the same reason as the line above — nothing is awaiting the
     // native stop flag while a prompt is parked — and resolved as option A
@@ -828,7 +829,16 @@ export const useChatStore = create<ChatState>((set, get) => {
     // external resolution the prompt accepts; back and navigation resolve
     // nothing. The executor still cancels the generation and still reports
     // whether the runtime actually let go.
-    useStallRecoveryStore.getState().stop();
+    //
+    // SCOPED to the thread on screen, with the same conversation id the native
+    // half is given, because this gesture takes a consequential decision: a
+    // Stop pressed in another conversation used to answer — as option A — a
+    // question the user had never been shown, since the prompt is drawn only
+    // in its own thread while the Stop button was offered from the global
+    // `isGenerating` (`docs/BUGS.md` #71, and the loose end #68 left). The
+    // button is now offered only where it can act, and this is the second
+    // guard behind that.
+    useStallRecoveryStore.getState().stop({ conversationId: get().conversationId });
   },
 
   resolveConfirmation: async (confirmed: boolean) => {

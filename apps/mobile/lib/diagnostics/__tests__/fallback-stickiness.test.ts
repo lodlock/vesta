@@ -31,6 +31,7 @@ const claim = (over: Partial<FallbackSessionClaim> = {}): FallbackSessionClaim =
   fallbackBackend: "geniex_llama_cpp",
   fallbackComputeUnit: "hybrid",
   generated: true,
+  stoppedAtStall: null,
   originConversationId: "conv-a",
   ...over,
 });

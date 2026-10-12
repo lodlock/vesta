@@ -35,6 +35,17 @@ import {
   noteGenerationPhase,
   noteGenerationToken,
 } from "./generation-progress";
+import { refuseIfRuntimeBlocked } from "./runtime-block";
+
+/**
+ * Whose decision a cancellation was.
+ *
+ * `"user"` is a Stop gesture. `"recovery"` is Vesta cancelling a generation in
+ * order to RECOVER from it — the stall-recovery sequence, which must stop a
+ * native call before it is allowed to tear a session down or start another
+ * lane. Only the first is a cancellation of the run. See {@link stopGeneration}.
+ */
+export type StopCause = "user" | "recovery";
 
 // ── The llama.rn lane's failure classification boundary ──────────────────
 //
@@ -235,7 +246,17 @@ let currentContextSize: number = DEFAULT_OPTIONS.contextSize;
 // whatever the engine happened to be running (`docs/BUGS.md` #43). A Stop that
 // matches no owner sets nothing at all, so this is never a cancellation the
 // next turn could read as its own.
-let stopRequest: { turnId: string; at: number } | null = null;
+//
+// It carries `cause` because not every cancellation is the user's. The stall
+// recovery sequence has to stop a generation in order to RECOVER from it — to
+// prove the runtime is free before it tears a session down or loads another
+// lane — and that cancellation used to be indistinguishable from a Stop: the
+// executor's own cancel set this flag, its own run latch read it back through
+// `stopRequestedBy`, and "Try next fallback" therefore cancelled, settled,
+// released the session and then refused to start the next lane because the run
+// now looked cancelled by its user (`docs/BUGS.md` #69). The distinction is
+// recorded here rather than inferred from timing anywhere else.
+let stopRequest: { turnId: string; at: number; cause: StopCause } | null = null;
 // True once any completion has touched the KV cache since the last model load
 // (or explicit clear). Restoring a session file over live conversation state
 // would discard it and force a full history re-prefill on the next turn, so
@@ -471,6 +492,11 @@ export function loadModel(
   options?: LlmOptions,
   onProgress?: (progress: number) => void,
 ): Promise<void> {
+  // BEFORE the lock, deliberately. A load issued while an abandoned native
+  // call still owns the mutex does not fail — it queues, behind a call nobody
+  // can account for, and never comes back. See ./runtime-block.
+  const refusal = refuseIfRuntimeBlocked<void>();
+  if (refusal) return refusal;
   return withLock(async () => {
     const backendModel = options?.backendModel;
     // Which lane this model BELONGS to — its row's own `backend` where it has
@@ -673,6 +699,15 @@ export interface EngineCleanupResult {
 }
 
 export function unloadModel(): Promise<EngineCleanupResult> {
+  // Refused for the same reason a load is, and it is the harder half to argue:
+  // a release is exactly what somebody in this state wants. It cannot be
+  // given. `releaseAll` runs under the lock, so an unload issued now queues
+  // behind the abandoned call and the user is left watching a teardown that
+  // will never report. Refusing says what is true — nothing in this process
+  // can release that runtime — and keeps restart as the escape hatch rather
+  // than hiding it behind a spinner.
+  const refusal = refuseIfRuntimeBlocked<EngineCleanupResult>();
+  if (refusal) return refusal;
   return withLock(releaseAll);
 }
 
@@ -862,6 +897,13 @@ export function generate(
   options: GenerateOptions,
   onToken?: (token: string) => void,
 ): Promise<CompletionResult> {
+  // Before the lock AND before the cursor is opened: a generation that is
+  // refused outright never entered the engine, so it must not appear in the
+  // progress cursor as a call that is waiting for one. This is the deflection
+  // that stops a later send queueing forever behind a cancellation that never
+  // settled — the `lock-wait` strand. See ./runtime-block.
+  const refusal = refuseIfRuntimeBlocked<CompletionResult>();
+  if (refusal) return refusal;
   // Opened BEFORE the lock is requested, so the queue is one of the waits a
   // reader can see. This is the only writer of the generation cursor; see
   // ./generation-progress for why a per-lane writer would be a second answer
@@ -1253,9 +1295,33 @@ export function userStopRequested(): boolean {
  * running". A stop with no turn to attribute it to (an unowned generation —
  * the developer prefill benchmark) answers true for everyone, because there is
  * no other turn it could have meant.
+ *
+ * It answers for a `"user"` cause ONLY, because this is the question "did my
+ * user cancel this run" and nothing else reads it. A `"recovery"` stop is
+ * Vesta stopping a generation in order to continue the same run — the stall
+ * sequence must cancel a native call before it may tear a session down or load
+ * another lane — and reporting that as a user cancellation made the run cancel
+ * itself (`docs/BUGS.md` #69). The native call is stopped either way; the
+ * difference is whose decision it was.
  */
 export function stopRequestedBy(claim: EngineClaim): boolean {
-  return stopRequest !== null && stopRequest.turnId === claim.turnId;
+  return (
+    stopRequest !== null &&
+    stopRequest.turnId === claim.turnId &&
+    stopRequest.cause === "user"
+  );
+}
+
+/**
+ * The cause of the Stop in force for this turn, or null when there is none.
+ *
+ * Reporting only, for diagnostics and for a test that needs to assert WHICH
+ * kind of cancellation a sequence issued rather than inferring it from a
+ * boolean. No decision reads it.
+ */
+export function stopCauseFor(claim: EngineClaim): StopCause | null {
+  if (stopRequest === null || stopRequest.turnId !== claim.turnId) return null;
+  return stopRequest.cause;
 }
 
 /**
@@ -1275,8 +1341,19 @@ export function stopRequestedBy(claim: EngineClaim): boolean {
  * claim belongs to a turn that has already ended. Returning the owner it
  * cancelled, or null, is what lets a caller report an ignored Stop instead of
  * believing it worked.
+ *
+ * `cause` says whether this is the USER stopping their turn or Vesta stopping
+ * a generation in order to recover from it. Both reach the native layer
+ * identically — the call is told to end and the GenieX lane marks its shared
+ * session dirty — and they differ in exactly one respect: only a `"user"` stop
+ * is a cancellation of the RUN, which is what {@link stopRequestedBy} reports.
+ * A `"recovery"` stop never overwrites a `"user"` one (see below), so a genuine
+ * Stop that lands anywhere around a recovery cancellation still wins.
  */
-export function stopGeneration(authority: CancelAuthority): Promise<void> {
+export function stopGeneration(
+  authority: CancelAuthority,
+  cause: StopCause = "user",
+): Promise<void> {
   const target = cancellableOwner(authority);
   if (!target) {
     // Nothing is signalled and nothing is recorded. Three ways to get here,
@@ -1291,10 +1368,26 @@ export function stopGeneration(authority: CancelAuthority): Promise<void> {
     // a claim, which is the right fix rather than a hole here.
     return Promise.resolve();
   }
-  // Record the user's intent so the active generate() reports stoppedByUser and
+  // Record the intent so the active generate() reports stoppedByUser and
   // callers (e.g. the orchestrator's malformed-JSON retry) can avoid launching
   // follow-up work the user just asked to cancel.
-  stopRequest = { turnId: target.turnId, at: Date.now() };
+  //
+  // A `"user"` cause is never DOWNGRADED by a later `"recovery"` one. The two
+  // can race — the user can press Stop while the stall-recovery sequence is
+  // cancelling the same generation for its own reasons — and in that race the
+  // user must win, whichever order the two calls land in. Clearing or
+  // overwriting the flag afterwards would be exactly the "fix a global flag
+  // after the fact" that creates the race instead of closing it.
+  const keepUser =
+    cause === "recovery" &&
+    stopRequest !== null &&
+    stopRequest.turnId === target.turnId &&
+    stopRequest.cause === "user";
+  stopRequest = {
+    turnId: target.turnId,
+    at: Date.now(),
+    cause: keepUser ? "user" : cause,
+  };
   // stopCompletion is safe to call outside the lock (it signals the native layer).
   // It's a JSI call typed Promise<void> but can return undefined at runtime, so
   // wrap in Promise.resolve to guarantee callers always get a thenable.

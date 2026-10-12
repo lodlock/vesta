@@ -64,9 +64,16 @@ import {
   resetConversationSession,
   stopGeneration,
   stopRequestedBy,
+  stopCauseFor,
   userStopRequested,
   generate,
 } from "../llm-engine";
+import {
+  clearRuntimeBlock,
+  markRuntimeBlocked,
+  runtimeBlock,
+  __resetRuntimeBlockForTests,
+} from "../runtime-block";
 import { isAttemptFailureError } from "../attempt-failure";
 import {
   acquireEngine,
@@ -453,5 +460,150 @@ describe("a Stop reaches only the surface that asked for it", () => {
     await generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
     expect(userStopRequested()).toBe(false);
     expect(stopRequestedBy(chat.claim)).toBe(false);
+  });
+});
+
+describe("whose decision a cancellation was", () => {
+  // docs/BUGS.md #69. The engine has ONE stop flag, and the stall-recovery
+  // sequence has to cancel a generation in order to RECOVER from it — to prove
+  // the runtime is free before it tears a session down or loads another lane.
+  // With no cause on the flag, the executor's own cancel came straight back to
+  // it through `stopRequestedBy` as "your user cancelled this run", and option
+  // C cancelled, settled, released the session and then refused to start the
+  // lane the user had just authorized.
+  beforeEach(async () => {
+    __resetEngineOwnerForTests();
+    __resetRuntimeBlockForTests();
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    await generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
+    (mockLlamaContext.stopCompletion as jest.Mock).mockClear();
+  });
+
+  it("stops the native call for a recovery cancel without cancelling the run", async () => {
+    const chat = acquireEngine({ surface: "chat", conversationId: "c1" });
+    if (!chat.acquired) throw new Error("unreachable");
+
+    await stopGeneration({ claim: chat.claim }, "recovery");
+    // The lane really is told to stop: that is what makes the abandoned call
+    // end and what marks a GenieX session dirty.
+    expect(mockLlamaContext.stopCompletion).toHaveBeenCalled();
+    // And the run's own cancellation latch is NOT set by it.
+    expect(stopRequestedBy(chat.claim)).toBe(false);
+    expect(stopCauseFor(chat.claim)).toBe("recovery");
+  });
+
+  it("still reports a genuine Stop as a user cancellation", async () => {
+    const chat = acquireEngine({ surface: "chat", conversationId: "c1" });
+    if (!chat.acquired) throw new Error("unreachable");
+
+    await stopGeneration({ claim: chat.claim }, "user");
+    expect(stopRequestedBy(chat.claim)).toBe(true);
+    expect(stopCauseFor(chat.claim)).toBe("user");
+  });
+
+  it("never lets a recovery cancel downgrade a Stop the user already pressed", async () => {
+    const chat = acquireEngine({ surface: "chat", conversationId: "c1" });
+    if (!chat.acquired) throw new Error("unreachable");
+
+    // The order that matters: the user presses Stop, and the recovery sequence
+    // then cancels the same generation for its own reasons. The user wins.
+    await stopGeneration({ surface: "chat", conversationId: "c1" });
+    await stopGeneration({ claim: chat.claim }, "recovery");
+    expect(stopRequestedBy(chat.claim)).toBe(true);
+    expect(stopCauseFor(chat.claim)).toBe("user");
+  });
+
+  it("lets a Stop that lands after a recovery cancel cancel the run", async () => {
+    const chat = acquireEngine({ surface: "chat", conversationId: "c1" });
+    if (!chat.acquired) throw new Error("unreachable");
+
+    await stopGeneration({ claim: chat.claim }, "recovery");
+    expect(stopRequestedBy(chat.claim)).toBe(false);
+    await stopGeneration({ surface: "chat", conversationId: "c1" });
+    expect(stopRequestedBy(chat.claim)).toBe(true);
+  });
+
+  it("attributes nothing when the authority matches no owner", async () => {
+    const chat = acquireEngine({ surface: "chat", conversationId: "c1" });
+    if (!chat.acquired) throw new Error("unreachable");
+    await stopGeneration({ surface: "assist" }, "recovery");
+    expect(stopCauseFor(chat.claim)).toBeNull();
+  });
+});
+
+describe("a runtime nothing in this process can account for", () => {
+  // docs/BUGS.md #72. When a stall-recovery cancellation never settles, an
+  // abandoned native call still owns the engine's mutex. Every engine
+  // operation is `withLock`ed, so the next message, load or unload QUEUED
+  // behind it and never came back: the turn sat at `lock-wait` for the life of
+  // the process. The refusal is the deflection.
+  const block = () => ({
+    at: Date.now(),
+    runId: "fb-stalled",
+    turnId: "chat-9-xyz",
+    sessionSerial: 4,
+    graceMs: 30_000,
+    progress: "lane-dispatch for 210.0s",
+    reason:
+      "A generation on the HTP fallback session was cancelled and did not come back " +
+      "within 30s, so a native call may still own the runtime. Vesta will not generate, " +
+      "load or unload until it returns; restarting the app clears it.",
+  });
+
+  beforeEach(() => {
+    __resetEngineOwnerForTests();
+    __resetRuntimeBlockForTests();
+  });
+
+  afterEach(() => {
+    __resetRuntimeBlockForTests();
+  });
+
+  it("refuses a generation immediately instead of queueing it behind the call", async () => {
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    (mockLlamaContext.completion as jest.Mock).mockClear();
+    markRuntimeBlocked(block());
+
+    const refused = generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
+    await expect(refused).rejects.toThrow(/did not come back/);
+    await expect(refused).rejects.toMatchObject({ code: "ENGINE_RESTART_REQUIRED" });
+    // Never dispatched: the point is that it did not wait.
+    expect(mockLlamaContext.completion).not.toHaveBeenCalled();
+  });
+
+  it("refuses a load and an unload too, because both take the same lock", async () => {
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    mockInitLlama.mockClear();
+    mockRelease.mockClear();
+    markRuntimeBlocked(block());
+
+    await expect(
+      loadModel("/files/models/other.gguf", { backendModel: cpuGguf() }),
+    ).rejects.toThrow(/restarting the app/i);
+    await expect(unloadModel()).rejects.toThrow(/restarting the app/i);
+    expect(mockInitLlama).not.toHaveBeenCalled();
+    expect(mockRelease).not.toHaveBeenCalled();
+  });
+
+  it("keeps the FIRST block's account of itself when a second operation refuses", () => {
+    const first = block();
+    markRuntimeBlocked(first);
+    markRuntimeBlocked({ ...block(), runId: "fb-later", reason: "something else" });
+    expect(runtimeBlock()).toMatchObject({ runId: "fb-stalled", at: first.at });
+  });
+
+  it("works again once the abandoned call comes back", async () => {
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    markRuntimeBlocked(block());
+    await expect(
+      generate([{ role: "user", content: "hi" }], { purpose: "foreground" }),
+    ).rejects.toThrow();
+    // Lifted on EVIDENCE — the executor's own late-settlement handler — and
+    // never on a timer.
+    clearRuntimeBlock();
+    expect(runtimeBlock()).toBeNull();
+    await expect(
+      generate([{ role: "user", content: "hi" }], { purpose: "foreground" }),
+    ).resolves.toMatchObject({ text: "Providence." });
   });
 });

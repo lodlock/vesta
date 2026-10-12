@@ -36,6 +36,7 @@ import {
 import type { LoadedSessionIdentity } from "../llm/cleanup-receipt";
 import { useFallbackConsentStore } from "../store/fallback-consent-store";
 import { useStallRecoveryStore } from "../store/stall-recovery-store";
+import { runtimeBlock, type RuntimeBlock } from "../llm/runtime-block";
 
 /** Everything these rows read, so a test can supply it. */
 export interface EngineOwnershipSnapshot {
@@ -55,6 +56,17 @@ export interface EngineOwnershipSnapshot {
    * whether the prompt still belongs to the turn that owns the engine.
    */
   pendingStallPrompt: { promptId: string; turnId: string; conversationId: string | null } | null;
+  /**
+   * The one state in which this process refuses to touch the runtime at all.
+   *
+   * Set when a stall-recovery cancellation never settled: an abandoned native
+   * call still owns the engine's mutex, so every later generation, load and
+   * unload is refused outright rather than queued behind it. Reported here
+   * because it is a fact about the ENGINE and not about any owner — it
+   * outlives the turn that caused it, and the turn after it needs to be told
+   * why its message was refused. See `lib/llm/runtime-block.ts`.
+   */
+  runtimeBlocked: RuntimeBlock | null;
   /**
    * WHERE the engine's generation is, which the owner's state cannot say.
    *
@@ -83,6 +95,7 @@ export function gatherEngineOwnership(): EngineOwnershipSnapshot {
           }
         : null;
     })(),
+    runtimeBlocked: runtimeBlock(),
     generation: currentGenerationProgress(),
   };
 }
@@ -210,6 +223,19 @@ export function engineOwnershipRows(
     label: "Generation cursor",
     value: describeGenerationProgress(snapshot.generation, now),
   };
+  // Printed in BOTH branches and ahead of nothing else, because it is the one
+  // row that explains a refusal the user has already seen: by the time a
+  // blocked runtime matters, the turn that abandoned the call has released the
+  // engine and `owner` is null.
+  const blocked = snapshot.runtimeBlocked;
+  const runtime = {
+    label: "Runtime",
+    value: blocked
+      ? `BLOCKED ${((now - blocked.at) / 1000).toFixed(1)}s ago — ${blocked.reason} ` +
+        `(run ${blocked.runId}, turn ${blocked.turnId}, session ` +
+        `${blocked.sessionSerial ?? "unnamed"}, cursor at the time: ${blocked.progress})`
+      : "usable — no abandoned native call is unaccounted for",
+  };
   if (!owner) {
     return [
       { label: "Engine owner", value: "none — no turn holds the engine" },
@@ -219,6 +245,7 @@ export function engineOwnershipRows(
           ? `${session.backend} · serial ${session.serial}`
           : "nothing loaded",
       },
+      runtime,
       generation,
     ];
   }
@@ -253,6 +280,7 @@ export function engineOwnershipRows(
         : "none loaded (a load, a teardown or a fallback transition)",
     },
     { label: "Cancellable by", value: cancellableBy(owner) },
+    runtime,
     generation,
   ];
 }
@@ -280,9 +308,11 @@ export function engineOwnershipSummary(snapshot: EngineOwnershipSnapshot): strin
   const consent = consentValidity(snapshot);
   const owner = snapshot.owner;
   const stall = stallRecoveryValidity(snapshot);
-  const head = owner
-    ? `${owner.surface} · ${owner.state} · ${owner.turnId}`
-    : "idle (no turn holds the engine)";
+  const head = snapshot.runtimeBlocked
+    ? "RESTART REQUIRED (an abandoned native call never returned)"
+    : owner
+      ? `${owner.surface} · ${owner.state} · ${owner.turnId}`
+      : "idle (no turn holds the engine)";
   // A live stall prompt is named even when it is valid, because it is the one
   // pending state in which the engine is occupied by a call nobody is waiting
   // on — a reader who sees only `awaiting-stall-decision` cannot tell whether

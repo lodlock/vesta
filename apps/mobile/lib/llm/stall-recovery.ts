@@ -25,10 +25,13 @@
  *
  * ## The rule the threshold keeps
  *
- * It is a bound on zero output, in both directions. The deadline is cancelled
- * by the first token AND the executor refuses a raced deadline when any token
- * was observed, so a prompt cannot be opened for a generation that is
- * producing text, whatever order the two events land in.
+ * It is a bound on zero output, in both directions, and it holds for as long
+ * as the prompt is OPEN rather than only at the moment it opens. The deadline
+ * is cancelled by the first token, the executor refuses a raced deadline when
+ * any token was observed, and — because a prompt can be on screen for minutes
+ * while the generation underneath it comes back to life — an open prompt is
+ * INVALIDATED the instant the attempt stops being silent and in flight. See
+ * {@link StallRecoveryInvalidation}.
  * {@link StallRecoveryPrompt.tokensObserved} is therefore 0 by construction,
  * and is carried anyway so a reader sees it stated rather than assumed.
  *
@@ -179,6 +182,72 @@ export interface StallRecoveryPrompt extends StallRecoveryIdentity {
 /** A tap, carrying the identity of the prompt it was aimed at. */
 export interface StallRecoveryResponse extends StallRecoveryIdentity {
   choice: StallRecoveryChoice;
+}
+
+/**
+ * Why an OPEN prompt stopped being a question worth answering.
+ *
+ * The prompt asks about one state: an attempt that is still in flight and has
+ * produced nothing. That state can end while the dialog is on screen, and when
+ * it does the question is void — not merely stale-looking. Three ways out, and
+ * each is a thing that HAPPENED rather than a timeout:
+ *
+ *   `first-output`      the lane emitted its first token. It was slow, not
+ *                       stuck; the generation continues, unbounded, exactly as
+ *                       it would have if the threshold had never been crossed.
+ *   `settled-resolved`  the generation finished. The result is the turn's
+ *                       answer and is delivered.
+ *   `settled-rejected`  it failed. The REAL failure classification is what the
+ *                       run records, not a stall.
+ *
+ * All three invalidate atomically: the prompt is withdrawn from the store, its
+ * parked promise resolves with nothing, and the executor refuses any choice
+ * that arrives for that instance afterwards — so a tap that was already in
+ * flight when the generation recovered cannot cancel it, tear its session down
+ * or load another lane over it.
+ */
+export type StallRecoveryInvalidation =
+  | "first-output"
+  | "settled-resolved"
+  | "settled-rejected";
+
+/** One sentence, shared by the record and the diagnostics row. */
+export function describeStallInvalidation(reason: StallRecoveryInvalidation): string {
+  switch (reason) {
+    case "first-output":
+      return (
+        "The lane produced its first token while the prompt was open, so the prompt was " +
+        "withdrawn and the generation was left to run: it was slow, not stuck."
+      );
+    case "settled-resolved":
+      return (
+        "The generation finished while the prompt was open, so the prompt was withdrawn " +
+        "and its result was kept."
+      );
+    case "settled-rejected":
+      return (
+        "The generation failed while the prompt was open, so the prompt was withdrawn and " +
+        "the real failure was recorded instead of a stall."
+      );
+  }
+}
+
+/**
+ * How long this prompt has been on screen, and the whole silence so far.
+ *
+ * The prompt's own numbers are frozen at the threshold, which is what the
+ * record needs and the wrong thing to show somebody who has been looking at
+ * the dialog for ten minutes: "No output for 180s" stops being true one second
+ * after it is drawn. Pure, so the dialog does no arithmetic of its own, and
+ * additive rather than a second source — `totalWaitedMs` is still the
+ * authoritative figure for the interval, and this is it plus the wait since.
+ */
+export function stallRecoveryElapsed(
+  prompt: Pick<StallRecoveryPrompt, "openedAt" | "totalWaitedMs">,
+  now: number,
+): { promptOpenMs: number; totalSilentMs: number } {
+  const open = Math.max(0, now - prompt.openedAt);
+  return { promptOpenMs: open, totalSilentMs: prompt.totalWaitedMs + open };
 }
 
 /** Build the response for a tap on this exact prompt. */
