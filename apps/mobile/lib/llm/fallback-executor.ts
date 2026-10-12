@@ -123,6 +123,40 @@ import type { InstalledModel } from "../models/types";
 export const FALLBACK_ATTEMPT_LIMIT = 2;
 
 /**
+ * How long a fallback attempt may produce NOTHING AT ALL before the run gives
+ * up on it.
+ *
+ * ## Why this one wait is bounded, when no other is
+ *
+ * The decision not to add a timeout stands everywhere else, and for the stated
+ * reason: a watchdog makes a deterministic internal strand and a slow native
+ * decode end in the same recovered state with the same sentence. This bound is
+ * the one place that argument does not apply, because it is not a bound on how
+ * long a generation may take. It is a bound on how long a generation may take
+ * to produce its FIRST token, and the first token cancels it — so a decode of
+ * 4096 tokens at one token a second is never touched, while a prefill that
+ * never answers is. The two cases the general argument conflates are exactly
+ * the two cases this separates.
+ *
+ * It applies to the FALLBACK attempt only. The primary is the lane the user
+ * selected and its own failure is what starts a run; a fallback attempt is
+ * already the abnormal path, it runs on a session this run built mid-turn, and
+ * when it does not come back the engine stays occupied by it for the life of
+ * the process — which is what build 1085 reproduced.
+ *
+ * ## The number
+ *
+ * 180 s of zero output. The slowest full re-prefill ever measured on device is
+ * 64–79 s (a date above the tool schemas, Qwen3 4B Q4_K_M — see
+ * `docs/GAMEPLAN.md`), and a cold start before the prefix cache was 37 s. This
+ * is a little over twice the worst measured figure, against a lane that has
+ * emitted nothing. It is deliberately not tight: a false trip would abandon a
+ * working answer, and the failure it is there to catch has no upper bound at
+ * all.
+ */
+export const FALLBACK_FIRST_OUTPUT_TIMEOUT_MS = 180_000;
+
+/**
  * The unwind token a recorded terminal path throws.
  *
  * A module-private identity, so "this run stopped for a reason it has already
@@ -261,6 +295,34 @@ export interface FallbackExecutorPorts {
    * looks like an engine anyone may take.
    */
   noteOwnerState(state: EngineOwnerState): void;
+  /**
+   * A deadline. `expired` resolves after `ms`; `cancel()` makes it never
+   * resolve and releases the timer.
+   *
+   * A port rather than `setTimeout` so the one bounded wait in this module is
+   * testable without real time, and so the executor still contains no I/O. The
+   * device implementation is a `setTimeout`/`clearTimeout` pair.
+   */
+  timer(ms: number): { expired: Promise<void>; cancel(): void };
+  /**
+   * Where the engine's in-flight generation is, in words.
+   *
+   * Read ONLY to describe a stall — never to decide one. It is what separates
+   * "queued on the engine's mutex behind another operation" from "dispatched to
+   * a lane that has not answered", which no other reader can say. See
+   * `lib/llm/generation-progress.ts`.
+   */
+  generationProgress(): string;
+  /**
+   * Ask the lane to stop the generation this run's turn owns.
+   *
+   * Used by the first-output watchdog before it records its terminal, so the
+   * native call has been told to end rather than merely abandoned — and so the
+   * lane marks its own shared session dirty, which is what stops the next turn
+   * continuing a KV that may still be written to. Must never throw; a failure
+   * is reported in the stall record.
+   */
+  cancelGeneration(): Promise<void>;
   now(): number;
   newRunId(): string;
   record(record: FallbackExecutionRecord): void;
@@ -1099,20 +1161,144 @@ export async function runGenerationWithFallback(
       const { enableThinking: primaryThinking, ...baseOptions } = request.options;
       void primaryThinking;
       let emittedFallback = 0;
+      // The one bounded wait in this module. Armed before the generation and
+      // cancelled by its FIRST token, so it can only ever fire on a lane that
+      // has produced nothing — see FALLBACK_FIRST_OUTPUT_TIMEOUT_MS.
+      //
+      // A surface that streams nothing (`request.onToken` absent) cannot reach
+      // this line: zero observed output is what makes a failure eligible at
+      // all, and an unobservable attempt is `unknown`, which the contract
+      // refuses. The deadline is armed regardless rather than conditionally,
+      // because the alternative is a path with no bound reachable only if that
+      // invariant ever changes.
+      const firstOutput = ports.timer(FALLBACK_FIRST_OUTPUT_TIMEOUT_MS);
       const observeFallback = request.onToken
         ? (token: string) => {
             emittedFallback++;
+            // Idempotent, and the first token is the only one that matters:
+            // from here the attempt is producing output and is not bounded by
+            // anything this executor owns.
+            if (emittedFallback === 1) firstOutput.cancel();
             request.onToken!(token);
           }
         : undefined;
       setStage("fallback-generate");
       ports.noteOwnerState("generating");
-      try {
-        const result = await ports.generate(
+      const generateStartedAt = ports.now();
+      // Reified so the race below can read the outcome without a second await,
+      // and so a generation the watchdog abandons still has exactly one
+      // handler — attached here, never left floating.
+      const attempted = ports
+        .generate(
           request.messages,
           { ...baseOptions, ...(enableThinking === undefined ? {} : { enableThinking }) },
           observeFallback,
+        )
+        .then(
+          (result) => ({ kind: "resolved" as const, result }),
+          (err: unknown) => ({ kind: "rejected" as const, err }),
         );
+      const raced = await Promise.race([
+        attempted,
+        firstOutput.expired.then(() => ({ kind: "stalled" as const })),
+      ]);
+      // Always, on every branch: a resolved or rejected generation has no use
+      // for the deadline, and a stalled one has already consumed it.
+      firstOutput.cancel();
+      // The rule is ZERO output, and it is enforced HERE rather than left to
+      // the timer's cancellation. `cancel()` and the first token are two
+      // events in the same microtask queue, and a deadline that had already
+      // fired when the token arrived would otherwise abandon a generation that
+      // is demonstrably producing text. With this, the bound cannot apply to
+      // an attempt that emitted anything, whatever order the two landed in.
+      const outcome =
+        raced.kind === "stalled" && emittedFallback > 0 ? await attempted : raced;
+      if (outcome.kind === "stalled") {
+        // The generation is still out there. It is told to stop — which is
+        // also what marks the lane's shared session dirty, so the next turn
+        // cannot continue a KV this abandoned call may still be writing to —
+        // and then the run terminalizes rather than waiting on it forever.
+        let cancelError: string | null = null;
+        try {
+          await ports.cancelGeneration();
+        } catch (err) {
+          cancelError = err instanceof Error ? err.message : String(err);
+        }
+        const stalledAt = ports.now();
+        const progress = ports.generationProgress();
+        // `endedAt` is when the executor stopped waiting, not when the native
+        // call ended — it may not have. `stall.lateSettlement` is the field
+        // that answers whether it ever did.
+        record.fallback.endedAt = stalledAt;
+        record.fallback.output = "none";
+        record.fallback.result = "failed";
+        const stallReason =
+          `The fallback attempt produced no output within ` +
+          `${Math.round(FALLBACK_FIRST_OUTPUT_TIMEOUT_MS / 1000)}s and did not fail. ` +
+          `The engine's generation cursor was: ${progress}.`;
+        // `unknown` is the honest class: nothing was classified, because
+        // nothing failed. Recorded as a failure because the ATTEMPT did not
+        // answer, which is what the record is about.
+        record.fallback.failure = { kind: "unknown", reason: stallReason };
+        record.fallback.eligibility = eligibilityOf(record.fallback.failure, "none");
+        const stall: NonNullable<FallbackAttemptProvenance["stall"]> = {
+          waitedMs: stalledAt - generateStartedAt,
+          tokensObserved: emittedFallback,
+          progress,
+          cancelRequested: true,
+          cancelError,
+          lateSettlement: null,
+        };
+        record.fallback.stall = stall;
+        // One handler for the abandoned call, written once. It is the same run
+        // recording about its own attempt, so the record still has one writer;
+        // what it adds is the only fact a reader cannot get any other way.
+        void attempted.then((late) => {
+          if (stall.lateSettlement) return;
+          stall.lateSettlement = {
+            afterMs: ports.now() - stalledAt,
+            outcome: late.kind === "resolved" ? "resolved" : "rejected",
+            detail:
+              late.kind === "resolved"
+                ? `The abandoned generation returned ${late.result.text.length} char(s) ` +
+                  "after the run had already terminalized; it was not shown."
+                : `The abandoned generation rejected: ${
+                    late.err instanceof Error ? late.err.message : String(late.err)
+                  }.`,
+          };
+          ports.record(record);
+        });
+        terminal(
+          "exhausted",
+          `${stallReason} The lane was asked to cancel` +
+            `${cancelError ? ` and the cancel itself failed (${cancelError})` : ""}. ` +
+            "This executor attempts no further lane.",
+          "fallback-generate",
+        );
+      }
+      if (outcome.kind === "rejected") {
+        // STOP. One fallback attempt is the whole budget: no second target, no
+        // next lane, no recursion. The PRIMARY failure is what the caller hears,
+        // because it is what started this; the fallback's own failure is recorded
+        // beside it rather than substituted for it.
+        const fallbackFailure = classifyAttemptFailure(outcome.err);
+        record.fallback.endedAt = ports.now();
+        record.fallback.output = !request.onToken
+          ? "unknown"
+          : emittedFallback > 0
+            ? "partial"
+            : "none";
+        record.fallback.failure = fallbackFailure;
+        record.fallback.eligibility = eligibilityOf(fallbackFailure, record.fallback.output);
+        terminal(
+          "exhausted",
+          `The fallback attempt failed (${fallbackFailure.kind}: ${fallbackFailure.reason}). ` +
+            "This executor attempts no further lane.",
+          "fallback-generate",
+        );
+      }
+      {
+        const result = outcome.result;
         record.fallback.endedAt = ports.now();
         record.fallback.output =
           emittedFallback > 0 ? "complete" : request.onToken ? "none" : "unknown";
@@ -1146,26 +1332,6 @@ export async function runGenerationWithFallback(
             },
           },
           "fallback-succeeded",
-        );
-      } catch (fallbackErr) {
-        // STOP. One fallback attempt is the whole budget: no second target, no
-        // next lane, no recursion. The PRIMARY failure is what the caller hears,
-        // because it is what started this; the fallback's own failure is recorded
-        // beside it rather than substituted for it.
-        const fallbackFailure = classifyAttemptFailure(fallbackErr);
-        record.fallback.endedAt = ports.now();
-        record.fallback.output = !request.onToken
-          ? "unknown"
-          : emittedFallback > 0
-            ? "partial"
-            : "none";
-        record.fallback.failure = fallbackFailure;
-        record.fallback.eligibility = eligibilityOf(fallbackFailure, record.fallback.output);
-        terminal(
-          "exhausted",
-          `The fallback attempt failed (${fallbackFailure.kind}: ${fallbackFailure.reason}). ` +
-            "This executor attempts no further lane.",
-          "fallback-generate",
         );
       }
     } catch (unexpected) {

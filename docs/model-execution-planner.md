@@ -1894,6 +1894,94 @@ can be followed up, not an ownership fix. #50 (the never-constructed
 checks are the live rule, and the field is debt to delete or to stamp, which is
 a cleanup-receipt decision rather than an ownership one.
 
+## The generation cursor, and the one bounded wait — implemented, 2026-10-11
+
+### Why a fourth diagnostics module
+
+`docs/BUGS.md` #66. A fallback run reached stage `fallback-generate`, the owner
+reported `generating`, no token arrived, and the lane's promise neither resolved
+nor rejected. Nothing in the process could say which wait that was, and the
+three existing modules each answer a different question by construction:
+
+| Module | Answers | Why it is silent here |
+|---|---|---|
+| `run-record.ts` | what ran most RECENTLY | written when a lane FINISHES |
+| `generation-metadata.ts` | what produced THIS message | there is no message |
+| `turn-trace.ts` | where THIS TURN's answer came from | a pass needs text |
+| `engine-owner.ts` | whose turn it is | `generating` for healthy and stranded alike |
+
+`lib/llm/generation-progress.ts` is the fourth: ONE process-local cursor for the
+generation that has not come back, with four phases and one writer.
+
+```
+lock-wait        the call exists and is QUEUED on the engine mutex. No lane has
+                 been asked for anything, so the wait is another engine
+                 operation's — which rules the native layer out entirely
+lane-dispatch    the lock is held and the loaded lane's own generate was
+                 entered. From here the wait is the runtime's: a chat template,
+                 a bridge call, a prefill
+streaming        at least one token crossed back. Whatever else is true, output
+                 is being produced
+settled          the lane's promise resolved or rejected
+```
+
+`llm-engine.generate()` is the only writer, because it is the only place that
+sees all four points for every lane: the lock it takes itself, the dispatch it
+performs itself, and the tokens it already forwards through `onToken` (wrapped
+ONCE there, so both lanes count identically and the `!!onToken` the GenieX
+branch uses to decide `streamTokens` keeps its meaning). No backend writes here
+— a per-lane writer would be a second answer about one shared engine, which is
+the defect class `geniex-session-scope.ts` exists to end. A `settled` cursor is
+kept rather than cleared, because "the last generation finished" and "nothing has
+ever generated" are different facts and only the second is null. Rendered as
+Diagnostics → *Engine ownership* → **Generation cursor**, and quoted verbatim in a
+stalled run's terminal detail. It decides nothing.
+
+### The one bounded wait
+
+`FALLBACK_FIRST_OUTPUT_TIMEOUT_MS` (180 s), in `fallback-executor.ts`, on the
+FALLBACK attempt only.
+
+**It is a bound on the first token, not on the generation.** The first token
+cancels the deadline, and the executor additionally refuses to treat a raced
+deadline as a stall when any token was observed — so the zero-output rule is
+structural rather than resting on the timer's cancellation landing first. A
+decode of 4096 tokens at one token a second is therefore never touched; a prefill
+that never answers is.
+
+**This does not reverse the "no timeout" decision.** That argument is that a
+watchdog makes a deterministic internal strand and a slow native decode end in
+the same recovered state with the same sentence. A zero-output bound is exactly
+the form that separates them, and the cursor above says which it was.
+
+**Why the fallback attempt and not the primary.** The primary is the lane the
+user selected and its failure is what starts a run. A fallback attempt is already
+the abnormal path, it runs on a session the run built mid-turn, and when it does
+not come back the engine stays occupied by it for the life of the process.
+
+**The number.** A little over twice the slowest full re-prefill ever measured on
+device (64–79 s on a Pixel 10 Pro, Qwen3 4B Q4_K_M — `docs/GAMEPLAN.md`),
+against a lane that has emitted nothing. Deliberately loose: a false trip would
+abandon a working answer, and the failure it catches has no upper bound at all.
+
+**On expiry**, in order: ask the lane to cancel through `stopGeneration({ claim })`
+— the holder's own claim, so it cannot reach another surface's work, and it is
+also what marks the shared GenieX scope dirty, since the abandoned call may still
+write to the KV; record the stall on the attempt (`waitedMs`, `tokensObserved`,
+the cursor's own sentence, `cancelRequested`, `cancelError`); terminalize
+`exhausted` at stage `fallback-generate`. The PRIMARY failure is still what the
+caller hears — there is still exactly one `throw err` — so the orchestrator's
+`finally` releases the owner exactly once, as on every other terminal path.
+
+**The abandoned promise keeps one handler**, which writes `stall.lateSettlement`
+once if it ever comes back. That field is the difference between two different
+bug reports: "resolved 12.4s later" means the cancel reached the runtime and the
+engine is usable again, while "never came back" means the engine's mutex is held
+by a promise that will never resolve and only a restart clears it. **The watchdog
+cannot reclaim that mutex**, and does not pretend to: it ends the TURN and
+reports honestly. A `never came back` reading is the evidence a native-side fix
+would need.
+
 ## Fallback session stickiness — implemented, 2026-10-11
 
 What the turns AFTER a one-hop fallback do, and on whose decision.

@@ -86,6 +86,48 @@ export interface FallbackAttemptProvenance {
    * from it. Null when no failure was classified for this attempt.
    */
   eligibility?: { allowed: boolean; reason: string };
+  /**
+   * The first-output watchdog's finding, when it had one.
+   *
+   * Present on the FALLBACK attempt only, and only when that attempt produced
+   * no token at all within {@link FALLBACK_FIRST_OUTPUT_TIMEOUT_MS}. It is the
+   * answer the device could not get on build 1085: the run sat at stage
+   * `fallback-generate` with the owner `generating`, and nothing said whether
+   * the generation was queued on the engine lock, dispatched to a lane and
+   * waiting on a native call, or decoding so slowly that no token had arrived.
+   *
+   * Everything in it is observed, never inferred. `tokensObserved` is 0 by
+   * construction — a single token cancels the deadline — so it is recorded for
+   * the reader who needs that stated rather than assumed.
+   */
+  stall?: {
+    /** How long the executor waited for the first token before giving up. */
+    waitedMs: number;
+    tokensObserved: number;
+    /**
+     * Where the engine's own cursor was when the deadline expired, in words.
+     *
+     * The one line that separates a JS-side wait from a native one:
+     * `lock-wait` means another engine operation still holds the mutex and no
+     * lane has been asked for anything; `lane-dispatch` means the lane was
+     * entered and the runtime has not answered. See
+     * `lib/llm/generation-progress.ts`.
+     */
+    progress: string;
+    /** Whether the lane was asked to cancel, and what came back. */
+    cancelRequested: boolean;
+    cancelError: string | null;
+    /**
+     * Whether the abandoned native call ever came back, and how long after.
+     *
+     * Written at most once, by the same run that recorded the stall, and read
+     * by nothing. It is the difference between "the runtime was slow and the
+     * cancel reached it" and "the promise is gone for the life of the
+     * process" — and in the second case the engine's mutex is still held by it,
+     * which is a different bug report from the first.
+     */
+    lateSettlement: { afterMs: number; outcome: "resolved" | "rejected"; detail: string } | null;
+  };
 }
 
 /**

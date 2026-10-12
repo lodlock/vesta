@@ -432,6 +432,41 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE models ADD COLUMN thinking_preference TEXT;
     `,
   },
+  {
+    // The reasoning block of a turn whose visible answer is NOT the model's
+    // own prose — a tool result, a confirm card, a guard's refusal.
+    //
+    // ## Why this is persisted when `Message.failure` is not
+    //
+    // `failure` describes a run by process-local ids (session serials, run
+    // ids) that mean nothing after a restart, so persisting it would outlive
+    // the only thing that gives it meaning. Reasoning is not that: it is the
+    // text the user watched stream, it is already persisted verbatim for an
+    // ordinary PROSE turn (inside `content`, markers and all), and the only
+    // reason a tool turn lost it was that `content` on such a turn is the
+    // tool's own sentence. So this column does not decide to store reasoning —
+    // that decision was already taken for every prose turn. It stops the same
+    // turn's reasoning from surviving a navigation and then vanishing on the
+    // next load, which is what was physically observed: a QAIRT Qwen3 0.6B
+    // `general_chat` turn showed its 986-character Thinking block, and leaving
+    // the conversation and coming back lost it.
+    //
+    // ## It is display state, and cannot reach a model
+    //
+    // A sibling of `content`, exactly as `generation` is. Every path that turns
+    // messages into a prompt reads `content`, so nothing here can widen the
+    // reasoning-replay problem in `docs/BUGS.md` #54 — held by
+    // `lib/orchestrator/__tests__/retained-reasoning.test.ts`.
+    //
+    // Nullable with no default and no backfill: a message written before this
+    // column existed has no retained reasoning, and NULL says so. A prose turn
+    // also stores NULL, because its reasoning is in `content` already and a
+    // second copy would be shown twice.
+    version: 14,
+    sql: `
+      ALTER TABLE messages ADD COLUMN reasoning TEXT;
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's
@@ -547,8 +582,8 @@ export async function getDatabaseSizeBytes(): Promise<number> {
 export async function saveMessage(message: Message): Promise<void> {
   const d = await getDatabase();
   await d.runAsync(
-    `INSERT INTO messages (id, conversation_id, role, content, tool_call, tool_result, model_used, latency_ms, generation_meta, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO messages (id, conversation_id, role, content, tool_call, tool_result, model_used, latency_ms, generation_meta, reasoning, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     message.id,
     message.conversationId,
     message.role,
@@ -561,6 +596,10 @@ export async function saveMessage(message: Message): Promise<void> {
     // message) stores NULL — the same thing every message written before this
     // column existed stores, and read back the same way.
     message.generation ? serializeGenerationMetadata(message.generation) : null,
+    // Display state for a turn whose `content` is not the model's own prose.
+    // Empty is stored as NULL so "nothing to show" has one representation —
+    // the same one every row written before this column existed holds.
+    message.reasoning || null,
     message.createdAt,
   );
 }
@@ -583,10 +622,12 @@ export async function getMessages(
   limit = 50,
 ): Promise<Message[]> {
   const d = await getDatabase();
-  const rows = await d.getAllAsync<Message & { generationMeta: string | null }>(
+  const rows = await d.getAllAsync<
+    Message & { generationMeta: string | null; reasoning: string | null }
+  >(
     `SELECT id, conversation_id AS conversationId, role, content, tool_call AS toolCall,
             tool_result AS toolResult, model_used AS modelUsed, latency_ms AS latencyMs,
-            generation_meta AS generationMeta, created_at AS createdAt
+            generation_meta AS generationMeta, reasoning, created_at AS createdAt
      FROM messages
      WHERE conversation_id = ?
      ORDER BY created_at ASC
@@ -598,9 +639,16 @@ export async function getMessages(
   // nothing. A row from before the column existed, a corrupt blob and an
   // envelope version this build predates all land on `undefined` — the message
   // is still whole, and provenance is the part allowed to be missing.
-  return rows.map(({ generationMeta, ...message }) => {
+  return rows.map(({ generationMeta, reasoning, ...message }) => {
     const generation = parseGenerationMetadata(generationMeta);
-    return generation ? { ...message, generation } : message;
+    // Absent stays absent. A NULL column — an old row, a prose turn, a turn
+    // that reasoned not at all — reads back as no `reasoning` key, never as an
+    // empty string that a renderer would draw as an empty Thinking block.
+    return {
+      ...message,
+      ...(generation ? { generation } : {}),
+      ...(reasoning ? { reasoning } : {}),
+    };
   });
 }
 

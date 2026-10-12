@@ -757,7 +757,20 @@ Three different questions, deliberately answered by three different modules:
   at all, which is a different fact from a turn whose answer was wrong — see `docs/BUGS.md`
   #39. Rendered as Diagnostics → *Recent turns (raw → parsed → rendered)*.
 
-A fourth question — **which model is loaded versus which one the user selected** — is
+A fourth question — **where inside one `generate()` call the engine currently is** —
+is answered by `lib/llm/generation-progress.ts`: one process-local cursor, four
+phases (`lock-wait` → `lane-dispatch` → `streaming` → `settled`), written by
+`llm-engine.generate` and by nothing else. It exists because none of the three
+above can answer it — the run record is written when a lane FINISHES, generation
+metadata describes a stored message, and the turn trace needs text — so a turn
+that entered `generate()` and never left was indistinguishable from one decoding
+normally, which is what `docs/BUGS.md` #66 was. `lock-wait` means the call is
+queued behind another engine operation and no lane has been asked for anything;
+`lane-dispatch` means the lane was entered and the runtime has not answered. It
+decides nothing: Diagnostics prints it, and a stalled fallback run quotes it in
+its own terminal detail.
+
+A fifth question — **which model is loaded versus which one the user selected** — is
 answered by `lib/diagnostics/current-model.ts` (pure) over the engine's
 `loadedSession()` and the registry's selected row, and never by merging them. The two
 agree on nearly every turn and a one-hop fallback makes them disagree *by design*, so
@@ -783,6 +796,21 @@ SESSION** — a session a fallback opened may not itself fall back, which is `do
 #60, where `qairt → htp` on one turn and `htp → gpu` on the next walked two lanes with
 each run honestly reporting one; and recovery is the user's, through
 `/fallback-retry-primary`.
+
+**There is exactly ONE bounded wait in the engine, and it is a bound on the FIRST
+TOKEN.** `FALLBACK_FIRST_OUTPUT_TIMEOUT_MS` (180 s) applies to the FALLBACK
+attempt only and is cancelled by its first token, so a legitimately enormous
+decode is never touched and a prefill that never answers is. The general "no
+timeout" rule stands everywhere else and is not reversed: its argument is that a
+watchdog makes a deterministic strand and a slow decode end in the same state
+with the same sentence, and a zero-output bound is precisely the form that
+separates them. On expiry the run asks the lane to cancel (which also marks the
+shared GenieX scope dirty), records the stall on the attempt — waited ms, tokens
+observed, the generation cursor's own sentence, whether the cancel succeeded, and
+whether the abandoned call ever came back — and terminalizes, so the owner is
+released exactly once instead of the turn being stranded for the life of the
+process. It cannot reclaim the engine mutex from a native promise that never
+resolves, and `stall.lateSettlement` is the field that says which happened.
 **The claim is written at the LOAD, not at the answer.** It used to be written after the
 fallback's generation resolved, so every path in between — a failed fallback generation, a
 Stop during the load (where the target deliberately stays loaded), a generation that never
@@ -1084,8 +1112,12 @@ a `general_chat` turn). `Message.reasoning` is that sibling, on exactly the term
 `Message.failure` and `Message.generation` are — every path that turns messages into a
 prompt reads `content`, so it structurally cannot reach the model and cannot widen #54 —
 attached by the orchestrator only where `renderSource !== "model-prose"`, bounded at
-`MAX_RETAINED_REASONING_CHARS`, held in memory for the session and deliberately NOT
-persisted. The rule is **classify up
+`MAX_RETAINED_REASONING_CHARS`, and **persisted** in `messages.reasoning`
+(migration 14), because the device showed that a block present until you navigate
+away is worse than one never offered (`docs/BUGS.md` #67) — and because an
+ordinary PROSE turn already persists its reasoning inside `content`, markers and
+all, so the column stops a tool turn being the one exception rather than deciding
+to store reasoning. A prose turn stores NULL there; absent stays absent. The rule is **classify up
 front, never show and then erase**: a candidate opens at a `{` that begins the text or a
 line, optionally behind a fence, and an INCOMPLETE one is withheld even before a `"tool"`
 key arrives, because the alternative is the EOS-during-partial-JSON leak. `toolKeySeen` is
@@ -1163,7 +1195,7 @@ SQLite via `expo-sqlite`, one database (`vesta.db`), migrations numbered in
 goes through a numbered migration, never an edit to the baseline `CREATE TABLE`).
 
 Current tables: `messages` (with `tool_call`, `tool_result`, `model_used`, `latency_ms`,
-`generation_meta`), `conversations`, `memories`, `pending_extractions`, `knowledge_files`,
+`generation_meta`, `reasoning`), `conversations`, `memories`, `pending_extractions`, `knowledge_files`,
 `config`, `models` (with `thinking_capability` and `thinking_preference`), `documents`,
 `chunks` (embedding BLOBs),
 `mcp_clients`, `router_models`, `compute_evidence`, `thinking_evidence`.

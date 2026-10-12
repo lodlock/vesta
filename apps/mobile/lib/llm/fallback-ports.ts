@@ -33,8 +33,13 @@ import {
   loadModel,
   loadedSession,
   unloadModel,
+  stopGeneration,
   stopRequestedBy,
 } from "./llm-engine";
+import {
+  currentGenerationProgress,
+  describeGenerationProgress,
+} from "./generation-progress";
 import { turnThinkingMode } from "./thinking-mode";
 import { recordFallbackExecution } from "./fallback-attempt-log";
 import {
@@ -320,6 +325,33 @@ export function deviceFallbackPorts(
     noteOwnerState: (state) => {
       transitionEngineOwner(surface.owner, state);
     },
+    // A plain `setTimeout`, and the only reason it is a port at all is that
+    // the executor's one bounded wait has to be drivable in a test without
+    // real time passing. `cancel()` leaves `expired` permanently unresolved,
+    // which is what a `Promise.race` needs from a cancelled deadline.
+    timer: (ms) => {
+      let fire: (() => void) | null = null;
+      const expired = new Promise<void>((resolve) => {
+        fire = resolve;
+      });
+      const handle = setTimeout(() => fire?.(), ms);
+      return {
+        expired,
+        cancel: () => {
+          fire = null;
+          clearTimeout(handle);
+        },
+      };
+    },
+    // The engine's own cursor, in words. Read only to DESCRIBE a stall — the
+    // deadline is cancelled by observed tokens, never by a phase.
+    generationProgress: () => describeGenerationProgress(currentGenerationProgress()),
+    // The holder's own claim, which is what `stopGeneration` requires: a Stop
+    // that does not match the live owner is ignored, so this cannot reach
+    // another surface's work. It also drives the loaded lane's `stop()`, which
+    // is what marks a GenieX session dirty — the abandoned native call may
+    // still write to the KV, and the next turn must re-render in full.
+    cancelGeneration: () => stopGeneration({ claim: surface.owner }),
     now: Date.now,
     newRunId: () =>
       `fb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,

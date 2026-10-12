@@ -284,6 +284,7 @@ const EMPTY_OWNERSHIP: EngineOwnershipSnapshot = {
   owner: null,
   session: null,
   pendingConsentRunId: null,
+  generation: null,
 };
 
 async function gather(): Promise<Diag> {

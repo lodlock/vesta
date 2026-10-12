@@ -28,6 +28,11 @@ import {
   type EngineSurface,
 } from "../llm/engine-owner";
 import { loadedSession } from "../llm/llm-engine";
+import {
+  currentGenerationProgress,
+  describeGenerationProgress,
+  type GenerationProgress,
+} from "../llm/generation-progress";
 import type { LoadedSessionIdentity } from "../llm/cleanup-receipt";
 import { useFallbackConsentStore } from "../store/fallback-consent-store";
 
@@ -38,6 +43,17 @@ export interface EngineOwnershipSnapshot {
   session: LoadedSessionIdentity | null;
   /** A fallback proposal on screen, by run id. */
   pendingConsentRunId: string | null;
+  /**
+   * WHERE the engine's generation is, which the owner's state cannot say.
+   *
+   * `generating` stays `generating` for a turn decoding normally and for one
+   * that entered `generate()` and never left. This is the row that tells them
+   * apart: `lock-wait` means the call is queued behind another engine
+   * operation and no lane has been asked for anything; `lane-dispatch` means
+   * the lane was entered and the runtime has not answered. Null before the
+   * first generation of the process. See `lib/llm/generation-progress.ts`.
+   */
+  generation: GenerationProgress | null;
 }
 
 export function gatherEngineOwnership(): EngineOwnershipSnapshot {
@@ -45,6 +61,7 @@ export function gatherEngineOwnership(): EngineOwnershipSnapshot {
     owner: currentEngineOwner(),
     session: loadedSession(),
     pendingConsentRunId: useFallbackConsentStore.getState().pending?.runId ?? null,
+    generation: currentGenerationProgress(),
   };
 }
 
@@ -110,6 +127,10 @@ export function engineOwnershipRows(
   now: number = Date.now(),
 ): { label: string; value: string }[] {
   const { owner, session } = snapshot;
+  const generation = {
+    label: "Generation cursor",
+    value: describeGenerationProgress(snapshot.generation, now),
+  };
   if (!owner) {
     return [
       { label: "Engine owner", value: "none — no turn holds the engine" },
@@ -119,6 +140,7 @@ export function engineOwnershipRows(
           ? `${session.backend} · serial ${session.serial}`
           : "nothing loaded",
       },
+      generation,
     ];
   }
   return [
@@ -152,6 +174,7 @@ export function engineOwnershipRows(
         : "none loaded (a load, a teardown or a fallback transition)",
     },
     { label: "Cancellable by", value: cancellableBy(owner) },
+    generation,
   ];
 }
 

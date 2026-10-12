@@ -234,6 +234,26 @@ function attemptLines(label: string, attempt: FallbackAttemptProvenance | null):
             : ["  Fallback eligible: not evaluated"]),
         ]
       : []),
+    // The first-output watchdog's finding, when it had one. It is the only
+    // thing in this report that distinguishes "the lane failed" from "the lane
+    // never answered", and the progress line inside it is what separates a
+    // wait on the engine's own mutex from a native call that has not returned.
+    ...(attempt.stall
+      ? [
+          `  STALLED: no output in ${(attempt.stall.waitedMs / 1000).toFixed(1)}s ` +
+            `(${attempt.stall.tokensObserved} token(s) observed)`,
+          `  Engine cursor at the deadline: ${attempt.stall.progress}`,
+          `  Cancel requested: ${attempt.stall.cancelRequested ? "yes" : "no"}` +
+            (attempt.stall.cancelError ? ` — IT FAILED: ${attempt.stall.cancelError}` : ""),
+          `  Abandoned call: ${
+            attempt.stall.lateSettlement
+              ? `${attempt.stall.lateSettlement.outcome} ` +
+                `${(attempt.stall.lateSettlement.afterMs / 1000).toFixed(1)}s later — ` +
+                attempt.stall.lateSettlement.detail
+              : "never came back — the engine lock is still held by it"
+          }`,
+        ]
+      : []),
   ];
 }
 

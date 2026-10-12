@@ -1845,12 +1845,12 @@ display state for a collapsible block, not a transcript. `ChatBubble` prefers
 the block `content` carries itself and falls back to the sibling, so the block
 is collapsible exactly as it already was.
 
-**Known limitation, deliberate.** It is held in memory for the session and NOT
-persisted — `saveMessage` writes no column for it — so a conversation reloaded
-from SQLite shows the tool turn without its Thinking block, while a prose turn
-(whose reasoning is inside `content`) keeps one. Persisting it would mean a
-schema migration whose content is raw chain-of-thought, which is a decision
-about storing reasoning rather than about showing it, and is not this fix.
+**Known limitation, deliberate at the time — now closed by #67.** The fix held
+the block in memory for the session and did NOT persist it, so a conversation
+reloaded from SQLite showed the tool turn without its Thinking block while a
+prose turn (whose reasoning is inside `content`) kept one. That was reported
+from the device as the remaining half of the same complaint, and #67 is the
+migration.
 
 Asserted by `lib/orchestrator/__tests__/retained-reasoning.test.ts`: the tool
 turn, the confirm card, the prose turn that must add nothing, the bound, and two
@@ -1876,7 +1876,7 @@ Harmless today — the device had already recorded `observed` for that bundle
 from a prose turn.
 
 ### Not reproduced in code: the stranded fallback generation itself
-**Status:** Open — needs a device re-test with #62's staging in place
+**Status:** **Answered by build 1085 (2026-10-11)** — see #66, which is the same strand with a stage, a cursor and a bound
 
 #61–#63 are the three reasons the strand could not be localized, and all three
 are fixed. The strand's own cause is NOT established, and the executor was
@@ -1909,13 +1909,16 @@ audited for it rather than guessed at:
   was observed), can legitimately spend a very long time before its first token
   and far longer before 4096 of them.
 
-So the honest reading is "either a native hang or a legitimately enormous
-generation, and build 1080 could not tell them apart". After a rebuild, the
-strand reproduces with a stage (`fallback-generate`), an owner state
-(`generating` rather than `loading`), and a claimed resident session — which
-distinguishes the three candidates on the first attempt. **No timeout was
-added**: a generic one here would have hidden exactly the state-machine
-questions above.
+So the honest reading was "either a native hang or a legitimately enormous
+generation, and build 1080 could not tell them apart". Build 1085 reproduced
+it with exactly the staging this predicted — stage `fallback-generate`, owner
+`generating` rather than `loading`, a claimed resident session with
+`generated: false` — and **the audit above held on every point**: the backend
+was entered, no lock was contended, and the reset path was not taken. What it
+got wrong is the conclusion that no bound was wanted. A bound on the whole
+generation would indeed have hidden the state-machine questions; a bound on
+the FIRST TOKEN, cancelled by the first token, separates the two candidates
+instead of conflating them. That is #66.
 
 ### Not a bug: the "thinking off" turn ran on a model that offers no switch
 **Status:** **Explained (2026-10-11)** — no code change; reconstruction only
@@ -1971,6 +1974,175 @@ exists, the remaining supplied sources are the conversation's own history and
 the knowledge section (also global); only with all three excluded is this
 ordinary hallucination. Narrowing broad injection to relevance-based retrieval
 is `docs/ROADMAP.md` → *Memory system v2*.
+
+## Physical validation of build 1085 — 2026-10-11
+
+Build 1085 carried #61–#64 and the #53 native work. It reproduced the strand
+with the staging in place, which is what #62 was for, and it answered the three
+questions build 1080 could not: the fallback target LOADED, the sticky claim was
+written with `generated: false`, the claim's serial matched the live serial, the
+cursor was at `fallback-generate`, the owner was `chat / generating` (not
+`loading`), and the attempt had a `startedAt` and no `endedAt`. So the strand is
+inside `ports.generate` and nowhere earlier.
+
+### 66. A fallback generation that never answers had no bound and no terminal
+**Status:** **Fixed (2026-10-11)** — JS only; device re-test outstanding
+
+**What stopped, and where.** Between `setStage("fallback-generate")` and the
+first token. The executor was sitting on `await ports.generate(...)`, which is
+`llm-engine.generate` → `withLock` → the loaded lane → `npuGenerate` →
+`VestaNpuModule.generate` → `generateStreamFlow(...).collect`. No token reached
+the observer, so no output was rendered, and the lane's own promise had neither
+resolved nor rejected.
+
+**The backend WAS entered**, and the three steps before it are all accounted
+for. The injected `fail-before-output` case never calls the real
+`ports.generate` at all — the decorator throws for attempt 1 — so the engine
+lock was not taken for the primary. `ports.cleanup` and `ports.load` each take
+and release the lock before the next call; `ports.thinkingMode` resolved, which
+is what let the cursor advance to `fallback-generate` at all. And the GenieX
+scope decision on that pass is `empty`, not `lane-changed`, because
+`GenieXLlamaCppBackend.load` calls `clearGenieXScope()` on a successful load —
+so `npuResetSession` is not on this path and cannot be what blocked.
+
+**No JS self-deadlock exists, and that is now asserted rather than argued.**
+`withLock` is a plain chaining mutex whose `prev` is a promise resolved only by
+the previous holder's `finally`, so it cannot be poisoned by a rejection and has
+no re-entrancy. The executor's four engine calls are strictly sequential.
+`lib/llm/__tests__/generation-progress.test.ts` drives both shapes over the real
+engine: a lane that never returns leaves the cursor at `lane-dispatch`, and a
+call queued behind it stays at `lock-wait` with no lane named.
+
+**What was actually wrong was not the hang — it was that the run had no way to
+end.** Three consequences, all of them the executor's:
+
+1. the turn never finished, so the owner was never released and every later turn
+   was refused as `engine-busy`;
+2. the execution record never terminalized, so the stage cursor was the only
+   evidence and `endedAt` stayed null forever;
+3. the engine's mutex is held by the unresolved call for the life of the
+   process, so a later load, unload or reset queues behind it — which is why the
+   only recovery was killing the app.
+
+**Fix, in two parts.**
+
+*Instrumentation.* `lib/llm/generation-progress.ts` — a process-local cursor for
+the generation that has not come back, with four phases (`lock-wait`,
+`lane-dispatch`, `streaming`, `settled`), written by `llm-engine.generate` and by
+nothing else, read by Diagnostics (→ *Engine ownership* → **Generation cursor**)
+and by the stall record. None of the other three diagnostics modules could
+answer this: the run record is written when a lane FINISHES, generation metadata
+describes a stored message, the turn trace needs text, and the engine owner says
+`generating` for a healthy turn and a stranded one alike.
+
+*The one bounded wait.* `FALLBACK_FIRST_OUTPUT_TIMEOUT_MS` = 180 s, on the
+FALLBACK attempt only, and it is a bound on the first token rather than on the
+generation: the first token cancels it, and the executor additionally refuses to
+treat a raced deadline as a stall when any token was observed. So a legitimately
+enormous decode is never touched and a prefill that never answers is. 180 s is a
+little over twice the slowest full re-prefill ever measured on device (64–79 s)
+against a lane that has emitted nothing. **This does not reverse the "no
+timeout" decision** recorded under #62: that argument is that a watchdog makes a
+deterministic strand and a slow decode end in the same state with the same
+sentence, and a zero-output bound is exactly the form that separates them.
+
+On expiry the run asks the lane to cancel (through `stopGeneration({ claim })`,
+which is also what marks the shared GenieX scope dirty, so the next turn
+re-renders in full rather than continuing a KV the abandoned call may still write
+to), records the stall on the fallback attempt — waited ms, tokens observed, the
+engine cursor's own sentence, whether the cancel succeeded — and terminalizes
+`exhausted`. The PRIMARY failure is still what the caller hears, unchanged. The
+abandoned promise keeps one handler, which writes `stall.lateSettlement` once if
+it ever comes back: "resolved 12.4s later" and "never came back — the engine lock
+is still held by it" are different bug reports, and only the first is recoverable
+without a restart.
+
+**What this does NOT fix.** If the cancel does not make the native call settle,
+the engine stays occupied by it. The watchdog ends the TURN, releases the owner
+and reports honestly; it cannot reclaim a mutex held by a promise that will never
+resolve. `stall.lateSettlement` is the field that says which happened, and a
+`never came back` reading is the evidence a native-side fix would need.
+
+Asserted by six cases in `lib/llm/__tests__/fallback-executor.test.ts`
+(terminalizes, cancels first, records the attempt's finding, reports a failed
+cancel, notes a late settlement without changing the terminal, and never fires
+once a token has arrived) and nine in
+`lib/llm/__tests__/generation-progress.test.ts`.
+
+### 67. A tool turn's Thinking block did not survive a conversation reload
+**Status:** **Fixed (2026-10-11)** — migration 14; device re-test outstanding
+
+The remaining half of #64, reported from the device: QAIRT Qwen3 0.6B streamed
+986 characters of reasoning, `general_chat` executed, the Thinking block was
+there immediately after the turn, and leaving the conversation and coming back
+lost it. The turn's diagnostics confirmed the live path was correct — 986 chars
+of reasoning, a `<think>` marker, a structured `general_chat` payload, successful
+execution, final rendered source `tool-result`.
+
+**Where it was dropped: `saveMessage`.** `Message.reasoning` was in-memory
+display state by design (#64), so the INSERT had no column for it and
+`getMessages` had nothing to read. Nothing between the orchestrator and
+`ChatBubble` was wrong; the store wrote the sibling, the renderer read it, and
+SQLite never saw it.
+
+**Fix.** Migration **14**, `ALTER TABLE messages ADD COLUMN reasoning TEXT` —
+nullable, no backfill. `saveMessage` writes `message.reasoning || null` and
+`getMessages` maps a non-empty column back to `reasoning`, so absent stays absent
+and an empty block has one representation rather than two.
+
+**Why the #64 reasoning does not survive contact with the device.** "A migration
+whose content is raw chain-of-thought is a decision about storing reasoning" was
+true and was the wrong way round: an ordinary PROSE turn already persists its raw
+text with the markers in it, so the same reasoning has been in SQLite for every
+turn the model answered itself. The column does not decide to store reasoning; it
+stops a TOOL turn being the one exception, because there `content` is the tool's
+own sentence. And a block that is present until you navigate is worse than one
+never offered.
+
+It is still display state and still cannot reach a model: nothing that builds a
+prompt reads anything but `content`. A prose turn stores NULL here, because its
+block is inside `content` and a second copy would be drawn twice.
+
+Asserted by `lib/storage/__tests__/retained-reasoning-storage.test.ts` (nine
+cases: the round trip, the prose turn's NULL, an empty block, a pre-migration
+row, the upstream cap, repeated reloads, and that hydration adds exactly one key
+and puts the text in no field a prompt reads) plus the two migration-chain cases
+in `lib/storage/__tests__/migrations.test.ts`. The prompt-isolation half stays
+where it was, in `lib/orchestrator/__tests__/retained-reasoning.test.ts`, over a
+message of exactly the hydrated shape.
+
+### 68. Every conversation claimed an assistant response while one turn ran
+**Status:** **Fixed (2026-10-11)** — JS only
+
+Noticed while #66's turn was stranded, but not caused by it: switching to another
+conversation showed the same responding/ellipsis indicator there.
+
+**Not a stale bubble and not a global engine-busy badge.** `StreamingFooter` in
+`app/index.tsx` rendered `<FlameIndicator />` from `chat-store.isGenerating`
+alone, and that flag is process-wide with no conversation attribution.
+`loadConversation` and `clearConversation` clear `streamingText` and deliberately
+do NOT clear `isGenerating` — the turn really is still in flight, and the
+composer must keep refusing a second send — so the placeholder followed the user
+into every thread they opened. The strand only made it last long enough to see.
+
+**Fix.** `chat-store.generatingConversationId`, set beside `isGenerating` at
+every site that sets it and cleared at every site that clears it (nine in all,
+including the throw-outside-the-orchestrator path of #41 and the confirm-card
+park), and the screen derives `responding = isGenerating &&
+generatingConversationId === conversationId`. Engine ownership stays
+process-global, as it must; what is now scoped is the one thing that is a claim
+about a particular thread. `ChatInput` still reads the global flag, which is
+correct: a second send must be refused, and a chat Stop must reach its own turn's
+work wherever the user is standing.
+
+Deliberately NOT derived from the engine owner's conversation id: the engine may
+be held by the assist surface or by a background extraction, and neither of those
+is a chat turn with a bubble to draw.
+
+Asserted by `lib/store/__tests__/chat-store-responding-scope.test.ts`: two
+conversations with one active chat owner, the claim following the owning thread
+across a switch and back, and release on every terminal path — success, error, a
+throw outside the orchestrator, a confirm card, and a new chat.
 
 ## Existing parked issues
 

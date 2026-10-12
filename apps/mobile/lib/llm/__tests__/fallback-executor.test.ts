@@ -138,6 +138,8 @@ interface Harness {
     thinkingMode: number;
     order: string[];
     ownerStates: string[];
+    /** How many times the first-output watchdog asked the lane to cancel. */
+    cancelGeneration: number;
     /** Every sticky claim the run wrote, in order. */
     fallbackSessions: FallbackSessionClaim[];
     /** `record.stage` at every publish, in order — the cursor's own history. */
@@ -171,6 +173,16 @@ interface HarnessOptions {
   session?: LoadedSessionIdentity | null;
   suppressThinking?: boolean;
   userMessageId?: string | null;
+  /**
+   * Trip the first-output deadline: `timer()` returns a promise that is already
+   * resolving. Off by default, and the default timer NEVER expires, so no
+   * existing case can be affected by the watchdog's existence.
+   */
+  stallFirstOutput?: boolean;
+  /** What the watchdog's cancel does. Defaults to resolving. */
+  cancelGeneration?: () => Promise<void>;
+  /** The run's clock. Constant by default, as every existing case expects. */
+  now?: () => number;
 }
 
 function harness(options: HarnessOptions = {}): Harness {
@@ -179,7 +191,7 @@ function harness(options: HarnessOptions = {}): Harness {
   const profile = options.profile ?? htpProfile(input);
   const calls: Harness["calls"] = {
     generate: [], cleanup: 0, consent: 0, load: [], thinkingMode: 0, order: [],
-    ownerStates: [], fallbackSessions: [], stages: [],
+    ownerStates: [], fallbackSessions: [], stages: [], cancelGeneration: 0,
   };
   const records: FallbackExecutionRecord[] = [];
   // After cleanup has run, the engine reports nothing loaded — unless the test
@@ -275,7 +287,19 @@ function harness(options: HarnessOptions = {}): Harness {
     noteOwnerState: (state) => {
       calls.ownerStates.push(state);
     },
-    now: () => 1_700_000_000_000,
+    timer: () => ({
+      // Resolved or never: the watchdog only ever asks "has the deadline
+      // passed", and a cancelled deadline is a promise that never settles.
+      expired: options.stallFirstOutput ? Promise.resolve() : new Promise<void>(() => {}),
+      cancel: () => {},
+    }),
+    generationProgress: () => "lane-dispatch for 180.0s (foreground #1, geniex_llama_cpp, no tokens observed)",
+    cancelGeneration: async () => {
+      calls.order.push("cancelGeneration");
+      calls.cancelGeneration++;
+      if (options.cancelGeneration) await options.cancelGeneration();
+    },
+    now: options.now ?? (() => 1_700_000_000_000),
     newRunId: () => "run-test",
     record: (r) => {
       // The executor publishes the SAME record object as the run advances, so
@@ -1465,5 +1489,150 @@ describe("a run in flight is readable before it finishes", () => {
       "fallback-generate",
       "fallback-succeeded",
     ]);
+  });
+});
+
+/**
+ * The boundary build 1085 reproduced: the fallback target LOADED, the claim was
+ * written, the cursor reached `fallback-generate` — and the generation never
+ * came back and never threw. Every case here drives that exact shape: a
+ * fallback `generate` that is a promise nobody resolves.
+ */
+describe("a fallback generation that never answers", () => {
+  /** A fallback attempt that neither resolves nor rejects, ever. */
+  const parkedForever = () => new Promise<CompletionResult>(() => {});
+  const primaryFails = async () => {
+    throw new AttemptFailureError(
+      "generation-failed-before-output",
+      "the runtime produced no tokens",
+      "TEST_ZERO_OUTPUT",
+    );
+  };
+
+  it("terminalizes instead of waiting forever when no token ever arrives", async () => {
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parkedForever],
+    });
+    // The PRIMARY failure is still what the caller hears — the stall is
+    // recorded beside it, never substituted for it.
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow(
+      /produced no tokens/,
+    );
+    const record = h.records[0];
+    expect(record.stage).toBe("fallback-generate");
+    expect(record.finishedAt).not.toBeNull();
+    expect(record.terminal?.reason).toBe("exhausted");
+    expect(record.terminal?.detail).toMatch(/produced no output within 180s/);
+    // The engine's own cursor is quoted, which is what separates a JS-side
+    // wait on the mutex from a native call that has not answered.
+    expect(record.terminal?.detail).toMatch(/lane-dispatch/);
+  });
+
+  it("asks the lane to cancel before it gives up", async () => {
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parkedForever],
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    expect(h.calls.cancelGeneration).toBe(1);
+    // Cancelled first, THEN recorded: the native call must have been told to
+    // stop before the run declares itself over, because the lane's own `stop`
+    // is what marks a GenieX session dirty.
+    expect(h.calls.order.filter((c) => c === "cancelGeneration" || c === "generate")).toEqual([
+      "generate",
+      "generate",
+      "cancelGeneration",
+    ]);
+    expect(h.records[0].fallback?.stall?.cancelRequested).toBe(true);
+    expect(h.records[0].fallback?.stall?.cancelError).toBeNull();
+  });
+
+  it("records the stall as the fallback attempt's own finding", async () => {
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parkedForever],
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    const fallback = h.records[0].fallback;
+    expect(fallback?.result).toBe("failed");
+    // Zero, by construction: a single token cancels the deadline.
+    expect(fallback?.output).toBe("none");
+    expect(fallback?.stall?.tokensObserved).toBe(0);
+    expect(fallback?.endedAt).not.toBeNull();
+    // Nothing was classified, because nothing failed — `unknown` is the honest
+    // class and the reason says what actually happened.
+    expect(fallback?.failure?.kind).toBe("unknown");
+    expect(fallback?.failure?.reason).toMatch(/no output within/);
+    // And the session it stalled on stays claimed, so Diagnostics does not
+    // call a resident fallback session unexplained.
+    expect(h.calls.fallbackSessions).toHaveLength(1);
+    expect(h.calls.fallbackSessions[0].generated).toBe(false);
+  });
+
+  it("reports a cancel that itself failed rather than swallowing it", async () => {
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parkedForever],
+      cancelGeneration: async () => {
+        throw new Error("the bridge refused the cancel");
+      },
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    expect(h.records[0].fallback?.stall?.cancelError).toBe("the bridge refused the cancel");
+    expect(h.records[0].terminal?.detail).toMatch(/the cancel itself failed/);
+  });
+
+  it("notes a late settlement without changing the terminal it already recorded", async () => {
+    let release!: (result: CompletionResult) => void;
+    const parked = new Promise<CompletionResult>((resolve) => {
+      release = resolve;
+    });
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, () => parked],
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    expect(h.records[0].fallback?.stall?.lateSettlement).toBeNull();
+    // The abandoned native call comes back long after the run gave up on it.
+    release(completion("too late"));
+    await new Promise((r) => setImmediate(r));
+    const late = h.records[0].fallback?.stall?.lateSettlement;
+    expect(late?.outcome).toBe("resolved");
+    expect(late?.detail).toMatch(/was not shown/);
+    // The terminal is untouched: the run ended where it ended.
+    expect(h.records[0].terminal?.reason).toBe("exhausted");
+    expect(h.records[0].stage).toBe("fallback-generate");
+  });
+
+  it("never fires once a token has arrived, however long the decode then takes", async () => {
+    let release!: (result: CompletionResult) => void;
+    const parked = new Promise<CompletionResult>((resolve) => {
+      release = resolve;
+    });
+    const h = harness({
+      // The deadline is armed and would expire immediately...
+      stallFirstOutput: true,
+      generate: [
+        primaryFails,
+        (_n, onToken) => {
+          // ...but the attempt emits one token first, which cancels it. The
+          // real timer's `cancel()` leaves `expired` permanently unresolved;
+          // the harness asserts the executor's own guard by checking that no
+          // stall was recorded even with an already-resolved deadline.
+          onToken?.("h");
+          return parked;
+        },
+      ],
+    });
+    const run = runGenerationWithFallback(h.request, h.ports);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    release(completion("hello at last"));
+    const outcome = await run;
+    expect(outcome.result.text).toBe("hello at last");
+    expect(h.records[0].terminal).toBeNull();
+    expect(h.records[0].stage).toBe("fallback-succeeded");
+    expect(h.calls.cancelGeneration).toBe(0);
   });
 });

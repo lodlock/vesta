@@ -36,6 +36,7 @@ const COLUMNS = [
   "model_used",
   "latency_ms",
   "generation_meta",
+  "reasoning",
   "created_at",
 ];
 
@@ -71,6 +72,7 @@ jest.mock("expo-sqlite", () => ({
           modelUsed: r.model_used,
           latencyMs: r.latency_ms,
           generationMeta: r.generation_meta,
+          reasoning: r.reasoning,
           createdAt: r.created_at,
         }));
     },
@@ -192,18 +194,20 @@ describe("the migration that adds the column", () => {
     expect(v8!.sql).not.toMatch(/UPDATE messages/i);
   });
 
-  it("is in the chain, and nothing after it touches messages", () => {
-    // It was the newest migration when it was written and is not any more, which
-    // is fine and is why this no longer asserts a position. What must stay true
-    // is that an upgraded install still converges to this column, and that no
-    // later migration alters the table it added it to — every existing message
-    // row keeps its content and reads back with whatever metadata it has.
+  it("is in the chain, and nothing after it touches this column or any row", () => {
+    // It was the newest migration when it was written and is not any more,
+    // which is fine and is why this no longer asserts a position. A later
+    // migration may ADD another nullable column to `messages` — v14 does, for
+    // retained reasoning. What must stay true is narrower, and is the thing
+    // that would actually break an upgraded install: no later migration may
+    // name `generation_meta`, and none may rewrite or delete existing rows.
     expect(MIGRATIONS.some((m) => m.version === 8)).toBe(true);
     for (const later of MIGRATIONS.filter((m) => m.version > 8)) {
-      expect({ version: later.version, touchesMessages: /\bmessages\b/i.test(later.sql) }).toEqual({
+      expect({
         version: later.version,
-        touchesMessages: false,
-      });
+        touchesTheColumn: /generation_meta/i.test(later.sql),
+        rewritesRows: new RegExp("\\b(UPDATE|DELETE|DROP)\\b", "i").test(later.sql),
+      }).toEqual({ version: later.version, touchesTheColumn: false, rewritesRows: false });
     }
   });
 });

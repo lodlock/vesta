@@ -93,7 +93,7 @@ that it was cut off instead of showing the fragment.
 
 The third fell through untouched before, returning the whole string as content.
 
-### Where the block LIVES after the turn completes (#64)
+### Where the block LIVES after the turn completes (#64, #67)
 
 Separating the channels is not the same as keeping them. `display` — the raw
 text with the payload's span removed — is what a **prose** turn persists, so
@@ -126,10 +126,17 @@ block gone.
   `Message.generation` already are, so §7's rule holds unchanged: every path
   that turns messages into a prompt reads `content`, and reasoning replayed
   into history (#54) is not widened by one byte;
-* it is held in memory for the session and **not persisted** — `saveMessage`
-  writes no column for it. A reloaded conversation shows the tool turn without
-  its block, which is the accepted limitation: persisting it would be a schema
-  migration whose content is raw chain-of-thought.
+* it IS **persisted**, in `messages.reasoning` (migration 14). The first
+  version of this fix held it in memory only, on the argument that a migration
+  whose content is raw chain-of-thought is a decision about storing reasoning;
+  the device settled it the other way (`docs/BUGS.md` #67). Two reasons. A
+  block that is there until you navigate away and then gone is worse than one
+  never offered — physically observed, 986 characters, QAIRT Qwen3 0.6B. And
+  the decision to store reasoning had already been taken: the `model-prose` row
+  of the table above persists its markers inside `content`, so this column stops
+  the OTHER five rows being exceptions rather than introducing anything new.
+  A prose turn still stores NULL here; absent stays absent, and an empty block
+  has one representation.
 
 `ChatBubble` prefers the block `content` carries itself and falls back to the
 sibling, so there is one Thinking UI and it stays collapsible.

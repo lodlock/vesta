@@ -89,6 +89,24 @@ interface ChatState {
   conversationTitle: string | null;
   language: Language;
   isGenerating: boolean;
+  /**
+   * WHICH conversation the in-flight chat turn belongs to, or null when none is.
+   *
+   * `isGenerating` is process-wide and must stay so: it is what refuses a
+   * second send and what draws the Stop button, and a turn is still in flight
+   * whichever thread is on screen. What it cannot say is whose turn it is —
+   * and the thread UI drew the "assistant is responding" placeholder from it
+   * alone, so leaving a conversation mid-turn showed every OTHER conversation
+   * an assistant response in progress that it did not have. Observed while a
+   * fallback turn was stranded, which is simply the case that held the flag
+   * long enough to notice.
+   *
+   * Set beside `isGenerating` and cleared with it, so the two cannot disagree.
+   * Deliberately NOT the engine owner's conversation id: the engine may be
+   * held by the assist surface or by a background extraction, and neither of
+   * those is a chat turn with a bubble to draw.
+   */
+  generatingConversationId: string | null;
   streamingText: string;
   modelLoaded: boolean;
   modelPath: string | null;
@@ -149,6 +167,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   conversationTitle: null,
   language: "it",
   isGenerating: false,
+  generatingConversationId: null,
   streamingText: "",
   modelLoaded: false,
   modelPath: null,
@@ -407,7 +426,14 @@ export const useChatStore = create<ChatState>((set, get) => {
     // same rule again and returns null for anything else — this is the cheap
     // half of one recognizer, not a second one.
     if (parseFallbackRetryPrimaryCommand(text)) {
-      set({ isGenerating: true, error: null, notice: null });
+      set({
+        isGenerating: true,
+        // The retry runs in the thread the user typed it in, so the spinner
+        // belongs to that thread and to no other.
+        generatingConversationId: get().conversationId,
+        error: null,
+        notice: null,
+      });
       try {
         const outcome = await runFallbackRetryPrimaryCommand(
           text,
@@ -422,7 +448,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         // for a port that threw where the command does not catch.
         set({ error: err instanceof Error ? err.message : String(err) });
       } finally {
-        set({ isGenerating: false });
+        set({ isGenerating: false, generatingConversationId: null });
         // The banner above says what happened; this keeps the model banner and
         // the Send button agreeing with the engine.
         get().updateModelStatus();
@@ -463,7 +489,12 @@ export const useChatStore = create<ChatState>((set, get) => {
         await postInfo("Session cache cleared. Riavvia l'app per misurare un cold start.");
         return;
       }
-      set({ isGenerating: true, streamingText: "", error: null });
+      set({
+        isGenerating: true,
+        generatingConversationId: get().conversationId,
+        streamingText: "",
+        error: null,
+      });
       try {
         // Lazy import keeps lib/dev (incl. the frozen V2 prompt) out of the
         // release bundle's startup path; the __DEV__ guard alone only removes
@@ -478,7 +509,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       } catch (err) {
         set({ error: err instanceof Error ? err.message : String(err) });
       } finally {
-        set({ isGenerating: false, streamingText: "" });
+        set({ isGenerating: false, generatingConversationId: null, streamingText: "" });
       }
       return;
     }
@@ -509,6 +540,10 @@ export const useChatStore = create<ChatState>((set, get) => {
     set((s) => ({
       messages: [...s.messages, userMsg],
       isGenerating: true,
+      // The turn's own conversation, captured with the flag. Everything below
+      // that clears `isGenerating` clears this too, so a thread can never be
+      // left claiming a response that is not coming.
+      generatingConversationId: conversationId,
       streamingText: "",
       error: null,
     }));
@@ -593,6 +628,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       console.error("[chat-store] the turn threw outside the orchestrator:", err);
       set({
         isGenerating: false,
+        generatingConversationId: null,
         streamingText: "",
         error: err instanceof Error ? err.message : String(err),
       });
@@ -647,6 +683,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         set((s) => ({
           messages: stillLive() ? [...s.messages, pendingMsg] : s.messages,
           isGenerating: false,
+          generatingConversationId: null,
           streamingText: "",
           pendingConfirmation: {
             messageId: pendingMsg.id,
@@ -708,7 +745,12 @@ export const useChatStore = create<ChatState>((set, get) => {
         // orchestrator's history replay skips it — so the next ordinary turn
         // builds exactly the prompt it would have built without it, and the
         // post-failure recovery observed on device is unchanged.
-        set({ isGenerating: false, streamingText: "", error: response.error });
+        set({
+          isGenerating: false,
+          generatingConversationId: null,
+          streamingText: "",
+          error: response.error,
+        });
         if (response.failure) {
           const failureMsg: Message = {
             id: uuid(),
@@ -727,6 +769,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     set((s) => ({
       messages: stillLive() ? [...s.messages, assistantMsg] : s.messages,
       isGenerating: false,
+      generatingConversationId: null,
       streamingText: "",
     }));
 

@@ -140,12 +140,23 @@ export interface Message {
    * structurally cannot reach the model and cannot widen the reasoning-replay
    * problem in `docs/BUGS.md` #54.
    *
-   * Held in memory for the session and deliberately NOT persisted —
-   * `saveMessage` writes no column for it. The block is therefore available
-   * for the rest of the session, as display state, and a conversation reloaded
-   * from SQLite is exactly what it was before this existed. Persisting it would
-   * mean a schema migration whose content is raw chain-of-thought, which is a
-   * decision about storing reasoning rather than about showing it.
+   * PERSISTED, in `messages.reasoning` (migration 14), and that is a change
+   * from how this field started. It was held in memory for the session only,
+   * on the reasoning that a migration storing raw chain-of-thought is a
+   * decision about STORING reasoning rather than about showing it. The device
+   * settled the argument the other way: a QAIRT Qwen3 0.6B `general_chat` turn
+   * showed its 986-character Thinking block, and leaving the conversation and
+   * coming back lost it — a block that is there until you navigate is worse
+   * than one that was never offered. And the decision to store reasoning had
+   * in fact already been taken: an ordinary PROSE turn persists its raw text
+   * with the markers in it, so the same reasoning is already in SQLite for
+   * every turn whose answer the model wrote itself. This column only stops a
+   * TOOL turn being the exception, because there `content` is the tool's own
+   * sentence.
+   *
+   * Still display state, and still unable to reach a model: nothing that
+   * builds a prompt reads anything but `content`. Absent stays absent — a
+   * prose turn stores NULL here, because a second copy would be drawn twice.
    */
   reasoning?: string;
   createdAt: number; // Unix timestamp ms

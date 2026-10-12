@@ -22,16 +22,30 @@ import { useKeyboardHeight } from "../lib/ui/keyboard";
 import { colors, spacing, typography, radii } from "../lib/theme";
 import type { Language, Message } from "../lib/orchestrator/types";
 
+/**
+ * The "assistant is responding" placeholder, and WHOSE thread it belongs to.
+ *
+ * `responding` is not `isGenerating`. The engine is process-global and the
+ * composer's Stop button is drawn from the global flag on purpose — a turn is
+ * in flight whichever conversation is on screen. But a placeholder bubble is a
+ * claim about THIS conversation, and drawing it from the global flag meant
+ * that leaving a thread mid-turn showed every other thread a response in
+ * progress that it was never going to get. Observed while a fallback turn was
+ * stranded, which is only the case that held the flag long enough to notice.
+ *
+ * So the caller passes a boolean that already has the conversation in it, and
+ * this component cannot accidentally widen it again.
+ */
 const StreamingFooter = React.memo(function StreamingFooter({
-  isGenerating,
+  responding,
   streamingText,
   language,
 }: {
-  isGenerating: boolean;
+  responding: boolean;
   streamingText: string;
   language: Language;
 }) {
-  if (!isGenerating) return null;
+  if (!responding) return null;
 
   // Show flame indicator when waiting for first token, streaming bubble once text arrives
   if (!streamingText) return <FlameIndicator />;
@@ -51,6 +65,12 @@ export default function ChatScreen() {
 
   const messages = useChatStore((s) => s.messages);
   const isGenerating = useChatStore((s) => s.isGenerating);
+  // Whether the in-flight turn is THIS conversation's. The composer still reads
+  // the global flag below — a second send must be refused and Stop must be
+  // reachable wherever the user is — but the placeholder bubble does not.
+  const responding = useChatStore(
+    (s) => s.isGenerating && s.generatingConversationId === s.conversationId,
+  );
   const streamingText = useChatStore((s) => s.streamingText);
   const modelLoaded = useChatStore((s) => s.modelLoaded);
   const error = useChatStore((s) => s.error);
@@ -156,14 +176,14 @@ export default function ChatScreen() {
 
   // Throttled scroll during streaming (max once per 500ms)
   useEffect(() => {
-    if (isGenerating && streamingText) {
+    if (responding && streamingText) {
       const now = Date.now();
       if (now - lastScrollRef.current > 500) {
         lastScrollRef.current = now;
         flatListRef.current?.scrollToEnd({ animated: false });
       }
     }
-  }, [isGenerating, streamingText]);
+  }, [responding, streamingText]);
 
   // Scroll when keyboard opens
   useEffect(() => {
@@ -252,7 +272,7 @@ export default function ChatScreen() {
         }
         ListFooterComponent={
           <StreamingFooter
-            isGenerating={isGenerating}
+            responding={responding}
             streamingText={streamingText}
             language={language}
           />

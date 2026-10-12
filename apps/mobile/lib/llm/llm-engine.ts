@@ -30,6 +30,11 @@ import {
   type BackendCleanupReceipt,
   type LoadedSessionIdentity,
 } from "./cleanup-receipt";
+import {
+  beginGenerationProgress,
+  noteGenerationPhase,
+  noteGenerationToken,
+} from "./generation-progress";
 
 // ── The llama.rn lane's failure classification boundary ──────────────────
 //
@@ -857,9 +862,28 @@ export function generate(
   options: GenerateOptions,
   onToken?: (token: string) => void,
 ): Promise<CompletionResult> {
+  // Opened BEFORE the lock is requested, so the queue is one of the waits a
+  // reader can see. This is the only writer of the generation cursor; see
+  // ./generation-progress for why a per-lane writer would be a second answer
+  // to a question about one shared engine.
+  const progress = beginGenerationProgress(options.purpose);
+  // Wrapped once, here, so both lanes below count tokens the same way and the
+  // `!!onToken` the GenieX branch uses to decide `streamTokens` keeps its
+  // meaning. A counter must never be able to fail the generation it is
+  // counting, so the caller's observer is called after the cheap increment and
+  // nothing in between can throw.
+  const observed = onToken
+    ? (token: string) => {
+        noteGenerationToken(progress);
+        onToken(token);
+      }
+    : undefined;
   return withLock(async () => {
     // Fresh turn: clear any stale stop request so it can't leak across turns.
     stopRequest = null;
+    // The lock is held and a lane is about to be asked: from here the wait
+    // belongs to the runtime, not to another engine operation.
+    noteGenerationPhase(progress, "lane-dispatch", loadedBackendId());
 
     const gx = genieXSession();
     if (gx) {
@@ -897,7 +921,7 @@ export function generate(
             ? { enableThinking: options.enableThinking }
             : {}),
         },
-        onToken,
+        observed,
       );
       // The runtime's own numbers, mapped onto the shape callers already read.
       // Nothing is invented: GenieX reports decode speed and token counts but
@@ -978,9 +1002,9 @@ export function generate(
           ? { enable_thinking: options.enableThinking }
           : {}),
       },
-      onToken
+      observed
         ? (data: TokenData) => {
-            if (data.token) onToken(data.token);
+            if (data.token) observed(data.token);
           }
         : undefined,
     );
@@ -1076,6 +1100,11 @@ export function generate(
       stoppedByLimit: result.stopped_limit > 0,
       stoppedByUser: stopRequest !== null,
     };
+    // Resolved or rejected, the lane has answered. A generation that never
+    // reaches this leaves the cursor on the phase it stopped at, which is the
+    // fact a stranded turn used to have no way to state.
+  }).finally(() => {
+    noteGenerationPhase(progress, "settled");
   });
 }
 

@@ -136,9 +136,11 @@ describe("runMigrations — migration chain", () => {
     }
   });
 
-  // The v7 -> v8 step specifically: it is the one a phone in the field has most
-  // recently taken, and the one that touches the hottest table in the app.
-  it("from v7 adds the generation_meta column and nothing else to messages", async () => {
+  // The two migrations that touch the hottest table in the app, from the
+  // oldest version a phone in the field could still be on. Both are ADD
+  // COLUMN, both are nullable, and NOTHING else in the chain names `messages`
+  // — which is what keeps an upgraded install's existing rows intact.
+  it("from v7 adds exactly two nullable columns to messages, and nothing else", async () => {
     const fake = makeFakeDb(7);
     await runMigrations(fake.db);
 
@@ -146,8 +148,25 @@ describe("runMigrations — migration chain", () => {
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
     const touchingMessages = ranSqls.filter((sql) => /\bmessages\b/i.test(sql));
-    expect(touchingMessages).toHaveLength(1);
+    expect(touchingMessages).toHaveLength(2);
     expect(touchingMessages[0]).toMatch(/ALTER TABLE messages ADD COLUMN generation_meta TEXT/i);
+    expect(touchingMessages[1]).toMatch(/ALTER TABLE messages ADD COLUMN reasoning TEXT/i);
+  });
+
+  // The newest step, and the one this release adds: retained reasoning for a
+  // turn whose visible answer is not the model's own prose.
+  it("from v13 adds the reasoning column and touches nothing else", async () => {
+    const fake = makeFakeDb(13);
+    await runMigrations(fake.db);
+
+    const ranSqls = fake.events
+      .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
+      .map((e) => e.sql);
+    expect(ranSqls).toHaveLength(1);
+    expect(ranSqls[0]).toMatch(/ALTER TABLE messages ADD COLUMN reasoning TEXT/i);
+    // No backfill: a message taken before this column existed has no retained
+    // reasoning, and NULL is the honest value for it.
+    expect(ranSqls[0]).not.toMatch(/UPDATE/i);
   });
 
   it("is idempotent: an already-current DB runs no migrations", async () => {
