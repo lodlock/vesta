@@ -20,20 +20,41 @@
  * the profile's; this module picks ONE lane from the profile's own order and
  * then asks the contract whether that exact target may run.
  *
- * ## The one-hop bound, and why it is structural
+ * ## The one-hop bound, and why it is still structural
  *
- * There is no loop over attempts in this file. The flow is straight-line:
- * primary, then at most one fallback, then return or rethrow. A multi-hop
- * chain (QAIRT → HTP → GPU → CPU) is deliberately NOT implemented, and the
- * bound is {@link FALLBACK_ATTEMPT_LIMIT}, asserted before the fallback
- * attempt and recorded in the provenance. A future chain has to replace the
- * control flow rather than loosen a counter, which is the point: a counter can
- * drift to 3 in a one-line change, a straight line cannot become a loop by
- * accident.
+ * AUTOMATIC fallback is primary plus one lane, and nothing else. The bound is
+ * {@link FALLBACK_ATTEMPT_LIMIT}, asserted before the fallback attempt and
+ * recorded in the provenance, and it is a bound on what Vesta does BY ITSELF.
  *
- * The one loop in this module is in {@link oneHopFallbackTarget}, and it walks
- * PROFILE SLOTS, not attempts: it skips lanes the user left as None, and it
- * stops at the first lane that has a saved choice. It never tries a second
+ * There IS now a loop over attempts, and the thing that keeps the bound honest
+ * is that there is exactly one way back to the top of it: the user choosing
+ * `next-fallback` at a stall-recovery prompt (`lib/llm/stall-recovery.ts`).
+ * Every other path out of the loop body returns or terminalizes. So a second
+ * hop cannot happen because a counter drifted, because a retry was added, or
+ * because a failure was reclassified — it happens because somebody tapped a
+ * button that named the model it was about to try. The record keeps the two
+ * apart by construction: {@link FallbackExecutionRecord.fallback} is the
+ * automatic attempt, {@link FallbackExecutionRecord.recoveryHops} is every
+ * attempt that needed a human, and {@link
+ * FallbackExecutionRecord.explicitRecoveryHops} counts the authorizations.
+ *
+ * A user-authorized hop reuses the contract's cleanup proof
+ * (`attemptCleanupFromReceipt` → `cleanupAuthorization`) and its fresh
+ * admission (`freshAttemptDecision`) UNCHANGED. It deliberately does NOT run
+ * `fallbackTransitionDecision`, and the reason is stated rather than worked
+ * around: a stalled attempt's failure class is `unknown`, which
+ * `fallbackFailureDecision` makes terminal — correctly, because nothing
+ * classified it and an automatic retry would be a guess. The whole point of
+ * the choice is that the decision is the user's and not the policy's, so
+ * pretending the contract allowed it would be exactly the "re-derive a
+ * refusal" mistake this module avoids everywhere else. What is NOT relaxed is
+ * the physical part: the cancellation must have settled, the stalled session
+ * must have been authoritatively released, and the next target must pass the
+ * same fresh gate an automatic hop passes.
+ *
+ * The other loop in this module is in {@link oneHopFallbackTarget}, and it
+ * walks PROFILE SLOTS, not attempts: it skips lanes the user left as None, and
+ * it stops at the first lane that has a saved choice. It never tries a second
  * lane because the first one was refused — a refused target is terminal, not a
  * reason to go shopping.
  *
@@ -78,7 +99,17 @@ import {
   type FallbackFreshProvenance,
   type FallbackStage,
   type FallbackTurnSummary,
+  type StallRecoveryIntervalProvenance,
 } from "./fallback-attempt-log";
+import {
+  STALL_CANCEL_SETTLE_GRACE_MS,
+  STALL_RECOVERY_INTERVAL_MS,
+  stallRecoveryChoiceLabel,
+  stallRecoveryResponseMatches,
+  type StallRecoveryChoice,
+  type StallRecoveryPrompt,
+  type StallRecoveryResponse,
+} from "./stall-recovery";
 import {
   attemptCleanupFromReceipt,
   fallbackConsent,
@@ -115,46 +146,39 @@ import type { PlanComputeUnit, PlannerInput } from "../models/execution-planner"
 import type { InstalledModel } from "../models/types";
 
 /**
- * Primary + at most one fallback. The whole of this implementation's budget.
+ * Primary + at most one fallback. The whole of the AUTOMATIC budget.
  *
  * The contract permits the original request plus four lanes; this executor
- * deliberately does not use that headroom yet.
+ * deliberately does not use that headroom on its own.
+ *
+ * It is not a bound on attempts in general, and that distinction is the whole
+ * of the stall-recovery design: a user who chooses `next-fallback` at a stall
+ * prompt authorizes one further hop each time they choose it, and those
+ * attempts are counted in `recoveryHops` / `explicitRecoveryHops` rather than
+ * against this number. Raising this constant would change what Vesta does
+ * unasked, which is a different decision entirely and is not what an explicit
+ * recovery continuation needs.
  */
 export const FALLBACK_ATTEMPT_LIMIT = 2;
 
 /**
- * How long a fallback attempt may produce NOTHING AT ALL before the run gives
- * up on it.
+ * The zero-output bound, which no longer lives here.
  *
- * ## Why this one wait is bounded, when no other is
+ * It moved to `lib/llm/stall-recovery.ts` with the rest of the recovery
+ * vocabulary, and it moved because what it does changed: crossing it used to
+ * terminalize the run and now it asks the user. The threshold itself is
+ * unchanged (180 s, fallback attempts only, cancelled by the first token) and
+ * the argument for having exactly one bounded wait in the engine is unchanged
+ * with it — a watchdog over a whole generation cannot tell a deterministic
+ * strand from a slow decode, and a bound on the FIRST token can.
  *
- * The decision not to add a timeout stands everywhere else, and for the stated
- * reason: a watchdog makes a deterministic internal strand and a slow native
- * decode end in the same recovered state with the same sentence. This bound is
- * the one place that argument does not apply, because it is not a bound on how
- * long a generation may take. It is a bound on how long a generation may take
- * to produce its FIRST token, and the first token cancels it — so a decode of
- * 4096 tokens at one token a second is never touched, while a prefill that
- * never answers is. The two cases the general argument conflates are exactly
- * the two cases this separates.
- *
- * It applies to the FALLBACK attempt only. The primary is the lane the user
- * selected and its own failure is what starts a run; a fallback attempt is
- * already the abnormal path, it runs on a session this run built mid-turn, and
- * when it does not come back the engine stays occupied by it for the life of
- * the process — which is what build 1085 reproduced.
- *
- * ## The number
- *
- * 180 s of zero output. The slowest full re-prefill ever measured on device is
- * 64–79 s (a date above the tool schemas, Qwen3 4B Q4_K_M — see
- * `docs/GAMEPLAN.md`), and a cold start before the prefix cache was 37 s. This
- * is a little over twice the worst measured figure, against a lane that has
- * emitted nothing. It is deliberately not tight: a false trip would abandon a
- * working answer, and the failure it is there to catch has no upper bound at
- * all.
+ * Re-exported here so a reader following the threshold from `docs/BUGS.md` #66
+ * — where it was `FALLBACK_FIRST_OUTPUT_TIMEOUT_MS` — lands on the right value,
+ * and so there is one number rather than two. `STALL_CANCEL_SETTLE_GRACE_MS`
+ * rides along because it is the module's OTHER bounded wait and the two are
+ * only comprehensible together.
  */
-export const FALLBACK_FIRST_OUTPUT_TIMEOUT_MS = 180_000;
+export { STALL_RECOVERY_INTERVAL_MS, STALL_CANCEL_SETTLE_GRACE_MS } from "./stall-recovery";
 
 /**
  * The unwind token a recorded terminal path throws.
@@ -299,11 +323,39 @@ export interface FallbackExecutorPorts {
    * A deadline. `expired` resolves after `ms`; `cancel()` makes it never
    * resolve and releases the timer.
    *
-   * A port rather than `setTimeout` so the one bounded wait in this module is
+   * A port rather than `setTimeout` so the bounded waits in this module are
    * testable without real time, and so the executor still contains no I/O. The
    * device implementation is a `setTimeout`/`clearTimeout` pair.
+   *
+   * `purpose` names WHICH of the module's two bounded waits this is, because
+   * they are different questions with different consequences and a reader —
+   * or a test — must be able to tell them apart without matching on a number.
+   * `stall-interval` is the zero-output threshold that opens the recovery
+   * prompt; `cancel-settle` is the grace a cancellation gets to be PROVED,
+   * which is what every teardown and every further load is gated on. The
+   * device implementation ignores it.
    */
-  timer(ms: number): { expired: Promise<void>; cancel(): void };
+  timer(
+    ms: number,
+    purpose: "stall-interval" | "cancel-settle",
+  ): { expired: Promise<void>; cancel(): void };
+  /**
+   * Ask the user what to do about a generation that has produced nothing.
+   *
+   * Called at every crossing of the zero-output threshold, for the attempt
+   * that crossed it, with everything observable about the stall. It must
+   * resolve — a parked promise here parks the turn — and a surface that cannot
+   * draw the prompt must resolve `stop`, which is exactly the behaviour the
+   * threshold had before it became a question.
+   *
+   * The response carries the prompt's own identity back, and the executor
+   * re-checks it with `stallRecoveryResponseMatches` rather than trusting the
+   * value: a prompt can be on screen for minutes, during which the turn can
+   * end, the session can be replaced and another interval can open and close.
+   * A response that does not match is recorded as `unanswered` and read as
+   * `stop`.
+   */
+  stallRecovery(prompt: StallRecoveryPrompt): Promise<StallRecoveryResponse | null>;
   /**
    * Where the engine's in-flight generation is, in words.
    *
@@ -316,11 +368,17 @@ export interface FallbackExecutorPorts {
   /**
    * Ask the lane to stop the generation this run's turn owns.
    *
-   * Used by the first-output watchdog before it records its terminal, so the
-   * native call has been told to end rather than merely abandoned — and so the
-   * lane marks its own shared session dirty, which is what stops the next turn
-   * continuing a KV that may still be written to. Must never throw; a failure
-   * is reported in the stall record.
+   * Used by every stall-recovery action except `wait`, so the native call has
+   * been told to end rather than merely abandoned — and so the lane marks its
+   * own shared session dirty, which is what stops the next turn continuing a
+   * KV that may still be written to.
+   *
+   * Resolving says only that the REQUEST was delivered. Whether the native
+   * call actually let go is a separate observation the executor makes for
+   * itself, by waiting a bounded grace for the abandoned generation's own
+   * promise to come back, and it is that observation — never this one — that
+   * authorizes a teardown or another load. May reject; a failure is reported
+   * in the stall record and in the interval's own `cancel` entry.
    */
   cancelGeneration(): Promise<void>;
   now(): number;
@@ -522,6 +580,11 @@ export async function runGenerationWithFallback(
     fresh: [],
     proposed: null,
     fallback: null,
+    // Empty on an ordinary run: nothing crossed the zero-output threshold, so
+    // there was no decision to take and no hop to authorize.
+    stallRecovery: [],
+    recoveryHops: [],
+    explicitRecoveryHops: 0,
     // A CURSOR, not an outcome. It names the step the run is on, and `finish`
     // overwrites it with the step the run stopped at. Published immediately
     // below so that a run which never reaches a terminal path is still the
@@ -806,11 +869,25 @@ export async function runGenerationWithFallback(
         cleanup,
       });
 
+      /**
+       * The fresh observations for ONE attempt against ONE target.
+       *
+       * Parameterized by target, row and attempt number rather than closing
+       * over the automatic fallback's, because a user-authorized hop acquires
+       * its own round against a different lane and `freshAttemptDecision`
+       * checks that the evidence is bound to the exact attempt and target it
+       * is being asked about. Sharing the closure would have made a hop's
+       * evidence claim to be attempt 2's.
+       */
       const acquireFresh = async (
         round: FallbackFreshProvenance["round"],
         freshInput: PlannerInput,
+        forTarget: ExecutionTarget,
+        forRow: InstalledModel,
+        forOption: FallbackOption,
+        forAttemptNumber: number,
       ): Promise<FreshAttemptEvidence> => {
-        const payload = await ports.payloadCheck(fallbackRow).catch((e: unknown) => ({
+        const payload = await ports.payloadCheck(forRow).catch((e: unknown) => ({
           status: "unknown" as const,
           reason: `The payload check threw: ${e instanceof Error ? e.message : String(e)}`,
         }));
@@ -830,14 +907,14 @@ export async function runGenerationWithFallback(
             };
         const evidence: FreshAttemptEvidence = {
           runId,
-          attemptNumber: 2,
-          target,
+          attemptNumber: forAttemptNumber,
+          target: forTarget,
           checkedAt: new Date(ports.now()).toISOString(),
           input: freshInput,
           payload,
           session,
           cancelled: latch(),
-          resources: ports.resourceCheck(option),
+          resources: ports.resourceCheck(forOption),
         };
         record.fresh.push({
           checkedAt: evidence.checkedAt,
@@ -868,7 +945,7 @@ export async function runGenerationWithFallback(
       // Vesta already knows it will refuse — the same reasoning as the
       // pre-confirmation contact screen in the orchestrator.
       setStage("fresh-checks");
-      const preFresh = await acquireFresh("pre-consent", input!);
+      const preFresh = await acquireFresh("pre-consent", input!, target, fallbackRow, option, 2);
       const preDecision = freshAttemptDecision(fallbackRequest, target, 2, preFresh);
       noteDecision(preDecision);
       if (!preDecision.allowed) {
@@ -1004,7 +1081,7 @@ export async function runGenerationWithFallback(
             "fresh-checks",
           );
         }
-        finalFresh = await acquireFresh("final", freshInput!);
+        finalFresh = await acquireFresh("final", freshInput!, target, fallbackRow, option, 2);
       }
       setStage("transition-gate");
       const attempts: readonly ExecutionAttempt[] = [attemptOne(finalFresh)];
@@ -1026,8 +1103,10 @@ export async function runGenerationWithFallback(
       }
       if (attempts.length + 1 > FALLBACK_ATTEMPT_LIMIT) {
         // Unreachable with one recorded attempt, and kept as the explicit bound
-        // rather than left implicit in the straight-line flow: this is the line
-        // that would have to change for a second hop to exist.
+        // on the AUTOMATIC hop: this is the line that would have to change for
+        // Vesta to descend a second lane unasked. A user-authorized recovery
+        // continuation does not pass through here and is not counted against
+        // this number — see `recoveryHops`.
         terminal(
           "exhausted",
           `This executor allows ${FALLBACK_ATTEMPT_LIMIT} attempts (primary + one fallback).`,
@@ -1035,280 +1114,763 @@ export async function runGenerationWithFallback(
         );
       }
 
-      // ── Attempt 2: the one fallback ─────────────────────────────────────
-      const fallbackStartedAt = ports.now();
-      record.fallback = {
-        number: 2,
-        modelId: target.selection.model.id,
-        modelName: target.selection.model.displayName,
-        backend: target.selection.model.backend,
-        computeUnit: target.selection.computeUnit,
-        lane: target.lane,
-        startedAt: fallbackStartedAt,
-        endedAt: null,
-        output: "none",
-        result: "failed",
-      };
-      setStage("fallback-load");
-      // Not `generating`: nothing decodes for the length of a multi-gigabyte
-      // load, and this is the longest wait in the run.
-      ports.noteOwnerState("loading");
-      try {
-        await ports.load(target, fallbackRow);
-      } catch (loadErr) {
-        const loadFailure = classifyAttemptFailure(loadErr);
-        record.fallback.endedAt = ports.now();
-        record.fallback.failure = loadFailure;
-        // A fallback attempt's own failure is terminal in this executor, so this
-        // is provenance rather than a gate — but it is the contract's sentence
-        // either way, and a reader deciding whether a second hop would have been
-        // admissible needs to see it rather than infer it.
-        record.fallback.eligibility = eligibilityOf(loadFailure, record.fallback.output);
-        terminal(
-          "exhausted",
-          `The fallback target failed to load: ${loadFailure.reason}. No further lane is ` +
-            "attempted.",
-          "fallback-load",
-        );
-      }
-      // The last checkpoint, and the one that was missing (`docs/BUGS.md` #49).
+      // ── Attempt 2, and every hop the user authorizes after it ───────────
       //
-      // The load is the longest wait in the run — a multi-gigabyte session — and
-      // it was the only wait with no latch after it. The engine's stop flag is
-      // CLEARED at the top of every generation, so a Stop pressed during the
-      // load set a flag that the generation it was meant to prevent then
-      // destroyed, and the fallback answered a turn the user had cancelled.
+      // One loop with exactly ONE way back to its top: the user choosing
+      // `next-fallback` at a stall-recovery prompt. Attempt 2 is the automatic
+      // fallback the transition gate above admitted, and the only one Vesta
+      // ever reaches by itself; attempts 3 and later are explicit recovery
+      // continuations, each authorized separately, each recorded in
+      // `recoveryHops` rather than against `FALLBACK_ATTEMPT_LIMIT`.
       //
-      // The target stays loaded. It is a legitimately loaded session that the
-      // next message will use, and tearing it down here would turn a Stop into
-      // a second multi-gigabyte load.
-      //
-      // And because it stays loaded, it is CLAIMED here — before the latch
-      // below, before the thinking read and before the generation. A session a
-      // fallback opened is a fallback session from the moment it exists, and
-      // every path from here on can end without a generation: a Stop during
-      // the load, a generation that fails, a generation that never returns. On
-      // each of those the claim used to be absent, so Diagnostics reported a
-      // resident GenieX session for a model nobody selected as
-      // `unexplained-session` — a defect badge on a session Vesta had just
-      // built on purpose — and `stickyFallbackRefusal` found no claim either,
-      // which left the next turn free to descend a SECOND profile lane from
-      // it. `generated: false` keeps the claim from saying the session
-      // answered; it is refined below when one actually does.
-      //
-      // Read from the ENGINE rather than assumed: the serial is the claim's
-      // identity and a lane that names no session cannot be claimed at all,
-      // which is honest — that state is `unidentified-session`, not a defect.
-      const openedSession = ports.loadedSession();
-      const openedAt = ports.now();
+      // Every other path out of the body returns, or terminalizes and throws.
+      type AttemptOutcome =
+        | { kind: "resolved"; result: CompletionResult }
+        | { kind: "rejected"; err: unknown };
+
       /**
-       * The claim for the session this load opened.
+       * Ask the lane to stop, then find out — bounded — whether it actually did.
        *
-       * One builder for both calls so the two cannot disagree about anything
-       * except the two fields a generation is allowed to change, and so
-       * `openedAt` keeps meaning when the SESSION was opened rather than when
-       * the claim was last written.
+       * Two observations, and only the second one authorizes anything. The
+       * first is that the cancel REQUEST was delivered, which is all
+       * `cancelGeneration` can report. The second is that the abandoned
+       * generation's own promise came back, which is the only evidence this
+       * process has that the native call released the engine's mutex — and it
+       * is what `stop-and-unload` and `next-fallback` are gated on, because a
+       * teardown or a load issued while that call is still out there queues
+       * behind it forever.
+       *
+       * It never throws: a cancel that failed is a recorded fact, not a reason
+       * to lose the rest of the recovery decision.
        */
-      const sessionClaim = (
-        answered: { modelName: string | null } | null,
-      ): FallbackSessionClaim | null =>
-        openedSession === null
-          ? null
-          : {
-              sessionSerial: openedSession.serial,
-              openedAt,
-              runId,
-              primaryModelName: primaryRow.displayName,
-              // Non-null here: `primaryExecutionTarget` refused the whole run
-              // otherwise.
-              primaryModelId: primarySession!.modelId,
-              primaryLane: requested.lane,
-              failureClass: failure.kind,
-              reason: failure.reason,
-              fallbackModelId: openedSession.modelId,
-              // Only a generation can supply this, and inventing the
-              // registry's display name at the load would make the field stop
-              // meaning "what the lane filed".
-              fallbackModelName: answered?.modelName ?? null,
-              fallbackBackend: openedSession.backend,
-              fallbackComputeUnit: openedSession.computeUnit,
-              generated: answered !== null,
-              originConversationId: request.conversationId,
-            };
-      const openedClaim = sessionClaim(null);
-      if (openedClaim) ports.noteFallbackSession(openedClaim);
-      if (latch()) {
-        record.fallback.endedAt = ports.now();
-        record.fallback.output = "none";
-        terminal(
-          "cancelled",
-          "The run was cancelled while the fallback target was loading; the target is " +
-            "loaded but nothing was generated.",
-          "fallback-load",
-        );
-      }
-      // Read AFTER the load, so `thinking-mode` asks the row of the model that is
-      // now loaded. The primary's value in `request.options.enableThinking` is
-      // deliberately dropped rather than reused.
-      let enableThinking: boolean | undefined;
-      try {
-        enableThinking = await ports.thinkingMode({ suppressed: request.suppressThinking });
-      } catch {
-        // Unreadable means "say nothing and let the model's template default
-        // stand" — the same answer `turnThinkingMode` gives on failure.
-        enableThinking = undefined;
-      }
-      const { enableThinking: primaryThinking, ...baseOptions } = request.options;
-      void primaryThinking;
-      let emittedFallback = 0;
-      // The one bounded wait in this module. Armed before the generation and
-      // cancelled by its FIRST token, so it can only ever fire on a lane that
-      // has produced nothing — see FALLBACK_FIRST_OUTPUT_TIMEOUT_MS.
-      //
-      // A surface that streams nothing (`request.onToken` absent) cannot reach
-      // this line: zero observed output is what makes a failure eligible at
-      // all, and an unobservable attempt is `unknown`, which the contract
-      // refuses. The deadline is armed regardless rather than conditionally,
-      // because the alternative is a path with no bound reachable only if that
-      // invariant ever changes.
-      const firstOutput = ports.timer(FALLBACK_FIRST_OUTPUT_TIMEOUT_MS);
-      const observeFallback = request.onToken
-        ? (token: string) => {
-            emittedFallback++;
-            // Idempotent, and the first token is the only one that matters:
-            // from here the attempt is producing output and is not bounded by
-            // anything this executor owns.
-            if (emittedFallback === 1) firstOutput.cancel();
-            request.onToken!(token);
-          }
-        : undefined;
-      setStage("fallback-generate");
-      ports.noteOwnerState("generating");
-      const generateStartedAt = ports.now();
-      // Reified so the race below can read the outcome without a second await,
-      // and so a generation the watchdog abandons still has exactly one
-      // handler — attached here, never left floating.
-      const attempted = ports
-        .generate(
-          request.messages,
-          { ...baseOptions, ...(enableThinking === undefined ? {} : { enableThinking }) },
-          observeFallback,
-        )
-        .then(
-          (result) => ({ kind: "resolved" as const, result }),
-          (err: unknown) => ({ kind: "rejected" as const, err }),
-        );
-      const raced = await Promise.race([
-        attempted,
-        firstOutput.expired.then(() => ({ kind: "stalled" as const })),
-      ]);
-      // Always, on every branch: a resolved or rejected generation has no use
-      // for the deadline, and a stalled one has already consumed it.
-      firstOutput.cancel();
-      // The rule is ZERO output, and it is enforced HERE rather than left to
-      // the timer's cancellation. `cancel()` and the first token are two
-      // events in the same microtask queue, and a deadline that had already
-      // fired when the token arrived would otherwise abandon a generation that
-      // is demonstrably producing text. With this, the bound cannot apply to
-      // an attempt that emitted anything, whatever order the two landed in.
-      const outcome =
-        raced.kind === "stalled" && emittedFallback > 0 ? await attempted : raced;
-      if (outcome.kind === "stalled") {
-        // The generation is still out there. It is told to stop — which is
-        // also what marks the lane's shared session dirty, so the next turn
-        // cannot continue a KV this abandoned call may still be writing to —
-        // and then the run terminalizes rather than waiting on it forever.
-        let cancelError: string | null = null;
+      const settleCancel = async (
+        attempted: Promise<AttemptOutcome>,
+      ): Promise<NonNullable<StallRecoveryIntervalProvenance["cancel"]>> => {
+        const requestedAt = ports.now();
+        let error: string | null = null;
         try {
           await ports.cancelGeneration();
         } catch (err) {
-          cancelError = err instanceof Error ? err.message : String(err);
+          error = err instanceof Error ? err.message : String(err);
         }
-        const stalledAt = ports.now();
-        const progress = ports.generationProgress();
-        // `endedAt` is when the executor stopped waiting, not when the native
-        // call ended — it may not have. `stall.lateSettlement` is the field
-        // that answers whether it ever did.
-        record.fallback.endedAt = stalledAt;
-        record.fallback.output = "none";
-        record.fallback.result = "failed";
-        const stallReason =
-          `The fallback attempt produced no output within ` +
-          `${Math.round(FALLBACK_FIRST_OUTPUT_TIMEOUT_MS / 1000)}s and did not fail. ` +
-          `The engine's generation cursor was: ${progress}.`;
-        // `unknown` is the honest class: nothing was classified, because
-        // nothing failed. Recorded as a failure because the ATTEMPT did not
-        // answer, which is what the record is about.
-        record.fallback.failure = { kind: "unknown", reason: stallReason };
-        record.fallback.eligibility = eligibilityOf(record.fallback.failure, "none");
-        const stall: NonNullable<FallbackAttemptProvenance["stall"]> = {
-          waitedMs: stalledAt - generateStartedAt,
-          tokensObserved: emittedFallback,
-          progress,
-          cancelRequested: true,
-          cancelError,
-          lateSettlement: null,
+        const grace = ports.timer(STALL_CANCEL_SETTLE_GRACE_MS, "cancel-settle");
+        const settled = await Promise.race([
+          attempted.then(() => true),
+          grace.expired.then(() => false),
+        ]);
+        grace.cancel();
+        return {
+          requestedAt,
+          settled,
+          settledAfterMs: settled ? ports.now() - requestedAt : null,
+          error,
         };
-        record.fallback.stall = stall;
-        // One handler for the abandoned call, written once. It is the same run
-        // recording about its own attempt, so the record still has one writer;
-        // what it adds is the only fact a reader cannot get any other way.
+      };
+
+      /**
+       * Whether the abandoned native call ever came back, written at most once.
+       *
+       * Diagnostic ONLY. It mutates one field of a record the run has already
+       * terminalized and republishes it; it never touches the terminal, the
+       * stage, `finishedAt` or the result, and there is no path from here to a
+       * value the caller sees. A turn that ended stays ended — what this adds
+       * is the difference between "the runtime was slow and the cancel reached
+       * it" and "the promise is gone for the life of the process", which is a
+       * different bug report and cannot be got any other way.
+       */
+      const noteLateSettlement = (
+        attempted: Promise<AttemptOutcome>,
+        stall: NonNullable<FallbackAttemptProvenance["stall"]>,
+        from: number,
+      ): void => {
         void attempted.then((late) => {
           if (stall.lateSettlement) return;
           stall.lateSettlement = {
-            afterMs: ports.now() - stalledAt,
+            afterMs: ports.now() - from,
             outcome: late.kind === "resolved" ? "resolved" : "rejected",
             detail:
               late.kind === "resolved"
                 ? `The abandoned generation returned ${late.result.text.length} char(s) ` +
-                  "after the run had already terminalized; it was not shown."
+                  "after the run had already moved on; it was not shown."
                 : `The abandoned generation rejected: ${
                     late.err instanceof Error ? late.err.message : String(late.err)
                   }.`,
           };
           ports.record(record);
         });
-        terminal(
-          "exhausted",
-          `${stallReason} The lane was asked to cancel` +
-            `${cancelError ? ` and the cancel itself failed (${cancelError})` : ""}. ` +
-            "This executor attempts no further lane.",
-          "fallback-generate",
-        );
-      }
-      if (outcome.kind === "rejected") {
-        // STOP. One fallback attempt is the whole budget: no second target, no
-        // next lane, no recursion. The PRIMARY failure is what the caller hears,
-        // because it is what started this; the fallback's own failure is recorded
-        // beside it rather than substituted for it.
-        const fallbackFailure = classifyAttemptFailure(outcome.err);
-        record.fallback.endedAt = ports.now();
-        record.fallback.output = !request.onToken
-          ? "unknown"
-          : emittedFallback > 0
-            ? "partial"
-            : "none";
-        record.fallback.failure = fallbackFailure;
-        record.fallback.eligibility = eligibilityOf(fallbackFailure, record.fallback.output);
-        terminal(
-          "exhausted",
-          `The fallback attempt failed (${fallbackFailure.kind}: ${fallbackFailure.reason}). ` +
-            "This executor attempts no further lane.",
-          "fallback-generate",
-        );
-      }
-      {
+      };
+
+      /**
+       * Release the exact stalled session and say what the receipt proved.
+       *
+       * The contract's own readers, unchanged: `attemptCleanupFromReceipt` for
+       * the status and `cleanupAuthorization` for whether continuing is
+       * authorized. A recovery teardown must not be able to mean something
+       * weaker by "released" than the automatic path's cleanup does.
+       *
+       * It does not clear the sticky fallback claim, and does not need to:
+       * `currentFallbackSession` compares the claim's serial against the
+       * engine's live one, so a released session's claim has already expired
+       * by the time anybody reads it.
+       */
+      const releaseStalledSession = async (
+        session: LoadedSessionIdentity,
+      ): Promise<{ status: AttemptCleanup["status"]; reason: string; authorized: boolean }> => {
+        try {
+          const released = await ports.cleanup(session);
+          const cleaned = attemptCleanupFromReceipt(released.receipt, session, released.live);
+          const auth = cleanupAuthorization(released.receipt, session, released.live);
+          return { status: cleaned.status, reason: cleaned.reason, authorized: auth.authorized };
+        } catch (err) {
+          return {
+            status: "unknown",
+            reason: `The teardown threw: ${err instanceof Error ? err.message : String(err)}`,
+            authorized: false,
+          };
+        }
+      };
+
+      let attemptNumber = 2;
+      let currentTarget: ExecutionTarget = target;
+      let currentRow: InstalledModel = fallbackRow;
+      let currentChoices: FallbackChoices = choices;
+      // Monotonic for the whole run, across attempts: it is part of what a
+      // prompt instance is keyed by, and two intervals on different attempts
+      // must never share a number.
+      let intervalNumber = 0;
+
+      for (;;) {
+        const isRecoveryHop = attemptNumber > 2;
+        const attempt: FallbackAttemptProvenance = {
+          number: attemptNumber,
+          modelId: currentTarget.selection.model.id,
+          modelName: currentTarget.selection.model.displayName,
+          backend: currentTarget.selection.model.backend,
+          computeUnit: currentTarget.selection.computeUnit,
+          lane: currentTarget.lane,
+          startedAt: ports.now(),
+          endedAt: null,
+          output: "none",
+          result: "failed",
+        };
+        // Two slots, deliberately, so "did Vesta descend a second lane on its
+        // own" is answerable without reading prose. See `recoveryHops`.
+        if (isRecoveryHop) record.recoveryHops.push(attempt);
+        else record.fallback = attempt;
+
+        setStage(isRecoveryHop ? "recovery-load" : "fallback-load");
+        // Not `generating`: nothing decodes for the length of a multi-gigabyte
+        // load, and this is the longest wait in the run.
+        ports.noteOwnerState("loading");
+        try {
+          await ports.load(currentTarget, currentRow);
+        } catch (loadErr) {
+          const loadFailure = classifyAttemptFailure(loadErr);
+          attempt.endedAt = ports.now();
+          attempt.failure = loadFailure;
+          // A fallback attempt's own failure is terminal in this executor, so
+          // this is provenance rather than a gate — but it is the contract's
+          // sentence either way, and a reader deciding whether a further hop
+          // would have been admissible needs to see it rather than infer it.
+          attempt.eligibility = eligibilityOf(loadFailure, attempt.output);
+          terminal(
+            "exhausted",
+            `The ${isRecoveryHop ? "user-authorized recovery" : "fallback"} target failed ` +
+              `to load: ${loadFailure.reason}. No further lane is attempted automatically.`,
+            isRecoveryHop ? "recovery-load" : "fallback-load",
+          );
+        }
+        // The last checkpoint, and the one that was missing (`docs/BUGS.md` #49).
+        //
+        // The load is the longest wait in the run — a multi-gigabyte session —
+        // and it was the only wait with no latch after it. The engine's stop
+        // flag is CLEARED at the top of every generation, so a Stop pressed
+        // during the load set a flag that the generation it was meant to
+        // prevent then destroyed, and the fallback answered a turn the user had
+        // cancelled.
+        //
+        // The target stays loaded. It is a legitimately loaded session that the
+        // next message will use, and tearing it down here would turn a Stop into
+        // a second multi-gigabyte load.
+        //
+        // And because it stays loaded, it is CLAIMED here — before the latch
+        // below, before the thinking read and before the generation. A session a
+        // fallback opened is a fallback session from the moment it exists, and
+        // every path from here on can end without a generation: a Stop during
+        // the load, a generation that fails, a generation nobody waits out. On
+        // each of those the claim used to be absent, so Diagnostics reported a
+        // resident GenieX session for a model nobody selected as
+        // `unexplained-session` — a defect badge on a session Vesta had just
+        // built on purpose — and `stickyFallbackRefusal` found no claim either,
+        // which left the next turn free to descend a SECOND profile lane from
+        // it. `generated: false` keeps the claim from saying the session
+        // answered; it is refined below when one actually does.
+        //
+        // Read from the ENGINE rather than assumed: the serial is the claim's
+        // identity and a lane that names no session cannot be claimed at all,
+        // which is honest — that state is `unidentified-session`, not a defect.
+        const openedSession = ports.loadedSession();
+        const openedAt = ports.now();
+        /**
+         * The claim for the session this load opened.
+         *
+         * One builder for both calls so the two cannot disagree about anything
+         * except the two fields a generation is allowed to change, and so
+         * `openedAt` keeps meaning when the SESSION was opened rather than when
+         * the claim was last written.
+         */
+        const sessionClaim = (
+          answeredBy: { modelName: string | null } | null,
+        ): FallbackSessionClaim | null =>
+          openedSession === null
+            ? null
+            : {
+                sessionSerial: openedSession.serial,
+                openedAt,
+                runId,
+                primaryModelName: primaryRow.displayName,
+                // Non-null here: `primaryExecutionTarget` refused the whole run
+                // otherwise.
+                primaryModelId: primarySession!.modelId,
+                primaryLane: requested.lane,
+                failureClass: failure.kind,
+                reason: failure.reason,
+                fallbackModelId: openedSession.modelId,
+                // Only a generation can supply this, and inventing the
+                // registry's display name at the load would make the field stop
+                // meaning "what the lane filed".
+                fallbackModelName: answeredBy?.modelName ?? null,
+                fallbackBackend: openedSession.backend,
+                fallbackComputeUnit: openedSession.computeUnit,
+                generated: answeredBy !== null,
+                originConversationId: request.conversationId,
+              };
+        const openedClaim = sessionClaim(null);
+        if (openedClaim) ports.noteFallbackSession(openedClaim);
+        if (latch()) {
+          attempt.endedAt = ports.now();
+          attempt.output = "none";
+          terminal(
+            "cancelled",
+            `The run was cancelled while the ${
+              isRecoveryHop ? "recovery" : "fallback"
+            } target was loading; the target is loaded but nothing was generated.`,
+            isRecoveryHop ? "recovery-load" : "fallback-load",
+          );
+        }
+        // Read AFTER the load, so `thinking-mode` asks the row of the model that
+        // is now loaded. The primary's value in `request.options.enableThinking`
+        // is deliberately dropped rather than reused.
+        let enableThinking: boolean | undefined;
+        try {
+          enableThinking = await ports.thinkingMode({ suppressed: request.suppressThinking });
+        } catch {
+          // Unreadable means "say nothing and let the model's template default
+          // stand" — the same answer `turnThinkingMode` gives on failure.
+          enableThinking = undefined;
+        }
+        const { enableThinking: primaryThinking, ...baseOptions } = request.options;
+        void primaryThinking;
+
+        let emittedAttempt = 0;
+        // The deadline IN FORCE, so the first token cancels the one that is
+        // currently armed rather than a stale object. Exactly one timer exists
+        // at a time: each interval arms one and cancels it before the next is
+        // armed, which is what keeps repeated `wait`s from stacking timers.
+        let deadline: { expired: Promise<void>; cancel(): void } | null = null;
+        const observeAttempt = request.onToken
+          ? (token: string) => {
+              emittedAttempt++;
+              // Idempotent, and the first token is the only one that matters:
+              // from here the attempt is producing output and is bounded by
+              // nothing this executor owns.
+              if (emittedAttempt === 1) deadline?.cancel();
+              request.onToken!(token);
+            }
+          : undefined;
+        setStage(isRecoveryHop ? "recovery-generate" : "fallback-generate");
+        ports.noteOwnerState("generating");
+        const generateStartedAt = ports.now();
+        // Reified so the interval loop can read the outcome without a second
+        // await, and so a generation the user abandons still has exactly one
+        // handler — attached here, never left floating.
+        const attempted: Promise<AttemptOutcome> = ports
+          .generate(
+            request.messages,
+            { ...baseOptions, ...(enableThinking === undefined ? {} : { enableThinking }) },
+            observeAttempt,
+          )
+          .then(
+            (result) => ({ kind: "resolved" as const, result }),
+            (err: unknown) => ({ kind: "rejected" as const, err }),
+          );
+
+        // ── The zero-output intervals ─────────────────────────────────────
+        //
+        // One iteration per 180 s of silence. A token, a result or a rejection
+        // ends it; so does any choice other than `wait`. `wait` re-arms the
+        // same bound from the moment the user chose and changes nothing else at
+        // all — not the owner, not the session, not the native call.
+        let intervalStartedAt = generateStartedAt;
+        let attemptIntervals = 0;
+        let waitCount = 0;
+        let settled: AttemptOutcome | null = null;
+        let decided: {
+          /** What the run must now do. `wait` never reaches here. */
+          action: Exclude<StallRecoveryChoice, "wait">;
+          /** What the user chose, or null when nobody answered this prompt. */
+          answered: StallRecoveryChoice | null;
+          /** Set when the user's choice was overridden, with the reason. */
+          override: string | null;
+          interval: StallRecoveryIntervalProvenance;
+        } | null = null;
+
+        for (;;) {
+          deadline = ports.timer(STALL_RECOVERY_INTERVAL_MS, "stall-interval");
+          const raced = await Promise.race([
+            attempted,
+            deadline.expired.then(() => ({ kind: "stalled" as const })),
+          ]);
+          // Always, on every branch: a settled generation has no use for the
+          // deadline, and a stalled interval has already consumed it.
+          deadline.cancel();
+          deadline = null;
+          if (raced.kind !== "stalled") {
+            settled = raced;
+            break;
+          }
+          // The rule is ZERO output, and it is enforced HERE rather than left
+          // to the timer's cancellation. `cancel()` and the first token are two
+          // events in the same microtask queue, and a deadline that had already
+          // fired when the token arrived would otherwise interrupt a generation
+          // that is demonstrably producing text. With this, no prompt can ever
+          // be opened for an attempt that emitted anything, whatever order the
+          // two landed in.
+          if (emittedAttempt > 0) {
+            settled = await attempted;
+            break;
+          }
+
+          attemptIntervals++;
+          intervalNumber++;
+          const thresholdCrossedAt = ports.now();
+          const progress = ports.generationProgress();
+          // What `next-fallback` WOULD try, for the prompt to name. Advisory:
+          // it is resolved from the planner input this run froze, and the
+          // authoritative selection happens only after the stalled session has
+          // been proved released. The two agree in the ordinary case; when they
+          // do not, the fresh one wins and both are recorded.
+          const advisory = oneHopFallbackTarget(currentTarget.lane, profile!, currentChoices);
+          const prompt: StallRecoveryPrompt = {
+            promptId: `${runId}-stall-${intervalNumber}`,
+            runId,
+            turnId: ports.owner.turnId,
+            surface: ports.owner.surface,
+            conversationId: request.conversationId,
+            sessionSerial: openedSession?.serial ?? null,
+            attemptNumber,
+            intervalNumber,
+            modelName: currentTarget.selection.model.displayName,
+            laneLabel: FALLBACK_LANE_LABELS[currentTarget.lane],
+            primaryModelName: primaryRow.displayName,
+            primaryLaneLabel: FALLBACK_LANE_LABELS[requested.lane],
+            generationStartedAt: generateStartedAt,
+            intervalStartedAt,
+            openedAt: thresholdCrossedAt,
+            waitedThisIntervalMs: thresholdCrossedAt - intervalStartedAt,
+            totalWaitedMs: thresholdCrossedAt - generateStartedAt,
+            tokensObserved: emittedAttempt,
+            progress,
+            waitCount,
+            explicitRecoveryHops: record.explicitRecoveryHops,
+            nextCandidate:
+              advisory.target === null
+                ? null
+                : {
+                    modelName: advisory.target.selection.model.displayName,
+                    laneLabel: FALLBACK_LANE_LABELS[advisory.target.lane],
+                  },
+            nextCandidateRefusal:
+              advisory.target === null ? [advisory.reason, ...advisory.skipped].join(" ") : null,
+          };
+          // The owner is NOT idle and is NOT generating-as-usual: the native
+          // call is very probably still in flight and still holding the engine's
+          // mutex while nobody waits on it. That is the state this value exists
+          // to name — see `EngineOwnerState`.
+          setStage("stall-recovery-prompt");
+          ports.noteOwnerState("awaiting-stall-decision");
+          const promptOpenedAt = ports.now();
+          const response = await ports.stallRecovery(prompt).catch(() => null);
+          const answeredAt = ports.now();
+          // Checked rather than trusted. A prompt can be on screen for minutes,
+          // and in that time the turn can end, the session can be replaced and
+          // another interval can open and close.
+          const matched = stallRecoveryResponseMatches(prompt, response);
+          const answered: StallRecoveryChoice | null = matched ? response!.choice : null;
+          const interval: StallRecoveryIntervalProvenance = {
+            attemptNumber,
+            intervalNumber,
+            attemptIntervalNumber: attemptIntervals,
+            generationStartedAt: generateStartedAt,
+            intervalStartedAt,
+            thresholdCrossedAt,
+            waitedThisIntervalMs: thresholdCrossedAt - intervalStartedAt,
+            totalWaitedMs: thresholdCrossedAt - generateStartedAt,
+            tokensObserved: emittedAttempt,
+            progress,
+            promptOpenedAt,
+            choice: answered ?? "unanswered",
+            choiceAt: matched ? answeredAt : null,
+            waitCountBefore: waitCount,
+            nextIntervalStartedAt: null,
+            cancel: null,
+            cleanup: null,
+            nextCandidate: null,
+            freshCheck: null,
+            outcome: "",
+          };
+          record.stallRecovery.push(interval);
+          ports.record(record);
+
+          // Three ways a choice is overridden, and all three mean `stop`.
+          //
+          // A response that does not match this prompt instance answered a
+          // different question. A turn that no longer owns the engine has
+          // nobody left to show an answer to, exactly as at the consent wait. A
+          // latched run was cancelled by its own user while the prompt was
+          // open. In each case continuing on the user's nominal choice would be
+          // acting on an authorization that does not exist — and for `wait`
+          // specifically it would keep a turn alive that has already ended.
+          const override = !matched
+            ? "No answer matched this prompt instance, so the run stopped itself."
+            : !ports.ownerStillLive()
+              ? "The turn that opened this prompt no longer owns the engine, so the choice " +
+                "could not be executed on its behalf."
+              : latch()
+                ? "The run was cancelled while the prompt was open, so a late choice could " +
+                  "not revive it."
+                : null;
+          const action: StallRecoveryChoice = override !== null ? "stop" : answered!;
+
+          if (action === "wait") {
+            // Nothing is cancelled, nothing is released, nothing is reloaded.
+            // The same generation keeps running on the same session for the
+            // same owner, and the only thing that changes is when the next
+            // interval began.
+            waitCount++;
+            intervalStartedAt = answeredAt;
+            interval.nextIntervalStartedAt = answeredAt;
+            interval.outcome =
+              `The user chose "${stallRecoveryChoiceLabel("wait")}" after ` +
+              `${Math.round(interval.totalWaitedMs / 1000)}s of silence. The generation, ` +
+              "session, owner and native call were left exactly as they were, and the " +
+              `${Math.round(STALL_RECOVERY_INTERVAL_MS / 1000)}s bound was re-armed from ` +
+              `that moment. Wait number ${waitCount} for this attempt.`;
+            setStage(isRecoveryHop ? "recovery-generate" : "fallback-generate");
+            ports.noteOwnerState("generating");
+            ports.record(record);
+            continue;
+          }
+
+          decided = { action, answered, override, interval };
+          break;
+        }
+
+        // ── A recovery action: cancel, then whatever it earned ────────────
+        if (decided) {
+          const { action, answered, override, interval } = decided;
+          const chosenSentence =
+            override ?? `The user chose "${stallRecoveryChoiceLabel(action)}".`;
+          const cancel = await settleCancel(attempted);
+          interval.cancel = cancel;
+          const stalledAt = ports.now();
+          const stallReason =
+            `The ${isRecoveryHop ? "recovery" : "fallback"} attempt produced no output in ` +
+            `${Math.round((stalledAt - generateStartedAt) / 1000)}s across ` +
+            `${attemptIntervals} × ${Math.round(STALL_RECOVERY_INTERVAL_MS / 1000)}s and did ` +
+            `not fail. The engine's generation cursor was: ${interval.progress}.`;
+          // `endedAt` is when the executor stopped waiting, not when the native
+          // call ended — it may not have. `stall.cancelSettled` is the field
+          // that answers whether it did within the grace, and
+          // `stall.lateSettlement` whether it ever did at all.
+          attempt.endedAt = stalledAt;
+          attempt.output = "none";
+          attempt.result = "failed";
+          // `unknown` is the honest class: nothing was classified, because
+          // nothing failed. Recorded as a failure because the ATTEMPT did not
+          // answer, which is what the record is about.
+          attempt.failure = { kind: "unknown", reason: stallReason };
+          attempt.eligibility = eligibilityOf(attempt.failure, "none");
+          const stall: NonNullable<FallbackAttemptProvenance["stall"]> = {
+            waitedMs: stalledAt - generateStartedAt,
+            tokensObserved: emittedAttempt,
+            intervals: attemptIntervals,
+            choice: answered,
+            progress: interval.progress,
+            cancelRequested: true,
+            cancelError: cancel.error,
+            cancelSettled: cancel.settled,
+            lateSettlement: null,
+          };
+          attempt.stall = stall;
+          noteLateSettlement(attempted, stall, stalledAt);
+          const cancelSentence = cancel.settled
+            ? "The lane was asked to cancel and the abandoned call came back " +
+              `${Math.round((cancel.settledAfterMs ?? 0) / 1000)}s later, so the runtime let ` +
+              "go." +
+              (cancel.error ? ` The cancel call itself reported an error (${cancel.error}).` : "")
+            : "The lane was asked to cancel and the abandoned call did NOT come back within " +
+              `${Math.round(STALL_CANCEL_SETTLE_GRACE_MS / 1000)}s, so nothing in this ` +
+              "process can say the runtime is free." +
+              (cancel.error ? ` The cancel itself also failed (${cancel.error}).` : "");
+
+          // ── A. Stop run ────────────────────────────────────────────────
+          //
+          // End the turn and leave the model resident. Resident is the right
+          // answer for a cancellation that settled: the session is a
+          // legitimately loaded one the next message will use, and tearing it
+          // down would turn a Stop into another multi-gigabyte load. Nothing
+          // here claims the runtime is free — `cancelSentence` says what was
+          // actually observed, including when it was not.
+          if (action === "stop") {
+            interval.outcome = `${chosenSentence} ${cancelSentence} The model was left loaded.`;
+            terminal(
+              "cancelled",
+              `${stallReason} ${chosenSentence} ${cancelSentence} The turn was ended and ` +
+                "the model was left loaded. No further lane was attempted.",
+              "stall-recovery-prompt",
+            );
+          }
+
+          // ── B and C both require the runtime to be PROVED free ─────────
+          //
+          // Not inferred from JS bookkeeping, and not from `cancelGeneration`
+          // having resolved: both of those are statements about this process,
+          // and the question is whether a native call still owns the engine.
+          // The one piece of evidence is the abandoned generation's own promise
+          // coming back, and until it does, a teardown or a load is an
+          // operation queued behind a call nobody can account for.
+          setStage("stall-recovery-cleanup");
+          ports.noteOwnerState("cleaning-up");
+          if (!cancel.settled) {
+            interval.cleanup = {
+              attempted: false,
+              status: "unknown",
+              reason:
+                "The cancellation did not settle within the grace window, so the native " +
+                "call may still own the runtime. Nothing was torn down and no model was " +
+                "loaded.",
+              authorized: false,
+            };
+            interval.outcome = `${chosenSentence} It was REFUSED. ${cancelSentence}`;
+            terminal(
+              action === "next-fallback" ? "cleanup-unconfirmed" : "cancelled",
+              `${stallReason} ${cancelSentence} ${
+                action === "next-fallback"
+                  ? "No further model was started, because another model cannot be loaded " +
+                    "over an unresolved native generation."
+                  : "The session was NOT torn down, and Vesta does not claim it was: a " +
+                    "teardown issued now would queue behind the call that is still out there."
+              } Restarting the app is what clears a runtime in this state.`,
+              "stall-recovery-cleanup",
+            );
+          }
+          if (!openedSession) {
+            interval.cleanup = {
+              attempted: false,
+              status: "unknown",
+              reason:
+                "The lane names no session, so there is no exact session identity to " +
+                "release or to attest a release of.",
+              authorized: false,
+            };
+            interval.outcome = `${chosenSentence} It was REFUSED: the lane named no session.`;
+            terminal(
+              action === "next-fallback" ? "cleanup-unconfirmed" : "cancelled",
+              `${stallReason} ${cancelSentence} The lane named no session, so nothing could ` +
+                "be released authoritatively and nothing claims it was.",
+              "stall-recovery-cleanup",
+            );
+          }
+          const teardown = await releaseStalledSession(openedSession);
+          interval.cleanup = { attempted: true, ...teardown };
+          const teardownConfirmed = teardown.status === "confirmed-clean" && teardown.authorized;
+
+          // ── B. Stop run + unload model ─────────────────────────────────
+          if (action === "stop-and-unload") {
+            interval.outcome =
+              `${chosenSentence} ${cancelSentence}` +
+              (teardownConfirmed
+                ? ` The session was released and the receipt confirms it: ${teardown.reason}`
+                : ` The teardown was NOT confirmed (${teardown.status}): ${teardown.reason}`);
+            terminal(
+              "cancelled",
+              `${stallReason} ${cancelSentence} ${
+                teardownConfirmed
+                  ? `The session was torn down and the receipt confirms it (${teardown.reason}).`
+                  : `The teardown was attempted and is NOT confirmed (${teardown.status}: ` +
+                    `${teardown.reason}). Vesta does not claim the model was unloaded.`
+              }`,
+              "stall-recovery-cleanup",
+            );
+          }
+
+          // ── C. Try next fallback ───────────────────────────────────────
+          //
+          // An explicit user-authorized continuation past the automatic budget,
+          // and the ONLY way back to the top of the attempt loop. It is counted
+          // as an authorization the moment it is honoured, so a hop that is
+          // refused below still shows that the user asked for one.
+          record.explicitRecoveryHops++;
+          if (!teardownConfirmed) {
+            interval.outcome =
+              `${chosenSentence} It was REFUSED: the stalled session's release could not ` +
+              `be confirmed (${teardown.status}: ${teardown.reason}).`;
+            terminal(
+              "cleanup-unconfirmed",
+              `${stallReason} ${cancelSentence} The stalled session's release could not be ` +
+                `confirmed (${teardown.status}: ${teardown.reason}), so no further model ` +
+                "was started. The runtime could not safely be released.",
+              "stall-recovery-cleanup",
+            );
+          }
+          if (latch()) {
+            interval.outcome =
+              `${chosenSentence} The session was released, and the run was then cancelled ` +
+              "before another lane could start.";
+            terminal(
+              "cancelled",
+              "The run was cancelled after the stalled session was released; a further " +
+                "lane is not started for a cancelled turn.",
+              "stall-recovery-cleanup",
+            );
+          }
+          // Fresh validation for the next eligible target, acquired AFTER the
+          // release — a candidate chosen against a planner input from before
+          // the stall is a candidate chosen against a device that has since
+          // unloaded several gigabytes.
+          const hopInput = await ports.plannerInput(primarySession!.modelId!).catch(() => null);
+          if (!hopInput) {
+            interval.freshCheck = {
+              allowed: false,
+              reason:
+                "A fresh planner input could not be acquired after the stalled session was " +
+                "released, and a previous snapshot is not authority for a new attempt.",
+            };
+            interval.outcome = `${chosenSentence} It was REFUSED: ${interval.freshCheck.reason}`;
+            terminal("fresh-check-refused", interval.freshCheck.reason, "fresh-checks");
+          }
+          const hopChoices = buildFallbackChoices(hopInput!);
+          const hopChosen = oneHopFallbackTarget(currentTarget.lane, profile!, hopChoices);
+          if (hopChosen.target === null) {
+            interval.outcome =
+              `${chosenSentence} ${cancelSentence} The session was released, and no ` +
+              `candidate remains: ${hopChosen.reason}`;
+            terminal(
+              "exhausted",
+              `${[hopChosen.reason, ...hopChosen.skipped].join(" ")} The stalled session was ` +
+                "released; there is no further lane to authorize.",
+              "no-target",
+            );
+          }
+          const { target: hopTarget, option: hopOption } = hopChosen;
+          const hopRow = hopInput!.installed.find((m) => m.id === hopTarget.selection.model.id)!;
+          interval.nextCandidate = {
+            modelId: hopTarget.selection.model.id,
+            modelName: hopTarget.selection.model.displayName,
+            lane: hopTarget.lane,
+            reason:
+              `The first lane below ${FALLBACK_LANE_LABELS[currentTarget.lane]} that the ` +
+              "profile still names, resolved against a planner input read after the stalled " +
+              "session was released." +
+              (hopChosen.skipped.length ? ` Skipped: ${hopChosen.skipped.join(" ")}` : ""),
+          };
+          setStage("fresh-checks");
+          const hopFresh = await acquireFresh(
+            "recovery",
+            hopInput!,
+            hopTarget,
+            hopRow,
+            hopOption,
+            attemptNumber + 1,
+          );
+          // The contract's own fresh admission, unchanged and not relaxed: the
+          // payload still has to resolve, the engine still has to hold nothing,
+          // the lane still has to match its backend/compute pair and the option
+          // still has to carry positive compute evidence. What this hop does
+          // NOT run is `fallbackTransitionDecision`, because a stalled attempt
+          // is classified `unknown` and the contract makes that terminal for an
+          // AUTOMATIC retry — correctly. The authorization here is the user's,
+          // and claiming the contract allowed it would be a relaxation dressed
+          // up as a check. See this module's header.
+          const hopDecision = freshAttemptDecision(
+            fallbackRequest,
+            hopTarget,
+            attemptNumber + 1,
+            hopFresh,
+          );
+          noteDecision(hopDecision);
+          interval.freshCheck = {
+            allowed: hopDecision.allowed,
+            reason: hopDecision.allowed
+              ? "Every fresh check this build can make passed."
+              : hopDecision.reason,
+          };
+          if (!hopDecision.allowed) {
+            interval.outcome =
+              `${chosenSentence} ${cancelSentence} The session was released, and the fresh ` +
+              `gate refused the next lane: ${hopDecision.reason}`;
+            terminal("fresh-check-refused", hopDecision.reason, "fresh-checks");
+          }
+          interval.outcome =
+            `${chosenSentence} ${cancelSentence} The session was released ` +
+            `(${teardown.reason}), and ${hopTarget.selection.model.displayName} on ` +
+            `${FALLBACK_LANE_LABELS[hopTarget.lane]} was started as attempt ` +
+            `${attemptNumber + 1} — hop ${record.explicitRecoveryHops} authorized by the ` +
+            "user, outside the automatic budget.";
+          ports.record(record);
+          currentTarget = hopTarget;
+          currentRow = hopRow;
+          currentChoices = hopChoices;
+          attemptNumber++;
+          continue;
+        }
+
+        // ── The attempt answered, one way or the other ────────────────────
+        const outcome = settled!;
+        if (outcome.kind === "rejected") {
+          // STOP. No second target, no next lane, no recursion: a further hop
+          // exists only as a user's explicit choice at a stall prompt, and this
+          // attempt did not stall — it failed. The PRIMARY failure is what the
+          // caller hears, because it is what started this; this attempt's own
+          // failure is recorded beside it rather than substituted for it.
+          const attemptFailure = classifyAttemptFailure(outcome.err);
+          attempt.endedAt = ports.now();
+          attempt.output = !request.onToken
+            ? "unknown"
+            : emittedAttempt > 0
+              ? "partial"
+              : "none";
+          attempt.failure = attemptFailure;
+          attempt.eligibility = eligibilityOf(attemptFailure, attempt.output);
+          terminal(
+            "exhausted",
+            `The ${isRecoveryHop ? "user-authorized recovery" : "fallback"} attempt failed ` +
+              `(${attemptFailure.kind}: ${attemptFailure.reason}). This executor attempts no ` +
+              "further lane on its own.",
+            isRecoveryHop ? "recovery-generate" : "fallback-generate",
+          );
+        }
         const result = outcome.result;
-        record.fallback.endedAt = ports.now();
-        record.fallback.output =
-          emittedFallback > 0 ? "complete" : request.onToken ? "none" : "unknown";
-        record.fallback.result = "success";
+        attempt.endedAt = ports.now();
+        attempt.output = emittedAttempt > 0 ? "complete" : request.onToken ? "none" : "unknown";
+        attempt.result = "success";
         record.finalModel = {
-          modelId: target.selection.model.id,
-          modelName: target.selection.model.displayName,
-          backend: target.selection.model.backend,
-          computeUnit: target.selection.computeUnit,
-          attemptNumber: 2,
+          modelId: currentTarget.selection.model.id,
+          modelName: currentTarget.selection.model.displayName,
+          backend: currentTarget.selection.model.backend,
+          computeUnit: currentTarget.selection.computeUnit,
+          attemptNumber,
         };
         // The same claim, refined by the one thing only a generation can
         // supply: that this session HAS answered, and the name the lane filed

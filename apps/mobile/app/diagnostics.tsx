@@ -48,6 +48,7 @@ import {
   gatherEngineOwnership,
   engineOwnershipRows,
   consentValidity,
+  stallRecoveryValidity,
   type EngineOwnershipSnapshot,
 } from "../lib/diagnostics/engine-ownership";
 import {
@@ -284,6 +285,7 @@ const EMPTY_OWNERSHIP: EngineOwnershipSnapshot = {
   owner: null,
   session: null,
   pendingConsentRunId: null,
+  pendingStallPrompt: null,
   generation: null,
 };
 
@@ -1922,8 +1924,12 @@ export default function DiagnosticsScreen() {
         title={diagnosticsSection("engine-ownership").title}
         summary={engineOwnershipSummary(diag?.ownership ?? EMPTY_OWNERSHIP)}
         attention={(() => {
-          const c = consentValidity(diag?.ownership ?? EMPTY_OWNERSHIP);
-          return c.pending && !c.valid;
+          const ownership = diag?.ownership ?? EMPTY_OWNERSHIP;
+          const c = consentValidity(ownership);
+          const stall = stallRecoveryValidity(ownership);
+          // A stale prompt is a defect; a LIVE one is not — the engine is
+          // legitimately occupied by a call the user has been asked about.
+          return (c.pending && !c.valid) || (stall.pending && !stall.valid);
         })()}
         expanded={screenExpanded("engine-ownership")}
         onToggle={toggleScreen}
@@ -1934,6 +1940,9 @@ export default function DiagnosticsScreen() {
           ))}
           <Text style={styles.hint}>
             {consentValidity(diag?.ownership ?? EMPTY_OWNERSHIP).reason}
+          </Text>
+          <Text style={styles.hint}>
+            {stallRecoveryValidity(diag?.ownership ?? EMPTY_OWNERSHIP).reason}
           </Text>
           <Text style={styles.hint}>
             Process-local. After a restart nothing owns the engine, whatever

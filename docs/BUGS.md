@@ -1986,7 +1986,9 @@ cursor was at `fallback-generate`, the owner was `chat / generating` (not
 inside `ports.generate` and nowhere earlier.
 
 ### 66. A fallback generation that never answers had no bound and no terminal
-**Status:** **Fixed (2026-10-11)** — JS only; device re-test outstanding
+**Status:** **Fixed (2026-10-11)**, and the recovery REVISED the same day — the
+threshold now asks the user rather than terminalizing. JS only; device re-test
+outstanding.
 
 **What stopped, and where.** Between `setStage("fallback-generate")` and the
 first token. The executor was sitting on `await ports.generate(...)`, which is
@@ -2035,38 +2037,89 @@ answer this: the run record is written when a lane FINISHES, generation metadata
 describes a stored message, the turn trace needs text, and the engine owner says
 `generating` for a healthy turn and a stranded one alike.
 
-*The one bounded wait.* `FALLBACK_FIRST_OUTPUT_TIMEOUT_MS` = 180 s, on the
-FALLBACK attempt only, and it is a bound on the first token rather than on the
-generation: the first token cancels it, and the executor additionally refuses to
-treat a raced deadline as a stall when any token was observed. So a legitimately
-enormous decode is never touched and a prefill that never answers is. 180 s is a
-little over twice the slowest full re-prefill ever measured on device (64–79 s)
-against a lane that has emitted nothing. **This does not reverse the "no
-timeout" decision** recorded under #62: that argument is that a watchdog makes a
-deterministic strand and a slow decode end in the same state with the same
-sentence, and a zero-output bound is exactly the form that separates them.
+*The zero-output threshold.* `STALL_RECOVERY_INTERVAL_MS` = 180 s
+(`lib/llm/stall-recovery.ts`), on a FALLBACK attempt only, and it is a bound on
+the first token rather than on the generation: the first token cancels it, and
+the executor additionally refuses to treat a raced deadline as a stall when any
+token was observed. So a legitimately enormous decode is never touched and a
+prefill that never answers is. 180 s is a little over twice the slowest full
+re-prefill ever measured on device (64–79 s) against a lane that has emitted
+nothing. **This does not reverse the "no timeout" decision** recorded under #62:
+that argument is that a watchdog makes a deterministic strand and a slow decode
+end in the same state with the same sentence, and a zero-output bound is exactly
+the form that separates them.
 
-On expiry the run asks the lane to cancel (through `stopGeneration({ claim })`,
-which is also what marks the shared GenieX scope dirty, so the next turn
-re-renders in full rather than continuing a KV the abandoned call may still write
-to), records the stall on the fallback attempt — waited ms, tokens observed, the
-engine cursor's own sentence, whether the cancel succeeded — and terminalizes
-`exhausted`. The PRIMARY failure is still what the caller hears, unchanged. The
-abandoned promise keeps one handler, which writes `stall.lateSettlement` once if
-it ever comes back: "resolved 12.4s later" and "never came back — the engine lock
-is still held by it" are different bug reports, and only the first is recoverable
-without a restart.
+**Crossing it is a user decision, not a terminal — revised 2026-10-11.** The
+first fix terminalized the run on expiry, which decided something only the user
+can decide: whether a lane silent for three minutes is stuck or merely slow on
+this device, with this model, for this prompt. Vesta has no signal that separates
+those, and being wrong costs either an abandoned working prefill or a dead one
+sat on. So the threshold now reports what it can observe — the silent model and
+lane, this interval's wait and the total, the tokens (0 by construction), the
+engine cursor **verbatim**, which interval this is, and what the next lane would
+be — and offers four answers with no recommendation: `stop` (cancel, end the
+turn, leave the model resident), `stop-and-unload` (cancel, then release the
+exact session), `next-fallback` (cancel, prove the release, load the next lane)
+and `wait` (change nothing and re-arm the same bound, with no retry limit).
+
+The owner says so: `awaiting-stall-decision`, a sixth `EngineOwnerState`, because
+neither existing value is honest here — during a consent wait nothing is running,
+whereas here the native call is very probably still in flight and still holding
+the engine's mutex while nobody waits on it.
+
+**Every unsafe step is gated on the cancellation SETTLING**, which means the
+abandoned generation's own promise came back — the only evidence this process has
+that the native call released the mutex — bounded by
+`STALL_CANCEL_SETTLE_GRACE_MS` (30 s). Until that is true, nothing is torn down
+and no model is loaded, because a teardown or a `loadModel` issued then would
+queue behind a call nobody can account for, which is this bug itself. `stop`
+leaves the model loaded on purpose, as in #49. `wait` touches none of it: the same
+generation, session, owner and native call, with exactly one timer in flight at a
+time.
+
+**The automatic one-hop bound is unchanged** (`FALLBACK_ATTEMPT_LIMIT` = 2, #60).
+A second hop exists only as a `next-fallback` choice, which is the single way back
+to the top of the attempt loop, and the record keeps the two apart: `fallback` is
+the automatic attempt, `recoveryHops` is every attempt that needed a human, and
+`explicitRecoveryHops` counts authorizations so the gap between the two numbers is
+the set of refusals. A hop reuses the contract's cleanup proof and
+`freshAttemptDecision` unchanged and deliberately does NOT run
+`fallbackTransitionDecision` — a stalled attempt is `unknown`, which that gate
+makes terminal for an automatic retry, correctly; the authorization here is the
+user's and is recorded as that rather than dressed up as a contract pass.
+
+A tap is checked, never trusted: eight identity fields
+(`stallRecoveryResponseMatches`), and a mismatch, a turn that has lost the engine
+or a run cancelled meanwhile is recorded with its reason and overridden to `stop`,
+so a stale `next-fallback` can never load a model. The prompt is drawn only in the
+conversation that owns the turn; dismissing it and navigating away resolve
+NOTHING and it is still pending on return; the chat Stop button is the one
+external resolution and means `stop`.
+
+`FallbackExecutionRecord.stallRecovery` records one entry per crossing with
+everything needed to reconstruct the stall. The abandoned promise keeps one
+handler, which writes `stall.lateSettlement` once if it ever comes back:
+"resolved 12.4s later" and "never came back — the engine lock is still held by it"
+are different bug reports, and only the first is recoverable without a restart.
 
 **What this does NOT fix.** If the cancel does not make the native call settle,
-the engine stays occupied by it. The watchdog ends the TURN, releases the owner
-and reports honestly; it cannot reclaim a mutex held by a promise that will never
-resolve. `stall.lateSettlement` is the field that says which happened, and a
-`never came back` reading is the evidence a native-side fix would need.
+the engine stays occupied by it. Every recovery path ends the TURN, releases the
+owner and reports honestly; none can reclaim a mutex held by a promise that will
+never resolve — which is exactly why `stop-and-unload` and `next-fallback` refuse
+rather than proceed. `stall.cancelSettled` and `stall.lateSettlement` are the
+fields that say which happened, and a `never came back` reading is the evidence a
+native-side fix would need.
 
-Asserted by six cases in `lib/llm/__tests__/fallback-executor.test.ts`
-(terminalizes, cancels first, records the attempt's finding, reports a failed
-cancel, notes a late settlement without changing the terminal, and never fires
-once a token has arrived) and nine in
+Asserted by 27 cases in `lib/llm/__tests__/fallback-executor.test.ts` (the
+threshold asks and cancels nothing before the answer; a token prevents a prompt;
+A/B/C/D each do what they say; B and C refuse without a proved release and
+without a confirmed teardown; C needs a fresh choice per hop, counts the
+authorization even when refused and terminalizes cleanly with no candidate left;
+no automatic second hop; D re-arms from the choice, stacks no timers, and a token
+in the extended wait prevents the next prompt; a stale or overridden response can
+never act; late settlement changes no terminal; and the owner releases exactly
+once on every path), 14 in `lib/llm/__tests__/stall-recovery.test.ts`, 11 in
+`lib/store/__tests__/stall-recovery.test.ts` and nine in
 `lib/llm/__tests__/generation-progress.test.ts`.
 
 ### 67. A tool turn's Thinking block did not survive a conversation reload

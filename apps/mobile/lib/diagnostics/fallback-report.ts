@@ -28,7 +28,12 @@ import {
   type FallbackAttemptProvenance,
   type FallbackExecutionRecord,
   type FallbackFreshProvenance,
+  type StallRecoveryIntervalProvenance,
 } from "../llm/fallback-attempt-log";
+import {
+  STALL_CANCEL_SETTLE_GRACE_MS,
+  stallRecoveryChoiceLabel,
+} from "../llm/stall-recovery";
 import { FALLBACK_LANE_LABELS } from "../models/fallback-profile";
 import type { FreshCheck } from "../models/fallback-execution-contract";
 import {
@@ -177,7 +182,50 @@ export function fallbackHeadline(snapshot: FallbackReportSnapshot): {
       return { summary: `fallback failed to load${armed}`, attention: true };
     case "fallback-generate":
       return { summary: `fallback attempted and failed after primary failure${armed}`, attention: true };
+    // The three stall-recovery stages, and the distinction they keep: a run
+    // that stopped here stopped because the USER decided, so the headline says
+    // whose decision it was. `attention` is still true — a turn with no answer
+    // is a finding whoever ended it — and the choice is named because "the
+    // fallback stalled and the user stopped it" and "the fallback stalled and
+    // Vesta could not release the runtime" are different device reports.
+    case "stall-recovery-prompt":
+      return {
+        summary:
+          `fallback stalled with no output; ${stallChoiceClause(record)}${armed}`,
+        attention: true,
+      };
+    case "stall-recovery-cleanup":
+      return {
+        summary: `fallback stalled; ${stallChoiceClause(record)} — teardown stage${armed}`,
+        attention: true,
+      };
+    case "recovery-load":
+      return {
+        summary: `a user-authorized recovery hop failed to load${armed}`,
+        attention: true,
+      };
+    case "recovery-generate":
+      return {
+        summary:
+          `a user-authorized recovery hop was attempted and did not answer` +
+          `${armed}`,
+        attention: true,
+      };
   }
+}
+
+/**
+ * What the user chose at the LAST stall interval, for a one-line headline.
+ *
+ * Read from the record rather than from the terminal's prose, for the same
+ * reason `attention` is read from the stage: a headline derived from a sentence
+ * can disagree with the thing it summarizes.
+ */
+function stallChoiceClause(record: FallbackExecutionRecord): string {
+  const last = record.stallRecovery[record.stallRecovery.length - 1];
+  if (!last) return "no recovery decision was recorded";
+  if (last.choice === "unanswered") return "nobody answered the recovery prompt";
+  return `the user chose "${stallRecoveryChoiceLabel(last.choice)}"`;
 }
 
 function check(label: string, value: FreshCheck): string {
@@ -241,10 +289,28 @@ function attemptLines(label: string, attempt: FallbackAttemptProvenance | null):
     ...(attempt.stall
       ? [
           `  STALLED: no output in ${(attempt.stall.waitedMs / 1000).toFixed(1)}s ` +
-            `(${attempt.stall.tokensObserved} token(s) observed)`,
+            `(${attempt.stall.tokensObserved} token(s) observed, ` +
+            `${attempt.stall.intervals} interval(s))`,
           `  Engine cursor at the deadline: ${attempt.stall.progress}`,
+          // Whose decision ended this attempt, which the stage alone no longer
+          // says: the threshold asks rather than terminalizing, so an attempt
+          // with a stall record ended because somebody chose something.
+          `  Recovery choice: ${
+            attempt.stall.choice === null
+              ? "none — nobody answered the prompt, so the run stopped itself"
+              : stallRecoveryChoiceLabel(attempt.stall.choice)
+          }`,
           `  Cancel requested: ${attempt.stall.cancelRequested ? "yes" : "no"}` +
             (attempt.stall.cancelError ? ` — IT FAILED: ${attempt.stall.cancelError}` : ""),
+          // The gate every unsafe step is behind, printed as its own line
+          // because it is a different claim from the one below: this is whether
+          // the call came back inside the grace, and therefore whether a
+          // teardown or another load was allowed to happen at all.
+          `  Cancel settled within ${(STALL_CANCEL_SETTLE_GRACE_MS / 1000).toFixed(0)}s: ${
+            attempt.stall.cancelSettled
+              ? "yes — the runtime let go, so a teardown or a further load was permitted"
+              : "NO — the native call may still own the runtime; nothing was torn down"
+          }`,
           `  Abandoned call: ${
             attempt.stall.lateSettlement
               ? `${attempt.stall.lateSettlement.outcome} ` +
@@ -254,6 +320,82 @@ function attemptLines(label: string, attempt: FallbackAttemptProvenance | null):
           }`,
         ]
       : []),
+  ];
+}
+
+/**
+ * One zero-output interval, as the lines a reader needs to reconstruct it.
+ *
+ * Every interval is printed, not only the last one: a user who waited three
+ * times and then authorized a hop made four decisions, and a report that kept
+ * only the final one could not say how long the device had actually been
+ * silent or how many times it was asked.
+ */
+function intervalLines(interval: StallRecoveryIntervalProvenance): string[] {
+  return [
+    `Stall interval ${interval.intervalNumber} (attempt ${interval.attemptNumber}, ` +
+      `interval ${interval.attemptIntervalNumber} of that attempt):`,
+    `  Generation dispatched: ${new Date(interval.generationStartedAt).toISOString()}`,
+    `  This interval began: ${new Date(interval.intervalStartedAt).toISOString()}`,
+    `  Threshold crossed: ${new Date(interval.thresholdCrossedAt).toISOString()}`,
+    `  Waited this interval: ${(interval.waitedThisIntervalMs / 1000).toFixed(1)}s · ` +
+      `total silence: ${(interval.totalWaitedMs / 1000).toFixed(1)}s`,
+    `  Tokens ever observed: ${interval.tokensObserved}`,
+    `  Engine cursor: ${interval.progress}`,
+    `  Prompt opened: ${new Date(interval.promptOpenedAt).toISOString()}`,
+    `  Choice: ${
+      interval.choice === "unanswered"
+        ? "UNANSWERED — no response matched this prompt instance"
+        : stallRecoveryChoiceLabel(interval.choice)
+    }${
+      interval.choiceAt === null
+        ? ""
+        : ` at ${new Date(interval.choiceAt).toISOString()}`
+    }`,
+    `  Waits before this interval: ${interval.waitCountBefore}`,
+    ...(interval.nextIntervalStartedAt === null
+      ? []
+      : [
+          "  Re-armed from: " +
+            `${new Date(interval.nextIntervalStartedAt).toISOString()} — the same ` +
+            "generation, session, owner and native call were left in flight",
+        ]),
+    ...(interval.cancel
+      ? [
+          `  Cancel requested: ${new Date(interval.cancel.requestedAt).toISOString()}` +
+            (interval.cancel.error ? ` — the call FAILED: ${interval.cancel.error}` : ""),
+          `  Cancel settled: ${
+            interval.cancel.settled
+              ? `yes, ${((interval.cancel.settledAfterMs ?? 0) / 1000).toFixed(1)}s later`
+              : "NO — the abandoned call did not come back within the grace window"
+          }`,
+        ]
+      : ["  Cancel: not requested (nothing was cancelled for this choice)"]),
+    ...(interval.cleanup
+      ? [
+          `  Teardown: ${
+            interval.cleanup.attempted ? "attempted" : "NOT attempted"
+          } — ${interval.cleanup.status}, authorized: ${
+            interval.cleanup.authorized ? "yes" : "no"
+          }`,
+          `    ${interval.cleanup.reason}`,
+        ]
+      : []),
+    ...(interval.nextCandidate
+      ? [
+          `  Next candidate: ${interval.nextCandidate.modelName} ` +
+            `(${interval.nextCandidate.modelId}) · ` +
+            `${FALLBACK_LANE_LABELS[interval.nextCandidate.lane]}`,
+          `    Why: ${interval.nextCandidate.reason}`,
+        ]
+      : []),
+    ...(interval.freshCheck
+      ? [
+          `  Fresh gate: ${interval.freshCheck.allowed ? "allowed" : "refused"} — ` +
+            interval.freshCheck.reason,
+        ]
+      : []),
+    `  Outcome: ${interval.outcome || "not recorded"}`,
   ];
 }
 
@@ -276,7 +418,9 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
     "LAST FALLBACK EXECUTION",
     "Read-only. Process-local: session serials are meaningful only inside the",
     "process that issued them, so this is never persisted.",
-    `Attempt budget in force: ${record?.attemptLimit ?? 2} (primary + one fallback).`,
+    `Automatic attempt budget in force: ${record?.attemptLimit ?? 2} (primary + one`,
+    "fallback). A further attempt exists only where the user explicitly authorized",
+    "one at a stall-recovery prompt, and those are listed separately below.",
     ...(consumedInjection === null
       ? []
       : relation === "this-run"
@@ -361,6 +505,36 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
       : ["Fresh checks: not reached", ""]),
     ...attemptLines("Fallback", record.fallback),
     "",
+    // Every zero-output interval in the run, in order, across attempts. Empty
+    // on an ordinary run: nothing crossed the bound, so nobody was asked.
+    ...(record.stallRecovery.length
+      ? [
+          `ZERO-OUTPUT RECOVERY: ${record.stallRecovery.length} threshold crossing(s).`,
+          "Crossing the bound ASKS the user; it does not end the run by itself.",
+          ...record.stallRecovery.flatMap((interval) => [...intervalLines(interval), ""]),
+        ]
+      : ["Zero-output recovery: no threshold was crossed in this run.", ""]),
+    // Attempts 3 and later. Kept apart from the automatic fallback above so a
+    // reader can see at a glance whether Vesta descended a lane on its own.
+    ...(record.recoveryHops.length
+      ? [
+          `USER-AUTHORIZED RECOVERY HOPS: ${record.recoveryHops.length} attempt(s) ran, ` +
+            `from ${record.explicitRecoveryHops} authorization(s).`,
+          "Each one required a separate explicit choice at a stall-recovery prompt.",
+          "They are NOT counted against the automatic attempt budget above.",
+          ...record.recoveryHops.flatMap((hop) => [
+            ...attemptLines(`Recovery hop`, hop),
+            "",
+          ]),
+        ]
+      : record.explicitRecoveryHops > 0
+        ? [
+            `USER-AUTHORIZED RECOVERY: ${record.explicitRecoveryHops} authorization(s), and ` +
+              "NO attempt ran. Every one was refused before a model was loaded — see the",
+            "interval entries above for which gate said no.",
+            "",
+          ]
+        : ["User-authorized recovery hops: none.", ""]),
     `Final model: ${
       record.finalModel
         ? `${record.finalModel.modelName} (${record.finalModel.modelId}) · ${record.finalModel.backend} · ${record.finalModel.computeUnit} · attempt ${record.finalModel.attemptNumber}`
@@ -427,6 +601,18 @@ export function fallbackReportSummary(snapshot: FallbackReportSnapshot): string 
         ? `${record.fallback.modelName} · ${record.fallback.lane ? FALLBACK_LANE_LABELS[record.fallback.lane] : "lane not resolved"} · ${record.fallback.result}`
         : "none"
     }`,
+    // Two fixed-width facts rather than a per-interval list: a summary section
+    // must not grow with how much a run had to say (`SECTION_SUMMARY_MAX_BYTES`
+    // in report.ts), and these two are the ones that change what a reader does
+    // next — whether the device went silent at all, and whether any hop past
+    // the automatic budget was a human's decision.
+    `Zero-output crossings: ${record.stallRecovery.length}${
+      record.stallRecovery.length
+        ? ` · last choice: ${stallChoiceClause(record)}`
+        : ""
+    }`,
+    `User-authorized recovery: ${record.explicitRecoveryHops} authorization(s), ` +
+      `${record.recoveryHops.length} attempt(s)`,
     `Terminal: ${record.terminal ? record.terminal.reason : "none"}`,
   );
   return lines.join("\n");

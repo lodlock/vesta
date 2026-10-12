@@ -1937,10 +1937,10 @@ ever generated" are different facts and only the second is null. Rendered as
 Diagnostics → *Engine ownership* → **Generation cursor**, and quoted verbatim in a
 stalled run's terminal detail. It decides nothing.
 
-### The one bounded wait
+### The zero-output threshold, and who decides
 
-`FALLBACK_FIRST_OUTPUT_TIMEOUT_MS` (180 s), in `fallback-executor.ts`, on the
-FALLBACK attempt only.
+`STALL_RECOVERY_INTERVAL_MS` (180 s), in `lib/llm/stall-recovery.ts`, on a
+FALLBACK attempt only — including a user-authorized recovery hop, which is one.
 
 **It is a bound on the first token, not on the generation.** The first token
 cancels the deadline, and the executor additionally refuses to treat a raced
@@ -1952,35 +1952,196 @@ that never answers is.
 **This does not reverse the "no timeout" decision.** That argument is that a
 watchdog makes a deterministic internal strand and a slow native decode end in
 the same recovered state with the same sentence. A zero-output bound is exactly
-the form that separates them, and the cursor above says which it was.
+the form that separates them, and the generation cursor above says which it was.
 
-**Why the fallback attempt and not the primary.** The primary is the lane the
-user selected and its failure is what starts a run. A fallback attempt is already
-the abnormal path, it runs on a session the run built mid-turn, and when it does
-not come back the engine stays occupied by it for the life of the process.
+**Why a fallback attempt and not the primary.** The primary is the lane the user
+selected and its failure is what starts a run. A fallback attempt is already the
+abnormal path, it runs on a session the run built mid-turn, and when it does not
+come back the engine stays occupied by it for the life of the process.
 
 **The number.** A little over twice the slowest full re-prefill ever measured on
 device (64–79 s on a Pixel 10 Pro, Qwen3 4B Q4_K_M — `docs/GAMEPLAN.md`),
-against a lane that has emitted nothing. Deliberately loose: a false trip would
-abandon a working answer, and the failure it catches has no upper bound at all.
+against a lane that has emitted nothing. It did not need to change when the
+behaviour did: now that crossing it only ASKS, a false trip costs an
+interruption rather than an abandoned answer.
 
-**On expiry**, in order: ask the lane to cancel through `stopGeneration({ claim })`
-— the holder's own claim, so it cannot reach another surface's work, and it is
-also what marks the shared GenieX scope dirty, since the abandoned call may still
-write to the KV; record the stall on the attempt (`waitedMs`, `tokensObserved`,
-the cursor's own sentence, `cancelRequested`, `cancelError`); terminalize
-`exhausted` at stage `fallback-generate`. The PRIMARY failure is still what the
-caller hears — there is still exactly one `throw err` — so the orchestrator's
-`finally` releases the owner exactly once, as on every other terminal path.
+#### Crossing it asks; it does not act
 
-**The abandoned promise keeps one handler**, which writes `stall.lateSettlement`
-once if it ever comes back. That field is the difference between two different
-bug reports: "resolved 12.4s later" means the cancel reached the runtime and the
-engine is usable again, while "never came back" means the engine's mutex is held
-by a promise that will never resolve and only a restart clears it. **The watchdog
-cannot reclaim that mutex**, and does not pretend to: it ends the TURN and
-reports honestly. A `never came back` reading is the evidence a native-side fix
-would need.
+The first version of this terminalized the run on expiry. That decided something
+only the user can decide — whether a lane silent for three minutes is stuck or
+merely slow on THIS device, with THIS model, for THIS prompt — and the cost of
+being wrong runs both ways: abandoning a working prefill, or sitting on a dead
+one. Vesta has no signal that separates them, so it says what it can observe and
+asks.
+
+What the prompt carries, all of it observed: the model and lane that are silent,
+this interval's wait and the total since dispatch, the tokens (`0` by
+construction, carried so a reader sees it stated), the engine's own generation
+cursor **verbatim** — `lane-dispatch` means the runtime has not answered,
+`lock-wait` means the call never got the mutex, and those are different bugs —
+which interval this is, how many times Wait has been chosen, how many hops the
+user has already authorized, and what the next lane would be. No recommendation
+and no default: the four answers are drawn flat.
+
+| Choice | Does | Never claims |
+|---|---|---|
+| `stop` | cancel; end the turn; the model stays **resident** | that the runtime is free unless the call came back |
+| `stop-and-unload` | cancel, then release the exact session | "unloaded" without a receipt that confirms it |
+| `next-fallback` | cancel, prove the release, load the next lane | anything — it REFUSES if the release is unproven |
+| `wait` | nothing at all; re-arm the same bound | — |
+
+`stop` leaves the model loaded on purpose: the session is a legitimately loaded
+one the next message will use, and tearing it down would turn a Stop into another
+multi-gigabyte load. That is the same reasoning as the Stop-during-load case
+(`docs/BUGS.md` #49).
+
+#### `awaiting-stall-decision`, and why neither existing state would do
+
+A sixth `EngineOwnerState`. During a consent wait NOTHING is running — the
+primary's session has been released and the target is not loaded — whereas here
+the native call is very probably still in flight and still holding the engine's
+mutex while nobody waits on it. `generating` hides that nobody is watching;
+`awaiting-consent` would tell a reader the engine is free when it is the exact
+opposite. The run record's cursor says it too (`stall-recovery-prompt`), and
+`lib/diagnostics/engine-ownership.ts` → `stallRecoveryValidity` answers whether a
+parked prompt still belongs to the turn that owns the engine — the same three
+answers `consentValidity` gives, for a wait that means the opposite thing.
+
+#### Cancellation has to SETTLE, and that is not a JS flag
+
+`ports.cancelGeneration()` resolving says only that the request was delivered.
+**Settled** means the abandoned generation's own promise came back, which is the
+only evidence this process has that the native call released the engine's mutex.
+`STALL_CANCEL_SETTLE_GRACE_MS` (30 s) bounds the wait for it.
+
+Until it is true: **nothing is torn down and no model is loaded.** A teardown or
+a `loadModel` issued then would queue behind a call nobody can account for, which
+is build 1085's own failure reproduced deliberately. The trade-off is stated
+rather than tuned away — too short refuses a teardown that would have been safe a
+moment later, too long leaves the user watching a spinner — and refusing is the
+direction to err in. `stall.cancelSettled` is the field; `stall.lateSettlement`
+is the different, weaker fact that the call eventually came back at all.
+
+`wait` touches none of this. The same generation, session, owner and native call
+stay exactly as they are; the bound is re-armed from the moment the user chose
+(`interval.nextIntervalStartedAt === interval.choiceAt`, and the next interval's
+`intervalStartedAt` is that value); exactly one timer exists at a time, because
+each interval cancels its deadline before arming the next; and there is **no
+retry limit** — the loop ends when the user ends it.
+
+#### Automatic one hop, explicit many
+
+`FALLBACK_ATTEMPT_LIMIT` (2) is unchanged and is a bound on what Vesta does
+**unasked**. The attempt loop has exactly ONE way back to its top: a
+`next-fallback` choice. Every other path out of the body returns or terminalizes,
+so a second hop cannot arrive from a drifted counter, a reclassified failure or
+an added retry — it arrives because somebody tapped a button that named the model
+it was about to try.
+
+The record keeps the two apart by construction, and they must never be added into
+one "attempts" figure:
+
+| Field | Is |
+|---|---|
+| `fallback` | the AUTOMATIC attempt (number 2), the only one Vesta reaches by itself |
+| `recoveryHops` | attempts 3+, each one needing a separate explicit choice |
+| `explicitRecoveryHops` | AUTHORIZATIONS, so `>= recoveryHops.length`; the gap is the refusals |
+| `attemptLimit` | still 2 — the automatic budget in force |
+
+A hop reuses the contract's cleanup proof (`attemptCleanupFromReceipt` →
+`cleanupAuthorization`) and its fresh admission (`freshAttemptDecision`)
+UNCHANGED, bound to its own attempt number and its own target. It deliberately
+does **not** run `fallbackTransitionDecision`, and the reason is stated rather
+than worked around: a stalled attempt's failure class is `unknown`, which
+`fallbackFailureDecision` makes terminal — correctly, because nothing classified
+it and an automatic retry would be a guess. The authorization here is the user's,
+so claiming the contract allowed it would be exactly the "re-derive a refusal"
+mistake this layer avoids everywhere else. What is NOT relaxed is the physical
+part: cancellation settled, session authoritatively released, next target through
+the same fresh gate.
+
+Candidate selection is `oneHopFallbackTarget` from the lane below the stalled
+attempt's, which makes repeating a lane impossible. The prompt's `nextCandidate`
+is **advisory** — resolved from the planner input the run froze — and the
+authoritative selection runs against a planner input read AFTER the release, on a
+device that has since freed several gigabytes. When no candidate remains the run
+terminalizes `exhausted` at stage `no-target`, with the stalled session already
+released.
+
+#### A response is checked, never trusted
+
+A prompt can be on screen for minutes, during which the turn can end, the session
+can be replaced and another interval can open and close. A tap carries eight
+identity fields — prompt instance, run, turn, surface, conversation, session
+serial, attempt, interval — and `stallRecoveryResponseMatches` requires all
+eight with `===`. Three things override a choice to `stop`, each with its reason
+recorded on the interval:
+
+- the response did not match this prompt instance (`choice: "unanswered"`);
+- the turn no longer owns the engine, exactly as at the consent wait;
+- the run was cancelled while the prompt was open.
+
+So a stale `next-fallback` can never load a model, and a late `wait` cannot keep
+a turn alive that has already ended.
+
+#### Conversation scoping
+
+`stallRecoveryVisibleIn` is the one rule, read by the dialog and by its tests, so
+a screen cannot widen it the way `isGenerating` once widened the responding
+placeholder (`docs/BUGS.md` #68). Only the chat surface draws a prompt, and only
+in the conversation whose turn owns the stalled generation; a null id on either
+side is "not this conversation" rather than a wildcard. Other conversations show
+no prompt and no responding placeholder, while `ChatInput` still reads the global
+engine-busy flag — a second send must be refused wherever the user is.
+
+**Dismissing resolves nothing.** The modal's `onRequestClose` is a no-op and
+leaving the screen unmounts the dialog without touching the parked promise, so
+the prompt is still pending on return. That is the opposite of the consent
+dialog, deliberately: a declined consent costs a fallback the user can ask for
+again, while a stall decision is about a native call still in flight, and reading
+"back" as any of the four answers would either abandon a working prefill or
+release a runtime nobody asked to release. The ONE external resolution is the
+chat Stop button, which is honoured as `stop` and recorded as `stop`, because
+that is what the gesture means.
+
+#### What is recorded
+
+`FallbackExecutionRecord.stallRecovery` holds one
+`StallRecoveryIntervalProvenance` per threshold crossing, across attempts, with
+everything needed to reconstruct the whole stall: the dispatch time, this
+interval's start and the threshold crossing, the per-interval and total waits,
+tokens ever observed, the cursor's sentence, when the prompt opened, the choice
+and its timestamp, the waits taken before it, the re-armed interval's start, the
+cancellation (requested at, settled, after how long, error), the teardown
+(attempted or refused, status, authorized, reason), the next candidate and why it
+was chosen, the fresh gate's verdict, and one sentence of outcome.
+
+`attempt.stall` additionally summarizes the stall that ENDED an attempt:
+`intervals`, `choice` (null when nobody answered), `cancelSettled`, and
+`lateSettlement`. An attempt whose intervals all ended in `wait` and which then
+answered has NO `stall` — it was not ended by one — and its intervals are in
+`stallRecovery` where they belong.
+
+**Late settlement is diagnostic only.** The abandoned promise keeps one handler,
+which writes `stall.lateSettlement` once if it ever comes back, republishes the
+record, and touches nothing else — not the terminal, not the stage, not
+`finishedAt`, and there is no path from it to a value the caller sees. "resolved
+12.4s later" means the cancel reached the runtime; "never came back" means the
+engine's mutex is held by a promise that will never resolve and only a restart
+clears it. **No recovery path can reclaim that mutex**, and none pretends to:
+that is precisely why `stop-and-unload` and `next-fallback` refuse rather than
+proceed, and why `stop` still ends the TURN. A `never came back` reading is the
+evidence a native-side fix would need.
+
+#### What this is NOT
+
+The ordered user-defined fallback-chain UI is still unbuilt
+(`docs/ROADMAP.md` → *Fully customizable execution pipeline*). `next-fallback`
+uses the CURRENT configured candidate ordering — the profile's lane order,
+descending — and the executor's semantics are deliberately compatible with an
+arbitrary user-defined order arriving later: the loop asks
+`oneHopFallbackTarget` for the next target and takes no other view of ranking, so
+a future ordering replaces that one call.
 
 ## Fallback session stickiness — implemented, 2026-10-11
 

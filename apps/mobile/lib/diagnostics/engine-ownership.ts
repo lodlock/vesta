@@ -35,6 +35,7 @@ import {
 } from "../llm/generation-progress";
 import type { LoadedSessionIdentity } from "../llm/cleanup-receipt";
 import { useFallbackConsentStore } from "../store/fallback-consent-store";
+import { useStallRecoveryStore } from "../store/stall-recovery-store";
 
 /** Everything these rows read, so a test can supply it. */
 export interface EngineOwnershipSnapshot {
@@ -43,6 +44,17 @@ export interface EngineOwnershipSnapshot {
   session: LoadedSessionIdentity | null;
   /** A fallback proposal on screen, by run id. */
   pendingConsentRunId: string | null;
+  /**
+   * A stall-recovery prompt on screen, by prompt instance.
+   *
+   * A separate field from the consent one and never merged with it: the two
+   * say opposite things about the engine. A parked consent means nothing is
+   * loaded and nothing is running; a parked stall prompt means a native call
+   * is very probably still in flight and still holding the mutex while nobody
+   * waits on it. `turnId` is carried so {@link stallRecoveryValidity} can say
+   * whether the prompt still belongs to the turn that owns the engine.
+   */
+  pendingStallPrompt: { promptId: string; turnId: string; conversationId: string | null } | null;
   /**
    * WHERE the engine's generation is, which the owner's state cannot say.
    *
@@ -61,6 +73,16 @@ export function gatherEngineOwnership(): EngineOwnershipSnapshot {
     owner: currentEngineOwner(),
     session: loadedSession(),
     pendingConsentRunId: useFallbackConsentStore.getState().pending?.runId ?? null,
+    pendingStallPrompt: (() => {
+      const pending = useStallRecoveryStore.getState().pending;
+      return pending
+        ? {
+            promptId: pending.promptId,
+            turnId: pending.turnId,
+            conversationId: pending.conversationId,
+          }
+        : null;
+    })(),
     generation: currentGenerationProgress(),
   };
 }
@@ -118,6 +140,63 @@ export function consentValidity(
     pending: true,
     valid: true,
     reason: `${describeSurface(owner.surface)} is parked on this confirmation.`,
+  };
+}
+
+/**
+ * Whether a parked stall-recovery prompt can still be acted on.
+ *
+ * The same three answers `consentValidity` gives, for a different wait, and it
+ * has to be its own function because the two waits mean opposite things about
+ * the engine. The match is on the TURN ID rather than on the surface or the
+ * conversation: a prompt belongs to one logical turn, the executor re-checks
+ * exactly that before honouring a choice, and a prompt left over from a turn
+ * that has ended is a dialog whose four buttons would all resolve to `stop`.
+ *
+ * Read-only and pure, like everything else here.
+ */
+export function stallRecoveryValidity(
+  snapshot: EngineOwnershipSnapshot,
+): { pending: boolean; valid: boolean; reason: string } {
+  const prompt = snapshot.pendingStallPrompt;
+  if (!prompt) {
+    return { pending: false, valid: true, reason: "No stall-recovery prompt is on screen." };
+  }
+  const owner = snapshot.owner;
+  if (!owner) {
+    return {
+      pending: true,
+      valid: false,
+      reason:
+        "STALE — a stall-recovery prompt is on screen but no turn owns the engine. " +
+        "Every choice on it would resolve as Stop run; the turn has to be sent again.",
+    };
+  }
+  if (owner.turnId !== prompt.turnId) {
+    return {
+      pending: true,
+      valid: false,
+      reason:
+        `STALE — the prompt belongs to turn ${prompt.turnId} and the engine is owned by ` +
+        `${owner.turnId}. The executor will not execute a choice on a turn's behalf ` +
+        "once it has lost the engine.",
+    };
+  }
+  if (owner.state !== "awaiting-stall-decision") {
+    return {
+      pending: true,
+      valid: false,
+      reason:
+        `STALE — a stall-recovery prompt is on screen but the owning turn is ` +
+        `${owner.state}, not waiting for it.`,
+    };
+  }
+  return {
+    pending: true,
+    valid: true,
+    reason:
+      `${describeSurface(owner.surface)} is parked on this prompt. Its generation is very ` +
+      "probably still in flight: the engine is NOT free while this is open.",
   };
 }
 
@@ -192,6 +271,7 @@ export function engineOwnershipReportBlock(
     "",
     ...engineOwnershipRows(snapshot, now).map((r) => `  ${r.label}: ${r.value}`),
     `  Fallback confirmation: ${consent.reason}`,
+    `  Stall recovery prompt: ${stallRecoveryValidity(snapshot).reason}`,
   ].join("\n");
 }
 
@@ -199,8 +279,20 @@ export function engineOwnershipReportBlock(
 export function engineOwnershipSummary(snapshot: EngineOwnershipSnapshot): string {
   const consent = consentValidity(snapshot);
   const owner = snapshot.owner;
+  const stall = stallRecoveryValidity(snapshot);
   const head = owner
     ? `${owner.surface} · ${owner.state} · ${owner.turnId}`
     : "idle (no turn holds the engine)";
-  return consent.pending && !consent.valid ? `${head} · STALE CONFIRMATION` : head;
+  // A live stall prompt is named even when it is valid, because it is the one
+  // pending state in which the engine is occupied by a call nobody is waiting
+  // on — a reader who sees only `awaiting-stall-decision` cannot tell whether
+  // the prompt is still answerable.
+  const stallClause = stall.pending
+    ? stall.valid
+      ? " · STALL PROMPT OPEN"
+      : " · STALE STALL PROMPT"
+    : "";
+  return (
+    head + (consent.pending && !consent.valid ? " · STALE CONFIRMATION" : "") + stallClause
+  );
 }

@@ -29,6 +29,9 @@ function record(over: Partial<FallbackExecutionRecord> = {}): FallbackExecutionR
     turnId: "chat-turn-1",
     conversationId: "c1",
     userMessageId: "m1",
+    stallRecovery: [],
+    recoveryHops: [],
+    explicitRecoveryHops: 0,
     requestedModelId: "qairt",
     requestedModelName: "Qwen3-4B QAIRT",
     primary: {

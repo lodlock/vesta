@@ -34,6 +34,24 @@ import {
 } from "../fallback-attempt-log";
 import { describeTurnFailure, turnFailureFromExecution } from "../turn-failure";
 import type { FallbackSessionClaim } from "../fallback-session";
+import {
+  acquireEngine,
+  claimIsLive,
+  currentEngineOwner,
+  releaseEngine,
+  transitionEngineOwner,
+  __resetEngineOwnerForTests,
+  type EngineClaim,
+  type EngineOwnerState,
+} from "../engine-owner";
+import {
+  STALL_CANCEL_SETTLE_GRACE_MS,
+  STALL_RECOVERY_INTERVAL_MS,
+  stallRecoveryResponse,
+  type StallRecoveryChoice,
+  type StallRecoveryPrompt,
+  type StallRecoveryResponse,
+} from "../stall-recovery";
 import { nextTurnRoute, stickyFallbackRefusal } from "../fallback-stickiness";
 import { fallbackHeadline } from "../../diagnostics/fallback-report";
 import { cleanupReceipt, type BackendCleanupReceipt, type LoadedSessionIdentity } from "../cleanup-receipt";
@@ -138,8 +156,14 @@ interface Harness {
     thinkingMode: number;
     order: string[];
     ownerStates: string[];
-    /** How many times the first-output watchdog asked the lane to cancel. */
+    /** How many times a recovery action asked the lane to cancel. */
     cancelGeneration: number;
+    /** Every stall-recovery prompt the run opened, in order. */
+    stallPrompts: StallRecoveryPrompt[];
+    /** Every timer the run armed: `ms` and which of the two waits it was. */
+    timers: { ms: number; purpose: "stall-interval" | "cancel-settle" }[];
+    /** How many timers were cancelled, so a leaked one is visible. */
+    timersCancelled: number;
     /** Every sticky claim the run wrote, in order. */
     fallbackSessions: FallbackSessionClaim[];
     /** `record.stage` at every publish, in order — the cursor's own history. */
@@ -174,13 +198,45 @@ interface HarnessOptions {
   suppressThinking?: boolean;
   userMessageId?: string | null;
   /**
-   * Trip the first-output deadline: `timer()` returns a promise that is already
-   * resolving. Off by default, and the default timer NEVER expires, so no
-   * existing case can be affected by the watchdog's existence.
+   * Trip the zero-output deadline: the `stall-interval` timer returns a promise
+   * that is already resolving. Off by default, and the default timer NEVER
+   * expires, so no existing case can be affected by the watchdog's existence.
+   *
+   * The `cancel-settle` timer is unaffected by this flag and NEVER expires by
+   * default, so a cancellation settles whenever the abandoned generation
+   * itself settles. `cancelNeverSettles` is how a test says otherwise.
    */
   stallFirstOutput?: boolean;
-  /** What the watchdog's cancel does. Defaults to resolving. */
+  /**
+   * Make the cancel-settle grace expire immediately, so no cancellation can be
+   * proved to have settled. This is the shape the device showed: the cancel is
+   * delivered and the native call never comes back.
+   */
+  cancelNeverSettles?: boolean;
+  /**
+   * What the user chooses at each stall-recovery prompt, in order. Defaults to
+   * `stop` for every prompt, which is the pre-recovery behaviour.
+   *
+   * A function rather than an array of values so a case can answer a LATER
+   * prompt with a response built for an EARLIER one, which is how the stale-tap
+   * rule is expressed.
+   */
+  stallRecovery?: (
+    prompt: StallRecoveryPrompt,
+    n: number,
+  ) => Promise<StallRecoveryResponse | null>;
+  /** What a recovery action's cancel does. Defaults to resolving. */
   cancelGeneration?: () => Promise<void>;
+  /**
+   * The engine claim the run belongs to. A fixed value by default.
+   *
+   * Overridden only by the ownership cases, which acquire a REAL claim from
+   * `engine-owner` so that "the owner is released exactly once" is a statement
+   * about that module rather than about a stub.
+   */
+  owner?: EngineClaim;
+  /** Also called on every owner-state transition, for the real owner slot. */
+  onOwnerState?: (state: EngineOwnerState) => void;
   /** The run's clock. Constant by default, as every existing case expects. */
   now?: () => number;
 }
@@ -192,6 +248,7 @@ function harness(options: HarnessOptions = {}): Harness {
   const calls: Harness["calls"] = {
     generate: [], cleanup: 0, consent: 0, load: [], thinkingMode: 0, order: [],
     ownerStates: [], fallbackSessions: [], stages: [], cancelGeneration: 0,
+    stallPrompts: [], timers: [], timersCancelled: 0,
   };
   const records: FallbackExecutionRecord[] = [];
   // After cleanup has run, the engine reports nothing loaded — unless the test
@@ -208,6 +265,10 @@ function harness(options: HarnessOptions = {}): Harness {
    * failed" indistinguishable to anything reading the engine afterwards.
    */
   let loadedFallback: LoadedSessionIdentity | null = null;
+  // Serials are minted per LOAD and only ever increase, so a second
+  // user-authorized hop cannot be handed the serial its predecessor used — the
+  // claim's whole identity is that number.
+  let nextSerial = (options.session === undefined ? 1 : (options.session?.serial ?? 0)) + 1;
 
   const generators = options.generate ?? [
     async () => {
@@ -239,6 +300,13 @@ function harness(options: HarnessOptions = {}): Harness {
       calls.cleanup++;
       const receipt = options.receipt ? options.receipt(required) : releasedReceipt(required);
       released = !!receipt?.released;
+      // A release that actually happened clears the engine's view of that
+      // session. Without this the harness kept reporting a loaded fallback
+      // after its own teardown, which made the fresh session check refuse
+      // every user-authorized hop for a reason the device would not have.
+      if (released && loadedFallback && loadedFallback.serial === required.serial) {
+        loadedFallback = null;
+      }
       return { receipt, live: options.live ? options.live() : released ? null : session };
     },
     profile: async () => profile,
@@ -261,7 +329,7 @@ function harness(options: HarnessOptions = {}): Harness {
       released = false;
       const row = input.installed.find((m) => m.id === target.selection.model.id)!;
       loadedFallback = {
-        serial: (session?.serial ?? 0) + 1,
+        serial: nextSerial++,
         backend: row.backend,
         modelId: row.id,
         installationKey: installationIdentity(row),
@@ -283,16 +351,55 @@ function harness(options: HarnessOptions = {}): Harness {
     },
     cancelled: () => (options.cancelled ? options.cancelled(++checkpoint) : false),
     ownerStillLive: () => (options.ownerStillLive ? options.ownerStillLive() : true),
-    owner: { surface: "chat", turnId: "chat-turn-test", conversationId: "c1" },
+    owner: options.owner ?? { surface: "chat", turnId: "chat-turn-test", conversationId: "c1" },
     noteOwnerState: (state) => {
       calls.ownerStates.push(state);
+      options.onOwnerState?.(state);
     },
-    timer: () => ({
-      // Resolved or never: the watchdog only ever asks "has the deadline
+    timer: (ms, purpose) => {
+      calls.timers.push({ ms, purpose });
+      // Resolved or never: the executor only ever asks "has this deadline
       // passed", and a cancelled deadline is a promise that never settles.
-      expired: options.stallFirstOutput ? Promise.resolve() : new Promise<void>(() => {}),
-      cancel: () => {},
-    }),
+      //
+      // The two waits are driven separately, by the port's own label rather
+      // than by matching a duration: a case that stalls the generation must
+      // still be able to let the cancellation settle normally, which is the
+      // ordinary device shape.
+      const expires =
+        purpose === "stall-interval" ? !!options.stallFirstOutput : !!options.cancelNeverSettles;
+      // A deadline that expires does so on a MACROTASK, not as an
+      // already-resolved promise. Everything the executor races it against is
+      // a promise chain with no real I/O in it, so a generation that genuinely
+      // answers settles entirely before this fires and wins — which is what
+      // makes "an attempt that stalls" and "an attempt that answers at once"
+      // distinguishable in a suite where every deadline is instant. An
+      // already-resolved promise made the timer beat a resolved generation on
+      // microtask ordering alone, which is a fact about the fake and not about
+      // the executor.
+      //
+      // A cancelled deadline is a promise that never settles, which is what a
+      // `Promise.race` needs from one.
+      let handle: ReturnType<typeof setImmediate> | null = null;
+      return {
+        expired: expires
+          ? new Promise<void>((resolve) => {
+              handle = setImmediate(resolve);
+            })
+          : new Promise<void>(() => {}),
+        cancel: () => {
+          calls.timersCancelled++;
+          if (handle) clearImmediate(handle);
+        },
+      };
+    },
+    stallRecovery: async (prompt) => {
+      calls.order.push("stallRecovery");
+      calls.stallPrompts.push(prompt);
+      const n = calls.stallPrompts.length;
+      return options.stallRecovery
+        ? options.stallRecovery(prompt, n)
+        : stallRecoveryResponse(prompt, "stop");
+    },
     generationProgress: () => "lane-dispatch for 180.0s (foreground #1, geniex_llama_cpp, no tokens observed)",
     cancelGeneration: async () => {
       calls.order.push("cancelGeneration");
@@ -1493,12 +1600,28 @@ describe("a run in flight is readable before it finishes", () => {
 });
 
 /**
- * The boundary build 1085 reproduced: the fallback target LOADED, the claim was
- * written, the cursor reached `fallback-generate` — and the generation never
- * came back and never threw. Every case here drives that exact shape: a
- * fallback `generate` that is a promise nobody resolves.
+ * The boundary build 1085 reproduced, and what it now does about it: the
+ * fallback target LOADED, the cursor reached `fallback-generate`, and the
+ * generation never came back and never threw. Every case here drives that
+ * exact shape — a fallback `generate` that is a promise nobody resolves — and
+ * asserts that crossing the 180 s zero-output bound ASKS the user rather than
+ * ending the turn by itself.
+ *
+ * Two device realities are modelled separately and must never be conflated:
+ *
+ *   the cancel REACHES the runtime, and the abandoned call comes back
+ *     → `parkedUntilCancelled()`, whose promise settles when the lane is asked
+ *       to stop. This is what permits a teardown or a further load.
+ *   the cancel does NOT reach it, and the call is gone for the life of the
+ *   process
+ *     → `parkedForever` with `cancelNeverSettles: true`, which is build 1085's
+ *       own shape and must REFUSE every unsafe step.
+ *
+ * A case that parks a generation forever without `cancelNeverSettles` would
+ * wait on a settlement that never comes, which is deliberate: the grace window
+ * is a port and a test has to say which reality it is in.
  */
-describe("a fallback generation that never answers", () => {
+describe("a fallback generation that produces nothing", () => {
   /** A fallback attempt that neither resolves nor rejects, ever. */
   const parkedForever = () => new Promise<CompletionResult>(() => {});
   const primaryFails = async () => {
@@ -1509,103 +1632,145 @@ describe("a fallback generation that never answers", () => {
     );
   };
 
-  it("terminalizes instead of waiting forever when no token ever arrives", async () => {
+  /**
+   * A generation that answers nothing on its own and comes back only when the
+   * lane is asked to cancel — the ordinary device shape for a working cancel.
+   */
+  function parkedUntilCancelled() {
+    let settle: (() => void) | null = null;
+    const promise = new Promise<CompletionResult>((_resolve, reject) => {
+      settle = () =>
+        reject(new AttemptFailureError("user-cancelled", "the user cancelled this run"));
+    });
+    return {
+      generate: () => promise,
+      cancelGeneration: async () => {
+        settle?.();
+      },
+    };
+  }
+
+  /**
+   * Several parked generations where a cancel reaches only the one in flight.
+   *
+   * `parkedUntilCancelled` creates its promise eagerly, so using two of them
+   * for two hops lets the first cancel reject the SECOND hop's promise before
+   * that hop has started — which would turn a stall into a failure and hide
+   * the thing the case is about.
+   */
+  function parkedChain() {
+    const settles: (() => void)[] = [];
+    let live = -1;
+    return {
+      generate: () => {
+        const promise = new Promise<CompletionResult>((_resolve, reject) => {
+          settles.push(() =>
+            reject(new AttemptFailureError("user-cancelled", "the user cancelled this run")),
+          );
+        });
+        live = settles.length - 1;
+        return promise;
+      },
+      cancelGeneration: async () => {
+        if (live >= 0) settles[live]();
+      },
+    };
+  }
+
+  /** A clock a case can move, so an interval boundary is an observable fact. */
+  function clock(start = 1_700_000_000_000) {
+    let t = start;
+    return { now: () => t, advance: (ms: number) => void (t += ms), at: () => t };
+  }
+
+  /** A profile with a saved choice for every lane below QAIRT that resolves. */
+  function chainProfile(input: PlannerInput): FallbackProfile {
+    const choices = buildFallbackChoices(input);
+    const profile = defaultFallbackProfile();
+    profile.mode = "custom";
+    for (const lane of ["htp", "gpu", "cpu"] as const) {
+      const first = choices.options[lane][0];
+      if (first) profile.custom[lane] = first.selection;
+    }
+    return profile;
+  }
+
+  const choose =
+    (...answers: StallRecoveryChoice[]) =>
+    async (prompt: StallRecoveryPrompt, n: number) =>
+      stallRecoveryResponse(prompt, answers[n - 1] ?? "stop");
+
+  // ── The threshold asks; it does not act ────────────────────────────────
+
+  it("opens a recovery prompt at the threshold and cancels NOTHING before the answer", async () => {
+    const parked = parkedUntilCancelled();
+    let cancelsWhenAsked = -1;
+    let cleanupsWhenAsked = -1;
+    let stageWhenAsked = "";
     const h = harness({
       stallFirstOutput: true,
-      generate: [primaryFails, parkedForever],
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: async (prompt) => {
+        // Read INSIDE the wait: this is the whole claim. At the moment the user
+        // is asked, nothing has been cancelled, nothing has been released and
+        // the generation is still in flight.
+        cancelsWhenAsked = h.calls.cancelGeneration;
+        cleanupsWhenAsked = h.calls.cleanup;
+        stageWhenAsked = h.records[0].stage;
+        return stallRecoveryResponse(prompt, "stop");
+      },
     });
-    // The PRIMARY failure is still what the caller hears — the stall is
-    // recorded beside it, never substituted for it.
     await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow(
       /produced no tokens/,
     );
-    const record = h.records[0];
-    expect(record.stage).toBe("fallback-generate");
-    expect(record.finishedAt).not.toBeNull();
-    expect(record.terminal?.reason).toBe("exhausted");
-    expect(record.terminal?.detail).toMatch(/produced no output within 180s/);
-    // The engine's own cursor is quoted, which is what separates a JS-side
+    expect(h.calls.stallPrompts).toHaveLength(1);
+    expect(cancelsWhenAsked).toBe(0);
+    // One: the PRIMARY's, before the fallback was loaded. Nothing was torn down
+    // for the stall.
+    expect(cleanupsWhenAsked).toBe(1);
+    expect(stageWhenAsked).toBe("stall-recovery-prompt");
+    // And the owner says what it is doing, which is neither generating nor idle.
+    expect(h.calls.ownerStates).toContain("awaiting-stall-decision");
+  });
+
+  it("tells the prompt everything it can observe, and nothing it cannot", async () => {
+    const parked = parkedUntilCancelled();
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    const prompt = h.calls.stallPrompts[0];
+    expect(prompt).toMatchObject({
+      runId: "run-test",
+      turnId: "chat-turn-test",
+      surface: "chat",
+      conversationId: "conv-1",
+      // The session the FALLBACK load opened, not the primary's.
+      sessionSerial: 2,
+      attemptNumber: 2,
+      intervalNumber: 1,
+      modelName: "Qwen3-4B HiFi",
+      laneLabel: "llama / HTP NPU",
+      primaryModelName: "Qwen3-4B-Instruct-2507",
+      primaryLaneLabel: "QAIRT / NPU",
+      // Zero by construction: a single token cancels the bound.
+      tokensObserved: 0,
+      waitCount: 0,
+      explicitRecoveryHops: 0,
+    });
+    // The engine's own cursor, verbatim — the line that separates a JS-side
     // wait on the mutex from a native call that has not answered.
-    expect(record.terminal?.detail).toMatch(/lane-dispatch/);
+    expect(prompt.progress).toMatch(/lane-dispatch/);
+    // Only one lane is saved below QAIRT in the default test profile, and it is
+    // the one already running, so there is nothing further to offer.
+    expect(prompt.nextCandidate).toBeNull();
+    expect(prompt.nextCandidateRefusal).toMatch(/No lane below/);
   });
 
-  it("asks the lane to cancel before it gives up", async () => {
-    const h = harness({
-      stallFirstOutput: true,
-      generate: [primaryFails, parkedForever],
-    });
-    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
-    expect(h.calls.cancelGeneration).toBe(1);
-    // Cancelled first, THEN recorded: the native call must have been told to
-    // stop before the run declares itself over, because the lane's own `stop`
-    // is what marks a GenieX session dirty.
-    expect(h.calls.order.filter((c) => c === "cancelGeneration" || c === "generate")).toEqual([
-      "generate",
-      "generate",
-      "cancelGeneration",
-    ]);
-    expect(h.records[0].fallback?.stall?.cancelRequested).toBe(true);
-    expect(h.records[0].fallback?.stall?.cancelError).toBeNull();
-  });
-
-  it("records the stall as the fallback attempt's own finding", async () => {
-    const h = harness({
-      stallFirstOutput: true,
-      generate: [primaryFails, parkedForever],
-    });
-    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
-    const fallback = h.records[0].fallback;
-    expect(fallback?.result).toBe("failed");
-    // Zero, by construction: a single token cancels the deadline.
-    expect(fallback?.output).toBe("none");
-    expect(fallback?.stall?.tokensObserved).toBe(0);
-    expect(fallback?.endedAt).not.toBeNull();
-    // Nothing was classified, because nothing failed — `unknown` is the honest
-    // class and the reason says what actually happened.
-    expect(fallback?.failure?.kind).toBe("unknown");
-    expect(fallback?.failure?.reason).toMatch(/no output within/);
-    // And the session it stalled on stays claimed, so Diagnostics does not
-    // call a resident fallback session unexplained.
-    expect(h.calls.fallbackSessions).toHaveLength(1);
-    expect(h.calls.fallbackSessions[0].generated).toBe(false);
-  });
-
-  it("reports a cancel that itself failed rather than swallowing it", async () => {
-    const h = harness({
-      stallFirstOutput: true,
-      generate: [primaryFails, parkedForever],
-      cancelGeneration: async () => {
-        throw new Error("the bridge refused the cancel");
-      },
-    });
-    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
-    expect(h.records[0].fallback?.stall?.cancelError).toBe("the bridge refused the cancel");
-    expect(h.records[0].terminal?.detail).toMatch(/the cancel itself failed/);
-  });
-
-  it("notes a late settlement without changing the terminal it already recorded", async () => {
-    let release!: (result: CompletionResult) => void;
-    const parked = new Promise<CompletionResult>((resolve) => {
-      release = resolve;
-    });
-    const h = harness({
-      stallFirstOutput: true,
-      generate: [primaryFails, () => parked],
-    });
-    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
-    expect(h.records[0].fallback?.stall?.lateSettlement).toBeNull();
-    // The abandoned native call comes back long after the run gave up on it.
-    release(completion("too late"));
-    await new Promise((r) => setImmediate(r));
-    const late = h.records[0].fallback?.stall?.lateSettlement;
-    expect(late?.outcome).toBe("resolved");
-    expect(late?.detail).toMatch(/was not shown/);
-    // The terminal is untouched: the run ended where it ended.
-    expect(h.records[0].terminal?.reason).toBe("exhausted");
-    expect(h.records[0].stage).toBe("fallback-generate");
-  });
-
-  it("never fires once a token has arrived, however long the decode then takes", async () => {
+  it("never opens a prompt once a token has arrived, however long the decode then takes", async () => {
     let release!: (result: CompletionResult) => void;
     const parked = new Promise<CompletionResult>((resolve) => {
       release = resolve;
@@ -1618,8 +1783,8 @@ describe("a fallback generation that never answers", () => {
         (_n, onToken) => {
           // ...but the attempt emits one token first, which cancels it. The
           // real timer's `cancel()` leaves `expired` permanently unresolved;
-          // the harness asserts the executor's own guard by checking that no
-          // stall was recorded even with an already-resolved deadline.
+          // the harness asserts the executor's OWN guard by checking that no
+          // prompt was opened even with an already-resolved deadline.
           onToken?.("h");
           return parked;
         },
@@ -1631,8 +1796,784 @@ describe("a fallback generation that never answers", () => {
     release(completion("hello at last"));
     const outcome = await run;
     expect(outcome.result.text).toBe("hello at last");
-    expect(h.records[0].terminal).toBeNull();
-    expect(h.records[0].stage).toBe("fallback-succeeded");
+    expect(h.calls.stallPrompts).toHaveLength(0);
     expect(h.calls.cancelGeneration).toBe(0);
+    expect(h.records[0].stallRecovery).toEqual([]);
+    expect(h.records[0].stage).toBe("fallback-succeeded");
+  });
+
+  it("takes no second lane on its own: without a Try next fallback choice there is one hop", async () => {
+    const parked = parkedUntilCancelled();
+    const input = plannerInput();
+    const h = harness({
+      // A profile that DOES name a further lane, so the only thing stopping a
+      // second hop is that nobody authorized one.
+      profile: chainProfile(input),
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: choose("stop"),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    expect(h.calls.load).toHaveLength(1);
+    expect(h.records[0].recoveryHops).toEqual([]);
+    expect(h.records[0].explicitRecoveryHops).toBe(0);
+    expect(h.records[0].attemptLimit).toBe(FALLBACK_ATTEMPT_LIMIT);
+  });
+
+  // ── A. Stop run ───────────────────────────────────────────────────────
+
+  it("A: cancels, ends the turn and leaves the model loaded", async () => {
+    const parked = parkedUntilCancelled();
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: choose("stop"),
+    });
+    // The PRIMARY failure is still what the caller hears — the stall is
+    // recorded beside it, never substituted for it.
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow(
+      /produced no tokens/,
+    );
+    const record = h.records[0];
+    expect(h.calls.cancelGeneration).toBe(1);
+    // ONE cleanup in the whole run: the primary's. Option A tears nothing down.
+    expect(h.calls.cleanup).toBe(1);
+    expect(record.stage).toBe("stall-recovery-prompt");
+    expect(record.terminal?.reason).toBe("cancelled");
+    expect(record.terminal?.detail).toMatch(/the model was left loaded/);
+    expect(record.terminal?.detail).toMatch(/the runtime let go/);
+    expect(record.fallback?.stall).toMatchObject({
+      tokensObserved: 0,
+      intervals: 1,
+      choice: "stop",
+      cancelRequested: true,
+      cancelSettled: true,
+    });
+    // And the session it stalled on stays claimed, so Diagnostics does not call
+    // a resident fallback session unexplained.
+    expect(h.calls.fallbackSessions).toHaveLength(1);
+    expect(h.calls.fallbackSessions[0].generated).toBe(false);
+  });
+
+  it("A: says so honestly when the cancellation cannot be proved to have settled", async () => {
+    const h = harness({
+      stallFirstOutput: true,
+      cancelNeverSettles: true,
+      generate: [primaryFails, parkedForever],
+      stallRecovery: choose("stop"),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    const record = h.records[0];
+    expect(record.fallback?.stall?.cancelSettled).toBe(false);
+    expect(record.terminal?.detail).toMatch(/did NOT come back/);
+    expect(record.terminal?.detail).not.toMatch(/the runtime let go/);
+    expect(record.stallRecovery[0].cancel).toMatchObject({ settled: false, settledAfterMs: null });
+  });
+
+  it("A: reports a cancel that itself failed rather than swallowing it", async () => {
+    const h = harness({
+      stallFirstOutput: true,
+      cancelNeverSettles: true,
+      generate: [primaryFails, parkedForever],
+      cancelGeneration: async () => {
+        throw new Error("the bridge refused the cancel");
+      },
+      stallRecovery: choose("stop"),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    expect(h.records[0].fallback?.stall?.cancelError).toBe("the bridge refused the cancel");
+    expect(h.records[0].terminal?.detail).toMatch(/The cancel itself also failed/);
+  });
+
+  // ── B. Stop run + unload model ────────────────────────────────────────
+
+  it("B: cancels first, then authoritatively releases the exact stalled session", async () => {
+    const parked = parkedUntilCancelled();
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: choose("stop-and-unload"),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    // Cancel BEFORE teardown, never the other way round: an unload issued over
+    // an unresolved native generation queues behind it forever.
+    expect(
+      h.calls.order.filter((c) => c === "cancelGeneration" || c === "cleanup"),
+    ).toEqual(["cleanup", "cancelGeneration", "cleanup"]);
+    const interval = h.records[0].stallRecovery[0];
+    expect(interval.cancel?.settled).toBe(true);
+    expect(interval.cleanup).toMatchObject({
+      attempted: true,
+      status: "confirmed-clean",
+      authorized: true,
+    });
+    expect(h.records[0].stage).toBe("stall-recovery-cleanup");
+    expect(h.records[0].terminal?.reason).toBe("cancelled");
+    expect(h.records[0].terminal?.detail).toMatch(/the receipt confirms it/);
+  });
+
+  it("B: refuses to claim an unload when the teardown is not confirmed", async () => {
+    const parked = parkedUntilCancelled();
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      // The PRIMARY's teardown is attested; the stalled fallback session's is
+      // not, which is exactly the shape a lane that cannot prove a release has.
+      receipt: (s) => (s.serial === 1 ? releasedReceipt(s) : null),
+      stallRecovery: choose("stop-and-unload"),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    expect(h.records[0].stallRecovery[0].cleanup).toMatchObject({
+      attempted: true,
+      authorized: false,
+    });
+    expect(h.records[0].terminal?.detail).toMatch(/NOT confirmed/);
+    expect(h.records[0].terminal?.detail).toMatch(/does not claim the model was unloaded/);
+  });
+
+  it("B: does not tear anything down when the cancellation did not settle", async () => {
+    const h = harness({
+      stallFirstOutput: true,
+      cancelNeverSettles: true,
+      generate: [primaryFails, parkedForever],
+      stallRecovery: choose("stop-and-unload"),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    // One cleanup: the primary's. The stalled session was NOT touched.
+    expect(h.calls.cleanup).toBe(1);
+    expect(h.records[0].stallRecovery[0].cleanup).toMatchObject({
+      attempted: false,
+      authorized: false,
+    });
+    expect(h.records[0].terminal?.detail).toMatch(/The session was NOT torn down/);
+    expect(h.records[0].terminal?.detail).toMatch(/Restarting the app/);
+  });
+
+  // ── C. Try next fallback ──────────────────────────────────────────────
+
+  it("C: cancels, proves the release, and only then loads the next lane", async () => {
+    const parked = parkedUntilCancelled();
+    const input = plannerInput();
+    const h = harness({
+      profile: chainProfile(input),
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate, async () => completion("the second lane's answer")],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: choose("next-fallback"),
+    });
+    const out = await runGenerationWithFallback(h.request, h.ports);
+
+    expect(out.result.text).toBe("the second lane's answer");
+    // The order IS the safety property: ask, cancel, release, and only then
+    // load. Nothing may be loaded over an unresolved native generation.
+    expect(
+      h.calls.order.filter((c) =>
+        ["stallRecovery", "cancelGeneration", "cleanup", "load", "generate"].includes(c),
+      ),
+    ).toEqual([
+      "generate",
+      "cleanup",
+      "load",
+      "generate",
+      "stallRecovery",
+      "cancelGeneration",
+      "cleanup",
+      "load",
+      "generate",
+    ]);
+    const record = h.records[0];
+    // The automatic budget is untouched; the hop is counted as the user's.
+    expect(record.attemptLimit).toBe(FALLBACK_ATTEMPT_LIMIT);
+    expect(record.explicitRecoveryHops).toBe(1);
+    expect(record.recoveryHops).toHaveLength(1);
+    expect(record.recoveryHops[0]).toMatchObject({ number: 3, result: "success" });
+    expect(record.fallback).toMatchObject({ number: 2, result: "failed" });
+    expect(record.finalModel).toMatchObject({ attemptNumber: 3 });
+    expect(record.stage).toBe("fallback-succeeded");
+    // The hop's own fresh round, acquired after the release and bound to
+    // attempt 3 rather than to attempt 2's target.
+    expect(record.fresh.map((f) => f.round)).toEqual(["pre-consent", "final", "recovery"]);
+    expect(record.fresh[2].decision.allowed).toBe(true);
+    const interval = record.stallRecovery[0];
+    expect(interval.cleanup).toMatchObject({ attempted: true, authorized: true });
+    expect(interval.nextCandidate?.lane).toBe("gpu");
+    expect(interval.freshCheck?.allowed).toBe(true);
+    expect(interval.outcome).toMatch(/outside the automatic budget/);
+  });
+
+  it("C: refuses to start another model when the cancellation does not settle", async () => {
+    const input = plannerInput();
+    const h = harness({
+      profile: chainProfile(input),
+      stallFirstOutput: true,
+      cancelNeverSettles: true,
+      generate: [primaryFails, parkedForever],
+      stallRecovery: choose("next-fallback"),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    // Nothing released, nothing loaded. The authorization is still recorded.
+    expect(h.calls.cleanup).toBe(1);
+    expect(h.calls.load).toHaveLength(1);
+    expect(h.records[0].explicitRecoveryHops).toBe(0);
+    expect(h.records[0].recoveryHops).toEqual([]);
+    expect(h.records[0].terminal?.reason).toBe("cleanup-unconfirmed");
+    expect(h.records[0].terminal?.detail).toMatch(
+      /another model cannot be loaded over an unresolved native generation/,
+    );
+  });
+
+  it("C: refuses to start another model when the release cannot be confirmed", async () => {
+    const parked = parkedUntilCancelled();
+    const input = plannerInput();
+    const h = harness({
+      profile: chainProfile(input),
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      receipt: (s) => (s.serial === 1 ? releasedReceipt(s) : null),
+      stallRecovery: choose("next-fallback"),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    // The teardown WAS attempted — the cancel had settled, so it was safe to
+    // try — and it could not be proved, so no model was loaded.
+    expect(h.calls.cleanup).toBe(2);
+    expect(h.calls.load).toHaveLength(1);
+    // The user asked for a hop, so the authorization is counted even though no
+    // attempt ran: the gap between the two numbers is the set of refusals.
+    expect(h.records[0].explicitRecoveryHops).toBe(1);
+    expect(h.records[0].recoveryHops).toEqual([]);
+    expect(h.records[0].terminal?.reason).toBe("cleanup-unconfirmed");
+    expect(h.records[0].terminal?.detail).toMatch(/could not safely be released/);
+  });
+
+  it("C: terminalizes cleanly when no eligible candidate remains", async () => {
+    const parked = parkedUntilCancelled();
+    const h = harness({
+      // The default profile saves ONE lane below QAIRT, and the stalled attempt
+      // is already on it.
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: choose("next-fallback"),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    expect(h.calls.load).toHaveLength(1);
+    expect(h.records[0].terminal?.reason).toBe("exhausted");
+    expect(h.records[0].stage).toBe("no-target");
+    expect(h.records[0].terminal?.detail).toMatch(/no further lane to authorize/);
+    // The session WAS released: the user asked for a hop, the runtime was freed,
+    // and only then was there nothing to use it for.
+    expect(h.calls.cleanup).toBe(2);
+    expect(h.records[0].explicitRecoveryHops).toBe(1);
+  });
+
+  it("C: each further hop needs its own explicit choice, and each is recorded", async () => {
+    // Several parked generations in a row, where a cancel reaches only the one
+    // actually in flight — cancelling a later attempt's promise before that
+    // attempt starts would make the hop look like a failure rather than a stall.
+    const chain = parkedChain();
+    const input = plannerInput();
+    const h = harness({
+      profile: chainProfile(input),
+      stallFirstOutput: true,
+      generate: [
+        primaryFails,
+        chain.generate,
+        chain.generate,
+        async () => completion("the third lane's answer"),
+      ],
+      cancelGeneration: chain.cancelGeneration,
+      stallRecovery: choose("next-fallback", "next-fallback"),
+    });
+    const out = await runGenerationWithFallback(h.request, h.ports);
+
+    expect(out.result.text).toBe("the third lane's answer");
+    // TWO prompts for TWO hops: a single authorization never chains.
+    expect(h.calls.stallPrompts).toHaveLength(2);
+    expect(h.calls.stallPrompts[0].attemptNumber).toBe(2);
+    expect(h.calls.stallPrompts[1].attemptNumber).toBe(3);
+    // Monotonic across attempts, so two intervals can never share a prompt id.
+    expect(h.calls.stallPrompts.map((p) => p.intervalNumber)).toEqual([1, 2]);
+    expect(new Set(h.calls.stallPrompts.map((p) => p.promptId)).size).toBe(2);
+    // The second prompt knows how many hops the user has already authorized.
+    expect(h.calls.stallPrompts[1].explicitRecoveryHops).toBe(1);
+    const record = h.records[0];
+    expect(record.explicitRecoveryHops).toBe(2);
+    expect(record.recoveryHops.map((a) => a.number)).toEqual([3, 4]);
+    expect(record.recoveryHops.map((a) => a.lane)).toEqual(["gpu", "cpu"]);
+    expect(record.finalModel).toMatchObject({ attemptNumber: 4 });
+    // And the automatic bound never moved.
+    expect(record.attemptLimit).toBe(2);
+  });
+
+  // ── D. Wait another 180 seconds ───────────────────────────────────────
+
+  it("D: changes nothing — the same generation, session, owner and native call", async () => {
+    let release!: (result: CompletionResult) => void;
+    const parked = new Promise<CompletionResult>((resolve) => {
+      release = resolve;
+    });
+    const sessionAt: (number | null)[] = [];
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, () => parked],
+      stallRecovery: async (prompt, n) => {
+        sessionAt.push(prompt.sessionSerial);
+        if (n === 1) return stallRecoveryResponse(prompt, "wait");
+        // The second interval: let the generation finally answer.
+        release(completion("it answered in the end"));
+        return stallRecoveryResponse(prompt, "wait");
+      },
+    });
+    const out = await runGenerationWithFallback(h.request, h.ports);
+
+    expect(out.result.text).toBe("it answered in the end");
+    // ONE fallback generation: the wait re-raced the same promise rather than
+    // starting anything.
+    expect(h.calls.generate).toHaveLength(2);
+    expect(h.calls.load).toHaveLength(1);
+    expect(h.calls.cancelGeneration).toBe(0);
+    // One cleanup in the run: the primary's. A wait releases nothing.
+    expect(h.calls.cleanup).toBe(1);
+    // The same session throughout, by serial.
+    expect(sessionAt).toEqual([2, 2]);
+    // No stall record on the attempt: the attempt was not ended by a stall. The
+    // intervals themselves are the record of what happened.
+    expect(h.records[0].fallback?.stall).toBeUndefined();
+    expect(h.records[0].fallback?.result).toBe("success");
+    expect(h.records[0].stallRecovery.map((i) => i.choice)).toEqual(["wait", "wait"]);
+  });
+
+  it("D: re-arms another full interval from the moment the user chose", async () => {
+    const parked = parkedUntilCancelled();
+    const c = clock();
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      now: c.now,
+      stallRecovery: async (prompt, n) => {
+        // The user takes ten seconds to answer the first prompt.
+        if (n === 1) {
+          c.advance(10_000);
+          return stallRecoveryResponse(prompt, "wait");
+        }
+        return stallRecoveryResponse(prompt, "stop");
+      },
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    const [first, second] = h.records[0].stallRecovery;
+    // The new interval begins when the choice was made, not when the old one
+    // expired — which is the whole of "another 180 seconds from Wait".
+    expect(first.choice).toBe("wait");
+    expect(first.nextIntervalStartedAt).toBe(first.choiceAt);
+    expect(second.intervalStartedAt).toBe(first.nextIntervalStartedAt);
+    expect(second.intervalStartedAt).toBe(first.thresholdCrossedAt + 10_000);
+    // And it is the SAME bound, re-armed: every stall timer this run asked for
+    // was for the full interval.
+    expect(
+      h.calls.timers.filter((t) => t.purpose === "stall-interval").map((t) => t.ms),
+    ).toEqual([STALL_RECOVERY_INTERVAL_MS, STALL_RECOVERY_INTERVAL_MS]);
+    expect(
+      h.calls.timers.filter((t) => t.purpose === "cancel-settle").map((t) => t.ms),
+    ).toEqual([STALL_CANCEL_SETTLE_GRACE_MS]);
+  });
+
+  it("D: a token during the extended wait prevents the next prompt", async () => {
+    let emit!: (token: string) => void;
+    let release!: (result: CompletionResult) => void;
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [
+        primaryFails,
+        (_n, onToken) => {
+          emit = (token) => onToken?.(token);
+          return new Promise<CompletionResult>((resolve) => {
+            release = resolve;
+          });
+        },
+      ],
+      stallRecovery: async (prompt) => {
+        // The decode comes to life while the prompt is on screen.
+        emit("f");
+        release(completion("finally"));
+        return stallRecoveryResponse(prompt, "wait");
+      },
+    });
+    const out = await runGenerationWithFallback(h.request, h.ports);
+    expect(out.result.text).toBe("finally");
+    // Exactly one prompt: the re-armed interval saw a token and the zero-output
+    // guard refused to open another.
+    expect(h.calls.stallPrompts).toHaveLength(1);
+    expect(h.calls.cancelGeneration).toBe(0);
+    expect(h.records[0].fallback?.output).toBe("complete");
+  });
+
+  it("D: a second silent interval opens the prompt again", async () => {
+    const parked = parkedUntilCancelled();
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: choose("wait", "stop"),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    expect(h.calls.stallPrompts).toHaveLength(2);
+    expect(h.calls.stallPrompts[1].waitCount).toBe(1);
+    expect(h.calls.stallPrompts[1].intervalNumber).toBe(2);
+    expect(h.records[0].stallRecovery.map((i) => i.choice)).toEqual(["wait", "stop"]);
+    expect(h.records[0].fallback?.stall?.intervals).toBe(2);
+  });
+
+  it("D: repeated waits stack no timers and open no duplicate prompts", async () => {
+    const parked = parkedUntilCancelled();
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: choose("wait", "wait", "wait", "stop"),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    // Four intervals, four prompts, four stall timers — one per interval, never
+    // two in flight — and a cancel-settle timer for the single cancellation.
+    expect(h.calls.stallPrompts).toHaveLength(4);
+    expect(h.calls.stallPrompts.map((p) => p.waitCount)).toEqual([0, 1, 2, 3]);
+    expect(h.calls.timers.filter((t) => t.purpose === "stall-interval")).toHaveLength(4);
+    // Every timer this run armed was cancelled exactly once, which is what
+    // stops a repeated wait leaking one.
+    expect(h.calls.timersCancelled).toBe(h.calls.timers.length);
+    expect(h.records[0].stallRecovery).toHaveLength(4);
+    expect(h.records[0].fallback?.stall?.intervals).toBe(4);
+    // No arbitrary retry limit: the loop ended because the user ended it.
+    expect(h.records[0].stallRecovery[3].choice).toBe("stop");
+  });
+
+  // ── Stale answers ─────────────────────────────────────────────────────
+
+  it("ignores a response built for an EARLIER prompt instance", async () => {
+    const parked = parkedUntilCancelled();
+    let firstPrompt: StallRecoveryPrompt | null = null;
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: async (prompt, n) => {
+        if (n === 1) {
+          firstPrompt = prompt;
+          return stallRecoveryResponse(prompt, "wait");
+        }
+        // A tap that was aimed at the FIRST interval, arriving at the second.
+        // It names a real choice and a real run, and it answers a question that
+        // is no longer being asked.
+        return stallRecoveryResponse(firstPrompt!, "next-fallback");
+      },
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    const second = h.records[0].stallRecovery[1];
+    expect(second.choice).toBe("unanswered");
+    expect(second.choiceAt).toBeNull();
+    // Read as `stop`, which is the safe reading of "nobody answered this" — and
+    // emphatically NOT as the `next-fallback` the stale value named.
+    expect(h.calls.load).toHaveLength(1);
+    expect(h.records[0].recoveryHops).toEqual([]);
+    expect(h.records[0].terminal?.reason).toBe("cancelled");
+    expect(second.outcome).toMatch(/No answer matched this prompt instance/);
+    expect(h.records[0].fallback?.stall?.choice).toBeNull();
+  });
+
+  it("refuses a choice once the turn that opened the prompt has lost the engine", async () => {
+    const parked = parkedUntilCancelled();
+    let live = true;
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      ownerStillLive: () => live,
+      stallRecovery: async (prompt) => {
+        // The turn ends while the prompt is on screen — a teardown, a
+        // superseding invocation, the app being backgrounded.
+        live = false;
+        return stallRecoveryResponse(prompt, "next-fallback");
+      },
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    expect(h.calls.load).toHaveLength(1);
+    expect(h.records[0].explicitRecoveryHops).toBe(0);
+    expect(h.records[0].stallRecovery[0].outcome).toMatch(/no longer owns the engine/);
+    expect(h.records[0].terminal?.reason).toBe("cancelled");
+  });
+
+  it("refuses a late Wait once the run has been cancelled", async () => {
+    const parked = parkedUntilCancelled();
+    let stopped = false;
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      cancelled: () => stopped,
+      stallRecovery: async (prompt) => {
+        stopped = true;
+        return stallRecoveryResponse(prompt, "wait");
+      },
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    // Not re-armed: a cancelled turn is not kept alive by a late Wait.
+    expect(h.calls.stallPrompts).toHaveLength(1);
+    expect(h.records[0].stallRecovery[0].outcome).toMatch(/cancelled while the prompt was open/);
+    expect(h.records[0].terminal?.reason).toBe("cancelled");
+  });
+
+  // ── Late settlement ───────────────────────────────────────────────────
+
+  it("notes a late settlement without changing the terminal it already recorded", async () => {
+    let release!: (result: CompletionResult) => void;
+    const parked = new Promise<CompletionResult>((resolve) => {
+      release = resolve;
+    });
+    const h = harness({
+      stallFirstOutput: true,
+      cancelNeverSettles: true,
+      generate: [primaryFails, () => parked],
+      stallRecovery: choose("stop"),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    const before = h.records[0].terminal;
+    expect(h.records[0].fallback?.stall?.lateSettlement).toBeNull();
+    expect(h.records[0].fallback?.stall?.cancelSettled).toBe(false);
+    // The abandoned native call comes back long after the run gave up on it.
+    release(completion("too late"));
+    await new Promise((r) => setImmediate(r));
+    const late = h.records[0].fallback?.stall?.lateSettlement;
+    expect(late?.outcome).toBe("resolved");
+    expect(late?.detail).toMatch(/was not shown/);
+    // Diagnostic only: the terminal, the stage and the finish time are
+    // untouched, and no result reached the caller.
+    expect(h.records[0].terminal).toEqual(before);
+    expect(h.records[0].stage).toBe("stall-recovery-prompt");
+    expect(h.records[0].finalModel).toBeNull();
+  });
+
+  // ── Ownership ─────────────────────────────────────────────────────────
+
+  it("records the owner's states in order, naming the decision wait as its own", async () => {
+    const parked = parkedUntilCancelled();
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: choose("wait", "stop-and-unload"),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    expect(h.calls.ownerStates).toEqual([
+      "cleaning-up",
+      "awaiting-consent",
+      "loading",
+      "generating",
+      // First interval: asked, then put straight back to generating by Wait.
+      "awaiting-stall-decision",
+      "generating",
+      // Second interval: asked, then the teardown the user chose.
+      "awaiting-stall-decision",
+      "cleaning-up",
+    ]);
+  });
+});
+
+/**
+ * Engine ownership across a recovery decision, over the REAL owner slot.
+ *
+ * The executor never releases the engine — the orchestrator does, once, in a
+ * `finally` — so what these cases assert is the pair: the executor settles
+ * exactly once on every recovery path, and the one release that follows finds
+ * its own turn. The whole point of the state machine is that a decision wait
+ * does not look idle, so the owner is read DURING the wait as well as after it.
+ */
+describe("engine ownership across a recovery decision", () => {
+  const primaryFails = async () => {
+    throw new AttemptFailureError(
+      "generation-failed-before-output",
+      "the runtime produced no tokens",
+      "TEST_ZERO_OUTPUT",
+    );
+  };
+  const parkedForever = () => new Promise<CompletionResult>(() => {});
+
+  function parkedUntilCancelled() {
+    let settle: (() => void) | null = null;
+    const promise = new Promise<CompletionResult>((_resolve, reject) => {
+      settle = () =>
+        reject(new AttemptFailureError("user-cancelled", "the user cancelled this run"));
+    });
+    return {
+      generate: () => promise,
+      cancelGeneration: async () => {
+        settle?.();
+      },
+    };
+  }
+
+  function chainProfile(input: PlannerInput): FallbackProfile {
+    const profile = defaultFallbackProfile();
+    const choices = buildFallbackChoices(input);
+    profile.mode = "custom";
+    for (const lane of ["htp", "gpu", "cpu"] as const) {
+      const first = choices.options[lane][0];
+      if (first) profile.custom[lane] = first.selection;
+    }
+    return profile;
+  }
+
+  /**
+   * Acquire a real claim, run the executor on it the way the orchestrator
+   * does, and release once in a `finally`.
+   */
+  async function ownedRun(options: Parameters<typeof harness>[0]) {
+    const acquisition = acquireEngine({ surface: "chat", conversationId: "conv-1" });
+    if (!acquisition.acquired) throw new Error("the engine was already held");
+    const claim = acquisition.claim;
+    const h = harness({
+      ...options,
+      owner: claim,
+      ownerStillLive: () => claimIsLive(claim),
+      onOwnerState: (state) => {
+        transitionEngineOwner(claim, state);
+      },
+    });
+    let threw = false;
+    let releases = 0;
+    try {
+      await runGenerationWithFallback(h.request, h.ports);
+    } catch {
+      threw = true;
+    } finally {
+      // Exactly as `processMessage` does it: one release, in a `finally`, on
+      // every terminal path.
+      if (releaseEngine(claim)) releases++;
+    }
+    return { h, claim, threw, releases };
+  }
+
+  beforeEach(() => {
+    __resetEngineOwnerForTests();
+  });
+
+  for (const choice of ["stop", "stop-and-unload", "next-fallback"] as const) {
+    it(`releases the owner exactly once after the "${choice}" choice`, async () => {
+      const parked = parkedUntilCancelled();
+      const input = plannerInput();
+      const { claim, threw, releases } = await ownedRun({
+        // A profile that names a further lane, so the three paths differ only
+        // in the choice the user made.
+        profile: chainProfile(input),
+        stallFirstOutput: true,
+        generate: [
+          primaryFails,
+          parked.generate,
+          // Reached only by the hop, and it answers — so that path ends in a
+          // success rather than a terminal, and the release must still be one.
+          async () => completion("the next lane answered"),
+        ],
+        cancelGeneration: parked.cancelGeneration,
+        stallRecovery: async (prompt) => stallRecoveryResponse(prompt, choice),
+      });
+      expect(releases).toBe(1);
+      expect(threw).toBe(choice !== "next-fallback");
+      // The slot is clear, and a second release cannot clear it again — which
+      // is what stops a late continuation handing the engine away from
+      // whoever legitimately holds it next.
+      expect(currentEngineOwner()).toBeNull();
+      expect(releaseEngine(claim)).toBe(false);
+    });
+  }
+
+  it("releases the owner exactly once when a refused recovery terminalizes", async () => {
+    const input = plannerInput();
+    const { claim, threw, releases } = await ownedRun({
+      profile: chainProfile(input),
+      stallFirstOutput: true,
+      // Build 1085's own shape: the cancel never settles, so the hop is
+      // refused and nothing is released or loaded.
+      cancelNeverSettles: true,
+      generate: [primaryFails, parkedForever],
+      stallRecovery: async (prompt) => stallRecoveryResponse(prompt, "next-fallback"),
+    });
+    expect(releases).toBe(1);
+    expect(threw).toBe(true);
+    expect(currentEngineOwner()).toBeNull();
+    expect(releaseEngine(claim)).toBe(false);
+  });
+
+  it("names the decision wait as its own state, and the engine is NOT free during it", async () => {
+    const parked = parkedUntilCancelled();
+    let duringWait: { turnId: string; state: string; conversationId: string | null } | null =
+      null;
+    const { h } = await ownedRun({
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: async (prompt) => {
+        const owner = currentEngineOwner();
+        duringWait = owner
+          ? { turnId: owner.turnId, state: owner.state, conversationId: owner.conversationId }
+          : null;
+        // And nothing else may take it while the question is open.
+        expect(acquireEngine({ surface: "assist" }).acquired).toBe(false);
+        return stallRecoveryResponse(prompt, "stop");
+      },
+    });
+    expect(duringWait).toMatchObject({
+      state: "awaiting-stall-decision",
+      conversationId: "conv-1",
+    });
+    expect(duringWait!.turnId).toBe(h.ports.owner.turnId);
+  });
+
+  it("D changes nothing about ownership or the session it is running on", async () => {
+    let release!: (result: CompletionResult) => void;
+    const parked = new Promise<CompletionResult>((resolve) => {
+      release = resolve;
+    });
+    const seen: { state: string; turnId: string; serial: number | null }[] = [];
+    const acquisition = acquireEngine({ surface: "chat", conversationId: "conv-1" });
+    if (!acquisition.acquired) throw new Error("the engine was already held");
+    const claim = acquisition.claim;
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [primaryFails, () => parked],
+      owner: claim,
+      ownerStillLive: () => claimIsLive(claim),
+      onOwnerState: (state) => {
+        transitionEngineOwner(claim, state);
+      },
+      stallRecovery: async (prompt, n) => {
+        const owner = currentEngineOwner()!;
+        seen.push({ state: owner.state, turnId: owner.turnId, serial: prompt.sessionSerial });
+        if (n === 2) release(completion("it answered in the end"));
+        return stallRecoveryResponse(prompt, "wait");
+      },
+    });
+    const out = await runGenerationWithFallback(h.request, h.ports);
+    expect(out.result.text).toBe("it answered in the end");
+    // The same turn and the same session at both intervals, and the owner was
+    // never released between them: a Wait is not a new turn.
+    expect(seen).toEqual([
+      { state: "awaiting-stall-decision", turnId: claim.turnId, serial: 2 },
+      { state: "awaiting-stall-decision", turnId: claim.turnId, serial: 2 },
+    ]);
+    expect(claimIsLive(claim)).toBe(true);
+    expect(currentEngineOwner()?.turnId).toBe(claim.turnId);
+    // Back to generating after each wait, never left describing a decision
+    // nobody is waiting on.
+    expect(currentEngineOwner()?.state).toBe("generating");
+    // Nothing was cancelled, released or reloaded.
+    expect(h.calls.cancelGeneration).toBe(0);
+    expect(h.calls.cleanup).toBe(1);
+    expect(h.calls.load).toHaveLength(1);
+    expect(h.calls.generate).toHaveLength(2);
+    expect(releaseEngine(claim)).toBe(true);
   });
 });

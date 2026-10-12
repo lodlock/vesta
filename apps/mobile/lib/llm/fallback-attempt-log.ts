@@ -29,6 +29,10 @@ import type {
   OutputState,
 } from "../models/fallback-execution-contract";
 import type { AttemptFailureEvidence } from "./attempt-failure";
+import type {
+  StallRecoveryChoice,
+  StallRecoveryNextTarget,
+} from "./stall-recovery";
 import type { FallbackLane } from "../models/fallback-profile";
 import type { CleanupOutcome } from "./cleanup-receipt";
 import type { ModelBackendId } from "../models/types";
@@ -87,23 +91,55 @@ export interface FallbackAttemptProvenance {
    */
   eligibility?: { allowed: boolean; reason: string };
   /**
-   * The first-output watchdog's finding, when it had one.
+   * The stall that ENDED this attempt, when one did.
    *
-   * Present on the FALLBACK attempt only, and only when that attempt produced
-   * no token at all within {@link FALLBACK_FIRST_OUTPUT_TIMEOUT_MS}. It is the
-   * answer the device could not get on build 1085: the run sat at stage
-   * `fallback-generate` with the owner `generating`, and nothing said whether
-   * the generation was queued on the engine lock, dispatched to a lane and
-   * waiting on a native call, or decoding so slowly that no token had arrived.
+   * Present on a FALLBACK attempt only — attempt 2 or a user-authorized
+   * recovery hop — and only when that attempt produced no token at all for
+   * `STALL_RECOVERY_INTERVAL_MS` and the user's answer was something other
+   * than `wait`. An attempt whose intervals all ended in `wait` and which then
+   * ANSWERED has no entry here, because it was not ended by a stall; its
+   * intervals are in {@link FallbackExecutionRecord.stallRecovery}, which is
+   * the complete record either way.
+   *
+   * It is the answer the device could not get on build 1085: the run sat at
+   * stage `fallback-generate` with the owner `generating`, and nothing said
+   * whether the generation was queued on the engine lock, dispatched to a lane
+   * and waiting on a native call, or decoding so slowly that no token had
+   * arrived.
    *
    * Everything in it is observed, never inferred. `tokensObserved` is 0 by
-   * construction — a single token cancels the deadline — so it is recorded for
-   * the reader who needs that stated rather than assumed.
+   * construction — a single token cancels the deadline, and the executor
+   * refuses a raced one besides — so it is recorded for the reader who needs
+   * that stated rather than assumed.
    */
   stall?: {
     /** How long the executor waited for the first token before giving up. */
     waitedMs: number;
     tokensObserved: number;
+    /**
+     * How many 180 s zero-output intervals this attempt's generation spent.
+     *
+     * One unless the user chose `wait`: each `wait` re-arms the bound and adds
+     * an interval, and the per-interval detail — when each one began, when it
+     * expired, what was chosen and when — is in
+     * {@link FallbackExecutionRecord.stallRecovery}.
+     */
+    intervals: number;
+    /**
+     * What the user chose at the LAST interval, which is the one that ended
+     * this attempt. Null when nobody answered and the run stopped itself.
+     */
+    choice: StallRecoveryChoice | null;
+    /**
+     * Whether the abandoned call came back WITHIN the settle grace.
+     *
+     * The only evidence this process has that the native call released the
+     * engine's mutex, and the gate every unsafe step is behind: a teardown is
+     * not attempted and another model is not loaded while this is false. It is
+     * a narrower fact than {@link lateSettlement}, which also records a call
+     * that came back long after the run had moved on.
+     */
+    cancelSettled: boolean;
     /**
      * Where the engine's own cursor was when the deadline expired, in words.
      *
@@ -161,7 +197,85 @@ export type FallbackStage =
   | "transition-gate"
   | "fallback-load"
   | "fallback-generate"
+  /**
+   * A generation crossed the zero-output threshold and the user is deciding.
+   *
+   * The cursor sits here for as long as the prompt is on screen, which can be
+   * minutes and can repeat. It is the stage a run terminalizes at when the
+   * user chose `stop` or when nobody answered.
+   */
+  | "stall-recovery-prompt"
+  /** `stop-and-unload` or `next-fallback` is tearing the stalled session down. */
+  | "stall-recovery-cleanup"
+  /** Loading a candidate the user explicitly authorized from the prompt. */
+  | "recovery-load"
+  /** Generating on one. Attempt 3 or later; never reached automatically. */
+  | "recovery-generate"
   | "fallback-succeeded";
+
+/**
+ * One expiry of the zero-output bound, and what the user did about it.
+ *
+ * Every field is observed. The run writes one of these per threshold crossing
+ * — so a generation the user waited on four times leaves four entries — and
+ * they are the only record from which the whole stall can be reconstructed:
+ * when the generation began, when each interval began and expired, how long
+ * the total wait had reached, where the engine's cursor was each time, what
+ * was chosen and when, and what the chosen action then managed to do.
+ *
+ * The three action fields are null when the choice did not reach them, which
+ * is a fact rather than a gap: `wait` cancels nothing and tears nothing down,
+ * and `stop-and-unload` records a null {@link cleanup} precisely when the
+ * cancellation did not settle and the teardown was therefore REFUSED.
+ */
+export interface StallRecoveryIntervalProvenance {
+  /** 2 = the automatic fallback; 3+ = a user-authorized recovery hop. */
+  attemptNumber: number;
+  /** 1-based and monotonic for the whole RUN, across attempts. */
+  intervalNumber: number;
+  /** Which interval this is for THIS attempt's generation. 1-based. */
+  attemptIntervalNumber: number;
+  /** When the attempt's generation was dispatched. */
+  generationStartedAt: number;
+  /** When this interval began: the dispatch, or the moment `wait` was chosen. */
+  intervalStartedAt: number;
+  /** When the bound expired and the prompt opened. */
+  thresholdCrossedAt: number;
+  waitedThisIntervalMs: number;
+  /** The whole wall-clock wait since the generation was dispatched. */
+  totalWaitedMs: number;
+  /** 0 by construction; recorded so a reader sees it stated. */
+  tokensObserved: number;
+  /** The engine's generation cursor, in words, at the threshold. */
+  progress: string;
+  promptOpenedAt: number;
+  /** `unanswered` when the response did not match this prompt instance. */
+  choice: StallRecoveryChoice | "unanswered";
+  choiceAt: number | null;
+  /** How many `wait`s this attempt had taken BEFORE this interval. */
+  waitCountBefore: number;
+  /** For `wait`: when the re-armed interval began. Null otherwise. */
+  nextIntervalStartedAt: number | null;
+  /** What the cancellation did. Null for `wait`, which cancels nothing. */
+  cancel: { requestedAt: number; settled: boolean; settledAfterMs: number | null;
+    error: string | null } | null;
+  /**
+   * What the teardown did, for `stop-and-unload` and `next-fallback`.
+   *
+   * `attempted: false` with a reason is the refusal case, and is the one the
+   * safety rule produces: a cancellation that did not settle means the native
+   * call may still own the runtime, so nothing is torn down and nothing claims
+   * it was.
+   */
+  cleanup: { attempted: boolean; status: string; reason: string;
+    authorized: boolean } | null;
+  /** For `next-fallback`: the candidate the fresh selection actually chose. */
+  nextCandidate: StallRecoveryNextTarget | null;
+  /** For `next-fallback`: the fresh admission gate's own verdict. */
+  freshCheck: { allowed: boolean; reason: string } | null;
+  /** One sentence: what this interval did, in the run's own words. */
+  outcome: string;
+}
 
 export interface FallbackCleanupProvenance {
   status: "confirmed-clean" | "failed" | "unknown";
@@ -175,8 +289,15 @@ export interface FallbackCleanupProvenance {
 
 export interface FallbackFreshProvenance {
   checkedAt: string;
-  /** Which acquisition this was: before asking, or after consent returned. */
-  round: "pre-consent" | "final";
+  /**
+   * Which acquisition this was.
+   *
+   * `pre-consent` before the user is asked, `final` after a confirmation
+   * returned, and `recovery` for a hop the user authorized at a stall prompt —
+   * which is a third occasion rather than a second `final`, because its target
+   * is a different lane and the wait it follows is a different question.
+   */
+  round: "pre-consent" | "final" | "recovery";
   payload: FreshCheck;
   session: FreshCheck;
   resources: FreshCheck;
@@ -224,6 +345,40 @@ export interface FallbackExecutionRecord {
   proposed: { modelId: string; modelName: string; lane: FallbackLane;
     backend: ModelBackendId; computeUnit: PlanComputeUnit; capability: string } | null;
   fallback: FallbackAttemptProvenance | null;
+  /**
+   * Every zero-output threshold crossing in this run, in order.
+   *
+   * Empty on an ordinary run — the overwhelming majority — because nothing
+   * crossed the bound. It spans attempts: a user who chose `next-fallback` and
+   * then stalled again has entries for both attempts, told apart by
+   * {@link StallRecoveryIntervalProvenance.attemptNumber}.
+   */
+  stallRecovery: StallRecoveryIntervalProvenance[];
+  /**
+   * Attempts 3 and later: the hops that happened ONLY because the user chose
+   * `next-fallback` at a stall prompt.
+   *
+   * Kept apart from {@link fallback} deliberately, and the separation is the
+   * point rather than a convenience. {@link attemptLimit} is the AUTOMATIC
+   * budget and is still two — primary plus one fallback — and nothing in this
+   * executor can reach a third attempt without a user's explicit choice. A
+   * reader who needs "did Vesta descend two lanes by itself" must be able to
+   * answer it without reading prose, and a single growing array of attempts
+   * would have made that unanswerable.
+   */
+  recoveryHops: FallbackAttemptProvenance[];
+  /**
+   * How many times the user chose `next-fallback` in this run.
+   *
+   * AUTHORIZATIONS, not loads, so it is `>= recoveryHops.length`: a hop the
+   * user asked for and that was then refused before any model was loaded — an
+   * unconfirmed cleanup, a cancellation that never settled, a fresh check that
+   * said no, no candidate left — counts here and has no attempt. The gap
+   * between the two numbers is exactly the set of refusals, which is what a
+   * reader of a stalled device needs and could not get from either number
+   * alone.
+   */
+  explicitRecoveryHops: number;
   stage: FallbackStage;
   /** Why there is no answer, when there is none. Null on success. */
   terminal: { reason: FallbackTerminalReason | "not-attempted"; detail: string } | null;
@@ -231,9 +386,16 @@ export interface FallbackExecutionRecord {
   finalModel: { modelId: string; modelName: string; backend: ModelBackendId;
     computeUnit: PlanComputeUnit; attemptNumber: number } | null;
   /**
-   * The primary attempt and the one fallback. Named as a CONSTANT in the record
-   * so a reader of a report can see the bound that was in force, rather than
-   * inferring it from the fact that only two attempts happen to be listed.
+   * The AUTOMATIC budget: the primary attempt and the one fallback.
+   *
+   * Named as a CONSTANT in the record so a reader of a report can see the
+   * bound that was in force, rather than inferring it from the fact that only
+   * two attempts happen to be listed. It bounds what Vesta does on its own and
+   * nothing else: {@link recoveryHops} can carry further attempts, and every
+   * one of them required a separate explicit choice by the user at a stall
+   * prompt. The two must never be added together into one "attempts" number —
+   * that would make a user's four deliberate hops read as a policy that
+   * descends four lanes.
    */
   attemptLimit: number;
 }

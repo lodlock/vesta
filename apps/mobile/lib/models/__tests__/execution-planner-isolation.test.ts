@@ -53,13 +53,19 @@ describe("planner stays advisory", () => {
     // failed on. Note what is NOT here: `lib/llm/fallback-stickiness.ts`, the
     // policy itself. It decides which SESSION the next turn runs on and reads
     // no profile, so no part of lane ranking or lane ordering can come to
-    // depend on the stickiness rules.
+    // depend on the stickiness rules. `lib/llm/stall-recovery.ts` is on the
+    // list for the narrowest possible reason: ONE type-only import of
+    // `FallbackLane`, so a recovery hop's recorded candidate names a lane in
+    // the profile's own vocabulary. It reads no profile and resolves no
+    // target — the selection is still the executor's single call to
+    // `oneHopFallbackTarget` — so the recovery decision cannot come to
+    // influence lane ordering either.
     expect(callers.map((file) => path.relative(root, file).replace(/\\/g, "/")).sort()).toEqual([
       "app/fallback-profile.tsx", "lib/diagnostics/current-model.ts",
       "lib/diagnostics/fallback-report.ts", "lib/diagnostics/fallback-stickiness.ts",
       "lib/llm/fallback-attempt-log.ts", "lib/llm/fallback-executor.ts",
       "lib/llm/fallback-ports.ts", "lib/llm/fallback-session.ts",
-      "lib/llm/generation-metadata.ts",
+      "lib/llm/generation-metadata.ts", "lib/llm/stall-recovery.ts",
       "lib/models/fallback-execution-contract.ts", "lib/models/fallback-profile-settings.ts",
     ]);
     // The profile is still only WRITTEN from the settings module, and the
@@ -85,6 +91,11 @@ describe("planner stays advisory", () => {
       // arrives through a port (`stickySession`), never by import, so the
       // executor still reaches no process-global state and no I/O.
       "./fallback-stickiness",
+      // The zero-output recovery vocabulary: two constants, the response
+      // matcher and the button labels. Pure, and the DECISION arrives through
+      // a port (`stallRecovery`) exactly as the sticky claim does, so the
+      // executor still reaches no store, no screen and no I/O.
+      "./stall-recovery",
     ]);
     const pure = fs.readFileSync(path.join(root, "lib/models/fallback-profile.ts"), "utf8");
     // Multi-line tolerant: a value import spanning several lines is still a

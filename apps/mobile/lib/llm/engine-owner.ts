@@ -107,6 +107,19 @@ export type EngineOwnerState =
    */
   | "loading"
   | "awaiting-consent"
+  /**
+   * A generation crossed the zero-output threshold and the user is deciding.
+   *
+   * The state `awaiting-consent` cannot stand in for, because the two are
+   * opposite in the one respect that matters: during a consent wait NOTHING is
+   * running — the primary's session has been released and the target has not
+   * been loaded — whereas here the native call is very probably STILL IN
+   * FLIGHT and still holding the engine's mutex. Reporting that as
+   * `generating` hides the fact that nobody is watching it any more; reporting
+   * it as `awaiting-consent` would tell a reader the engine is free when it is
+   * the exact opposite. See `lib/llm/stall-recovery.ts`.
+   */
+  | "awaiting-stall-decision"
   | "resetting"
   | "cleaning-up";
 
@@ -234,7 +247,13 @@ export function acquireEngine(request: {
       heldBy: owner,
       reason:
         `The model is busy with ${describeSurface(owner.surface)}` +
-        `${owner.state === "awaiting-consent" ? " that is waiting for a confirmation" : ""}.`,
+        `${
+          owner.state === "awaiting-consent"
+            ? " that is waiting for a confirmation"
+            : owner.state === "awaiting-stall-decision"
+              ? " whose generation has stalled and is waiting for your decision"
+              : ""
+        }.`,
     };
   }
   const now = request.now ?? Date.now();

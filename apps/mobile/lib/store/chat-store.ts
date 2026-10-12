@@ -12,6 +12,7 @@ import type {
 } from "../orchestrator/types";
 import { processMessage, executeToolCall } from "../orchestrator/orchestrator";
 import { useFallbackConsentStore } from "./fallback-consent-store";
+import { useStallRecoveryStore } from "./stall-recovery-store";
 import { runFallbackInjectCommand } from "../llm/fallback-inject-command";
 import type { Grounding } from "../scheduling/grounding";
 import { runSessionBoundary } from "../orchestrator/session-boundary";
@@ -818,6 +819,16 @@ export const useChatStore = create<ChatState>((set, get) => {
     // just cancelled. Declining also latches the executor's run as cancelled,
     // so a late tap cannot revive it.
     useFallbackConsentStore.getState().cancel();
+    // A stall-recovery prompt, if one is on screen, is answered as "Stop run".
+    //
+    // Reached for the same reason as the line above — nothing is awaiting the
+    // native stop flag while a prompt is parked — and resolved as option A
+    // rather than dismissed, because that is what the gesture means: the user
+    // pressed Stop on a turn whose generation has gone quiet. It is the ONE
+    // external resolution the prompt accepts; back and navigation resolve
+    // nothing. The executor still cancels the generation and still reports
+    // whether the runtime actually let go.
+    useStallRecoveryStore.getState().stop();
   },
 
   resolveConfirmation: async (confirmed: boolean) => {

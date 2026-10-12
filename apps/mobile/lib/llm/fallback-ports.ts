@@ -67,6 +67,7 @@ import { isNpuBuild, npuBundleInfo } from "../native/npu";
 import { isNpuModel } from "../models/npu-compat";
 import { getPerfSettings, perfToLlmOptions } from "./perf-config";
 import { requestFallbackConsent } from "../store/fallback-consent-store";
+import { requestStallRecovery } from "../store/stall-recovery-store";
 import type { FreshCheck } from "../models/fallback-execution-contract";
 import type { InstalledModel } from "../models/types";
 
@@ -326,9 +327,15 @@ export function deviceFallbackPorts(
       transitionEngineOwner(surface.owner, state);
     },
     // A plain `setTimeout`, and the only reason it is a port at all is that
-    // the executor's one bounded wait has to be drivable in a test without
-    // real time passing. `cancel()` leaves `expired` permanently unresolved,
-    // which is what a `Promise.race` needs from a cancelled deadline.
+    // the executor's bounded waits have to be drivable in a test without real
+    // time passing. `cancel()` leaves `expired` permanently unresolved, which
+    // is what a `Promise.race` needs from a cancelled deadline.
+    //
+    // `purpose` is ignored here on purpose: on the device both waits are the
+    // same mechanism, and the label exists so that the executor's two
+    // different questions — "has this generation been silent for three
+    // minutes" and "has the cancelled native call come back" — are nameable by
+    // a reader and separable by a test without matching on a duration.
     timer: (ms) => {
       let fire: (() => void) | null = null;
       const expired = new Promise<void>((resolve) => {
@@ -351,7 +358,17 @@ export function deviceFallbackPorts(
     // another surface's work. It also drives the loaded lane's `stop()`, which
     // is what marks a GenieX session dirty — the abandoned native call may
     // still write to the KV, and the next turn must re-render in full.
+    //
+    // It says nothing about whether the native call let go; the executor
+    // establishes that for itself by waiting for the abandoned generation's
+    // own promise, which is what every teardown and every further load is
+    // gated on.
     cancelGeneration: () => stopGeneration({ claim: surface.owner }),
+    // The stall-recovery prompt, which only the chat surface can draw. A
+    // surface that declared itself non-interactive gets `stop`, which is
+    // exactly what the threshold did before it became a question — so the
+    // spoken assist surface is unchanged by this feature.
+    stallRecovery: (prompt) => requestStallRecovery(prompt, surface.interactive),
     now: Date.now,
     newRunId: () =>
       `fb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,

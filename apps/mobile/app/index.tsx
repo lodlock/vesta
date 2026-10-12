@@ -18,6 +18,7 @@ import type { ChatInputHandle } from "../components/ChatInput";
 import { FlameIndicator } from "../components/FlameIndicator";
 import { NoticeBanner } from "../components/NoticeBanner";
 import { FallbackConsentDialog } from "../components/FallbackConsentDialog";
+import { StallRecoveryDialog } from "../components/StallRecoveryDialog";
 import { useKeyboardHeight } from "../lib/ui/keyboard";
 import { colors, spacing, typography, radii } from "../lib/theme";
 import type { Language, Message } from "../lib/orchestrator/types";
@@ -71,6 +72,9 @@ export default function ChatScreen() {
   const responding = useChatStore(
     (s) => s.isGenerating && s.generatingConversationId === s.conversationId,
   );
+  // The thread on screen, for the one component that must be scoped to it by
+  // construction rather than by its own reading of the store.
+  const conversationId = useChatStore((s) => s.conversationId);
   const streamingText = useChatStore((s) => s.streamingText);
   const modelLoaded = useChatStore((s) => s.modelLoaded);
   const error = useChatStore((s) => s.error);
@@ -293,6 +297,14 @@ export default function ChatScreen() {
           the executor — the spoken assistant does not draw it and is declined
           instead of waiting. */}
       <FallbackConsentDialog />
+
+      {/* The zero-output recovery prompt, drawn only in the thread whose turn
+          owns the stalled generation — the conversation id goes IN, so the
+          component cannot widen the scope the way `isGenerating` once did for
+          the responding placeholder (`docs/BUGS.md` #68). Leaving this screen
+          unmounts it without resolving the parked decision; coming back
+          re-renders the same still-pending prompt. */}
+      <StallRecoveryDialog conversationId={conversationId} />
     </>
   );
 

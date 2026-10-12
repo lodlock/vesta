@@ -27,6 +27,9 @@ function record(over: Partial<FallbackExecutionRecord> = {}): FallbackExecutionR
     turnId: "chat-turn-1-abc",
     conversationId: "conv-1",
     userMessageId: "msg-1",
+    stallRecovery: [],
+    recoveryHops: [],
+    explicitRecoveryHops: 0,
     requestedModelId: "qairt",
     requestedModelName: "Qwen3 4B (NPU)",
     primary: {
@@ -182,7 +185,11 @@ it("prints every provenance field the contract asks a reader to be able to answe
     "Fallback (attempt 2): Qwen3-4B HiFi",
     "Final model: Qwen3-4B HiFi (hifi)",
     "Terminal reason: none",
-    "Attempt budget in force: 2",
+    "Automatic attempt budget in force: 2",
+    // The two facts that keep the automatic budget from being read as the
+    // total: an ordinary run crossed no threshold and authorized no hop.
+    "Zero-output recovery: no threshold was crossed in this run.",
+    "User-authorized recovery hops: none.",
   ]) {
     expect(block).toContain(expected);
   }
