@@ -551,8 +551,10 @@ export function loadModel(
       // Load storage lazily; bare-path engine callers need no config database.
       //
       // `options.computeUnit` PINS the unit for this one load and skips the
-      // read. Only the fallback executor passes it, and it passes the exact
-      // unit the fallback decision admitted — see LlmOptions.computeUnit. The
+      // read. Two callers pass it — the fallback executor (the exact unit the
+      // fallback decision admitted) and a thread routing override's load
+      // (`lib/llm/thread-target.ts`, the unit the conversation's saved target
+      // names) — see LlmOptions.computeUnit. The
       // persisted preference is not read and not written, so the user's own
       // choice for this model is neither consulted for a lane they did not
       // pick nor overwritten by one.

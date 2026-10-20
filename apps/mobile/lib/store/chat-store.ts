@@ -66,6 +66,23 @@ import {
 } from "../models/model-registry";
 import type { InstalledModel } from "../models/types";
 import { recordThinkingObservation } from "../models/thinking-observed";
+import {
+  cachedThreadRouting,
+  threadRoutingFor,
+  useThreadRoutingStore,
+} from "./thread-routing-store";
+import {
+  admitThreadChoice,
+  deviceThreadTargetPorts,
+  prepareConversationTurn,
+  type ThreadChoiceAdmission,
+} from "../llm/thread-target";
+import { transitionEngineOwner } from "../llm/engine-owner";
+import {
+  threadTargetLabel,
+  type ThreadRoutingOverride,
+} from "../models/thread-routing";
+import type { ExecutionTarget } from "../models/fallback-execution-contract";
 
 // A destructive tool call parsed but not yet executed — awaiting the user's
 // explicit confirmation. Held in memory only: a restart never auto-executes it.
@@ -151,6 +168,21 @@ interface ChatState {
   setMetadataVisibility: (v: MetadataVisibility) => Promise<void>;
   updateModelStatus: () => void;
   dismissNotice: () => void;
+  /**
+   * Make `target` THIS conversation's model, going forward.
+   *
+   * The thread routing override: durable on the conversation row, applied to
+   * every later turn in this conversation, and nothing else. It does not
+   * change the global selection, the fallback profile or what is loaded now —
+   * the next turn loads it if it is not resident.
+   *
+   * A target already known to be unusable — it no longer resolves exactly, or
+   * its payload is missing — is REFUSED here and nothing is saved; the answer
+   * says why, so the picker can show it.
+   */
+  setThreadModel: (target: ExecutionTarget) => Promise<ThreadChoiceAdmission>;
+  /** Return THIS conversation to default routing (global primary + profile). */
+  clearThreadModel: () => Promise<void>;
 }
 
 export const useChatStore = create<ChatState>((set, get) => {
@@ -214,10 +246,14 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     if (latest) {
       conversationId = latest.id;
+      // Before the model: the restored conversation's own model choice decides
+      // what the boot load below loads. A failed read is default routing.
+      await useThreadRoutingStore.getState().hydrate(conversationId);
     } else {
       // First launch — lazy: just set ID, don't persist until first message
       conversationId = uuid();
       set({ conversationId, messages: [] });
+      useThreadRoutingStore.getState().markFresh(conversationId);
     }
 
     // Keep-alive service and model go together: both exist to hold weights in
@@ -283,7 +319,23 @@ export const useChatStore = create<ChatState>((set, get) => {
         // `/fallback-retry-primary` is the gesture that does it.
         console.warn(`[chat-store] session routing: ${route.sentence}`);
       }
-      if (active && route.load) {
+      // The conversation on screen may have its OWN model. When nothing is
+      // resident, that is what to load — never the global selection under the
+      // thread's name, and never a guess when its choice cannot be honoured.
+      // Only from the cache: this is also a focus effect, and an unread
+      // conversation is read before its first turn anyway. A live session is
+      // never replaced here; the next TURN does that, under its engine claim.
+      const routing = cachedThreadRouting(get().conversationId);
+      if (routing && routing.kind !== "default" && !isLoaded()) {
+        const outcome = await prepareConversationTurn(
+          { conversationId: get().conversationId, routing },
+          deviceThreadTargetPorts(),
+        );
+        if (!outcome.ok) {
+          console.warn(`[chat-store] thread routing: ${outcome.route.sentence}`);
+          set({ notice: outcome.error });
+        }
+      } else if (active && route.load) {
         // Before the load, not after, and awaited. The NPU backend refuses on
         // every unknown — no chipset, no probe — so a cold start straight into
         // the assistant would otherwise reach this line with neither and turn
@@ -619,7 +671,39 @@ export const useChatStore = create<ChatState>((set, get) => {
         // backend know whether its KV cache may be continued or must be reset;
         // the message id is the provenance a queued memory extraction is filed
         // under, so a batched pass can still attribute a fact to its own turn.
-        { conversationId, messageId: userMsg.id },
+        {
+          conversationId,
+          messageId: userMsg.id,
+          // The conversation's requested model, made resident under the turn's
+          // own engine claim: its thread override if it has one, otherwise the
+          // global primary — replacing a session another conversation's
+          // routing left behind. See lib/llm/thread-target.ts.
+          prepareEngine: async (owner) => {
+            const routing = await threadRoutingFor(conversationId);
+            const outcome = await prepareConversationTurn(
+              {
+                conversationId,
+                routing,
+                onLoading: () => transitionEngineOwner(owner, "loading"),
+              },
+              deviceThreadTargetPorts(),
+            );
+            transitionEngineOwner(owner, "generating");
+            if (outcome.route.attention) {
+              console.warn(`[chat-store] session routing: ${outcome.route.sentence}`);
+            }
+            if (outcome.ok && outcome.loaded) get().updateModelStatus();
+            return outcome.ok
+              ? {
+                  ok: true,
+                  requestedBy: outcome.requestedBy,
+                  threadTargetLabel: outcome.threadTarget
+                    ? threadTargetLabel(outcome.threadTarget)
+                    : null,
+                }
+              : { ok: false, error: outcome.error };
+          },
+        },
       );
     } catch (err) {
       // No `failure` bubble: that record is built by the orchestrator from the
@@ -810,7 +894,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       surface: "chat",
       conversationId: get().conversationId,
     }).catch(() => {});
-    // A fallback confirmation, if one is on screen, is DECLINED by Stop.
+    // A fallback confirmation, if one is on screen HERE, is DECLINED by Stop.
     //
     // Needed because the two signals reach different places: the native stop
     // flag is read by a generation, and a parked consent promise is not a
@@ -818,7 +902,12 @@ export const useChatStore = create<ChatState>((set, get) => {
     // the turn would sit there until the user answered a question they had
     // just cancelled. Declining also latches the executor's run as cancelled,
     // so a late tap cannot revive it.
-    useFallbackConsentStore.getState().cancel();
+    //
+    // SCOPED to the thread on screen, like the stall prompt below: the dialog
+    // is drawn only in the conversation whose turn asked, and its answer is
+    // that conversation's thread model, so a Stop pressed elsewhere must not
+    // decline it.
+    useFallbackConsentStore.getState().stop({ conversationId: get().conversationId });
     // A stall-recovery prompt, if one is on screen HERE, is answered as
     // "Stop run".
     //
@@ -895,6 +984,9 @@ export const useChatStore = create<ChatState>((set, get) => {
     void runSessionBoundary();
 
     const messages = await getMessages(id);
+    // The conversation's own routing, read with its messages so the thread bar
+    // and the next turn agree about it from the first frame.
+    await useThreadRoutingStore.getState().hydrate(id);
     set({
       conversationId: id,
       conversationTitle: title,
@@ -910,10 +1002,14 @@ export const useChatStore = create<ChatState>((set, get) => {
     // its queued extractions run now, against a session about to be reset.
     void runSessionBoundary();
 
-    // Lazy creation: don't persist to DB until first message is sent
+    // Lazy creation: don't persist to DB until first message is sent. A new
+    // conversation starts on default routing — an override is per thread and
+    // is never inherited from the one being left.
+    const freshId = uuid();
+    useThreadRoutingStore.getState().markFresh(freshId);
     set({
       messages: [],
-      conversationId: uuid(),
+      conversationId: freshId,
       conversationTitle: null,
       streamingText: "",
       error: null,
@@ -929,6 +1025,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       const latest = await getLatestConversation();
       if (latest) {
         const messages = await getMessages(latest.id);
+        await useThreadRoutingStore.getState().hydrate(latest.id);
         set({
           conversationId: latest.id,
           conversationTitle: latest.title,
@@ -939,9 +1036,11 @@ export const useChatStore = create<ChatState>((set, get) => {
         });
       } else {
         // No conversations left — start fresh (lazy, not persisted)
+        const freshId = uuid();
+        useThreadRoutingStore.getState().markFresh(freshId);
         set({
           messages: [],
-          conversationId: uuid(),
+          conversationId: freshId,
           conversationTitle: null,
           streamingText: "",
           error: null,
@@ -967,5 +1066,38 @@ export const useChatStore = create<ChatState>((set, get) => {
   },
 
   dismissNotice: () => set({ notice: null }),
+
+  setThreadModel: async (target) => {
+    // Captured before the await: the choice belongs to the conversation the
+    // picker was opened in, not to whichever one is on screen when the check
+    // returns.
+    const conversationId = get().conversationId;
+    const admitted = await admitThreadChoice(target, deviceThreadTargetPorts());
+    if (!admitted.ok) return admitted;
+    const override: ThreadRoutingOverride = {
+      version: 1,
+      target: admitted.target,
+      setAt: Date.now(),
+      origin: { kind: "thread-picker" },
+    };
+    try {
+      await useThreadRoutingStore.getState().setOverride(conversationId, override);
+    } catch (err) {
+      notePersistFailure("thread model choice", err);
+      return {
+        ok: false,
+        reason: `The choice could not be saved: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    return admitted;
+  },
+
+  clearThreadModel: async () => {
+    try {
+      await useThreadRoutingStore.getState().clearOverride(get().conversationId);
+    } catch (err) {
+      notePersistFailure("thread model choice", err);
+    }
+  },
   };
 });

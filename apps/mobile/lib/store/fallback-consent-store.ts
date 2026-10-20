@@ -23,13 +23,16 @@
  */
 
 import { create } from "zustand";
-import type { FallbackConsentProposal } from "../llm/fallback-executor";
+import type { FallbackConsentAnswer, FallbackConsentProposal } from "../llm/fallback-executor";
+
+/** What a tap answers: a plain decline/approve, or a named choice. */
+export type FallbackConsentResolution = boolean | FallbackConsentAnswer;
 
 interface FallbackConsentState {
   /** The proposal on screen, or null. */
   pending: FallbackConsentProposal | null;
   /** Park a proposal and wait for the user. Resolves false if one is pending. */
-  request: (proposal: FallbackConsentProposal) => Promise<boolean>;
+  request: (proposal: FallbackConsentProposal) => Promise<FallbackConsentResolution>;
   /**
    * The dialog's two buttons.
    *
@@ -37,9 +40,35 @@ interface FallbackConsentState {
    * the proposal it drew. Omitted by `cancel()`, which means "whatever is
    * pending" by definition.
    */
-  resolve: (granted: boolean, runId?: string) => void;
-  /** Decline whatever is pending, for a Stop or a screen teardown. */
+  resolve: (granted: FallbackConsentResolution, runId?: string) => void;
+  /** Decline whatever is pending, unconditionally. Tests and teardown only. */
   cancel: () => void;
+  /**
+   * The chat Stop button: declines the pending confirmation ONLY when it
+   * belongs to the conversation the Stop was pressed in. A Stop in another
+   * thread cannot answer a question that thread was never shown — the rule
+   * `stall-recovery-store.stop` applies, for the same reason (`docs/BUGS.md` #71).
+   */
+  stop: (scope: { conversationId: string | null }) => void;
+}
+
+/**
+ * Whether the pending confirmation is drawn in `conversationId`.
+ *
+ * Only in the conversation whose turn asked: a granted choice becomes THAT
+ * conversation's thread model, so drawing the question over another thread —
+ * whose screen it would appear to be about — would record a durable choice
+ * for a conversation the user was not looking at. Null on either side is "not
+ * this conversation", never a wildcard, exactly as `stallRecoveryVisibleIn`.
+ * Navigating away resolves nothing: the proposal stays pending and is drawn
+ * again on return.
+ */
+export function fallbackConsentVisibleIn(
+  proposal: FallbackConsentProposal | null,
+  conversationId: string | null,
+): boolean {
+  if (!proposal || proposal.conversationId === null || conversationId === null) return false;
+  return proposal.conversationId === conversationId;
 }
 
 export const useFallbackConsentStore = create<FallbackConsentState>((set, get) => {
@@ -53,14 +82,14 @@ export const useFallbackConsentStore = create<FallbackConsentState>((set, get) =
   // proposal on screen — but a late `resolve` arriving after the run was
   // cancelled, declined or superseded has no run to answer, and settling the
   // next one with it would be an approval nobody gave.
-  let settle: { runId: string; done: (granted: boolean) => void } | null = null;
+  let settle: { runId: string; done: (granted: FallbackConsentResolution) => void } | null = null;
 
   return {
     pending: null,
 
     request: (proposal) => {
       if (get().pending) return Promise.resolve(false);
-      return new Promise<boolean>((resolvePromise) => {
+      return new Promise<FallbackConsentResolution>((resolvePromise) => {
         settle = { runId: proposal.runId, done: resolvePromise };
         set({ pending: proposal });
       });
@@ -81,6 +110,12 @@ export const useFallbackConsentStore = create<FallbackConsentState>((set, get) =
       if (!get().pending) return;
       get().resolve(false);
     },
+
+    stop: ({ conversationId }) => {
+      const pending = get().pending;
+      if (!fallbackConsentVisibleIn(pending, conversationId)) return;
+      get().resolve(false, pending!.runId);
+    },
   };
 });
 
@@ -96,7 +131,7 @@ export const useFallbackConsentStore = create<FallbackConsentState>((set, get) =
 export function requestFallbackConsent(
   proposal: FallbackConsentProposal,
   interactive: boolean,
-): Promise<boolean> {
+): Promise<FallbackConsentResolution> {
   if (!interactive) return Promise.resolve(false);
   return useFallbackConsentStore.getState().request(proposal);
 }

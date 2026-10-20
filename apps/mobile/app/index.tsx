@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useLayoutEffect, useCallback } from "react";
+import React, { useRef, useEffect, useLayoutEffect, useCallback, useState } from "react";
 import {
   View,
   FlatList,
@@ -19,6 +19,9 @@ import { FlameIndicator } from "../components/FlameIndicator";
 import { NoticeBanner } from "../components/NoticeBanner";
 import { FallbackConsentDialog } from "../components/FallbackConsentDialog";
 import { StallRecoveryDialog } from "../components/StallRecoveryDialog";
+import { ThreadModelBar, ThreadModelPicker } from "../components/ThreadModelPicker";
+import { useThreadRoutingStore } from "../lib/store/thread-routing-store";
+import { DEFAULT_THREAD_ROUTING } from "../lib/models/thread-routing";
 import { useKeyboardHeight } from "../lib/ui/keyboard";
 import { colors, spacing, typography, radii } from "../lib/theme";
 import type { Language, Message } from "../lib/orchestrator/types";
@@ -95,6 +98,13 @@ export default function ChatScreen() {
   // setting does: ChatBubble is memoized on its props.
   const language = useChatStore((s) => s.language);
   const resolveConfirmation = useChatStore((s) => s.resolveConfirmation);
+  // THIS conversation's own model choice, if it has one. Per thread, durable,
+  // and never the global selection — see lib/models/thread-routing.ts.
+  const threadRouting =
+    useThreadRoutingStore((s) => s.byConversation[conversationId]) ?? DEFAULT_THREAD_ROUTING;
+  const setThreadModel = useChatStore((s) => s.setThreadModel);
+  const clearThreadModel = useChatStore((s) => s.clearThreadModel);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   // Dynamic header with history + new chat buttons
   useLayoutEffect(() => {
@@ -111,6 +121,17 @@ export default function ChatScreen() {
       ),
       headerRight: () => (
         <View style={styles.headerRight}>
+          {/* This conversation's model. Opens the picker whether or not the
+              thread has a choice yet: it is the one route to giving it one. */}
+          <TouchableOpacity
+            onPress={() => setPickerOpen(true)}
+            style={styles.headerBtn}
+            activeOpacity={0.7}
+            accessibilityLabel="Model for this conversation"
+            testID="thread-model-header"
+          >
+            <Text style={styles.headerBtnText}>&#8644;</Text>
+          </TouchableOpacity>
           <TouchableOpacity
             onPress={clearConversation}
             style={styles.headerBtn}
@@ -237,6 +258,12 @@ export default function ChatScreen() {
 
       <NoticeBanner message={notice} onDismiss={dismissNotice} />
 
+      <ThreadModelBar
+        routing={threadRouting}
+        onChange={() => setPickerOpen(true)}
+        onReturnToDefault={() => void clearThreadModel()}
+      />
+
       <FlatList
         ref={flatListRef}
         data={messages}
@@ -304,7 +331,9 @@ export default function ChatScreen() {
           root because this is the surface that declared itself interactive to
           the executor — the spoken assistant does not draw it and is declined
           instead of waiting. */}
-      <FallbackConsentDialog />
+      {/* Drawn only in the conversation whose turn asked: the answer becomes
+          that conversation's thread model. Elsewhere it is still pending. */}
+      <FallbackConsentDialog conversationId={conversationId} />
 
       {/* The zero-output recovery prompt, drawn only in the thread whose turn
           owns the stalled generation — the conversation id goes IN, so the
@@ -313,6 +342,23 @@ export default function ChatScreen() {
           unmounts it without resolving the parked decision; coming back
           re-renders the same still-pending prompt. */}
       <StallRecoveryDialog conversationId={conversationId} />
+
+      <ThreadModelPicker
+        visible={pickerOpen}
+        routing={threadRouting}
+        onChoose={async (target) => {
+          // Saved only if it is not already known to be unusable; a refusal
+          // keeps the picker open with the reason.
+          const result = await setThreadModel(target);
+          if (result.ok) setPickerOpen(false);
+          return result;
+        }}
+        onReturnToDefault={() => {
+          setPickerOpen(false);
+          void clearThreadModel();
+        }}
+        onClose={() => setPickerOpen(false)}
+      />
     </>
   );
 

@@ -14,6 +14,8 @@ import {
   oneHopFallbackTarget,
   primaryExecutionTarget,
   runGenerationWithFallback,
+  type FallbackConsentAnswer,
+  type FallbackConsentProposal,
   type FallbackExecutorPorts,
   type FallbackGenerationRequest,
 } from "../fallback-executor";
@@ -183,6 +185,10 @@ interface Harness {
     fallbackSessions: FallbackSessionClaim[];
     /** `record.stage` at every publish, in order — the cursor's own history. */
     stages: FallbackStage[];
+    /** Every proposal the confirmation was shown. */
+    proposals: FallbackConsentProposal[];
+    /** Every thread choice persisted through `noteThreadChoice`. */
+    threadChoices: Parameters<NonNullable<FallbackExecutorPorts["noteThreadChoice"]>>[0][];
   };
   /** The fresh planner input the next `plannerInput()` call returns. */
   setInput: (input: PlannerInput) => void;
@@ -195,7 +201,7 @@ interface HarnessOptions {
   generate?: ((n: number, onToken?: (t: string) => void) => Promise<CompletionResult>)[];
   receipt?: (session: LoadedSessionIdentity) => BackendCleanupReceipt | null;
   live?: () => LoadedSessionIdentity | null;
-  consent?: () => Promise<boolean>;
+  consent?: (proposal: FallbackConsentProposal) => Promise<boolean | FallbackConsentAnswer>;
   cancelled?: (checkpoint: number) => boolean;
   /** Whether the turn that asked still owns the engine. Defaults to yes. */
   ownerStillLive?: () => boolean;
@@ -279,10 +285,14 @@ interface HarnessOptions {
   onOwnerState?: (state: EngineOwnerState) => void;
   /** The run's clock. Constant by default, as every existing case expects. */
   now?: () => number;
+  /** Whose choice the primary is, as the orchestrator would declare it. */
+  routing?: FallbackGenerationRequest["routing"];
+  /** The planner input the run starts from. Defaults to `plannerInput()`. */
+  input?: PlannerInput;
 }
 
 function harness(options: HarnessOptions = {}): Harness {
-  let input = plannerInput();
+  let input = options.input ?? plannerInput();
   const session = options.session === undefined ? primarySession(input) : options.session;
   const profile = options.profile ?? htpProfile(input);
   const calls: Harness["calls"] = {
@@ -290,6 +300,7 @@ function harness(options: HarnessOptions = {}): Harness {
     ownerStates: [], fallbackSessions: [], stages: [], cancelGeneration: 0,
     stallPrompts: [], timers: [], timersCancelled: 0, closedPrompts: [],
     sessionStalled: [], runtimeBlocks: [], runtimeUnblocks: 0, stickyReleases: [],
+    proposals: [], threadChoices: [],
   };
   const records: FallbackExecutionRecord[] = [];
   // After cleanup has run, the engine reports nothing loaded — unless the test
@@ -360,10 +371,15 @@ function harness(options: HarnessOptions = {}): Harness {
     plannerInput: async (requestedModelId) => ({ ...input, requestedModelId }),
     payloadCheck: async () => ({ status: "pass", reason: "test payload present" }),
     resourceCheck: () => ({ status: "unknown", reason: "no live pressure reader in tests" }),
-    consent: async () => {
+    consent: async (proposal) => {
       calls.order.push("consent");
       calls.consent++;
-      return options.consent ? options.consent() : true;
+      calls.proposals.push(proposal);
+      return options.consent ? options.consent(proposal) : true;
+    },
+    // Captured OUTSIDE `order`, which existing cases assert exactly.
+    noteThreadChoice: (choice) => {
+      calls.threadChoices.push(choice);
     },
     load: async (target) => {
       calls.order.push("load");
@@ -573,6 +589,7 @@ function harness(options: HarnessOptions = {}): Harness {
       conversationId: "conv-1",
       userMessageId: options.userMessageId === undefined ? "msg-1" : options.userMessageId,
       suppressThinking: options.suppressThinking ?? false,
+      ...(options.routing ? { routing: options.routing } : {}),
     },
   };
 }
@@ -594,6 +611,10 @@ it("falls back once after an eligible zero-output failure and returns only the f
     primaryLane: "qairt",
     failureClass: "generation-failed-before-output",
     reason: "the runtime produced no tokens",
+    // The user was asked and accepted the proposal: both are recorded, so the
+    // message says the profile proposed this target and the user kept it.
+    profileProposed: { modelName: "Qwen3-4B HiFi", lane: "htp" },
+    userChoice: "suggested",
   });
   // One primary, one fallback, nothing else — and in the contract's order:
   // cleanup, then consent, then the load, then the fallback's generation.
@@ -2156,6 +2177,39 @@ describe("a fallback generation that produces nothing", () => {
     expect(interval.outcome).toMatch(/outside the automatic budget/);
   });
 
+  it("C never rewrites the thread's model — one recovery hop, not a change of the conversation's choice", async () => {
+    const parked = parkedUntilCancelled();
+    const input = plannerInput();
+    const h = harness({
+      profile: chainProfile(input),
+      stallFirstOutput: true,
+      generate: [primaryFails, parked.generate, async () => completion("the second lane's answer")],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: choose("next-fallback"),
+      // The failed primary was the conversation's own thread model.
+      routing: { requestedBy: "thread-override" },
+    });
+    const out = await runGenerationWithFallback(h.request, h.ports);
+
+    expect(out.result.text).toBe("the second lane's answer");
+    expect(h.records[0].recoveryHops).toHaveLength(1);
+    const hopLane = h.records[0].stallRecovery[0].nextCandidate?.lane;
+    expect(hopLane).toBe("gpu");
+    // The ONLY thread choice is the one the confirmation took for attempt 2;
+    // the recovery hop's lane is never written as the conversation's model.
+    expect(h.calls.threadChoices.length).toBeLessThanOrEqual(1);
+    expect(h.calls.threadChoices.map((c) => c.target.lane)).not.toContain(hopLane);
+    // The hop's claim says the PROFILE chose its target, so routing reads it as
+    // a fallback of the thread's model and nothing more.
+    expect(h.calls.fallbackSessions.at(-1)?.routing).toEqual({
+      requestedBy: "thread-override",
+      targetChosenBy: "profile",
+    });
+    // The stored message can say the thread is still set to its own model.
+    expect(out.fallback).toMatchObject({ recoveryHop: true, requestedBy: "thread-override" });
+    expect(out.fallback?.userChoice).toBeUndefined();
+  });
+
   it("C: refuses to start another model when the cancellation does not settle", async () => {
     const input = plannerInput();
     const h = harness({
@@ -3697,5 +3751,181 @@ describe("the stall-recovery state machine, repaired", () => {
     expect(h.calls.cancelGeneration).toBe(0);
     expect(h.calls.load).toHaveLength(1);
     expect(h.records[0].stallRecovery).toHaveLength(1);
+  });
+});
+
+// ── Thread routing at the confirmation ───────────────────────────────────
+//
+// The confirmation offers three ways to say yes, and each is the user's choice
+// for the CONVERSATION going forward: the profile's proposal, another eligible
+// fallback, or another runnable model. What the profile proposed is recorded
+// as such and never rewritten; what the user chose is recorded beside it.
+
+describe("the confirmation's thread choices", () => {
+  /** The default fixture plus one model no fallback relation covers. */
+  function withUnrelatedModel(): PlannerInput {
+    const input = plannerInput();
+    return { ...input, installed: [...input.installed, model("gemma", { displayName: "Gemma-2B" })] };
+  }
+  const key = (id: string, backend: string, unit: string) => `${id}/${backend}/${unit}`;
+
+  it("offers only screened targets, never the failed pair or the proposal itself", async () => {
+    const h = harness({ input: withUnrelatedModel() });
+    await runGenerationWithFallback(h.request, h.ports);
+
+    const proposal = h.calls.proposals[0];
+    const offered = [...proposal.alternates!, ...proposal.otherModels!].map((c) => c.key);
+    expect(offered).not.toContain(key("qairt", "qualcomm_npu", "npu"));
+    expect(offered).not.toContain(key("hifi", "geniex_llama_cpp", "npu"));
+    // Screened by the fresh gate: the GenieX CPU lane has no compute evidence
+    // (EXPERIMENTAL), so the gate would refuse it and it is not offered.
+    expect(offered).not.toContain(key("hifi", "geniex_llama_cpp", "cpu"));
+    // The smaller family member is an eligible FALLBACK; models the planner
+    // does not relate to the failed one are "another model for this thread".
+    expect(proposal.alternates!.map((c) => c.key)).toContain(key("cpu", "llama_cpp", "cpu"));
+    expect(proposal.otherModels!.map((c) => c.key)).toEqual(
+      expect.arrayContaining([key("gemma", "llama_cpp", "cpu"), key("hifi", "geniex_llama_cpp", "gpu")]),
+    );
+  });
+
+  it("Use suggested for this thread: keeps the profile's target and makes it the thread's choice", async () => {
+    const h = harness();
+    const out = await runGenerationWithFallback(h.request, h.ports);
+
+    expect(h.calls.load).toEqual([{ modelId: "hifi", computeUnit: "npu", lane: "htp" }]);
+    expect(h.calls.threadChoices).toHaveLength(1);
+    const choice = h.calls.threadChoices[0];
+    expect(choice.conversationId).toBe("conv-1");
+    expect(choice.target.selection.model.id).toBe("hifi");
+    expect(choice.origin).toMatchObject({
+      kind: "fallback-consent",
+      choice: "suggested",
+      runId: "run-test",
+      failed: { lane: "qairt", failureClass: "generation-failed-before-output" },
+      proposed: { modelName: "Qwen3-4B HiFi", lane: "htp" },
+    });
+    expect(h.records[0].userChoice).toMatchObject({ choice: "suggested", modelId: "hifi" });
+    // The profile chose this target, so the sticky claim stays the profile's
+    // and an ordinary conversation may keep inheriting it.
+    expect(h.calls.fallbackSessions.every((c) => c.routing === undefined)).toBe(true);
+    expect(out.fallback?.userChoice).toBe("suggested");
+  });
+
+  it("Choose another fallback: runs the user's target, and the record still names the profile's", async () => {
+    const h = harness({
+      consent: async (proposal) => ({
+        granted: true,
+        choice: "alternate",
+        key: proposal.alternates!.find((c) => c.key === key("cpu", "llama_cpp", "cpu"))!.key,
+      }),
+    });
+    const out = await runGenerationWithFallback(h.request, h.ports);
+
+    expect(out.result.text).toBe("the fallback's answer");
+    expect(h.calls.load).toEqual([{ modelId: "cpu", computeUnit: "cpu", lane: "cpu" }]);
+    const record = h.records[0];
+    // History is not rewritten: the profile proposed HiFi on HTP.
+    expect(record.proposed).toMatchObject({ modelId: "hifi", lane: "htp" });
+    expect(record.userChoice).toMatchObject({ choice: "alternate", modelId: "cpu", lane: "cpu" });
+    expect(record.finalModel).toMatchObject({ modelId: "cpu", computeUnit: "cpu" });
+    expect(h.calls.threadChoices[0].target.selection.model.id).toBe("cpu");
+    expect(h.calls.threadChoices[0].origin).toMatchObject({ choice: "alternate", proposed: { lane: "htp" } });
+    // The session belongs to this thread's choice, not to the profile's policy.
+    expect(h.calls.fallbackSessions.at(-1)?.routing).toEqual({
+      requestedBy: "selected",
+      targetChosenBy: "user-thread-choice",
+    });
+    expect(out.fallback).toMatchObject({
+      primaryLane: "qairt",
+      profileProposed: { modelName: "Qwen3-4B HiFi", lane: "htp" },
+      userChoice: "alternate",
+    });
+  });
+
+  it("Pick another model for this thread: may run a model no fallback relation covers", async () => {
+    const h = harness({
+      input: withUnrelatedModel(),
+      consent: async () => ({ granted: true, choice: "other-model", key: key("gemma", "llama_cpp", "cpu") }),
+    });
+    await runGenerationWithFallback(h.request, h.ports);
+
+    expect(h.calls.load).toEqual([{ modelId: "gemma", computeUnit: "cpu", lane: "cpu" }]);
+    expect(h.records[0].proposed?.modelId).toBe("hifi");
+    expect(h.records[0].userChoice?.choice).toBe("other-model");
+    expect(h.calls.threadChoices[0].origin).toMatchObject({ kind: "fallback-consent", choice: "other-model" });
+  });
+
+  it("refuses a key the confirmation did not offer, and substitutes nothing", async () => {
+    const h = harness({
+      consent: async () => ({ granted: true, choice: "alternate", key: "nope/llama_cpp/cpu" }),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow("the runtime produced no tokens");
+    expect(h.calls.load).toEqual([]);
+    expect(h.calls.threadChoices).toEqual([]);
+    expect(h.records[0].terminal?.detail).toMatch(/not one this confirmation offered/);
+  });
+
+  it("a choice offered as another model cannot be redeemed as an alternate fallback", async () => {
+    const h = harness({
+      input: withUnrelatedModel(),
+      consent: async () => ({ granted: true, choice: "alternate", key: key("gemma", "llama_cpp", "cpu") }),
+    });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    expect(h.calls.load).toEqual([]);
+  });
+
+  it("a declined confirmation persists no thread choice", async () => {
+    const h = harness({ consent: async () => false });
+    await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
+    expect(h.calls.threadChoices).toEqual([]);
+    expect(h.records[0].userChoice).toBeUndefined();
+  });
+
+  // The intentional asymmetry: a durable thread choice needs an explicit user
+  // choice. askBeforeFallback ON + any granted button persists that exact
+  // target; OFF runs the fallback automatically and persists NOTHING — the
+  // existing process/session stickiness is the whole of its effect.
+  it("askBeforeFallback OFF, in an overridden thread: the fallback runs, the thread's choice is not rewritten", async () => {
+    const profile = htpProfile(plannerInput());
+    profile.askBeforeFallback = false;
+    const h = harness({ profile, routing: { requestedBy: "thread-override" } });
+    const out = await runGenerationWithFallback(h.request, h.ports);
+    expect(h.calls.consent).toBe(0);
+    expect(h.calls.threadChoices).toEqual([]);
+    expect(h.records[0].userChoice).toBeUndefined();
+    expect(out.fallback?.userChoice).toBeUndefined();
+    // Only session-scoped stickiness: the claim names the profile as chooser.
+    expect(h.calls.fallbackSessions.at(-1)?.routing).toEqual({
+      requestedBy: "thread-override",
+      targetChosenBy: "profile",
+    });
+  });
+
+  it("an automatic fallback (askBeforeFallback off) asks nothing and chooses nothing for the thread", async () => {
+    const profile = htpProfile(plannerInput());
+    profile.askBeforeFallback = false;
+    const h = harness({ profile });
+    const out = await runGenerationWithFallback(h.request, h.ports);
+    expect(h.calls.consent).toBe(0);
+    expect(h.calls.threadChoices).toEqual([]);
+    expect(out.fallback?.userChoice).toBeUndefined();
+  });
+
+  it("records that the failed primary was the conversation's own model choice", async () => {
+    const h = harness({ routing: { requestedBy: "thread-override" } });
+    const out = await runGenerationWithFallback(h.request, h.ports);
+    expect(h.records[0].requestedBy).toBe("thread-override");
+    expect(h.calls.fallbackSessions.at(-1)?.routing).toEqual({
+      requestedBy: "thread-override",
+      targetChosenBy: "profile",
+    });
+    expect(out.fallback?.requestedBy).toBe("thread-override");
+  });
+
+  it("an ordinary run's record and claims keep exactly their old shape", async () => {
+    const h = harness();
+    await runGenerationWithFallback(h.request, h.ports);
+    expect(h.records[0]).not.toHaveProperty("requestedBy");
+    expect(h.calls.fallbackSessions.every((c) => !("routing" in c))).toBe(true);
   });
 });

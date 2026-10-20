@@ -72,6 +72,7 @@ import { requestFallbackConsent } from "../store/fallback-consent-store";
 import { closeStallRecovery, requestStallRecovery } from "../store/stall-recovery-store";
 import { clearRuntimeBlock, markRuntimeBlocked } from "./runtime-block";
 import type { FreshCheck } from "../models/fallback-execution-contract";
+import { useThreadRoutingStore } from "../store/thread-routing-store";
 import type { InstalledModel } from "../models/types";
 
 /**
@@ -271,6 +272,17 @@ export function deviceFallbackPorts(
     payloadCheck: devicePayloadCheck,
     resourceCheck: deviceResourceCheck,
     consent: (proposal) => requestFallbackConsent(proposal, surface.interactive),
+    // The user's confirmation choice becomes the conversation's thread routing
+    // override — its own column on the conversation row, and nothing else: not
+    // the registry selection, not the fallback profile, not the sticky claim.
+    // Not awaited by the run, which must not wait on storage to continue; a
+    // write that fails is logged, and the turn still runs the chosen target.
+    noteThreadChoice: ({ conversationId, target, origin }) => {
+      useThreadRoutingStore
+        .getState()
+        .setOverride(conversationId, { version: 1, target, setAt: Date.now(), origin })
+        .catch((err) => console.warn("[Fallback] Could not persist the thread choice:", err));
+    },
     load: async (target, row) => {
       const perf = perfToLlmOptions(await getPerfSettings());
       await loadModel(row.filePath, {

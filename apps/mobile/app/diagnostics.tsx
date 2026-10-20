@@ -107,6 +107,9 @@ import {
   type CurrentModelState,
 } from "../lib/diagnostics/current-model";
 import { currentFallbackSession } from "../lib/llm/fallback-session";
+import { currentThreadSession } from "../lib/llm/thread-session";
+import { useChatStore } from "../lib/store/chat-store";
+import { threadRoutingFor, useThreadRoutingStore } from "../lib/store/thread-routing-store";
 import type { InstalledModel, ModelBackendId } from "../lib/models/types";
 import { useModelStore } from "../lib/store/model-store";
 import {
@@ -345,6 +348,14 @@ async function gather(): Promise<Diag> {
       fallback: currentFallbackSession(),
       contextSize: getContextSize(),
       kvType: getKvCacheType(),
+      // The conversation on screen and its OWN routing — the thread override,
+      // which is neither the selection above nor the live session below.
+      thread: await (async () => {
+        const conversationId = useChatStore.getState().conversationId;
+        return { conversationId, routing: await threadRoutingFor(conversationId) };
+      })(),
+      threadSession: currentThreadSession(),
+      threadChanges: useThreadRoutingStore.getState().changes,
     },
     contextSize: getContextSize(),
     kvType: getKvCacheType(),

@@ -2,7 +2,7 @@
 // Routes user messages through the LLM, parses tool calls, dispatches actions.
 // Now includes memory retrieval (inject into prompt) and extraction (post-response).
 
-import { generate, isLoaded } from "../llm/llm-engine";
+import { generate, isLoaded, stopRequestedBy } from "../llm/llm-engine";
 import { generateWithFallback } from "../llm/fallback-ports";
 import type { FallbackTurnSummary } from "../llm/fallback-attempt-log";
 import { lastFallbackExecution } from "../llm/fallback-attempt-log";
@@ -99,7 +99,33 @@ export interface ProcessOptions {
    */
   conversationId?: string;
   messageId?: string;
+  /**
+   * Make the engine hold what THIS turn requests, after the turn has taken the
+   * engine claim and before its first generation.
+   *
+   * Supplied by thread chat (`lib/llm/thread-target.prepareConversationTurn`),
+   * where it applies the conversation's thread routing override. Absent on the
+   * assist surface, which has no conversation and runs on whatever the
+   * selection loaded, exactly as before.
+   *
+   * Called INSIDE the claim, deliberately: a load issued before it could
+   * replace a session another surface's turn is generating on. A refusal ends
+   * the turn with its sentence — a thread whose chosen model is unavailable is
+   * told so rather than answered by something else.
+   */
+  prepareEngine?: (owner: EngineClaim) => Promise<EnginePreparation>;
 }
+
+/** What `prepareEngine` reports. */
+export type EnginePreparation =
+  | {
+      ok: true;
+      /** Whose choice this turn's model is — recorded on any fallback claim. */
+      requestedBy: "selected" | "thread-override";
+      /** The thread's own target, when the conversation has one. */
+      threadTargetLabel: string | null;
+    }
+  | { ok: false; error: string };
 
 // Spoken answers are short by construction: a cap here is what stops the
 // assistant reading out three paragraphs.
@@ -600,6 +626,10 @@ type RenderSource =
   | "no-model"
   /** Another surface owns the engine; nothing was generated. See engine-owner. */
   | "engine-busy"
+  /** The conversation's requested model could not be made resident. */
+  | "thread-routing-refused"
+  /** The user stopped THIS turn while its model was being prepared. */
+  | "stopped-before-generation"
   | "model-prose"
   | "tool-result"
   | "tool-confirmation"
@@ -718,7 +748,10 @@ async function runTurn(
   const routed = await tryRoutedToolCall(userText, lang, sentAt, confirmEnabled);
   if (routed) return out(routed, "router-lane");
 
-  if (!isLoaded()) {
+  // With a `prepareEngine` the model may legitimately not be resident yet —
+  // an overridden thread loads its own target inside the claim below — so the
+  // same check is made there, after preparation, instead of here.
+  if (!options.prepareEngine && !isLoaded()) {
     return out({ type: "error", error: "No model loaded" }, "no-model");
   }
 
@@ -837,6 +870,11 @@ async function runTurn(
       generations: turnGenerations,
       ...(turnFallback ? { fallback: turnFallback } : {}),
       ...(inherited ? { fallbackSession: inherited } : {}),
+      // The conversation's own model choice, on every turn it applied to —
+      // so a message names the routing it ran under, not only the model.
+      ...(turnRouting?.threadTargetLabel
+        ? { threadRouting: { targetLabel: turnRouting.threadTargetLabel } }
+        : {}),
     });
   };
 
@@ -849,6 +887,8 @@ async function runTurn(
    * must not be able to release somebody else's hold on it.
    */
   let owner: EngineClaim | null = null;
+  /** What `prepareEngine` reported, when the surface supplied one. */
+  let turnRouting: Extract<EnginePreparation, { ok: true }> | null = null;
 
   try {
     // A background memory-extraction pass may still hold the engine lock.
@@ -881,6 +921,32 @@ async function runTurn(
       return out({ type: "error", error: acquisition.reason }, "engine-busy");
     }
     owner = acquisition.claim;
+
+    // The conversation's requested model, made resident under this turn's
+    // claim. See ProcessOptions.prepareEngine and lib/llm/thread-target.ts.
+    if (options.prepareEngine) {
+      const heldBy = owner;
+      const prepared = await options.prepareEngine(heldBy);
+      if (!prepared.ok) {
+        return out({ type: "error", error: prepared.error }, "thread-routing-refused");
+      }
+      turnRouting = prepared;
+      // A preparation can be a multi-gigabyte load, with the Stop button on
+      // screen the whole time. The engine's stop flag is cleared at the start
+      // of every `generate`, so a Stop that landed during the load would be
+      // forgotten by the very call it was meant to prevent. Asked here, with
+      // the turn's own claim, so only THIS turn's user Stop counts — never
+      // another surface's, and never a recovery cancellation.
+      if (stopRequestedBy(heldBy)) {
+        return out(
+          { type: "error", error: "Stopped while the model was loading. Nothing was generated." },
+          "stopped-before-generation",
+        );
+      }
+      if (!isLoaded()) {
+        return out({ type: "error", error: "No model loaded" }, "no-model");
+      }
+    }
 
     // Read once for the whole turn, before the first generation: a turn that
     // generates twice (a read/query tool, a malformed-JSON retry) must render
@@ -934,6 +1000,9 @@ async function runTurn(
         // and applies this flag to that, rather than carrying the primary's
         // resolved value across.
         suppressThinking: !!options.assistMode,
+        // Whose choice the primary is: the global selection, or this
+        // conversation's thread override. Provenance on any fallback claim.
+        ...(turnRouting ? { routing: { requestedBy: turnRouting.requestedBy } } : {}),
         options: {
           // The assistant turn the user is watching. This is the run the
           // diagnostics screen means by "Last run".

@@ -27,6 +27,7 @@ import {
   parseGenerationMetadata,
   parseMetadataVisibility,
   serializeGenerationMetadata,
+  threadRoutingNotice,
   type GenerationMetadata,
 } from "../generation-metadata";
 import type { RunRecord } from "../run-record";
@@ -559,5 +560,79 @@ describe("the quieter notice a turn carries when it RAN ON a fallback session", 
     expect(
       compactMetadataSegments(generationMetadataFromRun(cpuRun(), { fallbackSession: session })),
     ).toEqual(compactMetadataSegments(generationMetadataFromRun(cpuRun())));
+  });
+});
+
+// ── Thread routing on a stored message ────────────────────────────────────
+
+describe("a message names the routing it ran under", () => {
+  const base = {
+    v: 1, generatedAt: 1, backend: "geniex_llama_cpp", backendLabel: "Qualcomm GenieX / llama.cpp", computeLabel: "GPU",
+  } as const;
+
+  it("never reads as though the profile proposed the user's alternate", () => {
+    const line = fallbackNotice({
+      ...base,
+      fallback: {
+        primaryModelName: "Qwen3 4B QAIRT", primaryLane: "qairt", failureClass: "generation-failed-before-output",
+        reason: "x", profileProposed: { modelName: "Qwen3 4B HiFi", lane: "htp" }, userChoice: "alternate",
+      },
+    } as never);
+    expect(line).toBe(
+      "Fallback used · primary Qwen3 4B QAIRT on QAIRT / NPU failed (generation-failed-before-output) · " +
+        "profile proposed Qwen3 4B HiFi (llama / HTP NPU) · you chose this model for this thread",
+    );
+  });
+
+  it("says when the failed model was the thread's own, and when the proposal was kept", () => {
+    const line = fallbackNotice({
+      ...base,
+      fallback: {
+        primaryModelName: "Qwen3 4B HiFi", primaryLane: "gpu", failureClass: "native-load-failed", reason: "x",
+        profileProposed: { modelName: "Qwen3-1.7B", lane: "cpu" }, userChoice: "suggested", requestedBy: "thread-override",
+      },
+    } as never);
+    expect(line).toBe("Fallback used · thread model Qwen3 4B HiFi on GPU failed (native-load-failed) · kept for this thread");
+  });
+
+  it("carries the thread model on every turn it applied to, and on none other", () => {
+    const run = { purpose: "foreground", at: 1, backend: "geniex_llama_cpp", backendLabel: "GenieX", computeLabel: "GPU" } as const;
+    const withThread = generationMetadataFromRun(run as never, { threadRouting: { targetLabel: "Qwen3 4B HiFi · GPU" } });
+    expect(threadRoutingNotice(withThread)).toBe("Thread model · Qwen3 4B HiFi · GPU");
+    expect(threadRoutingNotice(generationMetadataFromRun(run as never))).toBeNull();
+    // Survives the storage round trip unchanged.
+    expect(parseGenerationMetadata(serializeGenerationMetadata(withThread))?.threadRouting).toEqual({
+      targetLabel: "Qwen3 4B HiFi · GPU",
+    });
+  });
+});
+
+describe("the thread line never names the wrong model as the thread's", () => {
+  const meta = {
+    v: 1, generatedAt: 1, backend: "llama_cpp", backendLabel: "llama.cpp", computeLabel: "CPU",
+    modelName: "Qwen3-1.7B", threadRouting: { targetLabel: "Qwen3 4B HiFi · GPU" },
+  } as const;
+  const failed = {
+    primaryModelName: "Qwen3 4B HiFi", primaryLane: "gpu", failureClass: "generation-failed-before-output", reason: "x",
+  } as const;
+
+  it("after a stall-recovery hop (C): recovery used Y, the thread is still set to X", () => {
+    const line = threadRoutingNotice({ ...meta, fallback: { ...failed, requestedBy: "thread-override", recoveryHop: true } } as never);
+    expect(line).toBe(
+      "Recovery used Qwen3-1.7B · this thread is still set to Qwen3 4B HiFi · GPU — " +
+        "change the thread model to keep using Qwen3-1.7B",
+    );
+  });
+
+  it("on the turn a confirmation choice changed the thread's model, the fallback line says it instead", () => {
+    const withChoice = { ...meta, fallback: { ...failed, userChoice: "alternate", profileProposed: { modelName: "X", lane: "htp" } } };
+    expect(threadRoutingNotice(withChoice as never)).toBeNull();
+    expect(fallbackNotice(withChoice as never)).toMatch(/you chose this model for this thread/);
+  });
+
+  it("an ordinary fallback of the thread's model keeps the plain thread line", () => {
+    expect(threadRoutingNotice({ ...meta, fallback: { ...failed, requestedBy: "thread-override" } } as never)).toBe(
+      "Thread model · Qwen3 4B HiFi · GPU",
+    );
   });
 });

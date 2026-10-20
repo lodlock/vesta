@@ -41,8 +41,16 @@
 
 import type { ModelBackendId } from "../models/types";
 import type { LoadedSessionIdentity } from "../llm/cleanup-receipt";
-import type { FallbackSessionClaim } from "../llm/fallback-session";
+import { claimFromThreadRouting, type FallbackSessionClaim } from "../llm/fallback-session";
+import type { ThreadSessionClaim } from "../llm/thread-session";
 import { FALLBACK_LANE_LABELS } from "../models/fallback-profile";
+import {
+  describeThreadOrigin,
+  describeThreadRouting,
+  threadTargetLabel,
+  type ThreadRoutingState,
+} from "../models/thread-routing";
+import type { ThreadRoutingChange } from "../store/thread-routing-store";
 
 /** How each runtime is named in this card. */
 const RUNTIME_LABELS: Record<ModelBackendId, string> = {
@@ -82,6 +90,19 @@ export interface CurrentModelState {
   fallback: FallbackSessionClaim | null;
   contextSize: number;
   kvType: string;
+  /**
+   * The conversation on screen and its own routing — the THREAD override,
+   * durable routing intent, which is neither the selection above nor what is
+   * loaded. Optional so a caller that predates it renders exactly as before.
+   */
+  thread?: { conversationId: string; routing: ThreadRoutingState } | null;
+  /**
+   * "The live session was loaded for a conversation's model choice."
+   * Serial-checked by its owner. Absent/null when nothing claims that.
+   */
+  threadSession?: ThreadSessionClaim | null;
+  /** The most recent thread override changes in this process, newest first. */
+  threadChanges?: readonly ThreadRoutingChange[];
 }
 
 /**
@@ -114,7 +135,12 @@ export type CurrentModelRelation =
   | "fallback"
   | "unexplained"
   | "no-selection"
-  | "unidentified-session";
+  | "unidentified-session"
+  /**
+   * A different model is loaded because a conversation's thread override
+   * asked for it. Explained, and not a change to the selection.
+   */
+  | "thread-session";
 
 export function currentModelRelation(state: CurrentModelState): CurrentModelRelation {
   const { selected, live, fallback } = state;
@@ -124,7 +150,15 @@ export function currentModelRelation(state: CurrentModelState): CurrentModelRela
   // answer here. Reported as such rather than resolved by comparing file paths,
   // which the two GenieX lanes and llama.rn can share for the same bytes.
   if (live.modelId === null) return "unidentified-session";
-  if (live.modelId !== selected.modelId) return fallback ? "fallback" : "unexplained";
+  if (live.modelId !== selected.modelId) {
+    return fallback ? "fallback" : state.threadSession ? "thread-session" : "unexplained";
+  }
+  // The selected ROW, but opened by thread routing — another lane of it that a
+  // conversation chose, or a fallback the user picked for a thread. A target
+  // is a row on a backend and a compute unit, so that is not "selected" even
+  // though the ids agree; reported as what opened it.
+  if (fallback && claimFromThreadRouting(fallback)) return "fallback";
+  if (state.threadSession) return "thread-session";
   return live.backend === selected.backend ? "selected" : "different-lane";
 }
 
@@ -133,6 +167,8 @@ export function currentModelAttention(state: CurrentModelState): boolean {
   switch (currentModelRelation(state)) {
     case "nothing-loaded":
     case "selected":
+    // Explained by the user's own per-conversation choice: not a defect.
+    case "thread-session":
       return false;
     default:
       // `fallback` is included deliberately. It is explained, not harmless: the
@@ -179,7 +215,19 @@ export function currentModelNote(state: CurrentModelState): string | null {
         "The selection above is untouched on purpose — a fallback is " +
         "not a change to the user's choice — which is why the two rows differ. Every " +
         "turn in this conversation keeps running on the fallback until the model is " +
-        "re-activated, reloaded or unloaded."
+        "re-activated, reloaded or unloaded." +
+        (claimFromThreadRouting(fallback)
+          ? " This session belongs to ONE conversation's routing (its thread model failed, " +
+            "or the user picked this target for that thread), so a conversation with no " +
+            "thread model loads the global primary instead of inheriting it."
+          : "")
+      );
+    case "thread-session":
+      return (
+        `A CONVERSATION'S OWN MODEL IS LOADED: ${threadTargetLabel(state.threadSession!.target)}, ` +
+        `chosen for conversation ${state.threadSession!.conversationId}. The global selection ` +
+        "above is unchanged — a thread model is per-conversation routing intent — and a " +
+        "conversation without one loads the global primary on its next turn."
       );
     case "unexplained":
       return (
@@ -221,6 +269,17 @@ export function currentModelRows(
         ? `${selected.displayName} — registered for ${RUNTIME_LABELS[selected.backend]}`
         : "none selected",
     },
+    ...(state.thread
+      ? [
+          {
+            label: "Thread routing (this conversation)",
+            value:
+              state.thread.routing.kind === "override"
+                ? `${describeThreadRouting(state.thread.routing)} — ${describeThreadOrigin(state.thread.routing.override.origin)}`
+                : describeThreadRouting(state.thread.routing),
+          },
+        ]
+      : []),
     {
       label: "Currently loaded",
       value: !live
@@ -255,8 +314,36 @@ export function currentModelRows(
                   ? "no row is selected"
                   : relation === "unidentified-session"
                     ? "the session carries no registry id"
-                    : "unexplained — nothing in this process opened this session",
+                    : relation === "thread-session"
+                      ? "loaded for a conversation's own model choice"
+                      : "unexplained — nothing in this process opened this session",
     },
+    ...(state.threadSession
+      ? [
+          {
+            label: "Loaded for",
+            value:
+              `conversation ${state.threadSession.conversationId}'s thread model ` +
+              `(${threadTargetLabel(state.threadSession.target)})`,
+          },
+        ]
+      : []),
+    ...(state.threadChanges && state.threadChanges.length
+      ? [
+          {
+            label: "Last thread routing change",
+            value: (() => {
+              const c = state.threadChanges![0];
+              const when = new Date(c.at).toISOString();
+              return c.kind === "set"
+                ? `${when}: conversation ${c.conversationId} set to ${c.label}` +
+                    (c.origin ? ` — ${describeThreadOrigin(c.origin)}` : "")
+                : `${when}: conversation ${c.conversationId} returned to default routing` +
+                    (c.label ? ` (was ${c.label})` : "");
+            })(),
+          },
+        ]
+      : []),
   ];
 }
 
@@ -318,6 +405,13 @@ export function currentModelHeadline(state: CurrentModelState | null): {
           `${selectedName} selected; the loaded session on ` +
           `${RUNTIME_LABELS[live!.backend]} carries no registry id`,
         attention: true,
+      };
+    case "thread-session":
+      return {
+        summary:
+          `selected ${selectedName}; a conversation's thread model is loaded ` +
+          `(${threadTargetLabel(state.threadSession!.target)})`,
+        attention: false,
       };
   }
 }

@@ -32,6 +32,10 @@ export interface LlmOptions {
    * would execute a lane the fallback decision never evaluated, and then label
    * the run with the lane that was chosen. It does not WRITE the preference —
    * one load, nothing persisted.
+   *
+   * A conversation's thread routing override loads its saved target the same
+   * way, for the same reason (`lib/llm/thread-target.ts`): the target is an
+   * exact pair the user chose for that thread, not the row's global preference.
    */
   computeUnit?: import("../native/npu").GenieXComputeUnit;
 }

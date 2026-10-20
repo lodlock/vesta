@@ -137,6 +137,18 @@ export interface GenerationMetadata {
    * — see {@link fallbackSessionNotice}.
    */
   fallbackSession?: FallbackSessionSummary;
+
+  /**
+   * Set when this turn ran under its CONVERSATION's own model choice (the
+   * thread routing override) rather than the global selection.
+   *
+   * The label of the target the thread asked for, which is not necessarily
+   * the model that answered: a thread whose target failed and fell back says
+   * both, through `fallback`/`fallbackSession` beside it. Small and
+   * serial-free, like everything persisted here. Absent on every turn of a
+   * conversation with default routing.
+   */
+  threadRouting?: { targetLabel: string };
 }
 
 /**
@@ -153,6 +165,7 @@ export function generationMetadataFromRun(
     generations?: number;
     fallback?: FallbackTurnSummary;
     fallbackSession?: FallbackSessionSummary;
+    threadRouting?: { targetLabel: string };
   } = {},
 ): GenerationMetadata {
   const meta: GenerationMetadata = {
@@ -202,6 +215,7 @@ export function generationMetadataFromRun(
   if (extra.fallback === undefined && extra.fallbackSession !== undefined) {
     meta.fallbackSession = extra.fallbackSession;
   }
+  if (extra.threadRouting !== undefined) meta.threadRouting = extra.threadRouting;
   return meta;
 }
 
@@ -406,10 +420,46 @@ export function compactMetadataSegments(meta: GenerationMetadata): {
 export function fallbackNotice(meta: GenerationMetadata): string | null {
   const fb = meta.fallback;
   if (!fb) return null;
-  return (
-    `Fallback used · primary ${fb.primaryModelName} on ` +
-    `${FALLBACK_LANE_LABELS[fb.primaryLane]} failed (${fb.failureClass})`
-  );
+  const base =
+    `Fallback used · ${fb.requestedBy === "thread-override" ? "thread model" : "primary"} ` +
+    `${fb.primaryModelName} on ${FALLBACK_LANE_LABELS[fb.primaryLane]} failed (${fb.failureClass})`;
+  // What the profile proposed is named only when the user chose something
+  // ELSE — so the line can never read as though the profile proposed it.
+  if (fb.profileProposed && fb.userChoice && fb.userChoice !== "suggested") {
+    return (
+      `${base} · profile proposed ${fb.profileProposed.modelName} ` +
+      `(${FALLBACK_LANE_LABELS[fb.profileProposed.lane]}) · you chose this model for this thread`
+    );
+  }
+  return fb.userChoice === "suggested" ? `${base} · kept for this thread` : base;
+}
+
+/**
+ * "Thread model · Qwen3 4B · GPU", or null on a turn with default routing.
+ *
+ * Quiet and factual, like {@link fallbackSessionNotice}: the conversation's own
+ * choice is not news on every message, but the model name beside it is not the
+ * global selection either, and without this line nothing would say so.
+ */
+export function threadRoutingNotice(meta: GenerationMetadata): string | null {
+  if (!meta.threadRouting) return null;
+  const thread = meta.threadRouting.targetLabel;
+  // A confirmation choice on THIS turn changed the thread's model, and
+  // `fallbackNotice` already says so ("you chose this model for this thread",
+  // "kept for this thread"); repeating the label the turn STARTED under would
+  // name the model the user just moved away from.
+  if (meta.fallback?.userChoice) return null;
+  // A stall-recovery hop (option C) answered, and it is one run's recovery: the
+  // thread's own model is unchanged, and saying only "Thread model · X" under
+  // an answer Y wrote would read as though Y were it.
+  if (meta.fallback?.recoveryHop) {
+    const used = meta.modelName ?? "another model";
+    return (
+      `Recovery used ${used} · this thread is still set to ${thread} — ` +
+      `change the thread model to keep using ${used}`
+    );
+  }
+  return `Thread model · ${thread}`;
 }
 
 /**

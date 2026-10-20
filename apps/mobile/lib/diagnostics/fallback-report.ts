@@ -498,6 +498,11 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
     `Finished: ${record.finishedAt === null ? "not recorded" : new Date(record.finishedAt).toISOString()}`,
     `Conversation: ${record.conversationId ?? "none"} · user message: ${record.userMessageId ?? "none"}`,
     `Originally requested model: ${record.requestedModelName ?? "not recorded"} (${record.requestedModelId ?? "no row"})`,
+    // Whose choice that model was. Only a thread override is named; a run on
+    // the global selection prints exactly what it always printed.
+    ...(record.requestedBy === "thread-override"
+      ? ["  Requested by: this conversation's thread model (not the global selection)"]
+      : []),
     "",
     ...attemptLines("Primary", record.primary),
     "",
@@ -517,6 +522,22 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
           `  Capability: ${record.proposed.capability}`,
         ]
       : ["Proposed fallback: none"]),
+    // What the user chose at the confirmation, kept apart from what the
+    // profile proposed above — never folded into it.
+    ...(record.userChoice
+      ? [
+          record.userChoice.choice === "suggested"
+            ? "User choice: accepted the profile's proposal, for this conversation going forward"
+            : `User choice: ${record.userChoice.choice === "alternate" ? "another eligible fallback" : "another model"} for this conversation — ` +
+              `${record.userChoice.modelName} · ${record.userChoice.backend} · ${record.userChoice.computeUnit} · ` +
+              `${FALLBACK_LANE_LABELS[record.userChoice.lane]} (NOT the profile's proposal)`,
+          `  Exact installed id: ${record.userChoice.modelId}`,
+          `  Capability: ${record.userChoice.capability}`,
+          `  Offered instead of the proposal: ${record.userChoice.offered.alternates} eligible fallback(s), ` +
+            `${record.userChoice.offered.otherModels} other model(s)`,
+          "  Saved as the conversation's thread model; the global selection and the profile are unchanged.",
+        ]
+      : []),
     "",
     ...(record.consent
       ? [

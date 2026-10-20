@@ -171,6 +171,36 @@ export interface FallbackSessionClaim {
    * observed to fail. Null for a surface with no conversation.
    */
   originConversationId: string | null;
+  /**
+   * Why the failed primary was the turn's requested model, and who chose the
+   * target this session was opened on. PROVENANCE that one routing rule reads.
+   *
+   * `requestedBy` is `thread-override` when the failed primary was a
+   * conversation's own model choice rather than the global selection;
+   * `targetChosenBy` is `user-thread-choice` when the user named this target
+   * at the confirmation instead of accepting the profile's proposal.
+   *
+   * Either one means this session is the product of ONE conversation's
+   * routing, not of the global primary + profile policy — so a conversation
+   * with no override does not inherit it as a sticky fallback, and loads the
+   * global primary instead (`lib/llm/conversation-routing.ts`). Absent on a
+   * claim written before this field existed, and on every run that had no
+   * thread routing: both read as `selected` + `profile`, which is exactly the
+   * behaviour the stickiness policy has always had.
+   */
+  routing?: {
+    requestedBy: "selected" | "thread-override";
+    targetChosenBy: "profile" | "user-thread-choice";
+  };
+}
+
+/** Whether a claim's session belongs to one conversation's routing. */
+export function claimFromThreadRouting(held: FallbackSessionClaim | null): boolean {
+  return (
+    !!held?.routing &&
+    (held.routing.requestedBy === "thread-override" ||
+      held.routing.targetChosenBy === "user-thread-choice")
+  );
 }
 
 /**
