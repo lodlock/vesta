@@ -28,9 +28,14 @@ describe("planner stays advisory", () => {
     expect(callers.map((file) => path.relative(root, file).replace(/\\/g, "/")).sort()).toEqual([
       "lib/diagnostics/execution-plan-report.ts", "lib/diagnostics/execution-plan-snapshot.ts",
       "lib/llm/fallback-attempt-log.ts", "lib/llm/fallback-executor.ts",
+      // `PlannerInput` as a TYPE: the turn preparation is handed a fresh one
+      // and resolves the conversation's saved target through the profile
+      // layer, exactly as the executor does.
+      "lib/llm/thread-target.ts",
       "lib/models/fallback-execution-contract.ts", "lib/models/fallback-profile.ts",
     ]);
-    for (const name of ["lib/llm/fallback-executor.ts", "lib/llm/fallback-attempt-log.ts"]) {
+    for (const name of ["lib/llm/fallback-executor.ts", "lib/llm/fallback-attempt-log.ts",
+      "lib/llm/thread-target.ts"]) {
       const source = fs.readFileSync(path.join(root, name), "utf8");
       expect(source).toMatch(/import type \{[^}]*Plan/);
       expect(source).not.toMatch(/planModelExecution|plannerIdentity/);
@@ -61,13 +66,31 @@ describe("planner stays advisory", () => {
     // `oneHopFallbackTarget` — so the recovery decision cannot come to
     // influence lane ordering either.
     expect(callers.map((file) => path.relative(root, file).replace(/\\/g, "/")).sort()).toEqual([
-      "app/fallback-profile.tsx", "lib/diagnostics/current-model.ts",
+      "app/fallback-profile.tsx",
+      // The thread model picker lists the profile layer's OPTIONS (every
+      // runnable installed row per lane, with its capability label) for the
+      // user to choose a conversation's model from. It reads no stored profile
+      // and writes none.
+      "components/ThreadModelPicker.tsx",
+      "lib/diagnostics/current-model.ts",
       "lib/diagnostics/fallback-report.ts", "lib/diagnostics/fallback-stickiness.ts",
       "lib/llm/fallback-attempt-log.ts", "lib/llm/fallback-executor.ts",
       "lib/llm/fallback-ports.ts", "lib/llm/fallback-session.ts",
       "lib/llm/generation-metadata.ts", "lib/llm/stall-recovery.ts",
+      // Thread routing composes the profile layer's OPTIONS to resolve a
+      // conversation's saved exact target (`resolveFallbackSelection`, the same
+      // exact-or-nothing rule a saved profile choice gets) and names lanes in
+      // its vocabulary. Neither reads or writes the stored PROFILE: a thread
+      // override is per-conversation routing intent, not fallback policy.
+      "lib/llm/thread-target.ts",
       "lib/models/fallback-execution-contract.ts", "lib/models/fallback-profile-settings.ts",
+      "lib/models/thread-routing.ts",
     ]);
+    for (const name of ["lib/llm/thread-target.ts", "lib/models/thread-routing.ts",
+      "components/ThreadModelPicker.tsx"]) {
+      const source = fs.readFileSync(path.join(root, name), "utf8");
+      expect(source).not.toMatch(/getFallbackProfile|setFallbackProfile|fallback-profile-settings/);
+    }
     // The profile is still only WRITTEN from the settings module, and the
     // executor's I/O layer never persists one: a fallback is one attempt, not a
     // change to what the user chose. `setActiveModel`/`clearActiveModel` are
@@ -96,7 +119,11 @@ describe("planner stays advisory", () => {
       // a port (`stallRecovery`) exactly as the sticky claim does, so the
       // executor still reaches no store, no screen and no I/O.
       "./stall-recovery",
-    ]);
+      // The thread routing identity helpers: pure functions over the profile's
+      // own option type (a key, a target, the option list). Persisting the
+      // user's thread choice arrives through a port (`noteThreadChoice`).
+      "../models/thread-routing",
+    ].sort());
     const pure = fs.readFileSync(path.join(root, "lib/models/fallback-profile.ts"), "utf8");
     // Multi-line tolerant: a value import spanning several lines is still a
     // dependency this layer decides with, and must be listed.

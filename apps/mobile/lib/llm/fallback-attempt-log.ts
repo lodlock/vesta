@@ -379,6 +379,31 @@ export interface FallbackExecutionRecord {
   fresh: FallbackFreshProvenance[];
   proposed: { modelId: string; modelName: string; lane: FallbackLane;
     backend: ModelBackendId; computeUnit: PlanComputeUnit; capability: string } | null;
+  /**
+   * What the user chose at the confirmation, when one was asked and granted.
+   *
+   * Kept beside `proposed`, never folded into it: `proposed` is what the
+   * fallback PROFILE suggested and stays that, so a report can never read as
+   * though the profile proposed the user's alternate. `choice` is `suggested`
+   * when the user accepted the proposal. Every granted choice also became the
+   * conversation's thread routing override. Absent when nothing was asked.
+   */
+  userChoice?: {
+    choice: "suggested" | "alternate" | "other-model";
+    modelId: string;
+    modelName: string;
+    lane: FallbackLane;
+    backend: ModelBackendId;
+    computeUnit: PlanComputeUnit;
+    capability: string;
+    /** How many other targets the confirmation offered, in each list. */
+    offered: { alternates: number; otherModels: number };
+  };
+  /**
+   * Whose choice the failed primary was. `thread-override` when the turn ran
+   * on its conversation's own model choice; absent for the global selection.
+   */
+  requestedBy?: "selected" | "thread-override";
   fallback: FallbackAttemptProvenance | null;
   /**
    * Every zero-output threshold crossing in this run, in order.
@@ -492,4 +517,21 @@ export interface FallbackTurnSummary {
   primaryLane: FallbackLane;
   failureClass: FallbackFailureClass;
   reason: string;
+  /**
+   * What the fallback profile proposed, present only when the user chose at
+   * the confirmation — and kept even when they chose something else, so the
+   * message never reads as though the profile proposed the user's choice.
+   */
+  profileProposed?: { modelName: string; lane: FallbackLane };
+  /** Which confirmation button the user pressed. Absent when nothing was asked. */
+  userChoice?: "suggested" | "alternate" | "other-model";
+  /** Present when the failed primary was the conversation's own model choice. */
+  requestedBy?: "thread-override";
+  /**
+   * Present when the answer came from a user-authorized RECOVERY hop (stall
+   * option C), not the automatic fallback. Such a hop is one run's recovery
+   * and never changes the conversation's thread model, which the message line
+   * says when the turn ran under one.
+   */
+  recoveryHop?: true;
 }

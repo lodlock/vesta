@@ -1,4 +1,5 @@
 import { fallbackConsent, fallbackFailureDecision, fallbackTransitionDecision, freshAttemptDecision,
+  userSelectedTransitionDecision,
   type FallbackFailureClass, type FallbackRequest, type ExecutionTarget, type FreshAttemptEvidence,
   type FailedExecutionAttempt, type FallbackRunRecord, type OutputState } from "../fallback-execution-contract";
 import { buildFallbackChoices, defaultFallbackProfile } from "../fallback-profile";
@@ -186,4 +187,44 @@ it("records original QAIRT request, load failure, approved HiFi/HTP success and 
     proposed: { target, consent: { required: true, status: "declined" } } };
   expect(record.outcome.proposed?.consent.status).toBe("declined");
   expect(fallbackTransitionDecision(request, target, record.attempts, { ...fresh, attemptNumber: 3 }, approval, false).allowed).toBe(false);
+});
+
+describe("a target the USER named at the confirmation", () => {
+  // The cpu row is not the profile's choice for its lane, which is exactly
+  // what the profile gate refuses and the user-selected gate admits — and only
+  // with the user's approval of THAT target for THIS run.
+  function cpuCase() {
+    const f = fixture();
+    const choices = buildFallbackChoices(f.input);
+    const cpu: ExecutionTarget = { lane: "cpu", selection: choices.options.cpu.find((o) => o.selection.model.id === "cpu")!.selection };
+    return { ...f, cpu, fresh: { ...f.fresh, target: cpu } };
+  }
+
+  it("is refused by the profile gate and admitted by the user-selected gate with exact approval", () => {
+    const { request, cpu, failed, fresh } = cpuCase();
+    request.profile.custom.cpu = null;
+    const approval = { runId: request.runId, target: cpu };
+    expect(fallbackTransitionDecision(request, cpu, [failed], fresh, approval, false).allowed).toBe(false);
+    expect(userSelectedTransitionDecision(request, cpu, [failed], fresh, approval, false)).toEqual({ allowed: true });
+  });
+
+  it("requires approval of this exact target for this run, whatever askBeforeFallback says", () => {
+    const { request, cpu, failed, fresh, target } = cpuCase();
+    request.profile.askBeforeFallback = false;
+    expect(userSelectedTransitionDecision(request, cpu, [failed], fresh, null, false).allowed).toBe(false);
+    expect(userSelectedTransitionDecision(request, cpu, [failed], fresh, { runId: "other", target: cpu }, false).allowed).toBe(false);
+    expect(userSelectedTransitionDecision(request, cpu, [failed], fresh, { runId: request.runId, target }, false).allowed).toBe(false);
+  });
+
+  it("keeps every other precondition: cancellation, output, cleanup, repeats, fresh admission", () => {
+    const { request, cpu, failed, fresh, requested } = cpuCase();
+    const approval = { runId: request.runId, target: cpu };
+    expect(userSelectedTransitionDecision(request, cpu, [failed], fresh, approval, true).allowed).toBe(false);
+    expect(userSelectedTransitionDecision(request, cpu, [{ ...failed, output: "partial" }], fresh, approval, false).allowed).toBe(false);
+    expect(userSelectedTransitionDecision(request, cpu, [{ ...failed, cleanup: { status: "unknown", reason: "x" } }], fresh, approval, false).allowed).toBe(false);
+    expect(userSelectedTransitionDecision(request, requested, [failed], { ...fresh, target: requested },
+      { runId: request.runId, target: requested }, false).allowed).toBe(false);
+    expect(userSelectedTransitionDecision(request, cpu, [failed], { ...fresh, payload: { status: "refused", reason: "gone" } },
+      approval, false).allowed).toBe(false);
+  });
 });

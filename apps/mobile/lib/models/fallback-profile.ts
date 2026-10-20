@@ -237,6 +237,24 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
   return choices;
 }
 
+/**
+ * The (row, backend, compute) keys the planner RELATES to the requested model:
+ * the requested row on another lane, another representation of the same
+ * logical model, or a known smaller member of its family — everything it
+ * admits except an `unclassified` relationship.
+ *
+ * What a fallback confirmation calls an "eligible fallback" when it offers
+ * alternatives to the profile's proposal. Composed here, where the profile
+ * layer already asks the planner, so the executor holds no relation or
+ * ranking rule of its own. Keys are `modelId/backend/computeUnit`.
+ */
+export function plannerRelatedKeys(input: PlannerInput | null): Set<string> {
+  if (!input) return new Set();
+  return new Set(planModelExecution(input).candidates
+    .filter((c) => c.relation !== "unclassified")
+    .map((c) => `${c.modelId}/${c.backend}/${c.computeUnit}`));
+}
+
 /** Missing or changed evidence never clears or replaces a saved custom choice. */
 export function resolveFallbackSelection(lane: FallbackLane, selection: FallbackSelection | null,
   choices: FallbackChoices): FallbackOption | null {

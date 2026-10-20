@@ -479,3 +479,51 @@ it("marks a synthesized failure as synthetic in the evidence line too", () => {
     "Evidence: injected — SYNTHETIC, no real backend error occurred",
   );
 });
+
+// ── Thread routing provenance in the fallback report ──────────────────────
+
+describe("what the profile proposed, what the user chose, what ran", () => {
+  const proposed = {
+    modelId: "hifi", modelName: "Qwen3 4B HiFi", lane: "htp" as const,
+    backend: "geniex_llama_cpp" as const, computeUnit: "npu" as const, capability: "CONFIRMED",
+  };
+
+  it("keeps the profile's proposal and the user's alternate on separate lines", () => {
+    const block = fallbackReportBlock(snapshot({
+      record: record({
+        proposed,
+        userChoice: {
+          choice: "alternate", modelId: "hifi", modelName: "Qwen3 4B HiFi", lane: "gpu",
+          backend: "geniex_llama_cpp", computeUnit: "gpu", capability: "SUPPORTED",
+          offered: { alternates: 2, otherModels: 1 },
+        },
+        requestedBy: "thread-override",
+      }),
+    }));
+    expect(block).toMatch(/Proposed fallback: Qwen3 4B HiFi · geniex_llama_cpp · npu · llama \/ HTP NPU/);
+    expect(block).toMatch(/User choice: another eligible fallback for this conversation — Qwen3 4B HiFi · geniex_llama_cpp · gpu · GPU \(NOT the profile's proposal\)/);
+    expect(block).toMatch(/Offered instead of the proposal: 2 eligible fallback\(s\), 1 other model\(s\)/);
+    expect(block).toMatch(/global selection and the profile are unchanged/);
+    expect(block).toMatch(/Requested by: this conversation's thread model/);
+  });
+
+  it("says when the user simply accepted the proposal", () => {
+    const block = fallbackReportBlock(snapshot({
+      record: record({
+        proposed,
+        userChoice: {
+          choice: "suggested", modelId: "hifi", modelName: "Qwen3 4B HiFi", lane: "htp",
+          backend: "geniex_llama_cpp", computeUnit: "npu", capability: "CONFIRMED",
+          offered: { alternates: 0, otherModels: 0 },
+        },
+      }),
+    }));
+    expect(block).toMatch(/User choice: accepted the profile's proposal/);
+    expect(block).not.toMatch(/Requested by/);
+  });
+
+  it("prints nothing new for a run with no confirmation choice", () => {
+    const block = fallbackReportBlock(snapshot({ record: record({ proposed }) }));
+    expect(block).not.toMatch(/User choice/);
+  });
+});

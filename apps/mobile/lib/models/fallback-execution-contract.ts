@@ -210,6 +210,51 @@ export interface FallbackRunRecord {
 export function fallbackTransitionDecision(request: FallbackRequest, target: ExecutionTarget,
   attempts: readonly ExecutionAttempt[], fresh: FreshAttemptEvidence,
   approval: UserApproval | null, cancelled: boolean): ContractDecision {
+  const core = transitionPreconditions(request, target, attempts, fresh, cancelled);
+  if (core) return core;
+  const choices = buildFallbackChoices(fresh.input);
+  const selected = request.profile.mode === "custom" ? request.profile.custom[target.lane]
+    : choices.recommended[target.lane];
+  if (!selected || !sameFallbackSelection(selected, target.selection)) {
+    return { allowed: false, reason: "Target is not the selected profile choice for this lane." };
+  }
+  const consent = fallbackConsent(request, target, approval);
+  if (consent.required && consent.status !== "approved") return { allowed: false, reason: "User confirmation required for this exact fallback target." };
+  return freshAttemptDecision(request, target, attempts.length + 1, fresh);
+}
+
+/**
+ * The same transition when the USER named the target at the confirmation —
+ * another eligible fallback, or another model for this thread — instead of
+ * accepting the profile's proposal.
+ *
+ * Every precondition of {@link fallbackTransitionDecision} still applies:
+ * cancellation, a preceding eligible failure with no output, confirmed
+ * cleanup, positive resource evidence after a resource failure, no repeated
+ * model/backend/compute pair, the finite budget — and the full fresh
+ * admission (`freshAttemptDecision`) for the exact chosen target.
+ *
+ * ONE rule is replaced, not dropped: "the target is the profile's selected
+ * choice for its lane" becomes "the user approved THIS exact target for THIS
+ * run". The profile rule exists so that Vesta never runs, unasked, a target the
+ * user did not configure; here the user picked the target on a screen that
+ * named it. Consent is therefore REQUIRED, whatever `askBeforeFallback` says.
+ */
+export function userSelectedTransitionDecision(request: FallbackRequest, target: ExecutionTarget,
+  attempts: readonly ExecutionAttempt[], fresh: FreshAttemptEvidence,
+  approval: UserApproval | null, cancelled: boolean): ContractDecision {
+  const core = transitionPreconditions(request, target, attempts, fresh, cancelled);
+  if (core) return core;
+  if (!approval || approval.runId !== request.runId || !sameExecutionTarget(approval.target, target)) {
+    return { allowed: false, reason: "A user-selected target requires the user's approval of this exact target for this run." };
+  }
+  return freshAttemptDecision(request, target, attempts.length + 1, fresh);
+}
+
+/** Shared preconditions of both transitions; null when none refuses. */
+function transitionPreconditions(request: FallbackRequest, target: ExecutionTarget,
+  attempts: readonly ExecutionAttempt[], fresh: FreshAttemptEvidence,
+  cancelled: boolean): ContractDecision | null {
   if (cancelled) return { allowed: false, reason: "Run cancelled; consent/cleanup cannot restart it." };
   const last = attempts[attempts.length - 1];
   if (!last || last.result !== "failed") return { allowed: false, reason: "Fallback requires a preceding failed attempt." };
@@ -236,13 +281,5 @@ export function fallbackTransitionDecision(request: FallbackRequest, target: Exe
       a.target.selection.computeUnit === target.selection.computeUnit)) {
     return { allowed: false, reason: "Model/backend/compute pair already attempted." };
   }
-  const choices = buildFallbackChoices(fresh.input);
-  const selected = request.profile.mode === "custom" ? request.profile.custom[target.lane]
-    : choices.recommended[target.lane];
-  if (!selected || !sameFallbackSelection(selected, target.selection)) {
-    return { allowed: false, reason: "Target is not the selected profile choice for this lane." };
-  }
-  const consent = fallbackConsent(request, target, approval);
-  if (consent.required && consent.status !== "approved") return { allowed: false, reason: "User confirmation required for this exact fallback target." };
-  return freshAttemptDecision(request, target, attempts.length + 1, fresh);
+  return null;
 }

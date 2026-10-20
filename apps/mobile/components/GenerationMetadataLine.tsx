@@ -19,6 +19,7 @@ import {
   fallbackNotice,
   fallbackSessionNotice,
   generationMetadataRows,
+  threadRoutingNotice,
   type GenerationMetadata,
   type MetadataVisibility,
 } from "../lib/llm/generation-metadata";
@@ -77,6 +78,9 @@ export function GenerationMetadataLine({ metadata, visibility }: Props) {
   // one of the two is ever non-null (`fallbackSessionNotice` returns null when
   // `fallback` is set), so a message never carries both.
   const fallbackSession = fallbackSessionNotice(metadata);
+  // The conversation's own model choice, when it has one. Independent of the
+  // two above: a thread's target can itself have fallen back.
+  const threadRouting = threadRoutingNotice(metadata);
 
   return (
     <View style={styles.wrap}>
@@ -133,6 +137,15 @@ export function GenerationMetadataLine({ metadata, visibility }: Props) {
                 testID="metadata-fallback-session-notice"
               >
                 {fallbackSession}
+              </Text>
+            )}
+            {threadRouting && (
+              <Text
+                style={styles.fallbackSession}
+                numberOfLines={1}
+                testID="metadata-thread-routing-notice"
+              >
+                {threadRouting}
               </Text>
             )}
           </View>

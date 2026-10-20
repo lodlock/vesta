@@ -2581,3 +2581,212 @@ viable again — the only automatic recovery is a restart, which needs none. No
 "change fallback profile" command, and no second routing input: the stickiness
 policy reads no profile, so no part of lane ranking can come to depend on it
 (asserted by `execution-planner-isolation.test.ts`).
+
+
+## Thread routing override — implemented, 2026-10-19
+
+A conversation may carry its OWN model choice. It is durable per-conversation
+routing intent, and it is a general per-thread model selection, not "sticky
+fallback per conversation": the user may choose any runnable installed model
+for a thread, including one no fallback profile would ever propose. The
+fallback confirmation is one convenient way to set it; the conversation's
+model picker is the other.
+
+### Five concepts, kept apart
+
+| Concept | Where it lives | Lifetime | Who writes it |
+|---|---|---|---|
+| **global primary** | `models.is_active` | durable | Manage Models' Activate — never routing, never a fallback |
+| **fallback profile** | `config` (`fallback-profile-settings`) | durable | the profile screen — never routing, never a fallback |
+| **thread override** | `conversations.routing_override` (migration 15) | durable, per conversation | the thread picker, or a granted fallback confirmation |
+| **sticky fallback** | `lib/llm/fallback-session.ts` | process, serial-keyed | the executor, at the fallback's load |
+| **loaded model** | `llm-engine.loadedSession()` | physical runtime | the engine |
+
+`lib/llm/thread-session.ts` adds one process-local, serial-keyed RECORD beside
+the sticky claim: "the live session was loaded for conversation X's thread
+model". It explains a session; it is not intent and is never persisted.
+
+### Identity — the planner's own
+
+The override persists an `ExecutionTarget`: `FallbackSelection` (the exact
+installed provenance the fallback profile already persists — id, backend,
+artifact, path, digest, manager key, SoC, runtime, tokenizer, bundle files,
+trust, chipset override, created-at) plus the pinned compute unit and the
+profile lane that pair maps to. Compared with `sameFallbackSelection`, resolved
+with `resolveFallbackSelection` against a FRESH `buildFallbackChoices`. No
+parallel identity system; no label such as "GPU" or "Qwen 4B". A malformed
+stored value reads back as `unreadable`, never as default.
+(`lib/models/thread-routing.ts`.)
+
+### Routing precedence
+
+```
+conversation's thread override, if present
+    else
+global selected primary  (+ the stickiness policy around it)
+```
+
+`lib/llm/conversation-routing.conversationTurnRoute` is the one pure decision,
+and it DELEGATES to `nextTurnRoute` for a default conversation, unchanged, with
+one addition. The bases:
+
+| Routing | Engine holds | Basis | Load |
+|---|---|---|---|
+| override | nothing | `override-nothing-loaded` | the target |
+| override | the exact target (row + runtime + compute) | `override-is-loaded` | — |
+| override | a fallback whose failed primary IS this target | `override-sticky-fallback` | — (no automatic retry, as for the global primary) |
+| override | anything else | `override-not-loaded` | the target, replacing it |
+| unreadable | — | `override-unreadable` | — (turn refused) |
+| default | a session another conversation's routing opened | `other-thread-session` | the global primary |
+| default | everything else | `default:<nextTurnRoute basis>` | as before |
+
+"Another conversation's routing opened it" means a live thread-session claim,
+or a sticky claim whose `routing` says the failed primary was a thread override
+(`requestedBy: "thread-override"`) or the user named that target for a thread
+(`targetChosenBy: "user-thread-choice"`). A sticky fallback the PROFILE chose
+for the global primary is still inherited by every default conversation —
+#60's stickiness is unchanged.
+
+That test does NOT compare model ids. A target is a row on a backend and a
+compute unit, so another conversation's choice of the SELECTED ROW on another
+lane (the global primary's GenieX row on the GPU, when its saved compute is
+NPU) is still another conversation's session, and a default conversation loads
+the global target — `nextTurnRoute`, which compares ids only, would have called
+it `selected-is-loaded` and run on the other thread's lane. When the thread's
+target happens to equal the selection's own load, that load is the engine's
+same-model no-op.
+
+A default conversation with a selection and NOTHING resident loads the global
+primary inside the turn too (`default:nothing-loaded`): routing intent is not
+loaded runtime state, so an empty engine is a load to do rather than a "No
+model loaded" refusal.
+
+A thread override is the conversation's REQUESTED target, not a resident-session
+hint: the live session is a fact the decision reads, never intent.
+
+### Where the load happens — inside the turn's engine claim
+
+`ProcessOptions.prepareEngine` (orchestrator) is called AFTER `acquireEngine`
+and before the first generation; chat supplies
+`lib/llm/thread-target.prepareConversationTurn`. So a thread-target load cannot
+replace a session another surface's turn is generating on, the owner state
+reads `loading` while it runs, and the runtime block refuses it before the lock
+like any load. The deterministic layers and the router lane still run first —
+a timer answered by the parser loads nothing. The assist surface supplies no
+preparation and is unchanged. The focus effect (`ensureModelLoaded`) loads the
+thread's target only when NOTHING is resident; replacing a live session is the
+turn's job.
+
+A thread target load PINS the compute unit (as the fallback load does), never
+writes the registry or the profile, and starts cold (no prefix-cache warm), the
+rule every in-turn load follows.
+
+**Stop stays effective across the load.** The engine's stop flag is cleared at
+the start of every `generate`, so a Stop pressed during a multi-gigabyte load
+would be forgotten by the generation it was meant to prevent. The orchestrator
+asks `stopRequestedBy(owner)` after `prepareEngine` returns and before any
+generation; a user Stop of THIS turn ends it ("Stopped while the model was
+loading. Nothing was generated.", render source `stopped-before-generation`).
+Another turn's Stop and a recovery cancellation do not count.
+
+### When the saved target is unavailable
+
+`resolveThreadTarget` is exact or nothing. A removed, replaced, re-imported or
+now-ineligible target, or a payload that no longer checks out, refuses the turn
+with the reason and "Nothing was substituted. Change this conversation's model,
+or return it to default routing." The override is NOT cleared and nothing else
+runs under its name.
+
+A STORAGE READ of the routing that fails is not "no override": the row may hold
+one. It reads as `unreadable` with `readFailed: true` — the turn is refused,
+nothing is substituted, the stored value is untouched — and it is re-read on
+the next turn (`threadRoutingFor`) instead of being trusted.
+
+The picker refuses a choice already known to be unusable BEFORE saving it
+(`thread-target.admitThreadChoice`): the target must resolve exactly against a
+fresh planner input and pass the executor's own lightweight payload check
+(`devicePayloadCheck` — the file at its recorded size, or the GenieX manager
+still resolving the name). No hashing, no download, no load; a refusal keeps
+the picker open with the reason. A target that fails to LOAD is reported as such — exactly
+as a global primary that fails to load is — and does not enter the fallback
+executor, which acts on a generation's failure on a loaded session. A target
+that loads and fails to generate is a primary failure of THAT target, and the
+executor falls back from it by its existing rules (`record.requestedBy:
+"thread-override"`).
+
+### The fallback confirmation
+
+The executor now screens two more lists before asking, each candidate through
+`freshAttemptDecision` (so nothing offered would be refused by the gate),
+excluding the failed pair and the proposal itself:
+
+- `alternates` — what the planner RELATES to the failed primary
+  (`plannerRelatedKeys`: the same row on another lane, another representation
+  of the logical model, a known smaller family member);
+- `otherModels` — every other runnable installed model.
+
+The answer is `FallbackConsentAnswer`: decline, `suggested`, or
+`alternate`/`other-model` naming a key from those lists (a key the run did not
+offer is refused; nothing is substituted). Every granted answer is persisted at
+once as the conversation's override through `noteThreadChoice` — before the
+final checks, because it is a choice about the thread, not about this attempt.
+The suggested button reads "Use suggested for this thread" for that reason.
+
+**The asymmetry is intentional: a durable thread choice needs an explicit user
+choice.** `askBeforeFallback` ON — whichever button is pressed, that exact
+target becomes the conversation's override. OFF — the fallback runs
+automatically and NOTHING durable is written; the process/session stickiness
+is the whole of its effect, as before.
+
+**The question belongs to the conversation that asked.** The proposal carries
+`conversationId`; `FallbackConsentDialog` is drawn only when it matches the
+conversation on screen (`fallbackConsentVisibleIn`, the rule
+`stallRecoveryVisibleIn` applies), so a confirmation can never appear over
+another thread whose screen it would seem to be about. Navigating away resolves
+nothing: the proposal stays pending and is drawn again on return. The chat
+Stop declines it only from its own conversation (`useFallbackConsentStore.stop`),
+and the write always targets the run's own `conversationId`.
+
+A user-NAMED target is gated by `userSelectedTransitionDecision`, the contract's
+sibling of `fallbackTransitionDecision`: every precondition is shared
+(`transitionPreconditions`) and the full fresh admission still applies; the one
+rule replaced is "the target is the profile's selected choice for this lane",
+which becomes "the user approved this exact target for this run" — required
+whatever `askBeforeFallback` says.
+
+### Provenance
+
+| Fact | Where |
+|---|---|
+| what the profile proposed | `record.proposed` — never rewritten |
+| what the user chose | `record.userChoice` (choice, exact identity, how many alternatives were offered) |
+| whose choice the failed primary was | `record.requestedBy`, `claim.routing.requestedBy` |
+| who chose the session's target | `claim.routing.targetChosenBy` |
+| on the stored message | `FallbackTurnSummary.profileProposed` / `.userChoice` / `.requestedBy`; `GenerationMetadata.threadRouting` on every turn that ran under a thread model |
+| set / return-to-default events | `thread-routing-store.changes` (process-local, last 8) |
+| the conversation's routing now | Diagnostics → Current model: `Thread routing (this conversation)`, `Loaded for`, `Last thread routing change`, relation `thread-session` |
+
+`fallbackNotice` names the profile's proposal only when the user chose
+something else ("… · profile proposed X · you chose this model for this
+thread"), so a message can never read as though the profile proposed the
+user's alternate. On that same turn `threadRoutingNotice` stays silent — the
+label the turn STARTED under is the one the user just moved away from.
+
+Diagnostics → Current model calls the selected ROW on a conversation's own lane
+`thread-session` (or `fallback`, for a target the user picked for a thread),
+never `selected`: the ids agree, the lane is the thread's.
+
+### What did not change
+
+Stall recovery A/B/C/D, recovery-vs-user cancellation attribution, settlement,
+the runtime block, serial-keyed sticky-claim release, eight-field prompt
+authority and explicit C authorization are untouched; a recovery hop's claim
+says `targetChosenBy: "profile"` and **C never rewrites the override**: it means
+"try the next fallback for this recovery", not "change this thread's model".
+The answer's summary carries `recoveryHop: true`, and its message line reads
+"Recovery used Y · this thread is still set to X — change the thread model to
+keep using Y". `FALLBACK_ATTEMPT_LIMIT`, ranking, the profile and every
+existing gate are unchanged. Every chat turn now declares its routing, so an
+ordinary chat fallback's claim carries `routing: { selected, profile }`, which
+routes exactly as an absent field; only the assist surface, which declares
+none, writes the old shape.

@@ -375,7 +375,10 @@ Later extensions:
 A conversation should eventually be able to carry its own:
 - system/personality prompt
 - routing/profile selection
-- model preference
+- model preference — **IMPLEMENTED (2026-10-19)** as the thread routing override: a
+  durable per-conversation exact model/backend/compute target, set from the chat's
+  model picker or the fallback confirmation (`docs/model-execution-planner.md` →
+  *Thread routing override*)
 - tool availability/policy
 - memory/retrieval behavior where appropriate
 

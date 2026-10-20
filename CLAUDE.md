@@ -180,6 +180,38 @@ models across multiple backends, with one selected at a time.
 - **Loaded** — a live runtime session, which is a question for the *engine*
   (`getModelInfo().loaded`, `loadedBackendId()`, `sessionMatches()`), never for the registry.
   Asking the registry "is it loaded?" is how a session gets built for a model nobody asked for.
+- **Thread model** — a conversation's OWN model choice, the *thread routing override*
+  (`conversations.routing_override`, `lib/models/thread-routing.ts`). Durable routing
+  INTENT for one conversation, persisted as the exact `ExecutionTarget` (the fallback
+  profile's own `FallbackSelection` identity + pinned compute + lane), set from the chat's
+  model picker or from the fallback confirmation, and removable ("return to default").
+
+**Five concepts, never merged:** global primary = global user preference (`is_active`);
+fallback profile = persistent fallback policy; thread override = durable per-conversation
+routing intent; sticky fallback = process/session execution state (serial-keyed); loaded
+model = current physical runtime state. Setting or clearing a thread override writes one
+conversation row and nothing else — never the selection, never the profile.
+
+**Routing precedence for a chat turn:** the conversation's override, else the global primary
+(and the stickiness policy around it) — `lib/llm/conversation-routing.ts`, which delegates
+to `nextTurnRoute` for a default conversation. The override is the REQUESTED target, not a
+resident-session hint: a turn in an overridden thread replaces whatever else is resident,
+and only a sticky fallback whose failed primary IS that target keeps it off it. A default
+conversation does not inherit a session another conversation's routing opened
+(`other-thread-session` → it loads the global primary), while a fallback the PROFILE chose
+for the global primary is still inherited exactly as before. The load runs INSIDE the
+turn's engine claim (`ProcessOptions.prepareEngine` → `lib/llm/thread-target.ts`), pinned,
+cold, after the deterministic layers. A saved target that no longer resolves exactly
+refuses the turn with the reason — nothing is substituted and the override is not cleared.
+"Another conversation's session" is decided without comparing model ids — the SELECTED ROW
+on another conversation's lane is still that conversation's — and a default conversation
+with nothing resident loads the global primary inside the turn. A Stop during that in-turn
+load ends the turn before any generation. A failed routing READ is `unreadable` (refused,
+re-read next turn), never default. The fallback confirmation belongs to the conversation
+that asked: drawn only there, declined by a Stop only from there. A durable thread choice
+needs an explicit user choice (`askBeforeFallback` on); an automatic fallback writes none,
+and stall option C never rewrites the override.
+See `docs/model-execution-planner.md` → *Thread routing override*.
 
 Where models come from: the in-app RAM-aware GGUF catalog (`lib/models/catalog.ts` —
 Qwen3 1.7B, Qwen3 4B Instruct 2507, Qwen3 8B, plus Nomic Embed v1.5 for RAG), any
@@ -576,7 +608,8 @@ deterministic-parser / intercept / tool architecture rather than replacing it:
   tools, transform the final response, hand output to Tasker/MCP/Home Assistant, or replace
   model text with an action result.
 - **Per-chat routing/profile/tool policy**, and a long-press *View/Edit rule* affordance so
-  a routing rule is inspectable from where it fired.
+  a routing rule is inspectable from where it fired. (Per-chat MODEL choice is implemented —
+  the thread routing override above; per-chat profile and tool policy are not.)
 
 Details in `docs/ROADMAP.md` → *Fully customizable execution pipeline*.
 
@@ -1354,7 +1387,7 @@ SQLite via `expo-sqlite`, one database (`vesta.db`), migrations numbered in
 goes through a numbered migration, never an edit to the baseline `CREATE TABLE`).
 
 Current tables: `messages` (with `tool_call`, `tool_result`, `model_used`, `latency_ms`,
-`generation_meta`, `reasoning`), `conversations`, `memories`, `pending_extractions`, `knowledge_files`,
+`generation_meta`, `reasoning`), `conversations` (with `routing_override`, migration 15), `memories`, `pending_extractions`, `knowledge_files`,
 `config`, `models` (with `thinking_capability` and `thinking_preference`), `documents`,
 `chunks` (embedding BLOBs),
 `mcp_clients`, `router_models`, `compute_evidence`, `thinking_evidence`.

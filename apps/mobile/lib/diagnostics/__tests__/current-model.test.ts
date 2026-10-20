@@ -210,3 +210,106 @@ describe("the rows", () => {
     expect(currentModelReportLines(null)[0]).toMatch(/unavailable/);
   });
 });
+
+// ── Thread routing: the conversation's own model, as a third fact ─────────
+
+describe("a conversation's thread model beside the selection and the session", () => {
+  const gpuTarget = {
+    lane: "gpu" as const,
+    selection: {
+      computeUnit: "gpu" as const,
+      model: {
+        id: "geniex-row", displayName: "Qwen3 4B HiFi", backend: "geniex_llama_cpp" as const,
+        artifact: "gguf" as const, filePath: "/m/hifi.gguf", hfRepo: null, hfFile: null, sha256: null,
+        quant: "Q4_0", targetSoc: null, runtimeVersion: null, runtimeModelName: "local/hifi",
+        tokenizerPath: null, bundleFiles: [], trust: "unverified" as const, chipsetOverride: false, createdAt: 1,
+      },
+    },
+  };
+  const threadLive = session({ serial: 9, backend: "geniex_llama_cpp", modelId: "geniex-row", computeUnit: "gpu" });
+
+  it("names the thread's routing as its own row, never merged into the selection", () => {
+    const s = state({
+      thread: {
+        conversationId: "conv-A",
+        routing: { kind: "override", override: { version: 1, target: gpuTarget, setAt: 1, origin: { kind: "thread-picker" } } },
+      },
+    });
+    expect(rowValue(s, "Selected primary")).toMatch(/QAIRT qwen3_4b_instruct_2507/);
+    expect(rowValue(s, "Thread routing (this conversation)")).toMatch(/Qwen3 4B HiFi · GPU — chosen from this conversation's model picker/);
+  });
+
+  it("says default routing when the conversation has none", () => {
+    const s = state({ thread: { conversationId: "conv-B", routing: { kind: "default" } } });
+    expect(rowValue(s, "Thread routing (this conversation)")).toMatch(/default routing/);
+  });
+
+  it("explains a session a thread model loaded — and does not call it a defect", () => {
+    const s = state({
+      live: threadLive,
+      liveModelName: "Qwen3 4B HiFi",
+      threadSession: { sessionSerial: 9, conversationId: "conv-A", target: gpuTarget, loadedAt: 1 },
+    });
+    expect(currentModelRelation(s)).toBe("thread-session");
+    expect(currentModelAttention(s)).toBe(false);
+    expect(currentModelNote(s)).toMatch(/CONVERSATION'S OWN MODEL IS LOADED/);
+    expect(currentModelNote(s)).toMatch(/global selection above is unchanged/);
+    expect(rowValue(s, "Loaded for")).toMatch(/conversation conv-A's thread model/);
+  });
+
+  it("keeps a fallback a fallback, and says when it belongs to one thread's routing", () => {
+    const s = state({
+      live: session({ serial: 4, backend: "geniex_llama_cpp", modelId: "geniex-row", computeUnit: "hybrid" }),
+      fallback: fallbackClaim({ routing: { requestedBy: "selected", targetChosenBy: "user-thread-choice" } }),
+    });
+    expect(currentModelRelation(s)).toBe("fallback");
+    expect(currentModelNote(s)).toMatch(/belongs to ONE conversation's routing/);
+  });
+
+  it("distinguishes setting a thread model from returning one to default", () => {
+    const set = state({
+      threadChanges: [{ at: 0, conversationId: "conv-A", kind: "set", label: "Qwen3 4B HiFi · GPU",
+        origin: { kind: "fallback-consent", choice: "alternate", runId: "fb-1",
+          failed: { modelName: "QAIRT", lane: "qairt", failureClass: "generation-failed-before-output" },
+          proposed: { modelName: "HiFi", lane: "htp" } } }],
+    });
+    expect(rowValue(set, "Last thread routing change")).toMatch(/set to Qwen3 4B HiFi · GPU/);
+    expect(rowValue(set, "Last thread routing change")).toMatch(/profile proposed HiFi · llama \/ HTP NPU and the user chose a different eligible fallback/);
+    const cleared = state({
+      threadChanges: [{ at: 0, conversationId: "conv-A", kind: "cleared", label: "Qwen3 4B HiFi · GPU", origin: null }],
+    });
+    expect(rowValue(cleared, "Last thread routing change")).toMatch(/returned to default routing \(was Qwen3 4B HiFi · GPU\)/);
+  });
+
+  it("calls the SELECTED ROW on a conversation's own lane a thread session, not 'selected' (L4)", () => {
+    // The selection is the GenieX row; a conversation chose that same row on
+    // the GPU, and its session is live. The ids agree; the lane is the thread's.
+    const sameRow = state({
+      selected: { modelId: "geniex-row", displayName: "Qwen3 4B HiFi", backend: "geniex_llama_cpp" },
+      live: threadLive,
+      liveModelName: "Qwen3 4B HiFi",
+      threadSession: { sessionSerial: 9, conversationId: "conv-A", target: gpuTarget, loadedAt: 1 },
+    });
+    expect(currentModelRelation(sameRow)).toBe("thread-session");
+    expect(currentModelAttention(sameRow)).toBe(false);
+    // And a fallback the user picked for a thread on the selected row is a
+    // fallback, not the selection.
+    const viaClaim = state({
+      selected: { modelId: "geniex-row", displayName: "Qwen3 4B HiFi", backend: "geniex_llama_cpp" },
+      live: threadLive,
+      fallback: fallbackClaim({ sessionSerial: 9, routing: { requestedBy: "selected", targetChosenBy: "user-thread-choice" } }),
+    });
+    expect(currentModelRelation(viaClaim)).toBe("fallback");
+    // Without anything attributing it to thread routing, the same row is still "selected".
+    expect(currentModelRelation(state({
+      selected: { modelId: "geniex-row", displayName: "Qwen3 4B HiFi", backend: "geniex_llama_cpp" },
+      live: threadLive,
+    }))).toBe("selected");
+  });
+
+  it("renders exactly as before for a caller that supplies no thread facts", () => {
+    const labels = currentModelRows(state()).map((r) => r.label);
+    expect(labels).not.toContain("Thread routing (this conversation)");
+    expect(labels).not.toContain("Loaded for");
+  });
+});

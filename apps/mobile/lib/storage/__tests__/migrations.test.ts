@@ -153,20 +153,36 @@ describe("runMigrations — migration chain", () => {
     expect(touchingMessages[1]).toMatch(/ALTER TABLE messages ADD COLUMN reasoning TEXT/i);
   });
 
-  // The newest step, and the one this release adds: retained reasoning for a
-  // turn whose visible answer is not the model's own prose.
-  it("from v13 adds the reasoning column and touches nothing else", async () => {
+  // Retained reasoning for a turn whose visible answer is not the model's own
+  // prose. Its own step, so the v13 database reaches it first.
+  it("from v13 adds the reasoning column before anything later", async () => {
     const fake = makeFakeDb(13);
     await runMigrations(fake.db);
 
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(1);
     expect(ranSqls[0]).toMatch(/ALTER TABLE messages ADD COLUMN reasoning TEXT/i);
     // No backfill: a message taken before this column existed has no retained
     // reasoning, and NULL is the honest value for it.
     expect(ranSqls[0]).not.toMatch(/UPDATE/i);
+    expect(ranSqls.filter((sql) => /\bmessages\b/i.test(sql))).toHaveLength(1);
+  });
+
+  // The newest step: a conversation's own model choice (thread routing
+  // override). One nullable column on `conversations`, and nothing else — no
+  // backfill, so every existing conversation keeps default routing.
+  it("from v14 adds the routing_override column to conversations and touches nothing else", async () => {
+    const fake = makeFakeDb(14);
+    await runMigrations(fake.db);
+
+    const ranSqls = fake.events
+      .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
+      .map((e) => e.sql);
+    expect(ranSqls).toHaveLength(1);
+    expect(ranSqls[0]).toMatch(/ALTER TABLE conversations ADD COLUMN routing_override TEXT/i);
+    expect(ranSqls[0]).not.toMatch(/UPDATE|DEFAULT|models|config/i);
+    expect(fake.version()).toBe(15);
   });
 
   it("is idempotent: an already-current DB runs no migrations", async () => {

@@ -467,6 +467,22 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE messages ADD COLUMN reasoning TEXT;
     `,
   },
+  {
+    // A conversation's own model choice — the thread routing override — as
+    // JSON (`lib/models/thread-routing.ts`): the exact installed provenance,
+    // owning backend, pinned compute unit and profile lane, plus how it was
+    // chosen. Durable routing INTENT for this conversation only; it is not the
+    // global selection (`models.is_active`), not the fallback profile, and not
+    // the process-local sticky-fallback claim, and writing it touches none of
+    // those.
+    //
+    // Nullable with no default and no backfill: every existing conversation
+    // keeps default routing, which NULL says.
+    version: 15,
+    sql: `
+      ALTER TABLE conversations ADD COLUMN routing_override TEXT;
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's
@@ -692,7 +708,10 @@ export async function createConversation(id: string, title?: string): Promise<vo
   const d = await getDatabase();
   const now = Date.now();
   await d.runAsync(
-    `INSERT INTO conversations (id, title, message_count, created_at, updated_at)
+    // OR IGNORE: a thread model can be chosen for a conversation before its
+    // first message, which creates the row early; the lazy first-message
+    // creation must then find it rather than fail on the primary key.
+    `INSERT OR IGNORE INTO conversations (id, title, message_count, created_at, updated_at)
      VALUES (?, ?, 0, ?, ?)`,
     id,
     title ?? null,
@@ -787,6 +806,48 @@ export async function updateConversationTitle(
     "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",
     title,
     Date.now(),
+    id,
+  );
+}
+
+/**
+ * The conversation's stored routing override, raw — or null for default
+ * routing (no row, or a NULL column). Parsing and validation belong to
+ * `lib/models/thread-routing.parseThreadRouting`, which distinguishes an
+ * unreadable value from an absent one.
+ */
+export async function getConversationRoutingOverride(id: string): Promise<string | null> {
+  const d = await getDatabase();
+  const row = await d.getFirstAsync<{ routing_override: string | null }>(
+    "SELECT routing_override FROM conversations WHERE id = ?",
+    id,
+  );
+  return row?.routing_override ?? null;
+}
+
+/**
+ * Store (JSON) or remove (null) a conversation's routing override.
+ *
+ * Creates the conversation row when it does not exist yet — a model can be
+ * chosen for a new chat before its first message — without touching
+ * `updated_at` of an existing one: choosing a model is not a message.
+ */
+export async function setConversationRoutingOverride(
+  id: string,
+  json: string | null,
+): Promise<void> {
+  const d = await getDatabase();
+  const now = Date.now();
+  await d.runAsync(
+    `INSERT OR IGNORE INTO conversations (id, title, message_count, created_at, updated_at)
+     VALUES (?, NULL, 0, ?, ?)`,
+    id,
+    now,
+    now,
+  );
+  await d.runAsync(
+    "UPDATE conversations SET routing_override = ? WHERE id = ?",
+    json,
     id,
   );
 }

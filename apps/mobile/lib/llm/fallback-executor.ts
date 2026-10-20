@@ -140,6 +140,7 @@ import {
   type FreshCheck,
   type OutputState,
   type UserApproval,
+  userSelectedTransitionDecision,
 } from "../models/fallback-execution-contract";
 import {
   FALLBACK_CAPABILITY_LABELS,
@@ -149,6 +150,7 @@ import {
   fallbackLane,
   fallbackSelection,
   fallbackThinkingSummary,
+  plannerRelatedKeys,
   resolveFallbackSelection,
   type FallbackChoices,
   type FallbackLane,
@@ -157,6 +159,13 @@ import {
 } from "../models/fallback-profile";
 import type { PlanComputeUnit, PlannerInput } from "../models/execution-planner";
 import type { InstalledModel } from "../models/types";
+import {
+  optionTarget,
+  threadTargetKey,
+  threadTargetOptions,
+  type ThreadFallbackChoice,
+  type ThreadRoutingOrigin,
+} from "../models/thread-routing";
 
 /**
  * Primary + at most one fallback. The whole of the AUTOMATIC budget.
@@ -216,6 +225,14 @@ const TERMINAL: unique symbol = Symbol("fallback-terminal");
  */
 export interface FallbackConsentProposal {
   runId: string;
+  /**
+   * The conversation whose turn asked — and whose thread model a granted
+   * choice becomes. The dialog is drawn ONLY in this conversation
+   * (`fallbackConsentVisibleIn`), and only a Stop from it may decline the
+   * question, the same authority rule the stall-recovery prompt follows. Null
+   * for a surface with no conversation, which is never drawn.
+   */
+  conversationId: string | null;
   primary: { modelName: string; lane: FallbackLane; laneLabel: string };
   fallback: {
     modelName: string;
@@ -230,6 +247,54 @@ export interface FallbackConsentProposal {
   };
   /** Why Vesta wants to switch: the primary's failure, in the lane's own words. */
   reason: string;
+  /**
+   * Other targets the user may choose INSTEAD of the profile's proposal, each
+   * already screened by the contract's own fresh admission
+   * (`freshAttemptDecision`) against the device as it is now — so nothing is
+   * offered that the gate would refuse.
+   *
+   * `alternates` are eligible FALLBACKS for this recovery context: the same
+   * logical model in another representation or lane, or a known smaller member
+   * of its family — what the planner itself relates to the failed primary.
+   * `otherModels` are every other runnable installed model, including ones no
+   * fallback profile would propose. Neither contains the failed pair or the
+   * proposal itself. Absent (rather than empty) only on a proposal built by
+   * code that predates them.
+   */
+  alternates?: FallbackConsentCandidate[];
+  otherModels?: FallbackConsentCandidate[];
+}
+
+/** One target the confirmation can offer instead of the proposal. */
+export interface FallbackConsentCandidate {
+  /** `threadTargetKey` — the planner's (row, backend, compute) tuple. */
+  key: string;
+  modelName: string;
+  lane: FallbackLane;
+  laneLabel: string;
+  capabilityLabel: string;
+  capabilityReason: string;
+  thinking: string | null;
+}
+
+/**
+ * The confirmation's answer.
+ *
+ * `suggested` is the profile's proposal; `alternate` and `other-model` name a
+ * candidate from the proposal's own lists by key. Every granted answer is the
+ * user's choice for the CONVERSATION going forward, persisted as its thread
+ * routing override (see `FallbackExecutorPorts.noteThreadChoice`). A bare
+ * boolean is still accepted from older callers: `true` is `suggested`.
+ */
+export type FallbackConsentAnswer =
+  | { granted: false }
+  | { granted: true; choice: "suggested" }
+  | { granted: true; choice: "alternate" | "other-model"; key: string };
+
+function normalizeConsentAnswer(raw: boolean | FallbackConsentAnswer): FallbackConsentAnswer {
+  if (raw === true) return { granted: true, choice: "suggested" };
+  if (raw === false || !raw || typeof raw !== "object" || !raw.granted) return { granted: false };
+  return raw;
 }
 
 // ── Ports ────────────────────────────────────────────────────────────────
@@ -262,7 +327,23 @@ export interface FallbackExecutorPorts {
   /** Current backend pressure/budget. `unknown` where nothing reads one. */
   resourceCheck(option: FallbackOption): FreshCheck;
   /** Ask the user. Must resolve false on a surface that cannot ask. */
-  consent(proposal: FallbackConsentProposal): Promise<boolean>;
+  consent(proposal: FallbackConsentProposal): Promise<boolean | FallbackConsentAnswer>;
+  /**
+   * Persist the user's confirmation choice as the conversation's thread
+   * routing override.
+   *
+   * Called once, the moment a choice is granted — before the final checks, and
+   * whatever this run's attempt then does, because the choice is about the
+   * conversation going forward rather than about this one attempt. It never
+   * touches the global selection or the fallback profile. Optional: a port set
+   * without it (the spoken surface never asks, so never chooses) persists
+   * nothing.
+   */
+  noteThreadChoice?(choice: {
+    conversationId: string;
+    target: ExecutionTarget;
+    origin: ThreadRoutingOrigin;
+  }): void;
   /** Load the exact target with its pinned compute. Throws the lane's words. */
   load(target: ExecutionTarget, row: InstalledModel): Promise<void>;
   /** The LOADED model's own thinking preference, read after the load. */
@@ -480,6 +561,13 @@ export interface FallbackGenerationRequest {
   userMessageId: string | null;
   /** Vesta's own reasoning suppression for this surface. Wins over a preference. */
   suppressThinking: boolean;
+  /**
+   * Whose choice the loaded primary is: the global selection, or the
+   * conversation's thread routing override. Provenance, recorded on the run
+   * and on any sticky claim this run writes; it changes no decision here.
+   * Absent = `selected`, which is what every run before thread routing was.
+   */
+  routing?: { requestedBy: "selected" | "thread-override" };
 }
 
 /**
@@ -844,6 +932,11 @@ export async function runGenerationWithFallback(
     terminal: null,
     finalModel: null,
     attemptLimit: FALLBACK_ATTEMPT_LIMIT,
+    // Only when the turn ran on its conversation's own model choice, so every
+    // ordinary run's record keeps exactly the shape it always had.
+    ...(request.routing?.requestedBy === "thread-override"
+      ? { requestedBy: "thread-override" as const }
+      : {}),
   };
   // The slot holds this object by reference, so every mutation below is
   // visible to Diagnostics as it happens. Published before the first attempt
@@ -1684,8 +1777,14 @@ export async function runGenerationWithFallback(
         noteRecovery(`No candidate remains, so no further lane was started: ${exhausted}`);
         terminal("exhausted", exhausted, "no-target");
       }
-      const { target, option } = chosen;
-      const fallbackRow = input!.installed.find((m) => m.id === target.selection.model.id)!;
+      // `let`, not `const`: the user may name a different target at the
+      // confirmation, and from then on every check, the gate, the load and the
+      // record describe THAT target. `record.proposed` below keeps the
+      // profile's own proposal and is never rewritten.
+      let { target, option } = chosen;
+      let fallbackRow = input!.installed.find((m) => m.id === target.selection.model.id)!;
+      /** What the user chose at the confirmation, when one was asked. */
+      let userChose: ThreadFallbackChoice | null = null;
       if (authorizedRecovery) {
         authorizedRecovery.interval.nextCandidate = {
           modelId: target.selection.model.id,
@@ -1861,6 +1960,71 @@ export async function runGenerationWithFallback(
 
         // ── Consent ─────────────────────────────────────────────────────────
         const needed = fallbackConsent(fallbackRequest, target, null);
+        type Offer = {
+          kind: "alternate" | "other-model";
+          target: ExecutionTarget;
+          option: FallbackOption;
+          row: InstalledModel;
+        };
+        /**
+         * Every target the confirmation may offer INSTEAD of the proposal,
+         * each screened by the contract's own fresh admission for attempt 2 —
+         * so the dialog offers nothing the gate would refuse. Not recorded in
+         * `record.fresh`: these are screens of options, not acquisitions for
+         * the attempt; the chosen one gets its own `final` acquisition below.
+         */
+        const screenOffers = async (): Promise<Map<string, Offer>> => {
+          const offers = new Map<string, Offer>();
+          // The planner's own relation to the FAILED primary decides which
+          // offers are fallbacks: the same logical model in another
+          // representation or lane, or a known smaller family member.
+          // Everything else runnable is "another model for this thread".
+          const related = plannerRelatedKeys(input!);
+          const failedKey = threadTargetKey(requested);
+          const proposedKey = threadTargetKey(target);
+          for (const candidateOption of threadTargetOptions(choices)) {
+            const candidateTarget = optionTarget(candidateOption);
+            const key = threadTargetKey(candidateTarget);
+            if (key === failedKey || key === proposedKey || offers.has(key)) continue;
+            const row = input!.installed.find((m) => m.id === candidateTarget.selection.model.id);
+            if (!row) continue;
+            const payload: FreshCheck = await ports.payloadCheck(row).catch((e: unknown) => ({
+              status: "unknown" as const,
+              reason: `The payload check threw: ${e instanceof Error ? e.message : String(e)}`,
+            }));
+            const live = ports.loadedSession();
+            const decision = freshAttemptDecision(fallbackRequest, candidateTarget, 2, {
+              runId,
+              attemptNumber: 2,
+              target: candidateTarget,
+              checkedAt: new Date(ports.now()).toISOString(),
+              input: input!,
+              payload,
+              session: live
+                ? { status: "refused", reason: `A session is loaded (serial ${live.serial}).` }
+                : { status: "pass", reason: "The engine reports no loaded session." },
+              cancelled: latch(),
+              resources: ports.resourceCheck(candidateOption),
+            });
+            if (!decision.allowed) continue;
+            offers.set(key, {
+              kind: related.has(key) ? "alternate" : "other-model",
+              target: candidateTarget,
+              option: candidateOption,
+              row,
+            });
+          }
+          return offers;
+        };
+        const offerLine = (offer: Offer, key: string): FallbackConsentCandidate => ({
+          key,
+          modelName: offer.target.selection.model.displayName,
+          lane: offer.target.lane,
+          laneLabel: FALLBACK_LANE_LABELS[offer.target.lane],
+          capabilityLabel: FALLBACK_CAPABILITY_LABELS[offer.option.capability],
+          capabilityReason: offer.option.capabilityReason,
+          thinking: fallbackThinkingSummary(offer.target.lane, offer.target.selection, choices),
+        });
         let approval: UserApproval | null = null;
         if (!needed.required) {
           record.consent = {
@@ -1874,6 +2038,7 @@ export async function runGenerationWithFallback(
         } else {
           const proposal: FallbackConsentProposal = {
             runId,
+            conversationId: request.conversationId,
             primary: {
               modelName: primaryRow.displayName,
               lane: requested.lane,
@@ -1903,6 +2068,13 @@ export async function runGenerationWithFallback(
               `${primaryRow.displayName} on ${FALLBACK_LANE_LABELS[requested.lane]} failed ` +
               `before producing any output: ${failure.reason}`,
           };
+          const offers = await screenOffers();
+          proposal.alternates = [...offers]
+            .filter(([, o]) => o.kind === "alternate")
+            .map(([key, o]) => offerLine(o, key));
+          proposal.otherModels = [...offers]
+            .filter(([, o]) => o.kind === "other-model")
+            .map(([key, o]) => offerLine(o, key));
           // What the engine held when the question was asked. Nothing should be
           // loaded here: the primary attempt's session was released by the
           // cleanup above, and this run has not loaded its target yet. So a
@@ -1913,7 +2085,10 @@ export async function runGenerationWithFallback(
           const sessionAtAsk = ports.loadedSession();
           setStage("consent");
           ports.noteOwnerState("awaiting-consent");
-          const granted = await ports.consent(proposal).catch(() => false);
+          const answer = normalizeConsentAnswer(
+            await ports.consent(proposal).catch(() => false as const),
+          );
+          const granted = answer.granted;
           // Deliberately NOT back to `generating` here. Nothing generates for
           // the rest of this stretch — there are two more fresh checks, the
           // transition gate and a multi-gigabyte load to go — and declaring
@@ -1930,6 +2105,65 @@ export async function runGenerationWithFallback(
           };
           if (!granted) {
             terminal("consent-declined", "The user declined this fallback target.", "consent");
+          }
+          // The user's choice. `suggested` keeps the profile's target; the
+          // other two replace it with an offer this run screened — and only
+          // with one it offered: a key the dialog was not given is refused
+          // rather than resolved against anything else.
+          if (answer.granted && answer.choice !== "suggested") {
+            const picked = offers.get(answer.key);
+            if (!picked || picked.kind !== answer.choice) {
+              terminal(
+                "fresh-check-refused",
+                "The chosen target is not one this confirmation offered; nothing else is " +
+                  "substituted for it.",
+                "consent",
+              );
+            }
+            target = picked!.target;
+            option = picked!.option;
+            fallbackRow = picked!.row;
+          }
+          userChose = answer.granted ? answer.choice : null;
+          if (userChose) {
+            record.userChoice = {
+              choice: userChose,
+              modelId: target.selection.model.id,
+              modelName: target.selection.model.displayName,
+              lane: target.lane,
+              backend: target.selection.model.backend,
+              computeUnit: target.selection.computeUnit,
+              capability: option.capability,
+              offered: {
+                alternates: proposal.alternates!.length,
+                otherModels: proposal.otherModels!.length,
+              },
+            };
+            record.consent.reason =
+              userChose === "suggested"
+                ? "The user approved the profile's proposed target for this run and this conversation."
+                : `The user chose ${target.selection.model.displayName} on ` +
+                  `${FALLBACK_LANE_LABELS[target.lane]} (${userChose}) instead of the profile's ` +
+                  "proposal, for this run and this conversation.";
+            // The conversation's routing from here on. Persisted now, not on
+            // success: it is a choice about the thread, not about this attempt,
+            // and a target that later fails stays the thread's choice until the
+            // user changes it.
+            ports.noteThreadChoice?.({
+              conversationId: request.conversationId!,
+              target,
+              origin: {
+                kind: "fallback-consent",
+                choice: userChose,
+                runId,
+                failed: {
+                  modelName: primaryRow.displayName,
+                  lane: requested.lane,
+                  failureClass: failure.kind,
+                },
+                proposed: { modelName: record.proposed!.modelName, lane: record.proposed!.lane },
+              },
+            });
           }
           approval = { runId, target };
 
@@ -1996,7 +2230,13 @@ export async function runGenerationWithFallback(
         // target set, consent and the fresh admission, all in the contract's own
         // words. Nothing above replaces it; the pre-consent screen only avoids
         // asking the user about a target this would refuse.
-        const gate = fallbackTransitionDecision(
+        // A target the user NAMED is gated by the contract's sibling
+        // transition: every precondition and the full fresh admission still
+        // apply, and "the profile's selected choice for this lane" is replaced
+        // by "the user approved this exact target for this run".
+        const gate = (userChose && userChose !== "suggested"
+          ? userSelectedTransitionDecision
+          : fallbackTransitionDecision)(
           fallbackRequest,
           target,
           attempts,
@@ -2242,6 +2482,26 @@ export async function runGenerationWithFallback(
                 // can never resurrect or forget that mark.
                 stoppedAtStall: null,
                 originConversationId: request.conversationId,
+                // Written whenever the caller declared the turn's routing —
+                // every chat turn does, through `prepareEngine`, so an
+                // ordinary chat fallback carries `{ selected, profile }` — or
+                // the user named the target. That pair routes exactly as an
+                // absent field does (`claimFromThreadRouting` is false); only
+                // `thread-override` or `user-thread-choice` changes anything.
+                // A run that declares nothing (the assist surface) keeps the
+                // old shape. A recovery hop descends the profile's own lane,
+                // so its target is the profile's.
+                ...(request.routing || (userChose && userChose !== "suggested" && !isRecoveryHop)
+                  ? {
+                      routing: {
+                        requestedBy: request.routing?.requestedBy ?? "selected",
+                        targetChosenBy:
+                          userChose && userChose !== "suggested" && !isRecoveryHop
+                            ? ("user-thread-choice" as const)
+                            : ("profile" as const),
+                      },
+                    }
+                  : {}),
               };
         const openedClaim = sessionClaim(null);
         if (openedClaim) ports.noteFallbackSession(openedClaim);
@@ -2938,6 +3198,23 @@ export async function runGenerationWithFallback(
               primaryLane: requested.lane,
               failureClass: failure.kind,
               reason: failure.reason,
+              // What the profile proposed and what the user chose, kept
+              // apart so this message can never read as though the profile
+              // proposed the user's alternate. Only on the automatic attempt's
+              // own answer — a recovery hop descends the profile's lane.
+              ...(userChose && record.proposed && !isRecoveryHop
+                ? {
+                    profileProposed: {
+                      modelName: record.proposed.modelName,
+                      lane: record.proposed.lane,
+                    },
+                    userChoice: userChose,
+                  }
+                : {}),
+              ...(request.routing?.requestedBy === "thread-override"
+                ? { requestedBy: "thread-override" as const }
+                : {}),
+              ...(isRecoveryHop ? { recoveryHop: true as const } : {}),
             },
           },
           "fallback-succeeded",
