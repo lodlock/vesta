@@ -22,6 +22,15 @@ import {
   __resetEngineOwnerForTests,
 } from "../../llm/engine-owner";
 
+// This suite is about protocol plumbing and uses a model-proposed set_timer as
+// its example action. Whether the USER asked for one is a separate question —
+// on the model route almost never yes, since the parser answers real timer
+// requests itself — and it is tested in unrequested-action.test.ts. Every other
+// admission rule stays real.
+jest.mock("../../guards/admission", () => ({
+  ...jest.requireActual("../../guards/admission"),
+  unrequestedActionRefusal: jest.fn(() => null),
+}));
 jest.mock("../../llm/llm-engine", () => ({
   loadedSession: jest.fn(() => null),
   unloadModel: jest.fn(async () => ({ receipts: [], released: true, live: null })),

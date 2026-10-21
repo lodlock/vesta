@@ -456,7 +456,16 @@ while being wrong about what was asked — "Call Irene or Tommaso" answered
 action the request leads with and whose device or which person it names,
 `admission.ts` turns that into a refusal, and there are five rules —
 `ambiguous-contact`, `other-device`, `superseded`, `content-mention`,
-`fabricated-body` (`docs/BUGS.md` #33, `docs/router-backends.md` §2e).
+`fabricated-body` (`docs/BUGS.md` #33, `docs/router-backends.md` §2e). A sixth,
+`unrequested-action`, runs on the MODEL ROUTE only, before the confirm gate:
+**conversation history is context, never authority.** A model-proposed call
+that arms something at a time runs only with a `SchedulingAuthority`
+(`lib/scheduling/authority.ts`) for exactly its family, produced only by the
+deterministic parser — THIS utterance recognized as a request the parser handed
+to the model (`ScheduleParse.deferred`), or a validated answer to the parser's
+own pending clarification in THIS conversation. The function takes no string,
+so no trigger word in a question, a negation, a previous user turn or anything
+a model wrote can authorize one (`docs/BUGS.md` #76).
 
 **`content-mention` reads which action is OUTER, not which word comes first.**
 Trigger order alone gets three sentences wrong in two directions: a scheduling
@@ -480,8 +489,9 @@ reason `lib/router/temporal.ts` refuses rather than substituting. It is
 **engine-blind**: the parameters are a tool, its arguments, the user's words and a
 language, and there is nowhere to pass a backend id, so no rule can come to depend
 on one. And it runs at **four** points, because each catches something the others
-cannot: the scheduling parser declines a remote-device request and a leading message
-request outright (so no local alarm is ever built from one), `decide()` refuses with
+cannot: the scheduling parser declines a remote-device request, a leading message
+request and a negated or withdrawn one outright (so no local alarm is ever built from
+one; `docs/BUGS.md` #77), `decide()` refuses with
 `RouterRefusalKind: "unsafe"` → `ask`, the model route refuses BEFORE the confirm
 gate (a confirm dialog is not a safety mechanism when its sentence describes the
 wrong action), and the dispatcher refuses last for any caller that says what the
@@ -513,8 +523,13 @@ since neither says anything about who the action is aimed at.
 Deterministic layers distinguish an **answer** from a **question** (`DeterministicResult.resume`):
 a clarification keeps the surface open and is resumed; a finished answer must not be carried
 into the next turn. Conflating these has caused real bugs twice — do not collapse the type.
-Note the current limit: that resume state exists on the assist surface, **not** in ordinary
-thread chat, where a deterministic clarification's follow-up is treated as a fresh turn (`docs/BUGS.md`).
+Thread chat keeps it too, as the parser's own record (`DeterministicResult.clarification`:
+family, missing slot, utterance to resume), held per conversation, process-local, for ONE
+turn (`lib/orchestrator/pending-clarification.ts`). A reply completes it only when it is
+nothing but a value for the asked slot (`answerClarification` in `lib/scheduling/parse.ts`);
+a negated or withdrawn request is declined by the parser outright and never leaves one
+(`withholdsRequest`, scoped to what the negation governs — `docs/BUGS.md` #77), and no transcript
+content can create one. The assist surface still resumes by concatenation.
 
 **One engine, four surfaces, and ONE claim that says whose turn it is.**
 `lib/llm/engine-owner.ts` answers "which logical turn owns the engine, and may

@@ -2687,7 +2687,11 @@ would be forgotten by the generation it was meant to prevent. The orchestrator
 asks `stopRequestedBy(owner)` after `prepareEngine` returns and before any
 generation; a user Stop of THIS turn ends it ("Stopped while the model was
 loading. Nothing was generated.", render source `stopped-before-generation`).
-Another turn's Stop and a recovery cancellation do not count.
+Another turn's Stop and a recovery cancellation do not count. The load itself cannot
+be interrupted (no lane offers an abort; a teardown would queue behind the
+load's lock), so the first accepted Stop is ACKNOWLEDGED at once instead
+(`chat-store.stopRequested` → a disabled "Stopping" button and a line saying the
+model has to finish loading and nothing will be generated) — `docs/BUGS.md` #75.
 
 ### When the saved target is unavailable
 
@@ -2731,6 +2735,15 @@ offer is refused; nothing is substituted). Every granted answer is persisted at
 once as the conversation's override through `noteThreadChoice` — before the
 final checks, because it is a choice about the thread, not about this attempt.
 The suggested button reads "Use suggested for this thread" for that reason.
+
+**Every target the profile names is "another fallback".** The alternates list is
+the profile's own configured targets (`profileConfiguredKeys`, first, in lane
+order, marked "In your fallback profile") plus whatever the planner relates to
+the failed primary. The planner relates by name identity, so a row like
+`Qwen3-4B-Instruct-2507-fraQtl-HiFi` beside a QAIRT `Qwen3-4B-Instruct-2507` is
+`unclassified` — and a lane the user configured used to be reachable only as
+"another model" (`docs/BUGS.md` #74). Keys are exact lanes; neither list is
+capped.
 
 **The asymmetry is intentional: a durable thread choice needs an explicit user
 choice.** `askBeforeFallback` ON — whichever button is pressed, that exact

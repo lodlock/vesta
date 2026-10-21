@@ -44,7 +44,12 @@ jest.mock("../knowledge-manager", () => ({
 jest.mock("../session-warmer", () => ({ schedulePrefixPersist: jest.fn() }));
 jest.mock("../../storage/database", () => ({ getConfig: jest.fn(async () => null) }));
 jest.mock("../tool-dispatcher", () => ({ dispatchToolCall: jest.fn() }));
-jest.mock("../../scheduling/parse", () => ({ parseSchedulingCommand: jest.fn() }));
+// Only the parse is scripted; what Vesta derives from one (the clarification it
+// would hold, the authority it would grant) stays the real code.
+jest.mock("../../scheduling/parse", () => ({
+  ...jest.requireActual("../../scheduling/parse"),
+  parseSchedulingCommand: jest.fn(),
+}));
 
 const mockGenerate = generate as jest.MockedFunction<typeof generate>;
 const mockIsLoaded = isLoaded as jest.MockedFunction<typeof isLoaded>;

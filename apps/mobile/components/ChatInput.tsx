@@ -33,6 +33,13 @@ interface Props {
    * is the single-conversation case.
    */
   canStop?: boolean;
+  /**
+   * A Stop for this turn has already been ACCEPTED and the turn is finishing
+   * what cannot be interrupted (a model load, typically). The button stays
+   * drawn — the turn is still in flight — but is disabled and says so, so a
+   * second press is never needed and never invited.
+   */
+  stopping?: boolean;
   // True when input is unavailable (no model loaded).
   disabled: boolean;
 }
@@ -43,7 +50,7 @@ export interface ChatInputHandle {
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(
-  function ChatInput({ onSend, onStop, isGenerating = false, canStop, disabled }, ref) {
+  function ChatInput({ onSend, onStop, isGenerating = false, canStop, stopping = false, disabled }, ref) {
     const [text, setText] = useState("");
     const insets = useSafeAreaInsets();
     const inputRef = useRef<TextInput>(null);
@@ -104,11 +111,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
           />
           {stoppable ? (
             <TouchableOpacity
-              style={[styles.sendBtn, styles.stopBtn]}
+              style={[styles.sendBtn, styles.stopBtn, stopping && styles.stopBtnPending]}
               onPress={onStop}
+              disabled={stopping}
               activeOpacity={0.7}
               accessibilityRole="button"
-              accessibilityLabel="Stop generating"
+              accessibilityLabel={stopping ? "Stopping" : "Stop generating"}
+              accessibilityState={{ disabled: stopping, busy: stopping }}
+              testID={stopping ? "chat-stop-pending" : "chat-stop"}
             >
               <View style={styles.stopSquare} />
             </TouchableOpacity>
@@ -170,6 +180,9 @@ const styles = StyleSheet.create({
   },
   stopBtn: {
     backgroundColor: colors.accent,
+  },
+  stopBtnPending: {
+    opacity: 0.45,
   },
   stopSquare: {
     width: 14,

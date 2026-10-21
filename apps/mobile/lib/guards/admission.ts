@@ -86,6 +86,7 @@ import {
   type ActionClass,
 } from "./utterance";
 import { schedulesSomething } from "../scheduling/grounding";
+import { TOOL_FAMILY, type SchedulingAuthority } from "../scheduling/authority";
 import type { Language } from "../orchestrator/types";
 
 /** Which rule refused. A value, never recovered by reading the reason. */
@@ -94,7 +95,8 @@ export type AdmissionRule =
   | "other-device"
   | "superseded"
   | "content-mention"
-  | "fabricated-body";
+  | "fabricated-body"
+  | "unrequested-action";
 
 export interface AdmissionRefusal {
   rule: AdmissionRule;
@@ -315,5 +317,54 @@ function fabricatedBodyRefusal(
         : lang === "it"
           ? "Non mi hai detto cosa devo ricordarti, quindi non ho impostato nulla."
           : "You didn't say what to remind you about, so I haven't set anything.",
+  };
+}
+
+// ── U1: an action the user's own request did not establish ─────────────────
+//
+// Every rule above reads a request that DOES ask for an action and asks whether
+// the proposal is that action, aimed at the right thing. None of them asks the
+// prior question — did the user ask for an action of this kind at all? — and
+// the temporal guard cannot: it asks only whether the words contain ANY
+// temporal expression for a value to have come from. So "Let's try this on
+// default now" passed both, because "now" is temporal, and a set_alarm the
+// model had copied from an EARLIER, refused proposal still replayed in its
+// history ran at the minute in the turn's time context (build 1094, #76).
+//
+// The rule: a model-proposed call that arms something at a time may run only
+// with a `SchedulingAuthority` for exactly its family — a fact the
+// deterministic parser established about the user's words, this turn or as the
+// validated answer to its own clarification in this conversation. See
+// `lib/scheduling/authority.ts`. There is deliberately no string parameter:
+// the transcript is context, not authority, and a raw utterance — this turn's
+// or a previous one's — is exactly what a trigger word in a question, a
+// negation or an incidental mention used to authorize an alarm through.
+//
+// Separate from `admissionRefusal` because the authority exists only on the
+// model route, where it is applied before the confirm gate; the router lane and
+// the dispatcher are unchanged. Only refuses, like every rule here; a new
+// refusal, so `ROUTER_ADMISSION_POLICY_VERSION` is unchanged.
+
+/**
+ * Why a model-proposed scheduling call must not run because no deterministic
+ * recognition of the user's request authorizes it, or null when one does.
+ */
+export function unrequestedActionRefusal(
+  tool: string,
+  authority: SchedulingAuthority | null,
+  lang: Language = "en",
+): AdmissionRefusal | null {
+  if (!schedulesSomething(tool)) return null;
+  if (authority !== null && TOOL_FAMILY[tool] === authority.family) return null;
+  return {
+    rule: "unrequested-action",
+    reason:
+      `${tool} was proposed, but no request of the user's was recognized as asking for ` +
+      (authority ? `one (only for a ${authority.family})` : "one") +
+      "; a temporal word, a mention or the conversation's history does not authorize it",
+    message:
+      lang === "it"
+        ? "Non mi hai chiesto una sveglia, un timer, un promemoria o un evento, quindi non ho impostato nulla."
+        : "You didn't ask for an alarm, timer, reminder or event, so I haven't set anything.",
   };
 }

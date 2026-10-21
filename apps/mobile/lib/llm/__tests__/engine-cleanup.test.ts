@@ -463,6 +463,52 @@ describe("a Stop reaches only the surface that asked for it", () => {
   });
 });
 
+// Build 1094: Stop was pressed ~7 times during a thread-model load because the
+// first press looked ignored. What the engine does with a Stop during a LOAD:
+// the first accepted press latches for that turn; nothing interrupts the load
+// (no lane has an abort, and the load holds the lock any teardown would need);
+// a later press changes nothing; another conversation's press is not accepted.
+describe("a Stop while the turn's model is still loading", () => {
+  beforeEach(async () => {
+    __resetEngineOwnerForTests();
+    await loadModel("/files/models/qwen3-1.7b.gguf", { backendModel: cpuGguf() });
+    // Start from a clear flag the documented way (see above).
+    await generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
+  });
+
+  it("latches on the first press, survives repeats, and the load still completes untouched", async () => {
+    const chat = acquireEngine({ surface: "chat", conversationId: "c1", state: "loading" });
+    if (!chat.acquired) throw new Error("unreachable");
+    let finishLoad!: () => void;
+    mockInitLlama.mockImplementationOnce(
+      () => new Promise((resolve) => { finishLoad = () => resolve(mockLlamaContext); }) as never,
+    );
+    const load = loadModel("/files/models/other.gguf", { backendModel: cpuGguf() });
+    await Promise.resolve();
+
+    // Another conversation's Stop is not accepted for this turn.
+    await stopGeneration({ surface: "chat", conversationId: "c2" });
+    expect(stopRequestedBy(chat.claim)).toBe(false);
+
+    await stopGeneration({ surface: "chat", conversationId: "c1" });
+    expect(stopRequestedBy(chat.claim)).toBe(true);
+    expect(stopCauseFor(chat.claim)).toBe("user");
+    for (let i = 0; i < 6; i++) await stopGeneration({ surface: "chat", conversationId: "c1" });
+    expect(stopRequestedBy(chat.claim)).toBe(true);
+    expect(stopCauseFor(chat.claim)).toBe("user");
+
+    // Nothing was torn down or abandoned: the load returns on its own and the
+    // session it built is the live one.
+    finishLoad();
+    await load;
+    expect(isLoaded()).toBe(true);
+    // Still latched after the load — which is what the orchestrator's and the
+    // executor's post-load checks read before any generation.
+    expect(stopRequestedBy(chat.claim)).toBe(true);
+    releaseEngine(chat.claim);
+  });
+});
+
 describe("whose decision a cancellation was", () => {
   // docs/BUGS.md #69. The engine has ONE stop flag, and the stall-recovery
   // sequence has to cancel a generation in order to RECOVER from it — to prove
