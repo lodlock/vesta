@@ -77,10 +77,18 @@ import {
 } from "../tools/tool-registry";
 import { routeRequest, routerHostPresent } from "../router/route";
 import { captureRouterTemporalContext } from "../router/temporal-context";
-import { parseSchedulingCommand } from "../scheduling/parse";
+import {
+  answerClarification,
+  clarificationToHold,
+  parseSchedulingCommand,
+  type ScheduleParse,
+  type SchedulingClarification,
+} from "../scheduling/parse";
+import { schedulingAuthorityFrom, type SchedulingAuthority } from "../scheduling/authority";
+import { holdClarification, takeClarification } from "./pending-clarification";
 import { abandonmentMarker, abandonmentAcknowledgement } from "../scheduling/cancellation";
 import { parserGrounding, apiGrounding } from "../scheduling/grounding";
-import { admissionRefusal } from "../guards/admission";
+import { admissionRefusal, unrequestedActionRefusal } from "../guards/admission";
 import { unresolvedContactTarget } from "./contact-target";
 import { answerIfTimeQuestion, deviceZone } from "../time/world-time";
 import { intentToToolCalls, clarificationFor } from "../scheduling/intent-to-tool";
@@ -185,13 +193,57 @@ export function executeToolCall(
 // The resolved call still goes through dispatchToolCall and the same
 // confirmation gate as a model-routed one — this decides the arguments, never
 // the execution.
-async function tryDeterministicScheduling(
+/**
+ * How the scheduling parser reads this turn: as the answer to the clarification
+ * the conversation is waiting on, when it is one, or else on its own.
+ *
+ * `text` is what the parse was made from — for a continuation, the original
+ * request completed by the answer — and is the evidence the parser's calls are
+ * grounded in.
+ */
+interface SchedulingReading {
+  text: string;
+  parsed: ScheduleParse;
+  basis: SchedulingAuthority["basis"];
+}
+
+function readScheduling(
   userText: string,
+  lang: Language,
+  now: Date,
+  pending: SchedulingClarification | null,
+): SchedulingReading {
+  const continued = pending ? answerClarification(pending, userText, { now, lang }) : null;
+  return continued
+    ? { text: continued.text, parsed: continued.parse, basis: "continuation" }
+    : { text: userText, parsed: parseSchedulingCommand(userText, { now, lang }), basis: "new-request" };
+}
+
+/**
+ * The only authority a model-proposed scheduling call can have this turn.
+ *
+ * Read from the deterministic parser alone — never from the history — and null
+ * for nearly every turn that reaches the model, because a scheduling request
+ * the parser recognizes it almost always answers itself. See
+ * `lib/scheduling/authority.ts`.
+ */
+export function schedulingAuthorityForTurn(
+  userText: string,
+  lang: Language,
+  now: Date,
+  pending: SchedulingClarification | null = null,
+): SchedulingAuthority | null {
+  const reading = readScheduling(userText, lang, now, pending);
+  return schedulingAuthorityFrom(reading.parsed, reading.basis);
+}
+
+async function tryDeterministicScheduling(
+  reading: SchedulingReading,
   lang: Language,
   now: Date,
   confirmEnabled: boolean,
 ): Promise<OrchestratorResponse | null> {
-  const parsed = parseSchedulingCommand(userText, { now, lang });
+  const parsed = reading.parsed;
 
   if (parsed.status === "ambiguous") {
     // Recognized as scheduling but not safely resolvable — ask, don't guess.
@@ -225,7 +277,7 @@ async function tryDeterministicScheduling(
   // slightly noisier message.
   let failure: ToolCallResult | null = null;
   let last: ToolCallResult | null = null;
-  const grounding = parserGrounding(userText, lang);
+  const grounding = parserGrounding(reading.text, lang);
   for (const call of calls) {
     last = await dispatchToolCall(call.tool, call.parameters, lang, grounding);
     if (!last.success && !failure) failure = last;
@@ -415,6 +467,14 @@ export interface DeterministicResult {
    * the ambiguous place removed ("what time is it in" + "Chicago").
    */
   resume?: string;
+  /**
+   * Present only for a scheduling question the user may ANSWER: the parser's
+   * own record of the request it recognized and the slot it is missing. Absent
+   * for a compound request and for an utterance that negated or withdrew what
+   * it mentioned. Thread chat holds it per conversation, and it is the only
+   * thing a later reply may complete (see ./pending-clarification).
+   */
+  clarification?: SchedulingClarification;
 }
 
 /**
@@ -438,6 +498,9 @@ export async function tryDeterministicAnswer(
   lang: Language,
   now: Date,
   confirmEnabled: boolean,
+  // The clarification this conversation is waiting on, if any. Only thread chat
+  // passes one; the assistant surface resumes through `resume` instead.
+  pending: SchedulingClarification | null = null,
 ): Promise<DeterministicResult | null> {
   const marker = abandonmentMarker(userText, lang);
   if (marker) {
@@ -447,18 +510,18 @@ export async function tryDeterministicAnswer(
     return { response: { type: "text", content: abandonmentAcknowledgement(lang) } };
   }
 
-  const scheduled = await tryDeterministicScheduling(
-    userText,
-    lang,
-    now,
-    confirmEnabled,
-  );
+  const reading = readScheduling(userText, lang, now, pending);
+  const scheduled = await tryDeterministicScheduling(reading, lang, now, confirmEnabled);
   if (scheduled) {
     // The parser's only prose is a clarification question, and a follow-up
     // completes the ORIGINAL utterance ("set an alarm tomorrow at four" + "pm").
-    return scheduled.type === "text"
-      ? { response: scheduled, resume: userText }
-      : { response: scheduled };
+    if (scheduled.type !== "text") return { response: scheduled };
+    const clarification = clarificationToHold(reading.text, reading.parsed, lang);
+    return {
+      response: scheduled,
+      resume: reading.text,
+      ...(clarification ? { clarification } : {}),
+    };
   }
 
   const timeAnswer = answerIfTimeQuestion(userText, lang, now, deviceZone());
@@ -732,15 +795,34 @@ async function runTurn(
   // The deterministic layers first — before the model-loaded check, so a
   // timer, an alarm or a world-clock question still works while a model is
   // downloading or failed to load, and an abandoned utterance stops here.
+  // The scheduling question this conversation is waiting on, TAKEN: whatever
+  // this turn turns out to be, that question is now answered, re-asked or
+  // dropped. Thread chat only, and only this conversation's — the assistant
+  // surface resumes through `resume`, and a pending question is never shared
+  // between threads.
+  const conversationId = options.conversationId ?? null;
+  const pending =
+    surface === "chat" && conversationId ? takeClarification(conversationId) : null;
+
   const deterministic = await tryDeterministicAnswer(
     userText,
     lang,
     sentAt,
     confirmEnabled,
+    pending,
   );
-  // Chat renders a question and an answer the same way, so it only needs the
-  // response. The assistant surface needs `resume` as well — see the type.
-  if (deterministic) return out(deterministic.response, "deterministic");
+  if (deterministic) {
+    // A question the user may answer is remembered for THIS conversation, as
+    // the parser's own record of their request — never as transcript.
+    if (deterministic.clarification && surface === "chat" && conversationId) {
+      holdClarification(conversationId, deterministic.clarification, options.messageId ?? null);
+    }
+    return out(deterministic.response, "deterministic");
+  }
+
+  // What may authorize a scheduling call the MODEL proposes this turn: only the
+  // parser's recognition of the user's request (see handleToolCall).
+  const schedulingAuthority = schedulingAuthorityForTurn(userText, lang, sentAt, pending);
 
   // Tool routing, before the model and before the model-loaded check — a routed
   // action must work while a chat model is downloading, failed to load, or was
@@ -1139,7 +1221,13 @@ async function runTurn(
       // The dispatcher checks the same rule again on its own; this is the earlier
       // of the two, and the one that keeps a bad proposal off the screen. See
       // `lib/guards/admission.ts`.
-      const inadmissible = admissionRefusal(call.tool, call.parameters, userText, lang);
+      const inadmissible =
+        admissionRefusal(call.tool, call.parameters, userText, lang) ??
+        // Did the user ask for this kind of action at all? Argument grounding
+        // cannot say: "now" grounds a time and asks for nothing. Answered by the
+        // parser's recognition of the user's request alone — never by the
+        // history, where a model's refused or hallucinated call also lives.
+        unrequestedActionRefusal(call.tool, schedulingAuthority, lang);
       if (inadmissible) {
         console.warn(
           `[Orchestrator] refusing ${call.tool} (${inadmissible.rule}): ${inadmissible.reason}`,

@@ -22,16 +22,19 @@
 // profile, and the screen says so:
 //
 //   Use suggested for this thread    the profile's proposal
-//   Choose another fallback          another target the planner relates to
-//                                    the failed model (same model on another
-//                                    lane or representation, or a smaller
-//                                    family member)
+//   Choose another fallback          every target your fallback profile
+//                                    names (listed first), plus any target
+//                                    the planner relates to the failed model
+//                                    (same model on another lane or
+//                                    representation, or a smaller family
+//                                    member) — one entry per exact lane
 //   Pick another model for this      any other runnable installed model, even
 //   thread                           one no profile would propose
 //
 // Every target offered in the two lists was screened by the executor with the
 // contract's own fresh admission before the dialog opened, so nothing is
-// offered that the gate would refuse. Nothing is downloaded or imported here.
+// offered that the gate would refuse. Neither list is capped: the body
+// scrolls. Nothing is downloaded or imported here.
 
 import React, { useState } from "react";
 import { Modal, View, Text, StyleSheet, TouchableOpacity, ScrollView } from "react-native";
@@ -206,6 +209,7 @@ function CandidateList({
           testID={`${testIDPrefix}-${c.key}`}
         >
           <Text style={styles.rowValue}>{`${c.modelName} · ${c.laneLabel}`}</Text>
+          {c.inProfile && <Text style={styles.rowLabel}>In your fallback profile</Text>}
           <Text style={styles.rowLabel}>{c.capabilityLabel}</Text>
           {c.thinking && <Text style={styles.rowLabel}>{c.thinking}</Text>}
         </TouchableOpacity>

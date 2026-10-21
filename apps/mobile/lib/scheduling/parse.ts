@@ -66,8 +66,25 @@ export type ScheduleParse =
       reason: AmbiguityReason;
       normalized: string;
       detail?: AmbiguityDetail;
+      /**
+       * The ONE family the request asked for. Absent only for a compound
+       * request, which names more than one and so has no slot to fill.
+       */
+      family?: Family;
     }
-  | { status: "none" };
+  | {
+      status: "none";
+      /**
+       * Present only when the utterance IS a scheduling request this parser
+       * recognized and deliberately left to the model to finish — today a
+       * calendar event with no clock or no title it can read. Absent for every
+       * other `none`, including the requests it DECLINES (a question, another
+       * person's device, a message that mentions scheduling). This is the only
+       * way the parser says "the user asked for this" without answering it,
+       * and `./authority` is its only reader.
+       */
+      deferred?: Family;
+    };
 
 /**
  * The four shapes of scheduling command this parser recognizes.
@@ -1383,7 +1400,7 @@ export function parseSchedulingCommand(
   const norm = normalizeUtterance(raw, lang);
   if (!norm.text) return { status: "none" };
 
-  // TWO REQUESTS THIS PARSER MUST DECLINE RATHER THAN RESOLVE.
+  // THREE REQUESTS THIS PARSER MUST DECLINE RATHER THAN RESOLVE.
   //
   // Both were real defects, and both had the same shape: the utterance is
   // recognizably about scheduling, so every scanner below found a perfectly good
@@ -1413,6 +1430,17 @@ export function parseSchedulingCommand(
     return { status: "none" };
   }
   if (leadingActionClass(guarded, lang) === "communicate") {
+    return { status: "none" };
+  }
+  //   a negated or withdrawn    "Don't start a timer for 10 minutes." STARTED one
+  //   request                   (docs/BUGS.md #77). Declined, never deferred: it
+  //                             reaches the model as conversation, with no
+  //                             scheduling authority (./authority), and it
+  //                             leaves no clarification to answer. Only a
+  //                             negation that governs the REQUEST counts — see
+  //                             `withholdsRequest`, which keeps "remind me to
+  //                             cancel the gym" and "for 7, not 8" working.
+  if (withholdsRequest(raw, lang)) {
     return { status: "none" };
   }
 
@@ -1507,6 +1535,7 @@ export function parseSchedulingCommand(
       status: "ambiguous",
       reason: stated ? "missing-warning-time" : "missing-duration",
       normalized: text,
+      family: "timer",
     };
   }
 
@@ -1532,10 +1561,10 @@ export function parseSchedulingCommand(
     if (!duration) {
       // "set a timer" with no length, or only a clock time ("timer at 7"),
       // which is an alarm the user phrased loosely — ask rather than arm.
-      return { status: "ambiguous", reason: "missing-duration", normalized: text };
+      return { status: "ambiguous", reason: "missing-duration", normalized: text, family };
     }
     if (duration.hit.seconds <= 0 || duration.hit.seconds > MAX_TIMER_SECONDS) {
-      return { status: "ambiguous", reason: "out-of-range", normalized: text };
+      return { status: "ambiguous", reason: "out-of-range", normalized: text, family };
     }
     const label = labelPhrase(duration.tokens, duration.hit.spans, lang);
     return {
@@ -1550,7 +1579,7 @@ export function parseSchedulingCommand(
   }
 
   if (family === "alarm") {
-    if (!clock) return { status: "ambiguous", reason: "missing-time", normalized: text };
+    if (!clock) return { status: "ambiguous", reason: "missing-time", normalized: text, family };
     const targetDay = dateForHit(day?.hit ?? null, now);
     const settled = resolveClockInstant(
       clock.hit,
@@ -1567,6 +1596,7 @@ export function parseSchedulingCommand(
         reason: settled.ambiguous,
         normalized: text,
         detail: { hour12: settled.hour12 },
+        family,
       };
     }
     const time = `${pad2(settled.at.getHours())}:${pad2(settled.at.getMinutes())}`;
@@ -1590,12 +1620,12 @@ export function parseSchedulingCommand(
   if (family === "reminder") {
     const subject = reminderSubject(norm.segments, lang);
     if (!subject) {
-      return { status: "ambiguous", reason: "missing-subject", normalized: text };
+      return { status: "ambiguous", reason: "missing-subject", normalized: text, family };
     }
     // "remind me in 10 minutes" — a duration means an offset from now.
     if (duration && !clock) {
       if (duration.hit.seconds <= 0) {
-        return { status: "ambiguous", reason: "out-of-range", normalized: text };
+        return { status: "ambiguous", reason: "out-of-range", normalized: text, family };
       }
       return {
         status: "resolved",
@@ -1607,7 +1637,7 @@ export function parseSchedulingCommand(
         },
       };
     }
-    if (!clock) return { status: "ambiguous", reason: "missing-time", normalized: text };
+    if (!clock) return { status: "ambiguous", reason: "missing-time", normalized: text, family };
 
     const targetDay = dateForHit(day?.hit ?? null, now);
     const settled = resolveClockInstant(
@@ -1625,12 +1655,13 @@ export function parseSchedulingCommand(
         reason: settled.ambiguous,
         normalized: text,
         detail: { hour12: settled.hour12 },
+        family,
       };
     }
     const when = settled.at;
     // Only reachable when the user named a day and that time on it has gone.
     if (when.getTime() <= now.getTime()) {
-      return { status: "ambiguous", reason: "time-in-past", normalized: text };
+      return { status: "ambiguous", reason: "time-in-past", normalized: text, family };
     }
     return {
       status: "resolved",
@@ -1643,11 +1674,15 @@ export function parseSchedulingCommand(
   // deterministic parser is weakest. Resolve only when there is both a clear
   // time and a clear leftover title; otherwise hand the utterance to the model,
   // which is good at exactly this.
-  if (!clock) return { status: "none" };
+  // Both hand-offs are `deferred`: the request is recognized and only finishing
+  // it is the model's job, so a model's create_event may answer it — and no
+  // other scheduling call may (see ./authority). A negated mention ("don't put
+  // lunch on my calendar") never gets here: it was declined above.
+  if (!clock) return { status: "none", deferred: family };
   // Title first: an event we cannot name goes to the model regardless, and
   // asking AM/PM about it would be a question with no useful answer.
   const title = leftoverPhrase(clock.tokens, clock.hit.spans, lang);
-  if (!title) return { status: "none" };
+  if (!title) return { status: "none", deferred: family };
   const targetDay = dateForHit(day?.hit ?? null, now);
   const settled = resolveClockInstant(
     clock.hit,
@@ -1664,6 +1699,7 @@ export function parseSchedulingCommand(
       reason: settled.ambiguous,
       normalized: text,
       detail: { hour12: settled.hour12 },
+      family,
     };
   }
   const start = settled.at;
@@ -1672,4 +1708,383 @@ export function parseSchedulingCommand(
     normalized: text,
     intent: { kind: "calendarEvent", start, title },
   };
+}
+
+// ── Clarifications: what Vesta is waiting on, and what answers it ──────────
+//
+// When this parser asks ("What time should I set it for?") it has recognized a
+// scheduling request and found one slot it cannot fill. That recognition is
+// the ONLY thing that may later let a reply complete an action: a thread's
+// transcript cannot, because a model-proposed call, an assistant's offer and a
+// refused tool result all live there too, and none of them is the user asking
+// (docs/BUGS.md #76). So the question is recorded as the parser's own fact —
+// family, slot, the utterance to resume — and a reply is read AGAINST it.
+//
+// A reply is an answer only when it is nothing but a value for the slot that
+// was asked about, as this parser's own scanners read it. "7am" answers "What
+// time?"; "my alarm clock says 7am", "does 7am work?", "now" and "forget the
+// alarm" do not. Finding a temporal-looking token somewhere in the reply is
+// not the test — that is how "now" became an alarm.
+
+// WHEN A REQUEST IS WITHHELD — negated or withdrawn rather than asked for.
+//
+// "Don't start a timer for 10 minutes" used to START one (docs/BUGS.md #77):
+// nothing in this parser read negation, so every scanner found a perfectly good
+// duration and the trigger word, and the one word that reversed the sentence
+// was dropped as filler. The answer is to decline (`none`), exactly as a
+// question or another person's device is declined — but negation words are
+// everywhere in ordinary scheduling requests, so the rule is about what a word
+// GOVERNS, not whether it occurs:
+//
+//   counts      "Don't set an alarm", "Never remind me", "I don't want a
+//               timer", "I'm not asking you to set an alarm", "I'm talking
+//               about an alarm, not asking you to set one", "No alarm",
+//               "Forget the alarm", "Cancel my timer", "Non impostare la sveglia"
+//   does not    the item's own content ("Remind me to CANCEL the gym",
+//               "Remind me NOT to forget my keys", "Ricordami di NON
+//               dimenticare"), a value correction ("for 7, NOT 8", "at 5pm,
+//               NO, 6pm", "10 minutes, NO wait, 15"), a clause about something
+//               else ("…so I DON'T burn the pasta", "I DON'T want to be late",
+//               "I DON'T think…"), and the reminding idiom ("DON'T FORGET to
+//               remind me", "Make sure I DON'T FORGET") — not forgetting is
+//               what a reminder is for.
+//
+// Three word classes, each with its own scope, all outside the item's content:
+//
+//   negators     "don't", "do not", "not", "never", "non", "mai" — only when
+//                what they negate is the request: a scheduling word, an action
+//                verb ("set", "start", "imposta"), or a wanting/asking verb that
+//                itself leads to one ("want an alarm", "asking you to set one").
+//   "no"/"niente"  only directly before a scheduling NOUN ("no alarm", "niente
+//                sveglia"); anywhere else it is a correction cue or "no, set…".
+//   withdrawals  "forget", "cancel", "stop", "delete", "remove" and their
+//                Italian forms — only BEFORE the first scheduling word, where
+//                they say what to do with the item instead of being part of it.
+//
+// Fail-closed both ways it can be wrong: a false match declines to the model,
+// which then holds no scheduling authority (./authority), so it can only cost a
+// request, never grant one. Matched on normalized text, where "don't" is
+// "don t".
+
+const NEGATORS: Record<Language, string[][]> = {
+  en: [
+    ["don", "t"], ["doesn", "t"], ["didn", "t"], ["won", "t"], ["shouldn", "t"],
+    ["dont"], ["do", "not"], ["not"], ["never"],
+  ],
+  it: [["non"], ["mai"]],
+};
+const NO_WORDS: Record<Language, string[]> = { en: ["no"], it: ["no", "niente"] };
+const WITHDRAWALS: Record<Language, string[]> = {
+  en: ["forget", "cancel", "stop", "delete", "remove"],
+  it: ["annulla", "cancella", "ferma", "togli", "elimina", "dimentica", "scordati"],
+};
+// Verbs that perform a scheduling action themselves.
+const ACTION_VERBS: Record<Language, string[]> = {
+  en: ["set", "start", "make", "create", "add", "put", "schedule", "book", "wake", "remind", "give"],
+  it: [
+    "imposta", "impostare", "impostarmi", "metti", "mettere", "mettermi", "crea", "creare",
+    "fissa", "fissare", "aggiungi", "aggiungere", "svegliami", "svegliarmi", "ricordami",
+    "ricordarmi", "dammi", "darmi", "fare",
+  ],
+};
+// Verbs that ask for something else; they govern a request only through it.
+const DESIRE_VERBS: Record<Language, string[]> = {
+  en: ["want", "wanna", "need", "ask", "asking", "asked", "going", "gonna"],
+  it: ["voglio", "vorrei", "serve", "servono", "chiedo", "chiedendo", "sto"],
+};
+// What may sit between a negator and the word it negates.
+const NEGATION_GAP: Record<Language, string[]> = {
+  en: ["you", "me", "i", "really", "even", "just", "please", "actually", "ever", "to"],
+  it: ["mi", "ti", "lo", "la", "più", "piu", "ancora", "di", "a"],
+};
+// "don't want ONE" / "non ne voglio NESSUNA".
+const PRONOUN_OBJECTS: Record<Language, string[]> = {
+  en: ["one", "it", "any", "anything"],
+  it: ["uno", "una", "nulla", "niente", "nessuna", "nessuno"],
+};
+// "don't forget", "don't let me forget", "non dimenticare", "non farmi scordare".
+const FORGET_WORDS: Record<Language, string[]> = {
+  en: ["forget", "forgetting"],
+  it: ["dimenticare", "dimenticarmi", "dimenticarti", "dimenticartelo", "scordare", "scordarmi", "scordarti"],
+};
+const IDIOM_GAP: Record<Language, string[]> = {
+  en: ["let", "me", "you", "ever", "i"],
+  it: ["farmi", "lasciarmi", "mi", "ti"],
+};
+
+/** Length in tokens of the negator starting at `i`, or 0. */
+function negatorAt(tokens: string[], i: number, lang: Language): number {
+  for (const form of NEGATORS[lang]) {
+    if (form.every((w, k) => tokens[i + k] === w)) return form.length;
+  }
+  return 0;
+}
+
+/** Index of a forget-word following `from` past at most two filler tokens, or -1. */
+function forgetAfter(tokens: string[], from: number, lang: Language): number {
+  for (let j = from; j < Math.min(tokens.length, from + 3); j++) {
+    if (FORGET_WORDS[lang].includes(tokens[j])) return j;
+    if (!IDIOM_GAP[lang].includes(tokens[j])) return -1;
+  }
+  return -1;
+}
+
+/** True when a scheduling trigger begins at token `from`. */
+function triggerAtToken(tokens: string[], from: number, lang: Language): boolean {
+  const rest = tokens.slice(from).join(" ");
+  return Object.values(SCHEDULING_TRIGGERS[lang]).some((phrases) =>
+    phrases.some((p) => phraseAt(rest, p) === 0),
+  );
+}
+
+/**
+ * True when the words from `from` on are a scheduling request — what a negator
+ * in front of them would be negating. Bounded: each step moves forward.
+ */
+function governsRequest(tokens: string[], from: number, lang: Language, depth = 0): boolean {
+  let j = from;
+  while (j < tokens.length && (NEGATION_GAP[lang].includes(tokens[j]) || ARTICLES[lang].includes(tokens[j]))) {
+    j++;
+  }
+  const t = tokens[j];
+  if (t === undefined) return false;
+  if (triggerAtToken(tokens, j, lang) || ACTION_VERBS[lang].includes(t)) return true;
+  if (depth < 2 && DESIRE_VERBS[lang].includes(t)) {
+    if (PRONOUN_OBJECTS[lang].includes(tokens[j + 1] ?? "")) return true;
+    return governsRequest(tokens, j + 1, lang, depth + 1);
+  }
+  return false;
+}
+
+/** Token index of the token starting at character `at` (or the next one). */
+function tokenAtChar(tokens: string[], at: number): number {
+  let pos = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    if (pos >= at) return i;
+    pos += tokens[i].length + 1;
+  }
+  return tokens.length;
+}
+
+/**
+ * True when the request itself is negated or withdrawn — "Don't start a timer",
+ * "I'm not asking you to set an alarm", "Forget the alarm" — rather than a
+ * negation word occurring in its content, a correction, a clause about
+ * something else, or the reminding idiom. See the table above.
+ */
+export function withholdsRequest(raw: string, lang: Language): boolean {
+  const text = normalizeUtterance(raw, lang).text;
+  if (!text) return false;
+  const tokens = text.split(" ");
+
+  // Where the request's own words end: at the scheduled item's content.
+  const subject = reminderSubjectStart(text, lang);
+  const contentAt = subject === null ? tokens.length : tokenAtChar(tokens, subject);
+  // The first scheduling word; a withdrawal verb before it acts on the item.
+  const triggerChars = Object.values(SCHEDULING_TRIGGERS[lang])
+    .flat()
+    .map((p) => phraseAt(text, p))
+    .filter((at) => at >= 0);
+  const triggerAt = triggerChars.length
+    ? tokenAtChar(tokens, Math.min(...triggerChars))
+    : tokens.length;
+
+  for (let i = 0; i < contentAt; i++) {
+    const neg = negatorAt(tokens, i, lang);
+    if (neg > 0) {
+      // "don't (let me) forget" asks to be reminded; skip through the forget-word.
+      const forget = forgetAfter(tokens, i + neg, lang);
+      if (forget >= 0) {
+        i = forget;
+        continue;
+      }
+      if (governsRequest(tokens, i + neg, lang)) return true;
+      i += neg - 1;
+      continue;
+    }
+    // "no alarm" withholds; "no, set an alarm" is a reply opening a request.
+    if (
+      NO_WORDS[lang].includes(tokens[i]) &&
+      !ACTION_VERBS[lang].includes(tokens[i + 1] ?? "") &&
+      triggerAtToken(tokens, i + 1, lang)
+    ) {
+      return true;
+    }
+    if (i < triggerAt && WITHDRAWALS[lang].includes(tokens[i])) return true;
+  }
+  return false;
+}
+
+/**
+ * True when a clarification REPLY contains any negation or withdrawal at all.
+ *
+ * Deliberately broader than {@link withholdsRequest}: a reply is supposed to be
+ * nothing but a value for the asked slot, so a negation anywhere in it ("not
+ * now", "no, I don't want one") means it is not one — there is no content or
+ * correction position in a bare answer to protect.
+ */
+function replyNegates(reply: string, lang: Language): boolean {
+  const tokens = normalizeUtterance(reply, lang).text.split(" ").filter(Boolean);
+  return tokens.some(
+    (_, i) =>
+      negatorAt(tokens, i, lang) > 0 ||
+      NO_WORDS[lang].includes(tokens[i]) ||
+      WITHDRAWALS[lang].includes(tokens[i]),
+  );
+}
+
+/**
+ * A scheduling question this parser asked and is waiting on.
+ *
+ * Built only by {@link clarificationToHold}, from this parser's own
+ * `ambiguous` result for an affirmative request — never from a transcript.
+ */
+export interface SchedulingClarification {
+  /** The family the request asked for. */
+  family: Family;
+  /** Which slot is missing — and therefore what a reply must be. */
+  reason: AmbiguityReason;
+  /** The utterance a valid answer completes, as the user said it. */
+  resume: string;
+}
+
+/**
+ * The clarification to remember after `parsed`, or null when there is nothing
+ * an answer could complete: no question was asked, the request named two
+ * things at once, or the utterance negated or withdrew what it mentioned.
+ */
+export function clarificationToHold(
+  raw: string,
+  parsed: ScheduleParse,
+  lang: Language,
+): SchedulingClarification | null {
+  if (parsed.status !== "ambiguous" || !parsed.family) return null;
+  // Already true of every ambiguity the parser returns (a withheld request is
+  // declined before any is built); restated here so the hold cannot outlive a
+  // change to that order.
+  if (withholdsRequest(raw, lang)) return null;
+  return { family: parsed.family, reason: parsed.reason, resume: raw };
+}
+
+/** The family a parse speaks for, whatever its status, or null for none. */
+export function familyOfParse(parsed: ScheduleParse): Family | null {
+  switch (parsed.status) {
+    case "resolved":
+      switch (parsed.intent.kind) {
+        case "timer":
+        case "timerWithWarning":
+          return "timer";
+        case "alarm":
+          return "alarm";
+        case "reminder":
+          return "reminder";
+        case "calendarEvent":
+          return "calendar";
+      }
+      return null;
+    case "ambiguous":
+      return parsed.family ?? null;
+    case "none":
+      return parsed.deferred ?? null;
+  }
+}
+
+type Slot = "duration" | "time" | "subject";
+
+function slotOf(c: SchedulingClarification): Slot | null {
+  switch (c.reason) {
+    case "missing-duration":
+    case "missing-warning-time":
+    case "out-of-range":
+      return "duration";
+    case "missing-time":
+    case "time-in-past":
+    case "ambiguous-meridiem":
+      return "time";
+    case "missing-subject":
+      return "subject";
+    case "compound-request":
+      return null;
+  }
+}
+
+// Nothing but slot vocabulary is left once the value's own spans are removed:
+// the parser's own leftover reading (stopwords, day words, part-of-day hints),
+// plus the "before"/"at" a warning or a time is phrased with.
+function onlyAnswers(tokens: string[], spans: Span[], lang: Language): boolean {
+  const kept = removeSpans(tokens, spans).filter(
+    (t) => !BEFORE_WORDS[lang].includes(t) && !AT_WORDS[lang].includes(t),
+  );
+  return leftoverPhrase(kept, [], lang) === null;
+}
+
+/**
+ * Reads `reply` as the answer to `pending`, or returns null when it is not one.
+ *
+ * Not an answer: an empty reply, a question, a negation or withdrawal, a reply
+ * naming a scheduling family of its own (a new request, or a mention — "my
+ * alarm clock says 7am"), and any reply with words left over once the asked
+ * slot's value is read out of it. An answer is then completed AS the original
+ * request and parsed by {@link parseSchedulingCommand} itself, so the day,
+ * meridiem and next-occurrence rules are the ones a single utterance gets; the
+ * result must still speak for the pending family, or it is not an answer.
+ *
+ * A bare clock reply is read as the "at …" it answers: "What time?" — "7am" is
+ * "at 7am", and that anchor is what the single-utterance reading requires of a
+ * bare number. It is supplied only after the reply was shown to hold nothing
+ * but the slot's value.
+ */
+export function answerClarification(
+  pending: SchedulingClarification,
+  reply: string,
+  opts: ParseOptions,
+): { text: string; parse: ScheduleParse } | null {
+  const { lang } = opts;
+  const slot = slotOf(pending);
+  if (slot === null) return null;
+  const norm = normalizeUtterance(reply, lang);
+  if (!norm.text) return null;
+  if (isQuestion(reply, norm.text, lang)) return null;
+  if (replyNegates(reply, lang)) return null;
+  if (detectFamilies(norm.text, lang).length > 0) return null;
+  const tokens = norm.text.split(" ").filter(Boolean);
+  const daySpans = scanDay(tokens, lang)?.spans ?? [];
+
+  let text: string;
+  if (slot === "duration") {
+    const duration = scanDuration(tokens, lang);
+    if (!duration || !onlyAnswers(tokens, [...duration.spans, ...daySpans], lang)) return null;
+    text = `${pending.resume} ${reply}`;
+  } else if (slot === "time") {
+    const clock = scanClock(tokens, lang);
+    // A reminder may be answered with an offset ("in ten minutes").
+    const offset = !clock && pending.family === "reminder" ? scanDuration(tokens, lang) : null;
+    // "Do you mean 4 AM or 4 PM?" — "PM" is the whole answer.
+    const meridiem =
+      !clock &&
+      pending.reason === "ambiguous-meridiem" &&
+      tokens.some((t) => AM_HINTS[lang].includes(t) || PM_HINTS[lang].includes(t));
+    if (!clock && !offset && !meridiem) return null;
+    const spans = [...(clock?.spans ?? []), ...(offset?.spans ?? []), ...daySpans];
+    if (!onlyAnswers(tokens, spans, lang)) return null;
+    // Only a clock that OPENS the reply lacks an anchor once it is appended; one
+    // further in was already anchored by the reply's own words, or not found.
+    const anchored = !clock || clock.spans[0].start !== 0;
+    text = anchored
+      ? `${pending.resume} ${reply}`
+      : `${pending.resume} ${lang === "it" ? "alle" : "at"} ${reply}`;
+  } else {
+    // A reminder's subject is free text, so there is no value to scan for:
+    // what makes it an answer is that it says something and is none of the
+    // things screened above.
+    if (leftoverPhrase(tokens, [], lang) === null) return null;
+    const joined = ["to", "that", "about", "di", "che"].includes(tokens[0]);
+    text = joined
+      ? `${pending.resume} ${reply}`
+      : `${pending.resume} ${lang === "it" ? "di" : "to"} ${reply}`;
+  }
+
+  const parse = parseSchedulingCommand(text, opts);
+  if (familyOfParse(parse) !== pending.family) return null;
+  return { text, parse };
 }

@@ -12,7 +12,9 @@
 // correction that changes a value rather than an action, and another person's
 // device mentioned as content.
 
-import { admissionRefusal } from "../admission";
+import { admissionRefusal, unrequestedActionRefusal } from "../admission";
+import { parseSchedulingCommand } from "../../scheduling/parse";
+import { schedulingAuthorityFrom } from "../../scheduling/authority";
 
 const EN = "en" as const;
 const IT = "it" as const;
@@ -418,5 +420,52 @@ describe("the shape of the layer", () => {
   it("never repairs, retargets or rewrites — a refusal is all it can produce", () => {
     const refusal = admissionRefusal("make_call", { contact: "Irene" }, "Call Irene or Tommaso", EN);
     expect(Object.keys(refusal ?? {}).sort()).toEqual(["message", "reason", "rule"]);
+  });
+});
+
+// ── U1: an action the user's own request did not establish ─────────────────
+
+describe("unrequestedActionRefusal", () => {
+  const now = new Date(2026, 9, 21, 9, 53, 0);
+  const authorityOf = (text: string, lang: "en" | "it" = EN) =>
+    schedulingAuthorityFrom(parseSchedulingCommand(text, { now, lang }), "new-request");
+
+  it("refuses every scheduling call when nothing authorizes it", () => {
+    for (const tool of ["set_alarm", "set_timer", "set_reminder", "create_event"]) {
+      const r = unrequestedActionRefusal(tool, null, EN);
+      expect(r?.rule).toBe("unrequested-action");
+      expect(r?.message).toMatch(/didn't ask for an alarm/);
+    }
+    expect(unrequestedActionRefusal("set_alarm", null, IT)?.message).toMatch(/Non mi hai chiesto/);
+  });
+
+  it("takes no words at all: a trigger word in a question or a negation grants nothing", () => {
+    // The old rule read raw text and admitted all of these. There is now no
+    // parameter a string could be passed through.
+    expect(unrequestedActionRefusal.length).toBeLessThanOrEqual(3);
+    for (const text of [
+      "Why did you try to set an alarm now?",
+      "I don't want an alarm.",
+      "Do timers work in battery saver?",
+      "From now on I'm not using you for reminders.",
+      "Let's try this on default now",
+    ]) {
+      expect(authorityOf(text)).toBeNull();
+    }
+  });
+
+  it("admits only the family the parser recognized the request as", () => {
+    const calendar = authorityOf("Add lunch with Marco to my calendar");
+    expect(calendar).toMatchObject({ basis: "new-request", family: "calendar" });
+    expect(unrequestedActionRefusal("create_event", calendar, EN)).toBeNull();
+    // Exact, never class-wide: a calendar hand-off authorizes no alarm.
+    expect(unrequestedActionRefusal("set_alarm", calendar, EN)?.rule).toBe("unrequested-action");
+    expect(unrequestedActionRefusal("set_reminder", calendar, EN)?.rule).toBe("unrequested-action");
+  });
+
+  it("does not apply to anything that is not a scheduling action", () => {
+    expect(unrequestedActionRefusal("general_chat", null, EN)).toBeNull();
+    expect(unrequestedActionRefusal("get_time", null, EN)).toBeNull();
+    expect(unrequestedActionRefusal("navigate_to", null, EN)).toBeNull();
   });
 });

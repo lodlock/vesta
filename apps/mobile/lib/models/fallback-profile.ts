@@ -255,6 +255,32 @@ export function plannerRelatedKeys(input: PlannerInput | null): Set<string> {
     .map((c) => `${c.modelId}/${c.backend}/${c.computeUnit}`));
 }
 
+/**
+ * The (row, backend, compute) keys of the targets the user's fallback profile
+ * itself NAMES — its saved choice per lane in Custom mode, its recommendation
+ * per lane otherwise — in profile lane order, each resolved exactly against
+ * `choices`. A slot that is empty or no longer resolves contributes nothing.
+ *
+ * A fallback confirmation offers these as "another fallback" whatever the
+ * planner's relation says: a target the user configured as a fallback is one,
+ * even when its name gives the planner no proof that it is the same logical
+ * model (`Qwen3-4B-Instruct-2507-fraQtl-HiFi` beside a QAIRT
+ * `Qwen3-4B-Instruct-2507` is `unclassified`). Keys are exact lanes, so one
+ * installed row on HTP, GPU and CPU is three keys.
+ */
+export function profileConfiguredKeys(profile: FallbackProfile, choices: FallbackChoices): string[] {
+  const keys: string[] = [];
+  for (const lane of FALLBACK_LANES) {
+    const selection = profile.mode === "custom" ? profile.custom[lane] : choices.recommended[lane];
+    const option = resolveFallbackSelection(lane, selection, choices);
+    if (!option) continue;
+    const s = option.selection;
+    const key = `${s.model.id}/${s.model.backend}/${s.computeUnit}`;
+    if (!keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
 /** Missing or changed evidence never clears or replaces a saved custom choice. */
 export function resolveFallbackSelection(lane: FallbackLane, selection: FallbackSelection | null,
   choices: FallbackChoices): FallbackOption | null {

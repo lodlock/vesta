@@ -151,6 +151,7 @@ import {
   fallbackSelection,
   fallbackThinkingSummary,
   plannerRelatedKeys,
+  profileConfiguredKeys,
   resolveFallbackSelection,
   type FallbackChoices,
   type FallbackLane,
@@ -253,9 +254,11 @@ export interface FallbackConsentProposal {
    * (`freshAttemptDecision`) against the device as it is now — so nothing is
    * offered that the gate would refuse.
    *
-   * `alternates` are eligible FALLBACKS for this recovery context: the same
-   * logical model in another representation or lane, or a known smaller member
-   * of its family — what the planner itself relates to the failed primary.
+   * `alternates` are eligible FALLBACKS for this recovery context: every
+   * target the user's fallback profile names (listed first, in lane order),
+   * plus the same logical model in another representation or lane, or a known
+   * smaller member of its family — what the planner itself relates to the
+   * failed primary. Exact lanes: one row on HTP, GPU and CPU is three entries.
    * `otherModels` are every other runnable installed model, including ones no
    * fallback profile would propose. Neither contains the failed pair or the
    * proposal itself. Absent (rather than empty) only on a proposal built by
@@ -275,6 +278,8 @@ export interface FallbackConsentCandidate {
   capabilityLabel: string;
   capabilityReason: string;
   thinking: string | null;
+  /** The user's fallback profile names this exact target (row + lane). */
+  inProfile?: boolean;
 }
 
 /**
@@ -1962,6 +1967,8 @@ export async function runGenerationWithFallback(
         const needed = fallbackConsent(fallbackRequest, target, null);
         type Offer = {
           kind: "alternate" | "other-model";
+          /** The user's fallback profile names this exact target. */
+          inProfile: boolean;
           target: ExecutionTarget;
           option: FallbackOption;
           row: InstalledModel;
@@ -1980,6 +1987,12 @@ export async function runGenerationWithFallback(
           // representation or lane, or a known smaller family member.
           // Everything else runnable is "another model for this thread".
           const related = plannerRelatedKeys(input!);
+          // ...and so is every target the user's own profile names, whatever
+          // the planner's relation: a configured fallback must never be
+          // reachable only as "another model" (build 1094: the HiFi 4B GGUF
+          // on GPU was in the profile, and `unclassified` against the QAIRT
+          // 4B by name, so it was missing from "Choose another fallback").
+          const configured = profileConfiguredKeys(fallbackRequest.profile, choices);
           const failedKey = threadTargetKey(requested);
           const proposedKey = threadTargetKey(target);
           for (const candidateOption of threadTargetOptions(choices)) {
@@ -2008,13 +2021,21 @@ export async function runGenerationWithFallback(
             });
             if (!decision.allowed) continue;
             offers.set(key, {
-              kind: related.has(key) ? "alternate" : "other-model",
+              kind: related.has(key) || configured.includes(key) ? "alternate" : "other-model",
+              inProfile: configured.includes(key),
               target: candidateTarget,
               option: candidateOption,
               row,
             });
           }
-          return offers;
+          // Profile-configured targets first, in the profile's lane order;
+          // everything else keeps its option order. Nothing is dropped: every
+          // screened offer stays in one of the two lists, uncapped.
+          const rank = (key: string) => {
+            const i = configured.indexOf(key);
+            return i < 0 ? configured.length : i;
+          };
+          return new Map([...offers].sort(([a], [b]) => rank(a) - rank(b)));
         };
         const offerLine = (offer: Offer, key: string): FallbackConsentCandidate => ({
           key,
@@ -2024,6 +2045,7 @@ export async function runGenerationWithFallback(
           capabilityLabel: FALLBACK_CAPABILITY_LABELS[offer.option.capability],
           capabilityReason: offer.option.capabilityReason,
           thinking: fallbackThinkingSummary(offer.target.lane, offer.target.selection, choices),
+          inProfile: offer.inProfile,
         });
         let approval: UserApproval | null = null;
         if (!needed.required) {

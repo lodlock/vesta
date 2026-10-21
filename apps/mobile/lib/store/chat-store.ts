@@ -11,6 +11,7 @@ import type {
   ToolCallResult,
 } from "../orchestrator/types";
 import { processMessage, executeToolCall } from "../orchestrator/orchestrator";
+import { forgetClarification } from "../orchestrator/pending-clarification";
 import { useFallbackConsentStore } from "./fallback-consent-store";
 import { useStallRecoveryStore } from "./stall-recovery-store";
 import { runFallbackInjectCommand } from "../llm/fallback-inject-command";
@@ -77,7 +78,8 @@ import {
   prepareConversationTurn,
   type ThreadChoiceAdmission,
 } from "../llm/thread-target";
-import { transitionEngineOwner } from "../llm/engine-owner";
+import { cancellableOwner, transitionEngineOwner } from "../llm/engine-owner";
+import type { StopRequest } from "../chat/stop-acknowledgement";
 import {
   threadTargetLabel,
   type ThreadRoutingOverride,
@@ -125,6 +127,16 @@ interface ChatState {
    * those is a chat turn with a bubble to draw.
    */
   generatingConversationId: string | null;
+  /**
+   * The chat Stop the engine ACCEPTED for the turn in flight, stamped with
+   * that turn — or null. Set by the FIRST accepted press, so the UI can
+   * acknowledge it at once (and stop inviting more presses) while the turn
+   * finishes what cannot be interrupted, a model load above all. Never set for
+   * a press the engine's authority refused, so it never claims a Stop that
+   * did nothing. Cleared when the next message is sent; shown only while this
+   * conversation's turn is responding. See lib/chat/stop-acknowledgement.ts.
+   */
+  stopRequested: StopRequest | null;
   streamingText: string;
   modelLoaded: boolean;
   modelPath: string | null;
@@ -201,6 +213,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   language: "it",
   isGenerating: false,
   generatingConversationId: null,
+  stopRequested: null,
   streamingText: "",
   modelLoaded: false,
   modelPath: null,
@@ -597,6 +610,8 @@ export const useChatStore = create<ChatState>((set, get) => {
       // that clears `isGenerating` clears this too, so a thread can never be
       // left claiming a response that is not coming.
       generatingConversationId: conversationId,
+      // A new turn: any Stop acknowledged for the previous one is history.
+      stopRequested: null,
       streamingText: "",
       error: null,
     }));
@@ -890,10 +905,32 @@ export const useChatStore = create<ChatState>((set, get) => {
     // overlay or to a background extraction now stops neither: the first is
     // another surface's work, the second is pre-empted by the next message
     // anyway. See lib/llm/engine-owner.ts.
-    llmStopGeneration({
-      surface: "chat",
-      conversationId: get().conversationId,
-    }).catch(() => {});
+    //
+    // Acknowledged on the FIRST press the engine's authority accepts, through
+    // the same predicate `stopGeneration` applies, stamped with the turn it
+    // reached. A later press for the same turn changes nothing — the stop flag
+    // already names that turn with a user cause — except to note that the
+    // turn has since entered a load. Nothing here interrupts a load: none of
+    // the three lanes can abandon one, and the turn ends when it returns,
+    // before any generation.
+    const authority = { surface: "chat" as const, conversationId: get().conversationId };
+    const reached = cancellableOwner(authority);
+    if (reached) {
+      const prior = get().stopRequested;
+      const whileLoading = reached.state === "loading";
+      if (!prior || prior.turnId !== reached.turnId) {
+        set({
+          stopRequested: {
+            conversationId: authority.conversationId,
+            turnId: reached.turnId,
+            whileLoading,
+          },
+        });
+      } else if (whileLoading && !prior.whileLoading) {
+        set({ stopRequested: { ...prior, whileLoading: true } });
+      }
+    }
+    llmStopGeneration(authority).catch(() => {});
     // A fallback confirmation, if one is on screen HERE, is DECLINED by Stop.
     //
     // Needed because the two signals reach different places: the native stop
@@ -1019,6 +1056,8 @@ export const useChatStore = create<ChatState>((set, get) => {
 
   deleteAndSwitch: async (id: string) => {
     await deleteConversation(id);
+    // A deleted thread's scheduling question can never be answered.
+    forgetClarification(id);
 
     // If we deleted the active conversation, switch to the next one
     if (get().conversationId === id) {

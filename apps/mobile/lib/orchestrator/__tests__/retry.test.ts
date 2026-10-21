@@ -14,6 +14,15 @@ import { processMessage } from "../orchestrator";
 import { generate } from "../../llm/llm-engine";
 import { dispatchToolCall } from "../tool-dispatcher";
 
+// This suite is about protocol plumbing and uses a model-proposed set_timer as
+// its example action. Whether the USER asked for one is a separate question —
+// on the model route almost never yes, since the parser answers real timer
+// requests itself — and it is tested in unrequested-action.test.ts. Every other
+// admission rule stays real.
+jest.mock("../../guards/admission", () => ({
+  ...jest.requireActual("../../guards/admission"),
+  unrequestedActionRefusal: jest.fn(() => null),
+}));
 jest.mock("../../llm/llm-engine", () => ({
   // The three engine readers the fallback executor needs for its ports. The
   // orchestrator's first generation now goes through `generateWithFallback`,

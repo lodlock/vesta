@@ -2478,6 +2478,200 @@ interval, never a second entry. New fields: `invalidation` (reason and when) and
 `runtimeBlocked`. The report names STILL OPEN / INVALIDATED / UNANSWERED, prints
 the withdrawal reason, and prints the blocked-runtime line.
 
+## Thread routing physical validation — build 1094, 2026-10-21
+
+Physical testing of the per-conversation thread model routing milestone
+(`9bf490b`, merged as `29f14d9`). Thread routing itself substantially passed:
+conversation-scoped confirmation, direct per-thread selection, GPU threads
+staying on GPU, Return to Default, default threads returning to the global QAIRT
+primary, Stop during a thread-model load preventing generation, and the
+diagnostics distinctions. Three findings; the third was exposed during the test
+but is a tool-authority defect, not a thread-routing one.
+
+### 74. A fallback the profile names was missing from "Choose another fallback"
+**Status:** **Fixed (2026-10-21)** — JS only; device re-test outstanding
+
+QAIRT Qwen3 4B Instruct 2507 failed before output; the dialog offered "Choose
+another fallback (5)" and "Pick another model for this thread (4)", and the
+GenieX GPU lane of `Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0` — in the profile,
+with a successful GPU generation on record — was only under the second.
+
+No cap and no collapsing were involved: every screened offer was in one of the
+two lists, one entry per exact lane. The split was the cause. "Another fallback"
+meant only what `plannerRelatedKeys` relates to the failed row, and the planner
+relates by NAME identity: `qwen3-4b-instruct-2507-fraqtl-hifi` is not
+`qwen3-4b-instruct-2507`, and an equal size in the same family is
+`unclassified` — so every lane of the HiFi row was "another model".
+
+Fix: every target the user's fallback profile names (`profileConfiguredKeys` —
+saved choice per lane in Custom, recommendation otherwise, each resolved
+exactly) is an alternate whatever the planner's relation, listed first in lane
+order and labelled "In your fallback profile". Exact `ExecutionTarget` keys, so
+one row on HTP, GPU and CPU stays three entries. Neither list is capped.
+`lib/llm/__tests__/fallback-executor.test.ts`.
+
+### 75. Stop during a model load latched but looked ignored
+**Status:** **Fixed (2026-10-21)** — JS only; device re-test outstanding
+
+Stop pressed during a thread-model load was honoured — the turn ended
+`stopped-before-generation` with "Stopped while the model was loading. Nothing
+was generated." — but only after the load returned, and nothing acknowledged
+the press, so it was tapped about seven times.
+
+A load cannot be interrupted: llama.rn's `initLlama` and the GenieX `npuLoad`
+bridge take no abort, and every teardown takes the engine lock the load holds.
+The first press already latched (`stopGeneration` stamps the flag with the
+turn; the owner is in `loading`). So the fix is feedback only:
+`chat-store.stopRequested`, set by the first press the engine's authority
+accepts (same `cancellableOwner` predicate), stamped with the turn and shown only
+in that conversation while it responds; the Stop button turns disabled
+"Stopping" and a line says the model has to finish loading and nothing will be
+generated. Nothing claims the load stopped. Cleared by the next send.
+
+### 76. A scheduling call ran because the model copied a refused one from history
+**Status:** **Fixed (2026-10-21)** for scheduling tools on the model route — by
+deterministic authority, replacing an unsafe first repair (below); the history
+representation is PARKED
+
+Turn A, "Before output is still after loading the model I noticed.", ran on a
+fallback 1.7B that emitted `set_alarm` with `"message": "Confirmation message for
+the user"` — the system prompt's placeholder. The temporal guard refused it.
+After Return to Default, "Let's try this on default now" got
+`set_alarm(time: "09:53", label: "default")` from the QAIRT 4B, and it ran.
+
+Mechanism, reproduced end to end (`lib/orchestrator/__tests__/unrequested-action.test.ts`):
+
+1. **History contamination.** A refused tool turn is persisted as an ordinary
+   assistant message — the model's own `message` as content plus
+   `toolCall`/`toolResult` — and replayed into every later prompt as
+   `"Confirmation message for the user\n[Tool: set_alarm → failed: set_alarm was
+   given time, but the request contains no time, date or duration to have taken
+   it from]"`. Read by a model, that is an unfinished action waiting for a time.
+2. **"now" grounds a time.** It is temporal evidence, so the current message
+   carries a `[Time context: …]` line with the clock (the source of a value like
+   09:53), and `ungroundedTemporalValue` — which asks only whether the request
+   contains ANY temporal expression — passed.
+3. **No intent check.** No rule asked whether the request asks for an alarm.
+   The five `lib/guards/` rules all assume a request that does ask for an action.
+   `set_alarm` is confirm-gated only while `confirm_destructive_actions` is on.
+
+Both a history bug and an action-authority bug; the authority bug is the one
+that let it execute.
+
+**The first repair was unsafe and is replaced.** It admitted a scheduling call
+when the raw text of this turn or of the previous user turn contained a
+scheduling trigger word. A word is not a request: "Why did you try to set an
+alarm now?" authorized an alarm on the same turn, and four of five adversarial
+previous-turn cases ("I don't want an alarm." → "Try it now.", …) executed.
+
+**The rule now: conversation history is context, never authority.** A
+model-proposed scheduling call runs only with a `SchedulingAuthority`
+(`lib/scheduling/authority.ts`) for exactly its family, and the only producer
+is the deterministic parser:
+
+- **New request** — THIS utterance is a scheduling request the parser
+  recognized and deliberately handed to the model (`ScheduleParse.deferred`,
+  today only a calendar event it cannot title or time). Every other scheduling
+  request the parser recognizes it answers itself, so in practice the model
+  route almost never holds authority — which is the point.
+- **Continuation** — thread chat holds the parser's own pending clarification
+  for THIS conversation (`lib/orchestrator/pending-clarification.ts`) and the
+  reply is a validated answer to the slot it asked for (`answerClarification`),
+  and the completed request is such a hand-off.
+
+`unrequestedActionRefusal(tool, authority, lang)` takes no string: no raw
+utterance, current or previous, can reach it. A model's proposal, assistant
+prose, a tool result and a refused call cannot create authority or a pending
+clarification, so changing a thread's model (1.7B → 4B) inherits nothing.
+
+**"Set an alarm." → "What time?" → "7am" still works, and now without any
+model:** the parser's clarification (`DeterministicResult.clarification`:
+family, missing slot, the utterance to resume) is held per conversation,
+process-local, for ONE turn. Thread chat used to discard it. The next turn in that
+conversation takes it; a reply that is nothing but a value for the asked slot
+(read by the parser's own scanners, leftovers checked with its own
+`leftoverPhrase`) completes the original request through
+`parseSchedulingCommand`. A question, a negation or withdrawal, a reply naming
+a scheduling family of its own ("my alarm clock says 7am"), "now" for a clock
+slot, an abandonment ("never mind" — handled by the existing abandonment layer)
+or any unrelated message drops it. Another conversation's turn neither reads
+nor consumes it. It is not persisted: a restart ends it, as it ends the assist
+surface's, and the resumed request's relative words would otherwise resolve
+against a different day.
+
+**Not covered, deliberately:** `make_call`/`send_sms` (confirm-gated; `phone` is
+not a communication trigger, so a class rule would refuse "phone mom"); the
+router lane and the dispatcher (they keep `admissionRefusal` unchanged — the
+router lane is developer-gated); the assist surface, which still continues its
+own clarification by concatenation (`assist-store.clarifying`) and grants no
+model-route authority (a negated request no longer reaches it — #77). "ping me in 10 minutes" is not parser vocabulary, so a
+model's timer for it is refused — conservative and intended; vocabulary is a
+separate parser milestone. **Parked:** how a refused tool turn is represented
+in model history (it still replays the model's false confirmation text) — a
+change to replayed history bytes, so a separate prompt/KV decision. Harmless to
+authority now, since history grants none.
+
+### 77. The parser treated a negated scheduling sentence as a request
+**Status:** **Fixed (2026-10-21)** — pre-existing, found during the #76 audit
+
+"Don't start a timer for 10 minutes" started a ten-minute timer (label "don t")
+with no model involved. "I don't want an alarm." and "I'm talking about an
+alarm, not asking you to set one." got "What time should I set it for?", and
+"Don't start a timer." got "How long should the timer be?".
+
+**Root cause:** `parseSchedulingCommand` read no negation at all. Family
+detection found the trigger, the scanners found the duration or clock, and
+"don't" was dropped as filler (it surfaced only as the label "don t"). The
+parser already declined a question, another person's device and a message that
+mentions scheduling; negation was the same defect class with no decline.
+
+**Fix:** a third decline, before family detection —
+`if (withholdsRequest(raw, lang)) return { status: "none" }` — so a withheld
+request is answered by nothing deterministic, asks no question, holds no
+clarification and is never `deferred` (so it grants no `SchedulingAuthority`).
+It reaches the model as conversation, where any scheduling call is refused by
+`unrequested-action`. The router lane's temporal re-derivation uses the same
+parser, so a routed call on a negated sentence now refuses too.
+
+`withholdsRequest` is scoped to what a negation GOVERNS, not to whether a
+negation word occurs. The audit showed an any-position rule would have declined
+"Remind me to cancel the gym at 6pm", "Remind me not to forget my keys",
+"for 7, not 8", "10 minutes, no wait, 15" and "…so I don't burn the pasta".
+Rules, all outside the item's content (`reminderSubjectStart`):
+negators ("don't", "do not", "not", "never", "non", "mai") count only when they
+negate a scheduling word, an action verb, or a wanting/asking verb that leads to
+one ("don't want an alarm", "not asking you to set one"); "no"/"niente" only
+directly before a scheduling noun ("no alarm"; not "no, set an alarm"); withdrawal
+verbs ("forget", "cancel", "stop", "delete", "remove", Italian forms) only before
+the first scheduling word. "Don't (let me) forget" / "non dimenticare" is the
+reminding idiom and never withholds. A clarification REPLY is screened with the
+broader `replyNegates` (any negation), since a bare answer has no content or
+correction to protect. Locked by `lib/scheduling/__tests__/negation.test.ts` in
+both directions and end to end in `unrequested-action.test.ts`.
+
+Existing treatment kept for the idioms: "Don't forget to remind me at 7." asks
+what to remind about (as before); "Don't let me forget to call Anna tomorrow."
+has no trigger and goes to the model (as before); "Make sure I don't forget my
+appointment at 3." creates a calendar event at 3 (as before — arguably it means a
+reminder, but that is existing behaviour, not changed here).
+
+**Intentionally declined (fail-closed):** "Don't wake me before 7", "Cancel my
+alarm" / "Stop the timer" (no cancel tool exists; previously these asked a time),
+"Forget it, set an alarm for 7" (withdrawal before the trigger). A negation inside
+an alarm label or event title that negates an action verb ("set an alarm called
+don't set") also declines. Each costs one escalation and grants nothing.
+
+### 78. A reminder's subject drops a leading "not"
+**Status:** **Open** — pre-existing, observed during the #77 audit; not touched
+
+"Remind me not to forget my keys at 7pm" schedules a reminder whose text is
+"forget my keys"; "Remind me tomorrow at 9am not to skip breakfast" → "skip
+breakfast". The request is correct (the time and the action are right) but the
+text the notification shows says the opposite of what was asked.
+`reminderSubject` starts the subject after the "to" marker and the "not" before
+it is consumed with the frame. Italian "Ricordami di non dimenticare le chiavi"
+keeps its "non" (the marker "di" precedes it). Separate subject-extraction fix.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

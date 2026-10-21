@@ -62,6 +62,7 @@ import {
   FALLBACK_LANE_LABELS,
   buildFallbackChoices,
   defaultFallbackProfile,
+  plannerRelatedKeys,
   type FallbackProfile,
 } from "../../models/fallback-profile";
 import { installationIdentity } from "../../models/installation-identity";
@@ -3786,6 +3787,74 @@ describe("the confirmation's thread choices", () => {
     expect(proposal.otherModels!.map((c) => c.key)).toEqual(
       expect.arrayContaining([key("gemma", "llama_cpp", "cpu"), key("hifi", "geniex_llama_cpp", "gpu")]),
     );
+  });
+
+  // Build 1094: QAIRT 4B primary failed before output; the profile named the
+  // HiFi 4B GGUF on HTP (suggested) AND on GPU, the GPU lane had a successful
+  // generation on record, and "Choose another fallback" still did not list
+  // GPU. Cause: alternates were only what the planner RELATES to the failed
+  // row, and the HiFi row's name gives it no proof of being the same logical
+  // model, so it is `unclassified` and every lane of it was "another model".
+  it("a lane the fallback profile names is offered as another fallback, distinctly per lane, first", async () => {
+    const input = plannerInput();
+    input.geniexCompute = [
+      ...input.geniexCompute!,
+      { modelId: "hifi", computeUnit: "cpu", status: "available", reason: "Exact CPU test evidence" },
+    ];
+    const choices = buildFallbackChoices(input);
+    const pick = (lane: "htp" | "gpu" | "cpu", id: string) =>
+      choices.options[lane].find((o) => o.selection.model.id === id)!.selection;
+    const profile = defaultFallbackProfile();
+    profile.mode = "custom";
+    profile.custom.htp = pick("htp", "hifi");
+    profile.custom.gpu = pick("gpu", "hifi");
+    profile.custom.cpu = pick("cpu", "cpu");
+    // The precondition that made it disappear: not a planner relation.
+    expect(plannerRelatedKeys(input).has(key("hifi", "geniex_llama_cpp", "gpu"))).toBe(false);
+
+    let gpuKey = "";
+    const h = harness({
+      input,
+      profile,
+      consent: async (proposal) => {
+        gpuKey = proposal.alternates!.find((c) => c.lane === "gpu" && c.key.startsWith("hifi/"))!.key;
+        return { granted: true, choice: "alternate", key: gpuKey };
+      },
+    });
+    await runGenerationWithFallback(h.request, h.ports);
+
+    const proposal = h.calls.proposals[0];
+    expect(proposal.fallback).toMatchObject({ modelName: "Qwen3-4B HiFi", lane: "htp" });
+    const alternates = proposal.alternates!.map((c) => c.key);
+    // Profile-configured targets first, in lane order; the suggested HTP lane
+    // is the proposal itself and not repeated.
+    expect(alternates.slice(0, 2)).toEqual([
+      key("hifi", "geniex_llama_cpp", "gpu"),
+      key("cpu", "llama_cpp", "cpu"),
+    ]);
+    expect(proposal.alternates!.slice(0, 2).every((c) => c.inProfile)).toBe(true);
+    // One row, three lanes, three identities: HTP (proposed), GPU (alternate)
+    // and CPU (offered, not collapsed into either).
+    const everything = [...alternates, ...proposal.otherModels!.map((c) => c.key)];
+    expect(everything).toContain(key("hifi", "geniex_llama_cpp", "cpu"));
+    expect(new Set(everything).size).toBe(everything.length);
+    expect(proposal.otherModels!.map((c) => c.key)).not.toContain(key("hifi", "geniex_llama_cpp", "gpu"));
+    // And choosing it from there runs exactly that lane.
+    expect(gpuKey).toBe(key("hifi", "geniex_llama_cpp", "gpu"));
+    expect(h.calls.load).toEqual([{ modelId: "hifi", computeUnit: "gpu", lane: "gpu" }]);
+    expect(h.records[0].userChoice).toMatchObject({ choice: "alternate", modelId: "hifi", lane: "gpu" });
+    expect(h.records[0].proposed).toMatchObject({ modelId: "hifi", lane: "htp" });
+  });
+
+  it("no list is capped: every screened target is offered in one of the two lists", async () => {
+    const input = plannerInput();
+    const extra = Array.from({ length: 8 }, (_, i) => model(`m${i}`, { displayName: `Model-${i}` }));
+    input.installed = [...input.installed, ...extra];
+    const h = harness({ input });
+    await runGenerationWithFallback(h.request, h.ports);
+    const proposal = h.calls.proposals[0];
+    const offered = [...proposal.alternates!, ...proposal.otherModels!].map((c) => c.key);
+    for (const m of extra) expect(offered).toContain(key(m.id, "llama_cpp", "cpu"));
   });
 
   it("Use suggested for this thread: keeps the profile's target and makes it the thread's choice", async () => {

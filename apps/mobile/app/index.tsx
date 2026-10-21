@@ -25,6 +25,7 @@ import { DEFAULT_THREAD_ROUTING } from "../lib/models/thread-routing";
 import { useKeyboardHeight } from "../lib/ui/keyboard";
 import { colors, spacing, typography, radii } from "../lib/theme";
 import type { Language, Message } from "../lib/orchestrator/types";
+import { stopAcknowledgement } from "../lib/chat/stop-acknowledgement";
 
 /**
  * The "assistant is responding" placeholder, and WHOSE thread it belongs to.
@@ -79,6 +80,9 @@ export default function ChatScreen() {
   // construction rather than by its own reading of the store.
   const conversationId = useChatStore((s) => s.conversationId);
   const streamingText = useChatStore((s) => s.streamingText);
+  // An accepted Stop for THIS conversation's turn, acknowledged until the turn
+  // ends — the first press latches; a load in progress cannot be interrupted.
+  const stopRequested = useChatStore((s) => s.stopRequested);
   const modelLoaded = useChatStore((s) => s.modelLoaded);
   const error = useChatStore((s) => s.error);
   const notice = useChatStore((s) => s.notice);
@@ -97,6 +101,7 @@ export default function ChatScreen() {
   // language. It joins extraData below for the same reason the visibility
   // setting does: ChatBubble is memoized on its props.
   const language = useChatStore((s) => s.language);
+  const stopLine = stopAcknowledgement(stopRequested, conversationId, responding, language);
   const resolveConfirmation = useChatStore((s) => s.resolveConfirmation);
   // THIS conversation's own model choice, if it has one. Per thread, durable,
   // and never the global selection — see lib/models/thread-routing.ts.
@@ -310,6 +315,11 @@ export default function ChatScreen() {
         }
       />
 
+      {stopLine && (
+        <Text style={styles.stopAck} testID="stop-acknowledgement" accessibilityLiveRegion="polite">
+          {stopLine}
+        </Text>
+      )}
       <ChatInput
         ref={chatInputRef}
         onSend={submitUserInput}
@@ -323,6 +333,7 @@ export default function ChatScreen() {
         // check then refused — while it still answered that turn's hidden
         // stall-recovery prompt (`docs/BUGS.md` #71).
         canStop={responding}
+        stopping={stopLine !== null}
         disabled={!modelLoaded}
       />
 
@@ -384,6 +395,13 @@ export default function ChatScreen() {
 }
 
 const styles = StyleSheet.create({
+  stopAck: {
+    ...typography.caption,
+    color: colors.textSecondary,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.xs,
+    backgroundColor: colors.surface,
+  },
   container: {
     flex: 1,
     backgroundColor: colors.bg,
