@@ -33,9 +33,15 @@ import {
 import {
   beginGenerationProgress,
   noteGenerationPhase,
+  noteGenerationSynthetic,
   noteGenerationToken,
 } from "./generation-progress";
 import { refuseIfRuntimeBlocked } from "./runtime-block";
+import {
+  runSyntheticLaneStall,
+  signalSyntheticLaneStop,
+  takePrimedSyntheticLaneStall,
+} from "./synthetic-lane-stall";
 
 /**
  * Whose decision a cancellation was.
@@ -911,6 +917,10 @@ export function generate(
   // ./generation-progress for why a per-lane writer would be a second answer
   // to a question about one shared engine.
   const progress = beginGenerationProgress(options.purpose);
+  // The stall test seam's prime, taken in the same synchronous step the
+  // injection decorator set it in, so it can only be THIS call's. Null for
+  // every ordinary generation. See ./synthetic-lane-stall.
+  const synthetic = takePrimedSyntheticLaneStall();
   // Wrapped once, here, so both lanes below count tokens the same way and the
   // `!!onToken` the GenieX branch uses to decide `streamTokens` keeps its
   // meaning. A counter must never be able to fail the generation it is
@@ -928,6 +938,15 @@ export function generate(
     // The lock is held and a lane is about to be asked: from here the wait
     // belongs to the runtime, not to another engine operation.
     noteGenerationPhase(progress, "lane-dispatch", loadedBackendId());
+
+    // The synthetic zero-output call stands in for the lane's own `generate`
+    // and for nothing else: the lock is held, the cursor sits at
+    // `lane-dispatch`, no token is ever forwarded, and only a Stop this engine
+    // accepts below can settle it.
+    if (synthetic) {
+      noteGenerationSynthetic(progress, synthetic.case);
+      return runSyntheticLaneStall(synthetic);
+    }
 
     const gx = genieXSession();
     if (gx) {
@@ -1390,6 +1409,9 @@ export function stopGeneration(
     at: Date.now(),
     cause: keepUser ? "user" : cause,
   };
+  // Reaches the stall test seam's synthetic call, if one is outstanding, with
+  // the cause just recorded. A no-op for every ordinary Stop.
+  signalSyntheticLaneStop(stopRequest.cause);
   // stopCompletion is safe to call outside the lock (it signals the native layer).
   // It's a JSI call typed Promise<void> but can return undefined at runtime, so
   // wrap in Promise.resolve to guarantee callers always get a thenable.

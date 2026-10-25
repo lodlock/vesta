@@ -148,7 +148,16 @@ export function runFallbackInjectCommand(
         armed: outcome.armed,
         message:
           `Fallback failure injection armed: ${outcome.armed}. It applies to the next ` +
-          "generation only, and is cleared by restarting the app.",
+          "generation only, and is cleared by restarting the app." +
+          (outcome.armed === "stall-fallback-before-output"
+            ? " Its primary fails before output, and its fallback attempt is then held " +
+              "with zero output, so the stall-recovery prompt opens after 3 minutes. " +
+              "Cancelling settles the held call."
+            : outcome.armed === "stall-fallback-never-settles"
+              ? " Its primary fails before output, and its fallback attempt is then held " +
+                "with zero output and IGNORES cancellation, so Stop, Stop + unload and Try " +
+                "next fallback end with the runtime blocked. Only restarting the app clears it."
+              : ""),
       }
     : {
         status: "disarmed",

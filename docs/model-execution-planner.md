@@ -2283,6 +2283,81 @@ and `cleanupAuthorization`) are module-level and shared by the bounded primary
 and the fallback loop, so a recovery teardown cannot come to mean something
 weaker by "released" than the automatic path does.
 
+### The synthetic fallback stall — a test seam for the recovery path, 2026-10-25
+
+**It exists only to reproduce the physical recovery path on demand.** A real
+zero-output fallback stall cannot be arranged by a tester, and
+`/fallback-inject fail-before-output` exercises fallback SELECTION but then
+generates for real. So the A/B/C/D prompt could only be validated when a lane
+happened to hang. Two `/fallback-inject` cases close that gap:
+
+| Case | Primary | Fallback attempt (attempt 2) | What a cancel does |
+|---|---|---|---|
+| `stall-fallback-before-output` | fails before output, exactly as `fail-before-output` | dispatched to a synthetic zero-output call | settles it, as a real lane settles a cancelled call |
+| `stall-fallback-never-settles` | same | same | is recorded and ignored — the 30 s grace runs out, the runtime is BLOCKED, restart required |
+
+**A hidden release test seam — debug/test injection, hidden from the release
+slash picker but manually invokable for physical validation.** Arming is
+unchanged: typed into the chat composer, exact `/fallback-inject <case>`
+syntax (case-insensitive), origin `"user-typed-input"` only — model output,
+tool output and restored history are refused — one-shot, never persisted,
+cleared by a restart. The arm message says what the case will do. The ONLY
+build-dependent thing is the picker: the two `stall-*` rows carry a per-argument
+`devOnly` and are offered only in a `__DEV__` bundle, so an ordinary release
+user browsing `/` is not invited to block their own runtime. They are not
+build-gated where they are ACCEPTED — the recognizer and
+`armFallbackFailureInjection` take no build flag — because physical validation
+is done on release APKs, exactly as for `fail-before-output`, whose release row
+is unchanged.
+
+**Where it sits, and why that is faithful.** The decorator
+(`fallback-failure-injection.ts`) fails the primary and PRIMES the run's next
+`generate` — the fallback attempt — through `lib/llm/synthetic-lane-stall.ts`,
+dropping the prime again in the same synchronous call. `llm-engine.generate`
+takes the prime at entry and, inside the lock, after the cursor has reached
+`lane-dispatch` on the loaded lane, returns the synthetic call **in place of the
+lane's own `generate` and of nothing else**. So the attempt's promise is a real,
+outstanding engine generation:
+
+- the engine lock is held for as long as it is outstanding, so a teardown or a
+  load queues behind it exactly as behind a native call;
+- the generation cursor stays at `lane-dispatch` with zero tokens — where a
+  native zero-output stall leaves it — and is stamped `synthetic`, so every
+  sentence that quotes it (the prompt's Engine row, each interval row, Engine
+  ownership) says SYNTHETIC;
+- no token is ever forwarded, so the executor's own 180 s detector
+  (`STALL_RECOVERY_INTERVAL_MS`, unchanged) fires and opens the real prompt
+  through the real store;
+- only a Stop that `stopGeneration` ACCEPTS reaches it, after the authority
+  check and with the cause the engine recorded (`"recovery"` for the executor's
+  cancel; `"user"` for the chat Stop in the owning thread). A Stop from another
+  conversation or surface is ignored by the engine, so it can neither answer
+  the prompt nor settle the call;
+- settlement is on a later macrotask with a real lane's cancelled-zero-output
+  shape (empty text, `stoppedByUser: true`, no run record), never inside the
+  `stopGeneration` call;
+- **Wait** needs nothing: the executor keeps awaiting the same promise, and the
+  synthetic record's `dispatches` stays at 1 to prove it.
+
+Nothing above the engine is told the seam exists: the executor, its timers, the
+interval loop, settlement, cleanup, the runtime block, the sticky claim and the
+prompt store are production code, unchanged. A recovery hop (C) generates on a
+real lane.
+
+**Diagnostics.** `ConsumedFallbackInjection.syntheticStall` records the mode,
+the attempt it stood in for, dispatch time and count, every Stop that reached it
+with its cause, and whether and by which cause it settled. Diagnostics → *Last
+fallback execution* prints a `SYNTHETIC FALLBACK STALL` block beside the real
+interval rows: settles-on-cancel, intervals and choices, stops, settlement,
+cleanup, runtime block, whether C hopped and whether D continued the original
+call; the clipboard summary carries one line. The chat failure bubble's
+test-injection line adds that the fallback's silence was synthetic too.
+
+**Not changed:** the 180 s and 30 s constants, cancellation attribution, the
+eight-field response match, first-token invalidation, settlement-gated
+teardown, the runtime block, serial-keyed claim release, the explicit
+authorization for C, and `fail-before-output` and the other injection cases.
+
 ## Fallback session stickiness — implemented, 2026-10-11
 
 What the turns AFTER a one-hop fallback do, and on whose decision.

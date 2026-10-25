@@ -28,6 +28,7 @@ import {
   FALLBACK_INJECTION_CASES,
 } from "../fallback-failure-injection";
 import type { FallbackExecutorPorts } from "../fallback-executor";
+import { runtimeBlock } from "../runtime-block";
 
 // A release bundle, not a Metro one. jest-expo sets `__DEV__` true; the module
 // under test must not consult it at all, and forcing it false is how that is
@@ -184,5 +185,88 @@ describe("a typo changes nothing", () => {
       expect(outcome?.message).toContain(injected);
     }
     expect(outcome?.message).toContain('"off"');
+  });
+});
+
+// The two stall cases are a hidden release test seam: absent from a release
+// slash picker (lib/chat/__tests__/slash-commands.test.ts), and armed here —
+// with `__DEV__` false — by the exact typed command and nothing else. Hiding a
+// row must never have become a build gate on the arm itself.
+describe("the hidden stall cases in a release build", () => {
+  const STALL = ["stall-fallback-before-output", "stall-fallback-never-settles"] as const;
+
+  it.each(STALL)("%s arms from the exact typed command", (injected) => {
+    expect(__DEV__).toBe(false);
+    const outcome = runFallbackInjectCommand(
+      `/fallback-inject ${injected}`,
+      "user-typed-input",
+    );
+    expect(outcome).toMatchObject({ status: "armed", armed: injected });
+    expect(fallbackFailureInjection()).toEqual({ case: injected, oneShot: true });
+  });
+
+  it.each(STALL)("%s cannot be armed by ordinary or replayed text", (injected) => {
+    for (const text of [
+      `please run /fallback-inject ${injected}`,
+      `/fallback-inject ${injected} now`,
+      `/fallback-inject${injected}`,
+      injected,
+    ]) {
+      expect(["unknown-case", undefined]).toContain(
+        runFallbackInjectCommand(text, "user-typed-input")?.status,
+      );
+    }
+    // Model output, a tool result, restored history: the real command, refused.
+    expect(
+      runFallbackInjectCommand(`/fallback-inject ${injected}`, "replayed-content"),
+    ).toMatchObject({ status: "refused", armed: null });
+    expect(fallbackFailureInjection()).toBeNull();
+  });
+
+  it("is one-shot, and a fresh process is disarmed", () => {
+    runFallbackInjectCommand("/fallback-inject stall-fallback-before-output", "user-typed-input");
+    const p = ports();
+    expect(applyFailureInjection(p)).not.toBe(p);
+    expect(fallbackFailureInjection()).toBeNull();
+    expect(applyFailureInjection(p)).toBe(p);
+    expect(lastConsumedFallbackInjection()?.syntheticStall).toMatchObject({
+      case: "stall-fallback-before-output",
+      mode: "settle-on-cancel",
+    });
+    // The restart assertion, as for every case: module-local state only.
+    __resetFallbackInjectionForTests();
+    expect(fallbackFailureInjection()).toBeNull();
+    expect(lastConsumedFallbackInjection()).toBeNull();
+  });
+
+  it("never-settles is labelled synthetic and blocks nothing until its path is exercised", async () => {
+    runFallbackInjectCommand("/fallback-inject stall-fallback-never-settles", "user-typed-input");
+    // Arming, and the run picking it up, touch no runtime state: the block
+    // only follows an exercised stall whose cancellation never settles
+    // (synthetic-stall-seam.test.ts, last test).
+    expect(runtimeBlock()).toBeNull();
+    const decorated = applyFailureInjection({
+      ...ports(),
+      loadedSession: () => null,
+    } as unknown as FallbackExecutorPorts);
+    await expect(
+      decorated.generate([], {} as never, undefined),
+    ).rejects.toThrow(/Injected stall-fallback-never-settles: .*test failure injection; no real backend error/);
+    expect(runtimeBlock()).toBeNull();
+    expect(lastConsumedFallbackInjection()?.syntheticStall).toMatchObject({
+      case: "stall-fallback-never-settles",
+      mode: "never-settle",
+      dispatches: 0,
+      settledAt: null,
+    });
+  });
+
+  it("leaves fail-before-output exactly as it was", () => {
+    runFallbackInjectCommand("/fallback-inject fail-before-output", "user-typed-input");
+    applyFailureInjection(ports());
+    expect(lastConsumedFallbackInjection()).toMatchObject({
+      case: "fail-before-output",
+      syntheticStall: null,
+    });
   });
 });

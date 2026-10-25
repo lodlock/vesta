@@ -48,6 +48,47 @@ describe("the catalog", () => {
     expect(dev).toContain("/session-clear");
   });
 
+  it("offers the two stall cases in a dev bundle and hides them from a release picker", () => {
+    // A hidden release test seam: advertised only under __DEV__, and still
+    // recognized when typed exactly in a release build (the recognizer takes
+    // no build flag at all — see fallback-inject-command.test.ts).
+    const stall = ["stall-fallback-before-output", "stall-fallback-never-settles"];
+    const values = (dev: boolean) =>
+      availableSlashCommands(dev)
+        .find((c) => c.name === FALLBACK_INJECT_COMMAND)!
+        .parameters.map((p) => p.value);
+
+    expect(values(true)).toEqual(expect.arrayContaining(stall));
+    for (const value of stall) expect(values(false)).not.toContain(value);
+    // Every established case keeps its release row, in the same order.
+    expect(values(false)).toEqual([
+      ...FALLBACK_INJECTION_CASES.filter((c) => !stall.includes(c)),
+      "off",
+    ]);
+    expect(values(true)).toEqual([...FALLBACK_INJECTION_CASES, "off"]);
+    for (const value of stall) {
+      expect(parseFallbackInjectCommand(`${FALLBACK_INJECT_COMMAND} ${value}`)).toEqual({
+        kind: "arm",
+        case: value,
+      });
+    }
+  });
+
+  it("never offers a stall row while composing in a release bundle", () => {
+    const rows = (text: string, dev: boolean) => {
+      const state = slashPickerState(text, dev);
+      return state.kind === "parameters" ? state.matches.map((p) => p.value) : [];
+    };
+    expect(rows(`${FALLBACK_INJECT_COMMAND} `, false).some((v) => v.startsWith("stall-"))).toBe(
+      false,
+    );
+    expect(rows(`${FALLBACK_INJECT_COMMAND} stall`, false)).toEqual([]);
+    expect(rows(`${FALLBACK_INJECT_COMMAND} stall`, true)).toEqual([
+      "stall-fallback-before-output",
+      "stall-fallback-never-settles",
+    ]);
+  });
+
   it("offers nothing the recognizer rejects", () => {
     // The one invariant that cannot be allowed to drift: every row this picker
     // can produce must parse as the command it claims to be.

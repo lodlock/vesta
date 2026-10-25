@@ -34,11 +34,20 @@
  *   typed by hand in exactly the same build. `devOnly` rows are filtered out of
  *   a release bundle because those commands do nothing there, not because
  *   hiding them protects anything.
+ * - **A hidden argument is still a real argument.** The two `stall-*` cases
+ *   are a hidden release test seam: offered here only in a `__DEV__` bundle,
+ *   because an ordinary release user browsing `/` should not be invited to
+ *   block their own runtime, and still honoured when typed exactly in a
+ *   release APK, because that is where the stall-recovery path is physically
+ *   validated. Hiding a row changes what is ADVERTISED, never what the
+ *   recognizer accepts — the origin gate in `fallback-inject-command.ts` is
+ *   the only gate, for these cases as for every other.
  */
 
 import {
   FALLBACK_INJECTION_CASES,
   fallbackInjectionDescription,
+  isStallInjectionCase,
   type FallbackInjectionCase,
 } from "../llm/fallback-failure-injection";
 import { FALLBACK_INJECT_COMMAND } from "../llm/fallback-inject-command";
@@ -53,6 +62,12 @@ export interface SlashCommandParameter {
   value: string;
   /** One line under it. What this argument does. */
   description: string;
+  /**
+   * Offered only in a `__DEV__` bundle. Picker visibility and nothing else:
+   * unlike {@link SlashCommandSpec.devOnly}, the argument still WORKS in a
+   * release bundle when typed exactly — it is just not advertised there.
+   */
+  devOnly?: boolean;
 }
 
 export interface SlashCommandSpec {
@@ -105,6 +120,12 @@ const INJECTION_CASE_DESCRIPTIONS: Record<FallbackInjectionCase, string> = {
   "native-unrecognised-code":
     "Real native evidence: " +
     (fallbackInjectionDescription("native-unrecognised-code") ?? ""),
+  "stall-fallback-before-output":
+    "Primary fails, then the FALLBACK attempt stays silent: the real 180 s stall prompt " +
+    "opens. Cancellation settles it — for testing A, B, C and D.",
+  "stall-fallback-never-settles":
+    "As above, but the silent call ignores cancellation: the 30 s grace runs out and the " +
+    "runtime is blocked until the app is restarted.",
 };
 
 /**
@@ -127,6 +148,9 @@ export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
       ...FALLBACK_INJECTION_CASES.map((value) => ({
         value,
         description: INJECTION_CASE_DESCRIPTIONS[value],
+        // A hidden release test seam: typed by hand on a release device, never
+        // offered to one. The established cases keep their release rows.
+        ...(isStallInjectionCase(value) ? { devOnly: true } : {}),
       })),
       { value: "off", description: "Disarm. Nothing will be injected." },
     ],
@@ -156,9 +180,20 @@ export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
   },
 ];
 
-/** The commands this build actually honours. */
+/**
+ * The commands, and the arguments, this build offers.
+ *
+ * In a release bundle a `devOnly` command is dropped (it does nothing there)
+ * and a `devOnly` argument is dropped from its command's rows (it still works
+ * when typed — see {@link SlashCommandParameter.devOnly}).
+ */
 export function availableSlashCommands(dev: boolean): readonly SlashCommandSpec[] {
-  return dev ? SLASH_COMMANDS : SLASH_COMMANDS.filter((c) => !c.devOnly);
+  if (dev) return SLASH_COMMANDS;
+  return SLASH_COMMANDS.filter((c) => !c.devOnly).map((c) =>
+    c.parameters.some((p) => p.devOnly)
+      ? { ...c, parameters: c.parameters.filter((p) => !p.devOnly) }
+      : c,
+  );
 }
 
 /**
