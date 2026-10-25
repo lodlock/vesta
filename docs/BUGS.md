@@ -2672,6 +2672,69 @@ text the notification shows says the opposite of what was asked.
 it is consumed with the frame. Italian "Ricordami di non dimenticare le chiavi"
 keeps its "non" (the marker "di" precedes it). Separate subject-extraction fix.
 
+## Diagnostic secret redaction — 2026-10-25
+
+### 80. Native error text reached diagnostics without passing the redactor
+**Status:** **Fixed** (TypeScript only — no native change, no prebuild). Severity
+LOW: no credential has been observed, Vesta sets no HF token and pins `hf_token`
+null, so this closed a bypass rather than a leak.
+
+`VestaNpuModule.redactSecrets` was applied to exactly one kind of text: the GenieX
+logcat lines `genieXLogReport` and `deviceSelectionReport` capture. Every other
+native string crossed the bridge in the SDK's or the JVM's own words —
+`initError` (in `genieXLogReport` and as `probe().error`), every `promise.reject`
+message (`NPU_LOAD_FAILED`, `NPU_PULL_FAILED`, … carry `e.message`), the hub
+listing's `error`/`nativeMessage`, `installedReport`'s `getPathsError` and
+`<threw: …>` values, the teardown report's `errorMessage` and step details, and
+every report's catch-all `error`. From there it reached the Diagnostics screen
+(`lastError`, `unavailableReason`, the hub card), the copied summary and the
+shared full report, the logcat copy of the report, a chat banner and the
+fallback record. On this branch the gap was wider than designed, because the
+native `AUTH_SCHEME_TOKEN` still has the 0x08 byte the repair on
+`literal-backspace-regex-repair` removes: the captured lines were not blanked
+for `Bearer`/`Basic` either, and `compute_evidence.device_lines` persists them.
+
+**The rule now:** raw runtime errors are internal; diagnostic strings that are
+persisted, displayed or exported are sanitized. One shared function,
+`lib/diagnostics/secret-redaction.ts`, is the native rule exactly (same two
+patterns, same replacements, parity asserted against the Kotlin source), applied
+at three boundaries:
+
+1. **The bridge** (`lib/native/npu.ts`) — where native text enters TypeScript.
+   A rejection is redacted IN PLACE (`redactThrown`: same object, class and
+   `code`; `message` and `stack` redacted), so `readNativeFailure` and the
+   classifier read what they always read. A result the app acts on has only its
+   free-text error fields redacted — paths, model names, chipsets, codes and
+   booleans are never touched; a report that exists only to be shown is
+   redacted whole. Generated text is the model's answer and is not touched.
+2. **SQLite** — `saveComputeEvidence` redacts `device_lines` before writing, and
+   `listComputeEvidenceForDiagnostics` redacts on the way out. That read is not a
+   repair: a row an older build wrote is shown redacted and never rewritten.
+3. **Export** — `buildReports` redacts every section body before bounding and
+   joining, so the clipboard summary, the shared full report and the logcat copy
+   hold the rule whatever any formatter does.
+
+The redactor is idempotent (`REDACTED` is itself eight credential characters),
+so text the bridge already redacted passes the report builder unchanged — no
+`REDACTED REDACTED`. Its known limits are the native policy's, pinned and
+unchanged: a `Bearer`/`Basic` value under eight characters is kept, and the
+scheme word before any long word is redacted ("the bearer REDACTED"). Tests:
+`lib/diagnostics/__tests__/secret-redaction.test.ts`,
+`lib/native/__tests__/npu-bridge-redaction.test.ts` (the real bridge over a
+mocked module, through a real backend's `lastError` and refusal),
+`lib/diagnostics/__tests__/diagnostic-redaction-boundary.test.ts` (real SQLite).
+
+**Historical data:** a `compute_evidence` row written before this fix keeps its
+stored text; it is redacted whenever Diagnostics reads it, and it is replaced by
+the next successful generation in the same scope. No migration. No other table
+holds native error text: `Message.failure` and the error bubble are memory-only.
+
+**Not in this fix, classified:** Kotlin `Log.w(TAG, …, e)` writes raw exceptions
+to logcat under the `VestaNpu` tag (device logcat, internal — Vesta's capture
+reads only `GenieXSdk`); llama.rn, the router runtimes and Vesta's own HF
+downloads carry no credential to leak (safe by construction); the MCP screen
+shows its bearer token on purpose and nothing puts it in a report.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

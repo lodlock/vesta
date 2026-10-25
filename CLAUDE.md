@@ -1064,6 +1064,19 @@ earlier trim; `Session reused: no (first turn after load)` may misdescribe a pos
 reset; and token accounting has been observed reporting a KV reuse larger than the prompt
 itself. Labels and definitions in that area need an audit before they are relied on.
 
+**Raw runtime errors are internal; persisted, displayed and exported diagnostic strings
+are sanitized.** One function, `redactSecrets` in `lib/diagnostics/secret-redaction.ts`,
+is the native `VestaNpuModule.redactSecrets` rule exactly (credential-named query
+parameters, `Bearer`/`Basic` values; parity asserted against the Kotlin source) and is
+applied at three boundaries: the bridge (`lib/native/npu.ts` — rejections redacted in
+place so `code` and class still classify; only free-text fields of a result the app acts
+on; diagnostic-only reports whole; generated text never), SQLite
+(`compute_evidence.device_lines`, written and read), and export (`buildReports`, so the
+clipboard summary, shared report and logcat copy all hold it). It is idempotent, so two
+boundaries never produce `REDACTED REDACTED`. A new path that carries native or exception
+text into a persisted, displayed or exported string must cross one of these, never
+bypass it. See `docs/BUGS.md` #80.
+
 ### Build provenance — which APK is this
 
 A third question, answered by a third module: `lib/build/provenance.ts`. Current *app*
