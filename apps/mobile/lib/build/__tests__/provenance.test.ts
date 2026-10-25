@@ -37,6 +37,15 @@ describe("readBuildProvenance", () => {
       builtAtMs: 1790077927000,
       builtAt: "2026-09-22T11:32:07.000Z",
       gitUnavailableReason: null,
+      // A schema-1 stamp predates generated-feature provenance: every feature
+      // is not-recorded, and `recorded: false` says why.
+      features: {
+        npu: "not-recorded",
+        router: "not-recorded",
+        schedulingOnly: "not-recorded",
+        recorded: false,
+        treeFound: null,
+      },
       stamped: true,
     });
   });
@@ -140,5 +149,48 @@ describe("readBuildProvenance", () => {
     });
     expect(p.dirty).toBeNull();
     expect(p.gitUnavailableReason).toBe("fatal: not a git repository");
+  });
+});
+
+describe("generated features (schema 2)", () => {
+  const withFeatures = (features: unknown) => ({
+    ...FULL,
+    extra: { buildProvenance: { ...FULL.extra.buildProvenance, schema: 2, features } },
+  });
+
+  it("reads on, off and not-recorded exactly", () => {
+    const p = readBuildProvenance(
+      withFeatures({ source: "android/gradle.properties", treeFound: true, npu: "on", router: "off", schedulingOnly: "not-recorded" }),
+    );
+    expect(p.features).toEqual({
+      npu: "on",
+      router: "off",
+      schedulingOnly: "not-recorded",
+      recorded: true,
+      treeFound: true,
+    });
+  });
+
+  // The plugin writes strings. A boolean, "true" or anything else is not a
+  // value this code may guess at — it is not recorded.
+  it("treats anything but the exact strings as not recorded", () => {
+    const p = readBuildProvenance(withFeatures({ npu: true, router: "true", schedulingOnly: 1 }));
+    expect([p.features.npu, p.features.router, p.features.schedulingOnly]).toEqual([
+      "not-recorded",
+      "not-recorded",
+      "not-recorded",
+    ]);
+    expect(p.features.recorded).toBe(true);
+  });
+
+  it("never turns a missing block into off", () => {
+    const p = readBuildProvenance(FULL);
+    expect(p.features.npu).toBe("not-recorded");
+    expect(p.features.recorded).toBe(false);
+  });
+
+  it("survives a malformed block", () => {
+    expect(readBuildProvenance(withFeatures("on")).features.recorded).toBe(false);
+    expect(readBuildProvenance(withFeatures(null)).features.recorded).toBe(false);
   });
 });

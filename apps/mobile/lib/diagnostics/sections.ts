@@ -44,7 +44,7 @@ import type { DiagnosticsSection } from "./report";
 import type { ModelBackendId } from "../models/types";
 // Type-only: the accessor next to it touches expo-constants, and this module
 // stays importable from a plain node test.
-import type { BuildProvenance } from "../build/provenance";
+import type { BuildProvenance, GeneratedFeatureState } from "../build/provenance";
 
 /**
  * What is worth knowing about the hub without reprinting it.
@@ -371,7 +371,24 @@ export function buildProvenanceRows(
       // that somehow carries one and not the other.
       value: p.builtAtMs !== null ? at(p.builtAtMs) : (p.builtAt ?? NOT_RECORDED),
     },
+    // What the Android tree was GENERATED with — not what the runtime can do.
+    // "Built with" says which: a build can carry the NPU bridge on a device
+    // whose Qualcomm runtime then declines, and the runtime section says that.
+    { label: "Built with NPU", value: describeGeneratedFeature(p.features.npu) },
+    { label: "Built with Router", value: describeGeneratedFeature(p.features.router) },
+    { label: "Scheduling-only", value: describeGeneratedFeature(p.features.schedulingOnly) },
   ];
+}
+
+/**
+ * A generated-feature value. Three answers: "off" is a stamp that says off;
+ * "not recorded" is a build whose tree said nothing, which is not the same
+ * thing and must not look like it.
+ */
+export function describeGeneratedFeature(state: GeneratedFeatureState): string {
+  if (state === "on") return "on";
+  if (state === "off") return "off";
+  return NOT_RECORDED;
 }
 
 /** What a field that could not be determined says. Never a zero, never a guess. */
@@ -400,6 +417,47 @@ export function describeDirty(p: BuildProvenance): string {
  * does NOT account for).
  */
 export function buildProvenanceNote(p: BuildProvenance): string | null {
+  const notes = [sourceProvenanceNote(p), generatedFeatureNote(p)].filter(
+    (n): n is string => n !== null,
+  );
+  return notes.length > 0 ? notes.join(" ") : null;
+}
+
+/**
+ * Why a generated feature is not recorded, when one is.
+ *
+ * Silent for a build with no provenance stamp at all — the source note already
+ * says the whole stamp is missing, and repeating it per field adds nothing.
+ */
+function generatedFeatureNote(p: BuildProvenance): string | null {
+  if (!p.stamped) return null;
+  const f = p.features;
+  if (!f.recorded) {
+    return (
+      "Generated features were not recorded: this build predates feature stamping, so " +
+      "whether NPU, Router or scheduling-only support was generated in cannot be read from it. " +
+      "The runtime sections describe what is available now, which is a different question."
+    );
+  }
+  const missing = [
+    f.npu === "not-recorded" ? "NPU" : null,
+    f.router === "not-recorded" ? "Router" : null,
+    f.schedulingOnly === "not-recorded" ? "scheduling-only" : null,
+  ].filter((n): n is string => n !== null);
+  if (missing.length === 0) return null;
+  if (f.treeFound === false) {
+    return (
+      "Generated features were not recorded: no generated Android tree existed when this " +
+      "build's config was produced."
+    );
+  }
+  return (
+    `The Android tree this was built from did not record ${missing.join(", ")} — it was ` +
+    "generated before feature stamping, or without the plugin that stamps it."
+  );
+}
+
+function sourceProvenanceNote(p: BuildProvenance): string | null {
   if (!p.stamped) {
     return (
       "This build carries no provenance stamp — it was produced before " +

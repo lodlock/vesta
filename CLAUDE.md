@@ -1149,10 +1149,87 @@ because a build has an identity whether or not a model is loaded.
   (`android/gradle.properties` sets only `org.gradle.parallel`). A configuration-cache hit
   skips script evaluation, so the counter would not advance and two APKs could share a
   number. Enabling it needs this revisited first.
-- **How to refresh provenance before building.** Nothing to do — the normal flow
-  (`npx expo prebuild --platform android --clean`, then `gradlew assembleRelease`)
-  regenerates it at preBuild. To inspect what *would* be stamped without building:
+- **How to refresh provenance before building.** Nothing to do — it is regenerated at
+  preBuild on every Gradle build. To inspect what *would* be stamped without building:
   `npx expo config --json` and read `extra.buildProvenance`.
+- **Feature env vars are PREBUILD INPUTS.** `VESTA_ENABLE_NPU`, `VESTA_ENABLE_ROUTER` and
+  `VESTA_SCHEDULING_ONLY` are read by config plugins while `expo prebuild` writes
+  `android/`, and by nothing afterwards. **Setting them only before `gradlew
+  assembleRelease` does not regenerate missing native features** — Gradle packages
+  whatever the generated tree already contains. That is how several release APKs from
+  one commit shipped without the Qualcomm bridge while looking like ordinary builds
+  (`docs/BUGS.md` #81). **Same git SHA ≠ same native capabilities.**
+- **Generated-feature provenance (schema 2).** Each feature plugin reads its flag ONCE
+  per execution through `plugins/build-features.js` (the only VESTA_* interpreter — a
+  test holds that no other plugin reads `process.env.VESTA_`), applies or withdraws the
+  feature from that value, and stamps the same value into the GENERATED
+  `android/gradle.properties`: `vesta.features.npu` (with-system-actions),
+  `vesta.features.router` (with-needle-router), `vesta.features.schedulingOnly`
+  (with-permission-profile), always `true`/`false`. `with-build-provenance.js` reads
+  those stamps FROM DISK inside `createExpoConfig` — **never `process.env`**, because
+  that Node process inherits the shell's flags as they are NOW — into
+  `extra.buildProvenance.features` as `"on"`/`"off"`/`"not-recorded"`. A tree with no
+  stamp (generated before this) is **not-recorded, never off**, on the card, in the
+  report, and in every verification. Diagnostics shows *Built with NPU*, *Built with
+  Router*, *Scheduling-only*.
+- **Three separate facts, never merged:** *source provenance* (commit + dirty),
+  *generated-feature provenance* (what `android/` was generated WITH), and *runtime
+  capability* (what the Qualcomm/router probes report on this device now). A build
+  feature is never inferred from a runtime probe, nor the reverse.
+- **The supported release build is a profile, not shell state:**
+  `.\scripts\build-release.ps1 -Profile full` (NPU on, Router on, Scheduling-only off).
+  Profiles live in ONE table (`PROFILES` in `plugins/build-features.js`): `full`,
+  `default` (all off), `npu-scheduling-only` (the older README sequence). The script sets
+  or CLEARS every flag, runs a clean prebuild, verifies stamps AND the files they stand
+  for (`verify-tree`), assembles with `-PvestaExpectedProfile=<profile>`, re-verifies the
+  tree and reads the APK's own `assets/app.config` (`verify-apk`). Any mismatch stops with
+  the exact field: `Expected NPU=on; generated stamp says off.` `-DryRun` runs nothing.
+  The flags are independent — no combination is refused (router without NPU builds; the
+  Needle CMake skips non-arm64 ABIs with a warning).
+- **The script proves THIS prebuild regenerated the tree.** `expo prebuild --clean`
+  asks before cleaning a dirty git tree, and answering "No" returns without cleaning
+  or regenerating — **with exit code 0**. So the script hands every prebuild a fresh
+  token (`VESTA_PREBUILD_RUN`); `with-build-provenance.js` writes it as
+  `vesta.prebuildRun` into `gradle.properties` in the SAME mod chain as the stamps (or
+  removes an old one when handed none); `verify-tree --run <token>` requires exactly it.
+  An earlier tree, however correctly stamped, carries another token or none. The token
+  is a run identity only — never feature truth, never in the APK.
+- **What `verify-tree` checks** is one table, `generatedMarkers()` in
+  `build-features.js`, built from the plugins' own exported constants, in both
+  directions: NPU → `native/android-npu/*.kt`, `geniex-android:0.6.1`,
+  `android.minSdkVersion=27`, `reactNativeArchitectures=arm64-v8a`,
+  `expo.useLegacyPackaging=true` (off → all absent / restored); Router → every router
+  Kotlin, AIDL and C++ file, the fenced Gradle block, `.VestaRouterService` in process
+  `:router` (off → all absent); Scheduling-only → `READ_CONTACTS` `tools:node="remove"`
+  and NO plain declaration (off → the plain declaration present, no removal entry).
+  Tested on trees the real plugins generate through Expo's own mod chain
+  (`plugins/__tests__/fixtures/generated-tree.ts`).
+- **The APK must be THIS run's.** After assembling, the script reads the build number
+  this run allocated from `version.properties` with the counter's own pure
+  `parseBuildNumber` (read-only — nothing resolves, bootstraps or increments), requires
+  it to have advanced, and `verify-apk` requires the embedded `android.versionCode` to
+  equal it and the embedded commit to equal `git rev-parse HEAD`.
+- **The caller's shell is restored exactly.** `$env:` is process-wide and the script runs
+  in the caller's process, so the script snapshots `VESTA_ENABLE_NPU`,
+  `VESTA_ENABLE_ROUTER`, `VESTA_SCHEDULING_ONLY` and `VESTA_PREBUILD_RUN` (absent /
+  empty / value), sets the profile only inside `try`, and restores in `finally` on every
+  outcome including Ctrl+C; there is no `exit` inside the protected body. (Windows
+  PowerShell 5.1 cannot hold an empty variable at all — assigning `""` deletes it — so
+  "empty" exists to restore only on PowerShell 7.) Executed under both shells by
+  `plugins/__tests__/build-release-script.test.ts`, with fake Expo/Gradle/git steps.
+- **Raw `gradlew assembleRelease` still works** over an existing tree, and now prints
+  `Vesta generated features: NPU: … · Router: … · Scheduling-only: …` at configuration
+  (a block `with-build-provenance.js` appends to `app/build.gradle`, ABOVE the
+  build-number block, so a mismatch fails before a number is consumed), with a WARNING
+  for any not-recorded stamp. It fails ONLY when `-PvestaExpectedProfile=<name>` is
+  passed and the tree does not match — a Gradle property, never a VESTA_* variable.
+  None of this consumes a build number.
+- **Legacy-tree limitation, stated plainly:** expected-profile enforcement exists only in
+  an Android tree regenerated by a provenance-aware prebuild. A tree generated before
+  this change has no validation block, so raw `gradlew assembleRelease
+  -PvestaExpectedProfile=full` on it **silently ignores the property** and builds — Gradle
+  cannot run enforcement code that is not in the tree. Its APK still reads not-recorded.
+  The profile script is not exposed: it always regenerates and verifies before Gradle.
 - **Dirty means** tracked modifications, staged changes, renames, conflicts **or**
   untracked files — `git status --porcelain --untracked-files=all` printing anything.
   Gitignored paths are excluded by git itself.

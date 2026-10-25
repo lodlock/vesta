@@ -11,6 +11,7 @@ const {
 } = require("expo/config-plugins");
 const fs = require("fs");
 const path = require("path");
+const { requestedFeature, setFeatureStamp } = require("./build-features");
 
 // Fase 6 (MCP): the native McpHttpServer uses NanoHTTPD as its HTTP transport.
 // Add the dependency to the app module's build.gradle (idempotent — skipped if
@@ -37,10 +38,12 @@ function withNanoHttpd(config) {
 // prebuild fetches nothing from Qualcomm and cannot fail on an SDK it never
 // asked for. See docs/NPU-BACKEND.md for the licensing position — the binaries
 // are resolved from Maven at build time and never committed.
-function npuEnabled() {
-  const flag = process.env.VESTA_ENABLE_NPU;
-  return flag === "1" || flag === "true";
-}
+//
+// The flag is read ONCE per plugin execution, by plugins/build-features.js (the
+// only interpreter of VESTA_* variables), and that one value drives every mod
+// below AND the `vesta.features.npu` stamp in gradle.properties. Re-reading the
+// environment from inside a later mod would be a second interpretation that
+// could disagree with the stamp.
 
 // Pinned: the native bridge is written against this exact API surface (read out
 // of the AAR, not inferred), so a floating version could silently break it.
@@ -135,9 +138,8 @@ const LEGACY_PACKAGING_PROPERTY = "expo.useLegacyPackaging";
 // regenerated from scratch: a non-NPU prebuild over a tree that once had the
 // flag set has to take the raised floor back out, or a default build would
 // quietly keep it.
-function withNpuGradleProperties(config) {
+function withNpuGradleProperties(config, npu) {
   return withGradleProperties(config, (cfg) => {
-    const npu = npuEnabled();
 
     // minSdk is ADDED for an NPU build and REMOVED otherwise: it is not part of
     // the template, and its absence is what makes ExpoRootProjectPlugin's own
@@ -161,6 +163,10 @@ function withNpuGradleProperties(config) {
     setProperty(cfg.modResults, ABI_PROPERTY, npu ? NPU_ABIS : TEMPLATE_ABIS);
     setProperty(cfg.modResults, LEGACY_PACKAGING_PROPERTY, npu ? "true" : "false");
 
+    // What this execution applied, recorded in the tree it applied it to. Build
+    // provenance and the Gradle report read this, never the environment.
+    setFeatureStamp(cfg.modResults, "npu", npu);
+
     return cfg;
   });
 }
@@ -180,7 +186,8 @@ function setProperty(properties, key, value) {
 }
 
 function withGenieX(config) {
-  config = withNpuGradleProperties(config);
+  const npu = requestedFeature("npu");
+  config = withNpuGradleProperties(config, npu);
 
   // The dependency is symmetrical for the same reason: a stale geniex line left
   // by an earlier NPU prebuild would pull the proprietary AAR into a build that
@@ -193,7 +200,7 @@ function withGenieX(config) {
         (line) => !line.includes("geniex-android") && !line.includes("vesta-npu-minsdk"),
       )
       .join("\n");
-    if (npuEnabled()) {
+    if (npu) {
       cfg.modResults.contents = cfg.modResults.contents.replace(
         /dependencies\s*\{/,
         (m) =>
@@ -203,11 +210,19 @@ function withGenieX(config) {
     return cfg;
   });
 
-  if (!npuEnabled()) return config;
-
-  // Copy the bridge next to the other Kotlin sources. It lives in
-  // native/android-npu/ precisely so the unconditional copy below never
-  // picks it up.
+  // Copy the bridge next to the other Kotlin sources — or take it back out. It
+  // lives in native/android-npu/ precisely so the unconditional copy in
+  // withSystemActions never picks it up.
+  //
+  // BOTH DIRECTIONS (docs/BUGS.md #25): a prebuild without the flag over a tree
+  // that once had it used to drop the dependency and leave VestaNpuModule.kt
+  // behind, so the Kotlin compile failed against an AAR no longer on the
+  // classpath — and the tree would now also contradict its own `npu=false`
+  // stamp. The files removed are exactly the ones this plugin would copy.
+  //
+  // A missing source directory THROWS rather than warns: the stamp above says
+  // the bridge was generated in, and a prebuild that carried on without it
+  // would produce a tree that says NPU while containing none.
   config = withDangerousMod(config, [
     "android",
     (cfg) => {
@@ -217,14 +232,22 @@ function withGenieX(config) {
         "app/src/main/java/com/cosmico/vesta",
       );
       if (!fs.existsSync(srcDir)) {
-        console.warn("[with-system-actions] VESTA_ENABLE_NPU set but native/android-npu is missing");
+        if (!npu) return cfg;
+        throw new Error(
+          "[with-system-actions] VESTA_ENABLE_NPU is set but native/android-npu is missing",
+        );
+      }
+      const bridgeFiles = fs.readdirSync(srcDir).filter((file) => file.endsWith(".kt"));
+      if (!npu) {
+        for (const file of bridgeFiles) {
+          const target = path.join(destDir, file);
+          if (fs.existsSync(target)) fs.rmSync(target, { force: true });
+        }
         return cfg;
       }
       fs.mkdirSync(destDir, { recursive: true });
-      for (const file of fs.readdirSync(srcDir)) {
-        if (file.endsWith(".kt")) {
-          fs.copyFileSync(path.join(srcDir, file), path.join(destDir, file));
-        }
+      for (const file of bridgeFiles) {
+        fs.copyFileSync(path.join(srcDir, file), path.join(destDir, file));
       }
       console.log(
         `[with-system-actions] NPU enabled: geniex-android:${GENIEX_VERSION} + native bridge`,
@@ -571,3 +594,12 @@ function withSystemActions(config) {
 }
 
 module.exports = withSystemActions;
+// The facts this plugin writes, exported so plugins/build-features.js verifies
+// a generated tree against the SAME values rather than a copy of them.
+module.exports.GENIEX_VERSION = GENIEX_VERSION;
+module.exports.GENIEX_MIN_SDK = GENIEX_MIN_SDK;
+module.exports.MIN_SDK_PROPERTY = MIN_SDK_PROPERTY;
+module.exports.ABI_PROPERTY = ABI_PROPERTY;
+module.exports.NPU_ABIS = NPU_ABIS;
+module.exports.TEMPLATE_ABIS = TEMPLATE_ABIS;
+module.exports.LEGACY_PACKAGING_PROPERTY = LEGACY_PACKAGING_PROPERTY;

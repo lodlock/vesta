@@ -218,6 +218,7 @@ directory has no Qualcomm bridge in it and no later Gradle command can add one.
 |---|---|---|
 | `VESTA_ENABLE_NPU=1` | Adds the Qualcomm GenieX dependency and the native NPU bridge, and pins `minSdk` 27, `arm64-v8a` only, legacy native-library packaging. | `expo prebuild` |
 | `VESTA_SCHEDULING_ONLY=1` | Drops `READ_CONTACTS` from the manifest — a smaller permission set for scheduling-focused use. Contact-dependent tools then decline honestly instead of breaking. | `expo prebuild` |
+| `VESTA_ENABLE_ROUTER=1` | Adds the experimental tool-routing lane: the `:router` service, the Needle JNI and the LiteRT-LM FunctionGemma runtime. | `expo prebuild` |
 
 > [!IMPORTANT]
 > **Omitting `VESTA_ENABLE_NPU` produces a build with no Qualcomm native bridge
@@ -231,25 +232,41 @@ Both variables accept `1` or `true`. Full Qualcomm setup, licensing, the model
 bundle format and the runtime error-code table:
 **[docs/NPU-BACKEND.md](docs/NPU-BACKEND.md)**.
 
-### Current NPU build example (Windows PowerShell)
+### The supported release build: a profile (Windows PowerShell)
 
-This is the sequence in use on this fork, known to produce a working
-NPU-enabled release APK:
+Because the variables are prebuild inputs, setting them in a shell before
+`gradlew assembleRelease` over an already-generated `android/` changes nothing —
+Gradle packages whatever that tree contains. Several APKs from one commit once
+shipped without the Qualcomm bridge exactly that way. The supported entry point
+takes the shell out of the question:
 
 ```powershell
-cd apps/mobile
-$env:VESTA_ENABLE_NPU="1"
-$env:VESTA_SCHEDULING_ONLY="1"
-npx expo prebuild --platform android --clean
-cd android
-.\gradlew.bat assembleRelease
+.\scripts\build-release.ps1 -Profile full      # NPU on, Router on, Scheduling-only off
 ```
 
-The environment variables must be set **before** `expo prebuild`, and `--clean`
-matters when switching between build kinds: it discards a native project
-generated under the other setting. On macOS or Linux the same build is
-`VESTA_ENABLE_NPU=1 VESTA_SCHEDULING_ONLY=1 npx expo prebuild --platform android --clean`
-followed by `cd android && ./gradlew assembleRelease`.
+It sets (or clears) every variable from one profile table
+(`apps/mobile/plugins/build-features.js`), runs a clean prebuild, checks the
+feature stamps the plugins wrote into the generated tree, assembles with
+`-PvestaExpectedProfile=full`, then checks the APK's own embedded provenance —
+and stops at the first mismatch with the exact field (`Expected NPU=on;
+generated stamp says off.`). Other profiles: `default` (everything off) and
+`npu-scheduling-only` (the older sequence: NPU + reduced permissions, no
+router). `-DryRun` prints the plan and runs nothing.
+
+The script also proves the prebuild really regenerated the tree (Expo exits 0
+when you decline its dirty-tree prompt, so the exit code alone is not proof),
+checks that the APK carries this run's build number and the commit at HEAD,
+and restores your shell's `VESTA_*` variables exactly when it finishes,
+whatever the outcome.
+
+A raw `gradlew assembleRelease` over an existing tree still works; it prints
+which features that tree was generated with, and warns when the tree predates
+feature stamping. Passing `-PvestaExpectedProfile=full` makes it fail on a
+mismatch — but only in a tree generated after this check existed. An older
+tree has no check in it and ignores the property. The Diagnostics **Build** card shows the same facts as *Built
+with NPU / Router / Scheduling-only* — `on`, `off`, or `not recorded` for an APK
+built before stamping existed. That is the build's content, not the device's
+runtime capability, which the runtime sections report separately.
 
 Installing the result on a phone is **optional and device-specific** — the APK
 lands in `apps/mobile/android/app/build/outputs/apk/release/`, and how you get

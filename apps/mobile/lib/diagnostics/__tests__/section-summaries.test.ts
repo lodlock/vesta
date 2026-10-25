@@ -7,7 +7,7 @@
 
 import type { RunRecord } from "../../llm/run-record";
 import type { BackendDiagnostics } from "../../llm/backends/types";
-import type { BuildProvenance } from "../../build/provenance";
+import type { BuildProvenance, GeneratedFeatureState } from "../../build/provenance";
 import {
   assistHeadline,
   backendsHeadline,
@@ -45,6 +45,7 @@ const build: BuildProvenance = {
   versionName: "0.4.0", versionCode: 1042, commit: "a".repeat(40), commitShort: "aaaaaaa",
   dirty: false, builtAtMs: now.getTime(), builtAt: now.toISOString(),
   gitUnavailableReason: null, stamped: true,
+  features: { npu: "on", router: "on", schedulingOnly: "off", recorded: true, treeFound: true },
 };
 
 const hub: HubDiag = {
@@ -122,7 +123,10 @@ describe("headlines keep the verdict and lose only the detail", () => {
   });
 
   it("says which APK this is, and says so loudly when it cannot", () => {
-    expect(buildHeadline(build)).toEqual({ summary: "0.4.0 · build 1042 · aaaaaaa · clean", attention: false });
+    expect(buildHeadline(build)).toEqual({
+      summary: "0.4.0 · build 1042 · aaaaaaa · clean · NPU on, Router on",
+      attention: false,
+    });
     expect(buildHeadline({ ...build, dirty: true }).summary).toContain("DIRTY");
     // A third answer, never a quiet "clean".
     expect(buildHeadline({ ...build, dirty: null }).summary).toContain("tree state not recorded");
@@ -149,5 +153,32 @@ describe("headlines keep the verdict and lose only the detail", () => {
       .toBe("1 candidate spelling probed · pull name: qualcomm/Qwen3");
 
     expect(spikeHeadline("hybrid").summary).toBe("default compute unit for the next load: hybrid");
+  });
+});
+
+describe("buildHeadline — generated features", () => {
+  const f = (npu: GeneratedFeatureState, router: GeneratedFeatureState, schedulingOnly: GeneratedFeatureState, recorded = true) => ({
+    ...build,
+    features: { npu, router, schedulingOnly, recorded, treeFound: recorded ? true : null },
+  });
+
+  it("tells a full build from an NPU-less one of the same commit", () => {
+    expect(buildHeadline(f("on", "on", "off")).summary).toContain("NPU on, Router on");
+    expect(buildHeadline(f("off", "off", "off")).summary).toContain("NPU off, Router off");
+  });
+
+  it("names scheduling-only only when it is not plainly off", () => {
+    expect(buildHeadline(f("on", "off", "on")).summary).toContain("scheduling-only on");
+    expect(buildHeadline(f("on", "on", "off")).summary).not.toContain("scheduling-only");
+  });
+
+  it("says features not recorded for a legacy build, never off", () => {
+    const s = buildHeadline(f("not-recorded", "not-recorded", "not-recorded", false)).summary;
+    expect(s).toContain("features not recorded");
+    expect(s).not.toContain("NPU off");
+  });
+
+  it("spells a single unrecorded feature out", () => {
+    expect(buildHeadline(f("on", "not-recorded", "off")).summary).toContain("Router not recorded");
   });
 });

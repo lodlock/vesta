@@ -42,9 +42,11 @@ const {
   withAndroidManifest,
   withAppBuildGradle,
   withDangerousMod,
+  withGradleProperties,
 } = require("expo/config-plugins");
 const fs = require("fs");
 const path = require("path");
+const { flagEnabled, requestedFeature, setFeatureStamp } = require("./build-features");
 
 /** Fences the Gradle block so it can be replaced or removed, never duplicated. */
 const BLOCK_START = "// >>> vesta needle router (plugins/with-needle-router.js) >>>";
@@ -110,9 +112,12 @@ const CPP_FILES = ["CMakeLists.txt", path.join("needle", "needle_jni.cpp")];
 const SERVICE_NAME = ".VestaRouterService";
 const ROUTER_PROCESS = ":router";
 
+/**
+ * Whether the flag is set in this process. Kept for the tests; the plugin
+ * itself reads it once, in withNeedleRouter, through plugins/build-features.js.
+ */
 function routerEnabled() {
-  const flag = process.env.VESTA_ENABLE_ROUTER;
-  return flag === "1" || flag === "true";
+  return flagEnabled(process.env, "router");
 }
 
 /**
@@ -346,11 +351,10 @@ function removeEmptyUpTo(dir, stopAt) {
 }
 
 /** Copies (or removes) the Kotlin, AIDL and C++ sources. */
-function withRouterSources(config) {
+function withRouterSources(config, enabled) {
   return withDangerousMod(config, [
     "android",
     (cfg) => {
-      const enabled = routerEnabled();
       const srcDir = path.join(cfg.modRequest.projectRoot, "native/android-router");
       const androidRoot = cfg.modRequest.platformProjectRoot;
 
@@ -383,11 +387,13 @@ function withRouterSources(config) {
         return cfg;
       }
 
+      // Throws rather than warns: `vesta.features.router=true` is stamped from
+      // the same value, and a tree that says Router while containing none of it
+      // is the failure stamping exists to make impossible.
       if (!fs.existsSync(srcDir)) {
-        console.warn(
-          "[with-needle-router] VESTA_ENABLE_ROUTER set but native/android-router is missing",
+        throw new Error(
+          "[with-needle-router] VESTA_ENABLE_ROUTER is set but native/android-router is missing",
         );
-        return cfg;
       }
 
       for (const file of KOTLIN_FILES) {
@@ -428,7 +434,7 @@ function withRouterSources(config) {
 }
 
 /** Adds or removes the externalNativeBuild / AIDL Gradle block. */
-function withRouterGradle(config) {
+function withRouterGradle(config, enabled) {
   return withAppBuildGradle(config, (cfg) => {
     if (cfg.modResults.language !== "groovy") {
       throw new Error(
@@ -441,7 +447,7 @@ function withRouterGradle(config) {
     );
     cfg.modResults.contents = injectGradleBlock(
       cfg.modResults.contents,
-      routerEnabled() ? gradleBlock(vendorDir) : null,
+      enabled ? gradleBlock(vendorDir) : null,
     );
     return cfg;
   });
@@ -458,7 +464,7 @@ function withRouterGradle(config) {
  * Needle inside Vesta's main process. That failure would look like success
  * until the memory numbers were read.
  */
-function withRouterService(config) {
+function withRouterService(config, enabled) {
   return withAndroidManifest(config, (cfg) => {
     const application = cfg.modResults.manifest.application[0];
     if (!application.service) application.service = [];
@@ -467,7 +473,7 @@ function withRouterService(config) {
       (s) => s.$?.["android:name"] === SERVICE_NAME,
     );
 
-    if (!routerEnabled()) {
+    if (!enabled) {
       if (index >= 0) application.service.splice(index, 1);
       return cfg;
     }
@@ -491,10 +497,27 @@ function withRouterService(config) {
   });
 }
 
+/**
+ * Records what this execution applied as `vesta.features.router` in the
+ * generated gradle.properties — true or false, never omitted, so a tree that
+ * predates stamping is the only one that says nothing. See
+ * plugins/build-features.js.
+ */
+function withRouterStamp(config, enabled) {
+  return withGradleProperties(config, (cfg) => {
+    setFeatureStamp(cfg.modResults, "router", enabled);
+    return cfg;
+  });
+}
+
 function withNeedleRouter(config) {
-  config = withRouterSources(config);
-  config = withRouterGradle(config);
-  config = withRouterService(config);
+  // ONE read of the flag for the whole execution: the sources, the Gradle
+  // block, the manifest entry and the stamp all follow this value.
+  const enabled = requestedFeature("router");
+  config = withRouterSources(config, enabled);
+  config = withRouterGradle(config, enabled);
+  config = withRouterService(config, enabled);
+  config = withRouterStamp(config, enabled);
   return config;
 }
 

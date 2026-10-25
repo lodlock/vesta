@@ -29,6 +29,22 @@
 //                               shells out, and nothing here reads the clock:
 //                               `builtAt` is a stored instant, so relaunching
 //                               the app cannot move it.
+//   features (NPU / Router /    from the stamps the feature plugins wrote into
+//   scheduling-only)            the GENERATED android/gradle.properties at
+//                               prebuild (plugins/build-features.js), read by
+//                               the same provenance plugin at preBuild. Never
+//                               from the build shell's VESTA_* variables, which
+//                               are prebuild inputs and say nothing about a
+//                               tree generated earlier.
+//
+// Three separate facts, deliberately not merged anywhere:
+//   source provenance            commit + dirty: what source this came from.
+//   generated-feature provenance features: what the Android tree was generated
+//                                WITH. Two APKs from one SHA can differ here.
+//   runtime capability           what the device can do NOW (the Qualcomm
+//                                runtime probe, the router probe) — answered by
+//                                other Diagnostics sections, never inferred
+//                                from, or used to fill in, a build feature.
 //
 // Nothing is invented. A field the build could not determine stays null and is
 // rendered as "not recorded" — never as a zero, an empty SHA, or a clean tree.
@@ -50,6 +66,39 @@ export interface RawBuildProvenance {
   builtAt?: string | null;
   builtAtMs?: number | null;
   gitUnavailableReason?: string | null;
+  /** Schema 2. Strings, because `expo config --json` drops nulls. */
+  features?: {
+    source?: string;
+    treeFound?: boolean;
+    npu?: string;
+    router?: string;
+    schedulingOnly?: string;
+  } | null;
+}
+
+/**
+ * A generated feature, three ways.
+ *
+ * `not-recorded` is NOT `off`: an APK built from a tree generated before
+ * feature stamping existed carries no answer, and reading that as "off" would
+ * claim an old NPU build lacks the NPU.
+ */
+export type GeneratedFeatureState = "on" | "off" | "not-recorded";
+
+export interface GeneratedFeatures {
+  npu: GeneratedFeatureState;
+  router: GeneratedFeatureState;
+  schedulingOnly: GeneratedFeatureState;
+  /**
+   * The stamp carried a `features` block at all. False for every APK built
+   * before generated-feature provenance existed (schema 1).
+   */
+  recorded: boolean;
+  /**
+   * Whether the provenance plugin found a generated android/ tree when it ran.
+   * Null when the block itself is absent.
+   */
+  treeFound: boolean | null;
 }
 
 export interface BuildProvenance {
@@ -79,6 +128,8 @@ export interface BuildProvenance {
   builtAt: string | null;
   /** Git's own sentence when the git fields are missing. */
   gitUnavailableReason: string | null;
+  /** What the Android tree was GENERATED with. See {@link GeneratedFeatures}. */
+  features: GeneratedFeatures;
   /**
    * No `extra.buildProvenance` at all.
    *
@@ -99,6 +150,28 @@ export interface ExpoConfigLike {
 
 function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+function featureState(value: unknown): GeneratedFeatureState {
+  return value === "on" || value === "off" ? value : "not-recorded";
+}
+
+/**
+ * The features block, validated. Anything other than exactly "on" or "off" is
+ * not-recorded — including a boolean, which the plugin never writes.
+ */
+export function readGeneratedFeatures(raw: unknown): GeneratedFeatures {
+  const block =
+    raw !== null && typeof raw === "object"
+      ? (raw as NonNullable<RawBuildProvenance["features"]>)
+      : null;
+  return {
+    npu: featureState(block?.npu),
+    router: featureState(block?.router),
+    schedulingOnly: featureState(block?.schedulingOnly),
+    recorded: block !== null,
+    treeFound: typeof block?.treeFound === "boolean" ? block.treeFound : null,
+  };
 }
 
 /**
@@ -133,6 +206,7 @@ export function readBuildProvenance(
         : null,
     builtAt: nonEmptyString(stamp?.builtAt),
     gitUnavailableReason: nonEmptyString(stamp?.gitUnavailableReason),
+    features: readGeneratedFeatures(stamp?.features),
     stamped: stamp !== null,
   };
 }

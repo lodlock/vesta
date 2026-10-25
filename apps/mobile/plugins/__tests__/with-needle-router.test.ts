@@ -38,6 +38,8 @@ const manifestMods: ManifestMod[] = [];
 
 jest.mock("expo/config-plugins", () => ({
   withDangerousMod: (config: unknown) => config,
+  // The router stamp (`vesta.features.router`); asserted in build-features.test.ts.
+  withGradleProperties: (config: unknown) => config,
   withAppBuildGradle: (config: unknown, mod: GradleMod) => {
     gradleMods.push(mod);
     return config;

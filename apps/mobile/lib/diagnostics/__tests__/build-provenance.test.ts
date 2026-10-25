@@ -14,9 +14,10 @@ import {
   buildProvenanceRows,
   buildProvenanceNote,
   describeDirty,
+  describeGeneratedFeature,
   formatBuildProvenance,
 } from "../sections";
-import type { BuildProvenance } from "../../build/provenance";
+import type { BuildProvenance, GeneratedFeatureState } from "../../build/provenance";
 
 const SHA = "5970b432d76bd24af48eebf554b172b2a582d751";
 
@@ -29,6 +30,7 @@ const CLEAN: BuildProvenance = {
   builtAtMs: Date.UTC(2026, 8, 22, 11, 32, 7),
   builtAt: "2026-09-22T11:32:07.000Z",
   gitUnavailableReason: null,
+  features: { npu: "on", router: "on", schedulingOnly: "off", recorded: true, treeFound: true },
   stamped: true,
 };
 
@@ -37,13 +39,16 @@ const rowMap = (p: BuildProvenance) =>
   Object.fromEntries(buildProvenanceRows(p, iso).map((r) => [r.label, r.value]));
 
 describe("buildProvenanceRows", () => {
-  it("produces the five fields, in the order the screen reads them", () => {
+  it("produces the eight fields, in the order the screen reads them", () => {
     expect(buildProvenanceRows(CLEAN, iso).map((r) => r.label)).toEqual([
       "Version",
       "Build",
       "Commit",
       "Dirty",
       "Built",
+      "Built with NPU",
+      "Built with Router",
+      "Scheduling-only",
     ]);
   });
 
@@ -71,15 +76,16 @@ describe("buildProvenanceRows", () => {
       builtAtMs: null,
       builtAt: null,
       gitUnavailableReason: null,
+      features: {
+        npu: "not-recorded",
+        router: "not-recorded",
+        schedulingOnly: "not-recorded",
+        recorded: false,
+        treeFound: null,
+      },
       stamped: false,
     };
-    expect(Object.values(rowMap(blank))).toEqual([
-      "not recorded",
-      "not recorded",
-      "not recorded",
-      "not recorded",
-      "not recorded",
-    ]);
+    expect(Object.values(rowMap(blank))).toEqual(Array(8).fill("not recorded"));
   });
 
   // The instant is stored, not read from the clock: the same provenance
@@ -162,7 +168,72 @@ describe("formatBuildProvenance", () => {
 
   // A fixed number of lines whatever the device holds — so it can be essential
   // in the clipboard summary without ever being the section that gets cut.
+  // Ten with the three generated-feature rows; still fixed whatever the device holds.
   it("stays a handful of lines", () => {
-    expect(formatBuildProvenance(CLEAN).split("\n").length).toBeLessThanOrEqual(8);
+    expect(formatBuildProvenance(CLEAN).split("\n").length).toBeLessThanOrEqual(11);
+  });
+});
+
+// Generated-feature provenance: what the Android tree was GENERATED with.
+// Three answers per feature, because a build from before stamping existed
+// says nothing — and "nothing" on the NPU row must not read as "off".
+describe("generated features on the Build card", () => {
+  const withFeatures = (
+    npu: GeneratedFeatureState,
+    router: GeneratedFeatureState,
+    schedulingOnly: GeneratedFeatureState,
+    recorded = true,
+  ): BuildProvenance => ({
+    ...CLEAN,
+    features: { npu, router, schedulingOnly, recorded, treeFound: recorded ? true : null },
+  });
+
+  it("shows on, off and not recorded as three different values", () => {
+    expect(describeGeneratedFeature("on")).toBe("on");
+    expect(describeGeneratedFeature("off")).toBe("off");
+    expect(describeGeneratedFeature("not-recorded")).toBe("not recorded");
+  });
+
+  it("distinguishes a full build from an NPU-less build of the same commit", () => {
+    const full = rowMap(withFeatures("on", "on", "off"));
+    const crippled = rowMap(withFeatures("off", "off", "off"));
+    expect(full.Commit).toBe(crippled.Commit);
+    expect(full["Built with NPU"]).toBe("on");
+    expect(crippled["Built with NPU"]).toBe("off");
+    expect(full["Built with Router"]).toBe("on");
+    expect(crippled["Built with Router"]).toBe("off");
+  });
+
+  it("renders a legacy build as not recorded, never off, and explains why", () => {
+    const legacy = withFeatures("not-recorded", "not-recorded", "not-recorded", false);
+    const rows = rowMap(legacy);
+    expect(rows["Built with NPU"]).toBe("not recorded");
+    expect(rows["Built with Router"]).toBe("not recorded");
+    expect(rows["Scheduling-only"]).toBe("not recorded");
+    expect(buildProvenanceNote(legacy)).toContain("predates feature stamping");
+    expect(buildProvenanceNote(legacy)).toContain("different question");
+  });
+
+  it("names exactly which features a stamped tree failed to record", () => {
+    const partial = withFeatures("on", "not-recorded", "off");
+    expect(buildProvenanceNote(partial)).toContain("did not record Router");
+    expect(buildProvenanceNote(partial)).not.toContain("NPU");
+  });
+
+  it("says nothing extra when every feature was recorded", () => {
+    expect(buildProvenanceNote(withFeatures("off", "off", "off"))).toBeNull();
+  });
+
+  it("keeps both notes when a dirty build also lacks feature stamps", () => {
+    const note = buildProvenanceNote({ ...withFeatures("not-recorded", "not-recorded", "not-recorded", false), dirty: true });
+    expect(note).toContain("uncommitted");
+    expect(note).toContain("predates feature stamping");
+  });
+
+  it("carries the feature rows into the text report", () => {
+    const text = formatBuildProvenance(withFeatures("on", "off", "not-recorded"));
+    expect(text).toContain("built with npu: on");
+    expect(text).toContain("built with router: off");
+    expect(text).toContain("scheduling-only: not recorded");
   });
 });
