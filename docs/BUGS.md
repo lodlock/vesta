@@ -2672,6 +2672,35 @@ text the notification shows says the opposite of what was asked.
 it is consumed with the frame. Italian "Ricordami di non dimenticare le chiavi"
 keeps its "non" (the marker "di" precedes it). Separate subject-extraction fix.
 
+## Literal backspace bytes where `\b` was meant — 2026-10-25
+
+### 79. The native log redactor never blanked an `Authorization` credential
+**Status:** **Fixed** in source (`native/android-npu/VestaNpuModule.kt`); reaches a
+device only after the next NPU prebuild + build
+
+`AUTH_SCHEME_TOKEN` in `redactSecrets` began with a literal 0x08 byte instead of
+`\b`. A Kotlin `"""raw"""` string performs no escape processing, so the pattern
+`Regex` compiled was "a backspace, then Bearer|Basic" — which no log line contains.
+Every `Authorization: Bearer …` / `Basic …` value passed through untouched;
+verified with `java.util.regex` against the source bytes, before and after. Both
+logcat captures route every line through `redactSecrets` (`genieXLogReport` →
+Diagnostics screen, the clipboard summary and the shared full report;
+`deviceSelectionReport` → `runtime.deviceSelection.lines` → `compute_evidence.deviceLines`,
+persisted, and Diagnostics). Exposure was improbable — GenieX's Rust hub half logs
+no URLs or headers, Vesta sets no HF token, and the device capture is filtered to
+device-selection lines — so this was a dead control rather than an observed leak.
+`SECRET_QUERY_PARAM` was unaffected. Known limits, unchanged and pinned by
+`lib/native/__tests__/npu-log-redaction.test.ts`: a value under 8 characters is not
+blanked, and the scheme word before any long word is ("the bearer REDACTED").
+
+Same root cause, test integrity: `CLOCK_OR_IO` and the `fallback-ports.ts`
+forbidden-call regex in `execution-planner-isolation.test.ts` began with the same
+byte, so neither could ever match. Corrected, both expose **no** hidden violation.
+All four occurrences (the fourth a path in `AGENT_HANDOFF.md`) entered with commits
+that wrote `\b` through a step that processed escapes (1e90d57, 7c1e603, 1eb4034,
+98bc696). `lib/build/__tests__/source-integrity.test.ts` now fails on any 0x08 in
+a tracked text source.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

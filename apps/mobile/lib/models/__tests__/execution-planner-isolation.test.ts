@@ -3,7 +3,10 @@ import path from "path";
 
 const root = path.resolve(__dirname, "../../..");
 /** A clock read, a timer, a network call or a lazy require. */
-const CLOCK_OR_IO = /(?:fetch|setTimeout|setInterval|require)\s*\(|Date\.now\(|Math\.random\(/;
+const CLOCK_OR_IO = /\b(?:fetch|setTimeout|setInterval|require)\s*\(|Date\.now\(|Math\.random\(/;
+/** A call that would persist the user's choice from the executor's I/O layer. */
+const PORTS_FORBIDDEN_CALL =
+  /\b(?:setFallbackProfile|saveGenieXComputeUnit|saveGenieXModelComputeUnit|setActiveModel|clearActiveModel)\s*\(/;
 const plannerFiles = ["execution-planner.ts", "planner-identity.ts"];
 function sources(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -12,6 +15,35 @@ function sources(dir: string): string[] {
     return entry.isDirectory() ? sources(full) : /\.tsx?$/.test(entry.name) ? [full] : [];
   });
 }
+
+// Both guards once began with a literal 0x08 byte where `\b` was meant, so the
+// keyword alternation could never match and every forbidden call passed. A
+// guard is only evidence if it is shown to catch what it forbids.
+describe("the isolation guards match what they forbid", () => {
+  it("CLOCK_OR_IO catches a timer, a network call, a lazy require and a clock read", () => {
+    expect(CLOCK_OR_IO.source.startsWith("\\b")).toBe(true);
+    for (const forbidden of ["setTimeout(() => {}, 0)", "setInterval (tick, 5)", "await fetch(url)",
+      "const x = require(\"fs\")", "Date.now()", "Math.random()", "if (ok) setTimeout(f)"]) {
+      expect(forbidden).toMatch(CLOCK_OR_IO);
+    }
+    for (const allowed of ["resetTimeout(f)", "prefetch(url)", "// no fetch here", "Date.parse(s)",
+      "const required = true", "isRequired(x)"]) {
+      expect(allowed).not.toMatch(CLOCK_OR_IO);
+    }
+  });
+
+  it("PORTS_FORBIDDEN_CALL catches calls and ignores the prose that names them", () => {
+    expect(PORTS_FORBIDDEN_CALL.source.startsWith("\\b")).toBe(true);
+    for (const forbidden of ["setFallbackProfile(p)", "await setActiveModel(id)", "clearActiveModel ()",
+      "saveGenieXComputeUnit(unit)", "saveGenieXModelComputeUnit(id, unit)", "x && setActiveModel(id)"]) {
+      expect(forbidden).toMatch(PORTS_FORBIDDEN_CALL);
+    }
+    for (const allowed of ["// Deliberately no `setActiveModel` and no `warmSessionCache`.",
+      "resetActiveModel(id)", "store.setActiveModelId = 1", "getFallbackProfile()"]) {
+      expect(allowed).not.toMatch(PORTS_FORBIDDEN_CALL);
+    }
+  });
+});
 
 describe("planner stays advisory", () => {
   it("is consumed only by diagnostics and advisory profile composition", () => {
@@ -100,9 +132,7 @@ describe("planner stays advisory", () => {
     // Matched as CALLS, not as mentions: the module says in prose that it
     // deliberately does not call `setActiveModel`, and that sentence is the
     // reason this assertion exists rather than something it should trip over.
-    expect(ports).not.toMatch(
-      /(?:setFallbackProfile|saveGenieXComputeUnit|saveGenieXModelComputeUnit|setActiveModel|clearActiveModel)\s*\(/,
-    );
+    expect(ports).not.toMatch(PORTS_FORBIDDEN_CALL);
     expect(ports).not.toMatch(/from "[^"]*store\/model-store"/);
     // And the executor itself reaches no I/O at all: every port is supplied.
     const executor = fs.readFileSync(path.join(root, "lib/llm/fallback-executor.ts"), "utf8");
