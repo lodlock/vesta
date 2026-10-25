@@ -40,6 +40,9 @@ jest.mock("../../storage/database", () => ({
   getConfig: jest.fn(async () => "en"),
   setConfig: jest.fn(async () => {}),
   createConversation: jest.fn(async () => {}),
+  // The real one composes these; forwarded so saveMessage assertions still see the first message.
+  saveFirstMessage: jest.fn(async (m: unknown) =>
+    (jest.requireMock("../../storage/database") as { saveMessage: (m: unknown) => Promise<void> }).saveMessage(m)),
   getLatestConversation: jest.fn(async () => null),
   updateConversationTitle: jest.fn(async () => {}),
   touchConversation: jest.fn(async () => {}),

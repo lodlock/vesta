@@ -203,6 +203,10 @@ for the global primary is still inherited exactly as before. The load runs INSID
 turn's engine claim (`ProcessOptions.prepareEngine` → `lib/llm/thread-target.ts`), pinned,
 cold, after the deterministic layers. A saved target that no longer resolves exactly
 refuses the turn with the reason — nothing is substituted and the override is not cleared.
+A conversation ROW exists only while it carries durable state: a zero-message
+chat with an override is a restorable draft (not listed in History); clearing
+the override creates no row and deletes such a draft; boot restore skips a row
+with neither messages nor an override (`docs/BUGS.md` #80).
 "Another conversation's session" is decided without comparing model ids — the SELECTED ROW
 on another conversation's lane is still that conversation's — and a default conversation
 with nothing resident loads the global primary inside the turn. A Stop during that in-turn
