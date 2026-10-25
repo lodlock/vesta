@@ -2662,15 +2662,75 @@ an alarm label or event title that negates an action verb ("set an alarm called
 don't set") also declines. Each costs one escalation and grants nothing.
 
 ### 78. A reminder's subject drops a leading "not"
-**Status:** **Open** — pre-existing, observed during the #77 audit; not touched
+**Status:** **Fixed** — branch `reminder-subject-negation-repair`
 
-"Remind me not to forget my keys at 7pm" schedules a reminder whose text is
+"Remind me not to forget my keys at 7pm" scheduled a reminder whose text was
 "forget my keys"; "Remind me tomorrow at 9am not to skip breakfast" → "skip
-breakfast". The request is correct (the time and the action are right) but the
-text the notification shows says the opposite of what was asked.
-`reminderSubject` starts the subject after the "to" marker and the "not" before
-it is consumed with the frame. Italian "Ricordami di non dimenticare le chiavi"
-keeps its "non" (the marker "di" precedes it). Separate subject-extraction fix.
+breakfast". The request was correct (the time and the action were right) but the
+text the notification showed said the opposite of what was asked.
+
+**Root cause.** `reminderSubject` (`lib/scheduling/parse.ts`) took the subject
+from after the first English "to" (`/(?:^| )to (.+)$/`), so a negator directly in
+front of the marker was consumed with the frame. `reminderSubjectStart` located
+the marker independently, with the same blind spot. #77's `withholdsRequest`
+correctly judged that "not" as content, so this was subject extraction only,
+never action authority.
+
+**Fix.** One locator, `subjectBoundsFrom`, used by both. It returns the marker
+end and, separately, a content negator: English "not"/"never" directly in front
+of a "to" marker and at or after the reminder trigger. `reminderSubject` drops
+the marker and prepends the negator → "not forget my keys", "never leave the
+oven …". `withholdsRequest` still scans up to the MARKER, so the negator stays
+judged by #77: "Remind me not to set an alarm at 7pm" keeps declining (it negates
+an action verb), and "Don't/Do not/Never remind me to …" withhold as before.
+Unchanged: "to not forget" (already inside the subject, never duplicated), a
+later "not to" in a compound subject ("call mum, not to text her"), a "not" in
+front of the request ("Not to bother you, but remind me…"), a subject that comes
+before the trigger ("…I have to text Kenji, set a reminder"), and Italian, whose
+negator follows the marker ("di non dimenticare"; `CONTENT_NEGATORS.it` is
+empty). Locked by `lib/scheduling/__tests__/reminder-subject.test.ts` and end to
+end through the real dispatcher in
+`lib/orchestrator/__tests__/scheduling-safety.test.ts`
+(`set_reminder("not forget my keys", "…T19:00:00")`, no model).
+
+### 79. A reminder's subject loses a trailing particle
+**Status:** **Fixed** — branch `reminder-subject-negation-repair`
+
+"Remind me never to leave the oven on at 9pm" → "never leave the oven"; "Remind
+me to turn the oven on at 5" → "turn the oven". The same cleanup also cut the
+FRONT of a subject: "put the kettle on" → "kettle", "set up the tent" → "tent",
+"turn it on" → "turn", "log in" → "log", "pick mum up" → "pick mum"; and it left
+anchors it did not know: "call mum by 5pm" → "call mum by", "around 5pm" →
+"call mum around", "at 5pm tomorrow" → "call mum at tomorrow", Italian "tra 10
+minuti" → "chiamare la mamma tra".
+
+**Root cause.** `reminderSubject` removed only the clock/duration SPANS, which
+by the scanners' grammar exclude their anchor ("at" in "at 9 pm", "in" in "in
+10 minutes"), and then ran `trimPhrase` from both ends with `STOPWORDS` — the
+timer/alarm LABEL list, where "put", "set", "on", "up", "in" are frame. The
+trailing trim was the only thing removing "at"/"in", and it could not tell
+those from a particle ending the user's phrase.
+
+**Fix (`lib/scheduling/parse.ts`).** Structural first: each clock span leaves
+with the anchor `scanClock` itself requires in front of a bare hour
+(`CLOCK_ANCHORS`: at/by/around/for; alle/all/le/ore/verso) and each duration
+span with its offset preposition (`DURATION_INTRODUCERS`: in/for/after;
+tra/fra). Then `trimSubject` trims frame words with an edge-aware list: a
+leading content verb (`SUBJECT_LEADING_VERBS`: set, start, give, make, put, add,
+create, wake) and a trailing particle (`SUBJECT_TRAILING_PARTICLES`: on, up, in)
+are kept; each stays trimmable at the other edge, so "…I have to text Kenji, set
+a reminder" still ends at "kenji". A subject made only of stopwords is still no
+subject ("remind me to set a reminder" → `missing-subject`). "off", "out",
+"over" were never stopwords and were never damaged. English only on the word
+lists; Italian gains only the structural "tra"/"fra" removal.
+
+Unchanged, by design: day words stay in the subject as before ("call mum on
+friday", "call mum tomorrow"); "until 10" anchors no clock, so "keep the TV on
+until 10" still asks for the time; a part-of-day phrase after the hour still
+leaks ("at 5 in the afternoon" → "call mum in the afternoon", previously "call
+mum at in the afternoon"). "wake up" / "set up" alone are all-stopword subjects
+and still ask, as before. Locked by `reminder-subject.test.ts` and end to end in
+`scheduling-safety.test.ts`.
 
 ## Existing parked issues
 

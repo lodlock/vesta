@@ -174,6 +174,68 @@ describe("a request that names a time still works", () => {
   });
 });
 
+describe("a reminder's own words reach the notification intact (docs/BUGS.md #78, #79)", () => {
+  it.each([
+    ["Remind me not to forget my keys at 7pm", "not forget my keys", "2026-09-15T19:00:00"],
+    ["Remind me never to leave the oven on at 9pm", "never leave the oven on", "2026-09-15T21:00:00"],
+    ["Remind me to put the kettle on at 6pm", "put the kettle on", "2026-09-15T18:00:00"],
+    ["Remind me to pick mum up at 8pm", "pick mum up", "2026-09-15T20:00:00"],
+    ["Remind me to call mum by 5pm", "call mum", "2026-09-15T17:00:00"],
+    ["Remind me at 7pm not to forget my keys", "not forget my keys", "2026-09-15T19:00:00"],
+    ["Remind me to not forget my keys at 7pm", "not forget my keys", "2026-09-15T19:00:00"],
+  ])("%j → set_reminder(%j, %s)", async (utterance, text, datetime) => {
+    const res = await tryDeterministicAnswer(utterance, "en", NOW, false);
+
+    // The parser's payload, the dispatcher's normalization and the native call
+    // all carry the same text: nothing downstream strips the negator again.
+    expect(res?.response).toMatchObject({
+      type: "tool_call",
+      tool: "set_reminder",
+      parameters: { text, datetime },
+      message: `Reminder today ${datetime.slice(11, 16)}: ${text}`,
+    });
+    expect(mockReminder).toHaveBeenCalledTimes(1);
+    expect(mockReminder).toHaveBeenCalledWith(text, datetime);
+  });
+
+  it("runs with no model at all", async () => {
+    mockIsLoaded.mockReturnValue(true);
+    const res = await processMessage(
+      "Remind me not to forget my keys at 7pm",
+      [],
+      "en",
+      undefined,
+      undefined,
+      NOW,
+    );
+
+    expect(mockGenerate).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ type: "tool_call", parameters: { text: "not forget my keys" } });
+    expect(mockReminder).toHaveBeenCalledWith("not forget my keys", "2026-09-15T19:00:00");
+  });
+
+  it.each([
+    "Don't remind me to call mum at 5pm",
+    "Do not remind me to call mum at 5pm",
+    "Never remind me to call mum at 5pm",
+  ])("a negated REQUEST still arms nothing: %j", async (utterance) => {
+    await tryDeterministicAnswer(utterance, "en", NOW, false);
+    expect(somethingWasScheduled()).toBe(false);
+  });
+
+  it("Italian keeps its own negator, as before", async () => {
+    const res = await tryDeterministicAnswer(
+      "Ricordami di non dimenticare le chiavi alle 19",
+      "it",
+      NOW,
+      false,
+    );
+
+    expect(res?.response.type).toBe("tool_call");
+    expect(mockReminder).toHaveBeenCalledWith("non dimenticare le chiavi", "2026-09-15T19:00:00");
+  });
+});
+
 describe("a missing time is asked about, never invented", () => {
   it.each([
     ["Remind me to call John", "missing-time"],
