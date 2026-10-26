@@ -1087,28 +1087,104 @@ const REMINDER_SUBJECT_MARKERS: Record<Language, string[]> = {
 };
 
 /**
+ * The markers whose text becomes a reminder's notification text. Narrower than
+ * {@link REMINDER_SUBJECT_MARKERS}: "about" and "that" bound the content region
+ * but have never produced a subject, and widening that is not this rule's job.
+ */
+const REMINDER_TEXT_MARKERS: Record<Language, string[]> = {
+  en: ["to"],
+  it: ["di", "che"],
+};
+
+/**
+ * A negator that belongs to the reminder's CONTENT although it sits in front of
+ * the marker: "remind me NOT to forget my keys" asks for a reminder whose text
+ * is "not forget my keys" (docs/BUGS.md #78). English only, and only in front of
+ * "to" — Italian puts its negator after the marker ("di non dimenticare"), where
+ * it is already part of the subject.
+ */
+const CONTENT_NEGATORS: Record<Language, string[]> = {
+  en: ["not", "never"],
+  it: [],
+};
+
+/**
+ * Where a reminder's subject begins.
+ *
+ * `marker` is just past the subject marker: where the REQUEST's own words end
+ * and the subject's text continues. `negator` is a content negator directly in
+ * front of a "to" marker, which is the subject's FIRST word rather than the last
+ * word of the frame: "remind me not to forget my keys" → "not" + "forget my
+ * keys". The marker itself is dropped either way, so the subject reads "not
+ * forget my keys", never "not to forget my keys".
+ *
+ * `withholdsRequest` still scans up to `marker`, so the negator is judged there
+ * exactly as before: "remind me not to forget" is content, and "remind me not
+ * to set an alarm" negates an action verb and declines.
+ */
+interface SubjectBounds {
+  marker: number;
+  negator: string | null;
+}
+
+/**
+ * The first subject marker in `text` at or after character `from`, or null.
+ *
+ * One locator for both callers ({@link reminderSubjectStart} and
+ * {@link reminderSubject}), so the marker search and the negator rule are
+ * written once. Only the negator IMMEDIATELY before the chosen marker moves:
+ * "remind me to call mum, not to text her" keeps the first "to", and "remind me
+ * to not forget" already has its "not" inside the subject, so nothing is
+ * duplicated. And only one at or after `negatorFrom` — the reminder trigger —
+ * so a "not" in front of the request ("Not to bother you, but remind me…") is
+ * never read as the reminder's content.
+ */
+function subjectBoundsFrom(
+  text: string,
+  from: number,
+  negatorFrom: number,
+  markers: string[],
+  lang: Language,
+): SubjectBounds | null {
+  let best: { at: number; marker: string } | null = null;
+  for (const marker of markers) {
+    const at = phraseAt(text.slice(from), marker);
+    if (at < 0) continue;
+    const end = from + at + marker.length;
+    if (best === null || end < best.at + best.marker.length) best = { at: from + at, marker };
+  }
+  if (best === null) return null;
+  let negator: string | null = null;
+  if (best.marker === "to") {
+    const before = text.slice(0, best.at).trimEnd();
+    const wordAt = before.lastIndexOf(" ") + 1;
+    const word = before.slice(wordAt);
+    if (wordAt >= negatorFrom && CONTENT_NEGATORS[lang].includes(word)) negator = word;
+  }
+  return { marker: best.at + best.marker.length, negator };
+}
+
+/** Where the first reminder trigger begins in `text`, or -1. */
+function reminderTriggerAt(text: string, lang: Language): number {
+  let trigger = -1;
+  for (const phrase of SCHEDULING_TRIGGERS[lang].reminder) {
+    const at = phraseAt(text, phrase);
+    if (at >= 0 && (trigger === -1 || at < trigger)) trigger = at;
+  }
+  return trigger;
+}
+
+/**
  * Where a reminder's subject begins in a normalized utterance, or null.
  *
  * Null when the utterance names no reminder, or names one without a subject
  * marker ("remind me at four") — in both cases there is no content region and
  * every trigger word in the sentence is the user asking for something.
  */
-function reminderSubjectStart(text: string, lang: Language): number | null {
-  let trigger = -1;
-  for (const phrase of SCHEDULING_TRIGGERS[lang].reminder) {
-    const at = phraseAt(text, phrase);
-    if (at >= 0 && (trigger === -1 || at < trigger)) trigger = at;
-  }
+function reminderSubjectStart(text: string, lang: Language): SubjectBounds | null {
+  const trigger = reminderTriggerAt(text, lang);
   if (trigger === -1) return null;
-
-  let start: number | null = null;
-  for (const marker of REMINDER_SUBJECT_MARKERS[lang]) {
-    const at = phraseAt(text.slice(trigger), marker);
-    if (at < 0) continue;
-    const from = trigger + at + marker.length;
-    if (start === null || from < start) start = from;
-  }
-  return start;
+  return subjectBoundsFrom(text, trigger, trigger, REMINDER_SUBJECT_MARKERS[lang], lang);
 }
 
 /**
@@ -1131,7 +1207,7 @@ function reminderSubjectStart(text: string, lang: Language): number | null {
  * readings.
  */
 function detectFamilies(text: string, lang: Language): Family[] {
-  const subject = reminderSubjectStart(text, lang);
+  const subject = reminderSubjectStart(text, lang)?.marker ?? null;
   const found: Family[] = [];
   for (const family of ["timer", "alarm", "reminder", "calendar"] as Family[]) {
     const hits = SCHEDULING_TRIGGERS[lang][family].flatMap((p) => phraseIndices(text, p));
@@ -1233,34 +1309,100 @@ function subjectStopwords(lang: Language): Set<string> {
   return new Set(STOPWORDS[lang].filter((word) => !keep.has(word)));
 }
 
+/**
+ * The word in front of a time expression that belongs TO it, by the scanners'
+ * own grammar: the anchor `scanClock` requires before a bare hour ("AT 9 pm",
+ * "BY 5", "ALLE 19"), and the preposition that makes a duration an offset
+ * ("IN 10 minutes", "TRA 10 minuti"). Neither scanner includes it in its span,
+ * so a reminder subject removes it WITH the span rather than leaving it to a
+ * trailing trim that cannot tell "at" from the "on" of "leave the oven on"
+ * (docs/BUGS.md #83).
+ */
+const CLOCK_ANCHORS: Record<Language, string[]> = {
+  en: ["at", "by", "around", "for"],
+  it: ["alle", "all", "le", "ore", "verso"],
+};
+const DURATION_INTRODUCERS: Record<Language, string[]> = {
+  en: ["in", "for", "after"],
+  it: ["tra", "fra"],
+};
+
+/** `spans`, each widened by one token when the token before it is one of `words`. */
+function withIntroducer(tokens: string[], spans: Span[], words: string[]): Span[] {
+  return spans.map((s) =>
+    s.start > 0 && words.includes(tokens[s.start - 1]) ? { start: s.start - 1, end: s.end } : s,
+  );
+}
+
+/**
+ * Stopwords that are the user's CONTENT at one edge of a reminder subject.
+ *
+ * `STOPWORDS` was written for timer and alarm labels, where "put", "set" and
+ * "on" are frame. At the START of a subject a verb is the thing to do ("PUT the
+ * kettle on", "SET up the tent", "WAKE the kids"), and at its END a particle
+ * completes that verb ("leave the oven ON", "pick mum UP", "log IN"). Each word
+ * stays trimmable at the OTHER edge — "…I have to text Kenji, SET a reminder"
+ * still ends at "kenji", and a stray leading "on" is still frame. "off", "out"
+ * and "over" were never stopwords and needed nothing. English only: no Italian
+ * stopword was found doing either job in a subject.
+ */
+const SUBJECT_LEADING_VERBS: Record<Language, string[]> = {
+  en: ["set", "start", "give", "make", "put", "add", "create", "wake"],
+  it: [],
+};
+const SUBJECT_TRAILING_PARTICLES: Record<Language, string[]> = {
+  en: ["on", "up", "in"],
+  it: [],
+};
+
 // Leading/trailing filler only — internal words are the user's phrasing and
-// must survive ("take the bread out" is not "take bread out").
-function trimPhrase(tokens: string[], lang: Language, stopwords?: Set<string>): string | null {
-  const stop = stopwords ?? new Set(STOPWORDS[lang]);
+// must survive ("take the bread out" is not "take bread out"). A subject made of
+// nothing but stopwords is no subject ("remind me to set a reminder" stays
+// `missing-subject`), whichever edge would have kept one of them.
+function trimSubject(tokens: string[], lang: Language): string | null {
+  const stop = subjectStopwords(lang);
+  const lead = new Set([...stop].filter((w) => !SUBJECT_LEADING_VERBS[lang].includes(w)));
+  const tail = new Set([...stop].filter((w) => !SUBJECT_TRAILING_PARTICLES[lang].includes(w)));
   let start = 0;
   let end = tokens.length;
-  while (start < end && stop.has(tokens[start])) start++;
-  while (end > start && stop.has(tokens[end - 1])) end--;
+  while (start < end && lead.has(tokens[start])) start++;
+  while (end > start && tail.has(tokens[end - 1])) end--;
   const rest = tokens.slice(start, end);
-  return rest.length > 0 ? rest.join(" ") : null;
+  if (rest.every((t) => stop.has(t))) return null;
+  return rest.join(" ");
 }
 
 // "remind me to call mum" → "call mum". The subject is taken from the FIRST
 // segment that has one: a correction usually restates the time, not the task.
+//
+// The marker is searched from the segment's start, not from the trigger: a
+// subject may come BEFORE it ("Thursday at 4 I have to text Kenji, set a
+// reminder"). A content negator in front of the marker leads the subject
+// ("remind me not to forget my keys" → "not forget my keys", #78), but only one
+// that follows the segment's reminder trigger; a correction segment has none
+// and is read whole. The time expression leaves with its own anchor (#83).
 function reminderSubject(
   segments: string[],
   lang: Language,
 ): string | null {
-  const marker = lang === "it" ? /(?:^| )(?:di|che) (.+)$/ : /(?:^| )to (.+)$/;
-  const stop = subjectStopwords(lang);
   for (const seg of segments) {
-    const m = marker.exec(seg);
-    if (!m) continue;
-    const tokens = m[1].split(" ").filter(Boolean);
+    const bounds = subjectBoundsFrom(
+      seg,
+      0,
+      Math.max(0, reminderTriggerAt(seg, lang)),
+      REMINDER_TEXT_MARKERS[lang],
+      lang,
+    );
+    if (!bounds) continue;
+    const tokens = seg.slice(bounds.marker).split(" ").filter(Boolean);
+    if (bounds.negator && tokens.length > 0) tokens.unshift(bounds.negator);
     const clockHit = scanClock(tokens, lang);
     const durHit = scanDuration(tokens, lang);
-    const spans = [...(clockHit?.spans ?? []), ...(durHit?.spans ?? [])];
-    const phrase = trimPhrase(removeSpans(tokens, spans), lang, stop);
+    const spans = [
+      ...withIntroducer(tokens, clockHit?.spans ?? [], CLOCK_ANCHORS[lang]),
+      ...withIntroducer(tokens, durHit?.spans ?? [], DURATION_INTRODUCERS[lang]),
+    ];
+    const phrase = trimSubject(removeSpans(tokens, spans), lang);
     if (phrase) return phrase;
   }
   return null;
@@ -1877,8 +2019,10 @@ export function withholdsRequest(raw: string, lang: Language): boolean {
   if (!text) return false;
   const tokens = text.split(" ");
 
-  // Where the request's own words end: at the scheduled item's content.
-  const subject = reminderSubjectStart(text, lang);
+  // Where the request's own words end: at the scheduled item's content. The
+  // MARKER bound, not the content bound — a negator directly before "to" is
+  // still judged here, so "remind me not to set an alarm" keeps declining.
+  const subject = reminderSubjectStart(text, lang)?.marker ?? null;
   const contentAt = subject === null ? tokens.length : tokenAtChar(tokens, subject);
   // The first scheduling word; a withdrawal verb before it acts on the item.
   const triggerChars = Object.values(SCHEDULING_TRIGGERS[lang])
