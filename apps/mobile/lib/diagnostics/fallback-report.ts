@@ -42,6 +42,7 @@ import {
   fallbackFailureInjection,
   lastConsumedFallbackInjection,
   type ConsumedFallbackInjection,
+  type FallbackInjectionNotApplicableReason,
 } from "../llm/fallback-failure-injection";
 import type { SyntheticStallProvenance } from "../llm/synthetic-lane-stall";
 import {
@@ -95,6 +96,22 @@ export function gatherFallbackReport(): FallbackReportSnapshot {
  */
 export { consumedInjectionRelation, type ConsumedInjectionRelation };
 
+const NOT_APPLICABLE_REASONS: Record<FallbackInjectionNotApplicableReason, string> = {
+  "primary-skipped-before-execution": "primary was skipped before execution",
+};
+
+/**
+ * Why a consumed injection did not apply, in words — or null when it applied.
+ *
+ * A case spent as not applicable synthesized NOTHING: no primary failure, no
+ * fallback failure, no stall, no attempt. Every sentence below that would
+ * otherwise say "injected" asks this first, so a real run that merely spent
+ * the one-shot is never described as a synthetic one.
+ */
+function notApplicableReason(consumed: ConsumedFallbackInjection): string | null {
+  return consumed.notApplicable ? NOT_APPLICABLE_REASONS[consumed.notApplicable.reason] : null;
+}
+
 /**
  * The one line a collapsed section shows, and whether it is a failure.
  *
@@ -112,14 +129,20 @@ export function fallbackHeadline(snapshot: FallbackReportSnapshot): {
   // one will be too. What the second clause may CLAIM depends on whether the
   // consumed injection belongs to the run this headline is about.
   const relation = consumedInjectionRelation(snapshot);
+  const notApplicable = consumedInjection ? notApplicableReason(consumedInjection) : null;
   const consumedClause =
     consumedInjection === null
       ? ""
-      : relation === "this-run"
-        ? ` · failure was injected: ${consumedInjection.case}`
-        : relation === "earlier-run"
-          ? ` · an EARLIER run consumed an injected ${consumedInjection.case}`
-          : ` · an unidentified run consumed an injected ${consumedInjection.case}`;
+      : notApplicable
+        ? relation === "this-run"
+          ? ` · injection NOT APPLICABLE: ${consumedInjection.case} (${notApplicable})`
+          : ` · ${relation === "earlier-run" ? "an EARLIER" : "an unidentified"} run spent ` +
+            `${consumedInjection.case} as not applicable`
+        : relation === "this-run"
+          ? ` · failure was injected: ${consumedInjection.case}`
+          : relation === "earlier-run"
+            ? ` · an EARLIER run consumed an injected ${consumedInjection.case}`
+            : ` · an unidentified run consumed an injected ${consumedInjection.case}`;
   const armed = (injected ? ` · injection armed: ${injected}` : "") + consumedClause;
   if (!record) {
     return {
@@ -562,6 +585,7 @@ function freshLines(fresh: FallbackFreshProvenance): string[] {
 export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
   const { record, injected, consumedInjection } = snapshot;
   const relation = consumedInjectionRelation(snapshot);
+  const notApplicable = consumedInjection ? notApplicableReason(consumedInjection) : null;
   const header = [
     "LAST FALLBACK EXECUTION",
     "Read-only. Process-local: session serials are meaningful only inside the",
@@ -571,6 +595,21 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
     "one at a stall-recovery prompt, and those are listed separately below.",
     ...(consumedInjection === null
       ? []
+      : notApplicable
+        ? [
+            "TEST FAILURE INJECTION",
+            `case: ${consumedInjection.case}`,
+            "result: NOT APPLICABLE",
+            `reason: ${notApplicable}`,
+            relation === "this-run"
+              ? "Spent by THIS run without being applied: nothing was synthesized, and"
+              : relation === "earlier-run"
+                ? `Spent by an EARLIER run (${consumedInjection.runId}), not the run below:`
+                : "Spent by a run that filed no id, which cannot be matched to the run below:",
+            relation === "this-run"
+              ? "every failure, stall or answer reported below is a real one."
+              : "nothing was synthesized for it either.",
+          ]
       : relation === "this-run"
         ? [
             `THIS RUN'S PRIMARY FAILURE WAS INJECTED: ${consumedInjection.case}. It was`,
@@ -744,7 +783,17 @@ export function fallbackReportSummary(snapshot: FallbackReportSnapshot): string 
   const { record, injected, consumedInjection } = snapshot;
   const relation = consumedInjectionRelation(snapshot);
   const lines = ["LAST FALLBACK EXECUTION", `Outcome: ${fallbackHeadline(snapshot).summary}`];
-  if (consumedInjection) {
+  const notApplicable = consumedInjection ? notApplicableReason(consumedInjection) : null;
+  if (consumedInjection && notApplicable) {
+    lines.push(
+      `Test failure injection: ${consumedInjection.case} — NOT APPLICABLE (${notApplicable}); ` +
+        (relation === "this-run"
+          ? "spent by this run, nothing was synthesized."
+          : relation === "earlier-run"
+            ? `spent by an EARLIER run (${consumedInjection.runId}), not the run below.`
+            : "spent by a run that filed no id."),
+    );
+  } else if (consumedInjection) {
     lines.push(
       relation === "this-run"
         ? `This run's failure was INJECTED by the test seam: ${consumedInjection.case}.`

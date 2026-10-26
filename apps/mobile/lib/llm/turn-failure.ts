@@ -47,6 +47,7 @@ import type {
 } from "../models/fallback-execution-contract";
 import type { FallbackExecutionRecord, FallbackStage } from "./fallback-attempt-log";
 import {
+  injectionApplied,
   isStallInjectionCase,
   type FallbackInjectionCase,
 } from "./fallback-failure-injection";
@@ -140,7 +141,12 @@ export interface TurnFailureInput {
   /** `lastFallbackExecution()`, whatever it currently holds. */
   record: FallbackExecutionRecord | null;
   /** `lastConsumedFallbackInjection()`, whatever it currently holds. */
-  consumedInjection: { case: FallbackInjectionCase; runId: string | null } | null;
+  consumedInjection: {
+    case: FallbackInjectionCase;
+    runId: string | null;
+    /** Set when the run spent the injection without applying it. */
+    notApplicable?: unknown;
+  } | null;
 }
 
 /**
@@ -188,8 +194,9 @@ export function turnFailureFromExecution(input: TurnFailureInput): TurnFailure {
     fallbackAttempted: record.fallback !== null,
     cleanupConfirmed:
       record.cleanup === null ? null : record.cleanup.status === "confirmed-clean",
+    // A case spent as not applicable injected nothing: this failure is real.
     injectedCase:
-      relation === "this-run" && input.consumedInjection
+      relation === "this-run" && input.consumedInjection && injectionApplied(input.consumedInjection)
         ? input.consumedInjection.case
         : null,
   };

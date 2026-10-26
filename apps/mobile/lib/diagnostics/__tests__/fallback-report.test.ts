@@ -112,6 +112,7 @@ const consumed = (
   at: 1_700_000_000_000,
   runId: "run-1",
   syntheticStall: null,
+  notApplicable: null,
   ...over,
 });
 

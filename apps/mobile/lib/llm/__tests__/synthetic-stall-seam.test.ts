@@ -76,6 +76,7 @@ import { runGenerationWithFallback, type FallbackExecutorPorts } from "../fallba
 import {
   applyFailureInjection,
   armFallbackFailureInjection,
+  fallbackFailureInjection,
   lastConsumedFallbackInjection,
   __resetFallbackInjectionForTests,
   type FallbackInjectionCase,
@@ -126,8 +127,10 @@ import { releasedTeardown } from "./teardown-fixtures";
 import {
   buildFallbackChoices,
   defaultFallbackProfile,
+  fallbackSelection,
   type FallbackProfile,
 } from "../../models/fallback-profile";
+import type { PrimaryPreparationFailure } from "../candidate-chain";
 import { fallbackReportBlock, fallbackReportSummary } from "../../diagnostics/fallback-report";
 import { runFallbackInjectCommand } from "../fallback-inject-command";
 import { describeTurnFailure } from "../turn-failure";
@@ -630,6 +633,109 @@ describe("ordinary generation is unchanged when nothing is primed", () => {
     });
     expect(provenance.dispatches).toBe(0);
     expect(takePrimedSyntheticLaneStall()).toBe(provenance);
+  });
+});
+
+// The primary is skipped before execution (`primaryUnavailable`): nothing is
+// loaded for it and it never generates. The fallback's generation is then the
+// run's first `generate`, and the seam must not read it as the primary's —
+// so no primary failure is manufactured and no fallback stall is primed.
+describe("a stall injection when the primary is skipped before execution", () => {
+  const skippedPrimary = (): PrimaryPreparationFailure => ({
+    target: { lane: "qairt", selection: fallbackSelection(ROWS[0], { computeUnit: "npu" }) },
+    modelId: "qairt", modelName: "Qwen3 4B (NPU)", attempted: false, stage: "runtime",
+    code: "runtime-missing", failure: { kind: "backend-unavailable", reason: "no runtime" },
+    error: "Qwen3 4B (NPU) cannot run: this build has no Qualcomm runtime.",
+  });
+
+  it.each(["stall-fallback-before-output", "stall-fallback-never-settles"] as const)(
+    "%s: the fallback answers for real, nothing is stalled, the one-shot is spent",
+    async (injected) => {
+      expect(loadedSession()).toBeNull();
+      const acquired = acquireEngine({ surface: "chat", conversationId: "c1" });
+      if (!acquired.acquired) throw new Error("expected the engine");
+      const timers: Timer[] = [];
+      const ports = enginePorts(acquired.claim, timers);
+      // HTP's payload is gone, so the walk reaches the CPU lane: a real llama.rn
+      // generation whose answer the test can see.
+      ports.payloadCheck = async (m) =>
+        m.id === "hifi"
+          ? { status: "refused", reason: "payload gone" }
+          : { status: "pass", reason: "test payload present" };
+      expect(armFallbackFailureInjection(injected, "user-typed-input").refused).toBeNull();
+
+      const out = await runGenerationWithFallback(
+        {
+          messages: [{ role: "user", content: "hello" }],
+          options: { purpose: "foreground", conversationId: "c1" },
+          onToken: () => {},
+          conversationId: "c1",
+          userMessageId: "u1",
+          suppressThinking: false,
+          primaryUnavailable: skippedPrimary(),
+        },
+        applyFailureInjection(ports),
+      );
+      releaseEngine(acquired.claim);
+
+      // Real fallback output, on a real lane, through no synthetic call.
+      expect(out.result.text).toBe("Providence.");
+      expect(mockLlamaContext.completion).toHaveBeenCalledTimes(1);
+      expect(loadedSession()?.modelId).toBe("cpu");
+      expect(activeSyntheticLaneStall()).toBeNull();
+      expect(takePrimedSyntheticLaneStall()).toBeNull();
+      expect(currentGenerationProgress()!.synthetic).toBeNull();
+      // No zero-output prompt, no block: the deadline was cancelled by output.
+      expect(useStallRecoveryStore.getState().pending).toBeNull();
+      expect(runtimeBlock()).toBeNull();
+      const record = lastFallbackExecution()!;
+      expect(record.stage).toBe("fallback-succeeded");
+      expect(record.stallRecovery).toEqual([]);
+      expect(record.primary?.failure?.evidence?.source).not.toBe("injected");
+
+      // Spent as not applicable, attributed to this run, nothing left armed.
+      const consumed = lastConsumedFallbackInjection()!;
+      expect(consumed).toMatchObject({
+        case: injected,
+        runId: record.runId,
+        syntheticStall: null,
+        notApplicable: { reason: "primary-skipped-before-execution" },
+      });
+      expect(fallbackFailureInjection()).toBeNull();
+      const plain = enginePorts(acquired.claim, []);
+      expect(applyFailureInjection(plain)).toBe(plain);
+
+      const report = fallbackReportBlock({ record, injected: null, consumedInjection: consumed });
+      expect(report).toContain(
+        `TEST FAILURE INJECTION\ncase: ${injected}\nresult: NOT APPLICABLE\n` +
+          "reason: primary was skipped before execution",
+      );
+      expect(report).not.toMatch(/SYNTHETIC FALLBACK STALL|WAS INJECTED/);
+      expect(fallbackReportSummary({ record, injected: null, consumedInjection: consumed }))
+        .not.toMatch(/SYNTHETIC fallback stall/);
+    },
+  );
+
+  it("the decorator alone: after the skip notice the first generate is neither failed nor primed", async () => {
+    armFallbackFailureInjection("stall-fallback-before-output", "user-typed-input");
+    const seen: (ReturnType<typeof takePrimedSyntheticLaneStall>)[] = [];
+    const ports = applyFailureInjection({
+      generate: async () => {
+        seen.push(takePrimedSyntheticLaneStall());
+        return { text: "ok" } as never;
+      },
+      loadedSession: () => null,
+      newRunId: () => "fb-skip",
+    } as unknown as FallbackExecutorPorts);
+    ports.newRunId();
+    ports.notePrimarySkipped!(skippedPrimary());
+    await expect(ports.generate([], { purpose: "foreground" })).resolves.toEqual({ text: "ok" });
+    await ports.generate([], { purpose: "foreground" });
+    expect(seen).toEqual([null, null]);
+    expect(lastConsumedFallbackInjection()).toMatchObject({
+      runId: "fb-skip", syntheticStall: null,
+      notApplicable: { reason: "primary-skipped-before-execution" },
+    });
   });
 });
 

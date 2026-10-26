@@ -33,6 +33,21 @@ import {
 import type { PlannerInput } from "../../models/execution-planner";
 import type { InstalledModel } from "../../models/types";
 import { model, runtime } from "../../diagnostics/__tests__/execution-plan-fixtures";
+import {
+  applyFailureInjection,
+  armFallbackFailureInjection,
+  fallbackFailureInjection,
+  FALLBACK_INJECTION_CASES,
+  isStallInjectionCase,
+  lastConsumedFallbackInjection,
+  __resetFallbackInjectionForTests,
+} from "../fallback-failure-injection";
+import { turnFailureFromExecution } from "../turn-failure";
+import {
+  fallbackHeadline,
+  fallbackReportBlock,
+  fallbackReportSummary,
+} from "../../diagnostics/fallback-report";
 
 // ── Fixtures ─────────────────────────────────────────────────────────────
 
@@ -413,5 +428,100 @@ describe("planner-known unavailable vs. an actual load rejection", () => {
     expect(prepared.ok).toBe(false);
     if (!prepared.ok) expect(prepared.error).toMatch(/failed to load: NPU_CLEANUP_FAILED/);
     expect(prepared).not.toHaveProperty("primaryUnavailable");
+  });
+});
+
+// ── The failure-injection seam is execution-stage aware ──────────────────
+//
+// The seam fails the PRIMARY's generation. A primary skipped before execution
+// has none, so the fallback's generation — the run's first `generate` — must
+// not be taken for it. The executor's `notePrimarySkipped` notice is what says
+// so, and the one-shot is spent as not applicable rather than fired or kept.
+
+describe("an armed injection when the primary is skipped before execution", () => {
+  beforeEach(() => __resetFallbackInjectionForTests());
+
+  it.each(
+    FALLBACK_INJECTION_CASES.filter((c) => !isStallInjectionCase(c)),
+  )("%s: the fallback runs normally and the one-shot is spent as not applicable", async (injected) => {
+    const input = runtimeAbsent();
+    const run = executor({ profile: profile("cpu4b"), input, primary: await preparedPrimary(input) });
+    expect(armFallbackFailureInjection(injected, "user-typed-input").refused).toBeNull();
+
+    const out = await runGenerationWithFallback(run.request, applyFailureInjection(run.ports));
+
+    // Exactly the uninjected walk: one load, one real generation, its answer.
+    expect(out.result.text).toBe("Hello");
+    expect(run.calls.load).toEqual(["cpu4b/cpu"]);
+    expect(run.calls.generate).toBe(1);
+    expect(run.calls.cleanup).toBe(0);
+    const record = run.records[0];
+    expect(record.stage).toBe("fallback-succeeded");
+    expect(record.terminal).toBeNull();
+    expect(record.primary?.failure?.evidence?.source).not.toBe("injected");
+    expect(record.primary?.preparation).toMatchObject({ attempted: false, code: "runtime-missing" });
+
+    // Consumed, attributed to this run, and marked as not applied.
+    const consumed = lastConsumedFallbackInjection()!;
+    expect(consumed).toMatchObject({
+      case: injected,
+      runId: "run-1",
+      syntheticStall: null,
+      notApplicable: { reason: "primary-skipped-before-execution" },
+    });
+    // Nothing remains armed: the next turn's ports are the ports given.
+    expect(fallbackFailureInjection()).toBeNull();
+    const next = executor({ profile: profile("cpu4b"), input, primary: await preparedPrimary(input) });
+    expect(applyFailureInjection(next.ports)).toBe(next.ports);
+
+    const snapshot = { record, injected: null, consumedInjection: consumed };
+    const block = fallbackReportBlock(snapshot);
+    expect(block).toContain(
+      [
+        "TEST FAILURE INJECTION",
+        `case: ${injected}`,
+        "result: NOT APPLICABLE",
+        "reason: primary was skipped before execution",
+      ].join("\n"),
+    );
+    expect(block).not.toMatch(/WAS INJECTED|SYNTHETIC FALLBACK STALL/);
+    expect(fallbackHeadline(snapshot).summary).toMatch(/injection NOT APPLICABLE/);
+    expect(fallbackHeadline(snapshot).summary).not.toMatch(/failure was injected/);
+    expect(fallbackReportSummary(snapshot)).toMatch(/NOT APPLICABLE \(primary was skipped before execution\)/);
+  });
+
+  it("a skipped primary whose walk is exhausted fails for real: the failure is not labelled injected", async () => {
+    const input = runtimeAbsent();
+    input.llamaCpp = { available: false, reason: "llama.cpp missing" };
+    const primary = await preparedPrimary(input);
+    const run = executor({ profile: profile("cpu4b"), input, primary });
+    armFallbackFailureInjection("fail-before-output", "user-typed-input");
+    await expect(
+      runGenerationWithFallback(run.request, applyFailureInjection(run.ports)),
+    ).rejects.toThrow(primary.error);
+    expect(run.calls.generate).toBe(0);
+    const consumed = lastConsumedFallbackInjection()!;
+    expect(consumed.notApplicable?.reason).toBe("primary-skipped-before-execution");
+    const failure = turnFailureFromExecution({
+      reason: primary.error, userMessageId: "m1", record: run.records[0], consumedInjection: consumed,
+    });
+    expect(failure.terminal).toBe("exhausted");
+    expect(failure.injectedCase).toBeNull();
+  });
+
+  it("a primary that really generates still consumes the injection as before", async () => {
+    // The ordinary path, for contrast: no preparation failure, so no notice.
+    const input = withRuntime();
+    const run = executor({ profile: profile("cpu4b"), input, primary: await preparedPrimary() });
+    delete run.request.primaryUnavailable;
+    const live = session(row("qairt"), "npu", 1);
+    run.ports.loadedSession = () => live;
+    armFallbackFailureInjection("fail-before-output", "user-typed-input");
+    // How the run ends is the executor tests' business; only who consumed what matters here.
+    await runGenerationWithFallback(run.request, applyFailureInjection(run.ports)).catch(() => {});
+    const consumed = lastConsumedFallbackInjection()!;
+    expect(consumed.notApplicable).toBeNull();
+    expect(run.records[0].primary?.failure?.evidence?.source).toBe("injected");
+    expect(run.calls.generate).toBe(0);
   });
 });

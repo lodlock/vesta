@@ -1099,6 +1099,21 @@ NEXT run. Reporting only the armed slot would have left the release-build case
 — where the arm is consumed before anyone opens Diagnostics — reading exactly
 like a real backend fault.
 
+**The seam is execution-stage aware.** Every case fails the PRIMARY's
+generation, so only a real primary generation can consume it as injected. When
+the execution pipeline skips the primary before execution
+(`primaryUnavailable`), the executor tells the ports so through the optional
+lifecycle notice `notePrimarySkipped`, and the decorator then spends the
+one-shot as **not applicable** (`ConsumedFallbackInjection.notApplicable:
+primary-skipped-before-execution`) and passes every port through: the fallback
+runs exactly as it would unarmed, no primary failure is synthesized, a stall
+case primes no synthetic fallback stall, and nothing stays armed for a later
+turn. The first fallback generation is never reclassified as the primary merely
+because it is the run's first `generate` call. Diagnostics prints
+`TEST FAILURE INJECTION / case / result: NOT APPLICABLE / reason: primary was
+skipped before execution`, and claims no injected failure, no synthetic stall
+and no attempt number for it; the turn-failure bubble treats the run as real.
+
 `/benchmark-prefill` and `/session-clear` stay `__DEV__`-gated: the former
 exists to compare the frozen historical prompt builders under `lib/dev/`, which
 are deliberately kept out of the release bundle, and neither says anything about
@@ -2313,7 +2328,9 @@ is unchanged.
 **Where it sits, and why that is faithful.** The decorator
 (`fallback-failure-injection.ts`) fails the primary and PRIMES the run's next
 `generate` — the fallback attempt — through `lib/llm/synthetic-lane-stall.ts`,
-dropping the prime again in the same synchronous call. `llm-engine.generate`
+dropping the prime again in the same synchronous call. A primary skipped before
+execution is never failed, so nothing is primed for that run (see *Failure
+injection* → execution-stage aware). `llm-engine.generate`
 takes the prime at entry and, inside the lock, after the cursor has reached
 `lane-dispatch` on the loaded lane, returns the synthetic call **in place of the
 lane's own `generate` and of nothing else**. So the attempt's promise is a real,

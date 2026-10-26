@@ -305,9 +305,30 @@ export interface ConsumedFallbackInjection {
   /**
    * For a stall case: what became of the synthetic fallback-attempt call —
    * whether it was dispatched, which Stops reached it, and whether it settled.
-   * Null for every other case.
+   * Null for every other case, and null for a stall case consumed as
+   * {@link notApplicable}: no call was primed, so there is nothing to describe.
    */
   syntheticStall: SyntheticStallProvenance | null;
+  /**
+   * Set when the run consumed the one-shot WITHOUT applying it, and why.
+   *
+   * The injection fails the PRIMARY's generation. A primary the execution
+   * pipeline skipped before execution (`primaryUnavailable`) never generates,
+   * and the executor says so through `notePrimarySkipped` — so the case is
+   * spent as not applicable rather than left armed for a later turn or fired
+   * at the fallback's generation. Nothing was synthesized for that run: no
+   * failure, no stall, no attempt number. Null when the injection applied, or
+   * has not yet reached the primary.
+   */
+  notApplicable: { reason: FallbackInjectionNotApplicableReason; at: number } | null;
+}
+
+/** Why a consumed injection did not apply. One reason today, named for what happened. */
+export type FallbackInjectionNotApplicableReason = "primary-skipped-before-execution";
+
+/** Whether a consumed injection actually reached the primary — false when it was spent as not applicable. */
+export function injectionApplied(consumed: { notApplicable?: unknown } | null): boolean {
+  return consumed !== null && !consumed.notApplicable;
 }
 
 let armed: FallbackInjection | null = null;
@@ -367,6 +388,12 @@ export function __resetFallbackInjectionForTests(): void {
  *
  * Takes the slot reader as an argument so a test can drive the decorator
  * without arming a module global.
+ *
+ * Execution-stage aware: the case is applied to the primary's generation, and
+ * a run whose primary was skipped before execution has none. The executor's
+ * `notePrimarySkipped` notice — not the ordinal of a `generate` call — is what
+ * tells the two apart; on it the one-shot is recorded as not applicable and
+ * every port passes through, so the fallback runs as it would unarmed.
  */
 export function applyFailureInjection(
   ports: FallbackExecutorPorts,
@@ -386,10 +413,17 @@ export function applyFailureInjection(
     syntheticStall: stallCase
       ? syntheticStallProvenance(stallCase, STALL_MODES[stallCase])
       : null,
+    notApplicable: null,
   };
   consumed = record;
 
   let primaryAttempted = false;
+  // Set only by the executor's own notice that the primary was skipped before
+  // execution. From then on every port passes straight through: there is no
+  // primary generation for the case to fail, and the generation that does run
+  // is a fallback's, which must not be mistaken for the primary's merely
+  // because it is the run's first `generate`.
+  let primarySkipped = false;
   let fallbackStallPrimed = false;
   let cancelAfterPrimary = false;
 
@@ -405,7 +439,19 @@ export function applyFailureInjection(
       record.runId = id;
       return id;
     },
+    notePrimarySkipped: (skip) => {
+      // A notice after a real primary generation would contradict the
+      // executor's sequencing; the record keeps what actually happened.
+      if (!primaryAttempted && !primarySkipped) {
+        primarySkipped = true;
+        record.notApplicable = { reason: "primary-skipped-before-execution", at: Date.now() };
+        // Nothing will be primed, so nothing may claim a synthetic attempt.
+        record.syntheticStall = null;
+      }
+      ports.notePrimarySkipped?.(skip);
+    },
     generate: async (messages, options, onToken) => {
+      if (primarySkipped) return ports.generate(messages, options, onToken);
       if (primaryAttempted) {
         // The run's NEXT generation after the failed primary is its fallback
         // attempt, and only that one is stalled: the prime is taken by the
@@ -466,7 +512,7 @@ export function applyFailureInjection(
       );
     },
     cleanup: async (required) => {
-      if (injected.case !== "cleanup-unconfirmed") return ports.cleanup(required);
+      if (injected.case !== "cleanup-unconfirmed" || primarySkipped) return ports.cleanup(required);
       // No teardown is attempted and no receipt exists. The live session is
       // read honestly — it is still loaded, because nothing released it.
       return { receipt: null, live: ports.loadedSession() };

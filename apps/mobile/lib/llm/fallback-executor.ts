@@ -399,6 +399,18 @@ export interface FallbackExecutorPorts {
    * holds instead of having to install one.
    */
   noteFallbackSession(claim: FallbackSessionClaim): void;
+  /**
+   * Told, once, that this run's logical primary was skipped before execution
+   * (`request.primaryUnavailable`): no generation is dispatched for it, so
+   * the run's first `generate` — if there is one — belongs to a fallback.
+   *
+   * A lifecycle notice, not a decision: it is called after the run's id is
+   * minted and before the walk, its answer is ignored and a throw from it is
+   * swallowed. Optional, and absent from the device ports; the test-injection
+   * decorator (`./fallback-failure-injection`) is what listens, so it never
+   * reinterprets a fallback's generation as the primary's.
+   */
+  notePrimarySkipped?(skip: PrimaryPreparationFailure): void;
   /** The run's cancellation latch, scoped to the turn that asked for it. */
   cancelled(): boolean;
   /**
@@ -1084,7 +1096,14 @@ export async function runGenerationWithFallback(
     // Nothing generates on a primary that could not run. Its own sentence is
     // what the caller hears on any terminal path, exactly as before this
     // executor saw such failures at all.
-    if (prep) throw new Error(prep.error);
+    if (prep) {
+      try {
+        ports.notePrimarySkipped?.(prep);
+      } catch {
+        // A listener that cannot be told changes nothing about the run.
+      }
+      throw new Error(prep.error);
+    }
     let result: CompletionResult;
     if (!stalledSessionMark) {
       result = await ports.generate(request.messages, request.options, observe);
