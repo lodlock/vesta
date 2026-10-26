@@ -2762,6 +2762,57 @@ to logcat under the `VestaNpu` tag (device logcat, internal — Vesta's capture
 reads only `GenieXSdk`); llama.rn, the router runtimes and Vesta's own HF
 downloads carry no credential to leak (safe by construction); the MCP screen
 shows its bearer token on purpose and nothing puts it in a report.
+### 80. Return to default on a fresh chat created an empty conversation that boot restored
+**Status:** **Fixed** — branch `conversation-row-persistence-repair`, 2026-10-25.
+(Numbered 82 in the integration line; #79 and #80 are already assigned, and #81 is
+reserved by the pending build-provenance repair.)
+
+A fresh chat exists only on screen until its first message. Pressing Default in
+its thread-model controls called `setConversationRoutingOverride(id, null)`,
+which ran the same `INSERT OR IGNORE` the non-null path uses before its
+`UPDATE` — so a row with zero messages and no override was created.
+`getLatestConversation` had no filter, so the next boot (and delete-and-switch)
+restored that empty row as the current chat. History was already safe: it lists
+only `message_count > 0`.
+
+**Rule:** a conversation row exists only while it carries durable state.
+Zero messages + a valid thread override = a meaningful draft (restorable, not
+listed in History, which shows conversations with messages). Zero messages + no
+override = not a conversation: never created, never restored, never listed.
+
+**Fix** (`lib/storage/database.ts`): clearing never inserts. It deletes the row
+when it has no messages — checked against the `messages` table as well as
+`message_count`, so a drifted counter cannot cost a conversation — then sets
+the column NULL on whatever remains. `getLatestConversation` restores only
+`message_count > 0 OR` a non-empty override; an empty string reads as none, as
+in `parseThreadRouting`. A malformed non-empty override still restores, hydrates
+`unreadable` (refused, honestly), and Return to default then removes the row, so
+garbage cannot persist unseen. Legacy empty rows already on devices are skipped,
+not purged. Held by `lib/storage/__tests__/conversation-row-lifecycle.test.ts`,
+against real SQLite (`node:sqlite`) through the production boot and migrations;
+10 of its 24 cases fail on the old SQL.
+
+**The race the cleanup introduced, and its fix.** The first send was
+`createConversation` → `saveMessage` → `touchConversation`: separate awaits, no
+transaction, and no foreign key on `messages.conversation_id`. A Return to
+default landing after the create deleted the still-empty row, the message was
+inserted orphaned, the count update matched nothing — and every later message in
+that chat was orphaned too, since only the first send creates the row. The first
+send now goes through `saveFirstMessage`: ensure the row, insert the message,
+ensure the row AGAIN, count. The clear's delete is one statement conditioned on
+no messages existing, so once the message is in, no clear can remove the row,
+and the second ensure restores one a clear removed earlier — Default wins (the
+override is NULL), the send survives, in every order. No transaction:
+expo-sqlite's `withTransactionAsync` absorbs a concurrent statement instead of
+excluding it. Held by deterministic interleavings in the same suite (the clear
+is run to completion at the exact statement the send is paused before), which
+fail when the second ensure is removed.
+
+**Residual, not fixed:** a draft is orphaned if the user opens New Chat and then
+sends a message elsewhere — it is meaningful state that History does not list and
+restore reaches only while it is the newest. The only cleanup point (leaving a
+zero-message draft) would delete a model choice the user made deliberately, which
+is a product decision rather than a lifecycle bug. Separate follow-up.
 
 ## Existing parked issues
 

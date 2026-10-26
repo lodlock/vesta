@@ -402,6 +402,8 @@ SQLite database: `vesta.db`.
 Use real-SQLite tests for persistence behavior where mocks would hide migration/SQL lifecycle
 bugs.
 
+Conversation-row lifecycle: a conversation row exists only while it carries durable state. A zero-message row with a valid thread override is a meaningful restorable draft; a zero-message row with no override should not exist. Clearing the last durable override deletes such an empty draft rather than creating/retaining an empty conversation. The first message must materialize the row and message as one persistence operation (saveFirstMessage) so concurrent routing changes cannot orphan the send.
+
 ## 16. Memory
 
 Current memory is durable SQLite state with background extraction and broad prompt injection.

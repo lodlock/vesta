@@ -720,6 +720,40 @@ export async function createConversation(id: string, title?: string): Promise<vo
   );
 }
 
+// A conversation row exists to hold durable state, and only two things count:
+// messages, and the user's own thread model choice. History lists the first;
+// boot restore and delete-and-switch accept either, because a fresh chat
+// pinned to a model before its first message is a draft worth reopening.
+// A row with neither — an empty string override reads as none, exactly as
+// `parseThreadRouting` reads it — is never restored (`docs/BUGS.md` #82).
+// A malformed non-empty override still counts: it restores, hydrates as
+// `unreadable`, and Return to default then removes the row.
+const HAS_MESSAGES_SQL = "message_count > 0";
+const HAS_THREAD_OVERRIDE_SQL = "(routing_override IS NOT NULL AND routing_override <> '')";
+
+/**
+ * Persist a conversation's FIRST message, creating its row if needed.
+ *
+ * Safe against Return to default landing at any point in between, with no
+ * transaction and no lock: clearing deletes a row only while it has no
+ * messages, as ONE statement, so the race is about ordering alone. The row is
+ * ensured before the message (so a crash leaves at most an empty row, which
+ * nothing restores or lists) and ensured AGAIN after it — once the message
+ * exists, no clear can delete the row, so the second ensure is the one that
+ * counts if a clear removed the first (`docs/BUGS.md` #82). An override that
+ * survived keeps its value: both ensures are OR IGNORE.
+ *
+ * Not a transaction on purpose: expo-sqlite's `withTransactionAsync` would
+ * absorb a concurrent statement into it rather than exclude it, and would
+ * collide with any other transaction already open on the connection.
+ */
+export async function saveFirstMessage(message: Message): Promise<void> {
+  await createConversation(message.conversationId);
+  await saveMessage(message);
+  await createConversation(message.conversationId);
+  await touchConversation(message.conversationId);
+}
+
 export async function getLatestConversation(): Promise<Conversation | null> {
   const d = await getDatabase();
   const row = await d.getFirstAsync<{
@@ -731,6 +765,7 @@ export async function getLatestConversation(): Promise<Conversation | null> {
   }>(
     `SELECT id, title, message_count, created_at, updated_at
      FROM conversations
+     WHERE ${HAS_MESSAGES_SQL} OR ${HAS_THREAD_OVERRIDE_SQL}
      ORDER BY updated_at DESC
      LIMIT 1`,
   );
@@ -783,7 +818,7 @@ export async function getAllConversationsWithPreview(): Promise<ConversationWith
     `SELECT c.id, c.title, c.message_count, c.created_at, c.updated_at,
             (SELECT content FROM messages WHERE conversation_id = c.id AND role = 'user' ORDER BY created_at ASC LIMIT 1) as preview
      FROM conversations c
-     WHERE c.message_count > 0
+     WHERE c.${HAS_MESSAGES_SQL}
      ORDER BY c.updated_at DESC
      LIMIT 100`,
   );
@@ -828,15 +863,36 @@ export async function getConversationRoutingOverride(id: string): Promise<string
 /**
  * Store (JSON) or remove (null) a conversation's routing override.
  *
- * Creates the conversation row when it does not exist yet — a model can be
- * chosen for a new chat before its first message — without touching
- * `updated_at` of an existing one: choosing a model is not a message.
+ * Storing one creates the conversation row when it does not exist yet — a
+ * model can be chosen for a new chat before its first message — without
+ * touching `updated_at` of an existing one: choosing a model is not a message.
+ *
+ * Removing one never creates a row: Return to default on a chat that exists
+ * only on screen is a no-op here (`docs/BUGS.md` #82). And a row whose only
+ * durable state WAS the override — a draft with no messages — is deleted
+ * rather than left behind empty. A row with messages keeps everything but the
+ * override; the delete checks the messages table itself as well as the
+ * counter, so a drifted `message_count` can never cost a conversation.
  */
 export async function setConversationRoutingOverride(
   id: string,
   json: string | null,
 ): Promise<void> {
   const d = await getDatabase();
+  if (json === null) {
+    await d.runAsync(
+      `DELETE FROM conversations
+       WHERE id = ? AND message_count = 0
+         AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id = ?)`,
+      id,
+      id,
+    );
+    await d.runAsync(
+      "UPDATE conversations SET routing_override = NULL WHERE id = ?",
+      id,
+    );
+    return;
+  }
   const now = Date.now();
   await d.runAsync(
     `INSERT OR IGNORE INTO conversations (id, title, message_count, created_at, updated_at)

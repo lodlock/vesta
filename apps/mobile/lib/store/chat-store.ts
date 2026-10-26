@@ -22,7 +22,7 @@ import {
   getMessages,
   getConfig,
   setConfig,
-  createConversation,
+  saveFirstMessage,
   getLatestConversation,
   updateConversationTitle,
   touchConversation,
@@ -542,13 +542,14 @@ export const useChatStore = create<ChatState>((set, get) => {
         };
         try {
           if (get().messages.length === 0) {
-            await createConversation(msg.conversationId);
+            await saveFirstMessage(msg);
             const title = text.trim();
             set({ conversationTitle: title });
             await updateConversationTitle(msg.conversationId, title);
+          } else {
+            await saveMessage(msg);
+            await touchConversation(msg.conversationId);
           }
-          await saveMessage(msg);
-          await touchConversation(msg.conversationId);
         } catch (err) {
           console.error("Failed to persist dev message:", err);
         }
@@ -638,12 +639,14 @@ export const useChatStore = create<ChatState>((set, get) => {
     const stillLive = (): boolean => get().conversationId === conversationId;
 
     try {
-      // Lazy creation: ensure conversation exists in DB before first message
+      // Lazy creation: the first message materializes the row, in an order
+      // a concurrent Return to default cannot undo (`saveFirstMessage`).
       if (currentMsgs.length === 0) {
-        await createConversation(conversationId);
+        await saveFirstMessage(userMsg);
+      } else {
+        await saveMessage(userMsg);
+        await touchConversation(conversationId);
       }
-      await saveMessage(userMsg);
-      await touchConversation(conversationId);
     } catch (err) {
       notePersistFailure("user message", err);
     }

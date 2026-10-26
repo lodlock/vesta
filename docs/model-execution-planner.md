@@ -2618,6 +2618,17 @@ parallel identity system; no label such as "GPU" or "Qwen 4B". A malformed
 stored value reads back as `unreadable`, never as default.
 (`lib/models/thread-routing.ts`.)
 
+### The conversation row, before the first message
+
+A new chat has an id on screen and no row. Setting an override creates the row
+(a zero-message **draft**: boot restore may reopen it; History, which lists
+conversations with messages, does not). Clearing one never creates a row, and
+deletes a draft whose only durable state was the override. Boot restore skips a
+row with zero messages and no override. A conversation row exists only while it
+carries durable state (`docs/BUGS.md` #82). The first message is persisted by
+`saveFirstMessage` (ensure row → message → ensure row → count), so a clear
+racing the first send can never orphan it.
+
 ### Routing precedence
 
 ```
