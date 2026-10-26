@@ -19,6 +19,12 @@ import {
   unattemptedTeardown,
   type NativeTeardownReport,
 } from "../llm/cleanup-receipt";
+import {
+  redactDeep,
+  redactOptional,
+  redactSecrets,
+  redactThrown,
+} from "../diagnostics/secret-redaction";
 
 const Npu = NativeModules.VestaNpuModule as NpuNativeModule | undefined;
 
@@ -454,6 +460,67 @@ function moduleAvailable(): boolean {
   return Platform.OS === "android" && !!Npu;
 }
 
+// ── The redaction boundary ──────────────────────────────────────────────
+//
+// Raw runtime errors are internal; everything that leaves this file as TEXT
+// someone may read, persist or share has been through `redactSecrets`. This
+// file is the one place native strings enter TypeScript, so it is where the
+// rule is applied — once, rather than at each of the screens, stores, records
+// and reports downstream.
+//
+// The native side already blanks the GenieX log lines it captures, and only
+// those: `initError`, a probe's `error`, a rejection's message and the hub's
+// `nativeMessage` are the SDK's or the JVM's own words, passed through
+// untouched. The two redactions agree (same patterns), and a second pass is a
+// no-op, so a line redacted twice reads exactly like one redacted once.
+//
+// What is NOT touched is anything the app acts on: paths, model names, chipset
+// keys, codes and booleans. A result the app reads for control flow has only
+// its free-text error fields redacted; a report that exists only to be shown
+// is redacted whole (`redactDeep`).
+
+/** A native call whose rejection message is redacted before anything reads it. */
+async function bridged<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (err) {
+    throw redactThrown(err);
+  }
+}
+
+/** A caught failure as the `error` text of a resolved report. */
+function errorText(err: unknown): string {
+  return redactSecrets(err instanceof Error ? err.message : String(err));
+}
+
+/** The device-selection capture of a load, with its text redacted. */
+function redactRuntime<T extends NpuRuntimeInfo>(info: T): T {
+  if (!info || typeof info !== "object" || !info.deviceSelection) return info;
+  const selection = info.deviceSelection;
+  return {
+    ...info,
+    deviceSelection: {
+      ...selection,
+      ...(Array.isArray(selection.lines) ? { lines: selection.lines.map(redactSecrets) } : {}),
+      ...(selection.error !== undefined ? { error: redactOptional(selection.error) } : {}),
+    },
+  };
+}
+
+/** A parsed teardown report, with every free-text field redacted. */
+function redactTeardown(report: NativeTeardownReport): NativeTeardownReport {
+  const details: Record<string, string | number | boolean> = {};
+  for (const [key, v] of Object.entries(report.details)) {
+    details[key] = typeof v === "string" ? redactSecrets(v) : v;
+  }
+  return {
+    ...report,
+    steps: report.steps.map((s) => ({ ...s, detail: redactOptional(s.detail) })),
+    errorMessage: redactOptional(report.errorMessage),
+    details,
+  };
+}
+
 /**
  * Whether a usable Qualcomm runtime exists. False in every default build.
  *
@@ -510,7 +577,9 @@ export async function probeNpuRuntime(): Promise<NpuRuntimeInfo | null> {
     const result = await Npu!.probe();
     if (!result || result.available !== true) {
       probed = null;
-      probeError = result?.error ?? "The Qualcomm runtime did not start on this device.";
+      probeError = redactSecrets(
+        result?.error ?? "The Qualcomm runtime did not start on this device.",
+      );
       return null;
     }
     probed = result;
@@ -518,7 +587,7 @@ export async function probeNpuRuntime(): Promise<NpuRuntimeInfo | null> {
   } catch (err) {
     // A runtime that cannot answer a probe is a runtime we will not use.
     probed = null;
-    probeError = err instanceof Error ? err.message : String(err);
+    probeError = errorText(err);
   }
   return probed;
 }
@@ -533,7 +602,8 @@ export function resetNpuProbeForTests(): void {
 export async function npuDeviceChipset(): Promise<NpuChipsetReport | null> {
   if (!moduleAvailable()) return null;
   try {
-    return await Npu!.deviceChipset();
+    const report = await Npu!.deviceChipset();
+    return report ? { ...report, error: redactOptional(report.error) } : report;
   } catch {
     return null;
   }
@@ -541,7 +611,7 @@ export async function npuDeviceChipset(): Promise<NpuChipsetReport | null> {
 
 export async function npuLoad(config: NpuLoadConfig): Promise<NpuRuntimeInfo> {
   if (!moduleAvailable()) throw new Error("No Qualcomm NPU runtime in this build.");
-  return Npu!.load(JSON.stringify(npuLoadRequest(config)));
+  return redactRuntime(await bridged(() => Npu!.load(JSON.stringify(npuLoadRequest(config)))));
 }
 
 /**
@@ -602,7 +672,9 @@ export async function npuLoadLlamaCpp(
   config: NpuLlamaCppLoadConfig,
 ): Promise<NpuRuntimeInfo> {
   if (!moduleAvailable()) throw new Error("No Qualcomm GenieX runtime in this build.");
-  return Npu!.loadLlamaCpp(JSON.stringify(npuLoadLlamaCppRequest(config)));
+  return redactRuntime(
+    await bridged(() => Npu!.loadLlamaCpp(JSON.stringify(npuLoadLlamaCppRequest(config)))),
+  );
 }
 
 /**
@@ -666,7 +738,9 @@ export async function npuGenerate(
   // JSON across the bridge rather than a bespoke ReadableMap shape: the message
   // list is the only structured argument, and this keeps the native signature
   // stable while the runtime's own config surface settles.
-  return Npu!.generate(JSON.stringify(messages), JSON.stringify(options));
+  // The resolved text is the model's answer and is never touched here; only a
+  // rejection's message is runtime text.
+  return bridged(() => Npu!.generate(JSON.stringify(messages), JSON.stringify(options)));
 }
 
 /** Stops an in-flight generation. Safe when nothing is running. */
@@ -699,7 +773,7 @@ export async function npuUnload(): Promise<NativeTeardownReport> {
     return unattemptedTeardown("No Qualcomm GenieX runtime in this build; nothing could be asked.");
   }
   try {
-    return parseNativeTeardown(await Npu!.unload());
+    return redactTeardown(parseNativeTeardown(await Npu!.unload()));
   } catch (err) {
     // The native method resolves even on a failed teardown, so a rejection
     // here is the bridge itself failing. That is not a release either.
@@ -709,7 +783,7 @@ export async function npuUnload(): Promise<NativeTeardownReport> {
       ownershipEmpty: null,
       steps: [],
       errorCode: "NPU_UNLOAD_BRIDGE_FAILED",
-      errorMessage: err instanceof Error ? err.message : String(err),
+      errorMessage: errorText(err),
       details: {},
     };
   }
@@ -725,7 +799,7 @@ export async function npuUnload(): Promise<NativeTeardownReport> {
  */
 export async function npuResetSession(): Promise<void> {
   if (!moduleAvailable()) return;
-  await Npu!.resetSession();
+  await bridged(() => Npu!.resetSession());
 }
 
 // ── Bundle install ───────────────────────────────────────────────────────
@@ -748,7 +822,7 @@ export async function npuResetSession(): Promise<void> {
  */
 export async function npuPull(config: NpuPullConfig): Promise<NpuBundleInfo> {
   if (!moduleAvailable()) throw new Error("No Qualcomm NPU runtime in this build.");
-  return Npu!.pull(JSON.stringify(npuPullRequest(config)));
+  return bridged(() => Npu!.pull(JSON.stringify(npuPullRequest(config))));
 }
 
 /**
@@ -783,7 +857,7 @@ export async function npuImportBundle(
   config: NpuImportConfig,
 ): Promise<NpuBundleInfo> {
   if (!moduleAvailable()) throw new Error("No Qualcomm NPU runtime in this build.");
-  return Npu!.importBundle(JSON.stringify(config));
+  return bridged(() => Npu!.importBundle(JSON.stringify(config)));
 }
 
 /**
@@ -820,9 +894,19 @@ export async function npuHubModels(
 ): Promise<NpuHubModelsResult | null> {
   if (!moduleAvailable()) return null;
   try {
-    return await Npu!.hubModels(chipset);
+    const result = await Npu!.hubModels(chipset);
+    // `models` is what the install path acts on, so only the two text fields.
+    return result
+      ? {
+          ...result,
+          ...(result.error !== undefined ? { error: redactOptional(result.error) } : {}),
+          ...(result.nativeMessage !== undefined
+            ? { nativeMessage: redactOptional(result.nativeMessage) }
+            : {}),
+        }
+      : result;
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return { error: errorText(err) };
   }
 }
 
@@ -841,9 +925,12 @@ export async function npuHubModels(
 export async function npuHubPullability(): Promise<PullabilityReport | null> {
   if (!moduleAvailable()) return null;
   try {
-    return await Npu!.hubPullability();
+    const report = await Npu!.hubPullability();
+    return report && report.error !== undefined
+      ? { ...report, error: redactOptional(report.error) }
+      : report;
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return { error: errorText(err) };
   }
 }
 
@@ -882,9 +969,10 @@ export async function npuHubCacheReport(query: {
 }): Promise<NpuHubCacheReport | null> {
   if (!moduleAvailable()) return null;
   try {
-    return await Npu!.hubCacheReport(JSON.stringify(query));
+    // Diagnostics only — redacted whole, cached manifest content included.
+    return redactDeep(await Npu!.hubCacheReport(JSON.stringify(query)));
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return { error: errorText(err) };
   }
 }
 
@@ -905,9 +993,10 @@ export async function npuHubListProbe(
 ): Promise<NpuHubListProbe | null> {
   if (!moduleAvailable()) return null;
   try {
-    return await Npu!.hubListProbe(JSON.stringify(npuHubListProbeRequest(chipset)));
+    // Diagnostics only (the Diagnostics screen is its one caller).
+    return redactDeep(await Npu!.hubListProbe(JSON.stringify(npuHubListProbeRequest(chipset))));
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return { error: errorText(err) };
   }
 }
 
@@ -945,9 +1034,12 @@ export async function npuGenieXLogReport(
 ): Promise<NpuGenieXLogReport | null> {
   if (!moduleAvailable()) return null;
   try {
-    return await Npu!.genieXLogReport(JSON.stringify(options));
+    // `initError` is the field this exists for: the SDK's own start-up failure,
+    // which the native capture never redacted. The lines are redacted again,
+    // harmlessly, so this holds whatever state the native patterns are in.
+    return redactDeep(await Npu!.genieXLogReport(JSON.stringify(options)));
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return { error: errorText(err) };
   }
 }
 
@@ -966,9 +1058,10 @@ export async function npuInstalledReport(
 ): Promise<NpuInstalledReport | null> {
   if (!moduleAvailable()) return null;
   try {
-    return await Npu!.installedReport(JSON.stringify({ names }));
+    // Diagnostics only: `getPathsError` and the `<threw: …>` values included.
+    return redactDeep(await Npu!.installedReport(JSON.stringify({ names })));
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return { error: errorText(err) };
   }
 }
 
@@ -1002,7 +1095,7 @@ export async function npuBundleInfo(modelName: string): Promise<NpuBundleInfo | 
 
 export async function npuRemoveBundle(modelName: string): Promise<void> {
   if (!moduleAvailable()) return;
-  await Npu!.removeBundle(modelName);
+  await bridged(() => Npu!.removeBundle(modelName));
 }
 
 // ── Events ───────────────────────────────────────────────────────────────

@@ -354,6 +354,10 @@ Rules:
 Detailed diagnostic wording and historical bugs belong in `docs/BUGS.md` and subsystem docs,
 not here.
 
+### Diagnostic secret redaction
+
+Raw native/runtime errors may remain internal where needed for classification and control flow, but any native/runtime error text that is **persisted, displayed, copied, or exported** must pass through the shared `redactSecrets` boundary in `lib/diagnostics/secret-redaction.ts`. Preserve machine-readable error code/class separately so sanitizing user-visible diagnostic text does not break failure classification. New diagnostic persistence/display/export paths must use the same boundary rather than implementing their own redaction.
+
 ## 14. Build identity and generated native features must be truthful
 
 `expo.version` / versionName is manual. Android versionCode is automatic.

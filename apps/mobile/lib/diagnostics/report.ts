@@ -26,6 +26,7 @@ import {
   utf8ByteLength,
   type ReportSection,
 } from "./clipboard-safe";
+import { redactSecrets } from "./secret-redaction";
 
 export interface DiagnosticsSection {
   /** Short name, used in the summary's "omitted" notice when one is needed. */
@@ -97,17 +98,24 @@ export function buildReports(
   sections: DiagnosticsSection[],
   limitBytes: number = CLIPBOARD_MAX_BYTES,
 ): DiagnosticsReports {
+  // The export boundary. Both artefacts leave the device — clipboard, share
+  // sheet, and the logcat copy the screen writes — so every section body is
+  // redacted HERE, before it is measured, bounded or joined, whatever any
+  // formatter upstream did or forgot. Idempotent, so text the bridge already
+  // redacted comes through unchanged.
   const oversized: string[] = [];
   const compactSections: ReportSection[] = sections.map((s) => ({
     name: s.name,
-    body: boundSection(s.name, s.summary, oversized),
+    body: boundSection(s.name, redactSecrets(s.summary), oversized),
     essential: s.essential,
   }));
   const compact = assembleReport(compactSections, limitBytes);
 
   const full = [
     FULL_HEADER,
-    ...sections.map((s) => s.full ?? s.summary).filter((b) => b.trim().length > 0),
+    ...sections
+      .map((s) => redactSecrets(s.full ?? s.summary))
+      .filter((b) => b.trim().length > 0),
   ].join("\n\n");
 
   return {
