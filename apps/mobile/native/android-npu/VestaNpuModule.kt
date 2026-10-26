@@ -321,7 +321,7 @@ class VestaNpuModule(reactContext: ReactApplicationContext) :
 
         /** `Authorization: Bearer …`, in whatever shape it reaches a log line. */
         private val AUTH_SCHEME_TOKEN =
-            Regex("""(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}""", RegexOption.IGNORE_CASE)
+            Regex("""\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}""", RegexOption.IGNORE_CASE)
     }
 
     // RN requires these for a module that emits device events.
