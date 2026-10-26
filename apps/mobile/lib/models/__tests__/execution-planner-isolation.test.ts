@@ -74,6 +74,11 @@ describe("planner stays advisory", () => {
       "components/ThreadModelPicker.tsx",
       "lib/diagnostics/current-model.ts",
       "lib/diagnostics/fallback-report.ts", "lib/diagnostics/fallback-stickiness.ts",
+      // The configured-candidate walk for a primary that could not run: pure,
+      // given the frozen profile and resolved choices by the executor. It
+      // reads no stored profile and ranks nothing — it keeps the profile's
+      // own lane order and stops at a stale saved choice.
+      "lib/llm/candidate-chain.ts",
       "lib/llm/fallback-attempt-log.ts", "lib/llm/fallback-executor.ts",
       "lib/llm/fallback-ports.ts", "lib/llm/fallback-session.ts",
       "lib/llm/generation-metadata.ts", "lib/llm/stall-recovery.ts",
@@ -110,6 +115,9 @@ describe("planner stays advisory", () => {
     expect(executorImports.map((m) => m[1]).sort()).toEqual([
       "../models/fallback-execution-contract", "../models/fallback-profile",
       "./attempt-failure", "./cleanup-receipt", "./fallback-attempt-log",
+      // The configured-candidate walk: pure over the frozen profile and the
+      // resolved choices; no I/O, no state.
+      "./candidate-chain",
       // The one-hop-per-session rule, as a pure predicate. The CLAIM it reads
       // arrives through a port (`stickySession`), never by import, so the
       // executor still reaches no process-global state and no I/O.

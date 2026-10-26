@@ -161,6 +161,12 @@ import {
 import type { PlanComputeUnit, PlannerInput } from "../models/execution-planner";
 import type { InstalledModel } from "../models/types";
 import {
+  configuredFallbackWalk,
+  describeSkippedCandidate,
+  type PrimaryPreparationFailure,
+  type SkippedCandidate,
+} from "./candidate-chain";
+import {
   optionTarget,
   threadTargetKey,
   threadTargetOptions,
@@ -573,6 +579,16 @@ export interface FallbackGenerationRequest {
    * Absent = `selected`, which is what every run before thread routing was.
    */
   routing?: { requestedBy: "selected" | "thread-override" };
+  /**
+   * The logical primary was skipped before any load — its runtime is absent
+   * or its artifact is not ready — and nothing is loaded for it. Never set
+   * for a primary whose load was issued and rejected: that turn ends in
+   * preparation (`lib/llm/thread-target.ts`). The run then generates nothing on the primary: the failure
+   * enters the contract as attempt 1 with output `none`, and the configured
+   * fallbacks are walked with `configuredFallbackWalk`, skipping the ones that
+   * cannot run either. Absent on every ordinary run.
+   */
+  primaryUnavailable?: PrimaryPreparationFailure;
 }
 
 /**
@@ -889,9 +905,15 @@ export async function runGenerationWithFallback(
 ): Promise<FallbackGenerationResult> {
   const runId = ports.newRunId();
   const startedAt = ports.now();
+  /** A primary that could not run before generation; see the request field. */
+  const prep = request.primaryUnavailable ?? null;
   // Read BEFORE the attempt, synchronously: this is the session that is about
   // to generate, and it is the only session a receipt may later attest to.
-  const primarySession = ports.loadedSession();
+  // None when the primary could not run: whatever the engine holds then is
+  // not the primary's, and nothing here may release or attest it.
+  const primarySession = prep ? null : ports.loadedSession();
+  /** The logical primary's row id, from its session or its preparation. */
+  const primaryModelId = prep ? prep.modelId : (primarySession?.modelId ?? null);
   // Frozen here, so a settings edit during the run belongs to the next run.
   // The contract is explicit about this and it is the cheap half of the request
   // (one config row); the expensive half — the planner snapshot — is acquired
@@ -916,8 +938,8 @@ export async function runGenerationWithFallback(
     turnId: ports.owner.turnId,
     conversationId: request.conversationId,
     userMessageId: request.userMessageId,
-    requestedModelId: primarySession?.modelId ?? null,
-    requestedModelName: null,
+    requestedModelId: primaryModelId,
+    requestedModelName: prep ? prep.modelName : null,
     primary: null,
     cleanup: null,
     consent: null,
@@ -998,6 +1020,8 @@ export async function runGenerationWithFallback(
   // share a number.
   let intervalNumber = 0;
   const stickyClaim = (() => {
+    // A primary that never ran has no session for a claim to bound.
+    if (prep) return null;
     try {
       const held = ports.stickySession();
       // `stickySession` compares the claim's serial against the engine's live
@@ -1057,6 +1081,10 @@ export async function runGenerationWithFallback(
   let primaryRecoveryAuthorization: PrimaryRecoveryAuthorization | null = null;
   const primaryStartedAt = ports.now();
   try {
+    // Nothing generates on a primary that could not run. Its own sentence is
+    // what the caller hears on any terminal path, exactly as before this
+    // executor saw such failures at all.
+    if (prep) throw new Error(prep.error);
     let result: CompletionResult;
     if (!stalledSessionMark) {
       result = await ports.generate(request.messages, request.options, observe);
@@ -1515,19 +1543,44 @@ export async function runGenerationWithFallback(
     if (result.stoppedByUser) cancelled = true;
     return finish({ result }, "primary-succeeded");
   } catch (err) {
-    const failure = classifyAttemptFailure(err);
+    // A primary that could not run carries its own typed failure, assigned
+    // from the stage it stopped at; its sentence is never classified here.
+    const failure: ReturnType<typeof classifyAttemptFailure> = prep
+      ? prep.failure
+      : classifyAttemptFailure(err);
     // Output state, from the ONLY evidence there is: tokens the observer saw.
     // A caller that supplied no token callback cannot be observed, so the state
     // is `unknown` — which the contract treats exactly like partial output and
     // refuses. That is the honest answer rather than a convenient one: it means
     // the assist surface, which streams nothing, never falls back. See
     // docs/model-execution-planner.md.
-    const output: OutputState = !request.onToken
-      ? "unknown"
-      : emitted > 0
-        ? "partial"
-        : "none";
-    const primary: FallbackAttemptProvenance | null = primarySession
+    //
+    // A primary that could not run is `none` by construction: no generation
+    // was dispatched, so there is nothing that could have been emitted.
+    const output: OutputState = prep
+      ? "none"
+      : !request.onToken
+        ? "unknown"
+        : emitted > 0
+          ? "partial"
+          : "none";
+    const primary: FallbackAttemptProvenance | null = prep
+      ? {
+          number: 1,
+          modelId: prep.modelId,
+          modelName: prep.modelName,
+          backend: prep.target.selection.model.backend,
+          computeUnit: prep.target.selection.computeUnit,
+          lane: prep.target.lane,
+          startedAt: primaryStartedAt,
+          endedAt: ports.now(),
+          output,
+          result: "failed",
+          failure: { kind: failure.kind, reason: failure.reason,
+            ...(failure.nativeCode !== undefined ? { nativeCode: failure.nativeCode } : {}) },
+          preparation: { attempted: prep.attempted, stage: prep.stage, code: prep.code },
+        }
+      : primarySession
       ? {
           number: 1,
           modelId: primarySession.modelId ?? "",
@@ -1632,7 +1685,7 @@ export async function runGenerationWithFallback(
           "no-target",
         );
       }
-      if (!primarySession || !primary) {
+      if ((!primarySession && !prep) || !primary) {
         terminal(
           "not-attempted",
           "No loaded session was recorded for the failed attempt, so nothing can be " +
@@ -1664,7 +1717,9 @@ export async function runGenerationWithFallback(
       // that confirmation (`releaseStickyClaim`). So this read finds no claim —
       // and if it somehow finds one, the hop is refused, which is the correct
       // direction for a session that is still claimed by something.
-      const sticky = stickyFallbackRefusal(ports.stickySession(), primarySession!);
+      // Not asked for a primary that never ran: there is no session it could
+      // have been opened on, and anything that IS loaded refuses below.
+      const sticky = prep ? null : stickyFallbackRefusal(ports.stickySession(), primarySession!);
       if (sticky) {
         noteRecovery(`A further lane was then REFUSED: ${sticky.reason}`);
         terminal("exhausted", sticky.reason, "no-target");
@@ -1678,7 +1733,36 @@ export async function runGenerationWithFallback(
       // releasing twice would be a teardown of whatever is loaded now — so it
       // carries that proof forward rather than performing a second one.
       let cleanup: AttemptCleanup | null = null;
-      if (authorizedRecovery) {
+      if (prep) {
+        // No session was created for the primary, and that is proved the only
+        // way it can be: the engine holds nothing. A session that IS loaded is
+        // not this run's to release, so the run stops rather than loading a
+        // fallback over it.
+        const live = ports.loadedSession();
+        if (live) {
+          record.cleanup = {
+            status: "unknown",
+            reason:
+              `The primary did not run, but a session is loaded (serial ${live.serial}, ` +
+              `${live.backend}/${live.computeUnit}) that this run did not create.`,
+            receiptSessionSerial: null,
+            receiptOutcome: null,
+            authorized: false,
+          };
+          terminal("cleanup-unconfirmed", record.cleanup.reason, "cleanup");
+        }
+        cleanup = {
+          status: "confirmed-clean",
+          reason: "The primary was not loaded, and the engine reports no loaded session.",
+        };
+        record.cleanup = {
+          status: cleanup.status,
+          reason: cleanup.reason,
+          receiptSessionSerial: null,
+          receiptOutcome: null,
+          authorized: true,
+        };
+      } else if (authorizedRecovery) {
         cleanup = authorizedRecovery.cleanup;
         record.cleanup = {
           status: authorizedRecovery.cleanup.status,
@@ -1742,7 +1826,7 @@ export async function runGenerationWithFallback(
       // Read AFTER the release on both routes, which is the point: a candidate
       // chosen against a snapshot from before the teardown is a candidate
       // chosen against a device that has since given several gigabytes back.
-      const input = await ports.plannerInput(primarySession!.modelId!).catch(() => null);
+      const input = await ports.plannerInput(primaryModelId!).catch(() => null);
       if (!input) {
         const noInput =
           "A fresh planner input could not be acquired, and a previous snapshot is not " +
@@ -1753,7 +1837,14 @@ export async function runGenerationWithFallback(
         }
         terminal("fresh-check-refused", noInput, "fresh-checks");
       }
-      const primaryResolved = primaryExecutionTarget(primarySession!, input!);
+      const primaryResolved = prep
+        ? (() => {
+            const row = input!.installed.find((m) => m.id === prep.modelId);
+            return row
+              ? { target: prep.target, row }
+              : { target: null, reason: `The primary's model row (${prep.modelId}) is no longer installed.` };
+          })()
+        : primaryExecutionTarget(primarySession!, input!);
       if (primaryResolved.target === null) {
         noteRecovery(`No further lane was started: ${primaryResolved.reason}`);
         terminal("not-attempted", primaryResolved.reason, "no-primary-identity");
@@ -1770,72 +1861,6 @@ export async function runGenerationWithFallback(
         requested,
         profile: profile!,
       };
-      const choices = buildFallbackChoices(input!);
-      // The first lane BELOW the session that just stopped — the released one
-      // on a recovery continuation, so the hop advances one candidate and
-      // never skips past several. `oneHopFallbackTarget` stops at the first
-      // lane the profile still names and refuses outright at a saved choice
-      // that no longer resolves, rather than shopping onwards.
-      const chosen = oneHopFallbackTarget(requested.lane, profile!, choices);
-      if (chosen.target === null) {
-        const exhausted = [chosen.reason, ...chosen.skipped].join(" ");
-        noteRecovery(`No candidate remains, so no further lane was started: ${exhausted}`);
-        terminal("exhausted", exhausted, "no-target");
-      }
-      // `let`, not `const`: the user may name a different target at the
-      // confirmation, and from then on every check, the gate, the load and the
-      // record describe THAT target. `record.proposed` below keeps the
-      // profile's own proposal and is never rewritten.
-      let { target, option } = chosen;
-      let fallbackRow = input!.installed.find((m) => m.id === target.selection.model.id)!;
-      /** What the user chose at the confirmation, when one was asked. */
-      let userChose: ThreadFallbackChoice | null = null;
-      if (authorizedRecovery) {
-        authorizedRecovery.interval.nextCandidate = {
-          modelId: target.selection.model.id,
-          modelName: target.selection.model.displayName,
-          lane: target.lane,
-          reason:
-            `The first lane below ${FALLBACK_LANE_LABELS[requested.lane]} that the ` +
-            "profile still names, resolved against a planner input read after the " +
-            "stalled session was released." +
-            (chosen.skipped.length ? ` Skipped: ${chosen.skipped.join(" ")}` : ""),
-        };
-      }
-      record.proposed = {
-        modelId: target.selection.model.id,
-        modelName: target.selection.model.displayName,
-        lane: target.lane,
-        backend: target.selection.model.backend,
-        computeUnit: target.selection.computeUnit,
-        capability: option.capability,
-      };
-
-      /**
-       * The failed primary as the contract's attempt 1.
-       *
-       * Synthesised HERE, for the gate, and stored nowhere. The gate reads its
-       * number, target, result, failure, output and cleanup — all of which were
-       * observed. Its `fresh` and `consent` fields are structural requirements
-       * of `ExecutionAttempt` that the gate does not read, and they carry what
-       * was actually true: the requested plan needs no consent, and no fresh
-       * evidence was acquired for a session the ordinary activation path had
-       * already loaded.
-       */
-      const attemptOne = (fresh: FreshAttemptEvidence): ExecutionAttempt => ({
-        number: 1,
-        target: requested,
-        consent: { required: false, status: "not-required", reason: "requested-plan" },
-        fresh: { ...fresh, attemptNumber: 1, target: requested },
-        output,
-        result: "failed",
-        failure,
-        // Non-null on this route: the gate is only reached by the automatic
-        // path, which proved the release immediately above. A recovery
-        // continuation carries its own proof and does not run the gate.
-        cleanup: cleanup!,
-      });
-
       /**
        * The fresh observations for ONE attempt against ONE target.
        *
@@ -1907,6 +1932,134 @@ export async function runGenerationWithFallback(
         };
       };
 
+      const choices = buildFallbackChoices(input!);
+      // The first lane BELOW the session that just stopped — the released one
+      // on a recovery continuation, so the hop advances one candidate and
+      // never skips past several. `oneHopFallbackTarget` stops at the first
+      // lane the profile still names and refuses outright at a saved choice
+      // that no longer resolves, rather than shopping onwards.
+      //
+      // A primary that could not run walks the profile's configured choices
+      // instead (`configuredFallbackWalk`): a choice that is still the saved
+      // target but cannot run now is SKIPPED — no attempt number, no budget —
+      // and the first one the contract's fresh gate admits is proposed. A
+      // saved choice that no longer resolves still stops the walk, exactly as
+      // here. The pre-consent screen is the walk's own check for its pick.
+      let walkedFresh: FreshAttemptEvidence | null = null;
+      const walkConfigured = async (): Promise<
+        | { target: ExecutionTarget; option: FallbackOption; skipped: string[] }
+        | { target: null; reason: string; skipped: string[] }
+      > => {
+        const walk = configuredFallbackWalk(requested.lane, profile!, choices);
+        const skipped: SkippedCandidate[] = [];
+        record.skipped = skipped;
+        const lines = () => [...walk.notes, ...skipped.map(describeSkippedCandidate)];
+        setStage("fresh-checks");
+        for (const entry of walk.candidates) {
+          if (entry.kind === "skip") {
+            skipped.push(entry.skipped);
+            ports.record(record);
+            continue;
+          }
+          const row = input!.installed.find((m) => m.id === entry.target.selection.model.id)!;
+          const fresh = await acquireFresh("pre-consent", input!, entry.target, row, entry.option, 2);
+          const decision = freshAttemptDecision(fallbackRequest, entry.target, 2, fresh);
+          noteDecision(decision);
+          if (decision.allowed) {
+            walkedFresh = fresh;
+            return { target: entry.target, option: entry.option, skipped: lines() };
+          }
+          // Refusals about the RUN, not about this candidate, end the walk:
+          // every later candidate would be refused for the same reason.
+          if (fresh.cancelled) {
+            terminal("cancelled", decision.reason, "fresh-checks");
+          }
+          if (fresh.session.status !== "pass") {
+            terminal("fresh-check-refused", decision.reason, "fresh-checks");
+          }
+          const payloadFailed = fresh.payload.status !== "pass";
+          skipped.push({
+            role: "fallback",
+            modelId: row.id,
+            modelName: row.displayName,
+            lane: entry.target.lane,
+            stage: payloadFailed ? "artifact" : "admission",
+            code: payloadFailed ? `payload-${fresh.payload.status}` : "fresh-check-refused",
+            reason: decision.reason,
+          });
+          ports.record(record);
+        }
+        return {
+          target: null,
+          skipped: lines(),
+          reason:
+            walk.stop ??
+            `No configured fallback below ${FALLBACK_LANE_LABELS[requested.lane]} can run now.`,
+        };
+      };
+      const chosen = prep
+        ? await walkConfigured()
+        : oneHopFallbackTarget(requested.lane, profile!, choices);
+      if (chosen.target === null) {
+        const exhausted = [chosen.reason, ...chosen.skipped].join(" ");
+        noteRecovery(`No candidate remains, so no further lane was started: ${exhausted}`);
+        terminal("exhausted", exhausted, "no-target");
+      }
+      // `let`, not `const`: the user may name a different target at the
+      // confirmation, and from then on every check, the gate, the load and the
+      // record describe THAT target. `record.proposed` below keeps the
+      // profile's own proposal and is never rewritten.
+      let { target, option } = chosen;
+      let fallbackRow = input!.installed.find((m) => m.id === target.selection.model.id)!;
+      /** What the user chose at the confirmation, when one was asked. */
+      let userChose: ThreadFallbackChoice | null = null;
+      if (authorizedRecovery) {
+        authorizedRecovery.interval.nextCandidate = {
+          modelId: target.selection.model.id,
+          modelName: target.selection.model.displayName,
+          lane: target.lane,
+          reason:
+            `The first lane below ${FALLBACK_LANE_LABELS[requested.lane]} that the ` +
+            "profile still names, resolved against a planner input read after the " +
+            "stalled session was released." +
+            (chosen.skipped.length ? ` Skipped: ${chosen.skipped.join(" ")}` : ""),
+        };
+      }
+      record.proposed = {
+        modelId: target.selection.model.id,
+        modelName: target.selection.model.displayName,
+        lane: target.lane,
+        backend: target.selection.model.backend,
+        computeUnit: target.selection.computeUnit,
+        capability: option.capability,
+      };
+
+      /**
+       * The failed primary as the contract's attempt 1.
+       *
+       * Synthesised HERE, for the gate, and stored nowhere. The gate reads its
+       * number, target, result, failure, output and cleanup — all of which were
+       * observed. Its `fresh` and `consent` fields are structural requirements
+       * of `ExecutionAttempt` that the gate does not read, and they carry what
+       * was actually true: the requested plan needs no consent, and no fresh
+       * evidence was acquired for a session the ordinary activation path had
+       * already loaded.
+       */
+      const attemptOne = (fresh: FreshAttemptEvidence): ExecutionAttempt => ({
+        number: 1,
+        target: requested,
+        consent: { required: false, status: "not-required", reason: "requested-plan" },
+        fresh: { ...fresh, attemptNumber: 1, target: requested },
+        output,
+        result: "failed",
+        failure,
+        // Non-null on this route: the gate is only reached by the automatic
+        // path, which proved the release immediately above. A recovery
+        // continuation carries its own proof and does not run the gate.
+        cleanup: cleanup!,
+      });
+
+
       if (authorizedRecovery) {
         // ── The recovery continuation's own admission ────────────────
         //
@@ -1956,11 +2109,15 @@ export async function runGenerationWithFallback(
         // Vesta already knows it will refuse — the same reasoning as the
         // pre-confirmation contact screen in the orchestrator.
         setStage("fresh-checks");
-        const preFresh = await acquireFresh("pre-consent", input!, target, fallbackRow, option, 2);
-        const preDecision = freshAttemptDecision(fallbackRequest, target, 2, preFresh);
-        noteDecision(preDecision);
-        if (!preDecision.allowed) {
-          terminal("fresh-check-refused", preDecision.reason, "fresh-checks");
+        // A walked candidate was screened by exactly this check already.
+        const preFresh =
+          walkedFresh ?? (await acquireFresh("pre-consent", input!, target, fallbackRow, option, 2));
+        if (!walkedFresh) {
+          const preDecision = freshAttemptDecision(fallbackRequest, target, 2, preFresh);
+          noteDecision(preDecision);
+          if (!preDecision.allowed) {
+            terminal("fresh-check-refused", preDecision.reason, "fresh-checks");
+          }
         }
 
         // ── Consent ─────────────────────────────────────────────────────────
@@ -2087,8 +2244,12 @@ export async function runGenerationWithFallback(
               ],
             },
             reason:
-              `${primaryRow.displayName} on ${FALLBACK_LANE_LABELS[requested.lane]} failed ` +
-              `before producing any output: ${failure.reason}`,
+              prep
+                ? `${primaryRow.displayName} on ${FALLBACK_LANE_LABELS[requested.lane]} could ` +
+                  `not run: ${failure.reason}` +
+                  (chosen.skipped.length ? ` Skipped: ${chosen.skipped.join(" ")}` : "")
+                : `${primaryRow.displayName} on ${FALLBACK_LANE_LABELS[requested.lane]} failed ` +
+                  `before producing any output: ${failure.reason}`,
           };
           const offers = await screenOffers();
           proposal.alternates = [...offers]
@@ -2236,7 +2397,7 @@ export async function runGenerationWithFallback(
         let finalFresh = preFresh;
         if (approval) {
           setStage("fresh-checks");
-          const freshInput = await ports.plannerInput(primarySession!.modelId!).catch(() => null);
+          const freshInput = await ports.plannerInput(primaryModelId!).catch(() => null);
           if (!freshInput) {
             terminal(
               "fresh-check-refused",
@@ -2486,7 +2647,7 @@ export async function runGenerationWithFallback(
                 primaryModelName: primaryRow.displayName,
                 // Non-null here: `primaryExecutionTarget` refused the whole run
                 // otherwise.
-                primaryModelId: primarySession!.modelId,
+                primaryModelId,
                 primaryLane: requested.lane,
                 failureClass: failure.kind,
                 reason: failure.reason,
@@ -3076,7 +3237,7 @@ export async function runGenerationWithFallback(
           // release — a candidate chosen against a planner input from before
           // the stall is a candidate chosen against a device that has since
           // unloaded several gigabytes.
-          const hopInput = await ports.plannerInput(primarySession!.modelId!).catch(() => null);
+          const hopInput = await ports.plannerInput(primaryModelId!).catch(() => null);
           if (!hopInput) {
             interval.freshCheck = {
               allowed: false,

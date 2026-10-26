@@ -4,6 +4,7 @@
 
 import { generate, isLoaded, stopRequestedBy } from "../llm/llm-engine";
 import { generateWithFallback } from "../llm/fallback-ports";
+import type { PrimaryPreparationFailure } from "../llm/candidate-chain";
 import type { FallbackTurnSummary } from "../llm/fallback-attempt-log";
 import { lastFallbackExecution } from "../llm/fallback-attempt-log";
 import { lastConsumedFallbackInjection } from "../llm/fallback-failure-injection";
@@ -132,6 +133,14 @@ export type EnginePreparation =
       requestedBy: "selected" | "thread-override";
       /** The thread's own target, when the conversation has one. */
       threadTargetLabel: string | null;
+      /**
+       * The requested primary was skipped before any load (runtime absent,
+       * artifact not ready) and nothing is loaded for it; the first-pass
+       * generation hands this to the fallback executor, which walks the
+       * configured fallbacks. A load that was issued and rejected is
+       * `ok: false` instead. See `lib/llm/candidate-chain.ts`.
+       */
+      primaryUnavailable?: PrimaryPreparationFailure;
     }
   | { ok: false; error: string };
 
@@ -1025,7 +1034,7 @@ async function runTurn(
           "stopped-before-generation",
         );
       }
-      if (!isLoaded()) {
+      if (!prepared.primaryUnavailable && !isLoaded()) {
         return out({ type: "error", error: "No model loaded" }, "no-model");
       }
     }
@@ -1085,6 +1094,9 @@ async function runTurn(
         // Whose choice the primary is: the global selection, or this
         // conversation's thread override. Provenance on any fallback claim.
         ...(turnRouting ? { routing: { requestedBy: turnRouting.requestedBy } } : {}),
+        ...(turnRouting?.primaryUnavailable
+          ? { primaryUnavailable: turnRouting.primaryUnavailable }
+          : {}),
         options: {
           // The assistant turn the user is watching. This is the run the
           // diagnostics screen means by "Last run".

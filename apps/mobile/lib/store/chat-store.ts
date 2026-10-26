@@ -347,6 +347,10 @@ export const useChatStore = create<ChatState>((set, get) => {
         if (!outcome.ok) {
           console.warn(`[chat-store] thread routing: ${outcome.route.sentence}`);
           set({ notice: outcome.error });
+        } else if (outcome.primaryUnavailable) {
+          // Nothing is loaded here; the next TURN walks the configured
+          // fallbacks under its own engine claim.
+          console.warn(`[chat-store] thread routing: ${outcome.primaryUnavailable.error}`);
         }
       } else if (active && route.load) {
         // Before the load, not after, and awaited. The NPU backend refuses on
@@ -715,6 +719,9 @@ export const useChatStore = create<ChatState>((set, get) => {
                   threadTargetLabel: outcome.threadTarget
                     ? threadTargetLabel(outcome.threadTarget)
                     : null,
+                  ...(outcome.primaryUnavailable
+                    ? { primaryUnavailable: outcome.primaryUnavailable }
+                    : {}),
                 }
               : { ok: false, error: outcome.error };
           },

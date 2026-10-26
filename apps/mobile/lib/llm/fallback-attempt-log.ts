@@ -39,6 +39,7 @@ import type { CleanupOutcome } from "./cleanup-receipt";
 import type { ModelBackendId } from "../models/types";
 import type { PlanComputeUnit } from "../models/execution-planner";
 import type { EngineSurface } from "./engine-owner";
+import type { SkipStage, SkippedCandidate } from "./candidate-chain";
 
 /** One attempt, identified by the exact installed representation it ran. */
 export interface FallbackAttemptProvenance {
@@ -91,6 +92,16 @@ export interface FallbackAttemptProvenance {
    * from it. Null when no failure was classified for this attempt.
    */
   eligibility?: { allowed: boolean; reason: string };
+  /**
+   * Present only on a PRIMARY that was skipped before any load — its runtime
+   * is absent or its artifact is not ready. Nothing was loaded and nothing
+   * generated on it (`attempted: false`): it holds the contract's attempt-1
+   * slot as the original request without having executed anything, and spends
+   * no real attempt. A primary that actually ran and failed has no
+   * `preparation`; one whose load was issued and rejected never reaches this
+   * record. See `lib/llm/candidate-chain.ts`.
+   */
+  preparation?: { attempted: false; stage: SkipStage; code: string };
   /**
    * The stall that ENDED this attempt, when one did.
    *
@@ -404,6 +415,13 @@ export interface FallbackExecutionRecord {
    * on its conversation's own model choice; absent for the global selection.
    */
   requestedBy?: "selected" | "thread-override";
+  /**
+   * Configured fallback candidates set aside WITHOUT an attempt, in walk
+   * order: runtime absent, artifact not ready, or admission refused before
+   * anything was loaded. They hold no attempt number and spend none of the
+   * attempt limit. Absent on every run that walked nothing.
+   */
+  skipped?: SkippedCandidate[];
   fallback: FallbackAttemptProvenance | null;
   /**
    * Every zero-output threshold crossing in this run, in order.

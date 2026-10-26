@@ -145,13 +145,17 @@ it("a payload that cannot be confirmed is refused before any load", async () => 
 });
 
 it("a target that fails to LOAD reports it and leaves the thread's choice standing", async () => {
-  const { ports } = fake({ loadThrows: "NPU_CLEANUP_FAILED" });
+  const { ports, calls } = fake({ loadThrows: "NPU_CLEANUP_FAILED" });
   const out = await prepareConversationTurn(args(override(GPU)), ports);
+  // Terminal: an issued load that rejected is not proof the runtime is empty,
+  // so it is never handed on to the fallback executor.
   expect(out.ok).toBe(false);
   if (!out.ok) {
     expect(out.error).toMatch(/failed to load: NPU_CLEANUP_FAILED/);
     expect(out.error).toMatch(/choice is unchanged/);
   }
+  expect(out).not.toHaveProperty("primaryUnavailable");
+  expect(calls.marked).toEqual([]);
 });
 
 it("an unreadable saved choice refuses the turn and loads nothing", async () => {

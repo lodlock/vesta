@@ -2699,7 +2699,11 @@ model has to finish loading and nothing will be generated) — `docs/BUGS.md` #7
 now-ineligible target, or a payload that no longer checks out, refuses the turn
 with the reason and "Nothing was substituted. Change this conversation's model,
 or return it to default routing." The override is NOT cleared and nothing else
-runs under its name.
+runs under its name. **Exception (2026-10-25):** a target that is still the
+exact saved one but is refused by the planner on a hard fact about this build
+or its artifact (`runtime-missing`, `not-ready`, …) is not refused — the turn
+continues into the fallback walk. See *A primary that cannot run before
+generation* below.
 
 A STORAGE READ of the routing that fails is not "no override": the row may hold
 one. It reads as `unreadable` with `readFailed: true` — the turn is refused,
@@ -2711,12 +2715,83 @@ The picker refuses a choice already known to be unusable BEFORE saving it
 fresh planner input and pass the executor's own lightweight payload check
 (`devicePayloadCheck` — the file at its recorded size, or the GenieX manager
 still resolving the name). No hashing, no download, no load; a refusal keeps
-the picker open with the reason. A target that fails to LOAD is reported as such — exactly
-as a global primary that fails to load is — and does not enter the fallback
-executor, which acts on a generation's failure on a loaded session. A target
-that loads and fails to generate is a primary failure of THAT target, and the
+the picker open with the reason. A target whose load is actually issued and
+then FAILS is reported as such — exactly as a global primary that fails to load
+is — and does not enter the fallback executor (see the boundary in the section
+below). A target that loads and fails to generate is a primary failure of THAT target, and the
 executor falls back from it by its existing rules (`record.requestedBy:
 "thread-override"`).
+
+### A primary that cannot run before generation — implemented, 2026-10-25
+
+The build-1088 class: a QAIRT primary is selected, the Qualcomm runtime is not
+in the APK, CPU fallbacks are installed and configured — and the turn used to
+end in `prepareEngine` before the fallback executor ever ran.
+
+`prepareConversationTurn` now returns `ok: true, loaded: false,
+primaryUnavailable: PrimaryPreparationFailure` (`lib/llm/candidate-chain.ts`)
+when the selected or thread primary is known unavailable **before any load is
+issued**: the planner excludes exactly this (row, lane) with a hard code
+(`primarySkipsOnExclusion`: `runtime-missing`, or an artifact code such as
+`not-ready`). It is recorded as not attempted (`attempted: false`, typed as the
+literal) with a `SkipStage`; its failure class comes from the typed stage
+(`backend-unavailable` / `compatibility-refused`), never from a message.
+
+**The boundary.** A primary whose load was actually issued and then rejected
+does NOT enter this walk. It ends the turn with its own sentence (`ok: false`),
+exactly as before this milestone, on both the selected and the thread-override
+load paths. A rejected load promise is not authoritative proof that the native
+runtime is empty — on the QAIRT path JS may drop its references while the
+native wrapper holds partially initialized state — so loading another candidate
+straight after it could overlap with surviving native state. Chaining
+`load attempted → failure → authoritative cleanup/release proof → next
+candidate` is a separate, later milestone (PLANNED), using the same
+ownership/runtime-block rules stall recovery uses.
+
+Still refused as before: a primary load that was issued and rejected (above), a saved target that matches nothing installed
+(stale), a payload that fails, an unreadable routing row, a selected GenieX
+GGUF with no saved compute unit (no lane can be named), and a prepare-runtime
+throw the planner does not explain.
+
+The orchestrator passes it to `runGenerationWithFallback` as
+`request.primaryUnavailable`. The executor generates nothing on the primary;
+the failure is the contract's attempt 1 with output `none`; "cleanup" is
+`confirmed-clean` only when the engine holds no session (anything loaded
+refuses `cleanup-unconfirmed` — it is not this run's to release); the sticky
+check is not asked (no session). Candidates come from
+`configuredFallbackWalk` instead of `oneHopFallbackTarget`:
+
+- profile lanes below the primary, in order;
+- a saved choice still installed but planner-excluded → **skipped**;
+- a resolved choice the fresh gate refuses for a candidate-specific reason
+  (payload, admission) → **skipped**; a refusal about the RUN (cancelled,
+  session not clean) ends the walk;
+- a saved choice that matches nothing installed → **stop** (conservative,
+  unchanged);
+- the first admitted candidate is proposed. Its pre-consent fresh check IS the
+  walk's check, so consent is asked once, only for a runnable target, and with
+  consent off the same order runs automatically.
+
+Skipped candidates are recorded in `record.skipped` (`SkippedCandidate`), get
+no attempt number and spend none of `FALLBACK_ATTEMPT_LIMIT`. The primary keeps
+the contract's slot 1 as the original request with `primary.preparation =
+{ attempted: false, stage, code }` — a primary that actually executed and failed
+carries no `preparation` — and the first real fallback keeps the contract's
+number, attempt 2, although it is the run's first real execution. The fallback
+diagnostics (`lib/diagnostics/fallback-report.ts`) print the skipped primary as
+"NOT ATTEMPTED (skipped before load)" with its stage, code and reason, list
+`record.skipped` without attempt numbers, and say that the attempt-2 fallback
+was the first real execution; display numbering does not redefine the budget. No eligible candidate
+is one terminal (`exhausted`) rethrowing the primary's own sentence. Global
+selection, profile and stored thread choice are not written (a granted consent
+still records the thread choice, as before).
+
+Not in this milestone: chaining after the PRIMARY's actual load failure (above),
+chaining after a FALLBACK's own load failure, and the walk for an ordinary
+generation failure (which still uses
+`oneHopFallbackTarget`). Tests: `lib/llm/__tests__/primary-unavailable-fallback.test.ts` (both sides of the
+boundary), `lib/orchestrator/__tests__/thread-routing-turn.test.ts` (a rejected
+primary load never reaches the executor), `lib/diagnostics/__tests__/fallback-report.test.ts`.
 
 ### The fallback confirmation
 

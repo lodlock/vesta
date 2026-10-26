@@ -107,6 +107,17 @@ export interface FallbackOption {
    * Unavailable. A preference describes a model, not which lane was chosen.
    */
   thinkingPreference: ThinkingPreference;
+  /**
+   * The planner's own exclusion code for this exact (row, backend, compute)
+   * pairing, when it refused one — `runtime-missing`, `not-ready`,
+   * `compute-unknown`, … — and null when it admitted it.
+   *
+   * Carried so an execution walk can say WHY a saved target cannot run this
+   * turn (runtime absent, artifact not ready, admission refused) without
+   * parsing `capabilityReason`. Derived, like `thinking`, and never part of a
+   * saved selection.
+   */
+  exclusionCode?: string | null;
 }
 /**
  * Five answers, because "we have not looked" is not one of the other four.
@@ -189,6 +200,7 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
         observations.get(thinkingScopeKey(model) ?? "") ?? null,
         upstreamVariantEvidence(model, model.thinking?.provenance)),
       thinkingPreference: model.thinkingPreference,
+      exclusionCode: code,
       capability, capabilityReason: reason ?? (confirmed ? evidence.map((e) => e.reason).join("; ")
         : candidate.backend === "llama_cpp" ? "Bundled llama.cpp CPU backend accepts installed GGUF; load success is not guaranteed."
         : candidate.backend === "qualcomm_npu" ? "Existing strict QAIRT artifact/runtime admission passes; execution is not confirmed."

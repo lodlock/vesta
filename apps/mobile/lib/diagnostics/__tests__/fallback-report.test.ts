@@ -527,3 +527,69 @@ describe("what the profile proposed, what the user chose, what ran", () => {
     expect(block).not.toMatch(/User choice/);
   });
 });
+
+describe("a primary skipped before any load", () => {
+  // The build-1088 shape: the QAIRT primary's runtime is absent, a configured
+  // GPU fallback is skipped too, and the CPU fallback answers.
+  const skippedPrimary = (): FallbackExecutionRecord => {
+    const base = record();
+    return record({
+      primary: {
+        ...base.primary!,
+        failure: { kind: "backend-unavailable", reason: "QAIRT runtime is not in this build." },
+        preparation: { attempted: false, stage: "runtime", code: "runtime-missing" },
+      },
+      cleanup: {
+        status: "confirmed-clean",
+        reason: "The primary was not loaded, and the engine reports no loaded session.",
+        receiptSessionSerial: null,
+        receiptOutcome: null,
+        authorized: true,
+      },
+      skipped: [
+        {
+          role: "fallback", modelId: "gpu-row", modelName: "Qwen3 4B GPU", lane: "gpu",
+          stage: "artifact", code: "not-ready", reason: "The artifact is still downloading.",
+        },
+      ],
+    });
+  };
+
+  it("shows the primary as not attempted with its reason, never as attempt 1 failed", () => {
+    const block = fallbackReportBlock(snapshot({ record: skippedPrimary() }));
+    expect(block).toMatch(/Primary: Qwen3 4B \(NPU\) — NOT ATTEMPTED \(skipped before load\)/);
+    expect(block).toMatch(/Skipped at: runtime \(runtime-missing\) — QAIRT runtime is not in this build\./);
+    expect(block).toMatch(/no real attempt was spent/);
+    expect(block).not.toMatch(/Primary \(attempt 1\)/);
+    expect(block).not.toMatch(/Emitted output: none\n {2}Result: failed/);
+  });
+
+  it("lists skipped fallbacks without attempt numbers and keeps the contract's slot for the run", () => {
+    const block = fallbackReportBlock(snapshot({ record: skippedPrimary() }));
+    expect(block).toMatch(/Skipped fallback candidates \(not attempted\): 1/);
+    expect(block).toMatch(/Qwen3 4B GPU · GPU — skipped \(artifact not available, not-ready\): The artifact is still downloading\./);
+    // The real fallback keeps the contract's number; the report says it was
+    // the first real execution rather than renumbering it.
+    expect(block).toMatch(/Fallback \(attempt 2\): Qwen3-4B HiFi/);
+    expect(block).toMatch(/this was the run's first real execution/);
+    expect(fallbackHeadline(snapshot({ record: skippedPrimary() })).summary).toMatch(
+      /^fallback succeeded \(primary skipped, not attempted\):/,
+    );
+  });
+
+  it("says so in the compact summary as well", () => {
+    const summary = fallbackReportSummary(snapshot({ record: skippedPrimary() }));
+    expect(summary).toMatch(/Primary: Qwen3 4B \(NPU\) · QAIRT \/ NPU · NOT ATTEMPTED \(skipped: runtime, runtime-missing\)/);
+    expect(summary).toMatch(/Skipped fallbacks \(not attempted\): Qwen3 4B GPU \(not-ready\)/);
+  });
+
+  it("leaves an actually attempted primary failure described as an attempt", () => {
+    const block = fallbackReportBlock(snapshot());
+    expect(block).toMatch(/Primary \(attempt 1\): Qwen3 4B \(NPU\)/);
+    expect(block).toMatch(/Result: failed/);
+    expect(block).not.toMatch(/NOT ATTEMPTED/);
+    expect(block).not.toMatch(/Skipped fallback candidates/);
+    expect(block).not.toMatch(/first real execution/);
+    expect(fallbackReportSummary(snapshot())).toMatch(/output none · generation-failed-before-output/);
+  });
+});

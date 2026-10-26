@@ -36,6 +36,7 @@ import {
   stallRecoveryChoiceLabel,
 } from "../llm/stall-recovery";
 import { FALLBACK_LANE_LABELS } from "../models/fallback-profile";
+import { describeSkippedCandidate } from "../llm/candidate-chain";
 import type { FreshCheck } from "../models/fallback-execution-contract";
 import {
   fallbackFailureInjection,
@@ -152,7 +153,8 @@ export function fallbackHeadline(snapshot: FallbackReportSnapshot): {
     case "fallback-succeeded":
       return {
         summary:
-          `fallback succeeded: ${lane(record.primary)} → ${lane(record.fallback)}` +
+          `fallback succeeded${record.primary?.preparation ? " (primary skipped, not attempted)" : ""}: ` +
+          `${lane(record.primary)} → ${lane(record.fallback)}` +
           ` (${record.fallback?.modelName ?? "unknown model"})${armed}`,
         attention: false,
       };
@@ -182,7 +184,12 @@ export function fallbackHeadline(snapshot: FallbackReportSnapshot): {
     case "fallback-load":
       return { summary: `fallback failed to load${armed}`, attention: true };
     case "fallback-generate":
-      return { summary: `fallback attempted and failed after primary failure${armed}`, attention: true };
+      return {
+        summary: record.primary?.preparation
+          ? `fallback attempted and failed after the primary was skipped${armed}`
+          : `fallback attempted and failed after primary failure${armed}`,
+        attention: true,
+      };
     // The three stall-recovery stages, and the distinction they keep: a run
     // that stopped here stopped because the USER decided, so the headline says
     // whose decision it was. `attention` is still true — a turn with no answer
@@ -240,8 +247,35 @@ function check(label: string, value: FreshCheck): string {
   return `  ${label}: ${value.status} — ${value.reason}`;
 }
 
+/**
+ * A primary skipped before any load. It is printed as NOT ATTEMPTED, never as
+ * "attempt 1 failed": nothing was loaded and nothing generated on it, and it
+ * spent none of the attempt budget. Its slot number is the contract's, kept
+ * out of the heading so it cannot read as an execution.
+ */
+function skippedPrimaryLines(label: string, attempt: FallbackAttemptProvenance): string[] {
+  const prep = attempt.preparation!;
+  return [
+    `${label}: ${attempt.modelName || attempt.modelId || "unknown"} — NOT ATTEMPTED (skipped before load)`,
+    `  Exact identity: ${attempt.modelId || "none"} · ${attempt.backend} · ` +
+      `${attempt.computeUnit} · ${attempt.lane ? FALLBACK_LANE_LABELS[attempt.lane] : "lane not resolved"}`,
+    `  Skipped at: ${prep.stage} (${prep.code})` +
+      (attempt.failure ? ` — ${attempt.failure.reason}` : ""),
+    "  Nothing was loaded and no generation was dispatched; no real attempt was spent.",
+    ...(attempt.eligibility
+      ? [
+          `  Fallback eligible: ${attempt.eligibility.allowed ? "yes" : "no"}` +
+            (attempt.eligibility.reason
+              ? ` — ${attempt.eligibility.reason}`
+              : " — the contract permits considering another target"),
+        ]
+      : []),
+  ];
+}
+
 function attemptLines(label: string, attempt: FallbackAttemptProvenance | null): string[] {
   if (!attempt) return [`${label}: not recorded`];
+  if (attempt.preparation) return skippedPrimaryLines(label, attempt);
   return [
     `${label} (attempt ${attempt.number}): ${attempt.modelName || attempt.modelId || "unknown"}`,
     `  Exact identity: ${attempt.modelId || "none"} · ${attempt.backend} · ` +
@@ -522,6 +556,14 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
           `  Capability: ${record.proposed.capability}`,
         ]
       : ["Proposed fallback: none"]),
+    // Configured candidates set aside before anything was loaded for them.
+    // Listed without attempt numbers: they spent none of the budget.
+    ...(record.skipped?.length
+      ? [
+          `Skipped fallback candidates (not attempted): ${record.skipped.length}`,
+          ...record.skipped.map((c) => `  ${describeSkippedCandidate(c)}`),
+        ]
+      : []),
     // What the user chose at the confirmation, kept apart from what the
     // profile proposed above — never folded into it.
     ...(record.userChoice
@@ -551,6 +593,11 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
       ? record.fresh.flatMap((fresh) => [...freshLines(fresh), ""])
       : ["Fresh checks: not reached", ""]),
     ...attemptLines("Fallback", record.fallback),
+    // The slot number above is the contract's. With a skipped primary it is
+    // still "attempt 2", and it is the run's FIRST real execution.
+    ...(record.fallback && record.primary?.preparation
+      ? ["  The primary was skipped, so this was the run's first real execution."]
+      : []),
     "",
     // Every zero-output interval in the run, in order, across attempts. Empty
     // on an ordinary run: nothing crossed the bound, so nobody was asked.
@@ -620,7 +667,14 @@ export function fallbackReportSummary(snapshot: FallbackReportSnapshot): string 
     `Stage: ${record.stage}`,
     `Primary: ${record.primary?.modelName || record.primary?.modelId || "not recorded"} · ${
       record.primary?.lane ? FALLBACK_LANE_LABELS[record.primary.lane] : "lane not resolved"
-    } · output ${record.primary?.output ?? "unknown"} · ${record.primary?.failure?.kind ?? "no failure"}`,
+    } · ${
+      record.primary?.preparation
+        ? `NOT ATTEMPTED (skipped: ${record.primary.preparation.stage}, ${record.primary.preparation.code})`
+        : `output ${record.primary?.output ?? "unknown"} · ${record.primary?.failure?.kind ?? "no failure"}`
+    }`,
+    ...(record.skipped?.length
+      ? [`Skipped fallbacks (not attempted): ${record.skipped.map((c) => `${c.modelName} (${c.code})`).join(", ")}`]
+      : []),
     // The evidence source belongs in the SUMMARY and not only in the body: the
     // clipboard summary is what gets pasted into a bug report, and "unknown"
     // without it cannot be acted on.

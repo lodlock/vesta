@@ -17,12 +17,18 @@
  *   to the global primary under the override's name, and never clears the
  *   override: the user's recovery is to change the thread's model or return it
  *   to default, and both are one tap from the chat.
- * - **Treat a load failure as a fallback.** A thread target that fails to LOAD
- *   is reported as such, exactly as a global primary that fails to load at
- *   activation is — neither enters the fallback executor, which acts on a
- *   generation's failure on a loaded session. A target that loads and then
- *   fails to generate is a primary failure of THAT target, and fallback
- *   descends from it by the executor's existing rules.
+ * - **End a turn whose primary cannot run when a fallback can.** A selected or
+ *   thread primary whose runtime is absent from this build or whose artifact
+ *   is not ready (the planner's own exclusion, `primarySkipsOnExclusion`) is
+ *   skipped WITHOUT a load and returned as `primaryUnavailable`: the turn
+ *   continues into the fallback executor, which walks the configured
+ *   fallbacks (`lib/llm/candidate-chain.ts`). The logical primary, the stored
+ *   thread choice and the profile are unchanged. A saved thread target that no
+ *   longer resolves at all is still refused, below.
+ * - **Load a fallback over a failed load.** A primary whose load was actually
+ *   issued and rejected ends the turn with its own sentence, as it always has:
+ *   a rejected load promise is not proof that the native runtime is empty, and
+ *   chaining into another load needs that proof first (a later milestone).
  * - **Touch the global selection or the profile.** Nothing here writes the
  *   registry or the profile; a GenieX target's compute unit is PINNED for this
  *   load, so the row's persisted compute preference is neither read for a lane
@@ -41,7 +47,17 @@ import type { FallbackSessionClaim } from "./fallback-session";
 import type { ThreadSessionClaim } from "./thread-session";
 import type { ExecutionTarget, FreshCheck } from "../models/fallback-execution-contract";
 import type { PlannerInput } from "../models/execution-planner";
-import { buildFallbackChoices } from "../models/fallback-profile";
+import {
+  buildFallbackChoices,
+  fallbackLane,
+  sameFallbackSelection,
+} from "../models/fallback-profile";
+import {
+  primarySkipsOnExclusion,
+  skipFailureClass,
+  skipStageForExclusion,
+  type PrimaryPreparationFailure,
+} from "./candidate-chain";
 import {
   resolveThreadTarget,
   sessionIsThreadTarget,
@@ -66,6 +82,13 @@ export interface ThreadTargetPorts {
   loadPinned(row: InstalledModel, computeUnit: ExecutionTarget["selection"]["computeUnit"]): Promise<void>;
   /** Load the selected row the way an activation does (persisted compute). */
   loadSelected(row: InstalledModel): Promise<void>;
+  /**
+   * The compute unit an activation-style load of `row` runs on, or null when
+   * it cannot be named (no saved GenieX unit). With no unit there is no lane,
+   * and a selected primary that cannot run keeps its old, fallback-free answer.
+   * Optional for the same reason: a port set without it names no lane.
+   */
+  selectedComputeUnit?(row: InstalledModel): Promise<ExecutionTarget["selection"]["computeUnit"] | null>;
   markThreadSession(claim: ThreadSessionClaim): void;
   now(): number;
 }
@@ -80,6 +103,14 @@ export type TurnTargetOutcome =
       threadTarget: ExecutionTarget | null;
       /** Whether this call loaded anything. */
       loaded: boolean;
+      /**
+       * The requested primary was skipped before any load: the planner refuses
+       * it on a hard fact about this build or its artifact. The turn continues
+       * into the fallback executor with this as its primary failure. Absent
+       * whenever the primary is resident, and never set for a load that was
+       * issued and failed — that ends the turn (`ok: false`).
+       */
+      primaryUnavailable?: PrimaryPreparationFailure;
     }
   | { ok: false; route: ConversationRoute; error: string };
 
@@ -130,21 +161,65 @@ export async function prepareConversationTurn(
     // refuse with "No model loaded". Stop stays effective across the load:
     // the orchestrator re-checks the turn's own Stop before it generates.
     const row = selectedRow!;
+    const sentence = (why: string) =>
+      route.basis === "other-thread-session"
+        ? `The selected model (${row.displayName}) could not be loaded in place of the ` +
+          `session another conversation's model choice left loaded: ${why}`
+        : `The selected model (${row.displayName}) could not be loaded: ${why}`;
+    let runtimeError: string | null = null;
     try {
       await ports.prepareRuntime(row);
+    } catch (err) {
+      runtimeError = err instanceof Error ? err.message : String(err);
+    }
+    const computeUnit = ports.selectedComputeUnit
+      ? await ports.selectedComputeUnit(row).catch(() => null)
+      : null;
+    const lane = computeUnit ? fallbackLane({ backend: row.backend, computeUnit }) : null;
+    // The planner's own hard refusal of exactly this (row, lane) pairing — the
+    // runtime is not in this build, the artifact is not ready — makes a load
+    // pointless: it is skipped, and the turn goes on to the fallbacks.
+    if (lane && computeUnit) {
+      const input = await ports.plannerInput().catch(() => null);
+      const excluded = input
+        ? buildFallbackChoices(input).unavailable[lane].find(
+            (o) =>
+              o.selection.model.id === row.id &&
+              o.selection.model.backend === row.backend &&
+              o.selection.computeUnit === computeUnit,
+          )
+        : undefined;
+      const code = excluded?.exclusionCode;
+      if (excluded && code && primarySkipsOnExclusion(code)) {
+        const stage = skipStageForExclusion(code);
+        return {
+          ok: true,
+          route,
+          requestedBy,
+          threadTarget,
+          loaded: false,
+          primaryUnavailable: {
+            target: { lane, selection: excluded.selection },
+            modelId: row.id,
+            modelName: row.displayName,
+            attempted: false,
+            stage,
+            code,
+            failure: { kind: skipFailureClass(stage), reason: excluded.capabilityReason },
+            error: sentence(excluded.capabilityReason),
+          },
+        };
+      }
+    }
+    if (runtimeError !== null) return { ok: false, route, error: sentence(runtimeError) };
+    try {
       args.onLoading?.();
       await ports.loadSelected(row);
     } catch (err) {
-      const why = err instanceof Error ? err.message : String(err);
-      return {
-        ok: false,
-        route,
-        error:
-          route.basis === "other-thread-session"
-            ? `The selected model (${row.displayName}) could not be loaded in place of the ` +
-              `session another conversation's model choice left loaded: ${why}`
-            : `The selected model (${row.displayName}) could not be loaded: ${why}`,
-      };
+      // A load that was issued and rejected is terminal: a rejected promise is
+      // not proof the native runtime holds nothing, so no fallback is loaded
+      // over it.
+      return { ok: false, route, error: sentence(err instanceof Error ? err.message : String(err)) };
     }
     return { ok: true, route, requestedBy, threadTarget, loaded: true };
   }
@@ -168,8 +243,38 @@ export async function prepareConversationTurn(
         `read to confirm it is still there. ${RECOVERY}`,
     };
   }
-  const resolved = resolveThreadTarget(override, buildFallbackChoices(input));
+  const overrideChoices = buildFallbackChoices(input);
+  const resolved = resolveThreadTarget(override, overrideChoices);
   if (resolved.status === "unavailable") {
+    const unavailable =
+      `This conversation is set to use ${label}, which is unavailable: ${resolved.reason} ${RECOVERY}`;
+    // Still the exact saved target, refused by the planner on a hard fact
+    // about this build or its artifact: skipped, and the turn goes on to the
+    // fallbacks. A target that matches nothing installed is refused as before.
+    const excluded = overrideChoices.unavailable[override.target.lane].find((o) =>
+      sameFallbackSelection(o.selection, override.target.selection),
+    );
+    const code = excluded?.exclusionCode;
+    if (excluded && code && primarySkipsOnExclusion(code)) {
+      const stage = skipStageForExclusion(code);
+      return {
+        ok: true,
+        route,
+        requestedBy,
+        threadTarget,
+        loaded: false,
+        primaryUnavailable: {
+          target: override.target,
+          modelId: override.target.selection.model.id,
+          modelName: override.target.selection.model.displayName,
+          attempted: false,
+          stage,
+          code,
+          failure: { kind: skipFailureClass(stage), reason: excluded.capabilityReason },
+          error: unavailable,
+        },
+      };
+    }
     return {
       ok: false,
       route,
@@ -194,6 +299,7 @@ export async function prepareConversationTurn(
     args.onLoading?.();
     await ports.loadPinned(row, override.target.selection.computeUnit);
   } catch (err) {
+    // Terminal, as above: an issued load that rejected walks no fallbacks.
     return {
       ok: false,
       route,
@@ -318,6 +424,15 @@ export function deviceThreadTargetPorts(): ThreadTargetPorts {
       (require("./fallback-ports") as typeof import("./fallback-ports")).devicePayloadCheck(row),
     loadPinned: (row, computeUnit) => loadRow(row, computeUnit),
     loadSelected: (row) => loadRow(row),
+    selectedComputeUnit: async (row) => {
+      if (row.backend === "qualcomm_npu") return "npu";
+      if (row.backend === "llama_cpp") return "cpu";
+      const { loadGenieXModelComputeUnit } =
+        require("../models/geniex-compute") as typeof import("../models/geniex-compute");
+      const unit = await loadGenieXModelComputeUnit(row.id);
+      // Hybrid is not a profile lane, so it names none.
+      return unit === "hybrid" ? null : unit;
+    },
     markThreadSession: (claim) =>
       (require("./thread-session") as typeof import("./thread-session")).markThreadSession(claim),
     now: Date.now,

@@ -16,6 +16,11 @@ import { processMessage, type ProcessOptions } from "../orchestrator";
 import { generate, isLoaded, stopRequestedBy } from "../../llm/llm-engine";
 import { currentEngineOwner, __resetEngineOwnerForTests } from "../../llm/engine-owner";
 import type { RunRecord } from "../../llm/run-record";
+import * as fallbackPorts from "../../llm/fallback-ports";
+import { prepareConversationTurn, type ThreadTargetPorts } from "../../llm/thread-target";
+import { buildFallbackChoices } from "../../models/fallback-profile";
+import type { PlannerInput } from "../../models/execution-planner";
+import { model, runtime } from "../../diagnostics/__tests__/execution-plan-fixtures";
 
 jest.mock("../../llm/llm-engine", () => ({
   loadedSession: jest.fn(() => null),
@@ -191,5 +196,86 @@ describe("Stop pressed while the turn's model is loading", () => {
     });
     expect(recovery.type).toBe("text");
     expect(mockGenerate).toHaveBeenCalledTimes(2);
+  });
+});
+
+// ── A primary that cannot run: skipped before load vs. a load that rejected ─
+//
+// The real `prepareConversationTurn`, mapped to `EnginePreparation` as the chat
+// store maps it. Only a primary skipped before any load reaches the fallback
+// executor; a load that was issued and rejected ends the turn there, so no
+// fallback candidate is loaded or generated over a runtime nobody proved empty.
+
+describe("primary unavailable: the boundary at the turn", () => {
+  const qairt = model("qairt", { backend: "qualcomm_npu", artifact: "qairt_context",
+    targetSoc: "SM8850", quant: "w4a16", isActive: true, displayName: "Qwen3-4B QAIRT" });
+  const input = (runtimeInBuild: boolean): PlannerInput => ({
+    installed: [qairt, model("cpu4b", { displayName: "Qwen3-4B CPU" })],
+    requestedModelId: "qairt",
+    device: { totalRamMb: 16384 },
+    npu: runtimeInBuild
+      ? runtime().npu
+      : { ...runtime().npu, inBuild: false, probed: false, available: false,
+          reason: "This build has no Qualcomm runtime." },
+    llamaCpp: { available: true, reason: null },
+    geniexCompute: [],
+  });
+  const ports = (runtimeInBuild: boolean, loads: string[]): ThreadTargetPorts => ({
+    selected: async () => qairt,
+    resident: () => false,
+    live: () => null,
+    fallbackClaim: () => null,
+    threadSession: () => null,
+    plannerInput: async () => input(runtimeInBuild),
+    prepareRuntime: async () => {},
+    payloadCheck: async () => ({ status: "pass", reason: "present" }),
+    loadPinned: async (row) => { loads.push(`pinned:${row.id}`); },
+    loadSelected: async (row) => { loads.push(`selected:${row.id}`); throw new Error("QNN_CREATE_FAILED"); },
+    selectedComputeUnit: async (row) => (row.backend === "qualcomm_npu" ? "npu" : "cpu"),
+    markThreadSession: () => {},
+    now: () => 1,
+  });
+  const prepareWith = (runtimeInBuild: boolean, loads: string[]) => async () => {
+    const outcome = await prepareConversationTurn(
+      { conversationId: "conv-A", routing: { kind: "default" } },
+      ports(runtimeInBuild, loads),
+    );
+    return outcome.ok
+      ? { ok: true as const, requestedBy: outcome.requestedBy, threadTargetLabel: null,
+          ...(outcome.primaryUnavailable ? { primaryUnavailable: outcome.primaryUnavailable } : {}) }
+      : { ok: false as const, error: outcome.error };
+  };
+  let spy: jest.SpyInstance;
+  beforeEach(() => {
+    mockIsLoaded.mockReturnValue(false);
+    spy = jest.spyOn(fallbackPorts, "generateWithFallback").mockResolvedValue({
+      result: { run, text: "from the fallback", content: "", reasoningContent: "", tokensPredicted: 2,
+        tokensEvaluated: 5, timings: { promptMs: 0, predictedMs: 0, predictedPerSecond: 0 },
+        stoppedByLimit: false, stoppedByUser: false },
+    } as Awaited<ReturnType<typeof fallbackPorts.generateWithFallback>>);
+  });
+  afterEach(() => spy.mockRestore());
+
+  it("planner-known unavailable before load → the turn reaches the fallback executor", async () => {
+    expect(buildFallbackChoices(input(false)).unavailable.qairt.length).toBeGreaterThan(0);
+    const loads: string[] = [];
+    await turn(prepareWith(false, loads));
+    expect(loads).toEqual([]);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0][0].primaryUnavailable).toMatchObject({
+      modelId: "qairt", attempted: false, code: "runtime-missing",
+    });
+  });
+
+  it("a primary load that is issued and rejects ends the turn: no fallback is loaded or generated", async () => {
+    const loads: string[] = [];
+    const out = await turn(prepareWith(true, loads));
+    // Exactly one load was issued — the primary's — and nothing after it.
+    expect(loads).toEqual(["selected:qairt"]);
+    expect(out).toEqual({ type: "error", error: expect.stringMatching(/could not be loaded: QNN_CREATE_FAILED/) });
+    // The fallback executor never ran, so no candidate was loaded or generated.
+    expect(spy).not.toHaveBeenCalled();
+    expect(mockGenerate).not.toHaveBeenCalled();
+    expect(currentEngineOwner()).toBeNull();
   });
 });
