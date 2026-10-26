@@ -46,7 +46,10 @@ import type {
   FallbackTerminalReason,
 } from "../models/fallback-execution-contract";
 import type { FallbackExecutionRecord, FallbackStage } from "./fallback-attempt-log";
-import type { FallbackInjectionCase } from "./fallback-failure-injection";
+import {
+  isStallInjectionCase,
+  type FallbackInjectionCase,
+} from "./fallback-failure-injection";
 import type { Language } from "../orchestrator/types";
 
 /**
@@ -378,11 +381,17 @@ export function describeTurnFailure(
               en:
                 "TEST INJECTION — this failure was injected by /fallback-inject " +
                 `${failure.injectedCase}. No real backend error occurred, and no ` +
-                "fallback rule was relaxed.",
+                "fallback rule was relaxed." +
+                (isStallInjectionCase(failure.injectedCase)
+                  ? " The fallback's silence was synthetic too: no backend hung."
+                  : ""),
               it:
                 "INIEZIONE DI TEST — questo errore è stato iniettato da /fallback-inject " +
                 `${failure.injectedCase}. Nessun errore reale del backend, e nessuna ` +
-                "regola di riserva è stata allentata.",
+                "regola di riserva è stata allentata." +
+                (isStallInjectionCase(failure.injectedCase)
+                  ? " Anche il silenzio della riserva era sintetico: nessun backend si è bloccato."
+                  : ""),
             },
             lang,
           ),

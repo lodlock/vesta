@@ -22,6 +22,10 @@
  *   cancel-before-fallback  the eligible failure, then the run's cancellation
  *                         latch reads true at the next checkpoint.
  *
+ * Plus four EVIDENCE cases (real classifier input) and two STALL cases (the
+ * fallback attempt goes silent, so the real 180 s stall-recovery prompt opens),
+ * each described where it is declared below.
+ *
  * ## Why it is a decorator and not a branch in the executor
  *
  * The executor takes its I/O as ports. This module WRAPS a set of ports, so
@@ -63,6 +67,13 @@ import { AttemptFailureError, backendAttemptFailure } from "./attempt-failure";
 import type { FailureOperation } from "./backend-failure-classification";
 import type { ModelBackendId } from "../models/types";
 import type { FallbackExecutorPorts } from "./fallback-executor";
+import {
+  clearPrimedSyntheticLaneStall,
+  primeSyntheticLaneStall,
+  syntheticStallProvenance,
+  type SyntheticStallMode,
+  type SyntheticStallProvenance,
+} from "./synthetic-lane-stall";
 
 /**
  * The four SHAPE cases, which exercise the executor's own sequencing.
@@ -113,10 +124,57 @@ const EVIDENCE_CASES = [
   "native-unrecognised-code",
 ] as const;
 
-export const FALLBACK_INJECTION_CASES = [...SHAPE_CASES, ...EVIDENCE_CASES] as const;
+/**
+ * The two STALL cases, which exercise the zero-output stall recovery.
+ *
+ * Each fails the primary exactly as `fail-before-output` does, so the run goes
+ * through cleanup, planning, consent, the fresh checks and the fallback load
+ * unchanged — and then the FALLBACK attempt's generation is dispatched to the
+ * synthetic zero-output lane (`./synthetic-lane-stall`) instead of the loaded
+ * lane: it is a real, outstanding engine generation that emits nothing, so the
+ * executor's own 180 s detector opens the real A/B/C/D prompt. Only the
+ * fallback attempt is stalled: the primary never reaches a lane, and a hop the
+ * user authorizes with C generates on a real lane.
+ *
+ *   stall-fallback-before-output   a Stop the engine accepts settles the call,
+ *                                  as a real lane settles a cancelled one. The
+ *                                  case for A, B, C and D.
+ *   stall-fallback-never-settles   a Stop is recorded and ignored, so the 30 s
+ *                                  settle grace runs out and the runtime is
+ *                                  BLOCKED. Restarting the app is the only way
+ *                                  out — exactly the state it reproduces.
+ *
+ * A hidden release test seam: armed exactly like every other case (typed
+ * input only, in every build), but offered by the slash picker only in a
+ * `__DEV__` bundle — see `lib/chat/slash-commands.ts`. Nothing here reads the
+ * build type.
+ */
+const STALL_CASES = [
+  "stall-fallback-before-output",
+  "stall-fallback-never-settles",
+] as const;
+
+export const FALLBACK_INJECTION_CASES = [
+  ...SHAPE_CASES,
+  ...EVIDENCE_CASES,
+  ...STALL_CASES,
+] as const;
 export type FallbackInjectionCase = typeof FALLBACK_INJECTION_CASES[number];
 export type FallbackInjectionShapeCase = typeof SHAPE_CASES[number];
 export type FallbackInjectionEvidenceCase = typeof EVIDENCE_CASES[number];
+export type FallbackInjectionStallCase = typeof STALL_CASES[number];
+
+const STALL_MODES: Record<FallbackInjectionStallCase, SyntheticStallMode> = {
+  "stall-fallback-before-output": "settle-on-cancel",
+  "stall-fallback-never-settles": "never-settle",
+};
+
+/** Whether a case stalls the fallback attempt rather than only failing the primary. */
+export function isStallInjectionCase(
+  injected: FallbackInjectionCase,
+): injected is FallbackInjectionStallCase {
+  return injected in STALL_MODES;
+}
 
 /** A synthesized native throw, in the shape its own runtime produces. */
 interface EvidenceFixture {
@@ -244,6 +302,12 @@ export interface ConsumedFallbackInjection {
    * cannot be guessed, and a wrong id would be worse than none.
    */
   runId: string | null;
+  /**
+   * For a stall case: what became of the synthetic fallback-attempt call —
+   * whether it was dispatched, which Stops reached it, and whether it settled.
+   * Null for every other case.
+   */
+  syntheticStall: SyntheticStallProvenance | null;
 }
 
 let armed: FallbackInjection | null = null;
@@ -314,14 +378,19 @@ export function applyFailureInjection(
   // the first never reached the generate call. Recorded in the same breath, so
   // the disarm cannot lose the fact that this run was synthetic.
   armed = null;
+  const stallCase = isStallInjectionCase(injected.case) ? injected.case : null;
   const record: ConsumedFallbackInjection = {
     case: injected.case,
     at: Date.now(),
     runId: null,
+    syntheticStall: stallCase
+      ? syntheticStallProvenance(stallCase, STALL_MODES[stallCase])
+      : null,
   };
   consumed = record;
 
   let primaryAttempted = false;
+  let fallbackStallPrimed = false;
   let cancelAfterPrimary = false;
 
   return {
@@ -337,7 +406,22 @@ export function applyFailureInjection(
       return id;
     },
     generate: async (messages, options, onToken) => {
-      if (primaryAttempted) return ports.generate(messages, options, onToken);
+      if (primaryAttempted) {
+        // The run's NEXT generation after the failed primary is its fallback
+        // attempt, and only that one is stalled: the prime is taken by the
+        // engine inside this same synchronous call and dropped right after it,
+        // so a recovery hop's generation — or anything else — runs for real.
+        if (record.syntheticStall && !fallbackStallPrimed) {
+          fallbackStallPrimed = true;
+          primeSyntheticLaneStall(record.syntheticStall);
+          try {
+            return ports.generate(messages, options, onToken);
+          } finally {
+            clearPrimedSyntheticLaneStall();
+          }
+        }
+        return ports.generate(messages, options, onToken);
+      }
       primaryAttempted = true;
       if (injected.case === "fail-after-output") {
         // A real token, through the real observer, so the output state is
@@ -358,7 +442,11 @@ export function applyFailureInjection(
       }
       throw new AttemptFailureError(
         "generation-failed-before-output",
-        `Injected ${injected.case} (test failure injection; no real backend error occurred).`,
+        stallCase
+          ? `Injected ${injected.case}: the primary failed before output (test failure ` +
+            "injection; no real backend error occurred), and the fallback attempt's " +
+            "generation will be held with zero output by the synthetic stall seam."
+          : `Injected ${injected.case} (test failure injection; no real backend error occurred).`,
         "VESTA_INJECTED_FAILURE",
         {
           // The lane the session is actually on, read rather than assumed: the

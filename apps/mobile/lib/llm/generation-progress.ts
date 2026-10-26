@@ -77,6 +77,12 @@ export interface GenerationProgress {
   backend: ModelBackendId | null;
   /** Tokens forwarded to the caller's observer so far. */
   tokens: number;
+  /**
+   * The test-seam case, when this call is the synthetic zero-output lane
+   * (`./synthetic-lane-stall`) rather than a native one. Null for every real
+   * generation. Reported, never branched on.
+   */
+  synthetic: string | null;
 }
 
 let current: GenerationProgress | null = null;
@@ -100,6 +106,7 @@ export function beginGenerationProgress(purpose: RunPurpose): number {
     purpose,
     backend: null,
     tokens: 0,
+    synthetic: null,
   };
   return sequence;
 }
@@ -137,6 +144,17 @@ export function noteGenerationToken(sequence: number): void {
 }
 
 /**
+ * This call was dispatched to the synthetic zero-output lane, not a native one.
+ *
+ * Written by `llm-engine.generate` alone, at the dispatch, so every sentence
+ * that quotes the cursor says so instead of reading like a native hang.
+ */
+export function noteGenerationSynthetic(sequence: number, injectedCase: string): void {
+  if (!current || current.sequence !== sequence) return;
+  current.synthetic = injectedCase;
+}
+
+/**
  * What the engine is in the middle of, or null when nothing has generated yet.
  *
  * A `settled` cursor is deliberately KEPT rather than cleared: "the last
@@ -158,9 +176,13 @@ export function describeGenerationProgress(
   const lane = progress.backend ?? "no lane dispatched yet";
   const tokens =
     progress.tokens === 0 ? "no tokens observed" : `${progress.tokens} token(s) observed`;
+  const synthetic = progress.synthetic
+    ? `; SYNTHETIC zero-output call from the test seam (${progress.synthetic}), ` +
+      "no native generation was made"
+    : "";
   return (
     `${progress.phase} for ${held} (${progress.purpose} #${progress.sequence}, ` +
-    `${total} since the call was made, ${lane}, ${tokens})`
+    `${total} since the call was made, ${lane}, ${tokens}${synthetic})`
   );
 }
 

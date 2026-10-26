@@ -43,6 +43,7 @@ import {
   lastConsumedFallbackInjection,
   type ConsumedFallbackInjection,
 } from "../llm/fallback-failure-injection";
+import type { SyntheticStallProvenance } from "../llm/synthetic-lane-stall";
 import {
   consumedInjectionRelation,
   type ConsumedInjectionRelation,
@@ -459,6 +460,93 @@ function intervalLines(interval: StallRecoveryIntervalProvenance): string[] {
   ];
 }
 
+/**
+ * The stall test seam's own account of the fallback attempt it silenced.
+ *
+ * Printed only when the consumed injection belongs to THIS run, beside — never
+ * instead of — the executor's interval rows: those say what the production
+ * recovery machinery did, this says that the silence it answered was
+ * manufactured, and what became of the synthetic call underneath it.
+ */
+function syntheticStallLines(
+  stall: SyntheticStallProvenance,
+  record: FallbackExecutionRecord,
+): string[] {
+  const iso = (at: number) => new Date(at).toISOString();
+  const intervals = record.stallRecovery.filter(
+    (interval) => interval.attemptNumber === stall.attemptNumber,
+  );
+  const waits = intervals.filter((interval) => interval.choice === "wait").length;
+  const decisive = [...intervals]
+    .reverse()
+    .find((interval) => interval.cancel !== null || interval.cleanup !== null);
+  const settlesOnCancel = stall.mode === "settle-on-cancel";
+  return [
+    `SYNTHETIC FALLBACK STALL — test seam ${stall.case}. The fallback attempt's silence`,
+    "below was MANUFACTURED: its generation was dispatched to a synthetic zero-output",
+    "call inside the engine, no native generation was made for it, and no backend hung.",
+    "The stall detector, the prompt and every recovery step below are production code.",
+    `  Stalled attempt: attempt ${stall.attemptNumber} (the automatic fallback) — ${
+      stall.dispatchedAt === null
+        ? "NOT dispatched: the run never reached a fallback generation"
+        : `dispatched ${iso(stall.dispatchedAt)}`
+    }`,
+    `  Settles on cancellation: ${
+      settlesOnCancel
+        ? "yes — a Stop the engine accepts settles it, as a real lane settles a cancelled call"
+        : "NO — never-settle mode: a Stop is recorded and ignored, as by a stuck native call"
+    }`,
+    `  Synthetic calls dispatched: ${stall.dispatches}`,
+    `  Prompt intervals on that call: ${intervals.length}` +
+      (intervals.length
+        ? ` (choices: ${intervals
+            .map((interval) =>
+              interval.choice === null
+                ? "still open"
+                : interval.choice === "invalidated" || interval.choice === "unanswered"
+                  ? interval.choice
+                  : stallRecoveryChoiceLabel(interval.choice),
+            )
+            .join(", ")})`
+        : ""),
+    `  Stops that reached it: ${
+      stall.stops.length
+        ? stall.stops.map((stop) => `${stop.cause} at ${iso(stop.at)}`).join("; ")
+        : "none"
+    }`,
+    `  Settled: ${
+      stall.settledAt !== null
+        ? `yes, at ${iso(stall.settledAt)}, by a ${stall.settledBy} cancellation`
+        : stall.dispatchedAt === null
+          ? "not applicable — never dispatched"
+          : settlesOnCancel
+            ? "not yet — the call is still held"
+            : "NO — held for the life of the process; restarting the app clears it"
+    }`,
+    `  Cleanup after it: ${
+      decisive?.cleanup
+        ? `${decisive.cleanup.attempted ? "attempted" : "NOT attempted"} — ` +
+          `${decisive.cleanup.status}, authorized: ${decisive.cleanup.authorized ? "yes" : "no"}`
+        : "none recorded"
+    }`,
+    `  Runtime blocked: ${intervals.some((interval) => interval.runtimeBlocked) ? "YES" : "no"}`,
+    `  User-authorized recovery hop (C): ${
+      record.recoveryHops.length
+        ? `yes — ${record.recoveryHops.length} attempt(s) ran on a real lane`
+        : record.explicitRecoveryHops > 0
+          ? `authorized ${record.explicitRecoveryHops} time(s), refused before any load`
+          : "no"
+    }`,
+    `  Wait (D) continued the original call: ${
+      waits === 0
+        ? "no Wait was chosen"
+        : stall.dispatches === 1
+          ? `yes — ${waits} wait(s), one synthetic call across ${intervals.length} interval(s)`
+          : `NO — ${stall.dispatches} synthetic calls were dispatched`
+    }`,
+  ];
+}
+
 function freshLines(fresh: FallbackFreshProvenance): string[] {
   return [
     `Fresh checks (${fresh.round}) at ${fresh.checkedAt}:`,
@@ -508,6 +596,9 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
       ? [
           `TEST FAILURE INJECTION IS ARMED: ${injected}. The next generation's primary`,
           "attempt will be failed deliberately; no real backend error will occur.",
+          ...(injected.startsWith("stall-")
+            ? ["Its fallback attempt will then be held with zero output, synthetically."]
+            : []),
           "The seam is one-shot, off by default, and cleared by restarting the app.",
         ]
       : []),
@@ -608,6 +699,9 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
           ...record.stallRecovery.flatMap((interval) => [...intervalLines(interval), ""]),
         ]
       : ["Zero-output recovery: no threshold was crossed in this run.", ""]),
+    ...(relation === "this-run" && consumedInjection?.syntheticStall
+      ? [...syntheticStallLines(consumedInjection.syntheticStall, record), ""]
+      : []),
     // Attempts 3 and later. Kept apart from the automatic fallback above so a
     // reader can see at a glance whether Vesta descended a lane on its own.
     ...(record.recoveryHops.length
@@ -716,5 +810,15 @@ export function fallbackReportSummary(snapshot: FallbackReportSnapshot): string 
       `${record.recoveryHops.length} attempt(s)`,
     `Terminal: ${record.terminal ? record.terminal.reason : "none"}`,
   );
+  const stall = relation === "this-run" ? consumedInjection?.syntheticStall : null;
+  if (stall) {
+    lines.push(
+      `SYNTHETIC fallback stall (${stall.case}): settles on cancel ` +
+        `${stall.mode === "settle-on-cancel" ? "yes" : "NO"} · dispatched ` +
+        `${stall.dispatches} · stops ${stall.stops.length}` +
+        (stall.stops.length ? ` (last: ${stall.stops[stall.stops.length - 1].cause})` : "") +
+        ` · settled ${stall.settledAt !== null ? `yes (${stall.settledBy})` : "no"}`,
+    );
+  }
   return lines.join("\n");
 }
