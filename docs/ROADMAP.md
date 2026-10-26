@@ -247,6 +247,13 @@ and read back by `apps/mobile/lib/build/provenance.ts`. No git runs on the devic
 field is ever fabricated — anything the build could not determine reads *not recorded*,
 and an unknown working-tree state is a third answer rather than a quiet "no".
 
+Extended (build-provenance-hardening, 2026-10-25) with **generated-feature
+provenance**: a SHA does not determine native capability, because the feature flags
+are prebuild inputs. The feature plugins stamp what they applied into the generated
+`android/gradle.properties`; the APK carries `features` (NPU / Router /
+Scheduling-only: on, off, or not recorded); `scripts/build-release.ps1 -Profile full`
+is the supported release build and verifies tree and APK. `docs/BUGS.md` #81.
+
 Versioning, as it stands: the two numbers have two owners, on purpose.
 `versionName` lives in `apps/mobile/app.json` (`expo.version`) and still moves **by hand**,
 at meaningful checkpoints only. **`versionCode` is automatic** — `app.json` carries no

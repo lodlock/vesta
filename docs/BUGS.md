@@ -449,7 +449,12 @@ divergence rather than hiding it.
 ## Build tooling
 
 ### 25. A prebuild without `VESTA_ENABLE_NPU=1` leaves the NPU bridge behind
-**Status:** Confirmed (2026-09-22)
+**Status:** **Fixed** (build-provenance-hardening, 2026-10-25) — the NPU dangerous
+mod now removes the `native/android-npu/*.kt` files it would copy when the flag is
+off, and `verify-tree` reports `NPU stamp says off, but the generated tree still
+has VestaNpuModule.kt.` for any tree in this shape. Original report below.
+
+**Originally:** Confirmed (2026-09-22)
 
 `npx expo prebuild --platform android` (no `--clean`) over a tree that was
 previously prebuilt with `VESTA_ENABLE_NPU=1` removes the
@@ -466,6 +471,43 @@ removes its Kotlin, AIDL and C++ sources when the flag is off.
 **Workarounds:** `--clean`, or set the flag. **Desired:** remove the copied
 `native/android-npu/*.kt` from the generated tree when the flag is absent, for
 the same reason the dependency line is removed.
+
+### 81. Release APKs from one commit silently lacked the Qualcomm bridge
+**Status:** **Fixed in tooling** (build-provenance-hardening, 2026-10-25) —
+generated-feature provenance + `scripts/build-release.ps1`. Needs one clean
+prebuild after merge before any APK carries the new stamps.
+
+Several valid-looking release APKs built from the same commit had no Qualcomm
+native support. `android/` is generated and gitignored; an earlier `expo
+prebuild` had run without `VESTA_ENABLE_NPU=1` / `VESTA_ENABLE_ROUTER=1`; setting
+the flags afterwards, before `gradlew assembleRelease`, regenerated nothing — the
+flags are consumed at PREBUILD — and Gradle packaged the crippled tree
+successfully. The Build card carried only SHA and build number, so the APKs were
+indistinguishable from full builds. (Fresh-vs-stale Gradle daemon was a red
+herring.) A clean prebuild with the flags present restored the bridge.
+
+**Fix:** each feature plugin stamps the value it APPLIED into the generated
+`android/gradle.properties` (`vesta.features.npu|router|schedulingOnly`);
+build provenance reads the stamps from the tree — never the shell — into the APK
+(`extra.buildProvenance.features`, schema 2); Diagnostics shows *Built with NPU /
+Router / Scheduling-only* as on / off / **not recorded** (legacy is never off); a
+Gradle configuration block prints the stamps on every build and fails only under
+an explicit `-PvestaExpectedProfile`; `scripts/build-release.ps1 -Profile full`
+runs clean prebuild → verify tree → assemble → verify tree + APK, and stops on the
+first mismatch with the exact field. See CLAUDE.md → *Build provenance*.
+
+**Hardened after adversarial review (same branch):** (1) the script leaked the
+profile's `VESTA_*` values into the caller's PowerShell session on every outcome
+(`$env:` is process-wide) — now snapshot/restored exactly in `finally`, no `exit`
+inside the protected body; (2) declining Expo's dirty-tree prompt makes
+`prebuild --clean` exit 0 WITHOUT regenerating, which let an old stamped tree be
+packaged — now every prebuild gets a run token written into `gradle.properties`
+by the provenance plugin and `verify-tree --run` requires it; (3) verification
+now checks every output each plugin writes (minSdk/ABI/legacy packaging, every
+router file and the `:router` service, the plain `READ_CONTACTS` declaration), in
+both directions; (4) the APK must carry this run's build number and HEAD's
+commit. Remaining, by nature: a tree generated before this change has no Gradle
+validation block, so raw `gradlew -PvestaExpectedProfile=…` on it is ignored.
 
 ## Routed scheduling (router protocol 3)
 

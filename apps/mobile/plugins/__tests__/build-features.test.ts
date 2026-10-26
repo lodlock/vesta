@@ -1,0 +1,573 @@
+// Generated-feature provenance: which native features an Android tree was
+// GENERATED with, and why nothing downstream may ask the shell instead.
+//
+// The failure behind this file: release APKs from one commit, some with the
+// Qualcomm bridge and some without, indistinguishable on the Diagnostics Build
+// card. The flags are prebuild inputs; setting them before `gradlew
+// assembleRelease` over a stale tree changed nothing, and nothing recorded what
+// the tree had actually been generated with.
+//
+// Every test here runs against temporary fixture trees. None reads or writes
+// the real apps/mobile/android/, runs prebuild, runs Gradle or touches the
+// build counter.
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+interface GradleProperty {
+  type: string;
+  key?: string;
+  value?: string;
+}
+type PropsMod = (cfg: { modResults: GradleProperty[] }) => { modResults: GradleProperty[] };
+type DangerousMod = (cfg: {
+  modRequest: { projectRoot: string; platformProjectRoot: string };
+}) => unknown;
+
+const propsMods: PropsMod[] = [];
+const dangerousMods: DangerousMod[] = [];
+
+jest.mock("expo/config-plugins", () => ({
+  withMainApplication: (config: unknown) => config,
+  withAndroidManifest: (config: unknown) => config,
+  withAppBuildGradle: (config: unknown) => config,
+  withGradleProperties: (config: unknown, mod: PropsMod) => {
+    propsMods.push(mod);
+    return config;
+  },
+  withDangerousMod: (config: unknown, [, mod]: [string, DangerousMod]) => {
+    dangerousMods.push(mod);
+    return config;
+  },
+}));
+
+const features = require("../build-features");
+
+const MOBILE_ROOT = path.resolve(__dirname, "..", "..");
+const ENV_KEYS = ["VESTA_ENABLE_NPU", "VESTA_ENABLE_ROUTER", "VESTA_SCHEDULING_ONLY"];
+const SAVED_ENV: Record<string, string | undefined> = {};
+for (const k of ENV_KEYS) SAVED_ENV[k] = process.env[k];
+
+afterEach(() => {
+  for (const k of ENV_KEYS) {
+    if (SAVED_ENV[k] === undefined) delete process.env[k];
+    else process.env[k] = SAVED_ENV[k];
+  }
+});
+
+const tempDirs: string[] = [];
+afterAll(() => {
+  for (const d of tempDirs) fs.rmSync(d, { recursive: true, force: true });
+});
+
+function tempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function setEnv(values: Record<string, string | undefined>) {
+  for (const k of ENV_KEYS) delete process.env[k];
+  for (const [k, v] of Object.entries(values)) if (v !== undefined) process.env[k] = v;
+}
+
+/** Registers a plugin with the given env and returns the stamps its props mods write. */
+function stampsWrittenBy(pluginFile: string, env: Record<string, string | undefined>) {
+  propsMods.length = 0;
+  dangerousMods.length = 0;
+  setEnv(env);
+  jest.isolateModules(() => {
+    require(pluginFile)({});
+  });
+  // The env is CLEARED before the mods run: a plugin that re-read it inside a
+  // mod (a second interpretation) would now stamp false. The stamp must come
+  // from the value read once at registration.
+  setEnv({});
+  let props: GradleProperty[] = [
+    { type: "property", key: "reactNativeArchitectures", value: "armeabi-v7a,arm64-v8a,x86,x86_64" },
+    { type: "property", key: "expo.useLegacyPackaging", value: "false" },
+  ];
+  for (const mod of propsMods) props = mod({ modResults: props }).modResults;
+  const get = (key: string) => props.find((p) => p.key === key)?.value;
+  return {
+    npu: get("vesta.features.npu"),
+    router: get("vesta.features.router"),
+    schedulingOnly: get("vesta.features.schedulingOnly"),
+    props,
+  };
+}
+
+/** A fake generated tree. `stamps` maps feature id → raw value, or omits it. */
+function fakeTree(opts: {
+  stamps?: Record<string, string>;
+  npuFiles?: boolean;
+  routerFiles?: boolean;
+  schedulingOnlyManifest?: boolean;
+  noGradleProperties?: boolean;
+}): string {
+  const root = tempDir("vesta-features-tree-");
+  const android = path.join(root, "android");
+  const java = path.join(android, "app/src/main/java/com/cosmico/vesta");
+  fs.mkdirSync(java, { recursive: true });
+  if (!opts.noGradleProperties) {
+    const lines = ["# generated", "android.useAndroidX=true"];
+    for (const [id, value] of Object.entries(opts.stamps ?? {})) {
+      lines.push(`vesta.features.${id}=${value}`);
+    }
+    fs.writeFileSync(path.join(android, "gradle.properties"), lines.join("\n") + "\n");
+  }
+  let gradle = "dependencies {\n}\n";
+  if (opts.npuFiles) {
+    fs.writeFileSync(path.join(java, "VestaNpuModule.kt"), "// bridge");
+    gradle = 'dependencies {\n    implementation("com.qualcomm.qti:geniex-android:0.6.1")\n}\n';
+  }
+  if (opts.routerFiles) {
+    fs.writeFileSync(path.join(java, "VestaRouterService.kt"), "// router");
+    gradle += "// >>> vesta needle router (plugins/with-needle-router.js) >>>\n// <<< vesta needle router <<<\n";
+  }
+  fs.writeFileSync(path.join(android, "app/build.gradle"), gradle);
+  const manifest = opts.schedulingOnlyManifest
+    ? '<manifest><uses-permission android:name="android.permission.READ_CONTACTS" tools:node="remove"/></manifest>'
+    : '<manifest><uses-permission android:name="android.permission.READ_CONTACTS"/></manifest>';
+  fs.writeFileSync(path.join(android, "app/src/main/AndroidManifest.xml"), manifest);
+  return root;
+}
+
+const FULL_TREE = () =>
+  fakeTree({
+    stamps: { npu: "true", router: "true", schedulingOnly: "false" },
+    npuFiles: true,
+    routerFiles: true,
+  });
+
+// ---------------------------------------------------------------------------
+
+describe("A/B. the NPU plugin stamps what it applied", () => {
+  it("A: VESTA_ENABLE_NPU=1 stamps npu=true", () => {
+    expect(stampsWrittenBy("../with-system-actions", { VESTA_ENABLE_NPU: "1" }).npu).toBe("true");
+  });
+
+  it("B: no flag stamps an explicit npu=false, not nothing", () => {
+    expect(stampsWrittenBy("../with-system-actions", {}).npu).toBe("false");
+  });
+
+  it("stamps from the SAME value that set the NPU gradle properties", () => {
+    const on = stampsWrittenBy("../with-system-actions", { VESTA_ENABLE_NPU: "true" });
+    expect(on.npu).toBe("true");
+    expect(on.props.find((p) => p.key === "reactNativeArchitectures")?.value).toBe("arm64-v8a");
+    const off = stampsWrittenBy("../with-system-actions", { VESTA_ENABLE_NPU: "0" });
+    expect(off.npu).toBe("false");
+    expect(off.props.find((p) => p.key === "android.minSdkVersion")).toBeUndefined();
+  });
+
+  // docs/BUGS.md #25, which would otherwise leave a tree contradicting its
+  // own npu=false stamp.
+  it("removes the copied bridge from a tree prebuilt with NPU when the flag is off", () => {
+    const android = path.join(tempDir("vesta-npu-dangerous-"), "android");
+    const run = (env: Record<string, string | undefined>) => {
+      dangerousMods.length = 0;
+      setEnv(env);
+      jest.isolateModules(() => require("../with-system-actions")({}));
+      for (const mod of dangerousMods) {
+        mod({ modRequest: { projectRoot: MOBILE_ROOT, platformProjectRoot: android } });
+      }
+    };
+    const bridge = path.join(android, "app/src/main/java/com/cosmico/vesta/VestaNpuModule.kt");
+    const log = jest.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      run({ VESTA_ENABLE_NPU: "1" });
+      expect(fs.existsSync(bridge)).toBe(true);
+      run({});
+      expect(fs.existsSync(bridge)).toBe(false);
+      // The unconditional sources are untouched by the removal.
+      expect(
+        fs.existsSync(path.join(android, "app/src/main/java/com/cosmico/vesta/SystemActionsPackage.kt")),
+      ).toBe(true);
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
+
+describe("C. the router plugin stamps what it applied", () => {
+  it("VESTA_ENABLE_ROUTER=1 stamps router=true", () => {
+    expect(stampsWrittenBy("../with-needle-router", { VESTA_ENABLE_ROUTER: "1" }).router).toBe("true");
+  });
+  it("no flag stamps router=false", () => {
+    expect(stampsWrittenBy("../with-needle-router", {}).router).toBe("false");
+  });
+});
+
+describe("D. the permission profile stamps scheduling-only", () => {
+  it("VESTA_SCHEDULING_ONLY=1 stamps schedulingOnly=true", () => {
+    const log = jest.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect(
+        stampsWrittenBy("../with-permission-profile", { VESTA_SCHEDULING_ONLY: "1" }).schedulingOnly,
+      ).toBe("true");
+    } finally {
+      log.mockRestore();
+    }
+  });
+  it("no flag stamps schedulingOnly=false", () => {
+    expect(stampsWrittenBy("../with-permission-profile", {}).schedulingOnly).toBe("false");
+  });
+});
+
+describe("stamp writing", () => {
+  it("rewrites an existing stamp in place rather than appending a second", () => {
+    const props: GradleProperty[] = [{ type: "property", key: "vesta.features.npu", value: "true" }];
+    features.setFeatureStamp(props, "npu", false);
+    expect(props).toEqual([{ type: "property", key: "vesta.features.npu", value: "false" }]);
+  });
+
+  it("refuses an unknown feature rather than writing a key nothing reads", () => {
+    expect(() => features.setFeatureStamp([], "vision", true)).toThrow("Unknown Vesta build feature");
+  });
+
+  it("is the only VESTA_* reader among the plugins", () => {
+    const dir = path.join(MOBILE_ROOT, "plugins");
+    for (const file of fs.readdirSync(dir).filter((f) => f.endsWith(".js"))) {
+      if (file === "build-features.js") continue;
+      const code = fs.readFileSync(path.join(dir, file), "utf8");
+      expect({ file, reads: /process\.env\.VESTA_/.test(code) }).toEqual({ file, reads: false });
+    }
+  });
+});
+
+describe("E. stamp reading is three-valued", () => {
+  it("reads true/false as on/off", () => {
+    const root = fakeTree({ stamps: { npu: "true", router: "false", schedulingOnly: "false" } });
+    expect(features.readFeatureStamps(path.join(root, "android"))).toEqual({
+      treeFound: true,
+      npu: "on",
+      router: "off",
+      schedulingOnly: "off",
+    });
+  });
+
+  it("reads a legacy tree with no stamps as not-recorded, never off", () => {
+    const stamps = features.readFeatureStamps(path.join(fakeTree({}), "android"));
+    expect(stamps).toEqual({
+      treeFound: true,
+      npu: "not-recorded",
+      router: "not-recorded",
+      schedulingOnly: "not-recorded",
+    });
+  });
+
+  it("reads a value that is not exactly true/false as not-recorded", () => {
+    const root = fakeTree({ stamps: { npu: "1", router: "yes", schedulingOnly: "" } });
+    const stamps = features.readFeatureStamps(path.join(root, "android"));
+    expect([stamps.npu, stamps.router, stamps.schedulingOnly]).toEqual([
+      "not-recorded",
+      "not-recorded",
+      "not-recorded",
+    ]);
+  });
+
+  it("reports a missing tree separately from a legacy one", () => {
+    const stamps = features.readFeatureStamps(path.join(fakeTree({ noGradleProperties: true }), "android"));
+    expect(stamps.treeFound).toBe(false);
+    expect(stamps.npu).toBe("not-recorded");
+  });
+
+  it("tolerates CRLF and whitespace the way java.util.Properties does", () => {
+    const props = features.parseGradleProperties("# c\r\n vesta.features.npu = true \r\n!x\r\n");
+    expect(props.get("vesta.features.npu")).toBe("true");
+  });
+});
+
+describe("F/G. provenance reads the generated tree, never the shell", () => {
+  function provenanceFor(projectRoot: string) {
+    let out: { extra: { buildProvenance: { features: Record<string, unknown> } } } | null = null;
+    jest.isolateModules(() => {
+      const plugin = require("../with-build-provenance");
+      plugin.resetMemoForTests();
+      out = plugin({ _internal: { projectRoot } });
+    });
+    return out!.extra.buildProvenance.features;
+  }
+
+  it("F: shell says VESTA_ENABLE_NPU=1, tree stamp says false → provenance says off", () => {
+    const root = fakeTree({ stamps: { npu: "false", router: "false", schedulingOnly: "false" } });
+    setEnv({ VESTA_ENABLE_NPU: "1", VESTA_ENABLE_ROUTER: "1" });
+    expect(provenanceFor(root)).toMatchObject({ npu: "off", router: "off", treeFound: true });
+  });
+
+  it("G: shell has no flag, tree stamp says true → provenance says on", () => {
+    const root = fakeTree({ stamps: { npu: "true", router: "true", schedulingOnly: "false" } });
+    setEnv({});
+    expect(provenanceFor(root)).toMatchObject({ npu: "on", router: "on", schedulingOnly: "off" });
+  });
+
+  it("a stale legacy tree under a fully-flagged shell is not-recorded, not on", () => {
+    const root = fakeTree({ npuFiles: true });
+    setEnv({ VESTA_ENABLE_NPU: "1", VESTA_ENABLE_ROUTER: "1" });
+    expect(provenanceFor(root)).toMatchObject({
+      npu: "not-recorded",
+      router: "not-recorded",
+      schedulingOnly: "not-recorded",
+    });
+  });
+
+  it("the provenance plugin never reads process.env at all", () => {
+    const code = fs
+      .readFileSync(path.join(MOBILE_ROOT, "plugins/with-build-provenance.js"), "utf8")
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("//"))
+      .join("\n");
+    expect(code).not.toMatch(/process\.env/);
+  });
+
+  it("serializes features as strings, so `expo config --json` keeps not-recorded", () => {
+    const value = features.provenanceFeatures({
+      treeFound: true,
+      npu: "on",
+      router: "not-recorded",
+      schedulingOnly: "off",
+    });
+    expect(JSON.parse(JSON.stringify(value))).toEqual({
+      source: "android/gradle.properties",
+      treeFound: true,
+      npu: "on",
+      router: "not-recorded",
+      schedulingOnly: "off",
+    });
+  });
+});
+
+describe("profiles", () => {
+  it("defines full as NPU on, Router on, Scheduling-only off", () => {
+    expect(features.PROFILES.full).toEqual({ npu: true, router: true, schedulingOnly: false });
+  });
+
+  it("builds an environment that sets or CLEARS every flag", () => {
+    expect(features.profileEnv("full")).toEqual({
+      VESTA_ENABLE_NPU: "1",
+      VESTA_ENABLE_ROUTER: "1",
+      VESTA_SCHEDULING_ONLY: null,
+    });
+    expect(features.profileEnv("default")).toEqual({
+      VESTA_ENABLE_NPU: null,
+      VESTA_ENABLE_ROUTER: null,
+      VESTA_SCHEDULING_ONLY: null,
+    });
+  });
+
+  it("round-trips: a profile's env, read by the plugins' own parser, is the profile", () => {
+    for (const name of Object.keys(features.PROFILES)) {
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(features.profileEnv(name))) if (v !== null) env[k] = v as string;
+      for (const f of features.FEATURES) {
+        expect(features.flagEnabled(env, f.id)).toBe(features.PROFILES[name][f.id]);
+      }
+    }
+  });
+
+  it("refuses an unknown profile by name", () => {
+    expect(() => features.profileEnv("fulll")).toThrow("Unknown Vesta build profile 'fulll'");
+  });
+
+  it("the PowerShell script offers exactly the profiles defined here", () => {
+    const script = fs.readFileSync(path.join(MOBILE_ROOT, "..", "..", "scripts/build-release.ps1"), "utf8");
+    const set = /\[ValidateSet\(([^)]*)\)\]/.exec(script);
+    expect(set).not.toBeNull();
+    const names = set![1].split(",").map((s) => s.trim().replace(/"/g, ""));
+    expect(names.sort()).toEqual(Object.keys(features.PROFILES).sort());
+  });
+
+  // Order, statically. Behaviour — that each failure stops everything after
+  // it — is exercised by running the script itself in
+  // build-release-script.test.ts.
+  it("the script verifies before and after assembling, and passes the profile to Gradle", () => {
+    const script = fs.readFileSync(path.join(MOBILE_ROOT, "..", "..", "scripts/build-release.ps1"), "utf8");
+    const body = script.slice(script.indexOf("$savedEnv = Save-EnvState"));
+    const prebuild = body.indexOf("& $steps.Prebuild");
+    const firstVerify = body.indexOf('Assert-Tree "after prebuild"');
+    const assemble = body.indexOf("& $steps.Gradle");
+    const secondVerify = body.indexOf('Assert-Tree "after assembleRelease"');
+    const apkVerify = body.indexOf("verify-apk");
+    expect(prebuild).toBeGreaterThan(-1);
+    expect(firstVerify).toBeGreaterThan(prebuild);
+    expect(assemble).toBeGreaterThan(firstVerify);
+    expect(secondVerify).toBeGreaterThan(assemble);
+    expect(apkVerify).toBeGreaterThan(secondVerify);
+    expect(script).toContain('"-PvestaExpectedProfile=$($ctx.Profile)"');
+    expect(script).toContain("npx expo prebuild --platform android --clean");
+  });
+
+  it("the script never exits from inside the protected body", () => {
+    const script = fs.readFileSync(path.join(MOBILE_ROOT, "..", "..", "scripts/build-release.ps1"), "utf8");
+    const body = script.slice(script.indexOf("$savedEnv = Save-EnvState"), script.lastIndexOf("exit $exitCode"));
+    // An exit STATEMENT (line start, or after `;`/`{`), not the word in a message.
+    expect(body).not.toMatch(/(^|[;{])\s*exit\s+(\d|\$)/m);
+    expect(body).toContain("Restore-EnvState $savedEnv");
+  });
+});
+
+// Stamp comparison alone. Whether a stamp is backed by the generated files is
+// asserted on trees the real plugins generate, in
+// generated-tree-verification.test.ts.
+describe("H/I. comparing stamps to a profile", () => {
+  const stamps = (npu: string, router: string, schedulingOnly: string) => ({ treeFound: true, npu, router, schedulingOnly });
+
+  it("H: full profile and matching stamps compare clean", () => {
+    expect(features.compareToProfile(stamps("on", "on", "off"), "full")).toEqual([]);
+  });
+
+  it("I: an off NPU stamp fails with the exact field", () => {
+    expect(features.compareToProfile(stamps("off", "on", "off"), "full")).toEqual([
+      "Expected NPU=on; generated stamp says off.",
+    ]);
+  });
+
+  it("I: a missing stamp fails as not recorded — legacy is never a pass", () => {
+    expect(features.compareToProfile(stamps("not-recorded", "on", "off"), "full")).toEqual([
+      "Expected NPU=on; generated stamp says not recorded.",
+    ]);
+  });
+
+  it("fails on no tree at all", () => {
+    const root = fakeTree({ noGradleProperties: true });
+    const result = features.verifyTree(path.join(root, "android"), "default");
+    expect(result.ok).toBe(false);
+    expect(result.problems[0]).toContain("No generated Android tree");
+  });
+});
+
+describe("the Gradle configuration-time report", () => {
+  it("only reports, and warns, on a legacy tree when no profile is expected", () => {
+    const report = features.gradleReport(path.join(fakeTree({}), "android"), null);
+    expect(report.exitCode).toBe(0);
+    expect(report.lines[0]).toBe(
+      "Vesta generated features: NPU: not recorded · Router: not recorded · Scheduling-only: not recorded",
+    );
+    expect(report.lines[1]).toMatch(/^WARNING: this Android tree does not record NPU, Router, Scheduling-only/);
+  });
+
+  it("states the stamps of a stamped tree without warning", () => {
+    const report = features.gradleReport(path.join(FULL_TREE(), "android"), null);
+    expect(report).toEqual({
+      exitCode: 0,
+      lines: ["Vesta generated features: NPU: on · Router: on · Scheduling-only: off"],
+    });
+  });
+
+  it("fails, with the exact mismatch, when a profile is expected and not met", () => {
+    const root = fakeTree({ stamps: { npu: "false", router: "true", schedulingOnly: "false" }, routerFiles: true });
+    const report = features.gradleReport(path.join(root, "android"), "full");
+    expect(report.exitCode).toBe(1);
+    expect(report.lines).toContain("  Expected NPU=on; generated stamp says off.");
+  });
+
+  it("fails on an unknown expected profile rather than ignoring it", () => {
+    expect(features.gradleReport(path.join(FULL_TREE(), "android"), "ful").exitCode).toBe(1);
+  });
+
+  it("the Gradle block reads a Gradle property, never a VESTA_* variable", () => {
+    const { GRADLE_BLOCK, injectFeatureReportBlock, BLOCK_START } = require("../with-build-provenance");
+    expect(GRADLE_BLOCK).toContain("findProperty('vestaExpectedProfile')");
+    expect(GRADLE_BLOCK).not.toMatch(/getenv|VESTA_ENABLE|System\.env/i);
+    const once = injectFeatureReportBlock("android {\n}\n");
+    expect(injectFeatureReportBlock(once)).toBe(once);
+    expect(once.split(BLOCK_START)).toHaveLength(2);
+  });
+});
+
+describe("verifying the APK's embedded provenance", () => {
+  const config = (f: Record<string, unknown> | undefined) => ({
+    extra: { buildProvenance: { schema: 2, ...(f ? { features: f } : {}) } },
+  });
+
+  it("passes an APK whose embedded features match", () => {
+    const r = features.verifyEmbeddedConfig(
+      config({ npu: "on", router: "on", schedulingOnly: "off" }),
+      "full",
+    );
+    expect(r.ok).toBe(true);
+  });
+
+  it("fails a schema-1 APK, which records no features", () => {
+    const r = features.verifyEmbeddedConfig(config(undefined), "full");
+    expect(r.ok).toBe(false);
+    expect(r.problems).toContain("APK: Expected NPU=on; generated stamp says not recorded.");
+  });
+
+  it("reads assets/app.config out of a real zip", async () => {
+    const JSZip = require("jszip");
+    const zip = new JSZip();
+    zip.file(
+      "assets/app.config",
+      JSON.stringify(config({ npu: "off", router: "on", schedulingOnly: "off" })),
+    );
+    const apk = path.join(tempDir("vesta-apk-"), "app-release.apk");
+    fs.writeFileSync(apk, await zip.generateAsync({ type: "nodebuffer" }));
+    const r = await features.verifyApk(apk, "full");
+    expect(r.ok).toBe(false);
+    expect(r.problems).toEqual(["APK: Expected NPU=on; generated stamp says off."]);
+  });
+
+  it("fails an APK with no app.config", async () => {
+    const JSZip = require("jszip");
+    const apk = path.join(tempDir("vesta-apk-"), "empty.apk");
+    fs.writeFileSync(apk, await new JSZip().generateAsync({ type: "nodebuffer" }));
+    const r = await features.verifyApk(apk, "full");
+    expect(r.ok).toBe(false);
+    expect(r.problems[0]).toContain("contains no assets/app.config");
+  });
+});
+
+describe("the CLI", () => {
+  const capture = () => {
+    const out: string[] = [];
+    const err: string[] = [];
+    return { log: (s: string) => out.push(s), error: (s: string) => err.push(s), out, err };
+  };
+
+  it("prints a profile's environment as JSON", async () => {
+    const io = capture();
+    expect(await features.main(["profile-env", "full"], io)).toBe(0);
+    expect(JSON.parse(io.out[0])).toEqual({
+      VESTA_ENABLE_NPU: "1",
+      VESTA_ENABLE_ROUTER: "1",
+      VESTA_SCHEDULING_ONLY: null,
+    });
+  });
+
+  it("verify-tree exits non-zero with MISMATCH lines", async () => {
+    const io = capture();
+    const root = fakeTree({});
+    expect(await features.main(["verify-tree", "full", path.join(root, "android")], io)).toBe(1);
+    expect(io.err).toContain("MISMATCH: Expected NPU=on; generated stamp says not recorded.");
+  });
+
+  // It reads the counter with the counter's own PURE parser, and nothing else
+  // from build-number.js: no resolve, no bootstrap, no increment.
+  it("is read-only: it never resolves, bootstraps or advances the build counter", () => {
+    const code = fs.readFileSync(path.join(MOBILE_ROOT, "plugins/build-features.js"), "utf8");
+    expect(code).toMatch(/const \{ parseBuildNumber \} = require\("\.\/build-number"\)/);
+    expect(code).not.toMatch(/incrementBuildNumber|resolveBuildNumber|readBuildNumber|--increment|--for-invocation/);
+    expect(code).not.toMatch(/writeFileSync|rmSync|unlinkSync|renameSync|appendFileSync/);
+  });
+
+  it("read-version-code reads a counter file, reports an absent one, and refuses a malformed one", async () => {
+    const dir = tempDir("vesta-counter-");
+    const io = capture();
+    fs.writeFileSync(path.join(dir, "version.properties"), "VERSION_CODE=1101\n");
+    expect(await features.main(["read-version-code", path.join(dir, "version.properties")], io)).toBe(0);
+    expect(io.out).toEqual(["1101"]);
+    expect(await features.main(["read-version-code", path.join(dir, "missing.properties")], capture())).toBe(3);
+    fs.writeFileSync(path.join(dir, "bad.properties"), "VERSION_CODE=0011\n");
+    expect(await features.main(["read-version-code", path.join(dir, "bad.properties")], capture())).toBe(1);
+  });
+
+  it("rejects an unknown command with usage", async () => {
+    const io = capture();
+    expect(await features.main(["prebuild"], io)).toBe(2);
+    expect(io.err[0]).toMatch(/^usage:/);
+  });
+});

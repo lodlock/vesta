@@ -17,7 +17,7 @@ import type { BackendDiagnostics } from "../llm/backends/types";
 import type { StartupTrace } from "../dev/startup-trace";
 import type { AssistTurnTrace } from "../assist/assist-trace";
 import type { SessionCacheInfo } from "../llm/session-cache";
-import type { BuildProvenance } from "../build/provenance";
+import type { BuildProvenance, GeneratedFeatureState } from "../build/provenance";
 import type { HubIdentityProbe } from "../models/npu-hub-probe";
 import { formatBytes } from "../models/format";
 import {
@@ -68,7 +68,22 @@ export function buildHeadline(build: BuildProvenance): SectionHeadline {
   // whether anything below can be pinned to a commit at all, and a third
   // answer ("not recorded") is not the same as a clean tree.
   parts.push(build.dirty === null ? "tree state not recorded" : build.dirty ? "DIRTY" : "clean");
+  // The generated features, because one SHA has named two different APKs —
+  // one with the Qualcomm bridge and one without. Compact; the rows say each
+  // one in full.
+  parts.push(generatedFeaturesHeadline(build));
   return { summary: parts.join(" · "), attention: false };
+}
+
+function generatedFeaturesHeadline(build: BuildProvenance): string {
+  const f = build.features;
+  if (!f.recorded) return "features not recorded";
+  const word = (s: GeneratedFeatureState) => (s === "not-recorded" ? "not recorded" : s);
+  const parts = [`NPU ${word(f.npu)}`, `Router ${word(f.router)}`];
+  // Scheduling-only is the unusual answer, so it is named only when it is not
+  // plainly off.
+  if (f.schedulingOnly !== "off") parts.push(`scheduling-only ${word(f.schedulingOnly)}`);
+  return parts.join(", ");
 }
 
 export function runHeadline(run: RunRecord | null, now: Date): SectionHeadline {

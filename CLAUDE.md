@@ -375,6 +375,12 @@ Build provenance must describe the APK/tree that was actually built, not whateve
 environment variables happen to exist in a later shell. A field that cannot be established is
 "not recorded", not false.
 
+- `VESTA_ENABLE_NPU`, `VESTA_ENABLE_ROUTER`, and `VESTA_SCHEDULING_ONLY` are **prebuild inputs**. They are read by config plugins while Expo generates `android/`; setting them only before Gradle does not change an already-generated tree.
+- Supported release builds use `.\scripts\build-release.ps1 -Profile <name>`. Profiles are defined centrally in `plugins/build-features.js`; the script sets/clears all feature inputs, performs a clean prebuild, verifies the generated tree, builds the APK, and verifies the APK's embedded provenance.
+- Generated-feature provenance, source/git provenance, and runtime capability are three separate facts. Never infer one from another. A missing generated-feature stamp is **`not-recorded`**, never equivalent to `off`.
+- A provenance-aware prebuild stamps a per-run `VESTA_PREBUILD_RUN` identity into the generated tree. Build verification requires the generated tree to belong to that prebuild run rather than accepting an older correctly configured tree.
+- Raw `gradlew assembleRelease` remains possible on an existing generated tree, but it is not the supported verified release path. Do not use it when the goal is a provenance-verified release build.
+
 Do not shell out to git at runtime for build identity.
 
 Feature/native build configuration is generated at prebuild time. Do not assume setting an

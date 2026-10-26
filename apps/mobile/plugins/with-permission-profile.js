@@ -44,7 +44,8 @@
 // FOREGROUND_SERVICE(+SPECIAL_USE) (keeps the model resident), RECORD_AUDIO
 // (the system speech recognizer), INTERNET (model downloads — the only egress).
 
-const { withAndroidManifest } = require("expo/config-plugins");
+const { withAndroidManifest, withGradleProperties } = require("expo/config-plugins");
+const { requestedFeature, setFeatureStamp } = require("./build-features");
 
 const ALWAYS_REMOVED = [
   "android.permission.SYSTEM_ALERT_WINDOW",
@@ -55,17 +56,26 @@ const ALWAYS_REMOVED = [
 
 const SCHEDULING_ONLY_REMOVED = ["android.permission.READ_CONTACTS"];
 
-function isSchedulingOnly() {
-  const flag = process.env.VESTA_SCHEDULING_ONLY;
-  return flag === "1" || flag === "true";
-}
+module.exports = withPermissionProfile;
+// Read by plugins/build-features.js to verify a generated manifest.
+module.exports.SCHEDULING_ONLY_REMOVED = SCHEDULING_ONLY_REMOVED;
+module.exports.ALWAYS_REMOVED = ALWAYS_REMOVED;
 
-module.exports = function withPermissionProfile(config) {
+function withPermissionProfile(config) {
+  // Read once, through plugins/build-features.js, and used for both the
+  // manifest and the `vesta.features.schedulingOnly` stamp below.
+  const schedulingOnly = requestedFeature("schedulingOnly");
+
+  config = withGradleProperties(config, (cfg) => {
+    setFeatureStamp(cfg.modResults, "schedulingOnly", schedulingOnly);
+    return cfg;
+  });
+
   return withAndroidManifest(config, (cfg) => {
     const manifest = cfg.modResults.manifest;
     const remove = [
       ...ALWAYS_REMOVED,
-      ...(isSchedulingOnly() ? SCHEDULING_ONLY_REMOVED : []),
+      ...(schedulingOnly ? SCHEDULING_ONLY_REMOVED : []),
     ];
 
     const declared = manifest["uses-permission"] ?? [];
@@ -85,7 +95,7 @@ module.exports = function withPermissionProfile(config) {
       });
     }
 
-    if (isSchedulingOnly()) {
+    if (schedulingOnly) {
       console.log(
         "[with-permission-profile] scheduling-only build: also removing " +
           SCHEDULING_ONLY_REMOVED.join(", "),
@@ -93,4 +103,4 @@ module.exports = function withPermissionProfile(config) {
     }
     return cfg;
   });
-};
+}
