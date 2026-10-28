@@ -169,9 +169,9 @@ describe("runMigrations — migration chain", () => {
     expect(ranSqls.filter((sql) => /\bmessages\b/i.test(sql))).toHaveLength(1);
   });
 
-  // The newest step: a conversation's own model choice (thread routing
-  // override). One nullable column on `conversations`, and nothing else — no
-  // backfill, so every existing conversation keeps default routing.
+  // A conversation's own model choice (thread routing override). One nullable
+  // column on `conversations`, and nothing else — no backfill, so every
+  // existing conversation keeps default routing.
   it("from v14 adds the routing_override column to conversations and touches nothing else", async () => {
     const fake = makeFakeDb(14);
     await runMigrations(fake.db);
@@ -179,10 +179,28 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(1);
     expect(ranSqls[0]).toMatch(/ALTER TABLE conversations ADD COLUMN routing_override TEXT/i);
     expect(ranSqls[0]).not.toMatch(/UPDATE|DEFAULT|models|config/i);
-    expect(fake.version()).toBe(15);
+    expect(fake.version()).toBe(LATEST);
+  });
+
+  // The newest step: the frontier provider catalog's USER layer. New tables
+  // only — no existing table altered, no row written — so an existing install
+  // starts with no overrides and no custom providers. The shipped catalog is
+  // source data and has no table.
+  it("from v15 creates only the frontier catalog user-layer tables", async () => {
+    const fake = makeFakeDb(15);
+    await runMigrations(fake.db);
+
+    const ranSqls = fake.events
+      .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
+      .map((e) => e.sql);
+    expect(ranSqls).toHaveLength(1);
+    const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
+    expect(statements).toHaveLength(3);
+    for (const s of statements) expect(s).toMatch(/^CREATE TABLE IF NOT EXISTS frontier_/);
+    expect(ranSqls[0]).not.toMatch(/\b(ALTER|INSERT|UPDATE|DELETE|models|conversations|config)\b/i);
+    expect(fake.version()).toBe(16);
   });
 
   it("is idempotent: an already-current DB runs no migrations", async () => {

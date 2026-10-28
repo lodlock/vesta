@@ -453,6 +453,24 @@ or user-language behavior.
 - **Do not build unrelated roadmap items as side effects.**
 - **Do not duplicate an existing subsystem specification here.** Link to it.
 
+## 20. Frontier providers are destinations, never authority
+
+`lib/frontier/` is the one typed catalog of frontier providers/models/transports. Shipped
+records are immutable typed source; user choices are a validated patch overlay (tri-state,
+`inherit` = absent key) plus user-created records, merged only by `lib/frontier/resolver.ts`.
+Routing/executor code asks the resolver; it never reads `frontier_*` rows or merges records.
+
+- Unknown facts stay unknown; only physically observed behavior is `device_verified`.
+- Catalog eligibility is policy, not operational availability; stale plan data never blocks.
+- Capability metadata (e.g. `tool_calling`) grants nothing: proposals still go through the
+  Action Registry, grounding/admission, permission and confirmation. Intent actions come from a
+  closed per-kind table; device-action URI schemes are refused.
+- No secret is ever a catalog field (`secretRef` must be `null` until a secure store exists).
+- The catalog holds no per-thread state.
+
+Handoff execution, API calls and frontier routing are PLANNED. See
+`docs/frontier-provider-catalog.md`.
+
 ---
 
 # Repository map
@@ -469,6 +487,7 @@ apps/mobile/
     router-lifecycle/   router install/verify/activate/rollback
     router-eval/        on-device router evaluation harness
     router/             router request/proposal/grounding path
+    frontier/           frontier provider/model catalog, user overrides, resolver
     guards/             action-admission rules
     scheduling/         deterministic scheduling + authority/grounding
     time/               world time / IANA
@@ -505,6 +524,7 @@ There is no active Mac Hub implementation. The Mac Hub and iOS port are parked.
 | Router temporal semantics | `docs/router-temporal-rules.md` |
 | Router model manifests/compatibility | `docs/router-model-contract.md` |
 | Router eval | `docs/router-evaluation.md` |
+| Frontier provider/model catalog | `docs/frontier-provider-catalog.md` |
 | System architecture / ADR history | `docs/ARCHITECTURE.md` |
 | Technical schemas/interfaces | `docs/SPEC.md` |
 | Product intent | `docs/PRD.md` |
