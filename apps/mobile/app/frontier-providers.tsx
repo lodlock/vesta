@@ -1,0 +1,278 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ScrollView, View, Text, TextInput, TouchableOpacity, StyleSheet } from "react-native";
+import {
+  createCustomProvider,
+  deleteCustomModel,
+  deleteCustomProvider,
+  editProviderOverride,
+  getEffectiveCatalog,
+  readCustomModel,
+  readCustomProvider,
+  resetProviderOverride,
+  updateCustomProvider,
+  upsertCustomModel,
+} from "../lib/frontier/catalog-store";
+import { setProviderToggle, setTransportToggle, type TransportToggleField } from "../lib/frontier/overrides";
+import { describeEligibility, describeFact, describeToggle } from "../lib/frontier/presentation";
+import type { EffectiveCatalog, EffectiveProvider, EffectiveToggle, EffectiveTransport } from "../lib/frontier/resolver";
+import { CUSTOM_TEMPLATES, customModelStub, customProviderFromTemplate } from "../lib/frontier/templates";
+import type { CustomTemplateId } from "../lib/frontier/records";
+import type { TriState } from "../lib/frontier/types";
+import { colors, spacing, radii, typography } from "../lib/theme";
+
+/**
+ * Advanced editor for the frontier provider catalog. Writes only the USER layer: overrides of
+ * shipped providers (tri-state, resettable) and user-created providers/models. The shipped base
+ * is shown, never edited. Nothing here routes, hands off or calls a provider.
+ */
+export default function FrontierProvidersScreen() {
+  const [catalog, setCatalog] = useState<EffectiveCatalog | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const busy = useRef(false);
+
+  const refresh = useCallback(async () => {
+    try {
+      setCatalog(await getEffectiveCatalog());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  /** Runs one write; a refused write shows its validation error and leaves the stored config as it was. */
+  const run = async (fn: () => Promise<unknown>) => {
+    if (busy.current) return;
+    busy.current = true;
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      busy.current = false;
+      await refresh();
+    }
+  };
+
+  return (
+    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+      <Text style={styles.title}>Frontier providers</Text>
+      <Text style={styles.details}>
+        Advanced. Shipped records are read-only; your changes are stored as overrides you can reset. Provider
+        capabilities never authorize device actions. Routing and handoff are not enabled yet.
+      </Text>
+      {error && <Text style={styles.error} testID="frontier-error">{error}</Text>}
+      {catalog?.invalidRecords.map((r) => (
+        <Text key={`${r.kind}:${r.providerId}:${r.modelId ?? ""}`} style={styles.error}>
+          Unreadable {r.kind === "custom_provider" ? "provider" : "model"} {r.providerId}{r.modelId ? `/${r.modelId}` : ""}: {r.error}
+        </Text>
+      ))}
+      {catalog?.providers.map((p) => (
+        <ProviderCard key={p.id} provider={p} open={open === p.id} onToggleOpen={() => setOpen(open === p.id ? null : p.id)} run={run} />
+      ))}
+      <AddProvider run={run} />
+    </ScrollView>
+  );
+}
+
+type Run = (fn: () => Promise<unknown>) => Promise<void>;
+
+function TriStateControl({ label, toggle, onSet, testID, inherit = true }: {
+  label: string; toggle: EffectiveToggle; onSet: (s: TriState) => void; testID: string;
+  /** A user-created record has no base to inherit from. */
+  inherit?: boolean;
+}) {
+  return (
+    <View testID={testID}>
+      <Text style={styles.body}>{label}</Text>
+      <Text style={styles.details}>{describeToggle(toggle)}</Text>
+      <View style={styles.row}>
+        {(inherit ? (["inherit", "enabled", "disabled"] as const) : (["enabled", "disabled"] as const)).map((s) => (
+          <TouchableOpacity key={s} accessibilityLabel={`${testID}-${s}`} style={[styles.control, (inherit ? toggle.override === s : toggle.effective === (s === "enabled")) && styles.selected]}
+            onPress={() => onSet(s)} activeOpacity={0.7}>
+            <Text style={styles.button}>{s === "inherit" ? "Default" : s === "enabled" ? "On" : "Off"}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+function Button({ label, onPress, testID }: { label: string; onPress: () => void; testID?: string }) {
+  return (
+    <TouchableOpacity accessibilityLabel={testID ?? label} style={styles.control} onPress={onPress} activeOpacity={0.7}>
+      <Text style={styles.button}>{label}</Text>
+    </TouchableOpacity>
+  );
+}
+
+function TransportBlock({ provider, t, run }: { provider: EffectiveProvider; t: EffectiveTransport; run: Run }) {
+  const shipped = provider.origin === "shipped";
+  const set = (field: TransportToggleField) => (s: TriState) =>
+    run(() => editProviderOverride(provider.id, (p) => setTransportToggle(p, t.id, field, s)));
+  return (
+    <View style={styles.block} testID={`frontier-transport-${provider.id}-${t.id}`}>
+      <Text style={styles.heading}>{t.label} · {t.kind}</Text>
+      {t.intent && <Text style={styles.details}>Intent: {t.intent.action} · package {describeFact(t.intent.packageName)}</Text>}
+      {t.intent?.dataUri.fact.state === "known" && <Text style={styles.details}>URI: {describeFact(t.intent.dataUri)}</Text>}
+      {t.http && <Text style={styles.details}>Endpoint: {describeFact(t.http.baseUrl)} · {describeFact(t.http.protocol)}</Text>}
+      <Text style={styles.details}>Prompt: {describeFact(t.facts.prompt)}</Text>
+      <Text style={styles.details}>Submission: {describeFact(t.facts.submission)}</Text>
+      <Text style={styles.details}>Response: {describeFact(t.facts.response)}</Text>
+      <Text style={styles.details}>{describeEligibility(t.eligibility)}</Text>
+      {shipped ? (
+        <>
+          <TriStateControl label="Enabled" toggle={t.policy.enabled} onSet={set("enabled")} testID={`tri-${provider.id}-${t.id}-enabled`} />
+          <TriStateControl label="Ask before handoff" toggle={t.policy.requireConfirmation} onSet={set("requireConfirmation")}
+            testID={`tri-${provider.id}-${t.id}-confirm`} />
+        </>
+      ) : (
+        <Text style={styles.details}>{describeToggle(t.policy.enabled)}</Text>
+      )}
+    </View>
+  );
+}
+
+function ProviderCard({ provider: p, open, onToggleOpen, run }: {
+  provider: EffectiveProvider; open: boolean; onToggleOpen: () => void; run: Run;
+}) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const shipped = p.origin === "shipped";
+  const setEnabled = (s: TriState) => shipped
+    ? run(() => editProviderOverride(p.id, (patch) => setProviderToggle(patch, "enabled", s)))
+    : run(async () => {
+        const r = await readCustomProvider(p.id);
+        if (r && s !== "inherit") await updateCustomProvider({ ...r, enabled: s === "enabled" });
+      });
+  return (
+    <View style={styles.card} testID={`frontier-provider-${p.id}`}>
+      <TouchableOpacity onPress={onToggleOpen} accessibilityLabel={`open-${p.id}`} activeOpacity={0.7}>
+        <Text style={styles.heading}>{p.displayName.value} · {shipped ? "Shipped" : "Custom"}</Text>
+        <Text style={styles.details}>{describeEligibility(p.eligibility)}</Text>
+        {p.override.kind === "applied" && <Text style={styles.details}>Has user overrides</Text>}
+      </TouchableOpacity>
+      {open && (
+        <>
+          <Text style={styles.details}>Android package: {describeFact(p.androidPackage)}</Text>
+          {p.quirks.map((q) => <Text key={q.id} style={styles.details}>Quirk: {q.description} ({q.provenance.source})</Text>)}
+          <TriStateControl label="Provider enabled" toggle={p.policy.enabled} onSet={setEnabled} testID={`tri-${p.id}-enabled`}
+            inherit={shipped} />
+          {p.transports.map((t) => <TransportBlock key={t.id} provider={p} t={t} run={run} />)}
+          {shipped ? (
+            <Button label="Reset all overrides" testID={`reset-${p.id}`} onPress={() => run(() => resetProviderOverride(p.id))} />
+          ) : (
+            <>
+              <ModelsEditor provider={p} run={run} />
+              {confirmDelete ? (
+                <Button label={`Confirm delete ${p.id}${p.models.length ? ` and ${p.models.length} model(s)` : ""}`}
+                  testID={`confirm-delete-${p.id}`} onPress={() => run(() => deleteCustomProvider(p.id, { cascade: true }))} />
+              ) : (
+                <Button label="Delete provider" testID={`delete-${p.id}`} onPress={() => setConfirmDelete(true)} />
+              )}
+            </>
+          )}
+        </>
+      )}
+    </View>
+  );
+}
+
+function ModelsEditor({ provider: p, run }: { provider: EffectiveProvider; run: Run }) {
+  const [id, setId] = useState("");
+  const [name, setName] = useState("");
+  const [context, setContext] = useState("");
+  const save = () => run(async () => {
+    const record = await readCustomProvider(p.id);
+    if (!record) throw new Error(`Provider ${p.id} is missing`);
+    const existing = await readCustomModel(p.id, id.trim());
+    const tokens = context.trim() ? Number(context.trim()) : null;
+    const draft = existing
+      ? { ...existing, displayName: name.trim() || existing.displayName, contextWindowTokens: tokens ?? existing.contextWindowTokens }
+      : customModelStub(record, { id: id.trim(), displayName: name.trim(), contextWindowTokens: tokens });
+    await upsertCustomModel(draft);
+    setId(""); setName(""); setContext("");
+  });
+  return (
+    <View style={styles.block}>
+      <Text style={styles.heading}>Models</Text>
+      {p.models.map((m) => (
+        <View key={m.id} style={styles.row}>
+          <Text style={styles.body}>{m.displayName} ({m.id}) · context {describeFact(m.contextWindowTokens)}</Text>
+          <Button label="Edit" testID={`edit-model-${p.id}-${m.id}`} onPress={() => {
+            setId(m.id); setName(m.displayName);
+            setContext(m.contextWindowTokens.fact.state === "known" ? String(m.contextWindowTokens.fact.value) : "");
+          }} />
+          <Button label="Delete" testID={`delete-model-${p.id}-${m.id}`} onPress={() => run(() => deleteCustomModel(p.id, m.id))} />
+        </View>
+      ))}
+      <TextInput style={styles.input} placeholder="Model id" value={id} onChangeText={setId} autoCapitalize="none" testID={`model-id-${p.id}`} />
+      <TextInput style={styles.input} placeholder="Display name" value={name} onChangeText={setName} testID={`model-name-${p.id}`} />
+      <TextInput style={styles.input} placeholder="Context window tokens (optional)" value={context} onChangeText={setContext}
+        keyboardType="number-pad" testID={`model-context-${p.id}`} />
+      <Button label="Save model" testID={`save-model-${p.id}`} onPress={save} />
+    </View>
+  );
+}
+
+function AddProvider({ run }: { run: Run }) {
+  const [template, setTemplate] = useState<CustomTemplateId | null>(null);
+  const [id, setId] = useState("");
+  const [name, setName] = useState("");
+  const [extra, setExtra] = useState("");
+  const spec = CUSTOM_TEMPLATES.find((t) => t.id === template);
+  const create = () => run(async () => {
+    if (!template) return;
+    await createCustomProvider(customProviderFromTemplate(template, {
+      id: id.trim(), displayName: name.trim(),
+      ...(spec?.needs === "packageName" ? { packageName: extra.trim() } : {}),
+      ...(spec?.needs === "url" ? { url: extra.trim() } : {}),
+    }));
+    setTemplate(null); setId(""); setName(""); setExtra("");
+  });
+  return (
+    <View style={styles.card} testID="frontier-add">
+      <Text style={styles.heading}>Add custom provider</Text>
+      <View style={styles.row}>
+        {CUSTOM_TEMPLATES.map((t) => (
+          <TouchableOpacity key={t.id} accessibilityLabel={`template-${t.id}`} style={[styles.control, template === t.id && styles.selected]}
+            onPress={() => setTemplate(t.id)} activeOpacity={0.7}>
+            <Text style={styles.button}>{t.label}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      {spec && (
+        <>
+          <Text style={styles.details}>{spec.description}</Text>
+          <TextInput style={styles.input} placeholder="Id (lowercase, e.g. lan-qwen)" value={id} onChangeText={setId} autoCapitalize="none" testID="add-id" />
+          <TextInput style={styles.input} placeholder="Display name" value={name} onChangeText={setName} testID="add-name" />
+          {spec.needs && (
+            <TextInput style={styles.input} placeholder={spec.needs === "packageName" ? "Android package" : "URL"} value={extra}
+              onChangeText={setExtra} autoCapitalize="none" testID="add-extra" />
+          )}
+          <Button label="Create" testID="add-create" onPress={create} />
+        </>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: colors.bg },
+  content: { padding: spacing.lg, gap: spacing.md, paddingBottom: spacing.xxl },
+  title: { ...typography.heading, color: colors.textPrimary },
+  heading: { ...typography.body, fontWeight: "600", color: colors.textPrimary, marginVertical: spacing.xs },
+  body: { ...typography.body, color: colors.textPrimary, flexShrink: 1 },
+  details: { ...typography.bodySmall, color: colors.textSecondary, marginVertical: spacing.xs },
+  error: { ...typography.bodySmall, color: colors.error },
+  row: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, alignItems: "center" },
+  card: { backgroundColor: colors.surface, borderRadius: radii.lg, padding: spacing.lg,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
+  block: { marginTop: spacing.md, paddingTop: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
+  control: { padding: spacing.md, minHeight: 48, maxWidth: "100%", justifyContent: "center",
+    borderRadius: radii.sm, borderWidth: 1, borderColor: colors.border },
+  selected: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
+  button: { ...typography.button, color: colors.textPrimary, flexShrink: 1 },
+  input: { ...typography.body, color: colors.textPrimary, borderWidth: 1, borderColor: colors.border, borderRadius: radii.sm,
+    padding: spacing.md, marginVertical: spacing.xs },
+});

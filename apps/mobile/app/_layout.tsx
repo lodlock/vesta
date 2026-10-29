@@ -178,6 +178,7 @@ export default function RootLayout() {
           options={{ title: "Settings" }}
         />
         <Stack.Screen name="fallback-profile" options={{ title: "Fallback Profile" }} />
+        <Stack.Screen name="frontier-providers" options={{ title: "Frontier Providers" }} />
         <Stack.Screen
           name="models"
           options={{ title: "Models" }}

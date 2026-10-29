@@ -483,6 +483,50 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE conversations ADD COLUMN routing_override TEXT;
     `,
   },
+  {
+    // The USER layer of the frontier provider catalog (`lib/frontier/`,
+    // `docs/frontier-provider-catalog.md`). The shipped catalog is typed source
+    // data and is not stored here; these tables hold only what the user did:
+    //
+    //   frontier_provider_overrides  one validated JSON PATCH per shipped
+    //                                provider — never a copy of the base
+    //                                record, so a catalog update cannot erase a
+    //                                user choice and a user choice cannot freeze
+    //                                the catalog
+    //   frontier_custom_providers    user-created provider records
+    //   frontier_custom_models       user-created models, keyed by owner
+    //
+    // `scope` is 'global' today; a device-specific overlay is PLANNED and fits
+    // the same key. Per-conversation routing is NOT a catalog scope — it lives
+    // on `conversations.routing_override`.
+    //
+    // New tables only: no existing row is touched, and an existing install
+    // starts with no overrides and no custom records.
+    version: 16,
+    sql: `
+      CREATE TABLE IF NOT EXISTS frontier_provider_overrides (
+        scope TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        patch TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (scope, provider_id)
+      );
+      CREATE TABLE IF NOT EXISTS frontier_custom_providers (
+        id TEXT PRIMARY KEY,
+        record TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS frontier_custom_models (
+        provider_id TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        record TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (provider_id, model_id)
+      );
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's

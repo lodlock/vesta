@@ -386,6 +386,14 @@ export default function SettingsScreen() {
         </TouchableOpacity>
       </View>
 
+      <Text style={styles.sectionTitle}>Frontier providers (advanced)</Text>
+      <View style={styles.card}>
+        <Text style={styles.knowledgeDesc}>View the provider catalog, override defaults, and add custom providers. Routing and handoff are not enabled yet.</Text>
+        <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={() => router.push("/frontier-providers")} activeOpacity={0.7}>
+          <Text style={styles.btnPrimaryText}>Configure Frontier Providers</Text>
+        </TouchableOpacity>
+      </View>
+
       {/* Language section */}
       <Text style={styles.sectionTitle}>Language</Text>
       <View style={styles.card}>

@@ -1042,3 +1042,24 @@ and normalization stay authoritative over its output, and model confidence is
 never execution permission. The per-turn diagnostics work under *Routing
 metadata for deterministic / model-skipped turns* covers recording which route
 a turn took.
+
+## Frontier provider routing
+
+Vesta works *with* frontier AIs as optional, explicitly selected reasoning
+destinations; it never impersonates them and their output is never device
+authority. The catalog foundation (providers, models, transports, provenance,
+immutable shipped base + user override layer, effective-config resolver,
+advanced editor) is implemented — see `docs/frontier-provider-catalog.md`.
+
+PLANNED, each its own milestone:
+
+- generic Android consumer-app handoff executor driven by catalog transports
+  (honouring the catalog's confirmation policy, whose shipped default asks
+  before auto-submitting destinations);
+- local→frontier escalation consent, a separate gate from catalog policy;
+- explicit user-selected frontier destination per request (`ProviderTarget`);
+- API/BYOK execution, which depends on a secure secret store (Keystore-backed;
+  catalog `secretRef` is `null` until it exists);
+- device-scope overrides, app discovery of installed handlers, downloadable
+  catalog updates;
+- any frontier escalation policy — never automatic by default.
