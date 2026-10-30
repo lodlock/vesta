@@ -45,6 +45,8 @@ export function AssistOverlay({
   const message = useAssistStore((s) => s.message);
   const failed = useAssistStore((s) => s.failed);
   const confirm = useAssistStore((s) => s.confirm);
+  // A provider handoff (not a tool call) is waiting: it also offers "don't ask again".
+  const handoffWaiting = useAssistStore((s) => s.handoffPending !== null);
   const listenAgain = useAssistStore((s) => s.listenAgain);
   const askModel = useAssistStore((s) => s.askModel);
   const closeAssist = useAssistStore((s) => s.close);
@@ -205,6 +207,16 @@ export function AssistOverlay({
                 <Text style={styles.btnOutlineText}>Cancel</Text>
               </TouchableOpacity>
             </View>
+          )}
+          {phase === "confirm" && handoffWaiting && (
+            <TouchableOpacity
+              style={[styles.btn, styles.btnOutline]}
+              onPress={() => confirm(true, { stopAsking: true })}
+              activeOpacity={0.8}
+              accessibilityLabel="Send and don't ask again for this handoff"
+            >
+              <Text style={styles.btnOutlineText}>Send · don’t ask again</Text>
+            </TouchableOpacity>
           )}
 
           {phase === "fallback" && (

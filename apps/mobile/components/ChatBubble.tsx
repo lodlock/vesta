@@ -13,6 +13,11 @@ interface Props {
   awaitingConfirmation?: boolean;
   onResolve?: (confirmed: boolean) => void;
   /**
+   * Explicit provider handoffs only: confirm AND stop asking for this provider transport (it sets
+   * the same "Ask before handoff" policy as Settings → Frontier providers). Absent for tool calls.
+   */
+  onAlwaysAllow?: () => void;
+  /**
    * How much generation metadata to show. Defaults to "off" so any caller that
    * does not opt in renders exactly what it rendered before.
    */
@@ -63,6 +68,7 @@ export const ChatBubble = React.memo(function ChatBubble({
   message,
   awaitingConfirmation = false,
   onResolve,
+  onAlwaysAllow,
   metadataVisibility = "off",
   language = "en",
 }: Props) {
@@ -193,6 +199,18 @@ export const ChatBubble = React.memo(function ChatBubble({
               <Text style={styles.confirmNoText}>Cancel</Text>
             </TouchableOpacity>
           </View>
+        )}
+        {awaitingConfirmation && onAlwaysAllow && (
+          <TouchableOpacity
+            onPress={onAlwaysAllow}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="Send and don't ask again for this handoff"
+          >
+            <Text style={styles.alwaysText}>
+              {language === "it" ? "Invia e non chiedere più per questo passaggio" : "Send and don't ask again for this handoff"}
+            </Text>
+          </TouchableOpacity>
         )}
       </View>
     </View>
@@ -371,5 +389,10 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     fontSize: 14,
     fontWeight: "600",
+  },
+  alwaysText: {
+    color: colors.accent,
+    fontSize: 13,
+    marginTop: 8,
   },
 });

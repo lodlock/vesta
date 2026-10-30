@@ -1,6 +1,6 @@
-import { Stack } from "expo-router";
+import { Stack, router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   View,
   ActivityIndicator,
@@ -20,12 +20,23 @@ import {
 import { finishTrace, recordNativeToJs } from "../lib/dev/startup-trace";
 import { unloadEmbeddingModel, isEmbeddingLoaded } from "../lib/llm/embed-engine";
 import { colors } from "../lib/theme";
+import { openRequestedConversation } from "../lib/lockscreen/continuation";
+
+// Open chat on the lock-screen surface wrote a conversation for that turn (after the user's
+// unlock); show it, on top. Taken once, so an ordinary later launch is unaffected. `navMounted`
+// is false on the cold-start path, where the Stack has not rendered and starts on the chat.
+function openContinuedConversation(navMounted: boolean): void {
+  openRequestedConversation(useChatStore.getState(), navMounted ? router : null);
+}
 
 export default function RootLayout() {
   const init = useChatStore((s) => s.init);
   const [ready, setReady] = useState(false);
   const assistActive = useAssistStore((s) => s.active);
   const assistLeaving = useAssistStore((s) => s.leaving);
+  // Set once init has restored a conversation, so a continuation opened on resume is not then
+  // replaced by init's own restore.
+  const initDone = useRef(false);
 
   useEffect(() => {
     (async () => {
@@ -55,6 +66,8 @@ export default function RootLayout() {
         console.error("Init failed:", err);
       }
       finishTrace(Date.now() - startedAt);
+      initDone.current = true;
+      if (!assist) openContinuedConversation(false);
       setReady(true);
       if (assist) useAssistStore.getState().handle(assist.text, assist.invocationId);
     })();
@@ -85,8 +98,9 @@ export default function RootLayout() {
       // Turns that are legitimately waiting on something off-screen (the
       // system recognizer is its own Activity) are left alone.
       if (state === "background" || state === "active") {
-        useAssistStore.getState().endIfSettled();
+        useAssistStore.getState().endIfSettled(state);
       }
+      if (state === "active" && initDone.current) openContinuedConversation(true);
     });
     return () => sub.remove();
   }, []);

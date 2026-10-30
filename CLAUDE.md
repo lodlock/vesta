@@ -468,8 +468,13 @@ Routing/executor code asks the resolver; it never reads `frontier_*` rows or mer
 - No secret is ever a catalog field (`secretRef` must be `null` until a secure store exists).
 - The catalog holds no per-thread state.
 
-Handoff execution, API calls and frontier routing are PLANNED. See
-`docs/frontier-provider-catalog.md`.
+Explicit provider handoff ("Ask ChatGPT …") is a deterministic layer, not a tool: it is never
+model- or router-callable, every intent is package-pinned from catalog data, the effective
+`requireConfirmation` policy decides confirmation, and a lock-sensitive request is held by Vesta
+rather than dispatched while the keyguard shows (`isKeyguardLocked()`); nothing launches from the
+background, and no provider package needs to be query-visible.
+Automatic frontier escalation and API calls are PLANNED. See
+`docs/frontier-provider-catalog.md` and `docs/frontier-provider-handoff.md`.
 
 ---
 
@@ -488,6 +493,7 @@ apps/mobile/
     router-eval/        on-device router evaluation harness
     router/             router request/proposal/grounding path
     frontier/           frontier provider/model catalog, user overrides, resolver
+    frontier-handoff/   explicit provider command parser, handoff executor, pending state
     guards/             action-admission rules
     scheduling/         deterministic scheduling + authority/grounding
     time/               world time / IANA
@@ -525,6 +531,8 @@ There is no active Mac Hub implementation. The Mac Hub and iOS port are parked.
 | Router model manifests/compatibility | `docs/router-model-contract.md` |
 | Router eval | `docs/router-evaluation.md` |
 | Frontier provider/model catalog | `docs/frontier-provider-catalog.md` |
+| Explicit provider handoff | `docs/frontier-provider-handoff.md` |
+| Lock-screen assistant / lock policy | `docs/lockscreen-policy.md` |
 | System architecture / ADR history | `docs/ARCHITECTURE.md` |
 | Technical schemas/interfaces | `docs/SPEC.md` |
 | Product intent | `docs/PRD.md` |

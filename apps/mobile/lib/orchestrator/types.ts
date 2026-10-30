@@ -1,5 +1,7 @@
 // Core types for the Vesta orchestrator
 
+import type { LockEscalation } from "../lockscreen/policy";
+
 export type Language = "it" | "en";
 
 export interface ParsedToolCall {
@@ -56,10 +58,28 @@ export type WithRetainedReasoning = {
  */
 export const MAX_RETAINED_REASONING_CHARS = 4000;
 
+/**
+ * Present only on a deterministic answer to an EXPLICIT provider command ("Ask ChatGPT …").
+ * `content` is Vesta's own sentence about the handoff; this says whether a pending request is
+ * waiting for the user's yes/no, so the surface can draw Confirm/Cancel for it. Never set by a
+ * model route. See lib/frontier-handoff.
+ */
+export interface HandoffView {
+  status: import("../frontier-handoff/messages").HandoffStatus;
+  pendingId: string | null;
+  awaitingConfirmation: boolean;
+}
+
 export type OrchestratorResponse =
   | ({ type: "tool_call"; tool: string; parameters: Record<string, unknown>; message: string; result: ToolCallResult } & GeneratedBy & WithRetainedReasoning)
   | ({ type: "pending_tool_call"; tool: string; parameters: Record<string, unknown>; message: string } & GeneratedBy & WithRetainedReasoning)
-  | ({ type: "text"; content: string } & GeneratedBy & WithRetainedReasoning)
+  | ({ type: "text"; content: string; handoff?: HandoffView;
+      /**
+       * Set only on a lock-screen turn (`ProcessOptions.lockScreen`): the lock policy stopped
+       * this request before anything ran, and it needs this instead. `content` is the refusal
+       * sentence, not an answer.
+       */
+      lockEscalation?: LockEscalation } & GeneratedBy & WithRetainedReasoning)
   /**
    * The turn produced no answer.
    *
@@ -87,6 +107,11 @@ export interface ToolCallResult {
   // fetched data, serialized for the model to ground a natural-language answer
   // in. The orchestrator feeds this back for a second generation.
   data?: string;
+  /**
+   * The lock policy refused this call on a lock-screen turn, and NOTHING was executed. Set by
+   * the dispatcher only, from Vesta's own tool classification.
+   */
+  lockEscalation?: LockEscalation;
 }
 
 export interface Message {
@@ -159,5 +184,12 @@ export interface Message {
    * prose turn stores NULL here, because a second copy would be drawn twice.
    */
   reasoning?: string;
+  /**
+   * Set only on messages of a turn that ran somewhere else first — a lock-screen turn the user
+   * continued with Open chat — and was then WRITTEN here, not re-run. Says when and how it
+   * really ran (see lib/lockscreen/provenance.ts). A sibling of `content`, like `generation`:
+   * nothing that builds a prompt reads it. Persisted in `messages.turn_origin` (migration 17).
+   */
+  turnOrigin?: import("../lockscreen/provenance").TurnOrigin;
   createdAt: number; // Unix timestamp ms
 }

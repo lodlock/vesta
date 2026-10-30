@@ -51,12 +51,20 @@ import { getLastWarmMs } from "../orchestrator/session-warmer";
 import { getConfig } from "../storage/database";
 import {
   emptySession,
+  persistAssistSessionMessages,
   persistAssistSession,
   shouldPersistAutomatically,
   type AssistInteractionKind,
   type AssistSession,
 } from "./assist-session";
 import { useChatStore } from "./chat-store";
+import {
+  cancelHandoff,
+  confirmHandoff,
+  confirmHandoffAndStopAsking,
+  transferHandoffToChat,
+} from "../frontier-handoff/service";
+import type { HandoffResult } from "../frontier-handoff/executor";
 
 export type AssistPhase =
   | "idle"
@@ -104,6 +112,9 @@ const LONG_ANSWER_CHARS = 420;
 // user scrolls the answer (see AssistOverlay). Long enough to read a page,
 // short enough that a forgotten card doesn't camp on top of another app.
 const LONG_ANSWER_IDLE_MS = 120_000;
+// A confirm step left unanswered: the same inactivity window. A human decision is not model
+// work, and a forgotten card must not camp on top of another app.
+const CONFIRM_IDLE_MS = LONG_ANSWER_IDLE_MS;
 
 /** True when an answer needs scrolling to read, so it must not auto-dismiss. */
 export function isLongAnswer(text: string): boolean {
@@ -159,6 +170,13 @@ interface AssistState {
   message: string;
   failed: boolean;
   pending: PendingAction | null;
+  /**
+   * An explicit provider handoff ("Open ChatGPT Voice") waiting for this
+   * invocation's Confirm. A pointer only: the request, its policy and the
+   * keyguard/foreground checks live in the handoff service. Kept apart from
+   * `pending` because it is not a tool call and never reaches the dispatcher.
+   */
+  handoffPending: { pendingId: string; sessionId: number } | null;
   // The utterance a clarification was asked about. A follow-up is parsed as
   // "<original> <answer>" so "4 PM" can complete "alarm tomorrow at four"
   // deterministically, without a model and without the parser needing state.
@@ -190,7 +208,12 @@ interface AssistState {
    * same bug as having no scroll region at all.
    */
   keepAlive: () => void;
-  confirm: (approved: boolean) => Promise<void>;
+  /**
+   * The user's answer to the confirm step. `stopAsking` (handoffs only) also sets this
+   * provider transport's "Ask before handoff" policy to Off — the same catalog setting the
+   * Frontier providers screen edits.
+   */
+  confirm: (approved: boolean, opts?: { stopAsking?: boolean }) => Promise<void>;
   listenAgain: () => Promise<void>;
   askModel: () => Promise<void>;
   /**
@@ -218,7 +241,12 @@ interface AssistState {
    * the app leaves the foreground and when it returns, so an abandoned surface
    * cannot come back with the app.
    */
-  endIfSettled: () => void;
+  /**
+   * The app changed foreground state. `active` is passed when the app came to the front, which an
+   * assistant invocation itself causes, so a confirm step that invocation just reached is NOT
+   * settled then. Without an argument (or on `background`) a confirm step counts as settled.
+   */
+  endIfSettled: (appState?: "active" | "background") => void;
 }
 
 function language(): Language {
@@ -285,6 +313,41 @@ export const useAssistStore = create<AssistState>((set, get) => {
   // session id is zeroed, which invalidates every continuation in flight, and
   // the Activity is told to finish), and everything that talks to a native
   // subsystem happens after. Nothing here awaits anything.
+  // The handoff service's owner key for one assistant invocation.
+  const handoffOwner = (sessionId: number) => `assist-session:${sessionId}`;
+
+  // Cancel means cancel: a new invocation, Open Chat or dismissal declines a
+  // handoff still waiting here, so it can never be confirmed later.
+  const dropHandoffPending = () => {
+    const h = get().handoffPending;
+    if (!h) return;
+    set({ handoffPending: null });
+    cancelHandoff(h.pendingId, { surface: "assist", conversationId: handoffOwner(h.sessionId) }, language());
+  };
+
+  // Open chat with a handoff waiting: undefined when there is none (ordinary Open chat), else
+  // the new conversation id — or null if it could not be written, in which case the request
+  // is declined rather than left without an owner.
+  const continueHandoffInChat = async (): Promise<string | null | undefined> => {
+    const h = get().handoffPending;
+    if (!h || !isCurrent(h.sessionId)) return undefined;
+    set({ handoffPending: null });
+    const from = { surface: "assist" as const, conversationId: handoffOwner(h.sessionId) };
+    let saved: Awaited<ReturnType<typeof persistAssistSessionMessages>> = null;
+    try {
+      saved = await persistAssistSessionMessages(get().session);
+    } catch (err) {
+      console.warn("[assist] could not write the handoff conversation:", err);
+    }
+    if (saved && transferHandoffToChat(h.pendingId, from,
+      { surface: "chat", conversationId: saved.conversationId, messageId: saved.userMessageId },
+      saved.assistantMessageId)) {
+      return saved.conversationId;
+    }
+    cancelHandoff(h.pendingId, from, language());
+    return saved?.conversationId ?? null;
+  };
+
   const leave = () => {
     // Both writes are synchronous and land in one render: the session is
     // invalidated, and the root is told to show nothing until the Activity
@@ -300,6 +363,21 @@ export const useAssistStore = create<AssistState>((set, get) => {
       // The Activity did not go. Show the app rather than a blank screen.
       set({ leaving: false });
     }, LEAVING_FALLBACK_MS);
+  };
+
+  // A confirm step is a human wait, not work in progress: it gets the overlay's inactivity
+  // window (the same one a long answer gets), and then it is declined — nothing dispatched —
+  // and the overlay goes. Shares the auto-finish slot, so every path that cancels the
+  // auto-finish (a new invocation, Open chat, an answer, dismissal) cancels this too.
+  const scheduleConfirmExpiry = (id: number) => {
+    cancelAutoFinish();
+    autoFinish = setTimeout(() => {
+      autoFinish = null;
+      if (!isCurrent(id) || get().phase !== "confirm") return;
+      dropHandoffPending();
+      set({ pending: null });
+      leave();
+    }, CONFIRM_IDLE_MS);
   };
 
   const scheduleLeave = (id: number, afterMs: number) => {
@@ -423,6 +501,26 @@ export const useAssistStore = create<AssistState>((set, get) => {
     if (isCurrent(id) && get().phase === "done" && !get().failed) leave();
   };
 
+  // How an explicit provider handoff ends on this surface. A launch leaves at
+  // once, unspoken: the provider's app is taking the screen (and, for Voice,
+  // the microphone). A cancel is acknowledged and leaves. Anything else —
+  // refused, held for unlock, app unavailable — stays on screen to be read.
+  const settleHandoff = async (id: number, status: string, message: string) => {
+    if (!isCurrent(id)) return;
+    if (status === "launched") {
+      set({ phase: "done", failed: false, message });
+      leave();
+      return;
+    }
+    if (status === "cancelled") {
+      set({ phase: "done", failed: false, message });
+      await finishAndDismiss(id, message);
+      return;
+    }
+    set({ phase: "done", failed: true, message });
+    await say(id, message);
+  };
+
   // Hand the utterance to the model. Loads it if needed — this is the only
   // path that does, and it is only reached once the parser has declined.
   const runModel = async (id: number, text: string) => {
@@ -490,6 +588,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
             grounding: { source: "model", utterance: text, lang: language() },
           },
         });
+        scheduleConfirmExpiry(id);
         await say(id, res.message);
       } else {
         const failed = !res.result.success;
@@ -517,6 +616,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
     message: "",
     failed: false,
     pending: null,
+    handoffPending: null,
     clarifying: null,
     session: { ...emptySession },
     autoFinishPending: false,
@@ -529,6 +629,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       // none of them can speak, persist, dismiss or write to the screen.
       stopSpeaking();
       cancelAutoFinish();
+      dropHandoffPending();
       // A superseding invocation owns the screen now. The previous turn's
       // generation is nobody's answer any more, and leaving it running would
       // make THIS turn queue behind it on the engine lock.
@@ -584,7 +685,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         // Deterministic layers ONLY. Never processMessage: that runs a full
         // chat generation the moment a model happens to be resident. Null
         // means none of them handled it.
-        const result = await processDeterministic(text, language());
+        const result = await processDeterministic(text, language(), undefined, handoffOwner(id));
         if (!isCurrent(id)) return;
         if (!result) {
           // Not a scheduling command. The assistant is a catch-all, so unless
@@ -632,9 +733,36 @@ export const useAssistStore = create<AssistState>((set, get) => {
                 kind: previous ? "clarification" : "deterministic",
               },
             }));
+            scheduleConfirmExpiry(id);
             await say(id, res.message);
             return;
           case "text": {
+            // An explicit provider handoff. Asking first is the confirm
+            // step; anything else is a finished answer. A LAUNCH is not
+            // spoken: the provider's app is already taking the screen (and,
+            // for Voice, the microphone), so Vesta just gets out of the way.
+            if (res.handoff) {
+              if (res.handoff.awaitingConfirmation && res.handoff.pendingId) {
+                set((state) => ({
+                  phase: "confirm",
+                  message: res.content,
+                  handoffPending: { pendingId: res.handoff!.pendingId!, sessionId: id },
+                  // Recorded (not written) so Open chat can continue THIS request in a
+                  // conversation of its own.
+                  session: {
+                    ...(state.session.sessionId === id ? state.session : { ...emptySession, sessionId: id }),
+                    prompt: text,
+                    response: res.content,
+                    kind: previous ? "clarification" : "deterministic",
+                  },
+                }));
+                scheduleConfirmExpiry(id);
+                await say(id, res.content);
+                return;
+              }
+              await settleHandoff(id, res.handoff.status, res.content);
+              return;
+            }
             // Prose from a deterministic layer is one of two completely
             // different things, and `resume` is what says which. Getting this
             // wrong is what filed "It's 14:00 in Norway" as a pending
@@ -679,7 +807,29 @@ export const useAssistStore = create<AssistState>((set, get) => {
       }
     },
 
-    confirm: async (approved: boolean) => {
+    confirm: async (approved: boolean, opts?: { stopAsking?: boolean }) => {
+      cancelAutoFinish();
+      const handoff = get().handoffPending;
+      if (handoff) {
+        // Cleared first so a second tap cannot answer twice; the service's
+        // own state transition is the real duplicate-dispatch guard.
+        set({ handoffPending: null, phase: "working" });
+        const actor = { surface: "assist" as const, conversationId: handoffOwner(handoff.sessionId) };
+        let r: HandoffResult;
+        try {
+          r = !approved
+            ? cancelHandoff(handoff.pendingId, actor, language())
+            : opts?.stopAsking
+              ? await confirmHandoffAndStopAsking(handoff.pendingId, actor, language())
+              : await confirmHandoff(handoff.pendingId, actor, language());
+        } catch (err) {
+          if (!isCurrent(handoff.sessionId)) return;
+          set({ phase: "done", failed: true, message: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+        await settleHandoff(handoff.sessionId, r.status, r.message);
+        return;
+      }
       const pending = get().pending;
       if (!pending) return;
       const id = get().sessionId;
@@ -744,6 +894,16 @@ export const useAssistStore = create<AssistState>((set, get) => {
     openChat: async () => {
       cancelAutoFinish();
       stopSpeaking();
+      // A handoff still waiting for Confirm continues in a conversation of its own: the
+      // request and Vesta's question are written as a new chat, and the SAME pending request
+      // is re-owned by it (not recreated), so it can still be sent at most once.
+      const continued = await continueHandoffInChat();
+      if (continued !== undefined) {
+        persistInFlight = null;
+        set({ active: false, leaving: false, sessionId: 0, phase: "idle", clarifying: null,
+          session: { ...emptySession } });
+        return continued;
+      }
       // The user is taking over. Whatever the assistant was generating is not
       // the answer they are going to read, and the chat screen they are about
       // to see needs the CPU more than an abandoned decode does.
@@ -801,6 +961,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       // Everything below is cleanup. It runs after the user has already got
       // their answer.
       const wasGenerating = get().phase === "thinking";
+      dropHandoffPending();
       set({
         active: false,
         // Not on the way out by default. `leave()` sets this again right
@@ -841,7 +1002,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       if (wasGenerating) stopGeneration({ surface: "assist" }).catch(() => {});
     },
 
-    endIfSettled: () => {
+    endIfSettled: (appState?: "active" | "background") => {
       // Whatever else is true, the app changing foreground state means we are
       // no longer mid-leave. A stale flag here would hold the root on a bare
       // background — the blank screen this guards against is worse than the
@@ -851,6 +1012,9 @@ export const useAssistStore = create<AssistState>((set, get) => {
       // Still waiting on the recognizer, the parser or the model: the turn is
       // alive even though the screen isn't.
       if (BUSY_PHASES.has(get().phase)) return;
+      // The invocation that is bringing the app forward may already be at its confirm step;
+      // the arrival of the foreground is not the user walking away from it.
+      if (appState === "active" && get().phase === "confirm") return;
       get().dismiss();
     },
   };

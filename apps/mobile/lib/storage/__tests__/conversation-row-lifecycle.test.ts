@@ -319,7 +319,7 @@ describe("I. migration 15 on a database that predates it", () => {
   it("adds routing_override; old conversations read as default and old empty rows are not restored", async () => {
     await db.getDatabase();
     // Roll the file back to schema 14 as a device would hold it.
-    file.raw.exec("ALTER TABLE conversations DROP COLUMN routing_override; PRAGMA user_version = 14;");
+    file.raw.exec("ALTER TABLE conversations DROP COLUMN routing_override; ALTER TABLE messages DROP COLUMN turn_origin; PRAGMA user_version = 14;");
     file.raw
       .prepare("INSERT INTO conversations (id, title, message_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
       .run("old", "Old chat", 3, 100, 100);

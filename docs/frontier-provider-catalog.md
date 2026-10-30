@@ -1,8 +1,9 @@
 # Frontier provider + model catalog
 
 Status: **foundation implemented** (catalog data model, user override layer, resolver, storage,
-advanced editor). Routing to frontier destinations, consumer-app handoff execution and provider
-API calls are **PLANNED** and do not exist.
+advanced editor). Explicit provider handoff ("Ask ChatGPT …") consumes this catalog. See
+`docs/frontier-provider-handoff.md` (implemented; awaiting physical validation).
+Automatic frontier escalation and provider API calls are **PLANNED** and do not exist.
 
 Code: `apps/mobile/lib/frontier/`. Screen: `app/frontier-providers.tsx` (Settings → Frontier
 providers). Storage: migration 16 in `lib/storage/database.ts`.
@@ -64,7 +65,15 @@ VolatileFact<T> = Fact<T> & { observedAt, staleAfter }
 
 `id`, `origin` (`shipped`/`custom`), `displayName`, `aliases`, `androidPackage: Fact`,
 `transports[]`, `account.loginRequired: Fact`, `plans: VolatileFact`, `quirks[]` (each with its
-own provenance), `policy { enabled, visibleToRouting }`.
+own provenance), `policy { enabled, visibleToRouting }`, and optional
+`preferredTransports { text_handoff?, voice_handoff? }`: `{ transportId, provenance }`.
+
+`preferredTransports` is the catalog's choice of transport per explicit handoff capability. It
+exists so that selection never depends on array or row order. The resolver exposes only entries
+that name an existing transport of a kind serving the capability
+(`TRANSPORT_KINDS_BY_HANDOFF_CAPABILITY`). It is base data only: a user steers selection by
+disabling a transport, and user-created providers have none. A provider with several eligible
+candidates and no preference is refused as ambiguous.
 
 ### Transport
 
@@ -211,7 +220,7 @@ The catalog cannot express an action grant, a tool, a shell command, an arbitrar
 an intent action outside the closed per-kind table. `lib/frontier/` imports nothing from the
 tool registry, dispatcher, guards, orchestrator or native bridges, and a test enforces that.
 
-## 8. Shipped providers (catalog `2026-10-28.1`)
+## 8. Shipped providers (catalog `2026-10-28.2`)
 
 Only behavior established by physical testing is `device_verified`. Facts implied by how Vesta
 builds a handoff (it sends `text/plain`; an intent has no return channel) are
@@ -228,7 +237,10 @@ endpoints, plans or API capabilities.
 | Grok | `app_text_send`, `app_text_process` | prefill after sign-in; `account: required` (unauthenticated flow showed sign-in), quirk `prefill_after_sign_in` |
 | DeepSeek | `app_text_send`, `app_text_process` | `prompt: appended`. Prefill works, and repeated dispatches accumulate into an unsent composer (quirk `composer_accumulates`). This is represented as a fact; there is no executor logic. |
 
-Package names other than ChatGPT's were not recorded and are `unknown`. Base policy defaults
+Package names other than ChatGPT's were not recorded and are `unknown`. Explicit handoff
+therefore refuses those providers as `target_not_configured` until a package is configured.
+Transport preference (`2026-10-28.2`, `shipped/declared`): text → `app_text_send` for every
+provider, and voice → `app_voice` for ChatGPT. Base policy defaults
 for every shipped transport are `enabled: true`, `requireConfirmation: true`,
 `lockScreenEligible: false`.
 
@@ -244,7 +256,7 @@ user-created provider), which starts with every capability unknown.
 
 ## 10. Not in this milestone (PLANNED)
 
-Frontier escalation/routing, provider selection, consumer-app handoff execution, API/BYOK
-calls, a secure secret store, device-scope overrides, app discovery, downloadable catalog
+Explicit-provider handoff is now its own subsystem (`docs/frontier-provider-handoff.md`).
+Still PLANNED here: automatic frontier escalation/routing, API/BYOK calls, a secure secret store, device-scope overrides, app discovery, downloadable catalog
 updates, response capture of any kind. The separate fallback-dialog work (ask-before /
 countdown / automatic fallback) is unrelated to this catalog.

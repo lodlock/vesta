@@ -85,6 +85,17 @@ import {
   type ThreadRoutingOverride,
 } from "../models/thread-routing";
 import type { ExecutionTarget } from "../models/fallback-execution-contract";
+import {
+  attachHandoffPrompt,
+  cancelHandoff,
+  cancelHandoffsAwaitingUser,
+  confirmHandoff,
+  confirmHandoffAndStopAsking,
+  installHandoffDeviceObservers,
+  onHeldHandoffsSettled,
+  openHandoffQuestionFor,
+} from "../frontier-handoff/service";
+import type { HandoffResult } from "../frontier-handoff/executor";
 
 // A destructive tool call parsed but not yet executed — awaiting the user's
 // explicit confirmation. Held in memory only: a restart never auto-executes it.
@@ -101,6 +112,17 @@ interface PendingConfirmation {
   // confirmation is the user agreeing to what they were shown; it is not evidence
   // about where the values came from. The assist surface has always passed this.
   grounding?: Grounding;
+}
+
+// An explicit provider handoff ("Ask ChatGPT …") waiting for the user's yes/no.
+// Only a POINTER: the request itself, its owner and its freshness live in the
+// handoff service, which decides everything on confirm. Kept apart from
+// `PendingConfirmation` because this is not a tool call and never reaches the
+// dispatcher.
+interface PendingHandoffPrompt {
+  pendingId: string;
+  messageId: string;
+  conversationId: string;
 }
 
 interface ChatState {
@@ -156,6 +178,7 @@ interface ChatState {
   // `error` one. See ./notices and NoticeBanner.
   notice: string | null;
   pendingConfirmation: PendingConfirmation | null;
+  pendingHandoff: PendingHandoffPrompt | null;
 
   // Actions
   init: (opts?: { loadModel?: boolean }) => Promise<void>;
@@ -173,6 +196,12 @@ interface ChatState {
   sendMessage: (text: string) => Promise<void>;
   stopGenerating: () => void;
   resolveConfirmation: (confirmed: boolean) => Promise<void>;
+  /**
+   * The user's answer on the explicit provider handoff awaiting it here. `"always"` confirms and
+   * also turns this provider transport's "Ask before handoff" policy Off — the same catalog
+   * setting the Frontier providers screen edits.
+   */
+  resolveHandoffConfirmation: (answer: boolean | "always") => Promise<void>;
   loadConversation: (id: string, title: string | null) => Promise<void>;
   clearConversation: () => void;
   deleteAndSwitch: (id: string) => Promise<void>;
@@ -206,6 +235,53 @@ export const useChatStore = create<ChatState>((set, get) => {
     set({ notice: persistFailureNotice(get().language) });
   };
 
+  // Vesta's own sentence about a handoff, filed in the conversation the request
+  // came from — shown only if that conversation is still on screen, persisted
+  // either way (the same rule as an answer that returns after navigation). If
+  // it still asks the user something and they are here, the card goes with it.
+  const postHandoffResult = async (conversationId: string, r: HandoffResult) => {
+    const msg: Message = {
+      id: uuid(),
+      conversationId,
+      role: "assistant",
+      content: r.message,
+      createdAt: Date.now(),
+    };
+    const live = get().conversationId === conversationId;
+    if (live) set((s) => ({ messages: [...s.messages, msg] }));
+    if (r.awaitingConfirmation && r.pendingId) {
+      if (live) {
+        attachHandoffPrompt(r.pendingId, msg.id);
+        set({ pendingHandoff: { pendingId: r.pendingId, messageId: msg.id, conversationId } });
+      } else {
+        cancelHandoff(r.pendingId, { surface: "chat", conversationId }, get().language);
+      }
+    }
+    try {
+      await saveMessage(msg);
+      await touchConversation(conversationId);
+    } catch (err) {
+      notePersistFailure("handoff message", err);
+    }
+  };
+
+  // Requests held until the device is usable (keyguard gone, Vesta in front)
+  // settle later, on an unlock hint or the next foreground — possibly while
+  // another conversation is on screen.
+  onHeldHandoffsSettled((results) => {
+    for (const r of results) {
+      if (r.origin?.surface === "chat" && r.origin.conversationId) {
+        void postHandoffResult(r.origin.conversationId, r);
+      }
+    }
+  });
+
+  // Leaving a conversation abandons its open handoff question, so it can never
+  // be answered from another one.
+  const abandonHandoffPrompt = () => {
+    cancelHandoffsAwaitingUser({ surface: "chat", conversationId: get().conversationId });
+  };
+
   return {
   messages: [],
   conversationId: uuid(),
@@ -221,6 +297,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   error: null,
   notice: null,
   pendingConfirmation: null,
+  pendingHandoff: null,
 
   // `loadModel: false` boots everything EXCEPT the GGUF and the keep-alive
   // service. The assistant path uses it: a spoken "set a 30 second timer" is
@@ -230,6 +307,8 @@ export const useChatStore = create<ChatState>((set, get) => {
   init: async (opts?: { loadModel?: boolean }) => {
     const wantModel = opts?.loadModel !== false;
     markSkippedModel(!wantModel);
+    // Unlock / foreground hints for held provider handoffs. Idempotent.
+    installHandoffDeviceObservers(() => get().language);
 
     // The first DB call is also the one that opens SQLite and runs migrations,
     // so it is timed separately from the reads that follow it.
@@ -595,6 +674,9 @@ export const useChatStore = create<ChatState>((set, get) => {
     if (get().pendingConfirmation) {
       await get().resolveConfirmation(false);
     }
+    if (get().pendingHandoff) {
+      await get().resolveHandoffConfirmation(false);
+    }
 
     const { conversationId, language, messages: currentMsgs } = get();
 
@@ -839,6 +921,19 @@ export const useChatStore = create<ChatState>((set, get) => {
           reasoning: response.reasoning,
           createdAt: Date.now(),
         };
+        // An explicit provider handoff asking for the user's yes/no. Armed
+        // only in the conversation it belongs to; a turn that returns after
+        // the user left cancels it rather than leaving a request armed under
+        // a card nobody can see.
+        if (response.handoff?.awaitingConfirmation && response.handoff.pendingId) {
+          const pendingId = response.handoff.pendingId;
+          if (stillLive()) {
+            attachHandoffPrompt(pendingId, assistantMsg.id);
+            set({ pendingHandoff: { pendingId, messageId: assistantMsg.id, conversationId } });
+          } else {
+            cancelHandoff(pendingId, { surface: "chat", conversationId }, language);
+          }
+        }
         break;
 
       case "error": {
@@ -1021,6 +1116,27 @@ export const useChatStore = create<ChatState>((set, get) => {
     }
   },
 
+  resolveHandoffConfirmation: async (answer: boolean | "always") => {
+    const pending = get().pendingHandoff;
+    if (!pending) return;
+    // Clear first so a second tap cannot answer twice; the service's own state
+    // transition is the real duplicate-dispatch guard.
+    set({ pendingHandoff: null });
+    const actor = { surface: "chat" as const, conversationId: pending.conversationId };
+    let r: HandoffResult;
+    try {
+      r = answer === "always"
+        ? await confirmHandoffAndStopAsking(pending.pendingId, actor, get().language)
+        : answer
+          ? await confirmHandoff(pending.pendingId, actor, get().language)
+          : cancelHandoff(pending.pendingId, actor, get().language);
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    await postHandoffResult(pending.conversationId, r);
+  },
+
   loadConversation: async (id: string, title: string | null) => {
     // Leaving the current conversation: run whatever memory extraction it
     // queued, then drop the runtime's state, while there is still no live
@@ -1029,11 +1145,18 @@ export const useChatStore = create<ChatState>((set, get) => {
     // completing: the backend resets anyway the moment a generation arrives for
     // a different conversation.
     void runSessionBoundary();
+    // Re-entering the SAME conversation is not leaving it: its open question stays open (the
+    // lock screen's Open chat loads the conversation init has just restored).
+    if (get().conversationId !== id) abandonHandoffPrompt();
 
     const messages = await getMessages(id);
     // The conversation's own routing, read with its messages so the thread bar
     // and the next turn agree about it from the first frame.
     await useThreadRoutingStore.getState().hydrate(id);
+    // A handoff question this conversation still owes an answer to — one the
+    // assistant's Open chat handed to it — is shown again with its card. Only
+    // this conversation's own, and only on its own message.
+    const open = openHandoffQuestionFor({ surface: "chat", conversationId: id });
     set({
       conversationId: id,
       conversationTitle: title,
@@ -1041,6 +1164,9 @@ export const useChatStore = create<ChatState>((set, get) => {
       streamingText: "",
       error: null,
       pendingConfirmation: null,
+      pendingHandoff: open && messages.some((m) => m.id === open.promptMessageId)
+        ? { pendingId: open.pendingId, messageId: open.promptMessageId, conversationId: id }
+        : null,
     });
   },
 
@@ -1048,6 +1174,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     // Same boundary as loadConversation: a new chat abandons the old one, so
     // its queued extractions run now, against a session about to be reset.
     void runSessionBoundary();
+    abandonHandoffPrompt();
 
     // Lazy creation: don't persist to DB until first message is sent. A new
     // conversation starts on default routing — an override is per thread and
@@ -1061,6 +1188,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       streamingText: "",
       error: null,
       pendingConfirmation: null,
+      pendingHandoff: null,
     });
   },
 
@@ -1068,6 +1196,9 @@ export const useChatStore = create<ChatState>((set, get) => {
     await deleteConversation(id);
     // A deleted thread's scheduling question can never be answered.
     forgetClarification(id);
+    // Nor its handoff question. A request it confirmed and that is only held
+    // for unlock fails its origin check (the message row is gone) instead.
+    cancelHandoffsAwaitingUser({ surface: "chat", conversationId: id });
 
     // If we deleted the active conversation, switch to the next one
     if (get().conversationId === id) {
@@ -1082,6 +1213,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           streamingText: "",
           error: null,
           pendingConfirmation: null,
+          pendingHandoff: null,
         });
       } else {
         // No conversations left — start fresh (lazy, not persisted)
@@ -1094,6 +1226,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           streamingText: "",
           error: null,
           pendingConfirmation: null,
+          pendingHandoff: null,
         });
       }
     }

@@ -245,6 +245,8 @@ describe("a new invocation inherits no conversational context", () => {
     expect(mockScheduling).toHaveBeenLastCalledWith(
       "set an alarm tomorrow at four pm",
       "en",
+      undefined,
+      expect.stringMatching(/^assist-session:\d+$/),
     );
     expect(mockProcess).not.toHaveBeenCalled();
   });
@@ -262,7 +264,7 @@ describe("the parser is asked directly", () => {
 
     await state().handle("five minute timer", 1);
 
-    expect(mockScheduling).toHaveBeenCalledWith("five minute timer", "en");
+    expect(mockScheduling).toHaveBeenCalledWith("five minute timer", "en", undefined, expect.stringMatching(/^assist-session:\d+$/));
     // Not once, not with a different shape — the model is simply not involved.
     expect(mockProcess).not.toHaveBeenCalled();
     expect(mockEnsureModelLoaded).not.toHaveBeenCalled();
@@ -323,6 +325,8 @@ describe("a withdrawn spoken request ends the turn", () => {
     expect(mockScheduling).toHaveBeenCalledWith(
       "Remind me to cancel Netflix tomorrow at 4 PM",
       "en",
+      undefined,
+      expect.stringMatching(/^assist-session:\d+$/),
     );
     expect(mockSpeak.mock.calls.map((c) => c[0])).toEqual(["Reminder set"]);
   });

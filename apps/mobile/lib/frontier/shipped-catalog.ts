@@ -18,6 +18,7 @@ import {
   ANDROID_INTENT_ACTIONS,
   type AndroidIntentAction,
   type Fact,
+  type HandoffCapabilityId,
   type ModelDefinition,
   type PromptBehavior,
   type Provenance,
@@ -25,9 +26,10 @@ import {
   type Requirement,
   type SubmissionBehavior,
   type TransportDefinition,
+  type TransportPreference,
 } from "./types";
 
-export const SHIPPED_CATALOG_VERSION = "2026-10-28.1";
+export const SHIPPED_CATALOG_VERSION = "2026-10-28.2";
 
 const declared = (notes: string | null = null): Provenance =>
   provenance("shipped", "declared", { catalogVersion: SHIPPED_CATALOG_VERSION, notes });
@@ -40,6 +42,15 @@ const verified = (notes: string): Provenance =>
   provenance("device_verified", "verified", { catalogVersion: SHIPPED_CATALOG_VERSION, notes });
 
 const unknown = <T>(notes?: string): Fact<T> => unknownFact<T>(notEstablished(notes));
+
+/**
+ * Vesta's own choice of transport per handoff capability — a declared catalog decision, not an
+ * observation. Explicit text handoff prefers ACTION_SEND (the share route) where a provider also
+ * has PROCESS_TEXT; a user who wants the other one disables SEND for that provider.
+ */
+const prefer = (byCapability: Partial<Record<HandoffCapabilityId, string>>): Partial<Record<HandoffCapabilityId, TransportPreference>> =>
+  Object.fromEntries(Object.entries(byCapability).map(([c, transportId]) =>
+    [c, { transportId, provenance: declared("Vesta's transport choice for explicit handoff.") }]));
 
 const DEFAULT_TRANSPORT_POLICY = { enabled: true, requireConfirmation: true, lockScreenEligible: false };
 const DEFAULT_PROVIDER_POLICY = { enabled: true, visibleToRouting: true };
@@ -135,6 +146,7 @@ const chatgpt = shippedProvider({
       policy: DEFAULT_TRANSPORT_POLICY,
     },
   ],
+  preferredTransports: prefer({ text_handoff: "app_text_send", voice_handoff: "app_voice" }),
   quirks: [],
 });
 
@@ -152,6 +164,7 @@ const claude = shippedProvider({
     appText({ id: "app_text_process", action: ANDROID_INTENT_ACTIONS.PROCESS_TEXT, packageName: unknown(),
       prompt: claudePrefill(), submission: unknown("Submission behavior was not recorded.") }),
   ],
+  preferredTransports: prefer({ text_handoff: "app_text_send" }),
   quirks: [{ id: "chooser", description: "A chooser step was observed during handoff.",
     provenance: observed("Chooser behavior observed on handoff.") }],
 });
@@ -166,6 +179,7 @@ const gemini = shippedProvider({
       prompt: known("prefilled", observed("ACTION_SEND prefill observed.")),
       submission: unknown("Submission behavior was not recorded.") }),
   ],
+  preferredTransports: prefer({ text_handoff: "app_text_send" }),
   quirks: [{ id: "no_process_text", description: "No matching ACTION_PROCESS_TEXT handler in the tested app version.",
     provenance: observed("PROCESS_TEXT handler absent in the tested version; a later version may differ.") }],
 });
@@ -189,6 +203,7 @@ const perplexity = shippedProvider({
     appText({ id: "app_text_process", action: ANDROID_INTENT_ACTIONS.PROCESS_TEXT, packageName: unknown(),
       prompt: known("prefilled", observed("Prompt received.")), submission: perplexityAuto() }),
   ],
+  preferredTransports: prefer({ text_handoff: "app_text_send" }),
   quirks: [{ id: "auto_submit", description: "Auto-submits immediately; there is no editable draft step.",
     provenance: observed("Observed on handoff.") }],
 });
@@ -208,6 +223,7 @@ const grok = shippedProvider({
     appText({ id: "app_text_process", action: ANDROID_INTENT_ACTIONS.PROCESS_TEXT, packageName: unknown(),
       prompt: grokPrefill(), submission: unknown("Submission behavior was not recorded."), account: grokAccount() }),
   ],
+  preferredTransports: prefer({ text_handoff: "app_text_send" }),
   quirks: [{ id: "prefill_after_sign_in", description: "Prefill only works once signed in.",
     provenance: observed("Unauthenticated flow showed sign-in instead of the prefilled prompt.") }],
 });
@@ -226,6 +242,7 @@ const deepseek = shippedProvider({
     appText({ id: "app_text_process", action: ANDROID_INTENT_ACTIONS.PROCESS_TEXT, packageName: unknown(),
       prompt: deepseekAppend(), submission: unknown("Submission behavior was not recorded.") }),
   ],
+  preferredTransports: prefer({ text_handoff: "app_text_send" }),
   quirks: [{ id: "composer_accumulates", description: "Repeated dispatches accumulate in an unsent composer.",
     provenance: observed("Observed with repeated handoffs.") }],
 });

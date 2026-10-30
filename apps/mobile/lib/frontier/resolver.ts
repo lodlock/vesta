@@ -23,8 +23,11 @@ import { isStale, known, provenance, unknownFact, volatile } from "./facts";
 import { normalizeAlias, type CustomModelRecord, type CustomProviderRecord, type ProviderPatch } from "./records";
 import type { BaseCatalog } from "./shipped-catalog";
 import {
+  HANDOFF_CAPABILITIES,
   MODEL_CAPABILITIES,
+  TRANSPORT_KINDS_BY_HANDOFF_CAPABILITY,
   type ExplicitToggle,
+  type HandoffCapabilityId,
   type Fact,
   type ModelCapabilityId,
   type ModelDefinition,
@@ -174,9 +177,20 @@ export interface EffectiveProvider {
   readonly quirks: ProviderDefinition["quirks"];
   readonly policy: { readonly enabled: EffectiveToggle; readonly visibleToRouting: EffectiveToggle };
   readonly transports: readonly EffectiveTransport[];
+  /**
+   * The catalog's transport choice per handoff capability. Only entries naming an existing
+   * transport of a kind that serves the capability appear; anything else is no preference.
+   */
+  readonly preferredTransports: Readonly<Partial<Record<HandoffCapabilityId, EffectivePreference>>>;
   readonly models: readonly EffectiveModel[];
   readonly override: OverrideState;
   readonly eligibility: Eligibility;
+}
+
+export interface EffectivePreference {
+  readonly transportId: string;
+  readonly origin: FieldOrigin;
+  readonly provenance: Provenance;
 }
 
 export interface InvalidRecord {
@@ -383,6 +397,15 @@ function resolveProviderDefinition(
   const blocked = [...providerBlocks];
   if (!blocked.length && !transports.some((t) => t.eligibility.eligible)) blocked.push({ code: "no_eligible_transport" });
 
+  const preferredTransports: Partial<Record<HandoffCapabilityId, EffectivePreference>> = {};
+  for (const c of HANDOFF_CAPABILITIES) {
+    const pref = def.preferredTransports?.[c];
+    const t = pref && def.transports.find((x) => x.id === pref.transportId);
+    if (pref && t && TRANSPORT_KINDS_BY_HANDOFF_CAPABILITY[c].includes(t.kind)) {
+      preferredTransports[c] = { transportId: pref.transportId, origin, provenance: pref.provenance };
+    }
+  }
+
   return {
     id: def.id,
     origin: def.origin,
@@ -394,6 +417,7 @@ function resolveProviderDefinition(
     quirks: def.quirks,
     policy: { enabled, visibleToRouting },
     transports,
+    preferredTransports,
     models: effModels,
     override: overrideState,
     eligibility: eligibility(blocked),

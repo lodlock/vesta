@@ -355,6 +355,14 @@ The goal is to support flows such as:
 `user request -> local routing rule -> Tasker/private app/MCP/Home Assistant -> result`
 with **no LLM invocation when one is unnecessary**.
 
+### Deterministic calculator (lock-screen eligible)
+Straightforward arithmetic ("what's 5 times 10 minus 3") is answered today by the selected
+model (build 1099: Qwen, on the lock screen, redacted by default). A small deterministic
+calculator in the pre-model layer would answer it with no model load, and — being Vesta's own
+computation over the user's words — could be classified `allow_locked` for the lock-screen
+surface. Scope: plain numeric expressions only; anything ambiguous falls through to the model
+unchanged. PLANNED.
+
 ### Editable post-model layer
 After model generation/tool selection, allow configurable local post-processing/routing such as:
 - parse/validate structured output
@@ -1051,13 +1059,22 @@ authority. The catalog foundation (providers, models, transports, provenance,
 immutable shipped base + user override layer, effective-config resolver,
 advanced editor) is implemented — see `docs/frontier-provider-catalog.md`.
 
+Explicit provider handoff is implemented (`docs/frontier-provider-handoff.md`):
+
+- the "Ask ChatGPT …" / "Open ChatGPT Voice" deterministic parser;
+- catalog-driven transport selection;
+- package-pinned intents and a native launcher;
+- confirmation policy;
+- keyguard-held pending requests with freshness;
+- diagnostics.
+
+It awaits physical validation, including the pinned ChatGPT Voice VIEW.
+
 PLANNED, each its own milestone:
 
-- generic Android consumer-app handoff executor driven by catalog transports
-  (honouring the catalog's confirmation policy, whose shipped default asks
-  before auto-submitting destinations);
+- package-override UI for shipped transports; user-configurable freshness
+  windows;
 - local→frontier escalation consent, a separate gate from catalog policy;
-- explicit user-selected frontier destination per request (`ProviderTarget`);
 - API/BYOK execution, which depends on a secure secret store (Keystore-backed;
   catalog `secretRef` is `null` until it exists);
 - device-scope overrides, app discovery of installed handlers, downloadable
