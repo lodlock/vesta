@@ -97,6 +97,14 @@ export const TRANSPORT_KINDS = [
   "consumer_app_voice",
   /** A provider's API, reached with the user's own key (BYOK). PLANNED execution. */
   "api",
+  /**
+   * A provider's API billed to the user's own consumer PLAN, authorized by the provider's
+   * official account sign-in (e.g. Sign in with ChatGPT). Distinct from `api` (BYOK): a
+   * different billing and trust mode, never silently substituted for it. Shipped-only: its
+   * endpoints are fixed by the provider contract and cannot be re-pointed by a user record or
+   * patch. Not a handoff. Sign-in/runtime availability is never catalog eligibility.
+   */
+  "account_plan_api",
   /** A user-defined HTTP endpoint (LAN server, proxy, self-hosted). PLANNED execution. */
   "custom_http",
   /** Open a URI only; no prompt transfer unless the template carries one. */
@@ -123,6 +131,7 @@ export const INTENT_ACTIONS_BY_KIND: Readonly<Record<TransportKind, readonly And
   consumer_app_voice: [ANDROID_INTENT_ACTIONS.VIEW],
   deep_link: [ANDROID_INTENT_ACTIONS.VIEW],
   api: [],
+  account_plan_api: [],
   custom_http: [],
   local_custom: [],
 };
@@ -141,10 +150,15 @@ export type SubmissionBehavior = "user_submits" | "auto_submit";
 export type ResponseBehavior = "none" | "bidirectional_api";
 export type Requirement = "required" | "not_required";
 
-export const API_PROTOCOLS = ["openai_chat_completions", "anthropic_messages", "generic_json"] as const;
+export const API_PROTOCOLS = ["openai_chat_completions", "openai_responses", "anthropic_messages", "generic_json"] as const;
 export type ApiProtocol = (typeof API_PROTOCOLS)[number];
 
-export const AUTH_METHODS = ["none", "bearer_token", "api_key_header", "app_account"] as const;
+/**
+ * `oauth_pkce_dynamic_client`: OAuth 2.0 authorization code + PKCE (S256), public client (no
+ * secret), with dynamic client registration — the client id is ISSUED on first authorization.
+ * Credentials belong to an account profile (`lib/chatgpt-plan/`), never to a catalog record.
+ */
+export const AUTH_METHODS = ["none", "bearer_token", "api_key_header", "app_account", "oauth_pkce_dynamic_client"] as const;
 export type AuthMethod = (typeof AUTH_METHODS)[number];
 
 /**

@@ -1075,8 +1075,14 @@ PLANNED, each its own milestone:
 - package-override UI for shipped transports; user-configurable freshness
   windows;
 - local→frontier escalation consent, a separate gate from catalog policy;
-- API/BYOK execution, which depends on a secure secret store (Keystore-backed;
-  catalog `secretRef` is `null` until it exists);
+- ChatGPT plan (Sign in with ChatGPT): Checkpoint A (sign-in, profiles,
+  Keystore-backed credentials, refresh/revocation, account model discovery) is
+  implemented and physically accepted on build 1102 (`docs/chatgpt-plan-oauth.md`);
+  it consumes Work/Codex plan usage, stops at the limit, and never falls back to
+  credits or BYOK/API. Responses inference + explicit chat selection is the next
+  checkpoint;
+- API/BYOK execution (catalog `secretRef` is still `null`; the ChatGPT-plan
+  secure store is profile-owned and may be reused);
 - device-scope overrides, app discovery of installed handlers, downloadable
   catalog updates;
 - any frontier escalation policy — never automatic by default.

@@ -494,6 +494,7 @@ apps/mobile/
     router/             router request/proposal/grounding path
     frontier/           frontier provider/model catalog, user overrides, resolver
     frontier-handoff/   explicit provider command parser, handoff executor, pending state
+    chatgpt-plan/       Sign in with ChatGPT: profiles, OIDC/PKCE, credentials, model discovery
     guards/             action-admission rules
     scheduling/         deterministic scheduling + authority/grounding
     time/               world time / IANA
@@ -532,6 +533,7 @@ There is no active Mac Hub implementation. The Mac Hub and iOS port are parked.
 | Router eval | `docs/router-evaluation.md` |
 | Frontier provider/model catalog | `docs/frontier-provider-catalog.md` |
 | Explicit provider handoff | `docs/frontier-provider-handoff.md` |
+| ChatGPT plan OAuth / account profiles | `docs/chatgpt-plan-oauth.md` |
 | Lock-screen assistant / lock policy | `docs/lockscreen-policy.md` |
 | System architecture / ADR history | `docs/ARCHITECTURE.md` |
 | Technical schemas/interfaces | `docs/SPEC.md` |

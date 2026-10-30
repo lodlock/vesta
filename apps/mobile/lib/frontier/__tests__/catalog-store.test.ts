@@ -72,7 +72,7 @@ describe("migration", () => {
 
     const { store, db } = boot();
     await db.getDatabase();
-    expect((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(17);
+    expect((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(18);
     expect(raw.prepare("SELECT id FROM conversations").all()).toEqual([{ id: "c1" }]);
     expect(raw.prepare("SELECT id FROM models").all()).toEqual([{ id: "m1" }]);
     const overlay = await store.loadCatalogOverlay();
@@ -215,7 +215,7 @@ describe("custom providers and models", () => {
     expect(p.models[0].eligibility.eligible).toBe(true);
     expect(resolveModelReference(cat, "chatgpt", "Newest")).toMatchObject({ kind: "found", value: { id: "new-model" } });
     expect(JSON.stringify(chatgpt)).toBe(before);
-    expect(p.transports.map((t) => t.id)).toEqual(["app_text_send", "app_voice"]);
+    expect(p.transports.map((t) => t.id)).toEqual(["app_text_send", "app_voice", "plan_oauth"]);
 
     // Provider overrides and provider reset leave the user model alone.
     await store.editProviderOverride("chatgpt", (x) => setTransportToggle(x, "app_voice", "enabled", "disabled"));

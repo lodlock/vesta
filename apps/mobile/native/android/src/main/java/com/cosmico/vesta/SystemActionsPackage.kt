@@ -19,6 +19,7 @@ class SystemActionsPackage : ReactPackage {
             SystemActionsModule(reactContext),
             VestaServiceModule(reactContext),
             McpServerModule(reactContext),
+            VestaChatGptAuthModule(reactContext),
         )
         npuModule(reactContext)?.let { modules.add(it) }
         optionalModule(reactContext, "com.cosmico.vesta.VestaRouterModule", "VestaRouter")

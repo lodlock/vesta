@@ -362,6 +362,7 @@ function checkTransportPatch(c: Checker, v: unknown, path: string, kind: Transpo
     }
   }
   const intentKind = kind !== null && INTENT_ACTIONS_BY_KIND[kind].length > 0;
+  // Not `account_plan_api`: its endpoints are the provider contract's, never a user's.
   const httpKind = kind === "api" || kind === "custom_http" || kind === "local_custom";
   if (o.packageName !== undefined) {
     if (kind !== null && !intentKind) c.fail(`${path}.packageName`, "does not apply to this transport kind");
@@ -478,6 +479,10 @@ function checkCustomTransport(c: Checker, v: unknown, path: string): CustomTrans
   const kind = c.oneOf(o.kind, TRANSPORT_KINDS, `${path}.kind`);
   const label = c.text(o.label, `${path}.label`);
   const auth = c.oneOf(o.auth, AUTH_METHODS, `${path}.auth`);
+  // Plan-billed account APIs carry the provider's own OAuth contract and fixed endpoints.
+  // A user record cannot create one: that is how a bearer token would reach a typed-in URL.
+  if (kind === "account_plan_api") c.fail(`${path}.kind`, "account_plan_api is shipped-only and cannot be user-defined");
+  if (auth === "oauth_pkce_dynamic_client") c.fail(`${path}.auth`, "oauth_pkce_dynamic_client is shipped-only and cannot be user-defined");
   if (o.secretRef !== null) {
     c.fail(`${path}.secretRef`, "must be null: Vesta has no secure secret store yet (PLANNED); secrets are never catalog fields");
   }

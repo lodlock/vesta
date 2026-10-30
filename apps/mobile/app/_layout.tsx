@@ -193,6 +193,7 @@ export default function RootLayout() {
         />
         <Stack.Screen name="fallback-profile" options={{ title: "Fallback Profile" }} />
         <Stack.Screen name="frontier-providers" options={{ title: "Frontier Providers" }} />
+        <Stack.Screen name="chatgpt-plan" options={{ title: "ChatGPT Plan" }} />
         <Stack.Screen
           name="models"
           options={{ title: "Models" }}

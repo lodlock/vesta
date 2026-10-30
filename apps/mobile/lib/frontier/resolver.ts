@@ -296,7 +296,9 @@ function resolveTransport(
     },
     http: t.http && {
       protocol: baseFact(t.http.protocol, origin),
-      baseUrl: overriddenFact(t.http.baseUrl, p.baseUrl, origin),
+      // A plan-billed account API's endpoint is the provider contract's. A stored patch that
+      // names one (written before this rule, or read back without its kind) is ignored.
+      baseUrl: t.kind === "account_plan_api" ? baseFact(t.http.baseUrl, origin) : overriddenFact(t.http.baseUrl, p.baseUrl, origin),
       endpointPaths: baseFact(t.http.endpointPaths, origin),
     },
     secretRef: t.secretRef,

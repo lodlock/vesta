@@ -79,9 +79,9 @@ candidates and no preference is refused as ambiguous.
 
 | Field | Notes |
 |---|---|
-| `id`, `kind`, `label` | kind ∈ `consumer_app_text`, `consumer_app_voice`, `api`, `custom_http`, `deep_link`, `local_custom` |
+| `id`, `kind`, `label` | kind ∈ `consumer_app_text`, `consumer_app_voice`, `api`, `account_plan_api`, `custom_http`, `deep_link`, `local_custom`. `account_plan_api` (plan-billed account API via the provider's official sign-in, e.g. ChatGPT plan) is shipped-only, not a handoff and not BYOK: see `docs/chatgpt-plan-oauth.md`. |
 | `intent` | `{ action, mimeType, packageName, dataUri }`. `action` comes from a **closed per-kind table** (`INTENT_ACTIONS_BY_KIND`): SEND/PROCESS_TEXT for text handoff, VIEW for voice/deep link, none for HTTP kinds. |
-| `http` | `{ protocol, baseUrl, endpointPaths }`. protocol ∈ `openai_chat_completions`, `anthropic_messages`, `generic_json`. |
+| `http` | `{ protocol, baseUrl, endpointPaths }`. protocol ∈ `openai_chat_completions`, `openai_responses`, `anthropic_messages`, `generic_json`. A patch cannot re-point an `account_plan_api` transport's `baseUrl` (refused on write, ignored on read). |
 | `secretRef` | Must be `null` (see §6). |
 | `facts` | `prompt` (prefilled / unsupported / appended), `submission` (user_submits / auto_submit), `response` (none / bidirectional_api), `network`, `account`, `auth`, `observedApp`. Each is a `Fact`. |
 | `policy` | `enabled`, `requireConfirmation`, `lockScreenEligible`. These are base defaults that the user can override as tri-states. |
@@ -171,8 +171,9 @@ Schema policy:
   `mailto:`, `geo:`, `market:`, and cleartext `http:`.
 - Base URLs carry no credentials, query or fragment. `api` requires https. `custom_http` may be
   cleartext (LAN). `local_custom` must be loopback.
-- **Secrets.** Vesta has no secure secret store (MCP tokens, for example, are ordinary SQLite).
-  `secretRef` must be `null`, and no field holds a secret. A transport whose auth needs a
+- **Secrets.** No catalog field holds a secret, and `secretRef` must be `null`. (MCP tokens,
+  for example, are ordinary SQLite.) ChatGPT-plan OAuth credentials live in a Keystore-backed
+  store owned by account profiles (`docs/chatgpt-plan-oauth.md`), never by a catalog record. A transport whose auth needs a
   secret resolves as blocked with `secret_store_unavailable`. PLANNED dependency: a secure
   store (Android Keystore-backed) plus a non-null `secretRef`.
 
@@ -220,17 +221,18 @@ The catalog cannot express an action grant, a tool, a shell command, an arbitrar
 an intent action outside the closed per-kind table. `lib/frontier/` imports nothing from the
 tool registry, dispatcher, guards, orchestrator or native bridges, and a test enforces that.
 
-## 8. Shipped providers (catalog `2026-10-28.2`)
+## 8. Shipped providers (catalog `2026-10-29.1`)
 
 Only behavior established by physical testing is `device_verified`. Facts implied by how Vesta
 builds a handoff (it sends `text/plain`; an intent has no return channel) are
 `shipped/declared`. Everything else is `unknown`. Date and app version were not recorded with
-the observations, so `verifiedAt`/`appVersion` are null. No shipped provider has models,
-endpoints, plans or API capabilities.
+the observations, so `verifiedAt`/`appVersion` are null. No shipped provider has models or
+plans. The one endpoint is ChatGPT's `plan_oauth` transport, carried as `provider_documentation`
+(the Sign in with ChatGPT contract), not as an observation.
 
 | Provider | Transports | Encoded observations |
 |---|---|---|
-| ChatGPT | `app_text_send` (SEND), `app_voice` (VIEW `https://chatgpt.com/voice`) | package `com.openai.chatgpt` (verified, explicit-package dispatch); text prompt prefilled, user submits; Voice launches active Voice; Voice carries no prompt (no supported injection established); no programmatic return |
+| ChatGPT | `app_text_send` (SEND), `app_voice` (VIEW `https://chatgpt.com/voice`), `plan_oauth` (`account_plan_api`, `openai_responses`, `oauth_pkce_dynamic_client`) | package `com.openai.chatgpt` (verified, explicit-package dispatch); text prompt prefilled, user submits; Voice launches active Voice; Voice carries no prompt (no supported injection established); no programmatic return |
 | Claude | `app_text_send`, `app_text_process` | SEND and PROCESS_TEXT observed; chooser/prefill observed (quirk `chooser`); submission unknown |
 | Gemini | `app_text_send` | SEND prefill; quirk `no_process_text` (no handler in tested version) |
 | Perplexity | `app_text_send`, `app_text_process` | **auto-submits immediately** (`submission: auto_submit`, quirk `auto_submit`). The shipped default asks before handoff; the user may override it. |
@@ -257,6 +259,6 @@ user-created provider), which starts with every capability unknown.
 ## 10. Not in this milestone (PLANNED)
 
 Explicit-provider handoff is now its own subsystem (`docs/frontier-provider-handoff.md`).
-Still PLANNED here: automatic frontier escalation/routing, API/BYOK calls, a secure secret store, device-scope overrides, app discovery, downloadable catalog
+Still PLANNED here: automatic frontier escalation/routing, API/BYOK calls, ChatGPT-plan inference (account foundation: `docs/chatgpt-plan-oauth.md`), device-scope overrides, app discovery, downloadable catalog
 updates, response capture of any kind. The separate fallback-dialog work (ask-before /
 countdown / automatic fallback) is unrelated to this catalog.
