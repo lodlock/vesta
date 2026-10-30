@@ -201,6 +201,33 @@ export interface TransportDefinition {
 }
 
 // ---------------------------------------------------------------------------
+// Explicit handoff capabilities
+// ---------------------------------------------------------------------------
+
+/**
+ * What an EXPLICIT provider handoff asks a provider to do ("Ask ChatGPT …", "Open ChatGPT
+ * Voice"). A capability is not a transport: each one is served by transports of the kinds
+ * listed here, and the catalog decides which transport (see `preferredTransports`).
+ */
+export const HANDOFF_CAPABILITIES = ["text_handoff", "voice_handoff"] as const;
+export type HandoffCapabilityId = (typeof HANDOFF_CAPABILITIES)[number];
+
+export const TRANSPORT_KINDS_BY_HANDOFF_CAPABILITY: Readonly<Record<HandoffCapabilityId, readonly TransportKind[]>> = {
+  text_handoff: ["consumer_app_text"],
+  voice_handoff: ["consumer_app_voice"],
+};
+
+/**
+ * Which transport serves a handoff capability when more than one could. Catalog data with its
+ * own provenance, so selection never depends on array or row order. A user steers selection by
+ * disabling a transport (an ordinary policy override), not by editing this.
+ */
+export interface TransportPreference {
+  readonly transportId: string;
+  readonly provenance: Provenance;
+}
+
+// ---------------------------------------------------------------------------
 // Models
 // ---------------------------------------------------------------------------
 
@@ -264,6 +291,8 @@ export interface ProviderDefinition {
   /** Behavioral quirks, each with its own provenance. */
   readonly quirks: readonly { readonly id: string; readonly description: string; readonly provenance: Provenance }[];
   readonly policy: { readonly enabled: boolean; readonly visibleToRouting: boolean };
+  /** Absent means no preference: selection then needs exactly one eligible candidate. */
+  readonly preferredTransports?: Readonly<Partial<Record<HandoffCapabilityId, TransportPreference>>>;
 }
 
 /**

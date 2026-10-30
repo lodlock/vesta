@@ -3,10 +3,12 @@ package com.cosmico.vesta
 import android.app.ActivityManager
 import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.os.Build
 import android.provider.AlarmClock
@@ -23,7 +25,7 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeParseException
 
 class SystemActionsModule(reactContext: ReactApplicationContext) :
-    ReactContextBaseJavaModule(reactContext), ComponentCallbacks2 {
+    ReactContextBaseJavaModule(reactContext), ComponentCallbacks2, LifecycleEventListener {
 
     override fun getName(): String = "SystemActionsModule"
 
@@ -48,9 +50,19 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
                 reactApplicationContext.emitDeviceEvent("vestaAssist")
             }
         }
+        // Provider handoff: whether Vesta's UI is resumed (runs onHostResume at once if it
+        // already is), and a hint when the keyguard goes away or comes back.
+        reactApplicationContext.addLifecycleEventListener(this)
+        registerHandoffDeviceReceiver()
     }
 
     override fun invalidate() {
+        reactApplicationContext.removeLifecycleEventListener(this)
+        try {
+            reactApplicationContext.applicationContext.unregisterReceiver(handoffDeviceReceiver)
+        } catch (e: IllegalArgumentException) {
+            // Never registered (registration failed); nothing to undo.
+        }
         VestaAssistBridge.onOffer = null
         speaker?.shutdown()
         speaker = null
@@ -233,6 +245,22 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
     }
 
     /**
+     * Lock-screen turn (lib/lockscreen/locked-turn.ts): claims invocation `id` before the
+     * turn does anything. False means the surface has already given up on it (or is gone),
+     * and the turn must not run. See VestaLockAssist.claim.
+     */
+    @ReactMethod
+    fun claimLockedTurn(invocationId: Double, promise: Promise) {
+        promise.resolve(VestaLockAssist.claim(invocationId.toLong()))
+    }
+
+    /** Lock-screen turn: what the surface may show now. Dropped unless `id` is its invocation. */
+    @ReactMethod
+    fun presentLockedOutcome(invocationId: Double, outcomeJson: String) {
+        VestaLockAssist.present(invocationId.toLong(), outcomeJson)
+    }
+
+    /**
      * Re-opens the system recognizer for a follow-up turn (answering a
      * clarification). ACTION_ASSIST so the transcript comes back through the
      * assistant bridge and is handled exactly like the first turn.
@@ -363,6 +391,115 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
         } catch (e: ActivityNotFoundException) {
             Launch.NO_HANDLER
         }
+    }
+
+    // ── Explicit provider handoff ───────────────────────────────────────
+    // See VestaProviderHandoff.kt. Every decision about WHICH provider/transport was taken in
+    // TypeScript from the catalog; this half enforces the closed intent shape and the device
+    // policy: keyguard showing → no dispatch; Vesta not resumed → no dispatch (never a forced
+    // background launch).
+
+    @Volatile private var hostResumed = false
+
+    override fun onHostResume() { hostResumed = true }
+    override fun onHostPause() { hostResumed = false }
+    override fun onHostDestroy() { hostResumed = false }
+
+    /**
+     * Context-registered while this process lives: no manifest receiver, so nothing wakes a dead
+     * process, which matches the in-memory pending requests a restart cancels. It ONLY tells JS.
+     * It never starts an activity: JS re-reads the request, the catalog and the keyguard, and
+     * decides.
+     */
+    private val handoffDeviceReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val event = when (intent.action) {
+                Intent.ACTION_USER_PRESENT -> "user_present"
+                Intent.ACTION_SCREEN_OFF -> "screen_off"
+                else -> return
+            }
+            if (reactApplicationContext.hasActiveReactInstance()) {
+                reactApplicationContext.emitDeviceEvent("vestaHandoffDevice", event)
+            }
+        }
+    }
+
+    private fun registerHandoffDeviceReceiver() {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        val app = reactApplicationContext.applicationContext
+        try {
+            // Both are protected system broadcasts, which a not-exported receiver still gets.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                app.registerReceiver(handoffDeviceReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                app.registerReceiver(handoffDeviceReceiver, filter)
+            }
+        } catch (e: Exception) {
+            // No unlock hint: held requests are still re-evaluated on the next foreground.
+        }
+    }
+
+    /** `{ keyguard: "locked" | "unlocked" | "unknown", foreground: boolean }` */
+    @ReactMethod
+    fun getHandoffDeviceState(promise: Promise) {
+        val locked = try {
+            VestaProviderHandoff.keyguardLocked(reactApplicationContext)
+        } catch (e: Exception) {
+            null
+        }
+        val map = Arguments.createMap()
+        map.putString("keyguard", when (locked) { true -> "locked"; false -> "unlocked"; null -> "unknown" })
+        map.putBoolean("foreground", hostResumed && reactApplicationContext.currentActivity != null)
+        promise.resolve(map)
+    }
+
+    /**
+     * Launches one explicit provider handoff. Always resolves `{ status, preflight?, errorClass?,
+     * message? }`; status ∈ started | activity_not_found | security_exception | invalid_request
+     * | keyguard_locked | keyguard_unknown | not_foreground | launch_failed.
+     */
+    @ReactMethod
+    fun launchProviderHandoff(request: ReadableMap, promise: Promise) {
+        fun done(o: VestaProviderHandoff.Outcome) {
+            val map = Arguments.createMap()
+            map.putString("status", o.status)
+            if (o.preflight != null) map.putString("preflight", o.preflight)
+            if (o.errorClass != null) map.putString("errorClass", o.errorClass)
+            if (o.message != null) map.putString("message", o.message)
+            promise.resolve(map)
+        }
+        fun str(key: String): String? =
+            if (request.hasKey(key) && request.getType(key) == ReadableType.String) request.getString(key) else null
+
+        val keys = request.toHashMap().keys
+        val badKey = keys.firstOrNull { it !in VestaProviderHandoff.REQUEST_KEYS }
+        val badType = keys.firstOrNull { request.getType(it) != ReadableType.String && request.getType(it) != ReadableType.Null }
+        if (badKey != null || badType != null) {
+            done(VestaProviderHandoff.Outcome("invalid_request", message = "unexpected field ${badKey ?: badType}"))
+            return
+        }
+        val built = VestaProviderHandoff.build(str("kind"), str("packageName"), str("mimeType"), str("text"), str("uri"))
+        if (built is VestaProviderHandoff.Built.Invalid) {
+            done(VestaProviderHandoff.Outcome("invalid_request", message = built.reason))
+            return
+        }
+        val intent = (built as VestaProviderHandoff.Built.Ok).intent
+
+        val locked = try {
+            VestaProviderHandoff.keyguardLocked(reactApplicationContext)
+        } catch (e: Exception) {
+            null
+        }
+        if (locked == null) { done(VestaProviderHandoff.Outcome("keyguard_unknown")); return }
+        if (locked) { done(VestaProviderHandoff.Outcome("keyguard_locked")); return }
+
+        val activity = reactApplicationContext.currentActivity
+        if (!hostResumed || activity == null) { done(VestaProviderHandoff.Outcome("not_foreground")); return }
+
+        done(VestaProviderHandoff.launch(activity, intent))
     }
 
     // ── File integrity ───────────────────────────────────────────────────

@@ -9,6 +9,7 @@ import {
   type Grounding,
 } from "../scheduling/grounding";
 import { admissionRefusal } from "../guards/admission";
+import { lockAdmission, lockRefusalMessage, type LockGate } from "../lockscreen/policy";
 import { setAlarm, createEvent, setTimer, navigateTo } from "../native/system-actions";
 import { scheduleReminder } from "../native/reminders";
 import { searchContacts } from "../native/contacts";
@@ -123,7 +124,25 @@ export async function dispatchToolCall(
   rawParameters: Record<string, unknown>,
   lang: Language = "en",
   grounding?: Grounding,
+  // Present only on a lock-screen turn. Asked FIRST, before anything else: a tool whose lock
+  // policy does not let it run while the keyguard shows is refused with nothing executed, and
+  // the escalation says what it needs instead. Every route — deterministic, router, model,
+  // confirmation — reaches the device through here, so no route can skip it.
+  lock?: LockGate | null,
 ): Promise<ToolCallResult> {
+  if (lock) {
+    const admission = lockAdmission(tool, lock);
+    if (!admission.executable) {
+      console.warn(`[ToolDispatcher] lock policy holds ${tool}: ${admission.escalation.policy}`);
+      return {
+        success: false,
+        message: lockRefusalMessage(lang),
+        error: `lock_policy:${admission.escalation.policy}`,
+        lockEscalation: admission.escalation,
+      };
+    }
+  }
+
   const parameters = normalizeToolParams(tool, rawParameters);
   const validationError = validateParams(tool, parameters);
   if (validationError) {

@@ -8,6 +8,7 @@ import {
   parseGenerationMetadata,
   serializeGenerationMetadata,
 } from "../llm/generation-metadata";
+import { parseTurnOrigin, serializeTurnOrigin } from "../lockscreen/provenance";
 
 export interface Conversation {
   id: string;
@@ -527,6 +528,20 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       );
     `,
   },
+  {
+    // Where a message came from when it ran BEFORE its conversation existed: a lock-screen
+    // turn continued with Open chat (`lib/lockscreen/provenance.ts`). The answer was already
+    // generated, the timer already set; this column is how the conversation says so rather
+    // than looking like a turn that ran when the chat was opened. Display/diagnostic state,
+    // never read into a prompt.
+    //
+    // Nullable, no default, no backfill: every existing message ran where it is, which NULL
+    // says.
+    version: 17,
+    sql: `
+      ALTER TABLE messages ADD COLUMN turn_origin TEXT;
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's
@@ -642,8 +657,8 @@ export async function getDatabaseSizeBytes(): Promise<number> {
 export async function saveMessage(message: Message): Promise<void> {
   const d = await getDatabase();
   await d.runAsync(
-    `INSERT INTO messages (id, conversation_id, role, content, tool_call, tool_result, model_used, latency_ms, generation_meta, reasoning, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO messages (id, conversation_id, role, content, tool_call, tool_result, model_used, latency_ms, generation_meta, reasoning, created_at, turn_origin)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     message.id,
     message.conversationId,
     message.role,
@@ -661,6 +676,8 @@ export async function saveMessage(message: Message): Promise<void> {
     // the same one every row written before this column existed holds.
     message.reasoning || null,
     message.createdAt,
+    // NULL for every message that ran where it is (all but continued lock-screen turns).
+    message.turnOrigin ? serializeTurnOrigin(message.turnOrigin) : null,
   );
 }
 
@@ -683,11 +700,12 @@ export async function getMessages(
 ): Promise<Message[]> {
   const d = await getDatabase();
   const rows = await d.getAllAsync<
-    Message & { generationMeta: string | null; reasoning: string | null }
+    Message & { generationMeta: string | null; reasoning: string | null; turnOriginRaw?: string | null }
   >(
     `SELECT id, conversation_id AS conversationId, role, content, tool_call AS toolCall,
             tool_result AS toolResult, model_used AS modelUsed, latency_ms AS latencyMs,
-            generation_meta AS generationMeta, reasoning, created_at AS createdAt
+            generation_meta AS generationMeta, reasoning, created_at AS createdAt,
+            turn_origin AS turnOriginRaw
      FROM messages
      WHERE conversation_id = ?
      ORDER BY created_at ASC
@@ -699,8 +717,9 @@ export async function getMessages(
   // nothing. A row from before the column existed, a corrupt blob and an
   // envelope version this build predates all land on `undefined` — the message
   // is still whole, and provenance is the part allowed to be missing.
-  return rows.map(({ generationMeta, reasoning, ...message }) => {
+  return rows.map(({ generationMeta, reasoning, turnOriginRaw, ...message }) => {
     const generation = parseGenerationMetadata(generationMeta);
+    const turnOrigin = parseTurnOrigin(turnOriginRaw);
     // Absent stays absent. A NULL column — an old row, a prose turn, a turn
     // that reasoned not at all — reads back as no `reasoning` key, never as an
     // empty string that a renderer would draw as an empty Thinking block.
@@ -708,6 +727,7 @@ export async function getMessages(
       ...message,
       ...(generation ? { generation } : {}),
       ...(reasoning ? { reasoning } : {}),
+      ...(turnOrigin ? { turnOrigin } : {}),
     };
   });
 }

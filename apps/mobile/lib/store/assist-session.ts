@@ -26,6 +26,8 @@ import {
   updateConversationTitle,
 } from "../storage/database";
 import type { Message } from "../orchestrator/types";
+import type { GenerationMetadata } from "../llm/generation-metadata";
+import type { TurnOrigin } from "../lockscreen/provenance";
 
 export type AssistInteractionKind = "deterministic" | "clarification" | "model";
 
@@ -88,17 +90,45 @@ export async function persistAssistSession(
   session: AssistSession,
 ): Promise<string | null> {
   if (session.persistedChatId) return session.persistedChatId;
+  return (await persistAssistSessionMessages(session))?.conversationId ?? null;
+}
+
+/**
+ * What else a turn that ALREADY RAN carries into the conversation written for it: when it really
+ * happened, the model run behind the answer, and where it came from (a lock-screen turn). All
+ * siblings of `content`; none can reach a prompt.
+ */
+export interface WrittenTurnDetails {
+  /** When the user spoke (epoch ms). Default: now. */
+  promptAt?: number;
+  /** When the answer was produced. Default: just after `promptAt`. */
+  responseAt?: number;
+  generation?: GenerationMetadata;
+  turnOrigin?: TurnOrigin;
+}
+
+/**
+ * {@link persistAssistSession}, also returning the two message ids — for a turn that is handed
+ * to the chat with something still attached to its messages (an open handoff confirmation).
+ * Always writes a NEW conversation; callers that may already have one use the function above.
+ */
+export async function persistAssistSessionMessages(
+  session: AssistSession,
+  details: WrittenTurnDetails = {},
+): Promise<{ conversationId: string; userMessageId: string; assistantMessageId: string } | null> {
   if (!session.prompt || !session.response) return null;
 
   const conversationId = uuid();
-  const now = Date.now();
+  const promptAt = details.promptAt ?? Date.now();
+  // Strictly after the prompt, so the two always read back in order.
+  const responseAt = Math.max(details.responseAt ?? promptAt + 1, promptAt + 1);
 
   const userMessage: Message = {
     id: uuid(),
     conversationId,
     role: "user",
     content: session.prompt,
-    createdAt: now,
+    createdAt: promptAt,
   };
   const assistantMessage: Message = {
     id: uuid(),
@@ -108,7 +138,9 @@ export async function persistAssistSession(
     // the confirmation text already says what happened, and raw tool data is
     // not something the user ever saw.
     content: session.response,
-    createdAt: now + 1,
+    ...(details.generation ? { generation: details.generation } : {}),
+    ...(details.turnOrigin ? { turnOrigin: details.turnOrigin } : {}),
+    createdAt: responseAt,
   };
 
   await createConversation(conversationId);
@@ -117,5 +149,5 @@ export async function persistAssistSession(
   await saveMessage(assistantMessage);
   await touchConversation(conversationId);
 
-  return conversationId;
+  return { conversationId, userMessageId: userMessage.id, assistantMessageId: assistantMessage.id };
 }

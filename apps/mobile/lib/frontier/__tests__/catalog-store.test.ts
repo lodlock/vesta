@@ -72,7 +72,7 @@ describe("migration", () => {
 
     const { store, db } = boot();
     await db.getDatabase();
-    expect((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(16);
+    expect((raw.prepare("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(17);
     expect(raw.prepare("SELECT id FROM conversations").all()).toEqual([{ id: "c1" }]);
     expect(raw.prepare("SELECT id FROM models").all()).toEqual([{ id: "m1" }]);
     const overlay = await store.loadCatalogOverlay();

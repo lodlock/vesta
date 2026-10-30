@@ -111,6 +111,12 @@ function TransportBlock({ provider, t, run }: { provider: EffectiveProvider; t: 
   const shipped = provider.origin === "shipped";
   const set = (field: TransportToggleField) => (s: TriState) =>
     run(() => editProviderOverride(provider.id, (p) => setTransportToggle(p, t.id, field, s)));
+  const setCustomConfirm = (s: TriState) => run(async () => {
+    const record = await readCustomProvider(provider.id);
+    if (!record) return;
+    await updateCustomProvider({ ...record, transports: record.transports.map((x) =>
+      x.id === t.id ? { ...x, requireConfirmation: s === "enabled" } : x) });
+  });
   return (
     <View style={styles.block} testID={`frontier-transport-${provider.id}-${t.id}`}>
       <Text style={styles.heading}>{t.label} · {t.kind}</Text>
@@ -128,7 +134,12 @@ function TransportBlock({ provider, t, run }: { provider: EffectiveProvider; t: 
             testID={`tri-${provider.id}-${t.id}-confirm`} />
         </>
       ) : (
-        <Text style={styles.details}>{describeToggle(t.policy.enabled)}</Text>
+        <>
+          <Text style={styles.details}>{describeToggle(t.policy.enabled)}</Text>
+          {/* A user-created record has no base to inherit: the record itself is edited. */}
+          <TriStateControl label="Ask before handoff" toggle={t.policy.requireConfirmation} inherit={false}
+            onSet={setCustomConfirm} testID={`tri-${provider.id}-${t.id}-confirm`} />
+        </>
       )}
     </View>
   );

@@ -92,6 +92,15 @@ import { parserGrounding, apiGrounding } from "../scheduling/grounding";
 import { admissionRefusal, unrequestedActionRefusal } from "../guards/admission";
 import { unresolvedContactTarget } from "./contact-target";
 import { answerIfTimeQuestion, deviceZone } from "../time/world-time";
+import { isExplicitProviderCommand, tryExplicitProviderHandoff } from "../frontier-handoff/service";
+import {
+  lockAdmission,
+  lockRefusalMessage,
+  resolveLockPolicy,
+  type LockEscalation,
+  type LockGate,
+} from "../lockscreen/policy";
+import type { HandoffOrigin } from "../frontier-handoff/pending";
 import { intentToToolCalls, clarificationFor } from "../scheduling/intent-to-tool";
 
 export interface ProcessOptions {
@@ -123,6 +132,17 @@ export interface ProcessOptions {
    * told so rather than answered by something else.
    */
   prepareEngine?: (owner: EngineClaim) => Promise<EnginePreparation>;
+  /**
+   * This turn runs on the lock-screen surface (lib/lockscreen/locked-turn). Two effects, both
+   * decided here rather than trusted to the caller:
+   *
+   *   - every dispatch asks the lock policy first (see `dispatchToolCall`), so a tool that may
+   *     not run while locked is refused with nothing executed and a `lockEscalation`;
+   *   - the prompt carries no memories and no knowledge files. With the caller's empty history
+   *     that makes the turn one-shot: the utterance, the static instructions and the model.
+   *     Private context is kept out of the prompt, not filtered out of the answer.
+   */
+  lockScreen?: LockGate;
 }
 
 /** What `prepareEngine` reports. */
@@ -177,6 +197,38 @@ export function historyWindowStart(total: number): number {
   return Math.floor(minStart / HISTORY_SLIDE_STRIDE) * HISTORY_SLIDE_STRIDE;
 }
 
+/**
+ * `dispatchToolCall`, with the lock gate only when there is one: an unlocked turn's dispatch is
+ * exactly the call it always was.
+ */
+function dispatchGated(
+  tool: string,
+  parameters: Record<string, unknown>,
+  lang: Language,
+  grounding: Grounding,
+  lock: LockGate | null,
+): Promise<ToolCallResult> {
+  return lock
+    ? dispatchToolCall(tool, parameters, lang, grounding, lock)
+    : dispatchToolCall(tool, parameters, lang, grounding);
+}
+
+/**
+ * A lock-screen turn's answer to a tool the lock policy holds: the refusal sentence and the
+ * escalation, with nothing done. Null when the tool may run here. Used where a route would
+ * otherwise do something BEFORE dispatch (contact resolution, a confirmation card), so the
+ * dispatcher's own check is not the first one reached.
+ */
+function lockHeld(
+  tool: string,
+  lock: LockGate,
+  lang: Language,
+): { type: "text"; content: string; lockEscalation: LockEscalation } | null {
+  const admission = lockAdmission(tool, lock);
+  if (admission.executable) return null;
+  return { type: "text", content: lockRefusalMessage(lang), lockEscalation: admission.escalation };
+}
+
 // Runs a confirmed tool call. Called by the store after the user approves a
 // pending (destructive) action; routing already validated the tool name.
 export function executeToolCall(
@@ -184,11 +236,13 @@ export function executeToolCall(
   parameters: Record<string, unknown>,
   lang: Language = "en",
   grounding?: Grounding,
+  // A confirm on the lock-screen surface: the lock policy is asked again at dispatch.
+  lock: LockGate | null = null,
 ): Promise<ToolCallResult> {
   // The caller knows where these values came from; without that this is an
   // unattributed dispatch and the guard refuses it. The assistant's confirm
   // button passes the utterance that produced the proposal.
-  return dispatchToolCall(tool, parameters, lang, grounding ?? apiGrounding);
+  return dispatchGated(tool, parameters, lang, grounding ?? apiGrounding, lock);
 }
 
 // Deterministic scheduling fast path. Timers, alarms, reminders and calendar
@@ -251,6 +305,7 @@ async function tryDeterministicScheduling(
   lang: Language,
   now: Date,
   confirmEnabled: boolean,
+  lock: LockGate | null,
 ): Promise<OrchestratorResponse | null> {
   const parsed = reading.parsed;
 
@@ -288,8 +343,10 @@ async function tryDeterministicScheduling(
   let last: ToolCallResult | null = null;
   const grounding = parserGrounding(reading.text, lang);
   for (const call of calls) {
-    last = await dispatchToolCall(call.tool, call.parameters, lang, grounding);
+    last = await dispatchGated(call.tool, call.parameters, lang, grounding, lock);
     if (!last.success && !failure) failure = last;
+    // Held by the lock policy: nothing ran, and nothing after it may run either.
+    if (last.lockEscalation) break;
   }
 
   return {
@@ -376,6 +433,7 @@ async function tryRoutedToolCall(
   // stored with by however long the deterministic layers took.
   sentAt: Date,
   confirmEnabled: boolean,
+  lock: LockGate | null,
 ): Promise<OrchestratorResponse | null> {
   // Synchronous, and false in every default build. Checked here rather than
   // relying on routeRequest so a build that cannot route pays no promise, no IPC
@@ -406,6 +464,11 @@ async function tryRoutedToolCall(
   }
 
   const { tool, parameters } = decision.call;
+
+  // On the lock screen, a tool the lock policy holds stops HERE — before contact resolution,
+  // whose sentences can name people, and before any confirmation card.
+  const held = lock ? lockHeld(tool, lock, lang) : null;
+  if (held) return held;
 
   // Needs prose, and prose needs the chat model. See the header.
   if (toolReturnsData(tool)) {
@@ -439,11 +502,11 @@ async function tryRoutedToolCall(
     return { type: "pending_tool_call", tool, parameters, message };
   }
 
-  const result = await dispatchToolCall(tool, parameters, lang, {
+  const result = await dispatchGated(tool, parameters, lang, {
     source: "model",
     utterance: userText,
     lang,
-  });
+  }, lock);
 
   return { type: "tool_call", tool, parameters, message, result };
 }
@@ -489,11 +552,16 @@ export interface DeterministicResult {
 /**
  * Everything Vesta can answer WITHOUT a model, in the order it is tried.
  *
- * Three layers, each of which either answers or steps aside:
+ * Four layers, each of which either answers or steps aside:
  *
  *   1. abandonment — "…actually, cancel". A withdrawn request must not be
  *      acted on by anything downstream, so this runs before routing rather
  *      than inside it. Dictation has no backspace; see scheduling/cancellation.
+ *   1b. explicit provider — "Ask ChatGPT …", "Open ChatGPT Voice". The user
+ *      named the destination, so no model decides it, and "Ask ChatGPT to set
+ *      an alarm" is the user's request FOR ChatGPT rather than a scheduling
+ *      command. Runs only for a caller that says who owns the turn (`handoff`);
+ *      see lib/frontier-handoff. An unknown name steps aside.
  *   2. scheduling — timers, alarms, reminders, events. Resolves from the
  *      user's own tokens or asks; never invents a value.
  *   3. world time — "what time is it in Norway". The device has the IANA tz
@@ -510,6 +578,13 @@ export async function tryDeterministicAnswer(
   // The clarification this conversation is waiting on, if any. Only thread chat
   // passes one; the assistant surface resumes through `resume` instead.
   pending: SchedulingClarification | null = null,
+  // Who owns this turn, for an explicit provider handoff. Absent = that layer
+  // does not run (it holds per-owner pending state, so an anonymous caller
+  // cannot use it).
+  handoff: HandoffOrigin | null = null,
+  // A lock-screen turn. Scheduling dispatches ask the lock policy; a provider handoff the
+  // user has set to require unlock is not even held while locked.
+  lock: LockGate | null = null,
 ): Promise<DeterministicResult | null> {
   const marker = abandonmentMarker(userText, lang);
   if (marker) {
@@ -519,8 +594,32 @@ export async function tryDeterministicAnswer(
     return { response: { type: "text", content: abandonmentAcknowledgement(lang) } };
   }
 
+  if (handoff) {
+    // Launching another app is held while locked by the executor itself (its floor is
+    // defer_until_unlock). A stricter user choice — require unlock — means no pending request
+    // is created at all until the user has unlocked.
+    if (lock && resolveLockPolicy("provider_handoff", lock.overrides).policy === "require_unlock"
+      && await isExplicitProviderCommand(userText)) {
+      const escalation: LockEscalation = { capability: "provider_handoff", policy: "require_unlock", tool: null };
+      return { response: { type: "text", content: lockRefusalMessage(lang), lockEscalation: escalation } };
+    }
+    const h = await tryExplicitProviderHandoff(userText, lang, handoff);
+    if (h) {
+      // A finished deterministic answer, never a clarification: a confirmation
+      // is held by the handoff service under its own id and owner, not as a
+      // `resume` that the next utterance would be glued onto.
+      return {
+        response: {
+          type: "text",
+          content: h.message,
+          handoff: { status: h.status, pendingId: h.pendingId, awaitingConfirmation: h.awaitingConfirmation },
+        },
+      };
+    }
+  }
+
   const reading = readScheduling(userText, lang, now, pending);
-  const scheduled = await tryDeterministicScheduling(reading, lang, now, confirmEnabled);
+  const scheduled = await tryDeterministicScheduling(reading, lang, now, confirmEnabled, lock);
   if (scheduled) {
     // The parser's only prose is a clarification question, and a follow-up
     // completes the ORIGINAL utterance ("set an alarm tomorrow at four" + "pm").
@@ -574,6 +673,12 @@ export async function processDeterministic(
   userText: string,
   lang: Language,
   sentAt: Date = new Date(),
+  // The assistant invocation this utterance belongs to. An explicit provider
+  // handoff held for confirmation is owned by it, so a later invocation can
+  // never answer an earlier one's question.
+  assistOwner: string | null = null,
+  // The lock-screen surface. See ProcessOptions.lockScreen.
+  lock: LockGate | null = null,
 ): Promise<DeterministicResult | null> {
   let confirmEnabled = true;
   try {
@@ -581,7 +686,11 @@ export async function processDeterministic(
   } catch (err) {
     console.warn("[Orchestrator] Failed to read the confirmation setting:", err);
   }
-  return tryDeterministicAnswer(userText, lang, sentAt, confirmEnabled);
+  return tryDeterministicAnswer(userText, lang, sentAt, confirmEnabled, null, {
+    surface: "assist",
+    conversationId: assistOwner,
+    messageId: null,
+  }, lock);
 }
 
 /**
@@ -813,12 +922,17 @@ async function runTurn(
   const pending =
     surface === "chat" && conversationId ? takeClarification(conversationId) : null;
 
+  // A lock-screen turn. See ProcessOptions.lockScreen.
+  const lock = options.lockScreen ?? null;
+
   const deterministic = await tryDeterministicAnswer(
     userText,
     lang,
     sentAt,
     confirmEnabled,
     pending,
+    { surface, conversationId, messageId: options.messageId ?? null },
+    lock,
   );
   if (deterministic) {
     // A question the user may answer is remembered for THIS conversation, as
@@ -836,7 +950,7 @@ async function runTurn(
   // Tool routing, before the model and before the model-loaded check — a routed
   // action must work while a chat model is downloading, failed to load, or was
   // never installed. Null means the model route, unchanged; see the header.
-  const routed = await tryRoutedToolCall(userText, lang, sentAt, confirmEnabled);
+  const routed = await tryRoutedToolCall(userText, lang, sentAt, confirmEnabled, lock);
   if (routed) return out(routed, "router-lane");
 
   // With a `prepareEngine` the model may legitimately not be resident yet —
@@ -847,9 +961,11 @@ async function runTurn(
   }
 
   // Fetch relevant memories and knowledge files for context injection.
+  // Never on a lock-screen turn: private context is kept out of the prompt, not filtered out
+  // of the answer.
   let memoriesBlock: string | null = null;
   let knowledgeBlock: string | null = null;
-  try {
+  if (!lock) try {
     const [m, k] = await Promise.all([
       getMemoriesForPrompt(),
       getKnowledgeForPrompt(),
@@ -876,7 +992,8 @@ async function runTurn(
   ];
 
   // Add recent history (anchored sliding window — see historyWindowStart).
-  const recent = history.slice(historyWindowStart(history.length));
+  // A lock-screen turn is one-shot whatever the caller passed.
+  const recent = lock ? [] : history.slice(historyWindowStart(history.length));
   for (const msg of recent) {
     if (msg.role === "user") {
       messages.push({
@@ -1223,6 +1340,16 @@ async function runTurn(
       call: ParsedToolCall,
       callRaw: string,
     ): Promise<Exclude<OrchestratorResponse, { type: "error" }>> => {
+      // A lock-screen turn: a tool the lock policy holds goes no further — not to the
+      // admission guard, contact resolution, a confirmation card or a read. The general-chat
+      // allowance this turn runs under does not extend to whatever the model proposed.
+      const held = lock ? lockHeld(call.tool, lock, lang) : null;
+      if (held) {
+        noteTurnToolOutcome(surface, `held by lock policy: ${held.lockEscalation?.policy}`);
+        renderSource = "guard-refusal";
+        return held;
+      }
+
       // Is this the action the user asked for, aimed at the thing they named?
       // Asked BEFORE the confirm gate below, and that placement is the point: a
       // proposal Vesta will not perform must not be offered for confirmation
@@ -1283,12 +1410,17 @@ async function runTurn(
       if (toolReturnsData(call.tool)) {
         // Read/query tool: run it, then re-generate an answer grounded in the
         // returned data (a function-calling loop). Never gated — read-only.
-        const toolResult = await dispatchToolCall(
+        const toolResult = await dispatchGated(
           call.tool,
           call.parameters,
           lang,
           { source: "model", utterance: userText, lang },
+          lock,
         );
+        if (toolResult.lockEscalation) {
+          renderSource = "guard-refusal";
+          return { type: "text", content: toolResult.message, lockEscalation: toolResult.lockEscalation };
+        }
         if (!toolResult.success) {
           // e.g. permission denied or no data — surface the reason as text.
           noteTurnToolOutcome(surface, `read tool failed: ${toolResult.error ?? toolResult.message}`);
@@ -1428,11 +1560,11 @@ async function runTurn(
       // are checked against what the user actually said before anything is
       // armed — the guard that stops a required field being filled in with a
       // plausible time nobody asked for.
-      const toolResult = await dispatchToolCall(call.tool, call.parameters, lang, {
+      const toolResult = await dispatchGated(call.tool, call.parameters, lang, {
         source: "model",
         utterance: userText,
         lang,
-      });
+      }, lock);
       noteTurnToolOutcome(surface, 
         toolResult.success
           ? "dispatched: succeeded"

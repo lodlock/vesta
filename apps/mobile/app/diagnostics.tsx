@@ -73,6 +73,7 @@ import {
   turnTraceReportSummary,
   type TurnTraceSnapshot,
 } from "../lib/diagnostics/turn-trace-report";
+import { handoffTraceReport } from "../lib/frontier-handoff/trace";
 // Expansion state and the per-section defaults. Presentation only — see the
 // module header for why neither report can be shortened by a closed section.
 import {
@@ -754,6 +755,10 @@ function reportSections(
           },
         ]
       : []),
+    // Explicit provider handoffs ("Ask ChatGPT …"): ids, codes and lengths only,
+    // never the request text. Last and non-essential: it is dropped first when
+    // the clipboard summary has to shrink.
+    { name: "provider handoffs", summary: handoffTraceReport() },
   ];
 }
 

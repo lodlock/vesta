@@ -103,6 +103,11 @@ export default function ChatScreen() {
   const language = useChatStore((s) => s.language);
   const stopLine = stopAcknowledgement(stopRequested, conversationId, responding, language);
   const resolveConfirmation = useChatStore((s) => s.resolveConfirmation);
+  // An explicit provider handoff ("Ask ChatGPT …") awaiting a yes/no. Drawn with
+  // the same Confirm/Cancel row, answered by its own resolver: it is not a tool
+  // call and never goes through the dispatcher.
+  const pendingHandoff = useChatStore((s) => s.pendingHandoff);
+  const resolveHandoffConfirmation = useChatStore((s) => s.resolveHandoffConfirmation);
   // THIS conversation's own model choice, if it has one. Per thread, durable,
   // and never the global selection — see lib/models/thread-routing.ts.
   const threadRouting =
@@ -275,15 +280,18 @@ export default function ChatScreen() {
         // ChatBubble is memoized on its props, so the visibility setting has to
         // be part of extraData or flipping it in Settings would leave an open
         // chat rendering the previous choice until something else re-rendered.
-        extraData={`${pendingConfirmation?.messageId}|${metadataVisibility}|${language}`}
+        extraData={`${pendingConfirmation?.messageId}|${pendingHandoff?.messageId}|${metadataVisibility}|${language}`}
         keyExtractor={(item) => item.id}
         renderItem={({ item }) => {
-          const awaiting = pendingConfirmation?.messageId === item.id;
+          const awaitingTool = pendingConfirmation?.messageId === item.id;
+          const awaitingHandoff = pendingHandoff?.messageId === item.id;
+          const awaiting = awaitingTool || awaitingHandoff;
           return (
             <ChatBubble
               message={item}
               awaitingConfirmation={awaiting}
-              onResolve={awaiting ? resolveConfirmation : undefined}
+              onResolve={awaitingTool ? resolveConfirmation : awaitingHandoff ? resolveHandoffConfirmation : undefined}
+              onAlwaysAllow={awaitingHandoff ? () => resolveHandoffConfirmation("always") : undefined}
               metadataVisibility={metadataVisibility}
               language={language}
             />

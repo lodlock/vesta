@@ -140,7 +140,7 @@ describe("runMigrations — migration chain", () => {
   // oldest version a phone in the field could still be on. Both are ADD
   // COLUMN, both are nullable, and NOTHING else in the chain names `messages`
   // — which is what keeps an upgraded install's existing rows intact.
-  it("from v7 adds exactly two nullable columns to messages, and nothing else", async () => {
+  it("from v7 adds exactly three nullable columns to messages, and nothing else", async () => {
     const fake = makeFakeDb(7);
     await runMigrations(fake.db);
 
@@ -148,9 +148,10 @@ describe("runMigrations — migration chain", () => {
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
     const touchingMessages = ranSqls.filter((sql) => /\bmessages\b/i.test(sql));
-    expect(touchingMessages).toHaveLength(2);
+    expect(touchingMessages).toHaveLength(3);
     expect(touchingMessages[0]).toMatch(/ALTER TABLE messages ADD COLUMN generation_meta TEXT/i);
     expect(touchingMessages[1]).toMatch(/ALTER TABLE messages ADD COLUMN reasoning TEXT/i);
+    expect(touchingMessages[2]).toMatch(/ALTER TABLE messages ADD COLUMN turn_origin TEXT/i);
   });
 
   // Retained reasoning for a turn whose visible answer is not the model's own
@@ -166,7 +167,8 @@ describe("runMigrations — migration chain", () => {
     // No backfill: a message taken before this column existed has no retained
     // reasoning, and NULL is the honest value for it.
     expect(ranSqls[0]).not.toMatch(/UPDATE/i);
-    expect(ranSqls.filter((sql) => /\bmessages\b/i.test(sql))).toHaveLength(1);
+    // The only later step touching messages is v17's turn_origin.
+    expect(ranSqls.filter((sql) => /\bmessages\b/i.test(sql))).toHaveLength(2);
   });
 
   // A conversation's own model choice (thread routing override). One nullable
@@ -184,7 +186,7 @@ describe("runMigrations — migration chain", () => {
     expect(fake.version()).toBe(LATEST);
   });
 
-  // The newest step: the frontier provider catalog's USER layer. New tables
+  // The frontier provider catalog's USER layer. New tables
   // only — no existing table altered, no row written — so an existing install
   // starts with no overrides and no custom providers. The shipped catalog is
   // source data and has no table.
@@ -195,12 +197,27 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(1);
+    expect(ranSqls).toHaveLength(2); // v16, then v17
     const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
     expect(statements).toHaveLength(3);
     for (const s of statements) expect(s).toMatch(/^CREATE TABLE IF NOT EXISTS frontier_/);
     expect(ranSqls[0]).not.toMatch(/\b(ALTER|INSERT|UPDATE|DELETE|models|conversations|config)\b/i);
-    expect(fake.version()).toBe(16);
+    expect(fake.version()).toBe(LATEST);
+  });
+
+  // The newest step: where a continued lock-screen turn came from. One nullable column on
+  // messages; no row is written, so every existing message reads back as having run where it is.
+  it("from v16 adds only messages.turn_origin", async () => {
+    const fake = makeFakeDb(16);
+    await runMigrations(fake.db);
+
+    const ranSqls = fake.events
+      .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
+      .map((e) => e.sql);
+    expect(ranSqls).toHaveLength(1);
+    expect(ranSqls[0]).toMatch(/ALTER TABLE messages ADD COLUMN turn_origin TEXT/i);
+    expect(ranSqls[0]).not.toMatch(/UPDATE|INSERT|DEFAULT|conversations|config/i);
+    expect(fake.version()).toBe(LATEST);
   });
 
   it("is idempotent: an already-current DB runs no migrations", async () => {

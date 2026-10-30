@@ -185,7 +185,7 @@ export class CatalogError extends Error {
 export const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9_-]{1,47}$/;
 export const TRANSPORT_ID_PATTERN = /^[a-z][a-z0-9_-]{0,47}$/;
 export const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/;
-const PACKAGE_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/;
+export const ANDROID_PACKAGE_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/;
 const MAX_ALIASES = 16;
 const MAX_TEXT = 200;
 
@@ -272,7 +272,7 @@ class Checker {
     return this.stringList(v, path, MAX_ALIASES, normalizeAlias);
   }
   packageName(v: unknown, path: string): string | undefined {
-    if (typeof v !== "string" || !PACKAGE_PATTERN.test(v) || v.length > 200) {
+    if (typeof v !== "string" || !ANDROID_PACKAGE_PATTERN.test(v) || v.length > 200) {
       return void this.fail(path, "must be an Android package name");
     }
     return v;

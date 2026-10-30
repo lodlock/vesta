@@ -61,6 +61,18 @@ import {
   type AssistantRoleOutcome,
 } from "../lib/native/assist";
 import { colors, spacing, radii, typography } from "../lib/theme";
+import {
+  LOCK_CAPABILITIES,
+  LOCK_CAPABILITY_SPECS,
+  LOCK_OVERRIDES_KEY,
+  allowedPolicies,
+  parseLockOverrides,
+  resolveLockPolicy,
+  withLockOverride,
+  type LockCapabilityId,
+  type LockOverrides,
+  type LockPolicy,
+} from "../lib/lockscreen/policy";
 import type { Language } from "../lib/orchestrator/types";
 
 /** "Unlimited" reads better than the value that encodes it. */
@@ -800,6 +812,9 @@ export default function SettingsScreen() {
       <Text style={styles.sectionTitle}>Digital assistant</Text>
       <AssistantCard />
 
+      <Text style={styles.sectionTitle}>Lock screen</Text>
+      <LockScreenCard />
+
       {/* MCP Server section */}
       <Text style={styles.sectionTitle}>MCP Server</Text>
       <View style={styles.card}>
@@ -928,7 +943,73 @@ function AssistantCard() {
   );
 }
 
+const LOCK_LABELS: Record<LockCapabilityId, string> = {
+  timers_alarms: "Timers and alarms",
+  general_questions: "General questions",
+  provider_handoff: "Handoffs to other AI apps",
+  private_actions: "Messages, calls, calendar, reminders, documents",
+  vesta_app: "Vesta chats and settings",
+};
+const POLICY_LABELS: Record<LockPolicy, string> = {
+  allow_locked: "Allow",
+  allow_locked_redacted: "Allow, hide details",
+  defer_until_unlock: "Hold until unlock",
+  require_unlock: "Require unlock",
+};
+
+/**
+ * What the assistant may do while the phone is locked, per kind of action. Only choices at or
+ * above each kind's floor are offered: a choice can make an action stricter, never weaker
+ * than the kind itself allows (see lib/lockscreen/policy.ts).
+ */
+function LockScreenCard() {
+  const [overrides, setOverrides] = useState<LockOverrides>({});
+  useEffect(() => {
+    getConfig(LOCK_OVERRIDES_KEY).then((raw) => setOverrides(parseLockOverrides(raw))).catch(() => setOverrides({}));
+  }, []);
+  const choose = (capability: LockCapabilityId, policy: LockPolicy) => {
+    const next = withLockOverride(overrides, capability,
+      policy === LOCK_CAPABILITY_SPECS[capability].default ? null : policy);
+    setOverrides(next);
+    setConfig(LOCK_OVERRIDES_KEY, JSON.stringify(next)).catch(() => {});
+  };
+  return (
+    <View style={styles.card}>
+      <Text style={styles.knowledgeDesc}>
+        What the assistant may do when you invoke it on the lock screen. “Allow” shows the
+        result there; “Allow, hide details” runs it and shows the result only after you unlock;
+        “Hold until unlock” keeps the request and continues when you next open Vesta unlocked;
+        “Require unlock” asks you to unlock first. Questions on the lock screen are answered
+        without your chats, memories or documents. Another app is never opened while locked.
+      </Text>
+      {LOCK_CAPABILITIES.map((c) => {
+        const current = resolveLockPolicy(c, overrides).policy;
+        return (
+          <View key={c} style={{ marginTop: spacing.md }} testID={`lock-${c}`}>
+            <Text style={styles.toggleTitle}>{LOCK_LABELS[c]}</Text>
+            <View style={styles.lockRow}>
+              {allowedPolicies(c).map((p) => (
+                <TouchableOpacity key={p} testID={`lock-${c}-${p}`} accessibilityRole="button"
+                  accessibilityState={{ selected: current === p }} onPress={() => choose(c, p)}
+                  style={[styles.lockChip, current === p && styles.lockChipSelected]} activeOpacity={0.7}>
+                  <Text style={styles.toggleHint}>{POLICY_LABELS[p]}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
+  lockRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, marginTop: spacing.xs },
+  lockChip: {
+    paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radii.full,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border,
+  },
+  lockChipSelected: { borderColor: colors.accent, backgroundColor: colors.accentMuted },
   container: {
     flex: 1,
     backgroundColor: colors.bg,
