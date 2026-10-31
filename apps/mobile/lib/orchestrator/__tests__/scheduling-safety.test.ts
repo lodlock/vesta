@@ -102,7 +102,14 @@ describe("a withdrawn request schedules nothing", () => {
       NOW,
     );
 
-    expect(res).toEqual({ type: "text", content: "Okay, cancelled." });
+    expect(res).toMatchObject({ type: "text", content: "Okay, cancelled." });
+    // Recorded as the deterministic abandonment layer, with no router consulted.
+    expect(res.type !== "error" && res.producer).toMatchObject({
+      kind: "deterministic",
+      layer: "abandonment",
+      router: { invoked: false },
+      visible: "vesta_text",
+    });
     expect(mockGenerate).not.toHaveBeenCalled();
     expect(somethingWasScheduled()).toBe(false);
   });

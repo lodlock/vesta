@@ -17,6 +17,14 @@ import {
   redactThrown,
 } from "../secret-redaction";
 
+/**
+ * Line terminators as LF. A Windows checkout (`core.autocrlf=true`) delivers the Kotlin with
+ * CRLF, and the extraction below splits on line breaks; only terminators change, never a
+ * line's content, so the patterns compared are the same bytes.
+ */
+const toLf = (s: string) => s.replace(/\r\n?/g, "\n");
+const readKotlin = (relative: string) => toLf(readFileSync(join(__dirname, relative), "utf8"));
+
 const BEARER = "abcdef123456";
 const BASIC = "Zm9vOmJhcg==";
 
@@ -171,10 +179,7 @@ describe("the helpers", () => {
 // that repaired it: a Kotlin """raw""" string performs no escape processing, so
 // its bytes are the pattern java.util.regex compiles.
 describe("parity with VestaNpuModule.redactSecrets", () => {
-  const source = readFileSync(
-    join(__dirname, "../../../native/android-npu/VestaNpuModule.kt"),
-    "utf8",
-  );
+  const source = readKotlin("../../../native/android-npu/VestaNpuModule.kt");
   function rawPattern(name: string): string {
     const start = source.indexOf(`private val ${name} =`);
     expect(start).toBeGreaterThan(-1);
@@ -234,21 +239,37 @@ describe("redactSecrets — OAuth material", () => {
 
 // The whole TypeScript rule, OAuth patterns included, IS VestaSecretRedaction.kt — the
 // always-built native twin.
+const PARITY_NAMES = ["SECRET_QUERY_PARAM", "AUTH_SCHEME_TOKEN", "OAUTH_FLOW_PARAM", "JSON_CREDENTIAL_FIELD", "BARE_JWT"] as const;
+
+/**
+ * All raw-string pieces of a `Regex(...)` declaration in LF `source`, joined (greedy per line,
+ * so embedded quotes survive). The declaration ends at the first blank line.
+ */
+function extractRawPattern(source: string, name: string): string {
+  const start = source.indexOf(`private val ${name} =`);
+  expect(start).toBeGreaterThan(-1);
+  const end = source.indexOf("\n\n", start);
+  const block = source.slice(start, end === -1 ? undefined : end);
+  return block.split("\n").map((line) => /"""(.*)"""/.exec(line)?.[1] ?? "").join("");
+}
+
 describe("parity with VestaSecretRedaction.redactSecrets", () => {
-  const source = readFileSync(
-    join(__dirname, "../../../native/android/src/main/java/com/cosmico/vesta/VestaSecretRedaction.kt"),
-    "utf8",
-  );
-  /** All raw-string pieces of a `Regex(...)` declaration, joined (greedy per line, so embedded quotes survive). */
-  function rawPattern(name: string): string {
-    const start = source.indexOf(`private val ${name} =`);
-    expect(start).toBeGreaterThan(-1);
-    const block = source.slice(start, source.indexOf("\n\n", start) === -1 ? undefined : source.indexOf("\n\n", start));
-    return block.split("\n").map((line) => /"""(.*)"""/.exec(line)?.[1] ?? "").join("");
-  }
+  const source = readKotlin("../../../native/android/src/main/java/com/cosmico/vesta/VestaSecretRedaction.kt");
+  const rawPattern = (name: string) => extractRawPattern(source, name);
   const unslash = (s: string) => s.replace(/\\\//g, "/");
 
-  it.each(["SECRET_QUERY_PARAM", "AUTH_SCHEME_TOKEN", "OAUTH_FLOW_PARAM", "JSON_CREDENTIAL_FIELD", "BARE_JWT"] as const)(
+  it("extracts identical patterns from LF and CRLF copies of the same source", () => {
+    const lf = source;
+    const crlf = lf.replace(/\n/g, "\r\n");
+    for (const name of PARITY_NAMES) {
+      const fromLf = extractRawPattern(lf, name);
+      expect(fromLf.length).toBeGreaterThan(0);
+      expect(fromLf).not.toContain("\r");
+      expect(extractRawPattern(toLf(crlf), name)).toBe(fromLf);
+    }
+  });
+
+  it.each(PARITY_NAMES)(
     "%s is the same pattern",
     (name) => {
       expect(unslash(REDACTION_PATTERNS[name])).toBe(rawPattern(name));
@@ -269,7 +290,7 @@ describe("parity with VestaSecretRedaction.redactSecrets", () => {
   });
 
   it("the two shared patterns are also byte-identical to VestaNpuModule's", () => {
-    const npu = readFileSync(join(__dirname, "../../../native/android-npu/VestaNpuModule.kt"), "utf8");
+    const npu = readKotlin("../../../native/android-npu/VestaNpuModule.kt");
     for (const name of ["SECRET_QUERY_PARAM", "AUTH_SCHEME_TOKEN"]) {
       const start = npu.indexOf(`private val ${name} =`);
       const block = npu.slice(start, npu.indexOf("RegexOption.IGNORE_CASE", start));

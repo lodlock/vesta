@@ -129,7 +129,7 @@ describe("processMessage — malformed-JSON retry-once-with-correction", () => {
     const res = await processMessage("ho una richiesta strana", [], "it");
 
     expect(mockGenerate).toHaveBeenCalledTimes(2);
-    expect(res).toEqual({
+    expect(res).toMatchObject({
       type: "text",
       content: "Certo, posso aiutarti a impostare un timer.",
     });
@@ -192,7 +192,7 @@ describe("processMessage — malformed-JSON retry-once-with-correction", () => {
     const res = await processMessage("ciao", [], "it");
 
     expect(mockGenerate).toHaveBeenCalledTimes(1);
-    expect(res).toEqual({ type: "text", content: "Ciao! Come posso aiutarti?" });
+    expect(res).toMatchObject({ type: "text", content: "Ciao! Come posso aiutarti?" });
   });
 
   it("does NOT retry when the user stopped the first pass mid-stream", async () => {

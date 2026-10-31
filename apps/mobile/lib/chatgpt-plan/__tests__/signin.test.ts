@@ -225,6 +225,22 @@ describe("returning registration (reconnect)", () => {
     expect(lastAuthUrl!.searchParams.has("agent_name_hint")).toBe(false);
   });
 
+  it("reauthorizing a HEALTHY profile stays in place: one profile, same registration, credentials replaced", async () => {
+    // The account screen's Reauthorize button, on a connected account, takes exactly this path.
+    const h = await signedInProfile();
+    const before = (await h.profiles.getProfile("p1"))!;
+    expect(before.credentialState).toBe("present");
+    h.browser.current = capture(consent(null));
+    expect(await h.coordinator.signIn({ kind: "reauth", profileId: "p1" })).toMatchObject({
+      kind: "signed_in", profileId: "p1", newRegistration: false,
+    });
+    const profiles = await h.profiles.listProfiles();
+    expect(profiles.map((p) => [p.id, p.clientId])).toEqual([["p1", "oaiapp_a"]]);
+    expect(profiles[0]).toMatchObject({ credentialState: "present", subject: before.subject, issuer: before.issuer });
+    // No second registration was requested: both token exchanges used the one issued id.
+    expect(h.calls.filter((c) => c.url === TOKEN).map((c) => c.form!.client_id)).toEqual(["oaiapp_a", "oaiapp_a"]);
+  });
+
   it("refuses a callback naming a different client id; credentials untouched", async () => {
     const h = await signedInProfile();
     const before = h.store.blobs.get(h.profiles.credentialRefFor("p1"))!.json;

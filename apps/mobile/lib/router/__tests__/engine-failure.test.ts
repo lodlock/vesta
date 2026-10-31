@@ -209,3 +209,55 @@ describe("the documented compatibility exception", () => {
     expect(proposal.raw).toBe("{not json");
   });
 });
+
+describe.each(BACKENDS)("%s: the engine is only ever what the host reported", (
+  id,
+  backend,
+  engine,
+) => {
+  it("keeps a host-reported engine and its timings on success", async () => {
+    hostReplies(
+      id === "needle3"
+        ? { code: ROUTER_ERRORS.OK, engine, raw: '{"function_calls":[]}', roundTripMs: 90, nativeMs: 61, queuedMs: 3 }
+        : { code: ROUTER_ERRORS.OK, engine, decision: { calls: [] }, roundTripMs: 90, nativeMs: 61, queuedMs: 3 },
+    );
+    const decision = decide(await backend.propose({ text: TEXT, temporal: CONTEXT }), TEXT);
+    expect(decision.diagnostics.engine).toBe(engine);
+    expect(decision.diagnostics.transport).toMatchObject({ roundTripMs: 90, nativeMs: 61, queuedMs: 3 });
+  });
+
+  it("names no engine for ERR_SERVICE_UNAVAILABLE, which never reached a host", async () => {
+    // What lib/native/router-spike.ts makes of the native "router is not bound" rejection.
+    hostReplies({ code: ROUTER_ERRORS.SERVICE_UNAVAILABLE, error: "router is not bound" });
+
+    const proposal = await backend.propose({ text: TEXT, temporal: CONTEXT });
+    const decision = decide(proposal, TEXT);
+
+    expect(proposal.transport.engine).toBeNull();
+    expect(decision.diagnostics.engine).toBeNull();
+    // The selection survives on its own field.
+    expect(decision.backend).toBe(id);
+    // Status, outcome and missing timings are unchanged.
+    expect(proposal.status).toBe("error");
+    expect(proposal.transport.code).toBe(ROUTER_ERRORS.SERVICE_UNAVAILABLE);
+    expect(decision.outcome).toBe("error");
+    expect(proposal.transport.roundTripMs).toBeUndefined();
+    expect(proposal.transport.nativeMs).toBeUndefined();
+    expect(proposal.transport.queuedMs).toBeUndefined();
+  });
+
+  it("names no engine for a host error that omitted one", async () => {
+    hostReplies({ code: ROUTER_ERRORS.ENGINE_FAILED, error: "runtime threw" });
+    const proposal = await backend.propose({ text: TEXT, temporal: CONTEXT });
+    expect(proposal.transport.engine).toBeNull();
+    expect(proposal.transport.code).toBe(ROUTER_ERRORS.ENGINE_FAILED);
+  });
+
+  it("names no engine when probe refuses before any call", async () => {
+    mockAvailable.mockReturnValue(false);
+    const proposal = await backend.propose({ text: TEXT, temporal: CONTEXT });
+    expect(proposal.status).toBe("unavailable");
+    expect(proposal.transport.engine).toBeNull();
+    expect(mockComplete).not.toHaveBeenCalled();
+  });
+});

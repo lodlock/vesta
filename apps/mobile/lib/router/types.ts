@@ -304,6 +304,12 @@ export interface RouterDecision {
   /** What to say, for `ask`, `unavailable` and `error`. Null otherwise. */
   reason: string | null;
   diagnostics: RouterDecisionDiagnostics;
+  /**
+   * Set when `backend` is only the id `decide` needs to build a decision, not a backend
+   * anything selected or ran — a stored choice this build does not carry, or no host and no
+   * caller-named backend. A record of the decision must not name `backend` as the selection.
+   */
+  backendPlaceholder?: true;
 }
 
 export interface RouterBackendAvailability {

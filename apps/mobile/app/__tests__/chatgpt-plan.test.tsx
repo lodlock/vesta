@@ -144,3 +144,33 @@ it("sign out reports an unconfirmed remote revocation honestly", async () => {
   expect(mockSignOut).toHaveBeenCalledWith("a");
   expect(texts(tree)).toContain("Signed out locally. Remote revocation could not be confirmed.");
 });
+
+it("a signed-out retained account is the SELECTED account, not an active one, and offers Reconnect", async () => {
+  await profile("a", "oaiapp_a", "granted");
+  await profiles.setActiveProfileId("a");
+  await profiles.recordSignedOut("a", "confirmed", 3);
+  const tree = await mount();
+  const all = texts(tree);
+  expect(all.some((t) => t.startsWith("Active account"))).toBe(false);
+  expect(all).toContain("Selected account · a@example.com");
+  expect(all).toContain("Signed out · account retained");
+  expect(button(tree, "chatgpt-reconnect-a")).toBeTruthy();
+  expect(button(tree, "chatgpt-reauthorize-a")).toBeUndefined();
+  // The registration is kept.
+  expect((await profiles.getProfile("a"))!.clientId).toBe("oaiapp_a");
+});
+
+it("a healthy account says Connected and offers an optional Reauthorize on the same profile", async () => {
+  await profile("a", "oaiapp_a", "granted");
+  await profiles.setActiveProfileId("a");
+  const tree = await mount();
+  expect(texts(tree)).toContain("Connected · ChatGPT plan");
+  expect(button(tree, "chatgpt-reconnect-a")).toBeUndefined();
+  expect(texts(tree).some((t) => t.startsWith("Reauthorize is optional"))).toBe(true);
+  mockSignIn.mockResolvedValue({ kind: "cancelled" });
+  await press(tree, "chatgpt-reauthorize-a");
+  // The existing reauthorization path for THIS profile — never a new sign-in.
+  expect(mockSignIn).toHaveBeenCalledWith({ kind: "reauth", profileId: "a" });
+  expect(mockSignIn).not.toHaveBeenCalledWith({ kind: "new" });
+  expect((await profiles.listProfiles()).map((p) => p.id)).toEqual(["a"]);
+});

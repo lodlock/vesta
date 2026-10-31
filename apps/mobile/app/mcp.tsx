@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  ScrollView, View, Text, TextInput, TouchableOpacity, Switch, Alert, StyleSheet,
+  View, Text, TextInput, TouchableOpacity, Switch, Alert, StyleSheet,
 } from "react-native";
 import {
   enableMcpServer, disableMcpServer, isMcpEnabled, isMcpLanBindEnabled,
@@ -9,6 +9,7 @@ import {
 import {
   createClient, listClients, revokeClient, type McpClient,
 } from "../lib/mcp/pairing-store";
+import { KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
 import { colors, spacing, typography, radii } from "../lib/theme";
 
 export default function McpScreen() {
@@ -132,7 +133,7 @@ export default function McpScreen() {
     ]);
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <KeyboardAwareScrollView style={styles.container} contentContainerStyle={styles.content}>
       <Text style={styles.sectionTitle}>Server</Text>
       <View style={styles.card}>
         <View style={styles.row}>
@@ -181,7 +182,7 @@ export default function McpScreen() {
           <Text style={styles.btnPrimaryText}>Add client</Text>
         </TouchableOpacity>
       </View>
-    </ScrollView>
+    </KeyboardAwareScrollView>
   );
 }
 
