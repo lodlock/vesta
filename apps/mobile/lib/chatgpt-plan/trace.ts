@@ -17,7 +17,9 @@ export type ChatGptPlanTraceEvent =
   | "secret_unreadable"
   | "sign_out"
   | "models"
-  | "active_profile";
+  | "active_profile"
+  /** One remote ChatGPT-plan chat turn's outcome (classification only). */
+  | "remote_turn";
 
 export interface ChatGptPlanTraceEntry {
   readonly at: number;

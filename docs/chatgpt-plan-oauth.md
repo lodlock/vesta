@@ -2,9 +2,9 @@
 
 Status: **Checkpoint A implemented and physically accepted on build 1102** (§8). That covers account sign-in,
 profiles, secure credentials, refresh and revocation, and account-scoped model discovery.
-Remote inference (Responses API), thread routing to a plan model, remote generation metadata
-and remote Stop are **PLANNED** for the next checkpoint. Nothing in Checkpoint A sends a chat
-turn to OpenAI.
+**Checkpoint B** (§10): chat on a plan model, meaning thread routing to a plan model, Responses
+streaming, remote Stop and remote generation metadata. It is implemented and **physically
+accepted on build 1103** (§10, "Physical validation"). It is text chat only.
 
 Code: `apps/mobile/lib/chatgpt-plan/`, `lib/native/chatgpt-auth.ts`,
 `lib/store/chatgpt-plan-store.ts`, and `app/chatgpt-plan.tsx`. Native code lives in
@@ -264,7 +264,7 @@ on purpose:
 - Keystore behavior across lock-screen credential changes;
 - cancelling during browser sign-in (not reported in the build 1102 run).
 
-## 9. Later UI items (not Checkpoint A blockers)
+## 9. Later UI items (not blockers)
 
 1. The Frontier providers list does not distinguish ChatGPT with a stored plan session from an
    untouched provider. A possible status line is `Connected · ChatGPT plan`, with operational
@@ -274,3 +274,199 @@ on purpose:
    active/selected but signed out. Clearer wording is needed.
 3. A healthy connected profile has no manual Reconnect/Reauthorize control. Reconnect appears
    correctly when signed out or when reauthorization is needed.
+4. The OpenAI-compatible custom-provider form has three unlabeled/ambiguous text fields. Fix with
+   persistent labels and useful example placeholders; inspect the actual record schema before
+   naming the fields.
+5. The custom-provider/settings form does not avoid the Android keyboard. The fix should keep the
+   focused field visible, preferably as a shared keyboard-aware form/layout fix.
+6. Deterministic/router/tool-originated persisted messages do not expose their producer
+   provenance through the normal in-chat debug system. A deterministic timer turn (build 1103)
+   should conceptually show `Source: Deterministic · Action: set_timer · Router: not invoked`.
+   A router-mediated turn should show the router model/artifact, backend/runtime, routing
+   duration, parsed intent/action, the downstream tool/action receipt and the visible-response
+   producer type.
+
+Other non-ChatGPT later items (alarm label/time presentation, STT-aware provider-command repair,
+speech-output/quiet-mode/stop-speaking controls, Open chat/TTS behavior preference) are tracked
+in `docs/ROADMAP.md`.
+
+## 10. Chat on a plan model (Checkpoint B)
+
+Implemented and **physically accepted on build 1103** (see "Physical validation" below). Code: `plan-turn.ts`,
+`responses-request.ts`, `responses-stream.ts`, `remote-turn.ts`, `plan-failure.ts`,
+`plan-response.ts`; wiring in `lib/store/chat-store.ts` and `lib/orchestrator/orchestrator.ts`.
+
+### Thread target
+
+A conversation runs on a plan model only by an explicit choice in its model picker (group
+"ChatGPT plan"; with several signed-in accounts each group names its account). The choice is a
+thread routing override, persisted as **version 2** beside the unchanged version 1 (local):
+
+```json
+{ "version": 2, "kind": "chatgpt_plan",
+  "target": { "profileId": "<vesta profile id>", "modelSlug": "gpt-…", "modelDisplayName": "…" },
+  "setAt": 0, "origin": { "kind": "thread-picker" } }
+```
+
+- The stored `profileId` is authoritative. Switching the active account never retargets an
+  existing conversation, and writing the choice does not touch the profile's own selected model.
+- Saving is refused when the profile is not signed in with plan usage enabled, or the account does
+  not list the slug (`visibility == "list"`).
+- At turn time a missing profile, a signed-out/unauthorized one, a recorded usage limit, or a
+  slug no longer listed ends the turn with that failure. Nothing is substituted.
+- A build without this reads version 2 as `unreadable` and refuses the turn (fail closed).
+- Choosing a local model, or Return to default, puts the thread back on the local route.
+
+### Where the turn branches
+
+After Vesta's deterministic layers (a timer is still answered with no model) and **before** the
+router lane, memory/knowledge reads, the engine claim and `prepareEngine`
+(`ProcessOptions.remotePlan`). A plan turn therefore never acquires the local engine, loads no
+local model, walks no local fallback, and queues no memory extraction. Opening a plan
+conversation loads no local model either. The lock-screen surface never takes this branch.
+
+### Request
+
+`POST https://api.openai.com/v1/responses`, `Authorization: Bearer <profile access token>`,
+`Accept: text/event-stream`, streamed through `expo/fetch`:
+
+```text
+{ model, instructions, input, store: false, stream: true }
+```
+
+Nothing else is sent: no `previous_response_id`, `conversation`, `background`, `metadata`,
+`user`, sampling or token-limit field, and no `tools`. `instructions` is a short plan-specific text
+in the user's language. It is never the local tool-protocol prompt, and it says device actions
+cannot be performed from here. System-role input items are rejected by the route, so none are
+sent.
+
+`input` is the visible conversation, oldest first, last 40 messages:
+
+- user text as typed (no time-context block, memory, RAG or files);
+- assistant prose with local reasoning markup and withheld protocol stripped; tool results are
+  not annotated and `Message.reasoning` is never read;
+- failure bubbles and empty messages skipped; a partial plan answer contributes its text.
+
+### Stream
+
+`responses-stream.ts` decodes SSE across fragmented chunks, several events per chunk, CRLF/LF/CR
+and an unterminated final event. Visible text is `response.output_text.delta` (and
+`response.refusal.delta`). The terminal events are `response.completed`, `response.failed`,
+`response.incomplete` and a stream-level `error`. Exactly one terminal counts, and later events
+are ignored. Malformed events are isolated. Other event types are counted and ignored. **Only
+`response.completed` is success.** A stream that ends without a terminal event is
+`transport_interrupted`.
+
+### Ownership and Stop
+
+A remote turn has its own owner (`remote-turn.ts`): turn id, conversation id, user-message id,
+profile id and an AbortController. It is not the engine claim. Chat Stop aborts it once, and only
+in its own conversation. After Stop no delta is applied, the terminal is `stopped`, and nothing is
+retried. An answer that returns after the user left is persisted against its own conversation and
+not drawn in the one on screen.
+
+### Retries and errors
+
+- Credentials come from the saved profile through the shared single-flight refresh (which already
+  honours expiry and `earliest_refresh_at`).
+- A 401 before any stream: one forced refresh for the rejected token, one resend. Then
+  `needs_reconnect`.
+- Network, 5xx, 429 rate limit, usage or user unavailable, before any stream: one resend after
+  1.5 s.
+- Nothing is resent after a stream has opened.
+
+Failure kinds:
+
+| Kind | From | Offered action |
+|---|---|---|
+| `usage_limit` | `subscription_sharing_usage_limit_exceeded` (HTTP or in-stream) | Manage usage, Try again |
+| `usage_unavailable` | `subscription_sharing_usage_unavailable`, `subscription_sharing_user_unavailable` | Retry |
+| `not_eligible` | `subscription_sharing_user_not_eligible`, `chatpass_v2_scope_not_authorized`, `chatpass_v2_invalid_authorization_context` | — |
+| `unsupported` | `subscription_sharing_unsupported_capability`, `subscription_sharing_route_not_supported` | — |
+| `forbidden` | 403 with no plan code (`{detail}` admission) | — |
+| `needs_reconnect` | `subscription_sharing_invalid_user` / 401 after one refresh; terminal refresh error | Reconnect |
+| `plan_not_authorized`, `profile_missing` | preflight | Reconnect |
+| `model_unavailable` | preflight | Choose model |
+| `network`, `server`, `rate_limited`, `interrupted`, `failed`, `incomplete` | transport / stream | Retry |
+| `stopped` | user Stop | — |
+
+A usage limit is recorded as observed (`usage_limited`, no reset time). It **pauses the lane**:
+later turns are refused locally until a completed response, a successful model refresh, or the
+user's explicit Try again clears it. There are never credits, never BYOK/API, and never a local
+model in its place.
+
+### Persistence and metadata
+
+- **Completed:** an ordinary assistant message with `generation.backend = "chatgpt_plan"` and a
+  `generation.remote` record.
+- **Partial** (text, then failed, incomplete, stopped or interrupted): the text is persisted with
+  its `remote.terminal`. The bubble shows `Incomplete · …` at every metadata setting, and still
+  does after a restart.
+- **No text:** an in-memory failure bubble with the recovery action, never persisted and never
+  replayed.
+
+`generation.remote` records:
+
+- provider, transport and execution (`remote`), and the Vesta profile id;
+- the requested slug and its display name, and `response.model` (both are shown when they
+  differ);
+- the response id, the `x-request-id` header and the terminal;
+- the incomplete reason or error code;
+- the reported token fields only (input, cached input, output, reasoning, total);
+- Vesta-observed request start, first delta and terminal times, and the attempt count.
+
+Remote measurements are not written into the local fields, so there is no "KV cache reuse" row.
+The compact line is `Cloud · <Vesta-observed total> · <output tokens>`, with no tok/s. The
+detailed rows label TTFT and total as Vesta-observed, network included.
+
+Diagnostics ("chatgpt plan"): the remote turn in flight, plus recent remote turns (process-local).
+Each shows conversation, turn and message ids, the profile, the requested and server model, the
+request and response ids, the outcome, HTTP status, code, attempts, TTFT, total, usage and
+whether it was stopped. Tokens, headers, prompts and bodies are never shown.
+
+### Not in Checkpoint B
+
+Tools and hosted tools, action execution from remote output, memory injection or extraction,
+RAG, lock-screen plan chat, automatic escalation, and any fallback between plan, handoff, BYOK
+and local.
+
+### Physical validation (build 1103)
+
+PASS:
+
+- Per-conversation ChatGPT-plan model selection.
+- `gpt-6.1-terra` Responses streaming with normal progressive assistant rendering.
+- Follow-up turns carry the Vesta-owned conversation history; the remote model correctly
+  recalled the first message of the thread.
+- In-chat debug shows: ChatGPT plan provider; OpenAI Responses API; remote/cloud execution;
+  requested model; server-returned model; response id; terminal state; reported
+  input/output/total tokens; cached/reasoning tokens where reported; Vesta-observed TTFT and
+  total time.
+- `response.completed` works as the success boundary.
+- Stop aborts an in-progress remote response; no further deltas arrive; no automatic retry. The
+  partial stopped answer stays durable and visibly marked incomplete.
+- The deterministic timer layer still answers before the remote lane, and exactly one timer is
+  created.
+- Normal local routing stays separate from the remote thread target.
+- No raw Responses protocol appears in chat.
+
+Live refresh: build-1103 diagnostics show a real OAuth refresh succeeding before the remote
+turns, so `live credential refresh → succeeded → fresh access state used for Responses
+requests` is physically evidenced. This does not cover every refresh-token rotation edge case
+(§8 "Not physically exercised" still applies to expiry/rotation edge cases).
+
+Context separation (observed, expected):
+
+```text
+Vesta conversation history          → intentionally sent
+ChatGPT account conversations/memory → not available through plan sharing
+Vesta private memory/RAG/profile     → not sent in this milestone
+```
+
+The remote model knew the Vesta thread history but did not know the user's identity from
+ChatGPT memory/history. Vesta injected no memory, RAG, private profile data, files or
+device-state context. This is the intended privacy boundary, not a failure.
+
+Deterministic provenance: the timer turn invoked no router model; diagnostics identify it as a
+deterministic tool call answered before any model was consulted. Exposing that producer in
+in-chat debug is a later item (§9 item 6).

@@ -143,10 +143,16 @@ export async function prepareConversationTurn(
     conversationId,
   });
   const threadTarget = routing.kind === "override" ? routing.override.target : null;
+  // `chatgpt_plan` is refused below, before anything reads `requestedBy`.
   const requestedBy = routing.kind === "default" ? "selected" : "thread-override";
 
   if (route.basis === "override-unreadable") {
     return { ok: false, route, error: `${route.sentence} ${RECOVERY}` };
+  }
+  // A remote thread is never prepared here: the chat turn branches to the ChatGPT-plan lane
+  // before any engine claim. Reaching this is a caller defect, refused rather than loaded.
+  if (route.basis === "remote-plan") {
+    return { ok: false, route, error: route.sentence };
   }
   if (route.load === "none") {
     return { ok: true, route, requestedBy, threadTarget, loaded: false };

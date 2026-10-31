@@ -281,6 +281,18 @@ export async function recordApiError(id: string, code: string | null, usageLimit
   }
 }
 
+/**
+ * Leave an observed usage-limit pause. Called on a completed plan response, and when the user
+ * explicitly chooses Try again — never on a timer, since no reset time is known.
+ */
+export async function clearUsageLimited(id: string, now: number): Promise<void> {
+  const db = await getDatabase();
+  await db.runAsync(
+    "UPDATE chatgpt_plan_profiles SET usage_limited = 0, updated_at = ? WHERE id = ? AND usage_limited = 1",
+    now, id,
+  );
+}
+
 export async function setSelectedModel(id: string, slug: string | null, now: number): Promise<void> {
   const db = await getDatabase();
   await db.runAsync("UPDATE chatgpt_plan_profiles SET selected_model_slug = ?, updated_at = ? WHERE id = ?", slug, now, id);

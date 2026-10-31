@@ -102,10 +102,12 @@ describe("error classification", () => {
       subscription_sharing_user_not_eligible: "not_eligible",
       subscription_sharing_unsupported_capability: "unsupported",
       subscription_sharing_route_not_supported: "unsupported",
-      subscription_sharing_invalid_user: "not_eligible",
+      subscription_sharing_invalid_user: "auth",
       chatpass_v2_scope_not_authorized: "not_eligible",
-      chatpass_v2_invalid_authorization_context: "auth",
+      chatpass_v2_invalid_authorization_context: "not_eligible",
+      subscription_sharing_user_unavailable: "usage_unavailable",
     });
+    expect(classifyApiError(403, { detail: "region" })).toEqual({ class: "forbidden", code: null, status: 403 });
   });
 
   it("only availability-type failures are transient; a usage limit is not retried", () => {

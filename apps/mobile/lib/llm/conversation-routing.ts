@@ -47,6 +47,7 @@ import { claimFromThreadRouting } from "./fallback-session";
 import type { ThreadSessionClaim } from "./thread-session";
 import type { LoadedSessionIdentity } from "./cleanup-receipt";
 import {
+  planTargetLabel,
   sessionIsThreadTarget,
   threadTargetLabel,
   type ThreadRoutingState,
@@ -74,6 +75,8 @@ export type ConversationRouteBasis =
   | "override-not-loaded"
   /** The saved override could not be read. Nothing runs, nothing is guessed. */
   | "override-unreadable"
+  /** The thread runs on a remote ChatGPT-plan model. Nothing local is loaded for it. */
+  | "remote-plan"
   /** Default thread, the live session is another conversation's: load the primary. */
   | "other-thread-session"
   /** Default thread, everything else: the stickiness policy's own basis. */
@@ -103,6 +106,21 @@ export function conversationTurnRoute(input: ConversationRouteInput): Conversati
       sentence:
         `This conversation's saved model choice cannot be read (${routing.reason}). ` +
         "Nothing was substituted for it.",
+    };
+  }
+
+  if (routing.kind === "chatgpt_plan") {
+    // Never the default route: a remote thread treated as "no override" would load the global
+    // primary for a conversation that asked for something else. The chat turn branches to the
+    // remote lane before the engine; this answer exists so nothing local acts on it either.
+    return {
+      requested: "thread-override",
+      load: "none",
+      basis: "remote-plan",
+      attention: false,
+      sentence:
+        `This conversation runs on ${planTargetLabel(routing.override.target)} (remote); ` +
+        "no local model is loaded for it.",
     };
   }
 

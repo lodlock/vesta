@@ -79,7 +79,13 @@ export type OrchestratorResponse =
        * this request before anything ran, and it needs this instead. `content` is the refusal
        * sentence, not an answer.
        */
-      lockEscalation?: LockEscalation } & GeneratedBy & WithRetainedReasoning)
+      lockEscalation?: LockEscalation;
+      /**
+       * Set only on a ChatGPT-plan turn that streamed SOME text and then did not complete
+       * (stopped, failed, incomplete, interrupted). `content` is the partial text; `generation`
+       * records the terminal state. Never set on a completed answer.
+       */
+      planFailure?: import("../chatgpt-plan/plan-failure").PlanTurnFailure } & GeneratedBy & WithRetainedReasoning)
   /**
    * The turn produced no answer.
    *
@@ -97,6 +103,8 @@ export type OrchestratorResponse =
       type: "error";
       error: string;
       failure?: import("../llm/turn-failure").TurnFailure;
+      /** A ChatGPT-plan turn that produced no text. Rendered with its recovery action. */
+      planFailure?: import("../chatgpt-plan/plan-failure").PlanTurnFailure;
     };
 
 export interface ToolCallResult {
@@ -151,6 +159,14 @@ export interface Message {
    * it meaning, which is the same mistake `fallback-attempt-log` refuses.
    */
   failure?: import("../llm/turn-failure").TurnFailure;
+  /**
+   * A ChatGPT-plan turn that did not complete — Vesta's own record, with the recovery action
+   * to offer (Manage usage, Reconnect, Choose model, Retry). A sibling of `content` held in
+   * memory only, like `failure`: no prompt path reads it. With empty `content` the message is a
+   * failure bubble and is never replayed; with partial `content` the text is a real (incomplete)
+   * answer and `generation.remote.terminal` says so, persisted.
+   */
+  planFailure?: import("../chatgpt-plan/plan-failure").PlanTurnFailure;
   /**
    * The reasoning block to show for this message, when `content` does not
    * carry one itself.

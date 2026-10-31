@@ -157,3 +157,15 @@ describe("diagnostics section", () => {
     expect(diagnostics.formatChatGptPlanSection(null)).toContain("not loaded");
   });
 });
+
+describe("usage-limit pause (real SQLite)", () => {
+  it("is recorded as observed, and lifted only by clearUsageLimited (success or the user's Try again)", async () => {
+    const s = await setup({});
+    await s.profiles.recordApiError("a", "subscription_sharing_usage_limit_exceeded", true, clock + 5);
+    expect(await s.profiles.getProfile("a")).toMatchObject({ usageLimited: true, lastUsageLimitAt: clock + 5 });
+    await s.profiles.recordApiError("a", "server_error", false, clock + 6);
+    expect((await s.profiles.getProfile("a"))!.usageLimited).toBe(true);
+    await s.profiles.clearUsageLimited("a", clock + 7);
+    expect((await s.profiles.getProfile("a"))!.usageLimited).toBe(false);
+  });
+});

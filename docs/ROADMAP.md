@@ -1068,7 +1068,7 @@ Explicit provider handoff is implemented (`docs/frontier-provider-handoff.md`):
 - keyguard-held pending requests with freshness;
 - diagnostics.
 
-It awaits physical validation, including the pinned ChatGPT Voice VIEW.
+Explicit provider handoff, including the package-pinned ChatGPT Voice ACTION_VIEW to https://chatgpt.com/voice, was physically accepted through build 1101 and merged (743478f, f5d2d4b).
 
 PLANNED, each its own milestone:
 
@@ -1079,10 +1079,33 @@ PLANNED, each its own milestone:
   Keystore-backed credentials, refresh/revocation, account model discovery) is
   implemented and physically accepted on build 1102 (`docs/chatgpt-plan-oauth.md`);
   it consumes Work/Codex plan usage, stops at the limit, and never falls back to
-  credits or BYOK/API. Responses inference + explicit chat selection is the next
-  checkpoint;
+  credits or BYOK/API. Checkpoint B (explicit per-thread plan model, Responses
+  streaming text chat, remote Stop and metadata) is implemented and physically
+  accepted on build 1103; it sends only the Vesta conversation history (no memory,
+  RAG, profile, files or device state); tools/actions, memory and lock-screen plan
+  chat are not part of it;
 - API/BYOK execution (catalog `secretRef` is still `null`; the ChatGPT-plan
   secure store is profile-owned and may be reused);
 - device-scope overrides, app discovery of installed handlers, downloadable
   catalog updates;
 - any frontier escalation policy — never automatic by default.
+
+Later UI/UX squash items (not blockers; ChatGPT-plan ones detailed in
+`docs/chatgpt-plan-oauth.md` §9):
+
+- Frontier providers root cards: operational connection-state indicators.
+- Signed-out retained ChatGPT profile: "Active account" wording is confusing.
+- Healthy connected ChatGPT profile: manual Reconnect/Reauthorize.
+- Alarm label/time presentation.
+- STT-aware provider-command repair suggestions.
+- Speech-output, quiet-mode and stop-speaking controls.
+- Open chat/TTS behavior preference.
+- OpenAI-compatible custom-provider form: three unlabeled/ambiguous text fields
+  (persistent labels plus example placeholders; inspect the schema before naming).
+- Custom-provider/settings form does not avoid the Android keyboard (keep the
+  focused field visible; prefer a shared keyboard-aware form/layout fix).
+- Persisted deterministic/router/tool-originated messages expose their producer
+  provenance through the normal in-chat debug (deterministic: `Source:
+  Deterministic · Action: set_timer · Router: not invoked`; router-mediated: router
+  model/artifact, backend/runtime, routing duration, parsed intent/action, tool or
+  action receipt, visible-response producer type).

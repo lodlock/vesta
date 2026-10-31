@@ -82,8 +82,17 @@ import { cancellableOwner, transitionEngineOwner } from "../llm/engine-owner";
 import type { StopRequest } from "../chat/stop-acknowledgement";
 import {
   threadTargetLabel,
+  type ChatGptPlanThreadOverride,
+  type ChatGptPlanThreadTarget,
   type ThreadRoutingOverride,
+  type ThreadRoutingState,
 } from "../models/thread-routing";
+import { beginRemoteTurn, endRemoteTurn, stopRemoteTurn } from "../chatgpt-plan/remote-turn";
+import { runPlanTurnOnDevice } from "../chatgpt-plan/service";
+import { planTurnResponse } from "../chatgpt-plan/plan-response";
+import { describePlanFailure, type PlanTurnFailure } from "../chatgpt-plan/plan-failure";
+import * as planProfiles from "../chatgpt-plan/profiles";
+import { pickerModels } from "../chatgpt-plan/models";
 import type { ExecutionTarget } from "../models/fallback-execution-contract";
 import {
   attachHandoffPrompt,
@@ -224,6 +233,19 @@ interface ChatState {
   setThreadModel: (target: ExecutionTarget) => Promise<ThreadChoiceAdmission>;
   /** Return THIS conversation to default routing (global primary + profile). */
   clearThreadModel: () => Promise<void>;
+  /**
+   * Make a ChatGPT-plan model THIS conversation's model: a remote thread target naming the
+   * exact profile and slug. Refused (nothing saved) when that profile cannot use its plan now or
+   * its account no longer lists the slug. Touches no global selection, no other conversation,
+   * and not the profile's own selected model.
+   */
+  setThreadPlanModel: (target: ChatGptPlanThreadTarget) => Promise<{ ok: true } | { ok: false; reason: string }>;
+  /**
+   * Re-run the ChatGPT-plan turn a failure bubble answers for, in its own conversation, without
+   * adding the user message again. `clearUsageLimit` is the user's explicit "Try again" after a
+   * usage limit: it lifts the recorded pause first. Never automatic.
+   */
+  retryPlanTurn: (failureMessageId: string, opts?: { clearUsageLimit?: boolean }) => Promise<void>;
 }
 
 export const useChatStore = create<ChatState>((set, get) => {
@@ -281,6 +303,372 @@ export const useChatStore = create<ChatState>((set, get) => {
   const abandonHandoffPrompt = () => {
     cancelHandoffsAwaitingUser({ surface: "chat", conversationId: get().conversationId });
   };
+
+  // The half of a turn after the user message exists: run it, then file its answer.
+  //
+  // Shared by `sendMessage` and `retryPlanTurn`, so a retried ChatGPT-plan turn goes through
+  // exactly the same pipeline (deterministic layers, routing, persistence) as the original —
+  // only without adding its user message a second time.
+  const completeTurn = async ({
+    conversationId,
+    language,
+    text,
+    userMsg,
+    history: currentMsgs,
+    stillLive,
+  }: {
+    conversationId: string;
+    language: Language;
+    text: string;
+    userMsg: Message;
+    history: Message[];
+    stillLive: () => boolean;
+  }): Promise<void> => {
+    // History = the conversation BEFORE this turn (currentMsgs was captured
+    // before userMsg was appended). processMessage appends the current text
+    // itself — passing post-append state here sent the user's message to the
+    // model TWICE (once from history, once appended).
+    //
+    // Wrapped, and the catch is the whole point rather than a precaution.
+    // `runTurn` has its own catch, but it opens AFTER the deterministic layers,
+    // the router lane and the prompt build — so a throw from any of those (the
+    // scheduling parser, world time, `buildStablePrefix`, `annotateUserMessage`)
+    // escapes `processMessage` untouched. Nothing below caught it: the promise
+    // rejected, `isGenerating` was never cleared, and `sendMessage`'s own
+    // `if (get().isGenerating) return` then refused every later message for the
+    // life of the process. A soft-locked composer is a worse report of the same
+    // failure than the banner the `error` case already draws, so a throw lands
+    // there instead.
+    //
+    // The conversation's routing is read first: a ChatGPT-plan thread hands the orchestrator a
+    // remote runner, which it calls after the deterministic layers and before anything local.
+    let routing: ThreadRoutingState | null = null;
+    try {
+      routing = await threadRoutingFor(conversationId);
+    } catch {
+      // `prepareEngine` reads it again and refuses on an unreadable value; nothing remote
+      // is attempted on a routing Vesta could not read.
+      routing = null;
+    }
+    const planTarget = routing?.kind === "chatgpt_plan" ? routing.override.target : null;
+    let response: OrchestratorResponse;
+    try {
+      response = await processMessage(
+        text,
+        currentMsgs,
+        language,
+        (token) => {
+          set((s) => ({ streamingText: s.streamingText + token }));
+        },
+        // Read tools generate twice; clear the tool-call JSON so only the
+        // grounded answer streams.
+        () => set({ streamingText: "" }),
+        // The persisted timestamp: history replays of this turn render their
+        // time context from createdAt, so the live turn must render from the
+        // same instant to keep the KV prefix byte-identical.
+        new Date(userMsg.createdAt),
+        // Who this turn belongs to. The conversation id is what lets a stateful
+        // backend know whether its KV cache may be continued or must be reset;
+        // the message id is the provenance a queued memory extraction is filed
+        // under, so a batched pass can still attribute a fact to its own turn.
+        {
+          conversationId,
+          messageId: userMsg.id,
+          // The conversation's requested model, made resident under the turn's
+          // own engine claim: its thread override if it has one, otherwise the
+          // global primary — replacing a session another conversation's
+          // routing left behind. See lib/llm/thread-target.ts.
+          prepareEngine: async (owner) => {
+            // The routing this turn already read decides both the remote branch and this
+            // preparation, so the two can never disagree; re-read only if that read threw.
+            const turnRouting = routing ?? (await threadRoutingFor(conversationId));
+            const outcome = await prepareConversationTurn(
+              {
+                conversationId,
+                routing: turnRouting,
+                onLoading: () => transitionEngineOwner(owner, "loading"),
+              },
+              deviceThreadTargetPorts(),
+            );
+            transitionEngineOwner(owner, "generating");
+            if (outcome.route.attention) {
+              console.warn(`[chat-store] session routing: ${outcome.route.sentence}`);
+            }
+            if (outcome.ok && outcome.loaded) get().updateModelStatus();
+            return outcome.ok
+              ? {
+                  ok: true,
+                  requestedBy: outcome.requestedBy,
+                  threadTargetLabel: outcome.threadTarget
+                    ? threadTargetLabel(outcome.threadTarget)
+                    : null,
+                  ...(outcome.primaryUnavailable
+                    ? { primaryUnavailable: outcome.primaryUnavailable }
+                    : {}),
+                }
+              : { ok: false, error: outcome.error };
+          },
+          ...(planTarget
+            ? { remotePlan: remotePlanRunner(conversationId, userMsg.id, planTarget, language) }
+            : {}),
+        },
+      );
+    } catch (err) {
+      // No `failure` bubble: that record is built by the orchestrator from the
+      // executor's own run, and a throw that escaped `runTurn` never reached
+      // one. There is nothing to attribute, so nothing is attributed — the
+      // banner carries the error and the turn stops being in flight.
+      console.error("[chat-store] the turn threw outside the orchestrator:", err);
+      set({
+        isGenerating: false,
+        generatingConversationId: null,
+        streamingText: "",
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+
+    // Create assistant message based on response type
+    let assistantMsg: Message;
+
+    switch (response.type) {
+      case "tool_call":
+        assistantMsg = {
+          id: uuid(),
+          conversationId,
+          role: "assistant",
+          content: response.message,
+          toolCall: JSON.stringify({
+            tool: response.tool,
+            parameters: response.parameters,
+          }),
+          toolResult: JSON.stringify(response.result),
+          // The record the generation that produced this reply filed, carried
+          // by value from the orchestrator. Absent on a deterministic turn,
+          // which ran no model and has nothing to report.
+          generation: response.generation,
+          // The reasoning the user watched stream, kept with the completed
+          // turn. `content` here is the tool's own confirmation, so without
+          // this the Thinking block vanished the moment the tool finished —
+          // physically observed on a `general_chat` turn. A sibling of
+          // `content`, so it cannot reach the model; see Message.reasoning.
+          reasoning: response.reasoning,
+          createdAt: Date.now(),
+        };
+        break;
+
+      case "pending_tool_call": {
+        // Destructive action proposed — show it with Confirm/Cancel and DO NOT
+        // execute until the user approves (toolResult left undefined = pending).
+        const pendingMsg: Message = {
+          id: uuid(),
+          conversationId,
+          role: "assistant",
+          content: response.message,
+          toolCall: JSON.stringify({
+            tool: response.tool,
+            parameters: response.parameters,
+          }),
+          generation: response.generation,
+          reasoning: response.reasoning,
+          createdAt: Date.now(),
+        };
+        set((s) => ({
+          messages: stillLive() ? [...s.messages, pendingMsg] : s.messages,
+          isGenerating: false,
+          generatingConversationId: null,
+          streamingText: "",
+          pendingConfirmation: {
+            messageId: pendingMsg.id,
+            tool: response.tool,
+            parameters: response.parameters,
+            // `model` even for a call the deterministic parser built. This store
+            // calls `processMessage`, which merges both routes and returns one
+            // `pending_tool_call`, so it cannot tell them apart — and `model` is
+            // the STRICTER of the two labels: `parser` provenance passes the
+            // temporal guard by construction, `model` has to find the time in the
+            // utterance. Over-stating it can therefore only refuse more, never
+            // less, which is the direction to be wrong in. (The assist surface
+            // calls the deterministic layer separately and does pass
+            // `parserGrounding`.)
+            grounding: { source: "model", utterance: text, lang: language },
+          },
+        }));
+        // A confirm card for a chat the user has left is a card they cannot
+        // see, attached to a message that is not on screen. The proposal is
+        // dropped with the bubble rather than left armed: both `loadConversation`
+        // and `clearConversation` already clear `pendingConfirmation`, so this
+        // only stops the returning turn from putting one back.
+        if (!stillLive()) set({ pendingConfirmation: null });
+        try {
+          await saveMessage(pendingMsg);
+          await touchConversation(conversationId);
+        } catch (err) {
+          notePersistFailure("pending message", err);
+        }
+        return;
+      }
+
+      case "text":
+        // A ChatGPT-plan turn whose stream opened but produced no text before it failed, was
+        // stopped or was interrupted: a failure bubble (in memory, never replayed), carrying
+        // the stream's metadata so the debug line still says what happened.
+        if (response.planFailure && !response.content.trim()) {
+          showPlanFailure(conversationId, response.planFailure, response.generation, language, stillLive);
+          return;
+        }
+        assistantMsg = {
+          id: uuid(),
+          conversationId,
+          role: "assistant",
+          content: response.content,
+          generation: response.generation,
+          // Present only when `content` is NOT the model's own prose — a
+          // guard's refusal, a loop-protection message, the "cut off" notice.
+          // A prose turn's reasoning markup is already inside `content`.
+          reasoning: response.reasoning,
+          // A partial plan answer: the text is kept (and persisted, with its terminal state in
+          // `generation.remote`); this in-memory record adds the recovery action.
+          ...(response.planFailure ? { planFailure: response.planFailure } : {}),
+          createdAt: Date.now(),
+        };
+        // An explicit provider handoff asking for the user's yes/no. Armed
+        // only in the conversation it belongs to; a turn that returns after
+        // the user left cancels it rather than leaving a request armed under
+        // a card nobody can see.
+        if (response.handoff?.awaitingConfirmation && response.handoff.pendingId) {
+          const pendingId = response.handoff.pendingId;
+          if (stillLive()) {
+            attachHandoffPrompt(pendingId, assistantMsg.id);
+            set({ pendingHandoff: { pendingId, messageId: assistantMsg.id, conversationId } });
+          } else {
+            cancelHandoff(pendingId, { surface: "chat", conversationId }, language);
+          }
+        }
+        break;
+
+      case "error": {
+        // The banner stays — it is the fastest read, and it is where a failure
+        // with no structured record still lands. What is new is that the TURN
+        // now visibly completes: a terminal pre-answer failure used to leave the
+        // thread showing the user's message with nothing under it, which reads
+        // as a generation still in flight or one silently dropped.
+        //
+        // The bubble is Vesta's own deterministic record, not model output: no
+        // `content`, no `generation`, and its prose is rendered from
+        // `response.failure` at display time in the user's language. It is held
+        // in memory only (saveMessage has no column for it), and the
+        // orchestrator's history replay skips it — so the next ordinary turn
+        // builds exactly the prompt it would have built without it, and the
+        // post-failure recovery observed on device is unchanged.
+        if (response.planFailure) {
+          showPlanFailure(conversationId, response.planFailure, undefined, language, stillLive);
+          return;
+        }
+        set({
+          isGenerating: false,
+          generatingConversationId: null,
+          streamingText: "",
+          error: response.error,
+        });
+        if (response.failure) {
+          const failureMsg: Message = {
+            id: uuid(),
+            conversationId,
+            role: "assistant",
+            content: "",
+            failure: response.failure,
+            createdAt: Date.now(),
+          };
+          if (stillLive()) set((s) => ({ messages: [...s.messages, failureMsg] }));
+        }
+        return;
+      }
+    }
+
+    set((s) => ({
+      messages: stillLive() ? [...s.messages, assistantMsg] : s.messages,
+      isGenerating: false,
+      generatingConversationId: null,
+      streamingText: "",
+    }));
+
+    try {
+      await saveMessage(assistantMsg);
+      await touchConversation(conversationId);
+    } catch (err) {
+      notePersistFailure("assistant message", err);
+    }
+
+    // Did this model just produce a distinct reasoning block? Recorded here
+    // rather than in the orchestrator because this is where the turn's raw
+    // text and its generation metadata are both in hand, and because it is a
+    // diagnostics side effect that must not sit in the request pipeline.
+    //
+    // Fire-and-forget and positive-only. A turn WITHOUT a thinking block is
+    // never recorded as anything: the assist surface asks for no thinking at
+    // all, a model may simply not have reasoned, and a runtime may drop the
+    // closing tag -- none of which is evidence of a non-thinking model. See
+    // lib/models/thinking-observed.ts for the five cases it refuses.
+    // Not for a remote answer: thinking evidence is about a LOCAL artifact.
+    if (!assistantMsg.generation?.remote) {
+      void recordThinkingObservation(assistantMsg.content, assistantMsg.generation);
+    }
+  };
+
+  // A ChatGPT-plan turn that ended without text: Vesta's own failure bubble with its recovery
+  // action. In memory only (like `Message.failure`), skipped by every history replay. The banner
+  // carries the same sentence, except for the user's own Stop, which needs no alarm.
+  const showPlanFailure = (
+    conversationId: string,
+    failure: PlanTurnFailure,
+    generation: Message["generation"],
+    language: Language,
+    stillLive: () => boolean,
+  ) => {
+    set({
+      isGenerating: false,
+      generatingConversationId: null,
+      streamingText: "",
+      ...(failure.kind === "stopped" ? {} : { error: describePlanFailure(failure, language) }),
+    });
+    const failureMsg: Message = {
+      id: uuid(),
+      conversationId,
+      role: "assistant",
+      content: "",
+      planFailure: failure,
+      ...(generation ? { generation } : {}),
+      createdAt: Date.now(),
+    };
+    if (stillLive()) set((s) => ({ messages: [...s.messages, failureMsg] }));
+  };
+
+  // The remote runner a ChatGPT-plan conversation hands the orchestrator. Takes the remote-turn
+  // claim (never the engine's), streams through the turn's own AbortController, and turns the
+  // result into this turn's response: a completed answer, a partial one marked incomplete, or a
+  // failure with its recovery action. Nothing here can select another model, profile or lane.
+  const remotePlanRunner =
+    (conversationId: string, userMessageId: string, target: ChatGptPlanThreadTarget, language: Language) =>
+    async (turn: { userText: string; history: Message[]; onToken?: (token: string) => void }): Promise<OrchestratorResponse> => {
+      const claim = beginRemoteTurn({ conversationId, userMessageId, profileId: target.profileId });
+      if (!claim) {
+        return { type: "error", error: "Another ChatGPT plan request is still running." };
+      }
+      try {
+        const result = await runPlanTurnOnDevice({
+          target,
+          claim,
+          userText: turn.userText,
+          history: turn.history,
+          language,
+          onDelta: (t) => turn.onToken?.(t),
+        });
+        return planTurnResponse(result, target, language);
+      } finally {
+        endRemoteTurn(claim);
+      }
+    };
 
   return {
   messages: [],
@@ -418,7 +806,10 @@ export const useChatStore = create<ChatState>((set, get) => {
       // conversation is read before its first turn anyway. A live session is
       // never replaced here; the next TURN does that, under its engine claim.
       const routing = cachedThreadRouting(get().conversationId);
-      if (routing && routing.kind !== "default" && !isLoaded()) {
+      if (routing?.kind === "chatgpt_plan") {
+        // A remote ChatGPT-plan thread: its turns never use the local engine, so opening it
+        // loads nothing. A local conversation loads its model on its own next turn.
+      } else if (routing && routing.kind !== "default" && !isLoaded()) {
         const outcome = await prepareConversationTurn(
           { conversationId: get().conversationId, routing },
           deviceThreadTargetPorts(),
@@ -740,262 +1131,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       updateConversationTitle(conversationId, title).catch(() => {});
     }
 
-    // History = the conversation BEFORE this turn (currentMsgs was captured
-    // before userMsg was appended). processMessage appends the current text
-    // itself — passing post-append state here sent the user's message to the
-    // model TWICE (once from history, once appended).
-    //
-    // Wrapped, and the catch is the whole point rather than a precaution.
-    // `runTurn` has its own catch, but it opens AFTER the deterministic layers,
-    // the router lane and the prompt build — so a throw from any of those (the
-    // scheduling parser, world time, `buildStablePrefix`, `annotateUserMessage`)
-    // escapes `processMessage` untouched. Nothing below caught it: the promise
-    // rejected, `isGenerating` was never cleared, and `sendMessage`'s own
-    // `if (get().isGenerating) return` then refused every later message for the
-    // life of the process. A soft-locked composer is a worse report of the same
-    // failure than the banner the `error` case already draws, so a throw lands
-    // there instead.
-    let response: OrchestratorResponse;
-    try {
-      response = await processMessage(
-        text,
-        currentMsgs,
-        language,
-        (token) => {
-          set((s) => ({ streamingText: s.streamingText + token }));
-        },
-        // Read tools generate twice; clear the tool-call JSON so only the
-        // grounded answer streams.
-        () => set({ streamingText: "" }),
-        // The persisted timestamp: history replays of this turn render their
-        // time context from createdAt, so the live turn must render from the
-        // same instant to keep the KV prefix byte-identical.
-        new Date(userMsg.createdAt),
-        // Who this turn belongs to. The conversation id is what lets a stateful
-        // backend know whether its KV cache may be continued or must be reset;
-        // the message id is the provenance a queued memory extraction is filed
-        // under, so a batched pass can still attribute a fact to its own turn.
-        {
-          conversationId,
-          messageId: userMsg.id,
-          // The conversation's requested model, made resident under the turn's
-          // own engine claim: its thread override if it has one, otherwise the
-          // global primary — replacing a session another conversation's
-          // routing left behind. See lib/llm/thread-target.ts.
-          prepareEngine: async (owner) => {
-            const routing = await threadRoutingFor(conversationId);
-            const outcome = await prepareConversationTurn(
-              {
-                conversationId,
-                routing,
-                onLoading: () => transitionEngineOwner(owner, "loading"),
-              },
-              deviceThreadTargetPorts(),
-            );
-            transitionEngineOwner(owner, "generating");
-            if (outcome.route.attention) {
-              console.warn(`[chat-store] session routing: ${outcome.route.sentence}`);
-            }
-            if (outcome.ok && outcome.loaded) get().updateModelStatus();
-            return outcome.ok
-              ? {
-                  ok: true,
-                  requestedBy: outcome.requestedBy,
-                  threadTargetLabel: outcome.threadTarget
-                    ? threadTargetLabel(outcome.threadTarget)
-                    : null,
-                  ...(outcome.primaryUnavailable
-                    ? { primaryUnavailable: outcome.primaryUnavailable }
-                    : {}),
-                }
-              : { ok: false, error: outcome.error };
-          },
-        },
-      );
-    } catch (err) {
-      // No `failure` bubble: that record is built by the orchestrator from the
-      // executor's own run, and a throw that escaped `runTurn` never reached
-      // one. There is nothing to attribute, so nothing is attributed — the
-      // banner carries the error and the turn stops being in flight.
-      console.error("[chat-store] the turn threw outside the orchestrator:", err);
-      set({
-        isGenerating: false,
-        generatingConversationId: null,
-        streamingText: "",
-        error: err instanceof Error ? err.message : String(err),
-      });
-      return;
-    }
-
-    // Create assistant message based on response type
-    let assistantMsg: Message;
-
-    switch (response.type) {
-      case "tool_call":
-        assistantMsg = {
-          id: uuid(),
-          conversationId,
-          role: "assistant",
-          content: response.message,
-          toolCall: JSON.stringify({
-            tool: response.tool,
-            parameters: response.parameters,
-          }),
-          toolResult: JSON.stringify(response.result),
-          // The record the generation that produced this reply filed, carried
-          // by value from the orchestrator. Absent on a deterministic turn,
-          // which ran no model and has nothing to report.
-          generation: response.generation,
-          // The reasoning the user watched stream, kept with the completed
-          // turn. `content` here is the tool's own confirmation, so without
-          // this the Thinking block vanished the moment the tool finished —
-          // physically observed on a `general_chat` turn. A sibling of
-          // `content`, so it cannot reach the model; see Message.reasoning.
-          reasoning: response.reasoning,
-          createdAt: Date.now(),
-        };
-        break;
-
-      case "pending_tool_call": {
-        // Destructive action proposed — show it with Confirm/Cancel and DO NOT
-        // execute until the user approves (toolResult left undefined = pending).
-        const pendingMsg: Message = {
-          id: uuid(),
-          conversationId,
-          role: "assistant",
-          content: response.message,
-          toolCall: JSON.stringify({
-            tool: response.tool,
-            parameters: response.parameters,
-          }),
-          generation: response.generation,
-          reasoning: response.reasoning,
-          createdAt: Date.now(),
-        };
-        set((s) => ({
-          messages: stillLive() ? [...s.messages, pendingMsg] : s.messages,
-          isGenerating: false,
-          generatingConversationId: null,
-          streamingText: "",
-          pendingConfirmation: {
-            messageId: pendingMsg.id,
-            tool: response.tool,
-            parameters: response.parameters,
-            // `model` even for a call the deterministic parser built. This store
-            // calls `processMessage`, which merges both routes and returns one
-            // `pending_tool_call`, so it cannot tell them apart — and `model` is
-            // the STRICTER of the two labels: `parser` provenance passes the
-            // temporal guard by construction, `model` has to find the time in the
-            // utterance. Over-stating it can therefore only refuse more, never
-            // less, which is the direction to be wrong in. (The assist surface
-            // calls the deterministic layer separately and does pass
-            // `parserGrounding`.)
-            grounding: { source: "model", utterance: text, lang: language },
-          },
-        }));
-        // A confirm card for a chat the user has left is a card they cannot
-        // see, attached to a message that is not on screen. The proposal is
-        // dropped with the bubble rather than left armed: both `loadConversation`
-        // and `clearConversation` already clear `pendingConfirmation`, so this
-        // only stops the returning turn from putting one back.
-        if (!stillLive()) set({ pendingConfirmation: null });
-        try {
-          await saveMessage(pendingMsg);
-          await touchConversation(conversationId);
-        } catch (err) {
-          notePersistFailure("pending message", err);
-        }
-        return;
-      }
-
-      case "text":
-        assistantMsg = {
-          id: uuid(),
-          conversationId,
-          role: "assistant",
-          content: response.content,
-          generation: response.generation,
-          // Present only when `content` is NOT the model's own prose — a
-          // guard's refusal, a loop-protection message, the "cut off" notice.
-          // A prose turn's reasoning markup is already inside `content`.
-          reasoning: response.reasoning,
-          createdAt: Date.now(),
-        };
-        // An explicit provider handoff asking for the user's yes/no. Armed
-        // only in the conversation it belongs to; a turn that returns after
-        // the user left cancels it rather than leaving a request armed under
-        // a card nobody can see.
-        if (response.handoff?.awaitingConfirmation && response.handoff.pendingId) {
-          const pendingId = response.handoff.pendingId;
-          if (stillLive()) {
-            attachHandoffPrompt(pendingId, assistantMsg.id);
-            set({ pendingHandoff: { pendingId, messageId: assistantMsg.id, conversationId } });
-          } else {
-            cancelHandoff(pendingId, { surface: "chat", conversationId }, language);
-          }
-        }
-        break;
-
-      case "error": {
-        // The banner stays — it is the fastest read, and it is where a failure
-        // with no structured record still lands. What is new is that the TURN
-        // now visibly completes: a terminal pre-answer failure used to leave the
-        // thread showing the user's message with nothing under it, which reads
-        // as a generation still in flight or one silently dropped.
-        //
-        // The bubble is Vesta's own deterministic record, not model output: no
-        // `content`, no `generation`, and its prose is rendered from
-        // `response.failure` at display time in the user's language. It is held
-        // in memory only (saveMessage has no column for it), and the
-        // orchestrator's history replay skips it — so the next ordinary turn
-        // builds exactly the prompt it would have built without it, and the
-        // post-failure recovery observed on device is unchanged.
-        set({
-          isGenerating: false,
-          generatingConversationId: null,
-          streamingText: "",
-          error: response.error,
-        });
-        if (response.failure) {
-          const failureMsg: Message = {
-            id: uuid(),
-            conversationId,
-            role: "assistant",
-            content: "",
-            failure: response.failure,
-            createdAt: Date.now(),
-          };
-          if (stillLive()) set((s) => ({ messages: [...s.messages, failureMsg] }));
-        }
-        return;
-      }
-    }
-
-    set((s) => ({
-      messages: stillLive() ? [...s.messages, assistantMsg] : s.messages,
-      isGenerating: false,
-      generatingConversationId: null,
-      streamingText: "",
-    }));
-
-    try {
-      await saveMessage(assistantMsg);
-      await touchConversation(conversationId);
-    } catch (err) {
-      notePersistFailure("assistant message", err);
-    }
-
-    // Did this model just produce a distinct reasoning block? Recorded here
-    // rather than in the orchestrator because this is where the turn's raw
-    // text and its generation metadata are both in hand, and because it is a
-    // diagnostics side effect that must not sit in the request pipeline.
-    //
-    // Fire-and-forget and positive-only. A turn WITHOUT a thinking block is
-    // never recorded as anything: the assist surface asks for no thinking at
-    // all, a model may simply not have reasoned, and a runtime may drop the
-    // closing tag -- none of which is evidence of a non-thinking model. See
-    // lib/models/thinking-observed.ts for the five cases it refuses.
-    void recordThinkingObservation(assistantMsg.content, assistantMsg.generation);
+    await completeTurn({ conversationId, language, text, userMsg, history: currentMsgs, stillLive });
   },
 
   stopGenerating: () => {
@@ -1034,6 +1170,14 @@ export const useChatStore = create<ChatState>((set, get) => {
       } else if (whileLoading && !prior.whileLoading) {
         set({ stopRequested: { ...prior, whileLoading: true } });
       }
+    }
+    // A remote ChatGPT-plan turn in THIS conversation: abort its request once. Attributed to the
+    // remote turn's own owner, never to the engine's (which a remote turn does not hold).
+    const remote = stopRemoteTurn({ conversationId: authority.conversationId });
+    if (remote && get().stopRequested?.turnId !== remote.turnId) {
+      set({
+        stopRequested: { conversationId: authority.conversationId, turnId: remote.turnId, whileLoading: false },
+      });
     }
     llmStopGeneration(authority).catch(() => {});
     // A fallback confirmation, if one is on screen HERE, is DECLINED by Stop.
@@ -1280,6 +1424,70 @@ export const useChatStore = create<ChatState>((set, get) => {
     } catch (err) {
       notePersistFailure("thread model choice", err);
     }
+  },
+
+  setThreadPlanModel: async (target) => {
+    // Captured before the awaits, as in `setThreadModel`.
+    const conversationId = get().conversationId;
+    const profile = await planProfiles.getProfile(target.profileId);
+    if (!profile || !planProfiles.identityConnected(profile) || !planProfiles.planUsageEnabled(profile)) {
+      return { ok: false, reason: "That ChatGPT account is not signed in with plan usage enabled." };
+    }
+    const listed = pickerModels(await planProfiles.listCachedModels(target.profileId));
+    const model = listed.find((m) => m.slug === target.modelSlug);
+    if (!model) {
+      return { ok: false, reason: `${target.modelSlug} is not in that account's model list.` };
+    }
+    const override: ChatGptPlanThreadOverride = {
+      version: 2,
+      kind: "chatgpt_plan",
+      target: { profileId: target.profileId, modelSlug: model.slug, modelDisplayName: model.displayName },
+      setAt: Date.now(),
+      origin: { kind: "thread-picker" },
+    };
+    try {
+      await useThreadRoutingStore.getState().setOverride(conversationId, override);
+    } catch (err) {
+      notePersistFailure("thread model choice", err);
+      return {
+        ok: false,
+        reason: `The choice could not be saved: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    return { ok: true };
+  },
+
+  retryPlanTurn: async (failureMessageId, opts) => {
+    if (get().isGenerating) return;
+    const { conversationId, language, messages } = get();
+    const failed = messages.find((m) => m.id === failureMessageId && m.planFailure);
+    const failure = failed?.planFailure;
+    if (!failed || !failure) return;
+    const at = messages.findIndex((m) => m.id === failure.userMessageId);
+    if (at < 0) return;
+    const userMsg = messages[at];
+    if (opts?.clearUsageLimit) {
+      await planProfiles.clearUsageLimited(failure.profileId, Date.now()).catch(() => undefined);
+    }
+    set((s) => ({
+      // An empty failure bubble is replaced by the retried answer; a partial answer stays.
+      messages: s.messages
+        .filter((m) => !(m.id === failureMessageId && !m.content.trim()))
+        .map((m) => (m.id === failureMessageId ? { ...m, planFailure: undefined } : m)),
+      isGenerating: true,
+      generatingConversationId: conversationId,
+      stopRequested: null,
+      streamingText: "",
+      error: null,
+    }));
+    await completeTurn({
+      conversationId,
+      language,
+      text: userMsg.content,
+      userMsg,
+      history: messages.slice(0, at),
+      stillLive: () => get().conversationId === conversationId,
+    });
   },
   };
 });

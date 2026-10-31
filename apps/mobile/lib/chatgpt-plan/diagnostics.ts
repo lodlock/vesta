@@ -18,6 +18,7 @@ import {
   type ChatGptProfile,
 } from "./profiles";
 import { chatGptPlanTraces } from "./trace";
+import { currentRemoteTurn, recentRemoteTurns } from "./remote-turn";
 
 export interface ChatGptPlanDiagnostics {
   readonly nativeAvailable: boolean;
@@ -59,6 +60,25 @@ export function formatChatGptPlanSection(d: ChatGptPlanDiagnostics | null): stri
       `    models: ${p.modelsStatus ?? "never fetched"}; listed ${pickerModels(models).length} of ${models.length}; fetched ${iso(p.modelsFetchedAt)}`,
       `    selected model: ${sel.kind === "none" ? "none" : sel.kind === "available" ? sel.model.slug : `${sel.slug} (UNAVAILABLE)`}`,
     );
+  }
+  // Remote chat turns: process-local, classifications and ids only — never a token, header,
+  // prompt, history or response body.
+  const active = currentRemoteTurn();
+  lines.push(
+    `  remote turn in flight: ${active ? `${active.turnId} (conversation ${active.conversationId}, profile ${active.profileId}${active.stopRequested ? ", stop requested" : ""})` : "none"}`,
+  );
+  const turns = recentRemoteTurns();
+  if (turns.length) {
+    lines.push("  recent remote turns (process-local; Vesta-observed times incl. network):");
+    for (const t of turns.slice(-8)) {
+      lines.push(
+        `    ${iso(t.at)} ${t.turnId} conv ${t.conversationId} msg ${t.userMessageId}`,
+        `      profile ${t.profileId}; requested ${t.requestedModel}; server model ${t.responseModel ?? "not reported"}`,
+        `      outcome ${t.outcome}; HTTP ${t.httpStatus ?? "none"}; code ${t.errorCode ?? "none"}; attempts ${t.attempts}${t.stopped ? "; stopped by user" : ""}`,
+        `      request ${t.requestId ?? "not reported"}; response ${t.responseId ?? "not reported"}`,
+        `      TTFT ${t.ttftMs === null ? "no text" : `${t.ttftMs}ms`}; total ${t.totalMs === null ? "not recorded" : `${t.totalMs}ms`}; usage ${t.usage ?? "not reported"}`,
+      );
+    }
   }
   const traces = chatGptPlanTraces();
   if (traces.length) {

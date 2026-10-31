@@ -3,8 +3,9 @@
  * browser, the clock. Everything with logic lives in the modules it composes, which take these
  * as parameters and are tested without a device.
  *
- * Checkpoint A scope: sign-in, profiles, secure credentials, refresh, sign-out and model
- * discovery. No inference path exists yet (PLANNED).
+ * Sign-in, profiles, secure credentials, refresh, sign-out, model discovery, and the remote chat
+ * turn (`runPlanTurnOnDevice`), which streams through `expo/fetch`: React Native's own `fetch`
+ * does not expose a readable response body.
  */
 
 import { Linking } from "react-native";
@@ -13,6 +14,7 @@ import { v4 as uuid } from "uuid";
 import { nativeSecretStore, nativeSignInPort, nativeVerifyRs256 } from "../native/chatgpt-auth";
 import { createCredentialManager, type CredentialManager } from "./credentials";
 import { discoverModels, type DiscoveryResult } from "./models";
+import { runChatGptPlanTurn, type PlanTurnArgs, type PlanTurnResult, type StreamingFetch } from "./plan-turn";
 import { createOidcClient, type FetchLike, type OidcClient } from "./oidc";
 import { defaultRandomBytes } from "./pkce";
 import { createSignInCoordinator, type SignInCoordinator } from "./signin";
@@ -58,4 +60,21 @@ export function chatGptPlanServices(): Services {
 export function refreshChatGptModels(profileId: string): Promise<DiscoveryResult> {
   const s = chatGptPlanServices();
   return discoverModels({ fetch: s.fetch, credentials: s.credentials, now: () => Date.now() }, profileId);
+}
+
+/** One ChatGPT-plan chat turn on the device: the shared credential manager, streaming fetch. */
+export function runPlanTurnOnDevice(args: PlanTurnArgs): Promise<PlanTurnResult> {
+  const s = chatGptPlanServices();
+  // Required lazily: `expo/fetch` is a native module, and nothing else in the graph needs it.
+  const { fetch: expoFetch } = require("expo/fetch") as typeof import("expo/fetch");
+  const streamingFetch: StreamingFetch = (url, init) => expoFetch(url, init);
+  return runChatGptPlanTurn(
+    {
+      fetch: streamingFetch,
+      credentials: s.credentials,
+      now: () => Date.now(),
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    },
+    args,
+  );
 }

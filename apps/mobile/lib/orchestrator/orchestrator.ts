@@ -143,6 +143,21 @@ export interface ProcessOptions {
    *     Private context is kept out of the prompt, not filtered out of the answer.
    */
   lockScreen?: LockGate;
+  /**
+   * This conversation runs on a REMOTE ChatGPT-plan model (its thread routing is
+   * `chatgpt_plan`). Supplied by thread chat only.
+   *
+   * Called after the deterministic layers — a timer or a world-clock question is still answered
+   * by Vesta itself, with no model — and BEFORE the router lane, memory/knowledge reads, the
+   * engine claim and `prepareEngine`. So a remote turn never acquires the local engine, loads
+   * nothing local, walks no local fallback, and queues no memory extraction. Its answer is
+   * returned as this turn's response unchanged.
+   */
+  remotePlan?: (turn: {
+    userText: string;
+    history: Message[];
+    onToken?: (token: string) => void;
+  }) => Promise<OrchestratorResponse>;
 }
 
 /** What `prepareEngine` reports. */
@@ -804,6 +819,8 @@ function channelsForTrace(channels: OutputChannels): TurnPassChannels {
 type RenderSource =
   | "deterministic"
   | "router-lane"
+  /** A remote ChatGPT-plan turn (completed, partial or failed). No local model ran. */
+  | "remote-plan"
   | "no-model"
   /** Another surface owns the engine; nothing was generated. See engine-owner. */
   | "engine-busy"
@@ -945,6 +962,13 @@ async function runTurn(
 
   // What may authorize a scheduling call the MODEL proposes this turn: only the
   // parser's recognition of the user's request (see handleToolCall).
+  // A remote ChatGPT-plan conversation. Branches here: after Vesta's own deterministic layers,
+  // before the router lane (which may load a local router model) and before anything that
+  // reads private context or touches the local engine. See ProcessOptions.remotePlan.
+  if (options.remotePlan && surface === "chat" && !lock) {
+    return out(await options.remotePlan({ userText, history, onToken }), "remote-plan");
+  }
+
   const schedulingAuthority = schedulingAuthorityForTurn(userText, lang, sentAt, pending);
 
   // Tool routing, before the model and before the model-loaded check — a routed
@@ -1010,6 +1034,9 @@ async function runTurn(
       // turn left no bubble at all, which is what makes the recovery behaviour
       // observed on device unchanged by this bubble existing.
       if (msg.failure) continue;
+      // The same for a ChatGPT-plan failure bubble. A plan answer that streamed partial text
+      // keeps that text and is replayed like any other assistant message.
+      if (msg.planFailure && !msg.content.trim()) continue;
       let content = msg.content;
       // Append tool result so the LLM can see what happened in follow-up turns
       if (msg.toolCall && msg.toolResult) {

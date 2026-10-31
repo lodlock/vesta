@@ -16,6 +16,7 @@ export const PLAN_SHARING_ERROR_CODES = [
   "subscription_sharing_invalid_user",
   "chatpass_v2_scope_not_authorized",
   "chatpass_v2_invalid_authorization_context",
+  "subscription_sharing_user_unavailable",
 ] as const;
 export type PlanSharingErrorCode = (typeof PLAN_SHARING_ERROR_CODES)[number];
 
@@ -30,6 +31,8 @@ export type ApiErrorClass =
   | "unsupported"
   /** Credentials no longer authorize this: refresh once, then reauthorize. */
   | "auth"
+  /** A 403 with no plan code: direct-route admission (policy, region) refused the request. */
+  | "forbidden"
   | "rate_limited"
   | "server"
   | "network"
@@ -48,9 +51,14 @@ const PLAN_CLASS: Record<PlanSharingErrorCode, ApiErrorClass> = {
   subscription_sharing_user_not_eligible: "not_eligible",
   subscription_sharing_unsupported_capability: "unsupported",
   subscription_sharing_route_not_supported: "unsupported",
-  subscription_sharing_invalid_user: "not_eligible",
+  // A 401 credential failure: one forced refresh, then reconnect only on a terminal refresh
+  // error (OpenAI's errors-and-recovery guidance).
+  subscription_sharing_invalid_user: "auth",
   chatpass_v2_scope_not_authorized: "not_eligible",
-  chatpass_v2_invalid_authorization_context: "auth",
+  // Client/grant configuration. Not retried, never another billing mode.
+  chatpass_v2_invalid_authorization_context: "not_eligible",
+  // User or workspace information temporarily unavailable: bounded backoff.
+  subscription_sharing_user_unavailable: "usage_unavailable",
 };
 
 /** `{ error: { code } }` or `{ error: "code" }` → the code, if it is a sane identifier. */
@@ -68,6 +76,7 @@ export function classifyApiError(status: number | null, body: unknown): ApiError
     return { class: PLAN_CLASS[code as PlanSharingErrorCode], code, status };
   }
   if (status === 401) return { class: "auth", code, status };
+  if (status === 403) return { class: "forbidden", code, status };
   if (status === 429) return { class: "rate_limited", code, status };
   if (status >= 500) return { class: "server", code, status };
   return { class: "unexpected", code, status };
