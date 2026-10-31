@@ -74,6 +74,12 @@ import {
   type TurnTraceSnapshot,
 } from "../lib/diagnostics/turn-trace-report";
 import { handoffTraceReport } from "../lib/frontier-handoff/trace";
+import {
+  formatChatGptPlanSection,
+  loadChatGptPlanDiagnostics,
+  type ChatGptPlanDiagnostics,
+} from "../lib/chatgpt-plan/diagnostics";
+import { chatGptAuthAvailable } from "../lib/native/chatgpt-auth";
 // Expansion state and the per-section defaults. Presentation only — see the
 // module header for why neither report can be shortened by a closed section.
 import {
@@ -238,6 +244,8 @@ interface Diag {
    * the right gate and it is established locally.
    */
   npu: NpuCapability;
+  /** ChatGPT-plan account state (nonsecret only). Null when it could not be read. */
+  chatgptPlan: ChatGptPlanDiagnostics | null;
   /**
    * What the last fallback execution did, process-local.
    *
@@ -327,7 +335,10 @@ async function gather(): Promise<Diag> {
   // twice could hand "Last fallback execution" and "Fallback stickiness"
   // different runs and make the run-id comparison between them meaningless.
   const fallbackReport = gatherFallbackReport();
+  // Local SQLite only; never a network request.
+  const chatgptPlan = await loadChatGptPlanDiagnostics(chatGptAuthAvailable()).catch(() => null);
   return {
+    chatgptPlan,
     executionPlan,
     modelLoaded: info.loaded,
     modelName: active?.displayName ?? null,
@@ -759,6 +770,9 @@ function reportSections(
     // never the request text. Last and non-essential: it is dropped first when
     // the clipboard summary has to shrink.
     { name: "provider handoffs", summary: handoffTraceReport() },
+    // ChatGPT plan accounts: states, fingerprints and outcome codes only — never a token,
+    // code, verifier, state, nonce or authorization URL. Non-essential.
+    { name: "chatgpt plan", summary: formatChatGptPlanSection(diag?.chatgptPlan ?? null) },
   ];
 }
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ScrollView, View, Text, TextInput, TouchableOpacity, StyleSheet } from "react-native";
+import { useRouter } from "expo-router";
 import {
   createCustomProvider,
   deleteCustomModel,
@@ -127,7 +128,14 @@ function TransportBlock({ provider, t, run }: { provider: EffectiveProvider; t: 
       <Text style={styles.details}>Submission: {describeFact(t.facts.submission)}</Text>
       <Text style={styles.details}>Response: {describeFact(t.facts.response)}</Text>
       <Text style={styles.details}>{describeEligibility(t.eligibility)}</Text>
-      {shipped ? (
+      {t.kind === "account_plan_api" ? (
+        // A plan-billed account API is not a handoff: no "ask before handoff" here. Its
+        // account, sign-in and model list live on their own screen; only on/off is catalog policy.
+        <>
+          <TriStateControl label="Enabled" toggle={t.policy.enabled} onSet={set("enabled")} testID={`tri-${provider.id}-${t.id}-enabled`} />
+          <PlanAccountLink />
+        </>
+      ) : shipped ? (
         <>
           <TriStateControl label="Enabled" toggle={t.policy.enabled} onSet={set("enabled")} testID={`tri-${provider.id}-${t.id}-enabled`} />
           <TriStateControl label="Ask before handoff" toggle={t.policy.requireConfirmation} onSet={set("requireConfirmation")}
@@ -143,6 +151,11 @@ function TransportBlock({ provider, t, run }: { provider: EffectiveProvider; t: 
       )}
     </View>
   );
+}
+
+function PlanAccountLink() {
+  const router = useRouter();
+  return <Button label="ChatGPT plan account" testID="open-chatgpt-plan" onPress={() => router.push("/chatgpt-plan")} />;
 }
 
 function ProviderCard({ provider: p, open, onToggleOpen, run }: {

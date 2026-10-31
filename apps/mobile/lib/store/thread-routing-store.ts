@@ -22,9 +22,10 @@ import {
 import {
   DEFAULT_THREAD_ROUTING,
   parseThreadRouting,
+  routingStateFor,
   serializeThreadOverride,
-  threadTargetLabel,
-  type ThreadRoutingOverride,
+  storedOverrideLabel,
+  type StoredThreadOverride,
   type ThreadRoutingState,
 } from "../models/thread-routing";
 
@@ -35,7 +36,7 @@ export interface ThreadRoutingChange {
   kind: "set" | "cleared";
   /** The target set, or the one that was removed. Null when nothing was. */
   label: string | null;
-  origin: ThreadRoutingOverride["origin"] | null;
+  origin: StoredThreadOverride["origin"] | null;
 }
 
 const MAX_CHANGES = 8;
@@ -47,7 +48,7 @@ interface ThreadRoutingStoreState {
   /** Read a conversation's routing from its row (always re-reads). */
   hydrate: (conversationId: string) => Promise<ThreadRoutingState>;
   /** Make `override` this conversation's routing, durably. */
-  setOverride: (conversationId: string, override: ThreadRoutingOverride) => Promise<void>;
+  setOverride: (conversationId: string, override: StoredThreadOverride) => Promise<void>;
   /** Return this conversation to default routing, durably. */
   clearOverride: (conversationId: string) => Promise<void>;
   /** A brand-new conversation with no row yet: default, no read. */
@@ -89,12 +90,12 @@ export const useThreadRoutingStore = create<ThreadRoutingStoreState>((set, get) 
 
     setOverride: async (conversationId, override) => {
       await setConversationRoutingOverride(conversationId, serializeThreadOverride(override));
-      put(conversationId, { kind: "override", override });
+      put(conversationId, routingStateFor(override));
       note({
         at: Date.now(),
         conversationId,
         kind: "set",
-        label: threadTargetLabel(override.target),
+        label: storedOverrideLabel(override),
         origin: override.origin,
       });
     },
@@ -107,8 +108,8 @@ export const useThreadRoutingStore = create<ThreadRoutingStoreState>((set, get) 
         at: Date.now(),
         conversationId,
         kind: "cleared",
-        label: before?.kind === "override" ? threadTargetLabel(before.override.target) : null,
-        origin: before?.kind === "override" ? before.override.origin : null,
+        label: before?.kind === "override" || before?.kind === "chatgpt_plan" ? storedOverrideLabel(before.override) : null,
+        origin: before?.kind === "override" || before?.kind === "chatgpt_plan" ? before.override.origin : null,
       });
     },
 

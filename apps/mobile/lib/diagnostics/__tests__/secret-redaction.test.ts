@@ -203,3 +203,78 @@ describe("parity with VestaNpuModule.redactSecrets", () => {
     expect(body).toContain('.replace(AUTH_SCHEME_TOKEN, "\\$1 REDACTED")');
   });
 });
+
+// OAuth material (Sign in with ChatGPT). Every one of these values must disappear from any
+// diagnostic text, wherever it turns up: a URL, a fragment, a form body, a JSON token
+// response, or a bare JWT.
+describe("redactSecrets — OAuth material", () => {
+  const JWT = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJzdWIiOiJ1c2VyLTEiLCJub25jZSI6Ik4ifQ.c2lnbmF0dXJlLWJ5dGVz";
+
+  it.each([
+    ["authorization URL", "https://auth.openai.com/api/accounts/authorize?client_id=oaiapp_1&state=STATEVALUE1&nonce=NONCEVALUE1&code_challenge=CH&login_hint=me%40x.com&id_token_hint=" + JWT,
+      ["STATEVALUE1", "NONCEVALUE1", "me%40x.com", "c2lnbmF0dXJl"]],
+    ["callback URL", "http://127.0.0.1:50123/auth/callback?code=AUTHCODE9&state=STATEVALUE2&client_id=oaiapp_1", ["AUTHCODE9", "STATEVALUE2"]],
+    ["form body (first field has no ?/&)", "code=AUTHCODE7&code_verifier=VERIFIER77&grant_type=authorization_code", ["AUTHCODE7", "VERIFIER77"]],
+    ["refresh form", "grant_type=refresh_token&refresh_token=RTVALUE5&client_id=oaiapp_1", ["RTVALUE5"]],
+    ["JSON token response", `{"access_token":"ATVALUE1","refresh_token": "RTVALUE1","id_token":"${JWT}","expires_in":3600}`, ["ATVALUE1", "RTVALUE1", "c2lnbmF0dXJl"]],
+    ["bare JWT in prose", `validation failed for ${JWT} at exp`, ["c2lnbmF0dXJl", "eyJzdWIiOiJ1c2VyLTEi"]],
+  ])("%s", (_name, text, secrets) => {
+    const out = redactSecrets(text);
+    for (const s of secrets) expect(out).not.toContain(s);
+    expect(redactSecrets(out)).toBe(out); // idempotent
+  });
+
+  it("keeps the diagnostic shape: names, client id, grant type and error codes stay", () => {
+    expect(redactSecrets("http://127.0.0.1:1/auth/callback?code=X1&state=S1&client_id=oaiapp_1&error=access_denied"))
+      .toBe("http://127.0.0.1:1/auth/callback?code=REDACTED&state=REDACTED&client_id=oaiapp_1&error=access_denied");
+    expect(redactSecrets('{"error":"invalid_grant","refresh_token":"R"}')).toBe('{"error":"invalid_grant","refresh_token":"REDACTED"}');
+    expect(redactSecrets("plan state granted; country_code=IT; encode=1")).toBe("plan state granted; country_code=IT; encode=1");
+  });
+});
+
+// The whole TypeScript rule, OAuth patterns included, IS VestaSecretRedaction.kt — the
+// always-built native twin.
+describe("parity with VestaSecretRedaction.redactSecrets", () => {
+  const source = readFileSync(
+    join(__dirname, "../../../native/android/src/main/java/com/cosmico/vesta/VestaSecretRedaction.kt"),
+    "utf8",
+  );
+  /** All raw-string pieces of a `Regex(...)` declaration, joined (greedy per line, so embedded quotes survive). */
+  function rawPattern(name: string): string {
+    const start = source.indexOf(`private val ${name} =`);
+    expect(start).toBeGreaterThan(-1);
+    const block = source.slice(start, source.indexOf("\n\n", start) === -1 ? undefined : source.indexOf("\n\n", start));
+    return block.split("\n").map((line) => /"""(.*)"""/.exec(line)?.[1] ?? "").join("");
+  }
+  const unslash = (s: string) => s.replace(/\\\//g, "/");
+
+  it.each(["SECRET_QUERY_PARAM", "AUTH_SCHEME_TOKEN", "OAUTH_FLOW_PARAM", "JSON_CREDENTIAL_FIELD", "BARE_JWT"] as const)(
+    "%s is the same pattern",
+    (name) => {
+      expect(unslash(REDACTION_PATTERNS[name])).toBe(rawPattern(name));
+    },
+  );
+
+  it("replaces with the same strings, in the same order", () => {
+    const body = source.slice(source.indexOf("fun redactSecrets("));
+    const order = ["SECRET_QUERY_PARAM", "AUTH_SCHEME_TOKEN", "OAUTH_FLOW_PARAM", "JSON_CREDENTIAL_FIELD", "BARE_JWT"]
+      .map((n) => body.indexOf(`.replace(${n},`));
+    expect(order.every((i) => i > -1)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(body).toContain('.replace(SECRET_QUERY_PARAM, "\\$1=REDACTED")');
+    expect(body).toContain('.replace(AUTH_SCHEME_TOKEN, "\\$1 REDACTED")');
+    expect(body).toContain('.replace(OAUTH_FLOW_PARAM, "\\$1=REDACTED")');
+    expect(body).toContain('.replace(JSON_CREDENTIAL_FIELD, "\\"\\$1\\":\\"REDACTED\\"")');
+    expect(body).toContain('.replace(BARE_JWT, "REDACTED_JWT")');
+  });
+
+  it("the two shared patterns are also byte-identical to VestaNpuModule's", () => {
+    const npu = readFileSync(join(__dirname, "../../../native/android-npu/VestaNpuModule.kt"), "utf8");
+    for (const name of ["SECRET_QUERY_PARAM", "AUTH_SCHEME_TOKEN"]) {
+      const start = npu.indexOf(`private val ${name} =`);
+      const block = npu.slice(start, npu.indexOf("RegexOption.IGNORE_CASE", start));
+      const raw = block.split("\n").map((line) => /"""(.*)"""/.exec(line)?.[1] ?? "").join("").replace(/^\x08/, "\\b");
+      expect(raw).toBe(rawPattern(name));
+    }
+  });
+});

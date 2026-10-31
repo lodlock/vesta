@@ -473,7 +473,9 @@ model- or router-callable, every intent is package-pinned from catalog data, the
 `requireConfirmation` policy decides confirmation, and a lock-sensitive request is held by Vesta
 rather than dispatched while the keyguard shows (`isKeyguardLocked()`); nothing launches from the
 background, and no provider package needs to be query-visible.
-Automatic frontier escalation and API calls are PLANNED. See
+A conversation explicitly routed to a ChatGPT-plan model (thread routing v2) streams text
+through the Responses API with `store:false`, and sends no tools and no local context; see
+`docs/chatgpt-plan-oauth.md` §10. Automatic frontier escalation and BYOK/API calls are PLANNED. See
 `docs/frontier-provider-catalog.md` and `docs/frontier-provider-handoff.md`.
 
 ---
@@ -494,6 +496,7 @@ apps/mobile/
     router/             router request/proposal/grounding path
     frontier/           frontier provider/model catalog, user overrides, resolver
     frontier-handoff/   explicit provider command parser, handoff executor, pending state
+    chatgpt-plan/       Sign in with ChatGPT: profiles, OIDC/PKCE, credentials, model discovery, Responses chat lane
     guards/             action-admission rules
     scheduling/         deterministic scheduling + authority/grounding
     time/               world time / IANA
@@ -532,6 +535,7 @@ There is no active Mac Hub implementation. The Mac Hub and iOS port are parked.
 | Router eval | `docs/router-evaluation.md` |
 | Frontier provider/model catalog | `docs/frontier-provider-catalog.md` |
 | Explicit provider handoff | `docs/frontier-provider-handoff.md` |
+| ChatGPT plan OAuth / account profiles | `docs/chatgpt-plan-oauth.md` |
 | Lock-screen assistant / lock policy | `docs/lockscreen-policy.md` |
 | System architecture / ADR history | `docs/ARCHITECTURE.md` |
 | Technical schemas/interfaces | `docs/SPEC.md` |

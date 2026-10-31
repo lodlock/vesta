@@ -36,6 +36,73 @@ import { FALLBACK_LANE_LABELS } from "../models/fallback-profile";
 export const GENERATION_METADATA_VERSION = 1;
 
 /**
+ * Which lane produced a message. The three local runtimes, plus the one remote lane.
+ *
+ * Widened rather than a second record type, so every message — local or remote — answers the
+ * same questions (what handled this, which model, local or remote, how long, what usage, what
+ * terminal state) through one record and one renderer. Additive: an older build reads a remote
+ * record's labels and skips the keys it does not know.
+ */
+export type GenerationBackendId = RunBackendId | "chatgpt_plan";
+
+/** How a remote plan request ended, as Vesta observed it. Only `response.completed` is success. */
+export type RemoteTerminal =
+  | "response.completed"
+  | "response.failed"
+  | "response.incomplete"
+  /** A stream-level `error` event with no response object. */
+  | "stream.error"
+  /** The user pressed Stop; the request was aborted. */
+  | "stopped"
+  /** The stream ended, or broke, before any terminal event. */
+  | "transport_interrupted";
+
+/**
+ * A remote (ChatGPT plan, OpenAI Responses API) generation, as observed by Vesta.
+ *
+ * Its measurements are deliberately NOT written into the local fields below. `promptTokens` /
+ * `cachedPromptTokens` there mean a local runtime's prefill and KV reuse, `ttftMs`/`totalMs` a
+ * local decode, and `decodeTokensPerSecond` a model's decode speed — none of which Vesta can
+ * observe for a cloud request. Timings here are wall-clock as Vesta saw them, network included,
+ * and token counts are exactly what the server reported.
+ *
+ * Only a request whose stream opened produces one: a request refused before any stream (an HTTP
+ * error, no network) produced no generation, and is a failure record instead.
+ */
+export interface RemoteGenerationMetadata {
+  provider: "chatgpt_plan";
+  transport: "openai_responses";
+  execution: "remote";
+  /** Vesta's own (nonsecret) profile id: which account registration served the request. */
+  profileId: string;
+  /** The slug sent as `model`. */
+  requestedModel: string;
+  /** The display name the account's model list gave that slug. */
+  requestedModelName?: string;
+  /** `response.model` as the server returned it. Kept even when it equals the request. */
+  responseModel?: string;
+  responseId?: string;
+  /** The `x-request-id` response header. */
+  requestId?: string;
+  terminal: RemoteTerminal;
+  /** `response.incomplete_details.reason`. */
+  incompleteReason?: string;
+  /** The structured error code from the stream, never a message text. */
+  errorCode?: string;
+  inputTokens?: number;
+  cachedInputTokens?: number;
+  outputTokens?: number;
+  reasoningTokens?: number;
+  totalTokens?: number;
+  /** Epoch ms, Vesta's clock. */
+  requestStartedAt: number;
+  firstDeltaAt?: number;
+  terminalAt: number;
+  /** HTTP requests made for this turn (2 when one refresh-and-retry or backoff retry happened). */
+  attempts?: number;
+}
+
+/**
  * Per-message generation provenance, as persisted.
  *
  * Deliberately its own type rather than a stored `RunRecord`. They overlap
@@ -58,8 +125,8 @@ export interface GenerationMetadata {
   modelId?: string;
   /** The model's display name at the time of generation. */
   modelName?: string;
-  backend: RunBackendId;
-  /** "llama.cpp", "Qualcomm GenieX / QAIRT", "Qualcomm GenieX / llama.cpp". */
+  backend: GenerationBackendId;
+  /** "llama.cpp", "Qualcomm GenieX / QAIRT", "Qualcomm GenieX / llama.cpp", "OpenAI Responses API". */
   backendLabel: string;
   /** "CPU", "Hexagon HTP / NPU", "Hexagon HTP + CPU (hybrid)". */
   computeLabel: string;
@@ -149,6 +216,41 @@ export interface GenerationMetadata {
    * conversation with default routing.
    */
   threadRouting?: { targetLabel: string };
+
+  /** Set only on a remote plan generation. See {@link RemoteGenerationMetadata}. */
+  remote?: RemoteGenerationMetadata;
+}
+
+export const CHATGPT_PLAN_BACKEND_LABEL = "OpenAI Responses API";
+export const CHATGPT_PLAN_COMPUTE_LABEL = "Cloud (ChatGPT plan)";
+
+/** Vesta-observed time to first text, network included. Absent when no text arrived. */
+export function remoteObservedTtftMs(r: RemoteGenerationMetadata): number | undefined {
+  return r.firstDeltaAt === undefined ? undefined : Math.max(0, r.firstDeltaAt - r.requestStartedAt);
+}
+
+/** Vesta-observed request-to-terminal time, network included. */
+export function remoteObservedTotalMs(r: RemoteGenerationMetadata): number {
+  return Math.max(0, r.terminalAt - r.requestStartedAt);
+}
+
+/** The record for a remote plan generation. `generatedChars` is what Vesta rendered. */
+export function generationMetadataFromRemote(
+  remote: RemoteGenerationMetadata,
+  extra: { generatedChars?: number; threadRouting?: { targetLabel: string } } = {},
+): GenerationMetadata {
+  const meta: GenerationMetadata = {
+    v: GENERATION_METADATA_VERSION,
+    generatedAt: remote.terminalAt,
+    backend: "chatgpt_plan",
+    backendLabel: CHATGPT_PLAN_BACKEND_LABEL,
+    computeLabel: CHATGPT_PLAN_COMPUTE_LABEL,
+    modelName: remote.requestedModelName ?? remote.requestedModel,
+    remote,
+  };
+  if (extra.generatedChars !== undefined) meta.generatedChars = extra.generatedChars;
+  if (extra.threadRouting !== undefined) meta.threadRouting = extra.threadRouting;
+  return meta;
 }
 
 /**
@@ -359,6 +461,8 @@ export function shortComputeLabel(meta: GenerationMetadata): string {
     // HTP" and "QAIRT on the NPU" are different claims worth telling apart.
     case "geniex_llama_cpp":
       return SHORT_GENIEX_COMPUTE[meta.computeLabel] ?? "GenieX";
+    case "chatgpt_plan":
+      return "Cloud";
     default:
       return meta.computeLabel;
   }
@@ -390,6 +494,21 @@ export function compactMetadataSegments(meta: GenerationMetadata): {
   modelName: string | null;
   metrics: string | null;
 } {
+  if (meta.remote) {
+    // The plan's own name for the model, Vesta-observed total time and the server's reported
+    // output tokens. No rate: output tokens over wall-clock time on a network request is not a
+    // model decode speed, and printing it beside local tok/s would invite that comparison.
+    const r = meta.remote;
+    const remoteMetrics = [
+      shortComputeLabel(meta),
+      formatDuration(remoteObservedTotalMs(r)),
+      formatCount(r.outputTokens),
+    ].filter((s): s is string => !!s);
+    return {
+      modelName: `ChatGPT plan · ${r.requestedModelName ?? r.requestedModel}`,
+      metrics: remoteMetrics.join(" · "),
+    };
+  }
   const metrics = [
     // The short form, not the stored label — see shortComputeLabel.
     shortComputeLabel(meta),
@@ -463,6 +582,41 @@ export function threadRoutingNotice(meta: GenerationMetadata): string | null {
 }
 
 /**
+ * "Incomplete · stopped by you", or null when a remote generation completed (or the record is
+ * local). Shown whatever the metadata visibility is: a partial answer must never read as a
+ * finished one, and a restart reads the same stored terminal state.
+ */
+export function remoteTerminalNotice(meta: GenerationMetadata, language: "en" | "it" = "en"): string | null {
+  const r = meta.remote;
+  if (!r || r.terminal === "response.completed") return null;
+  const it = language === "it";
+  let why: string;
+  switch (r.terminal) {
+    case "stopped":
+      why = it ? "interrotta da te" : "stopped by you";
+      break;
+    case "transport_interrupted":
+      why = it ? "connessione chiusa prima del completamento" : "connection ended before completion";
+      break;
+    case "response.incomplete":
+      why = (it ? "risposta incompleta" : "response incomplete") + (r.incompleteReason ? ` (${r.incompleteReason})` : "");
+      break;
+    case "response.failed":
+    case "stream.error":
+      why = (it ? "risposta non riuscita" : "response failed") + (r.errorCode ? ` (${r.errorCode})` : "");
+      break;
+  }
+  return `${it ? "Incompleta" : "Incomplete"} · ${why}`;
+}
+
+/** "Server reported model X (requested Y)", or null when they agree or the server sent none. */
+export function remoteModelMismatchNotice(meta: GenerationMetadata): string | null {
+  const r = meta.remote;
+  if (!r || !r.responseModel || r.responseModel === r.requestedModel) return null;
+  return `Server reported model ${r.responseModel} (requested ${r.requestedModel})`;
+}
+
+/**
  * "Fallback session active · primary Qwen3 4B (QAIRT / NPU)", or null.
  *
  * The subtle half of the pair. {@link fallbackNotice} announces the switch on
@@ -504,6 +658,7 @@ export function generationMetadataRows(meta: GenerationMetadata): MetadataRow[] 
     if (value) rows.push({ label, value });
   };
 
+  if (meta.remote) return remoteMetadataRows(meta, meta.remote);
   push("Generated", new Date(meta.generatedAt).toLocaleString());
   push("Model", meta.modelName);
   push("Model id", meta.modelId);
@@ -573,6 +728,37 @@ export function generationMetadataRows(meta: GenerationMetadata): MetadataRow[] 
       value: `${meta.generations} (metrics are for the final pass)`,
     });
   }
+  return rows;
+}
+
+/** The expanded rows of a remote record. Same rule: a row exists only when its value does. */
+function remoteMetadataRows(meta: GenerationMetadata, r: RemoteGenerationMetadata): MetadataRow[] {
+  const rows: MetadataRow[] = [];
+  const push = (label: string, value: string | null | undefined) => {
+    if (value) rows.push({ label, value });
+  };
+  const count = (v: number | undefined) => (measured(v) ? v.toLocaleString("en-US") : null);
+  push("Generated", new Date(meta.generatedAt).toLocaleString());
+  push("Provider", "ChatGPT plan");
+  push("Transport", meta.backendLabel);
+  push("Execution", "remote / cloud");
+  push("Profile", r.profileId);
+  push("Model", r.requestedModelName ?? r.requestedModel);
+  push("Requested model", r.requestedModel);
+  push("Server model", r.responseModel);
+  push("Response ID", r.responseId);
+  push("Request ID", r.requestId);
+  push("Terminal", r.terminal);
+  push("Incomplete reason", r.incompleteReason);
+  push("Error code", r.errorCode);
+  push("Input tokens", count(r.inputTokens));
+  push("Cached input tokens", count(r.cachedInputTokens));
+  push("Output tokens", count(r.outputTokens));
+  push("Reasoning tokens", count(r.reasoningTokens));
+  push("Total tokens", count(r.totalTokens));
+  push("TTFT (Vesta-observed, incl. network)", formatDuration(remoteObservedTtftMs(r)));
+  push("Total (Vesta-observed, incl. network)", formatDuration(remoteObservedTotalMs(r)));
+  if (r.attempts !== undefined && r.attempts > 1) push("HTTP attempts", String(r.attempts));
   return rows;
 }
 

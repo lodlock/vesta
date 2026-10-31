@@ -19,6 +19,7 @@ import {
   fallbackNotice,
   fallbackSessionNotice,
   generationMetadataRows,
+  remoteModelMismatchNotice,
   threadRoutingNotice,
   type GenerationMetadata,
   type MetadataVisibility,
@@ -81,6 +82,8 @@ export function GenerationMetadataLine({ metadata, visibility }: Props) {
   // The conversation's own model choice, when it has one. Independent of the
   // two above: a thread's target can itself have fallen back.
   const threadRouting = threadRoutingNotice(metadata);
+  // A remote server that answered with a different model than requested: both are named.
+  const modelMismatch = remoteModelMismatchNotice(metadata);
 
   return (
     <View style={styles.wrap}>
@@ -146,6 +149,11 @@ export function GenerationMetadataLine({ metadata, visibility }: Props) {
                 testID="metadata-thread-routing-notice"
               >
                 {threadRouting}
+              </Text>
+            )}
+            {modelMismatch && (
+              <Text style={styles.fallback} numberOfLines={2} testID="metadata-model-mismatch-notice">
+                {modelMismatch}
               </Text>
             )}
           </View>

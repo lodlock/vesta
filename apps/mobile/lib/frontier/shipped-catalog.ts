@@ -29,7 +29,7 @@ import {
   type TransportPreference,
 } from "./types";
 
-export const SHIPPED_CATALOG_VERSION = "2026-10-28.2";
+export const SHIPPED_CATALOG_VERSION = "2026-10-29.1";
 
 const declared = (notes: string | null = null): Provenance =>
   provenance("shipped", "declared", { catalogVersion: SHIPPED_CATALOG_VERSION, notes });
@@ -40,6 +40,9 @@ const observed = (notes: string): Provenance =>
   provenance("device_verified", "observed", { catalogVersion: SHIPPED_CATALOG_VERSION, notes });
 const verified = (notes: string): Provenance =>
   provenance("device_verified", "verified", { catalogVersion: SHIPPED_CATALOG_VERSION, notes });
+/** The provider's published contract — documentation, not an on-device observation. */
+const documented = (notes: string): Provenance =>
+  provenance("provider_documentation", "declared", { catalogVersion: SHIPPED_CATALOG_VERSION, notes });
 
 const unknown = <T>(notes?: string): Fact<T> => unknownFact<T>(notEstablished(notes));
 
@@ -142,6 +145,34 @@ const chatgpt = shippedProvider({
         account: unknown(),
         auth: known("app_account", declared("Authentication is the ChatGPT app's own account, if any.")),
         observedApp: unknown("App version was not recorded with the observation."),
+      },
+      policy: DEFAULT_TRANSPORT_POLICY,
+    },
+    {
+      // ChatGPT plan usage through the official Sign in with ChatGPT contract
+      // (`lib/chatgpt-plan/`). Not a handoff: no handoff capability lists this kind, so explicit
+      // handoff planning can never select it. Its endpoints are fixed by `contract.ts`; these
+      // facts document them and a user patch cannot re-point them. Whether an account is signed
+      // in, plan-authorized or usage-limited is runtime account state, never catalog eligibility.
+      id: "plan_oauth",
+      kind: "account_plan_api",
+      label: "ChatGPT plan (Sign in with ChatGPT)",
+      intent: null,
+      http: {
+        protocol: known("openai_responses", documented("Plan-backed inference uses the public Responses API.")),
+        baseUrl: known("https://api.openai.com/v1", documented("The OAuth resource and API base of the contract.")),
+        endpointPaths: known({ models: "/models", responses: "/responses" }, documented("Account model catalog and Responses API.")),
+      },
+      secretRef: null,
+      facts: {
+        prompt: unknown("No inference path is wired yet (PLANNED)."),
+        submission: unknown("No inference path is wired yet (PLANNED)."),
+        response: known("bidirectional_api", documented("The API returns the response to Vesta.")),
+        network: known("required", declared("Inference runs on the provider's service; the prompt leaves the device.")),
+        account: known("required", documented("Requires a signed-in ChatGPT account with plan usage authorized.")),
+        auth: known("oauth_pkce_dynamic_client", documented(
+          "OAuth authorization code + PKCE S256, public client, dynamic client registration.")),
+        observedApp: unknown("Not an app transport."),
       },
       policy: DEFAULT_TRANSPORT_POLICY,
     },

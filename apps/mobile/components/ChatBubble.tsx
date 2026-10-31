@@ -5,7 +5,9 @@ import { Markdown } from "./Markdown";
 import { splitReasoning } from "../lib/orchestrator/output-channels";
 import { GenerationMetadataLine } from "./GenerationMetadataLine";
 import { TurnFailureNotice } from "./TurnFailureNotice";
-import type { MetadataVisibility } from "../lib/llm/generation-metadata";
+import { PlanFailureNotice } from "./PlanFailureNotice";
+import { remoteTerminalNotice, type MetadataVisibility } from "../lib/llm/generation-metadata";
+import type { PlanFailureAction } from "../lib/chatgpt-plan/plan-failure";
 import { colors, radii, typography } from "../lib/theme";
 
 interface Props {
@@ -28,6 +30,8 @@ interface Props {
    * Defaults to "en"; the chat screen passes the store's language.
    */
   language?: Language;
+  /** A ChatGPT-plan failure's recovery action was pressed on this message. */
+  onPlanAction?: (action: Exclude<PlanFailureAction, null>, message: Message) => void;
 }
 
 /**
@@ -71,6 +75,7 @@ export const ChatBubble = React.memo(function ChatBubble({
   onAlwaysAllow,
   metadataVisibility = "off",
   language = "en",
+  onPlanAction,
 }: Props) {
   const isUser = message.role === "user";
   const [thinkExpanded, setThinkExpanded] = useState(false);
@@ -109,7 +114,7 @@ export const ChatBubble = React.memo(function ChatBubble({
           // The failure notice is its own bordered card, so the bubble around
           // it drops its padding (which would otherwise nest) and takes more
           // width: the explanation is a sentence or two, not a chat line.
-          message.failure ? styles.bubbleFailure : null,
+          message.failure || (message.planFailure && !message.content.trim()) ? styles.bubbleFailure : null,
         ]}
       >
         {/* Thinking block */}
@@ -147,6 +152,28 @@ export const ChatBubble = React.memo(function ChatBubble({
             <Markdown content={content} color={colors.assistantText} />
           )
         ) : null}
+
+        {/* A remote answer that did not complete says so whatever the metadata setting is:
+            partial text must never read as a finished answer, before or after a restart. */}
+        {!isUser && message.generation && remoteTerminalNotice(message.generation, language) && (
+          <Text style={styles.incomplete} testID="remote-terminal-notice">
+            {remoteTerminalNotice(message.generation, language)}
+          </Text>
+        )}
+
+        {/* A ChatGPT-plan turn that did not complete, with its recovery action. In memory only. */}
+        {message.planFailure && message.planFailure.kind !== "stopped" && (
+          <PlanFailureNotice
+            failure={message.planFailure}
+            language={language}
+            onAction={onPlanAction ? (a) => onPlanAction(a, message) : undefined}
+          />
+        )}
+        {message.planFailure?.kind === "stopped" && !message.content.trim() && !message.generation && (
+          <Text style={styles.incomplete} testID="remote-stopped-notice">
+            {language === "it" ? "Interrotta prima che arrivasse una risposta." : "Stopped before any answer arrived."}
+          </Text>
+        )}
 
         {/* Tool badge */}
         {toolCall && (
@@ -295,6 +322,11 @@ const styles = StyleSheet.create({
   protocolNotice: {
     fontStyle: "italic",
     opacity: 0.75,
+  },
+  incomplete: {
+    ...typography.caption,
+    color: colors.warning,
+    marginTop: 6,
   },
   bubbleFailure: {
     maxWidth: "96%",

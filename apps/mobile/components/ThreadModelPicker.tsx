@@ -22,6 +22,8 @@ import { buildFallbackChoices, FALLBACK_CAPABILITY_LABELS, type FallbackOption }
 import {
   describeThreadOrigin,
   optionTarget,
+  planTargetLabel,
+  type ChatGptPlanThreadTarget,
   resolveThreadTarget,
   threadTargetKey,
   threadTargetLabel,
@@ -32,17 +34,73 @@ import { prepareNpuBackend } from "../lib/models/npu-ready";
 import { colors, radii, spacing, typography } from "../lib/theme";
 import type { ExecutionTarget } from "../lib/models/fallback-execution-contract";
 import type { ThreadChoiceAdmission } from "../lib/llm/thread-target";
+import { pickerModels } from "../lib/chatgpt-plan/models";
+import { accountLabel } from "../lib/chatgpt-plan/presentation";
+import * as planProfiles from "../lib/chatgpt-plan/profiles";
+
+/** One ChatGPT-plan account's offerable models: its own list, in server order. */
+export interface PlanModelGroup {
+  profileId: string;
+  accountLabel: string;
+  models: { slug: string; displayName: string }[];
+}
+
+/**
+ * Every signed-in profile with plan usage enabled, with the models its account lists. Account-
+ * scoped data read from the profile cache — never copied into the shipped model catalog.
+ */
+export async function loadPlanModelGroups(): Promise<PlanModelGroup[]> {
+  const profiles = await planProfiles.listProfiles();
+  const usable = profiles.filter((p) => planProfiles.identityConnected(p) && planProfiles.planUsageEnabled(p));
+  const groups = await Promise.all(
+    usable.map(async (p) => ({
+      profileId: p.id,
+      accountLabel: accountLabel(p),
+      models: pickerModels(await planProfiles.listCachedModels(p.id)).map((m) => ({
+        slug: m.slug,
+        displayName: m.displayName,
+      })),
+    })),
+  );
+  return groups.filter((g) => g.models.length > 0);
+}
+
+/** Why a saved plan target cannot run now, or null when it still resolves exactly. */
+export function planTargetProblem(target: ChatGptPlanThreadTarget, groups: PlanModelGroup[]): string | null {
+  const group = groups.find((g) => g.profileId === target.profileId);
+  if (!group) {
+    return "This conversation's ChatGPT account is not signed in with plan usage enabled. Nothing was substituted.";
+  }
+  return group.models.some((m) => m.slug === target.modelSlug)
+    ? null
+    : `${target.modelSlug} is no longer in that account's model list. Nothing was substituted.`;
+}
+
+const planKey = (profileId: string, slug: string) => `chatgpt_plan/${profileId}/${slug}`;
 
 interface Props {
   visible: boolean;
   routing: ThreadRoutingState;
   /** Saves the choice, or says why it cannot. The caller closes on success. */
   onChoose: (target: ExecutionTarget) => Promise<ThreadChoiceAdmission>;
+  /** Saves a ChatGPT-plan model as this conversation's remote target, or says why not. */
+  onChoosePlan?: (target: ChatGptPlanThreadTarget) => Promise<{ ok: true } | { ok: false; reason: string }>;
   onReturnToDefault: () => void;
   onClose: () => void;
+  /** Test seam: the plan groups loader. */
+  loadPlanGroups?: () => Promise<PlanModelGroup[]>;
 }
 
-export function ThreadModelPicker({ visible, routing, onChoose, onReturnToDefault, onClose }: Props) {
+export function ThreadModelPicker({
+  visible,
+  routing,
+  onChoose,
+  onChoosePlan,
+  onReturnToDefault,
+  onClose,
+  loadPlanGroups = loadPlanModelGroups,
+}: Props) {
+  const [planGroups, setPlanGroups] = useState<PlanModelGroup[] | null>(null);
   const [options, setOptions] = useState<FallbackOption[] | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
@@ -55,6 +113,11 @@ export function ThreadModelPicker({ visible, routing, onChoose, onReturnToDefaul
     setOptions(null);
     setReadError(null);
     setChooseError(null);
+    setPlanGroups(null);
+    // The remote group is read independently: a failure here never hides the local models.
+    loadPlanGroups()
+      .then((groups) => live && setPlanGroups(groups))
+      .catch(() => live && setPlanGroups([]));
     (async () => {
       // Establish the Qualcomm runtime first (cached for the process), so its
       // lanes are evaluated rather than shown as "not evaluated".
@@ -79,10 +142,17 @@ export function ThreadModelPicker({ visible, routing, onChoose, onReturnToDefaul
     return () => {
       live = false;
     };
-  }, [visible, routing]);
+  }, [visible, routing, loadPlanGroups]);
 
   if (!visible) return null;
-  const currentKey = routing.kind === "override" ? threadTargetKey(routing.override.target) : null;
+  const currentKey =
+    routing.kind === "override"
+      ? threadTargetKey(routing.override.target)
+      : routing.kind === "chatgpt_plan"
+        ? planKey(routing.override.target.profileId, routing.override.target.modelSlug)
+        : null;
+  const planProblem =
+    routing.kind === "chatgpt_plan" && planGroups ? planTargetProblem(routing.override.target, planGroups) : null;
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
@@ -94,11 +164,18 @@ export function ThreadModelPicker({ visible, routing, onChoose, onReturnToDefaul
             <Text style={styles.value} testID="thread-model-current">
               {routing.kind === "override"
                 ? `${threadTargetLabel(routing.override.target)} — ${describeThreadOrigin(routing.override.origin)}`
-                : routing.kind === "unreadable"
+                : routing.kind === "chatgpt_plan"
+                  ? `${planTargetLabel(routing.override.target)} (remote) — ${describeThreadOrigin(routing.override.origin)}`
+                  : routing.kind === "unreadable"
                   ? `The saved choice cannot be read: ${routing.reason}`
                   : "Default routing — the globally selected model, with your fallback profile"}
             </Text>
             {unavailable && <Text style={styles.warning}>{unavailable}</Text>}
+            {planProblem && (
+              <Text style={styles.warning} testID="thread-model-plan-problem">
+                {planProblem}
+              </Text>
+            )}
             <Text style={styles.scope}>
               A choice here applies to this conversation only. The globally selected model and
               the fallback profile are not changed.
@@ -143,6 +220,48 @@ export function ThreadModelPicker({ visible, routing, onChoose, onReturnToDefaul
                 </TouchableOpacity>
               );
             })}
+            {planGroups && planGroups.length > 0 && onChoosePlan && (
+              <View style={styles.group} testID="thread-model-plan-group">
+                {planGroups.map((group) => (
+                  <View key={group.profileId} style={styles.group}>
+                    <Text style={styles.groupTitle}>
+                      {/* One account: no clutter. Several: say whose list this is. */}
+                      {planGroups.length > 1 ? `ChatGPT plan · ${group.accountLabel}` : "ChatGPT plan"}
+                    </Text>
+                    <Text style={styles.label}>Remote · uses your ChatGPT plan&apos;s Work/Codex usage</Text>
+                    {group.models.map((m) => {
+                      const key = planKey(group.profileId, m.slug);
+                      return (
+                        <TouchableOpacity
+                          key={key}
+                          style={[styles.option, key === currentKey && styles.current]}
+                          disabled={choosing !== null}
+                          onPress={() => {
+                            setChoosing(key);
+                            setChooseError(null);
+                            void onChoosePlan({ profileId: group.profileId, modelSlug: m.slug, modelDisplayName: m.displayName })
+                              .then((result) => {
+                                if (!result.ok) setChooseError(result.reason);
+                              })
+                              .catch((err) => setChooseError(err instanceof Error ? err.message : String(err)))
+                              .finally(() => setChoosing(null));
+                          }}
+                          accessibilityRole="button"
+                          testID={`thread-model-option-${key}`}
+                        >
+                          <Text style={styles.value}>{m.displayName}</Text>
+                          <Text style={styles.label}>
+                            {m.slug}
+                            {key === currentKey ? " · current" : ""}
+                            {key === choosing ? " · checking…" : ""}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                ))}
+              </View>
+            )}
           </ScrollView>
           <View style={styles.actions}>
             {routing.kind !== "default" && (
@@ -189,7 +308,9 @@ export function ThreadModelBar({
       <Text style={styles.barText} numberOfLines={1}>
         {routing.kind === "override"
           ? `Thread model: ${threadTargetLabel(routing.override.target)}`
-          : "Thread model: saved choice unreadable"}
+          : routing.kind === "chatgpt_plan"
+            ? `Thread model: ${planTargetLabel(routing.override.target)}`
+            : "Thread model: saved choice unreadable"}
       </Text>
       <TouchableOpacity onPress={onChange} accessibilityRole="button" testID="thread-model-change">
         <Text style={styles.barAction}>Change</Text>
@@ -238,6 +359,8 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   current: { borderWidth: 1, borderColor: colors.accent },
+  group: { gap: spacing.sm },
+  groupTitle: { ...typography.body, fontWeight: "700", color: colors.textPrimary, marginTop: spacing.sm },
   actions: {
     flexDirection: "row",
     justifyContent: "flex-end",

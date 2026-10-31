@@ -542,6 +542,64 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE messages ADD COLUMN turn_origin TEXT;
     `,
   },
+  {
+    // ChatGPT plan (Sign in with ChatGPT) account registrations and their account-scoped
+    // model cache. NONSECRET metadata only: access/refresh/ID tokens live in the native
+    // Keystore-backed store (`VestaSecretStore.kt`), referenced by `credential_ref`. See
+    // `lib/chatgpt-plan/profiles.ts` and `docs/chatgpt-plan-oauth.md`.
+    //
+    // One row per issued client registration. `client_id` is the id OpenAI ISSUED; the
+    // initial `dynamic_agent_client` is refused by the CHECK, so it can never be saved as a
+    // registration's real id. Two rows may show the same email and are still two
+    // registrations. `issuer`/`subject` stay NULL until an ID token has been validated.
+    //
+    // `last_authorized_host_id` is provenance only: an issued client id may be used from
+    // several hosts, so a host change never invalidates a registration.
+    //
+    // The model cache is a separate account-scoped layer, never the shipped/global catalog.
+    // `position` is the server's order. New tables only: no existing row is touched.
+    version: 18,
+    sql: `
+      CREATE TABLE IF NOT EXISTS chatgpt_plan_profiles (
+        id TEXT PRIMARY KEY,
+        client_id TEXT NOT NULL UNIQUE CHECK (client_id <> 'dynamic_agent_client'),
+        issuer TEXT,
+        subject TEXT,
+        email TEXT,
+        display_name TEXT,
+        granted_scopes TEXT,
+        plan_state TEXT NOT NULL,
+        credential_ref TEXT,
+        credential_state TEXT NOT NULL,
+        access_expires_at INTEGER,
+        earliest_refresh_at INTEGER,
+        earliest_refresh_at_raw TEXT,
+        last_refresh_at INTEGER,
+        last_refresh_outcome TEXT,
+        last_oauth_outcome TEXT,
+        last_oauth_at INTEGER,
+        last_revocation_outcome TEXT,
+        last_authorized_host_id TEXT,
+        selected_model_slug TEXT,
+        usage_limited INTEGER NOT NULL DEFAULT 0,
+        last_usage_limit_at INTEGER,
+        last_error_code TEXT,
+        models_status TEXT,
+        models_fetched_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS chatgpt_plan_models (
+        profile_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        slug TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        visibility TEXT NOT NULL,
+        fetched_at INTEGER NOT NULL,
+        PRIMARY KEY (profile_id, slug)
+      );
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's

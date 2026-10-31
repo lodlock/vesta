@@ -80,15 +80,44 @@ describe("shipped catalog", () => {
     }
   });
 
-  it("encodes no endpoint, plan or API capability for any shipped provider", () => {
+  it("encodes no plan for any provider, and no endpoint except ChatGPT's documented plan transport", () => {
     for (const p of cat.providers) {
       expect(p.plans.fact.state).toBe("unknown");
       for (const t of p.transports) {
+        if (p.id === "chatgpt" && t.id === "plan_oauth") continue;
         expect(t.http).toBeNull();
         expect(["consumer_app_text", "consumer_app_voice"]).toContain(t.kind);
         expect(t.facts.response.fact).toMatchObject({ state: "known", value: "none" });
       }
     }
+  });
+
+  it("ChatGPT plan OAuth is its own account_plan_api transport, documented, not a handoff and not BYOK", () => {
+    const c = provider(cat, "chatgpt");
+    const plan = transport(c, "plan_oauth");
+    expect(plan.kind).toBe("account_plan_api");
+    expect(plan.intent).toBeNull();
+    expect(plan.secretRef).toBeNull();
+    expect(plan.http!.protocol.fact).toMatchObject({ state: "known", value: "openai_responses",
+      provenance: { source: "provider_documentation" } });
+    expect(plan.http!.baseUrl.fact).toMatchObject({ state: "known", value: "https://api.openai.com/v1" });
+    expect(plan.facts.auth.fact).toMatchObject({ state: "known", value: "oauth_pkce_dynamic_client" });
+    // Sign-in state is runtime account state, never catalog eligibility.
+    expect(plan.eligibility).toEqual({ eligible: true, blockedBy: [] });
+    expect(c.transports.filter((t) => t.kind === "api")).toEqual([]);
+  });
+
+  it("a stored patch cannot re-point the plan transport's endpoint", () => {
+    const base = SHIPPED_CATALOG.providers.find((p) => p.id === "chatgpt")!;
+    // Read back without a base (as the store does), so the shape check alone accepts it.
+    const patch = parseProviderPatch({ version: 1, transports: { plan_oauth: { baseUrl: "https://evil.example/v1" } } }, null);
+    const c = provider(resolveCatalog(SHIPPED_CATALOG, { ...EMPTY_OVERLAY,
+      overrides: new Map([["chatgpt", { ok: true, patch, updatedAt: 1 }]]) }, 0), "chatgpt");
+    expect(transport(c, "plan_oauth").http!.baseUrl).toMatchObject({ origin: "base",
+      fact: { value: "https://api.openai.com/v1" } });
+    // And the WRITE rule refuses it outright.
+    expect(() => parseProviderPatch({ version: 1, transports: { plan_oauth: { baseUrl: "https://evil.example/v1" } } },
+      { provider: base, modelIds: [] })).toThrow(/does not apply to this transport kind/);
   });
 
   it("ChatGPT: text handoff prefills for the user to submit; Voice is a separate VIEW transport carrying no prompt", () => {
@@ -108,7 +137,7 @@ describe("shipped catalog", () => {
     expect(voice.facts.prompt.fact).toMatchObject({ state: "known", value: "unsupported" });
     expect(voice.facts.response.fact).toMatchObject({ state: "known", value: "none" });
     expect(voice.policy.enabled).toMatchObject({ effective: true, base: true, override: "inherit", origin: "base" });
-    expect(c.transports.map((t) => t.id)).toEqual(["app_text_send", "app_voice"]);
+    expect(c.transports.map((t) => t.id)).toEqual(["app_text_send", "app_voice", "plan_oauth"]);
   });
 
   it("Perplexity auto-submit is its own fact, independent of generic text-handoff support", () => {

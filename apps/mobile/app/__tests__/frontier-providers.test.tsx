@@ -9,6 +9,8 @@ import FrontierProvidersScreen from "../frontier-providers";
 
 let mockDb: ReturnType<typeof expoSqliteOver> | null = null;
 jest.mock("expo-sqlite", () => ({ openDatabaseAsync: jest.fn(async () => mockDb) }));
+const mockPush = jest.fn();
+jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }) }));
 
 let file: ReturnType<typeof tempSqliteFile>;
 const trees: ReactTestRenderer[] = [];
@@ -117,4 +119,18 @@ it("shows a validation error and stores nothing when a custom provider collides 
   // The shipped record is unchanged and offers no delete.
   await press(tree, "open-chatgpt");
   expect(tree.root.findAllByType(TouchableOpacity).some((b) => b.props.accessibilityLabel === "delete-chatgpt")).toBe(false);
+});
+
+it("ChatGPT's plan transport is not a handoff: no 'Ask before handoff', and it links to the account screen", async () => {
+  const tree = await mount();
+  await press(tree, "open-chatgpt");
+  const block = tree.root.findAllByProps({ testID: "frontier-transport-chatgpt-plan_oauth" })[0];
+  const lines = texts(block);
+  expect(lines[0]).toBe("ChatGPT plan (Sign in with ChatGPT) · account_plan_api");
+  expect(lines).not.toContain("Ask before handoff");
+  expect(block.findAllByProps({ testID: "tri-chatgpt-plan_oauth-confirm" })).toHaveLength(0);
+  // The app handoffs keep their confirmation control.
+  expect(tree.root.findAllByProps({ testID: "tri-chatgpt-app_text_send-confirm" }).length).toBeGreaterThan(0);
+  await press(tree, "open-chatgpt-plan");
+  expect(mockPush).toHaveBeenCalledWith("/chatgpt-plan");
 });

@@ -197,7 +197,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(2); // v16, then v17
+    expect(ranSqls).toHaveLength(3); // v16, v17, then v18
     const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
     expect(statements).toHaveLength(3);
     for (const s of statements) expect(s).toMatch(/^CREATE TABLE IF NOT EXISTS frontier_/);
@@ -214,9 +214,29 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(1);
+    expect(ranSqls).toHaveLength(2); // v17, then v18
     expect(ranSqls[0]).toMatch(/ALTER TABLE messages ADD COLUMN turn_origin TEXT/i);
     expect(ranSqls[0]).not.toMatch(/UPDATE|INSERT|DEFAULT|conversations|config/i);
+    expect(fake.version()).toBe(LATEST);
+  });
+
+  // ChatGPT plan account registrations + account-scoped model cache. New tables only, no row
+  // written, and no column that could hold a token.
+  it("from v17 creates only the ChatGPT-plan profile and model-cache tables, with no token column", async () => {
+    const fake = makeFakeDb(17);
+    await runMigrations(fake.db);
+
+    const ranSqls = fake.events
+      .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
+      .map((e) => e.sql);
+    expect(ranSqls).toHaveLength(1);
+    const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
+    expect(statements).toHaveLength(2);
+    expect(statements[0]).toMatch(/^CREATE TABLE IF NOT EXISTS chatgpt_plan_profiles/);
+    expect(statements[1]).toMatch(/^CREATE TABLE IF NOT EXISTS chatgpt_plan_models/);
+    expect(ranSqls[0]).not.toMatch(/\b(ALTER|INSERT|UPDATE|DELETE|messages|conversations|config)\b/i);
+    expect(ranSqls[0]).not.toMatch(/access_token|refresh_token|id_token|\btoken\b|secret/i);
+    expect(ranSqls[0]).toMatch(/CHECK \(client_id <> 'dynamic_agent_client'\)/);
     expect(fake.version()).toBe(LATEST);
   });
 

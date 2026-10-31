@@ -26,6 +26,7 @@ import { useKeyboardHeight } from "../lib/ui/keyboard";
 import { colors, spacing, typography, radii } from "../lib/theme";
 import type { Language, Message } from "../lib/orchestrator/types";
 import { stopAcknowledgement } from "../lib/chat/stop-acknowledgement";
+import { MANAGE_USAGE_URL } from "../lib/chatgpt-plan/contract";
 
 /**
  * The "assistant is responding" placeholder, and WHOSE thread it belongs to.
@@ -113,7 +114,12 @@ export default function ChatScreen() {
   const threadRouting =
     useThreadRoutingStore((s) => s.byConversation[conversationId]) ?? DEFAULT_THREAD_ROUTING;
   const setThreadModel = useChatStore((s) => s.setThreadModel);
+  const setThreadPlanModel = useChatStore((s) => s.setThreadPlanModel);
+  const retryPlanTurn = useChatStore((s) => s.retryPlanTurn);
   const clearThreadModel = useChatStore((s) => s.clearThreadModel);
+  // A remote ChatGPT-plan thread needs no local model: the composer is usable and the
+  // "no model" banner is not this conversation's problem.
+  const remoteThread = threadRouting.kind === "chatgpt_plan";
   const [pickerOpen, setPickerOpen] = useState(false);
 
   // Dynamic header with history + new chat buttons
@@ -248,7 +254,7 @@ export default function ChatScreen() {
 
   const chatContent = (
     <>
-      {!modelLoaded && (
+      {!modelLoaded && !remoteThread && (
         <TouchableOpacity
           style={styles.banner}
           onPress={() => router.push("/models")}
@@ -294,6 +300,25 @@ export default function ChatScreen() {
               onAlwaysAllow={awaitingHandoff ? () => resolveHandoffConfirmation("always") : undefined}
               metadataVisibility={metadataVisibility}
               language={language}
+              onPlanAction={(action, message) => {
+                switch (action) {
+                  case "manage_usage":
+                    Linking.openURL(MANAGE_USAGE_URL).catch(() => undefined);
+                    return;
+                  case "try_again":
+                    void retryPlanTurn(message.id, { clearUsageLimit: true });
+                    return;
+                  case "retry":
+                    void retryPlanTurn(message.id);
+                    return;
+                  case "reconnect":
+                    router.push("/chatgpt-plan");
+                    return;
+                  case "choose_model":
+                    setPickerOpen(true);
+                    return;
+                }
+              }}
             />
           );
         }}
@@ -342,7 +367,7 @@ export default function ChatScreen() {
         // stall-recovery prompt (`docs/BUGS.md` #71).
         canStop={responding}
         stopping={stopLine !== null}
-        disabled={!modelLoaded}
+        disabled={!modelLoaded && !remoteThread}
       />
 
       {/* Only renders when the fallback executor has parked a proposal, which
@@ -369,6 +394,11 @@ export default function ChatScreen() {
           // Saved only if it is not already known to be unusable; a refusal
           // keeps the picker open with the reason.
           const result = await setThreadModel(target);
+          if (result.ok) setPickerOpen(false);
+          return result;
+        }}
+        onChoosePlan={async (target) => {
+          const result = await setThreadPlanModel(target);
           if (result.ok) setPickerOpen(false);
           return result;
         }}

@@ -92,6 +92,35 @@ export interface ThreadRoutingOverride {
 }
 
 /**
+ * A conversation routed to a ChatGPT-plan model: a REMOTE target, persisted as version 2.
+ *
+ * Identity is the Vesta profile id (one issued client registration) plus the account-scoped
+ * model slug. The profile id is authoritative for this conversation: switching the active
+ * ChatGPT account elsewhere never retargets it, a signed-out or removed profile is reported as
+ * such, and a slug the account no longer lists is reported unavailable — nothing is substituted.
+ * `modelDisplayName` is the label the account gave the slug when it was chosen; display only.
+ *
+ * Version 1 (local) rows are read exactly as before. A build that predates this reads version 2
+ * as `unreadable` and refuses the turn, which is the safe direction.
+ */
+export interface ChatGptPlanThreadOverride {
+  version: 2;
+  kind: "chatgpt_plan";
+  target: ChatGptPlanThreadTarget;
+  setAt: number;
+  origin: { kind: "thread-picker" };
+}
+
+export interface ChatGptPlanThreadTarget {
+  profileId: string;
+  modelSlug: string;
+  modelDisplayName: string;
+}
+
+/** Anything a conversation row may hold. */
+export type StoredThreadOverride = ThreadRoutingOverride | ChatGptPlanThreadOverride;
+
+/**
  * A conversation's routing, as read back.
  *
  * Three answers, because a value that could not be read is neither "no
@@ -102,6 +131,8 @@ export interface ThreadRoutingOverride {
 export type ThreadRoutingState =
   | { kind: "default" }
   | { kind: "override"; override: ThreadRoutingOverride }
+  /** A remote ChatGPT-plan target. Never reaches the local engine path. */
+  | { kind: "chatgpt_plan"; override: ChatGptPlanThreadOverride }
   | {
       kind: "unreadable";
       reason: string;
@@ -116,8 +147,61 @@ export type ThreadRoutingState =
 
 export const DEFAULT_THREAD_ROUTING: ThreadRoutingState = { kind: "default" };
 
-export function serializeThreadOverride(override: ThreadRoutingOverride): string {
+export function serializeThreadOverride(override: StoredThreadOverride): string {
   return JSON.stringify(override);
+}
+
+/** The routing state a stored override reads back as. */
+export function routingStateFor(override: StoredThreadOverride): ThreadRoutingState {
+  return override.version === 2
+    ? { kind: "chatgpt_plan", override }
+    : { kind: "override", override };
+}
+
+const PLAN_ID = /^[A-Za-z0-9._:-]{1,200}$/;
+
+function parsePlanOverride(o: Record<string, unknown>): ThreadRoutingState {
+  const t = o.target as Partial<ChatGptPlanThreadTarget> | undefined;
+  if (o.kind !== "chatgpt_plan") {
+    return { kind: "unreadable", reason: `The saved thread model choice has an unknown kind (${String(o.kind)}).` };
+  }
+  if (
+    !t ||
+    typeof t.profileId !== "string" ||
+    !PLAN_ID.test(t.profileId) ||
+    typeof t.modelSlug !== "string" ||
+    !PLAN_ID.test(t.modelSlug) ||
+    typeof t.modelDisplayName !== "string"
+  ) {
+    return {
+      kind: "unreadable",
+      reason: "The saved ChatGPT plan choice is missing its profile or model identity.",
+    };
+  }
+  const origin = o.origin as { kind?: unknown } | undefined;
+  if (typeof o.setAt !== "number" || !origin || origin.kind !== "thread-picker") {
+    return { kind: "unreadable", reason: "The saved thread model choice has no provenance." };
+  }
+  return {
+    kind: "chatgpt_plan",
+    override: {
+      version: 2,
+      kind: "chatgpt_plan",
+      target: { profileId: t.profileId, modelSlug: t.modelSlug, modelDisplayName: t.modelDisplayName },
+      setAt: o.setAt,
+      origin: { kind: "thread-picker" },
+    },
+  };
+}
+
+/** "ChatGPT plan · GPT-6.1 Terra" — what a plan target is called in the chat and Diagnostics. */
+export function planTargetLabel(target: ChatGptPlanThreadTarget): string {
+  return `ChatGPT plan · ${target.modelDisplayName || target.modelSlug}`;
+}
+
+/** The label of whatever a row holds, local or remote. */
+export function storedOverrideLabel(override: StoredThreadOverride): string {
+  return override.version === 2 ? planTargetLabel(override.target) : threadTargetLabel(override.target);
 }
 
 const BACKENDS: readonly ModelBackendId[] = ["llama_cpp", "geniex_llama_cpp", "qualcomm_npu"];
@@ -144,6 +228,7 @@ export function parseThreadRouting(raw: string | null | undefined): ThreadRoutin
   if (!o || typeof o !== "object") {
     return { kind: "unreadable", reason: "The saved thread model choice is not an object." };
   }
+  if ((o as { version?: unknown }).version === 2) return parsePlanOverride(o as Record<string, unknown>);
   if (o.version !== 1) {
     return {
       kind: "unreadable",
@@ -271,11 +356,13 @@ export function describeThreadRouting(state: ThreadRoutingState): string {
       return `saved choice unreadable — ${state.reason}`;
     case "override":
       return threadTargetLabel(state.override.target);
+    case "chatgpt_plan":
+      return `${planTargetLabel(state.override.target)} (profile ${state.override.target.profileId}, model ${state.override.target.modelSlug}) — remote`;
   }
 }
 
 /** Where the override came from, in words. */
-export function describeThreadOrigin(origin: ThreadRoutingOrigin): string {
+export function describeThreadOrigin(origin: ThreadRoutingOrigin | ChatGptPlanThreadOverride["origin"]): string {
   if (origin.kind === "thread-picker") return "chosen from this conversation's model picker";
   const failed = `${origin.failed.modelName} on ${FALLBACK_LANE_LABELS[origin.failed.lane]} failed (${origin.failed.failureClass})`;
   const proposed = `${origin.proposed.modelName} · ${FALLBACK_LANE_LABELS[origin.proposed.lane]}`;
