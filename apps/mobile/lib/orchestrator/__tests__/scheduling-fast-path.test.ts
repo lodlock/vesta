@@ -171,13 +171,13 @@ describe("fast path — resolved commands never reach the model", () => {
     const res = await send("set an alarm tomorrow at four");
 
     expect(mockGenerate).not.toHaveBeenCalled();
-    expect(res).toEqual({ type: "text", content: "Do you mean 4 AM or 4 PM?" });
+    expect(res).toMatchObject({ type: "text", content: "Do you mean 4 AM or 4 PM?" });
     expect(mockDispatch).not.toHaveBeenCalled();
   });
 
   it("asks in Italian when the language is Italian", async () => {
     const res = await send("metti un timer", "it");
-    expect(res).toEqual({ type: "text", content: "Di quanto deve essere il timer?" });
+    expect(res).toMatchObject({ type: "text", content: "Di quanto deve essere il timer?" });
   });
 
   it("works with no model loaded", async () => {
@@ -213,7 +213,7 @@ describe("fast path — everything else still goes to the model", () => {
     const res = await send("tell me something about the hearth");
 
     expect(mockGenerate).toHaveBeenCalledTimes(1);
-    expect(res).toEqual({ type: "text", content: "Ciao!" });
+    expect(res).toMatchObject({ type: "text", content: "Ciao!" });
   });
 
   it("still reports no model loaded for a non-scheduling message", async () => {

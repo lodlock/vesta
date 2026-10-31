@@ -266,6 +266,14 @@ on purpose:
 
 ## 9. Later UI items (not blockers)
 
+Items 1–6 are implemented on `provider-settings-debug-polish` (physically validated on build
+1106): the root card shows `Account: <state>` from `planAccountSummary` beside the catalog
+policy line; the account screen says `Selected account · <email>` with a separate connection
+line; a healthy profile offers an optional Reauthorize on the same `reauth` path (same profile,
+same issued client id); the custom-provider form labels every field from the template schema;
+settings forms share `components/KeyboardAwareForm.tsx`; messages carry `producer` provenance
+(`lib/orchestrator/message-producer.ts`). The original notes:
+
 1. The Frontier providers list does not distinguish ChatGPT with a stored plan session from an
    untouched provider. A possible status line is `Connected · ChatGPT plan`, with operational
    states `Connected`, `Signed out`, `Needs reconnect`, `Plan not authorized` and

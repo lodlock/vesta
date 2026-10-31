@@ -400,7 +400,7 @@ export default function SettingsScreen() {
 
       <Text style={styles.sectionTitle}>Frontier providers (advanced)</Text>
       <View style={styles.card}>
-        <Text style={styles.knowledgeDesc}>View the provider catalog, override defaults, and add custom providers. Routing and handoff are not enabled yet.</Text>
+        <Text style={styles.knowledgeDesc}>View the provider catalog, override defaults, and add custom providers. Automatic routing to these providers is not enabled.</Text>
         <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={() => router.push("/frontier-providers")} activeOpacity={0.7}>
           <Text style={styles.btnPrimaryText}>Configure Frontier Providers</Text>
         </TouchableOpacity>
@@ -429,7 +429,8 @@ export default function SettingsScreen() {
           <View style={styles.toggleInfo}>
             <Text style={styles.toggleTitle}>Confirm actions</Text>
             <Text style={styles.toggleHint}>
-              Ask before Vesta sets alarms, creates events, or reminders.
+              Ask before Vesta sets alarms, creates events or reminders, or
+              opens a call or text.
             </Text>
           </View>
           <Switch
@@ -744,12 +745,12 @@ export default function SettingsScreen() {
       </View>
 
       {/* Tool routing — developer only, and gated for one honest reason.
-          Routing is not on the chat path in any build: no message is routed by
-          either backend today, so a control in the ordinary Settings flow would
-          be a choice with no visible effect. It is hidden with the rest of the
-          router surface (VESTA_ENABLE_ROUTER=1), so a normal build's Settings is
-          unchanged, and it moves out of this gate when routing is wired — which
-          is one condition, not a redesign.
+          Chat does call the router on every local turn, but no normal-chat code
+          binds, loads or initializes it: only the developer screen does, so in
+          ordinary use every turn escalates to the chat model. It is hidden with
+          the rest of the router surface (VESTA_ENABLE_ROUTER=1), so a normal
+          build's Settings is unchanged, and it moves out of this gate when the
+          router lifecycle is wired — which is one condition, not a redesign.
 
           Neither backend is labelled best, recommended or default-because-good.
           They have not been benchmarked against each other. */}
@@ -801,8 +802,9 @@ export default function SettingsScreen() {
               <Text style={styles.btnPrimaryText}>Open Router Developer Screen</Text>
             </TouchableOpacity>
             <Text style={styles.toggleHint}>
-              The developer screen reports whether the selected backend is
-              actually available on this build, and routes nothing.
+              Chat tries the selected router on each local message, but it only
+              answers after the developer screen has bound, loaded and
+              initialized it; otherwise the chat model replies.
             </Text>
           </View>
         </>

@@ -170,6 +170,24 @@ describe("the stored choice is honoured", () => {
     expect(mockComplete).not.toHaveBeenCalled();
   });
 
+  it("marks the default id on an unknown-choice decision as a placeholder, and only there", async () => {
+    // `decide` needs some backend id, so the decision carries the default — and says so, by
+    // type, so a record of it does not name Needle as the user's selection.
+    hostHosts("needle", "functiongemma");
+    rows.set("preferred_router", "needle4");
+    await expect(routeRequest({ text: TEXT, temporal: TEMPORAL })).resolves.toMatchObject({
+      backend: DEFAULT_ROUTER_BACKEND,
+      backendPlaceholder: true,
+    });
+
+    for (const id of ["needle3", "functiongemma"] as const) {
+      await setPreferredRouterBackend(id);
+      const decision = await routeRequest({ text: TEXT, temporal: TEMPORAL });
+      expect(decision.backend).toBe(id);
+      expect(decision).not.toHaveProperty("backendPlaceholder");
+    }
+  });
+
   it("does not migrate an experimental selection when its host cannot run it", async () => {
     hostHosts("needle");
     await setPreferredRouterBackend("functiongemma");

@@ -75,7 +75,15 @@ it("calls the remote runner with the user's text and history; its response is th
   });
   const tokens: string[] = [];
   const { out, prepareEngine } = planTurn("tell me a joke", remote, (t) => tokens.push(t));
-  expect(await out).toBe(answer);
+  // The runner's own response, plus the producer record processMessage attaches to every
+  // answer: a remote model, with the router never consulted (the remote branch precedes it).
+  const r = await out;
+  expect(r).toMatchObject(answer);
+  expect(r.type !== "error" && r.producer).toMatchObject({
+    kind: "remote_model",
+    router: { invoked: false },
+    visible: "model_prose",
+  });
   expect(remote).toHaveBeenCalledWith(expect.objectContaining({ userText: "tell me a joke", history }));
   expect(tokens).toEqual(["remote ", "answer"]);
 

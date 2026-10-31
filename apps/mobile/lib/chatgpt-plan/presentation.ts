@@ -37,10 +37,63 @@ export function describeProfileStatus(p: ChatGptProfile): string {
     case "needs_reconnect":
       return "Needs reconnect: the saved sign-in is no longer valid.";
     case "signed_out":
-      return "Signed out. The account registration is kept for reconnecting.";
+      return "Not connected. The account registration is kept, so Reconnect signs this same account back in.";
     case "not_signed_in":
       return "Not signed in yet. The registration is kept for the next attempt.";
   }
+}
+
+/**
+ * The account's OPERATIONAL state in a few words: whether Vesta can use it right now. Distinct
+ * from which profile is selected (a signed-out profile can still be the selected one) and from
+ * the catalog's policy for the ChatGPT provider (which says whether the transport is allowed at
+ * all, not whether an account is connected).
+ */
+export function connectionSummary(p: ChatGptProfile): string {
+  switch (profileStatus(p)) {
+    case "using_plan":
+      return "Connected · ChatGPT plan";
+    case "usage_limited":
+      return "Usage limited · ChatGPT plan";
+    case "plan_not_authorized":
+      return "Plan not authorized";
+    case "needs_reconnect":
+      return "Needs reconnect";
+    case "signed_out":
+      return "Signed out · account retained";
+    case "not_signed_in":
+      return "Not signed in · registration retained";
+  }
+}
+
+export interface PlanAccountSummary {
+  readonly text: string;
+  /** A state the user can act on (reconnect, authorize, usage). Drawn as a warning. */
+  readonly attention: boolean;
+}
+
+/**
+ * The one line the Frontier providers root card shows for a provider with a plan-account
+ * transport: the SELECTED profile's operational state, from the profile state machine. Never a
+ * claim about providers that have no account concept — the caller asks only for one that does.
+ */
+export function planAccountSummary(
+  profiles: readonly ChatGptProfile[],
+  activeProfileId: string | null,
+): PlanAccountSummary {
+  if (profiles.length === 0) return { text: "ChatGPT plan · not signed in", attention: false };
+  const active = profiles.find((p) => p.id === activeProfileId);
+  if (!active) {
+    return {
+      text: `ChatGPT plan · ${profiles.length} saved account${profiles.length === 1 ? "" : "s"}, none selected`,
+      attention: false,
+    };
+  }
+  const status = profileStatus(active);
+  return {
+    text: connectionSummary(active) + (profiles.length > 1 ? ` · ${profiles.length} accounts` : ""),
+    attention: status === "needs_reconnect" || status === "plan_not_authorized" || status === "usage_limited",
+  };
 }
 
 export function accountLabel(p: ChatGptProfile): string {

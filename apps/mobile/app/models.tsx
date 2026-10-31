@@ -6,7 +6,6 @@ import {
   TouchableOpacity,
   Switch,
   StyleSheet,
-  ScrollView,
   ActivityIndicator,
   Alert,
 } from "react-native";
@@ -63,6 +62,7 @@ import {
 } from "../lib/models/npu-pullability";
 import { formatBytes, formatDuration, percent, fitLabel, type FitLabel } from "../lib/models/format";
 import { canActivate, canVerify } from "../lib/models/activation";
+import { KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
 import { colors, spacing, radii, typography } from "../lib/theme";
 
 export default function ModelsScreen() {
@@ -297,7 +297,7 @@ export default function ModelsScreen() {
   }, [installed, installedByRepo, installedNpu, curatedManagedIds, npu.inBuild, npu.available, hubBreakdown]);
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <KeyboardAwareScrollView style={styles.container} contentContainerStyle={styles.content}>
       <Text style={styles.notice}>
         Browsing or downloading a model is the only time Vesta uses the network, and only when you tap. Everything else stays on your device.
       </Text>
@@ -548,7 +548,7 @@ export default function ModelsScreen() {
           </View>
         </>
       )}
-    </ScrollView>
+    </KeyboardAwareScrollView>
   );
 }
 

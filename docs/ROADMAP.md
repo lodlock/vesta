@@ -1093,19 +1093,14 @@ PLANNED, each its own milestone:
 Later UI/UX squash items (not blockers; ChatGPT-plan ones detailed in
 `docs/chatgpt-plan-oauth.md` §9):
 
-- Frontier providers root cards: operational connection-state indicators.
-- Signed-out retained ChatGPT profile: "Active account" wording is confusing.
-- Healthy connected ChatGPT profile: manual Reconnect/Reauthorize.
 - Alarm label/time presentation.
 - STT-aware provider-command repair suggestions.
 - Speech-output, quiet-mode and stop-speaking controls.
 - Open chat/TTS behavior preference.
-- OpenAI-compatible custom-provider form: three unlabeled/ambiguous text fields
-  (persistent labels plus example placeholders; inspect the schema before naming).
-- Custom-provider/settings form does not avoid the Android keyboard (keep the
-  focused field visible; prefer a shared keyboard-aware form/layout fix).
-- Persisted deterministic/router/tool-originated messages expose their producer
-  provenance through the normal in-chat debug (deterministic: `Source:
-  Deterministic · Action: set_timer · Router: not invoked`; router-mediated: router
-  model/artifact, backend/runtime, routing duration, parsed intent/action, tool or
-  action receipt, visible-response producer type).
+
+Implemented on `provider-settings-debug-polish` (physically validated on build 1106), so not
+listed above: Frontier providers root-card account state; "Selected account" wording and an
+optional Reauthorize on a healthy ChatGPT profile; labelled custom-provider/model fields; a
+shared keyboard-aware settings form; persisted message producer provenance (`Message.producer`,
+migration 19) for deterministic, router and model turns. The router's artifact is not named in
+that record because the router host does not report it — PLANNED if the host contract gains it.

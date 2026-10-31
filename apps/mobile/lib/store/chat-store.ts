@@ -447,6 +447,9 @@ export const useChatStore = create<ChatState>((set, get) => {
           // by value from the orchestrator. Absent on a deterministic turn,
           // which ran no model and has nothing to report.
           generation: response.generation,
+          // What handled the turn — deterministic, router or model — and wrote this receipt.
+          // Present when no model ran, which is exactly when `generation` is absent.
+          producer: response.producer,
           // The reasoning the user watched stream, kept with the completed
           // turn. `content` here is the tool's own confirmation, so without
           // this the Thinking block vanished the moment the tool finished —
@@ -470,6 +473,7 @@ export const useChatStore = create<ChatState>((set, get) => {
             parameters: response.parameters,
           }),
           generation: response.generation,
+          producer: response.producer,
           reasoning: response.reasoning,
           createdAt: Date.now(),
         };
@@ -523,6 +527,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           role: "assistant",
           content: response.content,
           generation: response.generation,
+          producer: response.producer,
           // Present only when `content` is NOT the model's own prose — a
           // guard's refusal, a loop-protection message, the "cut off" notice.
           // A prose turn's reasoning markup is already inside `content`.

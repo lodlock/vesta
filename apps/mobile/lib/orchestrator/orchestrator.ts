@@ -59,6 +59,16 @@ import type {
 import { MAX_RETAINED_REASONING_CHARS } from "./types";
 import { dispatchToolCall } from "./tool-dispatcher";
 import { generationMetadataFromRun } from "../llm/generation-metadata";
+import {
+  MESSAGE_PRODUCER_VERSION,
+  type DeterministicLayer,
+  type MessageProducer,
+  type ProducerAction,
+  type ProducerKind,
+  type RouterInvocation,
+  type VisibleResultSource,
+} from "./message-producer";
+import type { RouterDecision } from "../router/types";
 import { turnThinkingMode } from "../llm/thinking-mode";
 import type { GenerationMetadata } from "../llm/generation-metadata";
 import type { RunRecord } from "../llm/run-record";
@@ -449,12 +459,17 @@ async function tryRoutedToolCall(
   sentAt: Date,
   confirmEnabled: boolean,
   lock: LockGate | null,
+  // What the lane did, for the message's producer record — filled in whether or not the lane
+  // finishes the turn, because "the router was consulted and escalated" is itself the fact a
+  // model answer's debug view needs.
+  notes: ProducerNotes,
 ): Promise<OrchestratorResponse | null> {
   // Synchronous, and false in every default build. Checked here rather than
   // relying on routeRequest so a build that cannot route pays no promise, no IPC
   // and no database read per message.
   if (!routerHostPresent()) return null;
 
+  const routingStarted = Date.now();
   let decision;
   try {
     decision = await routeRequest(
@@ -465,8 +480,11 @@ async function tryRoutedToolCall(
     // A throw from the routing lane must not cost the user their turn. The model
     // route is still there and is what they would have got anyway.
     console.warn("[Orchestrator] Router lane threw; falling through to the model:", err);
+    notes.router = { invoked: true, outcome: "error", threw: true, durationMs: Date.now() - routingStarted };
     return null;
   }
+  const invocation = routerInvocationFrom(decision, Date.now() - routingStarted);
+  notes.router = invocation;
 
   if (decision.outcome !== "act" || !decision.call) {
     if (__DEV__) {
@@ -483,13 +501,17 @@ async function tryRoutedToolCall(
   // On the lock screen, a tool the lock policy holds stops HERE — before contact resolution,
   // whose sentences can name people, and before any confirmation card.
   const held = lock ? lockHeld(tool, lock, lang) : null;
-  if (held) return held;
+  if (held) {
+    notes.action = { tool, status: "held_by_lock" };
+    return held;
+  }
 
   // Needs prose, and prose needs the chat model. See the header.
   if (toolReturnsData(tool)) {
     if (__DEV__) {
       console.log(`[Router] ${tool} returns data; escalating to the model for the answer`);
     }
+    if (invocation.invoked) invocation.escalation = "returns_data";
     return null;
   }
 
@@ -510,6 +532,7 @@ async function tryRoutedToolCall(
     const unresolved = await unresolvedContactTarget(tool, parameters, lang);
     if (unresolved) {
       console.warn(`[Router] withholding ${tool}: ${unresolved.reason}`);
+      notes.action = { tool, status: "refused" };
       return { type: "text", content: unresolved.message };
     }
     // Don't touch the device. The store shows Confirm/Cancel and dispatches via
@@ -524,6 +547,55 @@ async function tryRoutedToolCall(
   }, lock);
 
   return { type: "tool_call", tool, parameters, message, result };
+}
+
+/**
+ * The router lane's part of a message's producer record, from the decision it returned.
+ *
+ * Enumerations, the host's own engine name and timings only — never the router's raw output or
+ * its reason prose. Assigning the decision's `outcome` and `refusal` into the record's own types
+ * is also the compile-time check that the record can store every value the router can produce. The router's ARTIFACT is not named: the decision does not carry it, and
+ * reading the configured slot instead would name what was selected rather than what ran.
+ */
+function routerInvocationFrom(decision: RouterDecision, durationMs: number): RouterInvocation {
+  // Read tolerantly: this is a record of the decision, and a decision with a thinner
+  // diagnostics block than this build expects must still route the turn rather than throw.
+  const d: Partial<RouterDecision["diagnostics"]> = decision.diagnostics ?? {};
+  const verdict = d.verdicts?.[0];
+  const t: Partial<RouterDecision["diagnostics"]["transport"]> = d.transport ?? {};
+  const engine = d.engine ?? t.engine;
+  // A placeholder id (a stored choice this build does not carry) is not a selection.
+  const named = !decision.backendPlaceholder;
+  return {
+    invoked: true,
+    ...(named && decision.backend ? { backend: decision.backend } : {}),
+    ...(named && d.backendLabel ? { backendLabel: d.backendLabel } : {}),
+    ...(engine ? { engine } : {}),
+    ...(t.code ? { code: t.code } : {}),
+    outcome: decision.outcome,
+    ...(verdict
+      ? {
+          proposedTool: verdict.call.tool,
+          admitted: verdict.admitted,
+          ...(verdict.refusal ? { refusal: verdict.refusal } : {}),
+        }
+      : {}),
+    durationMs,
+    ...(t.roundTripMs === undefined ? {} : { roundTripMs: t.roundTripMs }),
+    ...(t.nativeMs === undefined ? {} : { nativeMs: t.nativeMs }),
+    ...(t.queuedMs === undefined ? {} : { queuedMs: t.queuedMs }),
+  };
+}
+
+/**
+ * What the turn's layers noted for its producer record as it ran. Filled at the point that
+ * knows — the deterministic layer that answered, the router decision, an action held or refused
+ * before it could be dispatched — and read once, by `processMessage`.
+ */
+interface ProducerNotes {
+  layer?: DeterministicLayer;
+  router: RouterInvocation;
+  action?: ProducerAction;
 }
 
 /**
@@ -562,6 +634,8 @@ export interface DeterministicResult {
    * thing a later reply may complete (see ./pending-clarification).
    */
   clarification?: SchedulingClarification;
+  /** Which layer answered. For the message's producer record; see ./message-producer. */
+  layer: DeterministicLayer;
 }
 
 /**
@@ -606,7 +680,7 @@ export async function tryDeterministicAnswer(
     // Terminal. Nothing parses, nothing dispatches, no model is loaded — the
     // user has said to drop it, and the rest of the transcript is the request
     // they dropped. No resume: there is nothing left to finish.
-    return { response: { type: "text", content: abandonmentAcknowledgement(lang) } };
+    return { response: { type: "text", content: abandonmentAcknowledgement(lang) }, layer: "abandonment" };
   }
 
   if (handoff) {
@@ -616,7 +690,7 @@ export async function tryDeterministicAnswer(
     if (lock && resolveLockPolicy("provider_handoff", lock.overrides).policy === "require_unlock"
       && await isExplicitProviderCommand(userText)) {
       const escalation: LockEscalation = { capability: "provider_handoff", policy: "require_unlock", tool: null };
-      return { response: { type: "text", content: lockRefusalMessage(lang), lockEscalation: escalation } };
+      return { response: { type: "text", content: lockRefusalMessage(lang), lockEscalation: escalation }, layer: "lock_policy" };
     }
     const h = await tryExplicitProviderHandoff(userText, lang, handoff);
     if (h) {
@@ -629,6 +703,7 @@ export async function tryDeterministicAnswer(
           content: h.message,
           handoff: { status: h.status, pendingId: h.pendingId, awaitingConfirmation: h.awaitingConfirmation },
         },
+        layer: "provider_handoff",
       };
     }
   }
@@ -638,10 +713,11 @@ export async function tryDeterministicAnswer(
   if (scheduled) {
     // The parser's only prose is a clarification question, and a follow-up
     // completes the ORIGINAL utterance ("set an alarm tomorrow at four" + "pm").
-    if (scheduled.type !== "text") return { response: scheduled };
+    if (scheduled.type !== "text") return { response: scheduled, layer: "scheduling" };
     const clarification = clarificationToHold(reading.text, reading.parsed, lang);
     return {
       response: scheduled,
+      layer: "scheduling",
       resume: reading.text,
       ...(clarification ? { clarification } : {}),
     };
@@ -652,10 +728,11 @@ export async function tryDeterministicAnswer(
     if (timeAnswer.status === "resolved") {
       // A finished answer. Nothing is pending, and nothing may be carried into
       // the next invocation.
-      return { response: { type: "text", content: timeAnswer.text } };
+      return { response: { type: "text", content: timeAnswer.text }, layer: "world_time" };
     }
     return {
       response: { type: "text", content: timeAnswer.question },
+      layer: "world_time",
       // The question minus the ambiguous place, so "Chicago" completes it.
       // Absent for the forms that cannot be rewritten that way.
       resume: timeAnswer.resume,
@@ -755,9 +832,12 @@ export async function processMessage(
     userText,
   });
   let rendered: { response: OrchestratorResponse; source: RenderSource } | null = null;
+  const notes: ProducerNotes = { router: { invoked: false } };
+  const startedAt = Date.now();
   try {
-    rendered = await runTurn(userText, history, lang, onToken, onStreamReset, sentAt, options);
-    return rendered.response;
+    rendered = await runTurn(userText, history, lang, onToken, onStreamReset, sentAt, options, notes);
+    const producer = producerFor(rendered.source, rendered.response, notes, startedAt, Date.now());
+    return producer ? ({ ...rendered.response, producer } as OrchestratorResponse) : rendered.response;
   } finally {
     // A null `rendered` means the turn threw: the trace then shows a turn whose
     // passes ran and which rendered nothing, which is the honest record.
@@ -771,6 +851,71 @@ export async function processMessage(
           }
         : null,
     );
+  }
+}
+
+/**
+ * The message's producer record, from the layer that rendered it and what the layers noted.
+ *
+ * Null for an `error`: a turn that produced no answer has no message to attach it to, exactly as
+ * it has no `generation`. Every other render source after the router lane is reached only by a
+ * turn whose chat model ran, so it is a model producer.
+ */
+function producerFor(
+  source: RenderSource,
+  response: OrchestratorResponse,
+  notes: ProducerNotes,
+  startedAt: number,
+  finishedAt: number,
+): MessageProducer | null {
+  if (response.type === "error") return null;
+  const kind: ProducerKind =
+    source === "deterministic"
+      ? "deterministic"
+      : source === "router-lane"
+        ? "router"
+        : source === "remote-plan"
+          ? "remote_model"
+          : "local_model";
+  const visible: VisibleResultSource =
+    response.type === "tool_call"
+      ? "tool_receipt"
+      : response.type === "pending_tool_call"
+        ? "confirmation_card"
+        : source === "model-prose" || source === "remote-plan"
+          ? "model_prose"
+          : source === "tool-result"
+            ? "tool_receipt"
+            : "vesta_text";
+  const action = notes.action ?? actionFromResponse(response);
+  return {
+    v: MESSAGE_PRODUCER_VERSION,
+    kind,
+    ...(kind === "deterministic" && notes.layer ? { layer: notes.layer } : {}),
+    router: notes.router,
+    ...(action ? { action } : {}),
+    visible,
+    startedAt,
+    finishedAt,
+  };
+}
+
+/** The action a response itself carries, when no layer noted a more specific one. */
+function actionFromResponse(
+  response: Exclude<OrchestratorResponse, { type: "error" }>,
+): ProducerAction | undefined {
+  switch (response.type) {
+    case "tool_call":
+      return {
+        tool: response.tool,
+        status: response.result.lockEscalation ? "held_by_lock" : response.result.success ? "executed" : "failed",
+      };
+    case "pending_tool_call":
+      return { tool: response.tool, status: "awaiting_confirmation" };
+    case "text":
+      return response.lockEscalation?.tool
+        ? { tool: response.lockEscalation.tool, status: "held_by_lock" }
+        : undefined;
   }
 }
 
@@ -901,6 +1046,8 @@ async function runTurn(
   // generation time (the runtime's own switch, not a post-hoc strip) and keeps
   // the answer short. Ordinary chat passes nothing and is unchanged.
   options: ProcessOptions = {},
+  // Filled as the turn runs; read by processMessage for the message's producer record.
+  notes: ProducerNotes = { router: { invoked: false } },
 ): Promise<{ response: OrchestratorResponse; source: RenderSource }> {
   // Which surface this turn belongs to. The one derivation, read from the one
   // thing that distinguishes them, and used for both the trace key and the
@@ -957,6 +1104,7 @@ async function runTurn(
     if (deterministic.clarification && surface === "chat" && conversationId) {
       holdClarification(conversationId, deterministic.clarification, options.messageId ?? null);
     }
+    notes.layer = deterministic.layer;
     return out(deterministic.response, "deterministic");
   }
 
@@ -974,7 +1122,7 @@ async function runTurn(
   // Tool routing, before the model and before the model-loaded check — a routed
   // action must work while a chat model is downloading, failed to load, or was
   // never installed. Null means the model route, unchanged; see the header.
-  const routed = await tryRoutedToolCall(userText, lang, sentAt, confirmEnabled, lock);
+  const routed = await tryRoutedToolCall(userText, lang, sentAt, confirmEnabled, lock, notes);
   if (routed) return out(routed, "router-lane");
 
   // With a `prepareEngine` the model may legitimately not be resident yet —
@@ -1374,6 +1522,7 @@ async function runTurn(
       if (held) {
         noteTurnToolOutcome(surface, `held by lock policy: ${held.lockEscalation?.policy}`);
         renderSource = "guard-refusal";
+        notes.action = { tool: call.tool, status: "held_by_lock" };
         return held;
       }
 
@@ -1412,6 +1561,7 @@ async function runTurn(
           `refused by lib/guards (${inadmissible.rule}): ${inadmissible.reason}`,
         );
         renderSource = "guard-refusal";
+        notes.action = { tool: call.tool, status: "refused" };
         return { type: "text", content: inadmissible.message };
       }
 
@@ -1431,6 +1581,7 @@ async function runTurn(
         console.warn(`[Orchestrator] loop protection refused ${call.tool}: ${admitted.reason}`);
         noteTurnToolOutcome(surface, `refused by loop protection: ${admitted.reason}`);
         renderSource = "loop-protection";
+        notes.action = { tool: call.tool, status: "refused" };
         return { type: "text", content: toolLoopMessage(admitted.rule, lang) };
       }
 
@@ -1444,6 +1595,10 @@ async function runTurn(
           { source: "model", utterance: userText, lang },
           lock,
         );
+        notes.action = {
+          tool: call.tool,
+          status: toolResult.lockEscalation ? "held_by_lock" : toolResult.success ? "executed" : "failed",
+        };
         if (toolResult.lockEscalation) {
           renderSource = "guard-refusal";
           return { type: "text", content: toolResult.message, lockEscalation: toolResult.lockEscalation };
@@ -1570,6 +1725,7 @@ async function runTurn(
           console.warn(`[Orchestrator] withholding ${call.tool}: ${unresolved.reason}`);
           noteTurnToolOutcome(surface, `withheld before the confirm card: ${unresolved.reason}`);
           renderSource = "guard-refusal";
+          notes.action = { tool: call.tool, status: "refused" };
           return { type: "text", content: unresolved.message };
         }
         noteTurnToolOutcome(surface, "confirm gate: proposed, nothing dispatched yet");

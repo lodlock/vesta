@@ -4,6 +4,7 @@ import { Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "r
 import { MANAGE_USAGE_URL } from "../lib/chatgpt-plan/contract";
 import {
   accountLabel,
+  connectionSummary,
   describeDiscovery,
   describeProfileStatus,
   describeSignInResult,
@@ -14,9 +15,13 @@ import { useChatGptPlanStore, type ProfileView } from "../lib/store/chatgpt-plan
 import { colors, radii, spacing, typography } from "../lib/theme";
 
 /**
- * Settings → Frontier providers → ChatGPT plan. Account foundation only: sign in with ChatGPT,
- * saved accounts, the active account, its model list. Nothing here sends a chat turn — remote
- * inference is not wired yet — and nothing here touches the app handoffs or an API key.
+ * Settings → Frontier providers → ChatGPT plan: sign in with ChatGPT, saved accounts, the
+ * selected account, its model list. Nothing here sends a chat turn (a conversation chooses a
+ * plan model from its own model picker), and nothing here touches the app handoffs or an API key.
+ *
+ * "Selected" and "connected" are separate facts and the screen keeps them apart: the selected
+ * account is the saved registration Vesta uses, and its connection line says whether that
+ * registration is signed in right now.
  */
 export default function ChatGptPlanScreen() {
   const s = useChatGptPlanStore();
@@ -34,8 +39,8 @@ export default function ChatGptPlanScreen() {
       <Text style={styles.title}>ChatGPT plan</Text>
       <Text style={styles.details}>
         Uses your own ChatGPT plan through OpenAI&apos;s official Sign in with ChatGPT. This is separate from the
-        ChatGPT app handoffs and from API keys, and Vesta never moves to another billing mode on its own. Chatting
-        with these models is not enabled yet.
+        ChatGPT app handoffs and from API keys, and Vesta never moves to another billing mode on its own. To chat
+        with a plan model, choose it for a conversation from that chat&apos;s model picker.
       </Text>
       {s.loaded && !s.available && <Text style={styles.error}>Sign in with ChatGPT is not available in this build.</Text>}
       {s.error && <Text style={styles.error} testID="chatgpt-error">{s.error}</Text>}
@@ -66,6 +71,7 @@ export default function ChatGptPlanScreen() {
           {others.map((v) => (
             <View key={v.profile.id} style={styles.block} testID={`chatgpt-profile-${v.profile.id}`}>
               <Text style={styles.body}>{accountLabel(v.profile)}</Text>
+              <Text style={styles.connection}>{connectionSummary(v.profile)}</Text>
               <Text style={styles.details}>{describeProfileStatus(v.profile)}</Text>
               <View style={styles.row}>
                 <Button label="Use this account" testID={`chatgpt-use-${v.profile.id}`} disabled={signingIn || s.busy}
@@ -88,9 +94,16 @@ function AccountActions({ view, disabled }: { view: ProfileView; disabled: boole
   const s = useChatGptPlanStore();
   const status = profileStatus(view.profile);
   const id = view.profile.id;
+  const healthy = status === "using_plan" || status === "usage_limited";
   return (
     <>
-      {status !== "using_plan" && status !== "usage_limited" && (
+      {/* The same reauthorization path either way: this profile's own issued client id, the
+          identity must match, and no new registration is created. Only the label differs, so a
+          healthy account is not told it needs reconnecting. */}
+      {healthy ? (
+        <Button label="Reauthorize" testID={`chatgpt-reauthorize-${id}`} disabled={disabled}
+          onPress={() => void s.startSignIn({ kind: "reauth", profileId: id })} />
+      ) : (
         <Button label="Reconnect" testID={`chatgpt-reconnect-${id}`} disabled={disabled}
           onPress={() => void s.startSignIn({ kind: "reauth", profileId: id })} />
       )}
@@ -108,7 +121,8 @@ function ActiveAccount({ view, disabled }: { view: ProfileView; disabled: boolea
   const stale = p.modelsStatus !== null && p.modelsStatus !== "ok";
   return (
     <View style={styles.card} testID="chatgpt-active">
-      <Text style={styles.heading}>Active account · {accountLabel(p)}</Text>
+      <Text style={styles.heading}>Selected account · {accountLabel(p)}</Text>
+      <Text style={styles.connection} testID="chatgpt-active-connection">{connectionSummary(p)}</Text>
       <Text style={styles.body} testID="chatgpt-active-status">{describeProfileStatus(p)}</Text>
       {(status === "using_plan" || status === "usage_limited") && (
         <View style={styles.block}>
@@ -139,6 +153,12 @@ function ActiveAccount({ view, disabled }: { view: ProfileView; disabled: boolea
           onPress={() => { Linking.openURL(MANAGE_USAGE_URL).catch(() => undefined); }} />
         <AccountActions view={view} disabled={disabled} />
       </View>
+      {(status === "using_plan" || status === "usage_limited") && (
+        <Text style={styles.details} testID="chatgpt-reauthorize-hint">
+          Reauthorize is optional: it repeats the browser sign-in for this same account, for example after
+          changing what you allowed. Normal use never needs it.
+        </Text>
+      )}
     </View>
   );
 }
@@ -158,6 +178,7 @@ const styles = StyleSheet.create({
   title: { ...typography.heading, color: colors.textPrimary },
   heading: { ...typography.body, fontWeight: "600", color: colors.textPrimary, marginVertical: spacing.xs },
   body: { ...typography.body, color: colors.textPrimary, flexShrink: 1 },
+  connection: { ...typography.bodySmall, fontWeight: "600", color: colors.textSecondary, marginBottom: spacing.xs },
   details: { ...typography.bodySmall, color: colors.textSecondary, marginVertical: spacing.xs },
   error: { ...typography.bodySmall, color: colors.error },
   row: { flexDirection: "row", flexWrap: "wrap", gap: spacing.sm, alignItems: "center" },

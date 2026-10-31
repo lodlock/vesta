@@ -195,11 +195,14 @@ export const ChatBubble = React.memo(function ChatBubble({
 
         {/* How this answer was produced. Assistant messages only: a user
             message has no generation behind it, and a timestamp on one is a
-            different feature. Absent for deterministic answers and for every
-            message written before this was recorded. */}
-        {!isUser && message.generation && (
+            different feature. A deterministic or router answer has no
+            generation but does have a producer record, and shows that alone.
+            Absent for every message written before either was recorded. */}
+        {!isUser && (message.generation || message.producer) && (
           <GenerationMetadataLine
             metadata={message.generation}
+            producer={message.producer}
+            confirmedSuccess={toolResult ? toolResult.success === true : undefined}
             visibility={metadataVisibility}
           />
         )}

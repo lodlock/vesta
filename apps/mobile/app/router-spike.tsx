@@ -417,6 +417,11 @@ export default function RouterSpikeScreen() {
         <Btn label="Crash router (still bound)" disabled={disabled} kind="danger"
           onPress={() => run("simulate crash", () => crashRouter(250))} />
         <Text style={styles.hint}>
+          Chat sends each local message to the selected router, but nothing outside
+          this screen binds, loads or initializes it yet. Until steps 1–3 run here,
+          chat turns report ERR_SERVICE_UNAVAILABLE and go to the chat model.
+        </Text>
+        <Text style={styles.hint}>
           Kill unbinds first, so nothing restarts it. Crash leaves the binding
           in place, so Android may bring the service back with a new PID — both
           are worth seeing.

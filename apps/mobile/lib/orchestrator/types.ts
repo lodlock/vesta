@@ -21,6 +21,12 @@ export interface ParsedToolCall {
  */
 export type GeneratedBy = {
   generation?: import("../llm/generation-metadata").GenerationMetadata;
+  /**
+   * What handled this turn and wrote its visible text — deterministic layer, router, local or
+   * remote model — whether or not a model ran. Attached once, by `processMessage`, to every
+   * non-error response. See ./message-producer.
+   */
+  producer?: import("./message-producer").MessageProducer;
 };
 
 /**
@@ -141,6 +147,13 @@ export interface Message {
    * only, and only ones a model produced; see GenerationMetadata.
    */
   generation?: import("../llm/generation-metadata").GenerationMetadata;
+  /**
+   * What handled the turn and wrote this message's text (./message-producer). Present on
+   * deterministic and router answers as well as model ones, which `generation` cannot be. A
+   * sibling of `content` like `generation`: nothing that builds a prompt reads it. Persisted in
+   * `messages.producer_meta` (migration 19).
+   */
+  producer?: import("./message-producer").MessageProducer;
   /**
    * This message IS a turn that produced no answer — Vesta's own deterministic
    * record of a terminal failure, not something a model said.

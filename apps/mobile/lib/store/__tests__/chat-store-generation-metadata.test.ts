@@ -234,6 +234,35 @@ describe("an assistant message stores the metadata of the turn that produced it"
     expect(assistant.generation).toBeUndefined();
   });
 
+  it("a deterministic reply persists its producer record, with no generation beside it", async () => {
+    const producer = {
+      v: 1,
+      kind: "deterministic" as const,
+      layer: "scheduling" as const,
+      router: { invoked: false as const },
+      action: { tool: "set_timer", status: "executed" as const },
+      visible: "tool_receipt" as const,
+      startedAt: 1,
+      finishedAt: 2,
+    };
+    for (const response of [
+      { type: "tool_call" as const, tool: "set_timer", parameters: { minutes: 2 }, message: "Timer set.",
+        result: { success: true, message: "Timer set." }, producer },
+      { type: "pending_tool_call" as const, tool: "set_alarm", parameters: { time: "07:30" }, message: "Set an alarm?",
+        producer: { ...producer, action: { tool: "set_alarm", status: "awaiting_confirmation" as const }, visible: "confirmation_card" as const } },
+      { type: "text" as const, content: "Do you mean 4 AM or 4 PM?", producer: { ...producer, action: undefined, visible: "vesta_text" as const } },
+    ]) {
+      mockSaveMessage.mockClear();
+      resetStore();
+      mockProcess.mockResolvedValue(response);
+      await useChatStore.getState().sendMessage("timer");
+      const [assistant] = savedAssistantMessages();
+      expect(assistant.producer).toEqual(response.producer);
+      expect(assistant.generation).toBeUndefined();
+      expect(useChatStore.getState().messages.at(-1)!.producer).toEqual(response.producer);
+    }
+  });
+
   it("a failed turn persists no assistant message at all, so no metadata either", async () => {
     mockProcess.mockResolvedValue({ type: "error", error: "input prompt too long" });
 

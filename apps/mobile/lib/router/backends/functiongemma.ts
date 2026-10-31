@@ -134,13 +134,16 @@ async function propose(request: RouterRequest): Promise<RouterProposal> {
       calls: [],
       withheldCalls: [],
       reason: availability.reason,
-      transport: { engine: DESCRIPTOR.engine, code: null },
+      // No host ran anything, so no engine is named. The backend id says what was selected.
+      transport: { engine: null, code: null },
     };
   }
 
   const envelope = await completeRouter(DESCRIPTOR.engine, request.text, request.temporal);
   const transport: RouterTransport = {
-    engine: typeof envelope.engine === "string" ? envelope.engine : DESCRIPTOR.engine,
+    // Only what the host said. A rejection that never reached it (ERR_SERVICE_UNAVAILABLE)
+    // carries no engine, and filling in the selected one would report it as host-observed.
+    engine: typeof envelope.engine === "string" ? envelope.engine : null,
     code: envelope.code,
     roundTripMs: typeof envelope.roundTripMs === "number" ? envelope.roundTripMs : undefined,
     nativeMs: typeof envelope.nativeMs === "number" ? envelope.nativeMs : undefined,

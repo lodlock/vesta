@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ScrollView, View, Text, TextInput, TouchableOpacity, StyleSheet } from "react-native";
-import { useRouter } from "expo-router";
+import { useCallback, useRef, useState } from "react";
+import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
+import { useFocusEffect, useRouter } from "expo-router";
 import {
   createCustomProvider,
   deleteCustomModel,
@@ -16,10 +16,24 @@ import {
 import { setProviderToggle, setTransportToggle, type TransportToggleField } from "../lib/frontier/overrides";
 import { describeEligibility, describeFact, describeToggle } from "../lib/frontier/presentation";
 import type { EffectiveCatalog, EffectiveProvider, EffectiveToggle, EffectiveTransport } from "../lib/frontier/resolver";
-import { CUSTOM_TEMPLATES, customModelStub, customProviderFromTemplate } from "../lib/frontier/templates";
+import {
+  CUSTOM_TEMPLATES,
+  customModelStub,
+  customProviderFromTemplate,
+  templateFormCopy,
+  templateFormErrors,
+  type TemplateFormErrors,
+  type TemplateFormField,
+} from "../lib/frontier/templates";
 import type { CustomTemplateId } from "../lib/frontier/records";
 import type { TriState } from "../lib/frontier/types";
+import { getActiveProfileId, listProfiles } from "../lib/chatgpt-plan/profiles";
+import { planAccountSummary, type PlanAccountSummary } from "../lib/chatgpt-plan/presentation";
+import { FormField, KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
 import { colors, spacing, radii, typography } from "../lib/theme";
+
+/** A provider whose catalog record has a plan-account transport has runtime account state to show. */
+const hasPlanAccount = (p: EffectiveProvider) => p.transports.some((t) => t.kind === "account_plan_api");
 
 /**
  * Advanced editor for the frontier provider catalog. Writes only the USER layer: overrides of
@@ -28,18 +42,32 @@ import { colors, spacing, radii, typography } from "../lib/theme";
  */
 export default function FrontierProvidersScreen() {
   const [catalog, setCatalog] = useState<EffectiveCatalog | null>(null);
+  const [planSummary, setPlanSummary] = useState<PlanAccountSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const busy = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
-      setCatalog(await getEffectiveCatalog());
+      const next = await getEffectiveCatalog();
+      setCatalog(next);
+      // Operational account state, read from the plan profile store: a separate fact from the
+      // catalog policy above it. Read only when some provider has a plan-account transport.
+      if (next.providers.some(hasPlanAccount)) {
+        try {
+          setPlanSummary(planAccountSummary(await listProfiles(), await getActiveProfileId()));
+        } catch {
+          // An unreadable account store says nothing rather than something false.
+          setPlanSummary(null);
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
   }, []);
-  useEffect(() => { void refresh(); }, [refresh]);
+  // On focus, not only on mount: returning from the ChatGPT plan screen after signing in or out
+  // must show the account's new state.
+  useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
 
   /** Runs one write; a refused write shows its validation error and leaves the stored config as it was. */
   const run = async (fn: () => Promise<unknown>) => {
@@ -57,11 +85,11 @@ export default function FrontierProvidersScreen() {
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <KeyboardAwareScrollView style={styles.container} contentContainerStyle={styles.content} testID="frontier-scroll">
       <Text style={styles.title}>Frontier providers</Text>
       <Text style={styles.details}>
         Advanced. Shipped records are read-only; your changes are stored as overrides you can reset. Provider
-        capabilities never authorize device actions. Routing and handoff are not enabled yet.
+        capabilities never authorize device actions. Automatic routing to these providers is not enabled.
       </Text>
       {error && <Text style={styles.error} testID="frontier-error">{error}</Text>}
       {catalog?.invalidRecords.map((r) => (
@@ -70,10 +98,11 @@ export default function FrontierProvidersScreen() {
         </Text>
       ))}
       {catalog?.providers.map((p) => (
-        <ProviderCard key={p.id} provider={p} open={open === p.id} onToggleOpen={() => setOpen(open === p.id ? null : p.id)} run={run} />
+        <ProviderCard key={p.id} provider={p} open={open === p.id} onToggleOpen={() => setOpen(open === p.id ? null : p.id)} run={run}
+          account={hasPlanAccount(p) ? planSummary : null} />
       ))}
       <AddProvider run={run} />
-    </ScrollView>
+    </KeyboardAwareScrollView>
   );
 }
 
@@ -158,8 +187,10 @@ function PlanAccountLink() {
   return <Button label="ChatGPT plan account" testID="open-chatgpt-plan" onPress={() => router.push("/chatgpt-plan")} />;
 }
 
-function ProviderCard({ provider: p, open, onToggleOpen, run }: {
+function ProviderCard({ provider: p, open, onToggleOpen, run, account }: {
   provider: EffectiveProvider; open: boolean; onToggleOpen: () => void; run: Run;
+  /** Runtime account state, only for a provider that has one. Null = no account concept, or unread. */
+  account: PlanAccountSummary | null;
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const shipped = p.origin === "shipped";
@@ -174,6 +205,11 @@ function ProviderCard({ provider: p, open, onToggleOpen, run }: {
       <TouchableOpacity onPress={onToggleOpen} accessibilityLabel={`open-${p.id}`} activeOpacity={0.7}>
         <Text style={styles.heading}>{p.displayName.value} · {shipped ? "Shipped" : "Custom"}</Text>
         <Text style={styles.details}>{describeEligibility(p.eligibility)}</Text>
+        {account && (
+          <Text style={[styles.account, account.attention && styles.accountAttention]} testID={"frontier-account-" + p.id}>
+            Account: {account.text}
+          </Text>
+        )}
         {p.override.kind === "applied" && <Text style={styles.details}>Has user overrides</Text>}
       </TouchableOpacity>
       {open && (
@@ -230,9 +266,10 @@ function ModelsEditor({ provider: p, run }: { provider: EffectiveProvider; run: 
           <Button label="Delete" testID={`delete-model-${p.id}-${m.id}`} onPress={() => run(() => deleteCustomModel(p.id, m.id))} />
         </View>
       ))}
-      <TextInput style={styles.input} placeholder="Model id" value={id} onChangeText={setId} autoCapitalize="none" testID={`model-id-${p.id}`} />
-      <TextInput style={styles.input} placeholder="Display name" value={name} onChangeText={setName} testID={`model-name-${p.id}`} />
-      <TextInput style={styles.input} placeholder="Context window tokens (optional)" value={context} onChangeText={setContext}
+      <FormField label="Model ID" placeholder="qwen3-8b" value={id} onChangeText={setId} autoCapitalize="none" autoCorrect={false}
+        helper="The exact model name the server expects. Saving an existing ID updates that model." testID={`model-id-${p.id}`} />
+      <FormField label="Display name" placeholder="Qwen3 8B" value={name} onChangeText={setName} testID={`model-name-${p.id}`} />
+      <FormField label="Context window (tokens)" optional placeholder="32768" value={context} onChangeText={setContext}
         keyboardType="number-pad" testID={`model-context-${p.id}`} />
       <Button label="Save model" testID={`save-model-${p.id}`} onPress={save} />
     </View>
@@ -244,14 +281,31 @@ function AddProvider({ run }: { run: Run }) {
   const [id, setId] = useState("");
   const [name, setName] = useState("");
   const [extra, setExtra] = useState("");
+  const [errors, setErrors] = useState<TemplateFormErrors | null>(null);
   const spec = CUSTOM_TEMPLATES.find((t) => t.id === template);
+  const copy = template ? templateFormCopy(template) : null;
+  /** Editing a field retires only that field's error; the others still describe what was refused. */
+  const edit = (field: TemplateFormField, set: (v: string) => void) => (v: string) => {
+    set(v);
+    setErrors((e) => e && e.fields[field] ? { ...e, fields: { ...e.fields, [field]: undefined } } : e);
+  };
   const create = () => run(async () => {
     if (!template) return;
-    await createCustomProvider(customProviderFromTemplate(template, {
-      id: id.trim(), displayName: name.trim(),
-      ...(spec?.needs === "packageName" ? { packageName: extra.trim() } : {}),
-      ...(spec?.needs === "url" ? { url: extra.trim() } : {}),
-    }));
+    setErrors(null);
+    const input = { id: id.trim(), name: name.trim(), extra: extra.trim() };
+    try {
+      await createCustomProvider(customProviderFromTemplate(template, {
+        id: input.id, displayName: input.name,
+        ...(spec?.needs === "packageName" ? { packageName: input.extra } : {}),
+        ...(spec?.needs === "url" ? { url: input.extra } : {}),
+      }));
+    } catch (err) {
+      // A refused record is shown at its fields; anything else (storage) still reaches the screen banner.
+      const friendly = templateFormErrors(template, input, err);
+      if (!friendly) throw err;
+      setErrors(friendly);
+      return;
+    }
     setTemplate(null); setId(""); setName(""); setExtra("");
   });
   return (
@@ -260,20 +314,27 @@ function AddProvider({ run }: { run: Run }) {
       <View style={styles.row}>
         {CUSTOM_TEMPLATES.map((t) => (
           <TouchableOpacity key={t.id} accessibilityLabel={`template-${t.id}`} style={[styles.control, template === t.id && styles.selected]}
-            onPress={() => setTemplate(t.id)} activeOpacity={0.7}>
+            onPress={() => { setTemplate(t.id); setErrors(null); }} activeOpacity={0.7}>
             <Text style={styles.button}>{t.label}</Text>
           </TouchableOpacity>
         ))}
       </View>
-      {spec && (
+      {spec && copy && (
         <>
           <Text style={styles.details}>{spec.description}</Text>
-          <TextInput style={styles.input} placeholder="Id (lowercase, e.g. lan-qwen)" value={id} onChangeText={setId} autoCapitalize="none" testID="add-id" />
-          <TextInput style={styles.input} placeholder="Display name" value={name} onChangeText={setName} testID="add-name" />
-          {spec.needs && (
-            <TextInput style={styles.input} placeholder={spec.needs === "packageName" ? "Android package" : "URL"} value={extra}
-              onChangeText={setExtra} autoCapitalize="none" testID="add-extra" />
+          <FormField label={copy.id.label} placeholder={copy.id.placeholder} helper={copy.id.helper} value={id} onChangeText={edit("id", setId)}
+            error={errors?.fields.id} autoCapitalize="none" autoCorrect={false} testID="add-id" />
+          <FormField label={copy.name.label} placeholder={copy.name.placeholder} value={name} onChangeText={edit("name", setName)}
+            error={errors?.fields.name} testID="add-name" />
+          {spec.needs && copy.extra && (
+            <FormField label={copy.extra.label} placeholder={copy.extra.placeholder} helper={copy.extra.helper} value={extra}
+              onChangeText={edit("extra", setExtra)} error={errors?.fields.extra} autoCapitalize="none" autoCorrect={false}
+              keyboardType={spec.needs === "url" ? "url" : "default"} testID="add-extra" />
           )}
+          {(spec.id === "openai_compatible_api" || spec.id === "anthropic_messages_api" || spec.id === "generic_json_http") && (
+            <Text style={styles.details}>Models are added after the provider is created, from its card.</Text>
+          )}
+          {errors?.form && <Text style={styles.error} testID="add-form-error">{errors.form}</Text>}
           <Button label="Create" testID="add-create" onPress={create} />
         </>
       )}
@@ -297,6 +358,6 @@ const styles = StyleSheet.create({
     borderRadius: radii.sm, borderWidth: 1, borderColor: colors.border },
   selected: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
   button: { ...typography.button, color: colors.textPrimary, flexShrink: 1 },
-  input: { ...typography.body, color: colors.textPrimary, borderWidth: 1, borderColor: colors.border, borderRadius: radii.sm,
-    padding: spacing.md, marginVertical: spacing.xs },
+  account: { ...typography.bodySmall, fontWeight: "600", color: colors.textSecondary, marginVertical: spacing.xs },
+  accountAttention: { color: colors.warning },
 });

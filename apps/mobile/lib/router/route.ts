@@ -30,7 +30,7 @@ import { decide } from "./decide";
 import { hostPresent } from "./host";
 import { getPreferredRouterBackend } from "./preference";
 import { ROUTER_ERRORS } from "../router-spike/errors";
-import { DEFAULT_ROUTER_BACKEND, routerBackendDescriptor } from "./registry";
+import { DEFAULT_ROUTER_BACKEND } from "./registry";
 import { routerTemporalContextProblem } from "./temporal-context";
 import type { RouterCallScreen } from "./screen";
 import type { Language } from "../orchestrator/types";
@@ -70,11 +70,14 @@ export async function routeRequest(
   const lang = options.lang ?? "en";
 
   if (!routerHostPresent()) {
-    return unavailableHere(
+    const decision = unavailableHere(
       options.backend ?? DEFAULT_ROUTER_BACKEND,
       "this build has no router module (VESTA_ENABLE_ROUTER=1 required)",
       lang,
     );
+    // No preference is read on this path, so without a caller-named backend the id is the
+    // default only because `decide` needs one.
+    return options.backend ? decision : { ...decision, backendPlaceholder: true };
   }
 
   // The stored choice, resolved three ways rather than two. A stored id this
@@ -144,7 +147,8 @@ function invalidRequest(id: RouterBackendId, reason: string, lang: Language): Ro
       withheldCalls: [],
       reason,
       transport: {
-        engine: routerBackendDescriptor(id)?.engine ?? null,
+        // Nothing was sent, so no host named an engine.
+        engine: null,
         code: ROUTER_ERRORS.INVALID_REQUEST,
       },
     },
@@ -160,10 +164,11 @@ function invalidRequest(id: RouterBackendId, reason: string, lang: Language): Ro
  * `RouterBackendId` for diagnostics, so the stored string is named in the reason
  * instead. The alternative — labelling it `needle3` — is precisely the silent
  * migration this path exists to avoid, and a diagnostics row claiming Needle was
- * unavailable when Needle is fine would send a reader the wrong way.
+ * unavailable when Needle is fine would send a reader the wrong way. The id is still
+ * there for `decide`'s sake, so the decision says it is a placeholder.
  */
 function unknownBackendSelected(stored: string, lang: Language): RouterDecision {
-  return decide(
+  const decision = decide(
     {
       backend: DEFAULT_ROUTER_BACKEND,
       status: "unavailable",
@@ -177,6 +182,7 @@ function unknownBackendSelected(stored: string, lang: Language): RouterDecision 
     "",
     lang,
   );
+  return { ...decision, backendPlaceholder: true };
 }
 
 function unavailableHere(id: RouterBackendId, reason: string, lang: Language): RouterDecision {
@@ -187,7 +193,7 @@ function unavailableHere(id: RouterBackendId, reason: string, lang: Language): R
       calls: [],
       withheldCalls: [],
       reason,
-      transport: { engine: routerBackendDescriptor(id)?.engine ?? null, code: null },
+      transport: { engine: null, code: null },
     },
     "",
     lang,

@@ -9,6 +9,7 @@ import {
   serializeGenerationMetadata,
 } from "../llm/generation-metadata";
 import { parseTurnOrigin, serializeTurnOrigin } from "../lockscreen/provenance";
+import { parseMessageProducer, serializeMessageProducer } from "../orchestrator/message-producer";
 
 export interface Conversation {
   id: string;
@@ -600,6 +601,21 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       );
     `,
   },
+  {
+    // What handled each assistant turn and wrote its text — the deterministic layer, the router,
+    // a local or remote model — as JSON (`lib/orchestrator/message-producer.ts`). The sibling of
+    // `generation_meta`, which only a model run can fill: a deterministic timer or a
+    // router-admitted action had no debug record at all, and could not say whether the router ran.
+    // Display/diagnostic state, never read into a prompt. Enumerations and Vesta-measured timings
+    // only; no router output, no tool parameters (those are in `tool_call` already).
+    //
+    // Nullable, no default, no backfill: a message written before this column existed has no
+    // recorded producer, and NULL says so rather than a guess.
+    version: 19,
+    sql: `
+      ALTER TABLE messages ADD COLUMN producer_meta TEXT;
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's
@@ -715,8 +731,8 @@ export async function getDatabaseSizeBytes(): Promise<number> {
 export async function saveMessage(message: Message): Promise<void> {
   const d = await getDatabase();
   await d.runAsync(
-    `INSERT INTO messages (id, conversation_id, role, content, tool_call, tool_result, model_used, latency_ms, generation_meta, reasoning, created_at, turn_origin)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO messages (id, conversation_id, role, content, tool_call, tool_result, model_used, latency_ms, generation_meta, reasoning, created_at, turn_origin, producer_meta)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     message.id,
     message.conversationId,
     message.role,
@@ -736,6 +752,8 @@ export async function saveMessage(message: Message): Promise<void> {
     message.createdAt,
     // NULL for every message that ran where it is (all but continued lock-screen turns).
     message.turnOrigin ? serializeTurnOrigin(message.turnOrigin) : null,
+    // NULL for a user message and for every message written before migration 19.
+    message.producer ? serializeMessageProducer(message.producer) : null,
   );
 }
 
@@ -758,12 +776,17 @@ export async function getMessages(
 ): Promise<Message[]> {
   const d = await getDatabase();
   const rows = await d.getAllAsync<
-    Message & { generationMeta: string | null; reasoning: string | null; turnOriginRaw?: string | null }
+    Message & {
+      generationMeta: string | null;
+      reasoning: string | null;
+      turnOriginRaw?: string | null;
+      producerRaw?: string | null;
+    }
   >(
     `SELECT id, conversation_id AS conversationId, role, content, tool_call AS toolCall,
             tool_result AS toolResult, model_used AS modelUsed, latency_ms AS latencyMs,
             generation_meta AS generationMeta, reasoning, created_at AS createdAt,
-            turn_origin AS turnOriginRaw
+            turn_origin AS turnOriginRaw, producer_meta AS producerRaw
      FROM messages
      WHERE conversation_id = ?
      ORDER BY created_at ASC
@@ -775,9 +798,10 @@ export async function getMessages(
   // nothing. A row from before the column existed, a corrupt blob and an
   // envelope version this build predates all land on `undefined` — the message
   // is still whole, and provenance is the part allowed to be missing.
-  return rows.map(({ generationMeta, reasoning, turnOriginRaw, ...message }) => {
+  return rows.map(({ generationMeta, reasoning, turnOriginRaw, producerRaw, ...message }) => {
     const generation = parseGenerationMetadata(generationMeta);
     const turnOrigin = parseTurnOrigin(turnOriginRaw);
+    const producer = parseMessageProducer(producerRaw);
     // Absent stays absent. A NULL column — an old row, a prose turn, a turn
     // that reasoned not at all — reads back as no `reasoning` key, never as an
     // empty string that a renderer would draw as an empty Thinking block.
@@ -786,6 +810,7 @@ export async function getMessages(
       ...(generation ? { generation } : {}),
       ...(reasoning ? { reasoning } : {}),
       ...(turnOrigin ? { turnOrigin } : {}),
+      ...(producer ? { producer } : {}),
     };
   });
 }
