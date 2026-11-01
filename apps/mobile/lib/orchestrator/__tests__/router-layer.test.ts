@@ -20,6 +20,7 @@ import { generate, isLoaded } from "../../llm/llm-engine";
 import { dispatchToolCall } from "../tool-dispatcher";
 import { routerBackend } from "../../router/backends";
 import { hostPresent } from "../../router/host";
+import { admitEverySession } from "../../router/__tests__/session-fixtures";
 import type { RouterProposal, RouterToolCall } from "../../router/types";
 
 jest.mock("../../llm/llm-engine", () => ({
@@ -100,6 +101,8 @@ const call = (tool: string, parameters: Record<string, unknown>): RouterToolCall
 });
 
 beforeEach(() => {
+  // Downstream of the session gate; see session-fixtures.ts.
+  admitEverySession();
   jest.clearAllMocks();
   mockIsLoaded.mockReturnValue(true);
   mockHostPresent.mockReturnValue(true);

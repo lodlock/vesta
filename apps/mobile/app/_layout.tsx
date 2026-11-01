@@ -21,6 +21,11 @@ import { finishTrace, recordNativeToJs } from "../lib/dev/startup-trace";
 import { unloadEmbeddingModel, isEmbeddingLoaded } from "../lib/llm/embed-engine";
 import { colors } from "../lib/theme";
 import { openRequestedConversation } from "../lib/lockscreen/continuation";
+import { installDeviceRouterSessionGate } from "../lib/router-lifecycle/session-device";
+
+// Once per JS runtime: routed chat turns are answered only by a prepared router session.
+// Registering loads nothing (see lib/router-lifecycle/session-device.ts).
+installDeviceRouterSessionGate();
 
 // Open chat on the lock-screen surface wrote a conversation for that turn (after the user's
 // unlock); show it, on top. Taken once, so an ordinary later launch is unaffected. `navMounted`

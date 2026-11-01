@@ -30,5 +30,8 @@ export function deviceRouterEvalRunner(
     // reads a clock, so a corpus with a Thursday reference is asked on a Thursday
     // whatever day the run happens on — which is what makes the same-weekday rule
     // measurable at all.
-    routeRequest({ text, temporal }, { backend, lang });
+    //
+    // `developer-bypass`: an eval measures the host as the developer prepared it,
+    // not the chat session gate — the same behaviour it had before the gate existed.
+    routeRequest({ text, temporal }, { backend, lang, session: "developer-bypass" });
 }

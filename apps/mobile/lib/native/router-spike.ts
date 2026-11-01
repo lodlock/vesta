@@ -173,11 +173,45 @@ async function envelope(fn: () => Promise<string>): Promise<RouterEnvelope> {
   }
 }
 
-export function bindRouter(): Promise<RouterEnvelope> {
+/**
+ * Who asked the host to change state: the router session coordinator, or anyone else.
+ *
+ * Every call that can change what `:router` has loaded or initialized — bind,
+ * unbind, load, init, reset, kill, crash — is counted here, synchronously, at the
+ * moment it is issued. A call made by anything other than the session coordinator
+ * (`lib/router-lifecycle/session.ts`) advances `routerForeignMutationCount()`, and a
+ * prepared session that sees the count move refuses to serve chat until it is
+ * prepared again.
+ *
+ * That is how a developer-screen Load or Init — which initializes the host with the
+ * spike's toy tool surface — stops a chat turn from being answered by a process the
+ * session no longer describes. The native status cannot tell the two apart: the
+ * same pid, the same model path and `initialized: true` either way. The count is
+ * per JS runtime, which is the coordinator's lifetime too.
+ *
+ * `"session"` is passed only by the coordinator's own loader; a boundary test
+ * enforces that. The default is the conservative one.
+ */
+export type RouterHostMutationOrigin = "session" | "other";
+
+let foreignMutations = 0;
+
+function issued(origin: RouterHostMutationOrigin): void {
+  if (origin !== "session") foreignMutations += 1;
+}
+
+/** Host-changing calls issued by anything other than the session coordinator. */
+export function routerForeignMutationCount(): number {
+  return foreignMutations;
+}
+
+export function bindRouter(origin: RouterHostMutationOrigin = "other"): Promise<RouterEnvelope> {
+  issued(origin);
   return envelope(() => Router!.bind());
 }
 
-export function unbindRouter(): Promise<RouterEnvelope> {
+export function unbindRouter(origin: RouterHostMutationOrigin = "other"): Promise<RouterEnvelope> {
+  issued(origin);
   return envelope(() => Router!.unbind());
 }
 
@@ -192,7 +226,9 @@ export function unbindRouter(): Promise<RouterEnvelope> {
 export function loadRouterModel(
   engine: string,
   modelPath: string | null = null,
+  origin: RouterHostMutationOrigin = "other",
 ): Promise<RouterEnvelope> {
+  issued(origin);
   return envelope(() => Router!.loadModel(engine, modelPath));
 }
 
@@ -201,7 +237,9 @@ export function initRouter(
   systemPrompt: string,
   toolsJson: string,
   toolIndexPath: string | null = null,
+  origin: RouterHostMutationOrigin = "other",
 ): Promise<RouterEnvelope> {
+  issued(origin);
   return envelope(() => Router!.initRouter(engine, systemPrompt, toolsJson, toolIndexPath));
 }
 
@@ -236,7 +274,8 @@ export function completeRouter(
   );
 }
 
-export function resetRouter(): Promise<RouterEnvelope> {
+export function resetRouter(origin: RouterHostMutationOrigin = "other"): Promise<RouterEnvelope> {
+  issued(origin);
   return envelope(() => Router!.reset());
 }
 
@@ -247,12 +286,14 @@ export function resetRouter(): Promise<RouterEnvelope> {
  * is confirmed from ActivityManager's list of this app's own processes, not
  * from /proc, which an app cannot read about another process on Android 10+.
  */
-export function killRouter(): Promise<RouterEnvelope> {
+export function killRouter(origin: RouterHostMutationOrigin = "other"): Promise<RouterEnvelope> {
+  issued(origin);
   return envelope(() => Router!.killRouter());
 }
 
 /** Uncontrolled death while still bound. Android may restart the service. */
 export function crashRouter(delayMs = 250): Promise<RouterEnvelope> {
+  issued("other");
   return envelope(() => Router!.simulateCrash(delayMs));
 }
 

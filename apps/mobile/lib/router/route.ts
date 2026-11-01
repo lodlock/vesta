@@ -4,6 +4,7 @@
 //
 //     user request
 //       → selected router backend        (preference.ts + backends/)
+//       → prepared session admits it     (session-gate.ts; refused → escalate)
 //       → normalized proposal            (RouterProposal)
 //       → Vesta's screen                 (screen.ts — shared, identical for all)
 //       → canonical decision             (RouterDecision)
@@ -31,6 +32,7 @@ import { hostPresent } from "./host";
 import { getPreferredRouterBackend } from "./preference";
 import { ROUTER_ERRORS } from "../router-spike/errors";
 import { DEFAULT_ROUTER_BACKEND } from "./registry";
+import { routerSessionGate } from "./session-gate";
 import { routerTemporalContextProblem } from "./temporal-context";
 import type { RouterCallScreen } from "./screen";
 import type { Language } from "../orchestrator/types";
@@ -49,6 +51,15 @@ export interface RouteOptions {
   lang?: Language;
   /** Substituted screen, for tests and for a future tool-surface version. */
   screen?: RouterCallScreen;
+  /**
+   * Whether the router session gate applies. Omitted means it does.
+   *
+   * `"developer-bypass"` is for the developer screen and the on-device eval runner,
+   * which exercise whatever the host holds right now — including a spike-initialized
+   * one — on purpose, with a backend they name. A boundary test confines it to those
+   * two files; chat never passes it.
+   */
+  session?: "enforce" | "developer-bypass";
 }
 
 /**
@@ -117,8 +128,70 @@ export async function routeRequest(
     return invalidRequest(id, problem, lang);
   }
 
+  if (options.session === "developer-bypass") {
+    const proposal = await routerBackend(id).propose(request);
+    return decide(proposal, request.text, lang, options.screen, request.temporal);
+  }
+
+  // The session gate. Only a prepared session that still matches the selected
+  // backend, its active verified model and the live host process may be asked —
+  // and asking it never loads anything, so a turn with no ready session escalates
+  // now rather than after a load. See `session-gate.ts`.
+  const gate = routerSessionGate();
+  if (!gate) {
+    return sessionNotReady(id, "no router session coordinator is registered in this process", lang);
+  }
+  const admission = await gate.admit(id);
+  if (!admission.ok) {
+    return sessionNotReady(id, `${admission.code}: ${admission.reason}`, lang);
+  }
+
   const proposal = await routerBackend(id).propose(request);
+  const settled = gate.settle(admission.ticket, {
+    code: proposal.transport.code,
+    routerPid: proposal.transport.routerPid ?? null,
+  });
+  if (!settled.ok) {
+    // It ran, and what it said is discarded: the process or host state that
+    // answered is not the session that was admitted. `error`, not `unavailable` —
+    // something did run — and the host's own engine name and timings are kept,
+    // because they are what was observed.
+    return decide(
+      {
+        backend: id,
+        status: "error",
+        calls: [],
+        withheldCalls: [],
+        reason: `${settled.code}: ${settled.reason}`,
+        transport: { ...proposal.transport, code: ROUTER_ERRORS.SESSION_STALE },
+      },
+      "",
+      lang,
+    );
+  }
   return decide(proposal, request.text, lang, options.screen, request.temporal);
+}
+
+/**
+ * The decision for "no prepared session may answer this", built without asking one.
+ *
+ * `unavailable`, like an unhosted engine: nothing ran. Attributed to the backend
+ * that was selected — never to another one — and carrying a code assigned in this
+ * process, so a producer record cannot be read as the host having refused.
+ */
+function sessionNotReady(id: RouterBackendId, reason: string, lang: Language): RouterDecision {
+  return decide(
+    {
+      backend: id,
+      status: "unavailable",
+      calls: [],
+      withheldCalls: [],
+      reason: `the router session is not ready (${reason}); nothing was sent to the router`,
+      transport: { engine: null, code: ROUTER_ERRORS.SESSION_NOT_READY },
+    },
+    "",
+    lang,
+  );
 }
 
 /**

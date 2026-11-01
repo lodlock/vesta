@@ -27,6 +27,7 @@ import { getConfig, setConfig } from "../../storage/database";
 import { DEFAULT_ROUTER_BACKEND, routerBackendDescriptor } from "../registry";
 import { getPreferredRouterBackend, setPreferredRouterBackend } from "../preference";
 import { routeRequest } from "../route";
+import { admitEverySession } from "./session-fixtures";
 import type { RouterTemporalContext } from "../types";
 
 jest.mock("../../native/router-spike", () => ({
@@ -91,6 +92,8 @@ function hostHosts(...engines: string[]) {
 }
 
 beforeEach(() => {
+  // Downstream of the session gate; see session-fixtures.ts.
+  admitEverySession();
   jest.clearAllMocks();
   rows.clear();
   mockComplete.mockResolvedValue(needleReply as never);

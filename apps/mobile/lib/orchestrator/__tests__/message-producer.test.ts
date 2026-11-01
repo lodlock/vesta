@@ -19,6 +19,7 @@ import { generate, isLoaded } from "../../llm/llm-engine";
 import { dispatchToolCall } from "../tool-dispatcher";
 import { routerBackend } from "../../router/backends";
 import { hostPresent } from "../../router/host";
+import { admitEverySession } from "../../router/__tests__/session-fixtures";
 import { getPreferredRouterBackend } from "../../router/preference";
 import { DEFAULT_ROUTER_BACKEND, routerBackendDescriptor } from "../../router/registry";
 import { messageProducerRows, producerCompactSegments } from "../message-producer";
@@ -73,6 +74,8 @@ function proposal(over: Partial<RouterProposal> = {}): RouterProposal {
 const call = (tool: string, parameters: Record<string, unknown>): RouterToolCall => ({ tool, parameters });
 
 beforeEach(() => {
+  // Downstream of the session gate; see session-fixtures.ts.
+  admitEverySession();
   jest.clearAllMocks();
   mockIsLoaded.mockReturnValue(true);
   mockHostPresent.mockReturnValue(true);

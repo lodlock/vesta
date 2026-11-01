@@ -26,6 +26,7 @@ import { decide } from "../decide";
 import { screenToolCallV2 } from "../grounding";
 import { captureRouterTemporalContext } from "../temporal-context";
 import { routeRequest } from "../route";
+import { admitEverySession } from "./session-fixtures";
 import { hostPresent } from "../host";
 import { routerBackend } from "../backends";
 import { ROUTER_ERRORS } from "../../router-spike/errors";
@@ -63,6 +64,8 @@ const call = (tool: string, parameters: Record<string, unknown> = {}): RouterToo
 const propose = jest.fn<Promise<RouterProposal>, [unknown]>();
 
 beforeEach(() => {
+  // Downstream of the session gate; see session-fixtures.ts.
+  admitEverySession();
   jest.clearAllMocks();
   mockHostPresent.mockReturnValue(true);
   mockRouterBackend.mockReturnValue({

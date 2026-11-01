@@ -149,6 +149,7 @@ async function propose(request: RouterRequest): Promise<RouterProposal> {
     nativeMs: typeof envelope.nativeMs === "number" ? envelope.nativeMs : undefined,
     queuedMs: typeof envelope.queuedMs === "number" ? envelope.queuedMs : undefined,
     serialized: envelope.serialized === true,
+    routerPid: typeof envelope.routerPid === "number" ? envelope.routerPid : undefined,
   };
 
   if (envelope.code !== ROUTER_ERRORS.OK) {

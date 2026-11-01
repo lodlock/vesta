@@ -226,6 +226,16 @@ describe("routing has exactly one entry point on the chat path", () => {
     expect(source).toContain("toolRequiresConfirmation");
   });
 
+  it("names no session, slot or lifecycle concept in the orchestrator", () => {
+    // The session gate sits inside `routeRequest`. The orchestrator still consumes
+    // one canonical decision and does not learn whether a session, a slot or a
+    // load stood behind it — so it has no way to start one mid-turn.
+    const code = codeOnly(fs.readFileSync(path.join(MOBILE_ROOT, ENTRY_POINT), "utf8"));
+    for (const token of ["session-gate", "router-lifecycle", "prepare(", "developer-bypass"]) {
+      expect(code).not.toContain(token);
+    }
+  });
+
   it("names no routing engine, and no backend id, in the orchestrator", () => {
     // The orchestrator consumes a canonical decision. If it knows which engine or
     // which backend produced it, the decision was not canonical enough.
@@ -233,5 +243,100 @@ describe("routing has exactly one entry point on the chat path", () => {
     for (const token of ["needle", "functiongemma", "litertlm", ".cact"]) {
       expect(code.toLowerCase()).not.toContain(token);
     }
+  });
+});
+
+describe("only a prepared router session reaches native inference", () => {
+  // Added with the router session coordinator (2026-10-31). Before it, the chat
+  // lane's only protection against answering from an unprepared host was that
+  // nothing had bound one. These hold the shape that replaced that: the routing
+  // lane can complete and read status but never bind, load or initialize; the
+  // gate is registered from one place; the bypass is confined to developer tools;
+  // and only the coordinator's own loader may attribute host calls to the session.
+
+  /** Production sources under `dir`, tests excluded. */
+  function productionFiles(dir: string): string[] {
+    const out: string[] = [];
+    const walk = (current: string) => {
+      for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+        if (entry.name === "__tests__") continue;
+        const full = path.join(current, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/\.tsx?$/.test(entry.name)) out.push(full);
+      }
+    };
+    walk(path.join(MOBILE_ROOT, dir));
+    return out;
+  }
+
+  const ALL = ["lib", "app", "components"].flatMap(productionFiles).map((file) => ({
+    relative: path.relative(MOBILE_ROOT, file).split(path.sep).join("/"),
+    code: codeOnly(fs.readFileSync(file, "utf8")),
+  }));
+
+  it("has the files it is about", () => {
+    const names = ALL.map((f) => f.relative);
+    expect(names).toContain("lib/router/session-gate.ts");
+    expect(names).toContain("lib/router-lifecycle/session.ts");
+    expect(names).toContain("lib/router-lifecycle/session-device.ts");
+  });
+
+  it("gives the routing lane completion and status, and no way to change the host", () => {
+    // `lib/router` reaches the transport for exactly three things. Bind, load,
+    // init, reset, kill and crash are the session coordinator's — or the
+    // developer screen's, which the coordinator then refuses to trust.
+    const ALLOWED = new Set(["completeRouter", "isRouterAvailable", "routerStatus"]);
+    const offenders: string[] = [];
+    for (const f of FILES) {
+      for (const m of codeOnly(f.source).matchAll(
+        /import\s+(?!type\b)\{([^}]*)\}\s+from\s+"[^"]*native\/router-spike"/g,
+      )) {
+        for (const name of m[1].split(",").map((n) => n.trim().replace(/^type\s+/, ""))) {
+          if (name && !m[1].includes(`type ${name}`) && !ALLOWED.has(name)) {
+            offenders.push(`${f.relative} imports ${name}`);
+          }
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("never imports the lifecycle from the routing lane", () => {
+    // The direction is fixed: the lifecycle depends on `lib/router` (registry,
+    // gate port), never the reverse. The gate is a port so this can hold.
+    const offenders = FILES.filter((f) => /from\s+"[^"]*router-lifecycle/.test(f.source)).map(
+      (f) => f.relative,
+    );
+    expect(offenders).toEqual([]);
+  });
+
+  it("registers the gate from the device wiring and nowhere else", () => {
+    const setters = ALL.filter((f) => f.code.includes("setRouterSessionGate(")).map((f) => f.relative);
+    expect(setters.sort()).toEqual([
+      "lib/router-lifecycle/session-device.ts",
+      "lib/router/session-gate.ts",
+    ]);
+  });
+
+  it("confines the gate bypass to the developer screen and the eval runner", () => {
+    const users = ALL.filter((f) => f.code.includes('"developer-bypass"')).map((f) => f.relative);
+    expect(users.sort()).toEqual([
+      "app/router-spike.tsx",
+      "lib/router-eval/device-runner.ts",
+      "lib/router/route.ts",
+    ]);
+  });
+
+  it("lets only the coordinator's loader attribute host calls to the session", () => {
+    // Anything else that claimed `"session"` would change the host without
+    // invalidating the session that described it.
+    const claimers = ALL.filter(
+      (f) =>
+        /deviceRouterEngineLoader\(\s*\{[^}]*origin:\s*"session"/.test(f.code) ||
+        /(?:bindRouter|unbindRouter|loadRouterModel|initRouter|resetRouter|killRouter)\([^)]*"session"/.test(
+          f.code,
+        ),
+    ).map((f) => f.relative);
+    expect(claimers).toEqual(["lib/router-lifecycle/session-device.ts"]);
   });
 });
