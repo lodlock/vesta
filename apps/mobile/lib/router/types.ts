@@ -75,6 +75,12 @@ export interface RouterTransport {
   queuedMs?: number;
   /** True when the host says this request queued behind another. */
   serialized?: boolean;
+  /**
+   * The pid of the `:router` process that answered, as the host reported it. Read by
+   * the session gate to refuse an answer from a process the prepared session does
+   * not describe. Not a producer-record field.
+   */
+  routerPid?: number;
 }
 
 /**

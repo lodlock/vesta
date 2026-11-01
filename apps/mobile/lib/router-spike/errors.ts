@@ -179,6 +179,10 @@ export const ROUTER_ERRORS = {
    * there is no other record of them.
    */
   MALFORMED_OUTPUT: "ERR_MALFORMED_OUTPUT",
+  // Assigned in Vesta's process, never by the host: the router session gate
+  // (`lib/router/session-gate.ts`) refused to send, or refused an answer.
+  SESSION_NOT_READY: "ERR_SESSION_NOT_READY",
+  SESSION_STALE: "ERR_SESSION_STALE",
 } as const;
 
 export type RouterErrorCode = (typeof ROUTER_ERRORS)[keyof typeof ROUTER_ERRORS];
@@ -220,6 +224,12 @@ const EXPLANATIONS: Record<string, string> = {
     "The request itself was unusable, so nothing ran. Protocol 3 requires an " +
     "offset-aware referenceTime with seconds and an IANA timeZone whose offset at that " +
     "instant matches. Nothing is wrong with the engine, the artifact or the device.",
+  [ROUTER_ERRORS.SESSION_NOT_READY]:
+    "No prepared router session matches the selected backend and its active, verified " +
+    "model, so nothing was sent to the router. The turn went to the chat model.",
+  [ROUTER_ERRORS.SESSION_STALE]:
+    "The router answered, but the process or host state that answered is no longer the " +
+    "prepared session, so the answer was discarded and the session invalidated.",
   [ROUTER_ERRORS.ENGINE_UNSUPPORTED]:
     "This build's router process does not host that engine, or it already has a different one loaded. Killing and restarting :router is the only way to change the resident engine.",
 };

@@ -194,7 +194,9 @@ export default function RouterSpikeScreen() {
             temporal: captureRouterTemporalContext(new Date()),
             includeRawOutput: true,
           },
-          { backend },
+          // Whatever the host holds right now, on purpose: this screen inits it with the
+          // spike surface, which the chat session gate would (correctly) refuse.
+          { backend, session: "developer-bypass" },
         );
         record(entryForDecision(label, decision));
       } finally {

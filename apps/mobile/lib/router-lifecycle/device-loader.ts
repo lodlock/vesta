@@ -11,9 +11,10 @@
 // `lib/router/registry.ts`, read here through `routerEngineSystemPrompt(engine)`
 // — the same table the host digests for
 // `inferenceContract.systemPromptSha256`, so the bytes sent and the bytes
-// declared cannot be two different strings. It is `null` for both engines today,
-// because no Vesta router model has shipped for either, and `init` then refuses
-// before calling the engine rather than inventing something to send. A default
+// declared cannot be two different strings. FunctionGemma carries the r2e2
+// release's prompt; Needle's is `null`, because no Vesta Needle model has shipped,
+// and `init` then refuses before calling the engine rather than inventing
+// something to send. A default
 // WRITTEN HERE would still be wrong for the reason it always was — it would
 // become the de-facto contract, chosen by whoever edited this file rather than
 // by whoever trained the model — so this file still writes none; it reads one.
@@ -64,6 +65,7 @@ import {
   initRouter,
   killRouter,
   loadRouterModel,
+  type RouterHostMutationOrigin,
 } from "../native/router-spike";
 import { canonicalRouterSystemPrompt } from "../router/inference-identity";
 import { routerEngineSystemPrompt } from "../router/registry";
@@ -96,27 +98,35 @@ export interface DeviceLoaderConfig {
    * `canonicalRouterToolSurface()`, with no argument to get wrong.
    */
   systemPrompt?: string;
+  /**
+   * Who these host calls are attributed to (`RouterHostMutationOrigin` in the
+   * transport). Only the router session coordinator's own loader says `"session"`;
+   * activation and every other use leave it at the default, so they invalidate a
+   * prepared session rather than being mistaken for it.
+   */
+  origin?: RouterHostMutationOrigin;
 }
 
 export function deviceRouterEngineLoader(
   config: DeviceLoaderConfig = {},
 ): RouterEngineLoader {
   const toolsJson = canonicalRouterToolSurface();
+  const origin = config.origin ?? "other";
 
   return {
     async restart(): Promise<void> {
       // The kill is best-effort and the rebind is not. A host that was never
       // bound cannot be killed, and that is not a failure of the restart - the
       // postcondition is "nothing is resident", which is already true.
-      await killRouter().catch(() => undefined);
-      const bound = await bindRouter();
+      await killRouter(origin).catch(() => undefined);
+      const bound = await bindRouter(origin);
       if (bound.code !== ROUTER_ERRORS.OK) {
         throw new Error(bound.error ?? explain(bound.code) ?? bound.code);
       }
     },
 
     async load(engine: string, artifactPath: string): Promise<EngineStepResult> {
-      const envelope = await loadRouterModel(engine, artifactPath);
+      const envelope = await loadRouterModel(engine, artifactPath, origin);
       return step(envelope.code, envelope.error);
     },
 
@@ -149,7 +159,7 @@ export function deviceRouterEngineLoader(
             "leading or trailing whitespace",
         };
       }
-      const envelope = await initRouter(engine, prompt, toolsJson, null);
+      const envelope = await initRouter(engine, prompt, toolsJson, null, origin);
       return step(envelope.code, envelope.error);
     },
   };
