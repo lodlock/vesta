@@ -190,6 +190,31 @@ describe("the physical failure: model history never becomes authority", () => {
     });
     expect(mockAlarm).not.toHaveBeenCalled();
   });
+
+  it("an assistant overlay's opened receipt (an EXECUTED timer, as Open chat stores it) is context only", async () => {
+    // The overlay's own record: the timer already ran once, before this conversation existed.
+    anyTimer();
+    const opened: Message[] = [
+      { id: "u1", conversationId: "o", role: "user", content: "set a 30 second timer", createdAt: NOW.getTime() - 60_000 },
+      {
+        id: "a1",
+        conversationId: "o",
+        role: "assistant",
+        content: "Timer set for 30 seconds",
+        toolCall: JSON.stringify({ tool: "set_timer", parameters: { seconds: 30 } }),
+        toolResult: JSON.stringify({ success: true, message: "Timer set for 30 seconds" }),
+        createdAt: NOW.getTime() - 59_000,
+      },
+    ];
+    const res = await processMessage("thanks, that's all", opened, "en", undefined, undefined, NOW, {
+      conversationId: "o",
+    });
+    // The model reads the receipt as a text annotation, and its repeated call is refused.
+    const prompt = JSON.stringify(mockGenerate.mock.calls[0]);
+    expect(prompt).toContain("[Tool: set_timer → success]");
+    expect(res.type).toBe("text");
+    expect(scheduledAnything()).toBe(0);
+  });
 });
 
 describe("MUST REFUSE — a scheduling word, a question or a negation is not a request", () => {

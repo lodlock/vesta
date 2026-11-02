@@ -36,6 +36,7 @@ jest.mock("../../orchestrator/orchestrator", () => ({
 jest.mock("../../native/assist", () => ({
   startAssistCapture: jest.fn(async () => {}),
   finishAssistantActivity: jest.fn(),
+  moveAssistantTaskToBack: jest.fn(),
 }));
 jest.mock("../../native/speech", () => ({
   speak: jest.fn(async () => "done"),
@@ -288,20 +289,36 @@ describe("a superseding invocation also stops the old work", () => {
   });
 });
 
-describe("Open Chat also releases the model", () => {
-  it("stops an in-flight generation on the way out", async () => {
+describe("Open Chat before the turn has anything to open", () => {
+  // It used to stop the generation and reveal the app — on whatever chat was open before the
+  // assistant was invoked. This turn owns no conversation yet, so there is nothing of its own
+  // to show, and nothing else may be shown instead.
+  it("fails closed on the card, and leaves the generation running", async () => {
     const { turn, generation } = await startGenerating();
 
-    await state().openChat();
+    await expect(state().openChat()).resolves.toBeNull();
 
-    expect(mockStopGeneration).toHaveBeenCalledTimes(1);
-    // Open Chat stays inside Vesta, so the app must render — not a blank screen.
-    expect(state().leaving).toBe(false);
-    expect(state().active).toBe(false);
+    expect(mockStopGeneration).not.toHaveBeenCalled();
+    expect(state()).toMatchObject({ active: true, leaving: false, phase: "thinking" });
+    expect(state().openChatError).toMatch(/nothing from this request/);
 
-    generation.resolve({ type: "text", content: "an abandoned answer" });
+    // The answer still arrives, and is written down as a model answer always is.
+    generation.resolve({ type: "text", content: "the answer" });
     await turn;
-    expect(mockCreate).not.toHaveBeenCalled();
+    expect(state().phase).toBe("answer");
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("once the answer is complete, opening it stops nothing", async () => {
+    const { turn, generation } = await startGenerating();
+    generation.resolve({ type: "text", content: "the answer" });
+    await turn;
+    expect(state().phase).toBe("answer");
+
+    await expect(state().openChat()).resolves.not.toBeNull();
+
+    // No engine signal of any kind: work on other surfaces is never this tap's to cancel.
+    expect(mockStopGeneration).not.toHaveBeenCalled();
   });
 });
 

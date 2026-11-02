@@ -24,6 +24,7 @@ import {
   saveMessage,
   updateConversationTitle,
 } from "../../storage/database";
+import { presentResultCards } from "./assist-overlay-fixtures";
 import type { Message } from "../../orchestrator/types";
 
 // Call order across module boundaries — needed to prove that the write happens
@@ -38,6 +39,7 @@ jest.mock("../../orchestrator/orchestrator", () => ({
 jest.mock("../../native/assist", () => ({
   startAssistCapture: jest.fn(async () => {}),
   finishAssistantActivity: jest.fn(),
+  moveAssistantTaskToBack: jest.fn(),
 }));
 jest.mock("../../native/speech", () => ({
   speak: jest.fn(async () => "done"),
@@ -99,8 +101,11 @@ const silentEngine = () => {
   });
 };
 
+// Plays the overlay's part, so a result's dismissal window can start.
+let unpresent: () => void = () => {};
 beforeEach(() => {
   jest.clearAllMocks();
+  unpresent = presentResultCards();
   mockOrder.length = 0;
   useAssistStore.getState().dismiss();
   declines();
@@ -117,6 +122,7 @@ beforeEach(() => {
 afterEach(() => {
   // Cancel any auto-finish still armed BEFORE the fake clock is thrown away,
   // otherwise its timer outlives the suite and holds the worker open.
+  unpresent();
   useAssistStore.getState().dismiss();
   jest.runOnlyPendingTimers();
   jest.useRealTimers();

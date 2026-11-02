@@ -239,11 +239,13 @@ class VestaVoiceActivity : Activity() {
      * path and the text is consumed once.
      */
     private fun deliverToApp(text: String) {
-        VestaAssistBridge.offer(text)
+        val token = VestaAssistBridge.offer(text)
+        // The token binds the instance that receives this intent (a new one, or the singleTask
+        // instance through onNewIntent) to this invocation. See VestaAssistInvocations.
         startActivity(
-            Intent(this, MainActivity::class.java).addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            )
+            Intent(this, MainActivity::class.java)
+                .putExtra(VestaAssistInvocations.EXTRA_TOKEN, token)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         )
     }
 

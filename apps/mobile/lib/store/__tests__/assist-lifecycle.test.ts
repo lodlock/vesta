@@ -18,7 +18,7 @@
 // The invariant under test throughout: everything a turn does is scoped to its
 // session id, ids never repeat, and ending a session is transient cleanup only.
 
-import { useAssistStore, isLongAnswer, lingerFor } from "../assist-store";
+import { useAssistStore, isLongAnswer, LONG_ANSWER_IDLE_WINDOW_MS } from "../assist-store";
 import {
   processMessage,
   processDeterministic,
@@ -26,6 +26,7 @@ import {
 import { finishAssistantActivity } from "../../native/assist";
 import { speak, stopSpeaking } from "../../native/speech";
 import { getConfig, createConversation } from "../../storage/database";
+import { presentResultCards, DEFAULT_RESULT_WINDOW_MS } from "./assist-overlay-fixtures";
 
 jest.mock("../../orchestrator/orchestrator", () => ({
   processMessage: jest.fn(),
@@ -35,6 +36,7 @@ jest.mock("../../orchestrator/orchestrator", () => ({
 jest.mock("../../native/assist", () => ({
   startAssistCapture: jest.fn(async () => {}),
   finishAssistantActivity: jest.fn(),
+  moveAssistantTaskToBack: jest.fn(),
 }));
 jest.mock("../../native/speech", () => ({
   speak: jest.fn(async () => "done"),
@@ -113,8 +115,10 @@ function deferred<T>() {
 /** Drains the microtask queue so an in-flight turn reaches its next await. */
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
+let unpresent: () => void = () => {};
 beforeEach(() => {
   jest.clearAllMocks();
+  unpresent = presentResultCards();
   useAssistStore.getState().endSession();
   mockScheduling.mockResolvedValue(null);
   mockSpeak.mockResolvedValue("done");
@@ -124,7 +128,9 @@ beforeEach(() => {
 afterEach(() => {
   // The answer path arms a 6s auto-finish; left running it would fire inside a
   // later test (which is the production bug in miniature).
+  unpresent();
   useAssistStore.getState().endSession();
+  jest.useRealTimers();
 });
 
 describe("session identity", () => {
@@ -368,8 +374,10 @@ describe("cleanup is transient only", () => {
 
   it("writes nothing for a deterministic turn that just ends", async () => {
     mockScheduling.mockResolvedValue({ response: timerSet } as never);
+    jest.useFakeTimers();
 
     await state().handle("five minute timer", 1);
+    await jest.advanceTimersByTimeAsync(DEFAULT_RESULT_WINDOW_MS);
 
     // Done/timeout already happened (the turn leaves on its own): no chat.
     expect(mockCreateConversation).not.toHaveBeenCalled();
@@ -389,7 +397,8 @@ describe("a long answer is not taken away while it is being read", () => {
   it("classifies answers by whether they need scrolling", () => {
     expect(isLongAnswer(SHORT)).toBe(false);
     expect(isLongAnswer(LONG)).toBe(true);
-    expect(lingerFor(LONG)).toBeGreaterThan(lingerFor(SHORT) * 10);
+    // Longer than the longest result window a user can choose (60 s).
+    expect(LONG_ANSWER_IDLE_WINDOW_MS).toBeGreaterThan(60_000);
   });
 
   it("still dismisses a short answer on its own", async () => {
@@ -398,7 +407,7 @@ describe("a long answer is not taken away while it is being read", () => {
     await state().handle("what time is it", 1);
     expect(state().phase).toBe("answer");
 
-    await jest.advanceTimersByTimeAsync(lingerFor(SHORT) + 1_000);
+    await jest.advanceTimersByTimeAsync(DEFAULT_RESULT_WINDOW_MS + 1_000);
     jest.useRealTimers();
 
     expect(state().active).toBe(false);
@@ -410,7 +419,7 @@ describe("a long answer is not taken away while it is being read", () => {
     await state().handle("tell me about dwarves", 1);
 
     // Well past when a short answer would have taken itself away.
-    await jest.advanceTimersByTimeAsync(lingerFor(SHORT) * 3);
+    await jest.advanceTimersByTimeAsync(DEFAULT_RESULT_WINDOW_MS * 3);
 
     expect(state().active).toBe(true);
     expect(state().phase).toBe("answer");
@@ -423,13 +432,13 @@ describe("a long answer is not taken away while it is being read", () => {
     await state().handle("tell me about dwarves", 1);
 
     // Just short of the deadline, then read on.
-    await jest.advanceTimersByTimeAsync(lingerFor(LONG) - 5_000);
+    await jest.advanceTimersByTimeAsync(LONG_ANSWER_IDLE_WINDOW_MS - 5_000);
     state().keepAlive();
-    await jest.advanceTimersByTimeAsync(lingerFor(LONG) - 5_000);
+    await jest.advanceTimersByTimeAsync(LONG_ANSWER_IDLE_WINDOW_MS - 5_000);
     expect(state().active).toBe(true);
 
     // And it does eventually go, once reading has actually stopped.
-    await jest.advanceTimersByTimeAsync(lingerFor(LONG));
+    await jest.advanceTimersByTimeAsync(LONG_ANSWER_IDLE_WINDOW_MS);
     expect(state().active).toBe(false);
     jest.useRealTimers();
   });

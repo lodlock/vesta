@@ -15,7 +15,7 @@
 // the screen and trap the user on a surface whose whole purpose is to get out
 // of the way.
 
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useState } from "react";
 import {
   View,
   Text,
@@ -28,17 +28,19 @@ import {
   StyleSheet,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useAssistStore } from "../lib/store/assist-store";
+import { useAssistStore, type SelectConversation } from "../lib/store/assist-store";
 import { Markdown } from "./Markdown";
+import { msUntilNextTick, secondsUntil } from "../lib/assist/result-dismiss";
 import { colors, spacing, radii, typography } from "../lib/theme";
 
 export function AssistOverlay({
   onOpenChat,
 }: {
-  // Receives the conversation THIS turn was written to, so the app opens the
+  // Shows the conversation THIS turn was written to, so the app opens the
   // interaction the user was just having rather than the last chat they had.
-  // Null when there was nothing worth writing.
-  onOpenChat: (chatId: string | null) => void;
+  // Resolves once that exact conversation is selected; rejects otherwise, and
+  // the card then stays up with a notice instead of revealing any other chat.
+  onOpenChat: SelectConversation;
 }) {
   const phase = useAssistStore((s) => s.phase);
   const transcript = useAssistStore((s) => s.transcript);
@@ -53,6 +55,9 @@ export function AssistOverlay({
   const backAssist = useAssistStore((s) => s.back);
   const takeOver = useAssistStore((s) => s.openChat);
   const keepAlive = useAssistStore((s) => s.keepAlive);
+  const sessionId = useAssistStore((s) => s.sessionId);
+  const resultPresented = useAssistStore((s) => s.resultPresented);
+  const openChatError = useAssistStore((s) => s.openChatError);
   const insets = useSafeAreaInsets();
   // Two lines is the right default — the prompt is context, not the content —
   // but a long dictation has to be checkable, because the only way to know the
@@ -75,12 +80,23 @@ export function AssistOverlay({
     return () => sub.remove();
   }, [backAssist]);
 
-  // Done leaves entirely; Open Chat keeps Vesta up, stops the auto-finish and
-  // persists the turn before handing over its conversation id.
+  // Done leaves entirely; Open Chat keeps Vesta up, stops the auto-finish,
+  // persists the turn and has the app show that conversation before the card
+  // goes. A failure is the store's to report on the card — there is no
+  // "open the app anyway" path here. The tap names the invocation whose card it
+  // was made on: one landing after that card was replaced opens nothing.
   const close = () => closeAssist();
   const openChat = () => {
-    takeOver().then(onOpenChat).catch(() => onOpenChat(null));
+    void takeOver(onOpenChat, sessionId);
   };
+
+  // A completed result (an action's, or a model's answer) is on screen once this commit has
+  // drawn it. The store counts the result's dismissal window from here (and from speech
+  // ending), never from the turn finishing. Keyed by session and phase, so an unrelated
+  // re-render reports nothing new.
+  useEffect(() => {
+    if (phase === "done" || phase === "answer") resultPresented(sessionId);
+  }, [phase, sessionId, resultPresented]);
 
   const busy = phase === "working" || phase === "listening" || phase === "thinking";
 
@@ -176,6 +192,10 @@ export function AssistOverlay({
               off, so the model is only loaded if you ask.
             </Text>
           )}
+
+          {openChatError !== null && (
+            <Text style={[styles.message, styles.failed, styles.notice]}>{openChatError}</Text>
+          )}
         </ScrollView>
 
         {/* Fixed. Everything the user can do stays on screen at every length. */}
@@ -229,6 +249,10 @@ export function AssistOverlay({
             </TouchableOpacity>
           )}
 
+          {(phase === "done" || phase === "answer") && !failed && (
+            <ResultCountdown sessionId={sessionId} />
+          )}
+
           <View style={styles.footer}>
             <TouchableOpacity onPress={close} activeOpacity={0.7}>
               <Text style={styles.link}>Done</Text>
@@ -240,6 +264,52 @@ export function AssistOverlay({
         </View>
       </View>
     </KeyboardAvoidingView>
+  );
+}
+
+/**
+ * "Auto-dismiss in Ns" under a completed result card. A DISPLAY of the store's armed deadline
+ * (`resultDeadline`), the one the auto-finish timer itself fires at: it never dismisses
+ * anything, and it shows nothing until that timer is armed — i.e. not during speech, not before
+ * the card is drawn, never for a long answer — or once it is cancelled (Done, Back, Open chat,
+ * a newer invocation). A deadline belonging to any other invocation is not this card's.
+ *
+ * Re-renders once per displayed second, scheduled to the next whole-second boundary of the
+ * deadline; a reset (a short answer scrolled) is a new deadline, re-read at once. The
+ * accessibility label states the configured window and does not change per second, and the
+ * text is not a live region, so a screen reader is not interrupted every second. No animation.
+ */
+function ResultCountdown({ sessionId }: { sessionId: number }) {
+  const armed = useAssistStore((s) =>
+    s.resultDeadline !== null && s.resultDeadline.sessionId === sessionId ? s.resultDeadline : null,
+  );
+  const [, tick] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    if (!armed) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      const next = msUntilNextTick(armed.deadline, Date.now());
+      timer = next === null ? null : setTimeout(() => {
+        tick();
+        schedule();
+      }, next);
+    };
+    schedule();
+    return () => {
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [armed]);
+  if (!armed) return null;
+  const left = secondsUntil(armed.deadline, Date.now());
+  return (
+    <Text
+      style={styles.countdown}
+      testID="assist-result-countdown"
+      accessibilityLabel={`Closes automatically ${Math.round(armed.ms / 1000)} seconds after the result appears`}
+      accessibilityLiveRegion="none"
+    >
+      Auto-dismiss in {left}s
+    </Text>
   );
 }
 
@@ -285,6 +355,7 @@ const styles = StyleSheet.create({
   busyText: { ...typography.body, color: colors.textMuted },
   message: { ...typography.body, color: colors.textPrimary },
   failed: { color: colors.error },
+  notice: { marginTop: spacing.md },
   controls: { flexShrink: 0 },
   row: { flexDirection: "row", gap: spacing.md },
   grow: { flex: 1 },
@@ -307,4 +378,5 @@ const styles = StyleSheet.create({
     borderTopColor: colors.borderLight,
   },
   link: { ...typography.body, color: colors.accent, fontWeight: "600" },
+  countdown: { ...typography.caption, color: colors.textMuted, marginTop: spacing.md, textAlign: "center" },
 });

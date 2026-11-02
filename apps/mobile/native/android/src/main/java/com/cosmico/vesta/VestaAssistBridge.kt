@@ -1,7 +1,6 @@
 package com.cosmico.vesta
 
 import android.os.SystemClock
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * One-shot, in-process handoff of an assistant INVOCATION from
@@ -19,6 +18,9 @@ import java.util.concurrent.atomic.AtomicLong
  * identity all the way up into JS: the surface, the persistence record and the
  * TTS utterance all belong to one invocation, and anything still in flight
  * from an earlier one is recognisably stale rather than merely "previous".
+ * It also carries an opaque token, issued by VestaAssistInvocations, that binds
+ * the invocation to the MainActivity instance showing it (see that class). The
+ * token identifies; it authorizes nothing — the transcript only comes from here.
  *
  * `consume()` clears as it reads, so a transcript is acted on exactly once even
  * if the app is relaunched or the event and the cold-start read race. It also
@@ -32,8 +34,6 @@ object VestaAssistBridge {
     /** How long an offered transcript stays actionable. */
     private const val MAX_AGE_MS = 60_000L
 
-    private val invocations = AtomicLong(0)
-
     @Volatile
     private var pending: Invocation? = null
 
@@ -44,15 +44,18 @@ object VestaAssistBridge {
     @Volatile
     var onOffer: (() -> Unit)? = null
 
-    /** One assistant invocation: what was said, and which invocation it is. */
-    data class Invocation(val text: String, val id: Long)
+    /** One assistant invocation: what was said, which invocation it is, and its owner token. */
+    data class Invocation(val text: String, val id: Long, val token: String)
 
-    fun offer(text: String) {
-        pending = Invocation(text, invocations.incrementAndGet())
+    /** Returns the invocation's token, for the MainActivity intent that will show it. */
+    fun offer(text: String): String {
+        val issued = VestaAssistInvocations.core.issue()
+        pending = Invocation(text, issued.id, issued.token)
         offeredAt = SystemClock.elapsedRealtime()
         // Only a signal — the payload is read back through consume(), so a warm
         // app and a cold start take exactly the same path.
         onOffer?.invoke()
+        return issued.token
     }
 
     fun consume(): Invocation? {
@@ -60,6 +63,17 @@ object VestaAssistBridge {
         val age = SystemClock.elapsedRealtime() - offeredAt
         clear()
         return if (age > MAX_AGE_MS) null else invocation
+    }
+
+    /**
+     * The token of the invocation still waiting here unread (and not expired), or null. Read on
+     * the main thread, as consume() is, so a launch reported PENDING is one whose transcript
+     * the next consume() — or the event path's, whichever is first — will hand to JS.
+     */
+    fun pendingToken(): String? {
+        val invocation = pending ?: return null
+        val age = SystemClock.elapsedRealtime() - offeredAt
+        return if (age > MAX_AGE_MS) null else invocation.token
     }
 
     fun clear() {

@@ -123,6 +123,31 @@ describe("processDeterministic", () => {
     expect(mockGenerate).not.toHaveBeenCalled();
   });
 
+  it("carries the same producer record thread chat files: deterministic, router not invoked", async () => {
+    // The real parser, and the dispatcher's receipt. This record is what Open chat on the
+    // assistant overlay writes into the conversation, so it must say what actually ran.
+    mockParse.mockImplementation(jest.requireActual("../../scheduling/parse").parseSchedulingCommand);
+    const { dispatchToolCall } = jest.requireMock("../tool-dispatcher") as {
+      dispatchToolCall: jest.Mock;
+    };
+    dispatchToolCall.mockResolvedValue({ success: true, message: "Timer set for 30 seconds" });
+
+    const result = await processDeterministic("set a timer for 30 seconds", "en");
+
+    expect(result?.response.type).toBe("tool_call");
+    expect(dispatchToolCall).toHaveBeenCalledTimes(1);
+    const producer = result?.response.type === "tool_call" ? result.response.producer : undefined;
+    expect(producer).toMatchObject({
+      kind: "deterministic",
+      layer: "scheduling",
+      router: { invoked: false },
+      action: { tool: "set_timer", status: "executed" },
+      visible: "tool_receipt",
+    });
+    expect(producer!.finishedAt).toBeGreaterThanOrEqual(producer!.startedAt);
+    expect(mockGenerate).not.toHaveBeenCalled();
+  });
+
   it("returns the parser's clarification when it has one", async () => {
     mockParse.mockReturnValue({
       status: "ambiguous",

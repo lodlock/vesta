@@ -33,6 +33,7 @@ interface Manifest {
 const manifestMods: Mod[] = [];
 
 jest.mock("expo/config-plugins", () => ({
+  withMainActivity: (config: unknown) => config,
   withMainApplication: (config: unknown) => config,
   withDangerousMod: (config: unknown) => config,
   withAppBuildGradle: (config: unknown) => config,

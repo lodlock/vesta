@@ -23,6 +23,7 @@ jest.mock("../../orchestrator/orchestrator", () => ({
 jest.mock("../../native/assist", () => ({
   startAssistCapture: jest.fn(async () => {}),
   finishAssistantActivity: jest.fn(),
+  moveAssistantTaskToBack: jest.fn(),
 }));
 jest.mock("../../native/speech", () => ({ speak: jest.fn(async () => "done"), stopSpeaking: jest.fn() }));
 jest.mock("../../storage/database", () => ({

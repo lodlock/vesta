@@ -29,6 +29,7 @@ import {
 } from "../../orchestrator/orchestrator";
 import { speak } from "../../native/speech";
 import { getConfig, createConversation, saveMessage } from "../../storage/database";
+import { presentResultCards, DEFAULT_RESULT_WINDOW_MS } from "./assist-overlay-fixtures";
 import type { Message } from "../../orchestrator/types";
 
 jest.mock("../../orchestrator/orchestrator", () => ({
@@ -39,6 +40,7 @@ jest.mock("../../orchestrator/orchestrator", () => ({
 jest.mock("../../native/assist", () => ({
   startAssistCapture: jest.fn(async () => {}),
   finishAssistantActivity: jest.fn(),
+  moveAssistantTaskToBack: jest.fn(),
 }));
 jest.mock("../../native/speech", () => ({
   speak: jest.fn(async () => "done"),
@@ -91,8 +93,10 @@ const savedMessages = () => mockSave.mock.calls.map((c) => c[0] as Message);
 /** The user text each model call actually received. */
 const modelPrompts = () => mockProcess.mock.calls.map((c) => c[0] as string);
 
+let unpresent: () => void = () => {};
 beforeEach(() => {
   jest.clearAllMocks();
+  unpresent = presentResultCards();
   useAssistStore.getState().endSession();
   mockSpeak.mockResolvedValue("done");
   mockConfig.mockResolvedValue(null);
@@ -101,7 +105,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  unpresent();
   useAssistStore.getState().endSession();
+  jest.useRealTimers();
 });
 
 /** One complete model-backed invocation, left on screen. */
@@ -291,7 +297,9 @@ describe("a withdrawn spoken request ends the turn", () => {
     "Set an alarm for seven — never mind.",
     "Remind me to call John tomorrow at four... forget it.",
   ])("neither parses nor generates for: %s", async (utterance) => {
+    jest.useFakeTimers();
     await state().handle(utterance, 1);
+    await jest.advanceTimersByTimeAsync(DEFAULT_RESULT_WINDOW_MS);
 
     expect(mockScheduling).not.toHaveBeenCalled();
     expect(mockProcess).not.toHaveBeenCalled();

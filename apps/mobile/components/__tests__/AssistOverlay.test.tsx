@@ -29,6 +29,7 @@ jest.mock("../../lib/orchestrator/orchestrator", () => ({
 jest.mock("../../lib/native/assist", () => ({
   startAssistCapture: jest.fn(async () => {}),
   finishAssistantActivity: jest.fn(),
+  moveAssistantTaskToBack: jest.fn(),
 }));
 jest.mock("../../lib/native/speech", () => ({
   speak: jest.fn(async () => "done"),
@@ -72,7 +73,7 @@ function render(message: string, phase: "answer" | "done" = "answer") {
   });
   let tree!: ReactTestRenderer;
   act(() => {
-    tree = renderer.create(<AssistOverlay onOpenChat={() => {}} />);
+    tree = renderer.create(<AssistOverlay onOpenChat={async () => {}} />);
   });
   mounted.push(tree);
   return tree;
@@ -177,7 +178,7 @@ describe("the full transcript can be inspected", () => {
     });
     let tree!: ReactTestRenderer;
     act(() => {
-      tree = renderer.create(<AssistOverlay onOpenChat={() => {}} />);
+      tree = renderer.create(<AssistOverlay onOpenChat={async () => {}} />);
     });
     mounted.push(tree);
     return tree;
@@ -268,5 +269,191 @@ describe("a real model answer, rendered on the assistant surface", () => {
 
     expect(textsIn(tree.root)).toEqual(expect.arrayContaining(["Done", "Open chat"]));
     expect(textsIn(tree.root.findByType(ScrollView))).not.toContain("Done");
+  });
+});
+
+describe("Open chat fails closed on the card", () => {
+  it("hands the app's selector to the store, and never opens the app on its own", () => {
+    const openChat = jest.fn(async () => null);
+    useAssistStore.setState({ active: true, sessionId: 1, phase: "done", message: "Timer set.", openChat });
+    const select = jest.fn(async () => {});
+    let tree!: ReactTestRenderer;
+    act(() => {
+      tree = renderer.create(<AssistOverlay onOpenChat={select} />);
+    });
+    mounted.push(tree);
+
+    const link = tree.root
+      .findAllByType(Text)
+      .find((t: ReactTestInstance) => t.props.children === "Open chat")!;
+    // The nearest pressable ancestor of the label.
+    let pressable: ReactTestInstance | null = link;
+    while (pressable && typeof pressable.props.onPress !== "function") pressable = pressable.parent;
+    act(() => {
+      pressable!.props.onPress();
+    });
+
+    // With the invocation the tap was made on, so a tap landing on a replaced card opens nothing.
+    expect(openChat).toHaveBeenCalledWith(select, 1);
+    // The overlay does not select anything itself: only the store, once ownership is proven.
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it("shows the store's notice when this invocation's conversation could not be opened", () => {
+    useAssistStore.setState({ openChatError: "Couldn't open this request in a chat." });
+    const tree = render("Timer set.", "done");
+    expect(textsIn(tree.root.findByType(ScrollView))).toContain("Couldn't open this request in a chat.");
+    expect(textsIn(tree.root)).toEqual(expect.arrayContaining(["Done", "Open chat"]));
+  });
+});
+
+describe("the result card reports itself as presented", () => {
+  // The store counts a completed result's dismissal window from this report (and from speech
+  // ending), not from the turn finishing — so it must come from the overlay's own commit.
+  const realResultPresented = useAssistStore.getState().resultPresented;
+  afterEach(() => useAssistStore.setState({ resultPresented: realResultPresented }));
+
+  it("reports a completed result once it is drawn, and a re-render does not report it again", () => {
+    const resultPresented = jest.fn();
+    useAssistStore.setState({ resultPresented });
+    const tree = render("Timer set.", "done");
+    expect(resultPresented).toHaveBeenCalledTimes(1);
+    expect(resultPresented).toHaveBeenCalledWith(1);
+
+    // An unrelated store change re-renders the card: the effect's keys did not change.
+    act(() => useAssistStore.setState({ openChatError: "Couldn't open this request in a chat." }));
+    act(() => tree.update(<AssistOverlay onOpenChat={async () => {}} />));
+    expect(resultPresented).toHaveBeenCalledTimes(1);
+
+    // A newer invocation's result is its own report.
+    act(() => useAssistStore.setState({ sessionId: 2, phase: "done", message: "Timer set for 5 minutes." }));
+    expect(resultPresented).toHaveBeenCalledTimes(2);
+    expect(resultPresented).toHaveBeenLastCalledWith(2);
+  });
+
+  it("reports a model's answer card the same way, once", () => {
+    const resultPresented = jest.fn();
+    useAssistStore.setState({ resultPresented });
+    const tree = render("It is quarter past four.", "answer");
+    expect(resultPresented).toHaveBeenCalledTimes(1);
+    expect(resultPresented).toHaveBeenCalledWith(1);
+    act(() => tree.update(<AssistOverlay onOpenChat={async () => {}} />));
+    expect(resultPresented).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["working", "thinking", "confirm", "clarify", "fallback"] as const)("does not report a %s card", (phase) => {
+    const resultPresented = jest.fn();
+    useAssistStore.setState({ resultPresented });
+    useAssistStore.setState({ active: true, sessionId: 1, phase, message: "…", failed: false });
+    let tree!: ReactTestRenderer;
+    act(() => {
+      tree = renderer.create(<AssistOverlay onOpenChat={async () => {}} />);
+    });
+    mounted.push(tree);
+    expect(resultPresented).not.toHaveBeenCalled();
+  });
+});
+
+describe("the result countdown displays the store's own deadline", () => {
+  // A display only: the auto-finish timer in the store is the one authority. These tests set
+  // `resultDeadline` as the store publishes it and check what the card shows, and when.
+  const countdown = (tree: ReactTestRenderer) =>
+    tree.root.findAll((n) => n.props.testID === "assist-result-countdown" && n.type === Text);
+  const shown = (tree: ReactTestRenderer): string | null => {
+    const [node] = countdown(tree);
+    if (!node) return null;
+    const children = node.props.children;
+    return Array.isArray(children) ? children.join("") : String(children);
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.setSystemTime(1_000_000);
+  });
+  afterEach(() => jest.useRealTimers());
+
+  it("shows nothing until the store arms the window (speech, or the card not yet drawn)", () => {
+    const tree = render("Timer set.", "done");
+    expect(shown(tree)).toBeNull();
+  });
+
+  it("shows the whole seconds left on a completed action and on a short answer", () => {
+    for (const phase of ["done", "answer"] as const) {
+      const tree = render(phase === "done" ? "Timer set." : "It is four.", phase);
+      act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 15_000, ms: 15_000 } }));
+      expect(shown(tree)).toBe("Auto-dismiss in 15s");
+      act(() => tree.unmount());
+      mounted.splice(mounted.indexOf(tree), 1);
+    }
+  });
+
+  it("ticks once per displayed second, never dismisses, and stops at 0", () => {
+    const tree = render("Timer set.", "done");
+    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 5_000, ms: 5_000 } }));
+    const seen: (string | null)[] = [shown(tree)];
+    for (let i = 0; i < 12; i++) {
+      // At most one pending timer at any time: the countdown's next tick.
+      expect(jest.getTimerCount()).toBeLessThanOrEqual(1);
+      act(() => {
+        jest.advanceTimersByTime(500);
+      });
+      seen.push(shown(tree));
+    }
+    expect([...new Set(seen)]).toEqual([
+      "Auto-dismiss in 5s", "Auto-dismiss in 4s", "Auto-dismiss in 3s",
+      "Auto-dismiss in 2s", "Auto-dismiss in 1s", "Auto-dismiss in 0s",
+    ]);
+    // Nothing left scheduled, and the card is still there: the store's timer dismisses, not this.
+    expect(jest.getTimerCount()).toBe(0);
+    expect(useAssistStore.getState().active).toBe(true);
+  });
+
+  it("re-reads a reset deadline at once (a short answer scrolled)", () => {
+    const tree = render("It is four.", "answer");
+    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000 } }));
+    act(() => {
+      jest.advanceTimersByTime(7_000);
+    });
+    expect(shown(tree)).toBe("Auto-dismiss in 3s");
+    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000 } }));
+    expect(shown(tree)).toBe("Auto-dismiss in 10s");
+  });
+
+  it("disappears when the deadline is cleared, and never shows another invocation's deadline", () => {
+    const tree = render("Timer set.", "done");
+    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000 } }));
+    expect(shown(tree)).toBe("Auto-dismiss in 10s");
+    act(() => useAssistStore.setState({ resultDeadline: null }));
+    expect(shown(tree)).toBeNull();
+    // A newer card, and a deadline still named for the older one: not this card's.
+    act(() => useAssistStore.setState({
+      sessionId: 2,
+      message: "Timer set for 5 minutes.",
+      resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000 },
+    }));
+    expect(shown(tree)).toBeNull();
+  });
+
+  it("is absent on a failed result", () => {
+    const tree = render("Couldn't set the timer.", "done");
+    act(() => useAssistStore.setState({
+      failed: true,
+      resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000 },
+    }));
+    expect(shown(tree)).toBeNull();
+  });
+
+  it("gives screen readers a stable label, not a per-second live announcement", () => {
+    const tree = render("Timer set.", "done");
+    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 8_000, ms: 8_000 } }));
+    const label = () => countdown(tree)[0].props.accessibilityLabel;
+    const first = label();
+    expect(first).toBe("Closes automatically 8 seconds after the result appears");
+    expect(countdown(tree)[0].props.accessibilityLiveRegion).toBe("none");
+    act(() => {
+      jest.advanceTimersByTime(3_000);
+    });
+    expect(shown(tree)).toBe("Auto-dismiss in 5s");
+    expect(label()).toBe(first);
   });
 });

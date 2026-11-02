@@ -28,6 +28,7 @@ const propsMods: PropsMod[] = [];
 const gradleMods: GradleMod[] = [];
 
 jest.mock("expo/config-plugins", () => ({
+  withMainActivity: (config: unknown) => config,
   withMainApplication: (config: unknown) => config,
   withDangerousMod: (config: unknown) => config,
   withAndroidManifest: (config: unknown) => config,
