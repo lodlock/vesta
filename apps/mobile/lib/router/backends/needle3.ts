@@ -37,6 +37,7 @@ import {
 } from "../../native/router-spike";
 import { ROUTER_ERRORS, explain } from "../../router-spike/errors";
 import { parseNeedleResponse } from "../../router-spike/envelope";
+import { executionField } from "../host-control";
 import { routerBackendDescriptor } from "../registry";
 import type {
   RouterBackend,
@@ -123,6 +124,8 @@ async function propose(request: RouterRequest): Promise<RouterProposal> {
     queuedMs: typeof envelope.queuedMs === "number" ? envelope.queuedMs : undefined,
     serialized: envelope.serialized === true,
     routerPid: typeof envelope.routerPid === "number" ? envelope.routerPid : undefined,
+    // The host-control identity this answer was produced under, when it sent a readable one.
+    ...executionField(envelope.hostControl),
   };
 
   if (envelope.code !== ROUTER_ERRORS.OK || typeof envelope.raw !== "string") {

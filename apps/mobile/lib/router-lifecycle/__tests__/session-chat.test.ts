@@ -18,10 +18,21 @@ import { setRouterSessionGate } from "../../router/session-gate";
 import { ROUTER_ERRORS } from "../../router-spike/errors";
 import { validateRouterManifest } from "../../router-model/manifest";
 import type { RouterBackend, RouterBackendId, RouterProposal } from "../../router/types";
-import type { EngineStepResult, RouterEngineLoader } from "../ports";
-import { createRouterSessionCoordinator, type RouterSessionCoordinator } from "../session";
+import { sha256Utf8 } from "../../crypto/sha256";
+import type { RouterHostControlIdentity } from "../../router/host-control";
+import {
+  createRouterSessionCoordinator,
+  type RouterHostControlPort,
+  type RouterSessionCoordinator,
+} from "../session";
 import { hostedRouterEngines } from "../host";
-import { FakeSlotStore, host as fixtureHost, manifestDoc } from "./fixtures";
+import {
+  FakeSlotStore,
+  FIXTURE_SYSTEM_PROMPT,
+  FIXTURE_TOOL_SURFACE,
+  host as fixtureHost,
+  manifestDoc,
+} from "./fixtures";
 
 jest.mock("../../llm/llm-engine", () => ({
   loadedSession: jest.fn(() => null),
@@ -55,33 +66,58 @@ const SENT_AT = new Date(2026, 9, 31, 10, 0, 0);
 const GEMMA_PATH = "/files/router/functiongemma/models/0.1.0-exp.1/vesta-router-0.1.0-exp.1.litertlm";
 const send = (text: string) => processMessage(text, [], "en", undefined, undefined, SENT_AT);
 
-/** The `:router` process, reduced to what the coordinator observes. */
+/** The `:router` process, reduced to what the coordinator observes, speaking host-control v1. */
 const proc = {
   pid: null as number | null,
   nextPid: 4100,
+  instance: 0,
+  generation: 0,
   engine: null as string | null,
   path: null as string | null,
+  artifact: null as { sha256: string; sizeBytes: number } | null,
   initialized: false,
+  promptSha: null as string | null,
+  toolsSha: null as string | null,
 };
 let foreign = 0;
 let loadHold: Promise<void> | null = null;
 
-const loader: RouterEngineLoader = {
+function identity(): RouterHostControlIdentity {
+  return {
+    version: 1,
+    evidence: "service-observed",
+    instanceId: `instance-${proc.instance}`,
+    pid: proc.pid ?? 1,
+    initGeneration: proc.generation,
+    engine: proc.engine,
+    modelPath: proc.path,
+    modelLoaded: proc.path !== null,
+    artifact: proc.artifact,
+    initialized: proc.initialized,
+    systemPromptSha256: proc.promptSha,
+    toolSurfaceSha256: proc.toolsSha,
+    sessionPrepared: proc.initialized,
+    retired: false,
+  };
+}
+
+const control: RouterHostControlPort = {
+  present: () => true,
   async restart() {
     proc.pid = proc.nextPid++;
-    proc.engine = null;
-    proc.path = null;
-    proc.initialized = false;
+    proc.instance += 1;
+    Object.assign(proc, { generation: 0, engine: null, path: null, artifact: null, initialized: false });
   },
-  async load(engine: string, path: string): Promise<EngineStepResult> {
+  async prepare(request) {
     if (loadHold) await loadHold;
-    proc.engine = engine;
-    proc.path = path;
-    return { ok: true };
-  },
-  async init(): Promise<EngineStepResult> {
+    proc.generation += 1;
+    proc.engine = request.engine;
+    proc.path = request.artifact.path;
+    proc.artifact = { sha256: request.artifact.sha256, sizeBytes: request.artifact.sizeBytes };
     proc.initialized = true;
-    return { ok: true };
+    proc.promptSha = sha256Utf8(request.systemPrompt);
+    proc.toolsSha = sha256Utf8(request.toolsJson);
+    return { code: ROUTER_ERRORS.OK, requestId: request.requestId, hostControl: { kind: "ok", identity: identity() } };
   },
 };
 
@@ -115,8 +151,13 @@ function navigateProposal(id: RouterBackendId): RouterProposal {
     calls: [{ tool: "navigate_to", parameters: { destination: "Colosseum" } }],
     withheldCalls: [],
     reason: null,
-    // The pid of whatever process is resident when the call is answered.
-    transport: { engine: proc.engine, code: ROUTER_ERRORS.OK, routerPid: proc.pid ?? undefined },
+    // The pid and identity of whatever process is resident when the call is answered.
+    transport: {
+      engine: proc.engine,
+      code: ROUTER_ERRORS.OK,
+      routerPid: proc.pid ?? undefined,
+      execution: identity(),
+    },
   };
 }
 
@@ -142,14 +183,15 @@ async function activateGemma(): Promise<void> {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  Object.assign(proc, { pid: null, engine: null, path: null, initialized: false });
+  Object.assign(proc, { pid: null, instance: 0, generation: 0, engine: null, path: null, artifact: null, initialized: false });
   foreign = 0;
   loadHold = null;
   slots = new FakeSlotStore();
   coordinator = createRouterSessionCoordinator({
     present: () => true,
     slots,
-    loader,
+    control,
+    inferenceInput: () => ({ systemPrompt: FIXTURE_SYSTEM_PROMPT, toolsJson: FIXTURE_TOOL_SURFACE }),
     status: async () => ({
       hostedEngines: ["needle", "functiongemma"],
       routerPid: proc.pid,
@@ -157,6 +199,8 @@ beforeEach(() => {
       modelLoaded: proc.path !== null,
       modelPath: proc.path,
       initialized: proc.initialized,
+      hostControlVersion: 1,
+      hostControl: { kind: "ok" as const, identity: identity() },
     }),
     foreignMutations: () => foreign,
     host: (_engine, hosted) => fixtureHost({ engines: hostedRouterEngines(hosted, { needle: "3.0.0" }) }),
@@ -250,6 +294,24 @@ describe("a router that is not ready", () => {
     expect(mockGenerate).toHaveBeenCalled();
   });
 
+  it("escalates after a native re-init this JS runtime never saw", async () => {
+    // Another JS runtime (or a developer tool) re-initialized `:router`: this
+    // runtime's foreign count is untouched; the host's generation moved.
+    await activateGemma();
+    await coordinator.prepare("functiongemma");
+    proc.generation += 1;
+    proc.promptSha = sha256Utf8("the spike prompt");
+
+    const res = await send("Take me to the Colosseum.");
+
+    expect(foreign).toBe(0);
+    expect(proposeBy.functiongemma).not.toHaveBeenCalled();
+    expect(mockDispatch).not.toHaveBeenCalled();
+    expect(mockGenerate).toHaveBeenCalled();
+    if (res.type === "error") throw new Error(res.error);
+    expect(res.producer?.router).toMatchObject({ outcome: "unavailable", code: ROUTER_ERRORS.SESSION_NOT_READY });
+  });
+
   it("never answers a Needle selection with the FunctionGemma session", async () => {
     await activateGemma();
     await coordinator.prepare("functiongemma");
@@ -298,5 +360,39 @@ describe("a ready router", () => {
     if (res.type === "error") throw new Error(res.error);
     expect(res.producer?.router).toMatchObject({ outcome: "error", code: ROUTER_ERRORS.SESSION_STALE });
     expect(coordinator.state()).toMatchObject({ phase: "not-ready", code: "process-changed" });
+  });
+
+  it("discards an answer produced under a later host generation", async () => {
+    await activateGemma();
+    await coordinator.prepare("functiongemma");
+    proposeBy.functiongemma.mockImplementation(async () => {
+      // A mutation queued ahead of this completion on the native worker.
+      proc.generation += 1;
+      return navigateProposal("functiongemma");
+    });
+
+    const res = await send("Take me to the Colosseum.");
+
+    expect(mockDispatch).not.toHaveBeenCalled();
+    if (res.type === "error") throw new Error(res.error);
+    expect(res.producer?.router).toMatchObject({ outcome: "error", code: ROUTER_ERRORS.SESSION_STALE });
+    expect(coordinator.state()).toMatchObject({ phase: "not-ready", code: "host-identity-changed" });
+  });
+
+  it("never dispatches calls that came back with a non-OK code", async () => {
+    await activateGemma();
+    await coordinator.prepare("functiongemma");
+    proposeBy.functiongemma.mockImplementation(async () => ({
+      ...navigateProposal("functiongemma"),
+      // An adapter regression: an error envelope that still carries a proposal.
+      transport: { ...navigateProposal("functiongemma").transport, code: ROUTER_ERRORS.ENGINE_FAILED },
+    }));
+
+    const res = await send("Take me to the Colosseum.");
+
+    expect(mockDispatch).not.toHaveBeenCalled();
+    expect(mockGenerate).toHaveBeenCalled();
+    if (res.type === "error") throw new Error(res.error);
+    expect(res.producer?.router).toMatchObject({ outcome: "error", code: ROUTER_ERRORS.ENGINE_FAILED });
   });
 });

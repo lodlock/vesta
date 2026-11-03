@@ -183,6 +183,15 @@ export const ROUTER_ERRORS = {
   // (`lib/router/session-gate.ts`) refused to send, or refused an answer.
   SESSION_NOT_READY: "ERR_SESSION_NOT_READY",
   SESSION_STALE: "ERR_SESSION_STALE",
+  // Host-control v1 (`lib/router/host-control.ts`, `RouterHostControl.kt`). Assigned
+  // by the `:router` service to a refused `prepareSession`; each names what did not
+  // hold. Lifecycle answers, never inference answers.
+  HOST_CONTROL_UNSUPPORTED: "ERR_HOST_CONTROL_UNSUPPORTED",
+  ARTIFACT_PATH: "ERR_ARTIFACT_PATH",
+  ARTIFACT_MISMATCH: "ERR_ARTIFACT_MISMATCH",
+  ARTIFACT_CHANGED: "ERR_ARTIFACT_CHANGED",
+  CONTRACT_MISMATCH: "ERR_CONTRACT_MISMATCH",
+  INSTANCE_RETIRED: "ERR_INSTANCE_RETIRED",
 } as const;
 
 export type RouterErrorCode = (typeof ROUTER_ERRORS)[keyof typeof ROUTER_ERRORS];
@@ -230,6 +239,20 @@ const EXPLANATIONS: Record<string, string> = {
   [ROUTER_ERRORS.SESSION_STALE]:
     "The router answered, but the process or host state that answered is no longer the " +
     "prepared session, so the answer was discarded and the session invalidated.",
+  [ROUTER_ERRORS.HOST_CONTROL_UNSUPPORTED]:
+    "The router host does not speak host-control v1, so no session can be prepared. " +
+    "Nothing falls back to a separate load and init.",
+  [ROUTER_ERRORS.ARTIFACT_PATH]:
+    "The artifact is not a regular file in this app's private router storage " +
+    "(router/<engine>/models/<version>/<file>), or a symbolic link or '..' is in the way.",
+  [ROUTER_ERRORS.ARTIFACT_MISMATCH]:
+    "The file's size or SHA-256, as the router service measured it, is not the verified slot's. Nothing was loaded.",
+  [ROUTER_ERRORS.ARTIFACT_CHANGED]:
+    "The artifact changed while it was being verified or loaded. The session was not prepared.",
+  [ROUTER_ERRORS.CONTRACT_MISMATCH]:
+    "The prompt or tool-surface bytes do not hash to both this build's contract and the model's manifest. Nothing was loaded.",
+  [ROUTER_ERRORS.INSTANCE_RETIRED]:
+    "The router service instance that queued this call was destroyed before it ran, so nothing ran.",
   [ROUTER_ERRORS.ENGINE_UNSUPPORTED]:
     "This build's router process does not host that engine, or it already has a different one loaded. Killing and restarting :router is the only way to change the resident engine.",
 };

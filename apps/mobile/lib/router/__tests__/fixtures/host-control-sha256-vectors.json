@@ -1,0 +1,14 @@
+{
+  "_comment": "Shared SHA-256 vectors for host-control v1. Each row also appears verbatim in native/android-router/test/RouterSha256Test.kt; host-control-vectors.test.ts checks both sides. 'repeat' rows are a character repeated 'count' times.",
+  "strings": [
+    { "text": "", "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" },
+    { "text": "abc", "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" },
+    { "text": "The quick brown fox jumps over the lazy dog", "sha256": "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592" },
+    { "text": "Città · sveglia ⏰ alle 7 😀", "sha256": "068cfd15c18780ed6ef1b28768dc90bbc5e995c9794b3c8d09e7cd6fd77afca6" },
+    { "text": "line1\nline2\r\n", "sha256": "f5d17ba45bc3465c299c1de8a1666b82e5b66570952122565c4840377dd71f98" }
+  ],
+  "repeats": [
+    { "char": "x", "count": 64, "sha256": "7ce100971f64e7001e8fe5a51973ecdfe1ced42befe7ee8d5fd6219506b5393c" },
+    { "char": "a", "count": 1000000, "sha256": "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0" }
+  ]
+}

@@ -24,7 +24,9 @@ interface IVestaRouter {
     /**
      * A JSON snapshot: pid, hosted engines, the loaded engine, the protocol
      * version, model loaded, initialized, prefix tokens, request count, last
-     * error, last latency, and this process's own PSS/RSS.
+     * error, last latency, and this process's own PSS/RSS. Also, since Phase 2A,
+     * `hostControlVersion` and the `hostControl` identity: service instance,
+     * initialization generation and the service-observed digests.
      * Synchronous because it touches no native state beyond reading flags.
      */
     String status();
@@ -90,4 +92,20 @@ interface IVestaRouter {
      * VestaRouterModule.killRouter.
      */
     oneway void simulateCrash(int delayMs);
+
+    /**
+     * Host-control v1: verify, load and initialize the selected artifact as ONE
+     * operation on the router's native worker (RouterHostControl.kt).
+     *
+     * `requestJson` names the engine, the app-private artifact path with the verified
+     * slot's size and SHA-256, the application contract's and the model manifest's
+     * prompt and tool-surface digests, and the exact prompt and tool-surface strings.
+     * The service hashes the file and both strings itself, compares every expected
+     * value, loads, re-verifies the file, initializes, and only then publishes its
+     * identity. Any failure leaves the host not prepared, with a specific code.
+     *
+     * Versioned independently of the inference protocol (`protocolVersion` 3), which
+     * it does not change. Appended last so every earlier transaction code is unchanged.
+     */
+    oneway void prepareSession(String requestJson, IVestaRouterCallback callback);
 }

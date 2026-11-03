@@ -13,6 +13,7 @@
 import { NativeModules, Platform } from "react-native";
 
 import { ROUTER_ERRORS } from "../router-spike/errors";
+import type { RouterPrepareSessionRequest } from "../router/host-control";
 import type { RouterTemporalContext } from "../router/types";
 import { parseEnvelope, type RouterEnvelope } from "../router-spike/envelope";
 import { summarizeConnectLog, type ConnectEvent, type ConnectTimings } from "../router-spike/connect";
@@ -51,6 +52,8 @@ interface RouterNativeModule {
   reset(): Promise<string>;
   killRouter(): Promise<string>;
   simulateCrash(delayMs: number): Promise<string>;
+  /** Host-control v1. Absent on a native build without it, which refuses preparation. */
+  prepareSession?(requestJson: string): Promise<string>;
 }
 
 const Router = NativeModules.VestaRouterModule as RouterNativeModule | undefined;
@@ -89,6 +92,12 @@ export interface RouterStatus {
   engine: string | null;
   /** The router IPC contract the host speaks. Compared with ROUTER_PROTOCOL_VERSION. */
   protocolVersion: number | null;
+  /**
+   * The host-control version THIS CLIENT module was built with, or null when it did
+   * not say (a native build without host-control). The service reports its own in
+   * `router.hostControl`; the session coordinator requires both.
+   */
+  hostControlVersion: number | null;
   defaultModelPath: string | null;
   modelPresent: boolean;
   modelSizeBytes: number | null;
@@ -106,10 +115,14 @@ export interface RouterStatus {
  * than asserted here.
  */
 interface RawRouterStatus
-  extends Omit<RouterStatus, "liveness" | "timings" | "hostedEngines" | "engine" | "protocolVersion"> {
+  extends Omit<
+    RouterStatus,
+    "liveness" | "timings" | "hostedEngines" | "engine" | "protocolVersion" | "hostControlVersion"
+  > {
   hostedEngines?: unknown;
   engine?: unknown;
   protocolVersion?: unknown;
+  hostControlVersion?: unknown;
   routerLivenessEvidence?: Partial<LivenessEvidence>;
   connectLog?: ConnectEvent[];
   connectLogTruncated?: boolean;
@@ -129,6 +142,12 @@ export interface RouterProcessStatus {
   nativeAvailable: boolean;
   nativeLoadFailure: string | null;
   memory: ProcessMemory | null;
+  /**
+   * The service's host-control identity, exactly as it came over the wire. Read
+   * with `readHostControl` (`lib/router/host-control.ts`); absent on a native
+   * build without host-control v1.
+   */
+  hostControl?: unknown;
 }
 
 /**
@@ -189,15 +208,48 @@ async function envelope(fn: () => Promise<string>): Promise<RouterEnvelope> {
  * same pid, the same model path and `initialized: true` either way. The count is
  * per JS runtime, which is the coordinator's lifetime too.
  *
- * `"session"` is passed only by the coordinator's own loader; a boundary test
- * enforces that. The default is the conservative one.
+ * The session's claim is a CAPABILITY, not a string (Phase 2A). A `"session"`
+ * literal could be typed — or held in a variable — by any file; this object exists
+ * once per JS runtime, is handed out by `claimRouterSessionCapability()` exactly
+ * once, and is recognised by identity. `lib/router-lifecycle/session-device.ts`
+ * claims it at module load and an AST boundary test holds that no other file names
+ * the claim. That is an architecture restriction inside one app, not
+ * authentication: code in the same JS runtime is trusted code. Native mutations
+ * from a second JS runtime are caught by the host-control generation instead.
+ *
+ * The default is the conservative one.
  */
-export type RouterHostMutationOrigin = "session" | "other";
+declare const sessionCapabilityBrand: unique symbol;
+
+/** Held by the router session coordinator's device wiring, and by nothing else. */
+export interface RouterSessionCapability {
+  readonly [sessionCapabilityBrand]: true;
+}
+
+export type RouterHostMutationOrigin = RouterSessionCapability | "other";
+
+const sessionCapabilities = new WeakSet<object>();
+let sessionCapabilityClaimed = false;
+
+/** The session capability for this JS runtime. A second claim throws. */
+export function claimRouterSessionCapability(): RouterSessionCapability {
+  if (sessionCapabilityClaimed) {
+    throw new Error("the router session capability was already claimed in this JS runtime");
+  }
+  sessionCapabilityClaimed = true;
+  const capability = Object.freeze({}) as RouterSessionCapability;
+  sessionCapabilities.add(capability);
+  return capability;
+}
+
+function isSessionCapability(origin: unknown): origin is RouterSessionCapability {
+  return typeof origin === "object" && origin !== null && sessionCapabilities.has(origin);
+}
 
 let foreignMutations = 0;
 
 function issued(origin: RouterHostMutationOrigin): void {
-  if (origin !== "session") foreignMutations += 1;
+  if (!isSessionCapability(origin)) foreignMutations += 1;
 }
 
 /** Host-changing calls issued by anything other than the session coordinator. */
@@ -297,6 +349,39 @@ export function crashRouter(delayMs = 250): Promise<RouterEnvelope> {
   return envelope(() => Router!.simulateCrash(delayMs));
 }
 
+/** Does this native build carry host-control v1's atomic preparation at all. Synchronous. */
+export function routerHostControlPresent(): boolean {
+  return typeof Router?.prepareSession === "function";
+}
+
+/**
+ * Host-control v1: verify, load and initialize as ONE operation in `:router`.
+ *
+ * The request is opaque here and goes over as JSON; the service parses and checks
+ * all of it (`RouterHostCore.prepare` in Kotlin). It requires the session
+ * capability, so nothing but the session coordinator's wiring can start one.
+ *
+ * A native build without the method answers `ERR_HOST_CONTROL_UNSUPPORTED`, and
+ * there is deliberately no fallback to `loadRouterModel` + `initRouter`: those are
+ * two worker tasks, and anything can run between them.
+ */
+export function prepareRouterSession(
+  request: RouterPrepareSessionRequest,
+  capability: RouterSessionCapability,
+): Promise<RouterEnvelope> {
+  if (!isSessionCapability(capability)) {
+    throw new Error("prepareRouterSession requires the router session capability");
+  }
+  issued(capability);
+  if (Router && typeof Router.prepareSession !== "function") {
+    return Promise.resolve({
+      code: ROUTER_ERRORS.HOST_CONTROL_UNSUPPORTED,
+      error: "this native build has no host-control prepareSession",
+    });
+  }
+  return envelope(() => Router!.prepareSession!(JSON.stringify(request)));
+}
+
 /**
  * The main process's view, with the two derived answers computed HERE.
  *
@@ -327,6 +412,7 @@ export async function routerStatus(): Promise<RouterStatus | null> {
         : null,
       engine: typeof raw.engine === "string" ? raw.engine : null,
       protocolVersion: typeof raw.protocolVersion === "number" ? raw.protocolVersion : null,
+      hostControlVersion: typeof raw.hostControlVersion === "number" ? raw.hostControlVersion : null,
       liveness: resolveLiveness(evidence),
       timings: summarizeConnectLog(raw.connectLog ?? [], raw.connectLogTruncated === true),
     };

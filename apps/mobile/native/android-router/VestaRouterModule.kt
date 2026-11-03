@@ -83,6 +83,7 @@ class VestaRouterModule(reactContext: ReactApplicationContext) :
         /** Long enough for a 34 MB read plus needle_load on a cold page cache. */
         const val DEFAULT_LOAD_TIMEOUT_MS = 120_000L
         const val DEFAULT_CALL_TIMEOUT_MS = 30_000L
+        const val PREPARE_TIMEOUT_MS = 240_000L
         const val BIND_TIMEOUT_MS = 10_000L
 
         /**
@@ -358,6 +359,9 @@ class VestaRouterModule(reactContext: ReactApplicationContext) :
         // find out would make an availability row cost a process launch.
         out.put("hostedEngines", org.json.JSONArray(RouterEngines.HOSTED))
         out.put("protocolVersion", RouterEngines.PROTOCOL_VERSION)
+        // This client's host-control version, a build fact. The SERVICE reports its
+        // own in `router.hostControlVersion`; the coordinator requires both.
+        out.put("hostControlVersion", RouterHostControl.VERSION)
 
         // EVIDENCE, not a verdict. resolveLiveness() in TypeScript decides, and
         // it has a third answer: a /proc miss is unreadable, not dead. The row
@@ -466,6 +470,20 @@ class VestaRouterModule(reactContext: ReactApplicationContext) :
         call(promise, DEFAULT_CALL_TIMEOUT_MS) { cb ->
             remote.complete(engine, input, referenceTime, timeZone, maxNewTokens, bufferCapacity, cb)
         }
+    }
+
+    /**
+     * Host-control v1 preparation. Passed through as one opaque JSON request: the
+     * `:router` service parses, validates and verifies all of it, and is the only
+     * authority on whether it holds. Nothing here reads the artifact.
+     *
+     * The timeout covers two full SHA-256 passes plus a load, so it is longer than a
+     * bare load's. As with every call here, a timeout does not cancel the work.
+     */
+    @ReactMethod
+    fun prepareSession(requestJson: String?, promise: Promise) {
+        val remote = service ?: return promise.reject(ERR_SERVICE_UNAVAILABLE, "router is not bound")
+        call(promise, PREPARE_TIMEOUT_MS) { cb -> remote.prepareSession(requestJson.orEmpty(), cb) }
     }
 
     @ReactMethod

@@ -769,6 +769,91 @@ available" answer and the "will you load it" answer cannot disagree.
 
 ---
 
+## 3a. Host control v1 — the lifecycle interface (Phase 2A)
+
+Router protocol v3 (§3) is the **inference** contract, and a manifest pins it by
+equality. Host control is a separate interface with its own version
+(`ROUTER_HOST_CONTROL_VERSION` = `RouterHostControl.VERSION` = 1): it governs which
+artifact `:router` holds, under which initialization, and how a session is prepared.
+It changes nothing a model sees, so the r2e2 `0.1.0-exp.1` manifest stays compatible.
+Owner decision, 2026-10-31.
+
+**Identity.** `status()` and every envelope carry `hostControl`:
+`{version, evidence: "service-observed", instanceId, pid, initGeneration, engine,
+modelPath, modelLoaded, artifact: {sha256, sizeBytes} | null, initialized,
+systemPromptSha256, toolSurfaceSha256, sessionPrepared, retired}`. The main-process
+module also reports its own `hostControlVersion`.
+
+- `instanceId` is a UUID per service instance. It changes on recreation **within the
+  same process**, which the pid alone cannot show.
+- `initGeneration` advances at the **start** of every load, init, reset or
+  preparation, from any caller in any JS runtime, before any step that can fail.
+  Identity is republished only after the native step succeeds, and only under the
+  same generation (`RouterResidentState` tokens). A failed load leaves nothing loaded.
+  A failed init leaves nothing initialized and never the previous prompt and tools.
+- Every digest is computed **by the service** over bytes it held. A caller's expected
+  digest is compared, never copied. This shows what the service **handed** the
+  engine. Neither runtime reports what it rendered internally, so nothing claims that.
+- `sessionPrepared` is true only after `prepareSession`. A developer load/init never
+  sets it, and the developer load hashes nothing (`artifact: null`).
+
+**`prepareSession(requestJson)`** is one task on the process-wide native worker:
+
+1. version check;
+2. refuse a process that already holds weights it cannot release (Needle);
+3. hash the prompt and tool strings, then compare them with the app contract **and**
+   the manifest;
+4. run the path guard;
+5. hash the file, then compare the size and SHA-256 with the verified slot;
+6. load;
+7. re-run the path guard, the fingerprint and the full hash (if anything changed,
+   FunctionGemma is released and Needle stays loaded, marked unverified);
+8. init;
+9. publish.
+
+The path guard (`RouterArtifactGuard`) requires
+`<filesDir>/router/<engine>/models/<version>/<file>`: absolute, no `.`/`..`, no URI,
+no symbolic link anywhere from the root down, a regular file, and a canonical path
+that matches. Refusals: `ERR_HOST_CONTROL_UNSUPPORTED`, `ERR_CONTRACT_MISMATCH`,
+`ERR_ARTIFACT_PATH`, `ERR_ARTIFACT_MISMATCH`, `ERR_ARTIFACT_CHANGED`,
+`ERR_INSTANCE_RETIRED`, or the engine's own load/init code. The echoed `requestId`
+ties a reply to its request. There is **no fallback** to `loadModel` + `initRouter`.
+
+**Residual exposure (DECLARED, not eliminable here).** Both engines reopen the path
+by name (`needle_jni` reads it into a buffer; LiteRT-LM opens it, and may map it).
+So the bytes hashed and the bytes loaded come from two opens. The post-load
+fingerprint (size, mtime, file key) and full re-hash detect any change that persists
+past the load. They cannot detect a swap and a restore that both fall inside the load
+window, or an in-place write to a mapped file after verification. The bound on both is
+app-private storage: only this app's UID can write there.
+
+**Ownership.** The `:router` process has one single-thread worker for all engine
+calls (`RouterNativeProcess.worker`). It is shared across service instances, so a
+recreated instance cannot run an engine beside an old one. Needle's JNI `try_lock`
+and FunctionGemmaNative's own guard (`FunctionGemmaStage.CONCURRENT` →
+`ERR_CONCURRENT`) assert it independently. A queued task whose instance was destroyed
+runs nothing (`ERR_INSTANCE_RETIRED`). FunctionGemma is shut down on that same worker
+when an instance is destroyed.
+
+**Coordinator.** `lib/router-lifecycle/session.ts`:
+
+- `prepare`: restart → the respawned service must speak v1 → `prepareSession` → the
+  reply identity must name the slot's file, size, SHA-256 and both contracts'
+  digests → a status read-back must show the identical identity.
+- `admit` and `settle` compare the instance, generation, pid, path, artifact and
+  digests; an OK answer without an identity is refused.
+- `routeRequest` strips calls from any non-OK proposal, on every path.
+- The developer bypass is a minted capability (`lib/router/developer-bypass.ts`).
+  The session's own host calls carry a claim-once capability
+  (`claimRouterSessionCapability`).
+- Who may import either is checked on the TypeScript AST
+  (`lib/router/__tests__/boundaries.test.ts`). These are architecture restrictions,
+  not authentication.
+
+Nothing in production calls `prepare` yet (Phase 2B).
+
+---
+
 ## 4. The normalized completion envelope
 
 **Vesta does not contain a parser per engine.** An engine's native output is its
@@ -1338,6 +1423,10 @@ Left, and none of it blocks either engine:
 | `native/android-router/FunctionGemmaDecision.kt` | `ToolCall` → `{tool, parameters}`, strictly. Pure; no Android, no LiteRT-LM |
 | `native/android-router/RouterEngineAvailability.kt` | the per-engine gate. Lazy suppliers, so one engine is never loaded to answer for another |
 | `native/android-router/RouterResultCodes.kt` | the `:router` half of the wire vocabulary, and the FunctionGemma stage → code mapping |
+| `native/android-router/RouterHostControl.kt` | host control v1 (§3a): version, SHA-256, `RouterResidentState`, `RouterHostCore` (load / init / reset / atomic prepare) behind an engine-driver port. Pure JVM |
+| `native/android-router/RouterArtifactGuard.kt` | which file a preparation may open, and its fingerprint |
+| `lib/router/host-control.ts` | the TypeScript reader and comparator for the host-control identity |
+| `lib/router/developer-bypass.ts` | the minted developer-bypass capability |
 | `native/android-router/test/*.kt` | JVM unit tests for the three above — `./gradlew :app:testDebugUnitTest` |
 | `native/android-router/androidTest/RouterEngineDeviceTest.kt` | the on-device check: binds the real service, loads a real artifact, reads real envelopes |
 | `lib/orchestrator/orchestrator.ts` | `tryRoutedToolCall` — the one call site |

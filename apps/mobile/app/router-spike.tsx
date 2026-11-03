@@ -60,6 +60,7 @@ import { SPIKE_SYSTEM_PROMPT, spikeToolsJson } from "../lib/router-spike/tools";
 import { getPreferredRouterBackend } from "../lib/router/preference";
 import { routerBackend as routerBackendFor } from "../lib/router/backends";
 import { DEFAULT_ROUTER_BACKEND, routerBackendDescriptor } from "../lib/router/registry";
+import { mintRouterDeveloperBypass } from "../lib/router/developer-bypass";
 import { routeRequest } from "../lib/router/route";
 import { captureRouterTemporalContext } from "../lib/router/temporal-context";
 import type {
@@ -69,6 +70,9 @@ import type {
   RouterDecision,
 } from "../lib/router/types";
 import { colors, radii, spacing, typography } from "../lib/theme";
+
+/** This screen's pass past the chat session gate. Never handed to anything else. */
+const SPIKE_SCREEN_BYPASS = mintRouterDeveloperBypass("router-spike-screen");
 
 /** One recorded run, exactly as it came back. */
 interface LogEntry {
@@ -196,7 +200,7 @@ export default function RouterSpikeScreen() {
           },
           // Whatever the host holds right now, on purpose: this screen inits it with the
           // spike surface, which the chat session gate would (correctly) refuse.
-          { backend, session: "developer-bypass" },
+          { backend, developerBypass: SPIKE_SCREEN_BYPASS },
         );
         record(entryForDecision(label, decision));
       } finally {

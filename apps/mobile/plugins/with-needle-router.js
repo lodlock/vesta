@@ -64,8 +64,10 @@ const KOTLIN_FILES = [
   "FunctionGemmaDecision.kt",
   "FunctionGemmaNative.kt",
   "NeedleNative.kt",
+  "RouterArtifactGuard.kt",
   "RouterEngineAvailability.kt",
   "RouterEngines.kt",
+  "RouterHostControl.kt",
   "RouterProcessStats.kt",
   "RouterResultCodes.kt",
   "RouterTemporalContext.kt",
@@ -89,8 +91,11 @@ const KOTLIN_FILES = [
  */
 const TEST_KOTLIN_FILES = [
   "FunctionGemmaDecisionTest.kt",
+  "RouterArtifactGuardTest.kt",
   "RouterEngineAvailabilityTest.kt",
+  "RouterHostCoreTest.kt",
   "RouterResultCodesTest.kt",
+  "RouterSha256Test.kt",
   "RouterTemporalContextTest.kt",
 ];
 

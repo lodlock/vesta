@@ -92,6 +92,13 @@ class RouterResultCodesTest {
         // The mapping is a total `when`, so this is really a guard on the enum: a
         // stage added without a code is a compile error, and a stage added without a
         // TEST is this assertion failing on the count.
-        assertEquals(5, FunctionGemmaStage.entries.size)
+        assertEquals(6, FunctionGemmaStage.entries.size)
+    }
+
+    /** Two calls inside the adapter at once: serialization is broken, never a retry. */
+    @Test
+    fun `an overlapping FunctionGemma call is ERR_CONCURRENT, as Needle's is`() {
+        assertEquals("ERR_CONCURRENT", RouterResultCodes.forStage(FunctionGemmaStage.CONCURRENT))
+        assertEquals(RouterResultCodes.ERR_CONCURRENT, RouterResultCodes.forStage(FunctionGemmaStage.CONCURRENT))
     }
 }

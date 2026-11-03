@@ -28,6 +28,7 @@
 // the process can die and respawn between the two and an answer from a respawned
 // process is an answer from a host nobody initialized.
 
+import type { RouterHostControlIdentity } from "./host-control";
 import type { RouterBackendId } from "./types";
 
 /** What `admit` hands back for a request it lets through. Opaque to the routing lane. */
@@ -47,6 +48,12 @@ export interface RouterCallEvidence {
   code: string | null;
   /** The pid the host reported for the process that answered, when it reported one. */
   routerPid: number | null;
+  /**
+   * The host-control identity the answer was produced under (service instance,
+   * initialization generation, artifact, contract digests), or null when the host
+   * sent none this build can read. An OK answer without one is refused.
+   */
+  execution: RouterHostControlIdentity | null;
 }
 
 export type RouterSessionSettlement = { ok: true } | { ok: false; code: string; reason: string };

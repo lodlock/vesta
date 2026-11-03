@@ -175,13 +175,18 @@ internal object FunctionGemmaNative {
      * Neither is wired here, so neither is claimed: this repository's rule is that a
      * run is labelled with what actually executed it, never with what was selected.
      */
-    fun load(modelPath: String, cacheDir: File?): LoadInfo {
+    fun load(modelPath: String, cacheDir: File?): LoadInfo = exclusive {
         requireLibrary()
-        requireLiteRtLmHeader(modelPath)
         // A second load would leak the first engine's weights for the life of the
         // process. LiteRT-LM's Engine is AutoCloseable — unlike Needle, which has no
         // unload at all — so the right thing is available and is done.
+        //
+        // FIRST, before anything that can fail (Phase 2A, D1). It used to run after
+        // the header check, so a rejected path left the previous engine and its
+        // tools resident in this object while the service reported nothing loaded —
+        // two answers to one question. A load attempt now always starts from empty.
         closeEngine()
+        requireLiteRtLmHeader(modelPath)
 
         val file = File(modelPath)
         val opened = try {
@@ -204,7 +209,7 @@ internal object FunctionGemmaNative {
         tools = null
         toolNames = emptyList()
 
-        return LoadInfo(modelPath, file.length(), "CPU")
+        LoadInfo(modelPath, file.length(), "CPU")
     }
 
     /**
@@ -225,8 +230,14 @@ internal object FunctionGemmaNative {
      * NOTE what this does NOT do: it does not open a conversation and it does not
      * prefill. The prefix is built per completion, for the reason in [complete].
      */
-    fun initRouter(systemPrompt: String, toolsJson: String): InitInfo {
+    fun initRouter(systemPrompt: String, toolsJson: String): InitInfo = exclusive {
         requireLibrary()
+        // Cleared before anything can fail (Phase 2A, D2). A rejected re-init used to
+        // leave the PREVIOUS prompt and tools declared, so the next completion ran
+        // against an initialization nobody had just asked for.
+        this.systemPrompt = null
+        this.tools = null
+        this.toolNames = emptyList()
         if (engine == null) throw Failure(FunctionGemmaStage.INIT, "no FunctionGemma model is loaded")
 
         val declarations = try {
@@ -259,7 +270,7 @@ internal object FunctionGemmaNative {
         this.systemPrompt = systemPrompt
         this.tools = providers
         this.toolNames = names
-        return InitInfo(names)
+        InitInfo(names)
     }
 
     /**
@@ -283,7 +294,7 @@ internal object FunctionGemmaNative {
      * turn. For a ~270M router that is tens of milliseconds and it buys a guarantee
      * no amount of care about ordering would.
      */
-    fun complete(input: String): CompletionInfo {
+    fun complete(input: String): CompletionInfo = exclusive {
         requireLibrary()
         val resident = engine ?: throw Failure(FunctionGemmaStage.INFERENCE, "no FunctionGemma model is loaded")
         val declared = tools ?: throw Failure(FunctionGemmaStage.INFERENCE, "the tool surface has not been declared")
@@ -319,7 +330,7 @@ internal object FunctionGemmaNative {
             .filterIsInstance<com.google.ai.edge.litertlm.Content.Text>()
             .joinToString("") { it.text }
 
-        return when (val result = FunctionGemmaDecision.normalize(calls, text)) {
+        when (val result = FunctionGemmaDecision.normalize(calls, text)) {
             is FunctionGemmaDecision.Result.Decision ->
                 CompletionInfo(result.json, result.toolNames)
             is FunctionGemmaDecision.Result.Malformed -> {
@@ -342,14 +353,39 @@ internal object FunctionGemmaNative {
      * NOT turn state and are deliberately left alone — the same distinction
      * `needle_reset` draws, and the same one the service refuses to blur.
      */
-    fun reset() {
+    fun reset(): Unit = exclusive {
         requireLibrary()
         if (engine == null) throw Failure(FunctionGemmaStage.INFERENCE, "no FunctionGemma model is loaded")
     }
 
-    /** Releases the engine. Called when the `:router` process is going away. */
-    fun shutdown() {
+    /**
+     * Releases the engine: when a service instance goes away, or when a preparation
+     * finds the artifact changed under a load that already succeeded.
+     */
+    fun shutdown(): Unit = exclusive {
         closeEngine()
+    }
+
+    /**
+     * The adapter's own serialization assertion — what Needle's JNI `try_lock` is
+     * for Needle (Phase 2A).
+     *
+     * The service's single worker thread is the serialization point and nothing here
+     * replaces it. This only makes a violation of it observable: a second caller gets
+     * a CONCURRENT failure (ERR_CONCURRENT) instead of two threads inside a runtime
+     * nobody has shown to be re-entrant. Never a wait, never a retry.
+     */
+    private val busy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private inline fun <T> exclusive(block: () -> T): T {
+        if (!busy.compareAndSet(false, true)) {
+            throw Failure(FunctionGemmaStage.CONCURRENT, "a second FunctionGemma call overlapped a running one")
+        }
+        try {
+            return block()
+        } finally {
+            busy.set(false)
+        }
     }
 
     /** What `status()` reports about this engine without asserting anything else. */

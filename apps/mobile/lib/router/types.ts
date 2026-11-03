@@ -44,6 +44,7 @@
  */
 export type RouterBackendId = "needle3" | "functiongemma";
 
+import type { RouterHostControlIdentity } from "./host-control";
 import type { RoutedTemporalVerdict } from "./temporal";
 
 /** A tool call in Vesta's own terms: a dispatcher tool name and its parameters. */
@@ -81,6 +82,15 @@ export interface RouterTransport {
    * not describe. Not a producer-record field.
    */
   routerPid?: number;
+  /**
+   * The host-control identity the host attached to this answer — the service
+   * instance, initialization generation, verified artifact and service-observed
+   * contract digests it was produced under. Read by the session gate's `settle`,
+   * which refuses an answer whose identity is not the prepared session's. Absent
+   * when the host sent none or sent one this build cannot read. Not a
+   * producer-record field.
+   */
+  execution?: RouterHostControlIdentity;
 }
 
 /**

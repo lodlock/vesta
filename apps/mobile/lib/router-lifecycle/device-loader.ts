@@ -65,7 +65,6 @@ import {
   initRouter,
   killRouter,
   loadRouterModel,
-  type RouterHostMutationOrigin,
 } from "../native/router-spike";
 import { canonicalRouterSystemPrompt } from "../router/inference-identity";
 import { routerEngineSystemPrompt } from "../router/registry";
@@ -98,20 +97,19 @@ export interface DeviceLoaderConfig {
    * `canonicalRouterToolSurface()`, with no argument to get wrong.
    */
   systemPrompt?: string;
-  /**
-   * Who these host calls are attributed to (`RouterHostMutationOrigin` in the
-   * transport). Only the router session coordinator's own loader says `"session"`;
-   * activation and every other use leave it at the default, so they invalidate a
-   * prepared session rather than being mistaken for it.
-   */
-  origin?: RouterHostMutationOrigin;
 }
 
 export function deviceRouterEngineLoader(
   config: DeviceLoaderConfig = {},
 ): RouterEngineLoader {
   const toolsJson = canonicalRouterToolSurface();
-  const origin = config.origin ?? "other";
+  // Always a FOREIGN mutation to a prepared session (Phase 2A). The router session
+  // coordinator no longer loads through this port: it prepares with host-control
+  // v1's single `prepareSession` (`session-device.ts`). Activation and the
+  // developer paths that use this loader therefore invalidate a prepared session,
+  // both through this runtime's foreign-mutation count and through the host's
+  // generation.
+  const origin = "other" as const;
 
   return {
     async restart(): Promise<void> {

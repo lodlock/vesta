@@ -11,37 +11,51 @@
 // developer screen with a toy tool surface since. This module is the join, and it
 // is deliberately the only one:
 //
-//     selected backend → active verified compatible slot → bind → load → canonical
-//     init → observed host state → READY (process-local) → admit / settle per turn
+//     selected backend → active verified compatible slot → restart → host-control
+//     v1 prepareSession (verify + load + canonical init, one native task) →
+//     service-observed identity → READY (process-local) → admit / settle per turn
+//
+// HOST-CONTROL V1 (Phase 2A)
+//
+// Preparation is ONE call, `prepareSession`, which `:router` runs as one task on its
+// one native worker: it re-hashes the artifact, checks the prompt and tool bytes
+// against both this build's contract and the model's manifest, loads, re-verifies
+// the file, initializes, and only then publishes an identity — service instance,
+// initialization generation, the artifact digest it computed, and the prompt and
+// tool digests it computed. See `lib/router/host-control.ts`.
+//
+// There is NO fallback to the old bind → load → init sequence. A host without
+// host-control v1 is `host-control-unsupported`, and the session stays not ready:
+// three separate calls are three chances for another caller to run in between.
 //
 // WHAT IT REUSES, AND DOES NOT REDO
 //
 // Readiness is `routerBackendReadiness` (availability.ts) — runtime, active model,
 // verification, compatibility and the inference-contract digests — the same
-// conjunction a Settings row will show. Bind/load/init is the `RouterEngineLoader`
-// port, on a device `deviceRouterEngineLoader`, which sends the registry's
-// canonical prompt and the canonical tool surface and refuses an engine with none.
-// Nothing here hashes an artifact, parses a manifest, screens a proposal or talks
-// to the native module directly.
+// conjunction a Settings row will show. Nothing here parses a manifest, screens a
+// proposal or talks to the native module directly; the bytes to send come from
+// the `inferenceInput` port, which reads the same registry and tool surface the
+// contract digests were computed from.
 //
 // READY MEANS OBSERVED
 //
-// A session is ready only after this coordinator, in this JS runtime, completed
-// restart → load → init itself and then READ the host back: the pid that answered,
-// the engine it reports resident, the model path it loaded, `initialized`. A host
-// that already reports a loaded, initialized model when this runtime starts is not
-// adopted — nothing here can tell which prompt it was initialized with. The state
-// lives in memory only, so a reload or a new app process starts at `not-ready`.
+// A session is ready only after this coordinator, in this JS runtime, restarted the
+// host, prepared it, and then READ it back: the reply's identity must name the
+// slot's artifact and both contracts' digests, and a fresh status must report the
+// same identity. A host that already reports a prepared session when this runtime
+// starts is not adopted. The state lives in memory only, so a reload or a new app
+// process starts at `not-ready`.
 //
 // INVALIDATION
 //
 // Every turn `admit`s against fresh evidence before anything is sent: the selected
 // backend, the active slot (version, digest, path, verification), the readiness
-// screen, the inference-contract digests this build supplies, the host's pid and
-// state, and the count of host-changing calls made by anyone else (the developer
-// screen, an activation). Any disagreement invalidates the session and the turn
-// escalates to the chat model. `settle` checks the pid the answering process
-// reported. No branch picks another backend or another model.
+// screen, the inference-contract digests this build supplies, and the host's
+// identity — service instance, generation, pid, artifact and digests. Any mutation
+// of the host, by any caller in any JS runtime, moves the generation, so it shows
+// up here even when this runtime's foreign-mutation count did not see it. `settle`
+// compares the identity the ANSWER carried. No branch picks another backend or
+// another model.
 //
 // CONCURRENCY
 //
@@ -50,9 +64,19 @@
 // that finds itself superseded stops issuing native calls and never writes state.
 // A second `prepare` for the same backend while one is in flight joins it rather
 // than loading twice. `admit` never waits for a preparation: a turn that arrives
-// while one runs is refused at once.
+// while one runs is refused at once. On the native side, a completion queued behind
+// a preparation runs after it, under the NEW generation, and `settle` refuses it.
 
+import { sha256Utf8 } from "../crypto/sha256";
 import { ROUTER_ERRORS } from "../router-spike/errors";
+import {
+  ROUTER_HOST_CONTROL_VERSION,
+  executionIdentityMismatch,
+  hostControlProblem,
+  type RouterHostControlIdentity,
+  type RouterHostControlRead,
+  type RouterPrepareSessionRequest,
+} from "../router/host-control";
 import type { PreferredRouterBackend } from "../router/preference";
 import { routerBackendDescriptor } from "../router/registry";
 import type {
@@ -65,7 +89,7 @@ import type {
 import type { RouterBackendAvailability, RouterBackendId } from "../router/types";
 import type { InstalledRouterModel, RouterHost } from "../router-model/types";
 import { routerBackendReadiness, type RouterReadinessCode } from "./availability";
-import type { RouterEngineLoader, RouterSlotStore } from "./ports";
+import type { RouterSlotStore } from "./ports";
 
 export type RouterSessionPhase = "unavailable" | "not-ready" | "preparing" | "ready" | "failed";
 
@@ -81,11 +105,31 @@ export type RouterSessionCode =
   | "status-unavailable"
   /** The host answered without a usable process id. */
   | "runtime-identity-missing"
+  /** The native build, or the respawned service, does not speak host-control v1. */
+  | "host-control-unsupported"
+  /** This build cannot state the exact prompt and tool bytes for the engine. */
+  | "contract-unverifiable"
+  /** The prompt or tool bytes do not hash to the build contract and the manifest. */
+  | "contract-mismatch"
+  /** The host's observed artifact size or SHA-256 is not the verified slot's. */
+  | "artifact-mismatch"
+  /** The artifact path is outside app-private router storage, or a link is in the way. */
+  | "artifact-path-refused"
+  /** The artifact changed while the host verified or loaded it. */
+  | "artifact-changed"
   | "bind-failed"
   | "load-failed"
   | "init-failed"
+  /** The host refused the preparation for a reason with no more specific code. */
+  | "prepare-failed"
+  /** The preparation reply does not describe the request that was sent. */
+  | "prepare-reply-mismatch"
   /** The host's reported engine, model path, loaded or initialized state is not the session's. */
   | "host-state-mismatch"
+  /** The host's instance, generation, artifact or digests are not the prepared session's. */
+  | "host-identity-changed"
+  /** The host answered without a readable host-control identity. */
+  | "execution-identity-missing"
   /** Something other than this coordinator changed the host. */
   | "foreign-mutation"
   /** The `:router` process is not the one that was prepared. */
@@ -108,11 +152,14 @@ export interface RouterSessionIdentity {
   engine: string;
   modelVersion: string;
   artifactSha256: string;
+  artifactSizeBytes: number;
   filePath: string;
   systemPromptSha256: string | null;
   toolSurfaceSha256: string | null;
-  /** As the `:router` process reported itself after init. */
+  /** As the `:router` process reported itself after the preparation. */
   routerPid: number;
+  /** The host-control identity `:router` reported for the preparation, service-observed. */
+  execution: RouterHostControlIdentity;
   generation: number;
   preparedAt: string;
 }
@@ -130,16 +177,45 @@ export interface RouterHostSnapshot {
   modelLoaded: boolean;
   modelPath: string | null;
   initialized: boolean;
+  /** The main-process client module's host-control version; null when it did not say. */
+  hostControlVersion: number | null;
+  /** The `:router` service's identity, as read off its status. */
+  hostControl: RouterHostControlRead;
+}
+
+/** A preparation's reply, reduced to what the coordinator checks. */
+export interface RouterPrepareReply {
+  code: string;
+  error?: string;
+  /** The `requestId` the host echoed, or null when it echoed none. */
+  requestId: string | null;
+  /** The identity the host published with the reply. */
+  hostControl: RouterHostControlRead;
+}
+
+/** The host-control v1 calls a preparation makes. Attributed to the session on a device. */
+export interface RouterHostControlPort {
+  /** Does this native build carry host-control v1's preparation. Synchronous. */
+  present(): boolean;
+  /** Kills and respawns the router host so a preparation starts from a fresh process. */
+  restart(engine: string): Promise<void>;
+  /** One atomic preparation. Resolves with the host's answer; a refusal is not a throw. */
+  prepare(request: RouterPrepareSessionRequest): Promise<RouterPrepareReply>;
 }
 
 export interface RouterSessionPorts {
   /** Does this build carry a router module at all. Synchronous. */
   present(): boolean;
   slots: Pick<RouterSlotStore, "read">;
-  /** Must attribute its host calls to the session (`origin: "session"` on a device). */
-  loader: RouterEngineLoader;
+  control: RouterHostControlPort;
+  /**
+   * The exact prompt and tool-surface strings this build sends the engine, or null
+   * when it has no canonical prompt for it. The bytes `RouterHost.inferenceIdentity`
+   * digests — on a device both read the registry and `canonicalRouterToolSurface()`.
+   */
+  inferenceInput(engine: string): { systemPrompt: string; toolsJson: string } | null;
   status(): Promise<RouterHostSnapshot | null>;
-  /** Host-changing calls issued by anything other than `loader`. */
+  /** Host-changing calls issued by anything other than `control`, in this JS runtime. */
   foreignMutations(): number;
   /** This build's host description, for the compatibility and contract screen. */
   host(engine: string, hostedEngines: readonly string[]): RouterHost;
@@ -150,7 +226,7 @@ export interface RouterSessionPorts {
 
 export interface RouterSessionCoordinator extends RouterSessionGate {
   state(): RouterSessionState;
-  /** Prepares a session for exactly this backend. Expensive: binds, loads, initializes. */
+  /** Prepares a session for exactly this backend. Expensive: restarts, hashes, loads, initializes. */
   prepare(backend: RouterBackendId): Promise<RouterSessionState>;
   /** Prepares the stored selection. An unknown stored id is refused, never substituted. */
   prepareSelected(): Promise<RouterSessionState>;
@@ -165,7 +241,21 @@ const LOST_STATE_CODES: ReadonlySet<string> = new Set([
   ROUTER_ERRORS.NOT_LOADED,
   ROUTER_ERRORS.NOT_INITIALIZED,
   ROUTER_ERRORS.ENGINE_UNSUPPORTED,
+  ROUTER_ERRORS.INSTANCE_RETIRED,
 ]);
+
+/** A refused preparation's host code, as the session code that names it. */
+const PREPARE_FAILURE_CODES: Readonly<Record<string, RouterSessionCode>> = {
+  [ROUTER_ERRORS.HOST_CONTROL_UNSUPPORTED]: "host-control-unsupported",
+  [ROUTER_ERRORS.ARTIFACT_PATH]: "artifact-path-refused",
+  [ROUTER_ERRORS.ARTIFACT_MISMATCH]: "artifact-mismatch",
+  [ROUTER_ERRORS.ARTIFACT_CHANGED]: "artifact-changed",
+  [ROUTER_ERRORS.CONTRACT_MISMATCH]: "contract-mismatch",
+  [ROUTER_ERRORS.MODEL_MISSING]: "load-failed",
+  [ROUTER_ERRORS.MODEL_LOAD]: "load-failed",
+  [ROUTER_ERRORS.INIT]: "init-failed",
+  [ROUTER_ERRORS.SERVICE_UNAVAILABLE]: "bind-failed",
+};
 
 function validPid(pid: number | null | undefined): pid is number {
   return typeof pid === "number" && Number.isInteger(pid) && pid > 0;
@@ -193,6 +283,7 @@ function sameModel(active: InstalledRouterModel | null, session: RouterSessionId
     active.artifactState === "verified" &&
     active.manifest.modelVersion === session.modelVersion &&
     active.manifest.artifact.sha256 === session.artifactSha256 &&
+    active.manifest.artifact.sizeBytes === session.artifactSizeBytes &&
     active.filePath === session.filePath
   );
 }
@@ -206,6 +297,38 @@ function hostMismatch(status: RouterHostSnapshot, engine: string, filePath: stri
   return null;
 }
 
+/** Does the prepared identity describe exactly the request that was sent? Null when it does. */
+function preparedIdentityProblem(
+  identity: RouterHostControlIdentity,
+  request: RouterPrepareSessionRequest,
+): string | null {
+  if (identity.retired) return "the host reported a retired service instance";
+  if (!identity.modelLoaded || !identity.initialized || !identity.sessionPrepared) {
+    return "the host did not report a loaded, initialized, prepared session";
+  }
+  if (identity.engine !== request.engine) return `the host reports ${identity.engine ?? "no engine"} prepared`;
+  if (identity.modelPath !== request.artifact.path) return "the host prepared a different file";
+  if (
+    identity.artifact?.sha256 !== request.artifact.sha256 ||
+    identity.artifact?.sizeBytes !== request.artifact.sizeBytes
+  ) {
+    return "the host's observed artifact digest is not the verified slot's";
+  }
+  if (
+    identity.systemPromptSha256 !== request.contract.systemPromptSha256 ||
+    identity.systemPromptSha256 !== request.manifestContract.systemPromptSha256
+  ) {
+    return "the host's observed system prompt digest is not the contract's";
+  }
+  if (
+    identity.toolSurfaceSha256 !== request.contract.toolSurfaceSha256 ||
+    identity.toolSurfaceSha256 !== request.manifestContract.toolSurfaceSha256
+  ) {
+    return "the host's observed tool-surface digest is not the contract's";
+  }
+  return null;
+}
+
 export function createRouterSessionCoordinator(ports: RouterSessionPorts): RouterSessionCoordinator {
   let state: RouterSessionState = {
     phase: "not-ready",
@@ -214,6 +337,7 @@ export function createRouterSessionCoordinator(ports: RouterSessionPorts): Route
     reason: "no router session has been prepared in this process",
   };
   let generation = 0;
+  let requestSeq = 0;
   /** `foreignMutations()` when the ready session's own preparation started. */
   let foreignMark = 0;
   let chain: Promise<unknown> = Promise.resolve();
@@ -273,28 +397,110 @@ export function createRouterSessionCoordinator(ports: RouterSessionPorts): Route
         return finish(notReady(phase, backend, code, readiness.reason ?? "the router backend is not ready"));
       }
 
+      // Host-control v1 or nothing. Checked before anything is restarted: a build
+      // that cannot prepare atomically is not given the chance to do it in pieces.
+      if (!ports.control.present() || before?.hostControlVersion !== ROUTER_HOST_CONTROL_VERSION) {
+        return finish(
+          notReady(
+            "unavailable",
+            backend,
+            "host-control-unsupported",
+            `this native build does not speak host-control v${ROUTER_HOST_CONTROL_VERSION}; no session can be prepared`,
+          ),
+        );
+      }
+
+      // The exact bytes, checked against both contracts here as well as in `:router`,
+      // so a mismatch is reported as the local fact it is and nothing is restarted.
+      const input = ports.inferenceInput(engine);
+      const declared = active.manifest.inferenceContract;
+      const contract = host.inferenceIdentity;
+      if (!input || !declared || contract.systemPromptSha256 === null || contract.toolSurfaceSha256 === null) {
+        return finish(
+          notReady("not-ready", backend, "contract-unverifiable", `this build cannot state the exact prompt and tool bytes for ${engine}`),
+        );
+      }
+      const promptSha = sha256Utf8(input.systemPrompt);
+      const toolsSha = sha256Utf8(input.toolsJson);
+      if (
+        promptSha !== contract.systemPromptSha256 ||
+        promptSha !== declared.systemPromptSha256 ||
+        toolsSha !== contract.toolSurfaceSha256 ||
+        toolsSha !== declared.toolSurfaceSha256
+      ) {
+        return finish(
+          notReady("not-ready", backend, "contract-mismatch", "the prompt or tool bytes do not hash to the build contract and the manifest"),
+        );
+      }
+      requestSeq += 1;
+      const request: RouterPrepareSessionRequest = {
+        hostControlVersion: ROUTER_HOST_CONTROL_VERSION,
+        requestId: `prepare-${gen}-${requestSeq}`,
+        engine,
+        artifact: {
+          path: active.filePath,
+          sha256: active.manifest.artifact.sha256,
+          sizeBytes: active.manifest.artifact.sizeBytes,
+        },
+        contract: { systemPromptSha256: contract.systemPromptSha256, toolSurfaceSha256: contract.toolSurfaceSha256 },
+        manifestContract: {
+          systemPromptSha256: declared.systemPromptSha256,
+          toolSurfaceSha256: declared.toolSurfaceSha256,
+        },
+        systemPrompt: input.systemPrompt,
+        toolsJson: input.toolsJson,
+      };
+
       const foreignAtStart = ports.foreignMutations();
       try {
-        await ports.loader.restart(engine);
+        await ports.control.restart(engine);
       } catch (e) {
         return finish(notReady("failed", backend, "bind-failed", e instanceof Error ? e.message : String(e)));
       }
       if (gen !== generation) return superseded();
-      const loaded = await ports.loader.load(engine, active.filePath);
-      if (!loaded.ok) return finish(notReady("failed", backend, "load-failed", loaded.error));
+
+      // The RESPAWNED service must speak host-control v1 too.
+      const respawned = await ports.status();
       if (gen !== generation) return superseded();
-      const initialized = await ports.loader.init(engine);
-      if (!initialized.ok) return finish(notReady("failed", backend, "init-failed", initialized.error));
+      const respawnedProblem = respawned ? hostControlProblem(respawned.hostControl) : "the router host did not answer after restart";
+      if (respawnedProblem) return finish(notReady("failed", backend, "host-control-unsupported", respawnedProblem));
+
+      const reply = await ports.control.prepare(request);
       if (gen !== generation) return superseded();
+      if (reply.code !== ROUTER_ERRORS.OK) {
+        const code = PREPARE_FAILURE_CODES[reply.code] ?? "prepare-failed";
+        return finish(notReady("failed", backend, code, `${reply.code}: ${reply.error ?? "the router host refused the preparation"}`));
+      }
+      if (reply.requestId !== request.requestId) {
+        return finish(notReady("failed", backend, "prepare-reply-mismatch", "the preparation reply names a different request"));
+      }
+      if (reply.hostControl.kind !== "ok") {
+        return finish(
+          notReady("failed", backend, "execution-identity-missing", hostControlProblem(reply.hostControl) ?? "no identity"),
+        );
+      }
+      const identity = reply.hostControl.identity;
+      const problem = preparedIdentityProblem(identity, request);
+      if (problem) return finish(notReady("failed", backend, "prepare-reply-mismatch", problem));
 
       const after = await ports.status();
       if (gen !== generation) return superseded();
-      if (!after) return finish(notReady("failed", backend, "status-unavailable", "the router host did not answer after init"));
+      if (!after) return finish(notReady("failed", backend, "status-unavailable", "the router host did not answer after preparing"));
       if (!validPid(after.routerPid)) {
         return finish(notReady("failed", backend, "runtime-identity-missing", "the router host reported no usable process id"));
       }
       const mismatch = hostMismatch(after, engine, active.filePath);
       if (mismatch) return finish(notReady("failed", backend, "host-state-mismatch", mismatch));
+      if (after.hostControl.kind !== "ok") {
+        return finish(
+          notReady("failed", backend, "execution-identity-missing", hostControlProblem(after.hostControl) ?? "no identity"),
+        );
+      }
+      const drift = executionIdentityMismatch(identity, after.hostControl.identity);
+      if (drift) return finish(notReady("failed", backend, "host-identity-changed", drift));
+      if (after.routerPid !== identity.pid) {
+        return finish(notReady("failed", backend, "process-changed", "the status and the preparation name different processes"));
+      }
       if (ports.foreignMutations() !== foreignAtStart) {
         return finish(
           notReady("failed", backend, "foreign-mutation", "the router host was changed by another caller while it was being prepared"),
@@ -309,10 +515,12 @@ export function createRouterSessionCoordinator(ports: RouterSessionPorts): Route
         engine,
         modelVersion: active.manifest.modelVersion,
         artifactSha256: active.manifest.artifact.sha256,
+        artifactSizeBytes: active.manifest.artifact.sizeBytes,
         filePath: active.filePath,
-        systemPromptSha256: host.inferenceIdentity.systemPromptSha256,
-        toolSurfaceSha256: host.inferenceIdentity.toolSurfaceSha256,
+        systemPromptSha256: contract.systemPromptSha256,
+        toolSurfaceSha256: contract.toolSurfaceSha256,
         routerPid: after.routerPid,
+        execution: identity,
         generation: gen,
         preparedAt: ports.now(),
       };
@@ -380,6 +588,11 @@ export function createRouterSessionCoordinator(ports: RouterSessionPorts): Route
     }
     const mismatch = hostMismatch(status, session.engine, session.filePath);
     if (mismatch) return invalidateAt(gen, "host-state-mismatch", mismatch);
+    if (status.hostControl.kind !== "ok") {
+      return invalidateAt(gen, "execution-identity-missing", hostControlProblem(status.hostControl) ?? "no identity");
+    }
+    const drift = executionIdentityMismatch(session.execution, status.hostControl.identity);
+    if (drift) return invalidateAt(gen, "host-identity-changed", drift);
     if (ports.foreignMutations() !== foreignMark) {
       return invalidateAt(gen, "foreign-mutation", "the router host was changed by another caller after the session was prepared");
     }
@@ -397,11 +610,15 @@ export function createRouterSessionCoordinator(ports: RouterSessionPorts): Route
       return invalidateAt(gen, "foreign-mutation", "the router host was changed by another caller while it answered");
     }
     if (evidence.code !== ROUTER_ERRORS.OK) {
-      // A failed call has no proposal to discard, and its own code is the truthful
-      // record. Only the session is affected: one that the host says lost its model
-      // is not ready any more.
+      // A failed call has no proposal to act on — `routeRequest` strips any calls
+      // from a non-OK answer before this is asked — and its own code is the truthful
+      // record. Only the session is affected: one the host says lost its model, or
+      // whose identity moved under it, is not ready any more.
       if (evidence.code !== null && LOST_STATE_CODES.has(evidence.code)) {
         invalidateAt(gen, "host-state-mismatch", `the router host answered ${evidence.code}`);
+      } else if (evidence.execution) {
+        const drift = executionIdentityMismatch(session.execution, evidence.execution);
+        if (drift) invalidateAt(gen, "host-identity-changed", drift);
       }
       return { ok: true };
     }
@@ -411,6 +628,11 @@ export function createRouterSessionCoordinator(ports: RouterSessionPorts): Route
     if (evidence.routerPid !== session.routerPid) {
       return invalidateAt(gen, "process-changed", "a router process other than the prepared one answered");
     }
+    if (!evidence.execution) {
+      return invalidateAt(gen, "execution-identity-missing", "the router answered without a host-control identity");
+    }
+    const drift = executionIdentityMismatch(session.execution, evidence.execution);
+    if (drift) return invalidateAt(gen, "host-identity-changed", `the answer came from ${drift}`);
     return { ok: true };
   }
 

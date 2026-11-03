@@ -48,6 +48,12 @@ internal enum class FunctionGemmaStage {
 
     /** The run COMPLETED and its output could not be read as a routing result. */
     OUTPUT,
+
+    /**
+     * A second call reached the adapter while one was running. Serialization is
+     * broken — the same finding Needle's JNI try_lock reports — and never a retry.
+     */
+    CONCURRENT,
 }
 
 internal object RouterResultCodes {
@@ -99,6 +105,29 @@ internal object RouterResultCodes {
     /** An exception in the bridge or the service's own plumbing. */
     const val ERR_BRIDGE = "ERR_BRIDGE"
 
+    // ---- host-control v1 (RouterHostControl.kt) --------------------------------
+    //
+    // Lifecycle answers, not inference answers. Each one names what did not hold,
+    // because "the session could not be prepared" alone sends a reader nowhere.
+
+    /** The caller spoke a host-control version this build does not, or none at all. */
+    const val ERR_HOST_CONTROL_UNSUPPORTED = "ERR_HOST_CONTROL_UNSUPPORTED"
+
+    /** The artifact path is outside app-private router storage, escapes it, or is a link. */
+    const val ERR_ARTIFACT_PATH = "ERR_ARTIFACT_PATH"
+
+    /** The file's observed size or SHA-256 is not the verified slot's. */
+    const val ERR_ARTIFACT_MISMATCH = "ERR_ARTIFACT_MISMATCH"
+
+    /** The file changed between verification and load, or during either. */
+    const val ERR_ARTIFACT_CHANGED = "ERR_ARTIFACT_CHANGED"
+
+    /** The prompt or tool-surface bytes handed over do not hash to the contract or the manifest. */
+    const val ERR_CONTRACT_MISMATCH = "ERR_CONTRACT_MISMATCH"
+
+    /** The service instance that would have run this was destroyed; nothing ran. */
+    const val ERR_INSTANCE_RETIRED = "ERR_INSTANCE_RETIRED"
+
     /**
      * A FunctionGemma failure stage, as a wire code.
      *
@@ -119,5 +148,6 @@ internal object RouterResultCodes {
         FunctionGemmaStage.INIT -> ERR_INIT
         FunctionGemmaStage.INFERENCE -> ERR_ENGINE_FAILED
         FunctionGemmaStage.OUTPUT -> ERR_MALFORMED_OUTPUT
+        FunctionGemmaStage.CONCURRENT -> ERR_CONCURRENT
     }
 }

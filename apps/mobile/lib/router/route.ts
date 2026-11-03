@@ -36,7 +36,8 @@ import { routerSessionGate } from "./session-gate";
 import { routerTemporalContextProblem } from "./temporal-context";
 import type { RouterCallScreen } from "./screen";
 import type { Language } from "../orchestrator/types";
-import type { RouterBackendId, RouterDecision, RouterRequest } from "./types";
+import { isRouterDeveloperBypass, type RouterDeveloperBypass } from "./developer-bypass";
+import type { RouterBackendId, RouterDecision, RouterProposal, RouterRequest } from "./types";
 
 export interface RouteOptions {
   /**
@@ -52,14 +53,16 @@ export interface RouteOptions {
   /** Substituted screen, for tests and for a future tool-surface version. */
   screen?: RouterCallScreen;
   /**
-   * Whether the router session gate applies. Omitted means it does.
+   * Skips the router session gate. Omitted means the gate applies.
    *
-   * `"developer-bypass"` is for the developer screen and the on-device eval runner,
-   * which exercise whatever the host holds right now — including a spike-initialized
-   * one — on purpose, with a backend they name. A boundary test confines it to those
-   * two files; chat never passes it.
+   * For the developer screen and the on-device eval runner, which exercise whatever
+   * the host holds right now — including a spike-initialized one — on purpose, with
+   * a backend they name. A capability minted by `./developer-bypass.ts`, not a
+   * string: anything else here, including an object that only looks like one, is
+   * refused as not ready. The AST boundary test confines minting to those two
+   * files; chat never passes it.
    */
-  session?: "enforce" | "developer-bypass";
+  developerBypass?: RouterDeveloperBypass;
 }
 
 /**
@@ -128,8 +131,11 @@ export async function routeRequest(
     return invalidRequest(id, problem, lang);
   }
 
-  if (options.session === "developer-bypass") {
-    const proposal = await routerBackend(id).propose(request);
+  if (options.developerBypass !== undefined) {
+    if (!isRouterDeveloperBypass(options.developerBypass)) {
+      return sessionNotReady(id, "the developer bypass offered is not one this build minted", lang);
+    }
+    const proposal = withoutCallsUnlessOk(await routerBackend(id).propose(request));
     return decide(proposal, request.text, lang, options.screen, request.temporal);
   }
 
@@ -146,10 +152,11 @@ export async function routeRequest(
     return sessionNotReady(id, `${admission.code}: ${admission.reason}`, lang);
   }
 
-  const proposal = await routerBackend(id).propose(request);
+  const proposal = withoutCallsUnlessOk(await routerBackend(id).propose(request));
   const settled = gate.settle(admission.ticket, {
     code: proposal.transport.code,
     routerPid: proposal.transport.routerPid ?? null,
+    execution: proposal.transport.execution ?? null,
   });
   if (!settled.ok) {
     // It ran, and what it said is discarded: the process or host state that
@@ -170,6 +177,28 @@ export async function routeRequest(
     );
   }
   return decide(proposal, request.text, lang, options.screen, request.temporal);
+}
+
+/**
+ * A proposal whose host code is not `OK` carries no calls, whatever the adapter said.
+ *
+ * Both adapters already return `calls: []` on a non-OK code, and the gate's `settle`
+ * relies on it. This makes it a property of the one routing seam instead of a habit
+ * of each adapter: a failed or unattributable call can never be screened, admitted
+ * or dispatched, so a third backend — or a regression in one of these — cannot turn
+ * an error envelope into an action. Withheld calls stay as evidence; nothing
+ * admits a withheld call.
+ */
+function withoutCallsUnlessOk(proposal: RouterProposal): RouterProposal {
+  if (proposal.transport.code === ROUTER_ERRORS.OK || proposal.calls.length === 0) return proposal;
+  return {
+    ...proposal,
+    status: proposal.status === "unavailable" ? "unavailable" : "error",
+    calls: [],
+    reason:
+      proposal.reason ??
+      `the router host answered ${proposal.transport.code ?? "without a status code"}; its proposed calls were discarded`,
+  };
 }
 
 /**

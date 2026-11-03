@@ -13,10 +13,14 @@
 // Separated from `run.ts` because importing it pulls in the native transport, and
 // the harness itself must stay testable with no device.
 
+import { mintRouterDeveloperBypass } from "../router/developer-bypass";
 import { routeRequest } from "../router/route";
 import type { Language } from "../orchestrator/types";
 import type { RouterBackendId } from "../router/types";
 import type { RouterEvalRunner } from "./run";
+
+/** The eval runner's pass past the chat session gate. Never handed to anything else. */
+const DEVICE_EVAL_BYPASS = mintRouterDeveloperBypass("router-device-eval");
 
 /** A runner that routes through one named backend, on this device. */
 export function deviceRouterEvalRunner(
@@ -31,7 +35,7 @@ export function deviceRouterEvalRunner(
     // whatever day the run happens on — which is what makes the same-weekday rule
     // measurable at all.
     //
-    // `developer-bypass`: an eval measures the host as the developer prepared it,
+    // The developer bypass: an eval measures the host as the developer prepared it,
     // not the chat session gate — the same behaviour it had before the gate existed.
-    routeRequest({ text, temporal }, { backend, lang, session: "developer-bypass" });
+    routeRequest({ text, temporal }, { backend, lang, developerBypass: DEVICE_EVAL_BYPASS });
 }

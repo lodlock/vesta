@@ -318,25 +318,18 @@ describe("only a prepared router session reaches native inference", () => {
     ]);
   });
 
-  it("confines the gate bypass to the developer screen and the eval runner", () => {
-    const users = ALL.filter((f) => f.code.includes('"developer-bypass"')).map((f) => f.relative);
-    expect(users.sort()).toEqual([
-      "app/router-spike.tsx",
-      "lib/router-eval/device-runner.ts",
-      "lib/router/route.ts",
-    ]);
-  });
-
-  it("lets only the coordinator's loader attribute host calls to the session", () => {
-    // Anything else that claimed `"session"` would change the host without
-    // invalidating the session that described it.
-    const claimers = ALL.filter(
+  // The bypass and the session's claim are capabilities since Phase 2A, not the
+  // strings `"developer-bypass"` and `"session"`. Who may obtain them is checked on
+  // the syntax tree in `boundaries.test.ts`; these assert only that the strings are
+  // gone, so nothing can be routed through the old spelling.
+  it("carries neither Phase 1 string in any production file", () => {
+    // `origin: "session"` only where the router transport is reached: diagnostics
+    // has an unrelated compute-evidence `origin` with the same spelling.
+    const users = ALL.filter(
       (f) =>
-        /deviceRouterEngineLoader\(\s*\{[^}]*origin:\s*"session"/.test(f.code) ||
-        /(?:bindRouter|unbindRouter|loadRouterModel|initRouter|resetRouter|killRouter)\([^)]*"session"/.test(
-          f.code,
-        ),
+        /["']developer-bypass["']/.test(f.code) ||
+        (f.code.includes("native/router-spike") && /origin:\s*["']session["']/.test(f.code)),
     ).map((f) => f.relative);
-    expect(claimers).toEqual(["lib/router-lifecycle/session-device.ts"]);
+    expect(users).toEqual([]);
   });
 });
