@@ -470,6 +470,8 @@ describe("the repository's own seed", () => {
 
   it("is tracked, parses, and is the documented floor", () => {
     const text = fs.readFileSync(counter.seedPath(MOBILE_ROOT), "utf8");
-    expect(counter.parseBuildNumber(text, counter.SEED_FILENAME)).toBe(1000);
+    // Raised from 1000 to 1200 on 2026-12-01 (SDK 58 migration): builds through
+    // 1116 had been consumed, and a fresh worktree must never reissue them.
+    expect(counter.parseBuildNumber(text, counter.SEED_FILENAME)).toBe(1200);
   });
 });

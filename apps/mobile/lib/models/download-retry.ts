@@ -183,7 +183,17 @@ export async function waitForRetry(
       remaining = Math.max(0, remaining - 1);
       onTick?.(remaining);
     }, 1_000);
-    const timer = setTimeout(() => finish(true), ms);
+    // The interval's last tick and this timeout fall due on the same
+    // millisecond, and their order is not guaranteed (it differs between fake
+    // timer implementations, and on device). A completed wait always ends on
+    // 0, published exactly once.
+    const timer = setTimeout(() => {
+      if (remaining !== 0) {
+        remaining = 0;
+        onTick?.(0);
+      }
+      finish(true);
+    }, ms);
 
     signal.addEventListener("abort", onAbort);
   });

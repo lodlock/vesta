@@ -1,7 +1,9 @@
 // Calendar read access via expo-calendar. Handles the READ_CALENDAR runtime
 // permission and returns events for a day as data for the model to summarize.
 
-import * as Calendar from "expo-calendar";
+// expo-calendar 58: the root getCalendarsAsync/getEventsAsync are deprecated
+// stubs that THROW at runtime. The legacy entry is the SDK 55 API unchanged.
+import * as Calendar from "expo-calendar/legacy";
 import type { ToolCallResult, Language } from "../orchestrator/types";
 import { isValidYMD } from "../orchestrator/date-utils";
 

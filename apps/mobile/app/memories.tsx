@@ -19,7 +19,7 @@
 //     scheduled pass rather than a fact. The queue stays internal — nothing in
 //     this file reads or writes it.
 
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef, type ComponentRef } from "react";
 import {
   View,
   Text,
@@ -230,7 +230,7 @@ export default function MemoriesScreen() {
   // Everything below is measured, never assumed: the keyboard reports its own
   // overlap, each card reports its own position and height through onLayout,
   // and the scroll view reports its own viewport. No pixel offsets.
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const viewportHeight = useRef(0);
   const scrollY = useRef(0);
   /** Each card's {top, height} in content coordinates, from its onLayout. */

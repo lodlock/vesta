@@ -131,9 +131,15 @@ Automation is the bonus, not the whole point.
 
 ### Prerequisites
 
-- **Node.js** 18+
-- **Java (JDK) 17** — required by the Android Gradle build
-- **Android SDK** (API 34+) — easiest via [Android Studio](https://developer.android.com/studio)
+- **Node.js** 22.13+ (React Native 0.88 requires `^22.13 || ^24.3 || >=26`)
+- **Java (JDK) 17** — required by the Android Gradle build (Gradle 9.4, AGP 9.2)
+- **Android SDK** with its licences accepted — easiest via
+  [Android Studio](https://developer.android.com/studio). The build needs SDK
+  platform 37, build-tools 37.0.0, NDK 27.1.12297006 and **CMake 3.31.6**
+  (declared in `app.json` through `expo-build-properties`; its Ninja 1.12.1 is
+  what makes deep `node_modules` paths build on Windows). The Android Gradle
+  plugin installs missing SDK packages on first build once the licences are
+  accepted (`sdkmanager --licenses`, or Android Studio's SDK Manager).
 - An **Android device** (with USB debugging) **or** an emulator
 
 ### Build and run
@@ -359,7 +365,7 @@ Upstream's design notes, still largely accurate:
 
 | Component | Technology |
 |-----------|-----------|
-| App | React Native 0.83 + Expo SDK 55 |
+| App | React Native 0.88 + Expo SDK 58 (Hermes, New Architecture) |
 | CPU inference | llama.cpp via [llama.rn](https://github.com/mybigday/llama.rn) |
 | NPU inference (opt-in) | Qualcomm GenieX / QAIRT, `com.qualcomm.qti:geniex-android` from Maven Central |
 | Native bridge | Kotlin |

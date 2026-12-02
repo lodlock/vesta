@@ -24,4 +24,10 @@
 #
 # The live counter is apps/mobile/version.properties (gitignored), and
 # versionName lives in app.json (expo.version) and is still moved by hand.
-VERSION_CODE=1000
+# RAISED 2026-12-01 to 1200 (Expo SDK 58 migration branch). Builds through
+# 1116 had been consumed on this machine (main checkout counter 1116; the
+# 1111-1114 worktree builds are recorded in the local reservation ledger), and
+# a fresh worktree with no local counter would otherwise have issued 1001+.
+# 1117-1200 are left as a gap for the main checkout; this branch's first build
+# is 1201. Gaps are fine; reuse is not.
+VERSION_CODE=1200

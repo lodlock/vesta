@@ -13,6 +13,76 @@ const fs = require("fs");
 const path = require("path");
 const { requestedFeature, setFeatureStamp } = require("./build-features");
 
+// Template drift is a hard error throughout this plugin. Every edit below is
+// mandatory for the app to work (a native package that is not registered, a
+// dependency that is not declared, a Kotlin source that is not copied), and an
+// earlier version only warned when an anchor was missing — producing a build
+// that compiled and then failed on the device, far from its cause.
+// plugins/__tests__/template-anchors.test.ts runs these edits against the
+// template the installed Expo SDK actually ships.
+
+const APP_DEPENDENCIES_OPEN = /dependencies\s*\{/;
+
+/**
+ * Adds one line to the first `dependencies {` block of app/build.gradle.
+ * @throws when there is no dependencies block to add it to
+ */
+function addAppDependency(contents, line, what) {
+  if (!APP_DEPENDENCIES_OPEN.test(contents)) {
+    throw new Error(
+      `[with-system-actions] app/build.gradle has no \`dependencies {\` block; cannot declare ${what}. ` +
+        "The Expo template changed shape; update plugins/with-system-actions.js.",
+    );
+  }
+  return contents.replace(APP_DEPENDENCIES_OPEN, (m) => `${m}\n${line}`);
+}
+
+const SYSTEM_ACTIONS_IMPORT = "import com.cosmico.vesta.SystemActionsPackage";
+const SYSTEM_ACTIONS_ADD = "add(SystemActionsPackage())";
+// The Kotlin MainApplication Expo has generated since SDK 52 (still the SDK 58
+// shape): `PackageList(this).packages.apply { ... }` inside the ReactHost.
+const PACKAGE_LIST_APPLY = /(PackageList\(this\)\.packages\.apply\s*\{)[ \t]*\r?\n/;
+const IMPORT_ANCHORS = [
+  /(import com\.facebook\.react\.[^\n]*\n)/,
+  /(import android\.app\.Application\r?\n)/,
+  /(^package [^\n]*\n)/m,
+];
+
+/**
+ * Registers SystemActionsPackage in MainApplication.kt. Idempotent.
+ *
+ * SystemActionsPackage is how every Vesta native module (system actions, MCP,
+ * the NPU and router bridges) reaches JavaScript; unregistered, the app starts
+ * and then fails on the first NativeModules lookup.
+ *
+ * @param {string} contents MainApplication.kt
+ * @returns {string}
+ * @throws when the template no longer has an anchor for either edit
+ */
+function registerSystemActionsPackage(contents) {
+  let out = contents;
+  if (!out.includes(SYSTEM_ACTIONS_IMPORT)) {
+    const anchor = IMPORT_ANCHORS.find((pattern) => pattern.test(out));
+    if (!anchor) {
+      throw new Error(
+        "[with-system-actions] no import anchor in MainApplication.kt; cannot import SystemActionsPackage."
+      );
+    }
+    out = out.replace(anchor, `$1${SYSTEM_ACTIONS_IMPORT}\n`);
+  }
+  if (!out.includes(SYSTEM_ACTIONS_ADD)) {
+    if (!PACKAGE_LIST_APPLY.test(out)) {
+      throw new Error(
+        "[with-system-actions] MainApplication.kt has no `PackageList(this).packages.apply {` block; " +
+          "SystemActionsPackage cannot be registered and every Vesta native module would be missing at runtime. " +
+          "The Expo template changed shape; update plugins/with-system-actions.js."
+      );
+    }
+    out = out.replace(PACKAGE_LIST_APPLY, `$1\n          ${SYSTEM_ACTIONS_ADD}\n`);
+  }
+  return out;
+}
+
 // Fase 6 (MCP): the native McpHttpServer uses NanoHTTPD as its HTTP transport.
 // Add the dependency to the app module's build.gradle (idempotent — skipped if
 // already present).
@@ -20,10 +90,7 @@ function withNanoHttpd(config) {
   return withAppBuildGradle(config, (cfg) => {
     const dep = `    implementation("org.nanohttpd:nanohttpd:2.3.1")`;
     if (!cfg.modResults.contents.includes("org.nanohttpd:nanohttpd")) {
-      cfg.modResults.contents = cfg.modResults.contents.replace(
-        /dependencies\s*\{/,
-        (m) => `${m}\n${dep}`,
-      );
+      cfg.modResults.contents = addAppDependency(cfg.modResults.contents, dep, "NanoHTTPD");
     }
     return cfg;
   });
@@ -201,10 +268,10 @@ function withGenieX(config) {
       )
       .join("\n");
     if (npu) {
-      cfg.modResults.contents = cfg.modResults.contents.replace(
-        /dependencies\s*\{/,
-        (m) =>
-          `${m}\n    implementation("com.qualcomm.qti:geniex-android:${GENIEX_VERSION}")`,
+      cfg.modResults.contents = addAppDependency(
+        cfg.modResults.contents,
+        `    implementation("com.qualcomm.qti:geniex-android:${GENIEX_VERSION}")`,
+        "the GenieX runtime",
       );
     }
     return cfg;
@@ -274,11 +341,11 @@ function withSystemActions(config) {
       );
 
       if (!fs.existsSync(srcDir)) {
-        console.warn(
-          "[with-system-actions] Source directory not found:",
-          srcDir
+        // MainApplication is about to be edited to register SystemActionsPackage;
+        // without these sources that registration cannot compile.
+        throw new Error(
+          `[with-system-actions] native source directory not found: ${srcDir}`
         );
-        return config;
       }
 
       fs.mkdirSync(destDir, { recursive: true });
@@ -320,70 +387,12 @@ function withSystemActions(config) {
 
   // Register the package in MainApplication
   config = withMainApplication(config, (config) => {
-    let contents = config.modResults.contents;
-
-    // Add import (if not already present)
-    if (!contents.includes("import com.cosmico.vesta.SystemActionsPackage")) {
-      // Try multiple import insertion patterns
-      const importPatterns = [
-        /(import com\.facebook\.react.*\n)/,
-        /(import android\.app\.Application\n)/,
-        /(^package .*\n)/m,
-      ];
-
-      let importInserted = false;
-      for (const pattern of importPatterns) {
-        if (pattern.test(contents)) {
-          contents = contents.replace(
-            pattern,
-            `$1import com.cosmico.vesta.SystemActionsPackage\n`
-          );
-          importInserted = true;
-          break;
-        }
-      }
-
-      if (!importInserted) {
-        console.warn(
-          "[with-system-actions] Could not find import insertion point in MainApplication"
-        );
-      }
+    if (config.modResults.language !== "kt") {
+      throw new Error(
+        `[with-system-actions] expects a Kotlin MainApplication, got ${config.modResults.language}.`
+      );
     }
-
-    // Add to packages list (if not already present)
-    if (!contents.includes("SystemActionsPackage()")) {
-      const packagePatterns = [
-        // Expo SDK 55 / RN 0.83: PackageList(this).packages.apply { ... }
-        // Insert add() call inside the .apply block
-        {
-          pattern: /(PackageList\(this\)\.packages\.apply\s*\{)\s*\n/,
-          replacement: `$1\n          add(SystemActionsPackage())\n`,
-        },
-        // Older pattern: packages.add(MainReactPackage())
-        {
-          pattern: /(packages\.add\(MainReactPackage\(\)\))/,
-          replacement: `$1\n          packages.add(SystemActionsPackage())`,
-        },
-      ];
-
-      let packageInserted = false;
-      for (const { pattern, replacement } of packagePatterns) {
-        if (pattern.test(contents)) {
-          contents = contents.replace(pattern, replacement);
-          packageInserted = true;
-          break;
-        }
-      }
-
-      if (!packageInserted) {
-        console.warn(
-          "[with-system-actions] Could not find package registration point in MainApplication. " +
-            "You may need to manually add SystemActionsPackage() to your packages list."
-        );
-      }
-    }
-
-    config.modResults.contents = contents;
+    config.modResults.contents = registerSystemActionsPackage(config.modResults.contents);
     return config;
   });
 
@@ -603,3 +612,5 @@ module.exports.ABI_PROPERTY = ABI_PROPERTY;
 module.exports.NPU_ABIS = NPU_ABIS;
 module.exports.TEMPLATE_ABIS = TEMPLATE_ABIS;
 module.exports.LEGACY_PACKAGING_PROPERTY = LEGACY_PACKAGING_PROPERTY;
+module.exports.registerSystemActionsPackage = registerSystemActionsPackage;
+module.exports.addAppDependency = addAppDependency;

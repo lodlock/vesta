@@ -111,7 +111,8 @@ it("using the plan: picker lists visibility=list in server order; a vanished sel
   await press(tree, "chatgpt-model-gpt-a");
   expect((await profiles.getProfile("a"))!.selectedModelSlug).toBe("gpt-a");
   // Manage usage opens ChatGPT's usage settings in the browser; no reset time is shown.
-  const openURL = jest.spyOn(Linking, "openURL").mockResolvedValue(true);
+  // RN 0.88 types Linking.openURL as Promise<void>.
+  const openURL = jest.spyOn(Linking, "openURL").mockResolvedValue(undefined);
   expect(button(tree, "chatgpt-manage-usage")!.props.disabled).toBeFalsy();
   await press(tree, "chatgpt-manage-usage");
   expect(openURL).toHaveBeenCalledWith("https://chatgpt.com/settings/usage");

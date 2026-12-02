@@ -383,6 +383,10 @@ environment variables happen to exist in a later shell. A field that cannot be e
 
 Do not shell out to git at runtime for build identity.
 
+Release builds run **R8** (Expo SDK 58 default) and native modules build with **CMake 3.31.6**,
+both declared through `expo-build-properties` in `app.json`. A native SDK whose JNI resolves
+Java classes by name needs a keep rule there; see `docs/expo-sdk58-migration.md`.
+
 Feature/native build configuration is generated at prebuild time. Do not assume setting an
 environment variable immediately before Gradle retroactively changes an already-generated
 Android tree.

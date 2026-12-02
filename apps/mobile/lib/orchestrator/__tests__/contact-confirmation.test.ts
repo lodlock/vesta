@@ -14,11 +14,11 @@
 // because reaching them at all is a different failure and
 // contact-resolution.test.ts already owns it.
 
-import * as Contacts from "expo-contacts";
+import * as Contacts from "expo-contacts/legacy";
 import { processMessage } from "../orchestrator";
 import { generate, isLoaded } from "../../llm/llm-engine";
 
-jest.mock("expo-contacts", () => ({
+jest.mock("expo-contacts/legacy", () => ({
   Fields: { Name: "name", PhoneNumbers: "phoneNumbers" },
   requestPermissionsAsync: jest.fn(async () => ({ status: "granted" })),
   getContactsAsync: jest.fn(async () => ({ data: [] })),

@@ -1102,11 +1102,17 @@ export async function npuRemoveBundle(modelName: string): Promise<void> {
 
 // One emitter for the module, created lazily: constructing a NativeEventEmitter
 // over an undefined module throws on Android, and a default build has no module.
-let emitter: NativeEventEmitter | null = null;
+// RN 0.88 types NativeEventEmitter by an event -> listener-arguments map.
+type NpuEvents = {
+  vestaNpuToken: [event: { token?: string }];
+  vestaNpuPullProgress: [progress: NpuPullProgress];
+};
 
-function eventEmitter(): NativeEventEmitter | null {
+let emitter: NativeEventEmitter<NpuEvents> | null = null;
+
+function eventEmitter(): NativeEventEmitter<NpuEvents> | null {
   if (!moduleAvailable()) return null;
-  if (!emitter) emitter = new NativeEventEmitter(NativeModules.VestaNpuModule);
+  if (!emitter) emitter = new NativeEventEmitter<NpuEvents>(NativeModules.VestaNpuModule);
   return emitter;
 }
 

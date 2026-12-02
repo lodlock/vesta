@@ -1,0 +1,184 @@
+# Expo SDK 58 migration (experimental branch `expo-sdk58-migration`)
+
+Status: **compiled and automated-tested; physical-device acceptance PENDING.**
+Baseline: SDK 55 router-safety commit `898644116cdef2c42df7a49e2e7cc552392972ec`.
+Worktree: `.worktrees/e58`. Not merged, not pushed.
+
+Three milestones are kept separate on purpose:
+
+| Milestone | State |
+|---|---|
+| Successful compilation (full-profile release APK, `build-release.ps1`) | PASS (see "Builds") |
+| Automated testing (tsc, Jest, plugin tests, Expo Doctor) | PASS, except lint (pre-existing debt plus new React Compiler rules) and the Gradle JVM router tests, which were **not run** on this branch (see "Validation") |
+| Physical-device acceptance | NOT STARTED, see the checklist below |
+
+## Versions
+
+| Component | SDK 55 baseline | SDK 58 branch |
+|---|---|---|
+| expo | ~55.0.5 | ~58.1.0 |
+| react-native | 0.83.2 | 0.88.1 |
+| react / react-dom / react-test-renderer | 19.2.0 | 19.3.0 |
+| Hermes compiler (`hermes-compiler`) | 0.14.1 | 260318099.0.5 (Hermes V1, RN 0.88 default) |
+| expo-calendar / contacts | 55.0.16 / 55.0.15 | 58.0.8 / 58.0.11 (imported from `/legacy`, see below) |
+| expo-dev-client | 55.0.13 | 58.0.22 |
+| expo-document-picker / file-system | 55.0.8 / 55.0.10 | 58.0.5 / 58.0.15 |
+| expo-linking / notifications / router | 55.0.7 / 55.0.11 / 55.0.4 | 58.0.17 / 58.1.10 / 58.0.33 |
+| expo-sqlite / status-bar | 55.0.10 / 55.0.4 | 58.0.18 / 58.0.5 |
+| expo-constants | (transitive) | ~58.0.16, direct (required peer of expo-router) |
+| expo-splash-screen | (implicit via `splash`) | ~58.0.15, plugin config |
+| expo-build-properties | — | ~58.0.12 (CMake + R8 rules) |
+| react-native-safe-area-context / screens | ~5.6.2 / ~4.23.0 | ~5.11.1 / ~4.30.1 |
+| react-native-gesture-handler / reanimated / worklets | — | ~3.3.0 / 4.7.1 / 0.13.0 (see below) |
+| llama.rn | ^0.11.4 (0.11.4) | unchanged, 0.11.4 |
+| typescript | ~5.9.2 | ~6.0.3 |
+| jest / @types/jest | ^29.7.0 / ^29.5.12 | ~30.5.2 / ^30.0.0 |
+| jest-expo / eslint-config-expo | ~55.0.0 | ~58.0.16 / ~58.0.4 |
+| @react-native/jest-preset | — | 0.88.1 (required peer of jest-expo 58) |
+| @types/react | ~19.2.2 | ~19.3.0 |
+
+Native toolchain as resolved by Gradle (configuration log of build 1201):
+
+| | SDK 55 | SDK 58 |
+|---|---|---|
+| Gradle wrapper | 9.0.0 | 9.4.1 |
+| Android Gradle Plugin | 8.12.0 | 9.2.1 (template keeps `android.builtInKotlin=false`, `android.newDsl=false`; AGP prints deprecation warnings, removed in AGP 10) |
+| Kotlin | 2.1.20 | 2.2.10 (plugin version wins over the catalog's 2.2.0) |
+| compileSdk / targetSdk / minSdk | 36 / 36 / 24 (27 for NPU) | 37 / 36 / 24 (27 for NPU) |
+| build-tools | 36.0.0 | 37.0.0 |
+| NDK | 27.1.12297006 | 27.1.12297006 |
+| CMake / Ninja | AGP default 3.22.1 / 1.10.x | **3.31.6 / 1.12.1**, declared |
+| JDK | 17 | 17 (Temurin 17.0.20) |
+
+Unchanged native pins: GenieX `com.qualcomm.qti:geniex-android:0.6.1`, LiteRT-LM
+`litertlm-android:0.9.0-beta`, NanoHTTPD 2.3.1, the Needle 3 vendor drop
+(`libneedle.a` sha256 `5e0a5daa…c60a`). The LiteRT-LM pin note in
+`plugins/with-needle-router.js` (Kotlin 2.1 reads metadata ≤ 2.2) is now
+conservative: Kotlin 2.2.10 reads newer metadata, but moving the pin is a router
+decision, not part of this migration.
+
+## Compatibility problems and their resolutions
+
+1. **expo-contacts 58 and expo-calendar 58 root exports throw at runtime.**
+   The root `getContactsAsync`, `getContactByIdAsync`, `getCalendarsAsync`,
+   `getEventsAsync` are now deprecated stubs documented as "will throw in runtime";
+   type-checking still passes for most of them. `lib/native/contacts.ts` and
+   `lib/native/calendar.ts` now import `expo-contacts/legacy` and
+   `expo-calendar/legacy`, which are the SDK 55 functions unchanged. Tests mock the
+   same entry points. Migrating to the new object APIs is separate work.
+2. **RN 0.88 TypeScript API.** `ScrollView`, `View` and `TextInput` are typed as
+   function components, so `useRef<ScrollView>` no longer names an instance; refs
+   use `ComponentRef<typeof X>`. `NativeEventEmitter` is generic over an
+   event → arguments map; the three emitters (memory warning, MCP request, NPU
+   events) declare theirs. `Linking.openURL` is `Promise<void>` (one test mock).
+3. **TypeScript 6.** `baseUrl` is deprecated (removed; `paths` resolve relative to
+   `tsconfig.json`), and `types` now defaults to `[]`, so `jest` and `node` are
+   listed explicitly, matching what TS 5.9 included implicitly.
+4. **Jest 30.** One fake-timer test exposed a real ordering dependency:
+   `waitForRetry`'s final interval tick and its completion timeout fall on the same
+   millisecond and their order is unspecified. The completion now publishes the
+   final `0` itself, exactly once (`lib/models/download-retry.ts`).
+5. **Top-level `splash` is no longer a valid app config key.** Moved unchanged into
+   the `expo-splash-screen` plugin entry (image, `contain`, `#F8F5F1`; width keeps
+   the plugin default 100).
+6. **expo-router 58 pulls native peers.** `react-native-drawer-layout` (a
+   dependency of expo-router) requires gesture-handler and reanimated; npm resolved
+   them above the SDK pins (3.5.1 / 4.8.0 / worklets 0.14.1). They are autolinked
+   native modules either way, so they are now direct dependencies at the SDK 58
+   tested versions.
+7. **CMake (the original problem).** AGP's default CMake 3.22.1 bundles a Ninja
+   without Windows long-path support; build 1112 failed from a worktree with
+   "Filename longer than 260 characters". `app.json` now declares
+   `expo-build-properties` `android.cmakeVersion: "3.31.6"`. Expo's
+   `ExpoRootProjectPlugin` writes it to `android.externalNativeBuild.cmake.version`
+   of the app **and every Android library subproject**, and also sets
+   `-DCMAKE_OBJECT_PATH_MAX=1024`. It survives clean prebuilds (it is app config),
+   contains no paths, and needs nothing in `node_modules` beyond the declared
+   dependency. AGP installs a missing `cmake;3.31.6` once SDK licences are accepted.
+8. **R8 on by default.** The SDK 58 template sets
+   `android.enableMinifyInReleaseBuilds=true`. Build 1201 (R8, no Vesta rules)
+   compiled and verified, but its mapping showed R8 had renamed GenieX
+   (`com.geniex.sdk.bean.ModelConfig → sa2`, fields `nCtx → a`, …) and LiteRT-LM
+   classes that their native libraries resolve **by name** (string evidence:
+   `Lcom/geniex/sdk/bean/ModelConfig;`, `com/google/ai/edge/litertlm/InputData$Text`,
+   `…/LiteRtLmJniException`). Neither AAR ships consumer rules. That APK would have
+   failed in the NPU and FunctionGemma lanes on device. `extraProguardRules` now
+   keeps `com.geniex.**`, `com.google.ai.edge.litertlm.**`, `com.cosmico.vesta.**`,
+   the two reflectively-loaded optional modules' constructors (already covered by
+   React Native's NativeModule rule, stated explicitly), and Throwable class names
+   (diagnostics report `e.javaClass.simpleName`). **R8 stays enabled; there is no
+   opt-out.** `plugins/__tests__/build-properties-config.test.ts` pins these rules
+   and fails if R8 is turned off without a deliberate change.
+9. **Config-plugin template drift is now fatal.** `with-android-signing` and
+   `with-system-actions` used to `console.warn` and continue when an anchor was
+   missing (release signing unwired, `SystemActionsPackage` unregistered, native
+   sources absent, a dependency undeclared). Each now throws. A new test,
+   `plugins/__tests__/template-anchors.test.ts`, runs every text edit against the
+   template the installed SDK ships (`node_modules/expo/template.tgz`). The SDK 58
+   template still matches every anchor.
+10. **No developer path in generated Gradle.** The router block used to write the
+    absolute vendor path into `app/build.gradle`. It now emits
+    `new File(projectRoot, 'native/needle/android-arm64')`, resolved by Gradle and
+    forward-slashed for CMake; an absolute input is refused.
+11. **Build numbers.** A fresh worktree has no local counter and would have issued
+    `1001+` although builds through 1116 were consumed on this machine. The tracked
+    floor `version.properties.seed` is raised to **1200**; this branch's first
+    build was 1201. 1117–1200 remain for the main checkout. No reuse is possible;
+    gaps are expected.
+
+## Remaining limitations and opt-outs (not hidden)
+
+- **AGP 9 legacy opt-outs** from the SDK 58 template itself:
+  `android.builtInKotlin=false`, `android.newDsl=false`. Several libraries still
+  call the legacy variant API. They become errors in AGP 10.
+- **Lint is not clean**, and was not clean at baseline (10 errors). SDK 58's
+  `eslint-config-expo` adds the React Compiler hook rules: 15
+  `react-hooks/refs` and 8 `react-hooks/set-state-in-effect` errors in existing
+  UI code, plus one false `import/namespace` on `Notifications.AndroidImportance`
+  (tsc resolves it). The React Compiler is **not enabled** (`experiments.reactCompiler`
+  unset), so these are advisory; refactoring the components is separate work.
+- `userInterfaceStyle: "light"` still needs `expo-system-ui` to take effect on
+  Android; this was already true on SDK 55.
+- **Gradle JVM router unit tests were not run on this branch.** The run was
+  blocked by the session's permission policy; see `AGENT_HANDOFF.md`.
+- R8 crash stack traces are obfuscated for library code; keep each APK's
+  `mapping.txt` (archived beside it) to retrace.
+- CI (`.github/workflows`) was not run: nothing was pushed.
+
+## Physical-device acceptance checklist
+
+Install over the current Vesta build (same application ID `com.cosmico.vesta`,
+same debug signing identity, higher versionCode), then:
+
+1. **Startup & New Architecture:** cold start without crash; no "PlatformConstants"
+   or TurboModule invariant; splash shows the flame logo on `#F8F5F1`.
+2. **Upgrade survival:** existing conversations, memories, models and settings are
+   present; no migration error in Diagnostics.
+3. **llama.cpp lane (llama.rn JSI):** load a GGUF, stream a reply, Stop mid-stream,
+   unload; embeddings/RAG over a document still answer.
+4. **GenieX llama.cpp + QAIRT NPU lanes (R8-sensitive):** load and generate on each;
+   chipset detection, model pull progress events, profiling data, cancellation and
+   teardown outcome.
+5. **Router (`:router` process, R8-sensitive):** developer screen Bind / Load /
+   Init for Needle and FunctionGemma; a FunctionGemma prepare and a routed proposal;
+   service restart and `hostControl` identity reported.
+6. **Calendar & contacts (legacy entry points):** "what's on my calendar today",
+   contact resolution for an unambiguous name, an ambiguous name (asks, never picks),
+   and a number.
+7. **Scheduling & notifications:** timer, alarm, reminder; reminder notification
+   fires on the high-importance channel.
+8. **Assistant surfaces:** ACTION_ASSIST overlay, quick chat, widget, foreground
+   service persistence, memory-pressure release of the embedding context.
+9. **MCP server:** enable, token-gated loopback request answered (NanoHTTPD).
+10. **ChatGPT plan sign-in:** loopback OAuth callback, Responses streaming, Manage
+    usage opens the browser.
+11. **Keyboard & scrolling:** memories editor and provider forms reveal the focused
+    field (ref typing changed).
+12. **Download retry countdown** ends at 0 and retries.
+13. **Diagnostics:** Build card shows the versionCode, commit and profile of the
+    installed APK; exception names readable.
+
+## Builds
+
+See `AGENT_HANDOFF.md` for the build ledger of this branch (build numbers, APK
+SHA-256, signing certificate, provenance).

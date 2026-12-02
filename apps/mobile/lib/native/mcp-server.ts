@@ -41,7 +41,9 @@ export function setActiveTokens(tokens: string[]): void {
 }
 
 export function installMcpRequestListener(): () => void {
-  const emitter = new NativeEventEmitter(NativeModules.McpServerModule);
+  const emitter = new NativeEventEmitter<{
+    mcpRequest: [event: { id: string; token: string; body: string }];
+  }>(NativeModules.McpServerModule);
   const sub = emitter.addListener(
     "mcpRequest",
     (e: { id: string; token: string; body: string }) => {

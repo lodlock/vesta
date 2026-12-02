@@ -9,12 +9,12 @@
 // real call/SMS launchers, so a regression in either shows up as a dialer that
 // opened when it should have asked.
 
-import * as Contacts from "expo-contacts";
+import * as Contacts from "expo-contacts/legacy";
 import { Linking } from "react-native";
 import { resolveContactNumber } from "../contacts";
 import { makeCall, sendSms } from "../communication";
 
-jest.mock("expo-contacts", () => ({
+jest.mock("expo-contacts/legacy", () => ({
   Fields: { Name: "name", PhoneNumbers: "phoneNumbers" },
   requestPermissionsAsync: jest.fn(async () => ({ status: "granted" })),
   getContactsAsync: jest.fn(async () => ({ data: [] })),

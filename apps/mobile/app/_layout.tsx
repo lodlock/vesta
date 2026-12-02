@@ -119,7 +119,7 @@ export default function RootLayout() {
     // the prefix session cache makes the cold start cheap.
     const mod = NativeModules.SystemActionsModule;
     if (!mod) return;
-    const emitter = new NativeEventEmitter(mod);
+    const emitter = new NativeEventEmitter<{ memoryWarning: [level: number] }>(mod);
     const sub = emitter.addListener("memoryWarning", (level: number) => {
       if (isEmbeddingLoaded()) {
         console.log(`[MemoryPressure] releasing embed context (trim level ${level})`);

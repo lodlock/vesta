@@ -18,7 +18,7 @@
 // sees what they are typing into, not only the input line. A bare TextInput inside it is still
 // revealed (the focused input itself) when the keyboard opens.
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, type ComponentRef } from "react";
 import {
   ScrollView,
   StyleSheet,
@@ -35,12 +35,17 @@ import {
 import { revealOffset, useKeyboardHeight } from "../lib/ui/keyboard";
 import { colors, radii, spacing, typography } from "../lib/theme";
 
+// RN 0.88 types ScrollView and View as function components, so the component
+// name is no longer its instance type. The ref type is what the ref holds.
+type ScrollViewRef = ComponentRef<typeof ScrollView>;
+type ViewRef = ComponentRef<typeof View>;
+
 /** Room left between a revealed field and the viewport edge. The content's bottom padding must be at least this. */
 export const FORM_REVEAL_GAP = spacing.lg;
 
 interface FormReveal {
-  focus(target: View | null): void;
-  blur(target: View | null): void;
+  focus(target: ViewRef | null): void;
+  blur(target: ViewRef | null): void;
 }
 
 const FormRevealContext = createContext<FormReveal | null>(null);
@@ -63,11 +68,11 @@ interface Props {
 
 export function KeyboardAwareScrollView({ children, style, contentContainerStyle, testID }: Props) {
   const keyboardHeight = useKeyboardHeight();
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ScrollViewRef>(null);
   const viewportHeight = useRef(0);
   const scrollY = useRef(0);
   /** The FormField block being edited, while its input has focus. */
-  const target = useRef<View | null>(null);
+  const target = useRef<ViewRef | null>(null);
 
   /**
    * Scroll the field being edited into view, if it is not already. Asked on focus, when the
@@ -75,7 +80,7 @@ export function KeyboardAwareScrollView({ children, style, contentContainerStyle
    * the three can be the one that leaves the field covered, and asking is free when nothing moves.
    */
   const reveal = useCallback(() => {
-    const scroll = scrollRef.current as (ScrollView & { getInnerViewRef?: () => unknown }) | null;
+    const scroll = scrollRef.current as (ScrollViewRef & { getInnerViewRef?: () => unknown }) | null;
     const field = (target.current ?? TextInput.State?.currentlyFocusedInput?.() ?? null) as Measurable | null;
     const content = scroll?.getInnerViewRef?.();
     if (!scroll || !field || !content || typeof field.measureLayout !== "function") return;
@@ -161,7 +166,7 @@ interface FormFieldProps extends Omit<TextInputProps, "accessibilityLabel"> {
 /** A labelled input. The label, not the placeholder, says what the field is. */
 export function FormField({ label, optional = false, helper, error, style, onFocus, onBlur, testID, ...input }: FormFieldProps) {
   const ctx = useContext(FormRevealContext);
-  const block = useRef<View>(null);
+  const block = useRef<ViewRef>(null);
   return (
     <View ref={block} collapsable={false} style={styles.field} testID={testID ? `${testID}-field` : undefined}>
       <Text style={styles.label}>

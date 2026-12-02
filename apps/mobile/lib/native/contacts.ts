@@ -1,7 +1,10 @@
 // Address-book access via expo-contacts. Handles the READ_CONTACTS runtime
 // permission and shapes results for the model. Fully on-device.
 
-import * as Contacts from "expo-contacts";
+// expo-contacts 58 turned the root export into a new object API whose old
+// functions are deprecated stubs that THROW at runtime. The legacy entry keeps
+// the exact SDK 55 functions this module was written against.
+import * as Contacts from "expo-contacts/legacy";
 import type { ToolCallResult, Language } from "../orchestrator/types";
 // A pure reading of the value, from the module that owns the name vocabulary the
 // admission guard screens with. Restating "is this an either/or?" here would let

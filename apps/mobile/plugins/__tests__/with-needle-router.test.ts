@@ -218,7 +218,7 @@ describe("a VESTA_ENABLE_ROUTER=1 build", () => {
 });
 
 describe("the gradle block is idempotent in both directions", () => {
-  const block = gradleBlock("/repo/apps/mobile/native/needle/android-arm64");
+  const block = gradleBlock();
 
   it("appends once, however many times it runs", () => {
     const once = injectGradleBlock(TEMPLATE, block);
@@ -228,9 +228,9 @@ describe("the gradle block is idempotent in both directions", () => {
   });
 
   it("replaces an older block rather than stacking a second one", () => {
-    const stale = injectGradleBlock(TEMPLATE, gradleBlock("/old/vendor/path"));
+    const stale = injectGradleBlock(TEMPLATE, gradleBlock("old/vendor/path"));
     const fresh = injectGradleBlock(stale, block);
-    expect(fresh).not.toContain("/old/vendor/path");
+    expect(fresh).not.toContain("old/vendor/path");
     expect(fresh).toContain("native/needle/android-arm64");
     expect(fresh.match(/>>> vesta needle router/g)).toHaveLength(1);
   });
@@ -252,12 +252,23 @@ describe("the gradle block is idempotent in both directions", () => {
     expect(() => injectGradleBlock(damaged, block)).toThrow(/not its end/);
   });
 
-  it("writes a Windows vendor path with forward slashes", () => {
-    // It lands inside a Groovy single-quoted string, where a backslash is an
-    // escape sequence and the path would silently become something else.
-    const windows = gradleBlock("D:\\project\\apps\\mobile\\native\\needle\\android-arm64");
-    expect(windows).toContain("D:/project/apps/mobile/native/needle/android-arm64");
-    expect(windows).not.toContain("\\");
+  // The generated tree must carry no developer-specific path: Gradle resolves
+  // the vendor directory from the template's `projectRoot` at configuration
+  // time, so a fresh clone at any location configures identically.
+  it("writes no absolute path, only a projectRoot-relative expression", () => {
+    const arg = (block.match(/arguments .*/g) ?? [])[0];
+    expect(arg).toContain("new File(projectRoot, 'native/needle/android-arm64')");
+    expect(arg).not.toMatch(/[A-Za-z]:[\\/]/);
+  });
+
+  it("hands CMake a forward-slashed path even when projectRoot is Windows-shaped", () => {
+    // Groovy '\\' is one backslash; the replace normalizes a Windows projectRoot.
+    expect(block).toContain(".absolutePath.replace('\\\\', '/')");
+  });
+
+  it("refuses an absolute vendor directory, POSIX or Windows", () => {
+    expect(() => gradleBlock("/repo/apps/mobile/native/needle/android-arm64")).toThrow(/relative/);
+    expect(() => gradleBlock("D:\\vesta\\native\\needle")).toThrow(/relative/);
   });
 });
 
@@ -326,7 +337,7 @@ describe("the file lists the plugin owns", () => {
 });
 
 describe("the FunctionGemma runtime dependency", () => {
-  const block = gradleBlock("/repo/apps/mobile/native/needle/android-arm64");
+  const block = gradleBlock();
 
   // PINNED, not floating. The adapter is written against an API surface read out
   // of the AAR, and — the harder constraint — every litertlm-android from 0.9.0

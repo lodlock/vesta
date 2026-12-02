@@ -9,6 +9,14 @@
 // normal CI Android Build (which set no such property) are completely
 // unaffected — they keep signing with the debug key exactly as before.
 //
+// FAILS LOUDLY ON TEMPLATE DRIFT. An earlier version warned and left the
+// template untouched when its anchors were missing. That made a release build
+// whose upload-key wiring had silently vanished look like a normal build, and
+// the only symptom was a debug signature where a release one belonged. Signing
+// configuration is mandatory, so a template this plugin no longer understands
+// stops the prebuild instead (plugins/__tests__/template-anchors.test.ts runs
+// this against the template the installed Expo SDK actually ships).
+//
 // See docs/RELEASING.md for the keystore + secrets setup.
 
 const { withAppBuildGradle } = require("expo/config-plugins");
@@ -28,38 +36,62 @@ const RELEASE_SIGNING_CONFIG = `        release {
 // Uniquely identifies the release build type's signing line via the stock Expo
 // comment that precedes it, so we never touch the debug build type's.
 const RELEASE_BUILDTYPE_SIGNING =
-  /(release \{\n\s*\/\/ Caution![^\n]*\n\s*\/\/ see[^\n]*\n)\s*signingConfig signingConfigs\.debug/;
+  /(release \{\r?\n\s*\/\/ Caution![^\n]*\n\s*\/\/ see[^\n]*\n)\s*signingConfig signingConfigs\.debug/;
 
-module.exports = function withAndroidSigning(config) {
-  return withAppBuildGradle(config, (cfg) => {
-    let src = cfg.modResults.contents;
+const SIGNING_CONFIGS_OPEN = /(signingConfigs \{\r?\n)/;
 
-    if (src.includes("VESTA_UPLOAD_STORE_FILE")) {
-      return cfg; // already applied — idempotent across repeated prebuilds
-    }
+const RELEASE_SIGNING_LINE =
+  "signingConfig project.hasProperty('VESTA_UPLOAD_STORE_FILE') ? signingConfigs.release : signingConfigs.debug";
 
-    if (!RELEASE_BUILDTYPE_SIGNING.test(src) || !/signingConfigs \{\n/.test(src)) {
-      // Template changed shape; leave gradle untouched (debug signing still
-      // works) rather than risk producing invalid gradle. The release workflow
-      // surfaces the missing signature clearly if this ever regresses.
-      console.warn(
-        "[with-android-signing] expected anchors not found in build.gradle; " +
-          "release signing NOT injected (debug signing left in place)",
+/**
+ * Applies the guarded release signing to an app/build.gradle. Idempotent.
+ *
+ * @param {string} src app/build.gradle contents
+ * @returns {string}
+ * @throws when the template no longer has the anchors this depends on
+ */
+function injectReleaseSigning(src) {
+  if (src.includes("VESTA_UPLOAD_STORE_FILE")) {
+    if (!src.includes(RELEASE_SIGNING_LINE)) {
+      throw new Error(
+        "[with-android-signing] app/build.gradle mentions VESTA_UPLOAD_STORE_FILE but the release " +
+          "build type is not wired to it. Re-run `npx expo prebuild --platform android --clean`.",
       );
-      return cfg;
     }
+    return src; // already applied — idempotent across repeated prebuilds
+  }
 
-    // Point the release build type at the release config when the keystore is
-    // present, else keep the debug keystore.
-    src = src.replace(
-      RELEASE_BUILDTYPE_SIGNING,
-      "$1            signingConfig project.hasProperty('VESTA_UPLOAD_STORE_FILE') " +
-        "? signingConfigs.release : signingConfigs.debug",
+  const missing = [];
+  if (!RELEASE_BUILDTYPE_SIGNING.test(src)) missing.push("release buildType `signingConfig signingConfigs.debug`");
+  if (!SIGNING_CONFIGS_OPEN.test(src)) missing.push("`signingConfigs {` block");
+  if (missing.length > 0) {
+    throw new Error(
+      "[with-android-signing] the generated app/build.gradle no longer matches the Expo template this " +
+        `plugin was written against (missing: ${missing.join(", ")}). Release signing would not be ` +
+        "configured, so the prebuild is stopped. Update plugins/with-android-signing.js for the new template.",
     );
-    // Define that release signing config next to the debug one.
-    src = src.replace(/(signingConfigs \{\n)/, `$1${RELEASE_SIGNING_CONFIG}`);
+  }
 
-    cfg.modResults.contents = src;
+  // Point the release build type at the release config when the keystore is
+  // present, else keep the debug keystore.
+  let out = src.replace(RELEASE_BUILDTYPE_SIGNING, `$1            ${RELEASE_SIGNING_LINE}`);
+  // Define that release signing config next to the debug one.
+  out = out.replace(SIGNING_CONFIGS_OPEN, `$1${RELEASE_SIGNING_CONFIG}`);
+  return out;
+}
+
+function withAndroidSigning(config) {
+  return withAppBuildGradle(config, (cfg) => {
+    if (cfg.modResults.language !== "groovy") {
+      throw new Error(
+        `[with-android-signing] expects a Groovy app/build.gradle, got ${cfg.modResults.language}.`,
+      );
+    }
+    cfg.modResults.contents = injectReleaseSigning(cfg.modResults.contents);
     return cfg;
   });
-};
+}
+
+module.exports = withAndroidSigning;
+module.exports.injectReleaseSigning = injectReleaseSigning;
+module.exports.RELEASE_SIGNING_LINE = RELEASE_SIGNING_LINE;
