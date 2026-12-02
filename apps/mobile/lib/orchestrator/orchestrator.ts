@@ -772,17 +772,32 @@ export async function processDeterministic(
   // The lock-screen surface. See ProcessOptions.lockScreen.
   lock: LockGate | null = null,
 ): Promise<DeterministicResult | null> {
+  const startedAt = Date.now();
   let confirmEnabled = true;
   try {
     confirmEnabled = (await getConfig("confirm_destructive_actions")) !== "false";
   } catch (err) {
     console.warn("[Orchestrator] Failed to read the confirmation setting:", err);
   }
-  return tryDeterministicAnswer(userText, lang, sentAt, confirmEnabled, null, {
+  const result = await tryDeterministicAnswer(userText, lang, sentAt, confirmEnabled, null, {
     surface: "assist",
     conversationId: assistOwner,
     messageId: null,
   }, lock);
+  if (!result) return null;
+  // The same producer record processMessage attaches, so a turn the assistant surface later
+  // writes into a conversation says what thread chat would: deterministic, which layer, the
+  // action, and that the router was not consulted (this path never reaches the router lane).
+  const producer = producerFor(
+    "deterministic",
+    result.response,
+    { router: { invoked: false }, layer: result.layer },
+    startedAt,
+    Date.now(),
+  );
+  return producer
+    ? { ...result, response: { ...result.response, producer } as OrchestratorResponse }
+    : result;
 }
 
 /**

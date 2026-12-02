@@ -47,3 +47,27 @@ separately; include it with the logical commit for the work it describes.
 replace current-state material instead of prepending a new milestone while
 retaining every superseded milestone. Durable subsystem details belong in
 subsystem docs; completed chronology belongs in git history or an archive.
+
+
+## Project Filesystem Boundaries
+
+- All project-specific source, worktrees, generated files, logs,
+  backups, and build outputs must remain inside the authorized
+  project directory.
+- Additional Git worktrees are permitted ONLY under
+  `<project-root>/.worktrees/`.
+- Never create project directories, clones, or worktrees as
+  siblings of the project or elsewhere on the filesystem.
+- Never relocate project files outside the project root to
+  work around build errors, path-length limits, or tooling issues.
+  Report the problem instead.
+- Never delete, relocate, or overwrite project copies, worktrees,
+  or backups without explicit user authorization, even if they
+  were created accidentally or previously identified as mistakes.
+- Previously given cleanup instructions are not standing
+  authorization for further cleanup.
+- Existing shared development tooling (Android SDK, JDK, etc.)
+  is not considered project-specific source storage.
+
+These boundaries apply to all agents, subagents, and tasks.
+If an operation would violate them, stop and explain why.

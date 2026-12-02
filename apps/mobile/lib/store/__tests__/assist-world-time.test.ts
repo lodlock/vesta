@@ -23,10 +23,12 @@ import { tryDeterministicAnswer } from "../../orchestrator/orchestrator";
 import { speak } from "../../native/speech";
 import { startAssistCapture, finishAssistantActivity } from "../../native/assist";
 import { getConfig, createConversation } from "../../storage/database";
+import { presentResultCards, DEFAULT_RESULT_WINDOW_MS } from "./assist-overlay-fixtures";
 
 jest.mock("../../native/assist", () => ({
   startAssistCapture: jest.fn(async () => {}),
   finishAssistantActivity: jest.fn(),
+  moveAssistantTaskToBack: jest.fn(),
 }));
 jest.mock("../../native/speech", () => ({
   speak: jest.fn(async () => "done"),
@@ -83,15 +85,19 @@ const mockCreate = createConversation as jest.MockedFunction<typeof createConver
 
 const state = () => useAssistStore.getState();
 
+let unpresent: () => void = () => {};
 beforeEach(() => {
   jest.clearAllMocks();
+  unpresent = presentResultCards();
   useAssistStore.getState().endSession();
   mockSpeak.mockResolvedValue("done");
   mockConfig.mockResolvedValue(null);
 });
 
 afterEach(() => {
+  unpresent();
   useAssistStore.getState().endSession();
+  jest.useRealTimers();
 });
 
 // The deterministic layers, run for real against a fixed instant.
@@ -199,7 +205,9 @@ describe("the assistant keeps an ambiguous world-time query on its own surface",
 
 describe("a finished world-time answer is not a pending question", () => {
   it("leaves nothing for the next invocation to inherit", async () => {
+    jest.useFakeTimers();
     await state().handle("what time is it in Norway", 1);
+    await jest.advanceTimersByTimeAsync(DEFAULT_RESULT_WINDOW_MS);
 
     // The turn is over: it spoke and took itself away, like a timer
     // confirmation. Critically, `clarifying` is empty.

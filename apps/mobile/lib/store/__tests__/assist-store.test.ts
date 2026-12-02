@@ -16,6 +16,7 @@ import {
 import { startAssistCapture, finishAssistantActivity } from "../../native/assist";
 import { speak, stopSpeaking } from "../../native/speech";
 import { getConfig } from "../../storage/database";
+import { presentResultCards, DEFAULT_RESULT_WINDOW_MS } from "./assist-overlay-fixtures";
 
 jest.mock("../../orchestrator/orchestrator", () => ({
   processMessage: jest.fn(),
@@ -25,6 +26,7 @@ jest.mock("../../orchestrator/orchestrator", () => ({
 jest.mock("../../native/assist", () => ({
   startAssistCapture: jest.fn(async () => {}),
   finishAssistantActivity: jest.fn(),
+  moveAssistantTaskToBack: jest.fn(),
 }));
 jest.mock("../../native/speech", () => ({
   speak: jest.fn(async () => "done"),
@@ -71,8 +73,15 @@ const mockSpeak = speak as jest.MockedFunction<typeof speak>;
 const mockStop = stopSpeaking as jest.MockedFunction<typeof stopSpeaking>;
 const mockConfig = getConfig as jest.MockedFunction<typeof getConfig>;
 
+let unpresent: () => void = () => {};
+afterEach(() => {
+  unpresent();
+  jest.useRealTimers();
+});
+
 beforeEach(() => {
   jest.clearAllMocks();
+  unpresent = presentResultCards();
   useAssistStore.getState().dismiss();
   declines();
   mockSpeak.mockResolvedValue("done");
@@ -119,11 +128,15 @@ describe("scheduling stays local", () => {
 
   it("dismisses AND leaves the screen once the confirmation is spoken", async () => {
     resolves(toolCall("Timer set for 5 minutes"));
+    jest.useFakeTimers();
 
     await state().handle("set a five minute timer");
 
     // Speech is awaited before the overlay goes, so the tail isn't clipped...
     expect(mockSpeak).toHaveBeenCalled();
+    // ...and the card then stays for the result window, so Done / Open chat can be reached.
+    expect(state().active).toBe(true);
+    await jest.advanceTimersByTimeAsync(DEFAULT_RESULT_WINDOW_MS);
     expect(state().active).toBe(false);
     // ...and the user is returned to whatever they were in, rather than left
     // looking at Vesta.
@@ -154,6 +167,7 @@ describe("scheduling stays local", () => {
       parameters: { time: "07:00" },
       message: "Alarm set for 07:00 tomorrow",
     });
+    jest.useFakeTimers();
 
     await state().handle("wake me at seven");
 
@@ -172,6 +186,7 @@ describe("scheduling stays local", () => {
       "en",
       expect.objectContaining({ source: "parser", utterance: "wake me at seven" }),
     );
+    await jest.advanceTimersByTimeAsync(DEFAULT_RESULT_WINDOW_MS);
     expect(state().active).toBe(false);
   });
 });
@@ -284,8 +299,10 @@ describe("speech lifecycle", () => {
       key === "assist_speak" ? "false" : null,
     );
     resolves(toolCall("Timer set for 5 minutes"));
+    jest.useFakeTimers();
 
     await state().handle("set a five minute timer");
+    await jest.advanceTimersByTimeAsync(DEFAULT_RESULT_WINDOW_MS);
 
     expect(mockSpeak).not.toHaveBeenCalled();
     // Still dismisses — speech is an enhancement, not a gate.

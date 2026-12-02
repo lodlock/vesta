@@ -192,6 +192,60 @@ ChatGPT Voice are independent:
   transfer, and `reassign` also accepts a held, confirmed request (`awaiting_device`): it moves
   with its `createdAt`, so its freshness is unchanged and it is still decided once on the next
   foreground (`docs/lockscreen-policy.md` §3a).
+- *Generalized (branch `assistant-overlay-dismiss-race`, not yet device-validated).* The same
+  race ended finished deterministic turns: a timer settles before the invocation's own
+  `active` (warm path) or the clock app's pause on `ACTION_SET_TIMER`, and the bare unmount
+  showed the full app on the previously selected chat. `lib/store/assist-store.ts` now records
+  per-session foreground ownership: the invocation's own arrival (`handle(..., { foreground })`)
+  never ends its card, whatever the phase, and a running completion sequence or Open chat owns
+  ending its turn. Every exit (Done, Back, timeout, Cancel on a confirmation) finishes the
+  Activity; the leave backstop invokes the platform default Back (task moved back, or the
+  assistant-created root finished) and never reveals the navigator. Open chat shows only the
+  invocation's own conversation, proven selected, or fails closed on the card.
+  *Result window (same branch, not yet device-validated).* A completed result card — a completed
+  action (`phase: "done"`) or a short model answer (`phase: "answer"`), not failed — stays up through all of its speech and then for a user-set window — Settings →
+  Assistant → "Keep results on screen", 5/8/10/15/30/60 s, default 10, config key
+  `assist_result_dismiss_seconds` (`lib/assist/result-dismiss.ts`; unset or invalid reads as
+  10). The window is armed once, from the later of: speech ended (done, stopped, error, no
+  engine, switched off, or the speech ceiling) and the card presented (`AssistOverlay` reports
+  its commit via `resultPresented`, and the invocation's own Activity arrival is not still
+  pending). It shares the auto-finish slot, so Done, Back, Open chat and a newer invocation
+  cancel it; for an action the completion sequence keeps owning the turn through it. Scrolling a
+  short answer restarts its window. A long answer (> 420 chars, needs scrolling) keeps its own
+  120 s inactivity window restarted on scroll, longer than any choice: a timed window would take
+  it away mid-read. Confirm steps (120 s inactivity) and clarify/fallback/unlock/handoff screens
+  are unchanged. The card shows "Auto-dismiss in Ns" only while that window is armed: the store
+  publishes the armed timer's own deadline (`resultDeadline`, set by `startResultTimer`, cleared
+  with the auto-finish slot), and the overlay displays it — one re-render per displayed second,
+  never dismissing anything itself, a stable accessibility label and no live region. Open chat
+  taps carry the card's session id; a tap on a replaced or departing card opens nothing.
+  *Native invocation ownership (same branch, not yet compiled by Gradle or device-validated).*
+  TypeScript alone cannot attribute an Activity instance to an invocation, nor tell Home from
+  Vesta's own launches (RN `AppState` is `background` on any `onHostPause`). So each invocation
+  now carries an opaque owner token (`VestaAssistInvocations.kt`, state machine in
+  `AssistInvocationCore.kt`) in its MainActivity intent; hooks the config plugin injects into
+  the generated MainActivity (`onCreate`, `onNewIntent`, `onUserLeaveHint`,
+  `onSaveInstanceState`, `onDestroy`) bind each instance to a live invocation or dismiss it
+  before it is shown. Exits close by token (`finishAssistInvocation`: an assistant-created
+  instance is finished, one that has hosted the full app is moved back, an instance owned by a
+  newer invocation or the user's own launch is left alone); Open chat transfers the instance to
+  the app (`transferAssistInvocation`) as its last step, or fails closed; a newly mounted root
+  adopts its Activity through `getAssistLaunch` instead of treating "no pending invocation" as
+  an icon launch. That answer is explicit: `app` (the only verified ordinary entry, and it
+  still never ends the live invocation whose arrival is still to come), `assistant` / `pending`
+  (bound to a live invocation, already handed to JS / still unread — the root then reads it),
+  `ended` (dismissed or over), `unknown` (the instance is gone and was not dismissed; nothing is
+  ended or closed) and `none` (no arrival in this process: the legacy gate). A recreation
+  restores the instance's own saved identity — its token and whether it hosted the full app —
+  rather than its launch intent (RN never calls `setIntent` on `onNewIntent`); the saved token
+  is re-validated against the live registry, so after process death no card is restored (an
+  app-hosting instance moves back, an assistant-only one finishes) and only a fresh Recents
+  reopen (a history flag the saved state did not already carry) or a saved full-app state shows
+  the app. `onUserLeaveHint` is forwarded as a token-scoped event and ends a settled card
+  at once; Vesta's own `setTimer`/`setAlarm`/recognizer intents carry
+  `FLAG_ACTIVITY_NO_USER_ACTION`, so they raise none. The absence of a hint proves nothing and
+  is never acted on. Without a token (an older native build) the previous TypeScript-only path
+  is kept.
 
 This confirmation is not the future local→frontier escalation consent (PLANNED).
 

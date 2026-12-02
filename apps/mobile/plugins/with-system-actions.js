@@ -3,6 +3,7 @@
 // into the android/ dir, registers packages, and adds the widget receiver to the manifest.
 
 const {
+  withMainActivity,
   withMainApplication,
   withDangerousMod,
   withAndroidManifest,
@@ -91,6 +92,23 @@ function withNanoHttpd(config) {
     const dep = `    implementation("org.nanohttpd:nanohttpd:2.3.1")`;
     if (!cfg.modResults.contents.includes("org.nanohttpd:nanohttpd")) {
       cfg.modResults.contents = addAppDependency(cfg.modResults.contents, dep, "NanoHTTPD");
+    }
+    return cfg;
+  });
+}
+
+// JVM unit tests for the pure Kotlin logic in native/android (today the assistant invocation
+// ownership core, AssistInvocationCore). Copied into app/src/test/java so
+// `./gradlew :app:testDebugUnitTest` runs them in EVERY profile, next to the router's tests when
+// the router is built in. JUnit is declared here rather than borrowed from the router's block:
+// a default build has no router block, and its tests must still compile.
+const JUNIT_DEPENDENCY = "junit:junit:4.13.2";
+
+function withNativeUnitTestDependencies(config) {
+  return withAppBuildGradle(config, (cfg) => {
+    const dep = `    testImplementation("${JUNIT_DEPENDENCY}")`;
+    if (!cfg.modResults.contents.includes(dep.trim())) {
+      cfg.modResults.contents = addAppDependency(cfg.modResults.contents, dep, "JUnit for the native unit tests");
     }
     return cfg;
   });
@@ -326,6 +344,108 @@ function withGenieX(config) {
   return config;
 }
 
+// Assistant invocation ownership (VestaAssistInvocations.kt). MainActivity is generated, so its
+// lifecycle hooks are injected here rather than edited in android/. Without them the native
+// contract is silently inert — every invocation token would stay unbound, and Done could finish
+// nothing — so a template this cannot recognise THROWS rather than warns, as the NPU wiring does.
+//
+// Five hooks, each a one-line forward: onCreate (bind or refuse a new instance, before it is
+// ever shown), onNewIntent (singleTask reuse), onUserLeaveHint (the user's own departure),
+// onSaveInstanceState (what a recreation may restore) and onDestroy (unbind).
+const ASSIST_HOOK_MARKER = "// @vesta-assist-invocation-hooks";
+const ON_CREATE_ANCHOR = /super\.onCreate\((?:null|savedInstanceState)\);?/;
+const CLASS_ANCHOR = /class MainActivity\s*:\s*ReactActivity\(\)\s*\{/;
+const HOOKED_METHODS = ["onNewIntent", "onUserLeaveHint", "onSaveInstanceState", "onDestroy"];
+// What a hooked MainActivity must contain, each exactly once. Checked after injection AND on an
+// already-marked file, so a partial or hand-edited result fails the prebuild instead of
+// building with the contract inert.
+const REQUIRED_HOOKS = [
+  /^import android\.content\.Intent\r?$/m,
+  /^import android\.os\.Bundle\r?$/m,
+  /super\.onCreate\((?:null|savedInstanceState)\);?\r?\n\s*VestaAssistInvocations\.onActivityCreated\(this, savedInstanceState\)/,
+  /VestaAssistInvocations\.onActivityNewIntent\(this, intent\)/,
+  /VestaAssistInvocations\.onActivityUserLeaveHint\(this\)/,
+  /VestaAssistInvocations\.onActivitySaveInstanceState\(this, outState\)/,
+  /VestaAssistInvocations\.onActivityDestroyed\(this\)/,
+];
+
+function verifyAssistInvocationHooks(contents) {
+  for (const required of REQUIRED_HOOKS) {
+    const count = (contents.match(new RegExp(required.source, required.flags + "g")) ?? []).length;
+    if (count !== 1) {
+      throw new Error(
+        `[with-system-actions] MainActivity has ${count} of ${required.source} (expected 1); ` +
+          "the assistant invocation hooks are incomplete",
+      );
+    }
+  }
+  return contents;
+}
+
+function applyAssistInvocationHooks(contents) {
+  if (contents.includes(ASSIST_HOOK_MARKER)) return verifyAssistInvocationHooks(contents);
+  if (!ON_CREATE_ANCHOR.test(contents) || !CLASS_ANCHOR.test(contents)) {
+    throw new Error(
+      "[with-system-actions] MainActivity does not match the expected template; " +
+        "the assistant invocation hooks cannot be injected",
+    );
+  }
+  for (const method of HOOKED_METHODS) {
+    if (new RegExp(`fun\\s+${method}\\s*\\(`).test(contents)) {
+      throw new Error(
+        `[with-system-actions] MainActivity already overrides ${method}; ` +
+          "merge the assistant invocation hook into it by hand",
+      );
+    }
+  }
+  let out = contents.replace(
+    ON_CREATE_ANCHOR,
+    (m) => `${m}\n    VestaAssistInvocations.onActivityCreated(this, savedInstanceState)`,
+  );
+  // onSaveInstanceState and onActivityCreated need Bundle; the Expo template imports it today.
+  for (const cls of ["android.os.Bundle", "android.content.Intent"]) {
+    if (!new RegExp(`^import ${cls.replace(/\./g, "\\.")}\\r?$`, "m").test(out)) {
+      out = out.replace(/^(package .*\r?\n)/m, `$1\nimport ${cls}\n`);
+    }
+  }
+  out = out.replace(
+    CLASS_ANCHOR,
+    (m) => `${m}
+  ${ASSIST_HOOK_MARKER} (plugins/with-system-actions.js; see VestaAssistInvocations.kt)
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    VestaAssistInvocations.onActivityNewIntent(this, intent)
+  }
+
+  override fun onUserLeaveHint() {
+    super.onUserLeaveHint()
+    VestaAssistInvocations.onActivityUserLeaveHint(this)
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    VestaAssistInvocations.onActivitySaveInstanceState(this, outState)
+  }
+
+  override fun onDestroy() {
+    VestaAssistInvocations.onActivityDestroyed(this)
+    super.onDestroy()
+  }
+`,
+  );
+  return verifyAssistInvocationHooks(out);
+}
+
+function withAssistInvocationHooks(config) {
+  return withMainActivity(config, (cfg) => {
+    if (cfg.modResults.language !== "kt") {
+      throw new Error("[with-system-actions] expected a Kotlin MainActivity");
+    }
+    cfg.modResults.contents = applyAssistInvocationHooks(cfg.modResults.contents);
+    return cfg;
+  });
+}
+
 function withSystemActions(config) {
   // Copy Kotlin source files into the generated android project
   config = withDangerousMod(config, [
@@ -352,6 +472,21 @@ function withSystemActions(config) {
       for (const file of fs.readdirSync(srcDir)) {
         if (file.endsWith(".kt") || file.endsWith(".java")) {
           fs.copyFileSync(path.join(srcDir, file), path.join(destDir, file));
+        }
+      }
+
+      // Copy the JVM unit tests (see withNativeUnitTestDependencies).
+      const testSrcDir = path.join(config.modRequest.projectRoot, "native/android/test");
+      if (fs.existsSync(testSrcDir)) {
+        const testDestDir = path.join(
+          config.modRequest.platformProjectRoot,
+          "app/src/test/java/com/cosmico/vesta"
+        );
+        fs.mkdirSync(testDestDir, { recursive: true });
+        for (const file of fs.readdirSync(testSrcDir)) {
+          if (file.endsWith(".kt")) {
+            fs.copyFileSync(path.join(testSrcDir, file), path.join(testDestDir, file));
+          }
         }
       }
 
@@ -596,7 +731,9 @@ function withSystemActions(config) {
     return config;
   });
 
+  config = withAssistInvocationHooks(config);
   config = withNanoHttpd(config);
+  config = withNativeUnitTestDependencies(config);
   config = withGenieX(config);
 
   return config;
@@ -614,3 +751,5 @@ module.exports.TEMPLATE_ABIS = TEMPLATE_ABIS;
 module.exports.LEGACY_PACKAGING_PROPERTY = LEGACY_PACKAGING_PROPERTY;
 module.exports.registerSystemActionsPackage = registerSystemActionsPackage;
 module.exports.addAppDependency = addAppDependency;
+module.exports.applyAssistInvocationHooks = applyAssistInvocationHooks;
+module.exports.JUNIT_DEPENDENCY = JUNIT_DEPENDENCY;

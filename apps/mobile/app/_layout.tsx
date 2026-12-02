@@ -15,12 +15,16 @@ import { AssistOverlay } from "../components/AssistOverlay";
 import {
   consumeAssistRequest,
   onAssistRequest,
+  onAssistUserLeave,
+  getAssistLaunch,
   getProcessStartMillis,
 } from "../lib/native/assist";
 import { finishTrace, recordNativeToJs } from "../lib/dev/startup-trace";
 import { unloadEmbeddingModel, isEmbeddingLoaded } from "../lib/llm/embed-engine";
 import { colors } from "../lib/theme";
 import { openRequestedConversation } from "../lib/lockscreen/continuation";
+import { selectAssistConversation } from "../lib/assist/open-chat";
+import { resolveAssistLaunch } from "../lib/assist/launch-gate";
 import { installDeviceRouterSessionGate } from "../lib/router-lifecycle/session-device";
 
 // Once per JS runtime: routed chat turns are answered only by a prepared router session.
@@ -54,40 +58,69 @@ export default function RootLayout() {
       // guessed: it is the half Vesta cannot shorten.
       getProcessStartMillis().then(recordNativeToJs).catch(() => {});
 
-      const assist = await consumeAssistRequest();
       // The launch origin is what decides whether the assistant surface is
       // allowed on screen at all. The store is module state and the React root
       // is rebuilt per Activity, so without this an abandoned turn — Android
       // does not reliably kill the process on a swipe from Recents — would put
-      // its overlay back up on an ordinary launch from the app icon. No
-      // pending invocation means this launch is not an assistant invocation,
-      // and anything left over from an earlier one ends here. It is transient
-      // state only: a model answer already written to the database is
-      // untouched, and still in the chat list.
-      if (!assist) useAssistStore.getState().endSession();
+      // its overlay back up on an ordinary launch from the app icon.
+      //
+      // No pending invocation does NOT by itself mean an ordinary launch: the
+      // invocation may already have been read by an earlier root (a new
+      // MainActivity instance created while the previous one was finishing).
+      // The native invocation contract says what THIS Activity is for: an
+      // ordinary launch ends anything left over (transient state only — a
+      // written answer stays in the chat list); this invocation's own Activity
+      // keeps its card; one bound to an invocation not read yet reads it here;
+      // anything else is closed, never shown as the full app — and an Activity
+      // that is already gone ends nothing (lib/assist/launch-gate.ts).
+      const { assist, adopted } = await resolveAssistLaunch({
+        consume: consumeAssistRequest,
+        getLaunch: getAssistLaunch,
+        adopt: (launch) => useAssistStore.getState().adoptLaunch(launch),
+      });
+      const appLaunch = adopted === "app";
       try {
-        await init({ loadModel: assist === null });
+        await init({ loadModel: appLaunch });
       } catch (err) {
         console.error("Init failed:", err);
       }
       finishTrace(Date.now() - startedAt);
       initDone.current = true;
-      if (!assist) openContinuedConversation(false);
+      if (appLaunch) openContinuedConversation(false);
       setReady(true);
-      if (assist) useAssistStore.getState().handle(assist.text, assist.invocationId);
+      if (assist) {
+        useAssistStore.getState().handle(assist.text, assist.invocationId, {
+          foreground: AppState.currentState === "active",
+          token: assist.token,
+        });
+      }
     })();
   }, []);
 
   useEffect(() => {
     // A later invocation while the app is already running. The event is only a
     // signal; the transcript is read back the same way as on a cold start, so
-    // it is acted on exactly once.
+    // it is acted on exactly once. The bridge signals BEFORE MainActivity has
+    // resumed, so the foreground state at hand-over is recorded: that
+    // invocation's own arrival is then not mistaken for the user returning.
     return onAssistRequest(() => {
       consumeAssistRequest().then((assist) => {
-        if (assist) useAssistStore.getState().handle(assist.text, assist.invocationId);
+        if (assist) {
+          useAssistStore.getState().handle(assist.text, assist.invocationId, {
+            foreground: AppState.currentState === "active",
+            token: assist.token,
+          });
+        }
       });
     });
   }, []);
+
+  useEffect(
+    // The user's own departure from a live card (Home, Recents). Only a positive signal acts;
+    // its absence is not taken as the user staying, and Vesta's own action intents raise none.
+    () => onAssistUserLeave((token) => useAssistStore.getState().userLeft(token)),
+    [],
+  );
 
   useEffect(() => {
     // Reclaim the embedding model's RAM when the app is backgrounded; it
@@ -156,17 +189,20 @@ export default function RootLayout() {
       <SafeAreaProvider>
         <StatusBar style="dark" />
         <AssistOverlay
-          onOpenChat={(chatId) => {
-            const chat = useChatStore.getState();
-            // Open the conversation this assistant turn produced. Without this
-            // the chat screen would show whatever was open before the
-            // assistant was invoked, which has nothing to do with what the
-            // user just asked.
-            if (chatId) {
-              chat.loadConversation(chatId, null).catch(() => {});
-            }
-            chat.ensureModelLoaded().catch(() => {});
-          }}
+          // Open the conversation this assistant turn produced, and prove it is
+          // the one selected before the overlay goes. Without this the chat
+          // screen would show whatever was open before the assistant was
+          // invoked, which has nothing to do with what the user just asked.
+          onOpenChat={(chatId) =>
+            selectAssistConversation(
+              useChatStore.getState(),
+              () => {
+                const s = useChatStore.getState();
+                return { conversationId: s.conversationId, messageCount: s.messages.length };
+              },
+              chatId,
+            )
+          }
         />
       </SafeAreaProvider>
     );

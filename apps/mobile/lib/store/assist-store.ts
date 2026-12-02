@@ -40,7 +40,16 @@ import {
   executeToolCall,
 } from "../orchestrator/orchestrator";
 import type { Language, ToolCallResult } from "../orchestrator/types";
-import { startAssistCapture, finishAssistantActivity } from "../native/assist";
+import type { MessageProducer } from "../orchestrator/message-producer";
+import type { GenerationMetadata } from "../llm/generation-metadata";
+import {
+  startAssistCapture,
+  finishAssistantActivity,
+  moveAssistantTaskToBack,
+  finishAssistInvocation,
+  transferAssistInvocation,
+  type AssistLaunch,
+} from "../native/assist";
 import { speak, stopSpeaking } from "../native/speech";
 import { visibleAnswer, spokenAnswer } from "../assist/response-text";
 import { isAbandoned } from "../scheduling/cancellation";
@@ -49,6 +58,7 @@ import { recordAssistTurn } from "../assist/assist-trace";
 import { isLoaded, getLastCompletion, stopGeneration } from "../llm/llm-engine";
 import { getLastWarmMs } from "../orchestrator/session-warmer";
 import { getConfig } from "../storage/database";
+import { loadResultDismissSeconds } from "../assist/result-dismiss";
 import {
   emptySession,
   persistAssistSessionMessages,
@@ -56,6 +66,7 @@ import {
   shouldPersistAutomatically,
   type AssistInteractionKind,
   type AssistSession,
+  type AssistTurnEvidence,
 } from "./assist-session";
 import { useChatStore } from "./chat-store";
 import {
@@ -85,12 +96,58 @@ interface PendingAction {
   // must not have that laundered into "the user said so" by a tap. Carried
   // through to the dispatch guard unchanged.
   grounding: Grounding;
+  // The orchestrator's record of the proposal (deterministic layer, router or model), kept for
+  // Open chat once it has run. It stays `awaiting_confirmation`: what became of it is the result.
+  producer?: MessageProducer;
+  // The model run that proposed it, when a model did.
+  generation?: GenerationMetadata;
 }
 
-// How long to wait after the confirmation has been spoken before the overlay
-// gets out of the way. Short enough to feel automatic, long enough not to clip
-// the tail of the utterance on engines that report "done" eagerly.
-const DISMISS_GRACE_MS = 400;
+/**
+ * The result card's dismissal deadline, as the auto-finish timer was armed with it. The single
+ * authority the visible countdown reads; it never dismisses anything itself.
+ */
+export interface ResultDeadline {
+  sessionId: number;
+  /** Epoch ms at which the armed auto-finish fires. */
+  deadline: number;
+  /** The configured window it was armed with. */
+  ms: number;
+}
+
+/**
+ * The conversation Open chat should show, selected by the app. Resolves once that exact
+ * conversation is the one on screen; throws when it could not be. Open chat only leaves the
+ * assistant surface after this succeeds, so a failure never reveals whatever chat was open.
+ */
+export type SelectConversation = (conversationId: string) => Promise<void>;
+
+/** What the foreground looked like when an invocation was handed over. */
+export interface AssistInvocationContext {
+  /**
+   * False when the app was NOT in the foreground at hand-over — the warm path, where the
+   * native bridge signals JS before MainActivity has resumed. That invocation's own Activity
+   * arrival is then still to come, and it is not the user returning to an abandoned turn.
+   */
+  foreground?: boolean;
+  /**
+   * The native owner token (VestaAssistInvocations): which MainActivity instance this
+   * invocation owns. With it, every exit closes exactly that instance — or nothing, if a newer
+   * invocation or the user's own launch owns it now. Without it (a native build lacking the
+   * contract) the legacy finish-the-current-Activity path is used.
+   */
+  token?: string | null;
+}
+
+/** What a newly mounted root did with the Activity it was mounted in. */
+export type LaunchAdoption =
+  | "app" // an ordinary launch: the app shows, and any stale surface ended
+  | "kept" // this invocation's own Activity: its card stays
+  | "ended" // an Activity of an invocation that is over; native is dismissing it
+  | "pending" // bound to a live invocation still unread in the bridge: the root reads it next
+  | "unknown" // its Activity is gone: nothing established, nothing ended, nothing loaded
+  | "refused"; // bound to an invocation this runtime is not showing: closed, never shown
+
 // A last-resort ceiling on waiting for speech, in case an engine neither
 // speaks nor reports. The native speaker now runs its own two-stage watchdog
 // (see VestaSpeaker: a short one for "never started", then a length-derived one
@@ -100,11 +157,11 @@ const DISMISS_GRACE_MS = 400;
 const SPEECH_CEILING_BASE_MS = 20_000;
 const SPEECH_CEILING_PER_CHAR_MS = 120;
 // A short model answer behaves like a confirmation: read it, then get out of
-// the way. Long enough to act, short enough that a spoken answer doesn't leave
-// Vesta sitting in front of whatever the user was doing.
-const ANSWER_LINGER_MS = 6000;
-// An answer longer than this needs scrolling, so it cannot be read in the
-// linger window — dismissing on a timer would take it away mid-paragraph. ~3
+// the way — after the same configured result window (`result-dismiss`) a completed action
+// gets, counted the same way.
+//
+// An answer longer than this needs scrolling, so it cannot be read in a
+// result window — dismissing on a timer would take it away mid-paragraph. ~3
 // short paragraphs; comfortably more than any confirmation, comfortably less
 // than the D&D-history answers that prompted this.
 const LONG_ANSWER_CHARS = 420;
@@ -121,9 +178,16 @@ export function isLongAnswer(text: string): boolean {
   return text.trim().length > LONG_ANSWER_CHARS;
 }
 
-/** How long an answer of this length may stay up unattended. */
-export function lingerFor(text: string): number {
-  return isLongAnswer(text) ? LONG_ANSWER_IDLE_MS : ANSWER_LINGER_MS;
+/** How long a long answer may stay up with nobody scrolling it. */
+export const LONG_ANSWER_IDLE_WINDOW_MS = LONG_ANSWER_IDLE_MS;
+
+/**
+ * A completed result card on the countdown of the configured result window: a completed
+ * device action (`done`), or a short model answer (`answer`). Same card, same Done and
+ * Open chat, same window. A long answer is on its own inactivity timer instead.
+ */
+function isResultPhase(phase: AssistPhase): boolean {
+  return phase === "done" || phase === "answer";
 }
 
 /**
@@ -189,6 +253,12 @@ interface AssistState {
   /** True while a timeout is waiting to close the assistant. */
   autoFinishPending: boolean;
   /**
+   * The armed result window's deadline (completed action or short answer), or null. Published by
+   * the one timer that dismisses the card and cleared with it, so a countdown drawn from it can
+   * only agree with the real dismissal. Never set for a long answer or a confirm step.
+   */
+  resultDeadline: ResultDeadline | null;
+  /**
    * True between "the user pressed Back/Done" and the Activity actually going
    * away.
    *
@@ -200,14 +270,30 @@ interface AssistState {
    * background.
    */
   leaving: boolean;
+  /**
+   * Open chat could not establish the conversation THIS invocation owns, so it did not leave
+   * the surface. Shown on the card; the user can try again or press Done. Never a reason to
+   * show some other conversation instead.
+   */
+  openChatError: string | null;
 
-  handle: (transcript: string, invocationId?: number) => Promise<void>;
+  handle: (
+    transcript: string,
+    invocationId?: number,
+    context?: AssistInvocationContext,
+  ) => Promise<void>;
   /**
    * Restart the pending auto-finish. Called when the user scrolls a long
    * answer: reading is activity, and a timer that fires mid-paragraph is the
    * same bug as having no scroll region at all.
    */
   keepAlive: () => void;
+  /**
+   * The overlay has committed the completed result card of `sessionId` to the screen. One of
+   * the two premises of the result countdown (the other is speech having ended); called from an
+   * effect, so a re-render that reports it again changes nothing.
+   */
+  resultPresented: (sessionId: number) => void;
   /**
    * The user's answer to the confirm step. `stopAsking` (handoffs only) also sets this
    * provider transport's "Ask before handoff" policy to Off — the same catalog setting the
@@ -217,11 +303,16 @@ interface AssistState {
   listenAgain: () => Promise<void>;
   askModel: () => Promise<void>;
   /**
-   * Hand over to the full app. Persists this turn if it isn't already, and
-   * resolves the conversation to open — never the one that happened to be
-   * active before the assistant was invoked.
+   * Hand over to the full app. Persists this turn if it isn't already, has `select` show that
+   * exact conversation, and only then leaves the surface. Resolves the conversation opened —
+   * never the one that happened to be active before the assistant was invoked — or null when
+   * this invocation's conversation could not be established, in which case the surface stays
+   * up with {@link AssistState.openChatError} and nothing else is shown.
+   *
+   * `forSessionId` is the invocation whose card the tap was made on. A tap that lands after that
+   * card was replaced or dismissed is refused — it never opens (or writes) another turn.
    */
-  openChat: () => Promise<string | null>;
+  openChat: (select?: SelectConversation, forSessionId?: number) => Promise<string | null>;
   /** Leave the assistant and return to the previous app. */
   close: () => void;
   /** Back: end the interaction and hand the screen back. */
@@ -247,6 +338,20 @@ interface AssistState {
    * settled then. Without an argument (or on `background`) a confirm step counts as settled.
    */
   endIfSettled: (appState?: "active" | "background") => void;
+  /**
+   * The launch gate of a newly mounted root that found no pending invocation: what the native
+   * contract says this Activity is for. Fails closed — an Activity bound to an invocation this
+   * runtime is not showing is closed rather than shown as the full app. Only a verified ordinary
+   * launch ends the live session (never the one whose arrival is still to come); `ended`,
+   * `pending` and `unknown` end and close nothing.
+   */
+  adoptLaunch: (launch: AssistLaunch | null) => LaunchAdoption;
+  /**
+   * The user left the Activity showing invocation `token` (onUserLeaveHint). A settled card
+   * ends at once — Home during a spoken result does not wait for it to finish. Work still in
+   * progress (recognizer, parser, model) and Open chat are left alone, as on any backgrounding.
+   */
+  userLeft: (token: string) => void;
 }
 
 function language(): Language {
@@ -272,6 +377,36 @@ export const useAssistStore = create<AssistState>((set, get) => {
   // after an await asks this before it does anything observable.
   const isCurrent = (id: number): boolean => id !== 0 && get().sessionId === id;
 
+  // ── Foreground ownership ────────────────────────────────────────────────
+  //
+  // An app state change ends a SETTLED turn because, ordinarily, it means the user walked away
+  // from it. Two transitions are not that: they are caused by the invocation itself, and ending
+  // the turn on them is what swapped a timer's result card for the full app on its previously
+  // selected chat (the overlay unmounted without the Activity being finished). Each is owned by
+  // a session id, so nothing an older invocation set can excuse a newer one.
+  //
+  // The invocation that was handed over while the app was in the background: its own Activity
+  // arrival is still to come (warm path — the bridge signals JS before MainActivity resumes).
+  let awaitingForeground = 0;
+  // The session whose completion sequence (speak, then leave) is running. That sequence owns
+  // ending the turn, and it ends it by FINISHING the Activity; a pause it caused itself — the
+  // clock app handling ACTION_SET_TIMER — must not cut it short with a bare unmount.
+  let dismissing = 0;
+  // The session Open chat is taking over. Nothing may auto-finish it meanwhile.
+  let takingOver = 0;
+  // A session that left before its own Activity arrival came in. That arrival belongs to an
+  // interaction that is already over, so it is finished rather than shown.
+  let leftAwaitingForeground = 0;
+  // The last foreground state the app reported, for the leave backstop below.
+  let lastAppState: "active" | "background" | null = null;
+  // Open chat's in-flight work, owned by the session that started it. A second tap joins it.
+  let openChatInFlight: { sessionId: number; promise: Promise<string | null> } | null = null;
+  // The native owner token of the live session's invocation, when the native contract issued
+  // one. Only ever read for the session it was recorded with.
+  let owned: { sessionId: number; token: string } | null = null;
+  const ownedToken = (id: number): string | null =>
+    id !== 0 && owned?.sessionId === id ? owned.token : null;
+
   // Tells llama.cpp to stop decoding, if this turn had it running.
   //
   // The session guard already stops an abandoned answer from being SHOWN, but
@@ -289,8 +424,9 @@ export const useAssistStore = create<AssistState>((set, get) => {
     stopGeneration({ surface: "assist" }).catch(() => {});
   };
 
-  // Fallback for a finish that never lands (no foreground Activity to close).
-  // Without it, `leaving` would hold a blank screen forever.
+  // Backstop for a finish that never lands while the app is still in front. It moves the task
+  // back; it never reveals the app — showing the navigator here is what put a stale chat on
+  // screen. `leaving` is cleared by the user's own next return to the app, or a new invocation.
   let leavingFallback: ReturnType<typeof setTimeout> | null = null;
   const LEAVING_FALLBACK_MS = 1500;
 
@@ -299,7 +435,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       clearTimeout(autoFinish);
       autoFinish = null;
     }
-    set({ autoFinishPending: false });
+    set({ autoFinishPending: false, resultDeadline: null });
   };
 
   // Leaves the screen entirely, returning the user to the app they came from.
@@ -349,6 +485,15 @@ export const useAssistStore = create<AssistState>((set, get) => {
   };
 
   const leave = () => {
+    // Idempotent: Done racing the auto-finish, or a second leave from a late continuation,
+    // finds the interaction already over and does nothing more.
+    if (get().leaving && get().sessionId === 0) return;
+    // Leaving before this invocation's own Activity arrived: that arrival is still coming, and
+    // must be finished too rather than shown. With an owner token native does that itself
+    // (the arrival is dismissed before it is shown); otherwise endIfSettled does.
+    const id = get().sessionId;
+    const token = ownedToken(id);
+    if (id !== 0 && awaitingForeground === id && !token) leftAwaitingForeground = id;
     // Both writes are synchronous and land in one render: the session is
     // invalidated, and the root is told to show nothing until the Activity
     // goes. endSession() runs FIRST because it clears `leaving` — it is also
@@ -356,12 +501,31 @@ export const useAssistStore = create<AssistState>((set, get) => {
     // flag would mean relaunching into a blank screen.
     get().endSession();
     set({ leaving: true });
+    if (leavingFallback !== null) {
+      clearTimeout(leavingFallback);
+      leavingFallback = null;
+    }
+    if (token) {
+      // Closes exactly the instance this invocation owns, by an explicit native transition —
+      // no backstop timer. Until the Activity goes the root stays a bare background.
+      void finishAssistInvocation(token).then((outcome) => {
+        // The user opened the app over this card: that launch, not a blank screen, shows.
+        if (outcome === "not_owner" && get().leaving && get().sessionId === 0) {
+          set({ leaving: false });
+        }
+      });
+      return;
+    }
+    // LEGACY (no owner token): finish whatever Activity is current, with a backstop.
     finishAssistantActivity();
-    if (leavingFallback !== null) clearTimeout(leavingFallback);
     leavingFallback = setTimeout(() => {
       leavingFallback = null;
-      // The Activity did not go. Show the app rather than a blank screen.
-      set({ leaving: false });
+      // Still on the way out, nothing newer has started, and the app never reported leaving
+      // the foreground: the finish did not land. Move the task back instead — and keep the
+      // blank background, because revealing the navigator would show whatever chat was open.
+      if (get().leaving && get().sessionId === 0 && lastAppState !== "background") {
+        moveAssistantTaskToBack();
+      }
     }, LEAVING_FALLBACK_MS);
   };
 
@@ -451,18 +615,31 @@ export const useAssistStore = create<AssistState>((set, get) => {
     kind: AssistInteractionKind,
     prompt: string,
     response: string,
+    // What a deterministic turn did, as it did it; Open chat writes this down. Model turns
+    // pass nothing and are written exactly as before.
+    evidence?: Omit<AssistTurnEvidence, "invokedAt" | "completedAt">,
   ) => {
     if (!isCurrent(id)) return;
-    set((state) => ({
+    const completedAt = Date.now();
+    set((state) => {
       // Spread only a record that already belongs to this invocation.
       // Inheriting an earlier turn's record here is how a completed answer
       // ended up carrying the PREVIOUS turn's persistedChatId, which then came
       // back out of Open Chat as the wrong conversation.
-      session:
-        state.session.sessionId === id
-          ? { ...state.session, kind, prompt, response, complete: true }
-          : { ...emptySession, sessionId: id, kind, prompt, response, complete: true },
-    }));
+      const own = state.session.sessionId === id ? state.session : { ...emptySession, sessionId: id };
+      return {
+        session: {
+          ...own,
+          kind,
+          prompt,
+          response,
+          complete: true,
+          ...(evidence
+            ? { evidence: { ...evidence, invokedAt: own.invokedAt ?? completedAt, completedAt } }
+            : {}),
+        },
+      };
+    });
     if (shouldPersistAutomatically(get().session)) {
       // Awaited deliberately: the answer must be on disk before TTS finishes
       // and the auto-finish window opens, so a timeout or a killed process
@@ -490,15 +667,75 @@ export const useAssistStore = create<AssistState>((set, get) => {
     ]);
   };
 
+  // The result countdown of a completion sequence, waiting for its premises: the window (from
+  // the setting) is known once speech has ended, and it is ARMED only once the card is also on
+  // screen — committed by the overlay, and not still waiting for this invocation's own Activity
+  // arrival. Consumed when armed, so it runs at most once per session; every path that cancels
+  // the auto-finish (a new invocation, Open chat, Done, Back, a dismissal) cancels it too.
+  let completion: { sessionId: number; ms: number } | null = null;
+  // The session whose completed result card the overlay has committed.
+  let presented = 0;
+  // The window an armed countdown was given, so scrolling a short answer restarts that same
+  // window rather than some other one.
+  let armedWindow: { sessionId: number; ms: number } | null = null;
+
+  const completionMayLeave = (id: number): boolean =>
+    isCurrent(id) &&
+    takingOver !== id &&
+    get().openChatError === null &&
+    isResultPhase(get().phase) &&
+    !get().failed;
+
+  const startResultTimer = (id: number, ms: number) => {
+    cancelAutoFinish();
+    armedWindow = { sessionId: id, ms };
+    autoFinish = setTimeout(() => {
+      autoFinish = null;
+      set({ autoFinishPending: false, resultDeadline: null });
+      if (completionMayLeave(id)) leave();
+      else if (dismissing === id) dismissing = 0;
+    }, ms);
+    // The deadline this very timer fires at: what the card's countdown shows.
+    set({ autoFinishPending: true, resultDeadline: { sessionId: id, deadline: Date.now() + ms, ms } });
+  };
+
+  const armCompletion = (id: number) => {
+    if (completion?.sessionId !== id || !isCurrent(id)) return;
+    if (presented !== id || awaitingForeground === id) return;
+    const { ms } = completion;
+    completion = null;
+    // Something arrived while it was speaking (Open chat, or its failure notice): that owns the
+    // card now, and the sequence no longer owns ending the turn.
+    if (!completionMayLeave(id)) {
+      if (dismissing === id) dismissing = 0;
+      return;
+    }
+    startResultTimer(id, ms);
+  };
+
   // A completed device action: say it, then get out of the way. The overlay is
   // a means to an end — once the timer is set there is nothing to look at, and
   // the user should be back where they were.
+  //
+  // But not at once: the card stays up for the whole utterance, and then for the configured
+  // window (`result-dismiss`), counted from when it has both been heard and been on screen, so
+  // Done and Open chat can still be reached. Speech that ends early — stopped, failed, no
+  // engine, or switched off — ends the wait for speech; nothing leaves the card up for good.
+  //
+  // While it runs, this sequence owns ending the turn (`dismissing`), countdown included: the
+  // pause an external action causes on its way through (the clock app taking ACTION_SET_TIMER)
+  // is not the user leaving, and the turn ends here — by finishing the Activity — not by an
+  // unmount. Home still ends it at once through `userLeft`.
   const finishAndDismiss = async (id: number, message: string) => {
+    if (!isCurrent(id)) return;
+    dismissing = id;
+    // Read alongside speech, so the window is known the moment speech ends.
+    const window = loadResultDismissSeconds();
     await say(id, message);
-    await new Promise((resolve) => setTimeout(resolve, DISMISS_GRACE_MS));
-    // Unless something arrived in the meantime (a new invocation, or the user
-    // opened chat), in which case that turn owns the screen now.
-    if (isCurrent(id) && get().phase === "done" && !get().failed) leave();
+    const seconds = await window;
+    if (!isCurrent(id)) return;
+    completion = { sessionId: id, ms: seconds * 1000 };
+    armCompletion(id);
   };
 
   // How an explicit provider handoff ends on this surface. A launch leaves at
@@ -539,15 +776,15 @@ export const useAssistStore = create<AssistState>((set, get) => {
       const res = await processMessage(text, [], language(), undefined, undefined, undefined, {
         assistMode: true,
       });
-      const completion = getLastCompletion();
+      const lastCompletion = getLastCompletion();
       recordAssistTurn({
         sessionId: id,
         loadedAtStart,
         loadMs,
         restoreMs: loadedAtStart ? 0 : Math.max(0, getLastWarmMs()),
         generateMs: Date.now() - generateStartedAt,
-        promptTokens: completion?.promptTokens ?? null,
-        cachedTokens: completion?.cachedTokens ?? null,
+        promptTokens: lastCompletion?.promptTokens ?? null,
+        cachedTokens: lastCompletion?.cachedTokens ?? null,
         totalMs: Date.now() - startedAt,
         at: Date.now(),
       });
@@ -566,34 +803,68 @@ export const useAssistStore = create<AssistState>((set, get) => {
         set({ phase: "answer", failed: false, message: answer });
         // Written BEFORE it is spoken: speech takes seconds and the
         // auto-finish follows it, so persisting afterwards would leave a
-        // window where an answer exists on screen but nowhere else.
-        await completeSession(id, "model", text, answer);
+        // window where an answer exists on screen but nowhere else. With the
+        // run that produced it: the model, its timings and the router's part,
+        // exactly as processMessage reported them — absent stays absent.
+        await completeSession(id, "model", text, answer, {
+          ...(res.generation ? { generation: res.generation } : {}),
+          ...(res.producer ? { producer: res.producer } : {}),
+        });
+        // Read alongside speech, so the window is known the moment speech ends.
+        const window = loadResultDismissSeconds();
         await say(id, answer);
+        const seconds = await window;
         if (!isCurrent(id)) return;
         // Spoken and on screen. A short answer has been read by now, so the
-        // assistant gets out of the way on the user's behalf. A long one has
-        // NOT — it needs scrolling, and taking it away on a speech-length timer
-        // is how a page of text vanished mid-paragraph. That one gets a long
-        // inactivity window instead, restarted every time the user scrolls.
-        scheduleLeave(id, lingerFor(answer));
+        // assistant gets out of the way on the user's behalf — after the
+        // configured result window, armed exactly as a completed action's is.
+        // A long one has NOT — it needs scrolling, and taking it away on a
+        // speech-length timer is how a page of text vanished mid-paragraph.
+        // That one gets a long inactivity window instead, restarted every time
+        // the user scrolls.
+        if (isLongAnswer(answer)) {
+          scheduleLeave(id, LONG_ANSWER_IDLE_MS);
+        } else {
+          completion = { sessionId: id, ms: seconds * 1000 };
+          armCompletion(id);
+        }
       } else if (res.type === "error") {
         set({ phase: "answer", failed: true, message: res.error });
       } else if (res.type === "pending_tool_call") {
-        set({
+        // A proposal, not an action: nothing has run. Recorded (not written, not completed) so
+        // a confirmed run is attributed to the model that proposed it.
+        set((state) => ({
           phase: "confirm",
           message: res.message,
           pending: {
             tool: res.tool,
             parameters: res.parameters,
             grounding: { source: "model", utterance: text, lang: language() },
+            ...(res.producer ? { producer: res.producer } : {}),
+            ...(res.generation ? { generation: res.generation } : {}),
           },
-        });
+          session: {
+            ...(state.session.sessionId === id ? state.session : { ...emptySession, sessionId: id }),
+            prompt: text,
+            kind: "model",
+          },
+        }));
         scheduleConfirmExpiry(id);
         await say(id, res.message);
       } else {
+        // An action the model (or the router behind it) chose, and the dispatcher already ran.
+        // Recorded with its receipt and the run behind it — like a deterministic action, never
+        // written unless the user asks (Open chat), and never run again by that.
         const failed = !res.result.success;
+        if (!failed) dismissing = id;
         set({ phase: "done", failed, message: res.message });
-        if (!failed) await completeSession(id, "model", text, res.message);
+        if (!failed) {
+          await completeSession(id, "model", text, res.message, {
+            ...(res.generation ? { generation: res.generation } : {}),
+            ...(res.producer ? { producer: res.producer } : {}),
+            action: { tool: res.tool, parameters: res.parameters, result: res.result },
+          });
+        }
         if (failed) await say(id, res.message);
         else await finishAndDismiss(id, res.message);
       }
@@ -620,8 +891,10 @@ export const useAssistStore = create<AssistState>((set, get) => {
     clarifying: null,
     session: { ...emptySession },
     autoFinishPending: false,
+    resultDeadline: null,
+    openChatError: null,
 
-    handle: async (transcript: string, invocationId?: number) => {
+    handle: async (transcript: string, invocationId?: number, context?: AssistInvocationContext) => {
       // A new invocation silences the previous answer rather than talking over
       // it, and takes ownership of the screen from any pending auto-finish.
       // The id bump is what makes that stick: every continuation still in
@@ -650,6 +923,13 @@ export const useAssistStore = create<AssistState>((set, get) => {
       // glued onto the utterance it is retracting.
       const abandoned = isAbandoned(transcript, language());
 
+      // This invocation's own foreground arrival, if it has not happened yet. Re-derived for
+      // every invocation, so nothing an earlier one expected carries over.
+      awaitingForeground = context?.foreground === false ? id : 0;
+      leftAwaitingForeground = 0;
+      owned = context?.token ? { sessionId: id, token: context.token } : null;
+      if (context?.foreground !== undefined) lastAppState = context.foreground ? "active" : "background";
+
       set((state) => ({
         active: true,
         leaving: false,
@@ -660,6 +940,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         failed: false,
         pending: null,
         clarifying: null,
+        openChatError: null,
         // A follow-up continues the same interaction for persistence purposes
         // (one thing the user is doing, one conversation if it is written);
         // a fresh invocation starts a new one. Either way the record is
@@ -667,7 +948,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         // "does this record speak for the live turn?" has an answer.
         session: previous
           ? { ...state.session, sessionId: id }
-          : { ...emptySession, sessionId: id },
+          : { ...emptySession, sessionId: id, invokedAt: Date.now() },
       }));
 
       if (abandoned) {
@@ -676,6 +957,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         // session record, so it is never written to the chat history either.
         const acknowledgement =
           language() === "it" ? "Va bene, lascio stare." : "Okay, cancelled.";
+        dismissing = id;
         set({ phase: "done", failed: false, message: acknowledgement });
         await finishAndDismiss(id, acknowledgement);
         return;
@@ -701,15 +983,24 @@ export const useAssistStore = create<AssistState>((set, get) => {
         switch (res.type) {
           case "tool_call": {
             const failed = !res.result.success;
+            // Claimed BEFORE the phase settles, so no app state change can fall between the
+            // result appearing and its completion sequence taking ownership of the ending.
+            if (!failed) dismissing = id;
             set({ phase: "done", message: res.message, failed });
             if (!failed) {
               // Recorded, not written: the timer IS the outcome, and a
-              // conversation only appears if the user asks for one.
+              // conversation only appears if the user asks for one. Recorded
+              // WITH its receipt, so Open chat can write down what actually ran
+              // without running it again.
               await completeSession(
                 id,
                 previous ? "clarification" : "deterministic",
                 text,
                 res.message,
+                {
+                  ...(res.producer ? { producer: res.producer } : {}),
+                  action: { tool: res.tool, parameters: res.parameters, result: res.result },
+                },
               );
             }
             // A failure stays on screen to be read; a success speaks and goes.
@@ -725,6 +1016,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
                 tool: res.tool,
                 parameters: res.parameters,
                 grounding: parserGrounding(text, language()),
+                ...(res.producer ? { producer: res.producer } : {}),
               },
               // Remember the request now; confirm() supplies the outcome.
               session: {
@@ -773,12 +1065,14 @@ export const useAssistStore = create<AssistState>((set, get) => {
               // acknowledgement. Behaves like any completed deterministic
               // turn: speak it, then get out of the way. Recorded but not
               // written; a conversation only appears if the user asks for one.
+              dismissing = id;
               set({ phase: "done", failed: false, message: res.content });
               await completeSession(
                 id,
                 previous ? "clarification" : "deterministic",
                 text,
                 res.content,
+                res.producer ? { producer: res.producer } : {},
               );
               await finishAndDismiss(id, res.content);
               return;
@@ -836,7 +1130,9 @@ export const useAssistStore = create<AssistState>((set, get) => {
       set({ pending: null, phase: "working" });
       if (!approved) {
         set({ phase: "done", message: "Cancelled.", failed: false });
-        get().dismiss();
+        // Leaves like Done: the interaction is over, so the Activity finishes. A bare
+        // dismissal would unmount the card into the full app on whatever chat was open.
+        leave();
         return;
       }
       let result: ToolCallResult;
@@ -856,6 +1152,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       }
       if (!isCurrent(id)) return;
       const failed = !result.success;
+      if (!failed) dismissing = id;
       set({ phase: "done", message: result.message, failed });
       if (!failed) {
         const session = get().session;
@@ -864,6 +1161,11 @@ export const useAssistStore = create<AssistState>((set, get) => {
           session.kind ?? "deterministic",
           session.prompt ?? get().transcript,
           result.message,
+          {
+            ...(pending.producer ? { producer: pending.producer } : {}),
+            ...(pending.generation ? { generation: pending.generation } : {}),
+            action: { tool: pending.tool, parameters: pending.parameters, result },
+          },
         );
       }
       if (failed) await say(id, result.message);
@@ -891,41 +1193,124 @@ export const useAssistStore = create<AssistState>((set, get) => {
     // The user is taking over. This turn gets written down if it hasn't been,
     // and the id that comes back is the conversation to open — THIS
     // interaction, never whatever chat happened to be active beforehand.
-    openChat: async () => {
-      cancelAutoFinish();
-      stopSpeaking();
-      // A handoff still waiting for Confirm continues in a conversation of its own: the
-      // request and Vesta's question are written as a new chat, and the SAME pending request
-      // is re-owned by it (not recreated), so it can still be sent at most once.
-      const continued = await continueHandoffInChat();
-      if (continued !== undefined) {
-        persistInFlight = null;
-        set({ active: false, leaving: false, sessionId: 0, phase: "idle", clarifying: null,
-          session: { ...emptySession } });
-        return continued;
+    //
+    // Owned by the invocation on screen when it was tapped. Every await is followed by a
+    // liveness check: if a newer invocation took the screen meanwhile, this one neither opens
+    // anything nor touches that invocation's surface. And it fails CLOSED — no conversation of
+    // this invocation's own means the card stays up with a notice, never that some other chat
+    // (the one open before the assistant was invoked) is shown in its place.
+    openChat: async (select?: SelectConversation, forSessionId?: number) => {
+      const id = get().sessionId;
+      if (!isCurrent(id) || !get().active) return null;
+      // A tap made on an earlier card (replaced by a newer invocation, or already on its way
+      // out) is not a request to open this one.
+      if (forSessionId !== undefined && forSessionId !== id) return null;
+      if (get().leaving) return null;
+      // A second tap joins the first rather than writing a second conversation.
+      if (openChatInFlight?.sessionId === id) return openChatInFlight.promise;
+
+      const fail = (): null => {
+        if (isCurrent(id)) {
+          set({
+            openChatError:
+              language() === "it"
+                ? "Non è stato possibile aprire questa richiesta in una chat."
+                : "Couldn't open this request in a chat.",
+          });
+        }
+        return null;
+      };
+
+      // Nothing of this invocation's exists to open yet — still listening, parsing or
+      // generating, or a question still waiting on its answer. Say so and change nothing else:
+      // the turn keeps running (an answer still on its way is not thrown away), and no other
+      // conversation is offered in its place.
+      const s = get().session;
+      const writable =
+        get().handoffPending?.sessionId === id ||
+        (s.sessionId === id && (s.persistedChatId !== null || (s.complete && !!s.prompt && !!s.response)));
+      if (!writable) {
+        set({
+          openChatError:
+            language() === "it"
+              ? "Non c'è ancora niente di questa richiesta da aprire in una chat."
+              : "There's nothing from this request to open in a chat yet.",
+        });
+        return null;
       }
-      // The user is taking over. Whatever the assistant was generating is not
-      // the answer they are going to read, and the chat screen they are about
-      // to see needs the CPU more than an abandoned decode does.
-      abandonGeneration();
-      const chatId = await persistSession();
-      // The surface is done; the conversation is not. Ending the session stops
-      // anything still in flight from speaking over the chat screen, and the
-      // chat itself is already on disk. The transient record goes too — leaving
-      // it behind is what let a later invocation find a previous turn's
-      // persistedChatId and hand it back out of Open Chat.
-      persistInFlight = null;
-      set({
-        active: false,
-        // NOT `leaving`: Open Chat stays in Vesta, and the app is exactly what
-        // should render next.
-        leaving: false,
-        sessionId: 0,
-        phase: "idle",
-        clarifying: null,
-        session: { ...emptySession },
+
+      const run = async (): Promise<string | null> => {
+        takingOver = id;
+        cancelAutoFinish();
+        // The user took over: no completion countdown is owed to this card any more, and if
+        // Open chat fails the card stays to be read, ending like any other settled card.
+        if (completion?.sessionId === id) completion = null;
+        if (dismissing === id) dismissing = 0;
+        stopSpeaking();
+        set({ openChatError: null });
+        // A handoff still waiting for Confirm continues in a conversation of its own: the
+        // request and Vesta's question are written as a new chat, and the SAME pending request
+        // is re-owned by it (not recreated), so it can still be sent at most once.
+        const continued = await continueHandoffInChat();
+        let chatId: string | null;
+        if (continued !== undefined) {
+          chatId = continued;
+        } else {
+          // Writes what this turn already produced — its receipt, never a re-run. Nothing is
+          // stopped: a turn reaches here only once its answer is complete, and a generation
+          // still running belongs to a turn with nothing to open yet (refused above).
+          chatId = await persistSession();
+        }
+        // A newer invocation owns the screen now. Its surface is not ours to take down, and
+        // this turn's conversation (if one was written) stays in history.
+        if (!isCurrent(id)) return null;
+        if (!chatId) return fail();
+        if (select) {
+          try {
+            await select(chatId);
+          } catch (err) {
+            console.warn("[assist] Open chat could not show the conversation:", err);
+            return fail();
+          }
+          if (!isCurrent(id)) return null;
+        }
+        // Hand the Activity to the full app, natively, LAST: once transferred no dismissal of
+        // this invocation can close it, so nothing may fail after this. Anything but a
+        // confirmed transfer fails closed on the card.
+        const token = ownedToken(id);
+        if (token) {
+          const transferred = await transferAssistInvocation(token);
+          if (!isCurrent(id)) return null;
+          if (transferred !== "transferred") return fail();
+          owned = null;
+        }
+        // The surface is done; the conversation is not. Ending the session stops
+        // anything still in flight from speaking over the chat screen, and the
+        // chat itself is already on disk. The transient record goes too — leaving
+        // it behind is what let a later invocation find a previous turn's
+        // persistedChatId and hand it back out of Open Chat.
+        persistInFlight = null;
+        awaitingForeground = 0;
+        set({
+          active: false,
+          // NOT `leaving`: Open Chat stays in Vesta, and the app is exactly what
+          // should render next.
+          leaving: false,
+          sessionId: 0,
+          phase: "idle",
+          clarifying: null,
+          openChatError: null,
+          session: { ...emptySession },
+        });
+        return chatId;
+      };
+
+      const promise = run().finally(() => {
+        if (openChatInFlight?.sessionId === id) openChatInFlight = null;
+        if (takingOver === id) takingOver = 0;
       });
-      return chatId;
+      openChatInFlight = { sessionId: id, promise };
+      return promise;
     },
 
     /** Done — leave and hand the screen back to whatever came before. */
@@ -941,11 +1326,22 @@ export const useAssistStore = create<AssistState>((set, get) => {
 
     dismiss: () => get().endSession(),
 
+    resultPresented: (sessionId: number) => {
+      if (!isCurrent(sessionId) || !isResultPhase(get().phase)) return;
+      presented = sessionId;
+      armCompletion(sessionId);
+    },
+
     keepAlive: () => {
       const { sessionId, autoFinishPending, phase, message } = get();
       if (!autoFinishPending || sessionId === 0) return;
       if (phase !== "answer") return;
-      scheduleLeave(sessionId, lingerFor(message));
+      if (isLongAnswer(message)) {
+        scheduleLeave(sessionId, LONG_ANSWER_IDLE_MS);
+      } else if (armedWindow?.sessionId === sessionId) {
+        // A short answer the user is scrolling (a large font): its result window starts over.
+        startResultTimer(sessionId, armedWindow.ms);
+      }
     },
 
     endSession: () => {
@@ -978,12 +1374,19 @@ export const useAssistStore = create<AssistState>((set, get) => {
         failed: false,
         pending: null,
         clarifying: null,
+        openChatError: null,
         // The transient record goes with it. A model answer that was written
         // down stays in history — this clears the in-memory session, never the
         // conversation. A deterministic turn was never written and now never
         // will be, which is the point.
         session: { ...emptySession },
       });
+      // Nothing is owed to a session that no longer exists.
+      awaitingForeground = 0;
+      dismissing = 0;
+      completion = null;
+      armedWindow = null;
+      owned = null;
 
       // ── Cleanup ────────────────────────────────────────────────────────
       cancelAutoFinish();
@@ -1003,19 +1406,88 @@ export const useAssistStore = create<AssistState>((set, get) => {
     },
 
     endIfSettled: (appState?: "active" | "background") => {
-      // Whatever else is true, the app changing foreground state means we are
-      // no longer mid-leave. A stale flag here would hold the root on a bare
-      // background — the blank screen this guards against is worse than the
-      // navigator mount it exists to avoid.
-      if (get().leaving) set({ leaving: false });
+      if (appState) lastAppState = appState;
+      if (get().leaving) {
+        // The Activity going to the background IS the leave landing. Stay on the bare
+        // background: mounting the navigator now would flash the app, on whatever chat was
+        // selected, inside an Activity that is on its way out.
+        if (appState === "background") return;
+        // The app came to the front with the interaction already over. If it is the left
+        // invocation's OWN Activity arriving late, it is finished too, not shown.
+        if (appState === "active" && leftAwaitingForeground !== 0) {
+          leftAwaitingForeground = 0;
+          finishAssistantActivity();
+          return;
+        }
+        // Otherwise it is the user bringing Vesta back: show the app. A stale flag here would
+        // hold the root on a bare background.
+        leftAwaitingForeground = 0;
+        set({ leaving: false });
+      }
       if (!get().active) return;
+      const id = get().sessionId;
+      // This invocation's own Activity arriving (the warm path) is not the user returning to
+      // an abandoned turn — whatever phase the turn has already reached.
+      if (appState === "active" && awaitingForeground === id) {
+        awaitingForeground = 0;
+        // Now the card is actually in front: a result waiting to be seen starts its countdown.
+        armCompletion(id);
+        return;
+      }
       // Still waiting on the recognizer, the parser or the model: the turn is
       // alive even though the screen isn't.
       if (BUSY_PHASES.has(get().phase)) return;
       // The invocation that is bringing the app forward may already be at its confirm step;
       // the arrival of the foreground is not the user walking away from it.
       if (appState === "active" && get().phase === "confirm") return;
+      // A completion sequence or an Open chat in progress owns ending this turn, and ends it
+      // properly — finishing the Activity, or showing this turn's own conversation.
+      if (dismissing === id || takingOver === id) return;
+      const token = ownedToken(id);
       get().dismiss();
+      if (!token) return;
+      // Natively too. Gone to the background: its Activity is closed there (finished, or its
+      // task kept behind), so no late resume brings this card's app back. Came back to the
+      // front: the user is returning to Vesta, and the full app owns the Activity from now on.
+      if (appState === "active") void transferAssistInvocation(token);
+      else void finishAssistInvocation(token);
+    },
+
+    adoptLaunch: (launch: AssistLaunch | null): LaunchAdoption => {
+      const id = get().sessionId;
+      const owned = get().active ? ownedToken(id) : null;
+      // No native contract (or its Activity hooks never ran: `none`), or a verified ordinary
+      // launch: the app shows, and anything left over from an earlier invocation ends here —
+      // except the live invocation whose own arrival (or recreation) is still to come. That
+      // one is not left over, and its card is about to be shown in this very task.
+      if (launch === null || launch.state === "app" || launch.state === "none") {
+        if (owned !== null && owned === launch?.awaiting) return "kept";
+        get().endSession();
+        return "app";
+      }
+      // An Activity whose invocation is over: native dismisses it before it is shown. Nothing
+      // here may end the live session another Activity may be showing.
+      if (launch.state === "ended") return "ended";
+      // The Activity this answer would describe is gone and was not being closed: this root is
+      // not an ordinary launch, and may not end or close any invocation on its strength.
+      if (launch.state === "unknown") return "unknown";
+      if (owned !== null && owned === launch.token) return "kept";
+      // Bound to a live invocation that has not been read yet. It is not this runtime's to
+      // close: the caller reads it now (exactly once — the event path may get there first).
+      if (launch.state === "pending") return "pending";
+      // Bound to an invocation this runtime is not showing (expired before it was read, or
+      // lost). Close it; never fall through to the full app on whatever chat was selected.
+      get().endSession();
+      set({ leaving: true });
+      if (launch.token) void finishAssistInvocation(launch.token);
+      return "refused";
+    },
+
+    userLeft: (token: string) => {
+      const id = get().sessionId;
+      if (!isCurrent(id) || ownedToken(id) !== token || !get().active) return;
+      if (BUSY_PHASES.has(get().phase) || takingOver === id) return;
+      leave();
     },
   };
 });

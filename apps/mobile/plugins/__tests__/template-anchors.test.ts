@@ -15,7 +15,12 @@ import * as path from "path";
 import * as zlib from "zlib";
 
 const { injectReleaseSigning, RELEASE_SIGNING_LINE } = require("../with-android-signing");
-const { registerSystemActionsPackage, addAppDependency } = require("../with-system-actions");
+const {
+  registerSystemActionsPackage,
+  addAppDependency,
+  applyAssistInvocationHooks,
+  JUNIT_DEPENDENCY,
+} = require("../with-system-actions");
 const { injectBuildNumberBlock } = require("../with-build-number");
 const { injectGradleBlock, gradleBlock } = require("../with-needle-router");
 
@@ -43,15 +48,20 @@ const mobileRoot = path.resolve(__dirname, "..", "..");
 const templatePath = require.resolve("expo/template.tgz", { paths: [mobileRoot] });
 const entries = readTgz(
   templatePath,
-  (name) => name.endsWith("android/app/build.gradle") || name.endsWith("MainApplication.kt"),
+  (name) =>
+    name.endsWith("android/app/build.gradle") ||
+    name.endsWith("MainApplication.kt") ||
+    name.endsWith("MainActivity.kt"),
 );
 const appBuildGradle = [...entries].find(([name]) => name.endsWith("app/build.gradle"))?.[1];
 const mainApplication = [...entries].find(([name]) => name.endsWith("MainApplication.kt"))?.[1];
+const mainActivity = [...entries].find(([name]) => name.endsWith("MainActivity.kt"))?.[1];
 
 describe("the installed Expo SDK's Android template", () => {
-  it("contains the two files the plugins edit", () => {
+  it("contains the three files the plugins edit", () => {
     expect(appBuildGradle).toBeDefined();
     expect(mainApplication).toBeDefined();
+    expect(mainActivity).toBeDefined();
   });
 });
 
@@ -99,6 +109,55 @@ describe("with-system-actions against the shipped template", () => {
 
   it("refuses a build.gradle with no dependencies block", () => {
     expect(() => addAppDependency("android {}\n", "x", "NanoHTTPD")).toThrow(/no `dependencies \{` block/);
+  });
+});
+
+describe("assistant invocation hooks against the shipped MainActivity", () => {
+  // The overlay's ownership contract (VestaAssistInvocations.kt) is inert unless all five
+  // lifecycle forwards land in the generated MainActivity. They were written against the
+  // SDK 55 template; this pins them to whichever template is installed now.
+  const FORWARDS = [
+    "VestaAssistInvocations.onActivityCreated(this, savedInstanceState)",
+    "VestaAssistInvocations.onActivityNewIntent(this, intent)",
+    "VestaAssistInvocations.onActivityUserLeaveHint(this)",
+    "VestaAssistInvocations.onActivitySaveInstanceState(this, outState)",
+    "VestaAssistInvocations.onActivityDestroyed(this)",
+  ];
+
+  it("injects every lifecycle forward exactly once, with the imports it needs", () => {
+    const out: string = applyAssistInvocationHooks(mainActivity!);
+    for (const call of FORWARDS) expect(out.split(call).length - 1).toBe(1);
+    expect(out).toMatch(/^import android\.content\.Intent\r?$/m);
+    expect(out).toMatch(/^import android\.os\.Bundle\r?$/m);
+  });
+
+  it("binds the invocation immediately after super.onCreate", () => {
+    expect(applyAssistInvocationHooks(mainActivity!)).toMatch(
+      /super\.onCreate\((?:null|savedInstanceState)\);?\r?\n\s*VestaAssistInvocations\.onActivityCreated\(this, savedInstanceState\)/,
+    );
+  });
+
+  it("finds none of the hooked methods already overridden by the template", () => {
+    for (const method of ["onNewIntent", "onUserLeaveHint", "onSaveInstanceState", "onDestroy"]) {
+      expect(mainActivity).not.toMatch(new RegExp(`fun\\s+${method}\\s*\\(`));
+    }
+  });
+
+  it("is idempotent", () => {
+    const once = applyAssistInvocationHooks(mainActivity!);
+    expect(applyAssistInvocationHooks(once)).toBe(once);
+  });
+
+  it("refuses a MainActivity without the onCreate anchor instead of warning", () => {
+    const drifted = mainActivity!.replace(/super\.onCreate\([^)]*\);?/, "");
+    expect(() => applyAssistInvocationHooks(drifted)).toThrow(/does not match the expected template/);
+  });
+});
+
+describe("native JVM unit tests against the shipped template", () => {
+  it("declares JUnit in the template's dependencies block, for every profile", () => {
+    const dep = `    testImplementation("${JUNIT_DEPENDENCY}")`;
+    expect(addAppDependency(appBuildGradle!, dep, "JUnit")).toContain(dep);
   });
 });
 

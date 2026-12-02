@@ -50,6 +50,15 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
                 reactApplicationContext.emitDeviceEvent("vestaAssist")
             }
         }
+        // The user left the instance showing a live invocation (Home, Recents, launching
+        // another app themselves). Carries that invocation's token; JS ends it only if it is
+        // still the live one. Vesta's own action intents carry FLAG_ACTIVITY_NO_USER_ACTION so
+        // they raise no hint (setTimer/setAlarm/startAssistCapture below).
+        VestaAssistInvocations.onUserLeave = { token ->
+            if (reactApplicationContext.hasActiveReactInstance()) {
+                reactApplicationContext.emitDeviceEvent("vestaAssistUserLeave", token)
+            }
+        }
         // Provider handoff: whether Vesta's UI is resumed (runs onHostResume at once if it
         // already is), and a hint when the keyguard goes away or comes back.
         reactApplicationContext.addLifecycleEventListener(this)
@@ -64,6 +73,7 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
             // Never registered (registration failed); nothing to undo.
         }
         VestaAssistBridge.onOffer = null
+        VestaAssistInvocations.onUserLeave = null
         speaker?.shutdown()
         speaker = null
         reactApplicationContext.applicationContext.unregisterComponentCallbacks(this)
@@ -230,18 +240,78 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
      * assistant session identity, so "this is a newer invocation than the one
      * that is still talking" is a fact from the native bridge rather than a
      * guess made after the fact.
+     *
+     * On the main thread, like getAssistLaunch: the read and its resolution are one step there,
+     * so a launch reported `pending` was not yet handed to JS, and a launch reported `assistant`
+     * was — its resolution reaches JS first.
      */
     @ReactMethod
     fun consumeAssistRequest(promise: Promise) {
-        val invocation = VestaAssistBridge.consume()
-        if (invocation == null) {
-            promise.resolve(null)
-            return
+        UiThreadUtil.runOnUiThread {
+            val invocation = VestaAssistBridge.consume()
+            if (invocation == null) {
+                promise.resolve(null)
+                return@runOnUiThread
+            }
+            val map = Arguments.createMap()
+            map.putString("text", invocation.text)
+            map.putDouble("invocationId", invocation.id.toDouble())
+            map.putString("token", invocation.token)
+            promise.resolve(map)
         }
-        val map = Arguments.createMap()
-        map.putString("text", invocation.text)
-        map.putDouble("invocationId", invocation.id.toDouble())
-        promise.resolve(map)
+    }
+
+    // ── Invocation ownership (VestaAssistInvocations) ───────────────────
+    // On the main thread, like the Activity callbacks that bind instances, so a finish cannot
+    // interleave with an onNewIntent rebinding the same instance to a newer invocation.
+
+    /**
+     * Done, timeout, Back, Cancel: ends `token`'s invocation and finishes (or moves back) only
+     * the instance it owns. Resolves finished | moved_back | deferred | stale | not_owner |
+     * unknown. Never touches an instance a newer invocation or the user's own launch owns.
+     */
+    @ReactMethod
+    fun finishAssistInvocation(token: String, promise: Promise) {
+        UiThreadUtil.runOnUiThread {
+            try {
+                promise.resolve(VestaAssistInvocations.finish(token))
+            } catch (e: Exception) {
+                promise.reject("ASSIST_INVOCATION_ERROR", e.message, e)
+            }
+        }
+    }
+
+    /**
+     * Open chat: the full app owns `token`'s instance from now on, and no dismissal pending
+     * for this invocation can close it. Resolves transferred | stale | unknown.
+     */
+    @ReactMethod
+    fun transferAssistInvocation(token: String, promise: Promise) {
+        UiThreadUtil.runOnUiThread {
+            try {
+                promise.resolve(VestaAssistInvocations.transfer(token))
+            } catch (e: Exception) {
+                promise.reject("ASSIST_INVOCATION_ERROR", e.message, e)
+            }
+        }
+    }
+
+    /**
+     * What the most recently arrived MainActivity instance is for: `{ state, token, awaiting }`,
+     * state assistant | pending | app | ended | unknown | none (AssistInvocationCore.LaunchState).
+     * `awaiting`: the live invocation bound to no instance yet. Read by a newly mounted React
+     * root's launch gate.
+     */
+    @ReactMethod
+    fun getAssistLaunch(promise: Promise) {
+        UiThreadUtil.runOnUiThread {
+            val launch = VestaAssistInvocations.launch()
+            val map = Arguments.createMap()
+            map.putString("state", launch.state.name.lowercase())
+            if (launch.token != null) map.putString("token", launch.token) else map.putNull("token")
+            if (launch.awaiting != null) map.putString("awaiting", launch.awaiting) else map.putNull("awaiting")
+            promise.resolve(map)
+        }
     }
 
     /**
@@ -270,8 +340,10 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
         // Called from the assist screen, so Vesta is on screen and the
         // recognizer belongs in the same task — no NEW_TASK, and back returns
         // to the question that prompted it.
+        // NO_USER_ACTION: Vesta opening the recognizer is not the user leaving the card.
         val intent = Intent(reactApplicationContext, VestaVoiceActivity::class.java)
             .setAction(Intent.ACTION_ASSIST)
+            .addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION)
         when (startFromForeground(intent)) {
             Launch.STARTED -> promise.resolve(null)
             Launch.NO_ACTIVITY ->
@@ -567,7 +639,9 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
                 if (label.isNotEmpty()) {
                     putExtra(AlarmClock.EXTRA_MESSAGE, label)
                 }
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                // Vesta's own action, not the user leaving: the clock app pausing an assistant
+                // card on its way through must raise no onUserLeaveHint (VestaAssistInvocations).
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
             }
             reactApplicationContext.startActivity(intent)
             promise.resolve(null)
@@ -585,7 +659,8 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
                 if (label.isNotEmpty()) {
                     putExtra(AlarmClock.EXTRA_MESSAGE, label)
                 }
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                // As setAlarm: Vesta's own action raises no user-leave hint.
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
             }
             reactApplicationContext.startActivity(intent)
             promise.resolve(null)

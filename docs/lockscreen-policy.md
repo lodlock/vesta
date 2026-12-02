@@ -99,6 +99,11 @@ Open chat → requestDismissKeyguard (cancelled → the panel stays; nothing wri
   (the run is the message's `generation`), deterministic, tool + receipt (dispatched
   parameters, success, time), or handoff (pending id, status). A sibling of `content`; never in
   a prompt. No `toolCall` payload is written.
+- **The unlocked assistant overlay's Open chat** (`lib/store/assist-store.ts`) uses the same
+  writer with `origin = assist_overlay`: no lock fields (no lock policy applied), the same
+  producer shapes. Unlike this panel it also stores the dispatched call and its result as the
+  message's `toolCall`/`toolResult` and the deterministic `producer` record, the way thread
+  chat stores a deterministic receipt. Nothing is re-run.
 - **Handoffs.** A held request keeps its freshness and is decided once on Vesta's foreground,
   now as a chat request (so reconfirmation is possible and its result is filed in that
   conversation). An unanswered question shows its card in the conversation and only the chat

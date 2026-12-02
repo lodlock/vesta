@@ -29,6 +29,13 @@ import {
 import type { RouterBackendId } from "../lib/router/types";
 import { getConfig, setConfig } from "../lib/storage/database";
 import type { KnowledgeFile } from "../lib/storage/database";
+import {
+  DEFAULT_RESULT_DISMISS_SECONDS,
+  RESULT_DISMISS_CHOICES,
+  loadResultDismissSeconds,
+  saveResultDismissSeconds,
+  type ResultDismissSeconds,
+} from "../lib/assist/result-dismiss";
 import { useModelStore } from "../lib/store/model-store";
 import { GenieXComputeSelector } from "../components/GenieXComputeSelector";
 import { getActiveModel } from "../lib/models/model-registry";
@@ -855,8 +862,12 @@ function AssistantCard() {
   // loud. Unset reads as on, so an existing install needs no migration.
   const [autoModel, setAutoModel] = useState(true);
   const [speakAloud, setSpeakAloud] = useState(true);
+  const [resultSeconds, setResultSeconds] = useState<ResultDismissSeconds>(
+    DEFAULT_RESULT_DISMISS_SECONDS,
+  );
 
   const refresh = useCallback(() => {
+    loadResultDismissSeconds().then(setResultSeconds);
     isDefaultAssistant().then(setIsDefault).catch(() => setIsDefault(false));
     getConfig("assist_auto_model")
       .then((v) => setAutoModel(v !== "false"))
@@ -874,6 +885,10 @@ function AssistantCard() {
   const toggleSpeak = (on: boolean) => {
     setSpeakAloud(on);
     setConfig("assist_speak", on ? "true" : "false").catch(() => {});
+  };
+  const chooseResultSeconds = (seconds: ResultDismissSeconds) => {
+    setResultSeconds(seconds);
+    saveResultDismissSeconds(seconds).catch(() => {});
   };
 
   const request = async () => {
@@ -940,6 +955,23 @@ function AssistantCard() {
           onValueChange={toggleSpeak}
           trackColor={{ false: colors.disabled, true: colors.accent }}
         />
+      </View>
+
+      <View style={{ marginTop: spacing.lg }} testID="assist-result-dismiss">
+        <Text style={styles.toggleTitle}>Keep results on screen</Text>
+        <Text style={styles.toggleHint}>
+          After a timer, alarm or other completed action has been read aloud, how long its
+          result stays up so you can tap Open chat or Done.
+        </Text>
+        <View style={styles.lockRow}>
+          {RESULT_DISMISS_CHOICES.map((s) => (
+            <TouchableOpacity key={s} testID={`assist-result-dismiss-${s}`} accessibilityRole="button"
+              accessibilityState={{ selected: resultSeconds === s }} onPress={() => chooseResultSeconds(s)}
+              style={[styles.lockChip, resultSeconds === s && styles.lockChipSelected]} activeOpacity={0.7}>
+              <Text style={styles.toggleHint}>{s} s</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
       </View>
     </View>
   );

@@ -235,6 +235,40 @@ Continue the clearer structure:
 - LAST BACKGROUND EXTRACTION
 - backend-specific native details
 
+### Router diagnostics in the full diagnostic export — PLANNED
+Recorded 2026-12-02 during the SDK 58 router acceptance. It is not implemented; do not build it
+as a side effect of other work.
+
+**Motivation.** The FunctionGemma timeouts (`docs/BUGS.md` #82) could only be explained from a
+separately captured native log. Vesta's own export (`lib/diagnostics/report.ts`, `deliver.ts`)
+records nothing about the router.
+
+**What the export should eventually cover:**
+- **Engines and paths:** both engines (Needle and FunctionGemma), on both the developer Router
+  Spike and production routing.
+- **Identity:** the selected engine versus the engine that actually ran; model identity and
+  artifact integrity (digest, verification outcome).
+- **Process:** `:router` lifecycle, PID, service instance identity and binding state.
+- **Model lifecycle:** load, initialisation, `prepareSession` and unload, each with its outcome.
+- **Per request:** a correlated request ID, native execution time, queue wait and total
+  duration.
+- **Generation:** limits, token counts and stop reasons, only where the engine reports them.
+  Absent stays absent, never `0`.
+- **Failure and recovery:** timeouts, cancellation, late completions (a native result arriving
+  after its client timeout) and how the router recovered.
+- **Guards:** validation failures and suppressed actions, with the refusing rule.
+
+**Constraints:**
+- **Bounded storage:** a fixed-size ring or record cap, with the oldest records evicted
+  first and the eviction counted.
+- **Privacy-first by default:** metadata only. Raw prompts, tool arguments and model outputs are
+  recorded only after an explicit user opt-in. The opt-in is visible in the export, and the
+  data is still subject to `redactSecrets`.
+- **Survives process death:** the evidence must still be available to the main app after
+  `:router` is killed or crashes. A record the router held only in its own memory does not count.
+- **Facts only:** each record says which process observed it (main app or `:router`). Inferred
+  causes are labelled as inferences.
+
 ### Build provenance / APK traceability — IMPLEMENTED
 Every installable/test Android build should be traceable back to the APK and source state that produced it.
 

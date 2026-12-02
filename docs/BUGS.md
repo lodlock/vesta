@@ -409,26 +409,51 @@ minutes". That is a model semantic failure for the training corpus
 with a per-tool unit rule.
 
 ### 82. FunctionGemma sequential batch: two 30 s timeouts, then a 19 s queue wait
-**Status:** Needs audit (observed on device; root cause NOT established)
+**Status:** Needs audit. Observed on device; the causal chain is strongly supported but NOT
+confirmed.
 
-This came from the SDK 58 physical acceptance on build 1202 (2026-12-02, user-reported,
-R8 release), using the developer router screen with the r2e2 `.litertlm`.
-- In a sequential batch of 25, tests 5 and 6 returned `ERR_TIMEOUT` at 30,000 ms. Tests
-  7–25 succeeded.
+**Observed (confirmed evidence).** SDK 58 physical acceptance, build 1202 (2026-12-02,
+user-reported, R8 release), on the developer Router Spike with the r2e2 `.litertlm`:
+- In a sequential batch of 25, tests 5 and 6 returned `ERR_TIMEOUT` at 30,000 ms. Tests 7–25
+  succeeded.
 - Test 7 took 20,483 ms round trip: 1,141 ms native inference and 19,340 ms queued.
-- Test 6 ("I used Tasker years ago") succeeded on its own afterwards in 810 ms.
-- Needle on the same build ran 25/25.
-- Direct, overlapping and kill/reload checks passed for both engines.
+- Test 6 ("I used Tasker years ago") later succeeded on its own in 810 ms.
+- Needle on the same build ran 25/25. Direct, overlapping and kill/reload checks passed for both
+  engines.
+- **Native log** (captured during the test, outside Vesta's own diagnostics):
+  - Test 5 was "Monday is a terrible name for a cat".
+  - It produced a malformed function call containing hundreds of repetitions of `general_`.
+  - The request's input carried a timestamp of 14:57:40.
+  - The native unreadable-output warning for it appeared at 14:58:59, about 79 s later. That is
+    well past the 30 s client timeout.
 
-**Known code fact (not a diagnosis):** `VestaRouterModule.call` arms a JS-side timeout
-(`DEFAULT_CALL_TIMEOUT_MS = 30_000`). When it fires, only the pending promise is removed. The
-native completion keeps running in `:router`, and the envelope says so.
+**Known code fact.** `VestaRouterModule.call`, the main-process bridge, arms its timeout with
+`handler.postDelayed` (`DEFAULT_CALL_TIMEOUT_MS = 30_000`). When the timeout fires, it removes
+only the pending promise. The native call keeps running in `:router`, and the error message
+says so ("the native call may still be running in :router").
 
-**Desired audit:** establish what the engine was doing during tests 5–6, and why test 7
-queued for 19 s. Check:
-- whether timed-out work still occupies the `:router` execution queue;
-- whether LiteRT-LM exposes a cancellation path;
-- how later calls recover after a timeout.
+**Inferred (consistent with the evidence, not proven).**
+1. Test 5's generation ran away: it repeated a token until some native limit or the
+   unreadable-output check ended it, long after the client had given up.
+2. While it ran, it held `:router`'s single execution path.
+3. As a result, test 6 timed out while queued behind it, and test 7 waited 19 s.
+
+Nothing yet shows directly:
+- the length of `:router`'s queue;
+- which native limit ended the generation;
+- where test 6 spent its 30 s.
+
+The test 6 prompt succeeding on its own in 810 ms fits this chain but does not prove it.
+
+**When router development resumes (do not implement during unrelated work):**
+- bounded generation: an explicit max-token / stop limit for routing calls;
+- repetition detection that ends a degenerate tool-call stream early;
+- real cancellation of a timed-out native call, if LiteRT-LM offers one; if it does not, the
+  queue must know a call is still running rather than treat the timeout as settlement
+  (CLAUDE.md §10 "requested is not settled");
+- queue recovery and visibility, so a caller can tell "queued behind a stuck call" from "slow";
+- per-request timing and late-completion records in diagnostics (ROADMAP "Router diagnostics in
+  the full diagnostic export").
 
 Do **not** raise the timeout or add a retry as the fix.
 

@@ -1,6 +1,7 @@
 /**
  * Where an assistant message came from when it was NOT produced in the conversation that holds
- * it: a lock-screen turn the user continued with Open chat. Pure.
+ * it: a lock-screen turn, or an assistant-overlay turn, that the user continued with Open chat.
+ * Pure.
  *
  * The turn had already run — the model already answered, the timer was already set, the
  * provider request was already held — before any conversation existed. Open chat only WRITES
@@ -53,7 +54,27 @@ export interface LockScreenTurnOrigin {
   readonly producer: LockScreenProducer;
 }
 
-export type TurnOrigin = LockScreenTurnOrigin;
+/**
+ * An assistant-overlay turn (the system assistant button, unlocked) that Open chat wrote down.
+ * The same "already produced" record as a lock-screen turn, without the lock fields: no lock
+ * policy applied, so none is recorded rather than one being invented.
+ */
+export interface AssistOverlayTurnOrigin {
+  readonly v: number;
+  readonly origin: "assist_overlay";
+  /** The assistant session (the native invocation id when the bridge gave one). */
+  readonly invocationId: number;
+  readonly invokedAt: number;
+  readonly completedAt: number;
+  readonly continuedAt: number;
+  /** Always true: the result existed before the conversation did. */
+  readonly alreadyProduced: true;
+  readonly producer: LockScreenProducer;
+}
+
+export type TurnOrigin = LockScreenTurnOrigin | AssistOverlayTurnOrigin;
+
+const ORIGINS: readonly TurnOrigin["origin"][] = ["lockscreen_assist", "assist_overlay"];
 
 export function serializeTurnOrigin(o: TurnOrigin): string {
   return JSON.stringify(o);
@@ -66,7 +87,7 @@ export function parseTurnOrigin(raw: string | null | undefined): TurnOrigin | nu
     const v: unknown = JSON.parse(raw);
     if (!v || typeof v !== "object") return null;
     const o = v as TurnOrigin;
-    if (o.v !== TURN_ORIGIN_VERSION || o.origin !== "lockscreen_assist") return null;
+    if (o.v !== TURN_ORIGIN_VERSION || !ORIGINS.includes(o.origin)) return null;
     if (typeof o.invocationId !== "number" || typeof o.invokedAt !== "number") return null;
     if (!o.producer || typeof o.producer !== "object") return null;
     return o;

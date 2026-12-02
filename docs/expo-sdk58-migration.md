@@ -4,7 +4,8 @@ Status: **compiled, automated-tested and physically accepted on build 1202 for t
 migration's scope** (2026-12-02, user-reported). Router prepare/production routing is
 **DEFERRED** to router development, not passed; see "Physical-device acceptance results".
 Baseline: SDK 55 router-safety commit `898644116cdef2c42df7a49e2e7cc552392972ec`.
-Worktree: `.worktrees/e58`. Not merged, not pushed.
+Worktree: `.worktrees/e58`. Not pushed. Merged with the assistant overlay (`96dbafb`) on
+`integration-sdk58` (`.worktrees/i58`); see `docs/integration-sdk58-assistant-overlay.md`.
 
 Three milestones are kept separate on purpose:
 
@@ -12,7 +13,7 @@ Three milestones are kept separate on purpose:
 |---|---|
 | Successful compilation (full-profile release APK, `build-release.ps1`) | PASS (see "Builds") |
 | Automated testing (tsc, Jest, plugin tests, Expo Doctor, router JVM tests) | PASS (router JVM 87/87 as `testDebugUnitTest`); lint not clean, no runtime defect found (see "Remaining limitations") |
-| Physical-device acceptance (build 1202) | PASS for the migration's scope, with the qualifications and deferrals under "Physical-device acceptance results" |
+| Physical-device acceptance (build 1202) | **11 categories fully PASS, 2 qualified / partially validated**, NOT an unconditional 13/13; see "Physical-device acceptance results" |
 
 ## Versions
 
@@ -219,10 +220,17 @@ same debug signing identity, higher versionCode), then:
 Build **1202** (`4b3ae10`, full profile, SHA-256 `f9314c86…0b4b`), one physical arm64
 device, user-reported 2026-12-02. Release build, **R8 enabled**.
 
-- **Non-router categories:** the interim report counted 10 of 13 checklist categories PASS,
-  with the router categories open.
-- **Final report:** validation is complete for the migration's intended scope. For the router,
-  the runtime scope PASSES and the production scope is DEFERRED, as follows.
+**Classification: 11 categories fully passed, 2 qualified or partially validated. This is not
+an unconditional 13/13.**
+- The interim report had 10 categories passing. The three still outstanding were Needle,
+  FunctionGemma and router host controls.
+- **Needle:** fully PASSED, which makes 11.
+- **FunctionGemma: QUALIFIED.** Runtime testing passed except for two documented sequential
+  timeouts (BUGS #82).
+- **Router host controls: PARTIALLY VALIDATED.**
+  - The developer lifecycle passed: Bind, Load, Init, kill and reload.
+  - Production host control is DEFERRED: `prepareSession`, `hostControl` identity and routed
+    production chat.
 
 Each router artifact on the device matched its source by SHA-256 before testing.
 
@@ -234,7 +242,13 @@ Each router artifact on the device matched its source by SHA-256 before testing.
 | Overlapping requests | PASS. A: 311 ms round trip / 309 ms native. B: 597 ms round trip / 286 ms native / 309 ms queued | PASS |
 | Kill `:router` + reload | PASS | PASS |
 
-- **The FunctionGemma timeouts are QUALIFIED, not explained.**
+- **The FunctionGemma timeouts are QUALIFIED; the cause is not confirmed.**
+  - A native log shows test 5 ("Monday is a terrible name for a cat") produced a malformed
+    function call with hundreds of repetitions of `general_`.
+  - Its input was timestamped 14:57:40 and the unreadable-output warning came at 14:58:59,
+    past the 30 s client timeout.
+  - That supports, but does not prove, runaway generation blocking the queue. The fact/inference
+    split is in BUGS #82.
   - Test 7 took 20,483 ms round trip: 1,141 ms native inference plus 19,340 ms waiting
     in the queue.
   - Test 6 ("I used Tasker years ago") later succeeded on its own in 810 ms.

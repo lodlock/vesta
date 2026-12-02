@@ -14,6 +14,12 @@
 //                   an answer that already exists.
 //   clarification   whichever of the two it ended up being.
 //
+// An executed ACTION is never written without being asked, whoever chose it. A
+// timer the model (or the router behind it) dispatched is the same outcome as
+// one the parser set: the timer is the point, not a conversation about it. What
+// decides is whether the turn ran an action — its recorded receipt — never the
+// outer "a model was involved" kind.
+//
 // Persistence is idempotent by construction: once a session has a chat id it
 // keeps it, and every caller goes through the same guard, so an auto-persist
 // racing an Open Chat tap produces one conversation rather than two.
@@ -25,11 +31,37 @@ import {
   touchConversation,
   updateConversationTitle,
 } from "../storage/database";
-import type { Message } from "../orchestrator/types";
+import type { Message, ToolCallResult } from "../orchestrator/types";
 import type { GenerationMetadata } from "../llm/generation-metadata";
-import type { TurnOrigin } from "../lockscreen/provenance";
+import type { MessageProducer } from "../orchestrator/message-producer";
+import { TURN_ORIGIN_VERSION, type LockScreenProducer, type TurnOrigin } from "../lockscreen/provenance";
 
 export type AssistInteractionKind = "deterministic" | "clarification" | "model";
+
+/**
+ * What a deterministic turn ALREADY DID, captured when it did it.
+ *
+ * Open chat writes this down; it never re-derives or re-runs any of it. A timer the parser set
+ * is recorded with the receipt the dispatcher returned at that moment, and the conversation
+ * shows the times the user spoke and the action completed — not the time Open chat was tapped.
+ */
+export interface AssistTurnEvidence {
+  /** When this interaction started (the first utterance of a clarification). Epoch ms. */
+  invokedAt: number;
+  /** When the final result was produced. Epoch ms. */
+  completedAt: number;
+  /**
+   * What handled the turn, as the orchestrator froze it: processDeterministic's record for a
+   * deterministic turn, processMessage's for a model-backed one (router invocation included).
+   * For a proposal confirmed afterwards it stays the proposal's record (`awaiting_confirmation`);
+   * the stored tool result says what became of it, as thread chat does.
+   */
+  producer?: MessageProducer;
+  /** The model run behind a model-backed turn, exactly as processMessage reported it. */
+  generation?: GenerationMetadata;
+  /** The action that ran, as dispatched, and the receipt it returned. */
+  action?: { tool: string; parameters: Record<string, unknown>; result: ToolCallResult };
+}
 
 export interface AssistSession {
   /**
@@ -50,6 +82,10 @@ export interface AssistSession {
   complete: boolean;
   /** The conversation this turn was written to, if it has been. */
   persistedChatId: string | null;
+  /** When this interaction started: the first utterance, kept across a clarification. */
+  invokedAt?: number;
+  /** A completed turn's own record: what produced it and any action it ran. Absent while unfinished. */
+  evidence?: AssistTurnEvidence;
 }
 
 export const emptySession: AssistSession = {
@@ -66,31 +102,97 @@ export function titleFor(prompt: string): string {
   return prompt.length > 50 ? `${prompt.substring(0, 47)}...` : prompt;
 }
 
+/** Whether this completed turn ran an action (its receipt is recorded), whoever chose it. */
+export function ranAction(session: AssistSession): boolean {
+  return session.evidence?.action !== undefined;
+}
+
 /**
  * Whether a completed session should be written without being asked.
  *
- * Only model-backed turns. A deterministic one has already done its job by
- * the time it finishes speaking; writing a conversation for every "set a
- * timer" would bury the chats that mean something under ones that don't.
+ * Only a model-backed ANSWER. A deterministic turn has already done its job by
+ * the time it finishes speaking, and so has any turn that ran an action — a
+ * timer the model dispatched included; writing a conversation for every "set a
+ * timer" would bury the chats that mean something under ones that don't. Such
+ * a turn is written only by Open chat, with its receipt.
  */
 export function shouldPersistAutomatically(session: AssistSession): boolean {
-  return session.complete && session.kind === "model";
+  return session.complete && session.kind === "model" && !ranAction(session);
 }
 
 /**
  * Writes the turn as a two-message conversation and returns its id.
  *
- * Only the visible text is stored — no reasoning, no tool-call JSON, no parser
- * or backend internals. What the user saw is what history holds, which is also
- * what a follow-up turn will replay to the model.
+ * The visible text is the content — no reasoning, no parser or backend internals. A completed
+ * deterministic turn also carries its own evidence (see {@link AssistTurnEvidence}) exactly as
+ * thread chat stores a deterministic receipt: the dispatched call and its result, the producer
+ * record and an `assist_overlay` turn origin, all siblings of `content`.
  *
  * Returns null when there is nothing worth writing.
  */
 export async function persistAssistSession(
   session: AssistSession,
+  now: number = Date.now(),
 ): Promise<string | null> {
   if (session.persistedChatId) return session.persistedChatId;
-  return (await persistAssistSessionMessages(session))?.conversationId ?? null;
+  return (await persistAssistSessionMessages(session, evidenceDetails(session, now)))?.conversationId ?? null;
+}
+
+/** The written form of a session's evidence. Empty for a turn without any. */
+function evidenceDetails(session: AssistSession, now: number): WrittenTurnDetails {
+  const e = session.evidence;
+  if (!e) return {};
+  const producer = originProducer(session, e);
+  return {
+    promptAt: e.invokedAt,
+    responseAt: e.completedAt,
+    ...(e.producer ? { producer: e.producer } : {}),
+    ...(e.generation ? { generation: e.generation } : {}),
+    ...(e.action ? { action: e.action } : {}),
+    ...(producer
+      ? {
+          turnOrigin: {
+            v: TURN_ORIGIN_VERSION,
+            origin: "assist_overlay" as const,
+            invocationId: session.sessionId,
+            invokedAt: e.invokedAt,
+            completedAt: e.completedAt,
+            continuedAt: now,
+            alreadyProduced: true as const,
+            producer,
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * What the turn origin says produced the turn: the action that ran, the model run, or the
+ * deterministic layer. Null when none of those can be said truthfully (a model-backed turn the
+ * router answered in Vesta's own words, with no generation): no origin is written then, rather
+ * than one that names the wrong producer. The `producer` record still says what handled it.
+ */
+function originProducer(session: AssistSession, e: AssistTurnEvidence): LockScreenProducer | null {
+  if (e.action) {
+    return {
+      kind: "tool",
+      tool: e.action.tool,
+      success: e.action.result.success,
+      executedAt: e.completedAt,
+      parameters: { ...e.action.parameters },
+    };
+  }
+  const modelRan =
+    e.generation !== undefined || e.producer?.kind === "local_model" || e.producer?.kind === "remote_model";
+  if (modelRan) {
+    return {
+      kind: "model",
+      ...(e.generation?.modelName ? { modelName: e.generation.modelName } : {}),
+      ...(e.generation ? { backendLabel: e.generation.backendLabel } : {}),
+    };
+  }
+  if (session.kind !== "model" || e.producer?.kind === "deterministic") return { kind: "deterministic" };
+  return null;
 }
 
 /**
@@ -105,6 +207,10 @@ export interface WrittenTurnDetails {
   responseAt?: number;
   generation?: GenerationMetadata;
   turnOrigin?: TurnOrigin;
+  /** What handled the turn (./message-producer). */
+  producer?: MessageProducer;
+  /** An action that already ran: stored as the message's toolCall/toolResult, as thread chat does. */
+  action?: { tool: string; parameters: Record<string, unknown>; result: ToolCallResult };
 }
 
 /**
@@ -134,11 +240,18 @@ export async function persistAssistSessionMessages(
     id: uuid(),
     conversationId,
     role: "assistant",
-    // The response as shown and spoken. Deliberately no toolCall/toolResult:
-    // the confirmation text already says what happened, and raw tool data is
-    // not something the user ever saw.
+    // The response as shown and spoken. A tool call and its result only when an
+    // action really ran — its receipt, in the shape thread chat stores, so the
+    // conversation shows (and replays) it like any other executed action.
     content: session.response,
+    ...(details.action
+      ? {
+          toolCall: JSON.stringify({ tool: details.action.tool, parameters: details.action.parameters }),
+          toolResult: JSON.stringify(details.action.result),
+        }
+      : {}),
     ...(details.generation ? { generation: details.generation } : {}),
+    ...(details.producer ? { producer: details.producer } : {}),
     ...(details.turnOrigin ? { turnOrigin: details.turnOrigin } : {}),
     createdAt: responseAt,
   };
