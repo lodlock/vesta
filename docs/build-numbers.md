@@ -115,9 +115,10 @@ the old allocator cannot see the shared counter. To move without a collision:
 2. Run `--adopt` once. It records the high-water mark in the ledger, so it
    survives a worktree (and its counter) being removed later.
 3. Import any history kept outside the repository with `--import-history`.
-4. Do not build on an old-allocator branch again until it has merged or
-   cherry-picked the shared allocator. If you must, run `--adopt` afterwards
-   from a shared-allocator checkout, before that checkout's next build.
+4. **Legacy-allocator branches must not produce additional APKs** until they
+   have merged or cherry-picked the shared allocator. If one ever does, run
+   `--adopt` afterwards from a shared-allocator checkout, before that
+   checkout's next build, and record the number with `--import-history`.
 5. Raise `version.properties.seed` at checkpoints. It is the only protection
    across machines and separate clones, which have their own `.git`.
 
@@ -130,3 +131,16 @@ the old allocator cannot see the shared counter. To move without a collision:
   line by hand from the build evidence, or remove it and `--import-history`
   that number.
 - **Malformed counter:** same rule. Never reset a counter downward.
+
+## Planned
+
+- **Completion events (PLANNED).** The ledger records that a number was
+  reserved, not what became of it. An append-only `complete` event
+  (`n`, `outcome: success|failed`, artifact path and digest on success) would
+  let the ledger answer "which numbers have an APK". It must never rewrite
+  the `allocate` record.
+- **End-to-end validation (PLANNED).** The allocator is tested through its
+  module and CLI; it has not yet been exercised through real Gradle
+  invocations (`assemble*`, `tasks --all`, `test*UnitTest`, a failing build)
+  from a generated tree. `scripts/setup-android.js` has not been run against
+  a fresh SDK with only the Command-line Tools installed.
