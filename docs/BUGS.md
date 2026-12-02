@@ -408,6 +408,30 @@ minutes". That is a model semantic failure for the training corpus
 (`docs/ROADMAP.md` → *Fine-tuned tool/router model*), not something to patch
 with a per-tool unit rule.
 
+### 82. FunctionGemma sequential batch: two 30 s timeouts, then a 19 s queue wait
+**Status:** Needs audit (observed on device; root cause NOT established)
+
+This came from the SDK 58 physical acceptance on build 1202 (2026-12-02, user-reported,
+R8 release), using the developer router screen with the r2e2 `.litertlm`.
+- In a sequential batch of 25, tests 5 and 6 returned `ERR_TIMEOUT` at 30,000 ms. Tests
+  7–25 succeeded.
+- Test 7 took 20,483 ms round trip: 1,141 ms native inference and 19,340 ms queued.
+- Test 6 ("I used Tasker years ago") succeeded on its own afterwards in 810 ms.
+- Needle on the same build ran 25/25.
+- Direct, overlapping and kill/reload checks passed for both engines.
+
+**Known code fact (not a diagnosis):** `VestaRouterModule.call` arms a JS-side timeout
+(`DEFAULT_CALL_TIMEOUT_MS = 30_000`). When it fires, only the pending promise is removed. The
+native completion keeps running in `:router`, and the envelope says so.
+
+**Desired audit:** establish what the engine was doing during tests 5–6, and why test 7
+queued for 19 s. Check:
+- whether timed-out work still occupies the `:router` execution queue;
+- whether LiteRT-LM exposes a cancellation path;
+- how later calls recover after a timeout.
+
+Do **not** raise the timeout or add a retry as the fix.
+
 ## Tool dispatch / parameter validation
 
 ### 26. The `ISO8601` format tag admits values the two tools that use it disagree about

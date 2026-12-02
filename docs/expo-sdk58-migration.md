@@ -1,6 +1,8 @@
 # Expo SDK 58 migration (experimental branch `expo-sdk58-migration`)
 
-Status: **compiled and automated-tested; physical-device acceptance PENDING.**
+Status: **compiled, automated-tested and physically accepted on build 1202 for the
+migration's scope** (2026-12-02, user-reported). Router prepare/production routing is
+**DEFERRED** to router development, not passed; see "Physical-device acceptance results".
 Baseline: SDK 55 router-safety commit `898644116cdef2c42df7a49e2e7cc552392972ec`.
 Worktree: `.worktrees/e58`. Not merged, not pushed.
 
@@ -10,7 +12,7 @@ Three milestones are kept separate on purpose:
 |---|---|
 | Successful compilation (full-profile release APK, `build-release.ps1`) | PASS (see "Builds") |
 | Automated testing (tsc, Jest, plugin tests, Expo Doctor, router JVM tests) | PASS (router JVM 87/87 as `testDebugUnitTest`); lint not clean, no runtime defect found (see "Remaining limitations") |
-| Physical-device acceptance | NOT STARTED, see the checklist below |
+| Physical-device acceptance (build 1202) | PASS for the migration's scope, with the qualifications and deferrals under "Physical-device acceptance results" |
 
 ## Versions
 
@@ -212,6 +214,49 @@ same debug signing identity, higher versionCode), then:
 13. **Diagnostics:** Build card shows the versionCode, commit and profile of the
     installed APK; exception names readable.
 
+## Physical-device acceptance results
+
+Build **1202** (`4b3ae10`, full profile, SHA-256 `f9314c86…0b4b`), one physical arm64
+device, user-reported 2026-12-02. Release build, **R8 enabled**.
+
+- **Non-router categories:** the interim report counted 10 of 13 checklist categories PASS,
+  with the router categories open.
+- **Final report:** validation is complete for the migration's intended scope. For the router,
+  the runtime scope PASSES and the production scope is DEFERRED, as follows.
+
+Each router artifact on the device matched its source by SHA-256 before testing.
+
+| Check | Needle (`needle3.cact`, vendor base, already on the device) | FunctionGemma (r2e2 `.litertlm`, copied directly from the vesta-router project) |
+|---|---|---|
+| Load + Init (developer screen) | PASS | PASS |
+| Inference | PASS, typically about 250 ms | PASS, typically about 1 s |
+| Sequential batch (25) | **25/25** | **23/25**: tests 5 and 6 returned `ERR_TIMEOUT` at 30,000 ms; tests 7–25 succeeded |
+| Overlapping requests | PASS. A: 311 ms round trip / 309 ms native. B: 597 ms round trip / 286 ms native / 309 ms queued | PASS |
+| Kill `:router` + reload | PASS | PASS |
+
+- **The FunctionGemma timeouts are QUALIFIED, not explained.**
+  - Test 7 took 20,483 ms round trip: 1,141 ms native inference plus 19,340 ms waiting
+    in the queue.
+  - Test 6 ("I used Tasker years ago") later succeeded on its own in 810 ms.
+  - Native timeout, cancellation and queue-recovery behaviour is now a separate router
+    follow-up: `docs/BUGS.md` #82.
+  - The root cause is not established. Do not just raise `DEFAULT_CALL_TIMEOUT_MS`.
+- **What this run shows.** Both native engines (LiteRT-LM JNI and Needle JNI) load and infer
+  under R8 in the SDK 58 build, and `:router` survives kill and restart.
+  - Tool suppression behaved as expected for the spike's simplified schema
+    (`SPIKE_SYSTEM_PROMPT` with 4 toy tools).
+  - It says nothing about how well r2e2 routes on the canonical tool surface.
+- **DEFERRED, not tested and not passed:**
+  - the production `prepareSession` step;
+  - `hostControl` identity reporting;
+  - a routed proposal from production chat;
+  - a router-mediated action.
+
+  On 1202, every routed chat turn fails closed with `ERR_SESSION_NOT_READY`. This is the
+  designed behaviour since Phase 1 (`cda7de3`), not a regression. These items belong to the
+  unfinished router development phases (Phase 2B onward). Checklist item 5's prepare,
+  routed-proposal and `hostControl` clauses stay open until then.
+
 ## Builds
 
 | Build | Source | Result |
@@ -222,3 +267,7 @@ same debug signing identity, higher versionCode), then:
 CMake evidence: every native module's fresh `CMakeCache.txt` records
 `cmake/3.31.6/bin/cmake.exe` and `cmake/3.31.6/bin/ninja.exe` (Ninja 1.12.1).
 Full details, including the archive path, are in `AGENT_HANDOFF.md`.
+
+Not part of this branch: **1117** is an SDK 55 full APK built by mistake from the main
+checkout (`8986441`, dirty) with the legacy allocator. It was never installed. It is recorded
+as consumed in the shared ledger (`import` event) and is otherwise to be disregarded.
