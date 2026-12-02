@@ -9,7 +9,7 @@ Three milestones are kept separate on purpose:
 | Milestone | State |
 |---|---|
 | Successful compilation (full-profile release APK, `build-release.ps1`) | PASS (see "Builds") |
-| Automated testing (tsc, Jest, plugin tests, Expo Doctor) | PASS, except lint (pre-existing debt plus new React Compiler rules) and the Gradle JVM router tests, which were **not run** on this branch (see "Validation") |
+| Automated testing (tsc, Jest, plugin tests, Expo Doctor, router JVM tests) | PASS (router JVM 87/87 as `testDebugUnitTest`); lint not clean, no runtime defect found (see "Remaining limitations") |
 | Physical-device acceptance | NOT STARTED, see the checklist below |
 
 ## Versions
@@ -131,16 +131,48 @@ decision, not part of this migration.
 - **AGP 9 legacy opt-outs** from the SDK 58 template itself:
   `android.builtInKotlin=false`, `android.newDsl=false`. Several libraries still
   call the legacy variant API. They become errors in AGP 10.
-- **Lint is not clean**, and was not clean at baseline (10 errors). SDK 58's
-  `eslint-config-expo` adds the React Compiler hook rules: 15
-  `react-hooks/refs` and 8 `react-hooks/set-state-in-effect` errors in existing
-  UI code, plus one false `import/namespace` on `Notifications.AndroidImportance`
-  (tsc resolves it). The React Compiler is **not enabled** (`experiments.reactCompiler`
-  unset), so these are advisory; refactoring the components is separate work.
+- **Lint is not clean: 33 errors at `1d8daf3` vs 10 at baseline.** None is a
+  runtime defect.
+  - 9 carried over unchanged: 3 `eslint-disable` comments naming the unloaded
+    `@typescript-eslint/no-require-imports` rule (`plugins/build-features.js:50`,
+    `with-build-number.js:49`, `with-needle-router.js:39`), 5 `no-undef __dirname`
+    in Node-run plugin files (the plugins lack a Node globals override), and
+    `react/no-unescaped-entities` in `components/GenieXComputeSelector.tsx:124`.
+    (The baseline's 10th, `with-needle-router.js:450`, went away with the
+    vendor-path change.)
+  - 15 `react-hooks/refs`, all `components/FlameIndicator.tsx`: the canonical
+    `useRef(new Animated.Value(x)).current` idiom. React Compiler diagnostic.
+  - 8 `react-hooks/set-state-in-effect`: fetch-on-mount `refresh()` effects
+    (`app/documents.tsx:100`, `app/memories.tsx:311`, `app/settings.tsx:291`,
+    `app/router-spike.tsx:156`); reset-then-load with a cancellation guard
+    (`app/router-spike.tsx:141`, `components/ThreadModelPicker.tsx:113`); reset on
+    prop change (`components/AssistOverlay.tsx:63`, one extra render); and a ticker
+    seeding its first value (`components/StallRecoveryDialog.tsx:73`). Correct
+    under React 19 without the compiler; React Compiler diagnostics.
+  - 1 `import/namespace` on `Notifications.AndroidImportance`
+    (`lib/native/reminders.ts:27`): false positive. The enum is exported at runtime
+    by `expo-notifications/build/NotificationChannelManager.types.js` through
+    `build/index.js`, and tsc resolves it.
+  The React Compiler is not enabled (`experiments.reactCompiler` unset). Making the
+  UI compiler-compatible is a separate decision; rules were not suppressed.
 - `userInterfaceStyle: "light"` still needs `expo-system-ui` to take effect on
   Android; this was already true on SDK 55.
-- **Gradle JVM router unit tests were not run on this branch.** The run was
-  blocked by the session's permission policy; see `AGENT_HANDOFF.md`.
+- **AGP 9 runs unit tests only for the test build type (debug):**
+  `:app:testReleaseUnitTest` no longer exists. The router JVM suite runs as
+  `:app:testDebugUnitTest`: **87/87 passed** (build number 1205, no APK), class for
+  class the same as the SDK 55 release-variant run. `RouterEngineDeviceTest`
+  (instrumented) still needs a device.
+- **Fresh-clone setup gaps** (documentation, not code): the `full` and router
+  profiles need the Needle vendor drop
+  (`pip install huggingface_hub` then `python scripts/needle/fetch-needle-android.py`),
+  or CMake stops with `Needle vendor drop missing`; README does not say so.
+  Ninja 1.12.1's long-path support on Windows also needs
+  `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled=1`
+  (set on this machine, undocumented). `sdkmanager --licenses` needs the
+  Android SDK Command-line Tools package, which is not installed here. AGP
+  auto-installed SDK Platform 37 during build 1201 (licence-gated); its CMake
+  auto-download path exists in AGP 9.2.1 (`CmakeLocator` downloader) but was not
+  exercised, because 3.31.6 was already present.
 - R8 crash stack traces are obfuscated for library code; keep each APK's
   `mapping.txt` (archived beside it) to retrace.
 - CI (`.github/workflows`) was not run: nothing was pushed.
