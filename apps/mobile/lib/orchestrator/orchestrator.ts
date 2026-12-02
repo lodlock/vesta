@@ -82,6 +82,11 @@ import {
 import { getKnowledgeForPrompt } from "./knowledge-manager";
 import { getConfig } from "../storage/database";
 import {
+  ASSIST_OUTPUT_LIMIT_KEY,
+  DEFAULT_ASSIST_OUTPUT_TOKENS,
+  parseAssistOutputLimit,
+} from "../llm/output-limit";
+import {
   toolDescription,
   toolRequiresConfirmation,
   toolReturnsData,
@@ -190,8 +195,16 @@ export type EnginePreparation =
   | { ok: false; error: string };
 
 // Spoken answers are short by construction: a cap here is what stops the
-// assistant reading out three paragraphs.
-const ASSIST_MAX_TOKENS = 320;
+// assistant reading out three paragraphs. The cap is the user's
+// `assist_max_output_tokens` (default 320, the value this constant used to
+// fix); see lib/llm/output-limit for the whole path to the lane.
+async function assistOutputLimit(): Promise<number> {
+  try {
+    return parseAssistOutputLimit(await getConfig(ASSIST_OUTPUT_LIMIT_KEY));
+  } catch {
+    return DEFAULT_ASSIST_OUTPUT_TOKENS;
+  }
+}
 
 /**
  * How much of a malformed first attempt the correction retry replays back.
@@ -1351,6 +1364,8 @@ async function runTurn(
     // both passes the same way, and re-reading between them could pick up a
     // change made mid-turn and re-prefill in the middle of an answer.
     const thinkingMode = await turnThinkingMode({ suppressed: !!options.assistMode });
+    // The assistant surface's output limit, on the same terms: once per turn.
+    const firstPassMaxTokens = options.assistMode ? await assistOutputLimit() : 4096;
     // Three values, and the third is not a missing one: `null` on the trace
     // means Vesta sent NOTHING and the model's own template default stood,
     // which is a different fact from having sent `false`.
@@ -1409,7 +1424,7 @@ async function runTurn(
           // diagnostics screen means by "Last run".
           purpose: "foreground",
           conversationId: options.conversationId ?? null,
-          maxTokens: options.assistMode ? ASSIST_MAX_TOKENS : 4096,
+          maxTokens: firstPassMaxTokens,
           temperature: 0.3,
           // The runtime's own switch (llama.rn `enable_thinking`, GenieX's
           // `applyChatTemplate(..., enableThinking, ...)`), which stops a

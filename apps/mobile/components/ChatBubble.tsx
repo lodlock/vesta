@@ -6,7 +6,7 @@ import { splitReasoning } from "../lib/orchestrator/output-channels";
 import { GenerationMetadataLine } from "./GenerationMetadataLine";
 import { TurnFailureNotice } from "./TurnFailureNotice";
 import { PlanFailureNotice } from "./PlanFailureNotice";
-import { remoteTerminalNotice, type MetadataVisibility } from "../lib/llm/generation-metadata";
+import { lengthLimitNotice, remoteTerminalNotice, type MetadataVisibility } from "../lib/llm/generation-metadata";
 import type { PlanFailureAction } from "../lib/chatgpt-plan/plan-failure";
 import { colors, radii, typography } from "../lib/theme";
 
@@ -158,6 +158,14 @@ export const ChatBubble = React.memo(function ChatBubble({
         {!isUser && message.generation && remoteTerminalNotice(message.generation, language) && (
           <Text style={styles.incomplete} testID="remote-terminal-notice">
             {remoteTerminalNotice(message.generation, language)}
+          </Text>
+        )}
+
+        {/* A local answer that ended on a length limit says so whatever the metadata setting is:
+            it was cut off, not finished. From the message's own stored run record. */}
+        {!isUser && message.generation && lengthLimitNotice(message.generation, language) && (
+          <Text style={styles.incomplete} testID="length-limit-notice">
+            {lengthLimitNotice(message.generation, language)}
           </Text>
         )}
 

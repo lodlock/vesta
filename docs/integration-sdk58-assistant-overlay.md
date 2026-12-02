@@ -3,8 +3,12 @@
 ## Status (2026-12-02)
 
 - **Merged and automated-tested on `integration-sdk58`** (worktree `.worktrees/i58`).
-- **Not built, not installed, not pushed.**
-- **Physical acceptance of the combined app: NOT STARTED.**
+- **Built: 1206** (full profile, `b200163`, clean). Installed and partly tested by the user;
+  not pushed.
+- **Physical acceptance of the combined app: IN PROGRESS.**
+  - Build 1206 findings were fixed after `b200163` (section "Build 1206 physical testing and
+    follow-up fixes" below).
+  - Not built yet. The next APK is expected to be **1207**.
 - `integration-2026-10-25` (`53ee6e4`) is preserved unchanged. It is to be fast-forwarded only
   after the combined app passes physical acceptance (user decision, 2026-12-02).
 
@@ -100,7 +104,7 @@ and it was not suppressed.
 
 ## Build numbers
 
-- Shared state: counter 1205; ledger `adopt 1205` + `import 1117`; **next = 1206**.
+- Shared state: counter 1206; ledger `adopt 1205`, `import 1117`, `allocate 1206`; **next = 1207**.
 - No APK may come from a legacy-allocator tree: `96dbafb`, `router-lifecycle-native-safety`,
   `integration-2026-10-25` or `main`.
 - The external `vesta-build-env` protocol and `<old worktree outside the project>` (outside the project root) are retired.
@@ -177,11 +181,23 @@ SDK 58 and R8). Use the stock Clock app, warm and cold:
    - is gone on Done, Open chat or a new invocation;
    - TalkBack does not announce every second.
 
-## Readiness for the next full-profile APK
+## Build 1206 (2026-12-02)
 
-**Ready to build on authorisation**, with no automated blocker. The command, from
-`.worktrees/i58`, is `.\scripts\build-release.ps1 -Profile full`. It runs its own clean
-prebuild, which replaces the tree made for the JVM tests. It will be issued 1206 or later.
+`.\scripts\build-release.ps1 -Profile full` from `.worktrees/i58` at `b200163`. It needed no
+integration fix.
+
+- Script verification passed: the tree and the APK carry this run's token, profile `full`,
+  build 1206 and commit `b200163`.
+- Provenance: `dirty: false`; NPU on, Router on, Scheduling-only off.
+- Identity: `com.cosmico.vesta` 1206 / 0.3.0. One v2 signer, cert SHA-256 `fac61745…033b9c`, the
+  same as 1202.
+- R8 ran. All five assistant hooks are in the shipped `MainActivity` dex, once each. The
+  overlay, router, GenieX and LiteRT-LM classes keep their names in the mapping.
+- CMake 3.31.6 / Ninja 1.12.1 in all 7 native projects.
+- Archived at `.i58-logs/build-1206/` (gitignored):
+  - APK `Vesta-1206-full-b200163-sdk58-overlay.apk`, SHA-256 `1f6dcd17…a297ff`;
+  - `mapping-1206.txt`, SHA-256 `91b5398f…2413a7`.
+- 1202 and its mapping were re-hashed afterwards and are unchanged.
 
 Not blockers, but they remain open:
 - lint 34 (React Compiler cleanup is a separate task);
@@ -189,6 +205,194 @@ Not blockers, but they remain open:
 - BUGS #82;
 - router production host control;
 - historical ledger import.
+
+## Build 1206 physical testing and follow-up fixes (2026-12-02)
+
+The user tested 1206 on the device. The fixes below are committed on `integration-sdk58` after
+`b200163`. **No APK has been built from them.** The root causes are in `docs/BUGS.md` #83–#87.
+
+### What changed
+
+| # | Finding on 1206 | Root cause | Change |
+|---|---|---|---|
+| 1 | Lock-screen Open chat: the answer had no generation details | The lock-screen record dropped the orchestrator's `producer` (and a confirmed proposal's record) | `locked-turn.ts` carries `producer` + `generation` on every path into `writeLockedTurn` (BUGS #83) |
+| 2 | The long-answer 120 s window had no countdown | It was a separate timer (`scheduleLeave`) that published no deadline | Long answers armed by the same timer as short ones, so the countdown shows the real deadline; own setting; scroll restarts it |
+| 3 | Florida answer cut at 320 tokens | `ASSIST_MAX_TOKENS = 320` (orchestrator) → `GenerationConfig.maxTokens` | Setting; engine resolves it against the context; requested/effective recorded; "Cut off" notice (BUGS #87) |
+| 4 | Widget link → Unmatched Route | `vesta://chat` = `/chat`; no route, no `+native-intent` (pre-existing, SDK 55 too) | `app/+native-intent.tsx` + `lib/navigation/widget-link.ts`; once-per-process launch delivery; fresh default-routed conversation (BUGS #84) |
+| 6 | MCP dialog recommended `adb reverse` | Wrong direction | `adb forward` (BUGS #86); redesign in ROADMAP |
+
+Not changed:
+- Quick Chat has no entry point (BUGS #85).
+- The background service evidence (below).
+- FunctionGemma (BUGS #82, 1206 observation added).
+
+### New settings (Settings → Assistant), all persisted in `config`
+
+| Setting | Key | Default | Choices |
+|---|---|---|---|
+| Keep long answers on screen | `assist_long_answer_dismiss_seconds` | 120 s (unchanged) | 30 s, 1, 1.5, 2, 3, 5, 10 min |
+| Answer length limit | `assist_max_output_tokens` | 320 tokens (unchanged) | 128, 192, 320, 512, 768, 1024, 1536, 2048 |
+
+- The existing "Keep results on screen" setting (`assist_result_dismiss_seconds`, default 10 s) is
+  unchanged.
+- A confirm step's 120 s expiry is fixed and does not follow the long-answer setting.
+- The answer-length suggestion comes only from this device's last measured foreground decode
+  speed in the current process: the largest choice that decodes in about 30 s. Choosing above it
+  asks once ("Use anyway"). Without a measurement there is no suggestion and nothing to confirm.
+- Thread chat keeps its fixed 4,096-token limit.
+- On every lane, the effective limit never exceeds the loaded model's context capacity.
+
+### Automated verification (2026-12-02, working tree before the commit)
+
+- tsc clean.
+- Jest **338/338 suites, 6,426/6,426 tests**.
+- Config plugins 12/12 suites, 357/357 tests.
+- JVM `:app:testDebugUnitTest` (full-profile tree of 1206; no Kotlin changed) **128/128**.
+- Lint **34 errors, unchanged**: the same pre-existing React Compiler errors in `settings.tsx` and
+  `AssistOverlay.tsx`, on moved lines; no new error.
+- Build numbers: counter, ledger and this checkout's `version.properties` are byte-identical
+  before and after all of the above. No lock was left, and next is still **1207**.
+- 1202 and 1206 and their mappings were re-hashed: unchanged.
+
+### Focused retest on 1207
+
+Before you start: Settings → Generation metadata **Compact** (or Detailed). Use the same model as
+1206 (Qwen3 4B Instruct 2507, GenieX/QAIRT).
+
+**A. Lock-screen provenance (#83)**
+1. Lock the phone. Invoke the assistant and say "What time is it?". Tap Open chat and unlock.
+   - Expected: the answer has a details line reading "Deterministic · …".
+2. Locked again, ask "What is the capital of Florida?". The default policy is redacted: "Your
+   answer is ready…". Tap Open chat and unlock.
+   - Expected: the model line shows the model, backend and timings. Expanded, it shows Output
+     limit, Stop reason and Generated tokens.
+3. Unlocked, ask the same question through the assistant overlay, then Open chat.
+   - Expected: the same kinds of rows as in step 2.
+4. Locked, say "Set a timer for 1 minute", then Open chat.
+   - Expected: one timer in the Clock app and a "Deterministic" details line.
+5. With Confirm destructive actions on, say "Set an alarm for 7 am" while locked. Confirm, then
+   Open chat.
+   - Expected: one alarm and a details line.
+   - Nothing may run twice at any step.
+
+**B. Long-answer countdown**
+1. Unlocked, ask "Tell me about the history of Florida in detail" with Speak answers on.
+   - While it is spoken: no countdown.
+   - Once speech ends: "Auto-dismiss in 120s" counts down.
+2. Scroll the answer: the countdown restarts at 120.
+3. Let it run out: the card goes at 0.
+4. Set "Keep long answers on screen" to 30 s, swipe Vesta away from Recents, reopen Settings.
+   - Expected: 30 s is still selected, and a long answer shows "Auto-dismiss in 30s".
+5. During the countdown, try Done, Back, Open chat and Home in turn. Each ends the card at once,
+   and the countdown never comes back.
+6. Invoke again during a countdown: the new card replaces it, and no old deadline shows.
+7. With TalkBack, focus the countdown.
+   - Expected: it is read once ("Closes automatically after 120 seconds without scrolling"),
+     with no per-second announcements.
+8. Short-answer scroll reset (inconclusive on 1206):
+   1. Set the system font size and display size to the maximum.
+   2. Ask a short question whose answer stays under about 420 characters, so the short result
+      window applies.
+   3. If the card scrolls, scrolling restarts the result window.
+   4. If it still cannot scroll, record the result as inconclusive again.
+
+**C. Answer length limit (#87)**
+1. Settings → Assistant → Answer length limit: 320 is selected.
+2. Ask the Florida question through the assistant.
+   - Expected: if it stops at 320, the card and the opened chat bubble say "Cut off · reached the
+     320-token output limit", and details show Output limit 320 tokens and Stop reason length.
+3. Choose 1024.
+   - After a measured run at about 18.7 tok/s, the suggestion is 512 and choosing 1024 asks first.
+     Answer "Use anyway".
+   - Ask again: generation runs past 320 tokens, at about tokens ÷ 18.7 seconds of decode.
+   - Expected details: Output limit 1024 tokens.
+4. Choose 128: the answer is cut at 128, with the notice.
+5. Restart the app: the choice persists.
+6. In ordinary chat (not the assistant), a long answer is not capped at the assistant limit.
+
+**D. Widget (#84)** — add the Vesta widget to the home screen first.
+1. **Cold.** Run `adb shell am force-stop com.cosmico.vesta`. Tap the widget mic and say "What
+   time is it?".
+   - Expected: the chat screen, not Unmatched Route.
+   - The composer of an empty, default-routed conversation holds "What time is it?", with the
+     keyboard up.
+   - Nothing is sent until you press send.
+2. **Warm.** Open a conversation that has messages, press Home, use the widget mic.
+   - Expected: a new conversation holds the prompt. History shows the old conversation unchanged.
+3. **Backgrounded on another screen.** Open Settings, press Home, use the widget mic.
+   - Expected: the chat screen, prefilled. Not Settings, and no Unmatched Route.
+4. **Encoded text.** Say something with punctuation ("What's 5 plus 3? 50% off & more"). It
+   appears exactly as recognized.
+5. **Duplicate delivery.**
+   1. After a cold prefill, clear the composer.
+   2. Visit Settings and come back, or select another model.
+   - Expected: the prompt is not re-inserted.
+   - Speaking the same phrase twice through the widget prefills it both times.
+6. **Profile isolation.** Give a conversation another model (or a ChatGPT-plan model) in the
+   thread model picker, then press Home and use the widget mic.
+   - Expected: the prompt lands in a NEW default-routed conversation, not in that thread.
+7. **Header and chat-bar taps.** Tap the widget header, then the chat-bar text.
+   - Expected: each opens the chat with the keyboard up, with no Unmatched Route.
+8. **adb (optional).** Run `adb shell am start -a android.intent.action.VIEW -d
+   "vesta://chat?voice_text=What%20time%20is%20it%3F" com.cosmico.vesta`.
+   - Expected: prefilled, not sent.
+
+**Quick Chat.** There is no reachable Quick Chat entry point on 1206 or 1207 (BUGS #85):
+- the widget chat bar opens the app itself;
+- there are no launcher shortcuts;
+- `VestaQuickChatActivity` is not exported, so adb cannot start it either.
+
+There is nothing to test until it is wired.
+
+**E. Background service, memory pressure, download retry**
+- **Service crash/restart history.** `crashCount=1` / `restartCount=1` on 1206 is unexplained;
+  it is not classified as a regression. To recover the cause:
+  1. Run `adb shell dumpsys activity exit-info com.cosmico.vesta` and read the newest entries:
+     `reason` (for example LOW_MEMORY, CRASH, CRASH_NATIVE, SIGNALED, USER_REQUESTED or
+     PACKAGE_UPDATED), `timestamp`, `importance` and `description`.
+  2. Compare them with the 1206 install time.
+  3. Run `adb logcat -b crash -d`.
+  4. Copy the reason and description only. Redact anything that looks like a token.
+- **Embedding release under memory pressure.**
+  1. Run a chat turn that uses documents (Documents → import a file, then ask about it), so the
+     embedding model is loaded.
+  2. With Vesta in the foreground, run `adb logcat -c`, then `adb shell am send-trim-memory
+     com.cosmico.vesta RUNNING_LOW`.
+  3. Run `adb logcat -d | grep MemoryPressure`.
+     - Expected: `[MemoryPressure] releasing embed context (trim level 10)`.
+     - Diagnostics still shows the chat model loaded.
+     - The next document question reloads the embeddings (about a second).
+  4. Negative check: `RUNNING_MODERATE` must not release anything (the native filter is ≥
+     RUNNING_LOW).
+  5. Backgrounded: press Home, then `adb shell am send-trim-memory com.cosmico.vesta BACKGROUND`.
+     The same log line is expected.
+- **Download retry countdown.** This applies to the Qualcomm/GenieX pull path.
+  1. Leave Settings → download retry at its default: auto-retry on, 3 attempts.
+  2. Start a GenieX/QAIRT model download and turn on airplane mode mid-transfer.
+     - Expected: "Download interrupted. Retrying 1 of 3… (in 2s)", counting down. Then attempt 2
+       after 5 s and attempt 3 after 10 s, then a failure that keeps the partial file.
+  3. Repeat, and turn the network back on during a countdown: the next attempt continues the
+     transfer.
+  4. Repeat, and tap Cancel during a countdown: it stops at once, with no further attempt.
+
+**F. MCP (existing server).** Credential-safe validation over USB. Never paste a token into a
+report, an issue or a chat.
+1. Settings → MCP: server on, network access OFF.
+   - `adb shell "netstat -ltn | grep 8420"` shows `127.0.0.1:8420`, not `0.0.0.0` or `*`.
+2. Create a client named "Test". Do not screenshot the dialog. On the computer, in Git Bash, run
+   `read -rs TOK` and paste the token. It is not echoed. Use `curl` from Git Bash in the steps
+   below, not PowerShell's `curl` alias.
+3. Run `adb forward tcp:8420 tcp:8420`.
+4. Without a token, run `curl -s -o /dev/null -w "%{http_code}" -X POST
+   http://127.0.0.1:8420/mcp -d '{}'`. Expected: **401**.
+5. With a wrong token, send the same request with `-H "Authorization: Bearer wrong"`. Expected:
+   **401**.
+6. With the token, send `-H "Authorization: Bearer $TOK"` and the body
+   `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`. Expected: **200**. Print only the status
+   code, not the body.
+7. Revoke "Test" in the app and repeat step 6. Expected: **401** at once.
+8. Run `adb forward --remove tcp:8420` and `unset TOK`.
+9. LAN reachability is out of scope for this check: network access stays off.
 
 ## Out of scope
 

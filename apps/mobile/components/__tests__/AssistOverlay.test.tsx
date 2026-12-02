@@ -380,7 +380,7 @@ describe("the result countdown displays the store's own deadline", () => {
   it("shows the whole seconds left on a completed action and on a short answer", () => {
     for (const phase of ["done", "answer"] as const) {
       const tree = render(phase === "done" ? "Timer set." : "It is four.", phase);
-      act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 15_000, ms: 15_000 } }));
+      act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 15_000, ms: 15_000, kind: "result" } }));
       expect(shown(tree)).toBe("Auto-dismiss in 15s");
       act(() => tree.unmount());
       mounted.splice(mounted.indexOf(tree), 1);
@@ -389,7 +389,7 @@ describe("the result countdown displays the store's own deadline", () => {
 
   it("ticks once per displayed second, never dismisses, and stops at 0", () => {
     const tree = render("Timer set.", "done");
-    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 5_000, ms: 5_000 } }));
+    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 5_000, ms: 5_000, kind: "result" } }));
     const seen: (string | null)[] = [shown(tree)];
     for (let i = 0; i < 12; i++) {
       // At most one pending timer at any time: the countdown's next tick.
@@ -410,18 +410,18 @@ describe("the result countdown displays the store's own deadline", () => {
 
   it("re-reads a reset deadline at once (a short answer scrolled)", () => {
     const tree = render("It is four.", "answer");
-    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000 } }));
+    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000, kind: "result" } }));
     act(() => {
       jest.advanceTimersByTime(7_000);
     });
     expect(shown(tree)).toBe("Auto-dismiss in 3s");
-    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000 } }));
+    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000, kind: "result" } }));
     expect(shown(tree)).toBe("Auto-dismiss in 10s");
   });
 
   it("disappears when the deadline is cleared, and never shows another invocation's deadline", () => {
     const tree = render("Timer set.", "done");
-    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000 } }));
+    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000, kind: "result" } }));
     expect(shown(tree)).toBe("Auto-dismiss in 10s");
     act(() => useAssistStore.setState({ resultDeadline: null }));
     expect(shown(tree)).toBeNull();
@@ -429,7 +429,7 @@ describe("the result countdown displays the store's own deadline", () => {
     act(() => useAssistStore.setState({
       sessionId: 2,
       message: "Timer set for 5 minutes.",
-      resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000 },
+      resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000, kind: "result" },
     }));
     expect(shown(tree)).toBeNull();
   });
@@ -438,14 +438,14 @@ describe("the result countdown displays the store's own deadline", () => {
     const tree = render("Couldn't set the timer.", "done");
     act(() => useAssistStore.setState({
       failed: true,
-      resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000 },
+      resultDeadline: { sessionId: 1, deadline: Date.now() + 10_000, ms: 10_000, kind: "result" },
     }));
     expect(shown(tree)).toBeNull();
   });
 
   it("gives screen readers a stable label, not a per-second live announcement", () => {
     const tree = render("Timer set.", "done");
-    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 8_000, ms: 8_000 } }));
+    act(() => useAssistStore.setState({ resultDeadline: { sessionId: 1, deadline: Date.now() + 8_000, ms: 8_000, kind: "result" } }));
     const label = () => countdown(tree)[0].props.accessibilityLabel;
     const first = label();
     expect(first).toBe("Closes automatically 8 seconds after the result appears");

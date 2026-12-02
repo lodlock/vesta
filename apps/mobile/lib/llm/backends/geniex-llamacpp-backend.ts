@@ -466,6 +466,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
         decodeTokensPerSecond: result.decodeSpeed,
         totalMs: Date.now() - started,
         stopReason: result.stopReason,
+        ...(options.outputLimit ? { outputLimit: options.outputLimit } : {}),
         // What the runtime says it built, when it says; the requested size
         // otherwise. Never both averaged, never a guess.
         contextSize: this.runtime?.contextSize ?? model.contextSize,

@@ -160,3 +160,35 @@ describe("processDeterministic", () => {
     expect(mockGenerate).not.toHaveBeenCalled();
   });
 });
+
+// Build 1206: the assistant's 320-token cap was a constant. It is now the user's
+// `assist_max_output_tokens`, read once per turn and sent to the engine; chat keeps 4096.
+describe("the assistant output limit setting reaches generation", () => {
+  const { getConfig } = jest.requireMock("../../storage/database") as { getConfig: jest.Mock };
+  const sentMaxTokens = () => (mockGenerate.mock.calls.at(-1)![1] as { maxTokens?: number }).maxTokens;
+
+  it("defaults to 320 when unset", async () => {
+    await processMessage("tell me about dwarves", [], "en", undefined, undefined, undefined, { assistMode: true });
+    expect(sentMaxTokens()).toBe(320);
+  });
+
+  it("sends the stored shorter or longer value", async () => {
+    for (const v of ["128", "1536"]) {
+      getConfig.mockImplementation(async (k: string) => (k === "assist_max_output_tokens" ? v : null));
+      await processMessage("tell me about Florida", [], "en", undefined, undefined, undefined, { assistMode: true });
+      expect(sentMaxTokens()).toBe(Number(v));
+    }
+  });
+
+  it("a corrupt stored value is the default, never sent as-is", async () => {
+    getConfig.mockImplementation(async (k: string) => (k === "assist_max_output_tokens" ? "-1" : null));
+    await processMessage("tell me about Florida", [], "en", undefined, undefined, undefined, { assistMode: true });
+    expect(sentMaxTokens()).toBe(320);
+  });
+
+  it("thread chat is unchanged (4096) whatever the assistant setting is", async () => {
+    getConfig.mockImplementation(async (k: string) => (k === "assist_max_output_tokens" ? "128" : null));
+    await processMessage("tell me about Florida", [], "en", undefined, undefined, undefined, { conversationId: "c1" });
+    expect(sentMaxTokens()).toBe(4096);
+  });
+});

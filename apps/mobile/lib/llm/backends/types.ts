@@ -101,7 +101,10 @@ export interface BackendGenerateOptions {
    * case and the one the incremental path exists for.
    */
   requireFullRender?: boolean;
+  /** The EFFECTIVE limit (the engine has already resolved it; see ../output-limit). */
   maxTokens?: number;
+  /** Requested vs effective, recorded on the run as-is. Absent when no caller set a limit. */
+  outputLimit?: import("../output-limit").OutputLimit;
   temperature?: number;
   /**
    * Repeat penalty, on llama.cpp's convention: 1.0 is off, above 1.0

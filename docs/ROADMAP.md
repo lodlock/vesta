@@ -22,6 +22,17 @@ Later possibilities:
 
 **Priority note:** Copy matters because chat text cannot currently be selected/highlighted.
 
+### Selectable message text — PLANNED
+Requested again after the build 1206 testing (2026-12-02); still not implemented.
+
+Both user prompts and assistant responses should allow:
+- partial text selection with the platform's selection handles, so part of a message can be
+  copied;
+- whole-message copy (the long-press menu's **Copy**, above).
+
+The Markdown renderer draws assistant text in nested `Text` runs, so selection has to work across
+them rather than per run.
+
 ### Developer/debug training capture
 
 When developer/debug features are enabled, the long-press message menu can offer:
@@ -236,7 +247,8 @@ Continue the clearer structure:
 - backend-specific native details
 
 ### Router diagnostics in the full diagnostic export — PLANNED
-Recorded 2026-12-02 during the SDK 58 router acceptance. It is not implemented; do not build it
+Recorded 2026-12-02 during the SDK 58 router acceptance, and retained after build 1206 (the
+FunctionGemma timeouts there again had no in-app evidence). It is not implemented; do not build it
 as a side effect of other work.
 
 **Motivation.** The FunctionGemma timeouts (`docs/BUGS.md` #82) could only be explained from a
@@ -345,6 +357,54 @@ Still open / accepted limitations:
 - **Dev-client builds** read the config from the Metro dev server rather than from an
   embedded asset, so "Built" there is when that server loaded the config, not when an
   APK was produced. Release/installable builds are unaffected.
+
+## Assistant surface
+
+### Mostly transparent assistant background — PLANNED
+Requested 2026-12-02 (build 1206 testing); not implemented.
+
+- The assistant card should sit over a mostly transparent background, so the app the user
+  invoked it from stays visible behind it.
+- Full Vesta navigation should appear only on an explicit **Open chat**.
+
+Constraints that already exist and must hold:
+- the overlay's invocation ownership;
+- Done/Back/Home ending the turn;
+- the rule that a dismissal never reveals whatever chat was open before
+  (`lib/store/assist-store.ts`, `docs/integration-sdk58-assistant-overlay.md`).
+
+This is likely an Activity theme/window change plus the root layout's "leaving" background, not
+a JS-only change.
+
+## Local MCP server
+
+### MCP server redesign — APPROVED, PLANNED
+Approved by the owner 2026-12-02. Do not implement the whole redesign as a side effect of other
+work.
+
+**Today:**
+- fixed port 8420;
+- per-client bearer tokens stored in SQLite and shown in full on the MCP screen;
+- loopback by default, with an opt-in LAN bind over plain HTTP;
+- a pairing dialog that prints a Claude Code command.
+
+The USB instruction was corrected from `adb reverse` to `adb forward` (`docs/BUGS.md` #86); the
+rest is unchanged. End-to-end connectivity from a desktop client has not been tested.
+
+**Requirements:**
+- **Port:** user-configurable, with an availability check before the server binds. A port in use
+  is reported, never silently replaced.
+- **Tokens:** persistent, per client and individually revocable.
+- **Token controls:** clear revocation and rotation. Rotation issues a new token and invalidates
+  the old one atomically.
+- **Credential storage:** tokens in secure storage (Android Keystore-backed) rather than plain
+  SQLite. Redacted from every diagnostic, export and log through the shared `redactSecrets`
+  boundary.
+- **Connection information:** client-neutral (URL, transport, header name). Optional setup
+  examples for several MCP clients, none of them presented as the only one.
+- **USB example:** `adb forward tcp:<port> tcp:<port>` (computer → phone).
+- **Network access:** loopback only by default. Network access needs an explicit opt-in that
+  states plainly that the transport is unencrypted HTTP.
 
 ## Model management
 

@@ -102,10 +102,11 @@ export default function McpScreen() {
       const host = lanBind ? (ip ?? "<phone-ip>") : MCP_LOOPBACK;
       const url = `http://${host}:${MCP_PORT}/mcp`;
       // Loopback binding is unreachable from the laptop until the port is
-      // forwarded, so the pairing text leads with that step.
+      // forwarded, so the pairing text leads with that step. `adb forward` (computer -> phone):
+      // `adb reverse` is the other direction and leaves the phone's server unreachable.
       const prefix = lanBind
         ? ""
-        : `First forward the port to the phone:\n\nadb reverse tcp:${MCP_PORT} tcp:${MCP_PORT}\n\n`;
+        : `First forward the computer's port to the phone over USB:\n\nadb forward tcp:${MCP_PORT} tcp:${MCP_PORT}\n\n`;
       Alert.alert(
         c.name,
         `${prefix}Add to your MCP client:\n\nclaude mcp add --transport http vesta ${url} --header "Authorization: Bearer ${c.token}"`,
@@ -147,7 +148,7 @@ export default function McpScreen() {
             {"\n"}
             {lanBind
               ? "Reachable from any device on this Wi-Fi over plain HTTP. Data stays on the phone."
-              : `On-device only (loopback). Connect a laptop with: adb reverse tcp:${MCP_PORT} tcp:${MCP_PORT}`}
+              : `On-device only (loopback). Connect a computer over USB with: adb forward tcp:${MCP_PORT} tcp:${MCP_PORT}`}
           </Text>
         )}
         <View style={styles.row}>

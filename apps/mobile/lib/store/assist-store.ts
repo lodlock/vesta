@@ -58,7 +58,11 @@ import { recordAssistTurn } from "../assist/assist-trace";
 import { isLoaded, getLastCompletion, stopGeneration } from "../llm/llm-engine";
 import { getLastWarmMs } from "../orchestrator/session-warmer";
 import { getConfig } from "../storage/database";
-import { loadResultDismissSeconds } from "../assist/result-dismiss";
+import {
+  DEFAULT_LONG_ANSWER_DISMISS_SECONDS,
+  loadLongAnswerDismissSeconds,
+  loadResultDismissSeconds,
+} from "../assist/result-dismiss";
 import {
   emptySession,
   persistAssistSessionMessages,
@@ -113,6 +117,11 @@ export interface ResultDeadline {
   deadline: number;
   /** The configured window it was armed with. */
   ms: number;
+  /**
+   * Which window: a completed result / short answer (`result-dismiss` result window), or a long
+   * answer's scroll-restarted inactivity window. The same timer and the same countdown either way.
+   */
+  kind: "result" | "long_answer";
 }
 
 /**
@@ -166,12 +175,13 @@ const SPEECH_CEILING_PER_CHAR_MS = 120;
 // than the D&D-history answers that prompted this.
 const LONG_ANSWER_CHARS = 420;
 // What a long answer gets instead: an INACTIVITY timer, restarted whenever the
-// user scrolls the answer (see AssistOverlay). Long enough to read a page,
-// short enough that a forgotten card doesn't camp on top of another app.
-const LONG_ANSWER_IDLE_MS = 120_000;
-// A confirm step left unanswered: the same inactivity window. A human decision is not model
-// work, and a forgotten card must not camp on top of another app.
-const CONFIRM_IDLE_MS = LONG_ANSWER_IDLE_MS;
+// user scrolls the answer (see AssistOverlay). Its length is the user's
+// `assist_long_answer_dismiss_seconds` (lib/assist/result-dismiss); this is the
+// default, the fixed window it replaces.
+const LONG_ANSWER_IDLE_MS = DEFAULT_LONG_ANSWER_DISMISS_SECONDS * 1000;
+// A confirm step left unanswered: a fixed inactivity window (not the long-answer setting). A
+// human decision is not model work, and a forgotten card must not camp on top of another app.
+const CONFIRM_IDLE_MS = 120_000;
 
 /** True when an answer needs scrolling to read, so it must not auto-dismiss. */
 export function isLongAnswer(text: string): boolean {
@@ -544,19 +554,6 @@ export const useAssistStore = create<AssistState>((set, get) => {
     }, CONFIRM_IDLE_MS);
   };
 
-  const scheduleLeave = (id: number, afterMs: number) => {
-    cancelAutoFinish();
-    autoFinish = setTimeout(() => {
-      autoFinish = null;
-      set({ autoFinishPending: false });
-      // Only if the turn is still where it was left — a new invocation, an
-      // opened chat or a dismissal has taken over otherwise.
-      if (!isCurrent(id)) return;
-      const phase = get().phase;
-      if (phase === "answer" || phase === "done") leave();
-    }, afterMs);
-    set({ autoFinishPending: true });
-  };
 
   // One in-flight write at a time, shared by the automatic path and the Open
   // Chat tap. Without this a model answer that persists itself while the user
@@ -672,12 +669,12 @@ export const useAssistStore = create<AssistState>((set, get) => {
   // screen — committed by the overlay, and not still waiting for this invocation's own Activity
   // arrival. Consumed when armed, so it runs at most once per session; every path that cancels
   // the auto-finish (a new invocation, Open chat, Done, Back, a dismissal) cancels it too.
-  let completion: { sessionId: number; ms: number } | null = null;
+  let completion: { sessionId: number; ms: number; kind: ResultDeadline["kind"] } | null = null;
   // The session whose completed result card the overlay has committed.
   let presented = 0;
   // The window an armed countdown was given, so scrolling a short answer restarts that same
   // window rather than some other one.
-  let armedWindow: { sessionId: number; ms: number } | null = null;
+  let armedWindow: { sessionId: number; ms: number; kind: ResultDeadline["kind"] } | null = null;
 
   const completionMayLeave = (id: number): boolean =>
     isCurrent(id) &&
@@ -686,9 +683,9 @@ export const useAssistStore = create<AssistState>((set, get) => {
     isResultPhase(get().phase) &&
     !get().failed;
 
-  const startResultTimer = (id: number, ms: number) => {
+  const startResultTimer = (id: number, ms: number, kind: ResultDeadline["kind"] = "result") => {
     cancelAutoFinish();
-    armedWindow = { sessionId: id, ms };
+    armedWindow = { sessionId: id, ms, kind };
     autoFinish = setTimeout(() => {
       autoFinish = null;
       set({ autoFinishPending: false, resultDeadline: null });
@@ -696,13 +693,13 @@ export const useAssistStore = create<AssistState>((set, get) => {
       else if (dismissing === id) dismissing = 0;
     }, ms);
     // The deadline this very timer fires at: what the card's countdown shows.
-    set({ autoFinishPending: true, resultDeadline: { sessionId: id, deadline: Date.now() + ms, ms } });
+    set({ autoFinishPending: true, resultDeadline: { sessionId: id, deadline: Date.now() + ms, ms, kind } });
   };
 
   const armCompletion = (id: number) => {
     if (completion?.sessionId !== id || !isCurrent(id)) return;
     if (presented !== id || awaitingForeground === id) return;
-    const { ms } = completion;
+    const { ms, kind } = completion;
     completion = null;
     // Something arrived while it was speaking (Open chat, or its failure notice): that owns the
     // card now, and the sequence no longer owns ending the turn.
@@ -710,7 +707,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       if (dismissing === id) dismissing = 0;
       return;
     }
-    startResultTimer(id, ms);
+    startResultTimer(id, ms, kind);
   };
 
   // A completed device action: say it, then get out of the way. The overlay is
@@ -734,7 +731,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
     await say(id, message);
     const seconds = await window;
     if (!isCurrent(id)) return;
-    completion = { sessionId: id, ms: seconds * 1000 };
+    completion = { sessionId: id, ms: seconds * 1000, kind: "result" };
     armCompletion(id);
   };
 
@@ -811,7 +808,8 @@ export const useAssistStore = create<AssistState>((set, get) => {
           ...(res.producer ? { producer: res.producer } : {}),
         });
         // Read alongside speech, so the window is known the moment speech ends.
-        const window = loadResultDismissSeconds();
+        const long = isLongAnswer(answer);
+        const window = long ? loadLongAnswerDismissSeconds() : loadResultDismissSeconds();
         await say(id, answer);
         const seconds = await window;
         if (!isCurrent(id)) return;
@@ -822,12 +820,11 @@ export const useAssistStore = create<AssistState>((set, get) => {
         // speech-length timer is how a page of text vanished mid-paragraph.
         // That one gets a long inactivity window instead, restarted every time
         // the user scrolls.
-        if (isLongAnswer(answer)) {
-          scheduleLeave(id, LONG_ANSWER_IDLE_MS);
-        } else {
-          completion = { sessionId: id, ms: seconds * 1000 };
-          armCompletion(id);
-        }
+        //
+        // Both are armed the same way — once spoken AND on screen — by the one timer that
+        // dismisses the card, so the countdown under either shows the real deadline.
+        completion = { sessionId: id, ms: seconds * 1000, kind: long ? "long_answer" : "result" };
+        armCompletion(id);
       } else if (res.type === "error") {
         set({ phase: "answer", failed: true, message: res.error });
       } else if (res.type === "pending_tool_call") {
@@ -1333,14 +1330,13 @@ export const useAssistStore = create<AssistState>((set, get) => {
     },
 
     keepAlive: () => {
-      const { sessionId, autoFinishPending, phase, message } = get();
+      const { sessionId, autoFinishPending, phase } = get();
       if (!autoFinishPending || sessionId === 0) return;
       if (phase !== "answer") return;
-      if (isLongAnswer(message)) {
-        scheduleLeave(sessionId, LONG_ANSWER_IDLE_MS);
-      } else if (armedWindow?.sessionId === sessionId) {
-        // A short answer the user is scrolling (a large font): its result window starts over.
-        startResultTimer(sessionId, armedWindow.ms);
+      // Reading is activity: the armed window (a long answer's inactivity window, or a short
+      // answer's result window under a large font) starts over at its own length.
+      if (armedWindow?.sessionId === sessionId) {
+        startResultTimer(sessionId, armedWindow.ms, armedWindow.kind);
       }
     },
 

@@ -10,7 +10,7 @@ import { generate, isLoaded } from "../../llm/llm-engine";
 import { getMemoriesForPrompt } from "../../orchestrator/memory-manager";
 import { getKnowledgeForPrompt } from "../../orchestrator/knowledge-manager";
 import { getConfig, saveMessage } from "../../storage/database";
-import { setTimer } from "../../native/system-actions";
+import { setAlarm, setTimer } from "../../native/system-actions";
 import { processMessage } from "../../orchestrator/orchestrator";
 import { EMPTY_OVERLAY, resolveCatalog } from "../../frontier/resolver";
 import { SHIPPED_CATALOG } from "../../frontier/shipped-catalog";
@@ -593,5 +593,87 @@ describe("the app wires Open chat to its navigator", () => {
     expect(src).toMatch(/openRequestedConversation\(useChatStore\.getState\(\), navMounted \? router : null\)/);
     expect(src).toMatch(/state === "active" && initDone\.current\) openContinuedConversation\(true\)/);
     expect(src).not.toMatch(/takeConversationOpenRequest/);
+  });
+});
+
+// Build 1206 (physical): Open chat from the lock screen opened the conversation, but the answer
+// had no generation details line. The lock-screen record kept `generation` but dropped the
+// orchestrator's `producer` record, which is what the chat's details line reads for a
+// deterministic answer and what adds the router/producer rows to a model one. The overlay's
+// Open chat writes both (lib/store/assist-session.ts); the lock screen now writes the same.
+describe("Open chat keeps the run's own diagnostics", () => {
+  // The engine's own run record, as a GenieX/QAIRT lane files it (build 1206's Florida answer).
+  const RUN = { purpose: "foreground_chat", at: T0, backend: "qualcomm_npu", backendLabel: "Qualcomm GenieX / QAIRT",
+    computeLabel: "Hexagon HTP / NPU", modelName: "Qwen3 4B Instruct 2507", artifactLabel: "w4a16 context bundle",
+    promptTokens: 1743, generatedTokens: 320, contextSize: 4096, stopReason: "length", ttftMs: 1100 };
+  const modelRuns = (text: string) =>
+    mockGenerate.mockResolvedValue({ text, content: text, timings: { promptMs: 0, predictedPerSecond: 0 }, run: RUN } as never);
+
+  it("a model answer is written with the generation metadata and producer record the orchestrator returned", async () => {
+    modelRuns("Providence.");
+    const s = surface({ overrides: async () => ({ general_questions: "allow_locked" }) });
+    await runLockedTurn("what is the capital of rhode island", 40, s.ports);
+    s.state.kg = "unlocked";
+    await runLockedAction(40, "open_chat", s.ports);
+    const a = assistant()[0];
+    expect(a.producer).toMatchObject({ kind: "local_model" });
+    expect(a.generation).toMatchObject({ modelName: "Qwen3 4B Instruct 2507", backendLabel: "Qualcomm GenieX / QAIRT" });
+    expect(a.turnOrigin).toMatchObject({ producer: { kind: "model", backendLabel: a.generation!.backendLabel } });
+    // Exactly one generation: the metadata is the original run's, not a second one.
+    expect(mockGenerate).toHaveBeenCalledTimes(1);
+  });
+
+  it("matches what the unlocked path returns for the same request (same producer kind, same generation fields)", async () => {
+    modelRuns("Providence.");
+    const direct = await processMessage("what is the capital of rhode island", [], "en", undefined, undefined, undefined,
+      { assistMode: true });
+    const s = surface({ overrides: async () => ({ general_questions: "allow_locked" }) });
+    await runLockedTurn("what is the capital of rhode island", 41, s.ports);
+    s.state.kg = "unlocked";
+    await runLockedAction(41, "open_chat", s.ports);
+    const a = assistant()[0];
+    expect(direct.type).toBe("text");
+    const d = direct as { producer?: { kind: string }; generation?: Record<string, unknown> };
+    expect(a.producer?.kind).toBe(d.producer?.kind);
+    expect(d.generation).toBeDefined();
+    expect(Object.keys(a.generation ?? {}).sort()).toEqual(Object.keys(d.generation ?? {}).sort());
+  });
+
+  it("a deterministic action keeps its producer record and invents no generation", async () => {
+    const s = surface();
+    await runLockedTurn("set a timer for 2 minutes", 42, s.ports);
+    s.state.kg = "unlocked";
+    await runLockedAction(42, "open_chat", s.ports);
+    const a = assistant()[0];
+    expect(a.producer).toMatchObject({ kind: "deterministic" });
+    expect(a.generation).toBeUndefined();
+    expect(a.toolCall).toBeUndefined();
+    expect(setTimer).toHaveBeenCalledTimes(1);
+    expect(mockGenerate).not.toHaveBeenCalled();
+  });
+
+  it("a confirmed proposal keeps the PROPOSAL's producer record, as the overlay does; nothing runs twice", async () => {
+    mockConfig.mockImplementation(async (k: string) => (k === "confirm_destructive_actions" ? "true" : "false"));
+    const s = surface();
+    await runLockedTurn("set an alarm for 7 am", 43, s.ports);
+    expect(s.last()).toMatchObject({ kind: "confirm" });
+    await runLockedAction(43, "confirm", s.ports);
+    s.state.kg = "unlocked";
+    await runLockedAction(43, "open_chat", s.ports);
+    const a = assistant()[0];
+    expect(a.producer).toMatchObject({ kind: "deterministic" });
+    expect(a.generation).toBeUndefined();
+    expect(setAlarm).toHaveBeenCalledTimes(1);
+  });
+
+  it("an answer whose orchestrator result carried no producer is written without one, not with an invented one", async () => {
+    const record = { prompt: "hi", response: "hello", origin: {
+      v: 1 as const, origin: "lockscreen_assist" as const, invocationId: 44, invokedAt: T0, completedAt: T0 + 1,
+      capability: "general_questions" as const, lockPolicy: "allow_locked" as const, executedWhileLocked: true,
+      alreadyProduced: true as const, producer: { kind: "deterministic" as const } } };
+    await writeLockedTurn(record, T0 + 2);
+    const a = assistant()[0];
+    expect(a).not.toHaveProperty("producer");
+    expect(a).not.toHaveProperty("generation");
   });
 });

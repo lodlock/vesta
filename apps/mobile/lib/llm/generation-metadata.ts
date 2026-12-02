@@ -20,6 +20,7 @@
 //      that is concatenated into message content, and `Message.generation` is
 //      a sibling of `content`, not part of it. See the prompt-isolation tests.
 
+import { isLengthStop } from "./output-limit";
 import type { RunBackendId, RunRecord } from "./run-record";
 import type { FallbackTurnSummary } from "./fallback-attempt-log";
 import type { FallbackSessionSummary } from "./fallback-session";
@@ -147,6 +148,8 @@ export interface GenerationMetadata {
   decodeTokensPerSecond?: number;
   contextSize?: number;
   stopReason?: string;
+  /** Requested vs effective output limit of the run (../llm/output-limit). Absent: none set. */
+  outputLimit?: import("./output-limit").OutputLimit;
   historyTrimmed?: boolean;
   /**
    * Whether the runtime continued an existing session instead of building one.
@@ -304,6 +307,7 @@ export function generationMetadataFromRun(
   }
   if (run.contextSize !== undefined) meta.contextSize = run.contextSize;
   if (run.stopReason !== undefined) meta.stopReason = run.stopReason;
+  if (run.outputLimit !== undefined) meta.outputLimit = { ...run.outputLimit };
   if (run.historyTrimmed !== undefined) meta.historyTrimmed = run.historyTrimmed;
   if (run.reusedSession !== undefined) meta.reusedSession = run.reusedSession;
   if (extra.generations !== undefined) meta.generations = extra.generations;
@@ -609,6 +613,27 @@ export function remoteTerminalNotice(meta: GenerationMetadata, language: "en" | 
   return `${it ? "Incompleta" : "Incomplete"} · ${why}`;
 }
 
+/**
+ * "Cut off · reached the 320-token output limit", or null when the run did not stop on length.
+ *
+ * Shown whatever the metadata visibility is, like {@link remoteTerminalNotice}: an answer that
+ * ended because it ran out of room must never read as a finished one. The limit is named only
+ * when the run's own record shows it was reached (generated ≥ effective); a length stop short of
+ * the limit (prompt + output filled the context) is reported without a number Vesta would have
+ * to guess.
+ */
+export function lengthLimitNotice(meta: GenerationMetadata, language: "en" | "it" = "en"): string | null {
+  if (meta.remote || !isLengthStop(meta.stopReason)) return null;
+  const it = language === "it";
+  const l = meta.outputLimit;
+  if (l && meta.generatedTokens !== undefined && meta.generatedTokens >= l.effective) {
+    return it
+      ? `Troncata · raggiunto il limite di ${l.effective} token di output`
+      : `Cut off · reached the ${l.effective}-token output limit`;
+  }
+  return it ? "Troncata · raggiunto un limite di lunghezza della generazione" : "Cut off · reached a generation length limit";
+}
+
 /** "Server reported model X (requested Y)", or null when they agree or the server sent none. */
 export function remoteModelMismatchNotice(meta: GenerationMetadata): string | null {
   const r = meta.remote;
@@ -687,6 +712,12 @@ export function generationMetadataRows(meta: GenerationMetadata): MetadataRow[] 
   push("Decode", formatRate(meta.decodeTokensPerSecond));
   push("Context", measured(meta.contextSize) ? `${meta.contextSize} tokens` : null);
   push("Stop reason", meta.stopReason);
+  if (meta.outputLimit) {
+    const l = meta.outputLimit;
+    push("Output limit", l.effective === l.requested
+      ? `${l.effective} tokens`
+      : `${l.effective} tokens (requested ${l.requested}; capped by context capacity)`);
+  }
   // Booleans go through their own branch: `push` drops falsy values, and "no"
   // is an answer here, not an absence.
   if (meta.historyTrimmed !== undefined) {

@@ -457,6 +457,16 @@ The test 6 prompt succeeding on its own in 810 ms fits this chain but does not p
 
 Do **not** raise the timeout or add a retry as the fix.
 
+**Build 1206 (2026-12-02, user-reported).** FunctionGemma again completed 23/25 sequential
+requests on the developer Router Spike:
+- the first 15 each completed in under 1,000 ms;
+- two requests then timed out, and the requests after them recovered;
+- only two of the successful requests took more than 1,000 ms.
+
+No native log was captured this time. These timeouts are **not** assumed to have the same cause
+as build 1202's captured malformed generation: without the corresponding evidence, the cause
+is unknown.
+
 ## Tool dispatch / parameter validation
 
 ### 26. The `ISO8601` format tag admits values the two tools that use it disagree about
@@ -2964,6 +2974,110 @@ sends a message elsewhere — it is meaningful state that History does not list 
 restore reaches only while it is the newest. The only cleanup point (leaving a
 zero-message draft) would delete a model choice the user made deliberately, which
 is a product decision rather than a lifecycle bug. Separate follow-up.
+
+## Physical testing of build 1206 — 2026-12-02
+
+Build 1206 (`integration-sdk58`, `b200163`, SDK 58 + assistant overlay), user-reported. Fixed on
+`integration-sdk58` after `b200163`; not yet on a device (the next APK is expected to be 1207).
+
+### 83. Lock-screen Open chat dropped the answer's producer record
+**Status:** **Fixed** (automated tests; device retest pending).
+
+Open chat from the lock-screen surface opened the right conversation, but the answer carried no
+generation details line. The overlay's Open chat writes the orchestrator's `generation` AND
+`producer` (`lib/store/assist-session.ts`). The lock-screen record (`LockedTurnRecord`,
+`lib/lockscreen/continuation.ts`) kept only `generation`, and only on some paths:
+- `producer` (the `MessageProducer` that `processDeterministic`/`processMessage` return) was never
+  carried, so a deterministic lock-screen answer (world time, a timer) had nothing for
+  `GenerationMetadataLine` to draw, and a model answer lost its router/producer rows;
+- a confirmed proposal lost the proposal's record (the confirm path called `toolOutcome` with
+  none), where the overlay keeps the proposal's `producer` and `generation`.
+
+**Fix:** `lib/lockscreen/locked-turn.ts` carries the orchestrator's own `RunEvidence`
+(`producer`, plus `generation` for a model-backed turn) on every path that records a turn, through
+a confirm, and into `writeLockedTurn`. Nothing is regenerated, re-executed or invented: an absent
+field stays absent. The lock screen still writes no replayable tool payload (`toolCall`); the
+action receipt stays in `turnOrigin`, as before. Tests: `lib/lockscreen/__tests__/continuation.test.ts`
+"Open chat keeps the run's own diagnostics" (four of them fail on the old code).
+
+### 84. Widget links opened Expo Router's Unmatched Route screen
+**Status:** **Fixed** (automated tests; device retest pending). **Pre-existing, not an SDK 58
+regression** (established from the code; not reproduced on an SDK 55 build).
+
+`vesta:///chat?voice_text=What%20time%20is%20it?` (widget mic → recognizer) showed Unmatched
+Route. Go back revealed the chat with the prompt pre-filled; Sitemap closed the app.
+
+**Root cause.** Expo Router treats `vesta://chat` as the path `/chat`. There is no `chat` route
+(the chat screen is `/`, `app/index.tsx`), and no `app/+native-intent.tsx` rewrite. That is true in
+every lineage: `main`, `8986441`, `53ee6e4` (SDK 55, expo-router 55.0.x) and `b200163` (SDK 58).
+The senders have built `vesta://chat?…` since the open-source launch (`85afa29`). The pre-fill
+itself worked, because `app/index.tsx` reads the URL from React Native `Linking` independently of
+the router. So the widget header and chat bar (`vesta://chat?focus=true`) are affected the same
+way. Why it was not reported before SDK 58 is not established.
+
+Two smaller defects in the same handler:
+- **Duplicate delivery.** The launch URL was guarded by "same as the last handled URL", and the
+  effects re-ran on `modelLoaded`. After a warm link, a re-read of `getInitialURL()` delivered
+  the launch prompt again, and a repeated identical warm request was dropped.
+- **Targeting.** The prompt went into whatever conversation was on screen, including one routed
+  to another model or a ChatGPT-plan profile.
+
+**Fix.**
+- `app/+native-intent.tsx` (Expo Router's system-path hook) rewrites the chat link to `/`, with
+  no query.
+- `lib/navigation/widget-link.ts` parses the payload (decoding, 1,000-character cap, first value
+  wins, malformed encoding refused).
+- The launch URL is delivered once per process, and each `url` event is its own delivery.
+- A voice prompt goes into a fresh default-routed conversation unless the visible one is an
+  empty default draft.
+- It is still only pre-filled, never sent.
+- Tests: `lib/navigation/__tests__/widget-link.test.ts`.
+
+### 85. Quick Chat has no entry point
+**Status:** Open (recorded, not changed).
+
+`VestaQuickChatActivity` (floating input over the home screen) is declared in the manifest
+(`plugins/with-system-actions.js`, not exported), but nothing launches it. The widget layout's
+comment says the chat bar "opens quick chat". `VestaWidgetProvider` has sent the chat bar to
+MainActivity (`vesta://chat?focus=true`) since `85afa29`. There are no launcher shortcuts, so
+long-pressing the icon shows none.
+
+Because it is not exported, the shell cannot start it on a release build either. Whether to wire
+the widget chat bar to it is a product decision; it was not wired as a side effect.
+
+### 86. The MCP screen recommended `adb reverse`
+**Status:** **Fixed** (instruction text only).
+
+The server runs on the phone (loopback by default) and the client on a computer, so USB access
+needs `adb forward tcp:8420 tcp:8420`. `adb reverse` maps the other way, and the server stays
+unreachable. `app/mcp.tsx` now says `adb forward`; test `app/__tests__/mcp-adb-direction.test.ts`.
+
+The dialog is still Claude-specific. The client-neutral redesign is ROADMAP → "MCP server
+redesign".
+
+### 87. Assistant answers were cut at a fixed 320 tokens, with nothing saying so
+**Status:** **Fixed** (automated tests; device retest pending).
+
+Build 1206: an assistant answer about Florida ended mid-answer. The run: Qwen3 4B Instruct 2507
+on GenieX/QAIRT NPU, context 4,096, prompt 1,743, 320 generated, stop reason `length`.
+
+**Origin, exactly.**
+- `ASSIST_MAX_TOKENS = 320` in `lib/orchestrator/orchestrator.ts` was applied to every
+  assistant-surface first pass (overlay and lock screen).
+- It went through `llm-engine.generate({ maxTokens })` and the QAIRT backend's `npuGenerate`, to
+  `GenerationConfig.maxTokens` in `VestaNpuModule.kt`.
+- That bridge also defaults to 320 when nothing is sent, but the orchestrator always sent it.
+- The context had room: 1,743 + 320 of 4,096.
+
+**Fix.**
+- The limit is a setting, `assist_max_output_tokens` (default 320, choices 128–2048).
+- The engine resolves it against the loaded model's context capacity
+  (`lib/llm/output-limit.ts`). It records `outputLimit { requested, effective, clampedBy? }` on
+  the run record and the message metadata.
+- The lanes are sent the effective value.
+- A length stop shows "Cut off · reached the N-token output limit" on the chat bubble and the
+  assistant card, whatever the metadata visibility.
+- Thread chat keeps its fixed 4,096.
 
 ## Existing parked issues
 

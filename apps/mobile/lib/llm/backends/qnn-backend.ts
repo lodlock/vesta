@@ -529,6 +529,7 @@ export class QualcommNpuBackend implements ModelBackend {
         decodeTokensPerSecond: result.decodeSpeed,
         totalMs: Date.now() - started,
         stopReason: result.stopReason,
+        ...(options.outputLimit ? { outputLimit: options.outputLimit } : {}),
         contextSize: this.usableContextTokens(),
         // Set above, for THIS turn: false on entry, true only if the
         // prompt-too-long retry actually dropped turns.

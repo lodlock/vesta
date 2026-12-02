@@ -29,8 +29,10 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAssistStore, type SelectConversation } from "../lib/store/assist-store";
+import { useChatStore } from "../lib/store/chat-store";
 import { Markdown } from "./Markdown";
 import { msUntilNextTick, secondsUntil } from "../lib/assist/result-dismiss";
+import { lengthLimitNotice } from "../lib/llm/generation-metadata";
 import { colors, spacing, radii, typography } from "../lib/theme";
 
 export function AssistOverlay({
@@ -58,6 +60,12 @@ export function AssistOverlay({
   const sessionId = useAssistStore((s) => s.sessionId);
   const resultPresented = useAssistStore((s) => s.resultPresented);
   const openChatError = useAssistStore((s) => s.openChatError);
+  // The run behind this card's answer, when one ran (an answer cut off by its length limit says so).
+  const generation = useAssistStore((s) =>
+    s.session.sessionId === s.sessionId ? s.session.evidence?.generation : undefined,
+  );
+  // The UI language, read once per render (the chat store owns it; the overlay never edits it).
+  const language = useChatStore.getState().language;
   const insets = useSafeAreaInsets();
   // Two lines is the right default — the prompt is context, not the content —
   // but a long dictation has to be checkable, because the only way to know the
@@ -179,6 +187,12 @@ export function AssistOverlay({
             />
           )}
 
+          {phase === "answer" && generation && lengthLimitNotice(generation, language) && (
+            <Text style={[styles.message, styles.notice, styles.cutOff]} testID="assist-length-limit-notice">
+              {lengthLimitNotice(generation, language)}
+            </Text>
+          )}
+
           {/* Deterministic confirmations, questions and errors are short,
               literal strings we wrote. They stay plain: a timer labelled
               "2 * 3" is not emphasis. */}
@@ -271,11 +285,12 @@ export function AssistOverlay({
  * "Auto-dismiss in Ns" under a completed result card. A DISPLAY of the store's armed deadline
  * (`resultDeadline`), the one the auto-finish timer itself fires at: it never dismisses
  * anything, and it shows nothing until that timer is armed — i.e. not during speech, not before
- * the card is drawn, never for a long answer — or once it is cancelled (Done, Back, Open chat,
- * a newer invocation). A deadline belonging to any other invocation is not this card's.
+ * the card is drawn — or once it is cancelled (Done, Back, Open chat, a newer invocation). A
+ * deadline belonging to any other invocation is not this card's. A long answer's inactivity
+ * window (its own setting) is shown the same way.
  *
  * Re-renders once per displayed second, scheduled to the next whole-second boundary of the
- * deadline; a reset (a short answer scrolled) is a new deadline, re-read at once. The
+ * deadline; a reset (an answer scrolled) is a new deadline, re-read at once. The
  * accessibility label states the configured window and does not change per second, and the
  * text is not a live region, so a screen reader is not interrupted every second. No animation.
  */
@@ -305,7 +320,11 @@ function ResultCountdown({ sessionId }: { sessionId: number }) {
     <Text
       style={styles.countdown}
       testID="assist-result-countdown"
-      accessibilityLabel={`Closes automatically ${Math.round(armed.ms / 1000)} seconds after the result appears`}
+      accessibilityLabel={
+        armed.kind === "long_answer"
+          ? `Closes automatically after ${Math.round(armed.ms / 1000)} seconds without scrolling`
+          : `Closes automatically ${Math.round(armed.ms / 1000)} seconds after the result appears`
+      }
       accessibilityLiveRegion="none"
     >
       Auto-dismiss in {left}s
@@ -378,5 +397,6 @@ const styles = StyleSheet.create({
     borderTopColor: colors.borderLight,
   },
   link: { ...typography.body, color: colors.accent, fontWeight: "600" },
+  cutOff: { ...typography.caption, color: colors.textMuted },
   countdown: { ...typography.caption, color: colors.textMuted, marginTop: spacing.md, textAlign: "center" },
 });

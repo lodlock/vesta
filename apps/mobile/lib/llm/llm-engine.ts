@@ -1,6 +1,7 @@
 // LLM Engine — TypeScript adapter wrapping llama.rn into Vesta's interface.
 // Handles model lifecycle (load/unload) and completion with streaming support.
 
+import { resolveOutputLimit } from "./output-limit";
 import {
   initLlama,
   loadLlamaModelInfo,
@@ -948,6 +949,12 @@ export function generate(
       return runSyntheticLaneStall(synthetic);
     }
 
+    // The caller's output limit against the LOADED model's context capacity, resolved here
+    // under the lock — the one place that knows which model will actually run. See
+    // ./output-limit; absent when the caller set none (each lane's own default then applies).
+    const outputLimit =
+      options.maxTokens !== undefined ? resolveOutputLimit(options.maxTokens, currentContextSize) : undefined;
+
     const gx = genieXSession();
     if (gx) {
       const result = await gx.backend.generate(
@@ -965,7 +972,8 @@ export function generate(
           // whole array on every call — the flag is about the ARRAY, not about
           // a lane.
           ...(options.renderFullHistory === true ? { requireFullRender: true } : {}),
-          maxTokens: options.maxTokens,
+          maxTokens: outputLimit?.effective,
+          ...(outputLimit ? { outputLimit } : {}),
           temperature: options.temperature,
           // The one anti-loop control both GenieX lanes can actually carry,
           // defaulted HERE so a caller that says nothing still gets it — which
@@ -1038,7 +1046,11 @@ export function generate(
     }
 
     const generateStartedAt = Date.now();
-    const opts = { ...DEFAULT_GENERATE, ...options };
+    const opts = {
+      ...DEFAULT_GENERATE,
+      ...options,
+      ...(outputLimit ? { maxTokens: outputLimit.effective } : {}),
+    };
     kvStateDirty = true;
 
     const llamaMessages: RNLlamaOAICompatibleMessage[] = messages.map((m) => ({
@@ -1131,6 +1143,7 @@ export function generate(
       decodeTokensPerSecond: result.timings.predicted_per_second,
       totalMs: Date.now() - generateStartedAt,
       stopReason: llamaCppStopReason(result),
+      ...(outputLimit ? { outputLimit } : {}),
       contextSize: currentContextSize,
       // Every value `completionClassified` was given above, after the
       // defaults were folded in — the only lane that can report a penalty

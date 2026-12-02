@@ -45,6 +45,47 @@ export async function saveResultDismissSeconds(seconds: number): Promise<void> {
   await setConfig(RESULT_DISMISS_KEY, String(seconds));
 }
 
+// ── Long answers ────────────────────────────────────────────────────────────
+//
+// An answer that needs scrolling is not on the result window above: it gets an INACTIVITY
+// window, restarted whenever the user scrolls it. Counted, like the result window, from when
+// the card is on screen and speech has ended — an answer is never taken away while it is still
+// being spoken. Its own setting, because reading a page and glancing at a confirmation are not
+// the same wait. 120 s is the window long answers always had.
+
+export const LONG_ANSWER_DISMISS_KEY = "assist_long_answer_dismiss_seconds";
+
+export const LONG_ANSWER_DISMISS_CHOICES = [30, 60, 90, 120, 180, 300, 600] as const;
+export type LongAnswerDismissSeconds = (typeof LONG_ANSWER_DISMISS_CHOICES)[number];
+
+export const DEFAULT_LONG_ANSWER_DISMISS_SECONDS: LongAnswerDismissSeconds = 120;
+
+/** A stored value, or the default for anything that is not exactly one of the choices. */
+export function parseLongAnswerDismissSeconds(raw: string | null | undefined): LongAnswerDismissSeconds {
+  if (typeof raw !== "string" || !/^\d+$/.test(raw.trim())) return DEFAULT_LONG_ANSWER_DISMISS_SECONDS;
+  const n = Number(raw.trim());
+  return (LONG_ANSWER_DISMISS_CHOICES as readonly number[]).includes(n)
+    ? (n as LongAnswerDismissSeconds)
+    : DEFAULT_LONG_ANSWER_DISMISS_SECONDS;
+}
+
+/** The configured long-answer window. A failed read is the default. */
+export async function loadLongAnswerDismissSeconds(): Promise<LongAnswerDismissSeconds> {
+  try {
+    return parseLongAnswerDismissSeconds(await getConfig(LONG_ANSWER_DISMISS_KEY));
+  } catch {
+    return DEFAULT_LONG_ANSWER_DISMISS_SECONDS;
+  }
+}
+
+/** Persists one of the offered choices; anything else is refused rather than stored. */
+export async function saveLongAnswerDismissSeconds(seconds: number): Promise<void> {
+  if (!(LONG_ANSWER_DISMISS_CHOICES as readonly number[]).includes(seconds)) {
+    throw new Error(`Unsupported long-answer dismissal: ${seconds}s`);
+  }
+  await setConfig(LONG_ANSWER_DISMISS_KEY, String(seconds));
+}
+
 /**
  * Whole seconds left before `deadline`, as the card's countdown shows them: rounded UP, so the
  * number never reads 0 while the card is still legitimately up, and never below 0.

@@ -47,6 +47,7 @@ import { cancelHandoff, confirmHandoff, transferHandoffToChat } from "../frontie
 import type { HandoffActor } from "../frontier-handoff/executor";
 import { stopGeneration } from "../llm/llm-engine";
 import type { GenerationMetadata } from "../llm/generation-metadata";
+import type { MessageProducer } from "../orchestrator/message-producer";
 import type { LockedTurnRecord, WrittenContinuation } from "./continuation";
 import type { LockScreenProducer } from "./provenance";
 import {
@@ -110,9 +111,26 @@ export interface LockedTurnPorts {
   openConversation(conversationId: string): void;
 }
 
+/**
+ * The orchestrator's own record of the run behind a result: the producer record it froze and,
+ * for a model-backed turn, the generation metadata. Carried as produced, so Open chat writes the
+ * same diagnostics the assistant overlay writes (lib/store/assist-session.ts). Never invented:
+ * a field the orchestrator did not return stays absent.
+ */
+interface RunEvidence {
+  readonly producer?: MessageProducer;
+  readonly generation?: GenerationMetadata;
+}
+
+const runEvidence = (res: { producer?: MessageProducer; generation?: GenerationMetadata },
+  withGeneration: boolean): RunEvidence => ({
+  ...(res.producer ? { producer: res.producer } : {}),
+  ...(withGeneration && res.generation ? { generation: res.generation } : {}),
+});
+
 type Confirmable =
-  | { kind: "tool"; tool: string; parameters: Record<string, unknown>; grounding: Grounding }
-  | { kind: "handoff"; pendingId: string };
+  | { kind: "tool"; tool: string; parameters: Record<string, unknown>; grounding: Grounding; evidence: RunEvidence }
+  | { kind: "handoff"; pendingId: string; evidence: RunEvidence };
 
 interface LiveTurn {
   readonly id: number;
@@ -170,12 +188,13 @@ async function show(turn: LiveTurn, ports: LockedTurnPorts, outcome: LockedOutco
 
 /** Records the turn as produced, so Open chat can write it (and only it) later. */
 function produced(turn: LiveTurn, ports: LockedTurnPorts, response: string, capability: LockCapabilityId,
-  lockPolicy: LockPolicy, producer: LockScreenProducer, generation?: GenerationMetadata): void {
+  lockPolicy: LockPolicy, producer: LockScreenProducer, evidence: RunEvidence = {}): void {
   const ran = producer.kind !== "handoff";
   turn.record = {
     prompt: turn.text,
     response,
-    ...(generation ? { generation } : {}),
+    ...(evidence.generation ? { generation: evidence.generation } : {}),
+    ...(evidence.producer ? { producer: evidence.producer } : {}),
     origin: {
       v: 1,
       origin: "lockscreen_assist",
@@ -210,7 +229,7 @@ function finished(turn: LiveTurn, ports: LockedTurnPorts, policy: LockPolicy, te
 
 /** A tool result reached on this surface (it passed the lock gate, or it carries an escalation). */
 function toolOutcome(turn: LiveTurn, ports: LockedTurnPorts, tool: string, parameters: Record<string, unknown>,
-  message: string, result: ToolCallResult, generation?: GenerationMetadata): Promise<void> {
+  message: string, result: ToolCallResult, evidence: RunEvidence = {}): Promise<void> {
   if (result.lockEscalation) return escalate(turn, ports, result.lockEscalation);
   const admission = lockAdmission(tool, turn.gate);
   // Defensive: a result can only reach here through the gate, which admitted it.
@@ -218,38 +237,38 @@ function toolOutcome(turn: LiveTurn, ports: LockedTurnPorts, tool: string, param
   const text = result.success ? message : result.message;
   // The receipt is what was dispatched, once. Open chat writes it down; it never dispatches.
   produced(turn, ports, text, admission.resolved.capability, admission.resolved.policy,
-    { kind: "tool", tool, success: result.success, executedAt: ports.now(), parameters: { ...parameters } }, generation);
+    { kind: "tool", tool, success: result.success, executedAt: ports.now(), parameters: { ...parameters } }, evidence);
   return finished(turn, ports, admission.resolved.policy, text, !result.success,
     t(result.success ? "done" : "failed", turn.lang));
 }
 
 /** A proposal awaiting the user's yes: offered here only when it may run here, in full view. */
 function proposal(turn: LiveTurn, ports: LockedTurnPorts, tool: string, parameters: Record<string, unknown>,
-  message: string, grounding: Grounding): Promise<void> {
+  message: string, grounding: Grounding, evidence: RunEvidence): Promise<void> {
   const admission = lockAdmission(tool, turn.gate);
   if (!admission.executable) return escalate(turn, ports, admission.escalation);
   // A confirmation is a decision about details; a redacted surface cannot show them.
   if (admission.resolved.policy !== "allow_locked") {
     return escalate(turn, ports, { capability: admission.resolved.capability, policy: admission.resolved.policy, tool });
   }
-  turn.confirm = { kind: "tool", tool, parameters, grounding };
+  turn.confirm = { kind: "tool", tool, parameters, grounding, evidence };
   return show(turn, ports, { kind: "confirm", text: message }, message);
 }
 
 async function handoffOutcome(turn: LiveTurn, ports: LockedTurnPorts, status: string, message: string,
-  pendingId: string | null, awaitingConfirmation: boolean): Promise<void> {
+  pendingId: string | null, awaitingConfirmation: boolean, evidence: RunEvidence = {}): Promise<void> {
   const policy = resolveLockPolicy("provider_handoff", turn.gate.overrides).policy;
   if (awaitingConfirmation && pendingId) {
     // The provider's own confirmation policy, unchanged by the lock: asked here, and a yes is
     // a yes to HOLDING it — the launch still waits for unlock. Unlocking is never a yes.
-    turn.confirm = { kind: "handoff", pendingId };
+    turn.confirm = { kind: "handoff", pendingId, evidence };
     // Open chat moves the question itself, unanswered, to the conversation.
-    produced(turn, ports, message, "provider_handoff", policy, { kind: "handoff", pendingId, status });
+    produced(turn, ports, message, "provider_handoff", policy, { kind: "handoff", pendingId, status }, evidence);
     return show(turn, ports, { kind: "confirm", text: message }, message);
   }
   if (status === "pending_unlock" || status === "pending_foreground") {
     turn.deferred = pendingId;
-    if (pendingId) produced(turn, ports, message, "provider_handoff", policy, { kind: "handoff", pendingId, status });
+    if (pendingId) produced(turn, ports, message, "provider_handoff", policy, { kind: "handoff", pendingId, status }, evidence);
     const text = `${message} ${t("continueAfterUnlock", turn.lang)}`;
     return show(turn, ports, { kind: "deferred", text }, text);
   }
@@ -267,17 +286,18 @@ async function respond(turn: LiveTurn, ports: LockedTurnPorts, text: string, res
   switch (res.type) {
     case "tool_call":
       return toolOutcome(turn, ports, res.tool, res.parameters, res.message, res.result,
-        source === "model" ? res.generation : undefined);
+        runEvidence(res, source === "model"));
     case "pending_tool_call":
       return proposal(turn, ports, res.tool, res.parameters, res.message,
-        source === "deterministic" ? parserGrounding(text, turn.lang) : { source: "model", utterance: text, lang: turn.lang });
+        source === "deterministic" ? parserGrounding(text, turn.lang) : { source: "model", utterance: text, lang: turn.lang },
+        runEvidence(res, source === "model"));
     case "error":
       return show(turn, ports, { kind: "result", text: res.error, failed: true }, res.error);
     case "text": {
       if (res.lockEscalation) return escalate(turn, ports, res.lockEscalation);
       if (res.handoff) {
         return handoffOutcome(turn, ports, res.handoff.status, res.content, res.handoff.pendingId,
-          res.handoff.awaitingConfirmation);
+          res.handoff.awaitingConfirmation, runEvidence(res, source === "model"));
       }
       // A question the user still owes an answer to. Answering it is a conversation, which
       // belongs to the unlocked assistant: the original utterance is redelivered there.
@@ -290,13 +310,14 @@ async function respond(turn: LiveTurn, ports: LockedTurnPorts, text: string, res
       const answer = source === "model" ? visibleAnswer(res.content) : res.content;
       if (!answer) return show(turn, ports, { kind: "result", text: t("noAnswer", turn.lang), failed: true }, null);
       // The answer exactly as produced — the one Open chat writes; the model is never asked again.
-      const gen = source === "model" ? res.generation : undefined;
+      const evidence = runEvidence(res, source === "model");
+      const gen = evidence.generation;
       produced(turn, ports, answer, "general_questions", policy,
         source === "model"
           ? { kind: "model", ...(gen?.modelName ? { modelName: gen.modelName } : {}),
               ...(gen ? { backendLabel: gen.backendLabel } : {}) }
           : { kind: "deterministic" },
-        gen);
+        evidence);
       return finished(turn, ports, policy, answer, false, t("answerReady", turn.lang));
     }
   }
@@ -430,7 +451,7 @@ export async function runLockedAction(id: number, action: LockedAction, ports: L
       if (c.kind === "handoff") {
         const r = await confirmHandoff(c.pendingId, owner, turn.lang);
         if (!isLive(turn)) return;
-        return handoffOutcome(turn, ports, r.status, r.message, r.pendingId, r.awaitingConfirmation);
+        return handoffOutcome(turn, ports, r.status, r.message, r.pendingId, r.awaitingConfirmation, c.evidence);
       }
       let result: ToolCallResult;
       try {
@@ -440,7 +461,9 @@ export async function runLockedAction(id: number, action: LockedAction, ports: L
         result = { success: false, message: err instanceof Error ? err.message : String(err) };
       }
       if (!isLive(turn)) return;
-      return toolOutcome(turn, ports, c.tool, c.parameters, result.message, result);
+      // The proposal's own record (as the overlay keeps it): the confirm is the user's yes, not
+      // a second run, and the stored receipt says what became of it.
+      return toolOutcome(turn, ports, c.tool, c.parameters, result.message, result, c.evidence);
     }
 
     case "open_chat":

@@ -22,6 +22,12 @@ import { StallRecoveryDialog } from "../components/StallRecoveryDialog";
 import { ThreadModelBar, ThreadModelPicker } from "../components/ThreadModelPicker";
 import { useThreadRoutingStore } from "../lib/store/thread-routing-store";
 import { DEFAULT_THREAD_ROUTING } from "../lib/models/thread-routing";
+import {
+  takeInitialWidgetLink,
+  takeWidgetLink,
+  widgetPromptNeedsFreshConversation,
+  type WidgetLink,
+} from "../lib/navigation/widget-link";
 import { useKeyboardHeight } from "../lib/ui/keyboard";
 import { colors, spacing, typography, radii } from "../lib/theme";
 import type { Language, Message } from "../lib/orchestrator/types";
@@ -67,7 +73,6 @@ export default function ChatScreen() {
   const lastScrollRef = useRef(0);
   const chatInputRef = useRef<ChatInputHandle>(null);
   const keyboardHeight = useKeyboardHeight();
-  const handledUrlRef = useRef<string | null>(null);
 
   const messages = useChatStore((s) => s.messages);
   const isGenerating = useChatStore((s) => s.isGenerating);
@@ -167,46 +172,41 @@ export default function ChatScreen() {
     });
   }, [navigation, conversationTitle, clearConversation]);
 
-  // Handle deep links from widget (voice text or focus request)
-  const handleDeepLink = (url: string) => {
-    if (!url || url === handledUrlRef.current) return;
-    handledUrlRef.current = url;
-
-    try {
-      const parsed = new URL(url);
-      if (parsed.hostname === "chat" || parsed.pathname === "/chat") {
-        const voiceText = parsed.searchParams.get("voice_text");
-        const focus = parsed.searchParams.get("focus");
-
-        if (voiceText) {
-          // Security: never auto-send from a deep link (the vesta:// scheme is
-          // BROWSABLE, so any app/web page could fire it). Pre-fill the input
-          // and let the user review and send explicitly. Cap length too.
-          const prefill = voiceText.slice(0, 1000);
-          setTimeout(() => {
-            chatInputRef.current?.setText(prefill);
-            chatInputRef.current?.focus();
-          }, 300);
-        } else if (focus) {
-          // Focus the input
-          setTimeout(() => chatInputRef.current?.focus(), 300);
-        }
+  // The home-screen widget's links (lib/navigation/widget-link.ts). Expo Router has already
+  // routed `vesta://chat…` to this screen (app/+native-intent.tsx); the payload comes from
+  // Linking. A voice prompt is PRE-FILLED, never sent: the scheme is BROWSABLE, so any app or web
+  // page can fire it. It goes into a fresh default-routed conversation unless the one on screen
+  // is already an empty default draft, so it never lands in a thread routed to another model or
+  // profile.
+  const handleWidgetLink = (link: WidgetLink | null) => {
+    if (!link) return;
+    if (link.kind === "voice") {
+      const chat = useChatStore.getState();
+      const routing = useThreadRoutingStore.getState().byConversation[chat.conversationId] ?? DEFAULT_THREAD_ROUTING;
+      if (widgetPromptNeedsFreshConversation({ messageCount: chat.messages.length, routingKind: routing.kind })) {
+        chat.clearConversation();
       }
-    } catch {}
+      setTimeout(() => {
+        chatInputRef.current?.setText(link.text);
+        chatInputRef.current?.focus();
+      }, 300);
+    } else {
+      setTimeout(() => chatInputRef.current?.focus(), 300);
+    }
   };
 
-  // Check initial URL (cold launch from widget)
+  // Cold launch: the launch URL, delivered once per process however often this re-runs.
   useEffect(() => {
-    Linking.getInitialURL().then((url) => {
-      if (url) handleDeepLink(url);
-    });
-  }, [modelLoaded]);
+    Linking.getInitialURL()
+      .then((url) => handleWidgetLink(takeInitialWidgetLink(url)))
+      .catch(() => {});
+  }, []);
 
-  // Listen for new URLs (warm launch from widget)
+  // Warm launch / backgrounded app: every `url` event is its own delivery.
   useEffect(() => {
-    const sub = Linking.addEventListener("url", ({ url }) => handleDeepLink(url));
+    const sub = Linking.addEventListener("url", ({ url }) => handleWidgetLink(takeWidgetLink(url)));
     return () => sub.remove();
-  }, [modelLoaded]);
+  }, []);
 
   // Scroll on new complete messages
   useEffect(() => {

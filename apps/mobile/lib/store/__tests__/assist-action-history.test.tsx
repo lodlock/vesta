@@ -519,7 +519,7 @@ describe("resultDeadline is the auto-finish timer's own deadline", () => {
     await turn;
     await flush();
     const armed = state().resultDeadline!;
-    expect(armed).toEqual({ sessionId: id, deadline: Date.now() + 10_000, ms: 10_000 });
+    expect(armed).toEqual({ sessionId: id, deadline: Date.now() + 10_000, ms: 10_000, kind: "result" });
     await advance(armed.deadline - Date.now() - 1);
     expect(state().active).toBe(true);
     await advance(1);
@@ -548,7 +548,7 @@ describe("resultDeadline is the auto-finish timer's own deadline", () => {
     const id = await invoke("what's the time in Tokyo, roughly");
     await advance(6_000);
     state().keepAlive();
-    expect(state().resultDeadline).toEqual({ sessionId: id, deadline: Date.now() + 10_000, ms: 10_000 });
+    expect(state().resultDeadline).toEqual({ sessionId: id, deadline: Date.now() + 10_000, ms: 10_000, kind: "result" });
     await advance(9_999);
     expect(state().active).toBe(true);
     await advance(1);
@@ -583,12 +583,70 @@ describe("resultDeadline is the auto-finish timer's own deadline", () => {
     await turn;
   });
 
-  it("is never published for a long answer, a confirm step or a failure", async () => {
+  // Build 1206: the long answer's 120 s window had no countdown, because it was a separate timer
+  // that published no deadline. It is now armed by the same timer, with its own window.
+  it("a long answer publishes its own inactivity window (default 120 s), the timer's real deadline", async () => {
+    await db.setConfig("assist_long_answer_dismiss_seconds", ""); // unset: the default
+    modelAnswer("A long answer. ".repeat(60));
+    const id = await invoke("tell me about the hearth");
+    expect(state().resultDeadline).toEqual({ sessionId: id, deadline: Date.now() + 120_000, ms: 120_000, kind: "long_answer" });
+    await advance(119_999);
+    expect(state().active).toBe(true);
+    await advance(1);
+    expect(state().active).toBe(false);
+    expect(state().resultDeadline).toBeNull();
+  });
+
+  it("a long answer uses the configured long-answer window, not the result window; scrolling restarts it", async () => {
+    await db.setConfig("assist_result_dismiss_seconds", "5");
+    await db.setConfig("assist_long_answer_dismiss_seconds", "30");
+    modelAnswer("A long answer. ".repeat(60));
+    const id = await invoke("tell me about the hearth");
+    expect(state().resultDeadline).toMatchObject({ sessionId: id, ms: 30_000, kind: "long_answer" });
+    await advance(20_000);
+    state().keepAlive();
+    expect(state().resultDeadline).toEqual({ sessionId: id, deadline: Date.now() + 30_000, ms: 30_000, kind: "long_answer" });
+    await advance(29_999);
+    expect(state().active).toBe(true);
+    await advance(1);
+    expect(state().active).toBe(false);
+  });
+
+  it("a long answer is not on any timer while it is still being spoken, or before its card is drawn", async () => {
+    let endSpeech: (o: "done") => void = () => {};
+    speech.speak.mockImplementationOnce(() => new Promise((resolve) => (endSpeech = resolve)));
+    modelAnswer("A long answer. ".repeat(60));
+    const id = nextId();
+    const turn = state().handle("tell me about the hearth", id, { foreground: true });
+    await flush();
+    expect(state().phase).toBe("answer");
+    // Past the whole 120 s window, inside the speech backstop (20 s + 120 ms/char ≈ 128 s for
+    // this text): still speaking, so nothing is armed and scrolling arms nothing.
+    await advance(125_000);
+    state().keepAlive();
+    expect(state()).toMatchObject({ active: true, autoFinishPending: false, resultDeadline: null });
+    endSpeech("done");
+    await turn;
+    await flush();
+    expect(state().resultDeadline).toMatchObject({ sessionId: id, deadline: Date.now() + state().resultDeadline!.ms, kind: "long_answer" });
+  });
+
+  it("a long answer's deadline is cleared by Done and by a newer invocation (stale-timer protection)", async () => {
     modelAnswer("A long answer. ".repeat(60));
     await invoke("tell me about the hearth");
-    expect(state().autoFinishPending).toBe(true); // the 120 s inactivity window
+    expect(state().resultDeadline).not.toBeNull();
+    state().close();
     expect(state().resultDeadline).toBeNull();
 
+    modelAnswer("A long answer. ".repeat(60));
+    const older = await invoke("tell me about the hearth");
+    parserTimer();
+    const newer = await invoke("set a 30 second timer");
+    expect(state().resultDeadline).toMatchObject({ sessionId: newer, kind: "result" });
+    expect(newer).not.toBe(older);
+  });
+
+  it("is never published for a confirm step or a failure", async () => {
     modelProposal();
     await invoke("set a timer for forty-five seconds");
     expect(state().phase).toBe("confirm");

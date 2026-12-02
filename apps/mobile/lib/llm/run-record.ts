@@ -121,6 +121,12 @@ export interface RunRecord {
   /** Why generation stopped, when the runtime says ("eos", "max_tokens", …). */
   stopReason?: string;
   /**
+   * The output limit this run was asked for and the one the lane was sent (./output-limit).
+   * Absent when the caller set no limit: the lane's own default applied, which Vesta does not
+   * restate as a fact it chose.
+   */
+  outputLimit?: import("./output-limit").OutputLimit;
+  /**
    * The context window this run had, in tokens, as the lane that ran it knows
    * it — llama.rn's loaded context size, QAIRT's usable bundle context.
    *

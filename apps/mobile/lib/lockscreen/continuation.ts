@@ -19,6 +19,7 @@
 
 import { persistAssistSessionMessages } from "../store/assist-session";
 import type { GenerationMetadata } from "../llm/generation-metadata";
+import type { MessageProducer } from "../orchestrator/message-producer";
 import type { LockScreenTurnOrigin } from "./provenance";
 
 /** A finished lock-screen turn, as Open chat writes it. */
@@ -26,7 +27,10 @@ export interface LockedTurnRecord {
   readonly prompt: string;
   /** The full visible result — never the redacted status line. */
   readonly response: string;
+  /** The model run behind the result, exactly as the orchestrator reported it. */
   readonly generation?: GenerationMetadata;
+  /** What handled the turn, as the orchestrator froze it (./message-producer). */
+  readonly producer?: MessageProducer;
   readonly origin: Omit<LockScreenTurnOrigin, "continuedAt">;
 }
 
@@ -45,6 +49,9 @@ export async function writeLockedTurn(record: LockedTurnRecord, now: number): Pr
       promptAt: record.origin.invokedAt,
       responseAt: record.origin.completedAt,
       ...(record.generation ? { generation: record.generation } : {}),
+      // The receipt of an action stays in the turn origin only: a lock-screen turn writes no
+      // replayable tool payload into history (see the continuation tests).
+      ...(record.producer ? { producer: record.producer } : {}),
       turnOrigin: { ...record.origin, continuedAt: now },
     },
   );

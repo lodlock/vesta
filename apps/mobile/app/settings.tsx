@@ -35,7 +35,21 @@ import {
   loadResultDismissSeconds,
   saveResultDismissSeconds,
   type ResultDismissSeconds,
+  DEFAULT_LONG_ANSWER_DISMISS_SECONDS,
+  LONG_ANSWER_DISMISS_CHOICES,
+  loadLongAnswerDismissSeconds,
+  saveLongAnswerDismissSeconds,
+  type LongAnswerDismissSeconds,
 } from "../lib/assist/result-dismiss";
+import {
+  ASSIST_OUTPUT_LIMIT_CHOICES,
+  ASSIST_OUTPUT_LIMIT_KEY,
+  DEFAULT_ASSIST_OUTPUT_TOKENS,
+  advisoryAssistLimit,
+  estimatedDecodeSeconds,
+  parseAssistOutputLimit,
+} from "../lib/llm/output-limit";
+import { getLastRun } from "../lib/llm/run-record";
 import { useModelStore } from "../lib/store/model-store";
 import { GenieXComputeSelector } from "../components/GenieXComputeSelector";
 import { getActiveModel } from "../lib/models/model-registry";
@@ -865,9 +879,17 @@ function AssistantCard() {
   const [resultSeconds, setResultSeconds] = useState<ResultDismissSeconds>(
     DEFAULT_RESULT_DISMISS_SECONDS,
   );
+  const [longSeconds, setLongSeconds] = useState<LongAnswerDismissSeconds>(
+    DEFAULT_LONG_ANSWER_DISMISS_SECONDS,
+  );
+  const [outputTokens, setOutputTokens] = useState<number>(DEFAULT_ASSIST_OUTPUT_TOKENS);
 
   const refresh = useCallback(() => {
     loadResultDismissSeconds().then(setResultSeconds);
+    loadLongAnswerDismissSeconds().then(setLongSeconds);
+    getConfig(ASSIST_OUTPUT_LIMIT_KEY)
+      .then((v) => setOutputTokens(parseAssistOutputLimit(v)))
+      .catch(() => setOutputTokens(DEFAULT_ASSIST_OUTPUT_TOKENS));
     isDefaultAssistant().then(setIsDefault).catch(() => setIsDefault(false));
     getConfig("assist_auto_model")
       .then((v) => setAutoModel(v !== "false"))
@@ -889,6 +911,36 @@ function AssistantCard() {
   const chooseResultSeconds = (seconds: ResultDismissSeconds) => {
     setResultSeconds(seconds);
     saveResultDismissSeconds(seconds).catch(() => {});
+  };
+  const chooseLongSeconds = (seconds: LongAnswerDismissSeconds) => {
+    setLongSeconds(seconds);
+    saveLongAnswerDismissSeconds(seconds).catch(() => {});
+  };
+  // The advisory comes from THIS device's last measured foreground decode speed — never from a
+  // model or device name. Without a measurement there is no recommendation, and nothing to
+  // confirm. Choosing above it asks once, and the user's answer stands.
+  const lastDecode = getLastRun("foreground")?.decodeTokensPerSecond;
+  const recommended = advisoryAssistLimit(lastDecode);
+  const saveOutputTokens = (tokens: number) => {
+    setOutputTokens(tokens);
+    setConfig(ASSIST_OUTPUT_LIMIT_KEY, String(tokens)).catch(() => {});
+  };
+  const chooseOutputTokens = (tokens: number) => {
+    if (recommended === null || tokens <= recommended || tokens <= outputTokens) {
+      saveOutputTokens(tokens);
+      return;
+    }
+    const secs = estimatedDecodeSeconds(tokens, lastDecode);
+    Alert.alert(
+      "Use a longer answer limit?",
+      `${tokens} tokens is above the ${recommended} suggested for this device` +
+        (secs !== null ? ` (about ${Math.round(secs)} s at the last measured ${lastDecode!.toFixed(1)} tokens/s)` : "") +
+        ". Longer answers take longer, use more memory and more battery. This is only a suggestion.",
+      [
+        { text: "Cancel", style: "cancel" },
+        { text: "Use anyway", onPress: () => saveOutputTokens(tokens) },
+      ],
+    );
   };
 
   const request = async () => {
@@ -969,6 +1021,48 @@ function AssistantCard() {
               accessibilityState={{ selected: resultSeconds === s }} onPress={() => chooseResultSeconds(s)}
               style={[styles.lockChip, resultSeconds === s && styles.lockChipSelected]} activeOpacity={0.7}>
               <Text style={styles.toggleHint}>{s} s</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </View>
+
+      <View style={{ marginTop: spacing.lg }} testID="assist-long-answer-dismiss">
+        <Text style={styles.toggleTitle}>Keep long answers on screen</Text>
+        <Text style={styles.toggleHint}>
+          An answer long enough to scroll stays up this long after it has been read aloud. A
+          countdown shows the time left, and scrolling starts it over.
+        </Text>
+        <View style={styles.lockRow}>
+          {LONG_ANSWER_DISMISS_CHOICES.map((s) => (
+            <TouchableOpacity key={s} testID={`assist-long-answer-dismiss-${s}`} accessibilityRole="button"
+              accessibilityState={{ selected: longSeconds === s }} onPress={() => chooseLongSeconds(s)}
+              style={[styles.lockChip, longSeconds === s && styles.lockChipSelected]} activeOpacity={0.7}>
+              <Text style={styles.toggleHint}>{s < 60 ? `${s} s` : `${s / 60} min`}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </View>
+
+      <View style={{ marginTop: spacing.lg }} testID="assist-output-limit">
+        <Text style={styles.toggleTitle}>Answer length limit</Text>
+        <Text style={styles.toggleHint}>
+          The most tokens the model may write for one assistant answer (default{" "}
+          {DEFAULT_ASSIST_OUTPUT_TOKENS}). Higher limits can take longer, use more memory and more
+          battery. An answer that reaches the limit is marked as cut off. The limit never exceeds
+          the loaded model’s context; a long prompt can still leave less room.
+        </Text>
+        {recommended !== null && (
+          <Text style={styles.toggleHint} testID="assist-output-limit-advice">
+            Suggested for this device: up to {recommended} (last measured {lastDecode!.toFixed(1)}{" "}
+            tokens/s). A suggestion only.
+          </Text>
+        )}
+        <View style={styles.lockRow}>
+          {ASSIST_OUTPUT_LIMIT_CHOICES.map((n) => (
+            <TouchableOpacity key={n} testID={`assist-output-limit-${n}`} accessibilityRole="button"
+              accessibilityState={{ selected: outputTokens === n }} onPress={() => chooseOutputTokens(n)}
+              style={[styles.lockChip, outputTokens === n && styles.lockChipSelected]} activeOpacity={0.7}>
+              <Text style={styles.toggleHint}>{n}</Text>
             </TouchableOpacity>
           ))}
         </View>
