@@ -1,202 +1,160 @@
 // The build counter's contract, which is mostly about refusing.
 //
-// One number, from two files: a tracked floor (version.properties.seed) and a
-// gitignored live counter (version.properties). The rule is one expression —
-// the next number is max(local, seed) + 1 — and everything here is either that
-// expression or a case where the counter cannot be trusted and the required
-// answer is to throw.
+// Numbers are allocated under a lock from state shared by every worktree of a
+// clone (<git-common-dir>/vesta-build-numbers/), recorded in an append-only
+// ledger before any counter moves, and never below the tracked seed or any
+// checkout's old per-checkout counter. A returned number is a promise that no
+// other APK on this machine carries it; when the state cannot be trusted the
+// only way to keep that promise is to not return one.
 //
-// A returned number is a promise that no other APK will carry it. The only way
-// to keep that promise when the state is unreadable is to not return one, so
-// there is deliberately no default, no repair of a corrupt counter, and no
-// "start again from 1": those are the three ways two APKs come to share a
-// build number. The one automatic repair that IS allowed is creating a counter
-// that does not exist at all, from the tracked floor — that adds a number, it
-// does not replace one.
+// Most tests run against real temporary directories laid out like a clone
+// (a .git directory, linked worktrees with .git files), because the git
+// layout discovery and the O_EXCL lock are the parts worth proving on a real
+// filesystem. Fault injection wraps the real filesystem.
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 
+import { spawn } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
 
-const counter = require("../build-number") as {
-  COUNTER_FILENAME: string;
-  SEED_FILENAME: string;
-  TEMP_FILENAME: string;
-  KEY: string;
-  MAX_VERSION_CODE: number;
-  READ_ONLY_TASKS: Set<string>;
-  BuildNumberError: new (m: string) => Error;
-  counterPath: (root: string) => string;
-  seedPath: (root: string) => string;
-  formatCounterFile: (n: number) => string;
-  parseBuildNumber: (text: unknown, where: string) => number;
-  shouldConsumeBuildNumber: (
-    taskNames: string[],
-    options?: { dryRun?: boolean },
-  ) => boolean;
-  resolveBuildNumber: (
-    root: string,
-    options?: ResolveOptions & { consume?: boolean },
-  ) => {
-    value: number;
-    previous: number;
-    seed: number;
-    bootstrapped: boolean;
-    raisedToSeed: boolean;
-    path: string;
-  };
-  readBuildNumber: (root: string, options?: ResolveOptions) => number;
-  incrementBuildNumber: (
-    root: string,
-    options?: ResolveOptions,
-  ) => {
-    previous: number;
-    next: number;
-    path: string;
-    seed: number;
-    bootstrapped: boolean;
-    raisedToSeed: boolean;
-  };
-};
+const MODULE = path.resolve(__dirname, "..", "build-number.js");
+const counter = require(MODULE);
 
-interface CounterIo {
-  readFileSync: (p: string, enc: string) => string;
-  writeFileSync: (p: string, data: string, enc: string) => void;
-  renameSync: (from: string, to: string) => void;
-}
-interface ResolveOptions {
-  io?: CounterIo;
-  onNote?: (note: string) => void;
+type Env = Record<string, string | undefined>;
+const NO_ENV: Env = {};
+const NOW = () => new Date("2026-12-02T12:00:00.000Z");
+
+const tempDirs: string[] = [];
+afterAll(() => {
+  for (const d of tempDirs) fs.rmSync(d, { recursive: true, force: true });
+});
+
+function tmp(): string {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "vesta-build-number-"));
+  tempDirs.push(d);
+  return d;
 }
 
-const ROOT = path.join("C:", "repo", "apps", "mobile");
-const FILE = path.join(ROOT, "version.properties");
-const SEED = path.join(ROOT, "version.properties.seed");
-const TEMP = path.join(ROOT, "version.properties.tmp");
-
-function enoent(): NodeJS.ErrnoException {
-  const e: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory");
-  e.code = "ENOENT";
-  return e;
+function write(file: string, text: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text, "utf8");
 }
 
-/**
- * An in-memory filesystem, so the failure paths — a write that throws, a
- * rename that silently keeps the old bytes — can be driven directly. Those are
- * the paths that matter and the ones a real disk will not produce on demand.
- */
-function memoryIo(
-  files: Record<string, string>,
-  faults: { write?: Error; rename?: Error; loseWrite?: boolean } = {},
-): CounterIo & { files: Record<string, string> } {
-  return {
-    files,
-    readFileSync: (p) => {
-      if (!(p in files)) throw enoent();
-      return files[p];
-    },
-    writeFileSync: (p, data) => {
-      if (faults.write) throw faults.write;
-      if (faults.loseWrite) return; // reported success, wrote nothing
-      files[p] = data;
-    },
-    renameSync: (from, to) => {
-      if (faults.rename) throw faults.rename;
-      if (!(from in files)) throw enoent();
-      files[to] = files[from];
-      delete files[from];
-    },
-  };
+const SHA = "0123456789abcdef0123456789abcdef01234567";
+
+/** A main checkout: <root>/.git (directory) and <root>/apps/mobile with a seed. */
+function makeRepo(seed = 1000): { root: string; mobile: string; git: string } {
+  const root = tmp();
+  const git = path.join(root, ".git");
+  write(path.join(git, "HEAD"), "ref: refs/heads/main\n");
+  write(path.join(git, "refs", "heads", "main"), SHA + "\n");
+  const mobile = path.join(root, "apps", "mobile");
+  write(counter.seedPath(mobile), `VERSION_CODE=${seed}\n`);
+  return { root, mobile, git };
 }
 
-/** A tree with a seed and, optionally, a live counter. */
-function tree(seed: number, local?: number): Record<string, string> {
-  const files: Record<string, string> = { [SEED]: `VERSION_CODE=${seed}\n` };
-  if (local !== undefined) files[FILE] = counter.formatCounterFile(local);
-  return files;
+/** A linked worktree under <root>/.worktrees/<name>, registered as git does it. */
+function addWorktree(root: string, name: string, seed = 1000): string {
+  const wt = path.join(root, ".worktrees", name);
+  const admin = path.join(root, ".git", "worktrees", name);
+  write(path.join(wt, ".git"), `gitdir: ${admin.split(path.sep).join("/")}\n`);
+  write(path.join(admin, "gitdir"), path.join(wt, ".git").split(path.sep).join("/") + "\n");
+  write(path.join(admin, "commondir"), "../..\n");
+  write(path.join(admin, "HEAD"), `ref: refs/heads/${name}\n`);
+  const mobile = path.join(wt, "apps", "mobile");
+  write(counter.seedPath(mobile), `VERSION_CODE=${seed}\n`);
+  return mobile;
 }
 
-function notesOf(fn: (onNote: (n: string) => void) => void): string[] {
-  const notes: string[] = [];
-  fn((n) => notes.push(n));
-  return notes;
+function sharedDir(root: string) {
+  return path.join(root, ".git", counter.SHARED_DIRNAME);
 }
+
+function ledgerLines(dir: string): Record<string, unknown>[] {
+  const file = path.join(dir, counter.LEDGER_FILENAME);
+  if (!fs.existsSync(file)) return [];
+  return fs
+    .readFileSync(file, "utf8")
+    .split("\n")
+    .filter((l) => l.length > 0)
+    .map((l) => JSON.parse(l));
+}
+
+function readCounter(file: string): number {
+  return counter.parseBuildNumber(fs.readFileSync(file, "utf8"), file);
+}
+
+function allocate(mobile: string, extra: Record<string, unknown> = {}) {
+  return counter.incrementBuildNumber(mobile, { env: NO_ENV, now: NOW, ...extra });
+}
+
+// ---------------------------------------------------------------------------
 
 describe("parseBuildNumber", () => {
+  const FILE = "version.properties";
+
   it("reads the number out of a file this module wrote", () => {
     expect(counter.parseBuildNumber(counter.formatCounterFile(1000), FILE)).toBe(1000);
   });
 
   it("ignores comments, blank lines and CRLF", () => {
-    const text = "# a comment\r\n\r\n!another\r\n  VERSION_CODE = 1041  \r\n";
-    expect(counter.parseBuildNumber(text, FILE)).toBe(1041);
+    expect(counter.parseBuildNumber("# c\r\n\r\n!x\r\n  VERSION_CODE = 1041  \r\n", FILE)).toBe(1041);
   });
 
-  it("accepts zero", () => {
+  it("accepts zero and Android's maximum", () => {
     expect(counter.parseBuildNumber("VERSION_CODE=0\n", FILE)).toBe(0);
-  });
-
-  it("accepts Android's maximum", () => {
-    expect(counter.parseBuildNumber("VERSION_CODE=2100000000\n", FILE)).toBe(
-      counter.MAX_VERSION_CODE,
-    );
+    expect(counter.parseBuildNumber("VERSION_CODE=2100000000\n", FILE)).toBe(counter.MAX_VERSION_CODE);
   });
 
   it.each([
     ["VERSION_CODE=TWO\n", /not a non-negative integer/],
     ["VERSION_CODE=\n", /not a non-negative integer/],
-    ["VERSION_CODE=1 2\n", /not a non-negative integer/],
     ["VERSION_CODE=-1000\n", /not a non-negative integer/],
     ["VERSION_CODE=1.5\n", /not a non-negative integer/],
     ["VERSION_CODE=0x10\n", /not a non-negative integer/],
-    ["VERSION_CODE=1e3\n", /not a non-negative integer/],
-    // Leading zeroes are REJECTED. Nothing writes a padded number, so one means
-    // the file was hand-edited or produced by something else — and 0008 read as
-    // octal by another parser is a different number than read as decimal.
     ["VERSION_CODE=0008\n", /not a non-negative integer/],
     ["VERSION_CODE\n", /not KEY=VALUE/],
     ["BUILD=3\n", /unexpected key/],
-    ["VERSION_CODE=3\nBUILD_NUMBER=4\n", /unexpected key/],
     ["# nothing here\n", /no VERSION_CODE line/],
     ["VERSION_CODE=3\nVERSION_CODE=9\n", /undecidable/],
+    ["VERSION_CODE=2100000001\n", /maximum versionCode/],
+    ["VERSION_CODE=99999999999999999999\n", /maximum versionCode/],
   ])("refuses %j", (text, message) => {
     expect(() => counter.parseBuildNumber(text, FILE)).toThrow(message);
   });
-
-  // Android's ceiling is authoritative, and nothing promotes to another
-  // numeric type to slip past it.
-  it.each([
-    "VERSION_CODE=2100000001\n",
-    "VERSION_CODE=2147483647\n", // Java's Integer.MAX_VALUE — still too big
-    "VERSION_CODE=9007199254740993\n", // beyond JS's safe integers
-    "VERSION_CODE=99999999999999999999\n",
-  ])("refuses %j as above Android's maximum", (text) => {
-    expect(() => counter.parseBuildNumber(text, FILE)).toThrow(/maximum versionCode/);
-  });
-
-  it("names the file it is complaining about", () => {
-    expect(() => counter.parseBuildNumber("nope\n", FILE)).toThrow(FILE);
-  });
 });
 
-describe("shouldConsumeBuildNumber", () => {
-  // Read-only invocations. Skipping is always safe for consistency — the
-  // config plugin reads whatever the counter holds, so a skipped invocation
-  // has the manifest and the embedded config agreeing on the unchanged number.
+// ---------------------------------------------------------------------------
+
+describe("task classification", () => {
   it.each([
+    [[]], // no task: help, or an IDE sync
     [["help"]],
     [["tasks"]],
+    [["tasks", "--all"]], // build 1204 was consumed by exactly this
+    [[":app:tasks", "--all"]],
     [["properties"]],
-    [["dependencies"]],
+    [["dependencies", "--configuration", "releaseRuntimeClasspath"]],
+    [["app:dependencies"]],
     [["clean"]],
     [[":app:clean"]],
-    [["app:dependencies"]],
-    [["clean", "tasks"]],
     [["signingReport"]],
-    [["wrapper"]],
-    [[]], // no task: Gradle runs help, an IDE sync asks for models
+    [["wrapper", "--gradle-version", "9.4.1"]],
+    [["lint"]],
+    [["lintDebug"]],
+    [[":app:lintRelease"]],
+    [["lintVitalRelease"]],
+    [["lintFix"]],
+    [["updateLintBaseline"]],
+    [["test"]],
+    [["testDebugUnitTest"]], // build 1205 was consumed by exactly this
+    [[":app:testReleaseUnitTest"]], // build 1203
+    [[":app:testDebugUnitTest", "--tests", "com.cosmico.vesta.RouterSha256Test"]],
+    [["testDebugUnitTest", "--tests=com.cosmico.vesta.*"]],
+    [["check"]],
+    [["clean", "lint", "testDebugUnitTest"]],
   ])("does not consume for %j", (tasks) => {
     expect(counter.shouldConsumeBuildNumber(tasks)).toBe(false);
   });
@@ -205,273 +163,440 @@ describe("shouldConsumeBuildNumber", () => {
     [["assembleRelease"]],
     [["assembleDebug"]],
     [[":app:assembleRelease"]],
-    [["bundleRelease"]],
+    [["bundleRelease"]], // an AAB
     [["installDebug"]],
-    [["installRelease"]],
-    [["build"]],
     [["packageRelease"]],
-    [[":expo-constants:createExpoConfig"]],
-    [["lint"]], // build-adjacent; a spare number is cheaper than the argument
-    [["clean", "assembleRelease"]], // one building task is enough
-    [["someTaskNobodyListed"]], // the default direction: unknown consumes
+    [["build"]], // assembles
+    [["connectedDebugAndroidTest"]], // installs an APK
+    [["assembleDebugAndroidTest"]],
+    [["connectedCheck"]],
+    [["aR"]], // a Gradle abbreviation is not recognised, so it consumes
+    [["clean", "assembleRelease"]],
+    [["lint", "assembleRelease"]],
+    [["assembleRelease", "-PvestaExpectedProfile=full"]],
+    [["someTaskNobodyListed"]],
+    [["testing"]], // not the unit-test family
   ])("consumes for %j", (tasks) => {
     expect(counter.shouldConsumeBuildNumber(tasks)).toBe(true);
   });
 
   it("does not consume on a dry run, whatever was asked for", () => {
-    expect(
-      counter.shouldConsumeBuildNumber(["assembleRelease"], { dryRun: true }),
-    ).toBe(false);
+    expect(counter.shouldConsumeBuildNumber(["assembleRelease"], { dryRun: true })).toBe(false);
   });
 
-  // The direction that matters. An unrecognised name has to consume: a spare
-  // gap costs nothing, a missed increment means two APKs on one number.
-  it("treats anything it does not recognise as a build", () => {
-    expect(counter.shouldConsumeBuildNumber(["assembleFooBarRelease"])).toBe(true);
-    expect(counter.shouldConsumeBuildNumber(["help", "assembleRelease"])).toBe(true);
+  it("strips options and their values, keeps task names", () => {
+    expect(
+      counter.requestedTasks([":app:testDebugUnitTest", "--tests", "Foo", "--all", "-PvestaX=1", ":app:assembleRelease"]),
+    ).toEqual(["testDebugUnitTest", "assembleRelease"]);
+  });
+
+  // An unknown option's following token is read as a task: the safe direction.
+  it("reads the token after an unknown option as a task", () => {
+    expect(counter.requestedTasks(["lint", "--mystery", "value"])).toEqual(["lint", "value"]);
+    expect(counter.shouldConsumeBuildNumber(["lint", "--mystery", "value"])).toBe(true);
   });
 });
 
-describe("bootstrap from the tracked seed", () => {
-  it("creates the local counter and issues seed + 1", () => {
-    const io = memoryIo(tree(1000));
-    const result = counter.incrementBuildNumber(ROOT, { io });
+// ---------------------------------------------------------------------------
 
-    expect(result.bootstrapped).toBe(true);
-    expect(result.next).toBe(1001);
-    expect(counter.parseBuildNumber(io.files[FILE], FILE)).toBe(1001);
+describe("locating the shared state", () => {
+  it("uses <root>/.git/vesta-build-numbers in a main checkout", () => {
+    const { root, mobile } = makeRepo();
+    const state = counter.locateSharedState(mobile, { env: NO_ENV });
+    expect(state).toMatchObject({ mode: "git", dir: sharedDir(root), mainRoot: root });
   });
 
-  it("says out loud that it bootstrapped", () => {
-    const io = memoryIo(tree(1000));
-    const notes = notesOf((onNote) => counter.incrementBuildNumber(ROOT, { io, onNote }));
-    expect(notes).toContain(
-      "Vesta build counter missing; initialized from repository seed 1000.",
+  it("resolves a linked worktree to the SAME directory", () => {
+    const { root } = makeRepo();
+    const wt = addWorktree(root, "e58");
+    const state = counter.locateSharedState(wt, { env: NO_ENV });
+    expect(state.dir).toBe(sharedDir(root));
+    expect(state.worktreeRoot).toBe(path.join(root, ".worktrees", "e58"));
+  });
+
+  it("refuses a common directory that is not a .git inside a working tree", () => {
+    const outer = tmp();
+    const mobile = path.join(outer, "src", "apps", "mobile");
+    write(counter.seedPath(mobile), "VERSION_CODE=1000\n");
+    const separate = path.join(outer, "gitdata");
+    write(path.join(separate, "HEAD"), "ref: refs/heads/main\n");
+    write(path.join(outer, "src", ".git"), `gitdir: ${separate}\n`);
+    expect(() => counter.locateSharedState(mobile, { env: NO_ENV })).toThrow(/not a `.git` directory/);
+  });
+
+  it("refuses to allocate without git unless standalone mode is asked for", () => {
+    const mobile = path.join(tmp(), "apps", "mobile");
+    write(counter.seedPath(mobile), "VERSION_CODE=1000\n");
+    expect(() => counter.incrementBuildNumber(mobile, { env: NO_ENV })).toThrow(/VESTA_BUILD_NUMBERS=standalone/);
+    expect(fs.existsSync(counter.counterPath(mobile))).toBe(false);
+  });
+
+  it("allocates in standalone mode inside the source tree, and says so", () => {
+    const mobile = path.join(tmp(), "apps", "mobile");
+    write(counter.seedPath(mobile), "VERSION_CODE=1000\n");
+    const notes: string[] = [];
+    const env = { VESTA_BUILD_NUMBERS: "standalone" };
+    const r = counter.incrementBuildNumber(mobile, { env, now: NOW, onNote: (n: string) => notes.push(n) });
+    expect(r).toMatchObject({ next: 1001, mode: "standalone" });
+    expect(counter.incrementBuildNumber(mobile, { env }).next).toBe(1002);
+    const dir = path.join(mobile, counter.STANDALONE_DIRNAME);
+    expect(ledgerLines(dir).map((l) => l.n)).toEqual([1001, 1002]);
+    expect(notes.join("\n")).toMatch(/unique within this source tree only/);
+  });
+
+  it("refuses standalone mode inside a git checkout", () => {
+    const { mobile } = makeRepo();
+    expect(() => counter.incrementBuildNumber(mobile, { env: { VESTA_BUILD_NUMBERS: "standalone" } })).toThrow(
+      /for source trees without git/,
     );
   });
 
-  // The read path bootstraps too, so `expo prebuild` and `npx expo config
-  // --json` work on a fresh clone with nothing set up by hand — while still
-  // consuming no build number.
-  it("happens on a read as well, without consuming a number", () => {
-    const io = memoryIo(tree(1000));
-    expect(counter.readBuildNumber(ROOT, { io })).toBe(1000);
-    expect(counter.parseBuildNumber(io.files[FILE], FILE)).toBe(1000);
+  it("refuses an unknown mode value", () => {
+    const { mobile } = makeRepo();
+    expect(() => counter.incrementBuildNumber(mobile, { env: { VESTA_BUILD_NUMBERS: "shared" } })).toThrow(/not understood/);
+  });
+
+  // Prebuild and `expo config` only read: a source distribution with no git
+  // can prebuild, and reading never touches the shared state.
+  it("reads without git and without creating shared state", () => {
+    const mobile = path.join(tmp(), "apps", "mobile");
+    write(counter.seedPath(mobile), "VERSION_CODE=1000\n");
+    expect(counter.readBuildNumber(mobile, { env: NO_ENV })).toBe(1000);
+    const { root, mobile: m2 } = makeRepo();
+    expect(counter.readBuildNumber(m2, { env: NO_ENV })).toBe(1000);
+    expect(fs.existsSync(sharedDir(root))).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("allocation", () => {
+  it("bootstraps a fresh clone at seed + 1 and records it everywhere", () => {
+    const { root, mobile } = makeRepo(1000);
+    const r = allocate(mobile, { tasks: [":app:assembleRelease"] });
+    expect(r).toMatchObject({ next: 1001, bootstrapped: true, mode: "git" });
+    expect(readCounter(counter.counterPath(mobile))).toBe(1001);
+    expect(readCounter(path.join(sharedDir(root), counter.SHARED_COUNTER_FILENAME))).toBe(1001);
+    expect(ledgerLines(sharedDir(root))).toEqual([
+      {
+        v: 1,
+        event: "allocate",
+        n: 1001,
+        at: "2026-12-02T12:00:00.000Z",
+        mode: "git",
+        checkout: "apps/mobile",
+        ref: "refs/heads/main",
+        commit: SHA,
+        tasks: [":app:assembleRelease"],
+        after: { source: "seed", value: 1000 },
+      },
+    ]);
+    // the lock is released
+    expect(fs.existsSync(path.join(sharedDir(root), counter.LOCK_FILENAME))).toBe(false);
+  });
+
+  it("hands out a different, increasing number every time", () => {
+    const { mobile } = makeRepo(1000);
+    expect([allocate(mobile).next, allocate(mobile).next, allocate(mobile).next]).toEqual([1001, 1002, 1003]);
   });
 
   it("never writes the tracked seed", () => {
-    const io = memoryIo(tree(1000));
-    const seedBefore = io.files[SEED];
-    counter.incrementBuildNumber(ROOT, { io });
-    counter.incrementBuildNumber(ROOT, { io });
-    counter.readBuildNumber(ROOT, { io });
-    expect(io.files[SEED]).toBe(seedBefore);
+    const { mobile } = makeRepo(1000);
+    const before = fs.readFileSync(counter.seedPath(mobile), "utf8");
+    allocate(mobile);
+    allocate(mobile);
+    expect(fs.readFileSync(counter.seedPath(mobile), "utf8")).toBe(before);
   });
 
-  it("leaves the live counter as the only file it mutates", () => {
-    const io = memoryIo(tree(1000, 1200));
-    counter.incrementBuildNumber(ROOT, { io });
-    expect(Object.keys(io.files).sort()).toEqual([FILE, SEED].sort());
+  it("raises to a seed above every counter", () => {
+    const { mobile } = makeRepo(1200);
+    write(counter.counterPath(mobile), counter.formatCounterFile(850));
+    expect(allocate(mobile)).toMatchObject({ next: 1201, raisedFrom: "seed" });
   });
 
-  it("does not bootstrap from 1 — the seed is the only floor", () => {
-    const io = memoryIo(tree(4242));
-    expect(counter.incrementBuildNumber(ROOT, { io }).next).toBe(4243);
-  });
-
-  it("fails loudly and names the path when the seed is missing", () => {
-    const io = memoryIo({});
-    expect(() => counter.readBuildNumber(ROOT, { io })).toThrow(counter.BuildNumberError);
-    expect(() => counter.readBuildNumber(ROOT, { io })).toThrow(SEED);
-    expect(() => counter.readBuildNumber(ROOT, { io })).toThrow(/is missing/);
-  });
-
-  it("fails loudly when the seed is malformed", () => {
-    const io = memoryIo({ [SEED]: "VERSION_CODE=TWO\n" });
-    expect(() => counter.incrementBuildNumber(ROOT, { io })).toThrow(
-      /not a non-negative integer/,
-    );
-    expect(io.files[FILE]).toBeUndefined();
-  });
-
-  // The case where a silent repair would be actively harmful: the corrupt file
-  // may have held a number higher than the seed, and that number may be on a
-  // device. Overwriting it from the seed would re-issue it.
-  it("refuses a malformed local counter instead of resetting it from the seed", () => {
-    const io = memoryIo({ ...tree(1000), [FILE]: "VERSION_CODE=???\n" });
-    expect(() => counter.incrementBuildNumber(ROOT, { io })).toThrow(
-      counter.BuildNumberError,
-    );
-    expect(io.files[FILE]).toBe("VERSION_CODE=???\n");
+  it("gives two worktrees of one clone distinct numbers", () => {
+    const { root, mobile } = makeRepo(1000);
+    const a = addWorktree(root, "a");
+    const b = addWorktree(root, "b");
+    const issued = [allocate(a).next, allocate(b).next, allocate(mobile).next, allocate(a).next];
+    expect(issued).toEqual([1001, 1002, 1003, 1004]);
+    // each checkout's counter is the number IT was given — what its config plugin reads
+    expect(readCounter(counter.counterPath(a))).toBe(1004);
+    expect(readCounter(counter.counterPath(b))).toBe(1002);
+    expect(readCounter(counter.counterPath(mobile))).toBe(1003);
   });
 });
 
-describe("the floor: max(local, seed) + 1", () => {
-  it("advances by one when the counter is above the seed", () => {
-    const io = memoryIo(tree(1000, 1500));
-    const result = counter.incrementBuildNumber(ROOT, { io });
-    expect(result).toMatchObject({ previous: 1500, next: 1501, raisedToSeed: false });
+// ---------------------------------------------------------------------------
+
+describe("migration from per-checkout counters", () => {
+  // This machine's real shape on 2026-12-02: main checkout 1116 (seed 1000),
+  // the SDK 58 worktree 1205 (seed 1200), no shared state yet.
+  it("continues above every existing checkout's counter", () => {
+    const { root, mobile } = makeRepo(1000);
+    write(counter.counterPath(mobile), counter.formatCounterFile(1116));
+    const e58 = addWorktree(root, "e58", 1200);
+    write(counter.counterPath(e58), counter.formatCounterFile(1205));
+
+    // Allocating from the MAIN checkout must not reissue the worktree's numbers.
+    const r = allocate(mobile);
+    expect(r).toMatchObject({ next: 1206, previous: 1116, raisedFrom: expect.stringContaining("worktree") });
+    expect(allocate(e58).next).toBe(1207);
   });
 
-  it("advances by one when the counter equals the seed", () => {
-    const io = memoryIo(tree(1000, 1000));
-    expect(counter.incrementBuildNumber(ROOT, { io })).toMatchObject({
-      next: 1001,
-      raisedToSeed: false,
+  it("keeps honouring an old-allocator checkout that advances on its own", () => {
+    const { root, mobile } = makeRepo(1000);
+    const old = addWorktree(root, "old");
+    write(counter.counterPath(old), counter.formatCounterFile(1300)); // the old allocator ran
+    expect(allocate(mobile).next).toBe(1301);
+  });
+
+  it("adopt records the high-water mark so it survives a removed worktree", () => {
+    const { root, mobile } = makeRepo(1000);
+    write(counter.counterPath(mobile), counter.formatCounterFile(1116));
+    const e58 = addWorktree(root, "e58", 1200);
+    write(counter.counterPath(e58), counter.formatCounterFile(1205));
+
+    const adopted = counter.adoptExistingCounters(mobile, { env: NO_ENV, now: NOW });
+    expect(adopted).toMatchObject({ highWater: 1205, changed: true });
+    // idempotent
+    expect(counter.adoptExistingCounters(mobile, { env: NO_ENV, now: NOW }).changed).toBe(false);
+    expect(ledgerLines(sharedDir(root)).filter((l) => l.event === "adopt")).toHaveLength(1);
+
+    // the worktree goes away — its counter with it
+    fs.rmSync(path.join(root, ".worktrees"), { recursive: true });
+    fs.rmSync(path.join(root, ".git", "worktrees"), { recursive: true });
+    expect(allocate(mobile).next).toBe(1206);
+  });
+
+  it("skips a registered worktree whose directory is gone", () => {
+    const { root, mobile } = makeRepo(1000);
+    addWorktree(root, "gone");
+    fs.rmSync(path.join(root, ".worktrees", "gone"), { recursive: true });
+    expect(allocate(mobile).next).toBe(1001);
+  });
+
+  it("refuses when another checkout's counter is malformed", () => {
+    const { root, mobile } = makeRepo(1000);
+    const other = addWorktree(root, "other");
+    write(counter.counterPath(other), "VERSION_CODE=???\n");
+    expect(() => allocate(mobile)).toThrow(counter.counterPath(other));
+    expect(fs.existsSync(counter.counterPath(mobile))).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("importing history", () => {
+  it("parses numbers, ranges and notes", () => {
+    expect(counter.parseHistory("# c\n1104-1106 polish\n1116\n", "h")).toEqual([
+      { n: 1104, note: "polish" },
+      { n: 1105, note: "polish" },
+      { n: 1106, note: "polish" },
+      { n: 1116, note: null },
+    ]);
+  });
+
+  it.each([["11x4\n"], ["1110-1100\n"], ["0012\n"], ["1-99999\n"]])("refuses %j", (text) => {
+    expect(() => counter.parseHistory(text, "h")).toThrow(counter.BuildNumberError);
+  });
+
+  it("records each number once, raises the shared counter, and consumes nothing", () => {
+    const { root, mobile } = makeRepo(1000);
+    const entries = counter.parseHistory("1104-1106 a\n1300 b\n", "h");
+    expect(counter.importHistory(mobile, entries, { env: NO_ENV, now: NOW, source: "h" })).toMatchObject({
+      added: 4,
+      shared: 1300,
     });
-  });
-
-  // A clone that last built before the seed moved. Carrying on from 851 would
-  // produce an APK Android refuses to install over the 1000-series build
-  // already on the device.
-  it("raises a counter below the seed rather than continuing under it", () => {
-    const io = memoryIo(tree(1000, 850));
-    const result = counter.incrementBuildNumber(ROOT, { io });
-    expect(result.next).toBe(1001);
-    expect(result.raisedToSeed).toBe(true);
-    expect(counter.parseBuildNumber(io.files[FILE], FILE)).toBe(1001);
-  });
-
-  it("says out loud that it raised the floor", () => {
-    const io = memoryIo(tree(1000, 850));
-    const notes = notesOf((onNote) => counter.incrementBuildNumber(ROOT, { io, onNote }));
-    expect(notes).toContain(
-      "Vesta build counter 850 is below the repository seed 1000; raising to the seed before issuing.",
-    );
-  });
-
-  // A read reports where the tree actually is. Raising is an act of issuing a
-  // number, and a read issues none.
-  it("does not raise on a read", () => {
-    const io = memoryIo(tree(1000, 850));
-    expect(counter.readBuildNumber(ROOT, { io })).toBe(850);
-    expect(counter.parseBuildNumber(io.files[FILE], FILE)).toBe(850);
-  });
-});
-
-describe("issuing a number", () => {
-  it("persists it before returning it", () => {
-    const io = memoryIo(tree(1000, 1200));
-    const { next } = counter.incrementBuildNumber(ROOT, { io });
-    expect(counter.parseBuildNumber(io.files[FILE], FILE)).toBe(next);
-  });
-
-  it("leaves no temp file behind", () => {
-    const io = memoryIo(tree(1000, 1200));
-    counter.incrementBuildNumber(ROOT, { io });
-    expect(io.files[TEMP]).toBeUndefined();
-  });
-
-  // The invariant the whole module exists for.
-  it("hands out a different number every time", () => {
-    const io = memoryIo(tree(1000, 1200));
-    const handed = [
-      counter.incrementBuildNumber(ROOT, { io }).next,
-      counter.incrementBuildNumber(ROOT, { io }).next,
-      counter.incrementBuildNumber(ROOT, { io }).next,
-    ];
-    expect(handed).toEqual([1201, 1202, 1203]);
-    expect(new Set(handed).size).toBe(handed.length);
-  });
-
-  it("refuses when the write fails, and leaves the old number alone", () => {
-    const io = memoryIo(tree(1000, 1200), {
-      write: Object.assign(new Error("ENOSPC: no space left on device"), {
-        code: "ENOSPC",
-      }),
+    expect(counter.importHistory(mobile, entries, { env: NO_ENV, now: NOW, source: "h" })).toMatchObject({
+      added: 0,
+      skipped: 4,
     });
-    expect(() => counter.incrementBuildNumber(ROOT, { io })).toThrow(
-      /could not be persisted/,
-    );
-    expect(() => counter.incrementBuildNumber(ROOT, { io })).toThrow(/ENOSPC/);
-    expect(counter.parseBuildNumber(io.files[FILE], FILE)).toBe(1200);
+    expect(ledgerLines(sharedDir(root)).map((l) => l.n)).toEqual([1104, 1105, 1106, 1300]);
+    expect(fs.existsSync(counter.counterPath(mobile))).toBe(false);
+    expect(allocate(mobile).next).toBe(1301);
   });
 
-  it("refuses when the rename fails", () => {
-    const io = memoryIo(tree(1000, 1200), {
-      rename: new Error("EPERM: operation not permitted"),
-    });
-    expect(() => counter.incrementBuildNumber(ROOT, { io })).toThrow(
-      /could not be persisted/,
-    );
-    expect(counter.parseBuildNumber(io.files[FILE], FILE)).toBe(1200);
-  });
-
-  // A write that reports success and stores nothing. Without the read-back
-  // this returns 1201, the build stamps 1201, and the next build stamps 1201.
-  it("refuses when the file does not read back as what was written", () => {
-    const io = memoryIo(tree(1000, 1200), { loseWrite: true });
-    expect(() => counter.incrementBuildNumber(ROOT, { io })).toThrow(
-      counter.BuildNumberError,
-    );
-  });
-
-  it("refuses to hand out a number above Android's maximum", () => {
-    const io = memoryIo(tree(1000, counter.MAX_VERSION_CODE));
-    expect(() => counter.incrementBuildNumber(ROOT, { io })).toThrow(/would exceed/);
-    // and the counter it could not advance is left exactly as it was
-    expect(counter.parseBuildNumber(io.files[FILE], FILE)).toBe(counter.MAX_VERSION_CODE);
-  });
-
-  // Never a quiet fallback: one error type for every failure, so a caller
-  // cannot accidentally treat one of them as "use the old number".
-  it("throws BuildNumberError on every failure path", () => {
-    for (const io of [
-      memoryIo({}), // no seed
-      memoryIo({ [SEED]: "garbage\n" }), // bad seed
-      memoryIo({ ...tree(1000), [FILE]: "garbage\n" }), // bad counter
-      memoryIo(tree(1000, 1200), { write: new Error("x") }),
-      memoryIo(tree(1000, 1200), { rename: new Error("x") }),
-      memoryIo(tree(1000, 1200), { loseWrite: true }),
-      memoryIo(tree(1000, counter.MAX_VERSION_CODE)),
-    ]) {
-      expect(() => counter.incrementBuildNumber(ROOT, { io })).toThrow(
-        counter.BuildNumberError,
-      );
-    }
+  it("never lowers the shared counter", () => {
+    const { root, mobile } = makeRepo(1000);
+    allocate(mobile);
+    allocate(mobile); // shared 1002
+    counter.importHistory(mobile, [{ n: 900, note: null }], { env: NO_ENV });
+    expect(readCounter(path.join(sharedDir(root), counter.SHARED_COUNTER_FILENAME))).toBe(1002);
   });
 });
 
-describe("on a real filesystem", () => {
-  let dir: string;
+// ---------------------------------------------------------------------------
 
-  beforeEach(() => {
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "vesta-build-number-"));
-    fs.writeFileSync(counter.seedPath(dir), "VERSION_CODE=1000\n", "utf8");
-  });
-  afterEach(() => {
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  it("bootstraps, then round-trips through the temp-file-and-rename path", () => {
-    expect(fs.existsSync(counter.counterPath(dir))).toBe(false);
-
-    expect(counter.incrementBuildNumber(dir).next).toBe(1001);
-    expect(counter.readBuildNumber(dir)).toBe(1001);
-    expect(counter.incrementBuildNumber(dir).next).toBe(1002);
-    expect(counter.readBuildNumber(dir)).toBe(1002);
-
-    expect(fs.existsSync(path.join(dir, counter.TEMP_FILENAME))).toBe(false);
-    expect(fs.readFileSync(counter.counterPath(dir), "utf8")).toBe(
-      counter.formatCounterFile(1002),
-    );
-    // and the tracked floor is exactly as committed
-    expect(fs.readFileSync(counter.seedPath(dir), "utf8")).toBe("VERSION_CODE=1000\n");
+describe("failed builds keep their numbers", () => {
+  // Allocation happens at configuration time; compilation fails later. The
+  // number is already in the ledger and both counters.
+  it("does not reissue a number whose build then failed", () => {
+    const { root, mobile } = makeRepo(1000);
+    const failed = allocate(mobile, { tasks: ["assembleRelease"] }).next;
+    // ...compilation fails; nothing runs the allocator again...
+    expect(allocate(mobile).next).toBe(failed + 1);
+    expect(ledgerLines(sharedDir(root)).map((l) => l.n)).toEqual([1001, 1002]);
   });
 
-  it("refuses a directory with no seed in it", () => {
-    fs.rmSync(counter.seedPath(dir));
-    expect(() => counter.readBuildNumber(dir)).toThrow(/is missing/);
+  // The ledger is written first. A process that dies after the ledger line
+  // and before the counters still leaves the number recorded.
+  it("survives a crash between the ledger and the counters", () => {
+    const { root, mobile } = makeRepo(1000);
+    allocate(mobile); // 1001
+    const crash = {
+      renameSync: (from: string, to: string) => {
+        if (to.endsWith(counter.SHARED_COUNTER_FILENAME)) throw new Error("killed");
+        fs.renameSync(from, to);
+      },
+    };
+    expect(() => allocate(mobile, { io: crash })).toThrow(/could not be persisted/);
+    expect(ledgerLines(sharedDir(root)).map((l) => l.n)).toEqual([1001, 1002]);
+    expect(readCounter(counter.counterPath(mobile))).toBe(1001); // never reached
+    expect(fs.existsSync(path.join(sharedDir(root), counter.LOCK_FILENAME))).toBe(false); // released
+    expect(allocate(mobile).next).toBe(1003); // 1002 is not reissued
+  });
+
+  it("refuses when the ledger append fails, and moves no counter", () => {
+    const { root, mobile } = makeRepo(1000);
+    allocate(mobile);
+    const full = {
+      appendFileSync: () => {
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      },
+    };
+    expect(() => allocate(mobile, { io: full })).toThrow(/ENOSPC/);
+    expect(readCounter(counter.counterPath(mobile))).toBe(1001);
+    expect(readCounter(path.join(sharedDir(root), counter.SHARED_COUNTER_FILENAME))).toBe(1001);
+  });
+
+  it("refuses a write that does not read back", () => {
+    const { mobile } = makeRepo(1000);
+    const lossy = {
+      writeFileSync: (p: string, data: string, opts: fs.WriteFileOptions) => {
+        if (String(p).endsWith(".tmp")) {
+          fs.writeFileSync(p, "VERSION_CODE=1\n", "utf8"); // wrote something else
+          return;
+        }
+        fs.writeFileSync(p, data, opts);
+      },
+    };
+    expect(() => allocate(mobile, { io: lossy })).toThrow(/but the file reads/);
   });
 });
+
+// ---------------------------------------------------------------------------
+
+describe("malformed state stops allocation", () => {
+  function sharedFile(root: string, name: string) {
+    return path.join(sharedDir(root), name);
+  }
+
+  it.each([
+    ["a non-JSON ledger line", "not json\n", /not a JSON record/],
+    ["a record of the wrong version", '{"v":2,"event":"allocate","n":5}\n', /not a version-1 ledger record/],
+    ["an unknown event", '{"v":1,"event":"burn","n":5}\n', /not a version-1 ledger record/],
+    ["a non-numeric n", '{"v":1,"event":"allocate","n":"5"}\n', /`n` is not a build number/],
+    ["a blank line inside", '{"v":1,"event":"allocate","n":5}\n\n{"v":1,"event":"allocate","n":6}\n', /blank line/],
+    ["a truncated last line", '{"v":1,"event":"allocate","n":5}\n{"v":1,"ev', /not a JSON record/],
+  ])("refuses %s", (_label, ledger, message) => {
+    const { root, mobile } = makeRepo(1000);
+    write(sharedFile(root, counter.LEDGER_FILENAME), ledger);
+    expect(() => allocate(mobile)).toThrow(message);
+    expect(fs.existsSync(counter.counterPath(mobile))).toBe(false);
+    expect(fs.readFileSync(sharedFile(root, counter.LEDGER_FILENAME), "utf8")).toBe(ledger);
+    expect(fs.existsSync(sharedFile(root, counter.LOCK_FILENAME))).toBe(false);
+  });
+
+  it("refuses a malformed shared counter", () => {
+    const { root, mobile } = makeRepo(1000);
+    write(sharedFile(root, counter.SHARED_COUNTER_FILENAME), "VERSION_CODE=x\n");
+    expect(() => allocate(mobile)).toThrow(/not a non-negative integer/);
+  });
+
+  it("refuses a malformed local counter instead of resetting it", () => {
+    const { mobile } = makeRepo(1000);
+    write(counter.counterPath(mobile), "VERSION_CODE=???\n");
+    expect(() => allocate(mobile)).toThrow(counter.BuildNumberError);
+    expect(fs.readFileSync(counter.counterPath(mobile), "utf8")).toBe("VERSION_CODE=???\n");
+  });
+
+  it("refuses a missing or malformed seed", () => {
+    const { mobile } = makeRepo(1000);
+    fs.rmSync(counter.seedPath(mobile));
+    expect(() => allocate(mobile)).toThrow(/is missing/);
+    write(counter.seedPath(mobile), "VERSION_CODE=TWO\n");
+    expect(() => allocate(mobile)).toThrow(/not a non-negative integer/);
+  });
+
+  it("refuses to exceed Android's maximum", () => {
+    const { mobile } = makeRepo(1000);
+    write(counter.counterPath(mobile), counter.formatCounterFile(counter.MAX_VERSION_CODE));
+    expect(() => allocate(mobile)).toThrow(/would exceed/);
+  });
+
+  it("waits for, then refuses, a lock it cannot take — and never breaks it", () => {
+    const { root, mobile } = makeRepo(1000);
+    const lock = sharedFile(root, counter.LOCK_FILENAME);
+    write(lock, '{"pid":4242,"host":"h","at":"x"}\n');
+    expect(() => allocate(mobile, { lockTimeoutMs: 0, sleep: () => undefined })).toThrow(/"pid":4242/);
+    expect(fs.readFileSync(lock, "utf8")).toContain("4242"); // still there
+    expect(fs.existsSync(counter.counterPath(mobile))).toBe(false);
+    fs.rmSync(lock);
+    expect(allocate(mobile).next).toBe(1001);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("concurrent allocation", () => {
+  // Real processes, real O_EXCL lock: every number distinct, none lost.
+  it("never issues one number twice across processes and worktrees", async () => {
+    const { root, mobile } = makeRepo(1000);
+    const roots = [mobile, addWorktree(root, "w1"), addWorktree(root, "w2"), addWorktree(root, "w3")];
+    const script = path.join(tmp(), "alloc.js");
+    write(
+      script,
+      [
+        "const c = require(process.argv[2]);",
+        "const out = [];",
+        "for (let i = 0; i < 5; i++) out.push(c.incrementBuildNumber(process.argv[3], { env: {} }).next);",
+        "process.stdout.write(JSON.stringify(out));",
+      ].join("\n"),
+    );
+    const run = (target: string) =>
+      new Promise<number[]>((resolve, reject) => {
+        const child = spawn(process.execPath, [script, MODULE, target]);
+        let out = "";
+        let err = "";
+        child.stdout.on("data", (d) => (out += d));
+        child.stderr.on("data", (d) => (err += d));
+        child.on("close", (code) => (code === 0 ? resolve(JSON.parse(out)) : reject(new Error(err))));
+      });
+    const results = await Promise.all([...roots, ...roots].map(run));
+    const all = results.flat().sort((a, b) => a - b);
+    expect(all).toHaveLength(40);
+    expect(new Set(all).size).toBe(40);
+    expect(all[0]).toBe(1001);
+    expect(all[39]).toBe(1040);
+    expect(
+      ledgerLines(sharedDir(root))
+        .map((l) => l.n as number)
+        .sort((a, b) => a - b),
+    ).toEqual(all);
+    // every process's own numbers increase
+    for (const r of results) expect([...r].sort((a, b) => a - b)).toEqual(r);
+  }, 60000);
+});
+
+// ---------------------------------------------------------------------------
 
 describe("the repository's own seed", () => {
   const MOBILE_ROOT = path.resolve(__dirname, "..", "..");
 
   it("is tracked, parses, and is the documented floor", () => {
     const text = fs.readFileSync(counter.seedPath(MOBILE_ROOT), "utf8");
-    // Raised from 1000 to 1200 on 2026-12-01 (SDK 58 migration): builds through
-    // 1116 had been consumed, and a fresh worktree must never reissue them.
-    expect(counter.parseBuildNumber(text, counter.SEED_FILENAME)).toBe(1200);
+    // 1201-1205 were consumed by the SDK 58 branch; see the seed's comment.
+    expect(counter.parseBuildNumber(text, counter.SEED_FILENAME)).toBe(1205);
   });
 });

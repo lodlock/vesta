@@ -133,13 +133,17 @@ Automation is the bonus, not the whole point.
 
 - **Node.js** 22.13+ (React Native 0.88 requires `^22.13 || ^24.3 || >=26`)
 - **Java (JDK) 17** — required by the Android Gradle build (Gradle 9.4, AGP 9.2)
-- **Android SDK** with its licences accepted — easiest via
-  [Android Studio](https://developer.android.com/studio). The build needs SDK
-  platform 37, build-tools 37.0.0, NDK 27.1.12297006 and **CMake 3.31.6**
-  (declared in `app.json` through `expo-build-properties`; its Ninja 1.12.1 is
-  what makes deep `node_modules` paths build on Windows). The Android Gradle
-  plugin installs missing SDK packages on first build once the licences are
-  accepted (`sdkmanager --licenses`, or Android Studio's SDK Manager).
+- **Android SDK** — easiest via [Android Studio](https://developer.android.com/studio),
+  with **Android SDK Command-line Tools** installed (SDK Manager → SDK Tools)
+  and `ANDROID_HOME` pointing at the SDK. The build needs SDK platform 37,
+  build-tools 37.0.0, NDK 27.1.12297006 and **CMake 3.31.6** (declared in
+  `app.json` through `expo-build-properties`; its Ninja 1.12.1 is what makes
+  deep `node_modules` paths build on Windows). `scripts/setup-android.js`
+  installs exactly these.
+- **Windows only:** long paths enabled (`LongPathsEnabled=1`; the setup command
+  checks it and prints the administrator command if it is off).
+- **Python 3 + `huggingface_hub`** — only for the `full` profile (the router's
+  Needle engine is fetched, not committed).
 - An **Android device** (with USB debugging) **or** an emulator
 
 ### Build and run
@@ -149,21 +153,26 @@ Automation is the bonus, not the whole point.
 git clone https://github.com/lodlock/vesta.git
 cd vesta/apps/mobile
 
-# 2. Install dependencies (llama.rn needs legacy peer resolution with React 19)
-npm install --legacy-peer-deps
+# 2. Use Java 17 and point at your Android SDK (macOS + Homebrew example)
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17
+export ANDROID_HOME="$HOME/Library/Android/sdk"
 
-# 3. Generate the native Android project
+# 3. One-time setup: npm dependencies (exactly the lockfile), the SDK packages
+#    the build declares, licences, and — for --profile full or all — the Needle
+#    engine. Repeatable; it skips anything already in place. --check only reports.
+node ../../scripts/setup-android.js            # or: npm run setup:android
+
+# 4. Generate the native Android project
 npx expo prebuild --platform android
 
-# 4. Point Gradle at your Android SDK (adjust the path to yours)
-echo "sdk.dir=$HOME/Library/Android/sdk" > android/local.properties
-
-# 5. Use Java 17 (macOS + Homebrew example)
-export JAVA_HOME=/opt/homebrew/opt/openjdk@17
-
-# 6. Build, install, and launch on a connected device or running emulator
+# 5. Build, install, and launch on a connected device or running emulator
 npx expo run:android
 ```
+
+`setup-android.js` reads the SDK versions from React Native's version catalog
+and `app.json`, so it cannot drift from the build; it never writes into the
+generated `android/` tree. CI runs the same command
+(`--profile default --skip-npm --accept-licenses`).
 
 The first build compiles the llama.cpp engine via the NDK and takes a while
 (~10–25 min). Later runs are fast — Metro hot-reloads your JS instantly.
@@ -273,6 +282,15 @@ tree has no check in it and ignores the property. The Diagnostics **Build** card
 with NPU / Router / Scheduling-only* — `on`, `off`, or `not recorded` for an APK
 built before stamping existed. That is the build's content, not the device's
 runtime capability, which the runtime sections report separately.
+
+### Build numbers
+
+Android `versionCode` is allocated automatically, once per Gradle invocation that
+builds an APK or AAB, from a counter and append-only ledger shared by every
+worktree of your clone (kept in `.git/vesta-build-numbers/`). Listings, `clean`,
+lint and JVM unit tests consume none; a failed build keeps its number. A source
+tree without git must opt in with `VESTA_BUILD_NUMBERS=standalone`. Details,
+migration and recovery: **[docs/build-numbers.md](docs/build-numbers.md)**.
 
 Installing the result on a phone is **optional and device-specific** — the APK
 lands in `apps/mobile/android/app/build/outputs/apk/release/`, and how you get

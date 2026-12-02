@@ -9,7 +9,8 @@
     "web": "expo start --web",
     "typecheck": "tsc --noEmit",
     "lint": "expo lint",
-    "test": "jest"
+    "test": "jest",
+    "setup:android": "node scripts/setup-android.js"
   },
   "dependencies": {
     "expo": "~58.1.0",

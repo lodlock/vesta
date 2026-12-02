@@ -1,0 +1,132 @@
+# Build numbers
+
+Android `versionCode` is allocated automatically. **Gaps are fine; reuse is
+not.** Two different APKs must never carry the same number, because Android
+installs by number and every diagnostic, ledger and bug report names builds by
+it. Implementation: `apps/mobile/plugins/build-number.js` (the allocator) and
+`apps/mobile/plugins/with-build-number.js` (the Gradle hook and the Expo config
+read). Tests: `apps/mobile/plugins/__tests__/build-number.test.ts`.
+
+## State
+
+| File | Tracked | Meaning |
+|---|---|---|
+| `apps/mobile/version.properties.seed` | yes | The floor: no clone issues a number at or below it. Moved by hand. |
+| `apps/mobile/version.properties` | no | The number **this checkout** was last given. The Expo config plugin reads it, so the manifest and the Diagnostics screen agree. |
+| `.git/vesta-build-numbers/counter.properties` | no | The highest number any worktree of this clone has been given. |
+| `.git/vesta-build-numbers/ledger.jsonl` | no | Append-only: one JSON record per allocated or imported number. |
+| `.git/vesta-build-numbers/lock` | no | Present only while an allocation is in progress. |
+
+`.git` here is the repository's **common** git directory. Every linked worktree
+(`.worktrees/*`) resolves to the same one, so all worktrees share one sequence,
+and the state stays inside the project root. The allocator finds it by reading
+`.git` / `gitdir` / `commondir` files directly; it does not need a `git` binary.
+A bare repository or `--separate-git-dir` layout puts the common directory
+elsewhere and is refused rather than written outside the project.
+
+## Allocation
+
+```text
+next = 1 + max(seed, this checkout's counter, shared counter,
+               highest number in the ledger,
+               every other registered worktree's version.properties)
+```
+
+Under the lock, the ledger record is appended **first**, then the shared
+counter, then this checkout's counter; each write is read back. A crash after
+the ledger line leaves the number recorded, so it is never reissued. Every
+doubt (an unparseable counter or ledger line, a truncated append, a write that
+does not read back) stops the build: there is no fallback value.
+
+The lock is a file created with `O_EXCL`. A second allocation waits up to 60 s
+and then fails, naming the holder (`pid`, host, time). The lock is never broken
+automatically; if no build is running, delete the file.
+
+A ledger record:
+
+```json
+{"v":1,"event":"allocate","n":1206,"at":"2026-12-02T12:00:00.000Z","mode":"git",
+ "checkout":".worktrees/e58/apps/mobile","ref":"refs/heads/expo-sdk58-migration",
+ "commit":"…","tasks":[":app:assembleRelease","-PvestaExpectedProfile=full"],
+ "after":{"source":"local","value":1205}}
+```
+
+Other events: `import` (a number consumed elsewhere, recorded so it is never
+issued) and `adopt` (the high-water mark observed when a clone moved to this
+allocator).
+
+## Which Gradle invocations consume a number
+
+Decided from `gradle.startParameter` at configuration time:
+
+- **Consume nothing:** no task (help, IDE sync), `--dry-run`, listings and
+  reports (`tasks`, `dependencies`, `properties`, `signingReport`, …), `clean`,
+  `lint*`, `updateLintBaseline`, JVM unit tests (`test`, `test<Variant>UnitTest`)
+  and `check`. Command-line options are not task names: `tasks --all` and
+  `testDebugUnitTest --tests Foo` consume nothing.
+- **Consume one:** everything else, including `assemble*`, `bundle*` (AAB),
+  `install*`, `build`, `connected*AndroidTest`, Gradle abbreviations (`aR`) and
+  any unrecognised task. The build attempt keeps its number even if compilation
+  then fails.
+
+`expo prebuild`, `npx expo config` and Metro only **read** this checkout's
+counter and never touch the shared state.
+
+## Source distributions without git
+
+With no `.git` above `apps/mobile`, allocation refuses unless
+`VESTA_BUILD_NUMBERS=standalone` is set. Standalone mode keeps the same counter,
+ledger and lock in `apps/mobile/.build-numbers/` (gitignored); its numbers are
+unique within that one source tree only, and each allocation says so.
+Standalone mode is refused inside a git checkout, where it would split the
+sequence. Prebuild needs no opt-in.
+
+## Commands
+
+Run from `apps/mobile`:
+
+```bash
+node plugins/build-number.js --status                 # read-only: next number and why
+node plugins/build-number.js --adopt                  # record the current high-water mark (consumes none)
+node plugins/build-number.js --import-history <file>  # record numbers consumed elsewhere (consumes none)
+```
+
+A history file is one number or inclusive range per line, optionally followed
+by a note; `#` starts a comment:
+
+```text
+1104-1107  polish branch, pre-commit tree
+1110       Gradle unit-test run, no APK
+```
+
+Import skips numbers the ledger already holds and raises the shared counter,
+never lowers it.
+
+## Moving to the shared allocator
+
+Checkouts running the **old** allocator (`max(local, seed) + 1`, no shared
+state) can still issue numbers. The shared allocator reads every registered
+worktree's `version.properties` on each allocation, so it never reissues a
+number an old-allocator checkout has used. The reverse is **not** protected:
+the old allocator cannot see the shared counter. To move without a collision:
+
+1. On a branch with the shared allocator, run `--status` and check `next` is
+   above every number you know was consumed.
+2. Run `--adopt` once. It records the high-water mark in the ledger, so it
+   survives a worktree (and its counter) being removed later.
+3. Import any history kept outside the repository with `--import-history`.
+4. Do not build on an old-allocator branch again until it has merged or
+   cherry-picked the shared allocator. If you must, run `--adopt` afterwards
+   from a shared-allocator checkout, before that checkout's next build.
+5. Raise `version.properties.seed` at checkpoints. It is the only protection
+   across machines and separate clones, which have their own `.git`.
+
+## Recovery
+
+- **Lock not released:** check no Gradle build is running, delete
+  `.git/vesta-build-numbers/lock`.
+- **Malformed ledger line:** the allocator names the file and line. Do not
+  delete it blindly; the line may hold the highest issued number. Repair the
+  line by hand from the build evidence, or remove it and `--import-history`
+  that number.
+- **Malformed counter:** same rule. Never reset a counter downward.

@@ -365,9 +365,11 @@ Raw native/runtime errors may remain internal where needed for classification an
 Core rule: **gaps are fine; reuse is not**.
 
 - `app.json` deliberately carries **no** `expo.android.versionCode`; do not add one.
-- The tracked floor is `apps/mobile/version.properties.seed`; the live counter
-  `apps/mobile/version.properties` is gitignored. `plugins/build-number.js` issues
-  `max(local, seed) + 1` at Gradle configuration time (mechanics in its header comment).
+- The tracked floor is `apps/mobile/version.properties.seed`. `plugins/build-number.js`
+  allocates at Gradle configuration time, under a lock, from a counter and append-only
+  ledger shared by every worktree of the clone (`.git/vesta-build-numbers/`), above the
+  seed and every checkout's gitignored `version.properties`. Only APK/AAB-producing
+  invocations consume a number. See `docs/build-numbers.md`.
 - **Do not enable Gradle's configuration cache** without revisiting this: a cache hit skips
   script evaluation, the counter does not advance, and two APKs can share a versionCode.
 

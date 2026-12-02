@@ -47,4 +47,6 @@ yarn-error.*
 # tree. version.properties.seed IS tracked — it is the repository's floor, and
 # a clone with no counter here creates one from it automatically.
 version.properties
+# Standalone (no-git) build-number state; see docs/build-numbers.md.
+.build-numbers/
 version.properties.tmp

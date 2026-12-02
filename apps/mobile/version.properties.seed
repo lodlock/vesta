@@ -24,10 +24,13 @@
 #
 # The live counter is apps/mobile/version.properties (gitignored), and
 # versionName lives in app.json (expo.version) and is still moved by hand.
-# RAISED 2026-12-01 to 1200 (Expo SDK 58 migration branch). Builds through
-# 1116 had been consumed on this machine (main checkout counter 1116; the
-# 1111-1114 worktree builds are recorded in the local reservation ledger), and
-# a fresh worktree with no local counter would otherwise have issued 1001+.
-# 1117-1200 are left as a gap for the main checkout; this branch's first build
-# is 1201. Gaps are fine; reuse is not.
-VERSION_CODE=1200
+# RAISED 2026-12-01 to 1200, then 2026-12-02 to 1205 (Expo SDK 58 migration
+# branch). 1201-1205 were consumed by that branch (1202 is its candidate APK;
+# 1203-1205 were Gradle test/listing runs). Main's counter stood at 1116.
+# With the floor at 1205, no checkout that merges this branch can reissue
+# 1201-1205, whatever local or shared state it has. Gaps are fine; reuse is not.
+#
+# Since 2026-12-02 the live allocator is shared by every worktree of a clone
+# (plugins/build-number.js, docs/build-numbers.md); this floor still bounds
+# fresh clones and other machines.
+VERSION_CODE=1205

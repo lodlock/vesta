@@ -60,6 +60,13 @@ jobs:
 
       - run: npm install --legacy-peer-deps
 
+      # The SDK packages the build declares — platform, build-tools and NDK
+      # from React Native's version catalog, CMake 3.31.6 from app.json
+      # (expo-build-properties). Installs only what the runner image lacks;
+      # setup-android has provided sdkmanager and accepted the licences.
+      - name: Android SDK packages
+        run: node scripts/setup-android.js --profile default --skip-npm --accept-licenses
+
       # Runs the with-system-actions config plugin (copies Kotlin, merges the
       # manifest) so plugin/manifest regressions fail CI, not the device.
       - name: Expo prebuild (Android)

@@ -11,8 +11,10 @@
 //
 //   The MOD half (withAppBuildGradle) runs during `expo prebuild` only. It
 //   appends a block to android/app/build.gradle that, at Gradle CONFIGURATION
-//   time, shells out to plugins/build-number.js --increment and assigns the
-//   result to android.defaultConfig.versionCode. That block is what makes the
+//   time, shells out to plugins/build-number.js --for-invocation, which
+//   allocates a number from the state shared by every worktree of the clone
+//   when the invocation produces an app artifact, and assigns the result to
+//   android.defaultConfig.versionCode. That block is what makes the
 //   number advance with no manual step, and it survives
 //   `expo prebuild --platform android --clean` because it is re-appended by
 //   this plugin every time the file is regenerated.
@@ -42,9 +44,11 @@
 //
 //   app.json carries no `android.versionCode`. Whatever else is in the config
 //   when this plugin runs is replaced, not defaulted to: an inherited number
-//   is how a stale value survives a mechanism meant to remove it. The only two
-//   files that hold a number are version.properties (live, gitignored) and
-//   version.properties.seed (tracked floor) — see plugins/build-number.js.
+//   is how a stale value survives a mechanism meant to remove it. The number
+//   comes from version.properties (this checkout's last allocation,
+//   gitignored), floored by version.properties.seed (tracked) and allocated
+//   from the shared ledger — see plugins/build-number.js and
+//   docs/build-numbers.md.
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 

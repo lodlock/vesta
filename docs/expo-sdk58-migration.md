@@ -122,9 +122,11 @@ decision, not part of this migration.
     forward-slashed for CMake; an absolute input is refused.
 11. **Build numbers.** A fresh worktree has no local counter and would have issued
     `1001+` although builds through 1116 were consumed on this machine. The tracked
-    floor `version.properties.seed` is raised to **1200**; this branch's first
-    build was 1201. 1117–1200 remain for the main checkout. No reuse is possible;
-    gaps are expected.
+    floor `version.properties.seed` was raised to **1200** (first build 1201),
+    then to **1205** once 1201–1205 were consumed. The per-checkout allocator was
+    then replaced by one shared by every worktree of the clone, with an
+    append-only ledger and a lock; listings, lint and JVM unit tests no longer
+    consume numbers. See [build-numbers.md](build-numbers.md).
 
 ## Remaining limitations and opt-outs (not hidden)
 
@@ -162,17 +164,17 @@ decision, not part of this migration.
   `:app:testDebugUnitTest`: **87/87 passed** (build number 1205, no APK), class for
   class the same as the SDK 55 release-variant run. `RouterEngineDeviceTest`
   (instrumented) still needs a device.
-- **Fresh-clone setup gaps** (documentation, not code): the `full` and router
-  profiles need the Needle vendor drop
-  (`pip install huggingface_hub` then `python scripts/needle/fetch-needle-android.py`),
-  or CMake stops with `Needle vendor drop missing`; README does not say so.
-  Ninja 1.12.1's long-path support on Windows also needs
-  `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled=1`
-  (set on this machine, undocumented). `sdkmanager --licenses` needs the
-  Android SDK Command-line Tools package, which is not installed here. AGP
-  auto-installed SDK Platform 37 during build 1201 (licence-gated); its CMake
-  auto-download path exists in AGP 9.2.1 (`CmakeLocator` downloader) but was not
-  exercised, because 3.31.6 was already present.
+- **Fresh-clone setup** is now `node scripts/setup-android.js [--profile …|all]
+  [--check]`: npm dependencies from the lockfile, the SDK platform /
+  build-tools / NDK from React Native's version catalog and CMake from
+  `app.json` via `sdkmanager`, the normal licence prompt (`--accept-licenses`
+  for CI), the Needle fetch for router profiles, and the Windows
+  `LongPathsEnabled=1` check. CI's Android jobs run it. **Not exercised here:**
+  the sdkmanager install path. This machine has every package installed and no
+  Command-line Tools, so only `--check`, the idempotent no-op run and the
+  "sdkmanager missing" refusal ran locally. The first CI run will be the first
+  real install. AGP's own CMake auto-download (`CmakeLocator`) remains
+  unexercised and is no longer relied on.
 - R8 crash stack traces are obfuscated for library code; keep each APK's
   `mapping.txt` (archived beside it) to retrace.
 - CI (`.github/workflows`) was not run: nothing was pushed.

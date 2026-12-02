@@ -60,6 +60,13 @@ jobs:
 
       - run: npm install --legacy-peer-deps
 
+      # The SDK packages the build declares — platform, build-tools and NDK
+      # from React Native's version catalog, CMake 3.31.6 from app.json
+      # (expo-build-properties). Installs only what the runner image lacks;
+      # setup-android has provided sdkmanager and accepted the licences.
+      - name: Android SDK packages
+        run: node scripts/setup-android.js --profile default --skip-npm --accept-licenses
+
       # Regenerates android/ and runs the config plugins, including
       # with-android-signing (which points the release build type at the upload
       # keystore when the VESTA_UPLOAD_* Gradle properties are present).
