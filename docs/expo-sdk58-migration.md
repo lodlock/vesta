@@ -180,5 +180,11 @@ same debug signing identity, higher versionCode), then:
 
 ## Builds
 
-See `AGENT_HANDOFF.md` for the build ledger of this branch (build numbers, APK
-SHA-256, signing certificate, provenance).
+| Build | Source | Result |
+|---|---|---|
+| 1201 | `8986441` + uncommitted migration, R8 without Vesta rules | compiled and verified; **superseded** (R8 renamed JNI-addressed GenieX/LiteRT-LM classes) |
+| 1202 | `4b3ae10`, clean tree | **deliverable**: full profile, SHA-256 `f9314c86…0b4b`, versionCode 1202, `CN=Android Debug` `fac61745…3b9c` |
+
+CMake evidence: every native module's fresh `CMakeCache.txt` records
+`cmake/3.31.6/bin/cmake.exe` and `cmake/3.31.6/bin/ninja.exe` (Ninja 1.12.1).
+Full details, including the archive path, are in `AGENT_HANDOFF.md`.
