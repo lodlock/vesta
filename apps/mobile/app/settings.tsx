@@ -7,6 +7,7 @@ import {
   Alert,
   ScrollView,
   Switch,
+  TextInput,
 } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import { useRouter } from "expo-router";
@@ -47,7 +48,10 @@ import {
   DEFAULT_ASSIST_OUTPUT_TOKENS,
   advisoryAssistLimit,
   estimatedDecodeSeconds,
+  MAX_OUTPUT_TOKENS,
+  MIN_OUTPUT_TOKENS,
   parseAssistOutputLimit,
+  parseCustomOutputLimit,
 } from "../lib/llm/output-limit";
 import { getLastRun } from "../lib/llm/run-record";
 import { useModelStore } from "../lib/store/model-store";
@@ -883,6 +887,8 @@ function AssistantCard() {
     DEFAULT_LONG_ANSWER_DISMISS_SECONDS,
   );
   const [outputTokens, setOutputTokens] = useState<number>(DEFAULT_ASSIST_OUTPUT_TOKENS);
+  const [customTokens, setCustomTokens] = useState("");
+  const [customError, setCustomError] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     loadResultDismissSeconds().then(setResultSeconds);
@@ -941,6 +947,17 @@ function AssistantCard() {
         { text: "Use anyway", onPress: () => saveOutputTokens(tokens) },
       ],
     );
+  };
+
+  const applyCustomTokens = () => {
+    const n = parseCustomOutputLimit(customTokens);
+    if (n === null) {
+      setCustomError(`Enter a whole number from ${MIN_OUTPUT_TOKENS} to ${MAX_OUTPUT_TOKENS}.`);
+      return;
+    }
+    setCustomError(null);
+    setCustomTokens("");
+    chooseOutputTokens(n);
   };
 
   const request = async () => {
@@ -1049,7 +1066,8 @@ function AssistantCard() {
           The most tokens the model may write for one assistant answer (default{" "}
           {DEFAULT_ASSIST_OUTPUT_TOKENS}). Higher limits can take longer, use more memory and more
           battery. An answer that reaches the limit is marked as cut off. The limit never exceeds
-          the loaded model’s context; a long prompt can still leave less room.
+          the loaded model’s context, nor the room this prompt leaves in it; Diagnostics shows the
+          limit asked for and the one actually used.
         </Text>
         {recommended !== null && (
           <Text style={styles.toggleHint} testID="assist-output-limit-advice">
@@ -1065,7 +1083,33 @@ function AssistantCard() {
               <Text style={styles.toggleHint}>{n}</Text>
             </TouchableOpacity>
           ))}
+          {!ASSIST_OUTPUT_LIMIT_CHOICES.includes(outputTokens) && (
+            <View testID="assist-output-limit-custom-current" accessibilityState={{ selected: true }}
+              style={[styles.lockChip, styles.lockChipSelected]}>
+              <Text style={styles.toggleHint}>{`Custom: ${outputTokens}`}</Text>
+            </View>
+          )}
         </View>
+        <View style={[styles.lockRow, { alignItems: "center" }]}>
+          <TextInput
+            testID="assist-output-limit-custom-input"
+            accessibilityLabel="Custom answer length limit in tokens"
+            value={customTokens}
+            onChangeText={(t) => { setCustomTokens(t); setCustomError(null); }}
+            onSubmitEditing={applyCustomTokens}
+            keyboardType="number-pad"
+            placeholder="Custom tokens"
+            placeholderTextColor={colors.textPlaceholder}
+            style={styles.customTokensInput}
+          />
+          <TouchableOpacity testID="assist-output-limit-custom-set" accessibilityRole="button"
+            onPress={applyCustomTokens} style={styles.lockChip} activeOpacity={0.7}>
+            <Text style={styles.toggleHint}>Set</Text>
+          </TouchableOpacity>
+        </View>
+        {customError !== null && (
+          <Text style={styles.toggleHint} testID="assist-output-limit-custom-error">{customError}</Text>
+        )}
       </View>
     </View>
   );
@@ -1138,6 +1182,10 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border,
   },
   lockChipSelected: { borderColor: colors.accent, backgroundColor: colors.accentMuted },
+  customTokensInput: {
+    minWidth: 140, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, borderRadius: radii.md,
+    borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, color: colors.textPrimary, fontSize: 14,
+  },
   container: {
     flex: 1,
     backgroundColor: colors.bg,

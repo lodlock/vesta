@@ -634,6 +634,22 @@ export function lengthLimitNotice(meta: GenerationMetadata, language: "en" | "it
   return it ? "Troncata · raggiunto un limite di lunghezza della generazione" : "Cut off · reached a generation length limit";
 }
 
+/** The "Output limit" diagnostics value: effective, and why it differs from what was asked. */
+export function outputLimitLine(l: import("./output-limit").OutputLimit): string {
+  if (l.effective === l.requested) return `${l.effective} tokens`;
+  const of = l.contextCapacity !== undefined ? ` of ${l.contextCapacity}` : "";
+  if (l.clampedBy === "remaining_context") {
+    const prompt =
+      l.promptTokens === undefined
+        ? "the prompt"
+        : l.promptTokensSource === "estimate"
+          ? `an estimated ~${l.promptTokens}-token prompt`
+          : `a ${l.promptTokens}-token prompt`;
+    return `${l.effective} tokens (requested ${l.requested}; capped by the context left after ${prompt}${of})`;
+  }
+  return `${l.effective} tokens (requested ${l.requested}; capped by context capacity${of})`;
+}
+
 /** "Server reported model X (requested Y)", or null when they agree or the server sent none. */
 export function remoteModelMismatchNotice(meta: GenerationMetadata): string | null {
   const r = meta.remote;
@@ -714,9 +730,7 @@ export function generationMetadataRows(meta: GenerationMetadata): MetadataRow[] 
   push("Stop reason", meta.stopReason);
   if (meta.outputLimit) {
     const l = meta.outputLimit;
-    push("Output limit", l.effective === l.requested
-      ? `${l.effective} tokens`
-      : `${l.effective} tokens (requested ${l.requested}; capped by context capacity)`);
+    push("Output limit", outputLimitLine(l));
   }
   // Booleans go through their own branch: `push` drops falsy values, and "no"
   // is an answer here, not an absence.

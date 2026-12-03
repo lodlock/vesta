@@ -1,7 +1,7 @@
 // LLM Engine — TypeScript adapter wrapping llama.rn into Vesta's interface.
 // Handles model lifecycle (load/unload) and completion with streaming support.
 
-import { resolveOutputLimit } from "./output-limit";
+import { refineOutputLimit, resolveOutputLimit, type OutputLimit, type PromptMeasure } from "./output-limit";
 import {
   initLlama,
   loadLlamaModelInfo,
@@ -298,6 +298,33 @@ export function getLastCompletion(): LastCompletionStats | null {
 // context-window-sensitive background work (memory extraction, session-cache
 // save) is safe to run — precision doesn't matter.
 const TEMPLATE_TOKENS_PER_MESSAGE = 8;
+
+/**
+ * The prompt llama.rn will evaluate, in tokens: the chat template applied by the model itself,
+ * then its tokenizer. Falls back to {@link estimatePromptTokens}, labelled as an estimate, when
+ * either call fails — the output limit then errs small rather than not being bounded at all.
+ */
+async function measureLlamaPrompt(
+  ctx: LlamaContext,
+  messages: RNLlamaOAICompatibleMessage[],
+  enableThinking: boolean | undefined,
+): Promise<PromptMeasure> {
+  try {
+    const formatted = await ctx.getFormattedChat(
+      messages,
+      undefined,
+      typeof enableThinking === "boolean" ? { enable_thinking: enableThinking } : undefined,
+    );
+    const prompt = typeof formatted === "string" ? formatted : formatted.prompt;
+    const { tokens } = await ctx.tokenize(prompt);
+    return { tokens: tokens.length, source: "tokenizer" };
+  } catch {
+    return {
+      tokens: estimatePromptTokens(messages.map((m) => ({ role: m.role, content: String(m.content ?? "") })) as CompletionMessage[]),
+      source: "estimate",
+    };
+  }
+}
 
 export function estimatePromptTokens(messages: CompletionMessage[]): number {
   return messages.reduce(
@@ -949,10 +976,11 @@ export function generate(
       return runSyntheticLaneStall(synthetic);
     }
 
-    // The caller's output limit against the LOADED model's context capacity, resolved here
-    // under the lock — the one place that knows which model will actually run. See
-    // ./output-limit; absent when the caller set none (each lane's own default then applies).
-    const outputLimit =
+    // The caller's output limit, resolved under the lock against the LOADED model. This is the
+    // first, coarse resolution (the engine's context size, no prompt measured); each lane below
+    // refines it against its own capacity and THIS prompt before sending it. See ./output-limit;
+    // absent when the caller set none (each lane's own default then applies).
+    let outputLimit: OutputLimit | undefined =
       options.maxTokens !== undefined ? resolveOutputLimit(options.maxTokens, currentContextSize) : undefined;
 
     const gx = genieXSession();
@@ -1046,17 +1074,23 @@ export function generate(
     }
 
     const generateStartedAt = Date.now();
+    const llamaMessages: RNLlamaOAICompatibleMessage[] = messages.map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
+
+    // n_ctx minus THIS prompt, counted by the model's own tokenizer through its chat template.
+    // This lane runs with ctx_shift, so a limit past the remaining room would not stop at the
+    // edge — it would evict the prompt prefix to keep decoding. Estimated only if the count fails.
+    if (outputLimit) {
+      outputLimit = refineOutputLimit(outputLimit, currentContextSize, await measureLlamaPrompt(context, llamaMessages, options.enableThinking));
+    }
     const opts = {
       ...DEFAULT_GENERATE,
       ...options,
       ...(outputLimit ? { maxTokens: outputLimit.effective } : {}),
     };
     kvStateDirty = true;
-
-    const llamaMessages: RNLlamaOAICompatibleMessage[] = messages.map((m) => ({
-      role: m.role,
-      content: m.content,
-    }));
 
     const result: NativeCompletionResult = await completionClassified(
       context,

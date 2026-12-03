@@ -215,10 +215,13 @@ class VestaVoiceActivity : Activity() {
                         }
                         deliverToApp(spokenText)
                     } else {
-                        // Widget: pre-fill the chat input, never auto-send.
+                        // Widget: pre-fill the chat input, never auto-send. `req` names THIS
+                        // request, so JS can tell a re-read of the same launch intent (Linking
+                        // reads the activity's intent live; onNewIntent never replaces it) from a
+                        // new request with the same words. See lib/navigation/widget-link.ts.
                         val launchIntent = Intent(this, MainActivity::class.java).apply {
                             action = Intent.ACTION_VIEW
-                            this.data = Uri.parse("vesta://chat?voice_text=${Uri.encode(spokenText)}")
+                            this.data = Uri.parse("vesta://chat?voice_text=${Uri.encode(spokenText)}&req=${java.util.UUID.randomUUID()}")
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                         }
                         startActivity(launchIntent)

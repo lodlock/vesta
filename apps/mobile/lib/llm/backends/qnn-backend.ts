@@ -68,7 +68,8 @@ import {
   isSessionResetFailure,
 } from "../attempt-failure";
 import { isPromptTooLong } from "../../models/npu-errors";
-import { trimHistoryToFit, DEFAULT_QAIRT_CONTEXT_TOKENS } from "../context-budget";
+import { estimateTokens, trimHistoryToFit, DEFAULT_QAIRT_CONTEXT_TOKENS } from "../context-budget";
+import { refineOutputLimit } from "../output-limit";
 import {
   isNpuBuild,
   isNpuRuntimeAvailable,
@@ -436,12 +437,23 @@ export class QualcommNpuBackend implements ModelBackend {
       penaltyRepeat: options.penaltyRepeat,
     });
 
+    // The output limit against the number QAIRT actually enforces — the bundle's compiled
+    // `max_cl`, which can be smaller than the engine's context size — minus this prompt. The
+    // bridge exposes no tokenizer, so the prompt is estimated (it errs high: the limit errs small).
+    // Decode past `max_cl` is not possible on this lane; this keeps "requested vs effective"
+    // describing what was really sent. See ../output-limit.
+    let outputLimit = refineOutputLimit(options.outputLimit, this.usableContextTokens(), {
+      tokens: estimateTokens(messages),
+      source: "estimate",
+    });
+    let maxTokens = outputLimit ? outputLimit.effective : options.maxTokens;
+
     try {
       this.lastTurnTrimmed = false;
       let result;
       try {
         result = await npuGenerate(messages, {
-          maxTokens: options.maxTokens,
+          maxTokens,
           temperature: options.temperature,
           // `SamplerConfig.repetitionPenalty`, the one anti-loop control this
           // lane has. Genie's sampler, not llama.cpp's, so the convention is
@@ -485,8 +497,14 @@ export class QualcommNpuBackend implements ModelBackend {
         // "did this turn trim", which is a different question and the only one
         // the run record should carry.
         if (trim.trimmed) markGenieXScopeHistoryTrimmed(trim.dropped);
+        // Re-resolved against the prompt actually sent on the retry.
+        outputLimit = refineOutputLimit(options.outputLimit, this.usableContextTokens(), {
+          tokens: estimateTokens(trim.messages),
+          source: "estimate",
+        });
+        maxTokens = outputLimit ? outputLimit.effective : options.maxTokens;
         result = await npuGenerate(trim.messages, {
-          maxTokens: options.maxTokens,
+          maxTokens,
           temperature: options.temperature,
           // The same sampler as the first attempt. A retry that silently
           // dropped the penalty would be the one generation most likely to
@@ -529,7 +547,7 @@ export class QualcommNpuBackend implements ModelBackend {
         decodeTokensPerSecond: result.decodeSpeed,
         totalMs: Date.now() - started,
         stopReason: result.stopReason,
-        ...(options.outputLimit ? { outputLimit: options.outputLimit } : {}),
+        ...(outputLimit ? { outputLimit } : {}),
         contextSize: this.usableContextTokens(),
         // Set above, for THIS turn: false on entry, true only if the
         // prompt-too-long retry actually dropped turns.

@@ -151,7 +151,7 @@ class VestaQuickChatActivity : Activity() {
             if (text.isNotEmpty()) {
                 val intent = Intent(this, MainActivity::class.java).apply {
                     action = Intent.ACTION_VIEW
-                    data = Uri.parse("vesta://chat?voice_text=${Uri.encode(text)}")
+                    data = Uri.parse("vesta://chat?voice_text=${Uri.encode(text)}&req=${java.util.UUID.randomUUID()}")
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 }
                 startActivity(intent)

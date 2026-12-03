@@ -75,24 +75,69 @@ describe("the payload", () => {
 });
 
 describe("delivery", () => {
-  it("cold launch: the launch URL is delivered once per process, however often it is re-read", () => {
-    const url = "vesta://chat?voice_text=What%20time%20is%20it%3F";
-    expect(takeInitialWidgetLink(url)).toEqual({ kind: "voice", text: "What time is it?" });
+  const RID_A = "3f2b8c1e-0a4d-4e6f-9b7a-1c2d3e4f5a6b";
+  const RID_B = "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
+  const voice = (text: string, rid?: string) =>
+    `vesta://chat?voice_text=${encodeURIComponent(text)}${rid ? `&req=${rid}` : ""}`;
+
+  it("parses the widget's request id, and ignores a malformed one", () => {
+    expect(parseWidgetLink(voice("hi", RID_A))).toEqual({ kind: "voice", text: "hi", requestId: RID_A });
+    expect(parseWidgetLink("vesta://chat?voice_text=hi&req=x%20y")).toEqual({ kind: "voice", text: "hi" });
+  });
+
+  it("a launch intent re-read (remount, activity recreated with the same intent) is delivered once", () => {
+    const url = voice("What time is it?", RID_A);
+    expect(takeInitialWidgetLink(url)).toEqual({ kind: "voice", text: "What time is it?", requestId: RID_A });
     expect(takeInitialWidgetLink(url)).toBeNull();
     // A warm link in between used to make the launch URL "new" again (the old last-URL guard).
-    expect(takeWidgetLink("vesta://chat?voice_text=other")).toEqual({ kind: "voice", text: "other" });
+    expect(takeWidgetLink(voice("other", RID_B))).not.toBeNull();
     expect(takeInitialWidgetLink(url)).toBeNull();
   });
 
-  it("a launch with no link consumes the launch slot too", () => {
-    expect(takeInitialWidgetLink(null)).toBeNull();
-    expect(takeInitialWidgetLink("vesta://chat?voice_text=late")).toBeNull();
+  it("a NEW request that recreates the activity while the process lives is delivered", () => {
+    // The first request launched the app; MainActivity is later destroyed with the JS process
+    // still alive, and the next widget request creates it afresh — read via getInitialURL.
+    expect(takeInitialWidgetLink(voice("first", RID_A))).not.toBeNull();
+    expect(takeInitialWidgetLink(voice("second", RID_B))).toEqual({ kind: "voice", text: "second", requestId: RID_B });
   });
 
-  it("warm / backgrounded: each event is its own delivery — the same words twice are two requests", () => {
+  it("the same words spoken twice are two requests, by either path", () => {
+    expect(takeInitialWidgetLink(voice("lights", RID_A))).not.toBeNull();
+    expect(takeInitialWidgetLink(voice("lights", RID_B))).not.toBeNull();
+    __resetWidgetLinkForTests();
+    expect(takeWidgetLink(voice("lights", RID_A))).not.toBeNull();
+    expect(takeWidgetLink(voice("lights", RID_B))).not.toBeNull();
+  });
+
+  it("a request delivered as an event is not delivered again when later re-read as the launch intent", () => {
+    const url = voice("hello", RID_A);
+    expect(takeWidgetLink(url)).not.toBeNull();
+    expect(takeInitialWidgetLink(url)).toBeNull();
+    expect(takeWidgetLink(url)).toBeNull(); // the same id twice is one request
+  });
+
+  it("a launch with no link consumes nothing: a later request is still delivered", () => {
+    expect(takeInitialWidgetLink(null)).toBeNull();
+    expect(takeInitialWidgetLink(voice("late", RID_A))).not.toBeNull();
+  });
+
+  it("id-less links: every event is its own delivery; an identical launch URL is read once", () => {
     const url = "vesta://chat?voice_text=What%20time%20is%20it%3F";
     expect(takeWidgetLink(url)).not.toBeNull();
     expect(takeWidgetLink(url)).not.toBeNull();
+    expect(takeInitialWidgetLink(url)).toBeNull(); // already delivered in this process
+    expect(takeInitialWidgetLink("vesta://chat?voice_text=different")).not.toBeNull();
+    expect(takeInitialWidgetLink("vesta://chat?focus=true")).not.toBeNull();
+    expect(takeInitialWidgetLink("vesta://chat?focus=true")).toBeNull();
+    expect(takeWidgetLink("vesta://chat?focus=true")).not.toBeNull();
+  });
+
+  it("remembers a bounded number of requests", () => {
+    for (let i = 0; i < 100; i++) {
+      expect(takeWidgetLink(voice(`q${i}`, `req-${String(i).padStart(8, "0")}`))).not.toBeNull();
+    }
+    // The oldest aged out; the most recent are still recognised as already delivered.
+    expect(takeWidgetLink(voice("q99", "req-00000099"))).toBeNull();
   });
 });
 
@@ -110,13 +155,23 @@ describe("conversation targeting", () => {
 
 describe("the chat screen's wiring", () => {
   const src = fs.readFileSync(path.join(__dirname, "../../../app/index.tsx"), "utf8");
-  it("reads the launch URL through the once-per-process take, and events through the per-event take", () => {
+  it("reads the launch URL and events through their per-request takes", () => {
     expect(src).toMatch(/getInitialURL\(\)[\s\S]{0,120}takeInitialWidgetLink\(url\)/);
     expect(src).toMatch(/addEventListener\("url",[\s\S]{0,80}takeWidgetLink\(url\)/);
   });
   it("only pre-fills and focuses: it never sends", () => {
-    const handler = src.slice(src.indexOf("const handleWidgetLink"), src.indexOf("// Cold launch"));
+    const handler = src.slice(src.indexOf("const handleWidgetLink"), src.indexOf("// Launch URL"));
     expect(handler).toMatch(/setText\(link\.text\)/);
     expect(handler).not.toMatch(/sendMessage|\.send\(|onSend/);
+  });
+});
+
+describe("the native widget request", () => {
+  it("VestaVoiceActivity stamps every widget voice link with a fresh request id", () => {
+    const kt = fs.readFileSync(
+      path.join(__dirname, "../../../native/android/src/main/java/com/cosmico/vesta/VestaVoiceActivity.kt"),
+      "utf8",
+    );
+    expect(kt).toContain('vesta://chat?voice_text=${Uri.encode(spokenText)}&req=${java.util.UUID.randomUUID()}');
   });
 });

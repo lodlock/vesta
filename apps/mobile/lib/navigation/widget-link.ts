@@ -20,8 +20,11 @@
 export const WIDGET_PREFILL_MAX_CHARS = 1000;
 
 export type WidgetLink =
-  | { kind: "voice"; text: string }
+  | { kind: "voice"; text: string; requestId?: string }
   | { kind: "focus" };
+
+/** A request id as VestaVoiceActivity writes it (a UUID); anything else is ignored. */
+const REQUEST_ID = /^[A-Za-z0-9-]{8,64}$/;
 
 /** The route part of a system path or URL: "vesta://chat?x" → "chat", "/chat" → "chat". */
 function routeOf(pathOrUrl: string): string | null {
@@ -86,7 +89,9 @@ export function parseWidgetLink(url: string | null | undefined): WidgetLink | nu
   const voice = params.get("voice_text") ?? null;
   if (voice !== null) {
     const text = voice.trim().slice(0, WIDGET_PREFILL_MAX_CHARS);
-    return text ? { kind: "voice", text } : null;
+    if (!text) return null;
+    const req = params.get("req");
+    return req && REQUEST_ID.test(req) ? { kind: "voice", text, requestId: req } : { kind: "voice", text };
   }
   if (params.has("focus")) return { kind: "focus" };
   return null;
@@ -94,29 +99,68 @@ export function parseWidgetLink(url: string | null | undefined): WidgetLink | nu
 
 // ── Delivery ─────────────────────────────────────────────────────────────────
 //
-// A launch URL is ONE delivery for the life of the process: `Linking.getInitialURL()` keeps
-// returning the intent that started the app, so re-reading it (a remount, an effect re-run) must
-// not prefill it again. The old guard compared against the LAST handled URL, so a warm link in
-// between made the launch URL "new" again. Each `url` event, by contrast, is its own delivery:
-// the same words spoken twice are two requests, and both are delivered.
+// Two ways the same request can arrive more than once, and one way a NEW request can look old:
+//
+//   * `Linking.getInitialURL()` reads the CURRENT activity's intent, live, every call — and
+//     MainActivity's onNewIntent never replaces that intent. So a remount of the chat screen, or
+//     the activity being recreated by the system with its original intent (a configuration
+//     change it does not handle, such as font scale), hands back a request already delivered.
+//   * An activity created by a request, then recreated with that same intent, re-reads a request
+//     that may first have been delivered either way; both paths record into one ledger.
+//   * While the JS process survives, MainActivity itself can be destroyed and created afresh by
+//     a new widget request. That NEW request arrives through getInitialURL, not as an event.
+//
+// So delivery is deduplicated per REQUEST, never per process: the widget's voice links carry a
+// one-time `req` id (VestaVoiceActivity), and a request is delivered once per id however many
+// times or ways it is read. The same words spoken twice are two ids, and both are delivered.
+//
+// A link without an id (a third-party caller, `adb shell am start`, the widget's static focus
+// link) has nothing but its text to be known by. An event is always its own delivery; a launch
+// URL is skipped only when that exact URL was already delivered in this process — the
+// conservative reading for a re-read, at the cost of not prefilling an identical id-less request
+// that recreated the activity. Prefill only ever replaces the composer text, so nothing is
+// appended twice, and nothing is ever sent.
 
-let initialConsumed = false;
+/** How many delivered requests are remembered; old ones age out first. */
+const DELIVERED_LIMIT = 64;
+const delivered: string[] = [];
 
-/** The launch URL's payload, once per process; null on every later read. */
-export function takeInitialWidgetLink(url: string | null | undefined): WidgetLink | null {
-  if (initialConsumed) return null;
-  initialConsumed = true;
-  return parseWidgetLink(url);
+function deliveryKey(url: string, link: WidgetLink): string {
+  return link.kind === "voice" && link.requestId ? `req:${link.requestId}` : `url:${url.trim()}`;
 }
 
-/** A `url` event's payload (warm launch, backgrounded app). Every event is its own delivery. */
+function remember(key: string): void {
+  if (delivered.includes(key)) return;
+  delivered.push(key);
+  if (delivered.length > DELIVERED_LIMIT) delivered.shift();
+}
+
+/** The launch URL's payload, unless this exact request was already delivered. */
+export function takeInitialWidgetLink(url: string | null | undefined): WidgetLink | null {
+  const link = parseWidgetLink(url);
+  if (!link || !url) return null;
+  const key = deliveryKey(url, link);
+  if (delivered.includes(key)) return null;
+  remember(key);
+  return link;
+}
+
+/**
+ * A `url` event's payload (warm launch, backgrounded app). Every event is its own delivery,
+ * except a request id seen before, which is the same request arriving again.
+ */
 export function takeWidgetLink(url: string | null | undefined): WidgetLink | null {
-  return parseWidgetLink(url);
+  const link = parseWidgetLink(url);
+  if (!link || !url) return null;
+  const key = deliveryKey(url, link);
+  if (key.startsWith("req:") && delivered.includes(key)) return null;
+  remember(key);
+  return link;
 }
 
 /** Test seam. */
 export function __resetWidgetLinkForTests(): void {
-  initialConsumed = false;
+  delivered.length = 0;
 }
 
 /**

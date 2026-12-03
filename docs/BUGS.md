@@ -3027,10 +3027,22 @@ Two smaller defects in the same handler:
   no query.
 - `lib/navigation/widget-link.ts` parses the payload (decoding, 1,000-character cap, first value
   wins, malformed encoding refused).
-- The launch URL is delivered once per process, and each `url` event is its own delivery.
+- Delivery is deduplicated **per request, not per process** (corrected after `e9e66e9`, before
+  1207 was built). React Native's `getInitialURL()` reads the current activity's intent live,
+  and `MainActivity.onNewIntent` never replaces it. So a re-read (remount, or the system
+  recreating the activity with its original intent) repeats a delivered request. A *new* widget
+  request can also arrive through `getInitialURL()`, when MainActivity was destroyed while the JS
+  process lived and the request created it afresh. `e9e66e9`'s once-per-process launch slot
+  would have dropped that one.
+  - `VestaVoiceActivity` stamps each widget voice link with a one-time `req` id (a UUID).
+  - A request is delivered once per id, by either path, however often it is read. The same words
+    spoken twice are two ids, and both are delivered.
+  - An id-less link (a third-party caller, `adb`, the widget's static focus link): every `url`
+    event is delivered, and an identical launch URL is read once per process.
 - A voice prompt goes into a fresh default-routed conversation unless the visible one is an
   empty default draft.
-- It is still only pre-filled, never sent.
+- It is still only pre-filled, never sent. Prefill replaces the composer text, so nothing is
+  appended twice.
 - Tests: `lib/navigation/__tests__/widget-link.test.ts`.
 
 ### 85. Quick Chat has no entry point
@@ -3070,10 +3082,22 @@ on GenieX/QAIRT NPU, context 4,096, prompt 1,743, 320 generated, stop reason `le
 - The context had room: 1,743 + 320 of 4,096.
 
 **Fix.**
-- The limit is a setting, `assist_max_output_tokens` (default 320, choices 128–2048).
-- The engine resolves it against the loaded model's context capacity
-  (`lib/llm/output-limit.ts`). It records `outputLimit { requested, effective, clampedBy? }` on
-  the run record and the message metadata.
+- The limit is a setting, `assist_max_output_tokens`: default 320, presets 128–2048, and a
+  custom value from 16 to 131,072. The presets and the measured suggestion are conveniences, not
+  a ceiling. The ceiling at run time is the loaded model's context.
+- The lane that runs resolves it under the engine lock (`lib/llm/output-limit.ts`) against its
+  own capacity minus this prompt:
+  - **llama.rn:** n_ctx. The prompt is counted by the model's own tokenizer through its chat
+    template, or estimated if that fails. Without this a larger limit would ctx_shift the
+    prompt prefix out.
+  - **GenieX/QAIRT:** the bundle's compiled `max_cl`, which can be smaller than the engine's
+    context size. The prompt is estimated, because the bridge exposes no tokenizer.
+  - **GenieX/llama.cpp:** the runtime's reported context. The prompt is estimated.
+- A prompt that leaves under 16 tokens of room is not clamped further; the lane's own overflow
+  handling decides.
+- Each run records `outputLimit { requested, effective, clampedBy?, contextCapacity?,
+  promptTokens?, promptTokensSource? }` on the run record and the message metadata. Diagnostics
+  shows why effective differs from requested.
 - The lanes are sent the effective value.
 - A length stop shows "Cut off · reached the N-token output limit" on the chat bubble and the
   assistant card, whatever the metadata visibility.

@@ -195,7 +195,8 @@ export default function ChatScreen() {
     }
   };
 
-  // Cold launch: the launch URL, delivered once per process however often this re-runs.
+  // Launch URL (cold start, or an activity created afresh while the process lives): delivered
+  // once per request however often it is re-read. See lib/navigation/widget-link.ts.
   useEffect(() => {
     Linking.getInitialURL()
       .then((url) => handleWidgetLink(takeInitialWidgetLink(url)))

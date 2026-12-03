@@ -217,8 +217,8 @@ The user tested 1206 on the device. The fixes below are committed on `integratio
 |---|---|---|---|
 | 1 | Lock-screen Open chat: the answer had no generation details | The lock-screen record dropped the orchestrator's `producer` (and a confirmed proposal's record) | `locked-turn.ts` carries `producer` + `generation` on every path into `writeLockedTurn` (BUGS #83) |
 | 2 | The long-answer 120 s window had no countdown | It was a separate timer (`scheduleLeave`) that published no deadline | Long answers armed by the same timer as short ones, so the countdown shows the real deadline; own setting; scroll restarts it |
-| 3 | Florida answer cut at 320 tokens | `ASSIST_MAX_TOKENS = 320` (orchestrator) → `GenerationConfig.maxTokens` | Setting; engine resolves it against the context; requested/effective recorded; "Cut off" notice (BUGS #87) |
-| 4 | Widget link → Unmatched Route | `vesta://chat` = `/chat`; no route, no `+native-intent` (pre-existing, SDK 55 too) | `app/+native-intent.tsx` + `lib/navigation/widget-link.ts`; once-per-process launch delivery; fresh default-routed conversation (BUGS #84) |
+| 3 | Florida answer cut at 320 tokens | `ASSIST_MAX_TOKENS = 320` (orchestrator) → `GenerationConfig.maxTokens` | Setting with presets plus a custom value; each lane resolves it against its own capacity minus this prompt; requested/effective recorded; "Cut off" notice (BUGS #87) |
+| 4 | Widget link → Unmatched Route | `vesta://chat` = `/chat`; no route, no `+native-intent` (pre-existing, SDK 55 too) | `app/+native-intent.tsx` + `lib/navigation/widget-link.ts`; per-request delivery (native `req` id); fresh default-routed conversation (BUGS #84) |
 | 6 | MCP dialog recommended `adb reverse` | Wrong direction | `adb forward` (BUGS #86); redesign in ROADMAP |
 
 Not changed:
@@ -231,7 +231,7 @@ Not changed:
 | Setting | Key | Default | Choices |
 |---|---|---|---|
 | Keep long answers on screen | `assist_long_answer_dismiss_seconds` | 120 s (unchanged) | 30 s, 1, 1.5, 2, 3, 5, 10 min |
-| Answer length limit | `assist_max_output_tokens` | 320 tokens (unchanged) | 128, 192, 320, 512, 768, 1024, 1536, 2048 |
+| Answer length limit | `assist_max_output_tokens` | 320 tokens (unchanged) | Presets 128, 192, 320, 512, 768, 1024, 1536, 2048, or a custom value from 16 to 131,072 |
 
 - The existing "Keep results on screen" setting (`assist_result_dismiss_seconds`, default 10 s) is
   unchanged.
@@ -240,7 +240,10 @@ Not changed:
   speed in the current process: the largest choice that decodes in about 30 s. Choosing above it
   asks once ("Use anyway"). Without a measurement there is no suggestion and nothing to confirm.
 - Thread chat keeps its fixed 4,096-token limit.
-- On every lane, the effective limit never exceeds the loaded model's context capacity.
+- On every lane, the effective limit never exceeds the room left in the lane's own context after
+  this prompt. For QAIRT that context is the bundle's `max_cl`. llama.rn counts the prompt with
+  its tokenizer; the GenieX lanes estimate it. Details show requested and effective, and why
+  they differ.
 
 ### Automated verification (2026-12-02, working tree before the commit)
 
@@ -307,6 +310,12 @@ Before you start: Settings → Generation metadata **Compact** (or Detailed). Us
    - Ask again: generation runs past 320 tokens, at about tokens ÷ 18.7 seconds of decode.
    - Expected details: Output limit 1024 tokens.
 4. Choose 128: the answer is cut at 128, with the notice.
+4a. **Custom above the presets.** Type 4096 in "Custom tokens" and tap Set.
+   - Expected: it asks first if a suggestion is shown. After "Use anyway", a "Custom: 4096"
+     chip is selected.
+   - Ask a long question. Expected: details show "Output limit N tokens (requested 4096; capped
+     by the context left after an estimated ~P-token prompt of 4096)". N + P is about 4,096.
+   - Type 15, then abc. Expected: "Enter a whole number from 16 to 131072", and nothing changes.
 5. Restart the app: the choice persists.
 6. In ordinary chat (not the assistant), a long answer is not capped at the assistant limit.
 
@@ -328,6 +337,17 @@ Before you start: Settings → Generation metadata **Compact** (or Detailed). Us
    2. Visit Settings and come back, or select another model.
    - Expected: the prompt is not re-inserted.
    - Speaking the same phrase twice through the widget prefills it both times.
+   - Change the system font size while Vesta shows the prefilled chat, then return. Expected: the
+     prompt is not re-inserted (the activity is recreated with the same request).
+5a. **Repeated requests in one process.**
+   1. Use the widget mic three times in a row with different phrases, returning Home in between,
+      without swiping Vesta away.
+      - Expected: each phrase replaces the composer text once. Nothing is appended or sent, and
+        no conversation is switched to another model or profile.
+   2. Optional, to force a new activity in a live process: turn on Developer options → "Don't
+      keep activities", press Home, then use the widget mic.
+      - Expected: the new phrase is prefilled, not dropped.
+      - Turn the option off afterwards.
 6. **Profile isolation.** Give a conversation another model (or a ChatGPT-plan model) in the
    thread model picker, then press Home and use the widget mic.
    - Expected: the prompt lands in a NEW default-routed conversation, not in that thread.

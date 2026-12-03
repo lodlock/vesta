@@ -7,16 +7,24 @@
  *   assistant setting `assist_max_output_tokens` (default 320, the old ASSIST_MAX_TOKENS)
  *     → orchestrator: `generate({ maxTokens })` for every assistant-surface first pass
  *       (overlay and lock screen; thread chat keeps its own fixed 4096)
- *     → llm-engine `generate`: {@link resolveOutputLimit} against the LOADED model's context
- *       capacity (the engine's own `currentContextSize`), under the engine lock
+ *     → the lane that will actually run, under the engine lock, resolves it with
+ *       {@link resolveOutputLimit} against ITS OWN context capacity and THIS prompt:
+ *         llama.rn            the engine's n_ctx, prompt counted by the model's own tokenizer
+ *                             (the chat template applied); estimated only if that call fails
+ *         GenieX/QAIRT        the bundle's compiled `max_cl` (the number QAIRT enforces),
+ *                             prompt estimated — the bridge exposes no tokenizer
+ *         GenieX/llama.cpp    the runtime's reported context size, prompt estimated
  *     → lane: llama.rn `n_predict`; GenieX/QAIRT and GenieX/llama.cpp `GenerationConfig.maxTokens`
  *       (VestaNpuModule.kt; its own 320 default applies only to a caller that sends nothing)
- *     → run record / message metadata: `outputLimit { requested, effective, clampedBy? }`
+ *     → run record / message metadata: `outputLimit { requested, effective, clampedBy?, … }`
  *
  * "Requested" is the caller's preference; "effective" is the value the lane was actually sent.
- * They differ only when the preference exceeds the context capacity, which no lane can produce
- * past. The runtime can still stop earlier when prompt + output fills the context: that is the
- * runtime's own stop reason, reported as such, not something Vesta estimates in advance.
+ * They differ when the preference exceeds the context capacity, or exceeds what remains of it
+ * after this prompt. Sending more than remains is not harmless: llama.rn runs with ctx_shift,
+ * which would evict the prompt prefix to keep decoding, and QAIRT stops decoding at `max_cl`.
+ * A prompt that already leaves less than {@link MIN_OUTPUT_TOKENS} of room is not "clamped to
+ * nothing": the remaining-room clamp is skipped and the lane's own overflow handling (QAIRT's
+ * trim-and-retry, recorded as a trim) decides, as it did before.
  *
  * Nothing here substitutes a model, changes a context size or regenerates anything.
  */
@@ -30,9 +38,21 @@ export const DEFAULT_ASSIST_OUTPUT_TOKENS = 320;
 /** The choices the setting offers. Unknown stored values fall back to the default. */
 export const ASSIST_OUTPUT_LIMIT_CHOICES: readonly number[] = [128, 192, 320, 512, 768, 1024, 1536, 2048];
 
-/** Hard floor and ceiling for a stored value: a corrupt row never reaches a lane. */
+/**
+ * Hard floor and ceiling for a stored value: a corrupt row never reaches a lane. The ceiling is
+ * a sanity bound, NOT a device recommendation: what a run can actually produce is bounded by
+ * the loaded model's context, which every lane applies at generation time.
+ */
 export const MIN_OUTPUT_TOKENS = 16;
-export const MAX_OUTPUT_TOKENS = 8192;
+export const MAX_OUTPUT_TOKENS = 131072;
+
+/** A custom value typed by the user, or null when it is not a whole number in range. */
+export function parseCustomOutputLimit(text: string): number | null {
+  const t = text.trim();
+  if (!/^\d{1,7}$/.test(t)) return null;
+  const n = Number(t);
+  return n >= MIN_OUTPUT_TOKENS && n <= MAX_OUTPUT_TOKENS ? n : null;
+}
 
 /** The stored preference, or the default for an absent, corrupt or out-of-range value. */
 export function parseAssistOutputLimit(raw: string | null | undefined): number {
@@ -46,7 +66,16 @@ export function parseAssistOutputLimit(raw: string | null | undefined): number {
 }
 
 /** What limited a run's output, when it was not simply the requested value. */
-export type OutputLimitClamp = "context_capacity";
+export type OutputLimitClamp = "context_capacity" | "remaining_context";
+
+/** How a prompt's size was established before generation. */
+export type PromptTokenSource = "tokenizer" | "estimate";
+
+/** The prompt a limit was resolved against. */
+export interface PromptMeasure {
+  tokens: number;
+  source: PromptTokenSource;
+}
 
 /** The output limit of one run. A sibling of the other run facts; never part of a prompt. */
 export interface OutputLimit {
@@ -56,19 +85,56 @@ export interface OutputLimit {
   effective: number;
   /** Present only when `effective` is lower than `requested`. */
   clampedBy?: OutputLimitClamp;
+  /** The lane's context capacity the limit was resolved against, when known. */
+  contextCapacity?: number;
+  /** The prompt size it was resolved against, when measured, and how. */
+  promptTokens?: number;
+  promptTokensSource?: PromptTokenSource;
 }
 
 /**
- * The limit to send, given the request and the loaded model's context capacity. A capacity
- * that is unknown (absent, zero, not finite) clamps nothing — it is not evidence of a smaller
- * window.
+ * The limit to send, given the request, the lane's context capacity and (when measured) the
+ * prompt. A capacity that is unknown (absent, zero, not finite) clamps nothing — it is not
+ * evidence of a smaller window. A prompt measurement narrows the limit to the room left after
+ * it, unless that room is below {@link MIN_OUTPUT_TOKENS} (see the module comment).
  */
-export function resolveOutputLimit(requested: number, contextCapacity: number | undefined): OutputLimit {
+export function resolveOutputLimit(
+  requested: number,
+  contextCapacity: number | undefined,
+  prompt?: PromptMeasure,
+): OutputLimit {
   const capacityKnown = contextCapacity !== undefined && Number.isFinite(contextCapacity) && contextCapacity > 0;
-  if (capacityKnown && requested > contextCapacity) {
-    return { requested, effective: Math.floor(contextCapacity), clampedBy: "context_capacity" };
+  const out: OutputLimit = { requested, effective: requested };
+  if (!capacityKnown) return out;
+  const capacity = Math.floor(contextCapacity);
+  out.contextCapacity = capacity;
+  if (requested > capacity) {
+    out.effective = capacity;
+    out.clampedBy = "context_capacity";
   }
-  return { requested, effective: requested };
+  if (prompt && Number.isFinite(prompt.tokens) && prompt.tokens >= 0) {
+    out.promptTokens = Math.ceil(prompt.tokens);
+    out.promptTokensSource = prompt.source;
+    const remaining = capacity - out.promptTokens;
+    if (remaining >= MIN_OUTPUT_TOKENS && remaining < out.effective) {
+      out.effective = remaining;
+      out.clampedBy = "remaining_context";
+    }
+  }
+  return out;
+}
+
+/**
+ * The same request re-resolved by a lane that knows more (its own capacity, this prompt). Only
+ * the caller's `requested` value carries over: what an earlier, less informed resolution decided
+ * is not evidence.
+ */
+export function refineOutputLimit(
+  limit: OutputLimit | undefined,
+  contextCapacity: number | undefined,
+  prompt?: PromptMeasure,
+): OutputLimit | undefined {
+  return limit ? resolveOutputLimit(limit.requested, contextCapacity, prompt) : undefined;
 }
 
 /**

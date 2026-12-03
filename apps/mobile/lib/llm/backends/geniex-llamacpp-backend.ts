@@ -43,6 +43,8 @@
 // import that feeds this lane. Claiming every GGUF instead would take the
 // portable ones away from the backend that can always run them.
 
+import { estimateTokens } from "../context-budget";
+import { refineOutputLimit } from "../output-limit";
 import {
   isNpuBuild,
   isNpuRuntimeAvailable,
@@ -416,12 +418,20 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       penaltyRepeat: options.penaltyRepeat,
     });
 
+    // The output limit against the context this runtime reports it built (the declared size
+    // when it reports none), minus this prompt — estimated: the bridge exposes no tokenizer.
+    // See ../output-limit.
+    const outputLimit = refineOutputLimit(options.outputLimit, this.runtime?.contextSize ?? model.contextSize, {
+      tokens: estimateTokens(messages),
+      source: "estimate",
+    });
+
     try {
       // The same native session the QAIRT lane drives — one LlmWrapper per
       // process, whichever runtime created it. Which is exactly why the scope
       // above is shared with that lane rather than tracked here.
       const result = await npuGenerate(messages, {
-        maxTokens: options.maxTokens,
+        maxTokens: outputLimit ? outputLimit.effective : options.maxTokens,
         temperature: options.temperature,
         // Lands on `common_params_sampling.penalty_repeat` — the same llama.cpp
         // field llama.rn sets, through the same `common_sampler_init`. This is
@@ -466,7 +476,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
         decodeTokensPerSecond: result.decodeSpeed,
         totalMs: Date.now() - started,
         stopReason: result.stopReason,
-        ...(options.outputLimit ? { outputLimit: options.outputLimit } : {}),
+        ...(outputLimit ? { outputLimit } : {}),
         // What the runtime says it built, when it says; the requested size
         // otherwise. Never both averaged, never a guess.
         contextSize: this.runtime?.contextSize ?? model.contextSize,

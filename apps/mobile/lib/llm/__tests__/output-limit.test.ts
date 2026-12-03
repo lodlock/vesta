@@ -6,7 +6,9 @@
 // What these cases hold:
 //
 //   • the requested limit reaches every lane (llama.rn n_predict, both GenieX bridges' maxTokens);
-//   • it is clamped only by the LOADED model's context capacity, and the record says so;
+//   • each lane clamps it to ITS OWN context capacity (QAIRT: the bundle's max_cl) minus THIS
+//     prompt (llama.rn: the model's tokenizer; GenieX: an estimate), and the record says so;
+//   • custom values above the presets are accepted; the preset list is not a ceiling;
 //   • requested and effective are recorded on the run and copied to the message metadata;
 //   • a caller that sets no limit gets no recorded limit (the lane default is not restated);
 //   • a length stop is recognised and announced; other stops are not.
@@ -19,7 +21,10 @@ jest.mock("../../storage/database", () => ({
     mockConfig[key] = value;
   }),
 }));
+let mockPromptTokenCount = 30;
 const mockLlamaContext = {
+  getFormattedChat: jest.fn(async () => ({ prompt: "<formatted prompt>" })),
+  tokenize: jest.fn(async () => ({ tokens: new Array(mockPromptTokenCount).fill(1) })),
   completion: jest.fn(async () => ({
     text: "Providence.",
     content: "Providence.",
@@ -59,7 +64,9 @@ const mockNpuLoad = jest.fn(async () => ({
   runtimeId: "qairt",
   soc: "SM8850",
   manifestRuntimeId: "qairt",
+  bundleContextTokens: mockBundleContextTokens,
 }));
+let mockBundleContextTokens = -1;
 const mockNpuLoadLlamaCpp = jest.fn(async (config?: { computeUnit?: string }) => ({
   version: "0.6.1",
   computeUnit: config?.computeUnit ?? "hybrid",
@@ -150,6 +157,8 @@ beforeEach(async () => {
   clearLastRun();
   jest.clearAllMocks();
   mockNpuGenerate.mockResolvedValue(npuResult);
+  mockPromptTokenCount = 30;
+  mockBundleContextTokens = -1;
 });
 
 
@@ -158,6 +167,8 @@ import {
   estimatedDecodeSeconds,
   isLengthStop,
   parseAssistOutputLimit,
+  parseCustomOutputLimit,
+  refineOutputLimit,
   resolveOutputLimit,
   DEFAULT_ASSIST_OUTPUT_TOKENS,
   ASSIST_OUTPUT_LIMIT_CHOICES,
@@ -176,23 +187,59 @@ describe("the stored preference", () => {
   it("accepts shorter and longer values, and refuses corrupt or out-of-range ones", () => {
     expect(parseAssistOutputLimit("128")).toBe(128);
     expect(parseAssistOutputLimit("2048")).toBe(2048);
-    for (const bad of ["false", "-5", "0", "3.5", "1e3", "99999", "abc", "15"]) {
+    for (const bad of ["false", "-5", "0", "3.5", "1e3", "999999", "abc", "15"]) {
       expect(parseAssistOutputLimit(bad)).toBe(320);
+    }
+  });
+
+  it("a custom value above the presets is kept: 2048 is a preset, not a ceiling", () => {
+    expect(Math.max(...ASSIST_OUTPUT_LIMIT_CHOICES)).toBe(2048);
+    expect(parseAssistOutputLimit("4096")).toBe(4096);
+    expect(parseAssistOutputLimit("32768")).toBe(32768);
+    expect(parseCustomOutputLimit(" 6000 ")).toBe(6000);
+    expect(parseCustomOutputLimit("16")).toBe(16);
+    for (const bad of ["", "15", "abc", "1e4", "4096.5", "-100", "200000"]) {
+      expect(parseCustomOutputLimit(bad)).toBeNull();
     }
   });
 });
 
 describe("requested versus effective", () => {
   it("is the request when it fits the context", () => {
-    expect(resolveOutputLimit(320, 4096)).toEqual({ requested: 320, effective: 320 });
+    expect(resolveOutputLimit(320, 4096)).toEqual({ requested: 320, effective: 320, contextCapacity: 4096 });
   });
   it("is capped by context capacity, and says so", () => {
-    expect(resolveOutputLimit(8192, 4096)).toEqual({ requested: 8192, effective: 4096, clampedBy: "context_capacity" });
+    expect(resolveOutputLimit(8192, 4096)).toEqual({
+      requested: 8192, effective: 4096, clampedBy: "context_capacity", contextCapacity: 4096,
+    });
   });
   it("an unknown capacity clamps nothing", () => {
     expect(resolveOutputLimit(2048, undefined)).toEqual({ requested: 2048, effective: 2048 });
     expect(resolveOutputLimit(2048, 0)).toEqual({ requested: 2048, effective: 2048 });
     expect(resolveOutputLimit(2048, Number.NaN)).toEqual({ requested: 2048, effective: 2048 });
+  });
+  it("is capped by the room THIS prompt leaves, and records the prompt and how it was counted", () => {
+    expect(resolveOutputLimit(2048, 4096, { tokens: 3000, source: "tokenizer" })).toEqual({
+      requested: 2048, effective: 1096, clampedBy: "remaining_context",
+      contextCapacity: 4096, promptTokens: 3000, promptTokensSource: "tokenizer",
+    });
+    // Fits: nothing clamped, the measurement still recorded.
+    expect(resolveOutputLimit(320, 4096, { tokens: 1743, source: "estimate" })).toEqual({
+      requested: 320, effective: 320, contextCapacity: 4096, promptTokens: 1743, promptTokensSource: "estimate",
+    });
+  });
+  it("a prompt that already leaves no usable room is not clamped to nothing: the lane's overflow handling decides", () => {
+    const l = resolveOutputLimit(1024, 4096, { tokens: 4090, source: "estimate" });
+    expect(l.effective).toBe(1024);
+    expect(l.clampedBy).toBeUndefined();
+    expect(l.promptTokens).toBe(4090);
+  });
+  it("a lane's refinement starts from what was requested, not from an earlier resolution", () => {
+    const coarse = resolveOutputLimit(8192, 8192);
+    expect(refineOutputLimit(coarse, 4096, { tokens: 96, source: "estimate" })).toMatchObject({
+      requested: 8192, effective: 4000, clampedBy: "remaining_context", contextCapacity: 4096,
+    });
+    expect(refineOutputLimit(undefined, 4096)).toBeUndefined();
   });
 });
 
@@ -204,44 +251,88 @@ describe("the limit reaches the lane", () => {
       purpose: "foreground", conversationId: "c1", maxTokens: 1024,
     });
     expect(lastBridgeOptions().maxTokens).toBe(1024);
-    expect(getLastRun("foreground")?.outputLimit).toEqual({ requested: 1024, effective: 1024 });
+    expect(getLastRun("foreground")?.outputLimit).toMatchObject({
+      requested: 1024, effective: 1024, contextCapacity: 4096, promptTokensSource: "estimate",
+    });
   });
 
-  it("GenieX llama.cpp: same", async () => {
+  it("QAIRT: the bundle's compiled max_cl is the capacity, not the engine's larger context size", async () => {
+    mockBundleContextTokens = 2048;
+    const ref = bundle();
+    await loadModel(ref.filePath, { backendModel: ref, contextSize: 4096 });
+    await generate([{ role: "user", content: "hi" }], { purpose: "foreground", conversationId: "c1", maxTokens: 4096 });
+    // "hi" estimates at 1 + 8 template tokens: 2048 − 9 left.
+    expect(lastBridgeOptions().maxTokens).toBe(2039);
+    expect(getLastRun("foreground")?.outputLimit).toEqual({
+      requested: 4096, effective: 2039, clampedBy: "remaining_context",
+      contextCapacity: 2048, promptTokens: 9, promptTokensSource: "estimate",
+    });
+  });
+
+  it("GenieX llama.cpp: same, against the runtime's reported context", async () => {
     const ref = genieXGguf();
     await loadModel(ref.filePath, { backendModel: ref, contextSize: 4096 });
     await generate([{ role: "user", content: "hi" }], { purpose: "foreground", conversationId: "c1", maxTokens: 512 });
     expect(lastBridgeOptions().maxTokens).toBe(512);
-    expect(getLastRun("foreground")?.outputLimit).toEqual({ requested: 512, effective: 512 });
+    expect(getLastRun("foreground")?.outputLimit).toMatchObject({ requested: 512, effective: 512, contextCapacity: 4096 });
   });
 
-  it("llama.rn: n_predict is the effective limit", async () => {
+  it("llama.rn: n_predict is the effective limit, against a tokenizer count of the templated prompt", async () => {
     const ref = cpuGguf();
     await loadModel(ref.filePath, { backendModel: ref, contextSize: 4096 });
     await generate([{ role: "user", content: "hi" }], { purpose: "foreground", maxTokens: 768 });
     expect(lastCompletionParams().n_predict).toBe(768);
-    expect(getLastRun("foreground")?.outputLimit).toEqual({ requested: 768, effective: 768 });
+    expect(mockLlamaContext.tokenize).toHaveBeenCalledWith("<formatted prompt>");
+    expect(getLastRun("foreground")?.outputLimit).toEqual({
+      requested: 768, effective: 768, contextCapacity: 4096, promptTokens: 30, promptTokensSource: "tokenizer",
+    });
   });
 
-  it("a request above the loaded context is capped at it on every lane, never sent as asked", async () => {
+  it("llama.rn: a limit past the room the prompt leaves is cut to that room (this lane would ctx_shift)", async () => {
+    mockPromptTokenCount = 3500;
+    const ref = cpuGguf();
+    await loadModel(ref.filePath, { backendModel: ref, contextSize: 4096 });
+    await generate([{ role: "user", content: "long" }], { purpose: "foreground", maxTokens: 2048 });
+    expect(lastCompletionParams().n_predict).toBe(596);
+    expect(getLastRun("foreground")?.outputLimit).toMatchObject({
+      requested: 2048, effective: 596, clampedBy: "remaining_context", promptTokens: 3500,
+    });
+  });
+
+  it("llama.rn: a failed count falls back to an estimate, labelled as one", async () => {
+    mockLlamaContext.tokenize.mockRejectedValueOnce(new Error("no tokenizer"));
+    const ref = cpuGguf();
+    await loadModel(ref.filePath, { backendModel: ref, contextSize: 4096 });
+    await generate([{ role: "user", content: "hi" }], { purpose: "foreground", maxTokens: 768 });
+    expect(lastCompletionParams().n_predict).toBe(768);
+    expect(getLastRun("foreground")?.outputLimit).toMatchObject({ promptTokens: 9, promptTokensSource: "estimate" });
+  });
+
+  it("a request above the loaded context is capped on every lane, never sent as asked", async () => {
     const ref = bundle();
     await loadModel(ref.filePath, { backendModel: ref, contextSize: 4096 });
     await generate([{ role: "user", content: "hi" }], { purpose: "foreground", conversationId: "c1", maxTokens: 8192 });
-    expect(lastBridgeOptions().maxTokens).toBe(4096);
-    expect(getLastRun("foreground")?.outputLimit).toEqual({ requested: 8192, effective: 4096, clampedBy: "context_capacity" });
+    expect(lastBridgeOptions().maxTokens).toBe(4087);
+    expect(getLastRun("foreground")?.outputLimit).toMatchObject({ requested: 8192, effective: 4087 });
 
     const cpu = cpuGguf();
     await loadModel(cpu.filePath, { backendModel: cpu, contextSize: 2048 });
     await generate([{ role: "user", content: "hi" }], { purpose: "foreground", maxTokens: 8192 });
-    expect(lastCompletionParams().n_predict).toBe(2048);
+    expect(lastCompletionParams().n_predict).toBe(2018);
   });
 
-  it("a caller that sets no limit gets no recorded limit; the lane's own default is not restated", async () => {
+  it("a caller that sets no limit gets no recorded limit, and nothing is counted for it", async () => {
     const ref = bundle();
     await loadModel(ref.filePath, { backendModel: ref, contextSize: 4096 });
     await generate([{ role: "user", content: "hi" }], { purpose: "foreground", conversationId: "c1" });
     expect(lastBridgeOptions().maxTokens).toBeUndefined();
     expect(getLastRun("foreground")?.outputLimit).toBeUndefined();
+
+    const cpu = cpuGguf();
+    await loadModel(cpu.filePath, { backendModel: cpu, contextSize: 4096 });
+    mockLlamaContext.tokenize.mockClear();
+    await generate([{ role: "user", content: "hi" }], { purpose: "foreground" });
+    expect(mockLlamaContext.tokenize).not.toHaveBeenCalled();
   });
 });
 
@@ -268,9 +359,25 @@ describe("a reply cut off by the limit", () => {
   });
 
   it("a capped limit is shown as such", () => {
-    const meta = generationMetadataFromRun({ ...flRun(), outputLimit: { requested: 8192, effective: 4096, clampedBy: "context_capacity" } } as never);
+    const meta = generationMetadataFromRun({ ...flRun(), outputLimit: { requested: 8192, effective: 4096, clampedBy: "context_capacity", contextCapacity: 4096 } } as never);
     expect(generationMetadataRows(meta)).toContainEqual({
-      label: "Output limit", value: "4096 tokens (requested 8192; capped by context capacity)",
+      label: "Output limit", value: "4096 tokens (requested 8192; capped by context capacity of 4096)",
+    });
+  });
+
+  it("a limit cut to the room the prompt left says so, and whether the prompt was counted or estimated", () => {
+    const estimated = generationMetadataFromRun({ ...flRun(), outputLimit: {
+      requested: 4096, effective: 2353, clampedBy: "remaining_context", contextCapacity: 4096, promptTokens: 1743, promptTokensSource: "estimate",
+    } } as never);
+    expect(generationMetadataRows(estimated)).toContainEqual({
+      label: "Output limit",
+      value: "2353 tokens (requested 4096; capped by the context left after an estimated ~1743-token prompt of 4096)",
+    });
+    const counted = generationMetadataFromRun({ ...flRun(), outputLimit: {
+      requested: 4096, effective: 2353, clampedBy: "remaining_context", contextCapacity: 4096, promptTokens: 1743, promptTokensSource: "tokenizer",
+    } } as never);
+    expect(generationMetadataRows(counted)).toContainEqual({
+      label: "Output limit", value: "2353 tokens (requested 4096; capped by the context left after a 1743-token prompt of 4096)",
     });
   });
 
