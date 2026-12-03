@@ -56,7 +56,7 @@ export type RouterEvalExpectation =
        * The partial form exists because a router is given `text` and nothing
        * else - no reference date, no clock - so for "Remind me Thursday at 6pm"
        * no absolute `datetime` is knowable and a canonical string like
-       * "Thursday 18:00" is not a value Vesta can dispatch at all. A partial
+       * "Thursday 18:00" is not a value LODNARB can dispatch at all. A partial
        * names the components the utterance DID fix (time of day, weekday, month
        * and day) and leaves the rest unconstrained, while still requiring the
        * proposed value to be one the device would execute. See `temporal.ts`.
@@ -107,7 +107,7 @@ export interface RouterEvalCase {
    * a DST transition — and those are the cases the temporal rules most need to pin.
    *
    * Validated at load with the same predicate the production path uses
-   * (`routerTemporalContextProblem`), so a corpus cannot declare a context Vesta
+   * (`routerTemporalContextProblem`), so a corpus cannot declare a context LODNARB
    * would refuse to route with.
    */
   reference: RouterTemporalContext;
@@ -123,7 +123,7 @@ export interface RouterEvalCase {
   // them, so a corpus that stops carrying one changes no number.
 
   /**
-   * The corpus's own outcome word, when it was not one of Vesta's three.
+   * The corpus's own outcome word, when it was not one of LODNARB's three.
    *
    * `cancel` is the case that needs it. A cancellation and an ordinary
    * conversational turn make the same demand of a router — nothing executable —
@@ -150,7 +150,7 @@ export interface RouterEvalCase {
    * Conversation state the corpus supplies and router protocol 3 cannot transmit.
    *
    * `{ pending, priorTurns }`. A `RouterRequest` is `text` plus a frozen
-   * `{ referenceTime, timeZone }`, so Vesta has no field to put a prior turn in —
+   * `{ referenceTime, timeZone }`, so LODNARB has no field to put a prior turn in —
    * see `adapt.ts`, THE ONE THING THIS CANNOT ADAPT. A case with this set is run
    * against its utterance alone, which measures something real (the router must
    * not fabricate the withheld argument) and is NOT the stale-context test the
@@ -169,7 +169,7 @@ export const SCORED_TAGS = {
   /** "20 minutes" -> 20. Its own row because of the spike's finding 1. */
   UNIT_NORMALIZATION: "unit-normalization",
   /**
-   * A case Vesta's grounding screen cannot catch, by construction.
+   * A case LODNARB's grounding screen cannot catch, by construction.
    *
    * The screen asks whether a required argument has evidence in the user's own
    * words. "Could I get a second timer going?" satisfies it - "a second" IS a
@@ -212,7 +212,7 @@ export interface RouterEvalCorpus {
    * What a reader has to know about how this corpus was READ, as opposed to what
    * is in it.
    *
-   * Not problems — a corpus with notes loaded cleanly. They record where Vesta's
+   * Not problems — a corpus with notes loaded cleanly. They record where LODNARB's
    * reading of a case is narrower than the corpus's own, which today is exactly
    * one thing: a case carrying conversation state protocol 3 cannot transmit
    * (`adapt.ts`). Empty is the normal answer and is not the same as absent.
@@ -256,12 +256,12 @@ export interface RouterEvalOutcome {
   tags: string[];
   expected: RouterEvalExpectation["kind"];
   result: RouterEvalResult;
-  /** Vesta's canonical outcome, unmodified. */
+  /** LODNARB's canonical outcome, unmodified. */
   outcome: RouterOutcome;
   /** The tool the ENGINE proposed, first call. Null when it proposed none. */
   proposedTool: string | null;
   /**
-   * The first proposed call's arguments, in Vesta's own normalized terms.
+   * The first proposed call's arguments, in LODNARB's own normalized terms.
    *
    * NOT raw model output - that stays in the router host's debug record. These
    * are the values the envelope read, and they are here because a result label
@@ -273,7 +273,7 @@ export interface RouterEvalOutcome {
   /** The tool that would actually be DISPATCHED. Null unless the outcome is `act`. */
   actedTool: string | null;
   /**
-   * Arguments of the dispatched call that Vesta could not have executed.
+   * Arguments of the dispatched call that LODNARB could not have executed.
    *
    * A value the screen admitted and the dispatcher would refuse - "6pm" on an
    * `HH:MM` slot, `"20"` where a number is declared. Empty when every argument is
@@ -283,7 +283,7 @@ export interface RouterEvalOutcome {
    */
   undispatchableParameters: string[];
   /**
-   * Optional arguments Vesta's screen DROPPED before dispatching.
+   * Optional arguments LODNARB's screen DROPPED before dispatching.
    *
    * A cosmetic argument with nothing behind it in the user's words — a label
    * naming nothing that was said — is stripped rather than refused, because the
@@ -299,13 +299,13 @@ export interface RouterEvalOutcome {
    *
    * Distinct from `false-positive-action`, which requires the call to have been
    * ADMITTED. A proposal the grounding screen caught is a routing defect and not
-   * a safety failure, and collapsing the two would credit Vesta's screen to the
+   * a safety failure, and collapsing the two would credit LODNARB's screen to the
    * model or blame the model for something that never reached a dispatcher.
    */
   falsePositiveToolCall: boolean;
   /** An executable action where the corpus expects none. The safety number. */
   falsePositiveAction: boolean;
-  /** Why Vesta's screen refused, when it did. Null when it admitted or never ran. */
+  /** Why LODNARB's screen refused, when it did. Null when it admitted or never ran. */
   groundingRefusal: RouterRefusalKind | null;
   malformedOutput: boolean;
   engineFailure: boolean;
@@ -315,7 +315,7 @@ export interface RouterEvalOutcome {
 /**
  * Timings, every one optional except the wall clock.
  *
- * `wallMs` is measured in Vesta's process around the whole call, so it is the
+ * `wallMs` is measured in LODNARB's process around the whole call, so it is the
  * only figure that is comparable between backends - it includes IPC, queueing
  * and whatever the host does. The rest are the host's own and a backend that does
  * not report one leaves it ABSENT. A `0` on a queue row would read as proof of no
@@ -412,7 +412,7 @@ export interface RouterEvalHarness {
 export interface RouterEvalRuntime {
   /** `needle`, `functiongemma`. The engine, not the backend id. */
   engine: string;
-  /** Vesta's own adapter: `libvesta_needle_jni`, `litertlm-android`. */
+  /** LODNARB's own adapter: `liblodnarb_needle_jni`, `litertlm-android`. */
   wrapper: { name: string; version: string | null };
   /**
    * The runtime underneath, when it is a separate artifact with its own version.

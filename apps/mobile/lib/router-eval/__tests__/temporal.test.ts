@@ -1,7 +1,7 @@
 // Which temporal values are the same answer, and which are not.
 //
 // The rule under test is one sentence: two temporal values are equivalent when
-// Vesta would execute them identically. So the equivalences below are all cases
+// LODNARB would execute them identically. So the equivalences below are all cases
 // where the same integers reach the same Android intent, and the refusals are all
 // cases where they do not — either because nothing would be executed at all, or
 // because what WOULD be executed lands at a different moment.
@@ -75,7 +75,7 @@ describe("the same answer, written differently", () => {
 });
 
 describe("not the same answer, and not made so here", () => {
-  it("refuses a clock Vesta cannot parse", () => {
+  it("refuses a clock LODNARB cannot parse", () => {
     expect(canon("HH:MM", "6pm")).toBe("undispatchable");
     expect(canon("HH:MM", "6:00 PM")).toBe("undispatchable");
     expect(canon("HH:MM", "18.00")).toBe("undispatchable");

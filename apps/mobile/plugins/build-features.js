@@ -3,7 +3,7 @@
 //
 // THE FAILURE THIS EXISTS FOR
 //
-//   VESTA_ENABLE_NPU, VESTA_ENABLE_ROUTER and VESTA_SCHEDULING_ONLY are
+//   LODNARB_ENABLE_NPU, LODNARB_ENABLE_ROUTER and LODNARB_SCHEDULING_ONLY are
 //   PREBUILD inputs. They are read by config plugins while `expo prebuild`
 //   writes android/, and by nothing that runs afterwards. Setting them before
 //   `gradlew assembleRelease` over a tree prebuilt without them changes
@@ -20,13 +20,13 @@
 //   withdraws the feature from that one value, and stamps the same value into
 //   the generated android/gradle.properties:
 //
-//     vesta.features.npu=true|false             (plugins/with-system-actions.js)
-//     vesta.features.router=true|false          (plugins/with-needle-router.js)
-//     vesta.features.schedulingOnly=true|false  (plugins/with-permission-profile.js)
+//     lodnarb.features.npu=true|false             (plugins/with-system-actions.js)
+//     lodnarb.features.router=true|false          (plugins/with-needle-router.js)
+//     lodnarb.features.schedulingOnly=true|false  (plugins/with-permission-profile.js)
 //
 //   Everything downstream — build provenance in the APK, the Gradle report,
 //   the build-profile script — reads the STAMP, never the environment. Reading
-//   `process.env.VESTA_*` after prebuild would ask the current shell what the
+//   `process.env.LODNARB_*` after prebuild would ask the current shell what the
 //   tree was generated with, which is the bug restated.
 //
 //   gradle.properties is the location because it is the one generated file
@@ -45,7 +45,7 @@
 //   hand-edited file becomes a claim.
 //
 // This file is the one interpretation of the flags. A plugin asks
-// `requestedFeature(id)`; nothing else parses a VESTA_* variable.
+// `requestedFeature(id)`; nothing else parses a LODNARB_* variable.
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 
@@ -56,22 +56,22 @@ const path = require("path");
 const FEATURES = [
   {
     id: "npu",
-    env: "VESTA_ENABLE_NPU",
-    stampKey: "vesta.features.npu",
+    env: "LODNARB_ENABLE_NPU",
+    stampKey: "lodnarb.features.npu",
     label: "NPU",
     plugin: "plugins/with-system-actions.js",
   },
   {
     id: "router",
-    env: "VESTA_ENABLE_ROUTER",
-    stampKey: "vesta.features.router",
+    env: "LODNARB_ENABLE_ROUTER",
+    stampKey: "lodnarb.features.router",
     label: "Router",
     plugin: "plugins/with-needle-router.js",
   },
   {
     id: "schedulingOnly",
-    env: "VESTA_SCHEDULING_ONLY",
-    stampKey: "vesta.features.schedulingOnly",
+    env: "LODNARB_SCHEDULING_ONLY",
+    stampKey: "lodnarb.features.schedulingOnly",
     label: "Scheduling-only",
     plugin: "plugins/with-permission-profile.js",
   },
@@ -90,7 +90,7 @@ const NOT_RECORDED = "not-recorded";
  * scheduling-only removes one permission and touches nothing native), so no
  * combination is refused here.
  *
- *   full                 the complete Vesta build used for physical testing.
+ *   full                 the complete LODNARB build used for physical testing.
  *   default              no flag set: what a bare prebuild produces, and what
  *                        README documents as the default working build.
  *   npu-scheduling-only  the sequence README documented as "in use on this
@@ -105,7 +105,7 @@ const PROFILES = {
 
 function featureById(id) {
   const feature = FEATURES.find((f) => f.id === id);
-  if (!feature) throw new Error(`Unknown Vesta build feature: ${id}`);
+  if (!feature) throw new Error(`Unknown LODNARB build feature: ${id}`);
   return feature;
 }
 
@@ -216,7 +216,7 @@ function profile(name) {
   const p = PROFILES[name];
   if (!p) {
     throw new Error(
-      `Unknown Vesta build profile '${name}'. Known: ${Object.keys(PROFILES).join(", ")}.`,
+      `Unknown LODNARB build profile '${name}'. Known: ${Object.keys(PROFILES).join(", ")}.`,
     );
   }
   return p;
@@ -226,7 +226,7 @@ function profile(name) {
  * The environment a profile's prebuild must run with.
  *
  * Every flag is set or REMOVED explicitly — a profile that only set what it
- * wants on would inherit VESTA_SCHEDULING_ONLY=1 from whatever shell ran it.
+ * wants on would inherit LODNARB_SCHEDULING_ONLY=1 from whatever shell ran it.
  * Removed keys come back as null so a caller (the PowerShell script) can clear
  * them rather than leave them alone.
  */
@@ -264,15 +264,15 @@ function compareToProfile(stamps, name) {
 // git tree, and answering "No" returns WITHOUT cleaning or regenerating and
 // with exit code 0. An exit code is therefore not evidence that the tree was
 // regenerated. The build-profile script hands every prebuild a fresh token in
-// VESTA_PREBUILD_RUN; plugins/with-build-provenance.js writes it as
-// `vesta.prebuildRun` into gradle.properties in the SAME mod chain that writes
+// LODNARB_PREBUILD_RUN; plugins/with-build-provenance.js writes it as
+// `lodnarb.prebuildRun` into gradle.properties in the SAME mod chain that writes
 // the feature stamps; the script then requires exactly that token. A tree from
 // any earlier run — however correctly stamped — carries a different token or
 // none, and cannot pass. The token is a run identity only: it is never feature
 // truth and never reaches the APK.
 
-const PREBUILD_RUN_ENV = "VESTA_PREBUILD_RUN";
-const PREBUILD_RUN_KEY = "vesta.prebuildRun";
+const PREBUILD_RUN_ENV = "LODNARB_PREBUILD_RUN";
+const PREBUILD_RUN_KEY = "lodnarb.prebuildRun";
 const PREBUILD_RUN_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 
 /**
@@ -300,8 +300,8 @@ function setPrebuildRun(properties, token) {
 // ---------------------------------------------------------------------------
 // What each stamp stands for in the generated tree.
 
-const JAVA_DIR = path.join("app", "src", "main", "java", "com", "cosmico", "vesta");
-const AIDL_DIR = path.join("app", "src", "main", "aidl", "com", "cosmico", "vesta");
+const JAVA_DIR = path.join("app", "src", "main", "java", "com", "postcog", "lodnarb");
+const AIDL_DIR = path.join("app", "src", "main", "aidl", "com", "postcog", "lodnarb");
 const CPP_DIR = path.join("app", "src", "main", "cpp");
 
 function tagAttributes(attrText) {
@@ -356,7 +356,7 @@ function generatedMarkers() {
   const bridgeDir = path.resolve(__dirname, "..", "native", "android-npu");
   const bridgeFiles = fs.existsSync(bridgeDir)
     ? fs.readdirSync(bridgeDir).filter((f) => f.endsWith(".kt"))
-    : ["VestaNpuModule.kt"];
+    : ["LodnarbNpuModule.kt"];
   for (const file of bridgeFiles) {
     markers.push({ feature: "npu", what: file, present: (t) => t.exists(path.join(JAVA_DIR, file)), on: true, off: false });
   }
@@ -608,7 +608,7 @@ function readVersionCode(file, fsImpl = fs) {
  */
 function gradleReport(androidRoot, expectedProfile, fsImpl = fs) {
   const stamps = readFeatureStamps(androidRoot, fsImpl);
-  const lines = [`Vesta generated features: ${describeStamps(stamps)}`];
+  const lines = [`LODNARB generated features: ${describeStamps(stamps)}`];
   const unrecorded = FEATURES.filter((f) => stamps[f.id] === NOT_RECORDED);
   if (unrecorded.length > 0) {
     lines.push(
@@ -620,7 +620,7 @@ function gradleReport(androidRoot, expectedProfile, fsImpl = fs) {
   }
   if (!expectedProfile) return { exitCode: 0, lines };
   if (!PROFILES[expectedProfile]) {
-    lines.push(`Unknown Vesta build profile '${expectedProfile}'. Known: ${Object.keys(PROFILES).join(", ")}.`);
+    lines.push(`Unknown LODNARB build profile '${expectedProfile}'. Known: ${Object.keys(PROFILES).join(", ")}.`);
     return { exitCode: 1, lines };
   }
   const result = verifyTree(androidRoot, expectedProfile, {}, fsImpl);

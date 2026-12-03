@@ -6,7 +6,7 @@
 // THE FAILURE THIS FILE EXISTS TO PREVENT
 //
 // Protocol 3's context block contains digits: a four-digit year, two dates, a clock
-// reading to the second, an offset. Vesta's grounding screen decides whether a
+// reading to the second, an offset. LODNARB's grounding screen decides whether a
 // model-produced argument could have come from the user by looking for it in the
 // user's own words — and `significantTokens` keeps digits at any length, because "7"
 // is content in "flat 7".
@@ -137,7 +137,7 @@ describe("the temporal context is context, not evidence", () => {
 
 // ── decide, with a context ──────────────────────────────────────────────────
 
-describe("decide runs Vesta's temporal screen on the admitted call", () => {
+describe("decide runs LODNARB's temporal screen on the admitted call", () => {
   const TEXT = "Don't let me forget to call the vet Thursday at 3pm.";
   const RIGHT = call("set_reminder", { text: "call the vet", datetime: "2026-10-01T15:00:00" });
   const WRONG = call("set_reminder", { text: "call the vet", datetime: "2026-09-24T15:00:00" });

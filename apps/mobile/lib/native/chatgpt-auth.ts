@@ -1,8 +1,8 @@
-// ChatGPT plan sign-in — TypeScript bridge to VestaChatGptAuthModule.
+// ChatGPT plan sign-in — TypeScript bridge to LodnarbChatGptAuthModule.
 //
 // Thin on purpose: the loopback listener, the host id file, the RS256 primitive and the
-// Keystore-backed secret store live in Kotlin (`VestaChatGptAuthModule.kt`,
-// `VestaOAuthCallbackServer.kt`, `VestaSecretStore.kt`); the flow lives in lib/chatgpt-plan.
+// Keystore-backed secret store live in Kotlin (`LodnarbChatGptAuthModule.kt`,
+// `LodnarbOAuthCallbackServer.kt`, `LodnarbSecretStore.kt`); the flow lives in lib/chatgpt-plan.
 // This file only carries values across, normalizes shapes, and reports a missing native module
 // as unavailable rather than guessing. The module is read lazily per call so it stays
 // unit-testable.
@@ -29,7 +29,7 @@ interface NativeModuleShape {
 
 function mod(): NativeModuleShape | null {
   if (Platform.OS !== "android") return null;
-  return (NativeModules.VestaChatGptAuth as NativeModuleShape | undefined) ?? null;
+  return (NativeModules.LodnarbChatGptAuth as NativeModuleShape | undefined) ?? null;
 }
 
 function required(): NativeModuleShape {

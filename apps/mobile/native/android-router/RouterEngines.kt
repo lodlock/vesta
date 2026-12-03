@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 /**
  * Which routing engines this APK's `:router` process can actually run.
@@ -27,7 +27,7 @@ package com.cosmico.vesta
  *
  *   1. link the runtime into the `:router` process and give it a JNI bridge of
  *      its own, the way `NeedleNative` is one for Needle;
- *   2. teach `VestaRouterService` to dispatch this engine's name to that bridge;
+ *   2. teach `LodnarbRouterService` to dispatch this engine's name to that bridge;
  *   3. add the name here.
  *
  * Doing (3) without (1) and (2) is the failure above. The service refuses an

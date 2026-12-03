@@ -3,7 +3,7 @@
 // The defect this file locks down was a chain of three silences, each of which
 // turned a failed native teardown into an apparent success:
 //
-//   1. `VestaNpuModule.releaseLlm()` caught a failed `destroy()`/`close()`,
+//   1. `LodnarbNpuModule.releaseLlm()` caught a failed `destroy()`/`close()`,
 //      logged it at WARN, and nulled `llm` anyway.
 //   2. both GenieX backends cleared `loadedRef` in a `finally`.
 //   3. `llm-engine.releaseAll()` wrapped each backend unload in `.catch(() => {})`.

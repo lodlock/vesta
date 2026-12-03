@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 import java.time.DayOfWeek
 import java.time.OffsetDateTime
@@ -26,7 +26,7 @@ import java.time.format.DateTimeParseException
  * to differ only in the model.
  *
  * It goes in the PER-TURN input rather than the system prompt for the same reason
- * Vesta's own chat prompt carries `[Time context: ...]` on the message: the system
+ * LODNARB's own chat prompt carries `[Time context: ...]` on the message: the system
  * prompt is the cached static prefix, and a per-turn value interpolated into it
  * re-prefills everything below it on every turn.
  *
@@ -121,7 +121,7 @@ internal object RouterTemporalContext {
      * string — a model trained on one spelling and served another is being asked a
      * question it has not seen.
      *
-     * `Tomorrow` is spelled out rather than left as arithmetic. Vesta's own chat
+     * `Tomorrow` is spelled out rather than left as arithmetic. LODNARB's own chat
      * prompt does the same for a 4B model; for a 270M classifier, expecting it to add
      * one to a date across a month boundary is the sort of assumption that produces an
      * alarm on the 32nd.

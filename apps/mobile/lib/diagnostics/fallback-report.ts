@@ -219,7 +219,7 @@ export function fallbackHeadline(snapshot: FallbackReportSnapshot): {
     // whose decision it was. `attention` is still true — a turn with no answer
     // is a finding whoever ended it — and the choice is named because "the
     // fallback stalled and the user stopped it" and "the fallback stalled and
-    // Vesta could not release the runtime" are different device reports.
+    // LODNARB could not release the runtime" are different device reports.
     case "stall-recovery-prompt":
       return {
         summary:
@@ -742,7 +742,7 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
       ? [...syntheticStallLines(consumedInjection.syntheticStall, record), ""]
       : []),
     // Attempts 3 and later. Kept apart from the automatic fallback above so a
-    // reader can see at a glance whether Vesta descended a lane on its own.
+    // reader can see at a glance whether LODNARB descended a lane on its own.
     ...(record.recoveryHops.length
       ? [
           `USER-AUTHORIZED RECOVERY HOPS: ${record.recoveryHops.length} attempt(s) ran, ` +

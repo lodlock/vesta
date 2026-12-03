@@ -16,7 +16,7 @@
  *
  * It is NOT model output, and nothing here fabricates any. The bubble it feeds
  * carries no `content` and no `GenerationMetadata`: there was no generation, so
- * there is nothing to attribute. The prose is Vesta's own, in the user's
+ * there is nothing to attribute. The prose is LODNARB's own, in the user's
  * language, rendered from the structured record at display time — never a
  * sentence a model wrote, and never a sentence stored as if one had.
  *
@@ -114,7 +114,7 @@ export interface TurnFailure {
   terminal: FallbackTerminalReason | "not-attempted" | null;
   /** The primary attempt's failure class, when the executor classified one. */
   failureClass: FallbackFailureClass | null;
-  /** The error this turn actually threw, verbatim. Never prose Vesta wrote. */
+  /** The error this turn actually threw, verbatim. Never prose LODNARB wrote. */
   reason: string;
   /** The executor's own terminal detail, verbatim, or null. */
   detail: string | null;
@@ -206,7 +206,7 @@ export function turnFailureFromExecution(input: TurnFailureInput): TurnFailure {
 export interface TurnFailureCopy {
   /** One short line naming where the turn stopped. */
   title: string;
-  /** What happened, and what Vesta deliberately did NOT do about it. */
+  /** What happened, and what LODNARB deliberately did NOT do about it. */
   body: string;
   /** Verbatim machine facts, each already labelled. Never prose. */
   details: string[];
@@ -265,14 +265,14 @@ const BODIES: Record<CopyKey, Copy> = {
   // machinery is simply broken.
   "cleanup-unconfirmed": {
     en:
-      "Vesta could not confirm that the model session which just failed had been " +
+      "LODNARB could not confirm that the model session which just failed had been " +
       "released. Continuing would mean generating on a session nobody can account " +
-      "for, so Vesta refused to continue this turn and did not load a fallback " +
+      "for, so LODNARB refused to continue this turn and did not load a fallback " +
       "model. Nothing was generated.",
     it:
-      "Vesta non ha potuto confermare il rilascio della sessione del modello appena " +
+      "LODNARB non ha potuto confermare il rilascio della sessione del modello appena " +
       "fallita. Continuare significherebbe generare su una sessione di cui nessuno " +
-      "può rendere conto, quindi Vesta ha rifiutato di proseguire il turno e non ha " +
+      "può rendere conto, quindi LODNARB ha rifiutato di proseguire il turno e non ha " +
       "caricato un modello di riserva. Nulla è stato generato.",
   },
   cancelled: {
@@ -292,18 +292,18 @@ const BODIES: Record<CopyKey, Copy> = {
   "ineligible-failure": {
     en:
       "The generation failed in a way that another model is not allowed to retry, so " +
-      "Vesta did not load one.",
+      "LODNARB did not load one.",
     it:
       "La generazione è fallita in un modo che non consente a un altro modello di " +
-      "ritentare, quindi Vesta non ne ha caricato uno.",
+      "ritentare, quindi LODNARB non ne ha caricato uno.",
   },
   "partial-output": {
     en:
       "The model had already emitted output when it failed. Retrying on another model " +
-      "would answer one turn twice, so Vesta did not load one.",
+      "would answer one turn twice, so LODNARB did not load one.",
     it:
       "Il modello aveva già prodotto output quando è fallito. Ritentare su un altro " +
-      "modello risponderebbe due volte allo stesso turno, quindi Vesta non l'ha fatto.",
+      "modello risponderebbe due volte allo stesso turno, quindi LODNARB non l'ha fatto.",
   },
   "fresh-check-refused": {
     en:
@@ -318,8 +318,8 @@ const BODIES: Record<CopyKey, Copy> = {
     it: "Nessun altro modello installato era ammissibile per questo turno.",
   },
   "not-attempted": {
-    en: "Vesta did not reach the point of choosing a fallback model for this turn.",
-    it: "Vesta non è arrivata a scegliere un modello di riserva per questo turno.",
+    en: "LODNARB did not reach the point of choosing a fallback model for this turn.",
+    it: "LODNARB non è arrivato a scegliere un modello di riserva per questo turno.",
   },
   unclassified: {
     en:

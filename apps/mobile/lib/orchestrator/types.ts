@@ -1,4 +1,4 @@
-// Core types for the Vesta orchestrator
+// Core types for the LODNARB orchestrator
 
 import type { LockEscalation } from "../lockscreen/policy";
 
@@ -30,11 +30,11 @@ export type GeneratedBy = {
 };
 
 /**
- * Reasoning the model produced for this turn, when Vesta replaced its answer.
+ * Reasoning the model produced for this turn, when LODNARB replaced its answer.
  *
  * A tool turn's visible text is the tool's own confirmation or its result, and
  * a guard's refusal, a loop-protection message and the "cut off" notice are
- * Vesta's own sentences. In every one of those cases the reasoning the model
+ * LODNARB's own sentences. In every one of those cases the reasoning the model
  * had just streamed into the Thinking block was simply gone when the turn
  * completed: it lived only in the streaming buffer, and the message that
  * replaced it carried no trace of it. Physically observed on a `general_chat`
@@ -66,7 +66,7 @@ export const MAX_RETAINED_REASONING_CHARS = 4000;
 
 /**
  * Present only on a deterministic answer to an EXPLICIT provider command ("Ask ChatGPT …").
- * `content` is Vesta's own sentence about the handoff; this says whether a pending request is
+ * `content` is LODNARB's own sentence about the handoff; this says whether a pending request is
  * waiting for the user's yes/no, so the surface can draw Confirm/Cancel for it. Never set by a
  * model route. See lib/frontier-handoff.
  */
@@ -123,7 +123,7 @@ export interface ToolCallResult {
   data?: string;
   /**
    * The lock policy refused this call on a lock-screen turn, and NOTHING was executed. Set by
-   * the dispatcher only, from Vesta's own tool classification.
+   * the dispatcher only, from LODNARB's own tool classification.
    */
   lockEscalation?: LockEscalation;
 }
@@ -155,7 +155,7 @@ export interface Message {
    */
   producer?: import("./message-producer").MessageProducer;
   /**
-   * This message IS a turn that produced no answer — Vesta's own deterministic
+   * This message IS a turn that produced no answer — LODNARB's own deterministic
    * record of a terminal failure, not something a model said.
    *
    * A sibling of `content` for exactly the reason `generation` is one: every
@@ -173,7 +173,7 @@ export interface Message {
    */
   failure?: import("../llm/turn-failure").TurnFailure;
   /**
-   * A ChatGPT-plan turn that did not complete — Vesta's own record, with the recovery action
+   * A ChatGPT-plan turn that did not complete — LODNARB's own record, with the recovery action
    * to offer (Manage usage, Reconnect, Choose model, Retry). A sibling of `content` held in
    * memory only, like `failure`: no prompt path reads it. With empty `content` the message is a
    * failure bubble and is never replayed; with partial `content` the text is a real (incomplete)

@@ -55,7 +55,7 @@ export default function RootLayout() {
       // skips the GGUF (and the keep-alive service) entirely.
       const startedAt = Date.now();
       // The part of the wait that happened before any JS ran. Recorded, not
-      // guessed: it is the half Vesta cannot shorten.
+      // guessed: it is the half LODNARB cannot shorten.
       getProcessStartMillis().then(recordNativeToJs).catch(() => {});
 
       // The launch origin is what decides whether the assistant surface is
@@ -117,7 +117,7 @@ export default function RootLayout() {
 
   useEffect(
     // The user's own departure from a live card (Home, Recents). Only a positive signal acts;
-    // its absence is not taken as the user staying, and Vesta's own action intents raise none.
+    // its absence is not taken as the user staying, and LODNARB's own action intents raise none.
     () => onAssistUserLeave((token) => useAssistStore.getState().userLeft(token)),
     [],
   );
@@ -222,7 +222,7 @@ export default function RootLayout() {
       >
         <Stack.Screen
           name="index"
-          options={{ title: "Vesta" }}
+          options={{ title: "LODNARB" }}
         />
         <Stack.Screen
           name="history"

@@ -14,9 +14,9 @@
  * What changed is what happens when it trips. Terminalizing automatically
  * decides something only the user can decide: whether a lane that has said
  * nothing for three minutes is stuck or merely slow on THIS device, with THIS
- * model, for THIS prompt. Vesta has no way to know, and the cost of being
+ * model, for THIS prompt. LODNARB has no way to know, and the cost of being
  * wrong runs both ways — abandoning a working prefill, or sitting on a dead
- * one. So at the threshold Vesta reports what it can observe and asks:
+ * one. So at the threshold LODNARB reports what it can observe and asks:
  *
  *   `stop`             cancel the generation; leave the model resident
  *   `stop-and-unload`  cancel, then authoritatively tear the session down
@@ -76,7 +76,7 @@ import type { FallbackLane } from "../models/fallback-profile";
 export const STALL_RECOVERY_INTERVAL_MS = 180_000;
 
 /**
- * How long a cancellation has to SETTLE before Vesta stops claiming it did.
+ * How long a cancellation has to SETTLE before LODNARB stops claiming it did.
  *
  * "Settled" has one meaning here and it is not a JS bookkeeping flag: the
  * abandoned generation's own promise came back. That is the only evidence this
@@ -340,7 +340,7 @@ export function describeStallRecoveryChoice(choice: StallRecoveryChoice): string
       );
     case "stop-and-unload":
       return (
-        "Cancel this generation, then release the session for real. Vesta says it " +
+        "Cancel this generation, then release the session for real. LODNARB says it " +
         "unloaded only if the runtime confirms it let go."
       );
     case "next-fallback":
@@ -351,7 +351,7 @@ export function describeStallRecoveryChoice(choice: StallRecoveryChoice): string
     case "wait":
       return (
         "Change nothing. The same generation keeps running on the same session, and " +
-        "Vesta asks again in another three minutes if still nothing has arrived."
+        "LODNARB asks again in another three minutes if still nothing has arrived."
       );
   }
 }

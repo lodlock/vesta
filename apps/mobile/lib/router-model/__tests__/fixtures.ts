@@ -23,7 +23,7 @@ import type {
  * the match test for the wrong reason, and could not fail the mismatch test at
  * all.
  */
-export const FIXTURE_SYSTEM_PROMPT = "You are Vesta's router. Propose one tool call.";
+export const FIXTURE_SYSTEM_PROMPT = "You are LODNARB's router. Propose one tool call.";
 export const FIXTURE_TOOL_SURFACE = '[{"name":"set_timer","description":"Start a timer"}]';
 
 export const FIXTURE_IDENTITY = routerInferenceIdentity({
@@ -189,7 +189,7 @@ export function manifest(overrides: Partial<RouterModelManifest> = {}): RouterMo
   return { ...(manifestDoc() as unknown as RouterModelManifest), ...overrides };
 }
 
-/** A build of Vesta that can host the manifest above. */
+/** A build of LODNARB that can host the manifest above. */
 export function host(overrides: Partial<RouterHost> = {}): RouterHost {
   return {
     vestaVersion: "0.2.0",
@@ -233,7 +233,7 @@ export function installed(
   return {
     manifest: manifest(manifestOverrides),
     source: "bundled",
-    filePath: "/data/user/0/com.cosmico.vesta/files/router/models/1.0.0/vesta-router-1.0.0.cact",
+    filePath: "/data/user/0/com.postcog.lodnarb/files/router/models/1.0.0/vesta-router-1.0.0.cact",
     artifactState: "verified",
     provenLoadable: true,
     lastActivatedAt: "2026-10-02T08:00:00Z",

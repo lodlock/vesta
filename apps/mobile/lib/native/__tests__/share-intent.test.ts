@@ -17,11 +17,11 @@
 import { readFileSync } from "fs";
 import { join } from "path";
 
-const NATIVE = join(__dirname, "../../../native/android/src/main/java/com/cosmico/vesta");
+const NATIVE = join(__dirname, "../../../native/android/src/main/java/com/postcog/lodnarb");
 const RES = join(__dirname, "../../../native/android/src/main/res/xml");
 
 const module_ = readFileSync(join(NATIVE, "SystemActionsModule.kt"), "utf8");
-const paths = readFileSync(join(RES, "vesta_file_paths.xml"), "utf8");
+const paths = readFileSync(join(RES, "lodnarb_file_paths.xml"), "utf8");
 
 /** Just the body of shareFile, so a match cannot come from another method. */
 function shareFileBody(): string {

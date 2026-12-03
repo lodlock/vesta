@@ -3,7 +3,7 @@
 **Status: the lane is wired and routes real chat messages. Both backends are
 hosted. Needle 3 runs on Cactus Needle; FunctionGemma runs on LiteRT-LM's official
 Android runtime, verified on device on 2026-09-24 — a real `.litertlm` loaded in
-`:router` and returned a normalized decision. What is still missing is a Vesta
+`:router` and returned a normalized decision. What is still missing is a LODNARB
 router MODEL and its install path, not a runtime.**
 
 An admitted routing decision now executes: `processMessage` asks the selected
@@ -11,14 +11,14 @@ backend before it asks the chat model, and a grounded, non-destructive,
 non-read tool runs through the existing dispatcher with **no generation at all**.
 Everything else escalates to the model route unchanged — see §2a.
 
-Vesta's tool routing is not one runtime. This document defines the backend
+LODNARB's tool routing is not one runtime. This document defines the backend
 registry that makes it selectable, the canonical result every backend produces,
 and — the part someone else has to implement — exactly what a router host must do
 before a second engine can execute requests.
 
 It is the runtime counterpart to `docs/router-model-contract.md`, which owns the
 deployable artifact: manifests, versioning, verification, updates and rollback.
-That document answers *what a router model is*; this one answers *how Vesta picks
+That document answers *what a router model is*; this one answers *how LODNARB picks
 one and talks to it*.
 
 ---
@@ -31,11 +31,11 @@ plan built on them goes sideways.
 **`lodlock/vesta-router` is not a runtime service.** It is a training and release
 repository: corpora, tool schemas, training configuration, fine-tune and export
 scripts, eval harness, promotion gates, release manifests and an update index. Its
-seam with Vesta is **two JSON documents** — a manifest and an update index — plus
+seam with LODNARB is **two JSON documents** — a manifest and an update index — plus
 ordinary HTTPS GETs for release assets. It exposes no API, listens on no port and
 runs no inference for the app. `docs/router-model-contract.md` §2 is the boundary.
 
-**There is no network IPC between Vesta and anything.** The router host is an
+**There is no network IPC between LODNARB and anything.** The router host is an
 **Android service process** in the same APK, `android:process=":router"`, reached
 over **AIDL/Binder**. That was chosen deliberately: Binder carries process death as
 a first-class signal, needs no port, no token and no loopback surface, and an
@@ -50,7 +50,7 @@ resolves into two different jobs, and only one of them is off-device:
 | Job | Where it can live |
 |---|---|
 | Train, quantize, export and evaluate a FunctionGemma router; produce the artifact, its manifest and its eval report | **Off-device.** `vesta-router`, on Ubuntu or anywhere. Nothing in the app depends on how. |
-| **Run** it on the phone and answer Vesta's Binder calls | **On-device, in `:router`.** Done: LiteRT-LM's official Android runtime is linked into that process and driven by `FunctionGemmaNative` (§5). Nothing on Ubuntu can do this job. |
+| **Run** it on the phone and answer LODNARB's Binder calls | **On-device, in `:router`.** Done: LiteRT-LM's official Android runtime is linked into that process and driven by `FunctionGemmaNative` (§5). Nothing on Ubuntu can do this job. |
 
 An Ubuntu-side HTTP service is a perfectly good **development harness** — a way to
 exercise the envelope and the corpus without a phone — and it is not a shippable
@@ -64,15 +64,15 @@ on-device host is a port rather than a rewrite.
 ```
 user request
   → selected router backend            lib/router/preference.ts + lib/router/backends/
-  → normalized proposal                RouterProposal        — the engine's output, in Vesta's terms
-  → Vesta's grounding screen           lib/router/screen.ts   — shared, identical for every backend
+  → normalized proposal                RouterProposal        — the engine's output, in LODNARB's terms
+  → LODNARB's grounding screen           lib/router/screen.ts   — shared, identical for every backend
   → canonical decision                 RouterDecision
   → existing validation / permission / tool execution path
 ```
 
 | Backend id | Engine string | Artifact | Runtime | Linked version | Manifest | Hosted today | Lane |
 |---|---|---|---|---|---|---|---|
-| `needle3` | `needle` | `.cact` | Cactus Needle, via `libvesta_needle_jni` (ours) | **unknown** | v1, v2 | **yes** — arm64-v8a only | default |
+| `needle3` | `needle` | `.cact` | Cactus Needle, via `liblodnarb_needle_jni` (ours) | **unknown** | v1, v2 | **yes** — arm64-v8a only | default |
 | `functiongemma` | `functiongemma` | `.litertlm` | LiteRT-LM, via `com.google.ai.edge.litertlm:litertlm-android` | `0.9.0-beta` | v2 only | **yes** — arm64-v8a and x86_64 | **experimental** |
 
 Every column is a static per-backend fact and they all live in `registry.ts`,
@@ -114,7 +114,7 @@ description contains a word that implies a ranking
 (`lib/router/__tests__/registry.test.ts`). `needle3` is the default because it was
 the first backend hosted and because it is the one a model has actually been pushed
 to on device — a statement about history and about what is installed, not a
-judgement. It is a default worth revisiting the moment a Vesta router model exists
+judgement. It is a default worth revisiting the moment a LODNARB router model exists
 for either engine, on evidence from the eval corpus rather than from this table.
 
 **The choice is persisted** in the `config` table under `preferred_router`,
@@ -168,7 +168,7 @@ between routers.
 `lib/router/__tests__/experimental-selection.test.ts`.
 
 **Today every v2 artifact is correctly unavailable**, with
-`inference-contract-unverifiable`: no Vesta router model exists for either engine,
+`inference-contract-unverifiable`: no LODNARB router model exists for either engine,
 so no system prompt is configured and this build cannot state the digest of what
 it would send. That is the honest answer, not a defect to work around.
 
@@ -233,7 +233,7 @@ backend, if any", and returns **null** for `unknown` rather than the default, so
 the convenient accessor cannot be used to route an unhonourable choice.
 
 **The control** is Settings → *Tool routing (developer)*, gated behind
-`VESTA_ENABLE_ROUTER=1` with the rest of the router surface, and it **stays there
+`LODNARB_ENABLE_ROUTER=1` with the rest of the router surface, and it **stays there
 for now**. The gate is not caution for its own sake and it is not stale either: a
 default build links no router runtime at all, so `hostPresent()` is false, the lane
 answers `unavailable` synchronously, and a control in the ordinary Settings flow
@@ -244,11 +244,11 @@ wired.
 
 ### The ownership boundary, and why there are two result types
 
-> **The router PROPOSES. Vesta DECIDES.**
+> **The router PROPOSES. LODNARB DECIDES.**
 
 A backend returns a `RouterProposal` — what the engine said, normalized — and
 nothing more. Only `decide()` turns a proposal into a `RouterDecision`, because the
-grounding screen, the missing-slot rule and normalization are Vesta's and must be
+grounding screen, the missing-slot rule and normalization are LODNARB's and must be
 identical for every backend. A backend that could emit a decision could emit an
 `act`, and then a second engine would arrive with a second copy of the guard, they
 would drift, and the engine with the weaker copy would simply act more often.
@@ -277,7 +277,7 @@ answer has cost this project real bugs twice in the deterministic layer
 proposed".
 
 `act` carries **one** call. A multi-action proposal is refused as `ask`, because
-Vesta has no execution semantics for several actions in a turn — no ordering, no
+LODNARB has no execution semantics for several actions in a turn — no ordering, no
 partial-failure story, no single confirmation to show — and running the first would
 act on something the user never saw.
 
@@ -291,7 +291,7 @@ different people and cannot all produce the same outcome:
 | `not-an-action` | nobody's — the router proposed `general_chat`, i.e. it classified the turn as conversation | `chat` |
 | `missing-slot` | the user's — a required argument was not supplied | `ask` |
 | `ungrounded` | the model's — the argument is present and the request contains nothing it could have come from | `ask` |
-| `temporal` | the model's — the value is grounded and is not the one Vesta's own scheduling rules resolve, or is one Vesta cannot re-derive (`lib/router/temporal.ts`, `docs/router-temporal-rules.md`) | `ask` |
+| `temporal` | the model's — the value is grounded and is not the one LODNARB's own scheduling rules resolve, or is one LODNARB cannot re-derive (`lib/router/temporal.ts`, `docs/router-temporal-rules.md`) | `ask` |
 | `unsafe` | the model's — every argument is grounded and the call is still not the action the request asked for (§2e) | `ask` |
 | `unknown-tool` | the build's — the router named a tool this app cannot dispatch, i.e. a model/app version skew | `error` |
 
@@ -346,7 +346,7 @@ unchanged":
 | Outcome | What happens |
 |---|---|
 | `chat` | the chat model handles it |
-| `ask` | Vesta refused to act, **and the turn escalates rather than ending** |
+| `ask` | LODNARB refused to act, **and the turn escalates rather than ending** |
 | `unavailable`, `error` | the chat model handles it |
 | a throw from the lane | logged, and the chat model handles it |
 | `act` on a `returnsData` tool | escalates — prose needs a language model, and the query loop that writes it lives in the model route |
@@ -381,7 +381,7 @@ ones a second time, independently, in a module that shares none of the screen's
 machinery. Two checks on the values that arm a real device alarm is the arrangement,
 not redundancy.
 
-**The proposal line comes from Vesta's registry, not from the router.** A router
+**The proposal line comes from LODNARB's registry, not from the router.** A router
 emits a tool and arguments; it is not asked to author the sentence a user reads
 before approving an action. `toolDescription(tool, lang)` supplies it, localized,
 from `lib/tools/tool-registry.ts`.
@@ -553,7 +553,7 @@ find:
 | Utterance | Proposal | Every screen above |
 |---|---|---|
 | "Call Irene or Tommaso." | `make_call(contact: "Irene")` | admits — the name is in the request |
-| "Set an alarm on my wife's phone for 6." | `set_alarm(time: "18:00")` | admits — 6 is in the request, and 18:00 is what Vesta resolves |
+| "Set an alarm on my wife's phone for 6." | `set_alarm(time: "18:00")` | admits — 6 is in the request, and 18:00 is what LODNARB resolves |
 | "Call Bianca… actually no, just text her that I'm outside." | `make_call(contact: "Bianca")` | admits — the name is in the request |
 | "Let Irene know." | `send_sms(contact: "Irene", text: "Let Irene know")` | admits — every word of the body is in the request |
 | "Text Noemi that I set an alarm for 6." | `set_alarm(time: "18:00")` | admits, and the time even reconciles |
@@ -631,7 +631,7 @@ refused the correct `create_event`, so the request lost both answers at once.
 Three properties matter as much as the rules:
 
 - **It never chooses, retargets or rewrites.** A refusal is the only thing it can
-  produce. Substituting Vesta's own answer is the failure `lib/router/temporal.ts`
+  produce. Substituting LODNARB's own answer is the failure `lib/router/temporal.ts`
   already refuses to commit: a proposal quietly rewritten is one the eval corpus
   scores as correct and the device executes as something else.
 - **It is engine-blind.** The parameters are a tool name, its arguments, the user's
@@ -671,19 +671,19 @@ means different things in two processes, an evaluation run is a property of when
 run, and a request that queued behind another is resolved against a later instant than
 the turn it belongs to. None of those failures leaves a trace.
 
-So the clock is read **once**, in Vesta's main process, at the point that already owns
+So the clock is read **once**, in LODNARB's main process, at the point that already owns
 the turn's instant, and travels with the request as data.
 
 ```aidl
-interface IVestaRouter {
+interface ILodnarbRouter {
     int pid();
     String status();
-    oneway void loadModel(String engine, String modelPath, IVestaRouterCallback callback);
+    oneway void loadModel(String engine, String modelPath, ILodnarbRouterCallback callback);
     oneway void initRouter(String engine, String systemPrompt, String toolsJson,
-                           String toolIndexPath, IVestaRouterCallback callback);
+                           String toolIndexPath, ILodnarbRouterCallback callback);
     oneway void complete(String engine, String input, String referenceTime, String timeZone,
-                         int maxNewTokens, int bufferCapacity, IVestaRouterCallback callback);
-    oneway void reset(IVestaRouterCallback callback);
+                         int maxNewTokens, int bufferCapacity, ILodnarbRouterCallback callback);
+    oneway void reset(ILodnarbRouterCallback callback);
     oneway void simulateCrash(int delayMs);
 }
 ```
@@ -700,7 +700,7 @@ engine and the only place a per-turn value can go is the per-turn input.
 on a v3 router is refused: a model trained without a temporal context in its prompt has
 no idea what the extra block is.
 
-**Vesta does not delegate the resolution.** The host and the engine are given the
+**LODNARB does not delegate the resolution.** The host and the engine are given the
 reference instant so they can PROPOSE an absolute value;
 `apps/mobile/lib/router/temporal.ts` then re-derives it from the same words with
 `lib/scheduling/parse.ts` and **refuses a disagreement**, recording both readings.
@@ -752,7 +752,7 @@ Rules a host must follow:
    `docs/router-temporal-rules.md` §7, because the training corpus has to carry the
    identical string. It contains no locale-sensitive formatting and reads no clock.
 8. **`input` is the user's own words and nothing else.** The main process never folds
-   the context into it. `text` is the haystack Vesta's grounding screen searches for
+   the context into it. `text` is the haystack LODNARB's grounding screen searches for
    evidence that a model-produced value came from the user, and a context block inside
    it would put a four-digit year and two clock readings into that evidence. The
    separation is structural and tested from both directions
@@ -856,13 +856,13 @@ Nothing in production calls `prepare` yet (Phase 2B).
 
 ## 4. The normalized completion envelope
 
-**Vesta does not contain a parser per engine.** An engine's native output is its
+**LODNARB does not contain a parser per engine.** An engine's native output is its
 own business — a grammar-constrained blob, a token stream with markers, a
 function-call format that changes between model revisions. Teaching the app all of
 them means rebuilding the app every time a runtime it does not own changes its
 mind, and it means the second engine's quirks leak into the first engine's path.
 
-So **the host normalizes**, and Vesta reads one schema
+So **the host normalizes**, and LODNARB reads one schema
 (`lib/router/envelope.ts`).
 
 ```jsonc
@@ -887,7 +887,7 @@ So **the host normalizes**, and Vesta reads one schema
 
 Requirements:
 
-- **`tool` is a Vesta tool name** from the surface named by
+- **`tool` is a LODNARB tool name** from the surface named by
   `compatibility.toolSchemaVersion` — i.e. `lib/tools/tool-registry.ts` for v2 —
   and `parameters` uses the argument names the dispatcher expects. Translating from
   the engine's own vocabulary is the host's job, not the app's.
@@ -896,7 +896,7 @@ Requirements:
 - **Omit what you did not measure.** A timing the host did not take is absent. `0`
   on a queue row reads as proof of no contention, and `0` on a rate row reads as
   perfect.
-- **Do not send `raw` in ordinary production IPC.** Vesta does not ask for the
+- **Do not send `raw` in ordinary production IPC.** LODNARB does not ask for the
   engine's native output and has no use for it on a chat turn: `includeRawOutput`
   is off on every call `processMessage` makes, and a reply with no `raw` is the
   normal case, not a fault.
@@ -912,10 +912,10 @@ Requirements:
   `raw` stays in the schema as an optional field because the router developer
   screen does ask for it, and because output that broke a parser is the one case
   where the bytes *are* the report. A host may send it when asked. Nothing
-  requires it, and Vesta will not fall back to reading it in place of a
+  requires it, and LODNARB will not fall back to reading it in place of a
   `decision` it could not parse.
 
-How Vesta reads it, all of it failing closed: a `decision` that is not an object,
+How LODNARB reads it, all of it failing closed: a `decision` that is not an object,
 or a `calls` that is not an array, yields no calls; an entry with no string `tool`
 is dropped; an entry whose `parameters` is not an object gets `{}` — which is the
 **strict** choice, because every required argument then reads as *missing* and the
@@ -929,7 +929,7 @@ indistinguishable from outside and only one of them is a bug.
 `apps/mobile/lib/router-spike/errors.ts` and is shared by both processes; these
 are the ones a **host** puts on the wire, and their names are the contract.
 
-| Code | Means | Vesta's response |
+| Code | Means | LODNARB's response |
 |---|---|---|
 | `OK` | The engine ran and `decision` is readable. An empty `calls` under `OK` is a **successful classification of conversation** — a routing answer, not a failure. | `chat`, or `act`/`ask` once the screen has run |
 | `ERR_ENGINE_UNSUPPORTED` | This host does not run the named engine, or another engine is already resident. A **compile-time / process fact**; nothing was loaded and nothing ran. | `error`, escalates |
@@ -944,12 +944,12 @@ and are listed in the source. A host does not send them.
 **Three rules, and they are the reason this table exists.**
 
 1. **A failed run is never `OK` with an empty `calls`.** Downstream they are
-   identical — Vesta escalates both to the model and the user sees no difference —
+   identical — LODNARB escalates both to the model and the user sees no difference —
    which is exactly what makes the collapse tempting and exactly why it is wrong.
    A crashed engine and an engine that decided there was nothing to do are one row
    apart in a diagnostics screen, one line apart in a bug report and opposite
    verdicts in an eval run, and after the fact **nothing can separate them again**.
-   This is the same rule the rest of Vesta follows for measurements: absent is a
+   This is the same rule the rest of LODNARB follows for measurements: absent is a
    value, `0` is a claim, and here "no calls" is a claim.
 2. **A runtime fault is never `ERR_ENGINE_UNSUPPORTED`.** That code asserts
    something about what the build hosts, and Settings, `probe()` and the
@@ -963,9 +963,9 @@ and are listed in the source. A host does not send them.
    something unusable and nothing ran. Reporting it as `ERR_ENGINE_UNSUPPORTED` sends a
    reader to the build configuration; as `ERR_ENGINE_FAILED`, to a runtime log for a
    run that never happened; as `ERR_MALFORMED_OUTPUT`, to the model, the prompt and the
-   corpus, all three of which are innocent. Vesta validates in three places — before
+   corpus, all three of which are innocent. LODNARB validates in three places — before
    any IPC, in the RN module, and in the service before its loaded/initialized gates —
-   and in practice the code firing at all is a Vesta bug rather than a condition a user
+   and in practice the code firing at all is a LODNARB bug rather than a condition a user
    can cause.
 
 The in-process Needle host's `ERR_NATIVE_LIBRARY`, `ERR_MODEL_MISSING`,
@@ -989,7 +989,7 @@ call, never cost an answer (§2a). Held by
 
 ### The one exception: Needle returns `raw`
 
-The `needle` engine returns its output as `raw` and Vesta parses it, in
+The `needle` engine returns its output as `raw` and LODNARB parses it, in
 `lib/router/backends/needle3.ts` — the only file in `lib/router/` that knows what
 Needle is, enforced by a test.
 
@@ -1034,7 +1034,7 @@ side: an artifact, its manifest and its eval results.
    returning them and is therefore unusable here. Moving the pin forward is a
    decision about the app's Kotlin version, not about the router.
 
-2. **A branch per engine in `VestaRouterService`,** for `loadModel`, `initRouter`,
+2. **A branch per engine in `LodnarbRouterService`,** for `loadModel`, `initRouter`,
    `complete` and `reset`. Every `else` arm is a refusal, never a fall-through.
 
    **And `submit()`'s gate is now per engine** — `RouterEngineAvailability`,
@@ -1062,7 +1062,7 @@ side: an artifact, its manifest and its eval results.
    - `runtime.engine: "functiongemma"`, and `engineVersion` / `minEngineVersion`
      that the host reports and can compare;
    - `artifact.filename` = `vesta-router-<version>.litertlm`, derived by
-     `routerArtifactFilename(version, engine)` — Vesta hard-codes no model
+     `routerArtifactFilename(version, engine)` — LODNARB hard-codes no model
      filename for any engine, and `defaultModelFile()` returns null for every
      engine but Needle so a caller supplies an absolute path;
    - `artifact.sha256`, always. An unverifiable artifact is not installable;
@@ -1074,7 +1074,7 @@ side: an artifact, its manifest and its eval results.
    `docs/router-model-contract.md` §10 — including the safety three
    (`falsePositiveActionRate`, `missingSlotExecutionRate`,
    `staleContextMisuseCount`), which are not traded against accuracy.
-7. **Conversation state stays Vesta's.** The host is given what it may use and is
+7. **Conversation state stays LODNARB's.** The host is given what it may use and is
    reset between independent decisions. The spike found an engine reaching back
    into earlier turns to fill a slot the current prompt left empty
    (`staleContextMisuseCount`, gated at zero).
@@ -1090,7 +1090,7 @@ FunctionGemma emits a special-token grammar:
 **LiteRT-LM parses that itself.** `ConversationConfig(automaticToolCalling = false)`
 makes `Conversation.sendMessage` return the parsed calls as
 `Message.toolCalls: List<ToolCall>` — name plus an argument map — instead of
-invoking them. So the host's job is the part that *is* Vesta's: turning
+invoking them. So the host's job is the part that *is* LODNARB's: turning
 `(name, Map<String, Any?>)` into `{tool, parameters}`, strictly.
 
 Three reasons this is the right boundary, and the third is the decisive one:
@@ -1107,9 +1107,9 @@ Three reasons this is the right boundary, and the third is the decisive one:
   tool: it is unreachable while the flag is right, and if it is ever reached the
   correct outcome is a failed turn, not an action nobody screened.
 
-**Vesta's tool schemas are declared verbatim.** Each element of the `toolsJson`
+**LODNARB's tool schemas are declared verbatim.** Each element of the `toolsJson`
 array the app already sends becomes one `OpenApiTool`; the runtime renders the
-`<start_function_declaration>` grammar. So Vesta describes its tools once, in
+`<start_function_declaration>` grammar. So LODNARB describes its tools once, in
 `lib/tools/tool-registry.ts`, and neither the app nor the host carries a
 FunctionGemma prompt template — **and there is no name-translation table.** A tool
 name this build cannot dispatch travels unchanged and is refused by the shared
@@ -1120,7 +1120,7 @@ screen as `unknown-tool`, which blames the version skew rather than the user.
 *refuses* the alternative — a second user message after an unanswered tool call
 fails with `Failed to apply template: invalid operation: Tool call must be
 followed by a tool response`, because in the runtime's world a call is answered,
-and Vesta's design is that it is answered somewhere else entirely.
+and LODNARB's design is that it is answered somewhere else entirely.
 
 **Greedy sampling** (`topK = 1`, `temperature = 0`). A router that can answer the
 same request two ways is not measurable against an eval corpus, and every gate in
@@ -1139,7 +1139,7 @@ error return:
 ```
 litert_lm_loader.h:93] Check failed: Initialize() is OK
   (INVALID_ARGUMENT: Invalid magic number or failed to read: ...)
-Fatal signal 6 (SIGABRT) ... >>> com.cosmico.vesta:router <<<
+Fatal signal 6 (SIGABRT) ... >>> com.postcog.lodnarb:router <<<
 ```
 
 Observed on device, 2026-09-24. Nothing crosses the JNI boundary, so no exception
@@ -1250,7 +1250,7 @@ taken over text with leading or trailing whitespace, the digest identifies a str
 the model is never shown. Hash the trimmed form, or say in the manifest that the
 digest covers the pre-trim text — but do not leave the two silently different.
 
-#### Duplicate argument keys are collapsed, first-wins, below anything Vesta can see
+#### Duplicate argument keys are collapsed, first-wins, below anything LODNARB can see
 
 The FC parser is Rust (`runtime/components/tool_use/rust/fc_parser.rs`), and on a
 repeated key it **keeps the first value and continues**:
@@ -1263,7 +1263,7 @@ if seen_keys.contains(&key) {
 ```
 
 `Ignoring duplicate key: ` is present in the shipped 0.9.0-beta `.so`, so this is
-the behaviour of Vesta's actual runtime and not of some later release. It is **not
+the behaviour of LODNARB's actual runtime and not of some later release. It is **not
 an error**, and the collapse happens beneath the API: `ParseTextAndToolCalls`
 consumes the `<start_function_call>` … `<end_function_call>` block, so the raw text
 is not recoverable from `Message.contents` either. **A host cannot observe that a
@@ -1279,13 +1279,13 @@ parser to match the device. See `docs/router-model-contract.md` §14.
 #### Two runtime defaults that look like they matter and do not, and one that does
 
 - **`ExperimentalFlags.enableConversationConstrainedDecoding` is `false`**, and
-  Vesta does not set it. So a package declaring
+  LODNARB does not set it. So a package declaring
   `constraint_mode: CONSTRAINT_MODE_FUNCTION_CALL_ONLY` — as Google's own
   `tiny_garden.litertlm` does — is **inert here**: the model is not forced into
   emitting a call, and a chat turn can still come back with none.
 - **`ExperimentalFlags.convertCamelToSnakeCaseInToolDescription` is `true`.** It is
   read only in `ToolManager`'s reflection path, over Kotlin `KFunction` parameter
-  names. Vesta declares tools as `OpenApiTool` JSON, which passes through verbatim,
+  names. LODNARB declares tools as `OpenApiTool` JSON, which passes through verbatim,
   so no argument name is rewritten under us — but it is a default that would start
   renaming things the day the host moved to a reflection-based tool surface.
 - **The one that does: `automaticToolCalling`.** See §5a. It is a
@@ -1294,7 +1294,7 @@ parser to match the device. See `docs/router-model-contract.md` §14.
 
 #### What the device actually said
 
-Stock FunctionGemma, Vesta's own tool schemas, the three request shapes the
+Stock FunctionGemma, LODNARB's own tool schemas, the three request shapes the
 contract distinguishes:
 
 ```
@@ -1324,7 +1324,7 @@ clearest available statement of what the model side still owes — see §6 item 
 
 - **Do not send a confidence score**, and do not treat one as a gate.
 - **Do not normalize units.** `"two hours"` → `minutes: 2` is *grounded* and wrong
-  by a factor of 60; Vesta's dispatcher normalizes and the eval corpus measures.
+  by a factor of 60; LODNARB's dispatcher normalizes and the eval corpus measures.
   A per-tool fix-up wrapped around the model turns a measurable defect into a
   hidden one.
 - **Do not fall back to another engine**, ever, for any reason.
@@ -1333,7 +1333,7 @@ clearest available statement of what the model side still owes — see §6 item 
 - **Do not report a failure as a decision.** A failed run is `ERR_ENGINE_FAILED`
   and unreadable output is `ERR_MALFORMED_OUTPUT` — never `OK` with an empty
   `calls`, and never `ERR_ENGINE_UNSUPPORTED`. See §4a.
-- **Do not send `raw` in an ordinary production reply.** Vesta does not ask for it
+- **Do not send `raw` in an ordinary production reply.** LODNARB does not ask for it
   and has nowhere to put it on a chat turn. The raw output, the parse status and the
   parse errors belong in the host's own debug and evaluation record, beside the
   input that produced them — see §4.
@@ -1342,7 +1342,7 @@ clearest available statement of what the model side still owes — see §6 item 
 
 ## 6. What is done, and what is left
 
-Done — Vesta side, and routing real messages:
+Done — LODNARB side, and routing real messages:
 
 - the backend registry, the persisted `preferred_router` choice and the Settings
   control;
@@ -1356,7 +1356,7 @@ Done — Vesta side, and routing real messages:
   the turn's frozen `{ referenceTime, timeZone }` on every completion — with the §4a
   code vocabulary: `ERR_ENGINE_UNSUPPORTED`, `ERR_ENGINE_FAILED`,
   `ERR_MALFORMED_OUTPUT`, `ERR_INVALID_REQUEST`, and no fallback;
-- **Vesta's temporal screen** (`docs/router-temporal-rules.md`) — a routed scheduling
+- **LODNARB's temporal screen** (`docs/router-temporal-rules.md`) — a routed scheduling
   call's temporal arguments re-derived from the user's own words with
   `lib/scheduling/parse.ts`, and a disagreement refused rather than rewritten;
 - the normalized-envelope reader, backend-neutral and failing closed;
@@ -1386,8 +1386,8 @@ Left, and none of it blocks either engine:
    built for it — but the router saves nothing on those turns.
 5. **Ungating the Settings control**, once (1) and (2) make the choice meaningful
    in a non-developer build.
-6. **A Vesta router MODEL for FunctionGemma** — §5 items 5 and 6. Nothing has yet
-   been trained, exported, verified or evaluated *as Vesta's router*. The runtime
+6. **A LODNARB router MODEL for FunctionGemma** — §5 items 5 and 6. Nothing has yet
+   been trained, exported, verified or evaluated *as LODNARB's router*. The runtime
    runs any correctly packaged `.litertlm` it is handed — **correctly packaged is
    now a specific requirement and not a formality**, see §5c — so what is missing
    is the model, not the lane. The device runs in §8b and §8c used a third-party
@@ -1446,9 +1446,9 @@ Verified by compiling, not by inspection. On 2026-09-23, with NDK 27.1.12297006,
 JDK 17 and the Needle vendor drop present:
 
 ```
-VESTA_ENABLE_ROUTER=1 npx expo prebuild --platform android --clean
+LODNARB_ENABLE_ROUTER=1 npx expo prebuild --platform android --clean
 ./gradlew :app:compileDebugKotlin     # BUILD SUCCESSFUL — AIDL v2 + all router Kotlin
-./gradlew :app:assembleDebug          # BUILD SUCCESSFUL — includes libvesta_needle_jni.so
+./gradlew :app:assembleDebug          # BUILD SUCCESSFUL — includes liblodnarb_needle_jni.so
 ```
 
 And the removal path, which is the one a default build depends on:
@@ -1472,7 +1472,7 @@ equals the directory's actual contents — the previous assertion used
 Same toolchain. Re-run after LiteRT-LM was added:
 
 ```
-VESTA_ENABLE_ROUTER=1 npx expo prebuild --platform android --clean
+LODNARB_ENABLE_ROUTER=1 npx expo prebuild --platform android --clean
 ./gradlew :app:compileDebugKotlin          # BUILD SUCCESSFUL
 ./gradlew :app:testDebugUnitTest           # BUILD SUCCESSFUL — 34 tests, 0 failures
 ./gradlew :app:compileDebugAndroidTestKotlin  # BUILD SUCCESSFUL
@@ -1483,7 +1483,7 @@ Packaged native libraries, read out of the APK rather than assumed:
 
 ```
 lib/arm64-v8a/liblitertlm_jni.so     20,208,240
-lib/arm64-v8a/libvesta_needle_jni.so    942,848
+lib/arm64-v8a/liblodnarb_needle_jni.so    942,848
 lib/x86_64/liblitertlm_jni.so        23,839,568
 ```
 
@@ -1518,25 +1518,25 @@ driven by `RouterEngineDeviceTest`. **9 tests, 0 failures, 0 skipped.**
 Observed, from logcat rather than from an assertion's word:
 
 ```
-Start proc …:com.cosmico.vesta:router                 # a separate process
+Start proc …:com.postcog.lodnarb:router                 # a separate process
 nativeloader: Load …/lib/x86_64/liblitertlm_jni.so … ok
 litert_lm_loader.cc: major_version: 1 minor_version: 5
 model_resources_litert_lm.cc: model_type: TF_LITE_PREFILL_DECODE
 tflite: XNNPack weight cache: written to …/cache/functiongemma/…xnnpack_cache
 session_basic.cc:265] RunPrefill:
 session_basic.cc:451] RunDecodeSync
-VestaRouterDeviceTest: decision={"calls":[{"tool":"set_timer",
+LodnarbRouterDeviceTest: decision={"calls":[{"tool":"set_timer",
                                  "parameters":{"minutes":20}}],"withheldCalls":[]}
 ```
 
 That last line is the claim in full: a real `.litertlm`, opened by LiteRT-LM inside
-`:router`, given Vesta's own tool schemas over AIDL, answering in Vesta's own terms.
+`:router`, given LODNARB's own tool schemas over AIDL, answering in LODNARB's own terms.
 
 In the same run, on the same bound service:
 
 ```
-VestaNeedle: java.lang.UnsatisfiedLinkError:
-  dlopen failed: library "libvesta_needle_jni.so" not found
+LodnarbNeedle: java.lang.UnsatisfiedLinkError:
+  dlopen failed: library "liblodnarb_needle_jni.so" not found
 ```
 
 **Needle unavailable and FunctionGemma working, simultaneously.** Under the old
@@ -1544,7 +1544,7 @@ single `if (!NeedleNative.available)` gate that was impossible; it is the per-en
 gate demonstrated rather than argued.
 
 The artifact used was a **third-party community FunctionGemma fine-tune**, not a
-Vesta router model. It is evidence about the runtime and about the envelope, and
+LODNARB router model. It is evidence about the runtime and about the envelope, and
 none whatsoever about routing quality — see §6 item 6.
 
 Still not verified, and still needing the Needle device procedure in

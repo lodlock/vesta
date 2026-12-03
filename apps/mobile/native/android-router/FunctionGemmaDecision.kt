@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 import org.json.JSONArray
 import org.json.JSONObject
@@ -10,7 +10,7 @@ import org.json.JSONObject
  *
  * Everything here is a function of its arguments: no Android, no LiteRT-LM, no
  * engine handle, no I/O. That is deliberate and it is the only reason the
- * normalization rules below are testable at all — `VestaRouterService` extends
+ * normalization rules below are testable at all — `LodnarbRouterService` extends
  * android.app.Service and `FunctionGemmaNative` owns a native runtime, so neither
  * can be exercised in a JVM unit test. The rules that decide whether a real alarm
  * gets armed should not be the untested part of this lane.
@@ -33,16 +33,16 @@ import org.json.JSONObject
  *   3. it is verified: with `automaticToolCalling = false` the runtime returns the
  *      calls instead of executing them (see FunctionGemmaNative).
  *
- * So this object's job is the part that IS Vesta's: turning the runtime's
+ * So this object's job is the part that IS LODNARB's: turning the runtime's
  * `(name, Map<String, Any?>)` into `{tool, parameters}`, and deciding — strictly —
  * what is and is not readable.
  *
  * NO TRANSLATION TABLE, ON PURPOSE
  *
- * The tool names are Vesta's own, because Vesta's own tool schemas are what get
+ * The tool names are LODNARB's own, because LODNARB's own tool schemas are what get
  * declared to the model (`FunctionGemmaNative.initRouter`). There is no mapping
- * from an engine vocabulary to Vesta's here and there must never be one: a table
- * that renamed an engine's `timer` to Vesta's `set_timer` would also be the place
+ * from an engine vocabulary to LODNARB's here and there must never be one: a table
+ * that renamed an engine's `timer` to LODNARB's `set_timer` would also be the place
  * someone later "fixes up" an argument, and `docs/router-backends.md` §5 is
  * explicit that unit fix-ups turn a measurable defect into a hidden one. A name
  * this build cannot dispatch travels unchanged and is refused by the shared screen
@@ -51,7 +51,7 @@ import org.json.JSONObject
  * AND NO UNIT NORMALIZATION
  *
  * `"two hours"` arriving as `minutes: 2` is grounded and wrong by a factor of 60.
- * It is passed through exactly as the engine produced it: Vesta's dispatcher
+ * It is passed through exactly as the engine produced it: LODNARB's dispatcher
  * normalizes and the eval corpus measures. Nothing here rewrites a value.
  */
 internal object FunctionGemmaDecision {
@@ -65,7 +65,7 @@ internal object FunctionGemmaDecision {
      * Collapsing those two is the failure `docs/router-backends.md` §4a rule 1
      * exists to prevent: downstream they look identical and only one is a bug.
      *
-     * Vesta does NOT then go and read the arguments out of the text itself.
+     * LODNARB does NOT then go and read the arguments out of the text itself.
      * Guessing at a time or a phone number that a parser has already choked on is
      * exactly the kind of confident wrongness this lane is built to refuse.
      */
@@ -155,7 +155,7 @@ internal object FunctionGemmaDecision {
             JSONObject().apply {
                 put("calls", array)
                 // ALWAYS empty, and always present. FunctionGemma has no gate of its
-                // own — nothing in this lane withholds a call before Vesta's screen
+                // own — nothing in this lane withholds a call before LODNARB's screen
                 // sees it — so an absent field would leave a reader wondering whether
                 // the host withheld something and forgot to say. See the field's
                 // meaning in docs/router-backends.md §4.

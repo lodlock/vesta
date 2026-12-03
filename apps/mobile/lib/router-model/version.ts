@@ -1,9 +1,9 @@
-// The router model's own version scheme — separate from Vesta's app version.
+// The router model's own version scheme — separate from LODNARB's app version.
 //
 // WHY SEPARATE
 //
 // The app and the model move for unrelated reasons. A retrained router is not a
-// new Vesta, and a Vesta release does not re-qualify a model. Tying them would
+// new LODNARB, and a LODNARB release does not re-qualify a model. Tying them would
 // make every model rebuild an app release, which is exactly the coupling the
 // manual-update flow exists to avoid.
 //
@@ -141,7 +141,7 @@ export function routerArtifactFilename(modelVersion: string, engine: string): st
   return `vesta-router-${modelVersion}${extension}`;
 }
 
-// ── Vesta app versions ───────────────────────────────────────────────────────
+// ── LODNARB app versions ───────────────────────────────────────────────────────
 //
 // A plain MAJOR.MINOR.PATCH, because that is what `expo.version` in app.json
 // is. Kept here rather than reused from lib/models/npu-compat.ts on purpose:

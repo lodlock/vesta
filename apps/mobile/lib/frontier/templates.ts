@@ -134,7 +134,7 @@ export function templateFormCopy(template: CustomTemplateId): { id: FieldCopy; n
   const id: FieldCopy = {
     label: "Provider ID",
     placeholder: template === "openai_compatible_api" ? "lan-lmstudio" : template === "android_app_handoff" ? "my-notes-app" : "my-provider",
-    helper: "Vesta's internal id: 2–48 characters, lowercase letters, digits, - or _, starting with a letter.",
+    helper: "LODNARB's internal id: 2–48 characters, lowercase letters, digits, - or _, starting with a letter.",
   };
   const name: FieldCopy = {
     label: "Display name",

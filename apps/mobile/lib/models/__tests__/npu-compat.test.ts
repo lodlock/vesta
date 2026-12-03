@@ -269,7 +269,7 @@ describe("canonical chipset identity", () => {
 // The fixtures above assume a `listChipsets()` entry whose aliases include
 // "SM8850". A real OnePlus 15 / SM8850 running QAIRT 2.45 disproves that: the
 // table has 19 entries, none of them this chip, and no alias for it anywhere.
-// Vesta then refused an already-installed SM8850 bundle — 17 files, ~3.19 GB,
+// LODNARB then refused an already-installed SM8850 bundle — 17 files, ~3.19 GB,
 // previously loaded and generating on that same phone — with
 // "The Qualcomm runtime does not recognise this device's chipset (SM8850)",
 // before GenieX was asked to load anything.
@@ -406,7 +406,7 @@ describe("a runtime table that omits this device's chipset", () => {
 // The local import's "Try anyway" — the ONE refusal a user can waive, and only
 // for a bundle already on the phone. The case it exists for is Qualcomm's
 // SM8850-AD ("For Galaxy") export of a model on a standard SM8850 device: two
-// spellings the runtime's own table does not declare equivalent, which Vesta
+// spellings the runtime's own table does not declare equivalent, which LODNARB
 // must therefore keep refusing by default rather than alias.
 describe("chipsetOverride", () => {
   const galaxy = bundle({ targetSoc: "SM8850-AD" });

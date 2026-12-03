@@ -12,7 +12,7 @@
 
 import { sha256Utf8 } from "../../crypto/sha256";
 import { ROUTER_ERRORS } from "../../router-spike/errors";
-import { VESTA_APP_VERSION } from "../../build/app-version";
+import { LODNARB_APP_VERSION } from "../../build/app-version";
 import { validateRouterManifest } from "../../router-model/manifest";
 import type { InstalledRouterModel, RouterHost } from "../../router-model/types";
 import {
@@ -407,7 +407,7 @@ describe("a prepared FunctionGemma session", () => {
     const r = rig();
     const realHost = (engine: string, hosted: readonly string[]) =>
       routerHostForThisBuild({
-        vestaVersion: VESTA_APP_VERSION,
+        vestaVersion: LODNARB_APP_VERSION,
         engines: hostedRouterEngines(hosted),
         inference: { engine },
       });
@@ -457,7 +457,7 @@ describe("Needle selected", () => {
     const r = rig();
     r.setHost((engine, hosted) =>
       routerHostForThisBuild({
-        vestaVersion: VESTA_APP_VERSION,
+        vestaVersion: LODNARB_APP_VERSION,
         engines: hostedRouterEngines(hosted),
         inference: { engine },
       }),

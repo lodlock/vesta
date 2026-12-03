@@ -12,7 +12,7 @@
 //   • The default reaches all three lanes without a caller asking.
 //   • A caller's own value is not overridden on any lane.
 //   • The GenieX bridge is sent the SDK's field name, and GenieX's own
-//     zero-sentinel is never the thing Vesta sends.
+//     zero-sentinel is never the thing LODNARB sends.
 //   • The prompt-too-long retry carries the same sampler as the first attempt.
 //   • llama.rn is unchanged, `penalty_last_n` included.
 //   • Nothing pretends a GenieX lane has a penalty window. There is no
@@ -364,8 +364,8 @@ describe("what the run record reports", () => {
     const sampling = getLastRun("foreground")!.requestedSampling!;
     expect(sampling.penaltyRepeat).toBe(1.1);
     expect("penaltyLastN" in sampling).toBe(false);
-    // Vesta sent none, so the bridge's own 0.3 stood. Reporting 0.3 here would
-    // be inventing a value Vesta did not send.
+    // LODNARB sent none, so the bridge's own 0.3 stood. Reporting 0.3 here would
+    // be inventing a value LODNARB did not send.
     expect("temperature" in sampling).toBe(false);
   });
 

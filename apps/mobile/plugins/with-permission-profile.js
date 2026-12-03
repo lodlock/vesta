@@ -1,19 +1,19 @@
 // Expo config plugin: trim the Android permission set.
 //
-// app.json declares only what Vesta uses, but the generated manifest is bigger
+// app.json declares only what LODNARB uses, but the generated manifest is bigger
 // than app.json: Expo's bare template ships a block of "OPTIONAL PERMISSIONS,
 // REMOVE WHATEVER YOU DO NOT NEED", and autolinked libraries merge in their
-// own. `npx expo config --type introspect` showed four permissions no Vesta
+// own. `npx expo config --type introspect` showed four permissions no LODNARB
 // code path can reach. This plugin removes them, and can additionally drop the
 // one permission that no SCHEDULING feature needs.
 //
 // Two lists, because they are two different decisions:
 //
-// ALWAYS_REMOVED — nothing in Vesta uses these, in any build:
+// ALWAYS_REMOVED — nothing in LODNARB uses these, in any build:
 //   SYSTEM_ALERT_WINDOW  draw-over-other-apps. From the bare template's
 //                        optional block. The widget and quick-chat are normal
 //                        activities; nothing draws an overlay.
-//   WRITE_CONTACTS       merged in by expo-contacts. Vesta only ever reads
+//   WRITE_CONTACTS       merged in by expo-contacts. LODNARB only ever reads
 //                        contacts (lib/native/contacts.ts) — it never writes.
 //   READ_EXTERNAL_STORAGE / WRITE_EXTERNAL_STORAGE (maxSdkVersion 32)
 //                        legacy broad storage, from the template's optional
@@ -26,9 +26,9 @@
 //                        regresses there, this is the first thing to re-add.
 //
 // SCHEDULING_ONLY_REMOVED — used by a real feature, but not by any scheduling
-// feature. Removed only when VESTA_SCHEDULING_ONLY is set:
+// feature. Removed only when LODNARB_SCHEDULING_ONLY is set:
 //
-//   VESTA_SCHEDULING_ONLY=1 npx expo prebuild --platform android --clean
+//   LODNARB_SCHEDULING_ONLY=1 npx expo prebuild --platform android --clean
 //
 //   READ_CONTACTS        search_contacts / make_call / send_sms. Without it
 //                        those degrade honestly rather than breaking: the
@@ -63,7 +63,7 @@ module.exports.ALWAYS_REMOVED = ALWAYS_REMOVED;
 
 function withPermissionProfile(config) {
   // Read once, through plugins/build-features.js, and used for both the
-  // manifest and the `vesta.features.schedulingOnly` stamp below.
+  // manifest and the `lodnarb.features.schedulingOnly` stamp below.
   const schedulingOnly = requestedFeature("schedulingOnly");
 
   config = withGradleProperties(config, (cfg) => {

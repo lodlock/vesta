@@ -1,4 +1,4 @@
-// Tool schema v2 grounding — the evidence table for the tools Vesta dispatches.
+// Tool schema v2 grounding — the evidence table for the tools LODNARB dispatches.
 //
 // THE RULE
 //
@@ -16,7 +16,7 @@
 // `lib/router-spike/grounding.ts` implements the same rule against tool schema
 // **v1**: `set_timer(duration_seconds)`, `set_alarm(time)`, `control_light` and
 // `open_app`. Two of those tools exist in no dispatcher and one takes an argument
-// Vesta's `set_timer` does not have, so screening a real message with it answers
+// LODNARB's `set_timer` does not have, so screening a real message with it answers
 // `unknown tool` for every tool the app can actually run. Safe, and useless.
 //
 // v2 is derived from `lib/tools/tool-registry.ts` — the required-argument lists
@@ -379,7 +379,7 @@ interface OptionalPolicy {
 const OPTIONAL_POLICY: Record<string, Record<string, OptionalPolicy>> = {
   set_alarm: {
     // A day the user did not name. `temporal.ts` also re-derives this one when it
-    // can, but only when Vesta itself read a day in the request — so without this
+    // can, but only when LODNARB itself read a day in the request — so without this
     // rule an alarm for a day nobody mentioned passed on the horizon check alone.
     date: { evidence: temporalEvidence, whenUngrounded: "refuse" },
     label: { evidence: overlapEvidence, whenUngrounded: "strip" },
@@ -432,7 +432,7 @@ export function hasOptionalPolicy(tool: string, argument: string): boolean {
 /**
  * `general_chat` is an OUTCOME, not an action.
  *
- * Vesta's registry carries it because the chat model is told to emit it; a router
+ * LODNARB's registry carries it because the chat model is told to emit it; a router
  * that proposes it has classified the turn as conversation, which is a `chat`
  * decision and not a tool to dispatch. Screening it as an unknown tool would
  * report a fault where there is none.
@@ -592,7 +592,7 @@ export function screenToolCallV2(
     );
   }
 
-  // The call as Vesta would dispatch it. Identical to the proposal when nothing
+  // The call as LODNARB would dispatch it. Identical to the proposal when nothing
   // was stripped, and a distinct object when something was — `call` stays the
   // model's own output so a report can still show what it said.
   let admittedCall = call;

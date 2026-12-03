@@ -3,11 +3,11 @@
 Status: **physically validated on build 1099** (2026-10-29: locked timer/alarm, redacted and
 protected flows, held ChatGPT handoff launched once after unlock, no MainActivity exposure).
 **Open chat** from the panel (§3a) is implemented since 1099 and not yet built. An assistant invocation
-while the keyguard shows runs Vesta's ordinary pipeline headlessly and presents the outcome on a
-small lock-screen surface. The lock policy, resolved at dispatch from Vesta's own capability
+while the keyguard shows runs LODNARB's ordinary pipeline headlessly and presents the outcome on a
+small lock-screen surface. The lock policy, resolved at dispatch from LODNARB's own capability
 table, decides what may run and what may be shown.
 
-Code: `native/android/.../VestaVoiceActivity.kt` (surface), `VestaLockAssist.kt` (headless
+Code: `native/android/.../LodnarbVoiceActivity.kt` (surface), `LodnarbLockAssist.kt` (headless
 start + outcome routing), `lib/lockscreen/locked-turn.ts` (the turn), `lib/lockscreen/policy.ts`
 (policy), `lib/lockscreen/continuation.ts` + `provenance.ts` (Open chat),
 `lib/orchestrator/tool-dispatcher.ts` (the gate), Settings → Lock screen.
@@ -16,26 +16,26 @@ start + outcome routing), `lib/lockscreen/locked-turn.ts` (the turn), `lib/locks
 
 From `ActivityTaskManager` during a locked invocation:
 
-- SystemUI started `ACTION_ASSIST` → `VestaVoiceActivity` with `isKeyguardLocked=true` and
+- SystemUI started `ACTION_ASSIST` → `LodnarbVoiceActivity` with `isKeyguardLocked=true` and
   `result code=0`.
-- `VestaVoiceActivity` started FUTO `RecognizeActivity`, which was **displayed** over the
+- `LodnarbVoiceActivity` started FUTO `RecognizeActivity`, which was **displayed** over the
   keyguard.
-- When recognition finished, `VestaVoiceActivity` was made visible and immediately hidden: it
+- When recognition finished, `LodnarbVoiceActivity` was made visible and immediately hidden: it
   was not allowed over the keyguard.
 - `MainActivity` was started and stayed invisible, with focus remaining on the keyguard
   (`NotificationShade`).
 
 So Android delivers the invocation while locked, and the recognizer works on the lock screen.
-The failure was Vesta's own windows. Build 1098 also handed the transcript to a warm JS runtime
+The failure was LODNARB's own windows. Build 1098 also handed the transcript to a warm JS runtime
 while locked, so the turn ran invisibly behind the keyguard.
 
 ## 2. Runtime path
 
 ```text
 ACTION_ASSIST (keyguard showing)
-  → VestaVoiceActivity (setShowWhenLocked, assistant invocations only) → system recognizer
+  → LodnarbVoiceActivity (setShowWhenLocked, assistant invocations only) → system recognizer
   → transcript held in the activity; lock-screen panel shown ("…", Cancel)
-  → VestaLockAssist.startTurn: headless JS task "VestaLockedAssist" in the app's own React
+  → LodnarbLockAssist.startTurn: headless JS task "LodnarbLockedAssist" in the app's own React
     runtime (ReactHost.start() if it is not up; HeadlessJsTaskContext). No MainActivity, no
     service, no manifest entry, no permission.
   → lib/lockscreen/headless.ts: minimal boot (language, handoff device observers)
@@ -44,7 +44,7 @@ ACTION_ASSIST (keyguard showing)
        processMessage([], { assistMode, lockScreen: lockGate })   router → one-shot model
        every dispatch → dispatchToolCall(…, lockGate): lock policy FIRST, then validation,
                         grounding, admission
-  → presentLockedOutcome → VestaLockAssist → the panel (only for its own invocation)
+  → presentLockedOutcome → LodnarbLockAssist → the panel (only for its own invocation)
 ```
 
 Nothing new decides anything: the parser, router, model, dispatcher, guards and handoff
@@ -67,7 +67,7 @@ dismissal success callback (§3a). `MainActivity` is never allowed over the keyg
 |---|---|
 | `allow_locked` | runs; the result is shown and spoken |
 | `allow_locked_redacted` | runs; the panel shows a fixed status line ("Done.", "Your answer is ready. Unlock to read it."). **Unlock to read** dismisses the keyguard, then JS re-reads the keyguard itself before it reveals the result |
-| `defer_until_unlock` | provider handoffs: the handoff executor holds the request (`awaiting_device`); the panel says it will continue after unlock. **Unlock now** → keyguard dismissal → Vesta opened plainly → the executor's foreground re-evaluation re-reads keyguard, catalog, policy and freshness, and launches once. **Done** keeps it held; **Cancel request** cancels it |
+| `defer_until_unlock` | provider handoffs: the handoff executor holds the request (`awaiting_device`); the panel says it will continue after unlock. **Unlock now** → keyguard dismissal → LODNARB opened plainly → the executor's foreground re-evaluation re-reads keyguard, catalog, policy and freshness, and launches once. **Done** keeps it held; **Cancel request** cancels it |
 | `require_unlock` | nothing runs. The panel asks for the user's unlock; on success the ORIGINAL transcript is delivered to the app as an ordinary unlocked invocation and processed from the start; a cancelled or failed unlock discards it |
 
 ## 3a. Open chat — continuing a lock-screen turn
@@ -104,7 +104,7 @@ Open chat → requestDismissKeyguard (cancelled → the panel stays; nothing wri
   producer shapes. Unlike this panel it also stores the dispatched call and its result as the
   message's `toolCall`/`toolResult` and the deterministic `producer` record, the way thread
   chat stores a deterministic receipt. Nothing is re-run.
-- **Handoffs.** A held request keeps its freshness and is decided once on Vesta's foreground,
+- **Handoffs.** A held request keeps its freshness and is decided once on LODNARB's foreground,
   now as a chat request (so reconfirmation is possible and its result is filed in that
   conversation). An unanswered question shows its card in the conversation and only the chat
   can answer it. If the write fails, a question is declined (as the overlay does); a held,
@@ -142,9 +142,9 @@ tests cover all three choices. Whether the shipped default moves to `allow_locke
 product decision.
 | `provider_handoff` (external app launch) | defer_until_unlock | defer_until_unlock | defer, require unlock |
 | `private_actions` (every other tool, including future ones) | require_unlock | require_unlock | require unlock |
-| `vesta_app` (chats, settings, memories) | require_unlock | require_unlock | require unlock |
+| `lodnarb_app` (chats, settings, memories) | require_unlock | require_unlock | require unlock |
 
-- **Resolution is Vesta's.** `lockAdmission(tool, gate)` classifies the tool from Vesta's own
+- **Resolution is LODNARB's.** `lockAdmission(tool, gate)` classifies the tool from LODNARB's own
   table; anything not listed is `private_actions`. Model output cannot choose or name a policy.
 - **User overrides** live in config key `lockscreen_policy_overrides`. Settings offers only
   implemented choices at or above the floor; writing anything else is refused. Resolution
@@ -163,10 +163,10 @@ product decision.
 - `isKeyguardLocked()` is the authority at decision time (native and, through
   `getHandoffDeviceState`, JS).
 - Unlock-required flows use the `requestDismissKeyguard` callback.
-- Held handoffs are re-evaluated when Vesta comes to the foreground.
+- Held handoffs are re-evaluated when LODNARB comes to the foreground.
 - `USER_PRESENT` is a hint only. On this device SystemUI sends it with `deferralPolicy=2`
   (held until the receiving process is active) and `deliveryGroupPolicy=1` (latest only), so a
-  cached Vesta process does not get it at unlock. While the panel is visible the process is
+  cached LODNARB process does not get it at unlock. While the panel is visible the process is
   active, so the panel's own receiver does get it.
 - `addKeyguardLockedStateListener` needs `SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE`. It is not
   requested, and nothing here needs it.
@@ -175,7 +175,7 @@ product decision.
 
 - A locked turn that reaches the model loads it with the panel up; a cold load takes as long
   as it does unlocked.
-- **Unlock now** for a deferred handoff opens Vesta briefly before the provider's app.
+- **Unlock now** for a deferred handoff opens LODNARB briefly before the provider's app.
 - Open chat on a held handoff opens the conversation; the provider then launches on that
   foreground (as with Unlock now).
 - Simple arithmetic ("what's 5 times 10 minus 3") goes to the model; a deterministic calculator

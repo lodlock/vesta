@@ -1,12 +1,12 @@
 // Developer surface for the router service.
 //
 // Additive and self-contained: it adds a route and one card in Settings, and
-// changes no existing screen. Nothing here touches Vesta's chat, model or
+// changes no existing screen. Nothing here touches LODNARB's chat, model or
 // orchestrator state — the whole point is to prove the router process is
 // separate from all of that, and a debug screen that reached into the model
 // store would be quietly disproving its own claim.
 //
-// Reachable only in a build made with VESTA_ENABLE_ROUTER=1; otherwise it says
+// Reachable only in a build made with LODNARB_ENABLE_ROUTER=1; otherwise it says
 // so and every button stays disabled.
 //
 // WHAT CHANGED WHEN ROUTING BECAME SELECTABLE
@@ -21,7 +21,7 @@
 //
 // And the test prompts now go through `routeRequest`, so what this screen shows is
 // the CANONICAL decision — the same normalized object any future caller gets,
-// with Vesta's grounding screen already applied. That is deliberate: a developer
+// with LODNARB's grounding screen already applied. That is deliberate: a developer
 // screen that displayed a backend's own output would be testing a path nothing
 // else uses, and the first real caller would be the first thing to exercise the
 // normalization.
@@ -87,7 +87,7 @@ interface LogEntry {
   roundTripMs?: number;
   serialized?: boolean;
   /**
-   * Vesta's own verdict on each call the engine emitted.
+   * LODNARB's own verdict on each call the engine emitted.
    *
    * Authoritative, and separate from whatever the engine decided: a call listed
    * here as not admitted is one a dispatcher would refuse, whatever confidence
@@ -183,7 +183,7 @@ export default function RouterSpikeScreen() {
    * decision.
    *
    * `includeRawOutput` is on because this is the developer screen — the one place
-   * raw model output belongs. Nothing else in Vesta asks for it.
+   * raw model output belongs. Nothing else in LODNARB asks for it.
    */
   const routePrompt = useCallback(
     async (label: string, text: string) => {
@@ -275,7 +275,7 @@ export default function RouterSpikeScreen() {
       {!available && (
         <View style={[styles.card, styles.warnCard]}>
           <Text style={styles.warnText}>
-            This build has no router module. Rebuild with VESTA_ENABLE_ROUTER=1.
+            This build has no router module. Rebuild with LODNARB_ENABLE_ROUTER=1.
           </Text>
         </View>
       )}
@@ -320,7 +320,7 @@ export default function RouterSpikeScreen() {
       {/* ---- process separation: the spike's central claim ---- */}
       <Text style={styles.sectionTitle}>Processes</Text>
       <View style={styles.card}>
-        <Row label="Vesta main PID" value={fmt(status?.mainPid)} />
+        <Row label="LODNARB main PID" value={fmt(status?.mainPid)} />
         <Row label="Router PID" value={fmt(status?.routerPid)} />
         <Row
           label="Separate process"
@@ -517,7 +517,7 @@ export default function RouterSpikeScreen() {
               >
                 {verdict.admitted
                   ? `admitted: ${verdict.call.tool} (${describeEvidence(verdict)})`
-                  : `SUPPRESSED by Vesta: ${verdict.reason}`}
+                  : `SUPPRESSED by LODNARB: ${verdict.reason}`}
               </Text>
             ))}
             {entry.raw ? (
@@ -577,7 +577,7 @@ function entryForDecision(label: string, decision: RouterDecision): Omit<LogEntr
         : null,
     decision.reason,
     // The ENGINE's own gate, named as such. An observation about the engine, not a
-    // guardrail Vesta relies on: it withheld an invented duration and an invented
+    // guardrail LODNARB relies on: it withheld an invented duration and an invented
     // room, and emitted an invented alarm time.
     diagnostics.withheldCalls.length > 0
       ? `engine withheld: ${diagnostics.withheldCalls.map((c) => c.tool).join(", ")}`

@@ -66,12 +66,12 @@ export function getStartupTrace(): StartupTrace {
 /**
  * How long the app took to reach JS, from the OS's own process-start clock.
  * Android-only and API 24+; absent elsewhere, which is honest rather than
- * zero — this is the part of the wait that is not Vesta's to fix.
+ * zero — this is the part of the wait that is not LODNARB's to fix.
  */
 /**
  * How old the PROCESS was when JavaScript first ran.
  *
- * On a cold start that is the launch cost Vesta cannot shorten — Zygote,
+ * On a cold start that is the launch cost LODNARB cannot shorten — Zygote,
  * native libraries, the bundle. On a WARM start it is not a launch metric at
  * all: the process outlived the previous Activity, so this is simply its age,
  * and it reads in the hundreds of thousands of milliseconds while the launch

@@ -2,23 +2,23 @@
 //
 // WHY THIS EXISTS
 //
-// Vesta's tool routing is not one runtime. Needle 3 is one candidate engine and
+// LODNARB's tool routing is not one runtime. Needle 3 is one candidate engine and
 // FunctionGemma is another; they have different artifacts, different output
 // shapes and different hosts, and neither has been measured against the other.
 // So routing gets the same treatment the inference lanes already have in
 // `lib/llm/backends/`: a registry of backends that are NOT interchangeable, a
 // persisted user choice of which one is selected, and one normalized result the
-// rest of Vesta consumes.
+// rest of LODNARB consumes.
 //
 // THE OWNERSHIP BOUNDARY, ENCODED
 //
-//     The router PROPOSES. Vesta DECIDES.
+//     The router PROPOSES. LODNARB DECIDES.
 //
 // That is `docs/router-model-contract.md` §1, and it is the reason there are TWO
 // result types below rather than one. A backend returns a `RouterProposal`: what
 // the engine said, normalized, and nothing more. Only `routeRequest` turns a
 // proposal into a `RouterDecision`, because the grounding screen, the
-// missing-slot rule and normalization are Vesta's and must be identical for
+// missing-slot rule and normalization are LODNARB's and must be identical for
 // every backend. A backend that could emit a decision could also emit an `act`,
 // and then a second engine would arrive with a second copy of the guard.
 //
@@ -47,7 +47,7 @@ export type RouterBackendId = "needle3" | "functiongemma";
 import type { RouterHostControlIdentity } from "./host-control";
 import type { RoutedTemporalVerdict } from "./temporal";
 
-/** A tool call in Vesta's own terms: a dispatcher tool name and its parameters. */
+/** A tool call in LODNARB's own terms: a dispatcher tool name and its parameters. */
 export interface RouterToolCall {
   /** A name from the tool surface in play — see `lib/tools/tool-registry.ts`. */
   tool: string;
@@ -68,7 +68,7 @@ export interface RouterTransport {
   engine: string | null;
   /** The host's status code, in its own vocabulary (`OK`, `ERR_…`). */
   code: string | null;
-  /** Measured in Vesta's process, so it is the only figure that includes IPC. */
+  /** Measured in LODNARB's process, so it is the only figure that includes IPC. */
   roundTripMs?: number;
   /** Time inside the engine call, when the host measures it. */
   nativeMs?: number;
@@ -94,7 +94,7 @@ export interface RouterTransport {
 }
 
 /**
- * How a backend's attempt ended, before Vesta has screened anything.
+ * How a backend's attempt ended, before LODNARB has screened anything.
  *
  * `unavailable` and `error` are kept apart because they mean different things to
  * a user and to a developer: `unavailable` is "this build cannot run that
@@ -150,7 +150,7 @@ export interface RouterTemporalContext {
   timeZone: string;
 }
 
-/** What Vesta asks a backend to route. */
+/** What LODNARB asks a backend to route. */
 export interface RouterRequest {
   /** The user's own words, unmodified. The grounding screen runs against these. */
   text: string;
@@ -195,13 +195,13 @@ export interface RouterSlotVerdict {
  *                    model/app mismatch — a fault, and not the user's problem.
  *   `not-an-action`  the router classified the turn as conversation (it proposed
  *                    `general_chat`). Not a refusal at all, in substance.
- *   `temporal`       the argument is present, grounded, and NOT the value Vesta's
+ *   `temporal`       the argument is present, grounded, and NOT the value LODNARB's
  *                    own scheduling rules resolve from the same words at the same
- *                    reference instant — or is one Vesta cannot re-derive at all.
+ *                    reference instant — or is one LODNARB cannot re-derive at all.
  *                    Grounding asks whether the user said something temporal;
- *                    this asks whether the router read it the way Vesta does.
- *                    Vesta owns scheduling semantics, so a disagreement is the
- *                    router's to fix, and a value Vesta cannot check is not
+ *                    this asks whether the router read it the way LODNARB does.
+ *                    LODNARB owns scheduling semantics, so a disagreement is the
+ *                    router's to fix, and a value LODNARB cannot check is not
  *                    thereby safe. See `temporal.ts`.
  *   `unsafe`         every argument is grounded, the times agree, and the call is
  *                    still not the action the request asked for: it targets one of
@@ -223,14 +223,14 @@ export type RouterRefusalKind =
   | "temporal"
   | "unsafe";
 
-/** Vesta's verdict on one proposed call. */
+/** LODNARB's verdict on one proposed call. */
 export interface RouterCallVerdict {
   /**
    * The call the ENGINE proposed, unmodified.
    *
    * It stays the model's own output even when the screen stripped something from
    * it, because this is the field a report quotes when it says what the router
-   * said. What Vesta would run is `admittedCall`.
+   * said. What LODNARB would run is `admittedCall`.
    */
   call: RouterToolCall;
   admitted: boolean;
@@ -258,7 +258,7 @@ export interface RouterCallVerdict {
    */
   strippedArguments: string[];
   /**
-   * The call as Vesta would DISPATCH it, or null when nothing is dispatched.
+   * The call as LODNARB would DISPATCH it, or null when nothing is dispatched.
    *
    * Equal to `call` when nothing was stripped. `decide()` acts on this one.
    */
@@ -266,14 +266,14 @@ export interface RouterCallVerdict {
 }
 
 /**
- * What Vesta decided.
+ * What LODNARB decided.
  *
  * `act` is the ONLY outcome a dispatcher may act on, and it carries exactly one
  * call. `ask` is a refusal that has something to say to the user — a required
  * slot the user never gave — and it is distinguished from `chat` because the two
  * lead to different next turns: `ask` keeps a surface open, `chat` hands the
  * message to the conversational model. Conflating a question with a finished
- * answer has cost Vesta real bugs twice in the deterministic layer
+ * answer has cost LODNARB real bugs twice in the deterministic layer
  * (`DeterministicResult.resume`), so it is a separate outcome here rather than an
  * empty call list with a note attached.
  */
@@ -293,16 +293,16 @@ export interface RouterDecisionDiagnostics {
   /** The engine the host said produced the output, when it said. */
   engine: string | null;
   transport: RouterTransport;
-  /** Every call the engine proposed, with Vesta's verdict on each. */
+  /** Every call the engine proposed, with LODNARB's verdict on each. */
   verdicts: RouterCallVerdict[];
   /** Calls the engine itself withheld. Recorded, never trusted. */
   withheldCalls: RouterToolCall[];
   /**
-   * What Vesta's own scheduling rules made of the admitted call's temporal
+   * What LODNARB's own scheduling rules made of the admitted call's temporal
    * arguments, when it had one to screen.
    *
    * Null when no call reached the temporal screen. Present — including when it
-   * AGREED — because "the router and Vesta resolved this identically" is the fact a
+   * AGREED — because "the router and LODNARB resolved this identically" is the fact a
    * diagnostics row and an eval report most need from a routed scheduling turn, and
    * an absent field would make an agreement indistinguishable from a screen that
    * never ran.
@@ -367,7 +367,7 @@ export interface RouterBackendDescriptor {
    * never *the runtime that just answered reported X*. It exists because
    * `RouterStatus` reports `hostedEngines` as names only — nothing on the wire
    * carries a version — so `compat.ts`'s `minEngineVersion` comparison was
-   * correct and unreachable, refusing every artifact for a reason about Vesta's
+   * correct and unreachable, refusing every artifact for a reason about LODNARB's
    * transport rather than about the artifact.
    *
    * **Null is the truthful answer for a vendored drop with no version string**,
@@ -428,7 +428,7 @@ export interface RouterBackendDescriptor {
    * one-line stand-in over four toy tools that does not contain `ROUTER_POLICY`.
    *
    * **Null is the current and truthful answer for both engines**, because no
-   * Vesta router model has shipped for either. Its consequence is deliberate and
+   * LODNARB router model has shipped for either. Its consequence is deliberate and
    * is the fail-closed direction: a null prompt means a null
    * `systemPromptSha256`, which `compat.ts` refuses as
    * `inference-contract-unverifiable`, and `deviceRouterEngineLoader.init`

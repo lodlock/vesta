@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 import org.junit.Assert.assertEquals
 import org.junit.Rule

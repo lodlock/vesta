@@ -39,7 +39,7 @@ import type { RouterBackendDescriptor, RouterBackendId } from "./types";
  * Seventy-three bytes, and not ours to reword. It is the activation sentence the
  * `functiongemma-v3` prompt format expects — LiteRT-LM's own template and
  * `FormatToolAsFc` render the declarations that follow it — so it belongs to the
- * MODEL's contract, not to Vesta's prose. Copied out of the evaluation run of
+ * MODEL's contract, not to LODNARB's prose. Copied out of the evaluation run of
  * the released artifact (`34f6df0f0a88…`), never retyped from a description.
  *
  * Changing a character here changes `systemPromptSha256`, which refuses the
@@ -83,10 +83,10 @@ export const ROUTER_BACKENDS: readonly RouterBackendDescriptor[] = [
     id: "needle3",
     label: "Needle 3",
     description:
-      "Cactus Needle 3, hosted in Vesta's separate :router process. Validated on device for process lifecycle; its routing quality is recorded, not settled.",
+      "Cactus Needle 3, hosted in LODNARB's separate :router process. Validated on device for process lifecycle; its routing quality is recorded, not settled.",
     engine: "needle",
     artifactExtension: ".cact",
-    // A vendored native drop built by `libvesta_needle_jni`: no Maven
+    // A vendored native drop built by `liblodnarb_needle_jni`: no Maven
     // coordinate, no version string in the drop, nothing in this repository that
     // asserts one. Null is truthful, and it means an artifact for this engine
     // refuses with `engine-version-unknown` until the host reports a version.
@@ -95,7 +95,7 @@ export const ROUTER_BACKENDS: readonly RouterBackendDescriptor[] = [
     // these are the artifacts already in the field.
     manifestVersions: [1, 2],
     experimental: false,
-    // No deployable Vesta router model has shipped for this engine, so this
+    // No deployable LODNARB router model has shipped for this engine, so this
     // build carries no canonical instruction for it. The spike's one-line prompt
     // is not a candidate: it is a stand-in over four toy tools and contains no
     // policy block. See `RouterBackendDescriptor.systemPrompt`.
@@ -193,7 +193,7 @@ export function routerBackendForEngine(engine: string): RouterBackendDescriptor 
 /**
  * The deployable artifact extension for an engine, including the dot.
  *
- * A FORMAT, derived from what the manifest declares — not a filename. Vesta
+ * A FORMAT, derived from what the manifest declares — not a filename. LODNARB
  * hard-codes no model filename for any backend; the filename is derived from the
  * version and the engine by `routerArtifactFilename()`.
  */

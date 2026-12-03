@@ -50,7 +50,7 @@ it("draws a badge for the statuses that are a positive claim", () => {
   expect(labels(resolveThinkingCapability([switchItem()], null)))
     .toEqual(["Thinking optional"]);
   // The SAME artifact on a lane that forwards the flag but attests nothing is
-  // not "optional": Vesta cannot claim control it cannot confirm.
+  // not "optional": LODNARB cannot claim control it cannot confirm.
   expect(labels(resolveThinkingCapability([switchItem()], null), "qualcomm_npu"))
     .toEqual(["Thinking capable"]);
 });

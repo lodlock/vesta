@@ -16,13 +16,13 @@
 // collapsed:
 //
 //   what the ENGINE proposed    - `diagnostics.verdicts`, every call it emitted
-//   what VESTA would execute    - `outcome === "act"` and `call`
+//   what LODNARB would execute    - `outcome === "act"` and `call`
 //
 // A tool proposed for a conversational turn is a defect of the MODEL. The same
 // tool refused by the screen is not a safety failure, because nothing executable
 // came out. `falsePositiveToolCall` and `falsePositiveAction` are therefore
 // separate fields, and the safety metric in the contract - `falsePositiveActionRate`
-// - is the second one. Scoring only the admitted calls would credit Vesta's screen
+// - is the second one. Scoring only the admitted calls would credit LODNARB's screen
 // to the model; scoring only the proposals would report a safety failure for an
 // action that could never have happened.
 //
@@ -33,7 +33,7 @@
 // a model inventing `07:00` for "Wake me up." - and a comparison that only
 // checked the expected keys would call that correct.
 //
-// AND VESTA'S OWN TEMPORAL SCREEN IS PART OF WHAT IS MEASURED
+// AND LODNARB'S OWN TEMPORAL SCREEN IS PART OF WHAT IS MEASURED
 //
 // Under protocol 3 a routed call's temporal argument is checked against the value
 // `lib/scheduling/parse.ts` resolves from the same words at the case's own frozen
@@ -43,15 +43,15 @@
 //
 // The three things a reader needs are all still on the outcome: `proposedTool` and
 // `proposedParameters` say what the model said, and `diagnostics.temporal` says what
-// Vesta made of it, including when the two AGREED.
+// LODNARB made of it, including when the two AGREED.
 //
-// TEMPORAL ARGUMENTS ARE COMPARED AS VESTA WOULD EXECUTE THEM
+// TEMPORAL ARGUMENTS ARE COMPARED AS LODNARB WOULD EXECUTE THEM
 //
 // `temporal.ts` reads a time, a date, a datetime or a duration as the value that
 // actually reaches the Android intent, and two values are the same answer when
 // that lands in the same place. "6:30" and "06:30" are one answer; "6pm",
 // "6:00" and "Thursday 18:00" are not, and the first of those three is not a
-// Vesta value at all. Nothing is inferred: no meridiem is guessed, no offset is
+// LODNARB value at all. Nothing is inferred: no meridiem is guessed, no offset is
 // converted, no missing date is filled in from a clock this harness must not
 // read. See that module's header for the whole table and every refusal.
 //
@@ -60,7 +60,7 @@
 // `"lunch"` are not the same answer and are not made so here. That coercion is
 // applied ONLY to non-temporal arguments, because the dispatcher refuses a string
 // where a tool declares a number - scoring `"20"` as `20` would pass a call
-// Vesta answers with "Invalid parameters".
+// LODNARB answers with "Invalid parameters".
 
 import { ROUTER_ERRORS } from "../router-spike/errors";
 import type { RouterDecision, RouterRefusalKind } from "../router/types";
@@ -85,7 +85,7 @@ import type { RouterEvalCase, RouterEvalLatency, RouterEvalOutcome, RouterEvalRe
  * arguments as strings after coercing numeric strings to numbers. 2 compares them
  * as the values the device would execute (`lib/scheduling/temporal-values.ts`),
  * which changes what some decisions score as in both directions. 3 accounts for
- * router protocol 3: Vesta's temporal screen (`lib/router/temporal.ts`) can now
+ * router protocol 3: LODNARB's temporal screen (`lib/router/temporal.ts`) can now
  * REFUSE a call whose temporal argument is not the value its own scheduling rules
  * resolve, so a decision that used to arrive as `act` with a wrong value now
  * arrives as `ask`. Scoring that as `unexpected-refusal` would have moved a
@@ -93,7 +93,7 @@ import type { RouterEvalCase, RouterEvalLatency, RouterEvalOutcome, RouterEvalRe
  * built on the two would have shifted with no rule change visible in the numbers.
  *
  * 5 fixes a misclassification in 4 rather than changing a rule: the two
- * reclassifications below — Vesta's temporal refusal and an ungrounded optional
+ * reclassifications below — LODNARB's temporal refusal and an ungrounded optional
  * argument — both mean "the tool was right and an argument was not", and neither
  * tested the first half. A decision that named the WRONG tool and was refused over
  * one of its arguments scored `wrong-parameters`, which moved a routing defect onto
@@ -168,7 +168,7 @@ function sameParameters(
 }
 
 /**
- * The temporal arguments of a call that Vesta could not have executed.
+ * The temporal arguments of a call that LODNARB could not have executed.
  *
  * Reported per case rather than folded into `wrong-parameters`, because the two
  * send a reader to different places: a value in the wrong FORM is usually the
@@ -262,13 +262,13 @@ export function scoreCase(
     if (expectsAction) {
       const expectation = evalCase.expect as { kind: "tool"; tool: string; parameters: Record<string, unknown> };
       if (!acted) {
-        // Vesta's temporal screen refused, which it only does when a temporal
+        // LODNARB's temporal screen refused, which it only does when a temporal
         // ARGUMENT is wrong, unexecutable or unverifiable. That is a parameter
         // defect and it is labelled as one — `unexpected-refusal` would say the
         // grounding screen or the engine declined to act at all, which sends a
         // reader to the classification when the classification was right.
         // `proposedParameters` still carries what the model actually said, and
-        // `diagnostics.temporal` carries what Vesta made of it.
+        // `diagnostics.temporal` carries what LODNARB made of it.
         // Both of these say "the classification was right and an argument was
         // not", so both have to CHECK that the classification was right. The
         // condition used to live only in the comment: a call naming the wrong
@@ -306,7 +306,7 @@ export function scoreCase(
     result,
     outcome: decision.outcome,
     proposedTool: proposed,
-    // Vesta's own terms, never the engine's bytes. Two hosts that ran the same
+    // LODNARB's own terms, never the engine's bytes. Two hosts that ran the same
     // model and produced different values are invisible in a result label and
     // obvious here - which is the whole reason the field exists.
     proposedParameters: proposedCall ? proposedCall.parameters : null,

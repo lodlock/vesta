@@ -53,7 +53,7 @@ jest.mock("../../llm/perf-config", () => ({
   getPerfSettings: jest.fn(async () => ({})),
   perfToLlmOptions: jest.fn(() => ({})),
 }));
-jest.mock("../../native/vesta-service", () => ({ startVestaService: jest.fn(async () => {}) }));
+jest.mock("../../native/lodnarb-service", () => ({ startLodnarbService: jest.fn(async () => {}) }));
 jest.mock("../../storage/database", () => ({
   saveMessage: jest.fn(async () => {}),
   getMessages: jest.fn(async () => []),

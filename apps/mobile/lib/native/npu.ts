@@ -1,8 +1,8 @@
 // The boundary between TypeScript and the Qualcomm runtime.
 //
 // Every function here is a thin call into a native module that only exists in
-// a build made with VESTA_ENABLE_NPU=1 (see docs/NPU-BACKEND.md). In a default
-// build `NativeModules.VestaNpuModule` is undefined, `isNpuRuntimeAvailable()`
+// a build made with LODNARB_ENABLE_NPU=1 (see docs/NPU-BACKEND.md). In a default
+// build `NativeModules.LodnarbNpuModule` is undefined, `isNpuRuntimeAvailable()`
 // is false, and nothing else here is ever reached — which is what lets the NPU
 // backend exist in every build while claiming nothing in most of them.
 //
@@ -26,7 +26,7 @@ import {
   redactThrown,
 } from "../diagnostics/secret-redaction";
 
-const Npu = NativeModules.VestaNpuModule as NpuNativeModule | undefined;
+const Npu = NativeModules.LodnarbNpuModule as NpuNativeModule | undefined;
 
 interface NpuNativeModule {
   /** Runtime present AND usable here. Always resolves; see NpuProbeResult. */
@@ -169,7 +169,7 @@ export interface NpuRuntimeInfo {
    * The bundle's own largest exported context length, parsed from the `cl<N>`
    * in metadata.json's graph names. `-1` when the bundle could not be read.
    *
-   * Authoritative in a way Vesta's `contextSize` column is not: QAIRT rejects a
+   * Authoritative in a way LODNARB's `contextSize` column is not: QAIRT rejects a
    * caller-supplied n_ctx outright and enforces THIS number, so a row declaring
    * 4096 against a bundle exporting 2048 fails at the runtime with no clue why.
    */
@@ -626,7 +626,7 @@ export async function npuLoad(config: NpuLoadConfig): Promise<NpuRuntimeInfo> {
  * `qwen3::makePipeline failed: failed to open file: null`.
  *
  * The native side no longer reads a JSON null as a value (see
- * `VestaNpuModule.stringOrNull`). This is the other half of the same fix, and
+ * `LodnarbNpuModule.stringOrNull`). This is the other half of the same fix, and
  * the half that can be tested without a Qualcomm device.
  *
  * Exported for the tests.
@@ -714,7 +714,7 @@ export interface NpuGenerateOptions {
   /**
    * `SamplerConfig.repetitionPenalty`, named as the SDK names it.
    *
-   * The translation from Vesta's `penaltyRepeat` happens at the backend call
+   * The translation from LODNARB's `penaltyRepeat` happens at the backend call
    * site, so this boundary carries GenieX's own vocabulary and the Kotlin side
    * reads the field under the name it will assign. The bridge treats absent,
    * null and 0 alike — 0 is GenieX's own "defer to the bundle/plugin default"
@@ -757,7 +757,7 @@ export function npuCancel(): void {
  * Tears down the GenieX session and returns WHAT THE NATIVE LAYER SAID.
  *
  * This used to be `Promise<void>`, and a resolved void was read all the way up
- * the stack as proof of release. It never was: `VestaNpuModule.releaseLlm()`
+ * the stack as proof of release. It never was: `LodnarbNpuModule.releaseLlm()`
  * caught a failed `destroy()`/`close()`, logged it and nulled its wrapper
  * anyway, so the promise resolved over an allocation that was still resident.
  * The module now reports its own session slot and this returns that report
@@ -935,9 +935,9 @@ export async function npuHubPullability(): Promise<PullabilityReport | null> {
 }
 
 /**
- * Writes a diagnostic block to logcat under the VestaNpu tag.
+ * Writes a diagnostic block to logcat under the LodnarbNpu tag.
  *
- * So one `adb logcat -s VestaNpu` capture carries the identity probe, the pull
+ * So one `adb logcat -s LodnarbNpu` capture carries the identity probe, the pull
  * request and its failure together — three things that have to be read side by
  * side and were landing under two different tags.
  *
@@ -1104,20 +1104,20 @@ export async function npuRemoveBundle(modelName: string): Promise<void> {
 // over an undefined module throws on Android, and a default build has no module.
 // RN 0.88 types NativeEventEmitter by an event -> listener-arguments map.
 type NpuEvents = {
-  vestaNpuToken: [event: { token?: string }];
-  vestaNpuPullProgress: [progress: NpuPullProgress];
+  lodnarbNpuToken: [event: { token?: string }];
+  lodnarbNpuPullProgress: [progress: NpuPullProgress];
 };
 
 let emitter: NativeEventEmitter<NpuEvents> | null = null;
 
 function eventEmitter(): NativeEventEmitter<NpuEvents> | null {
   if (!moduleAvailable()) return null;
-  if (!emitter) emitter = new NativeEventEmitter<NpuEvents>(NativeModules.VestaNpuModule);
+  if (!emitter) emitter = new NativeEventEmitter<NpuEvents>(NativeModules.LodnarbNpuModule);
   return emitter;
 }
 
 export function onNpuToken(handler: (token: string) => void): () => void {
-  const sub = eventEmitter()?.addListener("vestaNpuToken", (e: { token?: string }) => {
+  const sub = eventEmitter()?.addListener("lodnarbNpuToken", (e: { token?: string }) => {
     if (e?.token) handler(e.token);
   });
   return () => sub?.remove();
@@ -1126,6 +1126,6 @@ export function onNpuToken(handler: (token: string) => void): () => void {
 export function onNpuPullProgress(
   handler: (progress: NpuPullProgress) => void,
 ): () => void {
-  const sub = eventEmitter()?.addListener("vestaNpuPullProgress", handler);
+  const sub = eventEmitter()?.addListener("lodnarbNpuPullProgress", handler);
   return () => sub?.remove();
 }

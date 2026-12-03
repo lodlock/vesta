@@ -3,7 +3,7 @@
 // The TypeScript half is real: availability, compatibility, diagnostics and
 // the refusals are all decided here and are fully testable without a Qualcomm
 // device. The native half — binding GenieX's Kotlin API — is only present in a
-// build made with VESTA_ENABLE_NPU=1, so `isAvailable()` is false in a default
+// build made with LODNARB_ENABLE_NPU=1, so `isAvailable()` is false in a default
 // build and this backend claims nothing.
 //
 // It claims nothing under any doubt, either. `supports()` delegates to
@@ -157,7 +157,7 @@ export class QualcommNpuBackend implements ModelBackend {
    *
    * Cancellation is the case that motivates it: `stopStream` breaks the decode
    * loop after `n_past` has already advanced through the full prompt prefill
-   * and some number of decoded tokens, but Vesta persists no assistant message
+   * and some number of decoded tokens, but LODNARB persists no assistant message
    * for an interrupted turn. The next array's last assistant is therefore
    * EARLIER than the KV's, so the incremental render would re-send a user
    * message the cache already holds — silently duplicated at the wrong
@@ -461,7 +461,7 @@ export class QualcommNpuBackend implements ModelBackend {
           repetitionPenalty: sampling.penaltyRepeat,
           // Forwarded verbatim, including `undefined`: the bridge reads it
           // with `optBoolean("enableThinking", true)`, so an absent value is
-          // the SDK's own default rather than a Vesta decision. Assist mode
+          // the SDK's own default rather than a LODNARB decision. Assist mode
           // and a user's "Thinking off" both arrive here as `false`, and
           // GenieX applies it in `applyChatTemplate(..., enableThinking, ...)`.
           // What this lane cannot do is report back what it did with it — see
@@ -492,7 +492,7 @@ export class QualcommNpuBackend implements ModelBackend {
         this.lastTurnTrimmed = trim.trimmed;
         noteGenieXScopeTurn("qualcomm_npu", conversationId);
         // The trim is a fact about the SESSION, not about this turn: the KV is
-        // now built from a history shorter than the array Vesta keeps sending,
+        // now built from a history shorter than the array LODNARB keeps sending,
         // and stays that way until a reset. `lastTurnTrimmed` above answers
         // "did this turn trim", which is a different question and the only one
         // the run record should carry.
@@ -557,7 +557,7 @@ export class QualcommNpuBackend implements ModelBackend {
         requestedSampling: sampling,
       });
       // A cancelled turn leaves decoded tokens resident that no future message
-      // array will account for — Vesta persists no assistant message for it. So
+      // array will account for — LODNARB persists no assistant message for it. So
       // the session is no longer a continuation of any history we can send, and
       // the next generation must start it over.
       if (result.canceled === true) {

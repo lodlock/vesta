@@ -226,7 +226,7 @@ it("says a lane is unevaluated rather than unavailable when readiness is not est
 
 it("defaults to recommended, previews the real primary, and never writes or executes on mount", async () => {
   const tree = await mount();
-  expect(labels(tree)).toContain("Vesta recommended");
+  expect(labels(tree)).toContain("LODNARB recommended");
   expect(labels(tree)).toContain("Qwen3-4B-Instruct-2507 / QAIRT / NPU");
   expect(labels(tree)).toContain("Qwen3-1.7B / CPU");
   expect(labels(tree)).toContain("GPU: No recommendation");
@@ -259,7 +259,7 @@ it("saves independent selections once, restores them, and keeps custom choices t
   expect(await getFallbackProfile()).toMatchObject({ mode: "custom", askBeforeFallback: true, custom: {
     qairt: { model: { id: "primary", artifact: "qairt_context" } }, htp: { model: { id: "hifi", backend: "geniex_llama_cpp" } },
     gpu: null, cpu: { model: { id: "cpu" } } } });
-  await press(tree, "Vesta recommended"); await press(tree, "Save profile");
+  await press(tree, "LODNARB recommended"); await press(tree, "Save profile");
   expect((await getFallbackProfile()).custom.htp?.model.id).toBe("hifi");
   const restored = await mount(); await press(restored, "Custom");
   expect(labels(restored)).toContain("Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0 / llama / HTP NPU");
@@ -272,7 +272,7 @@ it("discards drafts and leaves saved profiles untouched until explicit Save", as
   await press(tree, "Custom"); await select(tree, "cpu", "cpu");
   await act(async () => { tree.unmount(); }); trees.splice(trees.indexOf(tree), 1);
   const next = await mount();
-  expect(button(next, "Vesta recommended").props.accessibilityState.checked).toBe(true);
+  expect(button(next, "LODNARB recommended").props.accessibilityState.checked).toBe(true);
   expect(setConfig).not.toHaveBeenCalled();
 });
 

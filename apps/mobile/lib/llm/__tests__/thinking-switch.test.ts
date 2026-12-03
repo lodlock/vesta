@@ -1,6 +1,6 @@
 // The per-model thinking choice, from the stored value to the rendered prompt.
 //
-// The capability work before this decided what Vesta may CLAIM about a model's
+// The capability work before this decided what LODNARB may CLAIM about a model's
 // reasoning channel and changed no generation at all. This is the half that
 // does change one, so the cases here are about the path rather than the claim:
 //
@@ -16,7 +16,7 @@
 //   • The preference belongs to the LOADED model, never to the registry's
 //     `is_active` row — those come apart, and reading the wrong one applies
 //     one model's choice to another model's prompt.
-//   • Vesta's own suppression (assist, extraction) wins over all of it.
+//   • LODNARB's own suppression (assist, extraction) wins over all of it.
 
 const mockInitLlama = jest.fn(async () => mockLlamaContext);
 const mockConfig: Record<string, string> = {};

@@ -77,7 +77,7 @@ describe("readAdjacentChecksum", () => {
 //
 // The sentence that started this: a locally imported GGUF displayed "No
 // checksum on record" and was read as a refusal. It was not one — nothing in
-// Vesta gates on trust (see models/activation.ts) — but it was the only visible
+// LODNARB gates on trust (see models/activation.ts) — but it was the only visible
 // difference between that model and a working one, so it looked like the cause.
 //
 // It was also the wrong sentence. "No checksum on record" describes a MISSING

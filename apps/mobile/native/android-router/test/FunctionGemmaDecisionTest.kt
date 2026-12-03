@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -42,7 +42,7 @@ class FunctionGemmaDecisionTest {
         return (result as FunctionGemmaDecision.Result.Malformed).reason
     }
 
-    // ---- the happy path, in Vesta's own terms ---------------------------------
+    // ---- the happy path, in LODNARB's own terms ---------------------------------
 
     @Test
     fun `a call becomes tool and parameters`() {
@@ -77,7 +77,7 @@ class FunctionGemmaDecisionTest {
 
     @Test
     fun `several calls all survive`() {
-        // Vesta refuses a multi-call proposal, but it refuses it in decide.ts where
+        // LODNARB refuses a multi-call proposal, but it refuses it in decide.ts where
         // the refusal can say so. Dropping the extras here would make a two-action
         // proposal look like a one-action one that was simply acted on.
         val json = decisionOf(
@@ -95,7 +95,7 @@ class FunctionGemmaDecisionTest {
     @Test
     fun `values are passed through and never rewritten`() {
         // "two hours" arriving as minutes:2 is grounded and wrong by a factor of 60.
-        // It is Vesta's dispatcher that normalizes and the eval corpus that measures
+        // It is LODNARB's dispatcher that normalizes and the eval corpus that measures
         // it; a fix-up here would turn a measurable defect into a hidden one.
         val json = decisionOf(
             FunctionGemmaDecision.normalize(

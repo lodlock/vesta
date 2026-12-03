@@ -68,7 +68,7 @@ export async function scheduleReminder(
       };
     }
     await Notifications.scheduleNotificationAsync({
-      content: { title: "Vesta reminder", body: text, sound: true },
+      content: { title: "LODNARB reminder", body: text, sound: true },
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DATE,
         date: when,

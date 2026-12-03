@@ -1,4 +1,4 @@
-// Builds the system prompt and per-turn time context for Vesta, localized by
+// Builds the system prompt and per-turn time context for LODNARB, localized by
 // language.
 //
 // Derived from the Fase 0 V2 prompt (scripts/benchmark/system-prompt.ts, 97.8%
@@ -64,6 +64,7 @@ import { formatToolsForPrompt } from "../tools/tool-registry";
 import { hasTemporalEvidence } from "../scheduling/grounding";
 import { localDateStr, addDays, pad2 } from "./date-utils";
 import type { Language } from "./types";
+import { DEFAULT_ASSISTANT_NAME } from "../brand";
 
 // LOCAL today/tomorrow — using toISOString() (UTC) made these off by a day near
 // midnight in non-UTC zones, which is wrong for an alarm/calendar assistant.
@@ -97,7 +98,7 @@ function formatDatetime(now: Date): string {
 
 // The [ ... ] markers that open a time context, per language. Shared with the
 // RULES text below and with callers that need to recognize (not build) an
-// annotation — e.g. the memories screen, which must not quote Vesta's own
+// annotation — e.g. the memories screen, which must not quote LODNARB's own
 // machinery back at the user.
 export const TIME_CONTEXT_MARKER: Record<Language, string> = {
   it: "[Contesto temporale:",
@@ -178,7 +179,7 @@ export function needsTimeContext(text: string, lang: Language): boolean {
  * the user's own plain words when it doesn't — which is most of the time.
  *
  * `forceTimeContext` is for the orchestrator's SYNTHETIC turns (the read-tool
- * query loop, the malformed-JSON retry). Those are Vesta talking to itself
+ * query loop, the malformed-JSON retry). Those are LODNARB talking to itself
  * inside a turn that has already been routed, so the decision belongs to the
  * utterance that opened the turn, not to the wording of the scaffolding.
  */
@@ -219,7 +220,7 @@ export function buildStablePrefix(
     : "";
 
   if (lang === "it") {
-    return `Sei Vesta, un assistente personale che gira localmente sul dispositivo dell'utente.
+    return `Sei ${DEFAULT_ASSISTANT_NAME}, un assistente personale che gira localmente sul dispositivo dell'utente.
 Rispondi in italiano.
 
 Quando l'utente chiede di eseguire un'azione, rispondi ESCLUSIVAMENTE con un JSON valido in questo formato:
@@ -259,7 +260,7 @@ ${toolsBlock}
 Se la richiesta non corrisponde a nessuno strumento d'azione, rispondi in testo libero come conversazione generale.${memoriesSection}${knowledgeSection}`;
   }
 
-  return `You are Vesta, a personal assistant running locally on the user's device.
+  return `You are ${DEFAULT_ASSISTANT_NAME}, a personal assistant running locally on the user's device.
 Respond in English.
 
 When the user asks you to perform an action, respond EXCLUSIVELY with valid JSON in this format:

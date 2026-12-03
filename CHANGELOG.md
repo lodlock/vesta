@@ -1,11 +1,34 @@
 # Changelog
 
-All notable changes to Vesta are documented in this file.
+All notable changes to LODNARB (named Vesta before 0.4.0) are documented in this
+file. Entries before the rebrand keep the name they were written under.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project aims to adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Changed — LODNARB rebrand (0.4.0)
+
+- **The app is now LODNARB**, published by PostCog: application ID and Kotlin
+  namespace `com.postcog.lodnarb`, deep-link scheme `lodnarb://` only, Expo slug
+  `lodnarb`, versionName 0.4.0. It installs **beside** an existing Vesta
+  (`com.cosmico.vesta`) as a separate app; nothing is migrated, and Vesta is not
+  touched.
+- Native modules, AIDL (`ILodnarbRouter`), JNI symbols, the Needle JNI library
+  (`liblodnarb_needle_jni`), R8 keep rules, manifest components, widget and
+  assistant registration, notification channel, database (`lodnarb.db`),
+  Keystore alias, build variables (`LODNARB_*`), Gradle properties and stamps,
+  CI and APK names follow the new identity. The system prompt names the default
+  assistant LODNARB in English and Italian (`lib/brand.ts` keeps the platform
+  identity separate from the assistant name).
+- **Release signing is fail-closed**: release builds need the owner's permanent
+  LODNARB release key and are checked against a pinned certificate fingerprint;
+  the only debug-signed path is the explicit `-DevSigning`.
+- The upstream EAS owner/project association was removed (nothing used it).
+- Settings → About shows the real version instead of a hardcoded phase label (#92).
+- Upstream attribution, the MIT licence notice, Git history and the router
+  artifact contract (`vesta-router`, `minVestaVersion`, …) are unchanged.
 
 Fase 6 — MCP + Advanced begins with a local MCP server: expose Vesta's on-device
 tools to an agent on your laptop (Claude Code / Desktop), with the private data

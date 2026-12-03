@@ -61,7 +61,7 @@ const StreamingFooter = React.memo(function StreamingFooter({
 
   // Show flame indicator when waiting for first token, streaming bubble once text arrives
   if (!streamingText) return <FlameIndicator />;
-  // The language is Vesta's own, for the two channel labels the bubble draws
+  // The language is LODNARB's own, for the two channel labels the bubble draws
   // ("Thinking...", "Preparing an action…") — never for model output.
   return <StreamingBubble text={streamingText} language={language} />;
 });
@@ -102,7 +102,7 @@ export default function ChatScreen() {
   const clearConversation = useChatStore((s) => s.clearConversation);
   const pendingConfirmation = useChatStore((s) => s.pendingConfirmation);
   const metadataVisibility = useChatStore((s) => s.metadataVisibility);
-  // Vesta's OWN words inside a bubble — today the deterministic failure notice
+  // LODNARB's OWN words inside a bubble — today the deterministic failure notice
   // — are rendered at display time rather than stored, so the bubble needs the
   // language. It joins extraData below for the same reason the visibility
   // setting does: ChatBubble is memoized on its props.
@@ -130,7 +130,7 @@ export default function ChatScreen() {
   // Dynamic header with history + new chat buttons
   useLayoutEffect(() => {
     navigation.setOptions({
-      title: conversationTitle || "Vesta",
+      title: conversationTitle || "LODNARB",
       headerLeft: () => (
         <TouchableOpacity
           onPress={() => router.push("/history")}
@@ -173,7 +173,7 @@ export default function ChatScreen() {
   }, [navigation, conversationTitle, clearConversation]);
 
   // The home-screen widget's links (lib/navigation/widget-link.ts). Expo Router has already
-  // routed `vesta://chat…` to this screen (app/+native-intent.tsx); the payload comes from
+  // routed `lodnarb://chat…` to this screen (app/+native-intent.tsx); the payload comes from
   // Linking. A voice prompt is PRE-FILLED, never sent: the scheme is BROWSABLE, so any app or web
   // page can fire it. It goes into a fresh default-routed conversation unless the one on screen
   // is already an empty default draft, so it never lands in a thread routed to another model or
@@ -334,7 +334,7 @@ export default function ChatScreen() {
                 style={styles.logoImage}
               />
             </View>
-            <Text style={styles.emptyTitle}>Vesta</Text>
+            <Text style={styles.emptyTitle}>LODNARB</Text>
             <Text style={styles.emptySubtitle}>
               Intelligence that never leaves home.
             </Text>

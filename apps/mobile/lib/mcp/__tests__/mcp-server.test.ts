@@ -15,7 +15,7 @@ it("initialize returns protocol + server info", async () => {
   const res = await parse({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
   expect(res.jsonrpc).toBe("2.0");
   expect(res.id).toBe(1);
-  expect(res.result.serverInfo.name).toBe("vesta");
+  expect(res.result.serverInfo.name).toBe("lodnarb");
   expect(res.result.capabilities).toHaveProperty("tools");
   expect(res.result.protocolVersion).toBe("2025-06-18");
 });

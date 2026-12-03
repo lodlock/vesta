@@ -1,11 +1,11 @@
 // The router spike's error vocabulary.
 //
-// Mirrors the constants in VestaRouterService.kt and VestaRouterModule.kt. They
+// Mirrors the constants in LodnarbRouterService.kt and LodnarbRouterModule.kt. They
 // are strings rather than numbers on purpose: they cross a Binder boundary, a
 // React Native bridge and a JSON envelope, and at every one of those hops a
 // number is something that could plausibly be a token count or a latency.
 //
-// Nothing here is part of Vesta's production error handling: no chat turn, no
+// Nothing here is part of LODNARB's production error handling: no chat turn, no
 // orchestrator path and no tool dispatch reads these codes. It is reachable from
 // the router developer screen and from the router backend adapters in
 // `lib/router/backends/`, which translate a code into a normalized
@@ -18,7 +18,7 @@ export const ROUTER_ERRORS = {
   OK: "OK",
 
   // ---- main process, before anything reaches :router ----
-  /** The native module is absent — a build without VESTA_ENABLE_ROUTER=1. */
+  /** The native module is absent — a build without LODNARB_ENABLE_ROUTER=1. */
   MODULE_ABSENT: "ERR_MODULE_ABSENT",
   /** Not bound, or the binding went away. */
   SERVICE_UNAVAILABLE: "ERR_SERVICE_UNAVAILABLE",
@@ -47,7 +47,7 @@ export const ROUTER_ERRORS = {
   // per engine: the host checks the availability of the engine that was NAMED, so
   // an ERR_NATIVE_LIBRARY for one engine says nothing about the other.
 
-  /** That engine's native library did not load — libvesta_needle_jni or liblitertlm_jni. */
+  /** That engine's native library did not load — liblodnarb_needle_jni or liblitertlm_jni. */
   NATIVE_LIBRARY: "ERR_NATIVE_LIBRARY",
   /** No artifact at the path, or it could not be read. */
   MODEL_MISSING: "ERR_MODEL_MISSING",
@@ -105,7 +105,7 @@ export const ROUTER_ERRORS = {
    *   - not `OK` with an empty `decision.calls`, because that is the shape of a
    *     successful classification of conversation. An engine that crashed and an
    *     engine that decided there was nothing to do are indistinguishable in that
-   *     shape, and only one of them is a bug. Vesta escalates both to the model,
+   *     shape, and only one of them is a bug. LODNARB escalates both to the model,
    *     so the user sees no difference — but a diagnostics row, a bug report and
    *     an eval run all need to tell them apart, and after the fact nothing can.
    *   - not `ERR_ENGINE_UNSUPPORTED`, which asserts a compile-time fact about
@@ -154,7 +154,7 @@ export const ROUTER_ERRORS = {
    * further than one that did not.
    *
    * Downstream it is an `error` and the turn escalates to the model route — but it
-   * is a VESTA bug rather than a condition a user can cause, because
+   * is a LODNARB bug rather than a condition a user can cause, because
    * `captureRouterTemporalContext` cannot produce a context that fails validation.
    */
   INVALID_REQUEST: "ERR_INVALID_REQUEST",
@@ -179,7 +179,7 @@ export const ROUTER_ERRORS = {
    * there is no other record of them.
    */
   MALFORMED_OUTPUT: "ERR_MALFORMED_OUTPUT",
-  // Assigned in Vesta's process, never by the host: the router session gate
+  // Assigned in LODNARB's process, never by the host: the router session gate
   // (`lib/router/session-gate.ts`) refused to send, or refused an answer.
   SESSION_NOT_READY: "ERR_SESSION_NOT_READY",
   SESSION_STALE: "ERR_SESSION_STALE",
@@ -199,10 +199,10 @@ export type RouterErrorCode = (typeof ROUTER_ERRORS)[keyof typeof ROUTER_ERRORS]
 /** One line a developer can act on, per code. */
 const EXPLANATIONS: Record<string, string> = {
   [ROUTER_ERRORS.MODULE_ABSENT]:
-    "This build has no router module. Rebuild with VESTA_ENABLE_ROUTER=1.",
+    "This build has no router module. Rebuild with LODNARB_ENABLE_ROUTER=1.",
   [ROUTER_ERRORS.SERVICE_UNAVAILABLE]: "Bind to the router service first.",
   [ROUTER_ERRORS.BIND_FAILED]:
-    "Android refused the binding — check that VestaRouterService is in the manifest.",
+    "Android refused the binding — check that LodnarbRouterService is in the manifest.",
   [ROUTER_ERRORS.SERVICE_DIED]: "The :router process went away. Rebind, then reload the model.",
   [ROUTER_ERRORS.TIMEOUT]:
     "No reply in time. The native call may still be running; killing :router is the only way to stop it.",

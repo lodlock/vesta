@@ -19,7 +19,7 @@
 //    alarm for 6."
 //
 // Every one of those arguments appears in the request. Grounding is the wrong
-// question for them: the defect is not a fabricated value, it is that Vesta was
+// question for them: the defect is not a fabricated value, it is that LODNARB was
 // asked to pick a person out of two, to act on hardware it has no access to, to
 // run something the same sentence withdrew, to invent a message body out of the
 // command, or to perform an action that was only ever MENTIONED inside another
@@ -277,7 +277,7 @@ export function classIndex(text: string, lang: Language, actionClass: ActionClas
  * a bare `index === 0`.
  */
 const REQUEST_OPENERS =
-  /^(?:(?:please|hey|hi|ok|okay|vesta|yo|ciao|ehi|senti|ascolta|per favore|ti prego)[\s,.;:!?-]+)*/;
+  /^(?:(?:please|hey|hi|ok|okay|lodnarb|yo|ciao|ehi|senti|ascolta|per favore|ti prego)[\s,.;:!?-]+)*/;
 
 /** Where the request's own first word begins, past any courtesy opener. */
 function requestHead(text: string): number {
@@ -532,7 +532,7 @@ const DEVICE_NOUNS: Record<Language, string[]> = {
  * This is what separates "set an alarm ON my wife's phone" from "remind me to
  * pick UP my wife's phone". Without it the guard refuses an ordinary reminder
  * whose subject happens to involve somebody else's hardware, which is a request
- * Vesta can and should handle.
+ * LODNARB can and should handle.
  */
 const DEVICE_LOCATIVES: Record<Language, string[]> = {
   en: ["on", "onto", "in", "at", "to", "from", "for", "using", "via", "with", "through", "over"],
@@ -547,7 +547,7 @@ const DEVICE_LOCATIVES: Record<Language, string[]> = {
  * Determiners and possessives that may sit between the preposition and the noun.
  *
  * `your` is on the FIRST-PERSON side. Addressed to an assistant, "your phone" is
- * this phone — the one Vesta is running on — so reading it as somebody else's
+ * this phone — the one LODNARB is running on — so reading it as somebody else's
  * device would refuse a request aimed squarely at the local device.
  */
 const DEVICE_SELF_POSSESSORS: Record<Language, string[]> = {
@@ -573,11 +573,11 @@ const POSSESSOR_WINDOW = 3;
  * or null.
  *
  * Three conditions, all required, and each one is there to keep the guard off a
- * request Vesta can actually do:
+ * request LODNARB can actually do:
  *
  *   a device noun        "phone", "telefono", "tablet" — a possessive alone
  *                        ("wake my wife at six") is a request about a PERSON, and
- *                        Vesta has no more trouble with it than with any other.
+ *                        LODNARB has no more trouble with it than with any other.
  *   a third-person owner "her phone", "Marco's phone", "my wife's phone",
  *                        "il telefono di Marco". "my phone", "this phone" and
  *                        "your phone" are all this device.
@@ -628,7 +628,7 @@ function remoteDeviceTargetIn(
 
     // Italian puts the owner AFTER the noun: "il telefono di Marco",
     // "il telefono di mia moglie". Any owner introduced by "di" is a third
-    // party — Vesta's own device is "il mio telefono", never "il telefono di".
+    // party — LODNARB's own device is "il mio telefono", never "il telefono di".
     const postposed =
       tokens[i + 1]?.word === "di" && tokens[i + 2] !== undefined
         ? `${tokens[i].word} di ${tokens[i + 2].word}`
@@ -717,9 +717,9 @@ export interface ContactAlternative {
  *
  * Structural and adjacent: the alternation has to involve the PROPOSED contact
  * directly, with nothing between it and the conjunction. That is what makes the
- * refusal specific — Vesta is not refusing because the sentence contains the word
+ * refusal specific — LODNARB is not refusing because the sentence contains the word
  * "or", it is refusing because the value it was handed is one of two people the
- * user offered and choosing between them is not Vesta's to do.
+ * user offered and choosing between them is not LODNARB's to do.
  *
  * Returns null when `contact` SPANS the whole alternation ("Irene or Tommaso").
  * That is not a call that picked one of two people, and it may be the real name
@@ -781,7 +781,7 @@ export function contactAlternative(
  * It decides nothing on its own, and the order it is consulted in is what keeps
  * "Rock or Roll Pizzeria" working: `resolveContactNumber` tries an exact
  * address-book match FIRST and only asks this when there is none. A disjunction
- * with no entry of its own is two people, and Vesta does not pick one.
+ * with no entry of its own is two people, and LODNARB does not pick one.
  *
  * Pure, and it reads only the value — there is no utterance parameter, because a
  * contact argument is the thing being judged here and the request it came from is

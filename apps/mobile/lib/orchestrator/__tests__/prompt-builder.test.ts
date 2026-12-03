@@ -133,7 +133,7 @@ describe.each(LANGS)("prompt-builder: cache invariant + prompt purity (%s)", (la
   });
 
   // The orchestrator's synthetic turns (read-tool query loop, malformed-JSON
-  // retry) are Vesta's own scaffolding, and inherit the opening utterance's
+  // retry) are LODNARB's own scaffolding, and inherit the opening utterance's
   // decision rather than being judged on their own wording.
   test("forceTimeContext annotates text the gate would have left alone", () => {
     const at = new Date(2026, 6, 1, 22, 41, 0);

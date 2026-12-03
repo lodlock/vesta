@@ -17,9 +17,9 @@ import type { NpuLoadConfig } from "../npu";
 const AI_HUB_BUNDLE: NpuLoadConfig = {
   modelName: "qualcomm/Qwen3-4B-Instruct-2507",
   modelPath:
-    "/data/user/0/com.cosmico.vesta/files/geniex/models/qualcomm/Qwen3-4B-Instruct-2507/part3_of_4.bin",
+    "/data/user/0/com.postcog.lodnarb/files/geniex/models/qualcomm/Qwen3-4B-Instruct-2507/part3_of_4.bin",
   // What the backend sends for every catalogue bundle: the model manager owns
-  // the tokenizer, so Vesta has no path of its own to offer.
+  // the tokenizer, so LODNARB has no path of its own to offer.
   tokenizerPath: null,
 };
 

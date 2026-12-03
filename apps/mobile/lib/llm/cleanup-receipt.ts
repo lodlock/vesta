@@ -14,7 +14,7 @@
  * another session." What it had to work with was a JavaScript marker. Three
  * layers each dropped the native answer on the floor:
  *
- *   - `VestaNpuModule.releaseLlm()` caught a failed `destroy()`/`close()`,
+ *   - `LodnarbNpuModule.releaseLlm()` caught a failed `destroy()`/`close()`,
  *     logged it at WARN, then nulled `llm` anyway — so `unload()` resolved
  *     successfully over a wrapper that had not let go.
  *   - both GenieX backends cleared `loadedRef` in a `finally`, so after a

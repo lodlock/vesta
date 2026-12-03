@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Contents
@@ -48,8 +48,8 @@ import java.io.File
  *
  * ONLY EVER IN THE :router PROCESS
  *
- * Exactly like `NeedleNative`: nothing in the Vesta main process may touch this
- * object. `VestaRouterModule` answers "which engines does this build host?" from
+ * Exactly like `NeedleNative`: nothing in the LODNARB main process may touch this
+ * object. `LodnarbRouterModule` answers "which engines does this build host?" from
  * `RouterEngines.HOSTED`, which is a compile-time list and loads nothing. The
  * moment the main process reads a member here, `liblitertlm_jni.so` is mapped
  * into the process that also holds a multi-billion-parameter chat model, and the
@@ -57,7 +57,7 @@ import java.io.File
  *
  * SINGLE-THREADED BY CONSTRUCTION
  *
- * Every method is called from `VestaRouterService`'s one worker thread, the same
+ * Every method is called from `LodnarbRouterService`'s one worker thread, the same
  * one that serializes Needle. Nothing here takes a lock, because the thread IS the
  * lock; a second caller would be a bug in the service, not a case to handle here.
  *
@@ -67,7 +67,7 @@ import java.io.File
  * this file and it is a verified behaviour, not a hopeful flag: with it set,
  * `Conversation.sendMessage` returns the parsed calls as `Message.toolCalls`; with
  * it unset the runtime calls the tool itself and feeds the result back to the
- * model. Vesta's contract is that the router PROPOSES and Vesta decides — the
+ * model. LODNARB's contract is that the router PROPOSES and LODNARB decides — the
  * screen, the confirmation gate and the dispatcher all live on the far side of the
  * Binder boundary — so a host that executed anything would be bypassing every one
  * of them. [DeclaredTool.execute] below is the second line of that defence: it can
@@ -75,7 +75,7 @@ import java.io.File
  */
 internal object FunctionGemmaNative {
 
-    private const val TAG = "VestaFunctionGemma"
+    private const val TAG = "LodnarbFunctionGemma"
 
     /**
      * A failed call, carrying the STAGE it failed at rather than a wire code.
@@ -143,7 +143,7 @@ internal object FunctionGemmaNative {
     //
     // Written and read only on the service's worker thread. Volatile so a status()
     // snapshot taken on a binder thread sees a consistent enough picture; see the
-    // same note in VestaRouterService.
+    // same note in LodnarbRouterService.
 
     @Volatile private var engine: Engine? = null
     @Volatile private var modelPath: String? = null
@@ -163,11 +163,11 @@ internal object FunctionGemmaNative {
     /**
      * Opens a `.litertlm` artifact.
      *
-     * The path is always supplied by the caller. Vesta hard-codes no model filename
+     * The path is always supplied by the caller. LODNARB hard-codes no model filename
      * for this engine — not `tiny_garden.litertlm`, not anything — because the
      * deployable router artifact is named from its version by
      * `routerArtifactFilename()` (`docs/router-model-contract.md` §5) and the
-     * eventual model is expected to be a Vesta-specific fine-tune.
+     * eventual model is expected to be a LODNARB-specific fine-tune.
      *
      * CPU, and the label says CPU. LiteRT-LM also offers GPU and NPU backends, and
      * both need more than an enum value — GPU needs native library declarations in
@@ -213,12 +213,12 @@ internal object FunctionGemmaNative {
     }
 
     /**
-     * Declares Vesta's tool surface to the engine.
+     * Declares LODNARB's tool surface to the engine.
      *
-     * `toolsJson` is the array Vesta already sends every engine — `[{name,
+     * `toolsJson` is the array LODNARB already sends every engine — `[{name,
      * description, parameters}, …]`. Each element becomes one `OpenApiTool`, which
      * is LiteRT-LM's own JSON-declaration form; the runtime renders it into
-     * FunctionGemma's `<start_function_declaration>` grammar. Vesta therefore
+     * FunctionGemma's `<start_function_declaration>` grammar. LODNARB therefore
      * describes its tools once, in `lib/tools/tool-registry.ts`, and neither this
      * file nor the app carries a FunctionGemma prompt template.
      *
@@ -279,7 +279,7 @@ internal object FunctionGemmaNative {
      * A FRESH CONVERSATION EVERY TIME, and that is a requirement rather than a
      * preference — two independent ones, either of which alone would settle it:
      *
-     *   1. `docs/router-backends.md` §5 item 7: conversation state stays Vesta's,
+     *   1. `docs/router-backends.md` §5 item 7: conversation state stays LODNARB's,
      *      and the host is reset between independent decisions. The spike caught an
      *      engine reaching back into an earlier turn to fill a slot the current
      *      prompt left empty, and `staleContextMisuseCount` is gated at zero. A
@@ -288,7 +288,7 @@ internal object FunctionGemmaNative {
      *      conversation whose last model turn was a tool call fails with
      *      "Failed to apply template: invalid operation: Tool call must be followed
      *      by a tool response" — because in the runtime's world a call is answered,
-     *      and Vesta's whole design is that it is answered somewhere else entirely.
+     *      and LODNARB's whole design is that it is answered somewhere else entirely.
      *
      * The cost is re-prefilling the system prompt and the tool declarations on every
      * turn. For a ~270M router that is tens of milliseconds and it buys a guarantee
@@ -336,7 +336,7 @@ internal object FunctionGemmaNative {
             is FunctionGemmaDecision.Result.Malformed -> {
                 // The bytes stay HERE, in the host's own log, next to the input that
                 // produced them — docs/router-backends.md §4. They do not go on the
-                // wire: Vesta has no use for model text on a chat turn and every
+                // wire: LODNARB has no use for model text on a chat turn and every
                 // reason not to have it one careless render away from a bubble.
                 android.util.Log.w(TAG, "unreadable output for input <<$input>>: <<$text>>")
                 throw Failure(FunctionGemmaStage.OUTPUT, result.reason)
@@ -422,7 +422,7 @@ internal object FunctionGemmaNative {
      *
      *     litert_lm_loader.h:93] Check failed: Initialize() is OK
      *       (INVALID_ARGUMENT: Invalid magic number or failed to read: ...)
-     *     Fatal signal 6 (SIGABRT) ... >>> com.cosmico.vesta:router <<<
+     *     Fatal signal 6 (SIGABRT) ... >>> com.postcog.lodnarb:router <<<
      *
      * observed on device on 2026-09-24. It is a native CHECK, so nothing crosses
      * the JNI boundary, no exception reaches Kotlin, and the try/catch in [load]
@@ -434,7 +434,7 @@ internal object FunctionGemmaNative {
      *   - the MAIN process survives, because the runtime is not in it. This is the
      *     separate process earning its keep for a reason it was not designed for;
      *   - the in-flight call is failed as ERR_SERVICE_DIED by the client's death
-     *     recipient (`VestaRouterModule.onRouterGone`), so the turn escalates to
+     *     recipient (`LodnarbRouterModule.onRouterGone`), so the turn escalates to
      *     the chat model rather than hanging;
      *   - and the most common cause — a path pointing at something that is not a
      *     `.litertlm` at all — is caught HERE, and reported as ERR_MODEL_LOAD with
@@ -476,7 +476,7 @@ internal object FunctionGemmaNative {
     }
 
     /**
-     * One Vesta tool schema, handed to LiteRT-LM as a declaration.
+     * One LODNARB tool schema, handed to LiteRT-LM as a declaration.
      *
      * [execute] is the part worth reading. It is required by the interface and it
      * must never run: with `automaticToolCalling = false` the runtime returns tool

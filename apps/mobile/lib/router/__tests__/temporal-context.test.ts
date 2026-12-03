@@ -42,7 +42,7 @@ describe("capturing the turn's context", () => {
     const instant = new Date(2026, 8, 25, 13, 42, 7);
     const context = captureRouterTemporalContext(instant);
     // To the second. Milliseconds are not carried and are not needed — nothing in
-    // Vesta's scheduling resolves below a second.
+    // LODNARB's scheduling resolves below a second.
     expect(Math.floor(referenceInstant(context).getTime() / 1000)).toBe(
       Math.floor(instant.getTime() / 1000),
     );

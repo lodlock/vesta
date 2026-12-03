@@ -16,7 +16,7 @@
 // answer: "that process is gone" and "you are not permitted to look" come back
 // as the same `false`.
 //
-// That is precisely the failure Vesta forbids everywhere else — absent is a
+// That is precisely the failure LODNARB forbids everywhere else — absent is a
 // value, `false`/`0` is a claim — so the fix is not a better probe, it is a
 // THIRD ANSWER. Liveness here is alive / dead / unknown, resolved from evidence
 // the main process can actually obtain, and a source string saying which piece

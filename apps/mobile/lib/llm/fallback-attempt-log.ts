@@ -440,7 +440,7 @@ export interface FallbackExecutionRecord {
    * point rather than a convenience. {@link attemptLimit} is the AUTOMATIC
    * budget and is still two — primary plus one fallback — and nothing in this
    * executor can reach a third attempt without a user's explicit choice. A
-   * reader who needs "did Vesta descend two lanes by itself" must be able to
+   * reader who needs "did LODNARB descend two lanes by itself" must be able to
    * answer it without reading prose, and a single growing array of attempts
    * would have made that unanswerable.
    */
@@ -468,7 +468,7 @@ export interface FallbackExecutionRecord {
    *
    * Named as a CONSTANT in the record so a reader of a report can see the
    * bound that was in force, rather than inferring it from the fact that only
-   * two attempts happen to be listed. It bounds what Vesta does on its own and
+   * two attempts happen to be listed. It bounds what LODNARB does on its own and
    * nothing else: {@link recoveryHops} can carry further attempts, and every
    * one of them required a separate explicit choice by the user at a stall
    * prompt. The two must never be added together into one "attempts" number —

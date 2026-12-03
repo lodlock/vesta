@@ -34,7 +34,7 @@ import path from "path";
 const MOBILE_ROOT = path.resolve(__dirname, "../../..");
 const MODULE_DIR = path.join(MOBILE_ROOT, "lib/router-model");
 
-/** Directories that carry Vesta's actual behaviour, plus the screens. */
+/** Directories that carry LODNARB's actual behaviour, plus the screens. */
 const PRODUCTION_DIRS = [
   "lib/orchestrator",
   "lib/llm",

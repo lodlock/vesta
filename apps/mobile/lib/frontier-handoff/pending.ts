@@ -1,11 +1,11 @@
 /**
- * Pending explicit-provider handoffs: Vesta's own record of a request that has not been
+ * Pending explicit-provider handoffs: LODNARB's own record of a request that has not been
  * dispatched yet. Pure state; the executor drives it.
  *
  * Why it exists: a ChatGPT Voice VIEW intent fired while the device was locked did nothing
  * visible, and ChatGPT Voice then launched about ten minutes later, right after unlock,
- * without Vesta sending anything again. Android had queued it. Vesta must not rely on that.
- * So a lock-sensitive request is never dispatched while locked. Vesta holds it here, and
+ * without LODNARB sending anything again. Android had queued it. LODNARB must not rely on that.
+ * So a lock-sensitive request is never dispatched while locked. LODNARB holds it here, and
  * once the device is usable again it decides: dispatch it once, ask again, or let it expire.
  *
  * Process-memory only, deliberately:
@@ -72,7 +72,7 @@ export type PendingState =
   /** Waiting for the user's first confirmation. */
   | "awaiting_confirmation"
   /**
-   * Ready to dispatch, held because the device is not usable: keyguard showing, or Vesta not
+   * Ready to dispatch, held because the device is not usable: keyguard showing, or LODNARB not
    * in the foreground. Re-evaluated on an unlock hint or the next foreground; expires by age.
    */
   | "awaiting_device"

@@ -7,7 +7,7 @@
 // and it returns `null` on any platform without the native module — which is
 // the correct answer for a file and the wrong one here.
 //
-// What needs hashing here is a few kilobytes of model input that Vesta itself
+// What needs hashing here is a few kilobytes of model input that LODNARB itself
 // composed: the router model's system prompt and the canonical tool surface.
 // Both are already in memory as JS strings, both are small, and the digest has
 // to be computable in exactly the same way in three places — on device, in
@@ -30,7 +30,7 @@
 // standard three-case encoder plus surrogate-pair handling, and a lone
 // surrogate becomes U+FFFD, which is what every conforming encoder does.
 //
-// NOT FOR SECRETS. This is an integrity digest over bytes Vesta produced and
+// NOT FOR SECRETS. This is an integrity digest over bytes LODNARB produced and
 // can reproduce. It is not a MAC, there is no key, and nothing here resists an
 // attacker who can change both the bytes and the digest they are compared
 // against — that is what `artifact.sha256` and the manifest's own provenance

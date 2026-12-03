@@ -29,17 +29,17 @@ jest.mock("react-native", () => ({
 }));
 
 jest.mock("expo-file-system/legacy", () => ({
-  cacheDirectory: "file:///data/user/0/com.cosmico.vesta/cache/",
+  cacheDirectory: "file:///data/user/0/com.postcog.lodnarb/cache/",
   makeDirectoryAsync: jest.fn(),
   writeAsStringAsync: jest.fn(),
   readDirectoryAsync: jest.fn(),
   deleteAsync: jest.fn(),
 }));
 
-const CACHE = "file:///data/user/0/com.cosmico.vesta/cache/";
+const CACHE = "file:///data/user/0/com.postcog.lodnarb/cache/";
 const DIR = `${CACHE}${DIAGNOSTICS_DIR}`;
 const AT = new Date(2026, 8, 16, 18, 19);
-const NAME = "vesta-diagnostics-2026-09-16-1819.txt";
+const NAME = "lodnarb-diagnostics-2026-09-16-1819.txt";
 
 /** A recording stand-in for the whole filesystem + native share boundary. */
 function deps(overrides: Partial<ShareDeps> = {}) {
@@ -65,7 +65,7 @@ function deps(overrides: Partial<ShareDeps> = {}) {
       shared.push({ path, mimeType, title });
       return {
         status: "shared",
-        uri: `content://com.cosmico.vesta.fileprovider/diagnostics/${title}`,
+        uri: `content://com.postcog.lodnarb.fileprovider/diagnostics/${title}`,
         mimeType,
         fileName: title,
         readPermissionGranted: true,
@@ -165,7 +165,7 @@ describe("the temp directory", () => {
     Array.from(
       { length: n },
       (_, i) =>
-        `vesta-diagnostics-2026-09-1${i % 9}-08${String(i).padStart(2, "0")}.txt`,
+        `lodnarb-diagnostics-2026-09-1${i % 9}-08${String(i).padStart(2, "0")}.txt`,
     );
 
   it("keeps a bounded number of reports", async () => {
@@ -180,15 +180,15 @@ describe("the temp directory", () => {
   it("deletes the oldest and keeps the newest", async () => {
     const t = deps();
     t.seed([
-      "vesta-diagnostics-2024-01-01-0000.txt",
-      "vesta-diagnostics-2026-09-16-1818.txt",
-      "vesta-diagnostics-2026-09-15-2359.txt",
-      "vesta-diagnostics-2025-06-01-1200.txt",
+      "lodnarb-diagnostics-2024-01-01-0000.txt",
+      "lodnarb-diagnostics-2026-09-16-1818.txt",
+      "lodnarb-diagnostics-2026-09-15-2359.txt",
+      "lodnarb-diagnostics-2025-06-01-1200.txt",
     ]);
     await shareFullReport("full", AT, t.deps);
     expect(t.deleted).toEqual([
-      `${DIR}/vesta-diagnostics-2025-06-01-1200.txt`,
-      `${DIR}/vesta-diagnostics-2024-01-01-0000.txt`,
+      `${DIR}/lodnarb-diagnostics-2025-06-01-1200.txt`,
+      `${DIR}/lodnarb-diagnostics-2024-01-01-0000.txt`,
     ]);
   });
 
@@ -198,15 +198,15 @@ describe("the temp directory", () => {
       "qwen3-4b.gguf",
       "session.bin",
       "notes.txt",
-      "vesta-diagnostics-2024-01-01-0000.txt",
-      "vesta-diagnostics-2024-01-02-0000.txt",
-      "vesta-diagnostics-2024-01-03-0000.txt",
-      "vesta-diagnostics-2024-01-04-0000.txt",
+      "lodnarb-diagnostics-2024-01-01-0000.txt",
+      "lodnarb-diagnostics-2024-01-02-0000.txt",
+      "lodnarb-diagnostics-2024-01-03-0000.txt",
+      "lodnarb-diagnostics-2024-01-04-0000.txt",
     ]);
     await shareFullReport("full", AT, t.deps);
     expect(t.deleted.length).toBeGreaterThan(0);
     for (const gone of t.deleted) {
-      expect(gone).toContain("vesta-diagnostics-");
+      expect(gone).toContain("lodnarb-diagnostics-");
     }
     expect(t.deleted.join()).not.toContain("gguf");
     expect(t.deleted.join()).not.toContain("session.bin");

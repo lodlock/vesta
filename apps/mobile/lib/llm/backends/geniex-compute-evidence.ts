@@ -39,7 +39,7 @@ export function successfulComputeEvidence(model: BackendModelRef, runtime: NpuRu
   if (runtime.runtimeId !== "llama_cpp") return declined(`The session was created on runtime "${runtime.runtimeId ?? "none"}", not llama_cpp.`);
   if (runtime.computeUnit !== unit) return declined(`The runtime echoed compute mode "${runtime.computeUnit ?? "none"}" for a session loaded as "${unit}".`);
   // Scheme-insensitive, because the two sides store the same path by two
-  // conventions ON PURPOSE and this is the one place they met. Vesta records
+  // conventions ON PURPOSE and this is the one place they met. LODNARB records
   // the GenieX manager's path as a `file://` URI (expo-file-system addresses
   // files by URI), and the native side hands back the same path with the scheme
   // stripped (it uses it on the filesystem). A raw `!==` was therefore true for

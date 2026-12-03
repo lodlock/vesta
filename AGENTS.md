@@ -1,5 +1,5 @@
 ## Project context
-Vesta is a local-first Android/mobile assistant application. It uses pre-existing, pre-trained model artifacts from sources such as Hugging Face and Qualcomm; this project does not train, distill, reproduce, or create foundation models. This task is ordinary application engineering around model execution, routing, device backends, fallback behavior, tools, persistence, diagnostics, and UI.
+LODNARB is a local-first Android/mobile assistant application. It uses pre-existing, pre-trained model artifacts from sources such as Hugging Face and Qualcomm; this project does not train, distill, reproduce, or create foundation models. This task is ordinary application engineering around model execution, routing, device backends, fallback behavior, tools, persistence, diagnostics, and UI.
 
 ## Agent handoff protocol
 

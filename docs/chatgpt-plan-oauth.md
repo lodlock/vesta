@@ -8,13 +8,13 @@ accepted on build 1103** (§10, "Physical validation"). It is text chat only.
 
 Code: `apps/mobile/lib/chatgpt-plan/`, `lib/native/chatgpt-auth.ts`,
 `lib/store/chatgpt-plan-store.ts`, and `app/chatgpt-plan.tsx`. Native code lives in
-`native/android/.../VestaChatGptAuthModule.kt`, `VestaOAuthCallbackServer.kt`,
-`VestaSecretStore.kt` and `VestaSecretRedaction.kt`.
+`native/android/.../LodnarbChatGptAuthModule.kt`, `LodnarbOAuthCallbackServer.kt`,
+`LodnarbSecretStore.kt` and `LodnarbSecretRedaction.kt`.
 
 ## 1. What this mode is, and is not
 
-ChatGPT has four separate modes in Vesta. Each has its own transport, auth, billing and trust
-model, and Vesta never moves between them silently:
+ChatGPT has four separate modes in LODNARB. Each has its own transport, auth, billing and trust
+model, and LODNARB never moves between them silently:
 
 | Mode | Where |
 |---|---|
@@ -36,7 +36,7 @@ model, and Vesta never moves between them silently:
 
 **What it consumes.** Sign in with ChatGPT plan sharing for an external app draws on the
 account's eligible **ChatGPT Work/Codex plan usage**, not the ordinary ChatGPT chat-message
-allowance. Vesta's wording must not describe it as generic Chat usage.
+allowance. LODNARB's wording must not describe it as generic Chat usage.
 
 **Billing policy.**
 
@@ -54,7 +54,7 @@ no automatic credits; no automatic BYOK/API fallback
 | Token | `https://auth.openai.com/api/accounts/oauth/token` |
 | Discovery | `https://auth.openai.com/.well-known/openid-configuration` (issuer, JWKS and revocation come from here) |
 | Resource | `https://api.openai.com/v1`, sent on authorize, exchange and refresh |
-| First-registration client | `dynamic_agent_client`, plus `agent_name_hint=Vesta` |
+| First-registration client | `dynamic_agent_client`, plus `agent_name_hint=LODNARB` |
 | Callback | `http://127.0.0.1:<ephemeral>/auth/callback`. Never `localhost`. Only the port varies. |
 | Scopes | `openid profile email offline_access resource.invoke chatgpt.tokens.use.direct` |
 | Models | `GET https://api.openai.com/v1/models`, read as `.models[]` |
@@ -63,7 +63,7 @@ There is no client secret and no partner key.
 
 **Manage usage** opens `MANAGE_USAGE_URL` = `https://chatgpt.com/settings/usage` in the system
 browser, the ChatGPT usage-settings destination named by OpenAI's Sign in with ChatGPT UI/UX
-documentation. On device it lands on the Work/Codex usage settings. Vesta shows no usage-limit
+documentation. On device it lands on the Work/Codex usage settings. LODNARB shows no usage-limit
 reset time.
 
 Officially documented response shapes:
@@ -73,7 +73,7 @@ Officially documented response shapes:
 - `GET /v1/models` returns `models[]`. The picker keeps `visibility == "list"` entries in server
   order, displays `display_name` and uses `slug`.
 - `earliest_refresh_at` is documented as returned, but its primitive representation is not
-  specified. Vesta keeps the raw value and parses an instant only when it can (epoch seconds,
+  specified. LODNARB keeps the raw value and parses an instant only when it can (epoch seconds,
   epoch milliseconds, or an ISO string). Build 1102 observed Unix epoch **seconds** from the
   production endpoint (raw `1793379038`, rendered `2026-10-30T16:50:38.000Z`). The parser stays
   tolerant; one observation does not narrow the contract.
@@ -81,14 +81,14 @@ Officially documented response shapes:
 ## 3. Identity of things
 
 - **Host id.** `ext_agent_host_id` is a `urn:uuid:<v4>` stored in
-  `noBackupFilesDir/vesta-host/host-id`.
+  `noBackupFilesDir/lodnarb-host/host-id`.
   - It is per installation, is not a secret, and is derived from nothing personal.
   - A reinstall or a restored device is a new host.
   - It is **not** a registration key. An issued client id may be used from several hosts, so
     a new host id never invalidates a registration. `last_authorized_host_id` is recorded for
     provenance only.
 - **Registration (profile).** One row per *issued* client id (`chatgpt_plan_profiles`,
-  migration 18). The profile id is Vesta's own uuid.
+  migration 18). The profile id is LODNARB's own uuid.
   - `dynamic_agent_client` is refused by the repository and by a schema `CHECK`.
   - Two rows may show the same email and are still two registrations.
 - **Identity.** The validated `(iss, sub)` from the ID token. Email and name are display
@@ -140,7 +140,7 @@ Officially documented response shapes:
 Reauthorization sends `id_token_hint` and `login_hint` only from **that same profile**. After
 sign-out the ID token is gone, so no hint is sent.
 
-## 5. Secrets (`VestaSecretStore.kt`, `credentials.ts`)
+## 5. Secrets (`LodnarbSecretStore.kt`, `credentials.ts`)
 
 **Storage**
 
@@ -165,7 +165,7 @@ sign-out the ID token is gone, so no hint is sent.
 
 **Refresh**
 
-- Refresh is single-flight per profile under a per-profile lock. Vesta has one JS runtime; the
+- Refresh is single-flight per profile under a per-profile lock. LODNARB has one JS runtime; the
   native generation CAS is the backstop.
 - The request is `refresh_token` + issued client id + current refresh token + `resource`, and
   **no `scope`**.
@@ -231,7 +231,7 @@ The shared `redactSecrets` also blanks:
 - JSON credential fields;
 - bare JWTs.
 
-The Kotlin twin is `VestaSecretRedaction.kt`, with parity asserted against its source.
+The Kotlin twin is `LodnarbSecretRedaction.kt`, with parity asserted against its source.
 
 ## 8. Physical validation (build 1102, OxygenOS)
 
@@ -312,7 +312,7 @@ thread routing override, persisted as **version 2** beside the unchanged version
 
 ```json
 { "version": 2, "kind": "chatgpt_plan",
-  "target": { "profileId": "<vesta profile id>", "modelSlug": "gpt-…", "modelDisplayName": "…" },
+  "target": { "profileId": "<LODNARB profile id>", "modelSlug": "gpt-…", "modelDisplayName": "…" },
   "setAt": 0, "origin": { "kind": "thread-picker" } }
 ```
 
@@ -327,7 +327,7 @@ thread routing override, persisted as **version 2** beside the unchanged version
 
 ### Where the turn branches
 
-After Vesta's deterministic layers (a timer is still answered with no model) and **before** the
+After LODNARB's deterministic layers (a timer is still answered with no model) and **before** the
 router lane, memory/knowledge reads, the engine claim and `prepareEngine`
 (`ProcessOptions.remotePlan`). A plan turn therefore never acquires the local engine, loads no
 local model, walks no local fallback, and queues no memory extraction. Opening a plan
@@ -415,17 +415,17 @@ model in its place.
 
 `generation.remote` records:
 
-- provider, transport and execution (`remote`), and the Vesta profile id;
+- provider, transport and execution (`remote`), and the LODNARB profile id;
 - the requested slug and its display name, and `response.model` (both are shown when they
   differ);
 - the response id, the `x-request-id` header and the terminal;
 - the incomplete reason or error code;
 - the reported token fields only (input, cached input, output, reasoning, total);
-- Vesta-observed request start, first delta and terminal times, and the attempt count.
+- LODNARB-observed request start, first delta and terminal times, and the attempt count.
 
 Remote measurements are not written into the local fields, so there is no "KV cache reuse" row.
-The compact line is `Cloud · <Vesta-observed total> · <output tokens>`, with no tok/s. The
-detailed rows label TTFT and total as Vesta-observed, network included.
+The compact line is `Cloud · <LODNARB-observed total> · <output tokens>`, with no tok/s. The
+detailed rows label TTFT and total as LODNARB-observed, network included.
 
 Diagnostics ("chatgpt plan"): the remote turn in flight, plus recent remote turns (process-local).
 Each shows conversation, turn and message ids, the profile, the requested and server model, the
@@ -444,11 +444,11 @@ PASS:
 
 - Per-conversation ChatGPT-plan model selection.
 - `gpt-6.1-terra` Responses streaming with normal progressive assistant rendering.
-- Follow-up turns carry the Vesta-owned conversation history; the remote model correctly
+- Follow-up turns carry the LODNARB-owned conversation history; the remote model correctly
   recalled the first message of the thread.
 - In-chat debug shows: ChatGPT plan provider; OpenAI Responses API; remote/cloud execution;
   requested model; server-returned model; response id; terminal state; reported
-  input/output/total tokens; cached/reasoning tokens where reported; Vesta-observed TTFT and
+  input/output/total tokens; cached/reasoning tokens where reported; LODNARB-observed TTFT and
   total time.
 - `response.completed` works as the success boundary.
 - Stop aborts an in-progress remote response; no further deltas arrive; no automatic retry. The
@@ -466,13 +466,13 @@ requests` is physically evidenced. This does not cover every refresh-token rotat
 Context separation (observed, expected):
 
 ```text
-Vesta conversation history          → intentionally sent
+LODNARB conversation history          → intentionally sent
 ChatGPT account conversations/memory → not available through plan sharing
-Vesta private memory/RAG/profile     → not sent in this milestone
+LODNARB private memory/RAG/profile     → not sent in this milestone
 ```
 
-The remote model knew the Vesta thread history but did not know the user's identity from
-ChatGPT memory/history. Vesta injected no memory, RAG, private profile data, files or
+The remote model knew the LODNARB thread history but did not know the user's identity from
+ChatGPT memory/history. LODNARB injected no memory, RAG, private profile data, files or
 device-state context. This is the intended privacy boundary, not a failure.
 
 Deterministic provenance: the timer turn invoked no router model; diagnostics identify it as a

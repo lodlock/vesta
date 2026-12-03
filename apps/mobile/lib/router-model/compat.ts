@@ -1,4 +1,4 @@
-// Whether THIS build of Vesta may activate THIS router artifact.
+// Whether THIS build of LODNARB may activate THIS router artifact.
 //
 // Modelled on lib/models/npu-compat.ts, and for the same reason: the question
 // is asked before anything is loaded, and it answers NO by default. Every
@@ -79,7 +79,7 @@ export type RouterRefusal =
    *
    * Distinct from a mismatch, and the distinction is the fix: a mismatch means
    * the artifact was built against something else, this means nothing can be
-   * established either way. Today it is the NORMAL state — no Vesta router model
+   * established either way. Today it is the NORMAL state — no LODNARB router model
    * exists, so no system prompt is configured — and reporting it as a mismatch
    * would blame the artifact for the host being unconfigured.
    */
@@ -236,24 +236,24 @@ export function checkCompatibilityAxes(
 
   const min = parseAppVersion(compatibility.minVestaVersion);
   if (!min) {
-    return no("vesta-version-unknown", `model declares an unreadable minimum Vesta version`);
+    return no("vesta-version-unknown", `model declares an unreadable minimum LODNARB version`);
   }
   if (compareAppVersions(appVersion, min) < 0) {
     return no(
       "vesta-too-old",
-      `model needs Vesta ${compatibility.minVestaVersion} or newer; this build is ${host.vestaVersion}`,
+      `model needs LODNARB ${compatibility.minVestaVersion} or newer; this build is ${host.vestaVersion}`,
     );
   }
 
   if (compatibility.maxVestaVersion !== null) {
     const max = parseAppVersion(compatibility.maxVestaVersion);
     if (!max) {
-      return no("vesta-version-unknown", `model declares an unreadable maximum Vesta version`);
+      return no("vesta-version-unknown", `model declares an unreadable maximum LODNARB version`);
     }
     if (compareAppVersions(appVersion, max) > 0) {
       return no(
         "vesta-too-new",
-        `model supports Vesta up to ${compatibility.maxVestaVersion}; this build is ${host.vestaVersion}`,
+        `model supports LODNARB up to ${compatibility.maxVestaVersion}; this build is ${host.vestaVersion}`,
       );
     }
   }
@@ -334,7 +334,7 @@ export function checkManifestCompatibility(
  *
  * The two digests are compared only once this build can state its own. A null on
  * this side is `inference-contract-unverifiable` — a different answer from a
- * mismatch, and today the normal one, because no Vesta router model exists and
+ * mismatch, and today the normal one, because no LODNARB router model exists and
  * so no system prompt is configured.
  */
 export function checkInferenceContract(

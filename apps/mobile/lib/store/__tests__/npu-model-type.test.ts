@@ -1,6 +1,6 @@
 // What the ModelManager is told a model IS.
 //
-// `pullInputFrom()` in VestaNpuModule.kt hardcoded `ModelType.LLM` for every
+// `pullInputFrom()` in LodnarbNpuModule.kt hardcoded `ModelType.LLM` for every
 // pull and every import. That was harmless while the only installable rows were
 // LLMs. It stopped being harmless when the Models screen began offering the
 // five VLM rows Qualcomm publishes Snapdragon 8 Elite Gen 5 assets for: the

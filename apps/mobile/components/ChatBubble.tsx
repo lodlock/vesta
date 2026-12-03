@@ -25,7 +25,7 @@ interface Props {
    */
   metadataVisibility?: MetadataVisibility;
   /**
-   * Which language to render Vesta's OWN words in — today only the deterministic
+   * Which language to render LODNARB's OWN words in — today only the deterministic
    * failure notice, whose text is generated at display time rather than stored.
    * Defaults to "en"; the chat screen passes the store's language.
    */
@@ -35,7 +35,7 @@ interface Props {
 }
 
 /**
- * Vesta's own words in this component. Two phrases, both about a channel
+ * LODNARB's own words in this component. Two phrases, both about a channel
  * rather than about content, so neither can be mistaken for model output.
  */
 const LABELS = {
@@ -261,7 +261,7 @@ export const ChatBubble = React.memo(function ChatBubble({
  * Three states and they are mutually exclusive by construction, because
  * `splitReasoning` never puts protocol bytes in `content`:
  *
- *   reasoning          shown in the Thinking block, live, as Vesta's policy
+ *   reasoning          shown in the Thinking block, live, as LODNARB's policy
  *                      allows. Labelled as still open while it is.
  *   protocol withheld  a structured payload is accumulating. The user is told
  *                      an action is being prepared; the payload itself is NOT

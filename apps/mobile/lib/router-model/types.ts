@@ -1,4 +1,4 @@
-// The production contract for Vesta's router model — types only.
+// The production contract for LODNARB's router model — types only.
 //
 // NOTHING HERE IS WIRED TO ANYTHING. The Needle feasibility spike answered the
 // process-lifecycle question on device (docs/experiments/needle-router-service-spike.md);
@@ -10,7 +10,7 @@
 // the boundary this file encodes:
 //
 //   The router PROPOSES an intent, a tool and arguments.
-//   Vesta DECIDES — grounding, missing slots, normalization, compatibility,
+//   LODNARB DECIDES — grounding, missing slots, normalization, compatibility,
 //   execution authorization, and what state the router was even allowed to see.
 //
 // So none of the types below carry a confidence score, and none of them can.
@@ -102,7 +102,7 @@ export interface RouterModelProvenance {
  * What the app must be able to do before this artifact may be activated.
  *
  * Four independent axes, deliberately not one number:
- *   - the Vesta app version, because a model may need tools an older app cannot dispatch;
+ *   - the LODNARB app version, because a model may need tools an older app cannot dispatch;
  *   - the router protocol version, the IPC/envelope contract with `:router`;
  *   - the tool schema version, which names the tool surface the model was trained on;
  *   - the admission policy version, the deterministic refusals the model's own
@@ -150,7 +150,7 @@ export interface RouterCompatibility {
  * WHY BYTES AND NOT ONLY A VERSION NUMBER
  *
  * `compatibility.toolSchemaVersion` says which tool SURFACE a model was trained
- * on, as a semantic version — v2 means "Vesta's twelve production tools". It
+ * on, as a semantic version — v2 means "LODNARB's twelve production tools". It
  * cannot say whether the descriptions are the same bytes. Reword one tool's
  * description, reorder the registry, change a parameter's `description` string:
  * the version does not move, every compatibility axis passes, and the model is
@@ -163,7 +163,7 @@ export interface RouterCompatibility {
  *   systemPromptSha256     the whole instruction the host hands the engine.
  *   toolSurfaceSha256      the canonical tool-surface bytes, as `initRouter`
  *                          receives them.
- *   routerPolicyVersion    `ROUTER_POLICY` — Vesta's grounding contract, stated
+ *   routerPolicyVersion    `ROUTER_POLICY` — LODNARB's grounding contract, stated
  *                          to the model in advance. Versioned rather than hashed
  *                          because it is a block the prompt must CONTAIN, so its
  *                          digest is already inside `systemPromptSha256`; what
@@ -390,7 +390,7 @@ export interface RouterEngineRef {
 }
 
 /**
- * What this build of Vesta can actually host. Compared against a manifest.
+ * What this build of LODNARB can actually host. Compared against a manifest.
  *
  * `engines` is a LIST, and it is the field that made a second routing backend
  * possible rather than a rewrite. A single engine here could express "this build
@@ -450,7 +450,7 @@ export interface RouterHost {
  * prompt and tool surface the device loader will actually send.
  *
  * The digests are nullable because a caller may legitimately not have a prompt
- * yet (no Vesta router model exists for either engine, so `systemPrompt` has no
+ * yet (no LODNARB router model exists for either engine, so `systemPrompt` has no
  * default). The versions are not: they are this build's own constants.
  */
 export interface RouterInferenceIdentity {

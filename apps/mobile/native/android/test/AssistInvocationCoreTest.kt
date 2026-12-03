@@ -1,11 +1,11 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
-import com.cosmico.vesta.AssistInvocationCore.Arrival
-import com.cosmico.vesta.AssistInvocationCore.Dismissal
-import com.cosmico.vesta.AssistInvocationCore.FinishOutcome
-import com.cosmico.vesta.AssistInvocationCore.InvocationState
-import com.cosmico.vesta.AssistInvocationCore.LaunchState
-import com.cosmico.vesta.AssistInvocationCore.TransferOutcome
+import com.postcog.lodnarb.AssistInvocationCore.Arrival
+import com.postcog.lodnarb.AssistInvocationCore.Dismissal
+import com.postcog.lodnarb.AssistInvocationCore.FinishOutcome
+import com.postcog.lodnarb.AssistInvocationCore.InvocationState
+import com.postcog.lodnarb.AssistInvocationCore.LaunchState
+import com.postcog.lodnarb.AssistInvocationCore.TransferOutcome
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull

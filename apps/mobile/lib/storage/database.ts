@@ -1,5 +1,5 @@
 // SQLite storage layer using expo-sqlite.
-// Manages messages, conversations, memories, and config for Vesta.
+// Manages messages, conversations, memories, and config for LODNARB.
 
 import * as SQLite from "expo-sqlite";
 import * as FileSystem from "expo-file-system/legacy";
@@ -180,8 +180,8 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
   {
     // How a runtime that owns its own files addresses a model.
     //
-    // Every GGUF Vesta has ever had is a path: Vesta downloads it, Vesta stores
-    // it, Vesta hands llama.cpp the path. A Qualcomm bundle inverts that — the
+    // Every GGUF LODNARB has ever had is a path: LODNARB downloads it, LODNARB stores
+    // it, LODNARB hands llama.cpp the path. A Qualcomm bundle inverts that — the
     // GenieX model manager downloads it, keeps it in its own cache, and is
     // asked for it by NAME ("ai-hub-models/Qwen3-4B-Instruct-2507"); the paths
     // come back from IT, together with the manifest's runtime id.
@@ -546,7 +546,7 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
   {
     // ChatGPT plan (Sign in with ChatGPT) account registrations and their account-scoped
     // model cache. NONSECRET metadata only: access/refresh/ID tokens live in the native
-    // Keystore-backed store (`VestaSecretStore.kt`), referenced by `credential_ref`. See
+    // Keystore-backed store (`LodnarbSecretStore.kt`), referenced by `credential_ref`. See
     // `lib/chatgpt-plan/profiles.ts` and `docs/chatgpt-plan-oauth.md`.
     //
     // One row per issued client registration. `client_id` is the id OpenAI ISSUED; the
@@ -606,7 +606,7 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
     // a local or remote model — as JSON (`lib/orchestrator/message-producer.ts`). The sibling of
     // `generation_meta`, which only a model run can fill: a deterministic timer or a
     // router-admitted action had no debug record at all, and could not say whether the router ran.
-    // Display/diagnostic state, never read into a prompt. Enumerations and Vesta-measured timings
+    // Display/diagnostic state, never read into a prompt. Enumerations and LODNARB-measured timings
     // only; no router output, no tool parameters (those are in `tool_call` already).
     //
     // Nullable, no default, no backfill: a message written before this column existed has no
@@ -649,7 +649,7 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
   if (dbPromise) return dbPromise;
 
   dbPromise = (async () => {
-    const database = await SQLite.openDatabaseAsync("vesta.db");
+    const database = await SQLite.openDatabaseAsync("lodnarb.db");
     await database.execAsync(`
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY,
@@ -721,7 +721,7 @@ export async function getDatabase(): Promise<SQLite.SQLiteDatabase> {
 // On-disk byte size of the database file, for the diagnostics screen.
 // expo-sqlite stores databases under documentDirectory/SQLite/.
 export async function getDatabaseSizeBytes(): Promise<number> {
-  const path = `${FileSystem.documentDirectory}SQLite/vesta.db`;
+  const path = `${FileSystem.documentDirectory}SQLite/lodnarb.db`;
   const info = await FileSystem.getInfoAsync(path);
   return info.exists ? info.size ?? 0 : 0;
 }
@@ -1249,7 +1249,7 @@ export interface MemoryWithSource extends Memory {
  * means to.
  *
  * Newest first because the reason to open this screen is almost always a
- * memory Vesta has just got wrong.
+ * memory LODNARB has just got wrong.
  */
 export async function listMemoriesWithSource(): Promise<MemoryWithSource[]> {
   const d = await getDatabase();

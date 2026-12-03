@@ -1,4 +1,4 @@
-// The two failures a host must be able to report, and what Vesta does with them.
+// The two failures a host must be able to report, and what LODNARB does with them.
 //
 // WHY THIS FILE EXISTS
 //
@@ -183,7 +183,7 @@ describe("the contrast that makes the codes worth having", () => {
   });
 
   it("an unreadable decision under OK is still an error, from this side", async () => {
-    // The host did not report the malformation, so Vesta's reader found it. Same
+    // The host did not report the malformation, so LODNARB's reader found it. Same
     // conclusion, reached one layer later — which is why the code exists at all:
     // a host that knows its own output failed to parse should say so rather than
     // leave it to be inferred.

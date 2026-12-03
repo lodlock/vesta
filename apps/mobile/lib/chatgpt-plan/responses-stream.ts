@@ -78,7 +78,7 @@ export function createSseDecoder(): SseDecoder {
     if (value.startsWith(" ")) value = value.slice(1);
     if (field === "event") event = value;
     else if (field === "data") data.push(value);
-    // `id`, `retry` and unknown fields carry nothing Vesta uses.
+    // `id`, `retry` and unknown fields carry nothing LODNARB uses.
   };
 
   return {

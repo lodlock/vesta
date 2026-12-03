@@ -397,7 +397,7 @@ export function parseExtractionResult(raw: string): ExtractionOutcome {
 }
 
 /**
- * Keep only items whose category is one Vesta actually has, and count the rest.
+ * Keep only items whose category is one LODNARB actually has, and count the rest.
  *
  * The category set is closed: `memories.category` carries a SQL CHECK
  * constraint over the same five values, so an invented one could never be
@@ -644,7 +644,7 @@ export async function editMemory(id: string, content: string): Promise<string> {
  * Forget one memory.
  *
  * Touches the `memories` row and nothing else. The turn that produced it stays
- * in its conversation — the user is correcting what Vesta concluded, not
+ * in its conversation — the user is correcting what LODNARB concluded, not
  * editing their own history — and no other memory is read or written.
  */
 export async function forgetMemory(id: string): Promise<void> {

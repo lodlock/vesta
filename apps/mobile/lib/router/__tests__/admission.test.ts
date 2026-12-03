@@ -37,7 +37,7 @@ const proposalOf = (call: RouterToolCall): RouterProposal => ({
 const decideCall = (call: RouterToolCall, text: string, temporal?: RouterTemporalContext) =>
   decide(proposalOf(call), text, "en", undefined, temporal);
 
-describe("a grounded call Vesta still will not perform", () => {
+describe("a grounded call LODNARB still will not perform", () => {
   it("refuses a call aimed at one of two people", () => {
     const decision = decideCall(
       { tool: "make_call", parameters: { contact: "Irene" } },
@@ -158,7 +158,7 @@ describe("ordering against the other two screens", () => {
 
   it("reports a TEMPORAL disagreement rather than an admission finding", () => {
     // "Set an alarm on my wife's phone for 6" breaks the device rule, and 07:00
-    // is also not what Vesta resolves. The temporal screen runs first, so the
+    // is also not what LODNARB resolves. The temporal screen runs first, so the
     // admission screen must not overwrite its verdict — a call refused there was
     // never going to be dispatched, and a second finding about it would be a
     // report on something that never happened.

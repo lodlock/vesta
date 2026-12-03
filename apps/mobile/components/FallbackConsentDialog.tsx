@@ -1,4 +1,4 @@
-// The confirmation shown before Vesta switches models mid-turn.
+// The confirmation shown before LODNARB switches models mid-turn.
 //
 // It says four things, and none of them is "this will work":
 //

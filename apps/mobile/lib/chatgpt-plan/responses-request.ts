@@ -8,14 +8,14 @@
  *   { model, instructions, input, store: false, stream: true }
  *
  * `store: false` and `stream: true` are forced on every plan request by the Sign in with ChatGPT
- * contract. Nothing else is sent: no `previous_response_id` (Vesta owns the history and resends
+ * contract. Nothing else is sent: no `previous_response_id` (LODNARB owns the history and resends
  * it), no `conversation`, `background`, `metadata`, `user`, sampling or token-limit field (the
  * preview route rejects several of them and this milestone needs none), and no `tools` — remote
- * plan output has no route to a Vesta action in this checkpoint.
+ * plan output has no route to a LODNARB action in this checkpoint.
  *
  * ## Instructions, not the local prompt
  *
- * Vesta's local system prompt teaches a JSON tool protocol and can carry memories and knowledge
+ * LODNARB's local system prompt teaches a JSON tool protocol and can carry memories and knowledge
  * files. None of that is sent. The plan route gets its own short `instructions` (the contract
  * rejects explicit system-role input items): reply in the user's language, and say plainly that
  * device actions cannot be performed from here rather than claim one was.
@@ -28,12 +28,13 @@
  *   - assistant messages as their visible prose — local reasoning markup and any withheld tool
  *     protocol are stripped, `Message.reasoning` is never read, and tool results are not
  *     annotated in;
- *   - Vesta's failure bubbles (no content) and empty messages are skipped;
+ *   - LODNARB's failure bubbles (no content) and empty messages are skipped;
  *   - the most recent {@link MAX_PLAN_HISTORY_MESSAGES} messages only.
  */
 
 import type { Language, Message } from "../orchestrator/types";
 import { splitReasoning } from "../orchestrator/output-channels";
+import { PLATFORM } from "../brand";
 
 export const RESPONSES_ENDPOINT = "https://api.openai.com/v1/responses";
 
@@ -55,13 +56,13 @@ export interface PlanResponsesRequest {
 
 export const PLAN_INSTRUCTIONS: Record<Language, string> = {
   en:
-    "You are the assistant in Vesta, a personal assistant app, answering through the user's " +
+    `You are the assistant in ${PLATFORM.productName}, a personal assistant app, answering through the user's ` +
     "ChatGPT plan. Reply in English unless the user writes in another language. You cannot " +
     "perform actions on the user's device from this conversation (alarms, timers, reminders, " +
     "calendar, messages, calls or settings): if asked, say so plainly and never claim an action " +
     "was done.",
   it:
-    "Sei l'assistente di Vesta, un'app di assistenza personale, e rispondi tramite il piano " +
+    `Sei l'assistente di ${PLATFORM.productName}, un'app di assistenza personale, e rispondi tramite il piano ` +
     "ChatGPT dell'utente. Rispondi in italiano, a meno che l'utente non scriva in un'altra " +
     "lingua. Da questa conversazione non puoi eseguire azioni sul dispositivo dell'utente " +
     "(sveglie, timer, promemoria, calendario, messaggi, chiamate o impostazioni): se ti viene " +
@@ -76,7 +77,7 @@ function inputFor(m: Message): ResponsesInputMessage | null {
   }
   if (m.role !== "assistant") return null;
   if (m.failure || m.planFailure) {
-    // A failure bubble is Vesta's own record, never an assistant turn. A plan bubble that
+    // A failure bubble is LODNARB's own record, never an assistant turn. A plan bubble that
     // carries partial streamed text still contributes that text below.
     if (!m.content.trim()) return null;
   }

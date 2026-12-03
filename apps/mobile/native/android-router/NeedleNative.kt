@@ -1,14 +1,14 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 /**
- * The Kotlin face of libvesta_needle_jni.so.
+ * The Kotlin face of liblodnarb_needle_jni.so.
  *
- * Loaded ONLY in the :router process. Nothing in the Vesta main process calls
+ * Loaded ONLY in the :router process. Nothing in the LODNARB main process calls
  * into this object — if it did, Needle's weights would bind to the main process
  * and could never be released, which is the exact failure the :router process
  * exists to avoid.
  *
- * Every method here is private to VestaRouterService, which is what serializes
+ * Every method here is private to LodnarbRouterService, which is what serializes
  * them onto one thread. The native side asserts that serialization with a
  * try_lock and reports ERR_CONCURRENT if it is ever violated.
  */
@@ -35,10 +35,10 @@ internal object NeedleNative {
         // to stay up long enough to report WHY it cannot work. So the failure
         // is captured and every call below turns into a structured error.
         loadFailure = try {
-            System.loadLibrary("vesta_needle_jni")
+            System.loadLibrary("lodnarb_needle_jni")
             null
         } catch (e: Throwable) {
-            android.util.Log.e("VestaNeedle", "native library did not load", e)
+            android.util.Log.e("LodnarbNeedle", "native library did not load", e)
             e.message ?: e.javaClass.simpleName
         }
     }

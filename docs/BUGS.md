@@ -3158,7 +3158,9 @@ safeguards must stay: a wrong-SoC artifact is still refused, the runtime load st
 a candidate is not a verified compatibility claim.
 
 ### 92. Settings footer shows a hardcoded "v0.1.0 — Fase 5 (Reliability & Release)"
-**Status:** Open.
+**Status:** Fixed in source on `rebrand-lodnarb` (G01): the About card shows
+`PLATFORM.productName`, the app version from `lib/build/app-version.ts` and the publisher. Device
+re-test outstanding (first LODNARB APK).
 
 `app/settings.tsx` hardcodes the footer. It is neither the version nor the build. Replace it with
 the embedded build/version provenance (`lib/build/`), or remove it. Do not use development-phase
@@ -3186,6 +3188,29 @@ For a ChatGPT-plan turn, the message details show no timing values, while the fu
 export carries them. One of the two surfaces is reading the wrong field or dropping it. Absent
 must mean "not recorded", so a value that exists must not be shown as blank. Related: on the
 same line, a KV reuse of 1,764 of 1,751 tokens was reported, which is another instance of #17.
+
+## LODNARB rebrand (G01) — 2026-12-02
+
+Recorded during the source migration and deliberately not changed by it.
+
+### 95. Community and security contacts still point at the upstream author
+**Status:** Open (owner decision needed).
+
+`SECURITY.md` and `CODE_OF_CONDUCT.md` send vulnerability and conduct reports to the upstream
+author's address, and `.github/ISSUE_TEMPLATE/config.yml` links questions to the upstream
+repository's Discussions. For LODNARB these should reach the fork's owner (for example a
+`postcog.com` address and this repository's own Discussions once `lodlock/lodnarb` exists). The
+rebrand did not invent a contact; the owner supplies it. The rebrand guard test allowlists the
+Discussions link until then.
+
+### 96. Fresh worktrees lack the fetched Needle engine
+**Status:** Open (tooling note, not a regression).
+
+A new worktree has no `apps/mobile/native/needle/android-arm64/libneedle.a` (fetched, not
+committed), so a `full` prebuild warns and the Needle JNI library would be skipped for that ABI.
+Run `python scripts/needle/fetch-needle-android.py` (or `node scripts/setup-android.js --profile
+full`) in the worktree before building a `full` APK. Worth a hard check in `build-release.ps1`
+for the `full` profile so an APK cannot ship without the engine unnoticed.
 
 ## Existing parked issues
 

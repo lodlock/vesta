@@ -3,12 +3,12 @@
 // Raw runtime errors are internal. Anything persisted, displayed or exported
 // as diagnostic text must have passed through `redactSecrets` first.
 //
-// The rule is NOT new policy. Its first two patterns are `VestaNpuModule.redactSecrets` —
+// The rule is NOT new policy. Its first two patterns are `LodnarbNpuModule.redactSecrets` —
 // the same patterns and the same replacements — so a line the native capture
 // already blanked comes out of here unchanged, and a string the native side
 // never blanked (an `initError`, a rejection's message, a probe's
 // `error`) gets the treatment the captured log lines always had. The whole rule
-// (those two plus the OAuth patterns) is `VestaSecretRedaction.redactSecrets`.
+// (those two plus the OAuth patterns) is `LodnarbSecretRedaction.redactSecrets`.
 // Parity with both Kotlin files is asserted by `__tests__/secret-redaction.test.ts`
 // against the source, so they cannot drift apart silently.
 //
@@ -34,7 +34,7 @@ const SECRET_QUERY_PARAM =
 const AUTH_SCHEME_TOKEN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 
 // The three below exist for OAuth (Sign in with ChatGPT), and are the same bytes as
-// `VestaSecretRedaction.kt` (the always-built native twin; `VestaNpuModule` keeps the two
+// `LodnarbSecretRedaction.kt` (the always-built native twin; `LodnarbNpuModule` keeps the two
 // above, which is all GenieX log capture needs):
 //
 //   - an authorization-flow parameter whose value is a credential or ties one to an attempt

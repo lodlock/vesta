@@ -57,12 +57,12 @@ const emptyManifest = (): Manifest => ({ application: [{}] });
 
 function voiceActivity(manifest: Manifest): Node | undefined {
   return manifest.application[0].activity?.find(
-    (a) => a.$["android:name"] === ".VestaVoiceActivity",
+    (a) => a.$["android:name"] === ".LodnarbVoiceActivity",
   );
 }
 
 describe("assistant eligibility", () => {
-  it("declares VestaVoiceActivity as an ACTION_ASSIST handler", () => {
+  it("declares LodnarbVoiceActivity as an ACTION_ASSIST handler", () => {
     const activity = voiceActivity(runPlugin(emptyManifest()));
 
     expect(activity).toBeDefined();
@@ -88,7 +88,7 @@ describe("assistant eligibility", () => {
     stale.application[0].activity = [
       {
         $: {
-          "android:name": ".VestaVoiceActivity",
+          "android:name": ".LodnarbVoiceActivity",
           "android:exported": "false",
         },
       },
@@ -101,7 +101,7 @@ describe("assistant eligibility", () => {
     // And only one of it.
     expect(
       runPlugin(stale).application[0].activity!.filter(
-        (a) => a.$["android:name"] === ".VestaVoiceActivity",
+        (a) => a.$["android:name"] === ".LodnarbVoiceActivity",
       ),
     ).toHaveLength(1);
   });
@@ -111,10 +111,10 @@ describe("assistant eligibility", () => {
     const names = (manifest.application[0].activity ?? []).map(
       (a) => a.$["android:name"],
     );
-    expect(names).toContain(".VestaQuickChatActivity");
-    expect(manifest.application[0].service?.[0].$["android:name"]).toBe(".VestaService");
+    expect(names).toContain(".LodnarbQuickChatActivity");
+    expect(manifest.application[0].service?.[0].$["android:name"]).toBe(".LodnarbService");
     expect(manifest.application[0].receiver?.[0].$["android:name"]).toBe(
-      ".VestaWidgetProvider",
+      ".LodnarbWidgetProvider",
     );
   });
 
@@ -156,14 +156,14 @@ describe("the diagnostics FileProvider", () => {
     expect(provider.$["android:grantUriPermissions"]).toBe("true");
   });
 
-  // Vesta's own paths file, NOT expo-file-system's — that one declares
+  // LODNARB's own paths file, NOT expo-file-system's — that one declares
   // <files-path path="."> and <cache-path path=".">, i.e. the whole of private
   // storage, models and database included. Ours names one cache subdirectory.
-  it("points at Vesta's own paths file", () => {
+  it("points at LODNARB's own paths file", () => {
     const provider = fileProvider(runPlugin(emptyManifest()))!;
     const meta = provider["meta-data"]?.[0];
     expect(meta?.$["android:name"]).toBe("android.support.FILE_PROVIDER_PATHS");
-    expect(meta?.$["android:resource"]).toBe("@xml/vesta_file_paths");
+    expect(meta?.$["android:resource"]).toBe("@xml/lodnarb_file_paths");
   });
 
   it("does not disturb expo-file-system's provider", () => {

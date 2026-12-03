@@ -69,8 +69,8 @@ jest.mock("../../orchestrator/session-warmer", () => ({
 jest.mock("../../llm/session-cache", () => ({
   clearPrefixSessionCache: jest.fn(async () => {}),
 }));
-jest.mock("../../native/vesta-service", () => ({
-  startVestaService: jest.fn(async () => {}),
+jest.mock("../../native/lodnarb-service", () => ({
+  startLodnarbService: jest.fn(async () => {}),
 }));
 jest.mock("../../models/npu-ready", () => ({
   prepareNpuBackend: jest.fn(async () => {}),
@@ -250,7 +250,7 @@ describe("an assistant message stores the metadata of the turn that produced it"
         result: { success: true, message: "Timer set." }, producer },
       { type: "pending_tool_call" as const, tool: "set_alarm", parameters: { time: "07:30" }, message: "Set an alarm?",
         producer: { ...producer, action: { tool: "set_alarm", status: "awaiting_confirmation" as const }, visible: "confirmation_card" as const } },
-      { type: "text" as const, content: "Do you mean 4 AM or 4 PM?", producer: { ...producer, action: undefined, visible: "vesta_text" as const } },
+      { type: "text" as const, content: "Do you mean 4 AM or 4 PM?", producer: { ...producer, action: undefined, visible: "lodnarb_text" as const } },
     ]) {
       mockSaveMessage.mockClear();
       resetStore();

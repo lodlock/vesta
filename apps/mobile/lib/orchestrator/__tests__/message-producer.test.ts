@@ -140,9 +140,9 @@ describe("a deterministic timer", () => {
     expect(p.action).toEqual({ tool: "set_timer", status: "failed" });
   });
 
-  it("a clarification question is Vesta's own text with no action", async () => {
+  it("a clarification question is LODNARB's own text with no action", async () => {
     const p = producerOf(await send("set an alarm tomorrow at four"));
-    expect(p).toMatchObject({ kind: "deterministic", layer: "scheduling", visible: "vesta_text" });
+    expect(p).toMatchObject({ kind: "deterministic", layer: "scheduling", visible: "lodnarb_text" });
     expect(p.action).toBeUndefined();
   });
 });

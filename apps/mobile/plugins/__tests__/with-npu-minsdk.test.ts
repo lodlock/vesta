@@ -45,9 +45,9 @@ jest.mock("expo/config-plugins", () => ({
 // The shape the Expo template actually generates. The second assignment is the
 // whole reason the first fix failed, so it has to be here.
 const TEMPLATE_BUILD_GRADLE = `android {
-    namespace 'com.cosmico.vesta'
+    namespace 'com.postcog.lodnarb'
     defaultConfig {
-        applicationId 'com.cosmico.vesta'
+        applicationId 'com.postcog.lodnarb'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
     }
@@ -83,9 +83,9 @@ function prebuild(
   env: Record<string, string | undefined>,
   seed: { properties?: GradleProperty[]; buildGradle?: string } = {},
 ): PrebuildResult {
-  const saved = process.env.VESTA_ENABLE_NPU;
-  if (env.VESTA_ENABLE_NPU === undefined) delete process.env.VESTA_ENABLE_NPU;
-  else process.env.VESTA_ENABLE_NPU = env.VESTA_ENABLE_NPU;
+  const saved = process.env.LODNARB_ENABLE_NPU;
+  if (env.LODNARB_ENABLE_NPU === undefined) delete process.env.LODNARB_ENABLE_NPU;
+  else process.env.LODNARB_ENABLE_NPU = env.LODNARB_ENABLE_NPU;
 
   try {
     propsMods.length = 0;
@@ -102,8 +102,8 @@ function prebuild(
 
     return { properties, buildGradle: contents };
   } finally {
-    if (saved === undefined) delete process.env.VESTA_ENABLE_NPU;
-    else process.env.VESTA_ENABLE_NPU = saved;
+    if (saved === undefined) delete process.env.LODNARB_ENABLE_NPU;
+    else process.env.LODNARB_ENABLE_NPU = saved;
   }
 }
 
@@ -123,7 +123,7 @@ function effectiveMinSdk(result: PrebuildResult): number {
 }
 
 describe("a default build stays installable on API 24", () => {
-  const result = () => prebuild({ VESTA_ENABLE_NPU: undefined });
+  const result = () => prebuild({ LODNARB_ENABLE_NPU: undefined });
 
   it("declares minSdk 24", () => {
     expect(effectiveMinSdk(result())).toBe(24);
@@ -138,10 +138,10 @@ describe("a default build stays installable on API 24", () => {
 
   it("takes the floor back out after an earlier NPU prebuild", () => {
     // android/ is generated but not always regenerated from scratch, so the
-    // leftovers of a previous `VESTA_ENABLE_NPU=1` run are the realistic
+    // leftovers of a previous `LODNARB_ENABLE_NPU=1` run are the realistic
     // starting state — and a default build must not inherit them.
     const stale = prebuild(
-      { VESTA_ENABLE_NPU: undefined },
+      { LODNARB_ENABLE_NPU: undefined },
       {
         properties: [
           ...TEMPLATE_PROPERTIES(),
@@ -160,7 +160,7 @@ describe("a default build stays installable on API 24", () => {
 });
 
 describe("an NPU build raises the floor to the AAR's own", () => {
-  const result = () => prebuild({ VESTA_ENABLE_NPU: "1" });
+  const result = () => prebuild({ LODNARB_ENABLE_NPU: "1" });
 
   it("declares minSdk 27", () => {
     expect(effectiveMinSdk(result())).toBe(27);
@@ -176,7 +176,7 @@ describe("an NPU build raises the floor to the AAR's own", () => {
     // overwritten by the template's next line, so there must not be one.
     const gradle = result().buildGradle;
     expect(gradle).not.toMatch(/defaultConfig\s*\{\s*\n\s*minSdkVersion\s+27/);
-    expect(gradle).not.toContain("vesta-npu-minsdk");
+    expect(gradle).not.toContain("lodnarb-npu-minsdk");
     expect(gradle).toContain("minSdkVersion rootProject.ext.minSdkVersion");
   });
 
@@ -188,7 +188,7 @@ describe("an NPU build raises the floor to the AAR's own", () => {
 
   it("pulls it in once, even over a tree that already had it", () => {
     const repeated = prebuild(
-      { VESTA_ENABLE_NPU: "1" },
+      { LODNARB_ENABLE_NPU: "1" },
       {
         buildGradle: TEMPLATE_BUILD_GRADLE.replace(
           "dependencies {",
@@ -200,11 +200,11 @@ describe("an NPU build raises the floor to the AAR's own", () => {
     expect(occurrences).toBe(1);
   });
 
-  it("accepts VESTA_ENABLE_NPU=true as well as 1", () => {
-    expect(effectiveMinSdk(prebuild({ VESTA_ENABLE_NPU: "true" }))).toBe(27);
+  it("accepts LODNARB_ENABLE_NPU=true as well as 1", () => {
+    expect(effectiveMinSdk(prebuild({ LODNARB_ENABLE_NPU: "true" }))).toBe(27);
     // ...and nothing else. A typo must fail closed, not half-enable a build.
-    expect(effectiveMinSdk(prebuild({ VESTA_ENABLE_NPU: "yes" }))).toBe(24);
-    expect(prebuild({ VESTA_ENABLE_NPU: "0" }).buildGradle).not.toContain("geniex");
+    expect(effectiveMinSdk(prebuild({ LODNARB_ENABLE_NPU: "yes" }))).toBe(24);
+    expect(prebuild({ LODNARB_ENABLE_NPU: "0" }).buildGradle).not.toContain("geniex");
   });
 });
 
@@ -214,14 +214,14 @@ describe("the merge error is fixed, not silenced", () => {
     // on declaring API 24 and install on devices the Qualcomm runtime cannot
     // load. A build failure traded for a crash in someone's hand.
     for (const flag of [undefined, "1"]) {
-      const built = prebuild({ VESTA_ENABLE_NPU: flag });
+      const built = prebuild({ LODNARB_ENABLE_NPU: flag });
       expect(built.buildGradle).not.toContain("overrideLibrary");
       expect(JSON.stringify(built.properties)).not.toContain("overrideLibrary");
     }
   });
 
   it("does not disable the manifest merger or its checks", () => {
-    const built = prebuild({ VESTA_ENABLE_NPU: "1" });
+    const built = prebuild({ LODNARB_ENABLE_NPU: "1" });
     const text = built.buildGradle + JSON.stringify(built.properties);
     expect(text).not.toMatch(/overrideLibrary|disableResourceValidation/);
     expect(text).not.toMatch(/android\.injected\.build\.abi|manifestmerger.*false/i);
@@ -251,7 +251,7 @@ function occurrences(result: PrebuildResult, key: string): number {
 
 describe("an NPU build is arm64-only", () => {
   it("restricts the architectures", () => {
-    expect(property(prebuild({ VESTA_ENABLE_NPU: "1" }), "reactNativeArchitectures")).toBe(
+    expect(property(prebuild({ LODNARB_ENABLE_NPU: "1" }), "reactNativeArchitectures")).toBe(
       "arm64-v8a",
     );
   });
@@ -261,13 +261,13 @@ describe("an NPU build is arm64-only", () => {
     // that found it missing would fall back to react.gradle's own default
     // rather than to what the template says.
     expect(
-      property(prebuild({ VESTA_ENABLE_NPU: undefined }), "reactNativeArchitectures"),
+      property(prebuild({ LODNARB_ENABLE_NPU: undefined }), "reactNativeArchitectures"),
     ).toBe("armeabi-v7a,arm64-v8a,x86,x86_64");
   });
 
   it("takes the restriction back out after an NPU prebuild", () => {
     const stale = prebuild(
-      { VESTA_ENABLE_NPU: undefined },
+      { LODNARB_ENABLE_NPU: undefined },
       {
         properties: TEMPLATE_PROPERTIES().map((p) =>
           p.key === "reactNativeArchitectures" ? { ...p, value: "arm64-v8a" } : p,
@@ -282,9 +282,9 @@ describe("an NPU build is arm64-only", () => {
   it("edits the property in place rather than appending a second one", () => {
     // Two assignments of the same key is the failure mode the minSdk fix
     // already ran into once, in a different file.
-    expect(occurrences(prebuild({ VESTA_ENABLE_NPU: "1" }), "reactNativeArchitectures")).toBe(1);
+    expect(occurrences(prebuild({ LODNARB_ENABLE_NPU: "1" }), "reactNativeArchitectures")).toBe(1);
     expect(
-      occurrences(prebuild({ VESTA_ENABLE_NPU: undefined }), "reactNativeArchitectures"),
+      occurrences(prebuild({ LODNARB_ENABLE_NPU: undefined }), "reactNativeArchitectures"),
     ).toBe(1);
   });
 });
@@ -292,7 +292,7 @@ describe("an NPU build is arm64-only", () => {
 describe("an NPU build extracts its native libraries", () => {
   it("turns legacy packaging on", () => {
     expect(
-      property(prebuild({ VESTA_ENABLE_NPU: "1" }), "expo.useLegacyPackaging"),
+      property(prebuild({ LODNARB_ENABLE_NPU: "1" }), "expo.useLegacyPackaging"),
     ).toBe("true");
   });
 
@@ -301,20 +301,20 @@ describe("an NPU build extracts its native libraries", () => {
     //   packagingOptions { jniLibs { useLegacyPackaging <this property> } }
     // Injecting another one would leave two blocks that can disagree, and a
     // nested block is not something a regex can reliably take back out.
-    const gradle = prebuild({ VESTA_ENABLE_NPU: "1" }).buildGradle;
+    const gradle = prebuild({ LODNARB_ENABLE_NPU: "1" }).buildGradle;
     expect(gradle).not.toContain("packagingOptions");
     expect(gradle).not.toContain("useLegacyPackaging");
   });
 
   it("turns it back off for a default build", () => {
     expect(
-      property(prebuild({ VESTA_ENABLE_NPU: undefined }), "expo.useLegacyPackaging"),
+      property(prebuild({ LODNARB_ENABLE_NPU: undefined }), "expo.useLegacyPackaging"),
     ).toBe("false");
   });
 
   it("turns it back off over a tree that had it on", () => {
     const stale = prebuild(
-      { VESTA_ENABLE_NPU: undefined },
+      { LODNARB_ENABLE_NPU: undefined },
       {
         properties: TEMPLATE_PROPERTIES().map((p) =>
           p.key === "expo.useLegacyPackaging" ? { ...p, value: "true" } : p,

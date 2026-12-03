@@ -295,7 +295,7 @@ describe("a trimmed session", () => {
 
   it("still reuses the session, and says so in the reason", () => {
     // The trim drops the OLDEST messages and always keeps the final one, so
-    // the KV stays a valid prefix of the array Vesta sends and the incremental
+    // the KV stays a valid prefix of the array LODNARB sends and the incremental
     // render stays correct. Forcing a full re-render instead would re-send an
     // array already known not to fit, and be re-trimmed every single turn.
     noteGenieXScopeTurn("qualcomm_npu", "c1");

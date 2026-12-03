@@ -20,7 +20,7 @@ import type { Language } from "../orchestrator/types";
  *
  * Named by `lib/router/temporal.ts` as well: a routed call has already been
  * classified by a router model, and the reconciliation screen reads the utterance
- * AS that family in order to re-derive the temporal value Vesta itself would have
+ * AS that family in order to re-derive the temporal value LODNARB itself would have
  * produced.
  */
 export type Family = "timer" | "alarm" | "reminder" | "calendar";

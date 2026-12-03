@@ -1,7 +1,7 @@
 /**
  * OpenAI OIDC discovery, JWKS, and ID-token validation. Pure apart from the injected `fetch`
  * and the injected RS256 verifier (the native `java.security` primitive on device, Node's
- * crypto in tests) — Vesta carries no JS crypto/JWT dependency.
+ * crypto in tests) — LODNARB carries no JS crypto/JWT dependency.
  *
  * Token acquisition is NOT identity. An identity is accepted only after every check below
  * passes: RS256 signature against a key from the published JWKS (looked up by `kid`), the

@@ -24,7 +24,7 @@
  *
  * AUTOMATIC fallback is primary plus one lane, and nothing else. The bound is
  * {@link FALLBACK_ATTEMPT_LIMIT}, asserted before the fallback attempt and
- * recorded in the provenance, and it is a bound on what Vesta does BY ITSELF.
+ * recorded in the provenance, and it is a bound on what LODNARB does BY ITSELF.
  *
  * There IS now a loop over attempts, and the thing that keeps the bound honest
  * is that there is exactly one way back to the top of it: the user choosing
@@ -184,7 +184,7 @@ import {
  * of the stall-recovery design: a user who chooses `next-fallback` at a stall
  * prompt authorizes one further hop each time they choose it, and those
  * attempts are counted in `recoveryHops` / `explicitRecoveryHops` rather than
- * against this number. Raising this constant would change what Vesta does
+ * against this number. Raising this constant would change what LODNARB does
  * unasked, which is a different decision entirely and is not what an explicit
  * recovery continuation needs.
  */
@@ -252,7 +252,7 @@ export interface FallbackConsentProposal {
     thinking: string | null;
     warnings: string[];
   };
-  /** Why Vesta wants to switch: the primary's failure, in the lane's own words. */
+  /** Why LODNARB wants to switch: the primary's failure, in the lane's own words. */
   reason: string;
   /**
    * Other targets the user may choose INSTEAD of the profile's proposal, each
@@ -509,7 +509,7 @@ export interface FallbackExecutorPorts {
    *
    * The explicit state transition that makes a user-authorized hop off a
    * STICKY session legal. {@link stickySession} is what refuses a second hop,
-   * and it must go on refusing one Vesta would take BY ITSELF — but once the
+   * and it must go on refusing one LODNARB would take BY ITSELF — but once the
    * user has chosen "Try next fallback" AND the claimed session's release has
    * been confirmed by a receipt, that claim describes a session which no
    * longer exists. Leaving it in place would refuse every further candidate
@@ -582,7 +582,7 @@ export interface FallbackGenerationRequest {
   conversationId: string | null;
   /** The ONE user message this turn belongs to. Never appended twice. */
   userMessageId: string | null;
-  /** Vesta's own reasoning suppression for this surface. Wins over a preference. */
+  /** LODNARB's own reasoning suppression for this surface. Wins over a preference. */
   suppressThinking: boolean;
   /**
    * Whose choice the loaded primary is: the global selection, or the
@@ -824,7 +824,7 @@ async function settleAbandonedCancel(
   }
   const reason =
     `A generation on ${about.what} was cancelled and did not come back within ` +
-    `${graceSeconds}s, so a native call may still own the runtime. Vesta will not ` +
+    `${graceSeconds}s, so a native call may still own the runtime. LODNARB will not ` +
     "generate, load or unload until it returns; restarting the app clears it.";
   const sentence =
     "The lane was asked to cancel and the abandoned call did NOT come back within " +
@@ -1195,7 +1195,7 @@ export async function runGenerationWithFallback(
         //
         // That this session was itself opened by a fallback is deliberately NOT
         // a reason to withhold the candidate. A later turn that stalls again is
-        // a NEW stall event, and one hop per session bounds what Vesta does
+        // a NEW stall event, and one hop per session bounds what LODNARB does
         // UNASKED — the automatic budget, `FALLBACK_ATTEMPT_LIMIT`, which an
         // explicit recovery continuation does not spend. What makes the hop
         // legal is not provenance but evidence, in this order: the user chose
@@ -1371,7 +1371,7 @@ export async function runGenerationWithFallback(
         //
         // That last one is the whole of the final C semantics. Provenance alone
         // does not refuse it: the automatic one-hop-per-session bound is about
-        // what Vesta does unasked, and a later turn that stalls again is a NEW
+        // what LODNARB does unasked, and a later turn that stalls again is a NEW
         // stall event the user is entitled to answer. What it IS gated on, in
         // this order and with no step skipped: the cancellation settling, the
         // exact session being released with a receipt that authorizes
@@ -1405,7 +1405,7 @@ export async function runGenerationWithFallback(
         // What the teardown did, for the one choice that asks for one. Gated on
         // the SAME proof the fallback path is gated on: until the abandoned
         // call has come back, a teardown is an operation queued behind a call
-        // nobody can account for, and Vesta does not claim it released
+        // nobody can account for, and LODNARB does not claim it released
         // anything it cannot attest.
         let unloadSentence = "";
         if (action === "stop-and-unload") {
@@ -1420,7 +1420,7 @@ export async function runGenerationWithFallback(
             };
             unloadSentence =
               "The unload was REFUSED: a teardown issued now would queue behind the call " +
-              "that is still out there, and Vesta does not claim it released anything.";
+              "that is still out there, and LODNARB does not claim it released anything.";
           } else if (!primarySession) {
             interval.cleanup = {
               attempted: false,
@@ -1440,7 +1440,7 @@ export async function runGenerationWithFallback(
               teardown.status === "confirmed-clean" && teardown.authorized
                 ? `The session was released and the receipt confirms it: ${teardown.reason}`
                 : `The teardown was attempted and is NOT confirmed (${teardown.status}): ` +
-                  `${teardown.reason} Vesta does not claim the model was unloaded.`;
+                  `${teardown.reason} LODNARB does not claim the model was unloaded.`;
           }
         } else if (action === "next-fallback") {
           // -- C, on a session a fallback opened -------------------------
@@ -1537,7 +1537,7 @@ export async function runGenerationWithFallback(
         // rethrow every other terminal uses: the sentence below is what the
         // caller hears, it is unclassified (`unknown`), and the contract makes
         // that terminal -- which is correct, because nothing failed and nothing
-        // may retry on Vesta's own initiative.
+        // may retry on LODNARB's own initiative.
         throw new Error(
           `This model produced no output for ${Math.round(
             (stalledAt - primaryStartedAt) / 1000,
@@ -1685,7 +1685,7 @@ export async function runGenerationWithFallback(
       // Recorded above for every classified failure; TERMINAL only for an
       // automatic fallback. A stall is classified `unknown` — nothing failed,
       // so nothing classified it — and the contract makes that terminal for a
-      // retry Vesta would take by itself, correctly. A hop the user authorized
+      // retry LODNARB would take by itself, correctly. A hop the user authorized
       // at a stall prompt is the opposite case: the decision is theirs, said
       // plainly, and refusing it here on the class the prompt exists to report
       // would refuse the recovery outright. Stated rather than worked around,
@@ -2125,7 +2125,7 @@ export async function runGenerationWithFallback(
       } else {
         // ── Pre-consent screen ──────────────────────────────────────────────
         // Asked before the user is, so a confirmation is never shown for a target
-        // Vesta already knows it will refuse — the same reasoning as the
+        // LODNARB already knows it will refuse — the same reasoning as the
         // pre-confirmation contact screen in the orchestrator.
         setStage("fresh-checks");
         // A walked candidate was screened by exactly this check already.
@@ -2453,7 +2453,7 @@ export async function runGenerationWithFallback(
         if (attempts.length + 1 > FALLBACK_ATTEMPT_LIMIT) {
           // Unreachable with one recorded attempt, and kept as the explicit bound
           // on the AUTOMATIC hop: this is the line that would have to change for
-          // Vesta to descend a second lane unasked. A user-authorized recovery
+          // LODNARB to descend a second lane unasked. A user-authorized recovery
           // continuation does not pass through here and is not counted against
           // this number — see `recoveryHops`.
           terminal(
@@ -2468,7 +2468,7 @@ export async function runGenerationWithFallback(
       //
       // One loop with exactly ONE way back to its top: the user choosing
       // `next-fallback` at a stall-recovery prompt. Attempt 2 is the automatic
-      // fallback the transition gate above admitted, and the only one Vesta
+      // fallback the transition gate above admitted, and the only one LODNARB
       // ever reaches by itself; attempts 3 and later are explicit recovery
       // continuations, each authorized separately, each recorded in
       // `recoveryHops` rather than against `FALLBACK_ATTEMPT_LIMIT`.
@@ -2574,7 +2574,7 @@ export async function runGenerationWithFallback(
         // automatic fallback never happened, because this run entered the loop
         // through a bounded primary's `next-fallback`. Deriving it from the
         // number alone would have filed that attempt as `record.fallback`:
-        // Vesta descending a lane by itself, which is not what happened.
+        // LODNARB descending a lane by itself, which is not what happened.
         const isRecoveryHop = authorizedRecovery !== null || attemptNumber > 2;
         const attempt: FallbackAttemptProvenance = {
           number: attemptNumber,
@@ -2588,7 +2588,7 @@ export async function runGenerationWithFallback(
           output: "none",
           result: "failed",
         };
-        // Two slots, deliberately, so "did Vesta descend a second lane on its
+        // Two slots, deliberately, so "did LODNARB descend a second lane on its
         // own" is answerable without reading prose. See `recoveryHops`.
         if (isRecoveryHop) record.recoveryHops.push(attempt);
         else record.fallback = attempt;
@@ -2635,7 +2635,7 @@ export async function runGenerationWithFallback(
         // the load, a generation that fails, a generation nobody waits out. On
         // each of those the claim used to be absent, so Diagnostics reported a
         // resident GenieX session for a model nobody selected as
-        // `unexplained-session` — a defect badge on a session Vesta had just
+        // `unexplained-session` — a defect badge on a session LODNARB had just
         // built on purpose — and `stickyFallbackRefusal` found no claim either,
         // which left the next turn free to descend a SECOND profile lane from
         // it. `generated: false` keeps the claim from saying the session
@@ -3169,7 +3169,7 @@ export async function runGenerationWithFallback(
                 action === "next-fallback"
                   ? "No further model was started, because another model cannot be loaded " +
                     "over an unresolved native generation."
-                  : "The session was NOT torn down, and Vesta does not claim it was: a " +
+                  : "The session was NOT torn down, and LODNARB does not claim it was: a " +
                     "teardown issued now would queue behind the call that is still out there."
               } Restarting the app is what clears a runtime in this state.`,
               "stall-recovery-cleanup",
@@ -3209,7 +3209,7 @@ export async function runGenerationWithFallback(
                 teardownConfirmed
                   ? `The session was torn down and the receipt confirms it (${teardown.reason}).`
                   : `The teardown was attempted and is NOT confirmed (${teardown.status}: ` +
-                    `${teardown.reason}). Vesta does not claim the model was unloaded.`
+                    `${teardown.reason}). LODNARB does not claim the model was unloaded.`
               }`,
               "stall-recovery-cleanup",
             );

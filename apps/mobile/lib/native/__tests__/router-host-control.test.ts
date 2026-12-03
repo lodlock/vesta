@@ -10,7 +10,7 @@ let mockModule: Record<string, jest.Mock> | undefined;
 jest.mock("react-native", () => ({
   Platform: { OS: "android" },
   NativeModules: {
-    get VestaRouterModule() {
+    get LodnarbRouterModule() {
       return mockModule;
     },
   },
@@ -31,7 +31,7 @@ const REQUEST: RouterPrepareSessionRequest = {
   hostControlVersion: 1,
   requestId: "prepare-1-1",
   engine: "functiongemma",
-  artifact: { path: "/data/user/0/com.cosmico.vesta/files/router/functiongemma/models/1/x.litertlm", sha256: "a".repeat(64), sizeBytes: 10 },
+  artifact: { path: "/data/user/0/com.postcog.lodnarb/files/router/functiongemma/models/1/x.litertlm", sha256: "a".repeat(64), sizeBytes: 10 },
   contract: { systemPromptSha256: "b".repeat(64), toolSurfaceSha256: "c".repeat(64) },
   manifestContract: { systemPromptSha256: "b".repeat(64), toolSurfaceSha256: "c".repeat(64) },
   systemPrompt: "p",

@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -69,7 +69,7 @@ class RouterHostCoreTest {
     private lateinit var artifact: File
     private lateinit var artifactSha: String
 
-    private val prompt = "You are Vesta's router."
+    private val prompt = "You are LODNARB's router."
     private val tools = """[{"name":"set_timer","description":"d","parameters":{}}]"""
 
     @Before

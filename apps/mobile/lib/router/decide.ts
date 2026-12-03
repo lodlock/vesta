@@ -23,7 +23,7 @@
 // ONE CALL, NOT A BATCH
 //
 // `act` carries exactly one call. An engine that proposes several has proposed a
-// multi-action turn, which Vesta has no execution semantics for — no ordering, no
+// multi-action turn, which LODNARB has no execution semantics for — no ordering, no
 // partial-failure story, no single confirmation to show. That is refused rather
 // than silently reduced to the first call, because picking one of several actions
 // the user did not see is the kind of quiet arithmetic this project does not do.
@@ -36,7 +36,7 @@
 //   `not-an-action`  the router classified the turn as conversation. That is a
 //                    `chat` ANSWER, not a failure.
 //   `missing-slot`   the user owes an argument → `ask`.
-//   `ungrounded`     the model invented an argument → `ask`. Vesta refused to act;
+//   `ungrounded`     the model invented an argument → `ask`. LODNARB refused to act;
 //                    whether the user is told, or the turn simply escalates to the
 //                    chat model, is the caller's decision and not this function's.
 //   `unknown-tool`   the router named a tool this build cannot dispatch. Nothing
@@ -44,9 +44,9 @@
 //                    user must answer would blame them for a model/app mismatch.
 //                    It is an `error`.
 //
-//   `temporal`       the router read the time differently from Vesta, or read one
-//                    Vesta cannot check → `ask`. Same treatment as `ungrounded`,
-//                    for the same reason: Vesta refused to act, and whether the
+//   `temporal`       the router read the time differently from LODNARB, or read one
+//                    LODNARB cannot check → `ask`. Same treatment as `ungrounded`,
+//                    for the same reason: LODNARB refused to act, and whether the
 //                    user is told or the turn simply escalates is the caller's
 //                    decision.
 //
@@ -65,9 +65,9 @@
 // two hours" answered with `minutes: 2` is grounded and wrong by a factor of sixty.
 //
 // Under protocol 3 a second question becomes answerable, because the request now
-// carries a frozen reference instant: is this the value VESTA's own scheduling rules
+// carries a frozen reference instant: is this the value LODNARB's own scheduling rules
 // resolve from the same words? `temporal.ts` answers it by calling
-// `lib/scheduling/parse.ts`, and a disagreement refuses. That is what makes "Vesta
+// `lib/scheduling/parse.ts`, and a disagreement refuses. That is what makes "LODNARB
 // owns scheduling semantics" a property of the code rather than a sentence in a
 // document — and it is why the factor-of-sixty example above is now caught here
 // rather than only by the eval corpus.
@@ -80,7 +80,7 @@
 //
 // Both screens above are per-argument, and a call can pass both while being wrong
 // about what was asked. "Call Irene or Tommaso." answered `make_call(contact:
-// "Irene")` is grounded — the name is right there — and it is Vesta choosing
+// "Irene")` is grounded — the name is right there — and it is LODNARB choosing
 // between two people. "Text Noemi that I set an alarm for 6." answered
 // `set_alarm(time: "18:00")` is grounded and temporally correct, and the request
 // was for a message. `lib/guards/admission.ts` asks the remaining question — is
@@ -214,7 +214,7 @@ export function decide(
 
   if (admitted.length === 1) {
     // `admittedCall`, not `call`: the screen may have dropped an ungrounded
-    // cosmetic argument, and what Vesta dispatches is the call without it. The
+    // cosmetic argument, and what LODNARB dispatches is the call without it. The
     // proposal stays on the verdict for anything that reports what the model said.
     return { ...base, outcome: "act", call: admitted[0].admittedCall ?? admitted[0].call, reason: null };
   }
@@ -226,7 +226,7 @@ export function decide(
       call: null,
       reason: `the router proposed ${admitted.length} actions at once (${admitted
         .map((verdict) => verdict.call.tool)
-        .join(", ")}); Vesta executes one action per turn`,
+        .join(", ")}); LODNARB executes one action per turn`,
     };
   }
 
@@ -273,7 +273,7 @@ function onlyAdmitted(verdicts: RouterCallVerdict[]): RouterCallVerdict | null {
  *
  * Deliberately not the user-facing question. For a `clarify` verdict the question
  * belongs to `lib/scheduling/intent-to-tool.ts`'s `clarificationFor`, which is the
- * one place Vesta phrases a scheduling clarification in either language; a second
+ * one place LODNARB phrases a scheduling clarification in either language; a second
  * wording here would be a second product voice.
  */
 function temporalRefusalReason(verdict: RoutedTemporalVerdict): string {

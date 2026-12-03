@@ -70,10 +70,10 @@ export interface ComputeScopeComparison {
  * Whether a path the RUNTIME reported and a path a ROW recorded name the same
  * file, across the one scheme difference the two sides legitimately have.
  *
- * Vesta records the GenieX manager's model path as a `file://` URI, because
+ * LODNARB records the GenieX manager's model path as a `file://` URI, because
  * expo-file-system addresses files by URI and a bare path reads as a missing
  * file to `getInfoAsync()`. The native side hands the same path back with the
- * scheme stripped, because it uses it on the filesystem (`VestaNpuModule`'s
+ * scheme stripped, because it uses it on the filesystem (`LodnarbNpuModule`'s
  * own `stripScheme`). Both conventions are deliberate; comparing them with
  * `===` is not, and it was true for every GenieX-managed GGUF.
  *

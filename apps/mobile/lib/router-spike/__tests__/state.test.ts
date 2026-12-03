@@ -188,9 +188,9 @@ describe("process separation", () => {
   });
 
   // The failure this guards against is a manifest that lost its
-  // android:process attribute: Needle would then run inside Vesta's own
+  // android:process attribute: Needle would then run inside LODNARB's own
   // process and everything else would still look like it worked.
-  it("is false when the router reports Vesta's own pid", () => {
+  it("is false when the router reports LODNARB's own pid", () => {
     let state = reduce(INITIAL_STATE, { type: "BIND_START" });
     state = reduce(state, { type: "BIND_OK", mainPid: 1000, routerPid: 1000, bindMs: 5 });
     expect(isProcessSeparated(state)).toBe(false);

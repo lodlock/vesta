@@ -52,7 +52,7 @@ afterEach(() => restore());
 
 describe("independent owners", () => {
   it("an unanswered chat question and a later assistant question coexist; neither answers the other", async () => {
-    const chat = await tryExplicitProviderHandoff("Ask ChatGPT. This is a Vesta handoff test too.", "en", CHAT);
+    const chat = await tryExplicitProviderHandoff("Ask ChatGPT. This is a LODNARB handoff test too.", "en", CHAT);
     const assist = await tryExplicitProviderHandoff("Ask ChatGPT. Hey, how's it going?", "en", ASSIST);
     expect([chat!.status, assist!.status]).toEqual(["confirmation_required", "confirmation_required"]);
     expect(chat!.pendingId).not.toBe(assist!.pendingId);
@@ -70,8 +70,8 @@ describe("Open chat transfer", () => {
   it("moves the SAME request to the conversation; it dispatches once, only for its new owner", async () => {
     const r = await tryExplicitProviderHandoff("Ask ChatGPT. hi", "en", ASSIST);
     const to = { surface: "chat" as const, conversationId: "conv-new", messageId: "user-1" };
-    expect(transferHandoffToChat(r!.pendingId!, actor(ASSIST), to, "vesta-1")).toBe(true);
-    expect(openHandoffQuestionFor(actor(to))).toEqual({ pendingId: r!.pendingId, promptMessageId: "vesta-1" });
+    expect(transferHandoffToChat(r!.pendingId!, actor(ASSIST), to, "lodnarb-1")).toBe(true);
+    expect(openHandoffQuestionFor(actor(to))).toEqual({ pendingId: r!.pendingId, promptMessageId: "lodnarb-1" });
     expect(openHandoffQuestionFor(actor(ASSIST))).toBeNull();
     expect((await confirmHandoff(r!.pendingId!, actor(ASSIST), "en")).status).toBe("not_owner");
     expect((await confirmHandoff(r!.pendingId!, actor(to), "en")).status).toBe("launched");

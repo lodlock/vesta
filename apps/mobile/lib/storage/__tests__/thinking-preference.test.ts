@@ -70,7 +70,7 @@ it("clears back to the model's own default rather than to a remembered value", a
 
 it("reads an unrecognised stored value as no preference", async () => {
   // A row written by a future build, or a hand-edited database. "maybe" is not
-  // a preference Vesta can honour, and honouring it would mean sending
+  // a preference LODNARB can honour, and honouring it would mean sending
   // something to a runtime nobody asked for.
   mockRows["m1"] = "maybe";
   expect(await readThinkingPreference("m1")).toBeNull();

@@ -46,7 +46,7 @@ describe("the support table", () => {
   });
 
   // llama.rn drives llama.cpp's sampler directly through `completion`, so every
-  // control Vesta has is the same field upstream names.
+  // control LODNARB has is the same field upstream names.
   it("says llama.rn carries all of them exactly", () => {
     for (const control of CONTROLS) {
       expect(SAMPLER_SUPPORT.llama_cpp[control]).toBe("exact");

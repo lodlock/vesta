@@ -122,7 +122,7 @@ export interface RunRecord {
   stopReason?: string;
   /**
    * The output limit this run was asked for and the one the lane was sent (./output-limit).
-   * Absent when the caller set no limit: the lane's own default applied, which Vesta does not
+   * Absent when the caller set no limit: the lane's own default applied, which LODNARB does not
    * restate as a fact it chose.
    */
   outputLimit?: import("./output-limit").OutputLimit;
@@ -146,7 +146,7 @@ export interface RunRecord {
    */
   historyTrimmed?: boolean;
   /**
-   * The sampler values Vesta SENT this run — never what the runtime applied.
+   * The sampler values LODNARB SENT this run — never what the runtime applied.
    *
    * It belongs here and not in `GenerationMetadata` because it answers a
    * question about this process's wiring rather than about a stored answer: "is
@@ -156,7 +156,7 @@ export interface RunRecord {
    * sampler back, and labelling a sent value as honoured would be the same
    * invention the rest of this record exists to avoid.
    *
-   * A present object with an absent control means Vesta sent nothing for it, so
+   * A present object with an absent control means LODNARB sent nothing for it, so
    * the runtime's own default stood. Controls the lane cannot carry are dropped
    * before they get here. See lib/llm/sampling.ts for the support table.
    */

@@ -30,7 +30,7 @@ const mockInfo = { manufacturer: "OnePlus", model: "15", evidenceDeviceId: "loca
 // URI - while the native load echoes the same path through `stripScheme`.
 // Comparing the two forms with `===` declined every observation on device while
 // a bare-path fixture passed, so the fixture now uses both real forms.
-const HIFI_FILE = "/data/user/0/com.cosmico.vesta/files/geniex/exact-hifi/model.gguf";
+const HIFI_FILE = "/data/user/0/com.postcog.lodnarb/files/geniex/exact-hifi/model.gguf";
 const HIFI_URI = `file://${HIFI_FILE}`;
 const mockNativeLoad = jest.fn(async (config: { computeUnit: string }) => ({
   version: "2.45", llamaCppVersion: "llama-test-build-1", computeUnit: config.computeUnit,
@@ -82,7 +82,7 @@ let dir: string;
 // Real SQLite, on disk: validate SQL and prove a closed/reopened database restores scope.
 const Sqlite = require("node:sqlite").DatabaseSync;
 beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "vesta-compute-evidence-"));
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "lodnarb-compute-evidence-"));
   file = path.join(dir, "evidence.sqlite"); mockSqlite = new Sqlite(file);
   mockSqlite.exec(MIGRATIONS.find((m) => m.version === 11)!.sql);
   jest.clearAllMocks();
@@ -364,7 +364,7 @@ it.each(["npu", "gpu", "cpu"] as const)(
 it("reports the condition that declined a successful run instead of recording nothing silently", async () => {
   // A row whose recorded path is not the file the session was created over.
   const backend = new GenieXLlamaCppBackend(); backend.setComputeUnit("gpu");
-  await backend.load(ref({ filePath: "file:///data/user/0/com.cosmico.vesta/files/geniex/other/model.gguf" }));
+  await backend.load(ref({ filePath: "file:///data/user/0/com.postcog.lodnarb/files/geniex/other/model.gguf" }));
   await expect(backend.generate([], { purpose: "foreground" })).resolves.toMatchObject({ text: "Answer" });
   const reason = String(backend.getDiagnostics().details.evidenceDeclinedReason);
   expect(reason).toContain(HIFI_FILE);

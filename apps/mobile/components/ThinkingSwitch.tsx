@@ -25,10 +25,10 @@ import { colors, radii, spacing, typography } from "../lib/theme";
  * ## Why three choices and not a two-way toggle
  *
  * "Model default" is a real, distinct answer and the one every model starts
- * at: Vesta sends NOTHING to the runtime for it, so the model's own template
- * default stands rather than Vesta's restatement of what it believes that
+ * at: LODNARB sends NOTHING to the runtime for it, so the model's own template
+ * default stands rather than LODNARB's restatement of what it believes that
  * default to be. A two-state toggle would have to pick one of them as the
- * initial position, which would silently make every switchable model Vesta's
+ * initial position, which would silently make every switchable model LODNARB's
  * choice on first render.
  */
 export function ThinkingSwitch({
@@ -72,7 +72,7 @@ export function ThinkingSwitch({
           );
         })}
       </View>
-      {/* What it does and what Vesta can and cannot say about it — including,
+      {/* What it does and what LODNARB can and cannot say about it — including,
           on a GenieX lane, that the runtime reports nothing back. */}
       <Text style={styles.note} selectable>
         {control.note} Applies to the next message; the model is not reloaded,

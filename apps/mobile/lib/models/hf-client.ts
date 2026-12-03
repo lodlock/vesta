@@ -1,4 +1,4 @@
-// Minimal HuggingFace Hub client — the ONLY network egress in Vesta, and only
+// Minimal HuggingFace Hub client — the ONLY network egress in LODNARB, and only
 // ever called on an explicit user action (browsing a repo or starting a
 // download). No telemetry, no prefetch, no background calls.
 //

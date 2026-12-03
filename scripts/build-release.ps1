@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-  Builds a Vesta release APK from a named build profile, and proves the APK
+  Builds a LODNARB release APK from a named build profile, and proves the APK
   carries the native features that profile asks for.
 
 .DESCRIPTION
-  VESTA_ENABLE_NPU, VESTA_ENABLE_ROUTER and VESTA_SCHEDULING_ONLY are PREBUILD
+  LODNARB_ENABLE_NPU, LODNARB_ENABLE_ROUTER and LODNARB_SCHEDULING_ONLY are PREBUILD
   inputs. Setting them before `gradlew assembleRelease` over a tree prebuilt
   without them changes nothing — Gradle packages whatever android/ already
   contains — and that is how several release APKs from one commit shipped with
@@ -12,23 +12,27 @@
 
   This script removes the shell state from the question:
 
-    1. snapshots the caller's VESTA_* variables, then sets (or CLEARS) every
+    1. snapshots the caller's LODNARB_* variables, then sets (or CLEARS) every
        feature flag from the profile table in
        apps/mobile/plugins/build-features.js — the one definition;
     2. prints the profile before touching anything;
     3. runs a CLEAN Expo Android prebuild, handing it a fresh run token
-       (VESTA_PREBUILD_RUN) that the provenance plugin writes into the
+       (LODNARB_PREBUILD_RUN) that the provenance plugin writes into the
        generated gradle.properties;
     4. verifies the tree carries THIS run's token (so a declined or skipped
        prebuild — which exits 0 — cannot pass with an old tree), that its
        feature stamps match the profile, and that the files each stamp stands
        for are really there (or really gone); stops before Gradle otherwise;
-    5. runs assembleRelease with -PvestaExpectedProfile=<profile>, so Gradle
+    5. runs assembleRelease with -PlodnarbExpectedProfile=<profile>, so Gradle
        re-checks the tree at configuration time, before packaging;
     6. re-verifies the tree, reads the build number this run allocated from the
        counter file (read-only), and verifies the APK's own embedded provenance:
        the profile, that build number, and the commit at HEAD;
-    7. restores the caller's VESTA_* variables EXACTLY — absent stays absent,
+    6b. verifies WHICH certificate signed the APK, from the APK itself
+       (plugins/release-signing.js): by default it must be the pinned LODNARB
+       release certificate (apps/mobile/signing/release-cert.sha256), and the
+       build fails closed when the key, the pin or apksigner is missing;
+    7. restores the caller's LODNARB_* variables EXACTLY — absent stays absent,
        an empty value stays empty, a value stays that value — on every outcome,
        and only then exits.
 
@@ -41,10 +45,16 @@
 
 .PARAMETER BuildProfile
   full                 NPU on, Router on, Scheduling-only off — the complete
-                       Vesta build used for physical testing.
+                       LODNARB build used for physical testing.
   default              every flag off — what a bare prebuild produces.
   npu-scheduling-only  NPU on, Router off, Scheduling-only on — the sequence
                        README documented before `full` existed.
+
+.PARAMETER DevSigning
+  A NON-PRODUCTION test build signed with the debug key: passes
+  -PlodnarbDevSigning=debug to Gradle and checks the APK in debug mode. Without
+  it the build needs the LODNARB release key (docs/RELEASING.md) and never falls
+  back to the debug key.
 
 .PARAMETER DryRun
   Print the profile, the environment it would set and the commands it would
@@ -64,6 +74,8 @@ param(
 
   [switch]$DryRun,
 
+  [switch]$DevSigning,
+
   # Test seams (scripts/__tests__ via apps/mobile/plugins/__tests__): a fixture
   # apps/mobile root, a fixed run token instead of a random one, and stand-ins
   # for the three steps that would otherwise run Expo, Gradle and git. The
@@ -82,10 +94,12 @@ $android = Join-Path $MobileRoot "android"
 $versionFile = Join-Path $MobileRoot "version.properties"
 # Always the repository's copy: the verifier is what is under test, never a fixture.
 $features = Join-Path $repoRoot "apps/mobile/plugins/build-features.js"
+$signing = Join-Path $repoRoot "apps/mobile/plugins/release-signing.js"
+$signingMode = if ($DevSigning) { "debug" } else { "release" }
 $apkPath = Join-Path $android "app/build/outputs/apk/release/app-release.apk"
 
 # Every variable this script may change. Restored exactly in `finally`.
-$managedEnv = @("VESTA_ENABLE_NPU", "VESTA_ENABLE_ROUTER", "VESTA_SCHEDULING_ONLY", "VESTA_PREBUILD_RUN")
+$managedEnv = @("LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PREBUILD_RUN")
 
 function Save-EnvState([string[]]$names) {
   $state = @{}
@@ -135,21 +149,28 @@ if ($LASTEXITCODE -ne 0) {
 $profileEnv = $envJson | ConvertFrom-Json
 
 # --- 2. Say what is about to happen ------------------------------------------
-Write-Host "Vesta build profile: $BuildProfile" -ForegroundColor Cyan
+Write-Host "LODNARB build profile: $BuildProfile" -ForegroundColor Cyan
 foreach ($p in $profileEnv.PSObject.Properties) {
   $shown = if ($null -eq $p.Value) { "<cleared>" } else { $p.Value }
   Write-Host ("  {0,-24} {1}" -f $p.Name, $shown)
 }
-Write-Host "Steps: clean expo prebuild (run token) -> verify token + stamps + generated files -> assembleRelease -PvestaExpectedProfile=$BuildProfile -> verify tree + APK (profile, build number, commit)"
+if ($DevSigning) {
+  Write-Host "Signing: DEBUG key (-DevSigning) - NOT a production build" -ForegroundColor Yellow
+} else {
+  Write-Host "Signing: LODNARB release key (fails closed if it is not configured)"
+}
+Write-Host "Steps: clean expo prebuild (run token) -> verify token + stamps + generated files -> assembleRelease -PlodnarbExpectedProfile=$BuildProfile -> verify tree + APK (profile, build number, commit)"
 
 if ($DryRun) {
   Write-Host ""
   Write-Host "Dry run: would run, in $MobileRoot"
-  Write-Host "  npx expo prebuild --platform android --clean      (VESTA_PREBUILD_RUN=<fresh token>)"
+  Write-Host "  npx expo prebuild --platform android --clean      (LODNARB_PREBUILD_RUN=<fresh token>)"
   Write-Host "  node plugins/build-features.js verify-tree $BuildProfile <android> --run <token>"
-  Write-Host "  (in android/) gradlew.bat assembleRelease -PvestaExpectedProfile=$BuildProfile"
+  $devFlag = if ($DevSigning) { " -PlodnarbDevSigning=debug" } else { "" }
+  Write-Host "  (in android/) gradlew.bat assembleRelease -PlodnarbExpectedProfile=$BuildProfile$devFlag"
   Write-Host "  node plugins/build-features.js verify-tree $BuildProfile <android> --run <token>"
   Write-Host "  node plugins/build-features.js verify-apk $BuildProfile app/build/outputs/apk/release/app-release.apk --version-code <allocated> --commit <HEAD>"
+  Write-Host "  node plugins/release-signing.js verify-apk app/build/outputs/apk/release/app-release.apk --mode $signingMode"
   Write-Host "Nothing was run and no environment variable was changed."
   exit 0
 }
@@ -165,7 +186,9 @@ $defaultSteps = @{
   Gradle     = {
     param($ctx)
     Push-Location -LiteralPath $ctx.AndroidRoot
-    try { .\gradlew.bat assembleRelease "-PvestaExpectedProfile=$($ctx.Profile)" } finally { Pop-Location }
+    $gradleArgs = @("assembleRelease", "-PlodnarbExpectedProfile=$($ctx.Profile)")
+    if ($ctx.DevSigning) { $gradleArgs += "-PlodnarbDevSigning=debug" }
+    try { .\gradlew.bat @gradleArgs } finally { Pop-Location }
   }
   HeadCommit = {
     param($ctx)
@@ -182,6 +205,7 @@ $ctx = @{
   MobileRoot  = $MobileRoot
   AndroidRoot = $android
   RunToken    = $RunToken
+  DevSigning  = [bool]$DevSigning
 }
 
 function Read-VersionCode {
@@ -204,7 +228,7 @@ $savedEnv = Save-EnvState $managedEnv
 $exitCode = 1
 try {
   # Set or CLEAR every flag, inside the protected scope. Clearing matters: a
-  # profile that only set what it wants on would inherit VESTA_SCHEDULING_ONLY=1.
+  # profile that only set what it wants on would inherit LODNARB_SCHEDULING_ONLY=1.
   foreach ($p in $profileEnv.PSObject.Properties) {
     if ($null -eq $p.Value) {
       Remove-Item -LiteralPath "Env:$($p.Name)" -ErrorAction SilentlyContinue
@@ -212,7 +236,7 @@ try {
       [Environment]::SetEnvironmentVariable($p.Name, [string]$p.Value, "Process")
     }
   }
-  [Environment]::SetEnvironmentVariable("VESTA_PREBUILD_RUN", $RunToken, "Process")
+  [Environment]::SetEnvironmentVariable("LODNARB_PREBUILD_RUN", $RunToken, "Process")
 
   # --- 3. Clean prebuild: the only step that reads the flags ----------------
   Invoke-Native { & $steps.Prebuild $ctx }
@@ -244,8 +268,13 @@ try {
   Invoke-Native { & node $features verify-apk $BuildProfile $apkPath --version-code $versionAfter --commit $commit }
   if ($LASTEXITCODE -ne 0) { Stop-Build "the APK is not this run's build of profile '$BuildProfile': $apkPath" }
 
+  # --- 6b. Which certificate signed it, read from the APK ---------------------
+  Invoke-Native { & node $signing verify-apk $apkPath --mode $signingMode --mobile-root $MobileRoot }
+  if ($LASTEXITCODE -ne 0) { Stop-Build "the APK's signer is not the one this build requires (see the SIGNING line above): $apkPath" }
+
   Write-Host ""
-  Write-Host "OK: $apkPath is build $versionAfter of $commit and matches profile '$BuildProfile'." -ForegroundColor Green
+  $signedWith = if ($DevSigning) { "DEBUG key - not for production" } else { "the LODNARB release key" }
+  Write-Host "OK: $apkPath is build $versionAfter of $commit, matches profile '$BuildProfile', signed with $signedWith." -ForegroundColor Green
   $exitCode = 0
 } catch {
   Write-Host ""
@@ -253,7 +282,7 @@ try {
   $exitCode = 1
 } finally {
   # Every outcome, including Ctrl+C: the caller's shell gets back exactly the
-  # VESTA_* state it had.
+  # LODNARB_* state it had.
   Restore-EnvState $savedEnv
 }
 exit $exitCode

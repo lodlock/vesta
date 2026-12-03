@@ -33,8 +33,8 @@ describe("explicit provider command grammar", () => {
   });
 
   it("dictation punctuation after the name is a separator (device transcript)", () => {
-    expect(parse("Ask chatgpt. This is a Vesta handoff test.")).toEqual({ kind: "request", providerId: "chatgpt",
-      capability: "text_handoff", payload: "This is a Vesta handoff test.", syntax: "ask_punctuation" });
+    expect(parse("Ask chatgpt. This is a LODNARB handoff test.")).toEqual({ kind: "request", providerId: "chatgpt",
+      capability: "text_handoff", payload: "This is a LODNARB handoff test.", syntax: "ask_punctuation" });
     expect(parse("Ask Claude, review this idea")).toMatchObject({ providerId: "claude", payload: "review this idea" });
     expect(parse("Chiedi a Gemini. Cosa significa?")).toMatchObject({ providerId: "gemini", payload: "Cosa significa?" });
     // Only a full stop/comma followed by a space or the end: a domain is not "chatgpt" + ".".

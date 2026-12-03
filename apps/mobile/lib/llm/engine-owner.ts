@@ -208,7 +208,7 @@ export function describeSurface(surface: EngineSurface): string {
 /**
  * The one pre-emption, and the reason it is not a priority scheme.
  *
- * A user's question must never be refused because Vesta was busy extracting
+ * A user's question must never be refused because LODNARB was busy extracting
  * memories from an earlier one. That is already the policy — the orchestrator
  * calls `cancelExtraction()` at the top of every model route for exactly this
  * reason (ORCH-1) — and without it here the new ownership check would turn a

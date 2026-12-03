@@ -80,7 +80,7 @@ describe("a deterministic timer", () => {
 });
 
 describe("a router-mediated action", () => {
-  it("compact: the router backend, the action and the Vesta-observed routing time", () => {
+  it("compact: the router backend, the action and the LODNARB-observed routing time", () => {
     expect(producerCompactSegments(routed)).toEqual({
       title: "Router · FunctionGemma",
       detail: "set_alarm · executed · routed in 240ms",
@@ -98,7 +98,7 @@ describe("a router-mediated action", () => {
       "Router engine": "functiongemma (host-reported)",
       "Router outcome": "act",
       "Router proposal": "set_alarm · admitted",
-      "Routing (Vesta-observed)": "240ms",
+      "Routing (LODNARB-observed)": "240ms",
       "Router native": "180ms",
       "Router status": "OK",
     });
@@ -147,7 +147,7 @@ describe("a router call the host never answered (build 1104: unbound service)", 
       "Router backend (selected)": "FunctionGemma",
       "Router engine": "not reported by host",
       "Router outcome": "error",
-      "Routing (Vesta-observed)": "67ms",
+      "Routing (LODNARB-observed)": "67ms",
       "Router status": "ERR_SERVICE_UNAVAILABLE",
       Router: "escalated to the chat model (error)",
     });

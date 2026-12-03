@@ -32,7 +32,7 @@
 // anyone deciding to change the contract.
 
 import { ROUTER_ADMISSION_POLICY_VERSION } from "../../guards/admission-policy";
-import { VESTA_APP_VERSION } from "../../build/app-version";
+import { LODNARB_APP_VERSION } from "../../build/app-version";
 import { sha256Utf8 } from "../../crypto/sha256";
 import { ROUTER_CONTEXT_TEMPLATE_VERSION } from "../../router/context-template";
 import { ROUTER_POLICY, ROUTER_POLICY_VERSION } from "../../router/policy";
@@ -66,7 +66,7 @@ const ENGINE = "functiongemma";
  */
 const thisBuild = () =>
   routerHostForThisBuild({
-    vestaVersion: VESTA_APP_VERSION,
+    vestaVersion: LODNARB_APP_VERSION,
     engines: hostedRouterEngines([ENGINE]),
     inference: { engine: ENGINE },
   });
@@ -107,12 +107,12 @@ const reason = (result: RouterCompatResult): string =>
 
 describe("the envelope this build reports", () => {
   it("reports the app version app.json declares", () => {
-    expect(thisBuild().vestaVersion).toBe(VESTA_APP_VERSION);
+    expect(thisBuild().vestaVersion).toBe(LODNARB_APP_VERSION);
     // The floor the experimental deployment path requires. Stated as a literal
     // on purpose: this is the number a manifest's `minVestaVersion` was written
     // against, so a build that fell below it must fail here rather than on a
     // device.
-    expect(VESTA_APP_VERSION).toBe("0.3.0");
+    expect(LODNARB_APP_VERSION).toBe("0.4.0");
   });
 
   it("speaks router protocol 3", () => {
@@ -179,7 +179,7 @@ describe("the envelope this build reports", () => {
     expect(routerEngineSystemPrompt("needle")).toBeNull();
     expect(
       routerHostForThisBuild({
-        vestaVersion: VESTA_APP_VERSION,
+        vestaVersion: LODNARB_APP_VERSION,
         engines: hostedRouterEngines(["needle"]),
         inference: { engine: "needle" },
       }).inferenceIdentity.systemPromptSha256,
@@ -188,7 +188,13 @@ describe("the envelope this build reports", () => {
 });
 
 describe("the app-version axis, on the real build", () => {
-  it("satisfies a manifest requiring 0.3.0", () => {
+  it("satisfies a manifest requiring 0.4.0", () => {
+    expect(reason(checkCompatibilityAxes(parsed({ minVestaVersion: "0.4.0" }).compatibility, thisBuild()))).toBe(
+      "ok",
+    );
+  });
+
+  it("still satisfies the 0.3.0 floor the current router manifests declare", () => {
     expect(reason(checkCompatibilityAxes(parsed({ minVestaVersion: "0.3.0" }).compatibility, thisBuild()))).toBe(
       "ok",
     );
@@ -202,17 +208,17 @@ describe("the app-version axis, on the real build", () => {
     );
   });
 
-  it.each(["0.3.1", "0.4.0", "1.0.0"])("refuses a manifest requiring %s", (min) => {
+  it.each(["0.4.1", "0.5.0", "1.0.0"])("refuses a manifest requiring %s", (min) => {
     // The direction that must keep working. A host that satisfied every floor
     // would satisfy `minVestaVersion` by accident rather than by comparison.
     const result = checkCompatibilityAxes(parsed({ minVestaVersion: min }).compatibility, thisBuild());
     expect(result.ok).toBe(false);
     expect(result.ok === false && result.reason).toBe("vesta-too-old");
     expect(result.ok === false && result.message).toContain(min);
-    expect(result.ok === false && result.message).toContain(VESTA_APP_VERSION);
+    expect(result.ok === false && result.message).toContain(LODNARB_APP_VERSION);
   });
 
-  it("refuses a manifest that caps Vesta below this build", () => {
+  it("refuses a manifest that caps LODNARB below this build", () => {
     const manifest = parsed();
     const capped = {
       ...manifest,
@@ -273,7 +279,7 @@ describe("the whole screen, on the real build", () => {
     const result = checkManifestCompatibility(
       parsed({ minVestaVersion: "0.3.0" }),
       routerHostForThisBuild({
-        vestaVersion: VESTA_APP_VERSION,
+        vestaVersion: LODNARB_APP_VERSION,
         engines: [],
         inference: { engine: ENGINE },
       }),

@@ -27,7 +27,7 @@ export type ApiErrorClass =
   | "usage_unavailable"
   /** The account cannot use plan sharing (eligibility, user, scope). Not fixed by retrying. */
   | "not_eligible"
-  /** The request asked for something plan sharing does not serve. A Vesta request-shape issue. */
+  /** The request asked for something plan sharing does not serve. A LODNARB request-shape issue. */
   | "unsupported"
   /** Credentials no longer authorize this: refresh once, then reauthorize. */
   | "auth"

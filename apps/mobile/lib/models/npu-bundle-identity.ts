@@ -16,7 +16,7 @@
 // `w<n>a<n>` segment is the precision, and the last segment carrying the vendor
 // prefix is the chipset. Nothing is inferred from a segment that is not there —
 // a name with no chipset in it yields NO chipset, and the import is refused
-// until the user states one. Vesta never substitutes this device's own SoC for
+// until the user states one. LODNARB never substitutes this device's own SoC for
 // a missing target: that would turn "I don't know what this was built for" into
 // "it was built for this phone", which is the one claim the compatibility guard
 // exists to check.
@@ -139,7 +139,7 @@ export function importedBundleSpec(
     return {
       ok: false,
       message:
-        `"${parsed.base}" does not say which chipset it was built for, and Vesta will ` +
+        `"${parsed.base}" does not say which chipset it was built for, and LODNARB will ` +
         "not assume it was this one. Enter the target chipset to import it anyway.",
     };
   }

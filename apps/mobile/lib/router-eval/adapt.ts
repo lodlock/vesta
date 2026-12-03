@@ -4,12 +4,12 @@
 //
 // The evaluation corpus is authored and frozen in `vesta-router`, and it is
 // frozen by SHA-256 (`corpus.ts`, WHAT "FROZEN" MEANS HERE). That makes its field
-// names something Vesta reads rather than something Vesta sets: renaming a key in
+// names something LODNARB reads rather than something LODNARB sets: renaming a key in
 // the corpus invalidates every digest, every baseline run taken against it and the
 // disjointness proof between `train/` and `eval/`. The corpus is the thing being
 // preserved; a reader that only understands its own spelling is the thing to fix.
 //
-// So this module maps the corpus's own vocabulary onto Vesta's, ONCE, at the
+// So this module maps the corpus's own vocabulary onto LODNARB's, ONCE, at the
 // boundary, before `corpus.ts` validates anything. Nothing downstream learns a
 // second spelling for anything.
 //
@@ -27,7 +27,7 @@
 // Two of the mappings are lossy in principle, so neither is allowed to be lossy in
 // fact:
 //
-//   `cancel` -> `no-tool`   Vesta's expectation vocabulary has three kinds and the
+//   `cancel` -> `no-tool`   LODNARB's expectation vocabulary has three kinds and the
 //                           corpus has four. A cancellation and an ordinary
 //                           conversational turn make the SAME demand of a router —
 //                           nothing executable, and a proposal is a defect — so
@@ -36,7 +36,7 @@
 //                           is a fact about the case that a reader of a report is
 //                           entitled to.
 //
-//   `unit-conversion`       The corpus's name for the tag Vesta's scorer reads as
+//   `unit-conversion`       The corpus's name for the tag LODNARB's scorer reads as
 //                           `unit-normalization`. BOTH are kept: the alias is added
 //                           so the metric has its denominator, and the original
 //                           stays so a per-tag report still says what the corpus
@@ -55,7 +55,7 @@
 // the user did not repeat.
 //
 // Router protocol 3's request has no field for it. A `RouterRequest` is `text` plus
-// a frozen `{ referenceTime, timeZone }` and nothing else, so Vesta cannot transmit
+// a frozen `{ referenceTime, timeZone }` and nothing else, so LODNARB cannot transmit
 // a prior turn even to a host that would accept one. This is not something an
 // adapter can paper over, and inventing a transport for it here would be inventing
 // a protocol.
@@ -81,14 +81,14 @@ export interface AdaptProblem {
 }
 
 export interface AdaptedCase {
-  /** The case in Vesta's own vocabulary, ready for `parseCase`. */
+  /** The case in LODNARB's own vocabulary, ready for `parseCase`. */
   value: Record<string, unknown>;
   problems: AdaptProblem[];
   notes: CorpusDialectNote[];
 }
 
 /**
- * The corpus's outcome words, mapped onto Vesta's three expectation kinds.
+ * The corpus's outcome words, mapped onto LODNARB's three expectation kinds.
  *
  * A closed set. An outcome word in neither dialect is left untouched so that
  * `corpus.ts` reports it as the unknown kind it is — an adapter that silently
@@ -96,7 +96,7 @@ export interface AdaptedCase {
  * could become a passing case.
  */
 const OUTCOME_KINDS: Record<string, "tool" | "no-tool" | "refuse"> = {
-  // Vesta's own, accepted unchanged so a native case and an adapted one take the
+  // LODNARB's own, accepted unchanged so a native case and an adapted one take the
   // same path.
   tool: "tool",
   "no-tool": "no-tool",
@@ -107,7 +107,7 @@ const OUTCOME_KINDS: Record<string, "tool" | "no-tool" | "refuse"> = {
   cancel: "no-tool",
 };
 
-/** Corpus tag -> the tag Vesta's scorer reads. The original is kept as well. */
+/** Corpus tag -> the tag LODNARB's scorer reads. The original is kept as well. */
 const TAG_ALIASES: Record<string, string> = {
   "unit-conversion": "unit-normalization",
 };
@@ -149,7 +149,7 @@ function underEitherName(
 }
 
 /**
- * One raw corpus line, in Vesta's vocabulary.
+ * One raw corpus line, in LODNARB's vocabulary.
  *
  * Takes and returns a plain object because it runs BEFORE validation: a value that
  * is the wrong type, or absent, is `corpus.ts`'s to report, and an adapter that
@@ -208,7 +208,7 @@ export function adaptCorpusCase(raw: unknown, where: string): AdaptedCase {
       }
     }
 
-    // `missing` is the corpus's list of withheld arguments; Vesta records ONE, and
+    // `missing` is the corpus's list of withheld arguments; LODNARB records ONE, and
     // records it without requiring it to match. The rest are not thrown away — the
     // whole list survives on `sourceMissing`, which is what a reader needs when a
     // case withholds two arguments and a model supplies one of them.

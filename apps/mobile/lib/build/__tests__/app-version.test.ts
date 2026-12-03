@@ -19,7 +19,7 @@
 import fs from "fs";
 import path from "path";
 
-import { VESTA_APP_VERSION } from "../app-version";
+import { LODNARB_APP_VERSION } from "../app-version";
 import { readBuildProvenance } from "../provenance";
 
 const MOBILE_ROOT = path.resolve(__dirname, "../../..");
@@ -31,15 +31,15 @@ const appJson = JSON.parse(fs.readFileSync(APP_JSON, "utf8")) as {
 
 describe("the one declared app version", () => {
   it("is what app.json says, read rather than restated", () => {
-    expect(VESTA_APP_VERSION).toBe(appJson.expo.version);
+    expect(LODNARB_APP_VERSION).toBe(appJson.expo.version);
   });
 
   it("is a version the router compatibility screen can read", () => {
     // `parseAppVersion` in `lib/router-model/version.ts` requires exactly
     // major.minor.patch — a two-component `expo.version` would make every
     // manifest refuse with `vesta-version-unknown`, which is a refusal about
-    // Vesta rather than about the artifact.
-    expect(VESTA_APP_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    // LODNARB rather than about the artifact.
+    expect(LODNARB_APP_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
   it("is the same field provenance reads off the embedded config", () => {
@@ -47,7 +47,7 @@ describe("the one declared app version", () => {
     // which is the right answer for describing an installed build — but the same
     // field, so the two cannot report different versions for one tree.
     expect(readBuildProvenance({ version: appJson.expo.version }).versionName).toBe(
-      VESTA_APP_VERSION,
+      LODNARB_APP_VERSION,
     );
   });
 
@@ -87,9 +87,17 @@ describe("nothing else states an app version of its own", () => {
     // Scoped to THIS version rather than to any semver, because plenty of
     // legitimate literals are versions of other things — the MCP protocol date,
     // a pinned LiteRT-LM coordinate, a model version in a comment. What must not
-    // appear is a second answer to "which Vesta is this".
+    // appear is a second answer to "which LODNARB is this".
+    //
+    // Two shapes are versions of other things that can coincide with this one
+    // and are not answers to that question: a comment, and the GenieX runtime
+    // version a QAIRT bundle declares (`runtimeVersion: "0.4.0"`, the bridge's
+    // runtime, unrelated to LODNARB 0.4.0).
+    const literal = `"${LODNARB_APP_VERSION}"`;
+    const statesThisVersion = (line: string) =>
+      line.includes(literal) && !/^\s*(\/\/|\*|\/\*)/.test(line) && !/\bruntimeVersion:\s*"/.test(line);
     const offenders = productionSources()
-      .filter((file) => fs.readFileSync(file, "utf8").includes(`"${VESTA_APP_VERSION}"`))
+      .filter((file) => fs.readFileSync(file, "utf8").split(/\r?\n/).some(statesThisVersion))
       .map((file) => path.relative(MOBILE_ROOT, file).split(path.sep).join("/"));
 
     expect(offenders).toEqual([]);

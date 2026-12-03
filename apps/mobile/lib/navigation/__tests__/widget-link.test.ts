@@ -1,5 +1,5 @@
-// The widget's deep links. Build 1206: `vesta:///chat?voice_text=What%20time%20is%20it?` showed
-// Expo Router's Unmatched Route screen — `vesta://chat` is the path `/chat`, and no `chat` route
+// The widget's deep links. Build 1206: `lodnarb:///chat?voice_text=What%20time%20is%20it?` showed
+// Expo Router's Unmatched Route screen — `lodnarb://chat` is the path `/chat`, and no `chat` route
 // exists (the chat screen is `/`). This was the case on SDK 55 as well: no lineage ever had a
 // `chat` route or a `+native-intent` rewrite. The fix is Expo Router's own system-path hook.
 
@@ -21,10 +21,10 @@ beforeEach(() => __resetWidgetLinkForTests());
 
 describe("the router never shows Unmatched Route for a widget link", () => {
   const forms = [
-    "vesta:///chat?voice_text=What%20time%20is%20it?", // as the Unmatched Route screen showed it
-    "vesta://chat?voice_text=What%20time%20is%20it%3F", // as VestaVoiceActivity builds it (Uri.encode)
-    "vesta://chat?focus=true", // widget header and chat bar
-    "vesta://chat",
+    "lodnarb:///chat?voice_text=What%20time%20is%20it?", // as the Unmatched Route screen showed it
+    "lodnarb://chat?voice_text=What%20time%20is%20it%3F", // as LodnarbVoiceActivity builds it (Uri.encode)
+    "lodnarb://chat?focus=true", // widget header and chat bar
+    "lodnarb://chat",
     "/chat?voice_text=hi",
     "chat",
   ];
@@ -34,14 +34,14 @@ describe("the router never shows Unmatched Route for a widget link", () => {
   });
 
   it("leaves every other path exactly as it arrived", () => {
-    for (const p of ["/", "/settings", "vesta://settings", "vesta:///history", "https://example.com/chat", "/chatgpt-plan", "vesta://chatter"]) {
+    for (const p of ["/", "/settings", "lodnarb://settings", "lodnarb:///history", "https://example.com/chat", "/chatgpt-plan", "lodnarb://chatter"]) {
       expect(redirectSystemPath({ path: p, initial: false })).toBe(p);
     }
     expect(isWidgetChatPath("https://example.com/chat")).toBe(false);
   });
 
   it("puts no payload in the route: the rewritten path carries no query", () => {
-    expect(redirectWidgetSystemPath("vesta://chat?voice_text=secret")).toBe("/");
+    expect(redirectWidgetSystemPath("lodnarb://chat?voice_text=secret")).toBe("/");
   });
 
   it("there is still no `chat` route, and the rewrite file is the router's own hook", () => {
@@ -53,23 +53,23 @@ describe("the router never shows Unmatched Route for a widget link", () => {
 
 describe("the payload", () => {
   it("decodes encoded text, including ? & + and non-ASCII", () => {
-    expect(parseWidgetLink("vesta://chat?voice_text=What%20time%20is%20it%3F")).toEqual({ kind: "voice", text: "What time is it?" });
-    expect(parseWidgetLink("vesta:///chat?voice_text=What%20time%20is%20it?")).toEqual({ kind: "voice", text: "What time is it?" });
-    expect(parseWidgetLink("vesta://chat?voice_text=a%26b%2Bc%3Dd")).toEqual({ kind: "voice", text: "a&b+c=d" });
-    expect(parseWidgetLink("vesta://chat?voice_text=che%20ore%20sono%3F%20%C3%A8")).toEqual({ kind: "voice", text: "che ore sono? è" });
+    expect(parseWidgetLink("lodnarb://chat?voice_text=What%20time%20is%20it%3F")).toEqual({ kind: "voice", text: "What time is it?" });
+    expect(parseWidgetLink("lodnarb:///chat?voice_text=What%20time%20is%20it?")).toEqual({ kind: "voice", text: "What time is it?" });
+    expect(parseWidgetLink("lodnarb://chat?voice_text=a%26b%2Bc%3Dd")).toEqual({ kind: "voice", text: "a&b+c=d" });
+    expect(parseWidgetLink("lodnarb://chat?voice_text=che%20ore%20sono%3F%20%C3%A8")).toEqual({ kind: "voice", text: "che ore sono? è" });
   });
 
   it("caps long text and ignores blank text", () => {
     const long = "x".repeat(5000);
-    expect(parseWidgetLink(`vesta://chat?voice_text=${long}`)).toEqual({ kind: "voice", text: "x".repeat(WIDGET_PREFILL_MAX_CHARS) });
-    expect(parseWidgetLink("vesta://chat?voice_text=%20%20")).toBeNull();
+    expect(parseWidgetLink(`lodnarb://chat?voice_text=${long}`)).toEqual({ kind: "voice", text: "x".repeat(WIDGET_PREFILL_MAX_CHARS) });
+    expect(parseWidgetLink("lodnarb://chat?voice_text=%20%20")).toBeNull();
   });
 
   it("first voice_text wins; malformed encoding is refused; focus is focus", () => {
-    expect(parseWidgetLink("vesta://chat?voice_text=one&voice_text=two")).toEqual({ kind: "voice", text: "one" });
-    expect(parseWidgetLink("vesta://chat?voice_text=%E0%A4%A")).toBeNull();
-    expect(parseWidgetLink("vesta://chat?focus=true")).toEqual({ kind: "focus" });
-    expect(parseWidgetLink("vesta://settings?voice_text=hi")).toBeNull();
+    expect(parseWidgetLink("lodnarb://chat?voice_text=one&voice_text=two")).toEqual({ kind: "voice", text: "one" });
+    expect(parseWidgetLink("lodnarb://chat?voice_text=%E0%A4%A")).toBeNull();
+    expect(parseWidgetLink("lodnarb://chat?focus=true")).toEqual({ kind: "focus" });
+    expect(parseWidgetLink("lodnarb://settings?voice_text=hi")).toBeNull();
     expect(parseWidgetLink(null)).toBeNull();
   });
 });
@@ -78,11 +78,11 @@ describe("delivery", () => {
   const RID_A = "3f2b8c1e-0a4d-4e6f-9b7a-1c2d3e4f5a6b";
   const RID_B = "9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b";
   const voice = (text: string, rid?: string) =>
-    `vesta://chat?voice_text=${encodeURIComponent(text)}${rid ? `&req=${rid}` : ""}`;
+    `lodnarb://chat?voice_text=${encodeURIComponent(text)}${rid ? `&req=${rid}` : ""}`;
 
   it("parses the widget's request id, and ignores a malformed one", () => {
     expect(parseWidgetLink(voice("hi", RID_A))).toEqual({ kind: "voice", text: "hi", requestId: RID_A });
-    expect(parseWidgetLink("vesta://chat?voice_text=hi&req=x%20y")).toEqual({ kind: "voice", text: "hi" });
+    expect(parseWidgetLink("lodnarb://chat?voice_text=hi&req=x%20y")).toEqual({ kind: "voice", text: "hi" });
   });
 
   it("a launch intent re-read (remount, activity recreated with the same intent) is delivered once", () => {
@@ -122,14 +122,14 @@ describe("delivery", () => {
   });
 
   it("id-less links: every event is its own delivery; an identical launch URL is read once", () => {
-    const url = "vesta://chat?voice_text=What%20time%20is%20it%3F";
+    const url = "lodnarb://chat?voice_text=What%20time%20is%20it%3F";
     expect(takeWidgetLink(url)).not.toBeNull();
     expect(takeWidgetLink(url)).not.toBeNull();
     expect(takeInitialWidgetLink(url)).toBeNull(); // already delivered in this process
-    expect(takeInitialWidgetLink("vesta://chat?voice_text=different")).not.toBeNull();
-    expect(takeInitialWidgetLink("vesta://chat?focus=true")).not.toBeNull();
-    expect(takeInitialWidgetLink("vesta://chat?focus=true")).toBeNull();
-    expect(takeWidgetLink("vesta://chat?focus=true")).not.toBeNull();
+    expect(takeInitialWidgetLink("lodnarb://chat?voice_text=different")).not.toBeNull();
+    expect(takeInitialWidgetLink("lodnarb://chat?focus=true")).not.toBeNull();
+    expect(takeInitialWidgetLink("lodnarb://chat?focus=true")).toBeNull();
+    expect(takeWidgetLink("lodnarb://chat?focus=true")).not.toBeNull();
   });
 
   it("remembers a bounded number of requests", () => {
@@ -167,11 +167,11 @@ describe("the chat screen's wiring", () => {
 });
 
 describe("the native widget request", () => {
-  it("VestaVoiceActivity stamps every widget voice link with a fresh request id", () => {
+  it("LodnarbVoiceActivity stamps every widget voice link with a fresh request id", () => {
     const kt = fs.readFileSync(
-      path.join(__dirname, "../../../native/android/src/main/java/com/cosmico/vesta/VestaVoiceActivity.kt"),
+      path.join(__dirname, "../../../native/android/src/main/java/com/postcog/lodnarb/LodnarbVoiceActivity.kt"),
       "utf8",
     );
-    expect(kt).toContain('vesta://chat?voice_text=${Uri.encode(spokenText)}&req=${java.util.UUID.randomUUID()}');
+    expect(kt).toContain('lodnarb://chat?voice_text=${Uri.encode(spokenText)}&req=${java.util.UUID.randomUUID()}');
   });
 });

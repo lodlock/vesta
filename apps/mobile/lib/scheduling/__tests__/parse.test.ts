@@ -559,7 +559,7 @@ describe("second-unit timers (device regression)", () => {
   });
 
   it("asks rather than reinterpreting an unsupported unit", () => {
-    // Milliseconds are not a unit Vesta knows. Silently reading "500" as 500
+    // Milliseconds are not a unit LODNARB knows. Silently reading "500" as 500
     // of something else would be the worst possible answer.
     const p = parse("Set a 500 millisecond timer");
     if (p.status !== "ambiguous") throw new Error(`expected ambiguous, got ${p.status}`);

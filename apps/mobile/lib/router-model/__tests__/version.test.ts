@@ -136,7 +136,7 @@ describe("parseAppVersion", () => {
     // npu-compat's parser tolerates a version inside a longer runtime banner,
     // which is right there and wrong for a compatibility floor a model declares.
     expect(parseAppVersion("0.2")).toBeNull();
-    expect(parseAppVersion("Vesta 0.2.0")).toBeNull();
+    expect(parseAppVersion("LODNARB 0.2.0")).toBeNull();
     expect(parseAppVersion(null)).toBeNull();
   });
 });

@@ -6,11 +6,11 @@ WHY THIS IS A SCRIPT AND NOT A COMMITTED VENDOR DROP
     The archive and the weights are Apache-2.0 (Cactus-Compute/needle3 on
     Hugging Face carries the full licence text, and a copy lands beside the
     binaries), so redistributing them would be permitted. They are still fetched
-    rather than committed, for the reason Vesta already applies to .gguf files:
+    rather than committed, for the reason LODNARB already applies to .gguf files:
     a 34 MB model in git is 34 MB in every clone, forever, for an experiment
     that may not be adopted.
 
-    Nothing in the app downloads any of this. Vesta is offline-first; the only
+    Nothing in the app downloads any of this. LODNARB is offline-first; the only
     outbound request a default build makes is a model the user picked. This is a
     DEVELOPER BUILD STEP, run deliberately, on a workstation.
 
@@ -60,7 +60,7 @@ FILES = [
 
 # Where the device expects the model. External app-specific storage, so adb can
 # write it without root and Android removes it with the app.
-DEVICE_PATH = "/sdcard/Android/data/com.cosmico.vesta/files/needle/needle3.cact"
+DEVICE_PATH = "/sdcard/Android/data/com.postcog.lodnarb/files/needle/needle3.cact"
 
 
 def repo_root() -> str:
@@ -107,12 +107,12 @@ def fetch() -> int:
         # The digest is printed, not checked against a pinned value. Cactus
         # publishes no digest for these files, so a hard-coded one here would
         # be a baseline of our own invention masquerading as verification --
-        # the same distinction Vesta draws for NPU bundles, which are labelled
+        # the same distinction LODNARB draws for NPU bundles, which are labelled
         # user_supplied_baseline rather than verified.
         print(f"ok  {size / (1024 * 1024):.2f} MB  sha256:{sha256(target)[:16]}")
 
     print("\nDone. The static library and header are in place; the next")
-    print("`VESTA_ENABLE_ROUTER=1 npx expo prebuild --platform android --clean`")
+    print("`LODNARB_ENABLE_ROUTER=1 npx expo prebuild --platform android --clean`")
     print("will pick them up.")
     print_adb()
     return 0

@@ -54,7 +54,7 @@ describe("the repeat-penalty row", () => {
 
   // The row is always drawn, because its absence is the thing being
   // investigated. "not sent" is the honest rendering of an absent request —
-  // never "1.0", which Vesta did not send even though it is what applies.
+  // never "1.0", which LODNARB did not send even though it is what applies.
   it("says it was not sent rather than printing the runtime's default", () => {
     const line = samplingLines(
       "qualcomm_npu",
@@ -77,7 +77,7 @@ describe("the repeat-window row", () => {
   });
 
   // Absent rather than "not sent": there is no parameter for it on either
-  // GenieX lane, and "not sent" would read as a choice Vesta made.
+  // GenieX lane, and "not sent" would read as a choice LODNARB made.
   it("is absent on both GenieX lanes", () => {
     for (const lane of ["qualcomm_npu", "geniex_llama_cpp"] as const) {
       expect(row(lane, "Repeat window")).toBeUndefined();

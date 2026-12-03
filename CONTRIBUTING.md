@@ -1,6 +1,6 @@
-# Contributing to Vesta
+# Contributing to LODNARB
 
-Thanks for your interest in contributing to Vesta! This guide will help you get started.
+Thanks for your interest in contributing to LODNARB! This guide will help you get started.
 
 ## Code of Conduct
 
@@ -103,7 +103,7 @@ apps/mobile/
 │   ├── native/            # TS bridges to the Kotlin modules
 │   ├── storage/           # SQLite layer (expo-sqlite)
 │   └── store/             # Zustand state management
-├── native/android/        # Kotlin: SystemActionsModule, VestaService, widget + voice activities
+├── native/android/        # Kotlin: SystemActionsModule, LodnarbService, widget + voice activities
 └── plugins/               # Expo config plugins (copy + register native code on prebuild)
 ```
 

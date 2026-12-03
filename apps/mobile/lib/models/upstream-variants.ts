@@ -70,7 +70,7 @@ export interface UpstreamVariant {
  * Keyed by the canonical variant id: the publisher's model name, lowercased.
  *
  * The key is the string an artifact's provenance is matched against, so it is
- * deliberately the repo name and not a Vesta id — `hfRepo`, a GGUF's
+ * deliberately the repo name and not a LODNARB id — `hfRepo`, a GGUF's
  * `general.basename`, a GenieX manager key and an AI Hub export name all spell
  * the same model this way once case and separators are normalised.
  */
@@ -129,10 +129,10 @@ export const UPSTREAM_VARIANTS: Readonly<Record<string, UpstreamVariant>> = {
 };
 
 /**
- * Repos Vesta itself ships or installs, pinned to a variant by hand.
+ * Repos LODNARB itself ships or installs, pinned to a variant by hand.
  *
  * A pin exists because a repacker's repo name is not always the model's name
- * (and because being explicit about the repos in Vesta's own catalog costs
+ * (and because being explicit about the repos in LODNARB's own catalog costs
  * nothing). Everything else goes through the derivation below, which is
  * strict: a repo resolves only when a normalised candidate equals a variant id
  * exactly.
@@ -152,7 +152,7 @@ export type VariantRoute =
   | "artifact-name";
 
 export const VARIANT_ROUTE_LABELS: Record<VariantRoute, string> = {
-  "repo-pin": "the source repository, pinned in Vesta's own catalog",
+  "repo-pin": "the source repository, pinned in LODNARB's own catalog",
   "artifact-metadata": "the artifact's own metadata",
   "hf-repo": "the source repository name",
   "runtime-model-name": "the runtime model manager's own key for it",
@@ -333,7 +333,7 @@ export function resolveUpstreamVariant(
     return id ? { id, variant: table[id], route, evidence, key } : null;
   };
 
-  // 1. An explicit pin for a repo Vesta ships.
+  // 1. An explicit pin for a repo LODNARB ships.
   if (model.hfRepo) {
     const pinned = pins[model.hfRepo.trim().toLowerCase()];
     if (pinned) {

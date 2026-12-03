@@ -199,7 +199,7 @@ export default function ModelsScreen() {
     setImportChecksum("");
   };
 
-  // Where Vesta's preferred model stands against the last hub answer. One
+  // Where LODNARB's preferred model stands against the last hub answer. One
   // curated entry today, so the first is the one the card describes.
   const preferred = npuCatalog[0];
   const qwenAvailability = useMemo(
@@ -264,7 +264,7 @@ export default function ModelsScreen() {
 
   // Share the exact Hub card list with installed-row deduplication. This is
   // still the existing fresh-install compatibility filter, not an admission
-  // rule for managing models already in Vesta's registry.
+  // rule for managing models already in LODNARB's registry.
   const hubBreakdown = useMemo(
     () => npuHub.snapshot
       ? breakDownHubModels(npuHub.snapshot.models, npu.soc, npu.chipsets)
@@ -299,7 +299,7 @@ export default function ModelsScreen() {
   return (
     <KeyboardAwareScrollView style={styles.container} contentContainerStyle={styles.content}>
       <Text style={styles.notice}>
-        Browsing or downloading a model is the only time Vesta uses the network, and only when you tap. Everything else stays on your device.
+        Browsing or downloading a model is the only time LODNARB uses the network, and only when you tap. Everything else stays on your device.
       </Text>
       <View style={styles.deviceRow}>
         <Text style={styles.deviceText}>
@@ -466,7 +466,7 @@ export default function ModelsScreen() {
         />
         <Text style={styles.rowHint}>
           Given one, the file must match it or nothing is imported. Left empty,
-          Vesta hashes the file at import and remembers it, so a later change is
+          LODNARB hashes the file at import and remembers it, so a later change is
           detectable. A `.sha256` next to the file is picked up automatically.
         </Text>
         <TouchableOpacity
@@ -492,7 +492,7 @@ export default function ModelsScreen() {
           <Text style={styles.sectionTitle}>Import Qualcomm NPU bundle</Text>
           <View style={styles.card}>
             <Text style={styles.rowDesc}>
-              Import a local GenieX/QAIRT bundle ZIP. Vesta verifies its runtime,
+              Import a local GenieX/QAIRT bundle ZIP. LODNARB verifies its runtime,
               target chipset, files and metadata before installing it.
             </Text>
             <Text style={styles.rowHint}>
@@ -694,7 +694,7 @@ function ActivateControl({
       <View style={[styles.btn, styles.btnPrimary, styles.btnBusy]}>
         <ActivityIndicator size="small" color="#fff" />
         {/* A spinner, never a percentage. GenieX reports no progress at all
-            while it creates a model, so a bar here would be a number Vesta
+            while it creates a model, so a bar here would be a number LODNARB
             made up — and a made-up bar that sits still reads as a hang. */}
         <Text style={styles.btnPrimaryText}>Loading model…</Text>
       </View>
@@ -1115,7 +1115,7 @@ function NpuSection({
           <Text style={styles.rowDesc}>
             The Hexagon runtime is ready
             {npu.runtimeVersion ? ` (QAIRT ${npu.runtimeVersion})` : ""}, but
-            Vesta has no NPU model compiled for{" "}
+            LODNARB has no NPU model compiled for{" "}
             {npu.soc ?? "this device's chipset"} yet.
           </Text>
           <Text style={styles.rowHint}>
@@ -1126,7 +1126,7 @@ function NpuSection({
         </View>
       ) : (
         <>
-          {/* Vesta's preferred model keeps its card whatever the hub says —
+          {/* LODNARB's preferred model keeps its card whatever the hub says —
               it is a recommendation, not an offer. The Hub answer only
               controls acquisition; installed management needs no Hub offer. */}
           {catalog.map((m) => {
@@ -1159,9 +1159,9 @@ function NpuSection({
                 ~{Math.round(m.minRamMb / 1024)} GB RAM · {m.license}
               </Text>
 
-              {/* Vesta's recommendation, stated as one. It stays on the card
+              {/* LODNARB's recommendation, stated as one. It stays on the card
                   whether or not Qualcomm currently ships it. */}
-              <Text style={styles.rowHint}>Vesta&rsquo;s preferred NPU model</Text>
+              <Text style={styles.rowHint}>LODNARB&rsquo;s preferred NPU model</Text>
 
               {row && !downloading && (
                 <>
@@ -1348,7 +1348,7 @@ function HubCatalogSection({
               {/* Named on its own card below, never folded into a bare count —
                   the count this replaces hid five installable models. */}
               {breakdown.excluded.length > 0
-                ? ` · ${breakdown.excluded.length} Vesta cannot load`
+                ? ` · ${breakdown.excluded.length} LODNARB cannot load`
                 : ""}
             </Text>
             {/* "14 compatible" alone was a claim this screen could not support:
@@ -1405,11 +1405,11 @@ function HubCatalogSection({
       )}
 
       {/* Named, not counted. These are for this silicon and the runtime would
-          take them; it is Vesta that has nowhere to put them, so the row says
+          take them; it is LODNARB that has nowhere to put them, so the row says
           which type it was and leaves the model identifiable. */}
       {breakdown && breakdown.excluded.length > 0 && (
         <View style={styles.card}>
-          <Text style={styles.rowTitle}>Listed, but Vesta cannot load them</Text>
+          <Text style={styles.rowTitle}>Listed, but LODNARB cannot load them</Text>
           <Text style={styles.rowHint}>
             Qualcomm lists these for {soc ?? "this chipset"}. This build has no
             wrapper for their model type, so they are not offered here.
@@ -1449,13 +1449,13 @@ function HubCatalogSection({
             <Text style={styles.rowHint}>
               {m.entry.modelType} · Qualcomm Hexagon NPU
             </Text>
-            {/* The one claim Vesta can make about a vision bundle, made before
+            {/* The one claim LODNARB can make about a vision bundle, made before
                 the download rather than after it. The text half of these
                 bundles is an ordinary Genie dialog — the vision encoder ships
-                beside it and Vesta does not drive it. See RUNNABLE_TYPES. */}
+                beside it and LODNARB does not drive it. See RUNNABLE_TYPES. */}
             {isVisionType(m.entry.modelType) && (
               <Text style={styles.rowHint}>
-                Vision model. Vesta loads the text half only, and that has not
+                Vision model. LODNARB loads the text half only, and that has not
                 been verified on this device yet.
               </Text>
             )}

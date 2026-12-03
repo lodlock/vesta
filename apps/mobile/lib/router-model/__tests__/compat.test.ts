@@ -71,7 +71,7 @@ describe("tool schema version", () => {
   });
 });
 
-describe("Vesta version range", () => {
+describe("LODNARB version range", () => {
   it("refuses an app older than the declared minimum", () => {
     const result = checkManifestCompatibility(manifest(), host({ vestaVersion: "0.1.9" }));
     expect(reason(result)).toBe("vesta-too-old");

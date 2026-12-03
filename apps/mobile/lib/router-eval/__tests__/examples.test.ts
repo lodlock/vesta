@@ -127,7 +127,7 @@ describe("the worked evaluation run", () => {
         "latency",
         "malformedOutput",
         "outcome",
-        // The engine's arguments, normalized by the envelope into Vesta's own
+        // The engine's arguments, normalized by the envelope into LODNARB's own
         // terms. Not raw output, which stays in the host's debug record.
         "proposedParameters",
         "proposedTool",

@@ -61,7 +61,7 @@ import type { InstalledModel } from "./types";
  *                           generation has produced one.
  *   OPTIONAL_THINKING       the chat format carries a reasoning channel AND a
  *                           variable that enables or disables it. This is the
- *                           Qwen3 hybrid shape, and it is the state Vesta's own
+ *                           Qwen3 hybrid shape, and it is the state LODNARB's own
  *                           `enableThinking` option is meaningful in.
  *   CONFIRMED_NON_THINKING  a chat template WAS read and expresses no reasoning
  *                           channel at all. A statement about the chat format,
@@ -122,7 +122,7 @@ export const THINKING_EVIDENCE_LABELS: Record<ThinkingEvidenceSource, string> = 
  */
 export const CAPABILITY_LIMITS =
   "A chat template that expresses no reasoning channel means this model has " +
-  "no dedicated thinking mode in the format Vesta drives it with. It is not a " +
+  "no dedicated thinking mode in the format LODNARB drives it with. It is not a " +
   "promise that the weights never emit reasoning prose.";
 
 /**
@@ -374,7 +374,7 @@ export function chatTemplateSignals(template: string): ChatTemplateSignals {
  *
  *  1. **A switch outranks everything else here.** A template carrying both a
  *     switch and a marker is the hybrid shape, and reporting it as always-on
- *     would make Vesta's own `enableThinking: false` look like it was fighting
+ *     would make LODNARB's own `enableThinking: false` look like it was fighting
  *     the model.
  *  2. **A channel OPENED in the generation prompt is always-on.** The template
  *     puts the model inside a reasoning block before it writes a token.
@@ -731,7 +731,7 @@ export const THINKING_RECORD_VERSION = 2;
  * bytes is detected and ignored instead of inherited.
  *
  * `provenance` is kept RAW rather than resolved. Which published variant a
- * claim names is a question about Vesta's own table — a table that changes
+ * claim names is a question about LODNARB's own table — a table that changes
  * when a model is added to it — so resolving at install would freeze an answer
  * that a later build knows better. The claims are facts about the bytes; the
  * conclusion is computed on every read.
@@ -940,9 +940,9 @@ export function thinkingCapabilityFor(
  * What the user chose for a model whose reasoning can be switched.
  *
  * `null` is a value, not a missing one: it means "whatever the model's own
- * chat template does by default", and it is what every row starts at. Vesta
+ * chat template does by default", and it is what every row starts at. LODNARB
  * passes NOTHING to the runtime for it, so the default is upstream's rather
- * than Vesta's opinion of upstream's — which for Qwen3 is reasoning ON.
+ * than LODNARB's opinion of upstream's — which for Qwen3 is reasoning ON.
  */
 export type ThinkingPreference = "on" | "off" | null;
 
@@ -966,15 +966,15 @@ export const THINKING_PREFERENCE_LABELS: Record<"on" | "off", string> = {
  *   llama_cpp          `llm-engine.generate` passes `enable_thinking` into
  *                      llama.rn's `completion`, which hands it to
  *                      `getFormattedChat` and so to the Jinja renderer as the
- *                      template variable of that name. Attested: Vesta's
+ *                      template variable of that name. Attested: LODNARB's
  *                      assist surface has driven it as `false` since the
  *                      surface existed.
  *   geniex_llama_cpp   `npuGenerate` forwards `enableThinking` to
- *   qualcomm_npu       `VestaNpuModule.generate`, which calls GenieX's
+ *   qualcomm_npu       `LodnarbNpuModule.generate`, which calls GenieX's
  *                      `applyChatTemplate(messages, tools, enableThinking,
  *                      addGenerationPrompt)` — the SDK's own parameter, read
  *                      out of the AAR. So the runtime API does expose a way to
- *                      apply it, and it is applied. What Vesta cannot do is
+ *                      apply it, and it is applied. What LODNARB cannot do is
  *                      attest the RESULT: GenieX renders the template itself
  *                      and reports nothing about what it did with the flag,
  *                      and QAIRT's reasoning output is still an open audit
@@ -989,7 +989,7 @@ export const THINKING_PREFERENCE_LABELS: Record<"on" | "off", string> = {
 export interface ThinkingSwitchLane {
   /** Does this lane pass the value to the model at all? */
   appliesSwitch: boolean;
-  /** Can Vesta show that the runtime honoured it? */
+  /** Can LODNARB show that the runtime honoured it? */
   attested: boolean;
   /** How it travels, in one phrase. */
   via: string;
@@ -1033,7 +1033,7 @@ export interface ThinkingSwitchControl {
   /** Offer the control, or do not. There is no third answer. */
   exposed: boolean;
   /**
-   * Whether Vesta can say this model's reasoning is actually under the user's
+   * Whether LODNARB can say this model's reasoning is actually under the user's
    * control: a switch exists in this artifact, the lane carries it, AND the
    * lane can show the runtime honoured it.
    *
@@ -1085,7 +1085,7 @@ export interface ThinkingSwitchControl {
  *  2. a switch is evidenced in THIS ARTIFACT's own chat template. A model that
  *     is OPTIONAL because its PUBLISHER says so — a QAIRT bundle identified by
  *     provenance whose own tokenizer config exposed no template — has nothing
- *     here to carry the value, and offering the control would be Vesta
+ *     here to carry the value, and offering the control would be LODNARB
  *     pretending it read a template it did not. The identity is still honoured
  *     for the STATE; it just cannot produce a switch.
  *  3. the lane passes the value to the model at all.
@@ -1125,11 +1125,11 @@ export function thinkingSwitchControl(
         ? `${THINKING_CAPABILITY_LABELS[report.capability]}: there is no switch to offer.`
         : blocked === "no-switch-in-artifact"
           ? "This model's reasoning is switchable upstream, but no chat template carrying the" +
-            " switch was read from this artifact, so Vesta has nothing to send it through."
+            " switch was read from this artifact, so LODNARB has nothing to send it through."
           : blocked === "backend-cannot-apply"
             ? `This backend cannot apply a chat-template switch: ${lane.via}.`
             : `This lane would send it as \`${switchName}\` — ${lane.via} — but it renders the` +
-              " template itself and reports nothing back, so Vesta cannot confirm the runtime" +
+              " template itself and reports nothing back, so LODNARB cannot confirm the runtime" +
               " honoured it. No reasoning control is offered here until that can be verified.";
   return {
     // A control is offered only where control can be ATTESTED. `applied` keeps
@@ -1153,7 +1153,7 @@ export function thinkingSwitchControl(
  * own template default standing instead of restating it, which is also what
  * keeps this change invisible for every user who never touches the control.
  *
- * `suppressed` is Vesta's own stronger policy and wins over the preference:
+ * `suppressed` is LODNARB's own stronger policy and wins over the preference:
  * the spoken assist surface has no room to think out loud, and a background
  * memory extraction is not a conversation. Both have passed `false` since
  * before there was a preference, and a user's "Thinking on" must not turn
@@ -1225,7 +1225,7 @@ export function describeThinkingCapability(
 // ── The user-facing status: capability AND controllability ──────────────────
 
 /**
- * What Vesta says about a model's reasoning, in the five meanings that are
+ * What LODNARB says about a model's reasoning, in the five meanings that are
  * actually distinguishable.
  *
  * This is a SEPARATE question from {@link ThinkingCapability}, and conflating
@@ -1241,15 +1241,15 @@ export function describeThinkingCapability(
  * GenieX renders the template itself and reports nothing back, so nothing in
  * the build can attest that the flag did anything — which is why no control is
  * offered there at all. Calling that model
- * "Thinking optional" is a claim about Vesta's control that Vesta cannot make.
+ * "Thinking optional" is a claim about LODNARB's control that LODNARB cannot make.
  * It has, however, physically produced a reasoning block on device — which is
  * a fact, and the one this status names.
  *
- *   optional   Vesta can actually control reasoning on and off for THIS
+ *   optional   LODNARB can actually control reasoning on and off for THIS
  *              artifact on THIS lane: the switch is offered AND the lane can
  *              show the runtime honoured it.
  *   observed   this exact installed artifact HAS physically emitted reasoning
- *              on this device, and Vesta cannot currently control whether it
+ *              on this device, and LODNARB cannot currently control whether it
  *              does so.
  *   capable    artifact or publisher evidence says a reasoning channel is
  *              supported, this exact artifact has not been observed using one,
@@ -1263,7 +1263,7 @@ export function describeThinkingCapability(
  * two-level labelling could make:
  *
  *   - **capability is not controllability.** A switch in a template is not a
- *     switch Vesta can attest.
+ *     switch LODNARB can attest.
  *   - **observation is not controllability.** Seeing reasoning says the model
  *     reasons, never that it can be stopped.
  *   - **absence of observed thinking NEVER proves non-thinking.** `none` comes
@@ -1287,13 +1287,13 @@ export const THINKING_STATUS_LABELS: Record<ThinkingStatus, string> = {
  */
 export const THINKING_STATUS_MEANINGS: Record<ThinkingStatus, string> = {
   optional:
-    "Vesta can turn this model's reasoning on and off, and the lane can show the runtime honoured it.",
+    "LODNARB can turn this model's reasoning on and off, and the lane can show the runtime honoured it.",
   observed:
-    "This exact artifact has produced a reasoning block on this device. Vesta cannot currently control whether it does.",
+    "This exact artifact has produced a reasoning block on this device. LODNARB cannot currently control whether it does.",
   capable:
     "Evidence says this model supports a reasoning channel. It has not been observed using one here, and there is no attested control.",
   none:
-    "Evidence about this exact variant and artifact says it has no dedicated reasoning channel in the format Vesta drives it with.",
+    "Evidence about this exact variant and artifact says it has no dedicated reasoning channel in the format LODNARB drives it with.",
   unknown: "Nothing readable said either way.",
 };
 
@@ -1336,7 +1336,7 @@ export interface ThinkingStatusReport {
  * persisted for it, so no migration and nothing that can go stale.
  *
  * Precedence, and why it is this way round: `optional` outranks `observed`
- * because the definition of `observed` says in so many words that Vesta cannot
+ * because the definition of `observed` says in so many words that LODNARB cannot
  * control the channel, so a controllable model is never `observed`. `observed`
  * outranks `capable` because one is a thing that happened and the other is a
  * claim about a model. Both outrank `none`, which is unreachable from a

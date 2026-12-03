@@ -76,7 +76,7 @@ jest.mock("../../orchestrator/memory-manager", () => ({ runMemoryDecay: jest.fn(
 jest.mock("../../orchestrator/session-warmer", () => ({ warmSessionCache: jest.fn(async () => {}) }));
 jest.mock("../../orchestrator/session-boundary", () => ({ runSessionBoundary: jest.fn(async () => {}) }));
 jest.mock("../../llm/session-cache", () => ({ clearPrefixSessionCache: jest.fn(async () => {}) }));
-jest.mock("../../native/vesta-service", () => ({ startVestaService: jest.fn(async () => {}) }));
+jest.mock("../../native/lodnarb-service", () => ({ startLodnarbService: jest.fn(async () => {}) }));
 jest.mock("../../models/model-registry", () => ({
   ensureLegacyMigration: jest.fn(async () => {}),
   getActiveModel: jest.fn(async () => ({ id: "gemma", displayName: "Gemma", filePath: "/g", artifact: "gguf", backend: "llama_cpp" })),

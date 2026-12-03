@@ -155,7 +155,7 @@ export default function FallbackProfileScreen() {
         accessibilityRole="radio" accessibilityState={{ checked: draft.mode === mode, disabled }}
         disabled={disabled} style={[styles.control, draft.mode === mode && styles.selected]}
         onPress={() => setDraft((p) => ({ ...p, mode }))}>
-        <Text style={styles.button}>{mode === "recommended" ? "Vesta recommended" : "Custom"}</Text>
+        <Text style={styles.button}>{mode === "recommended" ? "LODNARB recommended" : "Custom"}</Text>
       </TouchableOpacity>)}
     </View>
     <TouchableOpacity accessibilityRole="button" disabled={refreshing} style={styles.control} onPress={() => void refresh()}>
@@ -287,7 +287,7 @@ export default function FallbackProfileScreen() {
           describe one model two ways. */}
       {choices.primary && primaryThinking &&
         <Text style={styles.details} selectable>{primaryThinking}</Text>}
-      <Text style={styles.details}>Primary lane is planner inferred from evidence, not a confirmation of the currently loaded compute setting. Vesta recommended and Custom describe profile choices, not active models.</Text>
+      <Text style={styles.details}>Primary lane is planner inferred from evidence, not a confirmation of the currently loaded compute setting. LODNARB recommended and Custom describe profile choices, not active models.</Text>
       <Text style={styles.heading}>If unavailable:</Text>
       {FALLBACK_LANES.map((lane) => {
         const s = slots[lane];

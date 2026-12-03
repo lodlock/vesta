@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 import android.content.ComponentName
 import android.content.Context
@@ -36,7 +36,7 @@ import java.util.concurrent.atomic.AtomicReference
  * the actual envelopes. It asserts nothing about routing QUALITY — which tool a
  * given sentence should produce is the eval corpus's question
  * (`docs/router-model-contract.md` §10) and a model this test happens to find on
- * the device is not evidence about the model Vesta will ship.
+ * the device is not evidence about the model LODNARB will ship.
  *
  * IT RUNS PER ENGINE, AND THAT IS THE POINT
  *
@@ -52,7 +52,7 @@ import java.util.concurrent.atomic.AtomicReference
  *   ./gradlew :app:installDebug :app:installDebugAndroidTest
  *   adb shell am instrument -w \
  *     -e modelPath /data/local/tmp/vesta-router.litertlm \
- *     com.cosmico.vesta.test/androidx.test.runner.AndroidJUnitRunner
+ *     com.postcog.lodnarb.test/androidx.test.runner.AndroidJUnitRunner
  *
  * `/data/local/tmp` rather than the app's external files directory, and the path
  * passed as an argument rather than assumed. Two reasons, one practical and one
@@ -64,7 +64,7 @@ import java.util.concurrent.atomic.AtomicReference
  *     world-traversable and a pushed file is world-readable, so the app can open it
  *     by absolute path;
  *   - an explicit absolute path is the PRODUCTION path. The development convention
- *     in `VestaRouterModule` is a developer convenience that exists only until the
+ *     in `LodnarbRouterModule` is a developer convenience that exists only until the
  *     router-model install path does; a test that could only work through it would
  *     be testing the convenience.
  *
@@ -83,7 +83,7 @@ class RouterEngineDeviceTest {
         const val CALL_TIMEOUT_SECONDS = 120L
 
         /** Logcat tag the packaging smoke test writes its envelopes under. */
-        const val SMOKE_TAG = "VestaRouterSmoke"
+        const val SMOKE_TAG = "LodnarbRouterSmoke"
 
         /**
          * Logcat tag for the deployed-artifact run on its own canonical input.
@@ -94,7 +94,7 @@ class RouterEngineDeviceTest {
          * declares. Reading one as the other would credit a tuned model with a
          * stock model's result, or the reverse.
          */
-        const val CANON_TAG = "VestaRouterCanon"
+        const val CANON_TAG = "LodnarbRouterCanon"
 
         /**
          * The four shapes one run has to cover, named so a log line is readable.
@@ -113,10 +113,10 @@ class RouterEngineDeviceTest {
         )
 
         /**
-         * Vesta-shaped tool schemas, deliberately a SUBSET and deliberately real.
+         * LODNARB-shaped tool schemas, deliberately a SUBSET and deliberately real.
          *
          * Real names and real argument names, because the whole claim being tested is
-         * that what comes back is expressed in Vesta's terms. A subset, because this
+         * that what comes back is expressed in LODNARB's terms. A subset, because this
          * is a runtime check and not an eval run — the full surface lives in
          * `lib/tools/tool-registry.ts` and is sent by the app.
          */
@@ -181,17 +181,17 @@ class RouterEngineDeviceTest {
     }
 
     private lateinit var context: Context
-    private var router: IVestaRouter? = null
+    private var router: ILodnarbRouter? = null
     private var connection: ServiceConnection? = null
 
     @Before
     fun bind() {
         context = InstrumentationRegistry.getInstrumentation().targetContext
         val latch = CountDownLatch(1)
-        val bound = AtomicReference<IVestaRouter?>()
+        val bound = AtomicReference<ILodnarbRouter?>()
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                bound.set(IVestaRouter.Stub.asInterface(binder))
+                bound.set(ILodnarbRouter.Stub.asInterface(binder))
                 latch.countDown()
             }
 
@@ -203,7 +203,7 @@ class RouterEngineDeviceTest {
         assertTrue(
             "bindService refused",
             context.bindService(
-                Intent(context, VestaRouterService::class.java),
+                Intent(context, LodnarbRouterService::class.java),
                 conn,
                 Context.BIND_AUTO_CREATE,
             ),
@@ -302,7 +302,7 @@ class RouterEngineDeviceTest {
      * This case is why `FunctionGemmaNative` reads eight bytes before it hands the
      * path over. LiteRT-LM does not RETURN an error for an unreadable artifact; it
      * aborts the process (`litert_lm_loader.h:93 Check failed: Initialize() is OK`,
-     * `Fatal signal 6 (SIGABRT) ... com.cosmico.vesta:router`, observed here on
+     * `Fatal signal 6 (SIGABRT) ... com.postcog.lodnarb:router`, observed here on
      * 2026-09-24). Without the header check this test did not fail — it HUNG, for
      * the full timeout, because the process that owed it a callback was gone.
      *
@@ -335,7 +335,7 @@ class RouterEngineDeviceTest {
     /**
      * The claim this entire task rests on.
      *
-     * A real `.litertlm`, opened by LiteRT-LM in `:router`, given Vesta's own tool
+     * A real `.litertlm`, opened by LiteRT-LM in `:router`, given LODNARB's own tool
      * schemas, asked a real question, answering with protocol v3's normalized
      * `decision` — and no `raw`, which is the rule for every engine but Needle.
      */
@@ -389,7 +389,7 @@ class RouterEngineDeviceTest {
         // Logged, because when this test fails on someone else's device the decision
         // it actually got is the first thing worth seeing. It is the NORMALIZED
         // block, not model text — no raw output is anywhere near this test.
-        android.util.Log.i("VestaRouterDeviceTest", "decision=$decision")
+        android.util.Log.i("LodnarbRouterDeviceTest", "decision=$decision")
         assertTrue(decision.has("calls"))
         assertTrue(decision.has("withheldCalls"))
         assertTrue(
@@ -397,9 +397,9 @@ class RouterEngineDeviceTest {
             !completed.toString().contains("confidence"),
         )
 
-        // Every call, if any, must be in Vesta's own terms. WHICH call it is — or
+        // Every call, if any, must be in LODNARB's own terms. WHICH call it is — or
         // whether there is one at all — is the corpus's question, not this test's:
-        // a model found on a device is not evidence about the model Vesta ships.
+        // a model found on a device is not evidence about the model LODNARB ships.
         val calls = decision.getJSONArray("calls")
         for (index in 0 until calls.length()) {
             val entry = calls.getJSONObject(index)
@@ -552,7 +552,7 @@ class RouterEngineDeviceTest {
      * exist precisely so that sending anything else is detectable rather than
      * silent.
      *
-     * So the bytes are not written here. They are produced by Vesta's own
+     * So the bytes are not written here. They are produced by LODNARB's own
      * TypeScript - `routerEngineSystemPrompt("functiongemma")` and
      * `canonicalRouterToolSurface()`, the same two accessors
      * `deviceRouterEngineLoader.init` reads and `routerHostForThisBuild` digests -
@@ -566,7 +566,7 @@ class RouterEngineDeviceTest {
      * model that was never run.
      *
      * It asserts the envelope and not the routing. WHICH tool each sentence
-     * deserves is the eval corpus's question, and Vesta's grounding and admission
+     * deserves is the eval corpus's question, and LODNARB's grounding and admission
      * screens are TypeScript that runs after this boundary; what this test is
      * entitled to say is that the released artifact opened, took its own input,
      * and answered in protocol v3's normalized form.
@@ -578,7 +578,7 @@ class RouterEngineDeviceTest {
         val promptFile = argumentFile("systemPromptPath")
         val toolsFile = argumentFile("toolsPath")
         assumeTrue(
-            "pass -e systemPromptPath and -e toolsPath with Vesta's canonical bytes",
+            "pass -e systemPromptPath and -e toolsPath with LODNARB's canonical bytes",
             promptFile != null && toolsFile != null,
         )
 
@@ -696,10 +696,10 @@ class RouterEngineDeviceTest {
     private fun load(engine: String, path: String): JSONObject =
         call(LOAD_TIMEOUT_SECONDS) { cb -> router!!.loadModel(engine, path, cb) }
 
-    private fun call(timeoutSeconds: Long, dispatch: (IVestaRouterCallback) -> Unit): JSONObject {
+    private fun call(timeoutSeconds: Long, dispatch: (ILodnarbRouterCallback) -> Unit): JSONObject {
         val latch = CountDownLatch(1)
         val result = AtomicReference<String?>()
-        dispatch(object : IVestaRouterCallback.Stub() {
+        dispatch(object : ILodnarbRouterCallback.Stub() {
             override fun onResult(resultJson: String?) {
                 result.set(resultJson)
                 latch.countDown()

@@ -12,7 +12,7 @@
 // — the same table the host digests for
 // `inferenceContract.systemPromptSha256`, so the bytes sent and the bytes
 // declared cannot be two different strings. FunctionGemma carries the r2e2
-// release's prompt; Needle's is `null`, because no Vesta Needle model has shipped,
+// release's prompt; Needle's is `null`, because no LODNARB Needle model has shipped,
 // and `init` then refuses before calling the engine rather than inventing
 // something to send. A default
 // WRITTEN HERE would still be wrong for the reason it always was — it would

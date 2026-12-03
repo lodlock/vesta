@@ -19,7 +19,7 @@ User-facing fallback profile controls are advisory settings only; execution rema
   and provenance/refusal text. Absent evidence is unknown. Conflicting reports
   fail conservatively. Supported target units are pinned `npu`, `gpu`, `cpu`;
   hybrid is intentionally not represented as an NPU plan.
-- Optional `llamaCpp`: runtime availability/refusal (otherwise Vesta's bundled
+- Optional `llamaCpp`: runtime availability/refusal (otherwise LODNARB's bundled
   CPU runtime is considered available, as its existing backend reports).
 - Optional `budgets`: caller-supplied backend/unit parameter-size practicality
   limits and explanations. No built-in parameter threshold or universal model
@@ -402,12 +402,12 @@ the two are not the same quantity and the screen invites them to be compared.
 | Kind | A **hand-authored constant.** `CatalogModel.minRamMb` is documented as "RAM the device should have to run this comfortably" | A **hand-authored constant**, documented in place: "A 4B w4a16 context bundle is far more demanding than its download size suggests: the weights are resident and the KV cache is preallocated at the context length baked into the bundle" |
 | Formula | None. Rendered as `~${Math.round(minRamMb / 1024)} GB RAM` (`app/models.tsx`) | The same expression, in the Qualcomm section of the same screen |
 | Measured? | **No.** Nothing on device produces or revises it | **No.** Nothing on device produces or revises it |
-| What it is about | A 2.5 GB Q4_K_M file decoded by llama.cpp on the CPU at a 4096-token context Vesta chooses | A ~3 GB int4 bundle whose weights are resident on the NPU and whose KV cache is preallocated at a context length **baked into the graph**, which Vesta cannot configure or read back |
+| What it is about | A 2.5 GB Q4_K_M file decoded by llama.cpp on the CPU at a 4096-token context LODNARB chooses | A ~3 GB int4 bundle whose weights are resident on the NPU and whose KV cache is preallocated at a context length **baked into the graph**, which LODNARB cannot configure or read back |
 
 **They are backend-specific estimates, not comparable quantities.** The GGUF
-figure is a headroom recommendation for a runtime whose context size Vesta
+figure is a headroom recommendation for a runtime whose context size LODNARB
 sets; the QAIRT figure is a conservative floor for an artifact that allocates
-its own, at a size Vesta does not control. The same model name on both cards is
+its own, at a size LODNARB does not control. The same model name on both cards is
 the only thing they share.
 
 **Where the numbers do have teeth**, so the asymmetry is not purely cosmetic:
@@ -722,7 +722,7 @@ contract read it without acquiring a port.
 **What the gap actually was: three silences in a row, each turning a failed native
 teardown into an apparent success.**
 
-1. `VestaNpuModule.releaseLlm()` caught a failed `destroy()`/`close()`, logged it
+1. `LodnarbNpuModule.releaseLlm()` caught a failed `destroy()`/`close()`, logged it
    at WARN, and then nulled `llm` **unconditionally**. So `unload()` resolved over
    a wrapper still holding a multi-gigabyte allocation.
 2. Both GenieX backends cleared `loadedRef` in a `finally`, so after a native
@@ -750,7 +750,7 @@ is: "the holder says it holds nothing" and "the holder could not say" are differ
 answers. Only a real boolean `true` passes; a string `"true"` or a `1` does not.
 
 **Attestation differs by lane and is labelled, never borrowed.** `native-ownership`
-is `VestaNpuModule` answering about its own `llm` slot after tearing down — the
+is `LodnarbNpuModule` answering about its own `llm` slot after tearing down — the
 holder of the allocation reporting that it is no longer holding it. `runtime-release`
 is llama.rn's `LlamaContext.release()` resolving, which is the whole of the evidence
 available there because llama.rn exposes no ownership query; weaker, and said so
@@ -965,7 +965,7 @@ Chat's Stop button calls `cancel()`, which declines a parked confirmation and
 latches the run as cancelled, so a late tap cannot revive it.
 
 The pre-consent screen runs `freshAttemptDecision` BEFORE asking, so a
-confirmation is never shown for a target Vesta already knows it will refuse —
+confirmation is never shown for a target LODNARB already knows it will refuse —
 the same reasoning as the pre-confirmation contact screen in the orchestrator.
 Evidence is then **re-acquired after** the confirmation returns, which is what
 "after any intervening wait, repeat the checks" requires; with
@@ -1018,7 +1018,7 @@ turn is persisted. Only a successful attempt's text ever becomes the turn.
 
 The fallback model's own preference is read **after** its session exists, so
 `lib/llm/thinking-mode.ts` reads the LOADED row. The primary's resolved
-`enableThinking` is dropped, not reused. Vesta's own suppression (assist,
+`enableThinking` is dropped, not reused. LODNARB's own suppression (assist,
 extraction) is passed through and still wins.
 
 ### Provenance
@@ -1121,7 +1121,7 @@ a release build's native behaviour.
 
 What `"user-typed-input"` claims is that a person SUBMITTED the line from the
 composer, not that every character was keyed by hand. The widget's
-`vesta://chat?voice_text=…` deep link is BROWSABLE and can PRE-FILL the
+`lodnarb://chat?voice_text=…` deep link is BROWSABLE and can PRE-FILL the
 composer; `app/index.tsx` never auto-sends it, so a person still reads the line
 and presses send. That is the app's existing posture for all chat content, and
 the worst a successful trick achieves is one deliberately failed generation,
@@ -1193,8 +1193,8 @@ character may move.
 Three evidence sources, declared per row:
 
 - **`native-code`** — a React Native rejection code. Every failure out of
-  `VestaNpuModule` carries one in `err.code`, each has one or two throw sites,
-  and a test asserts every classified code exists in `VestaNpuModule.kt`.
+  `LodnarbNpuModule` carries one in `err.code`, each has one or two throw sites,
+  and a test asserts every classified code exists in `LodnarbNpuModule.kt`.
 - **`pinned-runtime-message`** — EXACT string equality against a literal a
   pinned runtime's own source constructs. This is llama.rn's only option and it
   is not a fallback to regex matching: llama.rn 0.11.4 is JSI, and
@@ -1204,7 +1204,7 @@ Three evidence sources, declared per row:
   `RNLlamaJSI.cpp:1018` (an arbitrary prompt-loading error) stays unrecognised
   instead of inheriting a class from a phrase inside it. A test asserts every
   classified literal exists in the pinned sources.
-- **`adapter-refusal`** — Vesta's own pre-flight refusal, before the runtime
+- **`adapter-refusal`** — LODNARB's own pre-flight refusal, before the runtime
   was called. The evidence is that we wrote the throw.
 
 The one place a message is read for a failure that already matched a code is
@@ -1230,7 +1230,7 @@ written down twice.
 
 #### `qualcomm_npu` and `geniex_llama_cpp` — one code vocabulary
 
-One table, because there is one `VestaNpuModule`, one code vocabulary and one
+One table, because there is one `LodnarbNpuModule`, one code vocabulary and one
 shared `LlmWrapper`. Lane-specific codes name their lane.
 
 | Native code | Op | Class | Eligible | Evidence |
@@ -1309,7 +1309,7 @@ provenance rather than a gate, and for the honesty of the record.
   `npu-errors.ts` refuses for unverified return codes. llama.rn's
   `"Context limit reached"` IS an exact resource signal, and is deliberately
   not relabelled: the shortage is a slot llama.rn allocates, so reaching it
-  means Vesta leaked a context, and loading a second model is not the repair.
+  means LODNARB leaked a context, and loading a second model is not the repair.
   (It would also have been behaviourally worse: `resource-exhausted` is
   eligible, so it would pay for a teardown and a confirmation dialog before
   `fallbackTransitionDecision` refused it for want of positive resource
@@ -1320,7 +1320,7 @@ provenance rather than a gate, and for the honesty of the record.
   device-selection log, which `deviceSelectionReport` is explicit about not
   gating on.
 - **`user-cancelled`.** Cancellation does not arrive as a failure at all. Both
-  GenieX lanes RESOLVE a cancelled generation (`VestaNpuModule.generate` catches
+  GenieX lanes RESOLVE a cancelled generation (`LodnarbNpuModule.generate` catches
   `CancellationException` and resolves `canceled = true`), and llama.rn's
   `stopCompletion` lets the completion resolve with its stop flags. The executor
   reads that through `result.stoppedByUser` and its own permanent latch, which
@@ -1432,7 +1432,7 @@ equivalent risks a quarantined install for no extra evidence.
 
 ## Advanced GGUF Runtime Tuning (planned future work)
 
-Vesta plans to support per-model, per-execution-lane advanced settings for
+LODNARB plans to support per-model, per-execution-lane advanced settings for
 llama/GGUF backends. This is a future design, not an implemented settings API,
 persistence schema or runtime control surface. The existing advisory fallback
 profile does not yet reference an advanced execution profile.
@@ -1440,7 +1440,7 @@ profile does not yet reference an advanced execution profile.
 ### Planned controls
 
 Every setting defaults to **Auto**, delegating its value to the selected runtime
-and Vesta's applicable defaults rather than promising a fixed numeric value or
+and LODNARB's applicable defaults rather than promising a fixed numeric value or
 forcing a feature on. Explicit choices are planned only where supported:
 
 | Setting | Planned override |
@@ -1524,7 +1524,7 @@ settings surface changed.
 
 ### Why one module owns all of it
 
-The template is the reason. `VestaNpuModule.resetSession`'s own comment states
+The template is the reason. `LodnarbNpuModule.resetSession`'s own comment states
 it: `apply_chat_template` is **incremental** — "on a non-first turn it renders
 only the messages after the last assistant one, because the KV is assumed to
 already hold the prefix. Nothing in GenieX verifies that assumption." So every
@@ -1616,7 +1616,7 @@ this conversation's afterwards.
 
 After an overflow retry the KV is built from a trimmed history.
 `trimHistoryToFit` drops the OLDEST messages and never the final one, so the KV
-stays a valid **prefix** of the array Vesta sends: the array's last assistant
+stays a valid **prefix** of the array LODNARB sends: the array's last assistant
 message is the KV's last assistant message, and the incremental render sends
 exactly the new turn. Reuse therefore remains CORRECT, and forcing a full
 re-render instead would re-send an array already known not to fit, be refused,
@@ -2004,7 +2004,7 @@ The first version of this terminalized the run on expiry. That decided something
 only the user can decide — whether a lane silent for three minutes is stuck or
 merely slow on THIS device, with THIS model, for THIS prompt — and the cost of
 being wrong runs both ways: abandoning a working prefill, or sitting on a dead
-one. Vesta has no signal that separates them, so it says what it can observe and
+one. LODNARB has no signal that separates them, so it says what it can observe and
 asks.
 
 What the prompt carries, all of it observed: the model and lane that are silent,
@@ -2064,7 +2064,7 @@ retry limit** — the loop ends when the user ends it.
 
 #### Automatic one hop, explicit many
 
-`FALLBACK_ATTEMPT_LIMIT` (2) is unchanged and is a bound on what Vesta does
+`FALLBACK_ATTEMPT_LIMIT` (2) is unchanged and is a bound on what LODNARB does
 **unasked**. The attempt loop has exactly ONE way back to its top: a
 `next-fallback` choice. Every other path out of the body returns or terminalizes,
 so a second hop cannot arrive from a drifted counter, a reclassified failure or
@@ -2076,7 +2076,7 @@ one "attempts" figure:
 
 | Field | Is |
 |---|---|
-| `fallback` | the AUTOMATIC attempt (number 2), the only one Vesta reaches by itself |
+| `fallback` | the AUTOMATIC attempt (number 2), the only one LODNARB reaches by itself |
 | `recoveryHops` | attempts 3+, each one needing a separate explicit choice |
 | `explicitRecoveryHops` | AUTHORIZATIONS, so `>= recoveryHops.length`; the gap is the refusals |
 | `attemptLimit` | still 2 — the automatic budget in force |
@@ -2413,7 +2413,7 @@ changed is that there is now a decision with a name.
    by the engine's session serial, so it ends when that session ends and no
    sooner, and never survives a restart.
 3. **One AUTOMATIC hop per SESSION, not per turn.** A session a fallback opened
-   may not fall back BY ITSELF. #60. It is a bound on what Vesta does unasked:
+   may not fall back BY ITSELF. #60. It is a bound on what LODNARB does unasked:
    an explicit `next-fallback` at a zero-output prompt may still advance one
    candidate, once that session has been authoritatively released and its claim
    dropped on the confirmation. #73.
@@ -2538,7 +2538,7 @@ loaded), and a generation that never returns.
 
 That cost two things. Diagnostics called the resident session `unexplained` and
 `nextTurnRoute` called it `unexplained-session`, both marked `attention`, both
-saying "nothing accounts for it" about a session Vesta had just built on
+saying "nothing accounts for it" about a session LODNARB had just built on
 purpose. And `stickyFallbackRefusal` found no claim, so **rule 3 did not apply
 on the failure path** — a fallback whose generation failed left a session whose
 hop nobody had spent, and the next turn could descend a second profile lane

@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="apps/mobile/assets/brand/vesta-flame-logo-1024x1024.png" alt="Vesta" width="120" />
+  <img src="apps/mobile/assets/brand/vesta-flame-logo-1024x1024.png" alt="LODNARB" width="120" />
 </p>
 
-<h1 align="center">Vesta</h1>
+<h1 align="center">LODNARB</h1>
 
 <p align="center">
   <strong>Intelligence that never leaves home.</strong>
@@ -26,8 +26,11 @@
 
 ## About this repository
 
-This is **a fork of [Vesta](https://github.com/RisorseArtificiali/vesta) that has
-diverged substantially from upstream.** It is the active project here: build
+LODNARB, published by PostCog (`com.postcog.lodnarb`), is **a fork of
+[Vesta](https://github.com/RisorseArtificiali/vesta) that has diverged
+substantially from upstream.** It was renamed from Vesta in version 0.4.0; it
+installs as a separate app and does not replace or migrate an existing Vesta
+installation. It is the active project here: build
 from *this* repository, file issues here, and read this README rather than
 upstream's for anything about building or running it.
 
@@ -46,7 +49,7 @@ What this fork has built on top, at a high level:
 - **Deterministic spoken scheduling** — timers, alarms, reminders and calendar
   events parsed from what was actually said, without a model in the loop, so a
   scheduling command cannot be hallucinated or mis-rounded.
-- **A system-assistant surface** — Vesta can be set as the Android default
+- **A system-assistant surface** — LODNARB can be set as the Android default
   assistant and answer a spoken scheduling command from the assistant gesture.
 - **Offline-oriented model management** — a hub listing filtered to the device's
   own chipset, resumable downloads, manual bundle import, integrity
@@ -59,9 +62,9 @@ What this fork has built on top, at a high level:
 
 ---
 
-## What is Vesta?
+## What is LODNARB?
 
-Vesta is an AI assistant that lives on your phone, not in the cloud. It runs
+LODNARB is an AI assistant that lives on your phone, not in the cloud. It runs
 open language models locally — on the CPU with
 [llama.cpp](https://github.com/ggerganov/llama.cpp) (via
 [llama.rn](https://github.com/mybigday/llama.rn)), or on a Qualcomm Hexagon NPU
@@ -117,7 +120,7 @@ Automation is the bonus, not the whole point.
 | 🪪 **Local memory** | Personal facts are extracted and stored locally, then injected into future prompts for continuity. |
 | 📄 **Knowledge files** | Import `.md` / `.txt` files as portable, always-offline personal context. |
 | 🕘 **Conversation history** | Full persistence with SQLite — browse, switch, and delete past chats. |
-| 📱 **Widget and assistant** | A 2×2 quick-chat widget, and Vesta can be set as the Android default assistant. |
+| 📱 **Widget and assistant** | A 2×2 quick-chat widget, and LODNARB can be set as the Android default assistant. |
 | 🔌 **Local MCP server** | Expose read-only tools (calendar, contacts, document search) to a laptop agent over your LAN, loopback-bound and token-gated. Off by default. |
 | 🩺 **Diagnostics** | Which backend produced the last answer, with that runtime's own numbers — recorded at the point of execution, never inferred. |
 
@@ -125,7 +128,7 @@ Automation is the bonus, not the whole point.
 
 ## Quick start
 
-> Vesta is an Expo app with native Kotlin modules, so it runs as a
+> LODNARB is an Expo app with native Kotlin modules, so it runs as a
 > **development build** (not Expo Go). You build it once with the native
 > toolchain, then iterate over Metro.
 
@@ -196,7 +199,7 @@ of truth. Native changes belong in `apps/mobile/native/` and
 
 ### Get a model
 
-Vesta ships with **no model bundled** — you choose what to download and keep.
+LODNARB ships with **no model bundled** — you choose what to download and keep.
 
 1. Open the app → tap the **"no model"** banner (or **Settings → Manage
    Models**) to open the **Models** screen.
@@ -231,12 +234,12 @@ directory has no Qualcomm bridge in it and no later Gradle command can add one.
 
 | Variable | Effect | Set it before |
 |---|---|---|
-| `VESTA_ENABLE_NPU=1` | Adds the Qualcomm GenieX dependency and the native NPU bridge, and pins `minSdk` 27, `arm64-v8a` only, legacy native-library packaging. | `expo prebuild` |
-| `VESTA_SCHEDULING_ONLY=1` | Drops `READ_CONTACTS` from the manifest — a smaller permission set for scheduling-focused use. Contact-dependent tools then decline honestly instead of breaking. | `expo prebuild` |
-| `VESTA_ENABLE_ROUTER=1` | Adds the experimental tool-routing lane: the `:router` service, the Needle JNI and the LiteRT-LM FunctionGemma runtime. | `expo prebuild` |
+| `LODNARB_ENABLE_NPU=1` | Adds the Qualcomm GenieX dependency and the native NPU bridge, and pins `minSdk` 27, `arm64-v8a` only, legacy native-library packaging. | `expo prebuild` |
+| `LODNARB_SCHEDULING_ONLY=1` | Drops `READ_CONTACTS` from the manifest — a smaller permission set for scheduling-focused use. Contact-dependent tools then decline honestly instead of breaking. | `expo prebuild` |
+| `LODNARB_ENABLE_ROUTER=1` | Adds the experimental tool-routing lane: the `:router` service, the Needle JNI and the LiteRT-LM FunctionGemma runtime. | `expo prebuild` |
 
 > [!IMPORTANT]
-> **Omitting `VESTA_ENABLE_NPU` produces a build with no Qualcomm native bridge
+> **Omitting `LODNARB_ENABLE_NPU` produces a build with no Qualcomm native bridge
 > at all.** That is the default and it is a working build — it reports the NPU
 > unavailable and runs every model on llama.cpp. But it will never run an NPU
 > model, and the Diagnostics screen will say the runtime is not in this build.
@@ -262,7 +265,7 @@ takes the shell out of the question:
 It sets (or clears) every variable from one profile table
 (`apps/mobile/plugins/build-features.js`), runs a clean prebuild, checks the
 feature stamps the plugins wrote into the generated tree, assembles with
-`-PvestaExpectedProfile=full`, then checks the APK's own embedded provenance —
+`-PlodnarbExpectedProfile=full`, then checks the APK's own embedded provenance —
 and stops at the first mismatch with the exact field (`Expected NPU=on;
 generated stamp says off.`). Other profiles: `default` (everything off) and
 `npu-scheduling-only` (the older sequence: NPU + reduced permissions, no
@@ -271,17 +274,27 @@ router). `-DryRun` prints the plan and runs nothing.
 The script also proves the prebuild really regenerated the tree (Expo exits 0
 when you decline its dirty-tree prompt, so the exit code alone is not proof),
 checks that the APK carries this run's build number and the commit at HEAD,
-and restores your shell's `VESTA_*` variables exactly when it finishes,
+and restores your shell's `LODNARB_*` variables exactly when it finishes,
 whatever the outcome.
 
 A raw `gradlew assembleRelease` over an existing tree still works; it prints
 which features that tree was generated with, and warns when the tree predates
-feature stamping. Passing `-PvestaExpectedProfile=full` makes it fail on a
+feature stamping. Passing `-PlodnarbExpectedProfile=full` makes it fail on a
 mismatch — but only in a tree generated after this check existed. An older
 tree has no check in it and ignores the property. The Diagnostics **Build** card shows the same facts as *Built
 with NPU / Router / Scheduling-only* — `on`, `off`, or `not recorded` for an APK
 built before stamping existed. That is the build's content, not the device's
 runtime capability, which the runtime sections report separately.
+
+### Release signing
+
+A release APK is signed with the owner's permanent **LODNARB release key** and
+nothing else. Without it configured, Gradle refuses to package a release build,
+and `build-release.ps1` then checks the APK's actual signer against the public
+fingerprint pinned in `apps/mobile/signing/release-cert.sha256`. There is no
+silent fallback to the debug key: `.\scripts\build-release.ps1 -Profile full
+-DevSigning` makes an explicitly labelled, debug-signed, **non-production**
+test build. Owner setup: **[docs/RELEASING.md](docs/RELEASING.md)**.
 
 ### Build numbers
 
@@ -289,7 +302,7 @@ Android `versionCode` is allocated automatically, once per Gradle invocation tha
 builds an APK or AAB, from a counter and append-only ledger shared by every
 worktree of your clone (kept in `.git/vesta-build-numbers/`). Listings, `clean`,
 lint and JVM unit tests consume none; a failed build keeps its number. A source
-tree without git must opt in with `VESTA_BUILD_NUMBERS=standalone`. Details,
+tree without git must opt in with `LODNARB_BUILD_NUMBERS=standalone`. Details,
 migration and recovery: **[docs/build-numbers.md](docs/build-numbers.md)**.
 
 Installing the result on a phone is **optional and device-specific** — the APK
@@ -329,7 +342,7 @@ one; see [docs/RELEASING.md](docs/RELEASING.md) for the signing configuration.
   models load and generate; others fail at the runtime boundary with the
   runtime's own error. Diagnostics reports which.
 - **No image input. Vision/VLM is not implemented.** Some hub models are typed
-  VLM by Qualcomm and can be installed, but Vesta sends and receives text only —
+  VLM by Qualcomm and can be installed, but LODNARB sends and receives text only —
   there is no way to attach an image, and none is planned in the current scope.
 - **The GenieX llama.cpp lane is a spike**, reachable from the Diagnostics
   screen, not a supported path.
@@ -360,7 +373,7 @@ Inference backends (first match wins, llama.cpp last)
           ▼
 Native Bridge (Kotlin)
   ├─ SystemActionsModule — Android Intents (alarm, calendar, …)
-  ├─ VestaService — foreground service keeps the model in RAM
+  ├─ LodnarbService — foreground service keeps the model in RAM
   └─ Widget, voice and assistant activities
           │
           ▼
@@ -411,7 +424,7 @@ vesta/
 │   │   ├── storage/           # SQLite layer
 │   │   └── store/             # Zustand state
 │   ├── native/android/        # Kotlin: system actions, foreground service, widget, voice
-│   ├── native/android-npu/    # Kotlin: Qualcomm bridge (copied in only by VESTA_ENABLE_NPU)
+│   ├── native/android-npu/    # Kotlin: Qualcomm bridge (copied in only by LODNARB_ENABLE_NPU)
 │   └── plugins/               # Expo config plugins (copy + register native code)
 ├── scripts/benchmark/         # Model validation harness
 └── docs/                      # NPU backend, architecture, spec, PRD, gameplan, releasing
@@ -453,6 +466,10 @@ originate upstream and remain under the original authorship.
   them upstream.
 - Upstream documentation kept in `docs/` is upstream's work, carried forward and
   amended in place where this fork's behaviour has changed.
+- **LODNARB** is this fork's name from version 0.4.0 (publisher PostCog). The
+  name *Vesta* belongs to the upstream project. The artwork currently in
+  `apps/mobile/assets/brand/` and the widget drawables is upstream's Vesta
+  artwork, kept only until the LODNARB artwork replaces it.
 
 ---
 
@@ -473,18 +490,18 @@ public issue.
 repository** and nothing else. Work added in this fork is contributed under the
 same licence, and the notice above is preserved as required by it.
 
-Vesta integrates with third-party components that keep their own licences, and
+LODNARB integrates with third-party components that keep their own licences, and
 integration does not relicense them:
 
 | Component | Licence | Obtained |
 |---|---|---|
-| Vesta (this repo) | [MIT](LICENSE) | here |
+| LODNARB (this repo) | [MIT](LICENSE) | here |
 | llama.cpp / llama.rn | MIT | npm, at build time |
 | `com.qualcomm.qti:geniex-android` (optional NPU build) | BSD-3-Clause **and** [Qualcomm Terms of Use](https://www.qualcomm.com/site/terms-of-use), both declared in the artifact's POM | Maven Central, at build time — **never committed here** |
 | Qwen3-4B-Instruct-2507 weights (GGUF or NPU bundle) | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) | downloaded by you, at runtime — **never committed here** |
 
 No proprietary Qualcomm binary and no model artifact is present in this
-repository, and none becomes an MIT work by virtue of Vesta calling into it.
+repository, and none becomes an MIT work by virtue of LODNARB calling into it.
 Details, including which clause permits what and which questions remain open:
 [docs/NPU-BACKEND.md](docs/NPU-BACKEND.md). None of it is legal advice.
 
@@ -497,11 +514,11 @@ Details, including which clause permits what and which questions remain open:
 - [llama.rn](https://github.com/mybigday/llama.rn) — React Native bindings for llama.cpp
 - [Qualcomm GenieX](https://github.com/qualcomm/geniex) — the SDK behind the NPU backend
 - [Expo](https://expo.dev) — making React Native development sane
-- [Qwen](https://huggingface.co/Qwen), [Meta Llama](https://huggingface.co/meta-llama), [Nomic](https://huggingface.co/nomic-ai) — open models Vesta builds on
+- [Qwen](https://huggingface.co/Qwen), [Meta Llama](https://huggingface.co/meta-llama), [Nomic](https://huggingface.co/nomic-ai) — open models LODNARB builds on
 - [Zustand](https://github.com/pmndrs/zustand) — state management that gets out of the way
 
 ---
 
 <p align="center">
-  <sub>Named after Vesta, the Roman goddess of the hearth — the sacred fire that never goes out.</sub>
+  <sub>Named after LODNARB, the Roman goddess of the hearth — the sacred fire that never goes out.</sub>
 </p>

@@ -493,7 +493,7 @@ export function applyFailureInjection(
             "injection; no real backend error occurred), and the fallback attempt's " +
             "generation will be held with zero output by the synthetic stall seam."
           : `Injected ${injected.case} (test failure injection; no real backend error occurred).`,
-        "VESTA_INJECTED_FAILURE",
+        "LODNARB_INJECTED_FAILURE",
         {
           // The lane the session is actually on, read rather than assumed: the
           // four shape cases say nothing about which backend they stand in for,

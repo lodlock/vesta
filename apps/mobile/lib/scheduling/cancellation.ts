@@ -94,7 +94,7 @@ export function isAbandoned(text: string, lang: Language): boolean {
   return abandonmentMarker(text, lang) !== null;
 }
 
-/** What Vesta says when it understands it is being called off. */
+/** What LODNARB says when it understands it is being called off. */
 export function abandonmentAcknowledgement(lang: Language): string {
   return lang === "it" ? "Va bene, lascio stare." : "Okay, cancelled.";
 }

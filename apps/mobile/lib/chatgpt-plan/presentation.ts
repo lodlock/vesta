@@ -1,6 +1,6 @@
 /**
  * Sentences for the ChatGPT-plan screen. Pure. Each state says what is true and, where the user
- * can do something about it, what — without implying a fact Vesta did not observe (no usage
+ * can do something about it, what — without implying a fact LODNARB did not observe (no usage
  * reset time, no plan tier, no "connected" for an identity that was never validated).
  */
 
@@ -29,11 +29,11 @@ export function describeProfileStatus(p: ChatGptProfile): string {
     case "using_plan":
       return "Using ChatGPT plan";
     case "usage_limited":
-      return "ChatGPT plan usage limit reached. Vesta stops plan requests and does not switch to another billing mode.";
+      return "ChatGPT plan usage limit reached. LODNARB stops plan requests and does not switch to another billing mode.";
     case "plan_not_authorized":
       return p.planState === "scope_unreported"
         ? "Signed in. OpenAI did not report the granted permissions, so plan usage is not enabled."
-        : "Signed in, but plan usage was not authorized for Vesta. Reconnect to grant it.";
+        : "Signed in, but plan usage was not authorized for LODNARB. Reconnect to grant it.";
     case "needs_reconnect":
       return "Needs reconnect: the saved sign-in is no longer valid.";
     case "signed_out":
@@ -44,7 +44,7 @@ export function describeProfileStatus(p: ChatGptProfile): string {
 }
 
 /**
- * The account's OPERATIONAL state in a few words: whether Vesta can use it right now. Distinct
+ * The account's OPERATIONAL state in a few words: whether LODNARB can use it right now. Distinct
  * from which profile is selected (a signed-out profile can still be the selected one) and from
  * the catalog's policy for the ChatGPT provider (which says whether the transport is allowed at
  * all, not whether an account is connected).
@@ -166,6 +166,6 @@ export function describeDiscovery(r: DiscoveryResult): string {
         ? "ChatGPT plan usage limit reached."
         : `OpenAI returned ${r.code ?? r.class}. Showing the last saved list.`;
     case "malformed":
-      return "OpenAI returned a model list Vesta could not read. Showing the last saved list.";
+      return "OpenAI returned a model list LODNARB could not read. Showing the last saved list.";
   }
 }

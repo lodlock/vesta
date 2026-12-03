@@ -15,7 +15,7 @@
  *
  * Target identity: every handoff intent is PACKAGE-PINNED. The package is the transport's own
  * effective `packageName` when known, else the provider's effective `androidPackage` when
- * known, else the handoff is refused as `target_not_configured`. Vesta never sends a broad
+ * known, else the handoff is refused as `target_not_configured`. LODNARB never sends a broad
  * share intent hoping the right app wins, never guesses a package from a label, and never
  * searches installed apps for a similar one.
  */

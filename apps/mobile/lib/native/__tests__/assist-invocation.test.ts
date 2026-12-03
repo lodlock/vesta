@@ -110,13 +110,13 @@ describe("user-leave signal", () => {
   it("delivers only a token, and unsubscribes", () => {
     const seen: string[] = [];
     const off = onAssistUserLeave((t) => seen.push(t));
-    for (const fn of listeners.vestaAssistUserLeave) {
+    for (const fn of listeners.lodnarbAssistUserLeave) {
       fn("tok");
       fn(undefined);
       fn("");
     }
     expect(seen).toEqual(["tok"]);
     off();
-    expect(listeners.vestaAssistUserLeave).toHaveLength(0);
+    expect(listeners.lodnarbAssistUserLeave).toHaveLength(0);
   });
 });

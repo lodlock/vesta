@@ -237,7 +237,7 @@ export function checkBundle(bundle: MeasuredBundle): BundleCheck {
  *
  * So the manager's files are dropped from BOTH sides before anything is
  * compared. Filtering `recorded` is also what makes a baseline written by an
- * older Vesta — which recorded them — verify cleanly today, without a rewrite
+ * older LODNARB — which recorded them — verify cleanly today, without a rewrite
  * of the stored manifest and without asking anyone to reinstall. Filtering
  * `measured` is what keeps manager state that appears afterwards from reading
  * as an intruder.
@@ -319,7 +319,7 @@ export function toBundleFiles(measured: MeasuredFile[]): BundleFile[] {
  *
  * It cannot, and this states why in one checkable place rather than as a
  * comment: GenieX keeps its bundles under its own data directory
- * (`filesDir/geniex/...`), Vesta keeps `.gguf` files under the models
+ * (`filesDir/geniex/...`), LODNARB keeps `.gguf` files under the models
  * directory, and neither path is ever derived from the other. An NPU install
  * never writes outside its own directory, so a failed one cannot truncate,
  * overwrite or delete a working GGUF — the failure path removes the bundle

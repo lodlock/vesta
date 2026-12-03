@@ -4,7 +4,7 @@
 // Rhode Island is Providence." and Diagnostics said `Generated: 1`, beside a
 // decode speed of 23.2 tok/s that only makes sense for ten or so tokens.
 //
-// The audit answer is that Vesta counts nothing — `Generated` is
+// The audit answer is that LODNARB counts nothing — `Generated` is
 // `ProfilingData.generatedTokens` forwarded verbatim from the plugin, through
 // the identical code the QAIRT lane uses. So the fix cannot be "count better";
 // there is nothing here doing any counting to fix. What these pin is the rule

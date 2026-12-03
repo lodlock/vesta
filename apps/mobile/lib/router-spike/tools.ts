@@ -2,11 +2,11 @@
 //
 // Four tools, deliberately tiny. NONE of them is wired to anything: the spike
 // asks whether Needle can be hosted in a separate process and driven from
-// Vesta, not whether Vesta should act on what it says. No timer is set, no
+// LODNARB, not whether LODNARB should act on what it says. No timer is set, no
 // alarm is created, no light changes and no app opens. Needle returns routing
 // JSON and the debug screen displays it.
 //
-// These are NOT Vesta's real tools (lib/tools/tool-registry.ts). Overlapping
+// These are NOT LODNARB's real tools (lib/tools/tool-registry.ts). Overlapping
 // names would make it far too easy to later mistake a spike result for a
 // statement about the production tool surface.
 //
@@ -87,8 +87,8 @@ export const SPIKE_TOOLS: RouterToolSchema[] = [
  * It carries no date. cactus-needle's Python wrapper appends a date fact by
  * default (auto_date=True); that is NOT replicated here, because the spike is
  * measuring Needle's routing and a date in the prefix would be one more
- * variable. Whether Vesta would want one is a question for the real
- * integration, and Vesta already has firm views about dates in a static prefix
+ * variable. Whether LODNARB would want one is a question for the real
+ * integration, and LODNARB already has firm views about dates in a static prefix
  * (see CLAUDE.md on prompt stability).
  */
 export const SPIKE_SYSTEM_PROMPT =

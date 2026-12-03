@@ -264,7 +264,7 @@ function validPid(pid: number | null | undefined): pid is number {
 /** The runtime half of readiness, from the same snapshot every other check reads. */
 function runtimeFrom(present: boolean, status: RouterHostSnapshot | null, engine: string): RouterBackendAvailability {
   if (!present) {
-    return { available: false, reason: "this build has no router module (VESTA_ENABLE_ROUTER=1 required)" };
+    return { available: false, reason: "this build has no router module (LODNARB_ENABLE_ROUTER=1 required)" };
   }
   if (!status) return { available: false, reason: "the router host did not answer a status request" };
   if (status.hostedEngines === null) {

@@ -58,7 +58,7 @@ const mockEmitted = rn.__emitted;
 
 const NOW = Date.parse("2026-10-28T12:00:00Z");
 const MOBILE = path.resolve(__dirname, "../../..");
-const KT_DIR = path.join(MOBILE, "native/android/src/main/java/com/cosmico/vesta");
+const KT_DIR = path.join(MOBILE, "native/android/src/main/java/com/postcog/lodnarb");
 const read = (p: string) => fs.readFileSync(p, "utf8");
 
 const started = (over: Partial<NativeLaunchResult> = {}) => ({ status: "started", preflight: "unknown", ...over });
@@ -177,15 +177,15 @@ describe("end to end through the real device ports", () => {
     const settled: string[] = [];
     const off = onHeldHandoffsSettled((rs) => settled.push(...rs.map((x) => x.status)));
     installHandoffDeviceObservers(() => "en");
-    const unlock = mockEmitted.find((e) => e.name === "vestaHandoffDevice")!.cb;
+    const unlock = mockEmitted.find((e) => e.name === "lodnarbHandoffDevice")!.cb;
 
-    // Keyguard gone but Vesta not in front: the hint launches nothing.
+    // Keyguard gone but LODNARB not in front: the hint launches nothing.
     mockNative.getHandoffDeviceState.mockResolvedValue({ keyguard: "unlocked", foreground: false });
     unlock("user_present");
     await new Promise((res) => setImmediate(res));
     expect(mockNative.launchProviderHandoff).not.toHaveBeenCalled();
 
-    // Vesta comes to the front: the AppState transition re-evaluates and launches once.
+    // LODNARB comes to the front: the AppState transition re-evaluates and launches once.
     mockNative.getHandoffDeviceState.mockResolvedValue({ keyguard: "unlocked", foreground: true });
     const toActive = (mockAppState.addEventListener.mock.calls[0] as unknown as [string, (s: string) => void])[1];
     toActive("active");
@@ -218,7 +218,7 @@ describe("end to end through the real device ports", () => {
 });
 
 describe("Kotlin and config sources", () => {
-  const handoff = read(path.join(KT_DIR, "VestaProviderHandoff.kt"));
+  const handoff = read(path.join(KT_DIR, "LodnarbProviderHandoff.kt"));
   const mod = read(path.join(KT_DIR, "SystemActionsModule.kt"));
   const section = mod.slice(mod.indexOf("// ── Explicit provider handoff"), mod.indexOf("// ── File integrity"));
 
@@ -243,14 +243,14 @@ describe("Kotlin and config sources", () => {
 
   it("the unlock receiver only notifies JS and is registered at runtime", () => {
     const receiver = section.slice(section.indexOf("private val handoffDeviceReceiver"), section.indexOf("private fun registerHandoffDeviceReceiver"));
-    expect(receiver).toMatch(/emitDeviceEvent\("vestaHandoffDevice"/);
+    expect(receiver).toMatch(/emitDeviceEvent\("lodnarbHandoffDevice"/);
     expect(receiver).not.toMatch(/startActivity|launch\(/);
     expect(section).toMatch(/registerReceiver\(handoffDeviceReceiver, filter, Context\.RECEIVER_NOT_EXPORTED\)/);
   });
 
-  it("launches happen only from Vesta's resumed activity, after the keyguard check", () => {
+  it("launches happen only from LODNARB's resumed activity, after the keyguard check", () => {
     const launch = section.slice(section.indexOf("fun launchProviderHandoff"));
-    const order = ["keyguardLocked", "keyguard_locked", "not_foreground", "VestaProviderHandoff.launch(activity"]
+    const order = ["keyguardLocked", "keyguard_locked", "not_foreground", "LodnarbProviderHandoff.launch(activity"]
       .map((t) => launch.indexOf(t));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);

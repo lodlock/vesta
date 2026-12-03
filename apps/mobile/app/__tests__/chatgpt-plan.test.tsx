@@ -89,7 +89,7 @@ it("connected identity without plan permission is shown as such, with Reconnect 
   await profile("a", "oaiapp_a", "not_granted");
   await profiles.setActiveProfileId("a");
   const tree = await mount();
-  expect(texts(tree)).toContain("Signed in, but plan usage was not authorized for Vesta. Reconnect to grant it.");
+  expect(texts(tree)).toContain("Signed in, but plan usage was not authorized for LODNARB. Reconnect to grant it.");
   expect(button(tree, "chatgpt-reconnect-a")).toBeTruthy();
   expect(button(tree, "chatgpt-refresh-models")).toBeUndefined();
 });

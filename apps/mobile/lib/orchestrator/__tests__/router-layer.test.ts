@@ -174,7 +174,7 @@ describe("an admitted action runs without the chat model", () => {
     expect(mockGenerate).not.toHaveBeenCalled();
   });
 
-  it("describes the action from Vesta's registry, not from the router", async () => {
+  it("describes the action from LODNARB's registry, not from the router", async () => {
     // A router emits structure. It is not asked to author the sentence a user
     // reads, so the message comes from the tool registry's own description.
     backendProposes(

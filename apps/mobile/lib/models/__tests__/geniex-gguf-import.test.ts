@@ -144,7 +144,7 @@ describe("the registry row", () => {
     expect(row.backend).toBe("geniex_llama_cpp");
     // It IS a GGUF. Saying otherwise would make every artifact rule lie.
     expect(row.artifact).toBe("gguf");
-    // And this is what separates it from a GGUF Vesta downloaded itself.
+    // And this is what separates it from a GGUF LODNARB downloaded itself.
     expect(row.runtimeModelName).toBe("local/gemma-4-e2b-it-q4_0");
   });
 
@@ -204,7 +204,7 @@ describe("the registry row", () => {
 // The bug: this row went in with no digest and `unverified`, which made the
 // model say "No checksum on record" and — because a row with no digest and no
 // repo has nothing to compare against — took its Verify button away too. So the
-// one model in the app whose file lives outside Vesta's own directory, pushed
+// one model in the app whose file lives outside LODNARB's own directory, pushed
 // there by hand, was the only one that could never get a change detector.
 //
 // A digest computed here cannot establish who published the file. It can

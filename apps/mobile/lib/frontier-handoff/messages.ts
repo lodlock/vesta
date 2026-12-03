@@ -1,9 +1,9 @@
 /**
- * What Vesta says about an explicit provider handoff, in English and Italian.
+ * What LODNARB says about an explicit provider handoff, in English and Italian.
  *
  * Every provider-specific sentence is driven by a catalog FACT (submission, prompt behavior,
  * account), never by a provider name. A handoff that launched is described as exactly that:
- * Vesta handed the request over. It never claims the provider answered, accepted the prompt,
+ * LODNARB handed the request over. It never claims the provider answered, accepted the prompt,
  * or that the user is signed in.
  */
 
@@ -84,16 +84,16 @@ function confirmation(c: MessageContext, lang: Language, again: boolean): string
       ? (lang === "it" ? `Vuoi ancora aprire la modalità vocale di ${n}?` : `Do you still want me to open ${n} Voice?`)
       : (lang === "it" ? `Aprire la modalità vocale di ${n}?` : `Open ${n} Voice?`);
     const body = lang === "it"
-      ? `La conversazione passa a ${n}: Vesta non può fornirgli un testo iniziale né riceverne la risposta.`
-      : `${n} takes over the conversation. Vesta can't give it an opening prompt or hear its reply.`;
+      ? `La conversazione passa a ${n}: LODNARB non può fornirgli un testo iniziale né riceverne la risposta.`
+      : `${n} takes over the conversation. LODNARB can't give it an opening prompt or hear its reply.`;
     return [head, body].join(" ");
   }
   const head = again
     ? (lang === "it" ? `Vuoi ancora inviare questa richiesta a ${n}?` : `Do you still want me to send this request to ${n}?`)
     : (lang === "it" ? `Inviare questa richiesta a ${n}?` : `Send this request to ${n}?`);
   const leaves = lang === "it"
-    ? `Lascia il dispositivo e passa all'app di ${n}; Vesta non riceve la risposta.`
-    : `It leaves your device for the ${n} app, and Vesta won't receive the answer.`;
+    ? `Lascia il dispositivo e passa all'app di ${n}; LODNARB non riceve la risposta.`
+    : `It leaves your device for the ${n} app, and LODNARB won't receive the answer.`;
   return [`${head} ${leaves}`, ...notes(c, lang), c.payload ? quote(c.payload) : ""].filter(Boolean).join("\n\n");
 }
 
@@ -101,8 +101,8 @@ function launched(c: MessageContext, lang: Language): string {
   const n = c.providerName ?? "";
   if (c.capability === "voice_handoff") {
     return lang === "it"
-      ? `Ho aperto la modalità vocale di ${n}. Da qui la conversazione è gestita da ${n}; Vesta non ne riceve la risposta.`
-      : `Opened ${n} Voice. ${n} handles the conversation from here; Vesta doesn't receive its replies.`;
+      ? `Ho aperto la modalità vocale di ${n}. Da qui la conversazione è gestita da ${n}; LODNARB non ne riceve la risposta.`
+      : `Opened ${n} Voice. ${n} handles the conversation from here; LODNARB doesn't receive its replies.`;
   }
   const sub = c.facts?.submission;
   const where = sub === "user_submits"
@@ -111,8 +111,8 @@ function launched(c: MessageContext, lang: Language): string {
       ? (lang === "it" ? ` ${n} la invia subito.` : ` ${n} submits it immediately.`)
       : "";
   return lang === "it"
-    ? `Ho passato la richiesta all'app di ${n}.${where} Vesta non riceve la risposta.`
-    : `Handed your request to the ${n} app.${where} Vesta doesn't receive the answer.`;
+    ? `Ho passato la richiesta all'app di ${n}.${where} LODNARB non riceve la risposta.`
+    : `Handed your request to the ${n} app.${where} LODNARB doesn't receive the answer.`;
 }
 
 export function handoffMessage(status: HandoffStatus, c: MessageContext, lang: Language): string {
@@ -127,8 +127,8 @@ export function handoffMessage(status: HandoffStatus, c: MessageContext, lang: L
       return it ? `Sblocca il telefono: la richiesta per ${n} è in attesa e non è stata ancora inviata.`
         : `Unlock your phone to continue — the request for ${n} is held and hasn't been sent yet.`;
     case "pending_foreground":
-      return it ? `La richiesta per ${n} è in attesa e non è stata inviata: riapri Vesta per continuare.`
-        : `The request for ${n} is held and hasn't been sent — open Vesta to continue.`;
+      return it ? `La richiesta per ${n} è in attesa e non è stata inviata: riapri LODNARB per continuare.`
+        : `The request for ${n} is held and hasn't been sent — open LODNARB to continue.`;
     case "empty_payload":
       return it ? `Cosa vuoi chiedere a ${n}? Per esempio: “Chiedi a ${n}: …”.`
         : `What should I ask ${n}? For example: “Ask ${n}: …”.`;
@@ -155,20 +155,20 @@ export function handoffMessage(status: HandoffStatus, c: MessageContext, lang: L
       return it ? `${n} ha più modi attivi per questa richiesta (${list}) e nessuna preferenza. Disattivane uno nelle impostazioni.`
         : `${n} has several enabled ways to do this (${list}) and no preference. Turn one off in Frontier provider settings.`;
     case "target_not_configured":
-      return it ? `Vesta non ha un'app Android verificata per ${n}, quindi non invio nulla a caso.`
-        : `Vesta has no verified Android app identity for ${n}, so it won't send this to whichever app answers.`;
+      return it ? `LODNARB non ha un'app Android verificata per ${n}, quindi non invio nulla a caso.`
+        : `LODNARB has no verified Android app identity for ${n}, so it won't send this to whichever app answers.`;
     case "transport_unsupported":
-      return it ? `La configurazione di ${n} non descrive un passaggio che Vesta possa eseguire.`
-        : `${n}'s configuration doesn't describe a handoff Vesta can perform.`;
+      return it ? `La configurazione di ${n} non descrive un passaggio che LODNARB possa eseguire.`
+        : `${n}'s configuration doesn't describe a handoff LODNARB can perform.`;
     case "handoff_unavailable":
-      return it ? `Questa versione di Vesta non può ancora aprire app di provider esterni. Non ho inviato nulla a ${n}.`
-        : `This build of Vesta can't open external provider apps yet. Nothing was sent to ${n}.`;
+      return it ? `Questa versione di LODNARB non può ancora aprire app di provider esterni. Non ho inviato nulla a ${n}.`
+        : `This build of LODNARB can't open external provider apps yet. Nothing was sent to ${n}.`;
     case "lock_state_unavailable":
       return it ? `Non riesco a verificare se il telefono è sbloccato, quindi non ho inviato nulla a ${n}.`
         : `I can't tell whether your phone is unlocked, so nothing was sent to ${n}.`;
     case "confirmation_unsupported_on_surface":
-      return it ? `${n} richiede una conferma: invia la richiesta dalla chat di Vesta.`
-        : `${n} needs your confirmation first — send this from the Vesta chat.`;
+      return it ? `${n} richiede una conferma: invia la richiesta dalla chat di LODNARB.`
+        : `${n} needs your confirmation first — send this from the LODNARB chat.`;
     case "app_unavailable":
       return it ? `L'app di ${n} non è installata o non accetta questa richiesta. Non è stato inviato nulla.`
         : `The ${n} app isn't installed or doesn't accept this request. Nothing was sent.`;

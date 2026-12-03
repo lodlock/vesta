@@ -12,7 +12,7 @@
 // WHAT IT DOES NOT DO
 //
 // It does not decide anything. It parses Needle's output into
-// `RouterToolCall[]` and hands them to `routeRequest`, which runs Vesta's screen.
+// `RouterToolCall[]` and hands them to `routeRequest`, which runs LODNARB's screen.
 // In particular:
 //
 //   - Needle's own `confidence` is read by the parser and DROPPED here. It is not
@@ -21,7 +21,7 @@
 //   - Needle's own suppression gate is recorded as `withheldCalls` and is not
 //     treated as a guardrail. It withheld an invented duration and an invented
 //     room, and then emitted an invented alarm time. It is evidence about the
-//     engine, not a boundary Vesta relies on.
+//     engine, not a boundary LODNARB relies on.
 //
 // BEHAVIOUR IS UNCHANGED FROM THE SPIKE
 //
@@ -70,7 +70,7 @@ async function probe(): Promise<RouterBackendAvailability> {
   if (!isRouterAvailable()) {
     return {
       available: false,
-      reason: "this build has no router module (VESTA_ENABLE_ROUTER=1 required)",
+      reason: "this build has no router module (LODNARB_ENABLE_ROUTER=1 required)",
     };
   }
 
@@ -175,7 +175,7 @@ async function propose(request: RouterRequest): Promise<RouterProposal> {
   };
 }
 
-/** Needle's `{name, arguments}` in Vesta's `{tool, parameters}` terms. */
+/** Needle's `{name, arguments}` in LODNARB's `{tool, parameters}` terms. */
 function toRouterCall(call: { name: string; arguments: Record<string, unknown> }): RouterToolCall {
   return { tool: call.name, parameters: call.arguments };
 }

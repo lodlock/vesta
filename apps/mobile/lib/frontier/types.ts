@@ -9,7 +9,7 @@
  *   capability != transport    "can do tools" is a model fact; "reached by ACTION_SEND" is a
  *                              transport fact
  *   catalog fact != policy     a FACT says what a destination does (with provenance); a POLICY
- *                              says what the user allows Vesta to do with it (tri-state)
+ *                              says what the user allows LODNARB to do with it (tri-state)
  *   shipped base != override   the base is immutable source data; user choices are a patch
  *   capability != authority    nothing here grants a device action. A provider claiming
  *                              `tool_calling` only means its OUTPUT may contain proposals, and
@@ -146,7 +146,7 @@ export type PromptBehavior =
   | "appended";
 /** Who submits the prompt once it arrives. `auto_submit` is NOT an editable draft. */
 export type SubmissionBehavior = "user_submits" | "auto_submit";
-/** Whether Vesta can programmatically receive the answer. */
+/** Whether LODNARB can programmatically receive the answer. */
 export type ResponseBehavior = "none" | "bidirectional_api";
 export type Requirement = "required" | "not_required";
 
@@ -162,7 +162,7 @@ export const AUTH_METHODS = ["none", "bearer_token", "api_key_header", "app_acco
 export type AuthMethod = (typeof AUTH_METHODS)[number];
 
 /**
- * Reference to a secret held by a secure store. PLANNED: Vesta has no secure secret store
+ * Reference to a secret held by a secure store. PLANNED: LODNARB has no secure secret store
  * yet, so validation accepts only `null` here. A secret value is never a catalog field.
  */
 export interface SecretReference {

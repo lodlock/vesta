@@ -15,7 +15,7 @@
  *                             prompt estimated — the bridge exposes no tokenizer
  *         GenieX/llama.cpp    the runtime's reported context size, prompt estimated
  *     → lane: llama.rn `n_predict`; GenieX/QAIRT and GenieX/llama.cpp `GenerationConfig.maxTokens`
- *       (VestaNpuModule.kt; its own 320 default applies only to a caller that sends nothing)
+ *       (LodnarbNpuModule.kt; its own 320 default applies only to a caller that sends nothing)
  *     → run record / message metadata: `outputLimit { requested, effective, clampedBy?, … }`
  *
  * "Requested" is the caller's preference; "effective" is the value the lane was actually sent.
@@ -139,7 +139,7 @@ export function refineOutputLimit(
 
 /**
  * Whether a runtime stop reason says the reply ended because it reached the length limit.
- * llama.rn reports "max_tokens" (Vesta's mapping of `stopped_limit`); GenieX reports "length".
+ * llama.rn reports "max_tokens" (LODNARB's mapping of `stopped_limit`); GenieX reports "length".
  * Anything else — "eos", "stop", a user stop, an absent reason — is not a length stop.
  */
 export function isLengthStop(stopReason: string | undefined): boolean {

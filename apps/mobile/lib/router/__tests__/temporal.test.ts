@@ -1,16 +1,16 @@
-// Vesta's temporal rules, as the routing lane enforces them.
+// LODNARB's temporal rules, as the routing lane enforces them.
 //
 // THIS FILE IS THE EXECUTABLE FORM OF `docs/router-temporal-rules.md`
 //
 // Every rule the `vesta-router` side has to mirror is asserted here against the real
-// `lib/scheduling/parse.ts`, so a change to Vesta's semantics breaks a test rather
+// `lib/scheduling/parse.ts`, so a change to LODNARB's semantics breaks a test rather
 // than silently changing what a router model is graded against. When the document and
 // this file disagree, this file is right and the document is the bug.
 //
 // WHY EVERY CONTEXT IS BUILT, NOT WRITTEN
 //
 // `captureRouterTemporalContext(new Date(...))` produces a context in the DEVICE's
-// zone from an injected instant. Vesta's scheduling resolves in local date fields
+// zone from an injected instant. LODNARB's scheduling resolves in local date fields
 // against the OS timezone (`docs/ARCHITECTURE.md` §4.3), so a hard-coded
 // `Europe/Rome` context would make every assertion below pass only on a machine set
 // to Rome. Building it means these tests assert the RULES rather than a timezone.
@@ -212,7 +212,7 @@ describe("rule 4 — a named future day with a bare hour ASKS", () => {
 describe("a bare hour placed outside today and tomorrow leaves rule 3's premise", () => {
   it("asks rather than refusing, because that is rule 4's situation", () => {
     // "at four" three days out: the proximity rule says nothing about a day it was
-    // not reasoning about, and a future day with a bare hour is exactly what Vesta
+    // not reasoning about, and a future day with a bare hour is exactly what LODNARB
     // asks about. So it asks — it does not silently accept the model's half of the
     // day, and it does not report a disagreement it cannot actually establish.
     const verdict = screen(
@@ -244,13 +244,13 @@ describe("a bare hour placed outside today and tomorrow leaves rule 3's premise"
   });
 });
 
-describe("Vesta constrains what it can read, and nothing else", () => {
+describe("LODNARB constrains what it can read, and nothing else", () => {
   const TEXT = "Book the dentist on the 14th at 10am.";
 
   it("leaves the date unconstrained when it cannot derive the day", () => {
-    // Vesta's day vocabulary is today / tomorrow / the seven weekday names. "the
+    // LODNARB's day vocabulary is today / tomorrow / the seven weekday names. "the
     // 14th" is not in it, so the date is the router's to choose — and the clock,
-    // which Vesta CAN read, is still compared.
+    // which LODNARB CAN read, is still compared.
     expect(
       screen("create_event", { title: "dentist", start: "2026-10-14T10:00:00" }, TEXT, FRIDAY_13),
     ).toMatchObject({ state: "agreed" });
@@ -323,7 +323,7 @@ describe("what it refuses to have an opinion about", () => {
 
   it("refuses when it can read no clock and no duration at all", () => {
     // Fail closed. `hasTemporalEvidence` passed ("next month" is temporal), so the
-    // grounding screen admitted the call — and Vesta still has no reading of its own,
+    // grounding screen admitted the call — and LODNARB still has no reading of its own,
     // so the value is unchecked. Escalating costs a model call; trusting a 270M
     // classifier's absolute datetime costs an appointment.
     const verdict = screen(
@@ -337,8 +337,8 @@ describe("what it refuses to have an opinion about", () => {
   });
 
   it("refuses a context anchored in another zone rather than comparing anyway", () => {
-    // Vesta resolves in local date fields against the OS timezone. A context in
-    // another zone is a well-formed request whose answer Vesta cannot re-derive, and
+    // LODNARB resolves in local date fields against the OS timezone. A context in
+    // another zone is a well-formed request whose answer LODNARB cannot re-derive, and
     // saying so is the only honest option.
     const elsewhere = {
       ...FRIDAY_13,
@@ -369,7 +369,7 @@ describe("a value the dispatcher could not execute", () => {
 });
 
 describe("set_alarm.date, when a router sends one", () => {
-  it("is compared against the day Vesta read", () => {
+  it("is compared against the day LODNARB read", () => {
     expect(
       screen(
         "set_alarm",

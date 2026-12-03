@@ -22,7 +22,7 @@
 //      a corpus that hard-codes both has written the same fact twice in two places
 //      that can disagree. A partial says what the WORDS fixed, which is the part
 //      that cannot drift.
-//   2. A canonical expectation like `"Thursday 18:00"` is not a Vesta value at
+//   2. A canonical expectation like `"Thursday 18:00"` is not a LODNARB value at
 //      all. It fails `new Date`, so a model that emitted it exactly would have its
 //      call refused at dispatch. Scoring it as the right answer measures agreement
 //      with the corpus rather than with the device.
@@ -30,7 +30,7 @@
 // So a case may declare the components of a temporal value that are derivable from
 // the utterance — the time of day, the weekday, the month and day — and leave the
 // rest unconstrained. The proposed value must still be a fully canonical,
-// dispatchable Vesta value; only the components the corpus names are compared.
+// dispatchable LODNARB value; only the components the corpus names are compared.
 //
 // An absolute literal is still allowed and is the stronger expectation where the
 // case's reference context makes it unambiguous. `weekday` is derived in UTC, so a
@@ -57,7 +57,7 @@ import {
 //
 // It moved because the production routing path now asks the same question: before
 // a routed scheduling call is dispatched, `lib/router/temporal.ts` compares the
-// router's temporal argument with the value Vesta's own scheduling parser resolves
+// router's temporal argument with the value LODNARB's own scheduling parser resolves
 // from the same words. A benchmark that scored two values equal where the device
 // refused one — or the reverse — would be a benchmark of the harness. One
 // implementation, imported by both, is the only arrangement in which that cannot
@@ -177,7 +177,7 @@ function weekdayOf(date: string): string {
  *
  * The value must canonicalize first. A partial relaxes WHICH components are
  * compared; it never relaxes the requirement that the model produced something
- * Vesta can run.
+ * LODNARB can run.
  */
 export function matchesTemporalPartial(
   format: TemporalFormat,

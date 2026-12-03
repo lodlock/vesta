@@ -17,7 +17,7 @@ jest.mock("expo/config-plugins", () => ({
 const { applyAssistInvocationHooks } = require("../with-system-actions");
 
 // The Expo SDK 55 / RN 0.83 template as generated for this app (android/ is not tracked).
-const TEMPLATE = `package com.cosmico.vesta
+const TEMPLATE = `package com.postcog.lodnarb
 
 import android.os.Build
 import android.os.Bundle
@@ -40,15 +40,15 @@ describe("assistant invocation hooks in MainActivity", () => {
 
   it("binds or refuses a new instance right after onCreate, with its real saved state", () => {
     expect(out).toMatch(
-      /super\.onCreate\(null\)\n\s+VestaAssistInvocations\.onActivityCreated\(this, savedInstanceState\)/,
+      /super\.onCreate\(null\)\n\s+LodnarbAssistInvocations\.onActivityCreated\(this, savedInstanceState\)/,
     );
   });
 
   it.each([
-    ["onNewIntent", "VestaAssistInvocations.onActivityNewIntent(this, intent)"],
-    ["onUserLeaveHint", "VestaAssistInvocations.onActivityUserLeaveHint(this)"],
-    ["onSaveInstanceState", "VestaAssistInvocations.onActivitySaveInstanceState(this, outState)"],
-    ["onDestroy", "VestaAssistInvocations.onActivityDestroyed(this)"],
+    ["onNewIntent", "LodnarbAssistInvocations.onActivityNewIntent(this, intent)"],
+    ["onUserLeaveHint", "LodnarbAssistInvocations.onActivityUserLeaveHint(this)"],
+    ["onSaveInstanceState", "LodnarbAssistInvocations.onActivitySaveInstanceState(this, outState)"],
+    ["onDestroy", "LodnarbAssistInvocations.onActivityDestroyed(this)"],
   ])("forwards %s", (method, call) => {
     expect(out).toContain(`override fun ${method}(`);
     expect(out).toContain(call);
@@ -82,23 +82,23 @@ describe("assistant invocation hooks in MainActivity", () => {
 
   it("hooks a CRLF template the same way", () => {
     const crlf = applyAssistInvocationHooks(TEMPLATE.replace(/\n/g, "\r\n"));
-    expect(crlf).toContain("VestaAssistInvocations.onActivityCreated(this, savedInstanceState)");
+    expect(crlf).toContain("LodnarbAssistInvocations.onActivityCreated(this, savedInstanceState)");
     expect(crlf.match(/^import android\.content\.Intent\r?$/gm)).toHaveLength(1);
   });
 
   it.each([
     ["the Bundle import", "import android.os.Bundle\n"],
-    ["the onCreate hook", "\n    VestaAssistInvocations.onActivityCreated(this, savedInstanceState)"],
-    ["the onSaveInstanceState hook", "VestaAssistInvocations.onActivitySaveInstanceState(this, outState)"],
-    ["the onDestroy hook", "VestaAssistInvocations.onActivityDestroyed(this)"],
+    ["the onCreate hook", "\n    LodnarbAssistInvocations.onActivityCreated(this, savedInstanceState)"],
+    ["the onSaveInstanceState hook", "LodnarbAssistInvocations.onActivitySaveInstanceState(this, outState)"],
+    ["the onDestroy hook", "LodnarbAssistInvocations.onActivityDestroyed(this)"],
   ])("throws on an already-marked tree missing %s, rather than building it inert", (_what, piece) => {
     expect(() => applyAssistInvocationHooks(out.replace(piece, ""))).toThrow(/hooks are incomplete/);
   });
 
   it("throws on an already-marked tree with a hook duplicated", () => {
     const dup = out.replace(
-      "VestaAssistInvocations.onActivityDestroyed(this)",
-      "VestaAssistInvocations.onActivityDestroyed(this)\n    VestaAssistInvocations.onActivityDestroyed(this)",
+      "LodnarbAssistInvocations.onActivityDestroyed(this)",
+      "LodnarbAssistInvocations.onActivityDestroyed(this)\n    LodnarbAssistInvocations.onActivityDestroyed(this)",
     );
     expect(() => applyAssistInvocationHooks(dup)).toThrow(/has 2 of/);
   });

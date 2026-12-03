@@ -1,4 +1,4 @@
-// The expo-build-properties settings Vesta's native build depends on.
+// The expo-build-properties settings LODNARB's native build depends on.
 //
 // Both are configuration, not code, which is exactly why they need a test:
 // deleting a line from app.json produces a build that still succeeds.
@@ -45,9 +45,9 @@ describe("expo-build-properties in app.json", () => {
     it.each([
       "-keep class com.geniex.** { *; }",
       "-keep class com.google.ai.edge.litertlm.** { *; }",
-      "-keep class com.cosmico.vesta.** { *; }",
-      "-keep class com.cosmico.vesta.VestaNpuModule { public <init>(com.facebook.react.bridge.ReactApplicationContext); }",
-      "-keep class com.cosmico.vesta.VestaRouterModule { public <init>(com.facebook.react.bridge.ReactApplicationContext); }",
+      "-keep class com.postcog.lodnarb.** { *; }",
+      "-keep class com.postcog.lodnarb.LodnarbNpuModule { public <init>(com.facebook.react.bridge.ReactApplicationContext); }",
+      "-keep class com.postcog.lodnarb.LodnarbRouterModule { public <init>(com.facebook.react.bridge.ReactApplicationContext); }",
       "-keepnames class * extends java.lang.Throwable",
     ])("keeps %s", (rule) => {
       expect(rules.split("\n")).toContain(rule);

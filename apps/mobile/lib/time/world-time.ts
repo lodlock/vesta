@@ -1,6 +1,6 @@
 // "What time is it in Norway?" answered from the device, not from the model.
 //
-// Vesta used to reply that it had no live data access and suggest a world
+// LODNARB used to reply that it had no live data access and suggest a world
 // clock. That answer is wrong twice over: the device knows the current instant,
 // and Android ships the IANA tz database — the same one java.time reads, with
 // DST rules and historical transitions, updated by the OS. Converting an
@@ -12,7 +12,7 @@
 // the model is never asked for an offset. `now` is always injected, so every
 // answer is reproducible and the tests run on a fixed clock.
 //
-// Ambiguity policy, matching the rest of Vesta: a country that genuinely spans
+// Ambiguity policy, matching the rest of LODNARB: a country that genuinely spans
 // zones gets a question, not a guess. See lib/time/zones.ts.
 
 import type { Language } from "../orchestrator/types";

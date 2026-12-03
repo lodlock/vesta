@@ -14,7 +14,7 @@
 // another is resolved against a later instant than the turn it belongs to. None of
 // those failures leaves a trace.
 //
-// So the clock is read ONCE, in Vesta's main process, at the point that already
+// So the clock is read ONCE, in LODNARB's main process, at the point that already
 // owns the turn's instant, and travels with the request as data.
 //
 //     referenceTime   offset-aware ISO 8601, seconds required
@@ -40,7 +40,7 @@
 //
 // No rendering. How a host presents this to a model — a `[Time context: ...]`
 // line, a system-prompt block, a tool argument — is the host's business, and it
-// must be identical for every engine it runs. Vesta sends two fields.
+// must be identical for every engine it runs. LODNARB sends two fields.
 //
 // And nothing is concatenated into `text`. `text` is the user's own words, which is
 // what the grounding screen runs against; a context block inside it would put
@@ -76,7 +76,7 @@ export function formatOffset(minutes: number): string {
  *
  * `now` is injected rather than read here, so the caller that owns the turn's
  * instant is the only thing that decides what it is. `zone` defaults to the
- * device's, which is the only zone Vesta's own scheduling resolves in
+ * device's, which is the only zone LODNARB's own scheduling resolves in
  * (`buildTurnContext` and `atTime` both format LOCAL fields — see
  * `docs/ARCHITECTURE.md` §4.3).
  */
@@ -177,7 +177,7 @@ function offsetToMinutes(offset: string): number {
 /**
  * The reference instant, as a `Date`, for a context that has already been checked.
  *
- * Every temporal rule Vesta applies to a routed call is expressed in LOCAL fields
+ * Every temporal rule LODNARB applies to a routed call is expressed in LOCAL fields
  * (`getHours`, `getDay`, `addDays`), so the instant is what the rest of the screen
  * needs — not the string. Callers run `routerTemporalContextProblem` first; an
  * unchecked context returns an invalid date here rather than a plausible one.
@@ -190,9 +190,9 @@ export function referenceInstant(context: RouterTemporalContext): Date {
  * Whether this context's zone is the one the DEVICE is in.
  *
  * Not a validation — a context from another zone is well formed. It is a fact the
- * reconciliation screen needs, because Vesta's own resolution runs on local fields
+ * reconciliation screen needs, because LODNARB's own resolution runs on local fields
  * that resolve against the device's OS timezone (the accepted limitation in
- * `docs/ARCHITECTURE.md` §4.3). When the two differ, Vesta cannot re-derive the
+ * `docs/ARCHITECTURE.md` §4.3). When the two differ, LODNARB cannot re-derive the
  * router's answer in the context's zone and says so instead of comparing anyway.
  */
 export function matchesDeviceZone(context: RouterTemporalContext): boolean {

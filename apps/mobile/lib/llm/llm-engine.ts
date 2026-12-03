@@ -1,4 +1,4 @@
-// LLM Engine — TypeScript adapter wrapping llama.rn into Vesta's interface.
+// LLM Engine — TypeScript adapter wrapping llama.rn into LODNARB's interface.
 // Handles model lifecycle (load/unload) and completion with streaming support.
 
 import { refineOutputLimit, resolveOutputLimit, type OutputLimit, type PromptMeasure } from "./output-limit";
@@ -47,7 +47,7 @@ import {
 /**
  * Whose decision a cancellation was.
  *
- * `"user"` is a Stop gesture. `"recovery"` is Vesta cancelling a generation in
+ * `"user"` is a Stop gesture. `"recovery"` is LODNARB cancelling a generation in
  * order to RECOVER from it — the stall-recovery sequence, which must stop a
  * native call before it is allowed to tear a session down or start another
  * lane. Only the first is a cancellation of the run. See {@link stopGeneration}.
@@ -873,13 +873,13 @@ async function releaseAll(): Promise<EngineCleanupResult> {
  *
  * `loadModel` used to call `releaseAll()` and discard the
  * `EngineCleanupResult` it had just asked for (`docs/BUGS.md` #48). The two
- * GenieX lanes are covered one layer down — `VestaNpuModule.releaseLlmOrReject`
+ * GenieX lanes are covered one layer down — `LodnarbNpuModule.releaseLlmOrReject`
  * will not create a session while the previous one still reports ownership —
  * but llama.rn has no such guard: a `LlamaContext.release()` that rejects
  * leaves `context` non-null, and the next statement overwrote it with a fresh
  * context, orphaning the old one AND the only record of its serial. Nothing
  * could ever match a receipt to it afterwards, and llama.rn's own
- * "Context limit reached" is classified here as a leak Vesta caused — so this
+ * "Context limit reached" is classified here as a leak LODNARB caused — so this
  * was a path that produced one.
  *
  * The refusal is the lane's own words and `operation: "load"`, because that is
@@ -1061,7 +1061,7 @@ export function generate(
     }
 
     if (!context) {
-      // Vesta's own guard, before any runtime: no session exists, so there is
+      // LODNARB's own guard, before any runtime: no session exists, so there is
       // no native evidence and the class is stated. It is eligible, and that
       // costs nothing — a run with no loaded session has nothing for a cleanup
       // receipt to attest to, which is where the executor stops it.
@@ -1106,7 +1106,7 @@ export function generate(
         // otherwise. llama.rn's own default for an unset value is `true`, which
         // is why "unset" and "on" behave alike today and are still kept apart:
         // a template whose default is off would make them differ, and the value
-        // Vesta sends should be the value the user chose.
+        // LODNARB sends should be the value the user chose.
         ...(typeof options.enableThinking === "boolean"
           ? { enable_thinking: options.enableThinking }
           : {}),
@@ -1366,7 +1366,7 @@ export function userStopRequested(): boolean {
  *
  * It answers for a `"user"` cause ONLY, because this is the question "did my
  * user cancel this run" and nothing else reads it. A `"recovery"` stop is
- * Vesta stopping a generation in order to continue the same run — the stall
+ * LODNARB stopping a generation in order to continue the same run — the stall
  * sequence must cancel a native call before it may tear a session down or load
  * another lane — and reporting that as a user cancellation made the run cancel
  * itself (`docs/BUGS.md` #69). The native call is stopped either way; the
@@ -1410,7 +1410,7 @@ export function stopCauseFor(claim: EngineClaim): StopCause | null {
  * cancelled, or null, is what lets a caller report an ignored Stop instead of
  * believing it worked.
  *
- * `cause` says whether this is the USER stopping their turn or Vesta stopping
+ * `cause` says whether this is the USER stopping their turn or LODNARB stopping
  * a generation in order to recover from it. Both reach the native layer
  * identically — the call is told to end and the GenieX lane marks its shared
  * session dirty — and they differ in exactly one respect: only a `"user"` stop

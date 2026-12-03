@@ -37,14 +37,14 @@ const mockNpu = {
 
 jest.mock("react-native", () => ({
   Platform: { OS: "android" },
-  NativeModules: { VestaNpuModule: mockNpu },
+  NativeModules: { LodnarbNpuModule: mockNpu },
   NativeEventEmitter: jest.fn(),
 }));
 // Reached through the backend registry; this suite never runs the CPU lane.
 jest.mock("llama.rn", () => ({ initLlama: jest.fn(), loadLlamaModelInfo: jest.fn() }));
 jest.mock("../../storage/compute-evidence-store", () => ({ saveComputeEvidence: jest.fn() }));
 
-// Required, not imported: `npu.ts` reads `NativeModules.VestaNpuModule` once at
+// Required, not imported: `npu.ts` reads `NativeModules.LodnarbNpuModule` once at
 // module load, and a hoisted import would run before `mockNpu` exists.
 const {
   npuGenerate,

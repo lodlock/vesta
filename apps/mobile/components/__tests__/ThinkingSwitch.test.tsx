@@ -49,7 +49,7 @@ const texts = (tree: ReactTestRenderer) =>
 
 it("offers three choices, with the model's own default among them", () => {
   // Two buttons would have to start with one of them selected, which would
-  // silently make every switchable model Vesta's choice rather than the
+  // silently make every switchable model LODNARB's choice rather than the
   // model's.
   const { tree } = render();
   const pills = tree.root.findAllByType(TouchableOpacity);

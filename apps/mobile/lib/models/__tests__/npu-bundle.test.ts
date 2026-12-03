@@ -23,9 +23,9 @@ const file = (path: string, sizeBytes = 1024, sha256?: string): MeasuredFile => 
 
 const bundle = (over: Partial<MeasuredBundle> = {}): MeasuredBundle => ({
   modelName: "ai-hub-models/Qwen3-4B-Instruct-2507",
-  modelPath: "/data/user/0/com.cosmico.vesta/files/geniex/models/qwen3/model",
-  modelDir: "/data/user/0/com.cosmico.vesta/files/geniex/models/qwen3",
-  tokenizerPath: "/data/user/0/com.cosmico.vesta/files/geniex/models/qwen3/tokenizer.json",
+  modelPath: "/data/user/0/com.postcog.lodnarb/files/geniex/models/qwen3/model",
+  modelDir: "/data/user/0/com.postcog.lodnarb/files/geniex/models/qwen3",
+  tokenizerPath: "/data/user/0/com.postcog.lodnarb/files/geniex/models/qwen3/tokenizer.json",
   runtimeId: "qairt",
   files: [
     file("metadata.json", 4_096, "a".repeat(64)),
@@ -169,8 +169,8 @@ describe("re-checking against the install baseline", () => {
 });
 
 describe("an NPU install cannot reach a GGUF", () => {
-  const geniex = "/data/user/0/com.cosmico.vesta/files/geniex/models/qwen3";
-  const models = "/data/user/0/com.cosmico.vesta/files/models";
+  const geniex = "/data/user/0/com.postcog.lodnarb/files/geniex/models/qwen3";
+  const models = "/data/user/0/com.postcog.lodnarb/files/models";
 
   it("keeps the two trees apart", () => {
     expect(bundleIsolatedFromGguf(geniex, models)).toBe(true);
@@ -396,7 +396,7 @@ describe("GenieX's own bookkeeping, against Verify", () => {
     expect(result.problems.join(" ")).toContain("stray.bin");
   });
 
-  // G: a baseline written by an older Vesta, which recorded the manager's
+  // G: a baseline written by an older LODNARB, which recorded the manager's
   // files as if they were payload. It is normalised on read rather than
   // rewritten, so nobody has to reinstall several gigabytes to escape it.
   describe("a baseline written before this rule", () => {

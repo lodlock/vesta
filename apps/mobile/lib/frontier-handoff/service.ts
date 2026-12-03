@@ -5,7 +5,7 @@
  * Device ports (lib/native/provider-handoff.ts → SystemActionsModule):
  *   launch            package-pinned SEND / PROCESS_TEXT / VIEW, validated again natively;
  *   lockState         `KeyguardManager.isKeyguardLocked()`: the keyguard is SHOWING;
- *   foregroundEligible Vesta's own activity is resumed AND AppState is active. AppState is
+ *   foregroundEligible LODNARB's own activity is resumed AND AppState is active. AppState is
  *                     visibility only, never a lock signal.
  * A bridge method that is missing or fails reads as unavailable / `unknown` / not eligible,
  * which fails closed. Device events (keyguard dismissed, screen off, app foregrounded) only

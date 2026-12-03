@@ -86,7 +86,7 @@ describe("authorization URL", () => {
     expect(buildAuthorizationUrl({ ...BASE, attempt: { kind: "new" } })).toBe(
       "https://auth.openai.com/api/accounts/authorize" +
         "?client_id=dynamic_agent_client" +
-        "&agent_name_hint=Vesta" +
+        "&agent_name_hint=LODNARB" +
         "&ext_agent_host_id=urn%3Auuid%3A3f1c1a52-6a5e-4b6f-9a3b-2f0b8c5d7e91" +
         "&response_type=code" +
         "&redirect_uri=http%3A%2F%2F127.0.0.1%3A50123%2Fauth%2Fcallback" +

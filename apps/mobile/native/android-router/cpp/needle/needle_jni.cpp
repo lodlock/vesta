@@ -5,7 +5,7 @@
 //   "One process-global, non-thread-safe model."
 //
 // There is no unload, free or destroy entry point. The weights bind to the
-// process and stay bound, which is why Vesta hosts them in a separate Android
+// process and stay bound, which is why LODNARB hosts them in a separate Android
 // process (:router) and treats killing that process as the unload primitive.
 // See docs/experiments/needle-router-service-spike.md.
 //
@@ -25,7 +25,7 @@
 
 #include "needle.h"
 
-#define LOG_TAG "VestaNeedle"
+#define LOG_TAG "LodnarbNeedle"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
@@ -33,7 +33,7 @@ namespace {
 
 // Serialization is enforced HERE, not trusted to callers.
 //
-// VestaRouterService already funnels every operation through a single-threaded
+// LodnarbRouterService already funnels every operation through a single-threaded
 // executor, so this mutex should never be contended. That is exactly why it is
 // a try_lock rather than a lock: a blocking lock would hide a broken executor
 // behind a slightly slower call, whereas kErrConcurrent surfaces it. If this
@@ -114,7 +114,7 @@ extern "C" {
  * measure, so the reference behaviour is matched and the reasoning recorded.
  */
 JNIEXPORT jint JNICALL
-Java_com_cosmico_vesta_NeedleNative_nativeLoad(JNIEnv* env, jclass, jstring jPath) {
+Java_com_postcog_lodnarb_NeedleNative_nativeLoad(JNIEnv* env, jclass, jstring jPath) {
   TryGuard guard;
   if (!guard.locked()) return kErrConcurrent;
 
@@ -166,7 +166,7 @@ Java_com_cosmico_vesta_NeedleNative_nativeLoad(JNIEnv* env, jclass, jstring jPat
  * before any user text arrives.
  */
 JNIEXPORT jint JNICALL
-Java_com_cosmico_vesta_NeedleNative_nativeInit(JNIEnv* env, jclass, jstring jSystem,
+Java_com_postcog_lodnarb_NeedleNative_nativeInit(JNIEnv* env, jclass, jstring jSystem,
                                                jstring jTools, jstring jToolIndexPath) {
   TryGuard guard;
   if (!guard.locked()) return kErrConcurrent;
@@ -202,7 +202,7 @@ Java_com_cosmico_vesta_NeedleNative_nativeInit(JNIEnv* env, jclass, jstring jSys
  * is not valid JSON.
  */
 JNIEXPORT jstring JNICALL
-Java_com_cosmico_vesta_NeedleNative_nativeComplete(JNIEnv* env, jclass, jstring jInput,
+Java_com_postcog_lodnarb_NeedleNative_nativeComplete(JNIEnv* env, jclass, jstring jInput,
                                                    jint maxNewTokens, jint bufferCapacity,
                                                    jintArray rcOut) {
   TryGuard guard;
@@ -236,7 +236,7 @@ Java_com_cosmico_vesta_NeedleNative_nativeComplete(JNIEnv* env, jclass, jstring 
 
 /* Clears the engine's turn state. Does NOT unload weights — nothing can. */
 JNIEXPORT jint JNICALL
-Java_com_cosmico_vesta_NeedleNative_nativeReset(JNIEnv*, jclass) {
+Java_com_postcog_lodnarb_NeedleNative_nativeReset(JNIEnv*, jclass) {
   TryGuard guard;
   if (!guard.locked()) return kErrConcurrent;
   try {
@@ -248,7 +248,7 @@ Java_com_cosmico_vesta_NeedleNative_nativeReset(JNIEnv*, jclass) {
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_cosmico_vesta_NeedleNative_nativeLastError(JNIEnv* env, jclass) {
+Java_com_postcog_lodnarb_NeedleNative_nativeLastError(JNIEnv* env, jclass) {
   TryGuard guard;
   if (!guard.locked()) return FromUtf8(env, "concurrent native call in flight");
   try {

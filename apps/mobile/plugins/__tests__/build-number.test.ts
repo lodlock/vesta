@@ -32,7 +32,7 @@ afterAll(() => {
 });
 
 function tmp(): string {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), "vesta-build-number-"));
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "lodnarb-build-number-"));
   tempDirs.push(d);
   return d;
 }
@@ -151,8 +151,8 @@ describe("task classification", () => {
     [["test"]],
     [["testDebugUnitTest"]], // build 1205 was consumed by exactly this
     [[":app:testReleaseUnitTest"]], // build 1203
-    [[":app:testDebugUnitTest", "--tests", "com.cosmico.vesta.RouterSha256Test"]],
-    [["testDebugUnitTest", "--tests=com.cosmico.vesta.*"]],
+    [[":app:testDebugUnitTest", "--tests", "com.postcog.lodnarb.RouterSha256Test"]],
+    [["testDebugUnitTest", "--tests=com.postcog.lodnarb.*"]],
     [["check"]],
     [["clean", "lint", "testDebugUnitTest"]],
   ])("does not consume for %j", (tasks) => {
@@ -173,7 +173,7 @@ describe("task classification", () => {
     [["aR"]], // a Gradle abbreviation is not recognised, so it consumes
     [["clean", "assembleRelease"]],
     [["lint", "assembleRelease"]],
-    [["assembleRelease", "-PvestaExpectedProfile=full"]],
+    [["assembleRelease", "-PlodnarbExpectedProfile=full"]],
     [["someTaskNobodyListed"]],
     [["testing"]], // not the unit-test family
   ])("consumes for %j", (tasks) => {
@@ -186,7 +186,7 @@ describe("task classification", () => {
 
   it("strips options and their values, keeps task names", () => {
     expect(
-      counter.requestedTasks([":app:testDebugUnitTest", "--tests", "Foo", "--all", "-PvestaX=1", ":app:assembleRelease"]),
+      counter.requestedTasks([":app:testDebugUnitTest", "--tests", "Foo", "--all", "-PlodnarbX=1", ":app:assembleRelease"]),
     ).toEqual(["testDebugUnitTest", "assembleRelease"]);
   });
 
@@ -227,7 +227,7 @@ describe("locating the shared state", () => {
   it("refuses to allocate without git unless standalone mode is asked for", () => {
     const mobile = path.join(tmp(), "apps", "mobile");
     write(counter.seedPath(mobile), "VERSION_CODE=1000\n");
-    expect(() => counter.incrementBuildNumber(mobile, { env: NO_ENV })).toThrow(/VESTA_BUILD_NUMBERS=standalone/);
+    expect(() => counter.incrementBuildNumber(mobile, { env: NO_ENV })).toThrow(/LODNARB_BUILD_NUMBERS=standalone/);
     expect(fs.existsSync(counter.counterPath(mobile))).toBe(false);
   });
 
@@ -235,7 +235,7 @@ describe("locating the shared state", () => {
     const mobile = path.join(tmp(), "apps", "mobile");
     write(counter.seedPath(mobile), "VERSION_CODE=1000\n");
     const notes: string[] = [];
-    const env = { VESTA_BUILD_NUMBERS: "standalone" };
+    const env = { LODNARB_BUILD_NUMBERS: "standalone" };
     const r = counter.incrementBuildNumber(mobile, { env, now: NOW, onNote: (n: string) => notes.push(n) });
     expect(r).toMatchObject({ next: 1001, mode: "standalone" });
     expect(counter.incrementBuildNumber(mobile, { env }).next).toBe(1002);
@@ -246,14 +246,14 @@ describe("locating the shared state", () => {
 
   it("refuses standalone mode inside a git checkout", () => {
     const { mobile } = makeRepo();
-    expect(() => counter.incrementBuildNumber(mobile, { env: { VESTA_BUILD_NUMBERS: "standalone" } })).toThrow(
+    expect(() => counter.incrementBuildNumber(mobile, { env: { LODNARB_BUILD_NUMBERS: "standalone" } })).toThrow(
       /for source trees without git/,
     );
   });
 
   it("refuses an unknown mode value", () => {
     const { mobile } = makeRepo();
-    expect(() => counter.incrementBuildNumber(mobile, { env: { VESTA_BUILD_NUMBERS: "shared" } })).toThrow(/not understood/);
+    expect(() => counter.incrementBuildNumber(mobile, { env: { LODNARB_BUILD_NUMBERS: "shared" } })).toThrow(/not understood/);
   });
 
   // Prebuild and `expo config` only read: a source distribution with no git

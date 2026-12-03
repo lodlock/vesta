@@ -5,7 +5,7 @@
  *
  * Every write to a profile's secret blob runs under that profile's lock, and a refresh is
  * additionally single-flight: concurrent callers join the one refresh in progress, so a
- * rotating refresh token is never presented twice. Vesta has one JS runtime (the lock-screen
+ * rotating refresh token is never presented twice. LODNARB has one JS runtime (the lock-screen
  * headless task shares the app's `ReactHost`), so an in-process lock is the serialization
  * point; the native store's generation compare-and-swap is the backstop that refuses a stale
  * writer if that ever stops being true.
@@ -37,7 +37,7 @@ import {
 import { recordChatGptPlanTrace } from "./trace";
 
 // ---------------------------------------------------------------------------
-// Secure store port (VestaSecretStore.kt through lib/native/chatgpt-auth.ts)
+// Secure store port (LodnarbSecretStore.kt through lib/native/chatgpt-auth.ts)
 // ---------------------------------------------------------------------------
 
 export type SecretRead =

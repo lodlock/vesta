@@ -16,7 +16,7 @@
 // loses the process therefore clears modelLoaded and initialized together.
 
 export type RouterPhase =
-  /** No native module: a build without VESTA_ENABLE_ROUTER=1. */
+  /** No native module: a build without LODNARB_ENABLE_ROUTER=1. */
   | "unavailable"
   /** Module present, not bound. */
   | "unbound"
@@ -241,7 +241,7 @@ export function canComplete(state: RouterState): boolean {
   return state.phase === "ready";
 }
 
-/** Whether the process is separate from Vesta's — the spike's central claim. */
+/** Whether the process is separate from LODNARB's — the spike's central claim. */
 export function isProcessSeparated(state: RouterState): boolean {
   return (
     state.mainPid !== null &&

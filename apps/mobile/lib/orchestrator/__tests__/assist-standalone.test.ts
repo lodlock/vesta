@@ -44,7 +44,7 @@ jest.mock("../knowledge-manager", () => ({
 jest.mock("../session-warmer", () => ({ schedulePrefixPersist: jest.fn() }));
 jest.mock("../../storage/database", () => ({ getConfig: jest.fn(async () => null) }));
 jest.mock("../tool-dispatcher", () => ({ dispatchToolCall: jest.fn() }));
-// Only the parse is scripted; what Vesta derives from one (the clarification it
+// Only the parse is scripted; what LODNARB derives from one (the clarification it
 // would hold, the authority it would grant) stays the real code.
 jest.mock("../../scheduling/parse", () => ({
   ...jest.requireActual("../../scheduling/parse"),

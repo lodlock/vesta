@@ -2,7 +2,7 @@
 //
 // WHY A VERSION AND NOT A DIGEST
 //
-// The other three parts of the inference contract are things Vesta composes in
+// The other three parts of the inference contract are things LODNARB composes in
 // TypeScript, so each can be hashed: the system prompt is a string the caller
 // hands `deviceRouterEngineLoader`, the tool surface is `toolSchemaV2Json()`'s
 // output, and the policy block is `ROUTER_POLICY`. The temporal block is not.
@@ -15,7 +15,7 @@
 // So from TypeScript there are no bytes to digest, and a digest computed here
 // would be a digest of a second implementation of the template — which is worse
 // than no check at all, because it would pass while the host rendered something
-// else. What Vesta can state is the CONTRACT VERSION the host and the model must
+// else. What LODNARB can state is the CONTRACT VERSION the host and the model must
 // agree on, and that is what a manifest declares.
 //
 // WHY IT IS A SEPARATE AXIS FROM THE PROTOCOL VERSION

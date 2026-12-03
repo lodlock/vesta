@@ -44,4 +44,4 @@ import appJson from "../../app.json";
  * `plugins/build-number.js` advances on every artifact-producing build. See
  * `lib/build/provenance.ts` for the division.
  */
-export const VESTA_APP_VERSION: string = appJson.expo.version;
+export const LODNARB_APP_VERSION: string = appJson.expo.version;

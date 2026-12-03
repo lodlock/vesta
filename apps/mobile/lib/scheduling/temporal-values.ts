@@ -1,11 +1,11 @@
-// What a temporal tool argument comes to when Vesta executes it.
+// What a temporal tool argument comes to when LODNARB executes it.
 //
 // WHY THIS IS IN `lib/scheduling/` AND NOT IN THE EVAL HARNESS
 //
 // It started in `lib/router-eval/temporal.ts`, where the question was "would the
 // benchmark call these two values the same answer". The same question is now asked
 // on the production path, by `lib/router/temporal.ts`, which has to decide whether
-// a router's temporal argument is the value Vesta itself would have resolved. Two
+// a router's temporal argument is the value LODNARB itself would have resolved. Two
 // copies of that rule would mean a value the benchmark scored `correct` and the
 // device refused, or the reverse — and nothing in either number would say so.
 //
@@ -16,14 +16,14 @@
 //
 // THE RULE
 //
-//     two temporal values are the same answer when Vesta would execute them
+//     two temporal values are the same answer when LODNARB would execute them
 //     identically.
 //
 // Every equivalence below is read off the real execution path — the tool
 // registry's `format`, `lib/orchestrator/tool-dispatcher.ts`'s normalization and
 // validation, and what the native layer does with the value after that.
 //
-// WHAT VESTA EXECUTES, PER ARGUMENT
+// WHAT LODNARB EXECUTES, PER ARGUMENT
 //
 //   set_alarm.time            HH:MM  → `time.split(":").map(Number)` → two ints,
 //                                      AlarmClock.EXTRA_HOUR / EXTRA_MINUTES.
@@ -75,9 +75,9 @@ import { MVP_TOOLS } from "../tools/tool-registry";
 export type TemporalFormat = "HH:MM" | "YYYY-MM-DD" | "ISO8601" | "duration-minutes";
 
 /**
- * What a value came to when read as the thing Vesta would run.
+ * What a value came to when read as the thing LODNARB would run.
  *
- * Three states, not two, because "Vesta refuses this" and "Vesta runs this and it
+ * Three states, not two, because "LODNARB refuses this" and "LODNARB runs this and it
  * is not what was asked for" are different findings and lead to different fixes.
  * An offset-bearing ISO datetime is the example that forces the distinction: it
  * dispatches perfectly well and it names a different instant than a naive local
@@ -129,7 +129,7 @@ function truncateDatetimeToDate(value: string): string {
   return value;
 }
 
-/** Hours and minutes from an "HH:MM" string, when it is one Vesta accepts. */
+/** Hours and minutes from an "HH:MM" string, when it is one LODNARB accepts. */
 export function readClock(value: string): { hours: number; minutes: number } | null {
   const match = /^(\d{1,2}):(\d{2})$/.exec(value);
   if (!match) return null;
@@ -140,7 +140,7 @@ export function readClock(value: string): { hours: number; minutes: number } | n
 }
 
 /**
- * The naive local datetime Vesta's own producers emit and both sides parse.
+ * The naive local datetime LODNARB's own producers emit and both sides parse.
  *
  * `YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS`, every field zero-padded. That is
  * the intersection of what `new Date()` accepts in the TS validator and what
@@ -160,7 +160,7 @@ function readLocalDatetime(value: string): string | null {
 }
 
 /**
- * Reads one temporal value as the thing Vesta would run.
+ * Reads one temporal value as the thing LODNARB would run.
  *
  * The canonical value is the EXECUTED one wherever the executed one is simpler
  * than the string: integer seconds for a duration, a zero-padded clock for an

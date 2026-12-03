@@ -14,7 +14,7 @@
 //   kind     who HANDLED the turn: the deterministic layer, the router lane, or a chat model
 //            (local or remote). Exactly one.
 //   visible  what WROTE the text the user reads: model prose, the tool's own receipt, a
-//            confirmation card, or Vesta's own sentence (a clarification, a refusal).
+//            confirmation card, or LODNARB's own sentence (a clarification, a refusal).
 //
 // So "router → admitted set_alarm → executed → receipt" is `kind: "router"`, `action.status:
 // "executed"`, `visible: "tool_receipt"`: the router proposed, the tool wrote the sentence, and
@@ -26,7 +26,7 @@
 //      artifact is not named because the router host does not report it — reading it back out
 //      of the configured slot would be a name inferred from configuration, not from what ran.
 //   2. No raw payloads. No router output, no tool parameters (the message's `toolCall` column
-//      already holds those), no error prose. Enumerations and Vesta-measured timings only.
+//      already holds those), no error prose. Enumerations and LODNARB-measured timings only.
 //   3. It never reaches a model. A sibling of `content`, persisted in its own column
 //      (migration 19); nothing that builds a prompt reads it.
 
@@ -66,14 +66,14 @@ export type VisibleResultSource =
   | "tool_receipt"
   /** A proposal waiting for the user's yes/no. Nothing ran yet. */
   | "confirmation_card"
-  /** Vesta's own sentence: a clarification, a refusal, a handoff status, a notice. */
-  | "vesta_text";
+  /** LODNARB's own sentence: a clarification, a refusal, a handoff status, a notice. */
+  | "lodnarb_text";
 
 export type ProducerActionStatus =
   | "executed"
   | "failed"
   | "awaiting_confirmation"
-  /** Vesta's guards refused it before anything ran. */
+  /** LODNARB's guards refused it before anything ran. */
   | "refused"
   | "held_by_lock";
 
@@ -108,7 +108,7 @@ export type RouterInvocation =
       outcome: RecordedRouterOutcome;
       /** The first call the engine proposed, when it proposed one. */
       proposedTool?: string;
-      /** Vesta's verdict on that call. */
+      /** LODNARB's verdict on that call. */
       admitted?: boolean;
       refusal?: RecordedRouterRefusal;
       /**
@@ -118,7 +118,7 @@ export type RouterInvocation =
       escalation?: "returns_data";
       /** The lane threw; the turn went on to the chat model. */
       threw?: true;
-      /** Vesta-measured, around the whole routing call. */
+      /** LODNARB-measured, around the whole routing call. */
       durationMs: number;
       roundTripMs?: number;
       nativeMs?: number;
@@ -134,7 +134,7 @@ export interface MessageProducer {
   /** Set when the turn proposed, ran, held or refused an action. */
   action?: ProducerAction;
   visible: VisibleResultSource;
-  /** Epoch ms, Vesta's clock: when the orchestrator received the turn and when it returned. */
+  /** Epoch ms, LODNARB's clock: when the orchestrator received the turn and when it returned. */
   startedAt: number;
   finishedAt: number;
 }
@@ -186,7 +186,7 @@ const STATUS_LABELS: Record<ProducerActionStatus, string> = {
   executed: "executed",
   failed: "failed",
   awaiting_confirmation: "proposed for confirmation",
-  refused: "refused by Vesta",
+  refused: "refused by LODNARB",
   held_by_lock: "held by lock policy",
 };
 
@@ -194,7 +194,7 @@ const VISIBLE_LABELS: Record<VisibleResultSource, string> = {
   model_prose: "model prose",
   tool_receipt: "tool receipt",
   confirmation_card: "confirmation card",
-  vesta_text: "Vesta's own text",
+  lodnarb_text: "LODNARB's own text",
 };
 
 function ms(value: number | undefined): string | null {
@@ -257,7 +257,7 @@ export function messageProducerRows(p: MessageProducer, confirmedSuccess?: boole
   push("Router", routerSummary(p.router));
   const r = p.router;
   if (r.invoked) {
-    // The backend is the one Vesta selected; the engine is only ever what the host reported.
+    // The backend is the one LODNARB selected; the engine is only ever what the host reported.
     push("Router backend (selected)", r.backendLabel);
     push("Router engine", r.engine ? `${r.engine} (host-reported)` : "not reported by host");
     push("Router outcome", r.outcome);
@@ -267,7 +267,7 @@ export function messageProducerRows(p: MessageProducer, confirmedSuccess?: boole
         `${r.proposedTool} · ${r.admitted ? "admitted" : `refused${r.refusal ? ` (${r.refusal})` : ""}`}`,
       );
     }
-    push("Routing (Vesta-observed)", ms(r.durationMs));
+    push("Routing (LODNARB-observed)", ms(r.durationMs));
     push("Router round trip", ms(r.roundTripMs));
     push("Router native", ms(r.nativeMs));
     push("Router queued", ms(r.queuedMs));

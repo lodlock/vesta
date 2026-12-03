@@ -81,7 +81,7 @@ export function visibleAnswer(raw: string): string {
  * summary. On a page-length answer that theory reads out two sentences and
  * stops, which is indistinguishable from a broken TTS engine and was reported
  * as one. The user can always cut it off (Done, Back, a new invocation); they
- * cannot un-cut an answer Vesta decided not to finish.
+ * cannot un-cut an answer LODNARB decided not to finish.
  *
  * `limit` is kept for callers that genuinely want a précis; sentence-aware, so
  * a clipped read still ends on a full stop rather than mid-clause.

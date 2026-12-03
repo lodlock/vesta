@@ -51,7 +51,7 @@ const MOBILE_ROOT = path.resolve(__dirname, "..", "..");
 
 /** A throwaway project root with a seed and, optionally, a live counter. */
 function projectWith(seed: number, local?: number): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vesta-with-build-number-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lodnarb-with-build-number-"));
   fs.writeFileSync(counter.seedPath(dir), `VERSION_CODE=${seed}\n`, "utf8");
   if (local !== undefined) {
     fs.writeFileSync(counter.counterPath(dir), counter.formatCounterFile(local), "utf8");
@@ -85,9 +85,9 @@ describe("the effective versionCode", () => {
   // The failure this mechanism was built to remove: a number that keeps
   // working because something upstream still supplies the old one.
   it("replaces a versionCode already in the config rather than deferring to it", () => {
-    const out = run({ android: { versionCode: 3, package: "com.cosmico.vesta" } }, dir);
+    const out = run({ android: { versionCode: 3, package: "com.postcog.lodnarb" } }, dir);
     expect(out.android?.versionCode).toBe(1041);
-    expect(out.android?.package).toBe("com.cosmico.vesta");
+    expect(out.android?.package).toBe("com.postcog.lodnarb");
   });
 
   it("does not consume a number — reading a config is not a build", () => {
@@ -165,7 +165,7 @@ describe("the Gradle block", () => {
   it("appends once, after the android block, so it overrides defaultConfig", () => {
     const out = plugin.injectBuildNumberBlock(BUILD_GRADLE);
     expect(out.startsWith(BUILD_GRADLE)).toBe(true);
-    expect(out).toContain("android.defaultConfig.versionCode = vestaBuildNumber.toInteger()");
+    expect(out).toContain("android.defaultConfig.versionCode = lodnarbBuildNumber.toInteger()");
     expect(out.split(plugin.BLOCK_START)).toHaveLength(2);
   });
 
@@ -182,7 +182,7 @@ describe("the Gradle block", () => {
 
   it("echoes the notes it is given instead of swallowing them", () => {
     const out = plugin.injectBuildNumberBlock(BUILD_GRADLE);
-    expect(out).toContain("vestaBuildNumberNotes.eachLine { logger.lifecycle(it) }");
+    expect(out).toContain("lodnarbBuildNumberNotes.eachLine { logger.lifecycle(it) }");
   });
 
   it("fails the build on a non-zero exit or unparseable output", () => {

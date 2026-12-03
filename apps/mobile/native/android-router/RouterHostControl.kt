@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 import org.json.JSONObject
 import java.io.File
@@ -305,7 +305,7 @@ internal class RouterEngineFault(val code: String, message: String) : Exception(
 /**
  * The engines, as the host core sees them.
  *
- * `VestaRouterService` implements it over `NeedleNative` and `FunctionGemmaNative`;
+ * `LodnarbRouterService` implements it over `NeedleNative` and `FunctionGemmaNative`;
  * the JVM tests implement it with fakes that fail on command. Every method runs on
  * the router's single native worker thread.
  */
@@ -424,7 +424,7 @@ internal data class RouterPrepareRequest(
 }
 
 /**
- * The state-changing half of `VestaRouterService`, with the engines behind a port.
+ * The state-changing half of `LodnarbRouterService`, with the engines behind a port.
  *
  * Every method here runs on the router's one native worker thread; the service is
  * what guarantees that. [state] is also read from binder threads for `status()`,

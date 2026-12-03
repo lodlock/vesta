@@ -107,7 +107,7 @@ export interface FallbackSessionClaim {
    * The claim is now made when the fallback's session is OPENED, not when it
    * answers — because a session that loaded and then did not answer is still a
    * resident fallback session, and leaving it unclaimed is what made it
-   * `unexplained-session`: a defect badge on a session Vesta had deliberately
+   * `unexplained-session`: a defect badge on a session LODNARB had deliberately
    * built, with the stickiness policy's one-hop bound silently not applying to
    * it. Claiming it at the load closes both.
    *
@@ -140,7 +140,7 @@ export interface FallbackSessionClaim {
    * every later generation on this resident session gets the same 180 s
    * first-output deadline the stalled attempt had, and crossing it opens a
    * fresh A/B/C/D recovery prompt instead of waiting forever or auto-cancelling
-   * without asking. It says nothing about whether the lane is broken — Vesta
+   * without asking. It says nothing about whether the lane is broken — LODNARB
    * still cannot tell — and it is deliberately NOT a reason to unload, because
    * A's contract is "Stop run" and the model staying resident is the whole of
    * what distinguishes it from B.

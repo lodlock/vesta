@@ -69,7 +69,7 @@ export function formatChatGptPlanSection(d: ChatGptPlanDiagnostics | null): stri
   );
   const turns = recentRemoteTurns();
   if (turns.length) {
-    lines.push("  recent remote turns (process-local; Vesta-observed times incl. network):");
+    lines.push("  recent remote turns (process-local; LODNARB-observed times incl. network):");
     for (const t of turns.slice(-8)) {
       lines.push(
         `    ${iso(t.at)} ${t.turnId} conv ${t.conversationId} msg ${t.userMessageId}`,

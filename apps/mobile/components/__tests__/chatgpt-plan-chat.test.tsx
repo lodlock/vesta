@@ -35,7 +35,7 @@ const remote = (over: Partial<RemoteGenerationMetadata> = {}): RemoteGenerationM
 });
 
 describe("remote metadata", () => {
-  it("compact: ChatGPT plan · model, Cloud · Vesta-observed total · output tokens — never a decode rate", () => {
+  it("compact: ChatGPT plan · model, Cloud · LODNARB-observed total · output tokens — never a decode rate", () => {
     const meta = generationMetadataFromRemote(remote());
     expect(compactMetadataSegments(meta)).toEqual({ modelName: "ChatGPT plan · GPT-6.1 Terra", metrics: "Cloud · 2.8s · 312 tok" });
     expect(JSON.stringify(compactMetadataSegments(meta))).not.toMatch(/tok\/s/);
@@ -47,7 +47,7 @@ describe("remote metadata", () => {
       Provider: "ChatGPT plan", Transport: "OpenAI Responses API", Execution: "remote / cloud",
       "Requested model": "gpt-6.1-terra", "Response ID": "resp_1", "Request ID": "req_1", Terminal: "response.completed",
       "Input tokens": "1,842", "Cached input tokens": "1,200", "Output tokens": "312", "Reasoning tokens": "96", "Total tokens": "2,154",
-      "TTFT (Vesta-observed, incl. network)": "620ms", "Total (Vesta-observed, incl. network)": "2.8s",
+      "TTFT (LODNARB-observed, incl. network)": "620ms", "Total (LODNARB-observed, incl. network)": "2.8s",
     });
     // Local-only labels never describe a remote run.
     expect(rows).not.toHaveProperty("KV cache reuse");

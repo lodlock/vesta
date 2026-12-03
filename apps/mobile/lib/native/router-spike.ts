@@ -1,11 +1,11 @@
 // The boundary between TypeScript and the :router process.
 //
-// Thin on purpose. Every function is a call into VestaRouterModule, which only
-// exists in a build made with VESTA_ENABLE_ROUTER=1. In every other build
-// `NativeModules.VestaRouterModule` is undefined, `isRouterAvailable()` is
+// Thin on purpose. Every function is a call into LodnarbRouterModule, which only
+// exists in a build made with LODNARB_ENABLE_ROUTER=1. In every other build
+// `NativeModules.LodnarbRouterModule` is undefined, `isRouterAvailable()` is
 // false, and nothing else here is ever reached.
 //
-// This module is part of a FEASIBILITY SPIKE. Nothing in Vesta's orchestrator,
+// This module is part of a FEASIBILITY SPIKE. Nothing in LODNARB's orchestrator,
 // tool dispatcher or chat pipeline imports it, and there is a test asserting
 // exactly that (lib/router-spike/__tests__/no-production-path.test.ts). Needle
 // routes nothing today.
@@ -56,7 +56,7 @@ interface RouterNativeModule {
   prepareSession?(requestJson: string): Promise<string>;
 }
 
-const Router = NativeModules.VestaRouterModule as RouterNativeModule | undefined;
+const Router = NativeModules.LodnarbRouterModule as RouterNativeModule | undefined;
 
 export function isRouterAvailable(): boolean {
   return Platform.OS === "android" && !!Router;
@@ -154,7 +154,7 @@ export interface RouterProcessStatus {
  * A process's own footprint. Every field nullable.
  *
  * Nullable rather than defaulted to 0 because a memory reading that could not
- * be taken must not render as "uses no memory" — the same rule Vesta applies
+ * be taken must not render as "uses no memory" — the same rule LODNARB applies
  * to token counts and tok/s figures throughout diagnostics.
  */
 export interface ProcessMemory {
@@ -178,7 +178,7 @@ async function envelope(fn: () => Promise<string>): Promise<RouterEnvelope> {
   if (!Router) {
     return {
       code: ROUTER_ERRORS.MODULE_ABSENT,
-      error: "this build has no router module (VESTA_ENABLE_ROUTER=1 required)",
+      error: "this build has no router module (LODNARB_ENABLE_ROUTER=1 required)",
     };
   }
   try {
@@ -300,7 +300,7 @@ export function initRouter(
  *
  * `input` is the user's own words and nothing else. The context is NOT folded into
  * it here or anywhere else on this side: the host renders the block into the
- * per-turn prompt, so every engine it runs is given the identical one, and Vesta's
+ * per-turn prompt, so every engine it runs is given the identical one, and LODNARB's
  * grounding screen keeps searching a haystack that contains only what the user said.
  *
  * `context` is required because an optional reference clock is one a caller can

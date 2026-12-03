@@ -142,7 +142,7 @@ describe("G2 / H1 — another person's device", () => {
     });
 
     it("leaves non-scheduling tools alone", () => {
-      // Vesta cannot place a call from another handset either, but that is not
+      // LODNARB cannot place a call from another handset either, but that is not
       // this rule's claim and widening it here would be a guess.
       expect(ruleFor("make_call", { contact: "Marco" }, "Call Marco on his phone")).toBeNull();
     });

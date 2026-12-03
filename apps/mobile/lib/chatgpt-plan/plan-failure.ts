@@ -3,7 +3,7 @@
  * the recovery action to show for it. Pure.
  *
  * Carried as `Message.planFailure`, a sibling of `content` (like `Message.failure`): nothing
- * that builds a prompt reads it, and it is held in memory only. The prose is Vesta's own,
+ * that builds a prompt reads it, and it is held in memory only. The prose is LODNARB's own,
  * rendered in the user's language at display time; codes and request ids stay in the details
  * and Diagnostics, never in the sentence.
  *
@@ -49,7 +49,7 @@ export type PlanFailureAction = "manage_usage" | "try_again" | "reconnect" | "ch
 
 /**
  * Every control the notice offers. A usage limit gets Manage usage AND an explicit Try again:
- * Vesta never infers a reset, so leaving the pause is the user's deliberate retry.
+ * LODNARB never infers a reset, so leaving the pause is the user's deliberate retry.
  */
 export function planFailureActions(kind: PlanFailureKind): Exclude<PlanFailureAction, null>[] {
   if (kind === "usage_limit") return ["manage_usage", "try_again"];
@@ -108,8 +108,8 @@ const WORDS: Record<PlanFailureKind, Record<Language, string>> = {
     it: "Il piano ChatGPT non è temporaneamente disponibile.",
   },
   not_eligible: {
-    en: "This ChatGPT account can't use its plan in Vesta (account, workspace or authorization policy).",
-    it: "Questo account ChatGPT non può usare il suo piano in Vesta (criteri di account, workspace o autorizzazione).",
+    en: "This ChatGPT account can't use its plan in LODNARB (account, workspace or authorization policy).",
+    it: "Questo account ChatGPT non può usare il suo piano in LODNARB (criteri di account, workspace o autorizzazione).",
   },
   unsupported: {
     en: "ChatGPT plan refused this request as unsupported.",
@@ -128,8 +128,8 @@ const WORDS: Record<PlanFailureKind, Record<Language, string>> = {
     it: "L'account ChatGPT di questa conversazione è disconnesso o non autorizzato all'uso del piano.",
   },
   profile_missing: {
-    en: "The ChatGPT account this conversation was set to no longer exists in Vesta. Nothing was substituted.",
-    it: "L'account ChatGPT scelto per questa conversazione non esiste più in Vesta. Non è stato sostituito.",
+    en: "The ChatGPT account this conversation was set to no longer exists in LODNARB. Nothing was substituted.",
+    it: "L'account ChatGPT scelto per questa conversazione non esiste più in LODNARB. Non è stato sostituito.",
   },
   model_unavailable: {
     en: "Selected ChatGPT model is no longer available for this account. Nothing was substituted.",

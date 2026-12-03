@@ -201,7 +201,7 @@ describe("the minutes-to-the-hour idiom", () => {
   // WAS: 10:00 under the wake-up rule, or 22:00 under next-occurrence — the
   // generic reading took "ten" for the hour and "to seven" for nothing at all.
   it('reads "ten to seven" as ten minutes before seven', () => {
-    // 06:50 has passed at the reference instant, so Vesta's rule 6 takes the next
+    // 06:50 has passed at the reference instant, so LODNARB's rule 6 takes the next
     // occurrence of the same clock reading. The MINUTES are the thing under test.
     expect(alarm("Set an alarm for ten to seven")).toBe("18:50");
   });

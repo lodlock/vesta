@@ -6,7 +6,7 @@
 // and `lib/router-model/__tests__/example-manifest.test.ts` asserts it: training
 // and evaluation data in the app repository would mean the app repository had
 // quietly grown a training pipeline. What lives HERE is the loader, the scorer
-// and the report schema, because all three depend on Vesta's own tool registry
+// and the report schema, because all three depend on LODNARB's own tool registry
 // and grounding screen and could not be correct anywhere else.
 //
 // So this module takes the corpus as TEXT the caller read - off a developer's
@@ -165,7 +165,7 @@ export function parseCorpusManifest(
  *   1. A LITERAL a dispatcher could not execute. `"Thursday 18:00"`, `"6pm"`,
  *      `"20"` where a number is declared - a model that emitted any of them
  *      verbatim would have its call refused with "Invalid parameters", so an
- *      expectation written that way is not an expectation about Vesta. Refused at
+ *      expectation written that way is not an expectation about LODNARB. Refused at
  *      load rather than discovered as a case every engine fails: a corpus-wide
  *      convention that does not match the tool surface produces a low score and
  *      no explanation for it.
@@ -191,7 +191,7 @@ function temporalProblems(tool: string, parameters: Record<string, unknown>): st
     const canonical = canonicalTemporal(format, value);
     if (canonical.state !== "canonical") {
       problems.push(
-        `${key}: the expected value is not one Vesta can dispatch - ${canonical.reason}. ` +
+        `${key}: the expected value is not one LODNARB can dispatch - ${canonical.reason}. ` +
           `Use a value the tool accepts, or "${TEMPORAL_PARTIAL_KEY}" when the utterance ` +
           "does not fix an absolute one",
       );
@@ -244,7 +244,7 @@ function parseCase(
   }
 
   // The frozen reference context, checked with the production predicate rather than
-  // a looser one written for a corpus. A case whose context Vesta would refuse to
+  // a looser one written for a corpus. A case whose context LODNARB would refuse to
   // route with is a case no run could ever execute, and discovering that as a
   // corpus-wide `ERR_INVALID_REQUEST` in a report is strictly worse than being told
   // at load which line is wrong.
@@ -349,7 +349,7 @@ export function loadRouterEvalCorpus(
     /**
      * The zone this run would resolve in — the DEVICE's, on device.
      *
-     * Required, and a corpus declaring any other zone is refused. Vesta's scheduling
+     * Required, and a corpus declaring any other zone is refused. LODNARB's scheduling
      * resolves in local date fields against the OS timezone; that is the accepted
      * limitation in `docs/ARCHITECTURE.md` §4.3, not something this harness can work
      * around. A corpus frozen in Europe/Rome run on a device set to America/New_York
@@ -444,7 +444,7 @@ export function loadRouterEvalCorpus(
         where: "corpus",
         reason:
           `cases are frozen in ${declaredZone} and this run would resolve in ${options.zone}; ` +
-          "Vesta's scheduling resolves in the device's own zone, so the two must match",
+          "LODNARB's scheduling resolves in the device's own zone, so the two must match",
       });
     }
   }

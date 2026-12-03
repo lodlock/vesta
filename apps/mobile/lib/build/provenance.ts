@@ -33,7 +33,7 @@
 //   scheduling-only)            the GENERATED android/gradle.properties at
 //                               prebuild (plugins/build-features.js), read by
 //                               the same provenance plugin at preBuild. Never
-//                               from the build shell's VESTA_* variables, which
+//                               from the build shell's LODNARB_* variables, which
 //                               are prebuild inputs and say nothing about a
 //                               tree generated earlier.
 //

@@ -38,7 +38,7 @@ import {
 } from "./chipset-identity";
 
 export interface NpuReadiness {
-  /** The bridge was compiled in (VESTA_ENABLE_NPU=1). */
+  /** The bridge was compiled in (LODNARB_ENABLE_NPU=1). */
   inBuild: boolean;
   /**
    * …and the one-time runtime probe has finished, whatever it found.

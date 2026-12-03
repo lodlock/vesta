@@ -27,7 +27,7 @@ describe("a well-formed manifest", () => {
   });
 
   it("keeps an absent metric absent rather than defaulting it to zero", () => {
-    // Vesta's rule, and the reason it exists: on a false-positive-rate row, 0
+    // LODNARB's rule, and the reason it exists: on a false-positive-rate row, 0
     // reads as perfect. A metric nobody measured must not read as a result.
     const result = validateRouterManifest(manifestDoc());
     expect(result.ok).toBe(true);
@@ -268,7 +268,7 @@ describe("assorted shape rules", () => {
     expect(fields(validateRouterManifest(doc))).toContain("provenance.builtAt");
   });
 
-  it("requires a three-part minimum Vesta version", () => {
+  it("requires a three-part minimum LODNARB version", () => {
     const doc = manifestDoc();
     (doc.compatibility as Record<string, unknown>).minVestaVersion = "0.2";
     expect(fields(validateRouterManifest(doc))).toContain("compatibility.minVestaVersion");

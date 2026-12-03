@@ -23,7 +23,7 @@
 // foreign-mutation count, this build's host description, and the exact prompt and
 // tool bytes from the same tables the contract digests were computed from.
 
-import { VESTA_APP_VERSION } from "../build/app-version";
+import { LODNARB_APP_VERSION } from "../build/app-version";
 import {
   bindRouter,
   claimRouterSessionCapability,
@@ -111,7 +111,7 @@ export const deviceRouterSession = createRouterSessionCoordinator({
   foreignMutations: routerForeignMutationCount,
   host: (engine, hosted) =>
     routerHostForThisBuild({
-      vestaVersion: VESTA_APP_VERSION,
+      vestaVersion: LODNARB_APP_VERSION,
       engines: hostedRouterEngines(hosted),
       inference: { engine },
     }),

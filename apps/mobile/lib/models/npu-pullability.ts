@@ -3,7 +3,7 @@
 // `listHubModels()` filters on two things — the supported runtime and the
 // chipset — and on nothing else. In particular it never checks whether Qualcomm
 // distributes a bundle at all. So the catalogue returns models this device
-// could run, some of which cannot be downloaded by anyone, and Vesta offered
+// could run, some of which cannot be downloaded by anyone, and LODNARB offered
 // Download for every one of them.
 //
 // On device that read as a fault: every Qwen entry started downloading, every

@@ -225,7 +225,7 @@ describe("a new invocation inherits no conversational context", () => {
     await ask("how do dwarves differ across D&D editions", "In OD&D they were a class.", 1);
 
     // The model answered. That is an ANSWER, not a question the user still owes
-    // Vesta a reply to — `clarifying` is what used to prepend it to the next
+    // LODNARB a reply to — `clarifying` is what used to prepend it to the next
     // invocation's prompt.
     expect(state().phase).toBe("answer");
     expect(state().clarifying).toBeNull();

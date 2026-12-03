@@ -12,7 +12,7 @@
 // failed GenieX load must THROW. Quietly re-loading the same file on llama.rn
 // would produce a CPU run wearing this backend's label.
 
-// Echoes the compute unit back, exactly as VestaNpuModule does: the native side
+// Echoes the compute unit back, exactly as LodnarbNpuModule does: the native side
 // resolves and validates the alias and then reports the one it built the session
 // with. A mock that answered "hybrid" to every request would hide the bug this
 // lane had — a label taken from the pending selector rather than the session.
@@ -83,7 +83,7 @@ const owned = (over: Partial<Parameters<typeof backendModelRef>[0]> = {}) =>
     ...over,
   });
 
-/** An ordinary GGUF Vesta downloaded itself. Belongs to llama.rn. */
+/** An ordinary GGUF LODNARB downloaded itself. Belongs to llama.rn. */
 const portable = () =>
   backendModelRef({
     filePath: "file:///docs/models/qwen3-4b.gguf",
@@ -104,7 +104,7 @@ describe("what the lane claims", () => {
     expect(new GenieXLlamaCppBackend().supports(owned())).toBe(true);
   });
 
-  it("does NOT claim a GGUF Vesta downloaded itself", () => {
+  it("does NOT claim a GGUF LODNARB downloaded itself", () => {
     const backend = new GenieXLlamaCppBackend();
     expect(backend.supports(portable())).toBe(false);
     // And says why in words a Models screen can show, rather than going quiet.

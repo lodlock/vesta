@@ -1,12 +1,14 @@
 /**
- * The official OpenAI "Sign in with ChatGPT" contract, as Vesta uses it. Constants and pure
+ * The official OpenAI "Sign in with ChatGPT" contract, as LODNARB uses it. Constants and pure
  * helpers only. See `docs/chatgpt-plan-oauth.md`.
  *
  * Endpoints that OpenAI publishes through OIDC discovery (issuer, JWKS, revocation) are NOT
  * duplicated here: they are read from {@link OIDC_DISCOVERY_URL} at runtime. The values below
- * are the ones the contract fixes for an agent client and that Vesta must not let a catalog
+ * are the ones the contract fixes for an agent client and that LODNARB must not let a catalog
  * override or a user patch re-point (a bearer token sent to a typed-in URL is a leaked token).
  */
+
+import { PLATFORM } from "../brand";
 
 export const AUTHORIZATION_ENDPOINT = "https://auth.openai.com/api/accounts/authorize";
 export const TOKEN_ENDPOINT = "https://auth.openai.com/api/accounts/oauth/token";
@@ -22,7 +24,7 @@ export const MODELS_ENDPOINT = "https://api.openai.com/v1/models";
  * registration's id — the profile table refuses it outright.
  */
 export const DYNAMIC_CLIENT_ID = "dynamic_agent_client";
-export const AGENT_NAME_HINT = "Vesta";
+export const AGENT_NAME_HINT = PLATFORM.productName;
 
 export const CALLBACK_HOST = "127.0.0.1";
 export const CALLBACK_PATH = "/auth/callback";
@@ -46,7 +48,7 @@ export const ACCESS_TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
 /**
  * Where "Manage usage" goes: ChatGPT's usage settings, the destination OpenAI's Sign in with
- * ChatGPT UI/UX guidance names. Opened in the system browser. Vesta shows no reset time.
+ * ChatGPT UI/UX guidance names. Opened in the system browser. LODNARB shows no reset time.
  */
 export const MANAGE_USAGE_URL = "https://chatgpt.com/settings/usage";
 

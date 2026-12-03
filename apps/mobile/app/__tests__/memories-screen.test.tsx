@@ -166,7 +166,7 @@ describe("provenance", () => {
     const tree = await render();
     const text = allText(tree);
     expect(text).toContain("badgers... I mean beavers");
-    // Vesta talking to itself is not the user's own words.
+    // LODNARB talking to itself is not the user's own words.
     expect(text).not.toContain("Time context");
   });
 
@@ -328,7 +328,7 @@ describe("empty state", () => {
     const tree = await render();
     expect(tree.root.findAllByProps({ testID: "memory-empty" })).not.toHaveLength(0);
     expect(allText(tree)).toContain(
-      "Vesta hasn't saved any long-term memories yet.",
+      "LODNARB hasn't saved any long-term memories yet.",
     );
   });
 

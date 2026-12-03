@@ -5,9 +5,9 @@
  *
  *   may execute while locked        a timer: yes. A message to a contact: no.
  *   may disclose its result         world time: yes. Calendar contents: not in full.
- *   may launch another app          never while the keyguard shows — Vesta does not rely on
+ *   may launch another app          never while the keyguard shows — LODNARB does not rely on
  *                                   Android holding an external intent behind the lock screen
- *   requires a credential unlock    Vesta's chats, settings, private records
+ *   requires a credential unlock    LODNARB's chats, settings, private records
  *
  * They resolve to one of four policies, ordered from least to most restrictive:
  *
@@ -15,21 +15,21 @@
  *   allow_locked_redacted   execute; the lock-screen surface shows only a fixed status line
  *                           ("Done.", "Your answer is ready.") and the result itself is
  *                           revealed only after the user unlocks
- *   defer_until_unlock      hold it (Vesta-owned), revalidate and continue after unlock; the
+ *   defer_until_unlock      hold it (LODNARB-owned), revalidate and continue after unlock; the
  *                           user is not made to unlock now
  *   require_unlock          nothing runs until the user's own unlock succeeds; a cancelled
  *                           unlock runs nothing
  *
- * Every capability declares a DEFAULT, a FLOOR and the policies Vesta actually IMPLEMENTS for
+ * Every capability declares a DEFAULT, a FLOOR and the policies LODNARB actually IMPLEMENTS for
  * it. The floor is a hard requirement of the capability itself (or of Android): a user override
  * may make an action stricter, or relax it down to — never past — the floor. A stored choice
  * that is not implemented for the capability resolves to the next stricter one that is, so a
  * setting can never claim a behaviour that does not exist. An unknown or unreadable override
  * changes nothing.
  *
- * The policy is resolved from Vesta's own classification of the tool being dispatched
+ * The policy is resolved from LODNARB's own classification of the tool being dispatched
  * ({@link lockAdmission}), at the dispatch boundary. Nothing a model writes can choose it.
- * The lock-screen surface and its turn runner: VestaVoiceActivity and ./locked-turn.ts.
+ * The lock-screen surface and its turn runner: LodnarbVoiceActivity and ./locked-turn.ts.
  */
 
 import type { Language } from "../orchestrator/types";
@@ -52,7 +52,7 @@ export const LOCK_CAPABILITIES = [
   "general_questions",
   "provider_handoff",
   "private_actions",
-  "vesta_app",
+  "lodnarb_app",
 ] as const;
 export type LockCapabilityId = (typeof LOCK_CAPABILITIES)[number];
 
@@ -80,13 +80,13 @@ export const LOCK_CAPABILITY_SPECS: Readonly<Record<LockCapabilityId, LockCapabi
   provider_handoff: {
     default: "defer_until_unlock", floor: "defer_until_unlock",
     supported: ["defer_until_unlock", "require_unlock"],
-    why: "Launches another app. Never while the keyguard shows; Vesta holds the request instead.",
+    why: "Launches another app. Never while the keyguard shows; LODNARB holds the request instead.",
   },
   private_actions: {
     default: "require_unlock", floor: "require_unlock", supported: ["require_unlock"],
     why: "Messages, calls, contacts, calendar, reminders, documents: personal data or someone else.",
   },
-  vesta_app: {
+  lodnarb_app: {
     default: "require_unlock", floor: "require_unlock", supported: ["require_unlock"],
     why: "Chats, settings, memories and credentials are the whole app.",
   },
@@ -145,7 +145,7 @@ export const runsWhileLocked = (p: LockPolicy): boolean => p === "allow_locked" 
 /**
  * A turn running on the lock-screen surface. Its presence on a dispatch is what makes the
  * dispatcher ask {@link lockAdmission}; the overrides are the user's stored choices, read by
- * Vesta — never by, or from, a model.
+ * LODNARB — never by, or from, a model.
  */
 export interface LockGate {
   readonly overrides: LockOverrides;
@@ -164,7 +164,7 @@ export type LockAdmission =
   | { readonly executable: false; readonly escalation: LockEscalation };
 
 /**
- * May this Action Registry tool execute while the keyguard shows? From Vesta's own
+ * May this Action Registry tool execute while the keyguard shows? From LODNARB's own
  * classification of the tool and the user's choices only. A tool not in the table — including
  * one added later — is `private_actions`, which never executes locked.
  */

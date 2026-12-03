@@ -1,4 +1,4 @@
-// Expo config plugin for native modules: SystemActionsPackage + Vesta Widget.
+// Expo config plugin for native modules: SystemActionsPackage + LODNARB Widget.
 // After `npx expo prebuild`, this plugin copies Kotlin files and Android resources
 // into the android/ dir, registers packages, and adds the widget receiver to the manifest.
 
@@ -38,7 +38,7 @@ function addAppDependency(contents, line, what) {
   return contents.replace(APP_DEPENDENCIES_OPEN, (m) => `${m}\n${line}`);
 }
 
-const SYSTEM_ACTIONS_IMPORT = "import com.cosmico.vesta.SystemActionsPackage";
+const SYSTEM_ACTIONS_IMPORT = "import com.postcog.lodnarb.SystemActionsPackage";
 const SYSTEM_ACTIONS_ADD = "add(SystemActionsPackage())";
 // The Kotlin MainApplication Expo has generated since SDK 52 (still the SDK 58
 // shape): `PackageList(this).packages.apply { ... }` inside the ReactHost.
@@ -52,7 +52,7 @@ const IMPORT_ANCHORS = [
 /**
  * Registers SystemActionsPackage in MainApplication.kt. Idempotent.
  *
- * SystemActionsPackage is how every Vesta native module (system actions, MCP,
+ * SystemActionsPackage is how every LODNARB native module (system actions, MCP,
  * the NPU and router bridges) reaches JavaScript; unregistered, the app starts
  * and then fails on the first NativeModules lookup.
  *
@@ -75,7 +75,7 @@ function registerSystemActionsPackage(contents) {
     if (!PACKAGE_LIST_APPLY.test(out)) {
       throw new Error(
         "[with-system-actions] MainApplication.kt has no `PackageList(this).packages.apply {` block; " +
-          "SystemActionsPackage cannot be registered and every Vesta native module would be missing at runtime. " +
+          "SystemActionsPackage cannot be registered and every LODNARB native module would be missing at runtime. " +
           "The Expo template changed shape; update plugins/with-system-actions.js."
       );
     }
@@ -116,7 +116,7 @@ function withNativeUnitTestDependencies(config) {
 
 // Qualcomm NPU support, off unless explicitly built in.
 //
-//   VESTA_ENABLE_NPU=1 npx expo prebuild --platform android --clean
+//   LODNARB_ENABLE_NPU=1 npx expo prebuild --platform android --clean
 //
 // Two halves that must move together: the Maven dependency and the native
 // bridge that references it. Neither exists in a default build, so a normal
@@ -125,8 +125,8 @@ function withNativeUnitTestDependencies(config) {
 // are resolved from Maven at build time and never committed.
 //
 // The flag is read ONCE per plugin execution, by plugins/build-features.js (the
-// only interpreter of VESTA_* variables), and that one value drives every mod
-// below AND the `vesta.features.npu` stamp in gradle.properties. Re-reading the
+// only interpreter of LODNARB_* variables), and that one value drives every mod
+// below AND the `lodnarb.features.npu` stamp in gradle.properties. Re-reading the
 // environment from inside a later mod would be a second interpretation that
 // could disagree with the stamp.
 
@@ -243,7 +243,7 @@ function withNpuGradleProperties(config, npu) {
     // These two ARE part of the template, so they are set back to the
     // template's own value rather than deleted. Running in both directions
     // matters: android/ is generated but not always regenerated from scratch,
-    // and a default build over a tree that once had VESTA_ENABLE_NPU=1 must not
+    // and a default build over a tree that once had LODNARB_ENABLE_NPU=1 must not
     // inherit a single-ABI, library-extracting configuration.
     setProperty(cfg.modResults, ABI_PROPERTY, npu ? NPU_ABIS : TEMPLATE_ABIS);
     setProperty(cfg.modResults, LEGACY_PACKAGING_PROPERTY, npu ? "true" : "false");
@@ -282,7 +282,7 @@ function withGenieX(config) {
     cfg.modResults.contents = cfg.modResults.contents
       .split("\n")
       .filter(
-        (line) => !line.includes("geniex-android") && !line.includes("vesta-npu-minsdk"),
+        (line) => !line.includes("geniex-android") && !line.includes("lodnarb-npu-minsdk"),
       )
       .join("\n");
     if (npu) {
@@ -300,7 +300,7 @@ function withGenieX(config) {
   // withSystemActions never picks it up.
   //
   // BOTH DIRECTIONS (docs/BUGS.md #25): a prebuild without the flag over a tree
-  // that once had it used to drop the dependency and leave VestaNpuModule.kt
+  // that once had it used to drop the dependency and leave LodnarbNpuModule.kt
   // behind, so the Kotlin compile failed against an AAR no longer on the
   // classpath — and the tree would now also contradict its own `npu=false`
   // stamp. The files removed are exactly the ones this plugin would copy.
@@ -314,12 +314,12 @@ function withGenieX(config) {
       const srcDir = path.join(cfg.modRequest.projectRoot, "native/android-npu");
       const destDir = path.join(
         cfg.modRequest.platformProjectRoot,
-        "app/src/main/java/com/cosmico/vesta",
+        "app/src/main/java/com/postcog/lodnarb",
       );
       if (!fs.existsSync(srcDir)) {
         if (!npu) return cfg;
         throw new Error(
-          "[with-system-actions] VESTA_ENABLE_NPU is set but native/android-npu is missing",
+          "[with-system-actions] LODNARB_ENABLE_NPU is set but native/android-npu is missing",
         );
       }
       const bridgeFiles = fs.readdirSync(srcDir).filter((file) => file.endsWith(".kt"));
@@ -344,7 +344,7 @@ function withGenieX(config) {
   return config;
 }
 
-// Assistant invocation ownership (VestaAssistInvocations.kt). MainActivity is generated, so its
+// Assistant invocation ownership (LodnarbAssistInvocations.kt). MainActivity is generated, so its
 // lifecycle hooks are injected here rather than edited in android/. Without them the native
 // contract is silently inert — every invocation token would stay unbound, and Done could finish
 // nothing — so a template this cannot recognise THROWS rather than warns, as the NPU wiring does.
@@ -352,7 +352,7 @@ function withGenieX(config) {
 // Five hooks, each a one-line forward: onCreate (bind or refuse a new instance, before it is
 // ever shown), onNewIntent (singleTask reuse), onUserLeaveHint (the user's own departure),
 // onSaveInstanceState (what a recreation may restore) and onDestroy (unbind).
-const ASSIST_HOOK_MARKER = "// @vesta-assist-invocation-hooks";
+const ASSIST_HOOK_MARKER = "// @lodnarb-assist-invocation-hooks";
 const ON_CREATE_ANCHOR = /super\.onCreate\((?:null|savedInstanceState)\);?/;
 const CLASS_ANCHOR = /class MainActivity\s*:\s*ReactActivity\(\)\s*\{/;
 const HOOKED_METHODS = ["onNewIntent", "onUserLeaveHint", "onSaveInstanceState", "onDestroy"];
@@ -362,11 +362,11 @@ const HOOKED_METHODS = ["onNewIntent", "onUserLeaveHint", "onSaveInstanceState",
 const REQUIRED_HOOKS = [
   /^import android\.content\.Intent\r?$/m,
   /^import android\.os\.Bundle\r?$/m,
-  /super\.onCreate\((?:null|savedInstanceState)\);?\r?\n\s*VestaAssistInvocations\.onActivityCreated\(this, savedInstanceState\)/,
-  /VestaAssistInvocations\.onActivityNewIntent\(this, intent\)/,
-  /VestaAssistInvocations\.onActivityUserLeaveHint\(this\)/,
-  /VestaAssistInvocations\.onActivitySaveInstanceState\(this, outState\)/,
-  /VestaAssistInvocations\.onActivityDestroyed\(this\)/,
+  /super\.onCreate\((?:null|savedInstanceState)\);?\r?\n\s*LodnarbAssistInvocations\.onActivityCreated\(this, savedInstanceState\)/,
+  /LodnarbAssistInvocations\.onActivityNewIntent\(this, intent\)/,
+  /LodnarbAssistInvocations\.onActivityUserLeaveHint\(this\)/,
+  /LodnarbAssistInvocations\.onActivitySaveInstanceState\(this, outState\)/,
+  /LodnarbAssistInvocations\.onActivityDestroyed\(this\)/,
 ];
 
 function verifyAssistInvocationHooks(contents) {
@@ -400,7 +400,7 @@ function applyAssistInvocationHooks(contents) {
   }
   let out = contents.replace(
     ON_CREATE_ANCHOR,
-    (m) => `${m}\n    VestaAssistInvocations.onActivityCreated(this, savedInstanceState)`,
+    (m) => `${m}\n    LodnarbAssistInvocations.onActivityCreated(this, savedInstanceState)`,
   );
   // onSaveInstanceState and onActivityCreated need Bundle; the Expo template imports it today.
   for (const cls of ["android.os.Bundle", "android.content.Intent"]) {
@@ -411,24 +411,24 @@ function applyAssistInvocationHooks(contents) {
   out = out.replace(
     CLASS_ANCHOR,
     (m) => `${m}
-  ${ASSIST_HOOK_MARKER} (plugins/with-system-actions.js; see VestaAssistInvocations.kt)
+  ${ASSIST_HOOK_MARKER} (plugins/with-system-actions.js; see LodnarbAssistInvocations.kt)
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
-    VestaAssistInvocations.onActivityNewIntent(this, intent)
+    LodnarbAssistInvocations.onActivityNewIntent(this, intent)
   }
 
   override fun onUserLeaveHint() {
     super.onUserLeaveHint()
-    VestaAssistInvocations.onActivityUserLeaveHint(this)
+    LodnarbAssistInvocations.onActivityUserLeaveHint(this)
   }
 
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
-    VestaAssistInvocations.onActivitySaveInstanceState(this, outState)
+    LodnarbAssistInvocations.onActivitySaveInstanceState(this, outState)
   }
 
   override fun onDestroy() {
-    VestaAssistInvocations.onActivityDestroyed(this)
+    LodnarbAssistInvocations.onActivityDestroyed(this)
     super.onDestroy()
   }
 `,
@@ -453,11 +453,11 @@ function withSystemActions(config) {
     (config) => {
       const srcDir = path.join(
         config.modRequest.projectRoot,
-        "native/android/src/main/java/com/cosmico/vesta"
+        "native/android/src/main/java/com/postcog/lodnarb"
       );
       const destDir = path.join(
         config.modRequest.platformProjectRoot,
-        "app/src/main/java/com/cosmico/vesta"
+        "app/src/main/java/com/postcog/lodnarb"
       );
 
       if (!fs.existsSync(srcDir)) {
@@ -480,7 +480,7 @@ function withSystemActions(config) {
       if (fs.existsSync(testSrcDir)) {
         const testDestDir = path.join(
           config.modRequest.platformProjectRoot,
-          "app/src/test/java/com/cosmico/vesta"
+          "app/src/test/java/com/postcog/lodnarb"
         );
         fs.mkdirSync(testDestDir, { recursive: true });
         for (const file of fs.readdirSync(testSrcDir)) {
@@ -531,7 +531,7 @@ function withSystemActions(config) {
     return config;
   });
 
-  // Register the Vesta Widget receiver in AndroidManifest.xml
+  // Register the LODNARB Widget receiver in AndroidManifest.xml
   config = withAndroidManifest(config, (config) => {
     const mainApplication = config.modResults.manifest.application[0];
 
@@ -546,12 +546,12 @@ function withSystemActions(config) {
 
     // Quick chat dialog (floating input over home screen)
     const hasQuickChat = mainApplication.activity.some(
-      (a) => a.$?.["android:name"] === ".VestaQuickChatActivity"
+      (a) => a.$?.["android:name"] === ".LodnarbQuickChatActivity"
     );
     if (!hasQuickChat) {
       mainApplication.activity.push({
         $: {
-          "android:name": ".VestaQuickChatActivity",
+          "android:name": ".LodnarbQuickChatActivity",
           "android:theme": "@android:style/Theme.Translucent.NoTitleBar",
           "android:exported": "false",
           "android:excludeFromRecents": "true",
@@ -561,19 +561,19 @@ function withSystemActions(config) {
       });
     }
 
-    // Voice input activity — also Vesta's ASSISTANT entry point.
+    // Voice input activity — also LODNARB's ASSISTANT entry point.
     //
     // Handling ACTION_ASSIST is what makes the package a ROLE_ASSISTANT
     // candidate: the system's role controller probes for exactly two things,
     // a VoiceInteractionService and an ACTION_ASSIST activity, and before this
-    // Vesta declared neither (this activity had no intent filter at all and
+    // LODNARB declared neither (this activity had no intent filter at all and
     // was not exported), so it never appeared under Digital assistant app.
     //
     // ACTION_ASSIST rather than a VoiceInteractionService, deliberately — see
     // ADR-020. The short version: a VoiceInteractionService must name an
     // `android:recognitionService` in its metadata, and the platform points
     // Settings.Secure.VOICE_RECOGNITION_SERVICE at it when the assistant is
-    // selected. Vesta ships no recognizer on purpose (it delegates to whatever
+    // selected. LODNARB ships no recognizer on purpose (it delegates to whatever
     // the user chose, e.g. FUTO), so it has nothing honest to name there, and
     // claiming one would risk taking dictation away from other apps. The
     // activity route also means no always-running bound service, which fits an
@@ -588,10 +588,10 @@ function withSystemActions(config) {
     // existing directory finds the activity already there, and a
     // skip-if-present check would silently keep whatever shape it had, which
     // is precisely how a rebuild would end up without the assist filter and
-    // Vesta would stay missing from the assistant list.
+    // LODNARB would stay missing from the assistant list.
     const voiceActivity = {
       $: {
-        "android:name": ".VestaVoiceActivity",
+        "android:name": ".LodnarbVoiceActivity",
         "android:theme": "@android:style/Theme.Translucent.NoTitleBar",
         "android:exported": "true",
         "android:excludeFromRecents": "true",
@@ -610,7 +610,7 @@ function withSystemActions(config) {
       ],
     };
     const voiceIndex = mainApplication.activity.findIndex(
-      (a) => a.$?.["android:name"] === ".VestaVoiceActivity"
+      (a) => a.$?.["android:name"] === ".LodnarbVoiceActivity"
     );
     if (voiceIndex >= 0) {
       mainApplication.activity[voiceIndex] = voiceActivity;
@@ -619,13 +619,13 @@ function withSystemActions(config) {
     }
 
     const hasWidget = mainApplication.receiver.some(
-      (r) => r.$?.["android:name"] === ".VestaWidgetProvider"
+      (r) => r.$?.["android:name"] === ".LodnarbWidgetProvider"
     );
 
     if (!hasWidget) {
       mainApplication.receiver.push({
         $: {
-          "android:name": ".VestaWidgetProvider",
+          "android:name": ".LodnarbWidgetProvider",
           "android:exported": "true",
           "android:label": "@string/widget_label",
         },
@@ -644,14 +644,14 @@ function withSystemActions(config) {
           {
             $: {
               "android:name": "android.appwidget.provider",
-              "android:resource": "@xml/vesta_widget_info",
+              "android:resource": "@xml/lodnarb_widget_info",
             },
           },
         ],
       });
     }
 
-    // Vesta's own FileProvider, for the diagnostics report.
+    // LODNARB's own FileProvider, for the diagnostics report.
     //
     // The full report leaves the device as a file through the share sheet
     // rather than as a clipboard string — 3.38 MB through
@@ -664,14 +664,14 @@ function withSystemActions(config) {
     // entire private storage, models and database included. Reusing it would
     // mean sharing a diagnostics file through a provider that can address
     // everything the app owns. This one can address one cache subdirectory
-    // (see native/android/src/main/res/xml/vesta_file_paths.xml).
+    // (see native/android/src/main/res/xml/lodnarb_file_paths.xml).
     //
     // exported=false with grantUriPermissions=true is the required pairing:
     // nothing may query the provider on its own, and a recipient named in an
     // ACTION_SEND grant may read exactly the URI it was handed.
     //
     // REWRITTEN rather than skipped-if-present, for the same reason as
-    // VestaVoiceActivity above: android/ is generated but not always
+    // LodnarbVoiceActivity above: android/ is generated but not always
     // regenerated from scratch, and a skip-if-present check would preserve
     // whatever shape an older prebuild left behind.
     if (!mainApplication.provider) {
@@ -688,7 +688,7 @@ function withSystemActions(config) {
         {
           $: {
             "android:name": "android.support.FILE_PROVIDER_PATHS",
-            "android:resource": "@xml/vesta_file_paths",
+            "android:resource": "@xml/lodnarb_file_paths",
           },
         },
       ],
@@ -702,18 +702,18 @@ function withSystemActions(config) {
       mainApplication.provider.push(fileProvider);
     }
 
-    // Register VestaService (foreground service) in manifest
+    // Register LodnarbService (foreground service) in manifest
     if (!mainApplication.service) {
       mainApplication.service = [];
     }
 
     const hasService = mainApplication.service.some(
-      (s) => s.$?.["android:name"] === ".VestaService"
+      (s) => s.$?.["android:name"] === ".LodnarbService"
     );
     if (!hasService) {
       mainApplication.service.push({
         $: {
-          "android:name": ".VestaService",
+          "android:name": ".LodnarbService",
           "android:foregroundServiceType": "specialUse",
           "android:exported": "false",
         },

@@ -127,7 +127,7 @@ export function assembleReport(
 const HARD_CUT_NOTICE =
   "\n\n--- REPORT CUT HERE: it exceeded the clipboard-safe size even after " +
   "dropping optional sections. Everything below this point is missing. The " +
-  "full report is in logcat under the VestaNpu tag. ---";
+  "full report is in logcat under the LodnarbNpu tag. ---";
 
 function render(sections: ReportSection[], omitted: string[]): string {
   const parts = sections.map((s) => s.body);
@@ -135,7 +135,7 @@ function render(sections: ReportSection[], omitted: string[]): string {
     parts.push(
       `--- OMITTED, to stay within the clipboard-safe size: ${omitted.join(", ")}. ` +
         "These sections were left out of this copy, not missing from the device. " +
-        "The full report is in logcat under the VestaNpu tag. ---",
+        "The full report is in logcat under the LodnarbNpu tag. ---",
     );
   }
   return parts.join(SEPARATOR);

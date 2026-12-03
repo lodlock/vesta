@@ -1200,7 +1200,7 @@ function reminderSubjectStart(text: string, lang: Language): SubjectBounds | nul
  * The exception is the calendar family's ALONE, deliberately. Its triggers are
  * ordinary verbs and nouns for things people do — book, schedule, meeting,
  * appointment, fissa — and they land in reminder subjects constantly. `timer`,
- * `alarm` and `sveglia` name device actions Vesta itself performs, and "remind me
+ * `alarm` and `sveglia` name device actions LODNARB itself performs, and "remind me
  * to set a timer for ten minutes" genuinely is two readings ("remind me in ten
  * minutes" / "remind me to set a ten-minute timer"): it stays a
  * `compound-request`, which asks, which is the safe answer to a sentence with two
@@ -1301,7 +1301,7 @@ function labelPhrase(
  * `missing-subject` for a sentence that plainly has one.
  *
  * It is the same asymmetry `detectFamilies` applies, for the same reason, and it
- * is the calendar family's alone: `timer`, `alarm` and `sveglia` name what Vesta
+ * is the calendar family's alone: `timer`, `alarm` and `sveglia` name what LODNARB
  * does, not what the user is being reminded to do.
  */
 function subjectStopwords(lang: Language): Set<string> {
@@ -1429,7 +1429,7 @@ export function dateForHit(hit: DayHit | null, now: Date): Date | null {
  * `now`, which is only a reading of the user's intent while the event is today or
  * tomorrow. `lib/router/temporal.ts` has to tell those apart: a router that places
  * a bare "at 9" three days out has not contradicted rule 6, it has stepped outside
- * the premise rule 6 rests on, and Vesta asks rather than refusing or agreeing.
+ * the premise rule 6 rests on, and LODNARB asks rather than refusing or agreeing.
  */
 export interface ClockResolution {
   at: Date;
@@ -1550,7 +1550,7 @@ export function parseSchedulingCommand(
   // scheduling action at all.
   //
   //   another person's device   "Set an alarm on my wife's phone for 6." armed a
-  //                             local alarm for 18:00. Vesta cannot reach another
+  //                             local alarm for 18:00. LODNARB cannot reach another
   //                             handset, and reinterpreting an unsupported remote
   //                             request as a local one is the worst available
   //                             answer — it silently does something else.
@@ -1852,7 +1852,7 @@ export function parseSchedulingCommand(
   };
 }
 
-// ── Clarifications: what Vesta is waiting on, and what answers it ──────────
+// ── Clarifications: what LODNARB is waiting on, and what answers it ──────────
 //
 // When this parser asks ("What time should I set it for?") it has recognized a
 // scheduling request and found one slot it cannot fill. That recognition is

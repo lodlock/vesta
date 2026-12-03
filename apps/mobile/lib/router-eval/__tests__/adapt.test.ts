@@ -115,7 +115,7 @@ describe("a corpus in the vesta-router dialect loads", () => {
     expect(expectation.parameters).toEqual({ minutes: 20 });
   });
 
-  it("maps the corpus's four outcome words onto Vesta's three kinds", () => {
+  it("maps the corpus's four outcome words onto LODNARB's three kinds", () => {
     const result = corpusOf(DIALECT_LINES);
     if (!result.ok) throw new Error("expected the corpus to load");
     const byId = new Map(result.corpus.cases.map((c) => [c.id, c]));
@@ -148,7 +148,7 @@ describe("nothing the corpus said is lost", () => {
     // A cancellation scores as `no-tool` and is still identifiable as one.
     expect(byId.get("cancel.timer")!.sourceOutcome).toBe("cancel");
     expect(byId.get("neg.cat-name")!.sourceOutcome).toBe("chat");
-    // A word Vesta already uses is not "collapsed" and records no source.
+    // A word LODNARB already uses is not "collapsed" and records no source.
     expect(byId.get("pos.timer.minutes")!.sourceOutcome).toBeUndefined();
   });
 

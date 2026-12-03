@@ -12,10 +12,10 @@ Code: `apps/mobile/lib/frontier-handoff/`. It consumes the catalog
 | Kept apart | |
 |---|---|
 | **explicit provider selection ≠ automatic frontier escalation** | Only an utterance in which the user names the provider ("Ask ChatGPT …") enters this path. "Explain quantum mechanics" stays on the local/model route. Automatic escalation is PLANNED and separate. |
-| **consumer-app handoff ≠ API/BYOK** | Vesta hands text (or a voice-mode link) to an installed app. No HTTP call, no key, no response. |
-| **handoff success ≠ provider answer** | `launched` means Vesta handed the request over. It does not mean the provider answered, accepted the prompt, or that the user is signed in. |
+| **consumer-app handoff ≠ API/BYOK** | LODNARB hands text (or a voice-mode link) to an installed app. No HTTP call, no key, no response. |
+| **handoff success ≠ provider answer** | `launched` means LODNARB handed the request over. It does not mean the provider answered, accepted the prompt, or that the user is signed in. |
 | **transport fact ≠ user confirmation policy** | Perplexity's `submission: auto_submit` is shown in the confirmation. It never forces or skips one. The effective `requireConfirmation` policy decides. |
-| **locked external request → Vesta owns pending state** | A lock-sensitive request is never dispatched while locked. Vesta holds it and decides on unlock. |
+| **locked external request → LODNARB owns pending state** | A lock-sensitive request is never dispatched while locked. LODNARB holds it and decides on unlock. |
 
 ## 2. Pipeline
 
@@ -31,7 +31,7 @@ user utterance
       → effective requireConfirmation  (yes → hold: awaiting_confirmation)
       → revalidate (catalog, policy, origin)
       → keyguard showing?              (yes → hold: awaiting_device; unknown → refuse)
-      → Vesta foreground-eligible?     (no → hold: awaiting_device; never a forced launch)
+      → LODNARB foreground-eligible?     (no → hold: awaiting_device; never a forced launch)
       → native launch (one claim, one dispatch; native re-checks keyguard + foreground)
   → scheduling → world time → router → model   (only if the layer stepped aside)
 ```
@@ -52,7 +52,7 @@ Open|Launch <provider> Voice    Apri|Avvia <provider> Voice
 
 A `.` or `,` counts as a separator only when a space or the end follows it, so
 "Ask chatgpt.com …" is not read as ChatGPT. This form was added after build 1097: speech-to-text
-produced "Ask chatgpt. This is a Vesta handoff test.", which the parser had treated as an
+produced "Ask chatgpt. This is a LODNARB handoff test.", which the parser had treated as an
 ordinary message.
 
 - Provider names are the effective catalog's ids and effective aliases, normalized as the
@@ -96,7 +96,7 @@ user steers selection by disabling a transport, which is an ordinary override.
 2. otherwise the provider's effective `androidPackage`, when known;
 3. otherwise the handoff is refused as `target_not_configured`.
 
-Vesta never sends a broad share intent hoping the right app wins. It never derives a package
+LODNARB never sends a broad share intent hoping the right app wins. It never derives a package
 from a label and never searches installed apps. In the shipped catalog only ChatGPT has an
 established package. Claude, Gemini, Perplexity, Grok and DeepSeek resolve as
 `target_not_configured` until a package is configured.
@@ -110,7 +110,7 @@ Four facts stay separate in diagnostics:
 - **accepted by Android** (`started`), versus `activity_not_found` → `app_unavailable` and
   `security_exception` → `launch_rejected`.
 
-Package visibility is never a prerequisite. Vesta declares no `<queries>` for providers and no
+Package visibility is never a prerequisite. LODNARB declares no `<queries>` for providers and no
 `QUERY_ALL_PACKAGES`. An explicit-package `startActivity()` does not need the target to be
 visible. The generated manifest still carries the Expo template's own `<queries>` (VIEW +
 BROWSABLE + https), which this path neither adds nor relies on.
@@ -127,7 +127,7 @@ reach this path.
 
 **ChatGPT Voice** is the `app_voice` transport, not a special provider. It is a VIEW of
 `https://chatgpt.com/voice`, pinned to the provider's verified package `com.openai.chatgpt`
-(the route has no package of its own recorded). It carries no prompt. Vesta does not inject
+(the route has no package of its own recorded). It carries no prompt. LODNARB does not inject
 audio, scrape UI or claim to receive the reply. There is **no unpinned fallback**. If the pinned
 VIEW fails, the result is `app_unavailable` or `launch_failed`, never a browser. Physical testing
 observed only the unpinned form, so the pinned one is PENDING physical validation.
@@ -141,7 +141,7 @@ The global `confirm_destructive_actions` setting is about device actions and is 
 The confirmation names:
 
 - the provider;
-- that the request leaves the device and Vesta won't receive the answer;
+- that the request leaves the device and LODNARB won't receive the answer;
 - fact-driven notes: `auto_submit` → "submits it immediately"; `prompt: appended` → "adds it to
   unsent text"; `account: required` → "requires you to be signed in".
 
@@ -175,7 +175,7 @@ ChatGPT Voice are independent:
 
 **Assistant-overlay lifecycle** (physical findings on build 1098):
 
-- *Foreground arrival.* An invocation brings a backgrounded Vesta to the front. That `active`
+- *Foreground arrival.* An invocation brings a backgrounded LODNARB to the front. That `active`
   transition used to reach `endIfSettled`, which treated the confirm step as settled and
   dismissed it within milliseconds, revealing the chat underneath. `endIfSettled("active")` now
   leaves a confirm step alone; going to the background still ends it (and declines it). This
@@ -184,7 +184,7 @@ ChatGPT Voice are independent:
   window (`LONG_ANSWER_IDLE_MS`, 120 s). After that the request is declined, nothing is
   dispatched, and the overlay leaves. Chat confirmations have no timeout beyond the 10-minute
   freshness expiry.
-- *Open chat.* Open chat writes the request and Vesta's question as a **new** conversation and
+- *Open chat.* Open chat writes the request and LODNARB's question as a **new** conversation and
   re-owns the **same** pending record to it (`reassign`, owner-checked). Its id, state and
   payload are unchanged, so it still dispatches at most once. Opening that conversation shows
   the card again (`openHandoffQuestionFor`). If the hand-over fails, the request is declined
@@ -221,8 +221,8 @@ ChatGPT Voice are independent:
   taps carry the card's session id; a tap on a replaced or departing card opens nothing.
   *Native invocation ownership (same branch, not yet compiled by Gradle or device-validated).*
   TypeScript alone cannot attribute an Activity instance to an invocation, nor tell Home from
-  Vesta's own launches (RN `AppState` is `background` on any `onHostPause`). So each invocation
-  now carries an opaque owner token (`VestaAssistInvocations.kt`, state machine in
+  LODNARB's own launches (RN `AppState` is `background` on any `onHostPause`). So each invocation
+  now carries an opaque owner token (`LodnarbAssistInvocations.kt`, state machine in
   `AssistInvocationCore.kt`) in its MainActivity intent; hooks the config plugin injects into
   the generated MainActivity (`onCreate`, `onNewIntent`, `onUserLeaveHint`,
   `onSaveInstanceState`, `onDestroy`) bind each instance to a live invocation or dismiss it
@@ -242,7 +242,7 @@ ChatGPT Voice are independent:
   app-hosting instance moves back, an assistant-only one finishes) and only a fresh Recents
   reopen (a history flag the saved state did not already carry) or a saved full-app state shows
   the app. `onUserLeaveHint` is forwarded as a token-scoped event and ends a settled card
-  at once; Vesta's own `setTimer`/`setAlarm`/recognizer intents carry
+  at once; LODNARB's own `setTimer`/`setAlarm`/recognizer intents carry
   `FLAG_ACTIVITY_NO_USER_ACTION`, so they raise none. The absence of a hint proves nothing and
   is never acted on. Without a token (an older native build) the previous TypeScript-only path
   is kept.
@@ -270,7 +270,7 @@ awaiting_device ─hint + usable: fresh→ validating …
                 ─≥10 min→ expired
 ```
 
-- **Usable** means the keyguard is not showing (`isKeyguardLocked() == false`) **and** Vesta is
+- **Usable** means the keyguard is not showing (`isKeyguardLocked() == false`) **and** LODNARB is
   foreground-eligible: its React activity is resumed (native `LifecycleEventListener`) and
   `AppState` is `active`. AppState is used for visibility only, never as a lock signal.
 - **Re-evaluation triggers** are hints, not authority: the native `ACTION_USER_PRESENT` event,
@@ -306,13 +306,13 @@ awaiting_device ─hint + usable: fresh→ validating …
   `defer_until_unlock` (`docs/lockscreen-policy.md`). No catalog `lockScreenEligible` override
   can permit a launch while the keyguard shows. An `unknown` keyguard state is refused
   (`lock_state_unavailable`) and never read as unlocked. From the lock-screen surface the
-  request is owned by `lock-assist:<invocation>`; it is held there and continues on Vesta's next
+  request is owned by `lock-assist:<invocation>`; it is held there and continues on LODNARB's next
   foreground after unlock, and a stricter user choice (`require_unlock`) creates no pending
   request while locked (`docs/lockscreen-policy.md` §3).
 
 ## 8. Native bridge
 
-Files: `native/android/.../VestaProviderHandoff.kt` (closed request shape, keyguard read,
+Files: `native/android/.../LodnarbProviderHandoff.kt` (closed request shape, keyguard read,
 launch and error translation) and `SystemActionsModule.kt` (methods, lifecycle, receiver). The
 TS wrapper is `lib/native/provider-handoff.ts`, and the wire mapping is
 `lib/frontier-handoff/native-request.ts`. No config-plugin or manifest change was needed:
@@ -320,11 +320,11 @@ TS wrapper is `lib/native/provider-handoff.ts`, and the wire mapping is
 
 | API | Contract |
 |---|---|
-| `launchProviderHandoff({ kind, packageName, mimeType, text, uri })` | `kind` ∈ `send` / `process_text` / `view` → `ACTION_SEND` / `ACTION_PROCESS_TEXT` / `ACTION_VIEW`. No action string is accepted. Unknown keys or non-string values → `invalid_request`. `setPackage(packageName)` is mandatory: no chooser, no component, no unpinned path. The intent carries `FLAG_ACTIVITY_NEW_TASK` so the provider opens in its own task. Send/process_text require `text/plain` and non-blank text (`EXTRA_TEXT` / `EXTRA_PROCESS_TEXT`). View requires an `https` URI with a host and no user info. Re-checks `isKeyguardLocked()` (→ `keyguard_locked` / `keyguard_unknown`) and that Vesta's activity is resumed (→ `not_foreground`). Then it calls `startActivity` from that Activity. Resolves `{ status, preflight?, errorClass?, message? }`, status ∈ `started`, `activity_not_found`, `security_exception`, `invalid_request`, `keyguard_locked`, `keyguard_unknown`, `not_foreground`, `launch_failed`. It never throws. |
+| `launchProviderHandoff({ kind, packageName, mimeType, text, uri })` | `kind` ∈ `send` / `process_text` / `view` → `ACTION_SEND` / `ACTION_PROCESS_TEXT` / `ACTION_VIEW`. No action string is accepted. Unknown keys or non-string values → `invalid_request`. `setPackage(packageName)` is mandatory: no chooser, no component, no unpinned path. The intent carries `FLAG_ACTIVITY_NEW_TASK` so the provider opens in its own task. Send/process_text require `text/plain` and non-blank text (`EXTRA_TEXT` / `EXTRA_PROCESS_TEXT`). View requires an `https` URI with a host and no user info. Re-checks `isKeyguardLocked()` (→ `keyguard_locked` / `keyguard_unknown`) and that LODNARB's activity is resumed (→ `not_foreground`). Then it calls `startActivity` from that Activity. Resolves `{ status, preflight?, errorClass?, message? }`, status ∈ `started`, `activity_not_found`, `security_exception`, `invalid_request`, `keyguard_locked`, `keyguard_unknown`, `not_foreground`, `launch_failed`. It never throws. |
 | `getHandoffDeviceState()` | `{ keyguard: "locked" \| "unlocked" \| "unknown", foreground: boolean }`. |
-| event `vestaHandoffDevice` | `"user_present"` / `"screen_off"`, from a receiver registered on the application context while the process lives (`RECEIVER_NOT_EXPORTED` on API 33+; not in the manifest). It only emits. It never starts an activity. |
+| event `lodnarbHandoffDevice` | `"user_present"` / `"screen_off"`, from a receiver registered on the application context while the process lives (`RECEIVER_NOT_EXPORTED` on API 33+; not in the manifest). It only emits. It never starts an activity. |
 
-A background activity start is never attempted: the launch requires Vesta's own resumed
+A background activity start is never attempted: the launch requires LODNARB's own resumed
 activity. Android's background-activity-launch refusal is therefore not expected on this path.
 If it occurs it is not reported as an exception, so it cannot be observed separately.
 `started` means Android accepted the start. It does not mean the provider received, submitted
@@ -351,7 +351,7 @@ The request text is never recorded. Native error strings go through `redactSecre
 
 ## 10. Authority
 
-Handoff is a Vesta capability reached only from the deterministic layer for a user utterance.
+Handoff is a LODNARB capability reached only from the deterministic layer for a user utterance.
 It is **not** in `MVP_TOOLS`, the dispatcher, the model tool prompt or the router's tool surface.
 A model-proposed `provider_handoff` call is an unknown tool. Only the orchestrator's layer and
 the chat store import the service, and a test enforces that. The handoff modules import no

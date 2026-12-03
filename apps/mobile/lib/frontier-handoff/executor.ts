@@ -9,11 +9,11 @@
  * through `HandoffPorts`, so the state machine is testable and the native side is a seam.
  *
  * What a result means, and does not:
- *   `launched` = Vesta handed the request to the provider's app. It does NOT mean the provider
+ *   `launched` = LODNARB handed the request to the provider's app. It does NOT mean the provider
  *   answered, accepted the prompt, or that the user is signed in. A consumer-app handoff has no
  *   response channel; nothing here pretends otherwise.
  *
- * Authority: this is a Vesta capability reached only from the deterministic layer for an
+ * Authority: this is a LODNARB capability reached only from the deterministic layer for an
  * utterance the USER typed. It is not in the tool registry, the dispatcher or the router's
  * tool surface, so no model or router output can reach it. The intent it builds is the closed
  * `HandoffIntent` shape — a catalog record cannot widen it.
@@ -64,7 +64,7 @@ export interface HandoffPorts {
   /** Whether the keyguard is SHOWING (`KeyguardManager.isKeyguardLocked()`). */
   lockState(): Promise<LockState>;
   /**
-   * Whether Vesta is in a state where Android lets it bring another app forward: its own UI
+   * Whether LODNARB is in a state where Android lets it bring another app forward: its own UI
    * visible and resumed. False when unknown. Never inferred from lock state, and never forced.
    */
   foregroundEligible(): Promise<boolean>;
@@ -85,7 +85,7 @@ export interface HandoffEnv {
 
 export interface HandoffResult {
   readonly status: HandoffStatus;
-  /** What Vesta tells the user. */
+  /** What LODNARB tells the user. */
   readonly message: string;
   readonly pendingId: string | null;
   /** True only when a live pending record is waiting for THIS user's yes/no. */
@@ -355,7 +355,7 @@ async function dispatchClaimed(claimed: PendingHandoff, env: HandoffEnv, knownCa
     return finish(env, current(), "refused", "lock_state_unavailable", s);
   }
   // Even an unlocked device is not permission to pull another app over whatever the user is
-  // doing: only Vesta's own visible, resumed UI may hand off. Otherwise the request waits for the
+  // doing: only LODNARB's own visible, resumed UI may hand off. Otherwise the request waits for the
   // next legitimate foreground (or expires) — a background launch is never forced.
   let foreground = false;
   try {
@@ -412,7 +412,7 @@ async function dispatchClaimed(claimed: PendingHandoff, env: HandoffEnv, knownCa
   }
 }
 
-/** Back to held: the request stays Vesta's, undispatched, until the device is usable. */
+/** Back to held: the request stays LODNARB's, undispatched, until the device is usable. */
 function hold(env: HandoffEnv, id: string, claimed: PendingHandoff, s: Subject,
   status: "pending_unlock" | "pending_foreground", detail: Record<string, TraceValue>): HandoffResult {
   const held = env.registry.transition(id, ["validating"], "awaiting_device", env.ports.now());
@@ -501,8 +501,8 @@ export function cancelAwaitingUser(owner: HandoffActor, env: HandoffEnv): number
 export type ReevaluationTrigger = "user_present" | "foreground" | "manual";
 
 /**
- * Something suggests the device may be usable again (keyguard dismissed, Vesta foregrounded).
- * That is a HINT, never authority: the keyguard and Vesta's foreground state are re-read here,
+ * Something suggests the device may be usable again (keyguard dismissed, LODNARB foregrounded).
+ * That is a HINT, never authority: the keyguard and LODNARB's foreground state are re-read here,
  * and if either says no, every held request simply stays held (or expires by age).
  *
  * When usable, each held request is decided ONCE, by age:

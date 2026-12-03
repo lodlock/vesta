@@ -56,7 +56,7 @@ jest.mock("../../orchestrator/memory-manager", () => ({ runMemoryDecay: jest.fn(
 jest.mock("../../orchestrator/session-warmer", () => ({ warmSessionCache: jest.fn(async () => {}) }));
 jest.mock("../../orchestrator/session-boundary", () => ({ runSessionBoundary: jest.fn(async () => {}) }));
 jest.mock("../../llm/session-cache", () => ({ clearPrefixSessionCache: jest.fn(async () => {}) }));
-jest.mock("../../native/vesta-service", () => ({ startVestaService: jest.fn(async () => {}) }));
+jest.mock("../../native/lodnarb-service", () => ({ startLodnarbService: jest.fn(async () => {}) }));
 jest.mock("../../models/model-registry", () => ({
   ensureLegacyMigration: jest.fn(async () => {}),
   getActiveModel: jest.fn(async () => null),
@@ -87,7 +87,7 @@ beforeEach(() => {
 });
 
 describe("explicit provider handoff in chat", () => {
-  it("arms Confirm/Cancel on Vesta's message, and confirms as THIS conversation", async () => {
+  it("arms Confirm/Cancel on LODNARB's message, and confirms as THIS conversation", async () => {
     mockProcess.mockResolvedValueOnce(asking);
     await useChatStore.getState().sendMessage("Ask ChatGPT explain this error");
     const s = useChatStore.getState();

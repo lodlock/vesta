@@ -108,7 +108,7 @@ describe("a withdrawn request schedules nothing", () => {
       kind: "deterministic",
       layer: "abandonment",
       router: { invoked: false },
-      visible: "vesta_text",
+      visible: "lodnarb_text",
     });
     expect(mockGenerate).not.toHaveBeenCalled();
     expect(somethingWasScheduled()).toBe(false);

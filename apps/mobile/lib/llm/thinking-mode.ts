@@ -11,13 +11,13 @@
 //   WHAT THE USER CHOSE for that model — a column on its row, read per turn
 //     so a change in Settings or Models takes effect on the next message
 //     without a reload and without a store subscription from the orchestrator.
-//   WHETHER THIS SURFACE MAY THINK AT ALL — Vesta's own policy, which wins:
+//   WHETHER THIS SURFACE MAY THINK AT ALL — LODNARB's own policy, which wins:
 //     the spoken assist surface and background memory extraction pass `false`
 //     and must keep doing so whatever the model preference says.
 //
 // Failing to answer is not an error here. Every failure path returns
 // `undefined`, which means "say nothing to the runtime and let the model's own
-// template default stand" — exactly what Vesta did before there was a
+// template default stand" — exactly what LODNARB did before there was a
 // preference at all.
 
 import { loadedSession } from "./llm-engine";

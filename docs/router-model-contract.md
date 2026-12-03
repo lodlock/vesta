@@ -3,7 +3,7 @@
 **Status: CONTRACT AND SCAFFOLDING. Nothing routes, nothing updates, nothing
 downloads.** Needle is still not adopted. This document defines what a
 deployable router model *is*, how it is versioned, verified, promoted, shipped,
-updated and rolled back — and Vesta's side of it exists as types, validators and
+updated and rolled back — and LODNARB's side of it exists as types, validators and
 tests in `apps/mobile/lib/router-model/`, wired to no screen and no message path.
 
 It closes the Needle feasibility spike
@@ -16,7 +16,7 @@ data, tool schemas, training configuration and the release pipeline live there
 and are not in this repository. `docs/router-model/README.md` is the pointer;
 `vesta-router/CONTRACT.md` states the same boundary from the other side.
 
-**The RUNTIME side of this — which engine runs, how Vesta selects it, and the wire
+**The RUNTIME side of this — which engine runs, how LODNARB selects it, and the wire
 between the app and the `:router` process — is `docs/router-backends.md`.** That
 document owns the backend registry (`needle3`, `functiongemma`), the persisted
 `preferred_router` choice, the canonical `RouterDecision`, router protocol v3 and
@@ -35,9 +35,9 @@ apply: the router protocol version is now **3** (§5), and a host describes
 
 This is the load-bearing statement, and everything else is downstream of it.
 
-> **The router PROPOSES. Vesta DECIDES.**
+> **The router PROPOSES. LODNARB DECIDES.**
 
-| The router model produces | Vesta owns, always |
+| The router model produces | LODNARB owns, always |
 |---|---|
 | an intent — act, ask, cancel or chat | deterministic grounding |
 | a tool name | missing-slot enforcement |
@@ -58,7 +58,7 @@ The same shape already holds in the spike's `lib/router-spike/grounding.ts`,
 whose `screenCall(call, input)` takes the call and the user's words and has no
 third parameter.
 
-The grounding rule itself is the generalization of one Vesta already enforces.
+The grounding rule itself is the generalization of one LODNARB already enforces.
 `lib/scheduling/grounding.ts` refuses a model-produced time when the utterance
 contains nothing temporal; a router makes that rule general — **a tool call is
 admitted only when every REQUIRED argument has evidence in the user's own
@@ -117,7 +117,7 @@ release that shipped and cannot be installed.
 **No pickle, in either direction.** Loading a pickle executes whatever it
 contains, and a model artifact is a file that arrives from elsewhere — which is
 the entire threat. If Needle supports legacy pickle loading, that is a legacy
-path and is **not part of Vesta's deployment contract**: the app loads `.cact`,
+path and is **not part of LODNARB's deployment contract**: the app loads `.cact`,
 the training side reads and writes `.safetensors`, and a pickle is never
 produced, consumed, promoted or accepted by anything described here.
 
@@ -125,7 +125,7 @@ produced, consumed, promoted or accepted by anything described here.
 
 ## 4. Model versioning
 
-Separate from Vesta's app version, because the two move for unrelated reasons.
+Separate from LODNARB's app version, because the two move for unrelated reasons.
 
 ```
 MAJOR.MINOR.PATCH[-rc.N | -exp.N]
@@ -173,7 +173,7 @@ moved:
 **Source of truth: `apps/mobile/lib/guards/admission-policy.ts`
 (`ROUTER_ADMISSION_POLICY_VERSION`, currently `1`).**
 
-A router model is never measured on its own. It is measured through Vesta's host:
+A router model is never measured on its own. It is measured through LODNARB's host:
 required-argument grounding, the optional-argument policy, `lib/router/temporal.ts`
 re-deriving every temporal value with `lib/scheduling/parse.ts` and refusing a
 disagreement, `lib/guards/admission.ts`'s five refusal-only rules, and
@@ -231,7 +231,7 @@ anything the other three axes already cover.
 ### 4a. Tool schema versions — v1 frozen, v2 is the training target
 
 `compatibility.toolSchemaVersion` names the tool surface a model was trained on.
-`RouterHost.toolSchemaVersions` names what a build of Vesta can dispatch. A model
+`RouterHost.toolSchemaVersions` names what a build of LODNARB can dispatch. A model
 targeting a surface this app does not know is refused **before anything is
 downloaded**.
 
@@ -260,7 +260,7 @@ conversions in both directions — `"90 seconds"` is `1.5`, `"two hours"` is `12
 
 Two structural consequences worth stating, because both are easy to get wrong:
 
-- **`chat` is an outcome, never a tool.** Vesta's registry has a `general_chat`
+- **`chat` is an outcome, never a tool.** LODNARB's registry has a `general_chat`
   tool and v2 omits it. Carrying it would make every no-tool case scoreable two
   ways, and the false-positive-action rate would depend on which.
 - **Three v2 tools have no required arguments at all** — `get_calendar_events`,
@@ -269,7 +269,7 @@ Two structural consequences worth stating, because both are easy to get wrong:
   the traps (`"My calendar is a disaster this week."`).
 
 Moving to a new tool surface is a new `toolSchemaVersion`, a MAJOR model version,
-and a Vesta release that dispatches it. The roadmap targets — Tasker, Home
+and a LODNARB release that dispatches it. The roadmap targets — Tasker, Home
 Assistant, MCP, app launching — are **not** in v2, because a tool the app cannot
 dispatch teaches the router to propose actions that can only be refused, and
 every such proposal is indistinguishable from a false positive at scoring time.
@@ -428,7 +428,7 @@ Validation rules that are enforced rather than expected:
   `docs/router-temporal-rules.md` is what a v3 model must be trained against.
 - **Absent metrics stay absent.** A metric the harness did not produce renders
   as *not measured*, never as `0` — on a false-positive-rate row, `0` reads as
-  perfect. Vesta's rule: absent is a value, `0` is a claim.
+  perfect. LODNARB's rule: absent is a value, `0` is a claim.
 
 **Signing is not designed here.** This repository has no signing infrastructure
 today (`docs/RELEASING.md` covers APK signing only), and inventing a key
@@ -447,7 +447,7 @@ what `manifestVersion` is for.
 supplies) and `compat.ts` → `checkInferenceContract` (the comparison).**
 
 `compatibility.toolSchemaVersion` says which tool SURFACE a model was trained on,
-as a semantic version: v2 means *Vesta's twelve production tools*. It is a real
+as a semantic version: v2 means *LODNARB's twelve production tools*. It is a real
 compatibility dimension and **it stays**. What it cannot see is bytes. Reword one
 tool description, reorder `MVP_TOOLS`, adjust a parameter's `description`, hand the
 engine the Italian surface instead of the English one, or ship a model trained
@@ -465,7 +465,7 @@ digest and which is a version is not arbitrary:
 
 | Field | Form | Why |
 |---|---|---|
-| `systemPromptSha256` | **digest** | Vesta composes the string, so the bytes exist to hash |
+| `systemPromptSha256` | **digest** | LODNARB composes the string, so the bytes exist to hash |
 | `toolSurfaceSha256` | **digest** | `toolSchemaV2Json(lang)` is the exact string `initRouter` receives — not a description of it |
 | `routerPolicyVersion` | **version**, equality | `ROUTER_POLICY` is a block the prompt must CONTAIN, so its bytes are already inside the prompt digest; what is needed separately is which revision of the grounding rules the model was taught |
 | `contextTemplateVersion` | **version**, equality | the `[Time context: …]` block is rendered by the **host, in Kotlin** (protocol 3, `docs/router-temporal-rules.md` §7). There are no bytes in TypeScript to hash, and hashing a TypeScript re-implementation would pass while the host rendered something else |
@@ -487,7 +487,7 @@ closed.
 | Digest | SHA-256 of those exact bytes; 3713 B, `cf704be0b57fb1a2c6ca36ec709ec8e4eb98908de9ca993b616d2747fb25c748` |
 | The Italian surface | 3822 B, `b5012997726fc770442b6bfa640f795f0bf86e1a91a1448158a1947fdb7c86b3` — generated and published, **never sent** |
 
-Vesta is bilingual and `MVP_TOOLS` carries both descriptions, so declaring the
+LODNARB is bilingual and `MVP_TOOLS` carries both descriptions, so declaring the
 surface in the user's language looks obviously right. It is wrong for the model
 that exists. **FunctionGemma r2e2 was trained and evaluated against the canonical
 English bytes.** Serving an Italian turn the Italian surface would hand it 3822
@@ -501,7 +501,7 @@ language-conditional, and invisible in the output.
 > The user's words reach the engine in the user's own language, unmodified — that
 > is `RouterRequest.text`, and nothing in this contract touches it. The **tool
 > declarations** are protocol, pinned to the model's training bytes, and do not
-> vary with the device's language. Vesta's own chat prompt, its UI and its
+> vary with the device's language. LODNARB's own chat prompt, its UI and its
 > confirmation messages stay localized; they are a different contract with a
 > different reader.
 
@@ -526,9 +526,9 @@ English surface.
 
 #### `systemPromptSha256` — over canonical host bytes, trim-normalized
 
-**The definition, in Vesta's own terms:**
+**The definition, in LODNARB's own terms:**
 
-> `systemPromptSha256` is the SHA-256 of the **exact canonical UTF-8 bytes Vesta
+> `systemPromptSha256` is the SHA-256 of the **exact canonical UTF-8 bytes LODNARB
 > supplies to the engine**. The canonical prompt is itself required to be
 > **trim-normalized**: non-empty, with no leading or trailing whitespace.
 
@@ -603,7 +603,7 @@ reports and asserts that a one-byte difference refuses.
 | `inference-contract-mismatch` | the artifact was built against something else. `field` names which part |
 | `inference-contract-unverifiable` | **this build cannot state its own.** Different from a mismatch: nothing can be established either way, and blaming the artifact for the host being unconfigured would send the reader to re-issue a manifest |
 
-`unverifiable` is **today's normal state**: no Vesta router model exists for either
+`unverifiable` is **today's normal state**: no LODNARB router model exists for either
 engine, so `deviceRouterEngineLoader` has no system prompt, both digests are
 `null`, and every v2 artifact is correctly refused. A null digest is a refusal, not
 a pass — the same direction `engine-version-unknown` takes.
@@ -724,7 +724,7 @@ pre-trim text.
 file:
 
 ```
-/storage/emulated/0/Android/data/com.cosmico.vesta/files/needle/needle3.cact
+/storage/emulated/0/Android/data/com.postcog.lodnarb/files/needle/needle3.cact
 ```
 
 That is right for a spike — `adb push`-able without root, no 34 MB blob in the
@@ -781,7 +781,7 @@ active models for one engine are impossible below the application.
 
 ## 7. Bundled baseline — packaging
 
-Vesta must route with no network, ever, including on a fresh install. So a
+LODNARB must route with no network, ever, including on a fresh install. So a
 known-good baseline ships with the app.
 
 **DECIDED: build-time copy from a known artifact location, and the APK carries
@@ -826,7 +826,7 @@ Two properties that follow, both enforced in `slots.ts`:
 
 ## 8. Offline-first update contract
 
-Vesta may grow online features. **All automatic network behaviour defaults off,
+LODNARB may grow online features. **All automatic network behaviour defaults off,
 and for router models there is no automatic network behaviour to default.**
 
 | | |
@@ -858,7 +858,7 @@ such. A test asserts the module performs no I/O of its own.
 naturally versioned, immutable enough for this purpose, and easy to pair with a
 manifest and a digest.
 
-Vesta is not married to it. Every URL is **data read out of the index**, never a
+LODNARB is not married to it. Every URL is **data read out of the index**, never a
 compiled-in host, and **nothing in the app calls the GitHub API** — a release
 asset is an ordinary HTTPS GET. Moving to a plain static bucket later is a change
 to what `index.json` contains, not a change to the app.
@@ -911,7 +911,7 @@ and *Download update*.
 3. check engine and minimum engine version;
 4. check the router protocol version;
 5. check the tool schema version;
-6. check the Vesta version range;
+6. check the LODNARB version range;
 7. reject anything incomplete or quarantined.
 
 `screenForActivation()` is steps 2–7 plus the artifact state. **`unverified` is
@@ -1088,7 +1088,7 @@ file. The manifest enforces the same thing from the other end —
 whose evaluation came from anything else is refused by
 `apps/mobile/lib/router-model/manifest.ts` on the device, not only by CI.
 
-### Vesta-side CI — this repository
+### LODNARB-side CI — this repository
 
 `lib/router-model/` is pure TypeScript with no I/O, so it runs in the existing
 Jest suite with no new infrastructure: manifest parsing and every refusal,
@@ -1191,7 +1191,7 @@ defect the device cannot report.
 
 That is safe to leave asymmetric for one reason, which is worth being explicit
 about rather than assuming: whichever duplicate survives still has to be evidenced
-in the user's own words before Vesta's grounding screen will dispatch the call, so
+in the user's own words before LODNARB's grounding screen will dispatch the call, so
 the device's extra permissiveness is in the fail-closed direction. If that ever
 stops being true — a tool whose required argument is not screened against the
 user's text — this becomes a real gap and not a bookkeeping one.
@@ -1202,12 +1202,12 @@ cycle is meant to answer. It is not assumed to be answered, and it is not
 assumed to be fixable by fine-tuning: if the answer turns out to be "the size",
 the corpus and the harness are still exactly what a larger base needs.
 
-Either way Vesta's grounding screen stays authoritative. A router that stops
+Either way LODNARB's grounding screen stays authoritative. A router that stops
 fabricating is a better router, not a reason to remove the guard.
 
 ---
 
-## 15. Vesta-side scaffolding
+## 15. LODNARB-side scaffolding
 
 Three modules, in a deliberate order: the rules, then the machinery, then the
 measurement. The split between the first two is the same one `lib/router/` makes

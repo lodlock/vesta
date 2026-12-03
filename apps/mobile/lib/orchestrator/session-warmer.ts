@@ -1,6 +1,6 @@
 // Session warmer — orchestrator-side glue for the cold-start prefix cache.
 //
-// The cache itself (lib/llm/session-cache.ts) knows nothing about how Vesta's
+// The cache itself (lib/llm/session-cache.ts) knows nothing about how LODNARB's
 // prompt is assembled. This module owns that: it builds the same stable prefix
 // the orchestrator sends (language + memories + knowledge) and hands it to the
 // cache for restore (at app start) and persist (after a clean turn).

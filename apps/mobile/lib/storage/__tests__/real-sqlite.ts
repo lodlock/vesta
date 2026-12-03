@@ -56,8 +56,8 @@ export function expoSqliteOver(raw: Raw) {
 
 /** A database file in a fresh temp directory; `reopen` simulates a restart. */
 export function tempSqliteFile() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vesta-sqlite-"));
-  const file = path.join(dir, "vesta.db");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lodnarb-sqlite-"));
+  const file = path.join(dir, "lodnarb.db");
   let raw: Raw | null = new DatabaseSync(file);
   return {
     get raw(): Raw {

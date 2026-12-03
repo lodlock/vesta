@@ -1,13 +1,13 @@
 // A download the runtime has already committed is not ours to throw away.
 //
 // The scenario, from a real device: GenieX pulled 2.38 GB, reported
-// `pull() returned rc=0`, and `getPaths()` resolved. Vesta's own post-pull
+// `pull() returned rc=0`, and `getPaths()` resolved. LODNARB's own post-pull
 // check then failed — on GenieX's zero-byte `.lock`, since fixed — and the
 // install path deleted the bundle before the message reached the screen. The
 // probe afterwards read `list(): 0 model(s)`.
 //
 // `npuPull()` only resolves after BOTH of the runtime's own success signals,
-// so anything failing after it is Vesta disagreeing with a runtime that has
+// so anything failing after it is LODNARB disagreeing with a runtime that has
 // already said yes. What must hold: that disagreement costs the user nothing
 // but a message, while a pull GenieX itself failed still cleans up, and an
 // explicit delete still deletes.
@@ -160,10 +160,10 @@ describe("the bundle GenieX already committed", () => {
     expect(useModelStore.getState().npuInstallErrors).toEqual({});
   });
 
-  // The second fix, and the one that matters most: even when Vesta's own check
+  // The second fix, and the one that matters most: even when LODNARB's own check
   // genuinely fails, the download stays. Gigabytes are not a client-side
   // opinion's to discard.
-  it("keeps the download when Vesta's own validation disagrees", async () => {
+  it("keeps the download when LODNARB's own validation disagrees", async () => {
     mockPull.mockResolvedValue(
       pulled(COMPLETE.filter((f) => f.path !== "tokenizer.json")) as never,
     );

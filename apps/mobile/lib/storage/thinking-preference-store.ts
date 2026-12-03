@@ -29,7 +29,7 @@ import {
  *
  * Null is also what an unreadable database, a missing row and an unrecognised
  * value all produce: every one of them means "nothing has been chosen that
- * Vesta can honour", and none of them is a reason to fail a turn or to invent
+ * LODNARB can honour", and none of them is a reason to fail a turn or to invent
  * a value. The caller passes null to the runtime as silence, so the model's
  * template default stands.
  */

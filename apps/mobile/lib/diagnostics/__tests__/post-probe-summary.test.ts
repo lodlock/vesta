@@ -33,7 +33,7 @@ import type {
 } from "../../models/npu-hub-probe";
 
 const REPO = "Qwen3-4B-Instruct-2507";
-const DATA_DIR = "/data/user/0/com.cosmico.vesta/files/geniex";
+const DATA_DIR = "/data/user/0/com.postcog.lodnarb/files/geniex";
 
 /** A vocabulary file's worth of top-level keys. This is the line that blew up. */
 const vocabKeys = (n: number) =>
@@ -190,7 +190,7 @@ const HUB: HubDiag = {
  * asserts survive are the ones it produces.
  */
 const DEVICE_SUMMARY = [
-  "Vesta diagnostics — device, runtime and active model",
+  "LODNARB diagnostics — device, runtime and active model",
   "captured: 2026-09-16T20:16:00.000Z (America/New_York)",
   "platform: android 35",
   "active model: Qwen3 4B Instruct 2507",

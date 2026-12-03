@@ -142,7 +142,7 @@ describe("assistant-overlay provider handoff", () => {
   // milliseconds (cancels at +4 ms / +13 ms in the trace), revealing the chat underneath.
   it("the foreground transition the invocation itself causes does not dismiss its confirm step", async () => {
     mockDeterministic.mockResolvedValueOnce(asking() as never);
-    await state().handle("Ask ChatGPT. This is a Vesta handoff test too.", 20);
+    await state().handle("Ask ChatGPT. This is a LODNARB handoff test too.", 20);
     state().endIfSettled("active");
     expect(state()).toMatchObject({ active: true, phase: "confirm" });
     expect(state().handoffPending).not.toBeNull();

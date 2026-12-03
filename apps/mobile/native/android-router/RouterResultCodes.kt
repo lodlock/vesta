@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 /**
  * The `:router` process's half of the envelope vocabulary, and the one mapping
@@ -6,10 +6,10 @@ package com.cosmico.vesta
  *
  * WHY A FILE OF ITS OWN
  *
- * The codes themselves were already in `VestaRouterService` and have not changed a
+ * The codes themselves were already in `LodnarbRouterService` and have not changed a
  * character. What forced them out is [forStage]: it is the decision that says
  * whether a FunctionGemma turn is reported as a runtime fault or as unreadable
- * output, and `VestaRouterService` extends android.app.Service, so nothing inside
+ * output, and `LodnarbRouterService` extends android.app.Service, so nothing inside
  * it can be exercised in a JVM unit test. A rule that important should not be the
  * untested part of the lane.
  *

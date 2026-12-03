@@ -105,7 +105,7 @@ describe("outcomes", () => {
   });
 
   it("refuses a multi-action proposal instead of picking one", () => {
-    // Vesta has no execution semantics for several actions in one turn — no
+    // LODNARB has no execution semantics for several actions in one turn — no
     // ordering, no partial-failure story, no single confirmation to show. Silently
     // running the first would act on something the user never saw.
     const decision = decide(
@@ -277,7 +277,7 @@ describe("diagnostics", () => {
 describe("the real v2 screen is the one that decides", () => {
   // No substituted screen: this is the wiring to `lib/router/grounding.ts`, and it
   // is the property that makes every test above worth having. The tool names are
-  // the ones Vesta actually dispatches.
+  // the ones LODNARB actually dispatches.
   it("admits a grounded call", () => {
     const decision = decide(
       proposal({ calls: [call("set_timer", { minutes: 20 })] }),

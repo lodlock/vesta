@@ -1,9 +1,9 @@
-// The IPC/envelope contract between Vesta's main process and its router host.
+// The IPC/envelope contract between LODNARB's main process and its router host.
 //
 // WHAT THE VERSION COVERS
 //
 // `requiredRouterProtocolVersion` in a router-model manifest names this number.
-// It covers the shape of the calls Vesta makes into the router host and the shape
+// It covers the shape of the calls LODNARB makes into the router host and the shape
 // of the envelopes that come back — in both directions, which is why
 // `compat.ts` compares it with equality rather than `>=`. An older model on a
 // newer router is as broken as the reverse.
@@ -46,7 +46,7 @@
 //
 // And it changes the model's INPUT BYTES. The context has to reach the engine, and
 // the only place a per-turn value can go is the per-turn input — the same reason
-// Vesta's own chat prompt carries `[Time context: ...]` on the message rather than
+// LODNARB's own chat prompt carries `[Time context: ...]` on the message rather than
 // in the static system prompt. Two models are not comparable across that change and
 // neither are two eval runs, which is what a version number is for.
 //
@@ -55,12 +55,12 @@
 // the intent: a router model trained without a temporal context in its prompt has
 // no idea what the extra block is.
 //
-// WHAT VESTA DOES NOT DELEGATE
+// WHAT LODNARB DOES NOT DELEGATE
 //
 // Resolving the value. The host and the engine are given the reference instant so
 // they can PROPOSE an absolute value; `lib/router/temporal.ts` then re-derives it
 // from the same words with `lib/scheduling/parse.ts` and refuses a disagreement.
-// Vesta owns scheduling semantics, and v3 does not move that ownership — it only
+// LODNARB owns scheduling semantics, and v3 does not move that ownership — it only
 // makes the proposal possible. See `docs/router-temporal-rules.md`.
 //
 // A NOTE FOR RELEASE AUTHORS
@@ -77,7 +77,7 @@
 // The first real release manifest must declare **3**. See `docs/router-backends.md`
 // §3, and the note in `docs/router-model-contract.md` §5.
 
-/** The router IPC/envelope contract this build of Vesta speaks. */
+/** The router IPC/envelope contract this build of LODNARB speaks. */
 export const ROUTER_PROTOCOL_VERSION = 3;
 
 /**

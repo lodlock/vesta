@@ -2,7 +2,7 @@
 //
 // A hard-coded list of one downloadable model was going to be wrong whenever
 // Qualcomm's list changed. The device proved it twice over: `listHubModels()`
-// returns 19 models, and the one Vesta had hard-coded WAS among them — under
+// returns 19 models, and the one LODNARB had hard-coded WAS among them — under
 // `qualcomm/Qwen3-4B-Instruct-2507`, not the `ai-hub-models/…` the Android
 // sample uses. The exact-match lookup missed, and the card reported "not
 // available" for a model that was listed all along.
@@ -198,7 +198,7 @@ describe("splitting the hub's catalogue against this device", () => {
   });
 });
 
-describe("where Vesta's preferred model stands", () => {
+describe("where LODNARB's preferred model stands", () => {
   const QWEN = "ai-hub-models/Qwen3-4B-Instruct-2507";
 
   it("claims nothing before the hub has been asked", () => {
@@ -258,7 +258,7 @@ describe("where Vesta's preferred model stands", () => {
   });
 
   it("misses a model listed under a different org segment — exactly what happened", () => {
-    // The hub lists `qualcomm/Qwen3-4B-Instruct-2507`; Vesta asked for
+    // The hub lists `qualcomm/Qwen3-4B-Instruct-2507`; LODNARB asked for
     // `ai-hub-models/…`. Matching is exact by design — a loose match would
     // install a different model than the card promised — so the fix is to
     // carry the identifier the hub actually publishes, not to relax this.
@@ -397,7 +397,7 @@ describe("the display_name a catalogue identifier implies", () => {
 //
 // GenieX types it VLM, and that single fact removed it from the Models screen
 // entirely — into a count, under the words "unsupported model type", while the
-// asset sat on the same S3 release tree as the Qwen bundle Vesta already runs.
+// asset sat on the same S3 release tree as the Qwen bundle LODNARB already runs.
 describe("a vision-tagged model Qualcomm publishes a Gen 5 asset for", () => {
   const GEMMA = "qualcomm/Gemma-4-E4B-it";
   const gemma = model(GEMMA, ["qualcomm-snapdragon-8-elite-gen5"], "VLM");
@@ -419,7 +419,7 @@ describe("a vision-tagged model Qualcomm publishes a Gen 5 asset for", () => {
     expect(entry.entry.name).toBe(GEMMA);
   });
 
-  it("is still marked a vision model, so the card can say what Vesta will do", () => {
+  it("is still marked a vision model, so the card can say what LODNARB will do", () => {
     const [entry] = breakDownHubModels([gemma], "SM8850", TABLE).compatible;
     expect(isVisionType(entry.entry.modelType)).toBe(true);
   });
@@ -454,7 +454,7 @@ describe("a vision-tagged model Qualcomm publishes a Gen 5 asset for", () => {
 // ── What the table's silence does, and does not, do to the listing ───────────
 //
 // On a OnePlus 15 (SM8850) `listChipsets()` returns 19 entries with no SM8850
-// among them, and Vesta classified all 22 returned hub rows as "other
+// among them, and LODNARB classified all 22 returned hub rows as "other
 // chipsets". These cases pin WHY, because the two candidate causes call for
 // opposite fixes and only one of them is real.
 describe("a runtime chipset table that omits this device's chip", () => {

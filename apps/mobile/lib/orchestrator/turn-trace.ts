@@ -12,7 +12,7 @@
  *   4. a generation ran but against a session holding another pass's tokens,
  *      so the model continued a conversation the prompt does not contain.
  *
- * Nothing in Vesta could previously tell those apart after the fact.
+ * Nothing in LODNARB could previously tell those apart after the fact.
  * `lib/llm/run-record.ts` says what ran most recently per purpose,
  * `generation-metadata.ts` says what produced a stored message — neither keeps
  * the RAW text, neither keeps the parse outcome, and neither says which turn a
@@ -87,7 +87,7 @@ export interface TurnPassSessionScope {
   /** Why it was dirty, verbatim from the shared list. Absent when it was not. */
   dirtyReason?: string;
   /**
-   * The session's KV had been built from a history Vesta trimmed. Carried from
+   * The session's KV had been built from a history LODNARB trimmed. Carried from
    * the scope, so a turn after the trim says so instead of reporting the
    * per-turn `historyTrimmed: false` that `docs/BUGS.md` #46 is about.
    */
@@ -220,10 +220,10 @@ export interface TurnTrace {
    */
   passes: TurnPassTrace[];
   /**
-   * What Vesta asked the runtime to do about reasoning on this turn.
+   * What LODNARB asked the runtime to do about reasoning on this turn.
    *
    * Three values, and the third is not a missing one: `true`/`false` is a
-   * switch Vesta sent, and `null` means it sent NOTHING and the model's own
+   * switch LODNARB sent, and `null` means it sent NOTHING and the model's own
    * chat-template default stood. Undefined means the turn never got as far as
    * resolving it — a deterministic answer, or a routed call.
    */
@@ -444,7 +444,7 @@ export function noteTurnToolOutcome(surface: EngineSurface, outcome: string): vo
 }
 
 /**
- * Record what Vesta asked the runtime about reasoning for this turn.
+ * Record what LODNARB asked the runtime about reasoning for this turn.
  *
  * `null` is "nothing was sent", which is a different fact from `false`.
  */

@@ -1,4 +1,4 @@
-// What Vesta ASKS a runtime to do about repetition — and which lane can be asked.
+// What LODNARB ASKS a runtime to do about repetition — and which lane can be asked.
 //
 // This module exists because the same-sounding knob is three different
 // capabilities across the three lanes, and the one time that was left implicit
@@ -8,7 +8,7 @@
 //   1. **An unsupported control is never sent and never reported.**
 //      `SAMPLER_SUPPORT` is the per-lane table and `requestedSampling` drops
 //      anything it marks `unsupported`, so a diagnostics line cannot claim
-//      Vesta asked QAIRT for a penalty window that has no argument to carry it.
+//      LODNARB asked QAIRT for a penalty window that has no argument to carry it.
 //   2. **Requested is not attested.** Nothing in this file says a runtime
 //      honoured a value. None of the three lanes reports its applied sampler
 //      back, so a report built from this says what was SENT and stops there.
@@ -49,7 +49,7 @@
 
 import type { RunBackendId } from "./run-record";
 
-/** The sampler knobs Vesta has a value for. Not everything either runtime has. */
+/** The sampler knobs LODNARB has a value for. Not everything either runtime has. */
 export type SamplerControl =
   | "temperature"
   | "topP"
@@ -64,7 +64,7 @@ export type SamplerControl =
  * number means what it means on llama.rn.
  * `approximate` — the lane has the control, with its own implementation or its
  * own fixed window. The value is portable; the exact effect is not.
- * `unsupported` — there is no argument for it. Vesta neither sends nor reports
+ * `unsupported` — there is no argument for it. LODNARB neither sends nor reports
  * one, and nothing is emulated out of a different knob.
  */
 export type SamplerSupport = "exact" | "approximate" | "unsupported";
@@ -81,7 +81,7 @@ export type SamplerSupport = "exact" | "approximate" | "unsupported";
  * `stopSequences` is `unsupported` on QAIRT because sending one is an ERROR
  * there, and `approximate` on the GenieX llama.cpp lane because its matcher
  * compares a whole stop string against one detokenized token — a multi-token
- * sequence that llama.rn would catch never matches. Vesta sends none on any
+ * sequence that llama.rn would catch never matches. LODNARB sends none on any
  * lane today (`DEFAULT_GENERATE.stopSequences` is `[]` and no caller sets one),
  * so this row currently describes a capability rather than a behaviour.
  */
@@ -126,9 +126,9 @@ export function samplerControlSupported(
 }
 
 /**
- * What Vesta sent one generation, for diagnostics. REQUESTED, never attested.
+ * What LODNARB sent one generation, for diagnostics. REQUESTED, never attested.
  *
- * Every field is optional and an absent one means Vesta sent nothing for it, so
+ * Every field is optional and an absent one means LODNARB sent nothing for it, so
  * the runtime's own default stood. That is a different statement from a zero
  * and the formatter must keep them apart — on the GenieX lanes `temperature`
  * is genuinely unset by some callers, and the bridge then reads its own

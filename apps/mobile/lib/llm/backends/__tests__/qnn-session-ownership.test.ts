@@ -4,7 +4,7 @@
 // later refused a 1761-token one as "input prompt too long". Not a capacity
 // limit — the bundle exports one CL variant of 4096, confirmed on device. The
 // check GenieX applies is `n_past + prompt > max_cl`, and `n_past` is retained
-// across calls with no rollback and no prefix matching. Vesta never reset it,
+// across calls with no rollback and no prefix matching. LODNARB never reset it,
 // so it only ever grew: every foreground turn, every background extraction,
 // every new chat, all appended into one cache.
 //
@@ -88,7 +88,7 @@ const bundle = () =>
 
 /** A short chat: system prefix, one exchange, one new user message. */
 const chat = (tag = "a"): BackendMessage[] => [
-  { role: "system", content: "You are Vesta." },
+  { role: "system", content: "You are LODNARB." },
   { role: "user", content: `first ${tag}` },
   { role: "assistant", content: `reply ${tag}` },
   { role: "user", content: `hello there ${tag}` },
@@ -163,7 +163,7 @@ describe("session ownership", () => {
     await backend.generate(chat(), { purpose: "foreground", conversationId: "c1" });
 
     // A cancelled turn leaves decoded tokens resident that no future message
-    // array accounts for — Vesta persists no assistant message for it — so the
+    // array accounts for — LODNARB persists no assistant message for it — so the
     // next incremental render would re-send a user message the cache already
     // holds, duplicated at the wrong positions.
     expect(mockReset).toHaveBeenCalledTimes(1);
@@ -350,7 +350,7 @@ describe("overflow recovery", () => {
     // know happened.
     expect(backend.getDiagnostics().details.lastTurnHistoryTrimmed).toBe(true);
     // And it is a fact about the SESSION as well as about the turn: the KV is
-    // now built from a history shorter than the array Vesta keeps sending.
+    // now built from a history shorter than the array LODNARB keeps sending.
     expect(genieXScopeSnapshot()).toMatchObject({
       historyTrimmed: true,
       historyTrimmedMessages: 1,

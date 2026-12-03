@@ -7,7 +7,7 @@
  * - Every persisted shape carries `version: 1`. An unrecognised version is refused, never
  *   half-read.
  * - Unknown keys are REFUSED, not dropped. A field this build does not understand might be a
- *   restriction the user set; silently discarding it would widen what Vesta does.
+ *   restriction the user set; silently discarding it would widen what LODNARB does.
  * - Capabilities, modalities, transport kinds, intent actions, protocols and auth methods are
  *   closed enums. A record cannot name a new one.
  * - A patch stores only explicit choices. `inherit` is never written: it is the absence of the
@@ -484,7 +484,7 @@ function checkCustomTransport(c: Checker, v: unknown, path: string): CustomTrans
   if (kind === "account_plan_api") c.fail(`${path}.kind`, "account_plan_api is shipped-only and cannot be user-defined");
   if (auth === "oauth_pkce_dynamic_client") c.fail(`${path}.auth`, "oauth_pkce_dynamic_client is shipped-only and cannot be user-defined");
   if (o.secretRef !== null) {
-    c.fail(`${path}.secretRef`, "must be null: Vesta has no secure secret store yet (PLANNED); secrets are never catalog fields");
+    c.fail(`${path}.secretRef`, "must be null: LODNARB has no secure secret store yet (PLANNED); secrets are never catalog fields");
   }
   const prompt = c.nullableOneOf(o.prompt, ["prefilled", "unsupported", "appended"] as const, `${path}.prompt`);
   const submission = c.nullableOneOf(o.submission, ["user_submits", "auto_submit"] as const, `${path}.submission`);

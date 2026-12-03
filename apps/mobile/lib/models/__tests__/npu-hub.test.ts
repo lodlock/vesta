@@ -2,7 +2,7 @@
 //
 // The install failed with `rc=-100010` on a device whose runtime, chipset and
 // QAIRT plugin had all just been proven good. Three strings decide whether an
-// asset resolves — model name, chipset, precision — and Vesta was supplying all
+// asset resolves — model name, chipset, precision — and LODNARB was supplying all
 // three from its own catalog. A hand-maintained copy of someone else's
 // catalogue is wrong the moment they change it, and cannot say WHICH of the
 // three is wrong when it is.

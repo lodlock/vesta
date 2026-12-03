@@ -18,7 +18,7 @@ import { contactDisjunction } from "../guards/utterance";
  * used to take the FIRST name that contained the query, so "call Anna" in an
  * address book holding Anna Rossi and Anna Bianchi dialled whichever one the
  * platform happened to return first — silently, with a confirmation naming only
- * "Anna". Picking a person for the user is not a thing Vesta does, and it cannot
+ * "Anna". Picking a person for the user is not a thing LODNARB does, and it cannot
  * be undone by an apology afterwards.
  *
  * It carries the candidate names so the caller can ask about them rather than
@@ -45,7 +45,7 @@ export type ResolveResult =
  *
  *   permission  don't claim the contact is absent when we simply weren't allowed
  *               to look.
- *   ambiguous   the value could be more than one person. Vesta does not choose
+ *   ambiguous   the value could be more than one person. LODNARB does not choose
  *               between them and does not open anything — it names them and asks.
  *               Answering with the first match is how a call goes to the wrong
  *               Anna. TWO shapes reach here and the wording covers both: several
@@ -221,7 +221,7 @@ export async function resolveContactNumber(input: string): Promise<ResolveResult
   if (exact.length === 1) return resolved(exact[0], value);
 
   // No entry carries this name, and the name is shaped like a choice between two
-  // people. Vesta names them and asks; it never takes a side, and it never calls
+  // people. LODNARB names them and asks; it never takes a side, and it never calls
   // this a failed lookup — see step 3 of the doc comment above.
   if (exact.length === 0) {
     const alternatives = contactDisjunction(value);

@@ -30,10 +30,10 @@ export const DIGEST_NEEDLE_2 = "1a2b3c4d5e6f708090a0b0c0d0e0f0011a2b3c4d5e6f7080
 export const DIGEST_GEMMA = "2b3c4d5e6f708090a0b0c0d0e0f001122b3c4d5e6f708090a0b0c0d0e0f00112";
 export const WRONG_DIGEST = "dead00000000000000000000000000000000000000000000000000000000beef";
 
-export const FILES_ROOT = "/data/user/0/com.cosmico.vesta/files";
+export const FILES_ROOT = "/data/user/0/com.postcog.lodnarb/files";
 
 /** The model input the fixture host supplies, digested by the real function. */
-export const FIXTURE_SYSTEM_PROMPT = "You are Vesta's router. Propose one tool call.";
+export const FIXTURE_SYSTEM_PROMPT = "You are LODNARB's router. Propose one tool call.";
 export const FIXTURE_TOOL_SURFACE = '[{"name":"set_timer","description":"Start a timer"}]';
 export const FIXTURE_IDENTITY = routerInferenceIdentity({
   systemPrompt: FIXTURE_SYSTEM_PROMPT,

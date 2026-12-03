@@ -169,7 +169,7 @@ function evidenceDetails(session: AssistSession, now: number): WrittenTurnDetail
 /**
  * What the turn origin says produced the turn: the action that ran, the model run, or the
  * deterministic layer. Null when none of those can be said truthfully (a model-backed turn the
- * router answered in Vesta's own words, with no generation): no origin is written then, rather
+ * router answered in LODNARB's own words, with no generation): no origin is written then, rather
  * than one that names the wrong producer. The `producer` record still says what handled it.
  */
 function originProducer(session: AssistSession, e: AssistTurnEvidence): LockScreenProducer | null {

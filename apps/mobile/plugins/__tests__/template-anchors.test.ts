@@ -1,4 +1,4 @@
-// Every text edit Vesta's config plugins make to generated Android files, run
+// Every text edit LODNARB's config plugins make to generated Android files, run
 // against the template the INSTALLED Expo SDK actually ships
 // (node_modules/expo/template.tgz, the same archive `expo prebuild` expands).
 //
@@ -14,7 +14,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as zlib from "zlib";
 
-const { injectReleaseSigning, RELEASE_SIGNING_LINE } = require("../with-android-signing");
+const { injectReleaseSigning, RELEASE_SIGNING_LINE, GUARD_START, GUARD_END } = require("../with-android-signing");
 const {
   registerSystemActionsPackage,
   addAppDependency,
@@ -69,9 +69,32 @@ describe("with-android-signing against the shipped template", () => {
   it("wires the release build type to the guarded upload keystore", () => {
     const out = injectReleaseSigning(appBuildGradle!);
     expect(out).toContain(RELEASE_SIGNING_LINE);
-    expect(out).toContain("if (project.hasProperty('VESTA_UPLOAD_STORE_FILE'))");
+    expect(out).toContain("if (project.hasProperty('LODNARB_UPLOAD_STORE_FILE'))");
     // The debug build type keeps the debug keystore.
     expect(out).toMatch(/debug \{\s*\n\s*signingConfig signingConfigs\.debug/);
+  });
+
+  it("never falls back to the debug key silently", () => {
+    const out = injectReleaseSigning(appBuildGradle!);
+    // The only path to signingConfigs.debug for the release build type is the explicit flag.
+    expect(RELEASE_SIGNING_LINE).toMatch(/^signingConfig findProperty\('lodnarbDevSigning'\) == 'debug' \? signingConfigs\.debug : /);
+    expect(RELEASE_SIGNING_LINE).toMatch(/signingConfigs\.release : null\)$/);
+    expect(RELEASE_SIGNING_LINE).not.toMatch(/signingConfigs\.release : signingConfigs\.debug/);
+    // The guard refuses to package a release artifact without the key, and announces debug signing.
+    const guard = out.slice(out.indexOf(GUARD_START), out.indexOf(GUARD_END));
+    expect(guard).toContain("(package|bundle)Release");
+    expect(guard).toContain("throw new GradleException('LODNARB release signing: refusing to package");
+    expect(guard).toContain("LODNARB_UPLOAD_STORE_PASSWORD");
+    expect(guard).toContain("does not exist");
+    expect(guard).toContain("logger.warn('LODNARB release signing: -PlodnarbDevSigning=debug");
+    // No secret value is ever printed: the guard names properties, never reads passwords into messages.
+    expect(guard).not.toMatch(/\+\s*findProperty\('LODNARB_UPLOAD_(STORE|KEY)_PASSWORD'\)/);
+  });
+
+  it("refuses a half-applied tree", () => {
+    const out = injectReleaseSigning(appBuildGradle!);
+    const noGuard = out.slice(0, out.indexOf(GUARD_START));
+    expect(() => injectReleaseSigning(noGuard)).toThrow(/not wired/);
   });
 
   it("is idempotent", () => {
@@ -88,7 +111,7 @@ describe("with-android-signing against the shipped template", () => {
 describe("with-system-actions against the shipped template", () => {
   it("imports and registers SystemActionsPackage inside PackageList(...).apply", () => {
     const out = registerSystemActionsPackage(mainApplication!);
-    expect(out).toContain("import com.cosmico.vesta.SystemActionsPackage");
+    expect(out).toContain("import com.postcog.lodnarb.SystemActionsPackage");
     expect(out).toMatch(/PackageList\(this\)\.packages\.apply\s*\{\s*\n\s*add\(SystemActionsPackage\(\)\)/);
   });
 
@@ -113,15 +136,15 @@ describe("with-system-actions against the shipped template", () => {
 });
 
 describe("assistant invocation hooks against the shipped MainActivity", () => {
-  // The overlay's ownership contract (VestaAssistInvocations.kt) is inert unless all five
+  // The overlay's ownership contract (LodnarbAssistInvocations.kt) is inert unless all five
   // lifecycle forwards land in the generated MainActivity. They were written against the
   // SDK 55 template; this pins them to whichever template is installed now.
   const FORWARDS = [
-    "VestaAssistInvocations.onActivityCreated(this, savedInstanceState)",
-    "VestaAssistInvocations.onActivityNewIntent(this, intent)",
-    "VestaAssistInvocations.onActivityUserLeaveHint(this)",
-    "VestaAssistInvocations.onActivitySaveInstanceState(this, outState)",
-    "VestaAssistInvocations.onActivityDestroyed(this)",
+    "LodnarbAssistInvocations.onActivityCreated(this, savedInstanceState)",
+    "LodnarbAssistInvocations.onActivityNewIntent(this, intent)",
+    "LodnarbAssistInvocations.onActivityUserLeaveHint(this)",
+    "LodnarbAssistInvocations.onActivitySaveInstanceState(this, outState)",
+    "LodnarbAssistInvocations.onActivityDestroyed(this)",
   ];
 
   it("injects every lifecycle forward exactly once, with the imports it needs", () => {
@@ -133,7 +156,7 @@ describe("assistant invocation hooks against the shipped MainActivity", () => {
 
   it("binds the invocation immediately after super.onCreate", () => {
     expect(applyAssistInvocationHooks(mainActivity!)).toMatch(
-      /super\.onCreate\((?:null|savedInstanceState)\);?\r?\n\s*VestaAssistInvocations\.onActivityCreated\(this, savedInstanceState\)/,
+      /super\.onCreate\((?:null|savedInstanceState)\);?\r?\n\s*LodnarbAssistInvocations\.onActivityCreated\(this, savedInstanceState\)/,
     );
   });
 
@@ -168,7 +191,7 @@ describe("appended Gradle blocks against the shipped template", () => {
 
   it("build number: appended after android {} so its versionCode assignment wins", () => {
     const out = injectBuildNumberBlock(appBuildGradle!);
-    expect(out.indexOf("android.defaultConfig.versionCode = vestaBuildNumber")).toBeGreaterThan(
+    expect(out.indexOf("android.defaultConfig.versionCode = lodnarbBuildNumber")).toBeGreaterThan(
       out.indexOf("versionCode 1"),
     );
   });
@@ -176,6 +199,6 @@ describe("appended Gradle blocks against the shipped template", () => {
   it("router: appended after the template, leaving its defaultConfig untouched", () => {
     const out = injectGradleBlock(appBuildGradle!, gradleBlock());
     expect(out).toContain("minSdkVersion rootProject.ext.minSdkVersion");
-    expect(out.indexOf("vesta needle router")).toBeGreaterThan(out.indexOf("dependencies {"));
+    expect(out.indexOf("lodnarb needle router")).toBeGreaterThan(out.indexOf("dependencies {"));
   });
 });

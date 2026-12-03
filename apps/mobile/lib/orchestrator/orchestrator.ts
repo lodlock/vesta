@@ -1,4 +1,4 @@
-// Orchestrator — the core brain of Vesta.
+// Orchestrator — the core brain of LODNARB.
 // Routes user messages through the LLM, parses tool calls, dispatches actions.
 // Now includes memory retrieval (inject into prompt) and extraction (post-response).
 
@@ -163,7 +163,7 @@ export interface ProcessOptions {
    * `chatgpt_plan`). Supplied by thread chat only.
    *
    * Called after the deterministic layers — a timer or a world-clock question is still answered
-   * by Vesta itself, with no model — and BEFORE the router lane, memory/knowledge reads, the
+   * by LODNARB itself, with no model — and BEFORE the router lane, memory/knowledge reads, the
    * engine claim and `prepareEngine`. So a remote turn never acquires the local engine, loads
    * nothing local, walks no local fallback, and queues no memory extraction. Its answer is
    * returned as this turn's response unchanged.
@@ -401,7 +401,7 @@ async function tryDeterministicScheduling(
  * Tool routing, between the deterministic layers and the chat model.
  *
  * A specialized router model — whichever backend the user selected in Settings —
- * classifies the request and proposes a tool. When Vesta can admit that proposal,
+ * classifies the request and proposes a tool. When LODNARB can admit that proposal,
  * the action runs and **no chat model is loaded or generated from**. That is the
  * point of the whole lane: not loading a multi-billion-parameter model to set a
  * timer.
@@ -412,7 +412,7 @@ async function tryDeterministicScheduling(
  * `act` returns null:
  *
  *   `chat`         the router says this is conversation. The chat model handles it.
- *   `ask`          Vesta REFUSED to act — a missing slot, or an argument the
+ *   `ask`          LODNARB REFUSED to act — a missing slot, or an argument the
  *                  request contains nothing to have come from.
  *   `unavailable`  no host, no hosted engine, nothing loaded.
  *   `error`        it ran and failed, or named a tool this build cannot dispatch.
@@ -528,7 +528,7 @@ async function tryRoutedToolCall(
     return null;
   }
 
-  // The proposal line is built from Vesta's OWN tool registry, not from anything
+  // The proposal line is built from LODNARB's OWN tool registry, not from anything
   // the router wrote. A router emits a tool and arguments; it is not asked to
   // author the sentence a user reads before approving an action. A ~100M-parameter
   // classifier asked for one is exactly how a confirmation prompt ends up
@@ -539,7 +539,7 @@ async function tryRoutedToolCall(
   if (toolRequiresConfirmation(tool, confirmEnabled)) {
     // Does the target name one person? Asked before the card is built, for the
     // reason `lib/orchestrator/contact-target.ts` gives: a Confirm button for a
-    // contact Vesta cannot resolve asks the user to approve a choice nobody has
+    // contact LODNARB cannot resolve asks the user to approve a choice nobody has
     // made. Only inside the gate — with confirmation off there is no card to
     // withhold and the launch refuses the same value with the same sentence.
     const unresolved = await unresolvedContactTarget(tool, parameters, lang);
@@ -652,7 +652,7 @@ export interface DeterministicResult {
 }
 
 /**
- * Everything Vesta can answer WITHOUT a model, in the order it is tried.
+ * Everything LODNARB can answer WITHOUT a model, in the order it is tried.
  *
  * Four layers, each of which either answers or steps aside:
  *
@@ -914,7 +914,7 @@ function producerFor(
           ? "model_prose"
           : source === "tool-result"
             ? "tool_receipt"
-            : "vesta_text";
+            : "lodnarb_text";
   const action = notes.action ?? actionFromResponse(response);
   return {
     v: MESSAGE_PRODUCER_VERSION,
@@ -1138,7 +1138,7 @@ async function runTurn(
 
   // What may authorize a scheduling call the MODEL proposes this turn: only the
   // parser's recognition of the user's request (see handleToolCall).
-  // A remote ChatGPT-plan conversation. Branches here: after Vesta's own deterministic layers,
+  // A remote ChatGPT-plan conversation. Branches here: after LODNARB's own deterministic layers,
   // before the router lane (which may load a local router model) and before anything that
   // reads private context or touches the local engine. See ProcessOptions.remotePlan.
   if (options.remotePlan && surface === "chat" && !lock) {
@@ -1201,9 +1201,9 @@ async function runTurn(
         content: annotateUserMessage(lang, new Date(msg.createdAt), msg.content),
       });
     } else if (msg.role === "assistant") {
-      // A deterministic failure bubble is Vesta's own record that the turn
+      // A deterministic failure bubble is LODNARB's own record that the turn
       // produced NO answer (see Message.failure). It is not model output, so it
-      // is not replayed as an assistant turn: doing that would put prose Vesta
+      // is not replayed as an assistant turn: doing that would put prose LODNARB
       // wrote into the KV prefix as something the model had said, and would
       // change the prompt of every turn after a failure. Skipping it keeps the
       // next turn's prompt byte-identical to the one it built when a failed
@@ -1367,7 +1367,7 @@ async function runTurn(
     // The assistant surface's output limit, on the same terms: once per turn.
     const firstPassMaxTokens = options.assistMode ? await assistOutputLimit() : 4096;
     // Three values, and the third is not a missing one: `null` on the trace
-    // means Vesta sent NOTHING and the model's own template default stood,
+    // means LODNARB sent NOTHING and the model's own template default stood,
     // which is a different fact from having sent `false`.
     noteTurnThinking(surface, thinkingMode === undefined ? null : thinkingMode);
 
@@ -1408,7 +1408,7 @@ async function runTurn(
         // render from this same `messages` array, built once above.
         conversationId: options.conversationId ?? null,
         userMessageId: options.messageId ?? null,
-        // Vesta's own suppression, which wins over any model preference. The
+        // LODNARB's own suppression, which wins over any model preference. The
         // executor re-reads the FALLBACK model's preference after loading it
         // and applies this flag to that, rather than carrying the primary's
         // resolved value across.
@@ -1536,7 +1536,7 @@ async function runTurn(
      * whether the answer the user reads carries the reasoning they watched
      * stream. A prose turn persists its raw text, so its reasoning is already
      * in `content`; every other render source replaces that text with a tool
-     * result or a sentence of Vesta's own, and the reasoning would be gone
+     * result or a sentence of LODNARB's own, and the reasoning would be gone
      * with the streaming buffer. See `WithRetainedReasoning`.
      */
     let renderedReasoning: string | null = channels.reasoning;
@@ -1558,7 +1558,7 @@ async function runTurn(
 
       // Is this the action the user asked for, aimed at the thing they named?
       // Asked BEFORE the confirm gate below, and that placement is the point: a
-      // proposal Vesta will not perform must not be offered for confirmation
+      // proposal LODNARB will not perform must not be offered for confirmation
       // either. A confirm dialog is not a safety mechanism when the sentence it
       // shows describes an action the request did not ask for — the user taps
       // Confirm on the description, not on the arguments.
@@ -1596,7 +1596,7 @@ async function runTurn(
       }
 
       // Bounded, per turn, and backend-neutral. Asked AFTER the admission
-      // guard so that a call Vesta would refuse anyway does not consume a hop,
+      // guard so that a call LODNARB would refuse anyway does not consume a hop,
       // and BEFORE anything is dispatched or offered for confirmation — both
       // of which end the turn, so both count. See ./tool-loop for what this
       // can and cannot bound.

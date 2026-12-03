@@ -913,7 +913,7 @@ async function runNpuInstall(
       // Reaching this line means the runtime already committed the bundle:
       // npuPull() only resolves after PullEvent.Completed AND a non-null
       // getPaths(), which is the manager's own test for "moved out of
-      // .inflight/". So this is Vesta disagreeing with a runtime that has
+      // .inflight/". So this is LODNARB disagreeing with a runtime that has
       // already said yes — and a disagreement is not grounds for throwing away
       // gigabytes the user waited for. This branch used to call
       // npuRemoveBundle() before the message was even on screen, and a 2.38 GB
@@ -1225,8 +1225,8 @@ export const useModelStore = create<ModelState>((set, get) => ({
    *
    * The hub IS the catalogue — a hard-coded list of one downloadable model was
    * wrong the moment Qualcomm's list changed, and on device it is wrong now
-   * (19 models, and Vesta's preferred one not among them). So this is the
-   * source, and Vesta's own entry is a preference expressed against it.
+   * (19 models, and LODNARB's preferred one not among them). So this is the
+   * source, and LODNARB's own entry is a preference expressed against it.
    *
    * Three rules the UI depends on:
    *   - a cached catalogue loads first, so the screen has something to show
@@ -1362,14 +1362,14 @@ export const useModelStore = create<ModelState>((set, get) => ({
   // -- NPU install --------------------------------------------------------
   //
   // Nothing here shares code with the GGUF download path, and that is the
-  // point. A GGUF is one file Vesta fetches over HTTP into its own models
+  // point. A GGUF is one file LODNARB fetches over HTTP into its own models
   // directory. A context bundle is many files whose URLs are resolved from a
   // chipset-keyed release manifest only the GenieX SDK can read, landing in the
   // SDK's own cache under filesDir/geniex. The two never touch the same
   // directory, so a failed NPU install cannot truncate, overwrite or delete a
   // working GGUF -- see npu-bundle.bundleIsolatedFromGguf.
   //
-  // Two callers, one operation. Vesta's curated entry and an arbitrary row from
+  // Two callers, one operation. LODNARB's curated entry and an arbitrary row from
   // Qualcomm's hub differ only in where the metadata came from; by the time
   // either reaches a download they are the same install, and duplicating it
   // would be two places for the same bug.
@@ -1630,10 +1630,10 @@ export const useModelStore = create<ModelState>((set, get) => ({
       });
 
       // Identical to the download path on purpose: one definition of "a
-      // bundle Vesta will load", applied to both sources — and that includes
+      // bundle LODNARB will load", applied to both sources — and that includes
       // not destroying one the manager has already committed. npuImportBundle()
       // resolves on the same two conditions the download does, a completed
-      // pullFlow and a non-null getPaths(), so a failure here is again Vesta
+      // pullFlow and a non-null getPaths(), so a failure here is again LODNARB
       // disagreeing after the runtime said yes. The row is kept, recorded and
       // marked errored; the user decides whether it goes.
       const check = checkBundle(bundle as MeasuredBundle);
@@ -2514,7 +2514,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
     // have unlinked that one file and left geniex.json, the tokenizer and the
     // .lock behind — with the manager still listing the model and getPaths()
     // still resolving to a path that no longer exists. The next load would then
-    // fail inside the runtime instead of at a check Vesta could explain.
+    // fail inside the runtime instead of at a check LODNARB could explain.
     // Pinned in both directions by lib/store/__tests__/geniex-gguf-lifecycle.
     if (model.runtimeModelName) {
       await npuRemoveBundle(model.runtimeModelName).catch(() => {});

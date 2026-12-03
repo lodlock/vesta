@@ -11,7 +11,7 @@
 //   1. REASONING          what the model thought, delimited by a marker pair
 //                         the model's own format publishes
 //                         (`THINKING_MARKER_PAIRS`). May appear in the
-//                         Thinking UI according to Vesta's policy. It is NOT
+//                         Thinking UI according to LODNARB's policy. It is NOT
 //                         final prose and it is NOT protocol.
 //   2. PROTOCOL           the structured tool-call payload. Accumulated across
 //                         streaming chunks, tied to the pass that produced it,

@@ -1,4 +1,4 @@
-// What Vesta SENT a generation's sampler, rendered for a reader.
+// What LODNARB SENT a generation's sampler, rendered for a reader.
 //
 // Pure, and deliberately one module rather than a line in the screen and
 // another in the pasted report: the whole value of this section is that the two
@@ -12,7 +12,7 @@
 //     request. `SAMPLING_ATTESTATION_NOTE` is the sentence that says so, and it
 //     is rendered beside the values rather than left to the reader.
 //   * It must never print a default in place of an absent value. An absent
-//     control means Vesta sent nothing and the runtime's own default stood,
+//     control means LODNARB sent nothing and the runtime's own default stood,
 //     which is a different fact from a sent 1.0 — and on a repeat-penalty row
 //     specifically, those two are the difference between #53 and its fix.
 
@@ -25,7 +25,7 @@ import {
 
 /** Rendered with the values, every time. Requested is not attested. */
 export const SAMPLING_ATTESTATION_NOTE =
-  "Requested, not attested: these are the values Vesta sent. No backend in " +
+  "Requested, not attested: these are the values LODNARB sent. No backend in " +
   "this build reports back what its sampler applied.";
 
 /** One label : value pair, in the order a reader wants them. */
@@ -85,7 +85,7 @@ export function samplingLines(
   });
   // Only ever a row on a lane that HAS a window. On both GenieX lanes there is
   // no argument for one, so the row is absent rather than printed as "not
-  // sent" — which would read as a choice Vesta made rather than a parameter
+  // sent" — which would read as a choice LODNARB made rather than a parameter
   // that does not exist. The detail line below says which it is.
   if (SAMPLER_SUPPORT[lane].penaltyLastN !== "unsupported") {
     lines.push({
@@ -109,7 +109,7 @@ export function samplingLines(
 /**
  * Why a control is missing from the rows above, on this lane, in one sentence.
  *
- * Null when every control Vesta has is at least carryable here, so llama.rn
+ * Null when every control LODNARB has is at least carryable here, so llama.rn
  * renders no explanation it does not need.
  */
 export function samplingLimitNote(lane: RunBackendId): string | null {

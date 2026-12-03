@@ -1,6 +1,6 @@
 /**
  * One assistant turn while the keyguard is SHOWING, presented on the lock-screen surface
- * (VestaVoiceActivity's own small panel; MainActivity — the whole app — is never shown).
+ * (LodnarbVoiceActivity's own small panel; MainActivity — the whole app — is never shown).
  *
  * Not a second pipeline. The turn runs through the ordinary one, with the lock gate on:
  *
@@ -12,14 +12,14 @@
  *
  * What this file adds is only the SURFACE: which outcome the lock screen may show, and the
  * buttons it offers. Every decision about whether something may run while locked is taken from
- * Vesta's own capability classification (`lockAdmission`) at dispatch, never from a model and
+ * LODNARB's own capability classification (`lockAdmission`) at dispatch, never from a model and
  * never from here by inspecting text.
  *
  *   allow_locked            run; show and speak the result
  *   allow_locked_redacted   run; show a fixed status line; the result is revealed only on
  *                           `reveal`, which re-reads the keyguard itself
  *   defer_until_unlock      provider handoffs: held by the handoff executor; the surface says
- *                           so, and the request continues on Vesta's next foreground after
+ *                           so, and the request continues on LODNARB's next foreground after
  *                           unlock (re-read, revalidated, exactly once — the executor's job)
  *   require_unlock          nothing ran; the surface asks for the user's own unlock and, on
  *                           success, the ORIGINAL utterance goes through the normal unlocked
@@ -62,7 +62,7 @@ import {
 } from "./policy";
 
 /**
- * What the lock-screen surface shows. Every variant is lock-safe text Vesta chose to show.
+ * What the lock-screen surface shows. Every variant is lock-safe text LODNARB chose to show.
  * `continuable`: the surface offers Open chat (present only when true).
  */
 export type LockedOutcome =
@@ -74,7 +74,7 @@ export type LockedOutcome =
   | { kind: "withheld"; text: string; continuable?: true }
   /** Confirm/Cancel for an action that may run here, or a provider handoff to hold. */
   | { kind: "confirm"; text: string; continuable?: true }
-  /** A provider handoff held by Vesta; it continues after unlock. Done keeps it held. */
+  /** A provider handoff held by LODNARB; it continues after unlock. Done keeps it held. */
   | { kind: "deferred"; text: string; continuable?: true }
   /** Nothing ran. Ask for the user's unlock; on success the utterance is redelivered. */
   | { kind: "require_unlock"; text: string; escalation: LockEscalation | null }
@@ -504,7 +504,7 @@ async function openChat(turn: LiveTurn, ports: LockedTurnPorts): Promise<void> {
       written.assistantMessageId);
   // A question that did not move has no one left to answer it: declined, as the overlay does.
   // A request already confirmed and held keeps its lock-screen owner and still continues on
-  // Vesta's next foreground.
+  // LODNARB's next foreground.
   if (question && !moved) cancelHandoff(question, owner, turn.lang);
   if (!written) {
     ports.present(turn.id, { kind: "result", text: t("chatFailed", turn.lang), failed: true });

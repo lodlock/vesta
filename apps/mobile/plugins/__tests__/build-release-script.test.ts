@@ -5,7 +5,7 @@
 // plugins/build-features.js), the generated trees (produced by the real plugins
 // through Expo's mod chain, fixtures/generated-tree.ts), and the APKs' zip
 // format. What is fake: the three steps that would run `expo prebuild`,
-// `gradlew` and `git` — each records that it ran and the VESTA_* environment it
+// `gradlew` and `git` — each records that it ran and the LODNARB_* environment it
 // saw, then does what the case needs (regenerate, decline, fail natively,
 // throw, write an APK, bump the counter).
 //
@@ -25,6 +25,9 @@ const SCRIPT = path.resolve(MOBILE_ROOT, "..", "..", "scripts", "build-release.p
 const RUN = "testrun0001";
 const SHA = "a6a9af4fb955958bfc3b7af25708cc8e387e550a";
 const OTHER_SHA = "0000000000000000000000000000000000000001";
+// The release certificate the fake apksigner reports, and a different one.
+const RELEASE_CERT = "a1".repeat(32);
+const OTHER_CERT = "b2".repeat(32);
 
 function shellAvailable(exe: string): boolean {
   if (process.platform !== "win32" && exe === "powershell.exe") return false;
@@ -45,6 +48,8 @@ type Case = {
   prebuild: string; // regen:<dir> | noop | fail
   gradle: string; // ok:<apk>:<code> | nobump:<apk> | fail | throw
   pwshOnly?: boolean;
+  pin?: "release" | "other" | "none"; // apps/mobile/signing/release-cert.sha256; default release
+  devSigning?: boolean;
 };
 type Result = {
   name: string;
@@ -58,7 +63,7 @@ type Result = {
   token: string | null;
 };
 
-const MANAGED = ["VESTA_ENABLE_NPU", "VESTA_ENABLE_ROUTER", "VESTA_SCHEDULING_ONLY", "VESTA_PREBUILD_RUN"];
+const MANAGED = ["LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PREBUILD_RUN"];
 
 let root = "";
 const stage: Record<string, string> = {};
@@ -81,16 +86,22 @@ const FULL_FEATURES = { npu: "on", router: "on", schedulingOnly: "off" };
 
 beforeAll(async () => {
   if (SHELLS.length === 0) return;
-  root = fs.mkdtempSync(path.join(os.tmpdir(), "vesta-build-script-"));
-  stage.full = await generateTree(path.join(root, "stage-full"), { ...FULL_ENV, VESTA_PREBUILD_RUN: RUN });
-  stage.default = await generateTree(path.join(root, "stage-default"), { ...DEFAULT_ENV, VESTA_PREBUILD_RUN: RUN });
-  stage.broken = await generateTree(path.join(root, "stage-broken"), { ...FULL_ENV, VESTA_PREBUILD_RUN: RUN });
+  root = fs.mkdtempSync(path.join(os.tmpdir(), "lodnarb-build-script-"));
+  stage.full = await generateTree(path.join(root, "stage-full"), { ...FULL_ENV, LODNARB_PREBUILD_RUN: RUN });
+  stage.default = await generateTree(path.join(root, "stage-default"), { ...DEFAULT_ENV, LODNARB_PREBUILD_RUN: RUN });
+  stage.broken = await generateTree(path.join(root, "stage-broken"), { ...FULL_ENV, LODNARB_PREBUILD_RUN: RUN });
   setTreeProperty(stage.broken, "expo.useLegacyPackaging", "false");
   // A previous run's correctly stamped full tree: what a declined prebuild leaves.
-  stage.old = await generateTree(path.join(root, "stage-old"), { ...FULL_ENV, VESTA_PREBUILD_RUN: "oldrun00001" });
+  stage.old = await generateTree(path.join(root, "stage-old"), { ...FULL_ENV, LODNARB_PREBUILD_RUN: "oldrun00001" });
   stage.goodApk = await apk(path.join(root, "good.apk"), 1101, SHA, FULL_FEATURES);
   stage.staleApk = await apk(path.join(root, "stale.apk"), 1100, SHA, FULL_FEATURES);
   stage.otherCommitApk = await apk(path.join(root, "other.apk"), 1101, OTHER_SHA, FULL_FEATURES);
+  // Stands in for the SDK's apksigner; plugins/release-signing.js parses and compares for real.
+  stage.apksigner = path.join(root, "fake-apksigner.js");
+  fs.writeFileSync(
+    stage.apksigner,
+    `process.stdout.write(${JSON.stringify(`Signer #1 certificate DN: CN=Test\nSigner #1 certificate SHA-256 digest: ${RELEASE_CERT}\n`)});\n`,
+  );
 }, 120000);
 
 afterAll(() => {
@@ -111,6 +122,11 @@ function harness(cases: Case[], shell: string): string {
     fs.mkdirSync(mobile, { recursive: true });
     fs.cpSync(stage.old, path.join(mobile, "android"), { recursive: true });
     fs.writeFileSync(path.join(mobile, "version.properties"), "VERSION_CODE=1100\n");
+    const pin = c.pin ?? "release";
+    if (pin !== "none") {
+      fs.mkdirSync(path.join(mobile, "signing"), { recursive: true });
+      fs.writeFileSync(path.join(mobile, "signing", "release-cert.sha256"), `${pin === "release" ? RELEASE_CERT : OTHER_CERT}\n`);
+    }
     const trace = path.join(caseDir, "trace.txt");
 
     const [pKind, pArg] = [c.prebuild.split(":")[0], c.prebuild.slice(c.prebuild.indexOf(":") + 1)];
@@ -143,7 +159,7 @@ function harness(cases: Case[], shell: string): string {
     lines.push(
       `# --- ${c.name}`,
       `$m = ${psq(mobile)}; $t = ${psq(trace)}`,
-      "$rec = { param($what) Add-Content -LiteralPath $t -Value (\"$what NPU=\" + $env:VESTA_ENABLE_NPU + '|ROUTER=' + $env:VESTA_ENABLE_ROUTER + '|SCHED=' + (Test-Path Env:VESTA_SCHEDULING_ONLY) + '|RUN=' + $env:VESTA_PREBUILD_RUN) }.GetNewClosure()",
+      "$rec = { param($what) Add-Content -LiteralPath $t -Value (\"$what NPU=\" + $env:LODNARB_ENABLE_NPU + '|ROUTER=' + $env:LODNARB_ENABLE_ROUTER + '|SCHED=' + (Test-Path Env:LODNARB_SCHEDULING_ONLY) + '|RUN=' + $env:LODNARB_PREBUILD_RUN) }.GetNewClosure()",
       `$steps = @{`,
       `  Prebuild = { param($ctx) & $rec 'prebuild'; ${prebuildBody} }.GetNewClosure()`,
       `  Gradle = { param($ctx) & $rec 'gradle'; ${gradleBody} }.GetNewClosure()`,
@@ -152,12 +168,12 @@ function harness(cases: Case[], shell: string): string {
       setEnv,
       "$before = Snap",
       `Set-Location -LiteralPath ${psq(caseDir)}; $cwdBefore = (Get-Location).Path`,
-      `$out = & $script -Profile ${c.profile ?? "full"} ${c.dryRun ? "-DryRun " : ""}-MobileRoot $m -RunToken '${RUN}' -StepOverrides $steps *>&1 | Out-String -Width 4096`,
+      `$out = & $script -Profile ${c.profile ?? "full"} ${c.dryRun ? "-DryRun " : ""}${c.devSigning ? "-DevSigning " : ""}-MobileRoot $m -RunToken '${RUN}' -StepOverrides $steps *>&1 | Out-String -Width 4096`,
       "$code = $LASTEXITCODE",
       "$after = Snap",
       // [string]: 5.1's ConvertTo-Json serializes Get-Content's note properties.
       "$traceLines = @(); if (Test-Path -LiteralPath $t) { $traceLines = @(Get-Content -LiteralPath $t | ForEach-Object { [string]$_ }) }",
-      "$props = Get-Content -LiteralPath (Join-Path $m 'android/gradle.properties') | Where-Object { $_ -like 'vesta.prebuildRun=*' }",
+      "$props = Get-Content -LiteralPath (Join-Path $m 'android/gradle.properties') | Where-Object { $_ -like 'lodnarb.prebuildRun=*' }",
       `$res = [ordered]@{ name = ${psq(c.name)}; exit = $code; trace = $traceLines; before = $before; after = $after; cwdBefore = $cwdBefore; cwdAfter = (Get-Location).Path; output = $out; token = $(if ($props) { ($props | Select-Object -First 1).Split('=')[1] } else { $null }) }`,
       "Write-Output ('CASE_RESULT ' + ($res | ConvertTo-Json -Compress -Depth 6))",
     );
@@ -173,7 +189,7 @@ function run(shell: string, cases: Case[]): Record<string, Result> {
     encoding: "utf8",
     windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, VESTA_ENABLE_NPU: undefined, VESTA_ENABLE_ROUTER: undefined, VESTA_SCHEDULING_ONLY: undefined, VESTA_PREBUILD_RUN: undefined },
+    env: { ...process.env, LODNARB_ENABLE_NPU: undefined, LODNARB_ENABLE_ROUTER: undefined, LODNARB_SCHEDULING_ONLY: undefined, LODNARB_PREBUILD_RUN: undefined, LODNARB_APKSIGNER: stage.apksigner },
   });
   const results: Record<string, Result> = {};
   for (const line of (r.stdout ?? "").split(/\r?\n/)) {
@@ -193,75 +209,97 @@ const steps = (r: Result) => r.trace.map((l) => l.split(" ")[0]);
 const CASES: Case[] = [
   {
     name: "success",
-    env: { VESTA_ENABLE_NPU: { absent: true }, VESTA_ENABLE_ROUTER: { value: "caller-router" }, VESTA_SCHEDULING_ONLY: { value: "1" }, VESTA_PREBUILD_RUN: { value: "caller-run-token" } },
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { value: "caller-router" }, LODNARB_SCHEDULING_ONLY: { value: "1" }, LODNARB_PREBUILD_RUN: { value: "caller-run-token" } },
     prebuild: "regen:full",
     gradle: "ok:goodApk:1101",
   },
   {
     name: "success-with-empty-var",
     pwshOnly: true,
-    env: { VESTA_ENABLE_NPU: { value: "" }, VESTA_ENABLE_ROUTER: { absent: true }, VESTA_SCHEDULING_ONLY: { value: "" }, VESTA_PREBUILD_RUN: { absent: true } },
+    env: { LODNARB_ENABLE_NPU: { value: "" }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { value: "" }, LODNARB_PREBUILD_RUN: { absent: true } },
     prebuild: "regen:full",
     gradle: "ok:goodApk:1101",
   },
   {
     name: "declined-prebuild",
-    env: { VESTA_ENABLE_NPU: { value: "1" }, VESTA_ENABLE_ROUTER: { value: "1" }, VESTA_SCHEDULING_ONLY: { absent: true }, VESTA_PREBUILD_RUN: { absent: true } },
+    env: { LODNARB_ENABLE_NPU: { value: "1" }, LODNARB_ENABLE_ROUTER: { value: "1" }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
     prebuild: "noop",
     gradle: "ok:goodApk:1101",
   },
   {
     name: "prebuild-native-failure",
-    env: { VESTA_ENABLE_NPU: { value: "true" }, VESTA_ENABLE_ROUTER: { absent: true }, VESTA_SCHEDULING_ONLY: { absent: true }, VESTA_PREBUILD_RUN: { absent: true } },
+    env: { LODNARB_ENABLE_NPU: { value: "true" }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
     prebuild: "fail",
     gradle: "ok:goodApk:1101",
   },
   {
     name: "profile-mismatch",
-    env: { VESTA_ENABLE_NPU: { absent: true }, VESTA_ENABLE_ROUTER: { absent: true }, VESTA_SCHEDULING_ONLY: { absent: true }, VESTA_PREBUILD_RUN: { absent: true } },
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
     prebuild: "regen:default",
     gradle: "ok:goodApk:1101",
   },
   {
     name: "artifact-mismatch",
-    env: { VESTA_ENABLE_NPU: { absent: true }, VESTA_ENABLE_ROUTER: { absent: true }, VESTA_SCHEDULING_ONLY: { absent: true }, VESTA_PREBUILD_RUN: { absent: true } },
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
     prebuild: "regen:broken",
     gradle: "ok:goodApk:1101",
   },
   {
     name: "gradle-native-failure",
-    env: { VESTA_ENABLE_NPU: { value: "0" }, VESTA_ENABLE_ROUTER: { absent: true }, VESTA_SCHEDULING_ONLY: { value: "true" }, VESTA_PREBUILD_RUN: { absent: true } },
+    env: { LODNARB_ENABLE_NPU: { value: "0" }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { value: "true" }, LODNARB_PREBUILD_RUN: { absent: true } },
     prebuild: "regen:full",
     gradle: "fail",
   },
   {
     name: "gradle-throws",
-    env: { VESTA_ENABLE_NPU: { value: "0" }, VESTA_ENABLE_ROUTER: { value: "yes" }, VESTA_SCHEDULING_ONLY: { absent: true }, VESTA_PREBUILD_RUN: { absent: true } },
+    env: { LODNARB_ENABLE_NPU: { value: "0" }, LODNARB_ENABLE_ROUTER: { value: "yes" }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
     prebuild: "regen:full",
     gradle: "throw",
   },
   {
     name: "stale-apk",
-    env: { VESTA_ENABLE_NPU: { absent: true }, VESTA_ENABLE_ROUTER: { absent: true }, VESTA_SCHEDULING_ONLY: { absent: true }, VESTA_PREBUILD_RUN: { absent: true } },
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
     prebuild: "regen:full",
     gradle: "ok:staleApk:1101",
   },
   {
     name: "wrong-commit-apk",
-    env: { VESTA_ENABLE_NPU: { absent: true }, VESTA_ENABLE_ROUTER: { absent: true }, VESTA_SCHEDULING_ONLY: { absent: true }, VESTA_PREBUILD_RUN: { absent: true } },
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
     prebuild: "regen:full",
     gradle: "ok:otherCommitApk:1101",
   },
   {
     name: "no-build-number-allocated",
-    env: { VESTA_ENABLE_NPU: { absent: true }, VESTA_ENABLE_ROUTER: { absent: true }, VESTA_SCHEDULING_ONLY: { absent: true }, VESTA_PREBUILD_RUN: { absent: true } },
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
     prebuild: "regen:full",
     gradle: "nobump:goodApk",
   },
   {
+    name: "release-no-pin",
+    pin: "none",
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
+    prebuild: "regen:full",
+    gradle: "ok:goodApk:1101",
+  },
+  {
+    name: "release-wrong-signer",
+    pin: "other",
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
+    prebuild: "regen:full",
+    gradle: "ok:goodApk:1101",
+  },
+  {
+    name: "dev-signing",
+    pin: "none",
+    devSigning: true,
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
+    prebuild: "regen:full",
+    gradle: "ok:goodApk:1101",
+  },
+  {
     name: "dry-run",
     dryRun: true,
-    env: { VESTA_ENABLE_NPU: { value: "caller" }, VESTA_ENABLE_ROUTER: { absent: true }, VESTA_SCHEDULING_ONLY: { value: "1" }, VESTA_PREBUILD_RUN: { absent: true } },
+    env: { LODNARB_ENABLE_NPU: { value: "caller" }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { value: "1" }, LODNARB_PREBUILD_RUN: { absent: true } },
     prebuild: "regen:full",
     gradle: "ok:goodApk:1101",
   },
@@ -279,7 +317,7 @@ describeIfShell.each(SHELLS)("scripts/build-release.ps1 under %s", (shell) => {
     return r;
   };
 
-  it("restores the caller's VESTA_* state exactly and keeps its location, in EVERY case", () => {
+  it("restores the caller's LODNARB_* state exactly and keeps its location, in EVERY case", () => {
     for (const r of Object.values(results)) {
       expect({ name: r.name, after: r.after }).toEqual({ name: r.name, after: r.before });
       expect({ name: r.name, cwd: r.cwdAfter }).toEqual({ name: r.name, cwd: r.cwdBefore });
@@ -292,23 +330,47 @@ describeIfShell.each(SHELLS)("scripts/build-release.ps1 under %s", (shell) => {
     expect(steps(r)).toEqual(["prebuild", "gradle", "head"]);
     // During prebuild: the profile, not the caller's values; SCHED cleared.
     expect(r.trace[0]).toBe(`prebuild NPU=1|ROUTER=1|SCHED=False|RUN=${RUN}`);
-    expect(r.before.VESTA_ENABLE_NPU).toEqual({ Present: false, Value: null });
-    expect(r.after.VESTA_ENABLE_ROUTER).toEqual({ Present: true, Value: "caller-router" });
-    expect(r.after.VESTA_SCHEDULING_ONLY).toEqual({ Present: true, Value: "1" });
-    expect(r.after.VESTA_PREBUILD_RUN).toEqual({ Present: true, Value: "caller-run-token" });
+    expect(r.before.LODNARB_ENABLE_NPU).toEqual({ Present: false, Value: null });
+    expect(r.after.LODNARB_ENABLE_ROUTER).toEqual({ Present: true, Value: "caller-router" });
+    expect(r.after.LODNARB_SCHEDULING_ONLY).toEqual({ Present: true, Value: "1" });
+    expect(r.after.LODNARB_PREBUILD_RUN).toEqual({ Present: true, Value: "caller-run-token" });
     expect(r.output).toContain("OK:");
     expect(r.output).toContain(`is build 1101 of ${SHA}`);
+    expect(r.output).toContain("Signed with the pinned LODNARB release certificate.");
+    expect(r.output).toContain("signed with the LODNARB release key");
     expect(r.token).toBe(RUN);
+  });
+
+  it("a release build with no pinned certificate fails closed", () => {
+    const r = get("release-no-pin");
+    expect(r.exit).toBe(1);
+    expect(steps(r)).toEqual(["prebuild", "gradle", "head"]);
+    expect(r.output).toContain("no pinned release certificate");
+    expect(r.output).not.toContain("OK:");
+  });
+
+  it("an APK signed by any other certificate is rejected", () => {
+    const r = get("release-wrong-signer");
+    expect(r.exit).toBe(1);
+    expect(r.output).toContain(`not the pinned LODNARB release certificate ${OTHER_CERT}`);
+  });
+
+  it("-DevSigning is explicit, announced, and needs no pin", () => {
+    const r = get("dev-signing");
+    expect(r.exit).toBe(0);
+    expect(r.output).toContain("Signing: DEBUG key (-DevSigning) - NOT a production build");
+    expect(r.output).toContain("DEBUG-SIGNED (-PlodnarbDevSigning=debug): NOT a production LODNARB build.");
+    expect(r.output).toContain("signed with DEBUG key - not for production");
   });
 
   if (shell === "pwsh") {
     it("success: an originally EMPTY variable is restored as present-and-empty", () => {
       const r = get("success-with-empty-var");
       expect(r.exit).toBe(0);
-      expect(r.before.VESTA_ENABLE_NPU).toEqual({ Present: true, Value: "" });
-      expect(r.after.VESTA_ENABLE_NPU).toEqual({ Present: true, Value: "" });
-      expect(r.after.VESTA_SCHEDULING_ONLY).toEqual({ Present: true, Value: "" });
-      expect(r.after.VESTA_ENABLE_ROUTER).toEqual({ Present: false, Value: null });
+      expect(r.before.LODNARB_ENABLE_NPU).toEqual({ Present: true, Value: "" });
+      expect(r.after.LODNARB_ENABLE_NPU).toEqual({ Present: true, Value: "" });
+      expect(r.after.LODNARB_SCHEDULING_ONLY).toEqual({ Present: true, Value: "" });
+      expect(r.after.LODNARB_ENABLE_ROUTER).toEqual({ Present: false, Value: null });
     });
   }
 
@@ -316,7 +378,7 @@ describeIfShell.each(SHELLS)("scripts/build-release.ps1 under %s", (shell) => {
     const r = get("declined-prebuild");
     expect(r.exit).toBe(1);
     expect(steps(r)).toEqual(["prebuild"]);
-    expect(r.output).toContain(`expected vesta.prebuildRun=${RUN}, found oldrun00001`);
+    expect(r.output).toContain(`expected lodnarb.prebuildRun=${RUN}, found oldrun00001`);
     expect(r.token).toBe("oldrun00001");
   });
 
@@ -355,7 +417,7 @@ describeIfShell.each(SHELLS)("scripts/build-release.ps1 under %s", (shell) => {
     expect(r.exit).toBe(1);
     expect(steps(r)).toEqual(["prebuild", "gradle"]);
     expect(r.output).toContain("gradle exploded");
-    expect(r.after.VESTA_ENABLE_ROUTER).toEqual({ Present: true, Value: "yes" });
+    expect(r.after.LODNARB_ENABLE_ROUTER).toEqual({ Present: true, Value: "yes" });
   });
 
   it("an APK carrying an earlier build number is rejected", () => {

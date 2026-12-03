@@ -26,7 +26,7 @@ export const TURN_ORIGIN_VERSION = 1;
 export type LockScreenProducer =
   /** The one-shot model. Its run (model, backend, timings) is the message's `generation`. */
   | { readonly kind: "model"; readonly modelName?: string; readonly backendLabel?: string }
-  /** Vesta's deterministic layer (world time) — no model ran. */
+  /** LODNARB's deterministic layer (world time) — no model ran. */
   | { readonly kind: "deterministic" }
   /** An Action Registry tool that already executed. The receipt is what was dispatched. */
   | {

@@ -2,7 +2,7 @@
 //
 // The report: with "It's 14:00 in Norway" still on screen, the user asked
 // "What time is it in the United States?" — and instead of being asked which
-// city, the assistant closed and Vesta opened the chat that happened to be
+// city, the assistant closed and LODNARB opened the chat that happened to be
 // open before.
 //
 // The cause was not the resolver, which correctly called the US ambiguous. It

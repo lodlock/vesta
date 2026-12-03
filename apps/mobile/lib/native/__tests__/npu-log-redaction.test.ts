@@ -1,4 +1,4 @@
-// `VestaNpuModule.redactSecrets`, asserted against the Kotlin that defines it.
+// `LodnarbNpuModule.redactSecrets`, asserted against the Kotlin that defines it.
 //
 // SOURCE-LEVEL, and that is the same named compromise share-intent.test.ts
 // makes: the NPU bridge is an opt-in build with no JVM test source set, so
@@ -17,7 +17,7 @@
 import { readFileSync } from "fs";
 import { join } from "path";
 
-const source = readFileSync(join(__dirname, "../../../native/android-npu/VestaNpuModule.kt"), "utf8");
+const source = readFileSync(join(__dirname, "../../../native/android-npu/LodnarbNpuModule.kt"), "utf8");
 
 /** The raw-string fragments of one `private val NAME = Regex(...)`, joined. */
 function rawPattern(name: string): string {

@@ -317,7 +317,7 @@ export function describeContextFailure(err: unknown): string | null {
   if (isPromptTooLong(err)) {
     return (
       "This conversation no longer fits in the model's context window. " +
-      "Vesta is starting the model's session over and retrying once with the " +
+      "LODNARB is starting the model's session over and retrying once with the " +
       "oldest messages trimmed; your saved messages are not affected."
     );
   }

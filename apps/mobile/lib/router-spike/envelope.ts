@@ -1,6 +1,6 @@
 // Parsing the two nested payloads a completion comes back in.
 //
-//   1. The ROUTER envelope — built by VestaRouterService, carries the code,
+//   1. The ROUTER envelope — built by LodnarbRouterService, carries the code,
 //      the timings and (on success) Needle's raw output as a string.
 //   2. Needle's OWN response — the JSON the engine produced, inside `raw`.
 //
@@ -128,7 +128,7 @@ export function parseNeedleResponse(raw: string): NeedleResponse {
     type: typeof record.type === "string" ? record.type : undefined,
     functionCalls: normalizeCalls(record.function_calls),
     suppressedCalls: normalizeCalls(record.suppressed_calls),
-    // null rather than 0 when the engine did not report it. Vesta's rule that
+    // null rather than 0 when the engine did not report it. LODNARB's rule that
     // absent is a value and 0 is a claim applies exactly as hard to a
     // confidence score as to a tokens/second figure — 0 means "certain it is
     // wrong", which is not what a missing field says.

@@ -2,7 +2,7 @@
 //
 // WHAT THIS GUARDS THAT NO VERSION NUMBER CAN
 //
-// `toolSchemaVersion: 2` means "Vesta's twelve production tools". It is a real
+// `toolSchemaVersion: 2` means "LODNARB's twelve production tools". It is a real
 // compatibility dimension and it stays. What it cannot see is bytes. Reword one
 // tool description, reorder `MVP_TOOLS`, hand the engine the Italian surface
 // instead of the English one, or ship a model trained against a different system
@@ -13,8 +13,8 @@
 //   - nothing in its output says so.
 //
 // So a v2 manifest states the four values it was built against and the host
-// states what it actually supplies. Two are digests over bytes Vesta composes;
-// two are contracts Vesta states but cannot hash — the policy block, whose bytes
+// states what it actually supplies. Two are digests over bytes LODNARB composes;
+// two are contracts LODNARB states but cannot hash — the policy block, whose bytes
 // are already inside the prompt digest, and the temporal template, which the
 // Kotlin host renders.
 //
@@ -306,7 +306,7 @@ describe("a build that cannot state its own input", () => {
   );
 
   it("is the state of a build with no router model configured", () => {
-    // Today's normal state: there is no Vesta router model for either engine, so
+    // Today's normal state: there is no LODNARB router model for either engine, so
     // `deviceRouterEngineLoader` has no system prompt and both digests are null.
     const identity = unconfiguredInferenceIdentity();
     expect(identity.systemPromptSha256).toBeNull();

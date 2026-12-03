@@ -87,7 +87,7 @@
 // SOURCE DISTRIBUTIONS WITHOUT GIT
 //
 //   With no .git there is no common directory to share. Allocation then
-//   refuses unless VESTA_BUILD_NUMBERS=standalone, which keeps the same
+//   refuses unless LODNARB_BUILD_NUMBERS=standalone, which keeps the same
 //   ledger, counter and lock in apps/mobile/.build-numbers/ (gitignored). The
 //   numbers are then unique within that one source tree only, and the build
 //   says so. Standalone mode is refused inside a git checkout: it would split
@@ -123,7 +123,7 @@ const LEDGER_FILENAME = "ledger.jsonl";
 const LOCK_FILENAME = "lock";
 
 /** The environment variable that opts a no-git source tree into standalone mode. */
-const MODE_ENV = "VESTA_BUILD_NUMBERS";
+const MODE_ENV = "LODNARB_BUILD_NUMBERS";
 
 /** The only key a counter file carries. */
 const KEY = "VERSION_CODE";
@@ -295,7 +295,7 @@ function shouldConsumeBuildNumber(taskNames, options = {}) {
 /** This checkout's counter file, for a given number. Deterministic. */
 function formatCounterFile(value) {
   return [
-    "# Vesta Android build counter — the build number this checkout was last given.",
+    "# LODNARB Android build counter — the build number this checkout was last given.",
     "#",
     "# Written by plugins/build-number.js when a Gradle invocation that produces",
     "# an app artifact allocates a number. Numbers are allocated from the state",
@@ -314,7 +314,7 @@ function formatCounterFile(value) {
 /** The shared high-water mark file. */
 function formatSharedCounterFile(value) {
   return [
-    "# Vesta shared build counter — the highest build number allocated by any",
+    "# LODNARB shared build counter — the highest build number allocated by any",
     "# worktree of this clone. Maintained by apps/mobile/plugins/build-number.js",
     "# under the lock beside it; ledger.jsonl records each allocation.",
     "# Do not edit by hand. See docs/build-numbers.md.",
@@ -894,7 +894,7 @@ function resolveBuildNumber(projectRoot, options = {}) {
       writeLocalCounter(projectRoot, io, seed, "a checkout that cannot record its build number cannot be allowed to report one.");
       local = seed;
       bootstrapped = true;
-      note("Vesta build counter missing; initialized from repository seed " + seed + ".");
+      note("LODNARB build counter missing; initialized from repository seed " + seed + ".");
     }
     return { value: local, previous: local, seed, bootstrapped, raisedFrom: null, path: counterPath(projectRoot), mode: null };
   }
@@ -928,12 +928,12 @@ function resolveBuildNumber(projectRoot, options = {}) {
     writeLocalCounter(projectRoot, io, next, "the ledger already records " + next + ".");
 
     if (state.mode === "standalone") {
-      note("Vesta build numbers: standalone mode (" + MODE_ENV + "=standalone) — unique within this source tree only.");
+      note("LODNARB build numbers: standalone mode (" + MODE_ENV + "=standalone) — unique within this source tree only.");
     }
     if (s.local === null) {
-      note("Vesta build counter missing in this checkout; allocated from the shared state.");
+      note("LODNARB build counter missing in this checkout; allocated from the shared state.");
     } else if (s.high.value > s.local) {
-      note("Vesta build counter " + s.local + " in this checkout is behind the " + s.high.source + " (" + s.high.value + "); continuing above it.");
+      note("LODNARB build counter " + s.local + " in this checkout is behind the " + s.high.source + " (" + s.high.value + "); continuing above it.");
     }
 
     return {
@@ -1142,7 +1142,7 @@ if (require.main === module) {
       const consume = shouldConsumeBuildNumber(taskNames, { dryRun: flags.includes("--dry-run") });
       const result = resolveBuildNumber(projectRoot, { consume, onNote, tasks: taskNames });
       if (!consume) {
-        onNote("Vesta build number unchanged: this Gradle invocation produces no app artifact.");
+        onNote("LODNARB build number unchanged: this Gradle invocation produces no app artifact.");
       }
       process.stdout.write(result.value + "\n");
     } else if (mode === "--increment") {

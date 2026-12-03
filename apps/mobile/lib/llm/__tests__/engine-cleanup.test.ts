@@ -361,7 +361,7 @@ describe("a load refuses to build over a teardown nobody confirmed", () => {
     expect(err.evidence?.backend).toBe("llama_cpp");
     // An adapter refusal: the native release may well have succeeded and
     // simply failed to prove it, so there is no native code to read and the
-    // rule being enforced is Vesta's own.
+    // rule being enforced is LODNARB's own.
     expect(err.evidence?.source).toBe("adapter-refusal");
     expect(err.kind).toBe("policy-guard-refused");
   });
@@ -592,7 +592,7 @@ describe("a runtime nothing in this process can account for", () => {
     progress: "lane-dispatch for 210.0s",
     reason:
       "A generation on the HTP fallback session was cancelled and did not come back " +
-      "within 30s, so a native call may still own the runtime. Vesta will not generate, " +
+      "within 30s, so a native call may still own the runtime. LODNARB will not generate, " +
       "load or unload until it returns; restarting the app clears it.",
   });
 

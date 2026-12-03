@@ -57,8 +57,8 @@ const path = require("path");
 const { readBuildNumber } = require("./build-number");
 
 /** Fences the generated block so it can be replaced rather than duplicated. */
-const BLOCK_START = "// >>> vesta build number (plugins/with-build-number.js) >>>";
-const BLOCK_END = "// <<< vesta build number <<<";
+const BLOCK_START = "// >>> lodnarb build number (plugins/with-build-number.js) >>>";
+const BLOCK_END = "// <<< lodnarb build number <<<";
 
 /**
  * The Gradle block. Groovy, and deliberately dull: it reports the invocation
@@ -98,29 +98,29 @@ const GRADLE_BLOCK = [
   "// dependencies, clean, an IDE sync, --dry-run) consumes no number; anything",
   "// else does. Gaps are expected. Reuse is not, so every failure below stops",
   "// the build.",
-  "def vestaBuildNumberCommand = ['node', 'plugins/build-number.js', '--for-invocation']",
+  "def lodnarbBuildNumberCommand = ['node', 'plugins/build-number.js', '--for-invocation']",
   "if (gradle.startParameter.dryRun) {",
-  "    vestaBuildNumberCommand.add('--dry-run')",
+  "    lodnarbBuildNumberCommand.add('--dry-run')",
   "}",
-  "vestaBuildNumberCommand.add('--')",
-  "gradle.startParameter.taskNames.each { vestaBuildNumberCommand.add(it) }",
-  "def vestaBuildNumberOut = new StringBuffer()",
-  "def vestaBuildNumberErr = new StringBuffer()",
-  "def vestaBuildNumberProc = vestaBuildNumberCommand.execute(null, new File(projectRoot))",
-  "vestaBuildNumberProc.waitForProcessOutput(vestaBuildNumberOut, vestaBuildNumberErr)",
-  "def vestaBuildNumberNotes = vestaBuildNumberErr.toString().trim()",
-  "if (vestaBuildNumberProc.exitValue() != 0) {",
-  '    throw new GradleException("Vesta build number: could not resolve the build number.\\n" + vestaBuildNumberNotes)',
+  "lodnarbBuildNumberCommand.add('--')",
+  "gradle.startParameter.taskNames.each { lodnarbBuildNumberCommand.add(it) }",
+  "def lodnarbBuildNumberOut = new StringBuffer()",
+  "def lodnarbBuildNumberErr = new StringBuffer()",
+  "def lodnarbBuildNumberProc = lodnarbBuildNumberCommand.execute(null, new File(projectRoot))",
+  "lodnarbBuildNumberProc.waitForProcessOutput(lodnarbBuildNumberOut, lodnarbBuildNumberErr)",
+  "def lodnarbBuildNumberNotes = lodnarbBuildNumberErr.toString().trim()",
+  "if (lodnarbBuildNumberProc.exitValue() != 0) {",
+  '    throw new GradleException("LODNARB build number: could not resolve the build number.\\n" + lodnarbBuildNumberNotes)',
   "}",
-  "if (!vestaBuildNumberNotes.isEmpty()) {",
-  "    vestaBuildNumberNotes.eachLine { logger.lifecycle(it) }",
+  "if (!lodnarbBuildNumberNotes.isEmpty()) {",
+  "    lodnarbBuildNumberNotes.eachLine { logger.lifecycle(it) }",
   "}",
-  "def vestaBuildNumber = vestaBuildNumberOut.toString().trim()",
-  "if (!(vestaBuildNumber ==~ /[0-9]+/)) {",
-  '    throw new GradleException("Vesta build number: build-number.js printed something that is not a build number: \'" + vestaBuildNumber + "\'")',
+  "def lodnarbBuildNumber = lodnarbBuildNumberOut.toString().trim()",
+  "if (!(lodnarbBuildNumber ==~ /[0-9]+/)) {",
+  '    throw new GradleException("LODNARB build number: build-number.js printed something that is not a build number: \'" + lodnarbBuildNumber + "\'")',
   "}",
-  "android.defaultConfig.versionCode = vestaBuildNumber.toInteger()",
-  'logger.lifecycle("Vesta build number: " + vestaBuildNumber)',
+  "android.defaultConfig.versionCode = lodnarbBuildNumber.toInteger()",
+  'logger.lifecycle("LODNARB build number: " + lodnarbBuildNumber)',
   BLOCK_END,
   "",
 ].join("\n");
@@ -143,7 +143,7 @@ function injectBuildNumberBlock(contents) {
       // Half a block. Repairing it by guessing where it ended would be
       // guessing at generated Groovy; say so instead.
       throw new Error(
-        "android/app/build.gradle contains the start of the Vesta build-number block but not its end. " +
+        "android/app/build.gradle contains the start of the LODNARB build-number block but not its end. " +
           "Re-run `npx expo prebuild --platform android --clean`.",
       );
     }

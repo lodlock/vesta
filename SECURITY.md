@@ -2,7 +2,7 @@
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability in Vesta, please report it responsibly.
+If you discover a security vulnerability in LODNARB, please report it responsibly.
 
 **Do not open a public GitHub issue for security vulnerabilities.**
 
@@ -21,7 +21,7 @@ Instead, email **rinaldo@cosmico.dev** with:
 
 ## Scope
 
-Vesta runs inference, retrieval and every tool action on-device. It is not,
+LODNARB runs inference, retrieval and every tool action on-device. It is not,
 however, a network-silent app — there are exactly two ways bytes cross the
 device boundary, both user-initiated and both listed here:
 
@@ -53,7 +53,7 @@ A `.gguf` you import yourself is supported as a first-class model and is not
 required to come from HuggingFace. You can supply its SHA-256 (pasted, or an
 adjacent `.sha256`), in which case it must match or nothing is imported; with
 no checksum the import proceeds — choosing the file is your decision — and
-Vesta still hashes it and keeps that as a baseline, so a later unexpected change
+LODNARB still hashes it and keeps that as a baseline, so a later unexpected change
 to the file is detectable. Each model records which of these applies rather than
 a flat verified/unverified, and imports get a cheap GGUF header sanity check
 before llama.cpp opens them (early rejection of obviously-bad files, not a

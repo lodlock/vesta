@@ -250,7 +250,7 @@ describe("a chipset table that does not list this device's chip", () => {
     npuBundle({ id: "row-1", backend: "qualcomm_npu", ...over });
 
   it("loads an installed bundle built for this exact chip", () => {
-    // The regression: Vesta's own refusal, on the table's omission, for a
+    // The regression: LODNARB's own refusal, on the table's omission, for a
     // bundle whose files were still on the device and had run there.
     expect(lane().supports(installedRow())).toBe(true);
     expect(lane().refusalFor(installedRow())).toBeNull();

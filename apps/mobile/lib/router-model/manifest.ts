@@ -29,7 +29,7 @@ import {
 import { SUPPORTED_ROUTER_MANIFEST_VERSIONS } from "../router/protocol";
 
 /**
- * Manifest envelope versions this build of Vesta can read.
+ * Manifest envelope versions this build of LODNARB can read.
  *
  * Re-exported from `lib/router/protocol.ts` rather than declared again: a second
  * array here could disagree with the one on `RouterHost`, and then a document

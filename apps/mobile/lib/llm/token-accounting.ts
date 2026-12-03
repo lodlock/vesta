@@ -35,18 +35,18 @@
 //
 // ## Where the number comes from, and what is NOT happening
 //
-// Nothing in Vesta counts anything. `Generated` is
+// Nothing in LODNARB counts anything. `Generated` is
 // `ProfilingData.generatedTokens`, forwarded verbatim:
 //
 //   GenieX plugin  → LlmGenerateResult.profileData
 //   SDK (Kotlin)   → LlmStreamResult.Completed(profile)
-//   VestaNpuModule → resultMap(): putDouble("generatedTokens", …)
+//   LodnarbNpuModule → resultMap(): putDouble("generatedTokens", …)
 //   npu.ts         → NpuRawResult.generatedTokens (pass-through)
 //   backend        → recordRun({ purpose, generatedTokens, generatedChars })
 //
 // In particular it is NOT derived from stream callbacks, chunks, messages or
 // completion events. `LlmStreamResult.Token` carries a `String` — a CHUNK, not
-// necessarily one token — and Vesta never counts those: the only subscriber is
+// necessarily one token — and LODNARB never counts those: the only subscriber is
 // the UI's `onToken`, which appends text and keeps no tally. The QAIRT lane
 // reads the identical field through the identical code, so the two lanes differ
 // only in which plugin filled the struct in.

@@ -5,7 +5,7 @@
 //
 // 1. THE TOOL SURFACE IS ENGLISH ON EVERY TURN.
 //
-//    Vesta is bilingual and `MVP_TOOLS` carries both descriptions, so declaring
+//    LODNARB is bilingual and `MVP_TOOLS` carries both descriptions, so declaring
 //    the surface in the user's language looks obviously right. It is wrong for
 //    the model that exists: FunctionGemma r2e2 was trained and evaluated against
 //    the canonical ENGLISH bytes. Serving an Italian turn the Italian surface
@@ -24,7 +24,7 @@
 //
 // 2. THE SYSTEM PROMPT DIGEST IS OVER CANONICAL BYTES.
 //
-//    Defined in Vesta's own terms: SHA-256 of the exact UTF-8 bytes supplied to
+//    Defined in LODNARB's own terms: SHA-256 of the exact UTF-8 bytes supplied to
 //    the engine, where canonical means non-empty and trim-normalized.
 //    Deliberately NOT defined in terms of LiteRT-LM's or Jinja's template
 //    trimming — a runtime's rendering behaviour differs between runtimes and
@@ -67,7 +67,7 @@ jest.mock("../../native/router-spike", () => ({
 const mockInit = initRouter as jest.MockedFunction<typeof initRouter>;
 
 /** A trim-normalized stand-in for a router model's instruction. */
-const PROMPT = `You are Vesta's router.\n\n${ROUTER_POLICY}`;
+const PROMPT = `You are LODNARB's router.\n\n${ROUTER_POLICY}`;
 
 beforeEach(() => {
   jest.clearAllMocks();

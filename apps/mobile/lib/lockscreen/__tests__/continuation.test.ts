@@ -339,7 +339,7 @@ describe("Open chat with a provider request", () => {
       producer: { kind: "handoff", pendingId: "p1", status: "pending_unlock" },
     });
 
-    // Vesta comes to the front with the conversation: the held request is decided once.
+    // LODNARB comes to the front with the conversation: the held request is decided once.
     device.foreground = true;
     const first = await reevaluateHeldHandoffs("foreground", "en");
     await reevaluateHeldHandoffs("foreground", "en");
@@ -514,7 +514,7 @@ describe("Open chat brings the chat to the front", () => {
     const s = appSurface();
     await runLockedTurn("what is the capital of rhode island", 43, s.ports);
     await runLockedAction(43, "open_chat", s.ports); // keyguard still up
-    // The user later unlocks normally and Vesta resumes.
+    // The user later unlocks normally and LODNARB resumes.
     expect(openRequestedConversation(app.chat, app.nav)).toBeNull();
     expect(mockSaved).toEqual([]);
     expect(app.chat.loadConversation).not.toHaveBeenCalled();

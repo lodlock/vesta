@@ -21,7 +21,7 @@
  * declares which one it rests on:
  *
  *   `native-code`             a React Native promise-rejection code. Every
- *                             failure out of `VestaNpuModule` carries one in
+ *                             failure out of `LodnarbNpuModule` carries one in
  *                             `err.code` (RN puts the first argument of
  *                             `promise.reject(code, message, throwable)`
  *                             there), and each code has exactly one or two
@@ -35,7 +35,7 @@
  *                             option, and the reason it is sound rather than a
  *                             guess is in {@link LLAMA_RN_FAILURES}.
  *
- *   `adapter-refusal`         Vesta's own pre-flight refusal, thrown by a
+ *   `adapter-refusal`         LODNARB's own pre-flight refusal, thrown by a
  *                             backend adapter before the runtime was called at
  *                             all. The evidence is that we wrote the throw.
  *
@@ -71,7 +71,7 @@
  * evidence from which OOM could be read, and inventing one would be the exact
  * mistake `npu-errors.ts` refuses for unverified return codes. llama.rn's
  * `"Context limit reached"` is a real, exact resource signal — but it is about
- * llama.rn's own cap on simultaneous contexts, which is a defect in Vesta's
+ * llama.rn's own cap on simultaneous contexts, which is a defect in LODNARB's
  * context lifecycle rather than a shortage another lane has more of, so it is
  * recognised and terminal rather than relabelled as OOM.
  *
@@ -79,7 +79,7 @@
  * alias in Kotlin before the FFI (`NPU_LLAMA_CPP_BAD_COMPUTE_UNIT`), which
  * makes a bad alias a request error, and a device that cannot honour an
  * admitted alias does not report one: the only trace is the advisory
- * device-selection log, which `VestaNpuModule.deviceSelectionReport` is
+ * device-selection log, which `LodnarbNpuModule.deviceSelectionReport` is
  * explicit about not gating on. So no row produces this class, and the lane
  * admission that would have to be re-derived from it stays with the planner.
  *
@@ -87,7 +87,7 @@
  *
  * `user-cancelled` is not produced either, and the reason is that cancellation
  * does not arrive here as a failure at all. Both GenieX lanes RESOLVE a
- * cancelled generation (`VestaNpuModule.generate` catches
+ * cancelled generation (`LodnarbNpuModule.generate` catches
  * `CancellationException` and resolves `canceled = true`), and llama.rn's
  * `stopCompletion` lets the completion resolve with its stop flags. The
  * executor reads that through `result.stoppedByUser` and through its own
@@ -168,7 +168,7 @@ interface FailureRow {
 
 // ── The GenieX code vocabulary ───────────────────────────────────────────
 //
-// ONE table for both Qualcomm lanes, because there is one `VestaNpuModule`
+// ONE table for both Qualcomm lanes, because there is one `LodnarbNpuModule`
 // and one code vocabulary: `qualcomm_npu` and `geniex_llama_cpp` drive the
 // same Kotlin module and the same single `LlmWrapper`, and the codes that are
 // specific to one lane are named for it (`NPU_LLAMA_CPP_*`). Splitting the
@@ -176,7 +176,7 @@ interface FailureRow {
 // invite them to disagree about what `NPU_UNAVAILABLE` means.
 //
 // Every key below has a throw site in
-// `native/android-npu/VestaNpuModule.kt`. Codes that belong to the model hub
+// `native/android-npu/LodnarbNpuModule.kt`. Codes that belong to the model hub
 // (`NPU_PULL_*`, `NPU_IMPORT_*`, `NPU_BUNDLE_FAILED`, `NPU_REMOVE_FAILED`,
 // `NPU_CHIPSET_*`) are deliberately absent: they cannot be reached from a
 // generation attempt, and a row for one would be a claim about a path this
@@ -374,7 +374,7 @@ const LLAMA_RN_FAILURES: Record<string, FailureRow> = {
   // RNLlamaJSI.cpp:469 — RECOGNISED AND TERMINAL. llama.rn's own cap on
   // simultaneous contexts. An exact resource signal, and deliberately NOT
   // `resource-exhausted`: the shortage is a slot llama.rn allocates, not
-  // memory another lane has more of, and reaching it means Vesta leaked a
+  // memory another lane has more of, and reaching it means LODNARB leaked a
   // context. Loading a second model is not the repair.
   "Context limit reached": {
     kind: "unknown",
@@ -403,13 +403,13 @@ const LLAMA_RN_FAILURES: Record<string, FailureRow> = {
       "fault.",
   },
   // RNLlamaJSI.cpp:957 — RECOGNISED AND TERMINAL. Another completion is in
-  // flight. Vesta holds a generation lock, so reaching this means two callers
+  // flight. LODNARB holds a generation lock, so reaching this means two callers
   // got past it; loading a second model while one is decoding is the last
   // thing to do about that.
   "Context is busy": {
     kind: "unknown",
     rationale:
-      "Another completion is already predicting on this context. Vesta holds a " +
+      "Another completion is already predicting on this context. LODNARB holds a " +
       "generation lock, so this means two callers passed it — loading a second model " +
       "mid-decode would make that worse, not better.",
   },
@@ -445,11 +445,11 @@ const LLAMA_RN_FAILURES: Record<string, FailureRow> = {
     operations: ["generate"],
   },
   // index.ts:811 — thrown in llama.rn's JS layer, so this one arrives as a
-  // real `Error`. A request Vesta built wrong.
+  // real `Error`. A request LODNARB built wrong.
   "Prompt is required": {
     kind: "request-invalid",
     rationale:
-      "llama.rn was handed an empty prompt. That is a request Vesta built wrong, and " +
+      "llama.rn was handed an empty prompt. That is a request LODNARB built wrong, and " +
       "it would be built the same way for any other lane.",
     operations: ["generate"],
   },
@@ -599,7 +599,7 @@ export function adapterRefusal(
  * Every GenieX code this module classifies, for the tests and the docs.
  *
  * Exported so a test can assert the table against the throw sites in
- * `VestaNpuModule.kt` rather than against a copy of itself.
+ * `LodnarbNpuModule.kt` rather than against a copy of itself.
  */
 export const CLASSIFIED_GENIEX_CODES = Object.freeze(
   Object.keys(GENIEX_FAILURES).sort(),

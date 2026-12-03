@@ -39,8 +39,8 @@ function strings(lang: Language) {
   const it = lang === "it";
   return {
     desc: it
-      ? "Importa file PDF, Word (.docx), di testo o Markdown. Vesta li indicizza sul dispositivo così puoi farci domande — completamente offline. Serve un modello di embedding (Nomic Embed), disponibile in Modelli."
-      : "Import PDF, Word (.docx), text, or Markdown files. Vesta indexes them on-device so you can ask questions about their contents — fully offline. Requires an embedding model (Nomic Embed), available in Models.",
+      ? "Importa file PDF, Word (.docx), di testo o Markdown. LODNARB li indicizza sul dispositivo così puoi farci domande — completamente offline. Serve un modello di embedding (Nomic Embed), disponibile in Modelli."
+      : "Import PDF, Word (.docx), text, or Markdown files. LODNARB indexes them on-device so you can ask questions about their contents — fully offline. Requires an embedding model (Nomic Embed), available in Models.",
     empty: it ? "Nessun documento importato." : "No documents imported yet.",
     importBtn: it ? "+ Importa documento" : "+ Import Document",
     remove: it ? "Rimuovi" : "Remove",
@@ -54,8 +54,8 @@ function strings(lang: Language) {
     saving: it ? "Salvataggio…" : "Saving…",
     busyTitle: it ? "Attendi" : "Please wait",
     busyBody: it
-      ? "Aspetta che Vesta finisca la risposta corrente."
-      : "Wait for Vesta to finish the current response.",
+      ? "Aspetta che LODNARB finisca la risposta corrente."
+      : "Wait for LODNARB to finish the current response.",
     unsupportedTitle: it ? "File non supportato" : "Unsupported file",
     unsupportedBody: it
       ? "Scegli un file PDF, Word (.docx), di testo o Markdown."

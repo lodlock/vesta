@@ -81,7 +81,7 @@ describe("the chipset on a hub list probe", () => {
   });
 
   // A key the runtime supplied is passed through byte for byte. Nothing in
-  // Vesta currently sends one — see the probe — but the bridge must not be the
+  // LODNARB currently sends one — see the probe — but the bridge must not be the
   // thing that mangles it when something does.
   it("passes a real chipset straight through", () => {
     expect(npuHubListProbeRequest("SM8850")).toEqual({ chipset: "SM8850" });

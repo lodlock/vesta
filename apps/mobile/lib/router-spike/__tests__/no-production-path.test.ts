@@ -4,7 +4,7 @@
 // other claim in the report is about a device; this one is about the source
 // tree, and it is the claim most likely to stop being true by accident — an
 // import added "just to try it" in the orchestrator would silently promote
-// Needle from an experiment to a dependency of Vesta's message path.
+// Needle from an experiment to a dependency of LODNARB's message path.
 //
 // It scans real files rather than mocking, because the property being asserted
 // is exactly "no file in these directories mentions this module".
@@ -15,7 +15,7 @@ import path from "path";
 const MOBILE_ROOT = path.resolve(__dirname, "../../..");
 
 /**
- * Directories that carry Vesta's actual behaviour.
+ * Directories that carry LODNARB's actual behaviour.
  *
  * `lib/orchestrator` is the message path; `lib/llm` is the model lane;
  * `lib/scheduling` and `lib/time` are the deterministic pre-model layer;
@@ -34,7 +34,7 @@ const PRODUCTION_DIRS = [
   "lib/mcp",
 ];
 
-const FORBIDDEN = ["router-spike", "VestaRouterModule", "NeedleNative", "needle"];
+const FORBIDDEN = ["router-spike", "LodnarbRouterModule", "NeedleNative", "needle"];
 
 function sourceFiles(dir: string): string[] {
   const absolute = path.join(MOBILE_ROOT, dir);
@@ -83,9 +83,9 @@ describe("the Needle router spike is not on any production path", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("keeps the spike's own tool schema separate from Vesta's registry", () => {
+  it("keeps the spike's own tool schema separate from LODNARB's registry", () => {
     // Overlapping names would make it far too easy to read a spike result as a
-    // statement about the tools Vesta actually dispatches.
+    // statement about the tools LODNARB actually dispatches.
     const registry = fs.readFileSync(
       path.join(MOBILE_ROOT, "lib/tools/tool-registry.ts"),
       "utf8",

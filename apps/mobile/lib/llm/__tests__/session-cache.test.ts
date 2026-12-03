@@ -66,7 +66,7 @@ const mockSnapshot = snapshotPrefixSession as jest.MockedFunction<
 
 const SESSION_FILE = "file:///docs/session-cache/prefix.bin";
 const META_FILE = "file:///docs/session-cache/prefix-meta.json";
-const PREFIX = "Sei Vesta...\n\nStrumenti disponibili:\n...";
+const PREFIX = "Sei LODNARB...\n\nStrumenti disponibili:\n...";
 // What loadSession would detokenize for a GOOD file: template wrapper + prefix.
 const GOOD_PROMPT = "<|im_start|>system\n" + PREFIX + "<|im_end|>\n<|im_start|>user\n";
 

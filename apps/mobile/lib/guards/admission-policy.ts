@@ -2,7 +2,7 @@
 //
 // WHAT THIS NUMBER IS
 //
-// A router model is never measured on its own. It is measured through Vesta's
+// A router model is never measured on its own. It is measured through LODNARB's
 // host: the grounding screens reject arguments the request contains nothing to
 // have come from, `lib/router/temporal.ts` re-derives every temporal argument
 // and refuses a disagreement, `lib/guards/admission.ts` refuses a call that is
@@ -55,7 +55,7 @@
 //      stripped and recorded.
 //   3. TEMPORAL RE-DERIVATION       `lib/router/temporal.ts`, using
 //      `lib/scheduling/parse.ts` — the same code the deterministic path uses. A
-//      disagreement, a two-way ambiguity or a value Vesta cannot read REFUSES.
+//      disagreement, a two-way ambiguity or a value LODNARB cannot read REFUSES.
 //      It never substitutes its own value.
 //   4. ACTION ADMISSION             `lib/guards/admission.ts`'s five rules
 //      (`ambiguous-contact`, `other-device`, `superseded`, `content-mention`,

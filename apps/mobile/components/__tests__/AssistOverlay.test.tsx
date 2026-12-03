@@ -137,22 +137,22 @@ describe("a long answer cannot take the screen over", () => {
 describe("the model's answer is rendered, not shown as syntax", () => {
   it("renders emphasis, lists and inline code without their markers", () => {
     const tree = render(
-      "This is **strong** and *soft*.\n\n- first item\n- second item\n\nUse `vesta()`.",
+      "This is **strong** and *soft*.\n\n- first item\n- second item\n\nUse `lodnarb()`.",
     );
     const body = tree.root.findByType(ScrollView);
     const text = textsIn(body).join(" ");
 
     expect(text).toContain("strong");
     expect(text).toContain("first item");
-    expect(text).toContain("vesta()");
+    expect(text).toContain("lodnarb()");
     // The syntax itself never reaches the user.
     expect(text).not.toContain("**strong**");
     expect(text).not.toContain("- first item");
-    expect(text).not.toContain("`vesta()`");
+    expect(text).not.toContain("`lodnarb()`");
   });
 
   it("leaves our own confirmation strings alone", () => {
-    // A deterministic confirmation is a literal string Vesta wrote; a label
+    // A deterministic confirmation is a literal string LODNARB wrote; a label
     // like "2 * 3" is not emphasis and must survive verbatim.
     const tree = render("Timer set: 2 * 3 minutes", "done");
     const body = tree.root.findByType(ScrollView);
@@ -202,7 +202,7 @@ describe("the full transcript can be inspected", () => {
   it("expands into the scroll region when tapped, unclipped", () => {
     const tree = renderWith(LONG_PROMPT);
     const toggle = tree.root.findByProps({
-      accessibilityLabel: "Show what Vesta heard in full",
+      accessibilityLabel: "Show what LODNARB heard in full",
     });
 
     act(() => toggle.props.onPress());
@@ -222,12 +222,12 @@ describe("the full transcript can be inspected", () => {
     const tree = renderWith(LONG_PROMPT);
     act(() =>
       tree.root
-        .findByProps({ accessibilityLabel: "Show what Vesta heard in full" })
+        .findByProps({ accessibilityLabel: "Show what LODNARB heard in full" })
         .props.onPress(),
     );
     act(() =>
       tree.root
-        .findByProps({ accessibilityLabel: "Collapse what Vesta heard" })
+        .findByProps({ accessibilityLabel: "Collapse what LODNARB heard" })
         .props.onPress(),
     );
 

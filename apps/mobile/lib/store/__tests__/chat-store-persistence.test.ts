@@ -73,8 +73,8 @@ jest.mock("../../llm/session-cache", () => ({
   clearPrefixSessionCache: jest.fn(async () => {}),
 }));
 
-jest.mock("../../native/vesta-service", () => ({
-  startVestaService: jest.fn(async () => {}),
+jest.mock("../../native/lodnarb-service", () => ({
+  startLodnarbService: jest.fn(async () => {}),
 }));
 
 jest.mock("expo-file-system/legacy", () => ({

@@ -92,7 +92,7 @@ export function getCatalogModel(id: string): CatalogModel | undefined {
   return CATALOG.find((m) => m.id === id);
 }
 
-// What Vesta knows about a model's reasoning channel is NOT here any more.
+// What LODNARB knows about a model's reasoning channel is NOT here any more.
 //
 // It used to be `CURATED_THINKING`, keyed by `hfRepo`. That shape could not
 // answer the two questions that matter: a QAIRT bundle has no `hfRepo` at all,

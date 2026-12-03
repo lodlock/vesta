@@ -137,7 +137,7 @@ const EXPLANATIONS: Record<RouterLifecycleCode, string> = {
     "See compatRefusal for which axis refused - engine, protocol, tool schema or app version.",
   "not-installed": "There is no installed record for that version on this engine.",
   "load-failed":
-    "The engine would not run the artifact. Vesta rolled back if it could; the failed model is kept, with its error, rather than deleted.",
+    "The engine would not run the artifact. LODNARB rolled back if it could; the failed model is kept, with its error, rather than deleted.",
   "persist-failed":
     "The pointer could not be written, so nothing was changed. The previous model is still active.",
   "no-rollback-target":

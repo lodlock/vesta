@@ -49,13 +49,13 @@ describe("the router policy block", () => {
       "set_reminder",
       "general_chat",
       "android",
-      "vesta",
+      "lodnarb",
     ];
     const lowered = ROUTER_POLICY.toLowerCase();
     for (const word of forbidden) expect(lowered).not.toContain(word);
   });
 
-  it("does not restate a scheduling rule Vesta owns", () => {
+  it("does not restate a scheduling rule LODNARB owns", () => {
     // "Friday" and "tomorrow" resolve in `lib/scheduling/parse.ts`, and
     // `lib/router/temporal.ts` re-derives a routed value from it. A rule spelled
     // out here as well would be a second authority that can disagree with the

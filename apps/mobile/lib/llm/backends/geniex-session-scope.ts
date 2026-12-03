@@ -31,7 +31,7 @@
  *
  * 1. **Dirty.** The session may hold tokens no message array accounts for — a
  *    cancelled generation, a failure part-way through a prefill, a reset that
- *    did not confirm, a teardown that did not let go. Vesta persists no
+ *    did not confirm, a teardown that did not let go. LODNARB persists no
  *    assistant message for an interrupted turn, so the next array's last
  *    assistant is EARLIER than the KV's and the incremental render would
  *    re-send messages the cache already holds, silently duplicated at the wrong
@@ -147,7 +147,7 @@ export interface GenieXScopeSnapshot {
   turnsHeld: number;
   /**
    * True when the KV this session was built from is SHORTER than the history
-   * Vesta has been sending — a prompt-too-long retry dropped the oldest turns
+   * LODNARB has been sending — a prompt-too-long retry dropped the oldest turns
    * and the session has not been reset since.
    *
    * On the scope rather than per turn, which is `docs/BUGS.md` #46: the QAIRT
@@ -371,7 +371,7 @@ export function markGenieXScopeDirty(reason: GenieXDirtyReason | string): void {
 }
 
 /**
- * The session's KV was built from a history SHORTER than the array Vesta sent.
+ * The session's KV was built from a history SHORTER than the array LODNARB sent.
  *
  * Recorded on the scope, not on the turn: the trim outlives the generation that
  * performed it and is still true of the session on every later turn until a

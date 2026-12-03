@@ -2,7 +2,7 @@
 //
 // THE GAP THIS CLOSES
 //
-// `compatibility.toolSchemaVersion` is a SEMANTIC version: v2 means "Vesta's
+// `compatibility.toolSchemaVersion` is a SEMANTIC version: v2 means "LODNARB's
 // twelve production tools, as the registry declares them". It is a real
 // compatibility dimension and it stays. What it cannot see is bytes. Reword one
 // tool description, reorder `MVP_TOOLS`, adjust a parameter's `description`, or
@@ -21,7 +21,7 @@
 // `compat.ts` compares them with what this function reports. Two are digests
 // over bytes; two are version integers, and which is which is not arbitrary:
 //
-//   systemPromptSha256     HASHED. Vesta composes the string, so the bytes exist
+//   systemPromptSha256     HASHED. LODNARB composes the string, so the bytes exist
 //                          here to hash. Canonical = trim-normalized.
 //   toolSurfaceSha256      HASHED. `canonicalRouterToolSurface()` is the exact
 //                          string `initRouter` receives — not a description of
@@ -57,9 +57,9 @@
 //
 // THE SYSTEM PROMPT IS DIGESTED OVER CANONICAL BYTES
 //
-// `systemPromptSha256` is SHA-256 of the exact UTF-8 bytes Vesta supplies to the
+// `systemPromptSha256` is SHA-256 of the exact UTF-8 bytes LODNARB supplies to the
 // engine, and the canonical prompt is required to be trim-normalized: non-empty,
-// with no leading or trailing whitespace. Stated in Vesta's own terms and
+// with no leading or trailing whitespace. Stated in LODNARB's own terms and
 // deliberately NOT in terms of LiteRT-LM's or Jinja's template trimming — those
 // are a runtime's rendering behaviour, they differ between runtimes and versions,
 // and a digest defined by them would be a digest of something this build cannot
@@ -96,7 +96,7 @@ export interface InferenceIdentityInput {
    * The exact system prompt the host will hand the engine, trim-normalized.
    *
    * The same string `deviceRouterEngineLoader` is configured with. Null when
-   * there is none yet — no Vesta router model exists for either engine, so this
+   * there is none yet — no LODNARB router model exists for either engine, so this
    * is the normal state today and it reports as unverifiable rather than as
    * matching. A non-canonical string is treated the same way as null: this build
    * cannot state a canonical prompt, so it cannot establish that an artifact was

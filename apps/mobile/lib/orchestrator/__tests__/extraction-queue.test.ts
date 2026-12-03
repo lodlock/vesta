@@ -333,7 +333,7 @@ describe("category vocabulary is closed", () => {
     expect(outcome.items).toEqual([]);
   });
 
-  it("accepts every category Vesta actually has", () => {
+  it("accepts every category LODNARB actually has", () => {
     for (const category of [
       "preference",
       "fact",

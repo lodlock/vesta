@@ -1,13 +1,13 @@
 // The prompt shown when a generation has produced nothing for three minutes.
 //
-// It says what Vesta can observe and nothing more:
+// It says what LODNARB can observe and nothing more:
 //
 //   what is silent    the model that is generating, and the lane it is on
 //   for how long      this interval, and the whole wait since the dispatch
 //   where it is       the engine's own generation cursor, verbatim
 //   how many times    which interval this is, and how often Wait was chosen
 //
-// None of that is a diagnosis. Vesta does not know whether the lane is stuck
+// None of that is a diagnosis. LODNARB does not know whether the lane is stuck
 // or merely slow on this device with this model, which is the entire reason
 // this is a question rather than a timeout — so the four buttons are offered
 // flat, with no recommendation and no default.
@@ -148,7 +148,7 @@ export function StallRecoveryDialog({
               }
             />
             <Text style={styles.note}>
-              Vesta cannot tell a stuck runtime from a slow one. Nothing has been
+              LODNARB cannot tell a stuck runtime from a slow one. Nothing has been
               cancelled, released or reloaded while this is open — and if the model
               starts answering, this prompt closes itself and the answer is kept.
             </Text>

@@ -29,7 +29,7 @@ import { CLIPBOARD_MAX_BYTES, clipboardSafe, utf8ByteLength } from "./clipboard-
 import { diagnosticsFileName, isDiagnosticsFileName } from "./report";
 import { shareFile } from "../native/system-actions";
 
-/** Subdirectory of the app cache. Matches res/xml/vesta_file_paths.xml. */
+/** Subdirectory of the app cache. Matches res/xml/lodnarb_file_paths.xml. */
 export const DIAGNOSTICS_DIR = "diagnostics";
 
 /**
@@ -155,7 +155,7 @@ export async function shareFullReport(
         error:
           result.status === "no-handler"
             ? "No app on this device can receive a text file"
-            : "Vesta is not in the foreground",
+            : "LODNARB is not in the foreground",
       };
     }
     return { shared: true, fileName, bytes, cleaned };
@@ -174,7 +174,7 @@ export async function shareFullReport(
  * Keeps the newest MAX_KEPT_REPORTS and deletes the rest.
  *
  * Sorted by NAME, which is legitimate only because the name is a fixed-width
- * timestamp (`vesta-diagnostics-2026-09-16-1819.txt`) — so lexicographic order
+ * timestamp (`lodnarb-diagnostics-2026-09-16-1819.txt`) — so lexicographic order
  * is chronological order, with no `getInfoAsync` call per file. Entries that do
  * not match that shape are left alone: this directory is ours, but deleting
  * something we did not write is not the cleanup's job.

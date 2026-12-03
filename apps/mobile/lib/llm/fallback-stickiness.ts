@@ -30,7 +30,7 @@
  *    conversation switch. The claim is made when the session is OPENED rather
  *    than when it answers: a fallback that loaded and then did not answer is
  *    still a resident fallback session, and an unclaimed one reads as
- *    `unexplained-session` — a defect badge on a session Vesta built on
+ *    `unexplained-session` — a defect badge on a session LODNARB built on
  *    purpose — while rule 3 silently fails to apply to it.
  *    {@link FallbackSessionClaim.generated} carries the difference, so no
  *    sentence claims an answer that does not exist.

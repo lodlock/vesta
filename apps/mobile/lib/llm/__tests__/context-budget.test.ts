@@ -4,8 +4,8 @@
 // Reset sets n_past to 0, which makes the prompt the whole budget — but once a
 // conversation's own history exceeds the bundle's compiled context length, a
 // fresh session fits it no better than a stale one. Something has to go, and
-// the order it goes in is the difference between "Vesta forgot the start of
-// this chat" and "Vesta forgot who it is".
+// the order it goes in is the difference between "LODNARB forgot the start of
+// this chat" and "LODNARB forgot who it is".
 
 import {
   trimHistoryToFit,
@@ -78,7 +78,7 @@ describe("trimHistoryToFit", () => {
     const result = trimHistoryToFit(messages, 1024, 64);
 
     expect(result.trimmed).toBe(true);
-    // Dropping this would leave a generic model wearing Vesta's name: the
+    // Dropping this would leave a generic model wearing LODNARB's name: the
     // static prefix is what makes the assistant itself.
     expect(result.messages[0]).toBe(system);
   });

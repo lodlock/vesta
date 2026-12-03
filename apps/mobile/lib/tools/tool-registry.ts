@@ -1,4 +1,4 @@
-// Tool definitions for Vesta MVP (Fase 1: 4 tools only)
+// Tool definitions for LODNARB MVP (Fase 1: 4 tools only)
 // Ported from scripts/benchmark/tool-schema.ts — the same schemas that
 // achieved 97.8% accuracy in Fase 0.
 
@@ -318,7 +318,7 @@ export function toolReturnsData(toolName: string): boolean {
 // What this tool does, in the user's language, out of the registry itself.
 //
 // Exists for callers that have a tool call and no prose to go with it — a routed
-// call is structure only, because a router emits a tool and arguments and Vesta
+// call is structure only, because a router emits a tool and arguments and LODNARB
 // does not let it author the sentence shown to the user. Describing the action
 // from our own registry is honest about what is being proposed; asking a 121M
 // model for a confirmation line is how a confirmation prompt ends up saying

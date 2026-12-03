@@ -1,7 +1,7 @@
 // The way into the Memory screen.
 //
 // A control the user cannot find is a control that does not exist, and this one
-// has a specific place it must NOT be: Diagnostics. What Vesta remembers about
+// has a specific place it must NOT be: Diagnostics. What LODNARB remembers about
 // a person is that person's data, not debug output, so the entry sits with the
 // other sections about their own content and routes to /memories.
 
@@ -86,7 +86,7 @@ test("Settings has a Memory section that explains what it is for", async () => {
   const labels = tree.root.findAllByType(Text).map(textOf);
   expect(labels).toContain("Memory");
   expect(
-    labels.some((l) => l.includes("Review what Vesta remembers about you")),
+    labels.some((l) => l.includes("Review what LODNARB remembers about you")),
   ).toBe(true);
 });
 

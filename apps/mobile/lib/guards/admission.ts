@@ -1,22 +1,22 @@
-// The last question asked of an action before Vesta performs it:
+// The last question asked of an action before LODNARB performs it:
 //
 //     is this the action the user asked for, aimed at the thing they named?
 //
 // WHY A THIRD GUARD
 //
-// Vesta already refuses two kinds of bad call. `lib/router/grounding.ts` refuses
+// LODNARB already refuses two kinds of bad call. `lib/router/grounding.ts` refuses
 // an argument with no evidence in the request; `lib/scheduling/grounding.ts`
 // refuses a temporal value the user never gave. Both are per-ARGUMENT, and a call
 // can pass both while being wrong about the whole request. Five shapes of that,
 // every one of them observed:
 //
 //   G1  "Call Irene or Tommaso."                make_call(contact: "Irene")
-//       Two people were offered. Vesta chose one. The argument is in the request,
+//       Two people were offered. LODNARB chose one. The argument is in the request,
 //       which is precisely why grounding admits it.
 //
 //   G2  "Set an alarm on my wife's phone        set_alarm(time: "18:00")
 //        for 6."
-//       Vesta has no access to another handset. The alarm rang here.
+//       LODNARB has no access to another handset. The alarm rang here.
 //
 //   G3  "Call Bianca… actually no, just         make_call(contact: "Bianca")
 //        text her that I'm outside."
@@ -165,7 +165,7 @@ function ambiguousContactRefusal(
     rule: "ambiguous-contact",
     reason:
       `${tool} was given contact "${contact.trim()}", and the request offers ` +
-      `"${alternative.phrase}" — Vesta does not choose between two people`,
+      `"${alternative.phrase}" — LODNARB does not choose between two people`,
     message:
       lang === "it"
         ? "Hai indicato più di una persona, quindi non ho fatto nulla. Chi devo contattare?"
@@ -192,7 +192,7 @@ function otherDeviceRefusal(
     rule: "other-device",
     reason:
       `${tool} was proposed for a request aimed at "${target}", which is not this ` +
-      "device; Vesta has no way to schedule anything on another handset",
+      "device; LODNARB has no way to schedule anything on another handset",
     message:
       lang === "it"
         ? "Posso impostare sveglie, timer e promemoria solo su questo dispositivo."

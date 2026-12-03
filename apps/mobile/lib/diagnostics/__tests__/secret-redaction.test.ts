@@ -70,7 +70,7 @@ describe("redactSecrets — MUST REDACT", () => {
       "java.io.IOException: HTTP 401 from https://hub.example/a?hf_token=s3cr3tvalue",
       "\tat com.geniex.sdk.ModelManager.pull(ModelManager.kt:120)",
       `Caused by: java.lang.IllegalStateException: Authorization: Bearer ${BEARER}`,
-      "\tat com.cosmico.vesta.npu.VestaNpuModule.pull(VestaNpuModule.kt:1650)",
+      "\tat com.postcog.lodnarb.npu.LodnarbNpuModule.pull(LodnarbNpuModule.kt:1650)",
     ].join("\n");
     const out = redactSecrets(text);
     expectGone(out, BEARER);
@@ -79,7 +79,7 @@ describe("redactSecrets — MUST REDACT", () => {
     expect(out.split("\n")).toHaveLength(4);
     expect(out).toContain("java.io.IOException: HTTP 401 from https://hub.example/a?hf_token=REDACTED");
     expect(out).toContain("Caused by: java.lang.IllegalStateException: Authorization: Bearer REDACTED");
-    expect(out).toContain("VestaNpuModule.kt:1650");
+    expect(out).toContain("LodnarbNpuModule.kt:1650");
   });
 
   it("a URL carrying a token and a header in one message", () => {
@@ -178,8 +178,8 @@ describe("the helpers", () => {
 // the way lib/native/__tests__/npu-log-redaction.test.ts reads it on the branch
 // that repaired it: a Kotlin """raw""" string performs no escape processing, so
 // its bytes are the pattern java.util.regex compiles.
-describe("parity with VestaNpuModule.redactSecrets", () => {
-  const source = readKotlin("../../../native/android-npu/VestaNpuModule.kt");
+describe("parity with LodnarbNpuModule.redactSecrets", () => {
+  const source = readKotlin("../../../native/android-npu/LodnarbNpuModule.kt");
   function rawPattern(name: string): string {
     const start = source.indexOf(`private val ${name} =`);
     expect(start).toBeGreaterThan(-1);
@@ -237,7 +237,7 @@ describe("redactSecrets — OAuth material", () => {
   });
 });
 
-// The whole TypeScript rule, OAuth patterns included, IS VestaSecretRedaction.kt — the
+// The whole TypeScript rule, OAuth patterns included, IS LodnarbSecretRedaction.kt — the
 // always-built native twin.
 const PARITY_NAMES = ["SECRET_QUERY_PARAM", "AUTH_SCHEME_TOKEN", "OAUTH_FLOW_PARAM", "JSON_CREDENTIAL_FIELD", "BARE_JWT"] as const;
 
@@ -253,8 +253,8 @@ function extractRawPattern(source: string, name: string): string {
   return block.split("\n").map((line) => /"""(.*)"""/.exec(line)?.[1] ?? "").join("");
 }
 
-describe("parity with VestaSecretRedaction.redactSecrets", () => {
-  const source = readKotlin("../../../native/android/src/main/java/com/cosmico/vesta/VestaSecretRedaction.kt");
+describe("parity with LodnarbSecretRedaction.redactSecrets", () => {
+  const source = readKotlin("../../../native/android/src/main/java/com/postcog/lodnarb/LodnarbSecretRedaction.kt");
   const rawPattern = (name: string) => extractRawPattern(source, name);
   const unslash = (s: string) => s.replace(/\\\//g, "/");
 
@@ -289,8 +289,8 @@ describe("parity with VestaSecretRedaction.redactSecrets", () => {
     expect(body).toContain('.replace(BARE_JWT, "REDACTED_JWT")');
   });
 
-  it("the two shared patterns are also byte-identical to VestaNpuModule's", () => {
-    const npu = readKotlin("../../../native/android-npu/VestaNpuModule.kt");
+  it("the two shared patterns are also byte-identical to LodnarbNpuModule's", () => {
+    const npu = readKotlin("../../../native/android-npu/LodnarbNpuModule.kt");
     for (const name of ["SECRET_QUERY_PARAM", "AUTH_SCHEME_TOKEN"]) {
       const start = npu.indexOf(`private val ${name} =`);
       const block = npu.slice(start, npu.indexOf("RegexOption.IGNORE_CASE", start));

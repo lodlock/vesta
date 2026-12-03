@@ -1,6 +1,6 @@
 // Lock-screen policy: capability floors are hard, user choices can only tighten (or relax down
 // to the floor), unreadable choices never relax anything, a choice that is not implemented is
-// never offered or honoured, and the dispatcher's gate decides from Vesta's own tool table.
+// never offered or honoured, and the dispatcher's gate decides from LODNARB's own tool table.
 // Plus the native lock-screen surface itself, asserted on its source.
 
 import * as fs from "fs";
@@ -40,7 +40,7 @@ describe("resolution", () => {
     expect(resolveLockPolicy("general_questions").policy).toBe("allow_locked_redacted");
     expect(resolveLockPolicy("provider_handoff").policy).toBe("defer_until_unlock");
     expect(resolveLockPolicy("private_actions").policy).toBe("require_unlock");
-    expect(resolveLockPolicy("vesta_app").policy).toBe("require_unlock");
+    expect(resolveLockPolicy("lodnarb_app").policy).toBe("require_unlock");
   });
 
   it("a user may make anything stricter", () => {
@@ -59,7 +59,7 @@ describe("resolution", () => {
       .toMatchObject({ policy: "defer_until_unlock", clampedToFloor: true });
     expect(resolveLockPolicy("private_actions", { private_actions: "allow_locked" }))
       .toMatchObject({ policy: "require_unlock", clampedToFloor: true });
-    expect(resolveLockPolicy("vesta_app", { vesta_app: "allow_locked_redacted" }).policy).toBe("require_unlock");
+    expect(resolveLockPolicy("lodnarb_app", { lodnarb_app: "allow_locked_redacted" }).policy).toBe("require_unlock");
   });
 
   it("a stored choice that is not implemented resolves to the next stricter one that is", () => {
@@ -71,7 +71,7 @@ describe("resolution", () => {
   it("settings offer only implemented choices at or above the floor; writing anything else is refused", () => {
     expect(allowedPolicies("provider_handoff")).toEqual(["defer_until_unlock", "require_unlock"]);
     expect(allowedPolicies("private_actions")).toEqual(["require_unlock"]);
-    expect(allowedPolicies("vesta_app")).toEqual(["require_unlock"]);
+    expect(allowedPolicies("lodnarb_app")).toEqual(["require_unlock"]);
     expect(allowedPolicies("timers_alarms")).toEqual(["allow_locked", "allow_locked_redacted", "require_unlock"]);
     expect(allowedPolicies("general_questions")).toEqual(["allow_locked", "allow_locked_redacted", "require_unlock"]);
     expect(() => withLockOverride({}, "provider_handoff", "allow_locked")).toThrow(/floor/);
@@ -145,9 +145,9 @@ describe("the dispatcher's lock gate", () => {
 
 describe("native lock-screen surface (source)", () => {
   const MOBILE = path.resolve(__dirname, "../../..");
-  const DIR = path.join(MOBILE, "native/android/src/main/java/com/cosmico/vesta");
-  const voice = fs.readFileSync(path.join(DIR, "VestaVoiceActivity.kt"), "utf8");
-  const bridge = fs.readFileSync(path.join(DIR, "VestaLockAssist.kt"), "utf8");
+  const DIR = path.join(MOBILE, "native/android/src/main/java/com/postcog/lodnarb");
+  const voice = fs.readFileSync(path.join(DIR, "LodnarbVoiceActivity.kt"), "utf8");
+  const bridge = fs.readFileSync(path.join(DIR, "LodnarbLockAssist.kt"), "utf8");
   const body = (name: string, until: string) => voice.slice(voice.indexOf(name), voice.indexOf(until, voice.indexOf(name)));
 
   it("only the assistant invocation may show over the keyguard, and it never turns the screen on", () => {
@@ -159,9 +159,9 @@ describe("native lock-screen surface (source)", () => {
     const result = body("override fun onActivityResult", "private fun keyguardShowing");
     const lockedBranch = result.slice(result.indexOf("if (keyguardShowing())"), result.indexOf("deliverToApp(spokenText)"));
     expect(lockedBranch).toMatch(/startLockedTurn\(spokenText\)\s*return/);
-    expect(lockedBranch).not.toMatch(/VestaAssistBridge|startActivity|MainActivity/);
+    expect(lockedBranch).not.toMatch(/LodnarbAssistBridge|startActivity|MainActivity/);
     const start = body("private fun startLockedTurn", "fun onLockedOutcome");
-    expect(start).not.toMatch(/VestaAssistBridge|startActivity|MainActivity|deliverToApp/);
+    expect(start).not.toMatch(/LodnarbAssistBridge|startActivity|MainActivity|deliverToApp/);
     expect(voice).toMatch(/\.isKeyguardLocked/);
     expect(voice).not.toMatch(/\.isDeviceLocked\b/);
   });
@@ -189,7 +189,7 @@ describe("native lock-screen surface (source)", () => {
 
   it("the panel shows the utterance, a status line and buttons — no navigation, no chats, no settings", () => {
     const panel = body("private fun buildPanel", "private fun setStatus");
-    expect(panel).not.toMatch(/Intent|startActivity|vesta:\/\/|WebView|RecyclerView/);
+    expect(panel).not.toMatch(/Intent|startActivity|lodnarb:\/\/|WebView|RecyclerView/);
     const outcome = body("fun onLockedOutcome", "private fun withOpenChat");
     const kinds = [...outcome.matchAll(/^\s*"(\w+)" ->/gm)].map((m) => m[1]);
     expect(kinds).toEqual(["working", "result", "withheld", "confirm", "deferred", "opened", "require_unlock"]);
@@ -209,7 +209,7 @@ describe("native lock-screen surface (source)", () => {
     // Offered only when JS marks the outcome continuable; no conversation id rides an Intent.
     expect(voice).toMatch(/if \(o\.optBoolean\("continuable"\)\)/);
     const open = body("private fun openChatInApp", "private fun requireUnlock");
-    expect(open).not.toMatch(/putExtra|setData|Uri|vesta:\/\//);
+    expect(open).not.toMatch(/putExtra|setData|Uri|lodnarb:\/\//);
     // An Open chat in progress is not pre-empted by the deferred request's unlock hint.
     expect(body("private fun continueInApp", "private fun unlockThen")).toMatch(/isFinishing \|\| openingChat/);
     // And JS re-reads the keyguard itself before writing anything.
@@ -222,7 +222,7 @@ describe("native lock-screen surface (source)", () => {
   it("a slow JS turn and the surface's fallback cannot both run the same invocation", () => {
     expect(bridge).toMatch(/fun claim\(invocationId: Long\): Boolean \{\s*synchronized\(claimLock\)/);
     expect(bridge).toMatch(/fun abandonUnclaimed\(invocationId: Long\): Boolean \{\s*synchronized\(claimLock\)/);
-    expect(voice).toMatch(/VestaLockAssist\.abandonUnclaimed\(id\)\) \{\s*requireUnlock/);
+    expect(voice).toMatch(/LodnarbLockAssist\.abandonUnclaimed\(id\)\) \{\s*requireUnlock/);
     // The headless task is started in-process; no service, no Intent extra carries the transcript.
     expect(bridge).not.toMatch(/Intent|startService|putExtra/);
   });
@@ -232,7 +232,7 @@ describe("native lock-screen surface (source)", () => {
     const appJson = fs.readFileSync(path.join(MOBILE, "app.json"), "utf8");
     for (const src of [plugin, appJson]) expect(src).not.toMatch(/showWhenLocked/);
     const kotlin = fs.readdirSync(DIR)
-      .filter((f) => f.endsWith(".kt") && f !== "VestaVoiceActivity.kt")
+      .filter((f) => f.endsWith(".kt") && f !== "LodnarbVoiceActivity.kt")
       .map((f) => fs.readFileSync(path.join(DIR, f), "utf8"));
     for (const src of kotlin) expect(src).not.toMatch(/setShowWhenLocked|FLAG_SHOW_WHEN_LOCKED|requestDismissKeyguard/);
   });
@@ -247,7 +247,7 @@ describe("native lock-screen surface (source)", () => {
 
   it("the headless task the surface starts is the one index.ts registers", () => {
     const index = fs.readFileSync(path.join(MOBILE, "index.ts"), "utf8");
-    expect(bridge).toMatch(/const val TASK = "VestaLockedAssist"/);
-    expect(index).toMatch(/registerHeadlessTask\("VestaLockedAssist"/);
+    expect(bridge).toMatch(/const val TASK = "LodnarbLockedAssist"/);
+    expect(index).toMatch(/registerHeadlessTask\("LodnarbLockedAssist"/);
   });
 });

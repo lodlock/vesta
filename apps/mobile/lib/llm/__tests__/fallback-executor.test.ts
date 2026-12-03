@@ -1452,7 +1452,7 @@ describe("failure injection", () => {
       runGenerationWithFallback(h.request, applyFailureInjection(h.ports, inject("fail-after-output"))),
     ).rejects.toThrow();
     expect(h.records[0].primary?.failure).toMatchObject({
-      nativeCode: "VESTA_INJECTED_FAILURE",
+      nativeCode: "LODNARB_INJECTED_FAILURE",
       evidence: { source: "injected", operation: "generate" },
     });
     // Read off the live session rather than assumed, so the provenance never
@@ -1536,7 +1536,7 @@ it("writes exactly one record per run into the process slot", async () => {
 // Physical validation found a fallback run that loaded its target and then
 // produced nothing: no tokens, no turn completion, and a resident GenieX
 // session that Diagnostics could only describe as `unexplained-session` — a
-// defect badge on a session Vesta had built on purpose — while "Last fallback
+// defect badge on a session LODNARB had built on purpose — while "Last fallback
 // execution" still showed an older, unrelated run.
 //
 // Three separate properties were missing, and each gets its own assertions
@@ -3248,7 +3248,7 @@ describe("the stall-recovery state machine, repaired", () => {
   // ── #73. C off a sticky session, once the user authorizes it ─────────
   //
   // A later turn that stalls again is a NEW stall event. The automatic one-hop
-  // bound still refuses what Vesta would do unasked; it does not refuse what
+  // bound still refuses what LODNARB would do unasked; it does not refuse what
   // the user chose, once the stalled session has actually been let go of.
 
   /** A claim that NEVER goes away, for the one case that needs a live one. */
@@ -3334,7 +3334,7 @@ describe("the stall-recovery state machine, repaired", () => {
     });
     await runGenerationWithFallback(h.request, h.ports);
     const r = h.records[0];
-    // The two slots, and the whole of the distinction: Vesta descended no lane
+    // The two slots, and the whole of the distinction: LODNARB descended no lane
     // by itself on this run, so the automatic slot stays empty however many
     // attempts there were.
     expect(r.fallback).toBeNull();
@@ -3345,7 +3345,7 @@ describe("the stall-recovery state machine, repaired", () => {
     expect(r.attemptLimit).toBe(FALLBACK_ATTEMPT_LIMIT);
     expect(FALLBACK_ATTEMPT_LIMIT).toBe(2);
     expect(r.finalModel).toMatchObject({ modelId: "hifi", attemptNumber: 2 });
-    // The stages name the recovery, not a fallback Vesta chose.
+    // The stages name the recovery, not a fallback LODNARB chose.
     expect(h.calls.stages).toContain("recovery-load");
     expect(h.calls.stages).toContain("recovery-generate");
     expect(h.calls.stages).not.toContain("fallback-load");

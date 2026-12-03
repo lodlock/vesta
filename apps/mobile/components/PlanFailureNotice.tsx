@@ -1,11 +1,11 @@
 /**
- * A ChatGPT-plan turn that did not complete: Vesta's own sentence, its recovery action(s), and
+ * A ChatGPT-plan turn that did not complete: LODNARB's own sentence, its recovery action(s), and
  * the codes behind it one tap away.
  *
  * Unlike `TurnFailureNotice`, this one does offer a retry: a remote request that failed before
  * or during its stream has no local runtime or cleanup to account for, and the retry re-runs the
  * exact same lane (same profile, same model) — never another one. A usage limit offers Manage
- * usage and an explicit Try again; Vesta never infers when the limit resets.
+ * usage and an explicit Try again; LODNARB never infers when the limit resets.
  *
  * Never Markdown, and never the model's words: the sentence comes from `describePlanFailure`.
  */

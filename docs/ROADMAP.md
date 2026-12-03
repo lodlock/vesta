@@ -428,12 +428,20 @@ composer and never sends it.
   as any other turn. A consequential action still asks. Lock-screen policy still applies.
 - Quick Chat (`docs/BUGS.md` #85) is a related, separate decision.
 
-## LODNARB rebrand — PLANNED, FIRST PRIORITY
+## LODNARB rebrand — IMPLEMENTED (source), physical acceptance outstanding
 
 Prioritized by the owner on 2026-12-02 as the first major development goal: the earlier the new
 identity is established, the fewer components need renaming later. Goal **G01** in
 `DEVELOPMENT_INDEX.md`, which holds the full dependency inventory and the owner decisions
-(above all the new application ID). Not started.
+(above all the new application ID).
+
+**Status (2026-12-02):** source migration committed on `rebrand-lodnarb` (`.worktrees/ln`).
+Owner decisions: application ID and Kotlin namespace `com.postcog.lodnarb`, publisher PostCog
+(`postcog.com`), `lodnarb://` only, slug `lodnarb`, versionName 0.4.0, default assistant name
+LODNARB (separate from the platform identity), comprehensive internal rename, fresh separate
+install beside Vesta with no migration, a new permanent owner-held release key (fail-closed
+signing), artwork retained for now. The first LODNARB APK (1208) and the physical acceptance
+checklist in `DEVELOPMENT_INDEX.md` G01 are outstanding; the GitHub rename is an owner action.
 
 Requirements:
 - LODNARB becomes the product and project identity wherever a user, the OS, a client or a

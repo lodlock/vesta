@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -134,7 +134,7 @@ class RouterTemporalContextTest {
 
     @Test
     fun `does not fold the context into the words it was given`() {
-        // The user's text survives verbatim, as its own line. Vesta's grounding screen
+        // The user's text survives verbatim, as its own line. LODNARB's grounding screen
         // searches the user's words for evidence that a model-produced number came
         // from them; a context block mixed into that text would put a four-digit year
         // and two clock readings into the haystack.

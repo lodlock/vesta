@@ -146,7 +146,7 @@ it("keeps imported Galaxy override and generic Qualcomm provenance distinct", as
   ]));
 });
 
-it("includes other Vesta-owned NPU rows without a runtime-key prefix requirement", async () => {
+it("includes other LODNARB-owned NPU rows without a runtime-key prefix requirement", async () => {
   const other = model("Other bundle", { artifact: "geniex_bundle", runtimeModelName: "custom/bundle" });
   const legacy = model("Legacy bundle", { runtimeModelName: null, state: "error" });
   await renderScreen([other, legacy]);

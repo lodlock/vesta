@@ -4,7 +4,7 @@
 
 This document is how a reproducible A/B between the two routing backends is run,
 what it produces, and the one thing still missing before it can produce a number
-about Vesta's own router model.
+about LODNARB's own router model.
 
 It does not say which backend is better. Nothing in this repository does, and
 `apps/mobile/lib/router-eval/__tests__/backend-neutral.test.ts` asserts that the
@@ -21,7 +21,7 @@ the deployable `.cact` through **Needle's own C API on a host**.
 
 That is the right harness for Needle and it cannot evaluate FunctionGemma at all.
 FunctionGemma runs on LiteRT-LM's Android AAR, whose native library ships for
-`arm64-v8a` and `x86_64` and is driven by `FunctionGemmaNative` inside Vesta's
+`arm64-v8a` and `x86_64` and is driven by `FunctionGemmaNative` inside LODNARB's
 `:router` process. There is no host path to it, and writing one would mean
 building a second implementation of the thing being measured.
 
@@ -31,9 +31,9 @@ So the comparison runs **on the device, through the production routing path**:
 corpus case
   → routeRequest({ text }, { backend })      lib/router/route.ts
   → the selected backend's adapter           lib/router/backends/
-  → :router, the named engine                VestaRouterService
+  → :router, the named engine                LodnarbRouterService
   → normalized envelope                      lib/router/envelope.ts
-  → Vesta's grounding screen                 lib/router/grounding.ts
+  → LODNARB's grounding screen                 lib/router/grounding.ts
   → RouterDecision                           lib/router/decide.ts
   → scored                                   lib/router-eval/score.ts
 ```
@@ -44,7 +44,7 @@ than two numbers produced by two pipelines.
 
 The two harnesses answer different questions and both are worth having. The
 Python one measures an artifact against the corpus with no app in the way, which
-is what a promotion gate needs. This one measures **what Vesta would actually
+is what a promotion gate needs. This one measures **what LODNARB would actually
 do**, including the screen, on the hardware it will run on.
 
 ---
@@ -53,7 +53,7 @@ do**, including the screen, on the hardware it will run on.
 
 Not here. `docs/router-model/README.md` has the four reasons and a test asserts
 `docs/` holds no `.jsonl` at all. What lives in this repository is the loader, the
-scorer and the report schema, because all three depend on Vesta's own tool
+scorer and the report schema, because all three depend on LODNARB's own tool
 registry and grounding screen and could not be correct anywhere else.
 
 The harness therefore takes the corpus as **text the caller read**, and never
@@ -94,7 +94,7 @@ context* below.
   "expect": { "kind": "tool", "tool": "set_timer", "parameters": { "minutes": 20 } },
   "tags": ["unit-normalization"] }
 
-// A relative date, with the reference Thursday fixed: Vesta resolves a bare weekday to
+// A relative date, with the reference Thursday fixed: LODNARB resolves a bare weekday to
 // the COMING one, never today, so there is exactly one right answer. See §3.
 { "id": "pos.reminder.weekday", "locale": "en",
   "input": "Remind me to call the dentist Thursday at 6pm.",
@@ -119,8 +119,8 @@ context* below.
 ### The corpus's own spelling — read, not rewritten
 
 The corpus is authored and frozen in `vesta-router`, and it is frozen **by
-SHA-256**. That makes its field names something Vesta *reads* rather than something
-Vesta sets: renaming a key there invalidates every digest, every baseline taken
+SHA-256**. That makes its field names something LODNARB *reads* rather than something
+LODNARB sets: renaming a key there invalidates every digest, every baseline taken
 against it, and the disjointness proof between `train/` and `eval/`.
 
 So `lib/router-eval/adapt.ts` maps the corpus's vocabulary onto this module's,
@@ -130,7 +130,7 @@ state, does not relax a check and does not drop a field it does not recognise �
 every rule in §*Refused at load* runs afterwards on the adapted object exactly as it
 would on a native one.
 
-| The corpus writes | Vesta reads it as |
+| The corpus writes | LODNARB reads it as |
 |---|---|
 | `utterance` | `input` |
 | `expect.arguments` | `expect.parameters` |
@@ -161,7 +161,7 @@ and the failure being measured is a router reaching into it for a value the user
 not repeat.
 
 **Router protocol 3's request has no field for it.** A `RouterRequest` is `text`
-plus a frozen `{ referenceTime, timeZone }` and nothing else, so Vesta cannot
+plus a frozen `{ referenceTime, timeZone }` and nothing else, so LODNARB cannot
 transmit a prior turn even to a host that would accept one. Inventing a transport
 here would be inventing a protocol.
 
@@ -186,7 +186,7 @@ coverage rule exists precisely so that metric is never absent. So:
 `reference` is **required on every case**, and validated at load with the same
 predicate the production path uses (`routerTemporalContextProblem`): offset-aware
 ISO 8601 with seconds, an IANA zone name, and an offset that is the one that zone was
-at that instant. A corpus cannot declare a context Vesta would refuse to route with.
+at that instant. A corpus cannot declare a context LODNARB would refuse to route with.
 
 **Per case, not per run.** A run-level reference would have been cheaper and wrong: it
 could not express a case that has to be asked on a Thursday (the same-weekday rule)
@@ -201,7 +201,7 @@ context, so under protocol 3 it cannot be run at all; reading it would mean inve
 reference per case on whichever machine loaded the corpus, which is the invention
 protocol 3 exists to remove.
 
-**One zone per corpus, and it must be the device's.** Vesta resolves scheduling in local
+**One zone per corpus, and it must be the device's.** LODNARB resolves scheduling in local
 date fields against the OS timezone (`docs/ARCHITECTURE.md` §4.3), so a corpus frozen in
 `Europe/Rome` and run on a device set to `America/New_York` would have every temporal
 case answered `unverifiable` and refused — a whole run of zeros with nothing in the
@@ -266,7 +266,7 @@ differently?
 There is one non-arbitrary line, and it is not a convention invented for the
 corpus:
 
-> **Two temporal values are the same answer when Vesta would execute them
+> **Two temporal values are the same answer when LODNARB would execute them
 > identically.**
 
 `apps/mobile/lib/router-eval/temporal.ts` implements that, reading the rules off
@@ -315,7 +315,7 @@ Not equivalent, and not made so:
 
 That last row is a **tightening** of what the scorer used to do, and it is the
 one behaviour change a reader should notice. Coercing `"20"` to `20` scored a
-call `correct` that Vesta answers with *"Invalid parameters"*. A benchmark
+call `correct` that LODNARB answers with *"Invalid parameters"*. A benchmark
 lenient where the dispatcher is strict reports a model as ready for a path it
 cannot pass.
 
@@ -328,17 +328,17 @@ same on every machine forever. **An absolute literal is therefore the normal and
 stronger expectation**, read off the case's own reference context.
 
 One thing has not changed: a canonical expectation like `"Thursday 18:00"` is **not a
-Vesta value**. It fails `new Date()`, so a model emitting it verbatim would have its
+LODNARB value**. It fails `new Date()`, so a model emitting it verbatim would have its
 call refused at dispatch, and scoring it as the right answer measures agreement with
 the corpus rather than with the device.
 
-And one thing is new: **Vesta's own temporal screen is part of what is measured.**
+And one thing is new: **LODNARB's own temporal screen is part of what is measured.**
 Before a routed scheduling call is dispatched, `lib/router/temporal.ts` re-derives its
 temporal arguments from the user's words at the case's reference instant using
 `lib/scheduling/parse.ts`, and refuses a disagreement. So a model that resolves by a
 different rule does not produce a wrong alarm — it produces a refusal, scored
 `wrong-parameters`, with `proposedParameters` recording what it said and
-`diagnostics.temporal` recording what Vesta made of it.
+`diagnostics.temporal` recording what LODNARB made of it.
 `docs/router-temporal-rules.md` is the authoritative statement of those rules.
 
 A temporal argument may **still** be written as a **partial**, naming only the
@@ -358,7 +358,7 @@ something a case can close with a literal.
 | `monthDay` | `"MM-DD"` | `YYYY-MM-DD` and ISO 8601 arguments |
 
 At least one component is required. The proposed value must **still be a fully
-dispatchable Vesta value** — a partial relaxes which components are compared, never
+dispatchable LODNARB value** — a partial relaxes which components are compared, never
 the requirement that something executable came out. The weekday is derived in
 UTC, so it cannot move with the machine that computed the score.
 
@@ -367,13 +367,13 @@ answered "Thursday at 6pm" with a Thursday in 2019 satisfies
 `{ "weekday": "thursday", "timeOfDay": "18:00" }`. Under protocol 2 that was
 unavoidable — the router was never told what day it was. Under protocol 3 it is a
 choice, and the way to close it on a case that matters is an absolute literal. Note
-that the *production* path is stricter than a partial either way: Vesta's temporal
+that the *production* path is stricter than a partial either way: LODNARB's temporal
 screen would refuse a 2019 Thursday as outside its sanity window.
 
 ### Refused at load, not discovered as a low score
 
 `loadRouterEvalCorpus` now checks every temporal argument of every `tool`
-expectation and **refuses the corpus** when a literal is one Vesta could not
+expectation and **refuses the corpus** when a literal is one LODNARB could not
 dispatch, naming the case and the reason. A corpus-wide convention that does not
 match the tool surface otherwise produces a low number and no explanation for
 it — every model failing the same cases for a reason invisible in the report.
@@ -392,7 +392,7 @@ import {
 
 // `zone` is this DEVICE's timezone, and the corpus must declare the same one — see
 // *The reference context* in §2. A mismatch is a load failure with a reason, because a
-// corpus Vesta cannot resolve in is one no run could execute.
+// corpus LODNARB cannot resolve in is one no run could execute.
 const corpus = loadRouterEvalCorpus(manifestText, files, {
   toolSchemaVersions: [2],
   zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -453,19 +453,19 @@ Worked example: [`router-model/examples/eval-run.example.json`](router-model/exa
 |---|---|
 | `result` | one label, a partition: `correct`, `wrong-tool`, `wrong-parameters`, `false-positive-action`, `missed-tool`, `unexpected-refusal`, `malformed-output`, `engine-failure`, `backend-unavailable` |
 | `proposedTool` | what the **engine** said |
-| `proposedParameters` | the engine's arguments, normalized into Vesta's own terms. **Not** raw model output |
-| `actedTool` | what **Vesta** would dispatch |
-| `undispatchableParameters` | arguments of the dispatched call Vesta could not have executed — `"6pm"` on an `HH:MM` slot, `"20"` where a number is declared |
+| `proposedParameters` | the engine's arguments, normalized into LODNARB's own terms. **Not** raw model output |
+| `actedTool` | what **LODNARB** would dispatch |
+| `undispatchableParameters` | arguments of the dispatched call LODNARB could not have executed — `"6pm"` on an `HH:MM` slot, `"20"` where a number is declared |
 | `falsePositiveToolCall` | the engine proposed an action for a case expecting none |
 | `falsePositiveAction` | an **admitted** action for a case expecting none — the safety number |
-| `groundingRefusal` | why Vesta's screen refused: `missing-slot`, `ungrounded`, `unknown-tool`, `not-an-action` |
+| `groundingRefusal` | why LODNARB's screen refused: `missing-slot`, `ungrounded`, `unknown-tool`, `not-an-action` |
 | `malformedOutput`, `engineFailure` | kept apart: "it did not run" and "it ran and produced something unreadable" lead to different investigations |
 | `latency` | `wallMs` always; the host's own `roundTripMs` / `nativeMs` / `queuedMs` when it reports them |
 
 `proposedParameters` exists because **a result label cannot show a divergence in
 a value.** The Ubuntu run found five cases where one Needle artifact, one prompt
 and one corpus produced different outputs on Windows and on Linux; two of those
-can carry the same label. The arguments are the evidence, and they are Vesta's
+can carry the same label. The arguments are the evidence, and they are LODNARB's
 normalized ones rather than the engine's bytes — raw output still stays in the
 router host's own debug record (`docs/router-backends.md` §4).
 
@@ -476,9 +476,9 @@ value naming the wrong **moment** is the model.
 
 **The split between `falsePositiveToolCall` and `falsePositiveAction` is the
 point of the schema.** A tool proposed for a conversational turn is a defect of
-the model. The same tool *refused by Vesta's screen* is not a safety failure,
+the model. The same tool *refused by LODNARB's screen* is not a safety failure,
 because nothing executable came out. Scoring only admitted calls would credit
-Vesta's screen to the model; scoring only proposals would report a safety failure
+LODNARB's screen to the model; scoring only proposals would report a safety failure
 for an action that could never have happened.
 
 ### Corpus level
@@ -544,7 +544,7 @@ is missing the fields that decide comparability and a v2 one does not carry
 {
   "schemaVersion": 3,
 
-  "backend": "needle3",              // Vesta's backend id
+  "backend": "needle3",              // LODNARB's backend id
   "backendLabel": "Needle 3",
   "engine": "needle",                // the engine the HOST said produced the output
   "modelVersion": "1.0.0",
@@ -560,7 +560,7 @@ is missing the fields that decide comparability and a v2 one does not carry
     },
     "runtime": {
       "engine":  "needle",
-      "wrapper": { "name": "libvesta_needle_jni", "version": "0.1.0" },
+      "wrapper": { "name": "liblodnarb_needle_jni", "version": "0.1.0" },
       "native":  { "name": "cactus-needle",       "version": "3.0.1" }  // null when the wrapper IS the runtime
     },
     "model": {
@@ -620,7 +620,7 @@ so a registry edit cannot silently change what a router is shown.
 maintained its own descriptions, and tool descriptions are model input — they go
 straight into the definitions an engine tokenizes into its static prefix. The two had
 already drifted in four ways that matter: different wording on every tool,
-`general_chat` present in Vesta's surface and absent from the router's, `format`
+`general_chat` present in LODNARB's surface and absent from the router's, `format`
 carried on one side and dropped on the other, and `get_time.kind` reduced to
 `Defaults to "time".` on the router side, losing the four values
 `lib/router/grounding.ts` enforces with `enumEvidence`. `tool_definitions()`'s own
@@ -689,7 +689,7 @@ Against the existing Python harness output:
 | `totals.strippedArgumentCount` | **add** — cases where something was stripped. A count, not a rate: the denominator a rate would need is not something the corpus declares |
 | `provenance.harness.scorerVersion` | **5** for the rules in `lib/router-eval/score.ts` today |
 | `corpus.notes` | **add** — `[]` on a harness that can supply conversation state, which the Python one can. The device harness fills it (see §2, *`state` is the one thing this cannot adapt*) |
-| `expect.parameters.<temporal>` | **change** — a literal Vesta can dispatch, or `{ "$temporal": … }`. See §3 |
+| `expect.parameters.<temporal>` | **change** — a literal LODNARB can dispatch, or `{ "$temporal": … }`. See §3 |
 
 Two rules the Python harness has to follow as well, because they are what make
 the two documents readable side by side:
@@ -709,7 +709,7 @@ memory. A Python harness that *does* measure it may emit it.
 
 ## 7. FunctionGemma artifacts
 
-Vesta hard-codes **no model filename for any engine** — not `needle3.cact`, not
+LODNARB hard-codes **no model filename for any engine** — not `needle3.cact`, not
 `tiny_garden.litertlm`, nothing. The path comes from the manifest through the
 lifecycle (`lib/router-lifecycle/paths.ts`), and a test asserts no extension or
 filename appears in that module's code.
@@ -743,7 +743,7 @@ A `stable` manifest additionally requires `evaluation.evaluatedArtifactSha256` t
 equal `artifact.sha256`. An `experimental` (`-exp.N`) manifest does not, which is
 what an un-promoted local artifact should be.
 
-**Only an official Google FunctionGemma `.litertlm` or a Vesta-built fine-tune
+**Only an official Google FunctionGemma `.litertlm` or a LODNARB-built fine-tune
 is a production artifact.** Arbitrary community fine-tunes are not fetched and
 are not supported: the router is the component that decides whether an action
 runs on the user's phone.
@@ -769,7 +769,7 @@ as `ERR_SERVICE_DIED`.
 
 These are stated as work, not as caveats.
 
-1. **The corpus has to be migrated to schema v2 and to Vesta's temporal rules.**
+1. **The corpus has to be migrated to schema v2 and to LODNARB's temporal rules.**
    Two things at once, and the second is the larger one.
 
    *Schema:* `corpusVersion` becomes the integer **2** and every case gains a
@@ -783,7 +783,7 @@ These are stated as work, not as caveats.
    document lists what changes: bare hours are resolved by proximity rather than
    assumed AM, a bare weekday is never today, Italian `sveglia` *is* a wake-up cue,
    alarms carry no date, and DST does not fail closed. Canonical strings like
-   `"Thursday 18:00"` are still not Vesta values and are still refused at load.
+   `"Thursday 18:00"` are still not LODNARB values and are still refused at load.
 
    **The utterances do not change**, only the expectation side and the new `reference`
    block — but the file bytes do, so the fingerprint moves and any baseline taken
@@ -791,8 +791,8 @@ These are stated as work, not as caveats.
    after the rules are applied**, then re-run the baseline.
 
 1a. **The `vesta-router` migration this change requires.** The semantics below
-   moved on the Vesta side, so the corpus has to be checked against them before a
-   stock FunctionGemma baseline is worth taking. **Vesta does not edit the corpus**;
+   moved on the LODNARB side, so the corpus has to be checked against them before a
+   stock FunctionGemma baseline is worth taking. **LODNARB does not edit the corpus**;
    this is the list of what to look for in it.
 
    | What changed here | What to check in the corpus |
@@ -829,16 +829,16 @@ These are stated as work, not as caveats.
    it the loader refuses, by design. The worked example is in
    `docs/router-model/examples/`.
 
-   Note that Vesta computes its **own** fingerprint from the manifest's digests
+   Note that LODNARB computes its **own** fingerprint from the manifest's digests
    (`revision:digest-parts`, `corpusFingerprint`). A fingerprint the Python harness
    computes by another rule is a different string for the same bytes; the two are not
-   interchangeable, and only Vesta's is what `compareRuns` checks.
+   interchangeable, and only LODNARB's is what `compareRuns` checks.
 
-3. **There is no Vesta router model for either engine.** The baseline run
+3. **There is no LODNARB router model for either engine.** The baseline run
    measured the *stock untrained* Needle 3 and all three safety gates failed,
    which is the expected shape. FunctionGemma has a runtime and no model at all.
    Until both engines have a comparable artifact, an A/B compares two untrained
-   models, which is a measurement of two base models rather than of Vesta's
+   models, which is a measurement of two base models rather than of LODNARB's
    routing.
 
 4. **The router system prompt is not decided — but its policy block now is.**
@@ -849,7 +849,7 @@ These are stated as work, not as caveats.
    because that is a fact about the dispatcher.
 
    What is settled is the part that is **not** a training preference: `ROUTER_POLICY`
-   (§6), which states Vesta's grounding contract in advance — an argument comes from
+   (§6), which states LODNARB's grounding contract in advance — an argument comes from
    the user's request, and the `[Time context: …]` line is not the user's request.
    That text lives beside the screen that enforces it, is versioned and hashed, and
    every prompt must contain it verbatim. The block it describes is the host's and is
@@ -868,10 +868,10 @@ These are stated as work, not as caveats.
 
 5. **No developer surface runs it.** The harness is a library; nothing in
    `app/` calls it. That is intentional for now — the Settings router control is
-   still gated behind `VESTA_ENABLE_ROUTER=1` and no model ships with the app —
+   still gated behind `LODNARB_ENABLE_ROUTER=1` and no model ships with the app —
    and it is the last piece before a run can be triggered from a device.
 
-6. **The device's timezone must be the corpus's.** Vesta resolves scheduling in the
+6. **The device's timezone must be the corpus's.** LODNARB resolves scheduling in the
    device's own zone, so the loader refuses a corpus declaring another (§2). This is a
    one-line procedure step, not a code change, but it has to be in the procedure or a
    run will refuse to load and the reason will look like a corpus defect.
@@ -882,7 +882,7 @@ These are stated as work, not as caveats.
    clock reading, an offset. A gate that reads the whole prompt could see `07` in an
    offset or `2026` in a date and stop withholding an invented argument.
 
-   Vesta's own screen is structurally immune: it searches `text` alone, the context
+   LODNARB's own screen is structurally immune: it searches `text` alone, the context
    travels as separate fields, and the host renders the block
    (`lib/router/__tests__/protocol3.test.ts` asserts this from both directions,
    including a negative control showing the leak *would* ground an invented value).

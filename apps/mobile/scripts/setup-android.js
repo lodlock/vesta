@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// One-time (and repeatable) Android setup for a fresh clone of Vesta.
+// One-time (and repeatable) Android setup for a fresh clone of LODNARB.
 //
 //   node scripts/setup-android.js                     # the default profile
 //   node scripts/setup-android.js --profile full      # + Needle vendor drop
@@ -329,7 +329,7 @@ function main(argv) {
   };
   const step = (title) => console.log("\n" + title);
 
-  console.log("Vesta Android setup — profile(s): " + profiles.join(", ") + (opts.check ? "  (check only)" : ""));
+  console.log("LODNARB Android setup — profile(s): " + profiles.join(", ") + (opts.check ? "  (check only)" : ""));
 
   // 1. Node
   step("Node.js");

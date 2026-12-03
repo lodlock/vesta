@@ -46,7 +46,7 @@ export const GENERATION_METADATA_VERSION = 1;
  */
 export type GenerationBackendId = RunBackendId | "chatgpt_plan";
 
-/** How a remote plan request ended, as Vesta observed it. Only `response.completed` is success. */
+/** How a remote plan request ended, as LODNARB observed it. Only `response.completed` is success. */
 export type RemoteTerminal =
   | "response.completed"
   | "response.failed"
@@ -59,12 +59,12 @@ export type RemoteTerminal =
   | "transport_interrupted";
 
 /**
- * A remote (ChatGPT plan, OpenAI Responses API) generation, as observed by Vesta.
+ * A remote (ChatGPT plan, OpenAI Responses API) generation, as observed by LODNARB.
  *
  * Its measurements are deliberately NOT written into the local fields below. `promptTokens` /
  * `cachedPromptTokens` there mean a local runtime's prefill and KV reuse, `ttftMs`/`totalMs` a
- * local decode, and `decodeTokensPerSecond` a model's decode speed — none of which Vesta can
- * observe for a cloud request. Timings here are wall-clock as Vesta saw them, network included,
+ * local decode, and `decodeTokensPerSecond` a model's decode speed — none of which LODNARB can
+ * observe for a cloud request. Timings here are wall-clock as LODNARB saw them, network included,
  * and token counts are exactly what the server reported.
  *
  * Only a request whose stream opened produces one: a request refused before any stream (an HTTP
@@ -74,7 +74,7 @@ export interface RemoteGenerationMetadata {
   provider: "chatgpt_plan";
   transport: "openai_responses";
   execution: "remote";
-  /** Vesta's own (nonsecret) profile id: which account registration served the request. */
+  /** LODNARB's own (nonsecret) profile id: which account registration served the request. */
   profileId: string;
   /** The slug sent as `model`. */
   requestedModel: string;
@@ -95,7 +95,7 @@ export interface RemoteGenerationMetadata {
   outputTokens?: number;
   reasoningTokens?: number;
   totalTokens?: number;
-  /** Epoch ms, Vesta's clock. */
+  /** Epoch ms, LODNARB's clock. */
   requestStartedAt: number;
   firstDeltaAt?: number;
   terminalAt: number;
@@ -227,17 +227,17 @@ export interface GenerationMetadata {
 export const CHATGPT_PLAN_BACKEND_LABEL = "OpenAI Responses API";
 export const CHATGPT_PLAN_COMPUTE_LABEL = "Cloud (ChatGPT plan)";
 
-/** Vesta-observed time to first text, network included. Absent when no text arrived. */
+/** LODNARB-observed time to first text, network included. Absent when no text arrived. */
 export function remoteObservedTtftMs(r: RemoteGenerationMetadata): number | undefined {
   return r.firstDeltaAt === undefined ? undefined : Math.max(0, r.firstDeltaAt - r.requestStartedAt);
 }
 
-/** Vesta-observed request-to-terminal time, network included. */
+/** LODNARB-observed request-to-terminal time, network included. */
 export function remoteObservedTotalMs(r: RemoteGenerationMetadata): number {
   return Math.max(0, r.terminalAt - r.requestStartedAt);
 }
 
-/** The record for a remote plan generation. `generatedChars` is what Vesta rendered. */
+/** The record for a remote plan generation. `generatedChars` is what LODNARB rendered. */
 export function generationMetadataFromRemote(
   remote: RemoteGenerationMetadata,
   extra: { generatedChars?: number; threadRouting?: { targetLabel: string } } = {},
@@ -499,7 +499,7 @@ export function compactMetadataSegments(meta: GenerationMetadata): {
   metrics: string | null;
 } {
   if (meta.remote) {
-    // The plan's own name for the model, Vesta-observed total time and the server's reported
+    // The plan's own name for the model, LODNARB-observed total time and the server's reported
     // output tokens. No rate: output tokens over wall-clock time on a network request is not a
     // model decode speed, and printing it beside local tok/s would invite that comparison.
     const r = meta.remote;
@@ -619,7 +619,7 @@ export function remoteTerminalNotice(meta: GenerationMetadata, language: "en" | 
  * Shown whatever the metadata visibility is, like {@link remoteTerminalNotice}: an answer that
  * ended because it ran out of room must never read as a finished one. The limit is named only
  * when the run's own record shows it was reached (generated ≥ effective); a length stop short of
- * the limit (prompt + output filled the context) is reported without a number Vesta would have
+ * the limit (prompt + output filled the context) is reported without a number LODNARB would have
  * to guess.
  */
 export function lengthLimitNotice(meta: GenerationMetadata, language: "en" | "it" = "en"): string | null {
@@ -801,8 +801,8 @@ function remoteMetadataRows(meta: GenerationMetadata, r: RemoteGenerationMetadat
   push("Output tokens", count(r.outputTokens));
   push("Reasoning tokens", count(r.reasoningTokens));
   push("Total tokens", count(r.totalTokens));
-  push("TTFT (Vesta-observed, incl. network)", formatDuration(remoteObservedTtftMs(r)));
-  push("Total (Vesta-observed, incl. network)", formatDuration(remoteObservedTotalMs(r)));
+  push("TTFT (LODNARB-observed, incl. network)", formatDuration(remoteObservedTtftMs(r)));
+  push("Total (LODNARB-observed, incl. network)", formatDuration(remoteObservedTotalMs(r)));
   if (r.attempts !== undefined && r.attempts > 1) push("HTTP attempts", String(r.attempts));
   return rows;
 }

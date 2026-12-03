@@ -15,7 +15,7 @@
 // This is the part worth being explicit about, because the obvious-looking
 // behaviour is wrong.
 //
-// Vesta is bilingual, and `MVP_TOOLS` carries an English and an Italian
+// LODNARB is bilingual, and `MVP_TOOLS` carries an English and an Italian
 // description for every tool. It is tempting to declare the surface in the
 // user's language — the descriptions are what a model reads to choose a tool, so
 // surely an Italian user should get Italian descriptions. That reasoning applies
@@ -37,7 +37,7 @@
 //   The user's words reach the engine in the user's own language, unmodified —
 //   that is `RouterRequest.text` and nothing here changes it. The TOOL
 //   DECLARATIONS are protocol, they are pinned to the model's training bytes,
-//   and they do not vary with the device's language. Vesta's own chat prompt,
+//   and they do not vary with the device's language. LODNARB's own chat prompt,
 //   its UI and its confirmation messages remain localized; they are a different
 //   contract with a different reader.
 //
@@ -70,7 +70,7 @@ export const ROUTER_TOOL_SURFACE_LANGUAGE: Language = "en";
  * `lib/router/grounding.ts` gives at length: a table that restates the registry
  * eventually screens a tool surface that moved on. `general_chat` is included
  * because a router has to be able to classify a turn as conversation, and it is
- * the name Vesta's own prompt already uses for that.
+ * the name LODNARB's own prompt already uses for that.
  *
  * The LANGUAGE parameter exists so the freeze test can generate both published
  * artifacts. **It is not the inference path's entry point** — use

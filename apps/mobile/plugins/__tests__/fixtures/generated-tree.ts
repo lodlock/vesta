@@ -1,4 +1,4 @@
-// A generated Android tree, produced by the REAL Vesta plugins through Expo's
+// A generated Android tree, produced by the REAL LODNARB plugins through Expo's
 // REAL mod chain — not hand-written.
 //
 // Hand-written fixtures are how a verifier ends up passing against a file shape
@@ -14,7 +14,7 @@
 // What it does NOT reproduce: Expo's template download and its built-in mods.
 // The templates below stand in for them — trimmed copies of the Expo SDK 55
 // template, with app.json's permissions already merged, which is the state the
-// Vesta plugins receive in a real prebuild.
+// LODNARB plugins receive in a real prebuild.
 //
 // Never pointed at the real apps/mobile/android/: callers pass a temp root.
 
@@ -29,14 +29,14 @@ const { AndroidConfig, XML } = require("expo/config-plugins");
 export const MOBILE_ROOT = path.resolve(__dirname, "..", "..", "..");
 
 export type FeatureEnv = Partial<
-  Record<"VESTA_ENABLE_NPU" | "VESTA_ENABLE_ROUTER" | "VESTA_SCHEDULING_ONLY" | "VESTA_PREBUILD_RUN", string>
+  Record<"LODNARB_ENABLE_NPU" | "LODNARB_ENABLE_ROUTER" | "LODNARB_SCHEDULING_ONLY" | "LODNARB_PREBUILD_RUN", string>
 >;
 
-const ENV_KEYS = ["VESTA_ENABLE_NPU", "VESTA_ENABLE_ROUTER", "VESTA_SCHEDULING_ONLY", "VESTA_PREBUILD_RUN"] as const;
+const ENV_KEYS = ["LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PREBUILD_RUN"] as const;
 
-export const FULL_ENV: FeatureEnv = { VESTA_ENABLE_NPU: "1", VESTA_ENABLE_ROUTER: "1" };
+export const FULL_ENV: FeatureEnv = { LODNARB_ENABLE_NPU: "1", LODNARB_ENABLE_ROUTER: "1" };
 export const DEFAULT_ENV: FeatureEnv = {};
-export const NPU_SCHEDULING_ENV: FeatureEnv = { VESTA_ENABLE_NPU: "1", VESTA_SCHEDULING_ONLY: "1" };
+export const NPU_SCHEDULING_ENV: FeatureEnv = { LODNARB_ENABLE_NPU: "1", LODNARB_SCHEDULING_ONLY: "1" };
 
 // The Expo template's gradle.properties, trimmed to the lines that matter and
 // with its comment style kept, because the plugins edit it in place.
@@ -66,9 +66,9 @@ def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
 
 android {
     ndkVersion rootProject.ext.ndkVersion
-    namespace 'com.cosmico.vesta'
+    namespace 'com.postcog.lodnarb'
     defaultConfig {
-        applicationId 'com.cosmico.vesta'
+        applicationId 'com.postcog.lodnarb'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
@@ -137,7 +137,7 @@ export async function generateTree(projectRoot: string, env: FeatureEnv): Promis
   const saved: Record<string, string | undefined> = {};
   for (const k of ENV_KEYS) saved[k] = process.env[k];
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  let config: any = { name: "Vesta", slug: "vesta", _internal: { projectRoot } };
+  let config: any = { name: "LODNARB", slug: "lodnarb", _internal: { projectRoot } };
   try {
     for (const k of ENV_KEYS) delete process.env[k];
     for (const [k, v] of Object.entries(env)) if (v !== undefined) process.env[k] = v;

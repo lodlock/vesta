@@ -84,7 +84,7 @@ export interface DiagnosticsReports {
 }
 
 const FULL_HEADER =
-  "VESTA DIAGNOSTICS — FULL REPORT\n" +
+  "LODNARB DIAGNOSTICS — FULL REPORT\n" +
   "Complete: nothing here is abbreviated or omitted. The in-app \"Copy summary\"\n" +
   "action produces a shorter form of the same sections for pasting into a chat.";
 
@@ -166,11 +166,11 @@ function boundSection(name: string, body: string, oversized: string[]): string {
 }
 
 /** The prefix every diagnostics file carries, and what cleanup recognises. */
-export const REPORT_FILE_PREFIX = "vesta-diagnostics-";
+export const REPORT_FILE_PREFIX = "lodnarb-diagnostics-";
 const REPORT_FILE_SUFFIX = ".txt";
 
 /**
- * `vesta-diagnostics-2026-09-16-1819.txt`, in the device's local time.
+ * `lodnarb-diagnostics-2026-09-16-1819.txt`, in the device's local time.
  *
  * Minute precision, and deliberately no seconds: sharing twice inside a minute
  * overwrites one file rather than leaving two, which keeps the cache directory
@@ -191,6 +191,6 @@ export function isDiagnosticsFileName(name: string): boolean {
   return (
     name.startsWith(REPORT_FILE_PREFIX) &&
     name.endsWith(REPORT_FILE_SUFFIX) &&
-    /^vesta-diagnostics-\d{4}-\d{2}-\d{2}-\d{4}\.txt$/.test(name)
+    /^lodnarb-diagnostics-\d{4}-\d{2}-\d{2}-\d{4}\.txt$/.test(name)
   );
 }

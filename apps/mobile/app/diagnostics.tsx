@@ -418,7 +418,7 @@ async function gather(): Promise<Diag> {
  * Resolved HERE and not during a turn. It needs the registry row, the stored
  * observation for that artifact's scope and the upstream-variant table, and a
  * diagnostics read must not add database work to the request pipeline — the
- * turn contributes only the two things it alone knows (what Vesta asked the
+ * turn contributes only the two things it alone knows (what LODNARB asked the
  * runtime for, and whether a block actually appeared).
  *
  * The row is the one that GENERATED where that is known — the engine's live
@@ -564,7 +564,7 @@ function formatDeviceState(
   at: Date,
   detail: "summary" | "full",
 ): string {
-  const lines = ["Vesta diagnostics — device, runtime and active model"];
+  const lines = ["LODNARB diagnostics — device, runtime and active model"];
   lines.push(`captured: ${at.toISOString()} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`);
   lines.push(`platform: ${Platform.OS} ${String(Platform.Version)}`);
   if (!diag) {
@@ -1000,8 +1000,8 @@ export default function DiagnosticsScreen() {
         ...(hubName && hubName !== entry.modelName ? [hubName] : []),
       ]);
 
-      // Logged under the VestaNpu tag, not the JS one, so a single
-      // `adb logcat -s VestaNpu` capture carries the probe, the cache, the
+      // Logged under the LodnarbNpu tag, not the JS one, so a single
+      // `adb logcat -s LodnarbNpu` capture carries the probe, the cache, the
       // pull request and its failure together. Also to the JS console, which
       // is where a default build (no native bridge) can still see it.
       // TEMPORARY DIAGNOSTIC. rc=-100000 has no symbolic name in 0.4.0 and sits
@@ -1283,7 +1283,7 @@ export default function DiagnosticsScreen() {
               {diag.run.stopReason && (
                 <Row label="Stop reason" value={diag.run.stopReason} />
               )}
-              {/* What Vesta ASKED the sampler for. Rendered only when the lane
+              {/* What LODNARB ASKED the sampler for. Rendered only when the lane
                   that filed the record reported its request, and labelled as a
                   request throughout — nothing here is attested, because no
                   runtime in this build reports its applied sampler back. */}
@@ -1851,7 +1851,7 @@ export default function DiagnosticsScreen() {
                   {backend.details.sessionHistoryTrimmed === true && (
                     <Text style={styles.hint}>
                       This session&rsquo;s KV was built from a history shorter
-                      than the one Vesta keeps sending: a prompt-too-long retry
+                      than the one LODNARB keeps sending: a prompt-too-long retry
                       dropped the oldest turns. The direction is safe — the
                       newest turns and the system prefix are kept, so the cache
                       stays a valid prefix of what is sent — but the model is
@@ -2109,7 +2109,7 @@ export default function DiagnosticsScreen() {
             <Row label="Model turns this process" value={`${diag.assistTurns}`} />
             <Text style={styles.hint}>
               &ldquo;Model resident: no&rdquo; on a repeat question means the process was
-              killed between invocations, not that Vesta unloaded anything. A
+              killed between invocations, not that LODNARB unloaded anything. A
               resident model with a large &ldquo;prompt evaluated&rdquo; means the weights
               stayed but the prompt prefix changed and had to be re-evaluated.
             </Text>

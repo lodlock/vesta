@@ -4,7 +4,7 @@
 // is asserted here by name:
 //
 //   QAIRT Qwen3 0.6B        emitted visible reasoning, then selected
-//                           `general_chat` and emitted the tool JSON. Vesta
+//                           `general_chat` and emitted the tool JSON. LODNARB
 //                           cannot attest a thinking switch on that lane → it
 //                           must read "Thinking observed", never "optional".
 //   Qwen3 1.7B GGUF         visibly reasons, and llama.rn's `enable_thinking`
@@ -148,7 +148,7 @@ describe("observation is not controllability, and absence is not negative", () =
   });
 
   it("a controllable model that has been seen reasoning stays OPTIONAL", () => {
-    // `observed` means in so many words that Vesta cannot control the channel,
+    // `observed` means in so many words that LODNARB cannot control the channel,
     // so controllability wins. Nothing is lost: `observed` is still true on the
     // report.
     const s = status([templateSwitch, observation], "llama_cpp");

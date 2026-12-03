@@ -198,7 +198,7 @@ export function clarificationFor(
   detail?: AmbiguityDetail,
 ): string {
   // The meridiem question names the hour it is asking about, because "AM or
-  // PM?" on its own makes the user reconstruct what Vesta heard. Twelve gets
+  // PM?" on its own makes the user reconstruct what LODNARB heard. Twelve gets
   // its own wording: "12 AM" is the one form people reliably misread.
   const hour = detail?.hour12;
   const meridiemEn =

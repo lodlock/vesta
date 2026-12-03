@@ -110,7 +110,7 @@ export interface InstalledModel {
   // The runtime version the artifact expects, when it declares one.
   runtimeVersion: string | null;
   // How a runtime that owns its own files addresses this model — GenieX's
-  // "ai-hub-models/Qwen3-4B-Instruct-2507". Null for everything Vesta stores
+  // "ai-hub-models/Qwen3-4B-Instruct-2507". Null for everything LODNARB stores
   // itself, which is every GGUF.
   runtimeModelName: string | null;
   // Where the tokenizer is, for a bundle that keeps it apart from the weights.
@@ -135,7 +135,7 @@ export interface InstalledModel {
   // re-derivation of this row cannot overwrite it.
   thinking: import("./thinking-capability").ThinkingStructuralRecord | null;
   // The user's own ON/OFF choice for a model whose reasoning is switchable, or
-  // null for the model's own default — which is what Vesta sends when nothing
+  // null for the model's own default — which is what LODNARB sends when nothing
   // was chosen, rather than restating a default as if it were a decision.
   //
   // Stored per installed row and deliberately NOT scoped by artifact bytes

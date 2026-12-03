@@ -46,7 +46,7 @@ const Sqlite = require("node:sqlite").DatabaseSync;
 let dir: string;
 let file: string;
 beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "vesta-redaction-"));
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "lodnarb-redaction-"));
   file = path.join(dir, "evidence.sqlite");
   mockSqlite = new Sqlite(file);
   mockSqlite.exec(MIGRATIONS.find((m) => m.version === 11)!.sql);

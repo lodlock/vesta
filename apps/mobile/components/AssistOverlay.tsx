@@ -75,7 +75,7 @@ export function AssistOverlay({
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   useEffect(() => setTranscriptOpen(false), [transcript]);
 
-  // Back ends the interaction rather than navigating inside Vesta. The user
+  // Back ends the interaction rather than navigating inside LODNARB. The user
   // came here from another app; backing out of an assistant card should take
   // them there, and must not leave a session behind that reappears on the next
   // ordinary launch. `back()` cancels the auto-finish, stops speech, clears the
@@ -88,7 +88,7 @@ export function AssistOverlay({
     return () => sub.remove();
   }, [backAssist]);
 
-  // Done leaves entirely; Open Chat keeps Vesta up, stops the auto-finish,
+  // Done leaves entirely; Open Chat keeps LODNARB up, stops the auto-finish,
   // persists the turn and has the app show that conversation before the card
   // goes. A failure is the store's to report on the card — there is no
   // "open the app anyway" path here. The tap names the invocation whose card it
@@ -124,13 +124,13 @@ export function AssistOverlay({
       <View style={styles.card}>
         {/* Fixed. The prompt is clipped rather than allowed to eat the card. */}
         <View style={styles.header}>
-          <Text style={styles.brand}>Vesta</Text>
+          <Text style={styles.brand}>LODNARB</Text>
           {transcript.length > 0 && !transcriptOpen && (
             <TouchableOpacity
               onPress={() => setTranscriptOpen(true)}
               activeOpacity={0.7}
               accessibilityRole="button"
-              accessibilityLabel="Show what Vesta heard in full"
+              accessibilityLabel="Show what LODNARB heard in full"
             >
               <Text style={styles.transcript} numberOfLines={2}>
                 “{transcript}”
@@ -156,7 +156,7 @@ export function AssistOverlay({
               onPress={() => setTranscriptOpen(false)}
               activeOpacity={0.7}
               accessibilityRole="button"
-              accessibilityLabel="Collapse what Vesta heard"
+              accessibilityLabel="Collapse what LODNARB heard"
             >
               <Text style={styles.transcriptFull}>“{transcript}”</Text>
             </TouchableOpacity>

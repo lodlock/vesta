@@ -1,7 +1,7 @@
 // The lock-screen turn, through the REAL pipeline: the scheduling parser, the orchestrator,
 // the dispatcher with its lock gate, and the provider-handoff executor. Only device effects are
 // mocked (clock actions, contacts, SMS, the model's generate, the keyguard). The surface is a
-// recorder of what VestaVoiceActivity would be told to show.
+// recorder of what LodnarbVoiceActivity would be told to show.
 
 import { generate, isLoaded, stopGeneration } from "../../llm/llm-engine";
 import { getMemoriesForPrompt } from "../../orchestrator/memory-manager";
@@ -282,7 +282,7 @@ describe("defer_until_unlock: provider handoffs", () => {
     expect((s.last() as { text: string }).text).toMatch(/after you unlock/);
   });
 
-  it("Done keeps it held; unlock + Vesta's foreground continues it exactly once, re-reading the catalog", async () => {
+  it("Done keeps it held; unlock + LODNARB's foreground continues it exactly once, re-reading the catalog", async () => {
     const device = { lock: "locked" as LockState, foreground: false };
     const h = handoffDevice(device, { catalog: jest.fn(async () => voiceNoConfirm()) });
     restore = __setHandoffServiceForTests({ ports: h.ports });
@@ -352,7 +352,7 @@ describe("defer_until_unlock: provider handoffs", () => {
     const s = surface();
     await runLockedTurn("Ask ChatGPT explain this error", 25, s.ports);
     expect(s.last()).toMatchObject({ kind: "confirm" });
-    // The user unlocks without answering, and Vesta comes to the front: nothing launches.
+    // The user unlocks without answering, and LODNARB comes to the front: nothing launches.
     device.lock = "unlocked";
     device.foreground = true;
     await reevaluateHeldHandoffs("foreground", "en");

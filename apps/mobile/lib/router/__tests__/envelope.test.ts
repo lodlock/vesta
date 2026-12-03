@@ -3,7 +3,7 @@
 import { parseNormalizedDecision } from "../envelope";
 
 describe("a well-formed block", () => {
-  it("reads calls in Vesta's own terms", () => {
+  it("reads calls in LODNARB's own terms", () => {
     const result = parseNormalizedDecision({
       calls: [{ tool: "set_timer", parameters: { minutes: 20 } }],
       withheldCalls: [{ tool: "set_alarm", parameters: { time: "07:00" } }],
@@ -23,7 +23,7 @@ describe("a well-formed block", () => {
   });
 
   it("accepts a call with no parameters", () => {
-    // Three of Vesta's tools have no required arguments, so this is a legitimate
+    // Three of LODNARB's tools have no required arguments, so this is a legitimate
     // shape — which is exactly why a BROKEN parameter bag must not look like it.
     const result = parseNormalizedDecision({ calls: [{ tool: "get_time" }] });
     expect(result.problems).toEqual([]);

@@ -55,7 +55,7 @@ const mockNpuGenerate = jest.fn(async () => ({
 // a layer that said nothing - see lib/llm/cleanup-receipt.ts.
 const mockNpuUnload = jest.fn(async () =>
   (require("./teardown-fixtures") as typeof import("./teardown-fixtures")).releasedTeardown());
-// Echoes the requested unit back, as VestaNpuModule does — it resolves and
+// Echoes the requested unit back, as LodnarbNpuModule does — it resolves and
 // validates the alias, then reports the one it built the session with.
 const mockNpuLoadLlamaCpp = jest.fn(async (config?: { computeUnit?: string }) => ({
   version: "0.4.0",

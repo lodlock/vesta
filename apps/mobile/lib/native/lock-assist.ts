@@ -1,7 +1,7 @@
 // The lock-screen assistant surface — TypeScript bridge to SystemActionsModule.
 //
 // Carries values only. What may be shown is decided in lib/lockscreen/locked-turn.ts; the
-// panel itself is VestaVoiceActivity, and VestaLockAssist.kt drops anything addressed to an
+// panel itself is LodnarbVoiceActivity, and LodnarbLockAssist.kt drops anything addressed to an
 // invocation that is not the surface's own. A missing native method means "no surface": the
 // claim fails, so no lock-screen turn runs.
 

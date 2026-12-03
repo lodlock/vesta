@@ -238,7 +238,7 @@ describe("compatibility", () => {
     expect(result.failure.detail?.compatRefusal).toBe("tool-schema-unsupported");
   });
 
-  it("refuses a model that needs a newer Vesta", async () => {
+  it("refuses a model that needs a newer LODNARB", async () => {
     const env = testEnv();
     stageSource(env, SOURCE);
 

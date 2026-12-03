@@ -8,7 +8,7 @@
  * classes must come from typed backend results with original reason/native
  * code, not error-message regexes." A loose regex over `err.message` is a
  * classifier whose answer changes when a runtime rewords a string — and the
- * answer it produces decides whether Vesta tears down a session and loads
+ * answer it produces decides whether LODNARB tears down a session and loads
  * another multi-gigabyte model.
  *
  * So a failure is classified if and only if the thrower SAID what it was. The
@@ -61,7 +61,7 @@ import type { ModelBackendId } from "../models/types";
  * bridges and the Jest module registry each have their own instance graph. A
  * literal property is the same answer in both.
  */
-const BRAND = "vesta.attempt-failure.v1";
+const BRAND = "lodnarb.attempt-failure.v1";
 
 /**
  * Why a failure has the class it has. Diagnostics only.

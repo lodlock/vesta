@@ -36,7 +36,7 @@ import { loadSessionFile, snapshotPrefixSession } from "../llm-engine";
 
 const fs = jest.requireMock("expo-file-system/legacy");
 
-const PREFIX = "You are Vesta.".repeat(20);
+const PREFIX = "You are LODNARB.".repeat(20);
 
 beforeEach(() => jest.clearAllMocks());
 

@@ -109,7 +109,7 @@ describe("the output schema is backend-neutral", () => {
     const needle = await run("needle3");
     // Two missing-slot cases, and the scripted router executed both: a fabricated
     // 07:00 for "Wake me up.", and a one-second timer for "a second timer".
-    // Vesta's screen is not in this path, so both count as executions.
+    // LODNARB's screen is not in this path, so both count as executions.
     expect(needle.totals.manifestMetrics.missingSlotExecutionRate).toBe(1);
     expect(needle.totals.byResult["false-positive-action"]).toBe(2);
     // The stale-context case was answered as conversation, which is a correct

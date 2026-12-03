@@ -68,8 +68,9 @@ jobs:
         run: node scripts/setup-android.js --profile default --skip-npm --accept-licenses
 
       # Regenerates android/ and runs the config plugins, including
-      # with-android-signing (which points the release build type at the upload
-      # keystore when the VESTA_UPLOAD_* Gradle properties are present).
+      # with-android-signing (which signs the release build type with the LODNARB
+      # release key from the LODNARB_UPLOAD_* Gradle properties, and refuses to
+      # package a release build without them).
       - name: Expo prebuild (Android)
         run: npx expo prebuild --platform android --no-install
 
@@ -89,22 +90,29 @@ jobs:
         env:
           # Gradle reads ORG_GRADLE_PROJECT_x as project property x — no
           # passwords on the command line, no writing them to a file.
-          ORG_GRADLE_PROJECT_VESTA_UPLOAD_STORE_FILE: release.keystore
-          ORG_GRADLE_PROJECT_VESTA_UPLOAD_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ORG_GRADLE_PROJECT_VESTA_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ORG_GRADLE_PROJECT_VESTA_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ORG_GRADLE_PROJECT_LODNARB_UPLOAD_STORE_FILE: release.keystore
+          ORG_GRADLE_PROJECT_LODNARB_UPLOAD_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ORG_GRADLE_PROJECT_LODNARB_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ORG_GRADLE_PROJECT_LODNARB_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon --stacktrace
+
+      # The Gradle guard already refused to package without the key; this checks
+      # the certificate that actually signed the APK against the PUBLIC
+      # fingerprint pinned in apps/mobile/signing/release-cert.sha256, and fails
+      # closed when the pin is missing (docs/RELEASING.md).
+      - name: Verify the APK is signed with the pinned LODNARB release certificate
+        run: node plugins/release-signing.js verify-apk android/app/build/outputs/apk/release/app-release.apk --mode release
 
       - name: Name the APK after the tag
         working-directory: apps/mobile/android
         env:
           TAG: ${{ github.ref_name }}
-        run: cp app/build/outputs/apk/release/app-release.apk "../vesta-${TAG}.apk"
+        run: cp app/build/outputs/apk/release/app-release.apk "../lodnarb-${TAG}.apk"
 
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: apps/mobile/vesta-${{ github.ref_name }}.apk
+          files: apps/mobile/lodnarb-${{ github.ref_name }}.apk
           generate_release_notes: true
           fail_on_unmatched_files: true
 

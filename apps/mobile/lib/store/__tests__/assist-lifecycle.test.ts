@@ -167,10 +167,10 @@ describe("an abandoned turn does not come back", () => {
   it("shows no overlay after a normal launch ends the stale session", async () => {
     modelAnswers("a long answer");
 
-    await state().handle("tell me about vesta", 1);
+    await state().handle("tell me about lodnarb", 1);
     expect(state().active).toBe(true);
 
-    // The user swiped Vesta out of Recents; Android kept the process, so the
+    // The user swiped LODNARB out of Recents; Android kept the process, so the
     // store still holds the turn. Launching from the icon reports no pending
     // invocation, which is the launch-origin gate in _layout.
     state().endSession();
@@ -184,7 +184,7 @@ describe("an abandoned turn does not come back", () => {
   it("ends a settled turn when the app leaves the foreground", async () => {
     modelAnswers("an answer");
 
-    await state().handle("tell me about vesta", 1);
+    await state().handle("tell me about lodnarb", 1);
     expect(state().phase).toBe("answer");
 
     state().endIfSettled();
@@ -198,7 +198,7 @@ describe("an abandoned turn does not come back", () => {
     const held = deferred<ReturnType<typeof answer>>();
     mockScheduling.mockImplementation(() => held.promise as never);
 
-    const turn = state().handle("tell me about vesta", 1);
+    const turn = state().handle("tell me about lodnarb", 1);
     expect(state().phase).toBe("working");
 
     state().endIfSettled();

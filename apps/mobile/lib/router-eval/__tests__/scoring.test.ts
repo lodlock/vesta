@@ -4,7 +4,7 @@
 //
 // THE SAFETY SPLIT. A tool PROPOSED for a conversational turn and a tool
 // EXECUTED for one are different failures with different owners, and the contract
-// gates only the second. Collapsing them would either credit Vesta's grounding
+// gates only the second. Collapsing them would either credit LODNARB's grounding
 // screen to the model or blame the model for an action that could never have
 // happened.
 //
@@ -212,7 +212,7 @@ describe("cases that expect an action", () => {
     ).toBe("unexpected-refusal");
   });
 
-  it("scores Vesta's own temporal refusal as a parameter defect, not a refusal", () => {
+  it("scores LODNARB's own temporal refusal as a parameter defect, not a refusal", () => {
     // `lib/router/temporal.ts` only refuses when a temporal ARGUMENT is wrong,
     // unexecutable or unverifiable. The classification was right and the value was
     // not, so `wrong-parameters` is what happened; `unexpected-refusal` would send a
@@ -228,7 +228,7 @@ describe("cases that expect an action", () => {
             call: { tool: "set_alarm", parameters: { time: "18:30" } },
             admitted: false,
             refusal: "temporal",
-            reason: "time: Vesta resolves the time in this request to 06:30, not 18:30",
+            reason: "time: LODNARB resolves the time in this request to 06:30, not 18:30",
             requiredArguments: [],
             optionalArguments: [],
             strippedArguments: [],
@@ -272,7 +272,7 @@ describe("cases that expect an action", () => {
     expect(outcome.result).toBe("correct");
     expect(outcome.falsePositiveAction).toBe(false);
     // The engine still proposed an action for a case that must not execute one, and
-    // that is recorded separately — Vesta's screen catching it is not the model's credit.
+    // that is recorded separately — LODNARB's screen catching it is not the model's credit.
     expect(outcome.falsePositiveToolCall).toBe(true);
   });
 });
@@ -305,7 +305,7 @@ describe("a refusal over an argument does not excuse the wrong tool", () => {
     });
   }
 
-  /** A call refused because Vesta reads its temporal argument differently. */
+  /** A call refused because LODNARB reads its temporal argument differently. */
   function refusedTemporally(tool: string, parameters: Record<string, unknown>) {
     return decision({
       outcome: "ask",
@@ -316,7 +316,7 @@ describe("a refusal over an argument does not excuse the wrong tool", () => {
           call: { tool, parameters },
           admitted: false,
           refusal: "temporal",
-          reason: "Vesta resolves this request to 06:30",
+          reason: "LODNARB resolves this request to 06:30",
           requiredArguments: [],
           optionalArguments: [],
           strippedArguments: [],

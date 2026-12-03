@@ -115,7 +115,7 @@ const gguf = () =>
   });
 
 const chat = (tag = "a"): BackendMessage[] => [
-  { role: "system", content: "You are Vesta." },
+  { role: "system", content: "You are LODNARB." },
   { role: "user", content: `first ${tag}` },
   { role: "assistant", content: `reply ${tag}` },
   { role: "user", content: `hello there ${tag}` },

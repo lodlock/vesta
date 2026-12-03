@@ -14,7 +14,7 @@
  *     from `describeTurnFailure`, a pure bilingual renderer over the structured
  *     record, so the same failure reads correctly in either language without a
  *     stored string.
- *   - **Not a receipt.** It states what Vesta did NOT do — refused to continue,
+ *   - **Not a receipt.** It states what LODNARB did NOT do — refused to continue,
  *     loaded no fallback model — and prints a cleanup line only when cleanup
  *     was actually reached. A fact the record does not hold prints no line.
  *   - **Not a retry affordance.** The user's next message is the retry, and the

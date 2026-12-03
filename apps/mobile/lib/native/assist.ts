@@ -1,11 +1,11 @@
 // The system-assistant bridge.
 //
-// Vesta is a ROLE_ASSISTANT candidate because it handles ACTION_ASSIST (see
-// VestaVoiceActivity + plugins/with-system-actions.js). When the assistant
+// LODNARB is a ROLE_ASSISTANT candidate because it handles ACTION_ASSIST (see
+// LodnarbVoiceActivity + plugins/with-system-actions.js). When the assistant
 // gesture fires, the native side runs the system recognizer and leaves the
 // transcript in an in-process holder; this module is how JS picks it up.
 //
-// The transcript never travels through an Intent extra or the `vesta://` deep
+// The transcript never travels through an Intent extra or the `lodnarb://` deep
 // link: those are reachable from outside the app, and an assistant turn is
 // ACTED ON rather than pre-filled. `consumeAssistRequest` clears as it reads,
 // so one invocation runs one action.
@@ -33,7 +33,7 @@ export interface AssistRequest {
    */
   invocationId: number;
   /**
-   * Opaque owner token from the native invocation contract (VestaAssistInvocations.kt): it
+   * Opaque owner token from the native invocation contract (LodnarbAssistInvocations.kt): it
    * names the MainActivity instance this invocation owns. Null on a native build without the
    * contract. It authorizes nothing; it only says which Activity Done may close.
    */
@@ -60,7 +60,7 @@ export async function consumeAssistRequest(): Promise<AssistRequest | null> {
 export function onAssistRequest(handler: () => void): () => void {
   if (!available()) return () => {};
   const emitter = new NativeEventEmitter(SystemActionsModule);
-  const sub = emitter.addListener("vestaAssist", handler);
+  const sub = emitter.addListener("lodnarbAssist", handler);
   return () => sub.remove();
 }
 
@@ -154,13 +154,13 @@ export async function getAssistLaunch(): Promise<AssistLaunch | null> {
 
 /**
  * The user left the Activity showing a live invocation (onUserLeaveHint: Home, Recents, an app
- * they opened). Vesta's own action intents raise none. The handler gets that invocation's token.
+ * they opened). LODNARB's own action intents raise none. The handler gets that invocation's token.
  * The ABSENCE of this signal proves nothing about the user staying.
  */
 export function onAssistUserLeave(handler: (token: string) => void): () => void {
   if (!available()) return () => {};
   const emitter = new NativeEventEmitter(SystemActionsModule);
-  const sub = emitter.addListener("vestaAssistUserLeave", (token: unknown) => {
+  const sub = emitter.addListener("lodnarbAssistUserLeave", (token: unknown) => {
     if (typeof token === "string" && token) handler(token);
   });
   return () => sub.remove();
@@ -186,7 +186,7 @@ export async function isDefaultAssistant(): Promise<boolean> {
 }
 
 /**
- * Finishes Vesta's activity so the user lands back where they were. LEGACY: only for an
+ * Finishes LODNARB's activity so the user lands back where they were. LEGACY: only for an
  * invocation without an owner token (a native build without the contract); otherwise
  * {@link finishAssistInvocation}, which closes only what the invocation owns.
  *
@@ -233,10 +233,10 @@ export async function getProcessStartMillis(): Promise<number | null> {
 }
 
 export type AssistantRoleOutcome =
-  | "held" // Vesta already holds the role
+  | "held" // LODNARB already holds the role
   | "requested" // the system role dialog is up
   | "settings" // no role dialog on this build; the settings screen is up
-  | "no-activity" // Vesta has no foreground Activity to host the chooser
+  | "no-activity" // LODNARB has no foreground Activity to host the chooser
   | "unavailable"; // no assistant setting reachable at all
 
 /**

@@ -2,7 +2,7 @@
 // on/off flag is persisted; the running server is restored when the MCP settings
 // screen is opened (app/mcp.tsx re-enables it if the flag is set), not at app
 // launch. Server is OFF by default. Boot-time auto-restore is a documented
-// follow-up (slice 1 assumes Vesta is foregrounded during MCP use).
+// follow-up (slice 1 assumes LODNARB is foregrounded during MCP use).
 //
 // BINDING: loopback (127.0.0.1) by default. The transport is plaintext HTTP and
 // the exposed read tools return calendar, contacts and document content, so

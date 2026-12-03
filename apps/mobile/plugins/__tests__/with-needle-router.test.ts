@@ -11,7 +11,7 @@
 //   2. Everything must run in BOTH DIRECTIONS. android/ is generated but not
 //      always regenerated from scratch, so a prebuild without the flag over a
 //      tree that once had it has to remove the block, the sources and the
-//      manifest entry. A left-behind VestaRouterService.kt references AIDL
+//      manifest entry. A left-behind LodnarbRouterService.kt references AIDL
 //      stubs that are no longer generated, so the failure is a broken build
 //      for a developer who never asked for any of this.
 
@@ -38,7 +38,7 @@ const manifestMods: ManifestMod[] = [];
 
 jest.mock("expo/config-plugins", () => ({
   withDangerousMod: (config: unknown) => config,
-  // The router stamp (`vesta.features.router`); asserted in build-features.test.ts.
+  // The router stamp (`lodnarb.features.router`); asserted in build-features.test.ts.
   withGradleProperties: (config: unknown) => config,
   withAppBuildGradle: (config: unknown, mod: GradleMod) => {
     gradleMods.push(mod);
@@ -57,7 +57,7 @@ const { injectGradleBlock, gradleBlock, BLOCK_START, BLOCK_END } = plugin;
 const TEMPLATE = [
   "apply plugin: 'com.android.application'",
   "android {",
-  "    namespace 'com.cosmico.vesta'",
+  "    namespace 'com.postcog.lodnarb'",
   "    defaultConfig {",
   "        minSdkVersion rootProject.ext.minSdkVersion",
   "    }",
@@ -65,11 +65,11 @@ const TEMPLATE = [
   "",
 ].join("\n");
 
-const ORIGINAL_FLAG = process.env.VESTA_ENABLE_ROUTER;
+const ORIGINAL_FLAG = process.env.LODNARB_ENABLE_ROUTER;
 
 afterEach(() => {
-  if (ORIGINAL_FLAG === undefined) delete process.env.VESTA_ENABLE_ROUTER;
-  else process.env.VESTA_ENABLE_ROUTER = ORIGINAL_FLAG;
+  if (ORIGINAL_FLAG === undefined) delete process.env.LODNARB_ENABLE_ROUTER;
+  else process.env.LODNARB_ENABLE_ROUTER = ORIGINAL_FLAG;
 });
 
 /**
@@ -84,8 +84,8 @@ afterEach(() => {
 function runPlugin(enabled: boolean) {
   gradleMods.length = 0;
   manifestMods.length = 0;
-  if (enabled) process.env.VESTA_ENABLE_ROUTER = "1";
-  else delete process.env.VESTA_ENABLE_ROUTER;
+  if (enabled) process.env.LODNARB_ENABLE_ROUTER = "1";
+  else delete process.env.LODNARB_ENABLE_ROUTER;
   plugin({});
 }
 
@@ -118,14 +118,14 @@ describe("a default build", () => {
   it("leaves an unrelated service alone", () => {
     runPlugin(false);
     const application = applyManifest({
-      service: [{ $: { "android:name": ".VestaService" } }],
+      service: [{ $: { "android:name": ".LodnarbService" } }],
     });
     expect(application.service).toHaveLength(1);
-    expect(application.service?.[0].$["android:name"]).toBe(".VestaService");
+    expect(application.service?.[0].$["android:name"]).toBe(".LodnarbService");
   });
 });
 
-describe("a VESTA_ENABLE_ROUTER=1 build", () => {
+describe("a LODNARB_ENABLE_ROUTER=1 build", () => {
   it("turns AIDL on, because AGP 8 defaults it off", () => {
     runPlugin(true);
     const out = applyGradle(TEMPLATE);
@@ -189,7 +189,7 @@ describe("a VESTA_ENABLE_ROUTER=1 build", () => {
     runPlugin(true);
     const application = applyManifest({});
     const service = application.service?.[0];
-    expect(service?.$["android:name"]).toBe(".VestaRouterService");
+    expect(service?.$["android:name"]).toBe(".LodnarbRouterService");
     // The one attribute the whole spike exists to exercise.
     expect(service?.$["android:process"]).toBe(":router");
     expect(service?.$["android:exported"]).toBe("false");
@@ -198,19 +198,19 @@ describe("a VESTA_ENABLE_ROUTER=1 build", () => {
   it("does not disturb the existing foreground service", () => {
     runPlugin(true);
     const application = applyManifest({
-      service: [{ $: { "android:name": ".VestaService" } }],
+      service: [{ $: { "android:name": ".LodnarbService" } }],
     });
     expect(application.service).toHaveLength(2);
-    expect(application.service?.[0].$["android:name"]).toBe(".VestaService");
+    expect(application.service?.[0].$["android:name"]).toBe(".LodnarbService");
   });
 
   // Rewritten, not skipped-if-present: a stale entry that had lost its
-  // android:process attribute would run Needle inside Vesta's main process,
+  // android:process attribute would run Needle inside LODNARB's main process,
   // and every other signal would still look like success.
   it("rewrites an existing entry that lost android:process", () => {
     runPlugin(true);
     const application = applyManifest({
-      service: [{ $: { "android:name": ".VestaRouterService", "android:exported": "false" } }],
+      service: [{ $: { "android:name": ".LodnarbRouterService", "android:exported": "false" } }],
     });
     expect(application.service).toHaveLength(1);
     expect(application.service?.[0].$["android:process"]).toBe(":router");
@@ -224,7 +224,7 @@ describe("the gradle block is idempotent in both directions", () => {
     const once = injectGradleBlock(TEMPLATE, block);
     const twice = injectGradleBlock(once, block);
     expect(twice).toBe(once);
-    expect(twice.match(/>>> vesta needle router/g)).toHaveLength(1);
+    expect(twice.match(/>>> lodnarb needle router/g)).toHaveLength(1);
   });
 
   it("replaces an older block rather than stacking a second one", () => {
@@ -232,7 +232,7 @@ describe("the gradle block is idempotent in both directions", () => {
     const fresh = injectGradleBlock(stale, block);
     expect(fresh).not.toContain("old/vendor/path");
     expect(fresh).toContain("native/needle/android-arm64");
-    expect(fresh.match(/>>> vesta needle router/g)).toHaveLength(1);
+    expect(fresh.match(/>>> lodnarb needle router/g)).toHaveLength(1);
   });
 
   it("removes the block cleanly and leaves the template intact", () => {
@@ -268,7 +268,7 @@ describe("the gradle block is idempotent in both directions", () => {
 
   it("refuses an absolute vendor directory, POSIX or Windows", () => {
     expect(() => gradleBlock("/repo/apps/mobile/native/needle/android-arm64")).toThrow(/relative/);
-    expect(() => gradleBlock("D:\\vesta\\native\\needle")).toThrow(/relative/);
+    expect(() => gradleBlock("D:\\lodnarb\\native\\needle")).toThrow(/relative/);
   });
 });
 
@@ -282,8 +282,8 @@ describe("the file lists the plugin owns", () => {
         "NeedleNative.kt",
         "RouterEngines.kt",
         "RouterProcessStats.kt",
-        "VestaRouterService.kt",
-        "VestaRouterModule.kt",
+        "LodnarbRouterService.kt",
+        "LodnarbRouterModule.kt",
       ]),
     );
   });
@@ -304,7 +304,7 @@ describe("the file lists the plugin owns", () => {
 
   it("covers both AIDL interfaces and both C++ files", () => {
     expect(plugin.AIDL_FILES).toEqual(
-      expect.arrayContaining(["IVestaRouter.aidl", "IVestaRouterCallback.aidl"]),
+      expect.arrayContaining(["ILodnarbRouter.aidl", "ILodnarbRouterCallback.aidl"]),
     );
     expect(plugin.CPP_FILES).toHaveLength(2);
     expect(plugin.CPP_FILES).toContain("CMakeLists.txt");
@@ -399,7 +399,7 @@ describe("the CMakeLists the plugin installs as the app's own", () => {
 
   it("includes React Native's CMake before adding anything of its own", () => {
     expect(cmake.indexOf("ReactNative-application.cmake")).toBeLessThan(
-      cmake.indexOf("add_library(vesta_needle_jni"),
+      cmake.indexOf("add_library(lodnarb_needle_jni"),
     );
   });
 
@@ -416,7 +416,7 @@ describe("the CMakeLists the plugin installs as the app's own", () => {
   });
 
   it("sets the C++ standard per-target, never globally", () => {
-    expect(cmake).toContain("target_compile_features(vesta_needle_jni");
+    expect(cmake).toContain("target_compile_features(lodnarb_needle_jni");
     expect(cmake).not.toContain("set(CMAKE_CXX_STANDARD");
   });
 });

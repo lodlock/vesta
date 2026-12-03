@@ -13,7 +13,7 @@
 //         was its content.
 //
 //   H3  "Remind me to book the vet at 11am."
-//       → `compound-request`, so Vesta asked which of two things to set first.
+//       → `compound-request`, so LODNARB asked which of two things to set first.
 //         There is one thing in that sentence. `book` is a calendar trigger and
 //         it sits inside the reminder's own subject.
 //
@@ -37,7 +37,7 @@ describe("H1 — another person's device is never reinterpreted as this one", ()
   it("declines the exact utterance that armed a local alarm", () => {
     const parsed = parse("Set an alarm on my wife's phone for 6.");
     // `none`, not `ambiguous`: there is nothing to ask about. The request is one
-    // Vesta cannot perform, so it escalates rather than being answered here —
+    // LODNARB cannot perform, so it escalates rather than being answered here —
     // and `lib/guards/admission.ts` refuses the same shape again at router
     // admission and at dispatch.
     expect(parsed.status).toBe("none");
@@ -264,7 +264,7 @@ describe("H5 — a communication word inside a scheduling request's content", ()
   });
 });
 
-describe("H4 — what Vesta cannot read, it does not resolve", () => {
+describe("H4 — what LODNARB cannot read, it does not resolve", () => {
   // CURRENT BEHAVIOUR, recorded rather than endorsed. `scanClock` has no
   // vocabulary for the WORDS "noon", "midday", "midnight", "mezzogiorno" or
   // "mezzanotte" — only for digits, the half/quarter idioms and an am/pm

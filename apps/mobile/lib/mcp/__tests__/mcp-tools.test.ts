@@ -15,7 +15,7 @@ describe("buildMcpToolList", () => {
     expect(names).toEqual([
       "get_calendar_events",
       // Deterministic, offline, read-only: the device clock plus the IANA zone
-      // database, so neither Vesta nor an MCP client has to recall an offset.
+      // database, so neither LODNARB nor an MCP client has to recall an offset.
       "get_time",
       "query_document",
       "search_contacts",

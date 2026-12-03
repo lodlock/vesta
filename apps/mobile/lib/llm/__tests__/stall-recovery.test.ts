@@ -80,7 +80,7 @@ describe("the threshold and the grace", () => {
   });
 
   it("promises nothing in the wording of the three decisive answers", () => {
-    // `stop-and-unload` must not say the model WILL be unloaded: Vesta claims
+    // `stop-and-unload` must not say the model WILL be unloaded: LODNARB claims
     // that only when a receipt confirms it, and a confident verb here would
     // undo the distinction the executor works to keep.
     expect(describeStallRecoveryChoice("stop-and-unload")).toMatch(/only if the runtime/);

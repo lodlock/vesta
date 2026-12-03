@@ -1,4 +1,4 @@
-# The Android app module's CMake entry point, for a VESTA_ENABLE_ROUTER=1 build.
+# The Android app module's CMake entry point, for a LODNARB_ENABLE_ROUTER=1 build.
 #
 # READ THIS BEFORE CHANGING ANYTHING HERE.
 #
@@ -80,13 +80,13 @@ set(NEEDLE_HEADER "${NEEDLE_VENDOR_DIR}/needle.h")
 #
 # A SKIP rather than an error, deliberately: this file is now the whole app's
 # build, so failing here on an unexpected ABI would take React Native down with
-# it. Skipping leaves libvesta_needle_jni.so absent for that ABI, which
+# it. Skipping leaves liblodnarb_needle_jni.so absent for that ABI, which
 # NeedleNative already handles — System.loadLibrary fails, the failure is
 # captured, and the router reports ERR_NATIVE_LIBRARY instead of pretending.
 if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
   message(WARNING
     "Needle router spike: no vendored engine for ${ANDROID_ABI}; "
-    "skipping libvesta_needle_jni.so for this ABI.")
+    "skipping liblodnarb_needle_jni.so for this ABI.")
   return()
 endif()
 
@@ -96,28 +96,28 @@ if(NOT EXISTS "${NEEDLE_ARCHIVE}" OR NOT EXISTS "${NEEDLE_HEADER}")
   message(FATAL_ERROR
     "Needle vendor drop missing under ${NEEDLE_VENDOR_DIR}.\n"
     "Run: python scripts/needle/fetch-needle-android.py\n"
-    "Or build without VESTA_ENABLE_ROUTER to skip the router spike entirely.")
+    "Or build without LODNARB_ENABLE_ROUTER to skip the router spike entirely.")
 endif()
 
 add_library(needle STATIC IMPORTED)
 set_target_properties(needle PROPERTIES IMPORTED_LOCATION "${NEEDLE_ARCHIVE}")
 
-add_library(vesta_needle_jni SHARED needle/needle_jni.cpp)
+add_library(lodnarb_needle_jni SHARED needle/needle_jni.cpp)
 
-target_include_directories(vesta_needle_jni PRIVATE "${NEEDLE_VENDOR_DIR}")
+target_include_directories(lodnarb_needle_jni PRIVATE "${NEEDLE_VENDOR_DIR}")
 
 # Per-target, NOT global. React Native compiles its own targets with -std=c++20
 # (ReactCommon/cmake-utils/react-native-flags.cmake); a global CMAKE_CXX_STANDARD
 # or a defaultConfig cppFlags '-std=c++17' would reach across into RN's build,
 # which is the same class of mistake as taking its cmake path.
-target_compile_features(vesta_needle_jni PRIVATE cxx_std_17)
+target_compile_features(lodnarb_needle_jni PRIVATE cxx_std_17)
 
 # The bridge catches every exception at the JNI boundary, so exceptions have to
 # actually be enabled for it rather than assumed from a toolchain default.
-target_compile_options(vesta_needle_jni PRIVATE -fexceptions)
+target_compile_options(lodnarb_needle_jni PRIVATE -fexceptions)
 
 # log: __android_log_print in the bridge.
 # libneedle.a's remaining externals are the NDK libc++ __ndk1 inline namespace
 # (verified with llvm-nm against NDK 27's own libc++_shared.so) plus libm/libc
 # from the sysroot. Nothing else was needed; no library was added speculatively.
-target_link_libraries(vesta_needle_jni needle log)
+target_link_libraries(lodnarb_needle_jni needle log)

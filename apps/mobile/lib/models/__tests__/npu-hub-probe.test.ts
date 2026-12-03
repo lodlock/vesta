@@ -575,8 +575,8 @@ describe("what the runtime considers installed", () => {
         resolveAlias: "qualcomm/Qwen3-4B-Instruct-2507",
         getPaths: true,
         resolvedName: "qualcomm/Qwen3-4B-Instruct-2507",
-        modelDir: "/data/user/0/com.cosmico.vesta/files/geniex/models/qwen3",
-        modelPath: "/data/user/0/com.cosmico.vesta/files/geniex/models/qwen3",
+        modelDir: "/data/user/0/com.postcog.lodnarb/files/geniex/models/qwen3",
+        modelPath: "/data/user/0/com.postcog.lodnarb/files/geniex/models/qwen3",
         tokenizerPath: "…/tokenizer.json",
         runtimeId: "qairt",
         modelType: "LLM",
@@ -697,7 +697,7 @@ describe("the chipset identity block", () => {
   });
 
   // The thing the second listHubModels() call was reaching for: a chipset
-  // spelling the RUNTIME supplied, rather than one Vesta guessed.
+  // spelling the RUNTIME supplied, rather than one LODNARB guessed.
   it("reports the hub's own chipset keys for this device", () => {
     const text = full();
     expect(text).toContain(

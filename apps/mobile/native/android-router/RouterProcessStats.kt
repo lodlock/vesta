@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 import android.app.ActivityManager
 import android.content.Context
@@ -18,7 +18,7 @@ import java.io.File
  * be believed conditionally. So :router reports :router, main reports main, and
  * the two are put side by side in TypeScript.
  *
- * Every field is nullable and absent when it could not be read. Vesta's rule
+ * Every field is nullable and absent when it could not be read. LODNARB's rule
  * that absent is a value and 0 is a claim applies to a memory reading exactly
  * as it does to a tokens/second figure.
  */

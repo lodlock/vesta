@@ -16,7 +16,7 @@
 // That is why the refresh asks unfiltered and filters afterwards, in
 // TypeScript: 19 models returned on device, 14 compatible here. The device
 // question is answered where it can be tested without a Qualcomm phone, and the
-// only string Vesta could pass would be a guess at a key it does not hold.
+// only string LODNARB could pass would be a guess at a key it does not hold.
 
 import { useModelStore } from "../model-store";
 import { npuHubModels } from "../../native/npu";
@@ -168,7 +168,7 @@ describe("filtering the catalogue against this device", () => {
     expect(breakdown.compatible.map((c) => c.entry.name)).toEqual([
       "qualcomm/Qwen3-4B-Instruct-2507",
       "qualcomm/Llama-v3.2-3B",
-      // A VLM row for this silicon is offered too: Vesta loads the text half
+      // A VLM row for this silicon is offered too: LODNARB loads the text half
       // of the bundle, which is an ordinary Genie dialog. See RUNNABLE_TYPES.
       "qualcomm/Some-VLM",
     ]);

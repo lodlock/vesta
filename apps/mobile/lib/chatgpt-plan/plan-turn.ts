@@ -1,5 +1,5 @@
 /**
- * One chat turn on a ChatGPT-plan model: Vesta's history → `POST /v1/responses` (stream) →
+ * One chat turn on a ChatGPT-plan model: LODNARB's history → `POST /v1/responses` (stream) →
  * streamed text → exactly one terminal outcome. Every dependency is a parameter; the device
  * wiring is `service.ts`.
  *
@@ -47,7 +47,7 @@ export interface StreamReaderLike {
   cancel?(): Promise<void>;
 }
 
-/** What Vesta needs of a streaming fetch response (`expo/fetch` provides it). */
+/** What LODNARB needs of a streaming fetch response (`expo/fetch` provides it). */
 export interface StreamingResponseLike {
   readonly status: number;
   readonly headers: { get(name: string): string | null };

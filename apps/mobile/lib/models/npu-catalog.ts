@@ -1,4 +1,4 @@
-// The curated NPU catalog — bundles Vesta knows how to install.
+// The curated NPU catalog — bundles LODNARB knows how to install.
 //
 // Deliberately SEPARATE from `catalog.ts`, and deliberately short. A GGUF entry
 // is an invitation to browse: any repo, any quant, any device. An NPU entry is
@@ -40,7 +40,7 @@ import {
 } from "./chipset-identity";
 
 export interface NpuCatalogModel {
-  /** Stable catalog id, Vesta's own. */
+  /** Stable catalog id, LODNARB's own. */
   id: string;
   displayName: string;
   description: string;

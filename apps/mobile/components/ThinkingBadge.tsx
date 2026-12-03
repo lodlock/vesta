@@ -22,7 +22,7 @@ import { colors, radii } from "../lib/theme";
  *
  * It renders from the derived STATUS, which is the capability AND the lane's
  * ability to attest a switch — so a QAIRT bundle that has been seen reasoning
- * reads "Thinking observed" rather than claiming a control Vesta cannot
+ * reads "Thinking observed" rather than claiming a control LODNARB cannot
  * confirm. It never reads the evidence items directly, so a weak file-name
  * hint can never put a badge on screen.
  *
@@ -47,7 +47,7 @@ export function ThinkingBadge({
       accessibilityLabel={`Reasoning: ${label}`}
       style={[
         styles.badge,
-        // The one state that is a statement about Vesta's own control is drawn
+        // The one state that is a statement about LODNARB's own control is drawn
         // apart from the two that are statements about the model.
         status.status === "optional" ? styles.optional : styles.confirmed,
         style,

@@ -379,7 +379,7 @@ describe("no parse or tool state crosses a turn boundary", () => {
 });
 
 describe("what the trace can answer about the last turn", () => {
-  it("records what Vesta asked the runtime about reasoning", async () => {
+  it("records what LODNARB asked the runtime about reasoning", async () => {
     // Nothing was sent: no preference is stored in this harness, so the
     // model's own template default stood. `null` is that fact, and it is not
     // the same as having sent `false`.

@@ -1,4 +1,4 @@
-// Maps Vesta's read-only tools (registry `returnsData: true`) to MCP tool
+// Maps LODNARB's read-only tools (registry `returnsData: true`) to MCP tool
 // definitions and routes MCP tools/call to the dispatcher's DATA path. Over MCP
 // the host agent is the reasoner, so we return the tool's structured data
 // (ToolCallResult.data) and never run the orchestrator's re-generation.

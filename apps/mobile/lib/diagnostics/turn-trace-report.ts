@@ -42,7 +42,7 @@ import type { EngineSurface } from "../llm/engine-owner";
  * than during a turn: resolving it needs the registry row, the stored
  * observation and the upstream-variant table, and a diagnostics read has no
  * business adding database work to the request pipeline. The turn itself
- * contributes the two things only it knows — what Vesta asked the runtime for
+ * contributes the two things only it knows — what LODNARB asked the runtime for
  * (`thinkingRequested`) and whether reasoning actually appeared
  * (`channels.reasoning`).
  *
@@ -57,7 +57,7 @@ export interface TurnTraceThinking {
   meaning: string;
   /** Which evidence source decided it, in words. Null when nothing did. */
   evidence: string | null;
-  /** Can Vesta show the runtime honoured a switch for this artifact+lane? */
+  /** Can LODNARB show the runtime honoured a switch for this artifact+lane? */
   controllable: boolean;
   /** Does a stored preference reach the runtime at all (sent, unattested)? */
   switchSent: boolean;
@@ -302,7 +302,7 @@ function thinkingLines(thinking: TurnTraceThinking | null | undefined): string[]
     `REASONING STATUS: ${thinking.statusLabel} — ${thinking.modelName} on ${thinking.backend}`,
     `  ${thinking.meaning}`,
     `  Evidence: ${thinking.evidence ?? "nothing readable said either way"}`,
-    `  User-controllable (Vesta can show the runtime honoured a switch): ${
+    `  User-controllable (LODNARB can show the runtime honoured a switch): ${
       thinking.controllable ? "yes" : "no"
     }`,
     `  A stored preference reaches the runtime: ${thinking.switchSent ? "yes" : "no"}`,

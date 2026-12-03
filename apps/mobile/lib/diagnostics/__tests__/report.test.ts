@@ -21,8 +21,8 @@ const HUGE = "cache entry line, about sixty characters of it, give or take\n".re
 const realistic = (): DiagnosticsSection[] => [
   {
     name: "device",
-    summary: "Vesta diagnostics — device\nsoc: SM8850\nactive model: Qwen3 4B",
-    full: "Vesta diagnostics — device\nsoc: SM8850\nactive model: Qwen3 4B\n" + HUGE,
+    summary: "LODNARB diagnostics — device\nsoc: SM8850\nactive model: Qwen3 4B",
+    full: "LODNARB diagnostics — device\nsoc: SM8850\nactive model: Qwen3 4B\n" + HUGE,
     essential: true,
   },
   { name: "pull trace", summary: "NPU pull trace\nrc=-100000", essential: true },
@@ -128,7 +128,7 @@ describe("the file name", () => {
   const at = new Date(2026, 8, 16, 18, 19, 45);
 
   it("is the documented shape", () => {
-    expect(diagnosticsFileName(at)).toBe("vesta-diagnostics-2026-09-16-1819.txt");
+    expect(diagnosticsFileName(at)).toBe("lodnarb-diagnostics-2026-09-16-1819.txt");
   });
 
   it("is stable within a minute, so a retry overwrites rather than piles up", () => {
@@ -145,7 +145,7 @@ describe("the file name", () => {
 
   it("pads every field, so names sort chronologically as text", () => {
     const early = diagnosticsFileName(new Date(2026, 0, 2, 3, 4));
-    expect(early).toBe("vesta-diagnostics-2026-01-02-0304.txt");
+    expect(early).toBe("lodnarb-diagnostics-2026-01-02-0304.txt");
     expect([diagnosticsFileName(at), early].sort()).toEqual([early, diagnosticsFileName(at)]);
   });
 
@@ -163,8 +163,8 @@ describe("the file name", () => {
 
   it("recognises its own names and nothing else", () => {
     expect(isDiagnosticsFileName(diagnosticsFileName(at))).toBe(true);
-    expect(isDiagnosticsFileName("vesta-diagnostics-.txt")).toBe(false);
-    expect(isDiagnosticsFileName("vesta-diagnostics-2026-09-16-1819.txt.bak")).toBe(false);
+    expect(isDiagnosticsFileName("lodnarb-diagnostics-.txt")).toBe(false);
+    expect(isDiagnosticsFileName("lodnarb-diagnostics-2026-09-16-1819.txt.bak")).toBe(false);
     expect(isDiagnosticsFileName("model.gguf")).toBe(false);
     expect(isDiagnosticsFileName("../secrets.txt")).toBe(false);
   });

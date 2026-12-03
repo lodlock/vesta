@@ -16,7 +16,7 @@ const IDENTITY: RouterHostControlIdentity = {
   pid: 4100,
   initGeneration: 3,
   engine: "functiongemma",
-  modelPath: "/data/user/0/com.cosmico.vesta/files/router/functiongemma/models/0.1.0-exp.1/vesta-router-0.1.0-exp.1.litertlm",
+  modelPath: "/data/user/0/com.postcog.lodnarb/files/router/functiongemma/models/0.1.0-exp.1/vesta-router-0.1.0-exp.1.litertlm",
   modelLoaded: true,
   artifact: { sha256: "a".repeat(64), sizeBytes: 285577392 },
   initialized: true,

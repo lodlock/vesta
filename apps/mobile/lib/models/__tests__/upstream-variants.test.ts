@@ -178,7 +178,7 @@ describe("the evidence item it produces", () => {
     expect(item.capability).toBe("CONFIRMED_NON_THINKING");
     expect(item.weak).toBe(false);
     expect(item.detail).toContain("Qwen/Qwen3-4B-Instruct-2507");
-    expect(item.detail).toContain("pinned in Vesta's own catalog");
+    expect(item.detail).toContain("pinned in LODNARB's own catalog");
     expect(item.detail).toContain("https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507");
     expect(item.switchNames).toBeUndefined();
   });

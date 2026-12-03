@@ -1,8 +1,8 @@
-// Vesta's own reading of a routed scheduling call's temporal arguments.
+// LODNARB's own reading of a routed scheduling call's temporal arguments.
 //
 // THE RULE
 //
-//     A routed temporal argument is admitted only when it is the value Vesta's
+//     A routed temporal argument is admitted only when it is the value LODNARB's
 //     OWN scheduling rules resolve from the same words at the same reference
 //     instant. Anything else — a different value, or no reading at all — refuses
 //     the call and the turn escalates to the chat model.
@@ -12,7 +12,7 @@
 // Protocol 3 gives a router `referenceTime` and `timeZone`, which is what makes an
 // absolute `set_reminder.datetime` producible for "Don't let me forget the vet on
 // Friday". It also makes a ~100-300M-parameter classifier responsible for calendar
-// arithmetic, next-occurrence choice and meridiem policy — three things Vesta
+// arithmetic, next-occurrence choice and meridiem policy — three things LODNARB
 // already decides, deterministically, in `lib/scheduling/parse.ts`, and decided
 // that way precisely because a model asked to do them produces confidently wrong
 // answers (ADR-019).
@@ -20,10 +20,10 @@
 // The choice was therefore not "who resolves" but "whose answer wins". There is
 // only one defensible answer for a value that arms a device alarm:
 //
-//     The router PROPOSES a resolution. Vesta's parser is the authority.
+//     The router PROPOSES a resolution. LODNARB's parser is the authority.
 //
 // And the way that is made true in code rather than in a document is that a
-// disagreement REFUSES. Vesta does not quietly substitute its own value: a routed
+// disagreement REFUSES. LODNARB does not quietly substitute its own value: a routed
 // call silently rewritten is a call the eval corpus scores as correct and the
 // device executes as something else, and the divergence would never be visible.
 // It refuses, records both readings, and lets the turn escalate — the same
@@ -38,10 +38,10 @@
 // executable (`lib/scheduling/temporal-values.ts`). Nothing here restates a rule;
 // if it did, the two would drift and the drift would be invisible.
 //
-// WHAT VESTA CONSTRAINS, AND WHAT IT DELIBERATELY DOES NOT
+// WHAT LODNARB CONSTRAINS, AND WHAT IT DELIBERATELY DOES NOT
 //
 // Only what it can actually read, because a guard that constrains what it cannot
-// read refuses correct answers. Vesta's day vocabulary is narrower than a model's
+// read refuses correct answers. LODNARB's day vocabulary is narrower than a model's
 // — it knows `today`, `tomorrow`, `stasera` and the seven weekday names, and it
 // does NOT know "the 14th", "the day after tomorrow", "next week" or "in three
 // weeks".
@@ -50,7 +50,7 @@
 //                      value a wrong answer gets wrong by twelve hours.
 //   the date           constrained ONLY when `scanDay` finds a day. Otherwise the
 //                      date is unconstrained apart from a sanity window, because
-//                      "the 14th at 10am" is a correct answer Vesta cannot derive
+//                      "the 14th at 10am" is a correct answer LODNARB cannot derive
 //                      and must not refuse.
 //   the duration       constrained whenever `scanDuration` finds one. This is where
 //                      "two hours" answered as `minutes: 2` is caught.
@@ -62,7 +62,7 @@
 // user's intent only while the event is today or tomorrow. When a router places
 // such an hour further out, it has not contradicted rule 6; it has left the premise
 // rule 6 rests on. That is exactly rule 5's situation (a named future day with a
-// bare hour), and Vesta's answer to rule 5 is to ASK. So it asks.
+// bare hour), and LODNARB's answer to rule 5 is to ASK. So it asks.
 //
 // WHAT A REFUSAL COSTS
 //
@@ -74,8 +74,8 @@
 // WHAT IS MEASURED RATHER THAN ASSUMED
 //
 // `unverifiable` is recorded, not swallowed. A corpus case whose temporal
-// expression Vesta cannot scan will never route, and the honest fix is to widen
-// `lib/scheduling` — which is Vesta's work, not the model's. Hiding those behind a
+// expression LODNARB cannot scan will never route, and the honest fix is to widen
+// `lib/scheduling` — which is LODNARB's work, not the model's. Hiding those behind a
 // trusted model value would turn a measurable gap into a silent one.
 
 import { localDateStr, addDays, pad2 } from "../orchestrator/date-utils";
@@ -100,7 +100,7 @@ import type { Language } from "../orchestrator/types";
 import type { RouterTemporalContext, RouterToolCall } from "./types";
 
 /**
- * How far out a date Vesta could not derive is still allowed to be.
+ * How far out a date LODNARB could not derive is still allowed to be.
  *
  * A sanity window, not a semantic claim — it exists so that a model which answered
  * "remind me about the taxes" with a year in 2031 is refused, while "the 14th",
@@ -119,7 +119,7 @@ const FAMILY_BY_TOOL: Record<string, Family> = {
 };
 
 /**
- * What Vesta made of a routed call's temporal arguments.
+ * What LODNARB made of a routed call's temporal arguments.
  *
  * Four states, and they are four rather than two because they lead to four
  * different places:
@@ -127,14 +127,14 @@ const FAMILY_BY_TOOL: Record<string, Family> = {
  *   `not-temporal`   the tool schedules nothing. There is nothing to screen and
  *                    nothing to report; the call is admitted on the grounding
  *                    screen's verdict alone.
- *   `agreed`         Vesta re-derived the same value. Recorded, so an agreement is
+ *   `agreed`         LODNARB re-derived the same value. Recorded, so an agreement is
  *                    distinguishable from a screen that never ran.
- *   `clarify`        Vesta's rules say this is genuinely two-way (a bare hour, noon
+ *   `clarify`        LODNARB's rules say this is genuinely two-way (a bare hour, noon
  *                    vs midnight) or already past. The refusal has a QUESTION
  *                    behind it, and the question is the parser's own wording.
- *   `disagreed`      Vesta resolved a different value, or one the dispatcher could
+ *   `disagreed`      LODNARB resolved a different value, or one the dispatcher could
  *                    not execute at all.
- *   `unverifiable`   Vesta has no reading of its own. Fail closed: a value nothing
+ *   `unverifiable`   LODNARB has no reading of its own. Fail closed: a value nothing
  *                    checked is not thereby correct.
  */
 export type RoutedTemporalVerdict =
@@ -152,13 +152,13 @@ export type RoutedTemporalVerdict =
       argument: string;
       /** What the router proposed, as it proposed it. */
       proposed: unknown;
-      /** What Vesta resolved, in the form the argument takes. Null when unexecutable. */
+      /** What LODNARB resolved, in the form the argument takes. Null when unexecutable. */
       resolved: string | number | null;
       note: string;
     }
   | { state: "unverifiable"; note: string };
 
-/** One argument Vesta was able to check, and against what. */
+/** One argument LODNARB was able to check, and against what. */
 export interface RoutedTemporalCheck {
   argument: string;
   /** `clock`, `date`, `duration`, or `horizon` for the sanity window. */
@@ -173,7 +173,7 @@ export function refusesDispatch(verdict: RoutedTemporalVerdict): boolean {
 }
 
 /**
- * Screens one proposed call's temporal arguments against Vesta's own reading.
+ * Screens one proposed call's temporal arguments against LODNARB's own reading.
  *
  * Pure: the reference instant comes from `context`, never from the clock, so the
  * same (call, text, context) triple always gives the same verdict. That is the same
@@ -189,16 +189,16 @@ export function screenRoutedTemporal(
   const family = FAMILY_BY_TOOL[call.tool];
   if (family === undefined) return { state: "not-temporal" };
 
-  // Vesta's resolution runs on LOCAL date fields, which resolve against the
+  // LODNARB's resolution runs on LOCAL date fields, which resolve against the
   // device's OS timezone (`docs/ARCHITECTURE.md` §4.3). A context in another zone
-  // is a well-formed request Vesta cannot re-derive, so it says so rather than
+  // is a well-formed request LODNARB cannot re-derive, so it says so rather than
   // comparing against the wrong zone's calendar.
   if (!matchesDeviceZone(context)) {
     return {
       state: "unverifiable",
       note:
         `the request is anchored in ${context.timeZone}, which is not this device's zone; ` +
-        "Vesta resolves scheduling in local fields and cannot re-derive the value here",
+        "LODNARB resolves scheduling in local fields and cannot re-derive the value here",
     };
   }
 
@@ -245,7 +245,7 @@ export function screenRoutedTemporal(
     return {
       state: "unverifiable",
       note:
-        "Vesta reads no clock time in the request, so it cannot say whether the proposed " +
+        "LODNARB reads no clock time in the request, so it cannot say whether the proposed " +
         "value is the one its own rules would resolve",
     };
   }
@@ -265,7 +265,7 @@ export function screenRoutedTemporal(
       state: "clarify",
       reason: settled.ambiguous,
       detail: { hour12: settled.hour12 },
-      note: `Vesta's rules make this hour two-way ambiguous; the router resolved it anyway`,
+      note: `LODNARB's rules make this hour two-way ambiguous; the router resolved it anyway`,
     };
   }
 
@@ -277,12 +277,12 @@ export function screenRoutedTemporal(
     return {
       state: "clarify",
       reason: "time-in-past",
-      note: `Vesta resolves this request to ${localIso(settled.at)}, which is already past`,
+      note: `LODNARB resolves this request to ${localIso(settled.at)}, which is already past`,
     };
   }
 
   return compareInstant(call, family, settled.at, {
-    // The date is Vesta's to insist on only when it actually read a day.
+    // The date is LODNARB's to insist on only when it actually read a day.
     constrainDate: day !== null,
     // A bare hour settled by proximity is only a reading while the event is today
     // or tomorrow — see the header.
@@ -304,7 +304,7 @@ function screenDuration(
   if (!duration) {
     return {
       state: "unverifiable",
-      note: "Vesta reads no duration in the request, so the proposed one is unchecked",
+      note: "LODNARB reads no duration in the request, so the proposed one is unchecked",
     };
   }
 
@@ -328,7 +328,7 @@ function screenDuration(
       proposed: call.parameters[argument],
       resolved: duration.seconds,
       note:
-        `Vesta reads ${duration.seconds} seconds in the request and the router proposed ` +
+        `LODNARB reads ${duration.seconds} seconds in the request and the router proposed ` +
         `${proposed.value}`,
     };
   }
@@ -389,7 +389,7 @@ function compareInstant(
 
     if (proposedClock !== null) {
       // A bare hour placed outside today and tomorrow leaves rule 6's premise. Ask,
-      // because that is what Vesta's own rule 5 does with a future day and a bare
+      // because that is what LODNARB's own rule 5 does with a future day and a bare
       // hour — see the header.
       if (options.proximityHour && proposedDate !== null && options.now) {
         if (!withinProximityWindow(proposedDate, options.now)) {
@@ -398,7 +398,7 @@ function compareInstant(
             reason: "ambiguous-meridiem",
             detail: { hour12: options.proximityHour.hour },
             note:
-              `the request states a bare hour, which Vesta settles by which reading comes ` +
+              `the request states a bare hour, which LODNARB settles by which reading comes ` +
               `sooner; the router placed it on ${proposedDate}, where that rule says nothing`,
           };
         }
@@ -409,7 +409,7 @@ function compareInstant(
           argument,
           proposed: raw,
           resolved: format === "HH:MM" ? wantedClock : localIso(at),
-          note: `Vesta resolves the time in this request to ${wantedClock}, not ${proposedClock}`,
+          note: `LODNARB resolves the time in this request to ${wantedClock}, not ${proposedClock}`,
         };
       }
       checks.push({ argument, against: "clock", value: wantedClock });
@@ -423,7 +423,7 @@ function compareInstant(
             argument,
             proposed: raw,
             resolved: format === "YYYY-MM-DD" ? wantedDate : localIso(at),
-            note: `the request names a day Vesta resolves to ${wantedDate}, not ${proposedDate}`,
+            note: `the request names a day LODNARB resolves to ${wantedDate}, not ${proposedDate}`,
           };
         }
         checks.push({ argument, against: "date", value: wantedDate });
@@ -440,7 +440,7 @@ function compareInstant(
   if (checks.length === 0) {
     return {
       state: "unverifiable",
-      note: "the call carries no temporal argument Vesta was able to compare",
+      note: "the call carries no temporal argument LODNARB was able to compare",
     };
   }
   return { state: "agreed", checked: checks };
@@ -452,7 +452,7 @@ function withinProximityWindow(date: string, now: Date): boolean {
 }
 
 /**
- * The sanity window for a date Vesta could not derive.
+ * The sanity window for a date LODNARB could not derive.
  *
  * Measured from the resolved instant's own day rather than from the reference
  * instant, because when the date is unconstrained the resolved instant IS the
@@ -468,13 +468,13 @@ function horizonProblem(proposedDate: string, resolvedFrom: Date): string | null
   if (proposedDate > ceiling) {
     return (
       `the router placed this on ${proposedDate}, more than ${MAX_UNDERIVED_HORIZON_DAYS} days ` +
-      `after ${floor}, and the request names no day Vesta can derive that from`
+      `after ${floor}, and the request names no day LODNARB can derive that from`
     );
   }
   return null;
 }
 
-/** The naive local datetime Vesta's own producers write. Mirrors `intent-to-tool`. */
+/** The naive local datetime LODNARB's own producers write. Mirrors `intent-to-tool`. */
 function localIso(d: Date): string {
   return `${localDateStr(d)}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:00`;
 }

@@ -4,7 +4,7 @@
 // assistant prose, a tool result and a refused call all sit in the transcript,
 // and none of them is the user asking for anything — so the transcript is not
 // read here at all. What may authorize a model-proposed scheduling call is a
-// fact Vesta's own deterministic parser established about the USER's words:
+// fact LODNARB's own deterministic parser established about the USER's words:
 //
 //   new-request    THIS utterance is a scheduling request the parser recognized
 //                  and deliberately left to the model to finish

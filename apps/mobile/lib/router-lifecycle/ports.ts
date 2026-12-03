@@ -103,7 +103,7 @@ export interface RouterSlotStore {
  * How the activation asks the engine to actually run the artifact.
  *
  * TWO STAGES, KEPT APART. `load` is "the runtime opened the file" and `init` is
- * "the runtime accepted Vesta's tool surface". They fail for unrelated reasons -
+ * "the runtime accepted LODNARB's tool surface". They fail for unrelated reasons -
  * a corrupt artifact versus a tool schema that overflows the context window - and
  * `ActivationFailure` in `slots.ts` already distinguishes them, so the port does
  * too rather than collapsing both into a boolean.
@@ -123,7 +123,7 @@ export interface RouterEngineLoader {
   restart(engine: string): Promise<void>;
   /** Opens the artifact. Resolves with the failure rather than throwing. */
   load(engine: string, artifactPath: string): Promise<EngineStepResult>;
-  /** Declares Vesta's tool surface. Resolves with the failure rather than throwing. */
+  /** Declares LODNARB's tool surface. Resolves with the failure rather than throwing. */
   init(engine: string): Promise<EngineStepResult>;
 }
 

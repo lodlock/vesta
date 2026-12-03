@@ -1,10 +1,10 @@
 /**
- * The home-screen widget's links into the app: `vesta://chat?voice_text=…` (the mic button, via
- * VestaVoiceActivity) and `vesta://chat?focus=true` (the header and the chat bar).
+ * The home-screen widget's links into the app: `lodnarb://chat?voice_text=…` (the mic button, via
+ * LodnarbVoiceActivity) and `lodnarb://chat?focus=true` (the header and the chat bar).
  *
  * Two consumers, kept apart on purpose:
  *
- *   Expo Router   sees the URL first, as a PATH. `vesta://chat` is the path `/chat`, and there
+ *   Expo Router   sees the URL first, as a PATH. `lodnarb://chat` is the path `/chat`, and there
  *                 is no `chat` route — the chat screen is `/` (app/index.tsx). Without a rewrite
  *                 that is the Unmatched Route screen (build 1206). `app/+native-intent.tsx` uses
  *                 {@link redirectWidgetSystemPath} to send it to `/`. The payload never travels
@@ -23,14 +23,14 @@ export type WidgetLink =
   | { kind: "voice"; text: string; requestId?: string }
   | { kind: "focus" };
 
-/** A request id as VestaVoiceActivity writes it (a UUID); anything else is ignored. */
+/** A request id as LodnarbVoiceActivity writes it (a UUID); anything else is ignored. */
 const REQUEST_ID = /^[A-Za-z0-9-]{8,64}$/;
 
-/** The route part of a system path or URL: "vesta://chat?x" → "chat", "/chat" → "chat". */
+/** The route part of a system path or URL: "lodnarb://chat?x" → "chat", "/chat" → "chat". */
 function routeOf(pathOrUrl: string): string | null {
   const s = pathOrUrl.trim();
   if (!s) return null;
-  // Strip the scheme ("vesta:" plus any number of slashes) or a leading slash.
+  // Strip the scheme ("lodnarb:" plus any number of slashes) or a leading slash.
   const m = /^(?:[a-z][a-z0-9+.-]*:)?\/*([^?#]*)/i.exec(s);
   if (!m) return null;
   return m[1].replace(/\/+$/, "").toLowerCase();
@@ -111,7 +111,7 @@ export function parseWidgetLink(url: string | null | undefined): WidgetLink | nu
 //     a new widget request. That NEW request arrives through getInitialURL, not as an event.
 //
 // So delivery is deduplicated per REQUEST, never per process: the widget's voice links carry a
-// one-time `req` id (VestaVoiceActivity), and a request is delivered once per id however many
+// one-time `req` id (LodnarbVoiceActivity), and a request is delivered once per id however many
 // times or ways it is read. The same words spoken twice are two ids, and both are delivered.
 //
 // A link without an id (a third-party caller, `adb shell am start`, the widget's static focus

@@ -99,6 +99,8 @@ import {
   type LockPolicy,
 } from "../lib/lockscreen/policy";
 import type { Language } from "../lib/orchestrator/types";
+import { PLATFORM } from "../lib/brand";
+import { LODNARB_APP_VERSION } from "../lib/build/app-version";
 
 /** "Unlimited" reads better than the value that encodes it. */
 function retryLimitLabel(limit: RetryLimit): string {
@@ -347,7 +349,7 @@ export default function SettingsScreen() {
   const handleRemoveKnowledgeFile = (file: KnowledgeFile) => {
     Alert.alert(
       "Remove file",
-      `Remove "${file.filename}" from Vesta's context?`,
+      `Remove "${file.filename}" from LODNARB's context?`,
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -454,7 +456,7 @@ export default function SettingsScreen() {
           <View style={styles.toggleInfo}>
             <Text style={styles.toggleTitle}>Confirm actions</Text>
             <Text style={styles.toggleHint}>
-              Ask before Vesta sets alarms, creates events or reminders, or
+              Ask before LODNARB sets alarms, creates events or reminders, or
               opens a call or text.
             </Text>
           </View>
@@ -471,7 +473,7 @@ export default function SettingsScreen() {
       <Text style={styles.sectionTitle}>Memory</Text>
       <View style={styles.card}>
         <Text style={styles.knowledgeDesc}>
-          Review what Vesta remembers about you. Correct anything it
+          Review what LODNARB remembers about you. Correct anything it
           misunderstood, delete anything you&apos;d rather it forgot.
         </Text>
         <TouchableOpacity
@@ -487,7 +489,7 @@ export default function SettingsScreen() {
       <Text style={styles.sectionTitle}>Documents</Text>
       <View style={styles.card}>
         <Text style={styles.knowledgeDesc}>
-          Import PDFs, Word, or text files and ask Vesta about their contents —
+          Import PDFs, Word, or text files and ask LODNARB about their contents —
           indexed and searched on-device (RAG), fully offline.
         </Text>
         <TouchableOpacity
@@ -503,7 +505,7 @@ export default function SettingsScreen() {
       <Text style={styles.sectionTitle}>Knowledge Files</Text>
       <View style={styles.card}>
         <Text style={styles.knowledgeDesc}>
-          Upload .md files with personal context — preferences, routines, notes. Vesta uses them to know you better, fully offline.
+          Upload .md files with personal context — preferences, routines, notes. LODNARB uses them to know you better, fully offline.
         </Text>
 
         {knowledgeFiles.map((file) => (
@@ -650,7 +652,7 @@ export default function SettingsScreen() {
             </Text>
             <Text style={styles.toggleHint}>
               A multi-gigabyte model download can be cut short by a brief
-              network problem. Vesta waits and asks for the rest — it resumes
+              network problem. LODNARB waits and asks for the rest — it resumes
               where it stopped and never starts the download again from zero.
             </Text>
           </View>
@@ -773,7 +775,7 @@ export default function SettingsScreen() {
           Chat does call the router on every local turn, but no normal-chat code
           binds, loads or initializes it: only the developer screen does, so in
           ordinary use every turn escalates to the chat model. It is hidden with
-          the rest of the router surface (VESTA_ENABLE_ROUTER=1), so a normal
+          the rest of the router surface (LODNARB_ENABLE_ROUTER=1), so a normal
           build's Settings is unchanged, and it moves out of this gate when the
           router lifecycle is wired — which is one condition, not a redesign.
 
@@ -789,7 +791,7 @@ export default function SettingsScreen() {
                 shared row leaves the paragraph a few words wide. */}
             <Text style={styles.toggleHint}>
               Which model decides that a request is an action and which tool it
-              maps to. Vesta screens whatever it proposes against your own words
+              maps to. LODNARB screens whatever it proposes against your own words
               before anything runs, whichever one you pick.
             </Text>
             <View style={[styles.choiceRow, styles.choiceRowStacked]}>
@@ -846,7 +848,7 @@ export default function SettingsScreen() {
       <Text style={styles.sectionTitle}>MCP Server</Text>
       <View style={styles.card}>
         <Text style={styles.knowledgeDesc}>
-          Let a laptop agent (Claude Code / Desktop) call Vesta&apos;s read tools
+          Let a laptop agent (Claude Code / Desktop) call LODNARB&apos;s read tools
           over your Wi-Fi. Your data stays on the phone.
         </Text>
         <TouchableOpacity
@@ -862,15 +864,17 @@ export default function SettingsScreen() {
       <Text style={styles.sectionTitle}>About</Text>
       <View style={styles.card}>
         <Text style={styles.aboutText}>
-          Vesta is an offline-first AI assistant that runs entirely on your device. No cloud, no data leaves your phone.
+          LODNARB is an offline-first AI assistant that runs entirely on your device. No cloud, no data leaves your phone.
         </Text>
-        <Text style={styles.versionText}>v0.1.0 — Fase 5 (Reliability &amp; Release)</Text>
+        <Text style={styles.versionText}>
+          {PLATFORM.productName} {LODNARB_APP_VERSION} · {PLATFORM.publisher}
+        </Text>
       </View>
     </ScrollView>
   );
 }
 
-// Lets the user make Vesta the system assistant, so the assistant gesture
+// Lets the user make LODNARB the system assistant, so the assistant gesture
 // goes straight to a spoken scheduling command. Opens a SYSTEM screen and
 // nothing more — an app cannot, and should not, make itself the default.
 function AssistantCard() {
@@ -963,11 +967,11 @@ function AssistantCard() {
   const request = async () => {
     try {
       const outcome: AssistantRoleOutcome = await requestAssistantRole();
-      if (outcome === "held") setNote("Vesta is already your assistant.");
+      if (outcome === "held") setNote("LODNARB is already your assistant.");
       else if (outcome === "settings")
-        setNote("Pick Vesta under “Digital assistant app”.");
+        setNote("Pick LODNARB under “Digital assistant app”.");
       else if (outcome === "no-activity")
-        setNote("Open Vesta and try again.");
+        setNote("Open LODNARB and try again.");
       else if (outcome === "unavailable")
         setNote("This device has no assistant setting.");
       else setNote(null);
@@ -982,8 +986,8 @@ function AssistantCard() {
     <View style={styles.card}>
       <Text style={styles.knowledgeDesc}>
         {isDefault
-          ? "Vesta is your digital assistant. The assistant gesture starts voice input and runs timers, alarms and reminders without loading the model."
-          : "Make Vesta your digital assistant, and the assistant gesture will start voice input and run timers, alarms and reminders straight away."}
+          ? "LODNARB is your digital assistant. The assistant gesture starts voice input and runs timers, alarms and reminders without loading the model."
+          : "Make LODNARB your digital assistant, and the assistant gesture will start voice input and run timers, alarms and reminders straight away."}
       </Text>
       {note && <Text style={styles.knowledgeDesc}>{note}</Text>}
       <TouchableOpacity
@@ -992,7 +996,7 @@ function AssistantCard() {
         activeOpacity={0.8}
       >
         <Text style={styles.btnPrimaryText}>
-          {isDefault ? "Assistant settings" : "Set Vesta as assistant"}
+          {isDefault ? "Assistant settings" : "Set LODNARB as assistant"}
         </Text>
       </TouchableOpacity>
 
@@ -1120,7 +1124,7 @@ const LOCK_LABELS: Record<LockCapabilityId, string> = {
   general_questions: "General questions",
   provider_handoff: "Handoffs to other AI apps",
   private_actions: "Messages, calls, calendar, reminders, documents",
-  vesta_app: "Vesta chats and settings",
+  lodnarb_app: "LODNARB chats and settings",
 };
 const POLICY_LABELS: Record<LockPolicy, string> = {
   allow_locked: "Allow",
@@ -1150,7 +1154,7 @@ function LockScreenCard() {
       <Text style={styles.knowledgeDesc}>
         What the assistant may do when you invoke it on the lock screen. “Allow” shows the
         result there; “Allow, hide details” runs it and shows the result only after you unlock;
-        “Hold until unlock” keeps the request and continues when you next open Vesta unlocked;
+        “Hold until unlock” keeps the request and continues when you next open LODNARB unlocked;
         “Require unlock” asks you to unlock first. Questions on the lock screen are answered
         without your chats, memories or documents. Another app is never opened while locked.
       </Text>

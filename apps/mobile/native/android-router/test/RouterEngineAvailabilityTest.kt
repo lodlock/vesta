@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,7 +17,7 @@ import org.junit.Test
 class RouterEngineAvailabilityTest {
 
     private val needleOk = { EngineAvailability.OK }
-    private val needleBroken = { EngineAvailability.unavailable("libvesta_needle_jni not loaded") }
+    private val needleBroken = { EngineAvailability.unavailable("liblodnarb_needle_jni not loaded") }
     private val gemmaOk = { EngineAvailability.OK }
     private val gemmaBroken = { EngineAvailability.unavailable("liblitertlm_jni not loaded") }
 
@@ -43,7 +43,7 @@ class RouterEngineAvailabilityTest {
      * The regression this whole file exists for.
      *
      * The Needle vendor drop is arm64-v8a only, so on any other ABI
-     * `libvesta_needle_jni.so` is absent by construction while LiteRT-LM's own
+     * `liblodnarb_needle_jni.so` is absent by construction while LiteRT-LM's own
      * library is right there in the APK. Under the old global gate that device had
      * no working router at all, and the refusal named the wrong library.
      */

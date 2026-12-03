@@ -1,6 +1,6 @@
 # Thinking / reasoning capability detection
 
-**Current.** How Vesta decides whether an installed model has a distinct
+**Current.** How LODNARB decides whether an installed model has a distinct
 thinking/reasoning channel, what evidence that decision is allowed to rest on,
 and what it deliberately does not claim.
 
@@ -49,8 +49,8 @@ can actually turn the channel on and off.
 
 | Status | Label | Means |
 |---|---|---|
-| `optional` | **Thinking optional** | Vesta can actually control reasoning on and off for this artifact on this lane: a switch was read from the artifact, the lane carries it, **and** the lane can show the runtime honoured it. This is the only status with a control on screen |
-| `observed` | **Thinking observed** | This exact installed artifact **has** physically emitted reasoning on this device, and Vesta cannot currently control whether it does |
+| `optional` | **Thinking optional** | LODNARB can actually control reasoning on and off for this artifact on this lane: a switch was read from the artifact, the lane carries it, **and** the lane can show the runtime honoured it. This is the only status with a control on screen |
+| `observed` | **Thinking observed** | This exact installed artifact **has** physically emitted reasoning on this device, and LODNARB cannot currently control whether it does |
 | `capable` | **Thinking capable** | Artifact or publisher evidence says a reasoning channel is supported; this artifact has not been observed using one here; there is no attested control |
 | `none` | **No thinking mode** | Exact variant / artifact / lane evidence says it is non-thinking. See the limitation below |
 | `unknown` | **Thinking mode unknown** | Evidence insufficient, ambiguous or conflicting |
@@ -58,7 +58,7 @@ can actually turn the channel on and off.
 Three rules hold over the whole type:
 
 - **Capability is not controllability.** A switch in a template is not a switch
-  Vesta can attest.
+  LODNARB can attest.
 - **Observation is not controllability.** Seeing reasoning says the model
   reasons, never that it can be stopped.
 - **Absence of observed thinking NEVER proves non-thinking.** `none` comes only
@@ -66,7 +66,7 @@ Three rules hold over the whole type:
 
 Precedence is `optional` > `observed` > `capable` > `none` > `unknown`.
 `optional` outranks `observed` because the definition of `observed` says in so
-many words that Vesta cannot control the channel. `observed` outranks `capable`
+many words that LODNARB cannot control the channel. `observed` outranks `capable`
 because one is a thing that happened and the other is a claim about a model.
 
 **Why this layer exists — the QAIRT case, from device evidence.** A Qwen3
@@ -75,7 +75,7 @@ bundle's template carries `enable_thinking`, so the capability is
 `applyChatTemplate`, so the control is offered; and GenieX renders the template
 itself and reports nothing back, so nothing in the build can attest that the
 flag did anything (`THINKING_SWITCH_LANES[...].attested === false`). Labelling
-that model "Thinking optional" is a claim about Vesta's control that Vesta
+that model "Thinking optional" is a claim about LODNARB's control that LODNARB
 cannot make. It **has** been seen producing a reasoning block on device — which
 is a fact — so it reads **Thinking observed**.
 
@@ -105,7 +105,7 @@ Four states (`ThinkingCapability` in `lib/models/thinking-capability.ts`):
 | State | Means | Status it feeds |
 |---|---|---|
 | `CONFIRMED_THINKING` | The chat format expresses a reasoning channel with no switch to turn it off, **or** a real generation produced one | `observed` if an in-scope observation exists, else `capable` |
-| `OPTIONAL_THINKING` | The chat format carries a reasoning channel *and* a variable that enables or disables it. The Qwen3 hybrid shape, and the state in which Vesta's own `enableThinking` is meaningful | `optional` on an attested lane only, else `observed`/`capable` — and on an unattested lane no control is offered either |
+| `OPTIONAL_THINKING` | The chat format carries a reasoning channel *and* a variable that enables or disables it. The Qwen3 hybrid shape, and the state in which LODNARB's own `enableThinking` is meaningful | `optional` on an attested lane only, else `observed`/`capable` — and on an unattested lane no control is offered either |
 | `CONFIRMED_NON_THINKING` | A chat template **was read** and expresses no reasoning channel at all | `none` |
 | `UNKNOWN` | Nothing readable said either way | `unknown` |
 
@@ -114,7 +114,7 @@ evidence can actually distinguish, and the one nuance worth stating is a
 limitation rather than a missing state:
 
 > `CONFIRMED_NON_THINKING` means *this model has no dedicated thinking mode in
-> the format Vesta drives it with.* It is **not** a promise that the weights
+> the format LODNARB drives it with.* It is **not** a promise that the weights
 > never emit reasoning prose.
 
 That sentence is a single exported constant (`CAPABILITY_LIMITS`) and is
@@ -156,7 +156,7 @@ this one is not.
    rendered for the bytes on disk, which is why nothing overrides it.
    A **switch outranks a marker**: a template carrying both is the hybrid shape
    and resolves to `OPTIONAL_THINKING`. Reporting Qwen3's template as always-on
-   would make Vesta's own `enableThinking: false` look like it was fighting the
+   would make LODNARB's own `enableThinking: false` look like it was fighting the
    model.
 2. **A runtime OBSERVATION.** It outranks the two steps below it because they
    are claims about a model while this is a thing that happened. It never
@@ -267,7 +267,7 @@ resolves wins:
 
 | Route | Read from | Example |
 |---|---|---|
-| `repo-pin` | `REPO_VARIANT_PINS`, for the repos Vesta's own catalog ships | `unsloth/Qwen3-4B-Instruct-2507-GGUF` |
+| `repo-pin` | `REPO_VARIANT_PINS`, for the repos LODNARB's own catalog ships | `unsloth/Qwen3-4B-Instruct-2507-GGUF` |
 | `artifact-metadata` | the GGUF's `general.*` keys, or a bundle neighbour's `_name_or_path` | `general.base_model.0.repo_url = https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507` |
 | `hf-repo` | the repo name, derived rather than pinned | `Qwen/Qwen3-4B-Thinking-2507` |
 | `runtime-model-name` | the GenieX model manager's own key | `ai-hub-models/Qwen3-4B-Instruct-2507` |
@@ -296,7 +296,7 @@ properties are then read from the publisher. The first decides nothing, ever;
 the second identifies, and the identification is what carries the authority.
 
 **Identity is resolved on every read, never stored.** The record keeps the raw
-`provenance` claims; which variant they name is a question about Vesta's own
+`provenance` claims; which variant they name is a question about LODNARB's own
 table, and a table that gains a row should change the answer for a model already
 installed.
 
@@ -557,7 +557,7 @@ Each rules out a control that would lie:
    A model that is `OPTIONAL` because its PUBLISHER says so — a QAIRT bundle
    identified by provenance whose own tokenizer config exposed no template — has
    nothing here to carry the value. The identity is still honoured for the
-   STATE; it just cannot produce a switch, and offering one would be Vesta
+   STATE; it just cannot produce a switch, and offering one would be LODNARB
    pretending it read a template it did not.
    (`blocked: "no-switch-in-artifact"`)
 3. **the lane passes the value to the model at all.**
@@ -577,8 +577,8 @@ on a runtime's behalf:
 
 | Lane | Applies it? | Attested? | How |
 |---|---|---|---|
-| `llama_cpp` | yes | **yes** | `llm-engine.generate` passes `enable_thinking` into llama.rn's `completion`, which hands it to `getFormattedChat` and so to the Jinja renderer as the template variable of that name. Vesta's assist surface has driven it as `false` since that surface existed |
-| `geniex_llama_cpp` | yes | **no** | `npuGenerate` forwards `enableThinking` to `VestaNpuModule.generate`, which calls GenieX's own `applyChatTemplate(messages, tools, enableThinking, addGenerationPrompt)` — the SDK parameter, read out of the AAR |
+| `llama_cpp` | yes | **yes** | `llm-engine.generate` passes `enable_thinking` into llama.rn's `completion`, which hands it to `getFormattedChat` and so to the Jinja renderer as the template variable of that name. LODNARB's assist surface has driven it as `false` since that surface existed |
+| `geniex_llama_cpp` | yes | **no** | `npuGenerate` forwards `enableThinking` to `LodnarbNpuModule.generate`, which calls GenieX's own `applyChatTemplate(messages, tools, enableThinking, addGenerationPrompt)` — the SDK parameter, read out of the AAR |
 | `qualcomm_npu` | yes | **no** | the same native call; one `LlmWrapper` serves both GenieX lanes |
 | anything else | **no** | no | there is nothing to pass it to, and no control is offered |
 
@@ -588,7 +588,7 @@ itself and reports nothing about what it did, and QAIRT's reasoning output is
 still an open audit (`docs/BUGS.md`). So no switch is drawn there, and the
 detail line under the badge says both halves: *"This lane would send it as
 `enable_thinking` — GenieX's own `applyChatTemplate(..., enableThinking, ...)`
-— but it renders the template itself and reports nothing back, so Vesta cannot
+— but it renders the template itself and reports nothing back, so LODNARB cannot
 confirm the runtime honoured it. No reasoning control is offered here until that
 can be verified."*
 
@@ -605,9 +605,9 @@ never be claimed is that QAIRT honoured it.**
 
 `ThinkingPreference` is `"on" | "off" | null`.
 
-- `null` — **the model's own default**, and what every row starts at. Vesta
+- `null` — **the model's own default**, and what every row starts at. LODNARB
   sends **nothing** to the runtime, so the template default stands rather than
-  Vesta's restatement of what it believes that default to be. For Qwen3 that is
+  LODNARB's restatement of what it believes that default to be. For Qwen3 that is
   reasoning ON; llama.rn's own fallback for an absent value is also `true`, so
   "unset" and "on" behave identically *today* — which is exactly why they are
   kept apart. A template whose default is off would make them differ, and the
@@ -615,7 +615,7 @@ never be claimed is that QAIRT honoured it.**
 - `"on"` → `enable_thinking: true`, `"off"` → `enable_thinking: false`.
 
 A two-state toggle would have to pick one as the initial position, which would
-silently make every switchable model Vesta's choice on first render.
+silently make every switchable model LODNARB's choice on first render.
 
 ### Where it is stored, and where it is read
 
@@ -635,7 +635,7 @@ silently make every switchable model Vesta's choice on first render.
   preference stored on such a row while the control WAS offered is still sent,
   and can no longer be changed from the Models screen. It is reported rather
   than hidden (`applied`, the summary line, the diagnostics report), and
-  clearing it silently would be Vesta retracting a user's choice on its own.
+  clearing it silently would be LODNARB retracting a user's choice on its own.
 - **Read** by `lib/llm/thinking-mode.ts`, once per turn, for the **LOADED
   session's** model id (`loadedSession().modelId`) — never for the registry's
   `is_active` row. Those come apart, and reading the wrong one applies one
@@ -645,7 +645,7 @@ silently make every switchable model Vesta's choice on first render.
 
 `enableThinkingForTurn({ preference, suppressed })`:
 
-1. `suppressed` → `false`. **Vesta's own policy wins.** The spoken assist
+1. `suppressed` → `false`. **LODNARB's own policy wins.** The spoken assist
    surface has no room to think out loud and background memory extraction is not
    a conversation; both passed `false` before there was a preference, and a
    user's "Thinking on" must not turn reasoning on inside them. A suppressed

@@ -1,4 +1,4 @@
-// What THIS build of Vesta can host, assembled once.
+// What THIS build of LODNARB can host, assembled once.
 //
 // `RouterHost` is the right-hand side of every compatibility question in
 // `lib/router-model/compat.ts`, and until now nothing built one: the contract
@@ -46,7 +46,7 @@
 //                 table `deviceRouterEngineLoader` reads before it calls
 //                 `initRouter`, which is what makes this digest a digest of the
 //                 bytes that will actually be sent rather than of a second
-//                 string that happened to be passed in. There is no Vesta router
+//                 string that happened to be passed in. There is no LODNARB router
 //                 model for either engine yet, so the table holds null for both
 //                 and this reports the digest as null — which `compat.ts`
 //                 refuses as `inference-contract-unverifiable`. That is the

@@ -401,7 +401,7 @@ export function formatCacheReport(
         for (const match of a.matches ?? []) lines.push(match);
       } else if ((a.matches?.length ?? 0) > 0) {
         // The raw entries run to tens of kilobytes and belong in logcat.
-        lines.push("(raw entries omitted — see logcat, VestaNpu tag)");
+        lines.push("(raw entries omitted — see logcat, LodnarbNpu tag)");
       }
     } else if (file.content) {
       // Whether the file mentions the model is the finding; the file is not.
@@ -597,7 +597,7 @@ export function formatGenieXLog(
     lines.push(
       `(newest ${tail.length} of ${all.length} lines; ${
         all.length - tail.length
-      } older omitted — see logcat, VestaNpu tag)`,
+      } older omitted — see logcat, LodnarbNpu tag)`,
       "",
     );
     for (const line of tail) lines.push(clip(line));
@@ -651,7 +651,7 @@ export interface InstalledReportLike {
  * The zero-length files get their own line because that set is exactly what
  * `checkBundle()` reads as "the download did not finish" — a bundle listed as
  * installed, with paths that resolve, and a zero-byte `.lock` beside the
- * weights is a Vesta false negative rather than a broken download.
+ * weights is a LODNARB false negative rather than a broken download.
  *
  * `detail` defaults to "full", which is what this has always produced and what
  * the shared report wants. "summary" drops the one unbounded thing in here —
@@ -712,7 +712,7 @@ export function formatInstalledReport(
 // it @Nullable and gives it a default), so the unfiltered call was already
 // production's own call, repeated, and the second was a guess at a key in the
 // runtime's platform.json — which fails the whole call when it is wrong rather
-// than reporting anything, and which Vesta has no business guessing at: the SoC
+// than reporting anything, and which LODNARB has no business guessing at: the SoC
 // id and AI Hub's asset key are different vocabularies by design (see
 // CompatibleHubModel).
 //

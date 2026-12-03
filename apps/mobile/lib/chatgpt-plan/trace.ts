@@ -1,7 +1,7 @@
 /**
  * Process-local record of ChatGPT-plan auth events, for Diagnostics.
  *
- * Classifications only: an event name, a Vesta profile id and an outcome code. Never a token,
+ * Classifications only: an event name, a LODNARB profile id and an outcome code. Never a token,
  * an authorization code, a PKCE verifier, state, nonce, an ID token or an authorization URL —
  * and every string is passed through the shared `redactSecrets` boundary anyway, because this
  * record is displayed and exported. Bounded; a restart clears it.

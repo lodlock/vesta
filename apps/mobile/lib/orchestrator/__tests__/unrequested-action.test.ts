@@ -121,7 +121,7 @@ function thread(id: string, lang: "en" | "it" = "en") {
       });
       return res;
     },
-    /** An assistant message Vesta did not produce from a parser question. */
+    /** An assistant message LODNARB did not produce from a parser question. */
     assistantSaid(content: string) {
       history.push({ id: `${id}-x${history.length}`, conversationId: id, role: "assistant", content, createdAt: NOW.getTime() });
     },
@@ -138,7 +138,7 @@ beforeEach(() => {
 });
 
 describe("the physical failure: model history never becomes authority", () => {
-  it("1.7B proposes set_alarm, Vesta refuses; the thread changes model; 4B's set_alarm on 'now' is refused", async () => {
+  it("1.7B proposes set_alarm, LODNARB refuses; the thread changes model; 4B's set_alarm on 'now' is refused", async () => {
     const c = thread("phys");
     // Turn 1 — model A, the weaker thread model, with the placeholder message.
     mockGenerate.mockResolvedValueOnce(

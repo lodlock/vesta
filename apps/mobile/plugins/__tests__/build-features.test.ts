@@ -48,7 +48,7 @@ jest.mock("expo/config-plugins", () => ({
 const features = require("../build-features");
 
 const MOBILE_ROOT = path.resolve(__dirname, "..", "..");
-const ENV_KEYS = ["VESTA_ENABLE_NPU", "VESTA_ENABLE_ROUTER", "VESTA_SCHEDULING_ONLY"];
+const ENV_KEYS = ["LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY"];
 const SAVED_ENV: Record<string, string | undefined> = {};
 for (const k of ENV_KEYS) SAVED_ENV[k] = process.env[k];
 
@@ -94,9 +94,9 @@ function stampsWrittenBy(pluginFile: string, env: Record<string, string | undefi
   for (const mod of propsMods) props = mod({ modResults: props }).modResults;
   const get = (key: string) => props.find((p) => p.key === key)?.value;
   return {
-    npu: get("vesta.features.npu"),
-    router: get("vesta.features.router"),
-    schedulingOnly: get("vesta.features.schedulingOnly"),
+    npu: get("lodnarb.features.npu"),
+    router: get("lodnarb.features.router"),
+    schedulingOnly: get("lodnarb.features.schedulingOnly"),
     props,
   };
 }
@@ -109,25 +109,25 @@ function fakeTree(opts: {
   schedulingOnlyManifest?: boolean;
   noGradleProperties?: boolean;
 }): string {
-  const root = tempDir("vesta-features-tree-");
+  const root = tempDir("lodnarb-features-tree-");
   const android = path.join(root, "android");
-  const java = path.join(android, "app/src/main/java/com/cosmico/vesta");
+  const java = path.join(android, "app/src/main/java/com/postcog/lodnarb");
   fs.mkdirSync(java, { recursive: true });
   if (!opts.noGradleProperties) {
     const lines = ["# generated", "android.useAndroidX=true"];
     for (const [id, value] of Object.entries(opts.stamps ?? {})) {
-      lines.push(`vesta.features.${id}=${value}`);
+      lines.push(`lodnarb.features.${id}=${value}`);
     }
     fs.writeFileSync(path.join(android, "gradle.properties"), lines.join("\n") + "\n");
   }
   let gradle = "dependencies {\n}\n";
   if (opts.npuFiles) {
-    fs.writeFileSync(path.join(java, "VestaNpuModule.kt"), "// bridge");
+    fs.writeFileSync(path.join(java, "LodnarbNpuModule.kt"), "// bridge");
     gradle = 'dependencies {\n    implementation("com.qualcomm.qti:geniex-android:0.6.1")\n}\n';
   }
   if (opts.routerFiles) {
-    fs.writeFileSync(path.join(java, "VestaRouterService.kt"), "// router");
-    gradle += "// >>> vesta needle router (plugins/with-needle-router.js) >>>\n// <<< vesta needle router <<<\n";
+    fs.writeFileSync(path.join(java, "LodnarbRouterService.kt"), "// router");
+    gradle += "// >>> lodnarb needle router (plugins/with-needle-router.js) >>>\n// <<< lodnarb needle router <<<\n";
   }
   fs.writeFileSync(path.join(android, "app/build.gradle"), gradle);
   const manifest = opts.schedulingOnlyManifest
@@ -147,8 +147,8 @@ const FULL_TREE = () =>
 // ---------------------------------------------------------------------------
 
 describe("A/B. the NPU plugin stamps what it applied", () => {
-  it("A: VESTA_ENABLE_NPU=1 stamps npu=true", () => {
-    expect(stampsWrittenBy("../with-system-actions", { VESTA_ENABLE_NPU: "1" }).npu).toBe("true");
+  it("A: LODNARB_ENABLE_NPU=1 stamps npu=true", () => {
+    expect(stampsWrittenBy("../with-system-actions", { LODNARB_ENABLE_NPU: "1" }).npu).toBe("true");
   });
 
   it("B: no flag stamps an explicit npu=false, not nothing", () => {
@@ -156,10 +156,10 @@ describe("A/B. the NPU plugin stamps what it applied", () => {
   });
 
   it("stamps from the SAME value that set the NPU gradle properties", () => {
-    const on = stampsWrittenBy("../with-system-actions", { VESTA_ENABLE_NPU: "true" });
+    const on = stampsWrittenBy("../with-system-actions", { LODNARB_ENABLE_NPU: "true" });
     expect(on.npu).toBe("true");
     expect(on.props.find((p) => p.key === "reactNativeArchitectures")?.value).toBe("arm64-v8a");
-    const off = stampsWrittenBy("../with-system-actions", { VESTA_ENABLE_NPU: "0" });
+    const off = stampsWrittenBy("../with-system-actions", { LODNARB_ENABLE_NPU: "0" });
     expect(off.npu).toBe("false");
     expect(off.props.find((p) => p.key === "android.minSdkVersion")).toBeUndefined();
   });
@@ -167,7 +167,7 @@ describe("A/B. the NPU plugin stamps what it applied", () => {
   // docs/BUGS.md #25, which would otherwise leave a tree contradicting its
   // own npu=false stamp.
   it("removes the copied bridge from a tree prebuilt with NPU when the flag is off", () => {
-    const android = path.join(tempDir("vesta-npu-dangerous-"), "android");
+    const android = path.join(tempDir("lodnarb-npu-dangerous-"), "android");
     const run = (env: Record<string, string | undefined>) => {
       dangerousMods.length = 0;
       setEnv(env);
@@ -176,16 +176,16 @@ describe("A/B. the NPU plugin stamps what it applied", () => {
         mod({ modRequest: { projectRoot: MOBILE_ROOT, platformProjectRoot: android } });
       }
     };
-    const bridge = path.join(android, "app/src/main/java/com/cosmico/vesta/VestaNpuModule.kt");
+    const bridge = path.join(android, "app/src/main/java/com/postcog/lodnarb/LodnarbNpuModule.kt");
     const log = jest.spyOn(console, "log").mockImplementation(() => {});
     try {
-      run({ VESTA_ENABLE_NPU: "1" });
+      run({ LODNARB_ENABLE_NPU: "1" });
       expect(fs.existsSync(bridge)).toBe(true);
       run({});
       expect(fs.existsSync(bridge)).toBe(false);
       // The unconditional sources are untouched by the removal.
       expect(
-        fs.existsSync(path.join(android, "app/src/main/java/com/cosmico/vesta/SystemActionsPackage.kt")),
+        fs.existsSync(path.join(android, "app/src/main/java/com/postcog/lodnarb/SystemActionsPackage.kt")),
       ).toBe(true);
     } finally {
       log.mockRestore();
@@ -194,8 +194,8 @@ describe("A/B. the NPU plugin stamps what it applied", () => {
 });
 
 describe("C. the router plugin stamps what it applied", () => {
-  it("VESTA_ENABLE_ROUTER=1 stamps router=true", () => {
-    expect(stampsWrittenBy("../with-needle-router", { VESTA_ENABLE_ROUTER: "1" }).router).toBe("true");
+  it("LODNARB_ENABLE_ROUTER=1 stamps router=true", () => {
+    expect(stampsWrittenBy("../with-needle-router", { LODNARB_ENABLE_ROUTER: "1" }).router).toBe("true");
   });
   it("no flag stamps router=false", () => {
     expect(stampsWrittenBy("../with-needle-router", {}).router).toBe("false");
@@ -203,11 +203,11 @@ describe("C. the router plugin stamps what it applied", () => {
 });
 
 describe("D. the permission profile stamps scheduling-only", () => {
-  it("VESTA_SCHEDULING_ONLY=1 stamps schedulingOnly=true", () => {
+  it("LODNARB_SCHEDULING_ONLY=1 stamps schedulingOnly=true", () => {
     const log = jest.spyOn(console, "log").mockImplementation(() => {});
     try {
       expect(
-        stampsWrittenBy("../with-permission-profile", { VESTA_SCHEDULING_ONLY: "1" }).schedulingOnly,
+        stampsWrittenBy("../with-permission-profile", { LODNARB_SCHEDULING_ONLY: "1" }).schedulingOnly,
       ).toBe("true");
     } finally {
       log.mockRestore();
@@ -220,21 +220,21 @@ describe("D. the permission profile stamps scheduling-only", () => {
 
 describe("stamp writing", () => {
   it("rewrites an existing stamp in place rather than appending a second", () => {
-    const props: GradleProperty[] = [{ type: "property", key: "vesta.features.npu", value: "true" }];
+    const props: GradleProperty[] = [{ type: "property", key: "lodnarb.features.npu", value: "true" }];
     features.setFeatureStamp(props, "npu", false);
-    expect(props).toEqual([{ type: "property", key: "vesta.features.npu", value: "false" }]);
+    expect(props).toEqual([{ type: "property", key: "lodnarb.features.npu", value: "false" }]);
   });
 
   it("refuses an unknown feature rather than writing a key nothing reads", () => {
-    expect(() => features.setFeatureStamp([], "vision", true)).toThrow("Unknown Vesta build feature");
+    expect(() => features.setFeatureStamp([], "vision", true)).toThrow("Unknown LODNARB build feature");
   });
 
-  it("is the only VESTA_* reader among the plugins", () => {
+  it("is the only LODNARB_* reader among the plugins", () => {
     const dir = path.join(MOBILE_ROOT, "plugins");
     for (const file of fs.readdirSync(dir).filter((f) => f.endsWith(".js"))) {
       if (file === "build-features.js") continue;
       const code = fs.readFileSync(path.join(dir, file), "utf8");
-      expect({ file, reads: /process\.env\.VESTA_/.test(code) }).toEqual({ file, reads: false });
+      expect({ file, reads: /process\.env\.LODNARB_/.test(code) }).toEqual({ file, reads: false });
     }
   });
 });
@@ -277,8 +277,8 @@ describe("E. stamp reading is three-valued", () => {
   });
 
   it("tolerates CRLF and whitespace the way java.util.Properties does", () => {
-    const props = features.parseGradleProperties("# c\r\n vesta.features.npu = true \r\n!x\r\n");
-    expect(props.get("vesta.features.npu")).toBe("true");
+    const props = features.parseGradleProperties("# c\r\n lodnarb.features.npu = true \r\n!x\r\n");
+    expect(props.get("lodnarb.features.npu")).toBe("true");
   });
 });
 
@@ -293,9 +293,9 @@ describe("F/G. provenance reads the generated tree, never the shell", () => {
     return out!.extra.buildProvenance.features;
   }
 
-  it("F: shell says VESTA_ENABLE_NPU=1, tree stamp says false → provenance says off", () => {
+  it("F: shell says LODNARB_ENABLE_NPU=1, tree stamp says false → provenance says off", () => {
     const root = fakeTree({ stamps: { npu: "false", router: "false", schedulingOnly: "false" } });
-    setEnv({ VESTA_ENABLE_NPU: "1", VESTA_ENABLE_ROUTER: "1" });
+    setEnv({ LODNARB_ENABLE_NPU: "1", LODNARB_ENABLE_ROUTER: "1" });
     expect(provenanceFor(root)).toMatchObject({ npu: "off", router: "off", treeFound: true });
   });
 
@@ -307,7 +307,7 @@ describe("F/G. provenance reads the generated tree, never the shell", () => {
 
   it("a stale legacy tree under a fully-flagged shell is not-recorded, not on", () => {
     const root = fakeTree({ npuFiles: true });
-    setEnv({ VESTA_ENABLE_NPU: "1", VESTA_ENABLE_ROUTER: "1" });
+    setEnv({ LODNARB_ENABLE_NPU: "1", LODNARB_ENABLE_ROUTER: "1" });
     expect(provenanceFor(root)).toMatchObject({
       npu: "not-recorded",
       router: "not-recorded",
@@ -348,14 +348,14 @@ describe("profiles", () => {
 
   it("builds an environment that sets or CLEARS every flag", () => {
     expect(features.profileEnv("full")).toEqual({
-      VESTA_ENABLE_NPU: "1",
-      VESTA_ENABLE_ROUTER: "1",
-      VESTA_SCHEDULING_ONLY: null,
+      LODNARB_ENABLE_NPU: "1",
+      LODNARB_ENABLE_ROUTER: "1",
+      LODNARB_SCHEDULING_ONLY: null,
     });
     expect(features.profileEnv("default")).toEqual({
-      VESTA_ENABLE_NPU: null,
-      VESTA_ENABLE_ROUTER: null,
-      VESTA_SCHEDULING_ONLY: null,
+      LODNARB_ENABLE_NPU: null,
+      LODNARB_ENABLE_ROUTER: null,
+      LODNARB_SCHEDULING_ONLY: null,
     });
   });
 
@@ -370,7 +370,7 @@ describe("profiles", () => {
   });
 
   it("refuses an unknown profile by name", () => {
-    expect(() => features.profileEnv("fulll")).toThrow("Unknown Vesta build profile 'fulll'");
+    expect(() => features.profileEnv("fulll")).toThrow("Unknown LODNARB build profile 'fulll'");
   });
 
   it("the PowerShell script offers exactly the profiles defined here", () => {
@@ -397,7 +397,7 @@ describe("profiles", () => {
     expect(assemble).toBeGreaterThan(firstVerify);
     expect(secondVerify).toBeGreaterThan(assemble);
     expect(apkVerify).toBeGreaterThan(secondVerify);
-    expect(script).toContain('"-PvestaExpectedProfile=$($ctx.Profile)"');
+    expect(script).toContain('"-PlodnarbExpectedProfile=$($ctx.Profile)"');
     expect(script).toContain("npx expo prebuild --platform android --clean");
   });
 
@@ -445,7 +445,7 @@ describe("the Gradle configuration-time report", () => {
     const report = features.gradleReport(path.join(fakeTree({}), "android"), null);
     expect(report.exitCode).toBe(0);
     expect(report.lines[0]).toBe(
-      "Vesta generated features: NPU: not recorded · Router: not recorded · Scheduling-only: not recorded",
+      "LODNARB generated features: NPU: not recorded · Router: not recorded · Scheduling-only: not recorded",
     );
     expect(report.lines[1]).toMatch(/^WARNING: this Android tree does not record NPU, Router, Scheduling-only/);
   });
@@ -454,7 +454,7 @@ describe("the Gradle configuration-time report", () => {
     const report = features.gradleReport(path.join(FULL_TREE(), "android"), null);
     expect(report).toEqual({
       exitCode: 0,
-      lines: ["Vesta generated features: NPU: on · Router: on · Scheduling-only: off"],
+      lines: ["LODNARB generated features: NPU: on · Router: on · Scheduling-only: off"],
     });
   });
 
@@ -469,10 +469,10 @@ describe("the Gradle configuration-time report", () => {
     expect(features.gradleReport(path.join(FULL_TREE(), "android"), "ful").exitCode).toBe(1);
   });
 
-  it("the Gradle block reads a Gradle property, never a VESTA_* variable", () => {
+  it("the Gradle block reads a Gradle property, never a LODNARB_* variable", () => {
     const { GRADLE_BLOCK, injectFeatureReportBlock, BLOCK_START } = require("../with-build-provenance");
-    expect(GRADLE_BLOCK).toContain("findProperty('vestaExpectedProfile')");
-    expect(GRADLE_BLOCK).not.toMatch(/getenv|VESTA_ENABLE|System\.env/i);
+    expect(GRADLE_BLOCK).toContain("findProperty('lodnarbExpectedProfile')");
+    expect(GRADLE_BLOCK).not.toMatch(/getenv|LODNARB_ENABLE|System\.env/i);
     const once = injectFeatureReportBlock("android {\n}\n");
     expect(injectFeatureReportBlock(once)).toBe(once);
     expect(once.split(BLOCK_START)).toHaveLength(2);
@@ -505,7 +505,7 @@ describe("verifying the APK's embedded provenance", () => {
       "assets/app.config",
       JSON.stringify(config({ npu: "off", router: "on", schedulingOnly: "off" })),
     );
-    const apk = path.join(tempDir("vesta-apk-"), "app-release.apk");
+    const apk = path.join(tempDir("lodnarb-apk-"), "app-release.apk");
     fs.writeFileSync(apk, await zip.generateAsync({ type: "nodebuffer" }));
     const r = await features.verifyApk(apk, "full");
     expect(r.ok).toBe(false);
@@ -514,7 +514,7 @@ describe("verifying the APK's embedded provenance", () => {
 
   it("fails an APK with no app.config", async () => {
     const JSZip = require("jszip");
-    const apk = path.join(tempDir("vesta-apk-"), "empty.apk");
+    const apk = path.join(tempDir("lodnarb-apk-"), "empty.apk");
     fs.writeFileSync(apk, await new JSZip().generateAsync({ type: "nodebuffer" }));
     const r = await features.verifyApk(apk, "full");
     expect(r.ok).toBe(false);
@@ -533,9 +533,9 @@ describe("the CLI", () => {
     const io = capture();
     expect(await features.main(["profile-env", "full"], io)).toBe(0);
     expect(JSON.parse(io.out[0])).toEqual({
-      VESTA_ENABLE_NPU: "1",
-      VESTA_ENABLE_ROUTER: "1",
-      VESTA_SCHEDULING_ONLY: null,
+      LODNARB_ENABLE_NPU: "1",
+      LODNARB_ENABLE_ROUTER: "1",
+      LODNARB_SCHEDULING_ONLY: null,
     });
   });
 
@@ -556,7 +556,7 @@ describe("the CLI", () => {
   });
 
   it("read-version-code reads a counter file, reports an absent one, and refuses a malformed one", async () => {
-    const dir = tempDir("vesta-counter-");
+    const dir = tempDir("lodnarb-counter-");
     const io = capture();
     fs.writeFileSync(path.join(dir, "version.properties"), "VERSION_CODE=1101\n");
     expect(await features.main(["read-version-code", path.join(dir, "version.properties")], io)).toBe(0);

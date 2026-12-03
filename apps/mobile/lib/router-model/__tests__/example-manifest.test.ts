@@ -9,7 +9,7 @@
 // Training data, eval data and the tool schemas live in `vesta-router`
 // (https://github.com/lodlock/vesta-router) and are validated by that repo's
 // own fast CI tier — `python -m vesta_router validate`. What stays here is what
-// Vesta is authoritative for: the manifest shape, and whether this build can
+// LODNARB is authoritative for: the manifest shape, and whether this build can
 // host what a manifest describes.
 
 import fs from "fs";
@@ -79,7 +79,7 @@ describe("docs/router-model/examples/vesta-router-1.0.0.manifest.json", () => {
     expect(checkManifestCompatibility(result.manifest, host())).toEqual({ ok: true });
   });
 
-  it("declares a minimum Vesta version this app actually satisfies", () => {
+  it("declares a minimum LODNARB version this app actually satisfies", () => {
     // The example claims minVestaVersion 0.2.0. If app.json moves below that —
     // or the field is edited without thinking — the example stops being a
     // working one.
@@ -97,9 +97,9 @@ describe("docs/router-model/examples/vesta-router-1.0.0.manifest.json", () => {
 
 describe("the corpora are not in this repository", () => {
   // The repository split, asserted rather than trusted. Training and eval data
-  // coming back into Vesta would mean the app repo had quietly grown a training
+  // coming back into LODNARB would mean the app repo had quietly grown a training
   // pipeline, and the pointer README would stop being true.
-  it("keeps docs/router-model to the contract's worked examples, a pointer, and Vesta's own exports", () => {
+  it("keeps docs/router-model to the contract's worked examples, a pointer, and LODNARB's own exports", () => {
     // `tool-surface/` is the third allowed entry and is not data coming back:
     // it is `lib/tools/tool-registry.ts` serialized by this build, frozen by
     // `lib/router-lifecycle/__tests__/tool-surface-freeze.test.ts`. It lives
@@ -195,7 +195,7 @@ describe("docs/router-model/examples/vesta-router-2.0.0-exp.1.manifest.json", ()
     expect(result.manifest.runtime.minEngineVersion).toBe("0.9.0-beta");
   });
 
-  it("declares a minimum Vesta version this app actually satisfies", () => {
+  it("declares a minimum LODNARB version this app actually satisfies", () => {
     // The v1 example above is screened against `app.json` for the same reason,
     // and the v2 example needs it more: it declares 0.3.0, which is the floor
     // the experimental FunctionGemma path was written against. An example that

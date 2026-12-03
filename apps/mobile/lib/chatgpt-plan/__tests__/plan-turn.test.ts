@@ -356,7 +356,7 @@ describe("Stop", () => {
 });
 
 describe("metadata", () => {
-  it("requested + server model, response id, request id, usage subfields, Vesta-observed timings", async () => {
+  it("requested + server model, response id, request id, usage subfields, LODNARB-observed timings", async () => {
     const h = harness([() => ok(body([sse(delta("A"), delta("B"), completed({ input_tokens: 1842, input_tokens_details: { cached_tokens: 1200 },
       output_tokens: 312, output_tokens_details: { reasoning_tokens: 96 }, total_tokens: 2154 }, "gpt-6.1-terra-2026-10"))]))]);
     const { r } = await turn(h);

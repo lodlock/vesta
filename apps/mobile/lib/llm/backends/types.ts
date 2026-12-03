@@ -1,6 +1,6 @@
 // The seam between "a model" and "the thing that runs it".
 //
-// Vesta has one runtime today (llama.cpp via llama.rn) and will likely have a
+// LODNARB has one runtime today (llama.cpp via llama.rn) and will likely have a
 // second (Qualcomm's NPU stack — see docs/ARCHITECTURE.md ADR-021). These are
 // not variants of each other: they take different model FORMATS, compiled for
 // different targets, with different portability. A .gguf runs anywhere; a QNN
@@ -48,7 +48,7 @@ export interface BackendModelRef {
   // GenieX's model manager keys its cache by name ("ai-hub-models/Qwen3-4B-
   // Instruct-2507") and resolves the paths; handing it a path instead would
   // bypass the manifest that says which runtime the bundle is for. Null for
-  // everything Vesta stores itself, which is every GGUF.
+  // everything LODNARB stores itself, which is every GGUF.
   runtimeModelName?: string | null;
   /** Quantization, for the artifact label in diagnostics ("Q4_K_M", "w4a16"). */
   quant?: string | null;
@@ -121,7 +121,7 @@ export interface BackendGenerateOptions {
    * but ignore it, and an ignored option is indistinguishable from a supported
    * one at this boundary. The asymmetry lives in `lib/llm/sampling.ts`.
    *
-   * Absent means Vesta sent nothing, and the runtime's own default stands.
+   * Absent means LODNARB sent nothing, and the runtime's own default stands.
    */
   penaltyRepeat?: number;
   enableThinking?: boolean;

@@ -83,7 +83,7 @@ export interface NpuDevice {
  * On a OnePlus 15 (SM8850) the runtime's `listChipsets()` has 19 entries and no
  * SM8850 among them, so an SM8850 bundle that had been installed and had run on
  * that phone was refused before GenieX was given the chance to say anything —
- * Vesta's own refusal, on a table's omission, about a model whose files were
+ * LODNARB's own refusal, on a table's omission, about a model whose files were
  * still there.
  *
  * So the relaxation is admitted only for an artifact ALREADY INSTALLED here,
@@ -211,7 +211,7 @@ export function checkNpuCompatibility(
   //
   // Except for an artifact already installed here whose target is this exact
   // chip — see NpuAdmission. There the table adds nothing to a match two other
-  // sources already agree on, and withholding the load means Vesta refuses a
+  // sources already agree on, and withholding the load means LODNARB refuses a
   // bundle GenieX was never asked about. If the runtime does reject it, that
   // rejection is the real answer and it propagates; there is no silent CPU
   // fallback from a failed NPU load.

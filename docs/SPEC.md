@@ -6,6 +6,12 @@
 **Status:** Living document — sezioni implementate allineate al codice (Fase 0–4)
 **Tagline:** *Intelligence that never leaves home.*
 
+> **Nota (2026-12-02):** dalla versione 0.4.0 il prodotto di questo fork si chiama
+> **LODNARB** (editore PostCog, `com.postcog.lodnarb`). Questo documento è opera del
+> progetto upstream Vesta e conserva il nome originale e gli identificatori dell'epoca
+> (`com.cosmico.vesta`, `vesta.db`, `VESTA_*`, `vesta://`); gli identificatori attuali
+> sono nel codice e in `CLAUDE.md`.
+
 ---
 
 ## 1. Struttura Repository

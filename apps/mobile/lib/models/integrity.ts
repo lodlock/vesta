@@ -48,7 +48,7 @@ export async function readAdjacentChecksum(uri: string): Promise<string | null> 
 // direction, how a perfectly good file the user supplied themselves ends up
 // reading as broken. Both happened here: a locally imported GGUF said "No
 // checksum on record", which is a sentence about a MISSING EXTERNAL DIGEST, and
-// was reasonably read as "Vesta will not use this".
+// was reasonably read as "LODNARB will not use this".
 //
 // So they are answered separately and always all three:
 //
@@ -57,7 +57,7 @@ export async function readAdjacentChecksum(uri: string): Promise<string | null> 
 //   authenticity  whether anyone independent of this device vouched for them.
 //
 // The last one is almost always "no", and saying so plainly is the point. A
-// digest Vesta computed over a file it was handed proves the file has not
+// digest LODNARB computed over a file it was handed proves the file has not
 // changed since; it cannot prove who built it, because the only witness to
 // that is the file itself.
 //

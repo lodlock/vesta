@@ -1,10 +1,10 @@
 /**
  * The headless JS task behind the lock-screen surface (registered in index.ts as
- * `VestaLockedAssist`; started by VestaLockAssist.kt). Runs in the app's own React runtime
+ * `LodnarbLockedAssist`; started by LodnarbLockAssist.kt). Runs in the app's own React runtime
  * with no Activity of ours mounted — MainActivity is never started for a locked turn.
  *
  * Boot is deliberately minimal: the language and the provider-handoff device observers (so a
- * handoff held here is re-evaluated when Vesta next comes to the foreground). No conversation
+ * handoff held here is re-evaluated when LODNARB next comes to the foreground). No conversation
  * is restored, no model is loaded up front, no keep-alive service is started: the turn loads a
  * model only if it reaches the model, exactly as the assistant overlay does.
  */

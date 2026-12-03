@@ -1,7 +1,7 @@
 // Explicit provider handoff — TypeScript bridge to SystemActionsModule.
 //
 // Thin on purpose: the request shape, the keyguard/foreground policy and the error mapping
-// live in VestaProviderHandoff.kt and lib/frontier-handoff. This file only carries values
+// live in LodnarbProviderHandoff.kt and lib/frontier-handoff. This file only carries values
 // across and reports a missing native method as unavailable rather than guessing.
 
 import { AppState, NativeEventEmitter, NativeModules, Platform } from "react-native";
@@ -12,7 +12,7 @@ import type { NativeHandoffRequest, NativeLaunchResult } from "../frontier-hando
 
 export interface HandoffDeviceState {
   keyguard: "locked" | "unlocked" | "unknown";
-  /** Vesta's own activity is resumed. Null when the bridge could not say. */
+  /** LODNARB's own activity is resumed. Null when the bridge could not say. */
   foreground: boolean | null;
 }
 
@@ -71,7 +71,7 @@ export function subscribeHandoffDeviceEvents(
   if (has("addListener")) {
     try {
       const emitter = new NativeEventEmitter(SystemActionsModule);
-      subs.push(emitter.addListener("vestaHandoffDevice", (e: unknown) => {
+      subs.push(emitter.addListener("lodnarbHandoffDevice", (e: unknown) => {
         if (e === "user_present" || e === "screen_off") onDevice(e);
       }));
     } catch (err) {

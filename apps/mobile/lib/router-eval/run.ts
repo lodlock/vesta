@@ -133,7 +133,7 @@ export async function runRouterEval(
       fingerprint: corpus.fingerprint,
       cases: corpus.cases.length,
       toolSchemaVersion: corpus.manifest.toolSchemaVersion,
-      // Where Vesta's reading of a case is narrower than the corpus's own. Today
+      // Where LODNARB's reading of a case is narrower than the corpus's own. Today
       // that is exactly one thing — a case carrying conversation state protocol 3
       // cannot transmit — and it belongs in the REPORT rather than only in the
       // loader, because the reader who must not mistake a stale-context row for

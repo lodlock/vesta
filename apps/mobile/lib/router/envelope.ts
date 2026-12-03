@@ -1,8 +1,8 @@
-// The normalized routing envelope — the one shape Vesta reads back, whatever ran.
+// The normalized routing envelope — the one shape LODNARB reads back, whatever ran.
 //
 // THE POINT
 //
-// Vesta must not contain a parser per engine. An engine's native output is its
+// LODNARB must not contain a parser per engine. An engine's native output is its
 // own business: a grammar-constrained JSON blob, a token stream with special
 // markers, a protobuf, a function-call format that changes between model
 // revisions. Teaching the app all of those means the app is rebuilt every time a
@@ -10,7 +10,7 @@
 // quirks leak into the first engine's code path.
 //
 // So the router HOST normalizes. It runs whatever engine was named, and it returns
-// this: a decision block with calls in Vesta's own `{tool, parameters}` terms. The
+// this: a decision block with calls in LODNARB's own `{tool, parameters}` terms. The
 // app reads one schema.
 //
 // `docs/router-backends.md` is the authority on the wire format and is what the
@@ -30,7 +30,7 @@
 //
 // The last one is the one worth being deliberate about. Substituting `{}` looks
 // lenient and is the opposite: an unreadable argument bag must not be allowed to
-// resemble a call that happens to need no arguments. Three of Vesta's tools
+// resemble a call that happens to need no arguments. Three of LODNARB's tools
 // genuinely have no required arguments, so "no parameters" is a legitimate shape —
 // which is exactly why a BROKEN parameter bag has to arrive as one the screen
 // rejects rather than as one it waves through.

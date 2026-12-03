@@ -2,7 +2,7 @@
 //
 // A third runtime, and deliberately not a variant of either neighbour:
 //
-//   llama.cpp (llama.rn)   a GGUF Vesta downloaded, on the CPU. Portable, and
+//   llama.cpp (llama.rn)   a GGUF LODNARB downloaded, on the CPU. Portable, and
 //                          the fallback that can always run.
 //   THIS                   a GGUF the GENIEX model manager owns, run by
 //                          GenieX's llama.cpp plugin across Hexagon HTP and
@@ -38,7 +38,7 @@
 //
 // A GenieX-owned GGUF and an ordinary one are the same file format; only the
 // OWNERSHIP differs. `runtimeModelName` is exactly that fact — "the runtime
-// addresses this by name and resolved the path itself" — and nothing in Vesta
+// addresses this by name and resolved the path itself" — and nothing in LODNARB
 // produces a row with `artifact: "gguf"` AND a `runtimeModelName` except the
 // import that feeds this lane. Claiming every GGUF instead would take the
 // portable ones away from the backend that can always run them.
@@ -325,7 +325,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       // generation reset a session that is already on its first turn.
       clearGenieXScope();
       // The session's own compute unit, taken from what the native side echoed
-      // back rather than from what we asked for — VestaNpuModule resolves and
+      // back rather than from what we asked for — LodnarbNpuModule resolves and
       // validates the alias before building LlmCreateInput, so its answer is
       // the one that describes the session. `requested` is the fallback for a
       // runtime that does not echo, and never the pending selector value.
@@ -412,7 +412,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
     // reported is what was sent. The lane's support table drops the penalty
     // WINDOW: `build_sampling_params` in the GenieX llama.cpp plugin never
     // assigns `penalty_last_n`, so llama.cpp's own default applies and nothing
-    // Vesta sends can widen it.
+    // LODNARB sends can widen it.
     const sampling = requestedSampling("geniex_llama_cpp", {
       temperature: options.temperature,
       penaltyRepeat: options.penaltyRepeat,
@@ -442,7 +442,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
       });
       this.lastError = null;
       // A cancelled decode advanced `n_past` through the prefill and some
-      // number of decoded tokens, but Vesta persists no assistant message for
+      // number of decoded tokens, but LODNARB persists no assistant message for
       // an interrupted turn — so the next array's last assistant is EARLIER
       // than the KV's and the incremental render would duplicate messages the
       // cache already holds. Same rule as the QAIRT lane.

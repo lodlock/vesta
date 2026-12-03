@@ -13,20 +13,20 @@
 // file and left everything else — geniex.json, the tokenizer, the .lock — in
 // place, with the manager still listing the model and `getPaths()` still
 // resolving to a path that no longer exists. The next load would fail inside
-// the runtime rather than at a check Vesta could explain.
+// the runtime rather than at a check LODNARB could explain.
 //
 // So the test is OWNERSHIP, `runtime_model_name`, and both directions of it
 // are pinned here: a managed model is deleted by asking the manager, and an
 // ordinary GGUF is still unlinked.
 //
 // The third section is the INTEGRITY half of the same ownership fact. This file
-// lives in the manager's directory rather than Vesta's, the user put it there
+// lives in the manager's directory rather than LODNARB's, the user put it there
 // by hand, and no repository published it — so no external checksum exists for
 // it and none ever will. The import used to treat that permanent condition as a
 // missing piece: no digest recorded, `unverified` on the row, and a card
 // reading "No checksum on record", which reads as a verdict on the model. It
 // also left the row with nothing for `canVerify()` to compare against, so the
-// one model whose bytes sit outside Vesta's own directory was the only one that
+// one model whose bytes sit outside LODNARB's own directory was the only one that
 // could never be checked for change.
 
 import { useModelStore } from "../model-store";
@@ -130,13 +130,13 @@ const AT_IMPORT = "d".repeat(64);
 /** …and what they hash to after something edited the file underneath us. */
 const AFTER_EDIT = "e".repeat(64);
 
-const PUSH_DIR = "/storage/emulated/0/Android/data/com.cosmico.vesta/files/geniex-spike";
+const PUSH_DIR = "/storage/emulated/0/Android/data/com.postcog.lodnarb/files/geniex-spike";
 
 /** What the manager answers with after a LOCALFS import of a GGUF directory. */
 const imported = (runtimeId: string | null = "llama_cpp") => ({
   modelName: "local/qwen3-4b-instruct-2507-fraqtl-hifi-q4_0",
-  modelPath: "/data/user/0/com.cosmico.vesta/files/geniex/models/local/q/model-Q4_0.gguf",
-  modelDir: "/data/user/0/com.cosmico.vesta/files/geniex/models/local/q",
+  modelPath: "/data/user/0/com.postcog.lodnarb/files/geniex/models/local/q/model-Q4_0.gguf",
+  modelDir: "/data/user/0/com.postcog.lodnarb/files/geniex/models/local/q",
   tokenizerPath: null,
   runtimeId,
   files: [
@@ -263,9 +263,9 @@ describe("deleting what the manager owns", () => {
     expect(mockDeleteFile).not.toHaveBeenCalled();
   });
 
-  it("still unlinks an ordinary GGUF Vesta downloaded itself", async () => {
-    // The other direction. A row with no runtime_model_name is Vesta's own
-    // file in Vesta's own directory, and the runtime knows nothing about it.
+  it("still unlinks an ordinary GGUF LODNARB downloaded itself", async () => {
+    // The other direction. A row with no runtime_model_name is LODNARB's own
+    // file in LODNARB's own directory, and the runtime knows nothing about it.
     mockGetById.mockResolvedValueOnce(
       managedRow({
         backend: "llama_cpp",
@@ -421,7 +421,7 @@ describe("Verify, against the baseline the import recorded", () => {
 
   it("FAILS once the file is modified underneath the app", async () => {
     // The whole point of recording a baseline. These bytes live outside the
-    // private directory of Vesta: anything with access can replace them, and
+    // private directory of LODNARB: anything with access can replace them, and
     // with no digest on record that change was invisible.
     mockGetById.mockResolvedValueOnce(withBaseline());
     mockSha.mockResolvedValueOnce(AFTER_EDIT);

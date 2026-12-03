@@ -1,5 +1,5 @@
 /**
- * Vesta Design System — Pastel Palette
+ * LODNARB Design System — Pastel Palette
  *
  * Inspired by Claude, ChatGPT, Gemini & Cursor.
  * Warm, hearth-inspired pastels (Pantone references in comments).

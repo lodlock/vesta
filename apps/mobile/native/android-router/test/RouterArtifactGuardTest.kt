@@ -1,4 +1,4 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -53,7 +53,7 @@ class RouterArtifactGuardTest {
             "file://${artifact.path}",
             "${artifact.parentFile!!.path}$sep..$sep${artifact.name}",
             "${root.path}${sep}functiongemma${sep}models$sep..$sep..$sep..${sep}secret",
-            File(temp.root, "sdcard/Android/data/com.cosmico.vesta/files/functiongemma/x.litertlm").path,
+            File(temp.root, "sdcard/Android/data/com.postcog.lodnarb/files/functiongemma/x.litertlm").path,
         )
         for (path in cases) assertEquals(path, RouterResultCodes.ERR_ARTIFACT_PATH, codeFor(path))
     }

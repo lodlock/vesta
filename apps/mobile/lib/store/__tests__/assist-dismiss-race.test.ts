@@ -1,4 +1,4 @@
-// The assistant button set a timer, and Vesta opened the full app on an older chat instead of
+// The assistant button set a timer, and LODNARB opened the full app on an older chat instead of
 // showing the result card (physically observed twice).
 //
 // The cause: a deterministic timer settles in milliseconds, before the app state transitions
@@ -303,7 +303,7 @@ describe("every way the card ends finishes the Activity, and never reveals the a
     expect(mockToBack).toHaveBeenCalledTimes(1);
     expect(state()).toMatchObject({ active: false, leaving: true });
 
-    // The user's own later return to Vesta shows the app as usual.
+    // The user's own later return to LODNARB shows the app as usual.
     state().endIfSettled("background");
     state().endIfSettled("active");
     expect(state()).toMatchObject({ active: false, leaving: false });
@@ -386,7 +386,7 @@ describe("every way the card ends finishes the Activity, and never reveals the a
     await finishSpeaking();
     await turn;
     expect(mockFinish).toHaveBeenCalledTimes(1);
-    // The user later opens Vesta: the app, with no assistant card.
+    // The user later opens LODNARB: the app, with no assistant card.
     state().endIfSettled("active");
     expect(state()).toMatchObject({ active: false, leaving: false });
   });

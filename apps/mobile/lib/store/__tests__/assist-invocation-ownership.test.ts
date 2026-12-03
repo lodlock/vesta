@@ -1,4 +1,4 @@
-// The assistant store over the NATIVE invocation ownership contract (VestaAssistInvocations).
+// The assistant store over the NATIVE invocation ownership contract (LodnarbAssistInvocations).
 //
 // Every invocation from the native bridge carries an opaque owner token naming the
 // MainActivity instance it owns. With it, each way a card ends closes exactly that instance
@@ -460,7 +460,7 @@ describe("F2: a root whose Activity is gone, or not yet read, ends nothing", () 
   });
 });
 
-describe("the user's own departure versus Vesta's own action", () => {
+describe("the user's own departure versus LODNARB's own action", () => {
   it("Home during the spoken result ends it at once", async () => {
     timer();
     const { turn } = await invoke("set a 30 second timer", 50, "tok-50");

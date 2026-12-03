@@ -5,7 +5,7 @@
  *
  * ## Ownership
  *
- *   profile id     Vesta's own stable id (uuid). Never derived from email or subject.
+ *   profile id     LODNARB's own stable id (uuid). Never derived from email or subject.
  *   client_id      the id OpenAI ISSUED for this registration. Saved before the code exchange,
  *                  so it survives an `invalid_grant`. One row per issued id.
  *   (iss, sub)     the validated identity, NULL until an ID token passed validation. A

@@ -17,7 +17,7 @@
 //     launch  "Which of the two did you mean?"  (after the approval)
 //
 // A confirmation card is a statement that an action is ready to run. Offering
-// one for a target Vesta already knows it cannot resolve is the same defect
+// one for a target LODNARB already knows it cannot resolve is the same defect
 // `lib/guards/admission.ts` is placed before the gate to avoid, and this is the
 // same placement for the half of that rule the guards cannot answer.
 //
@@ -42,7 +42,7 @@
 // IT ONLY WITHHOLDS, AND ONLY FOR AMBIGUITY
 //
 // `ambiguous` is the one failure that must be answered before approval, because
-// it is the one where Vesta would otherwise be asking the user to approve a
+// it is the one where LODNARB would otherwise be asking the user to approve a
 // CHOICE it has not made. `permission` and `not_found` keep their existing
 // timing: they are reported by the launch, they name no candidates, and a
 // confirmation card for them is wrong only about whether the action will
@@ -97,7 +97,7 @@ export async function unresolvedContactTarget(
 
   const { message, error } = unresolvedContactMessage(resolved, value, lang);
   return {
-    reason: `${tool} was given contact "${value}", and ${error} — Vesta does not choose between them`,
+    reason: `${tool} was given contact "${value}", and ${error} — LODNARB does not choose between them`,
     message,
   };
 }

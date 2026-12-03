@@ -1,7 +1,7 @@
 // The deterministic failure bubble must never reach the model, and must not
 // cost a re-prefill either.
 //
-// It is Vesta's OWN prose about a turn that produced nothing. Replaying it as an
+// It is LODNARB's OWN prose about a turn that produced nothing. Replaying it as an
 // assistant turn would do two separate kinds of damage:
 //
 //   • it would put a sentence no model wrote into the prompt as something a
@@ -124,7 +124,7 @@ describe("a failure bubble in history", () => {
     expect(JSON.stringify(afterFailure)).toBe(JSON.stringify(clean));
   });
 
-  it("puts none of Vesta's own failure prose into the prompt", async () => {
+  it("puts none of LODNARB's own failure prose into the prompt", async () => {
     const sentAt = new Date(AT + 60_000);
     await processMessage(
       "and now a normal question",
@@ -142,7 +142,7 @@ describe("a failure bubble in history", () => {
     expect(flat).not.toMatch(/could not confirm/i);
     expect(flat).not.toMatch(/TEST INJECTION/i);
     expect(flat).not.toMatch(/fallback/i);
-    expect(flat).not.toMatch(/VESTA_INJECTED_FAILURE/);
+    expect(flat).not.toMatch(/LODNARB_INJECTED_FAILURE/);
     // And no empty assistant turn was left behind in its place, which would be
     // a prompt change of its own.
     expect(prompt.filter((m) => m.role === "assistant")).toEqual([]);

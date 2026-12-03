@@ -36,7 +36,7 @@ export function plannerIdentity(model: InstalledModel): PlannerIdentity {
   } else {
     name = model.displayName;
     source = "display-name";
-    // Remove only labels Vesta itself appends, never arbitrary model revisions.
+    // Remove only labels LODNARB itself appends, never arbitrary model revisions.
     name = name.replace(/\s*\(NPU(?:, chipset override)?\)$/i, "");
     if (model.targetSoc && name.endsWith(` (${model.targetSoc})`)) {
       name = name.slice(0, -model.targetSoc.length - 3);

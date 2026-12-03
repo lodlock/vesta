@@ -139,7 +139,7 @@ describe("scheduling stays local", () => {
     await jest.advanceTimersByTimeAsync(DEFAULT_RESULT_WINDOW_MS);
     expect(state().active).toBe(false);
     // ...and the user is returned to whatever they were in, rather than left
-    // looking at Vesta.
+    // looking at LODNARB.
     expect(mockFinish).toHaveBeenCalled();
   });
 

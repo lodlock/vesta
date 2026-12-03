@@ -1,7 +1,7 @@
 // Editing and forgetting a memory, and the thing that makes either of them
 // actually take effect.
 //
-// The storage test proves the row changes. That is not the same as Vesta
+// The storage test proves the row changes. That is not the same as LODNARB
 // changing its mind, because a memory reaches the model through the SYSTEM
 // PROMPT, and on the QAIRT backend the system prompt of a live conversation is
 // whatever was prefilled when the conversation started — its incremental chat

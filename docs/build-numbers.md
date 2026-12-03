@@ -47,7 +47,7 @@ A ledger record:
 ```json
 {"v":1,"event":"allocate","n":1206,"at":"2026-12-02T12:00:00.000Z","mode":"git",
  "checkout":".worktrees/e58/apps/mobile","ref":"refs/heads/expo-sdk58-migration",
- "commit":"…","tasks":[":app:assembleRelease","-PvestaExpectedProfile=full"],
+ "commit":"…","tasks":[":app:assembleRelease","-PlodnarbExpectedProfile=full"],
  "after":{"source":"local","value":1205}}
 ```
 
@@ -75,7 +75,7 @@ counter and never touch the shared state.
 ## Source distributions without git
 
 With no `.git` above `apps/mobile`, allocation refuses unless
-`VESTA_BUILD_NUMBERS=standalone` is set. Standalone mode keeps the same counter,
+`LODNARB_BUILD_NUMBERS=standalone` is set. Standalone mode keeps the same counter,
 ledger and lock in `apps/mobile/.build-numbers/` (gitignored); its numbers are
 unique within that one source tree only, and each allocation says so.
 Standalone mode is refused inside a git checkout, where it would split the

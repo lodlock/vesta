@@ -5,7 +5,7 @@
 //   • a React Native promise rejection is built the way the bridge builds one
 //     — an `Error` with the reject code on `.code` — and every code used is
 //     asserted, further down, to exist as a throw site in
-//     `native/android-npu/VestaNpuModule.kt`;
+//     `native/android-npu/LodnarbNpuModule.kt`;
 //   • a llama.rn failure is a BARE STRING, because `cpp/jsi/JSIUtils.cpp`
 //     rejects with `jsi::String::createFromUtf8(rt, e.what())` and not with an
 //     Error — and every literal used is asserted to exist in the pinned
@@ -370,9 +370,9 @@ describe("an adapter's own refusal", () => {
 // unrecognised on a device.
 
 describe("every classified signal exists in the source it was read from", () => {
-  it("names only reject codes that VestaNpuModule actually throws", () => {
+  it("names only reject codes that LodnarbNpuModule actually throws", () => {
     const kotlin = fs.readFileSync(
-      path.join(root, "native/android-npu/VestaNpuModule.kt"),
+      path.join(root, "native/android-npu/LodnarbNpuModule.kt"),
       "utf8",
     );
     expect(CLASSIFIED_GENIEX_CODES.length).toBeGreaterThan(0);

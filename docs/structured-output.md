@@ -14,7 +14,7 @@ Source of truth: `apps/mobile/lib/orchestrator/output-channels.ts` (pure),
 
 | Channel | What it is | May it be shown as the assistant's answer? |
 |---|---|---|
-| **reasoning** | The model's own thinking, delimited by a marker pair the model's format publishes (`THINKING_MARKER_PAIRS`) | Only inside the Thinking block, and only where Vesta's policy allows reasoning at all |
+| **reasoning** | The model's own thinking, delimited by a marker pair the model's format publishes (`THINKING_MARKER_PAIRS`) | Only inside the Thinking block, and only where LODNARB's policy allows reasoning at all |
 | **protocol** | The structured tool-call payload | **Never.** Not complete, not partial, not fenced |
 | **prose** | What is left | Yes. This is the only channel that becomes ordinary assistant text |
 
@@ -165,8 +165,8 @@ classifier serves all three lanes and there is nowhere to add a per-lane case.
 Two facts in that table are findings rather than design:
 
 1. **`reasoningContent` is dead.** llama.rn reports a separated reasoning
-   channel and Vesta plumbs it as far as `CompletionResult.reasoningContent`,
-   then reads it nowhere. Vesta re-derives reasoning from the raw text instead.
+   channel and LODNARB plumbs it as far as `CompletionResult.reasoningContent`,
+   then reads it nowhere. LODNARB re-derives reasoning from the raw text instead.
    That is not wrong — one classifier across three lanes is the point, and two
    of them report nothing — but the field should either be used as a
    cross-check on llama.rn or dropped, not left as an unread claim.
@@ -243,7 +243,7 @@ property of how a model serialized JSON and not of what the call does.
   cannot see inside one `generate` call. The control for that is the sampler's
   repetition penalty, and `DEFAULT_GENERATE`'s `penaltyRepeat: 1.1` reaches
   **llama.rn only**: `BackendGenerateOptions` carries no penalty field,
-  `NpuGenerateOptions` has none, and `VestaNpuModule.generate` builds
+  `NpuGenerateOptions` has none, and `LodnarbNpuModule.generate` builds
   `SamplerConfig()` with `temperature` and `topP` alone. Closing that half is a
   bridge + Kotlin change and needs confirmation that GenieX's `SamplerConfig`
   exposes a repetition penalty at all — the AAR is not vendored, so it cannot
@@ -300,7 +300,7 @@ records.
 
 - `content` verbatim, plus `\n[Tool: <name> → success|failed: <error>]` when the
   message has both a `toolCall` and a `toolResult`;
-- a `Message.failure` bubble is **skipped** — Vesta's own record of a turn that
+- a `Message.failure` bubble is **skipped** — LODNARB's own record of a turn that
   produced no answer is not model output and is not replayed as one.
 
 Two consequences worth knowing:
@@ -311,7 +311,7 @@ Two consequences worth knowing:
    boundary) and is **not** fixed here.
 2. **For a prose turn, `content` keeps the reasoning markup**, so `<think>…
    </think>` is replayed to the model on every later turn. Upstream templates
-   strip prior reasoning; Vesta sends plain strings, so it does not. Stripping
+   strip prior reasoning; LODNARB sends plain strings, so it does not. Stripping
    it would be pure and would stay replay-stable, but it changes the KV prefix
    of every existing conversation once — a prompt-stability decision, recorded
    here rather than taken as a side effect.
@@ -327,7 +327,7 @@ Diagnostics → *Recent turns (raw → parsed → rendered)*. Process-local, nev
 persisted, never reaching the model (`turn-trace-isolation.test.ts`).
 
 Per turn: the reasoning status of the loaded model (status, meaning, evidence
-source, user-controllable, switch sent, seen reasoning before), and what Vesta
+source, user-controllable, switch sent, seen reasoning before), and what LODNARB
 asked the runtime about reasoning this turn — `on`, `off`, or **nothing was
 sent** and the model's own template default stood, which is a different fact.
 
@@ -341,7 +341,7 @@ Per turn's rendering: which **channel** the text came from — `model-prose`,
 `tool-result`, `tool-confirmation`, `guard-refusal`, `loop-protection`,
 `protocol-failure`, `deterministic`, `router-lane`, `no-model`, `turn-failure`.
 `OrchestratorResponse.type` cannot answer that: `{ type: "text" }` is model
-prose on one path and a refusal sentence Vesta wrote on three others.
+prose on one path and a refusal sentence LODNARB wrote on three others.
 
 **No raw chain-of-thought is recorded for diagnostics.** The channel record
 keeps a boolean, a character count and the marker name — enough for "did it

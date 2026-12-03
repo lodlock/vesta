@@ -205,7 +205,7 @@ const COUNTRIES: Record<string, string> = {
  * Places that genuinely span zones, with the cities worth offering back.
  *
  * Asking is the right answer here, not a default. The whole reason this module
- * exists is that Vesta should stop producing confident times nobody can check.
+ * exists is that LODNARB should stop producing confident times nobody can check.
  */
 const AMBIGUOUS: Record<string, { label: string; examples: string[] }> = {
   "united states": { label: "the United States", examples: ["New York", "Chicago", "Denver", "Los Angeles"] },

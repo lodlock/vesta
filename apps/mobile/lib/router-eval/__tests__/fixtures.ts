@@ -151,7 +151,7 @@ export const EVAL_PROVENANCE = {
   harness: { name: "vesta-router-eval", version: "0.2.0" },
   runtime: {
     engine: "needle",
-    wrapper: { name: "libvesta_needle_jni", version: "0.1.0" },
+    wrapper: { name: "liblodnarb_needle_jni", version: "0.1.0" },
     native: { name: "cactus-needle", version: "3.0.1" },
   },
   model: {

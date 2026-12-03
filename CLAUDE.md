@@ -1,4 +1,4 @@
-# Vesta — Claude Code Operating Context
+# LODNARB — Claude Code Operating Context
 
 @AGENTS.md
 
@@ -11,16 +11,31 @@ and fix the documentation rather than forcing the code to match old prose.
 
 ---
 
-## What Vesta is
+## What LODNARB is
 
-Vesta is a **local-first, on-device AI personal assistant** for Android. It supports ordinary
+LODNARB is a **local-first, on-device AI personal assistant** for Android. It supports ordinary
 conversation, deterministic system actions, local document/RAG use, memory, multiple local
 model backends, optional specialized tool routing, and local integrations without requiring
 cloud inference.
 
 This repository is a substantially extended fork of `RisorseArtificiali/vesta` (`upstream`),
-published as `lodlock/vesta` (`origin`). Preserve upstream attribution and history; current
-work follows this fork's `docs/ROADMAP.md` and `docs/BUGS.md`.
+published as `lodlock/vesta` (`origin`; a rename to `lodlock/lodnarb` is planned). Preserve
+upstream attribution and history; current work follows this fork's `docs/ROADMAP.md` and
+`docs/BUGS.md`.
+
+### Identity
+
+The product was renamed from Vesta to **LODNARB** (publisher PostCog) in 0.4.0: application ID
+and Kotlin namespace `com.postcog.lodnarb`, scheme `lodnarb://`. It is a separate app, not an
+update to `com.cosmico.vesta`, and nothing migrates from a Vesta installation.
+
+- Platform identity and the assistant's name are separate facts (`apps/mobile/lib/brand.ts`):
+  `PLATFORM` names the app; `DEFAULT_ASSISTANT_NAME` is what the system prompt calls the
+  assistant, and a future user-configurable name replaces only the latter.
+- Deliberately unchanged legacy names: the router manifest/eval contract fields
+  (`minVestaVersion`, `maxVestaVersion`, `vestaVersion`, `vesta-too-old`, …), `vesta-router`
+  artifact names and repository, the shared allocator directory `.git/vesta-build-numbers/`,
+  the upstream artwork in `assets/brand/vesta-*` until replaced, and historical records.
 
 ### Terminology
 
@@ -60,14 +75,14 @@ Expo SQLite does not load `sqlite-vec`.
 
 ## 1. Model/backend identity is explicit
 
-Vesta has multiple backend lanes. They are **not interchangeable**.
+LODNARB has multiple backend lanes. They are **not interchangeable**.
 
 - A declared `InstalledModel.backend` is a fact about that installed artifact. Do not silently
   move it to another lane because a runtime probe is temporarily unavailable.
 - Backend capabilities and metrics differ legitimately. Do not invent common capabilities.
 - Qualcomm/QAIRT artifacts are SoC-specific. A wrong-SoC artifact is refused, not "slower".
 - The Qualcomm binaries are not committed to this repository. The NPU bridge is opt-in
-  (`VESTA_ENABLE_NPU=1` at prebuild); a default build contains no Qualcomm dependency.
+  (`LODNARB_ENABLE_NPU=1` at prebuild); a default build contains no Qualcomm dependency.
 - QAIRT does not silently fall back to CPU after a failed NPU load.
 - A run's backend/compute label comes from what actually executed it, never from settings or
   selection. The NPU claim is deliberately bounded and `computeAttested: false` is surfaced.
@@ -139,14 +154,14 @@ user
 A deterministic hit means **no chat model needs to load or generate**.
 
 The router is a proposal mechanism, never a second dispatcher or an authority source.
-Everything it proposes goes through Vesta's host-side validation and the same action path.
+Everything it proposes goes through LODNARB's host-side validation and the same action path.
 
 ## 5. Conversation history is context, never authority
 
 A model or earlier transcript cannot authorize a consequential action merely because relevant
 words appear in history.
 
-For scheduling, model-proposed action authority comes only from Vesta's deterministic parser:
+For scheduling, model-proposed action authority comes only from LODNARB's deterministic parser:
 
 - the current utterance was recognized as the relevant request and deliberately deferred; or
 - the current reply validly fills the parser's own pending clarification for that same
@@ -206,7 +221,7 @@ Tool-routing backends are implementation details behind one host contract.
 
 - A router returns a **proposal**, never an executable authority.
 - The user's text and temporal context remain separate fields.
-- Vesta re-derives scheduling semantics from its own parser before execution.
+- LODNARB re-derives scheduling semantics from its own parser before execution.
 - A router disagreement or ungrounded value is refused/escalated rather than silently fixed.
 - Stored unknown router preferences fail closed rather than silently switching backend.
 - Availability is per engine/device/artifact, not one global boolean.
@@ -377,11 +392,12 @@ Build provenance must describe the APK/tree that was actually built, not whateve
 environment variables happen to exist in a later shell. A field that cannot be established is
 "not recorded", not false.
 
-- `VESTA_ENABLE_NPU`, `VESTA_ENABLE_ROUTER`, and `VESTA_SCHEDULING_ONLY` are **prebuild inputs**. They are read by config plugins while Expo generates `android/`; setting them only before Gradle does not change an already-generated tree.
+- `LODNARB_ENABLE_NPU`, `LODNARB_ENABLE_ROUTER`, and `LODNARB_SCHEDULING_ONLY` are **prebuild inputs**. They are read by config plugins while Expo generates `android/`; setting them only before Gradle does not change an already-generated tree.
 - Supported release builds use `.\scripts\build-release.ps1 -Profile <name>`. Profiles are defined centrally in `plugins/build-features.js`; the script sets/clears all feature inputs, performs a clean prebuild, verifies the generated tree, builds the APK, and verifies the APK's embedded provenance.
 - Generated-feature provenance, source/git provenance, and runtime capability are three separate facts. Never infer one from another. A missing generated-feature stamp is **`not-recorded`**, never equivalent to `off`.
-- A provenance-aware prebuild stamps a per-run `VESTA_PREBUILD_RUN` identity into the generated tree. Build verification requires the generated tree to belong to that prebuild run rather than accepting an older correctly configured tree.
+- A provenance-aware prebuild stamps a per-run `LODNARB_PREBUILD_RUN` identity into the generated tree. Build verification requires the generated tree to belong to that prebuild run rather than accepting an older correctly configured tree.
 - Raw `gradlew assembleRelease` remains possible on an existing generated tree, but it is not the supported verified release path. Do not use it when the goal is a provenance-verified release build.
+- Release signing is fail-closed: a release APK/bundle is packaged only with the owner's LODNARB release key (`LODNARB_UPLOAD_*` Gradle properties), and the APK's signer must match the public pin `apps/mobile/signing/release-cert.sha256`. The only debug-signed release path is the explicit, announced `-DevSigning` / `-PlodnarbDevSigning=debug`. Never generate, read, copy or print signing credentials. See `docs/RELEASING.md`.
 
 Do not shell out to git at runtime for build identity.
 
@@ -402,7 +418,7 @@ reconstructing the process from this file.
 
 ## 15. Storage changes use migrations
 
-SQLite database: `vesta.db`.
+SQLite database: `lodnarb.db`.
 
 - Schema changes go through a numbered migration in `lib/storage/database.ts`.
 - Do not edit the baseline table definition as a substitute for a migration.
@@ -476,7 +492,7 @@ Routing/executor code asks the resolver; it never reads `frontier_*` rows or mer
 
 Explicit provider handoff ("Ask ChatGPT …") is a deterministic layer, not a tool: it is never
 model- or router-callable, every intent is package-pinned from catalog data, the effective
-`requireConfirmation` policy decides confirmation, and a lock-sensitive request is held by Vesta
+`requireConfirmation` policy decides confirmation, and a lock-sensitive request is held by LODNARB
 rather than dispatched while the keyguard shows (`isKeyguardLocked()`); nothing launches from the
 background, and no provider package needs to be query-visible.
 A conversation explicitly routed to a ChatGPT-plan model (thread routing v2) streams text
@@ -578,7 +594,7 @@ Only two historical lessons belong in this always-on file:
    changing prompt-prefix bytes causes expensive re-prefill. That is why prompt stability is
    an invariant.
 2. **Deterministic scheduling precedes the model.** This remains a core architectural
-   decision even though the rest of Vesta has grown substantially.
+   decision even though the rest of LODNARB has grown substantially.
 
 Everything else historical belongs in the ADRs, GAMEPLAN, FASE0 results, git history or
 BUGS—not in every Claude Code context.

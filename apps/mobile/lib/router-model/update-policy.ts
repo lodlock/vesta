@@ -2,7 +2,7 @@
 //
 // THE NETWORK POLICY IS A TYPE, NOT A SETTING
 //
-// Vesta is offline-first: every feature works with no internet, and the only
+// LODNARB is offline-first: every feature works with no internet, and the only
 // outbound request a default build makes is downloading a model the user picked.
 // A router model is another model the user picks. So the policy is:
 //

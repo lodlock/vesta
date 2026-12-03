@@ -327,7 +327,7 @@ function resolveModel(
   // provider overrides (which target shipped models only) never apply to it.
   const origin: FieldOrigin = modelOrigin === "shipped" ? "base" : "custom";
   const policyProvenance = modelOrigin === "shipped"
-    ? provenance("shipped", "declared", { catalogVersion, notes: "Vesta default policy." })
+    ? provenance("shipped", "declared", { catalogVersion, notes: "LODNARB default policy." })
     : customProvenance();
   const p = modelOrigin === "shipped" ? patch ?? {} : {};
   const capabilities = Object.fromEntries(MODEL_CAPABILITIES.map((c) => {
@@ -371,7 +371,7 @@ function resolveProviderDefinition(
 ): EffectiveProvider {
   const origin: FieldOrigin = def.origin === "shipped" ? "base" : "custom";
   const policyProvenance = def.origin === "shipped"
-    ? provenance("shipped", "declared", { catalogVersion, notes: "Vesta default policy." })
+    ? provenance("shipped", "declared", { catalogVersion, notes: "LODNARB default policy." })
     : customProvenance();
   // An unreadable override is not "no override": it may hold a restriction. Show the base, and
   // fail the provider closed until the user resets it.

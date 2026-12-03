@@ -20,7 +20,7 @@ import { colors, radii, spacing, typography } from "../lib/theme";
  * plan model from its own model picker), and nothing here touches the app handoffs or an API key.
  *
  * "Selected" and "connected" are separate facts and the screen keeps them apart: the selected
- * account is the saved registration Vesta uses, and its connection line says whether that
+ * account is the saved registration LODNARB uses, and its connection line says whether that
  * registration is signed in right now.
  */
 export default function ChatGptPlanScreen() {
@@ -39,7 +39,7 @@ export default function ChatGptPlanScreen() {
       <Text style={styles.title}>ChatGPT plan</Text>
       <Text style={styles.details}>
         Uses your own ChatGPT plan through OpenAI&apos;s official Sign in with ChatGPT. This is separate from the
-        ChatGPT app handoffs and from API keys, and Vesta never moves to another billing mode on its own. To chat
+        ChatGPT app handoffs and from API keys, and LODNARB never moves to another billing mode on its own. To chat
         with a plan model, choose it for a conversation from that chat&apos;s model picker.
       </Text>
       {s.loaded && !s.available && <Text style={styles.error}>Sign in with ChatGPT is not available in this build.</Text>}
@@ -51,7 +51,7 @@ export default function ChatGptPlanScreen() {
       {signingIn ? (
         <View style={styles.card} testID="chatgpt-signing-in">
           <Text style={styles.heading}>Signing in…</Text>
-          <Text style={styles.details}>Finish in your browser, then return to Vesta.</Text>
+          <Text style={styles.details}>Finish in your browser, then return to LODNARB.</Text>
           <Button label="Cancel" testID="chatgpt-cancel" onPress={() => void s.cancelSignIn()} />
         </View>
       ) : (

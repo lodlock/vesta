@@ -54,7 +54,7 @@ import {
   parseMetadataVisibility,
   type MetadataVisibility,
 } from "../llm/generation-metadata";
-import { startVestaService } from "../native/vesta-service";
+import { startLodnarbService } from "../native/lodnarb-service";
 import { prepareNpuBackend } from "../models/npu-ready";
 import { needsQualcommRuntime } from "../models/npu-compat";
 import { backendModelRef } from "../llm/backends/registry";
@@ -257,7 +257,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     set({ notice: persistFailureNotice(get().language) });
   };
 
-  // Vesta's own sentence about a handoff, filed in the conversation the request
+  // LODNARB's own sentence about a handoff, filed in the conversation the request
   // came from — shown only if that conversation is still on screen, persisted
   // either way (the same rule as an answer that returns after navigation). If
   // it still asks the user something and they are here, the card goes with it.
@@ -287,7 +287,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     }
   };
 
-  // Requests held until the device is usable (keyguard gone, Vesta in front)
+  // Requests held until the device is usable (keyguard gone, LODNARB in front)
   // settle later, on an unlock hint or the next foreground — possibly while
   // another conversation is on screen.
   onHeldHandoffsSettled((results) => {
@@ -347,7 +347,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       routing = await threadRoutingFor(conversationId);
     } catch {
       // `prepareEngine` reads it again and refuses on an unreadable value; nothing remote
-      // is attempted on a routing Vesta could not read.
+      // is attempted on a routing LODNARB could not read.
       routing = null;
     }
     const planTarget = routing?.kind === "chatgpt_plan" ? routing.override.target : null;
@@ -559,7 +559,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         // thread showing the user's message with nothing under it, which reads
         // as a generation still in flight or one silently dropped.
         //
-        // The bubble is Vesta's own deterministic record, not model output: no
+        // The bubble is LODNARB's own deterministic record, not model output: no
         // `content`, no `generation`, and its prose is rendered from
         // `response.failure` at display time in the user's language. It is held
         // in memory only (saveMessage has no column for it), and the
@@ -621,7 +621,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     }
   };
 
-  // A ChatGPT-plan turn that ended without text: Vesta's own failure bubble with its recovery
+  // A ChatGPT-plan turn that ended without text: LODNARB's own failure bubble with its recovery
   // action. In memory only (like `Message.failure`), skipped by every history replay. The banner
   // carries the same sentence, except for the user's own Stop, which needs no alarm.
   const showPlanFailure = (
@@ -745,7 +745,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     // memory, so an assist-only boot starts neither.
     if (wantModel) {
       await timePhase("service", async () => {
-        startVestaService().catch(() => {});
+        startLodnarbService().catch(() => {});
       });
       await timePhase("model", () => get().ensureModelLoaded());
     }

@@ -1,6 +1,6 @@
 # Qualcomm NPU backend — decision, licensing, and setup
 
-Vesta runs GGUF models on llama.cpp on the CPU. On a Snapdragon 8 Elite Gen 5
+LODNARB runs GGUF models on llama.cpp on the CPU. On a Snapdragon 8 Elite Gen 5
 that means a ~20–30s cold load for Qwen3 4B, because the weights are being read
 and prepared for the wrong processor. This document records what was checked
 before adding a second backend that uses the Hexagon NPU, and what a developer
@@ -18,11 +18,11 @@ say, for a human to make a decision with.
 ### Which licence governs what
 
 Three separate licences meet in an NPU build, and they are not
-interchangeable. Vesta's own licence covers none of the other two.
+interchangeable. LODNARB's own licence covers none of the other two.
 
 | Component | How it arrives | Licence | Committed here? |
 | --- | --- | --- | --- |
-| Vesta itself (all source in this repo) | this repository | **MIT** — see [LICENSE](../LICENSE) | yes, it *is* the repo |
+| LODNARB itself (all source in this repo) | this repository | **MIT** — see [LICENSE](../LICENSE) | yes, it *is* the repo |
 | `com.qualcomm.qti:geniex-android:0.6.1` — the SDK, the QAIRT plugin, `libQnnHtp*`, the Hexagon skels | Gradle → Maven Central, at build time | dual, as declared in the artifact's own POM: **BSD-3-Clause** (<https://github.com/qualcomm/geniex/blob/main/LICENSE>) **and Qualcomm Terms of Use** (<https://www.qualcomm.com/site/terms-of-use>) | **no** |
 | The Qwen3-4B-Instruct-2507 weights, as an AI Hub `geniex_qairt` bundle | GenieX model manager, on device, at install time | **Apache-2.0** — the model's own licence (<https://www.apache.org/licenses/LICENSE-2.0>), which is what Qualcomm's FAQ says the deployed assets inherit | **no** |
 | Qualcomm AI Hub itself (only if you export a bundle yourself) | `qai-hub` CLI on a Linux/macOS host | Qualcomm AI Hub Model License / *Terms and Conditions of Use, AI Model & Software License* (QuIC) | **no**, and neither is the token |
@@ -34,10 +34,10 @@ unzipping the AAR confirms why: the QNN natives are inside it —
 their skels and stubs, `libQnnSystem.so`, `libgeniex_plugin_qairt.so` and
 `libggml-hexagon.so`. There is no separate `qnn-runtime` artifact to resolve.
 
-**Vesta's MIT licence does not extend to any of this.** Integrating with a
+**LODNARB's MIT licence does not extend to any of this.** Integrating with a
 proprietary binary does not relicense it: the GenieX AAR stays under Qualcomm's
 terms, the model weights stay under Apache-2.0, and neither becomes an MIT
-work because Vesta calls into it. Qualcomm says the same from the other side —
+work because LODNARB calls into it. Qualcomm says the same from the other side —
 §9 of the AI Hub Model License states *"any Software provided to You is NOT A
 CONTRIBUTION to any open source project"*.
 
@@ -67,7 +67,7 @@ So, against the questions that had to be answered:
 | Are the Maven-delivered artifacts redistributable in an APK/AAB? | **Yes**, same clause. The AAR *is* the object-code delivery. |
 | Is accepting the SDK license sufficient? | Yes — acceptance is by downloading/using; no separate agreement is referenced for this grant. |
 | Does AI Hub restrict distributing generated context binaries? | No, for our case. Qualcomm's FAQ: *"the deployed assets you get out of AI Hub typically have the same distribution license as your model. If it's your own IP then the model is yours to distribute."* Qwen3-4B-Instruct-2507 is Apache-2.0. A **free Qualcomm MyAccount is required** to use AI Hub. |
-| Can this ship as an open-source application? | **Yes, with a boundary.** Vesta stays MIT. The Qualcomm binaries never become part of it: §9 states *"any Software provided to You is NOT A CONTRIBUTION to any open source project"*, and §1 forbids standalone redistribution. |
+| Can this ship as an open-source application? | **Yes, with a boundary.** LODNARB stays MIT. The Qualcomm binaries never become part of it: §9 states *"any Software provided to You is NOT A CONTRIBUTION to any open source project"*, and §1 forbids standalone redistribution. |
 | Must any Qualcomm binary stay out of this repository? | **Yes.** Committing the `.aar`/`.so` would be standalone redistribution, and would also fold proprietary code into an MIT repo. Gradle resolves it from Maven Central at build time instead — it enters the APK, never the git history. |
 
 Other obligations that shape the design: no reverse engineering (§2a); **do not
@@ -168,7 +168,7 @@ is never claimed for something CPU did.
 ### Build requirements and environment variables
 
 > [!IMPORTANT]
-> **`VESTA_ENABLE_NPU=1` must be set before `expo prebuild`, not before
+> **`LODNARB_ENABLE_NPU=1` must be set before `expo prebuild`, not before
 > Gradle.**
 >
 > Prebuild is what writes the native Android project. The config plugin reads
@@ -187,14 +187,14 @@ as off.
 
 | Variable | Read at | Effect |
 | --- | --- | --- |
-| `VESTA_ENABLE_NPU` | `expo prebuild` | Everything in the table below. Off by default. |
-| `VESTA_SCHEDULING_ONLY` | `expo prebuild` | Unrelated to the NPU: drops `READ_CONTACTS` from the manifest for a scheduling-focused permission set. Safe to combine with the above. |
+| `LODNARB_ENABLE_NPU` | `expo prebuild` | Everything in the table below. Off by default. |
+| `LODNARB_SCHEDULING_ONLY` | `expo prebuild` | Unrelated to the NPU: drops `READ_CONTACTS` from the manifest for a scheduling-focused permission set. Safe to combine with the above. |
 
 Qualcomm NPU support is **optional and off by default**. A default build
 contains no GenieX, no QAIRT and no Qualcomm dependency of any kind, reports the
 NPU unavailable, and runs every model on llama.cpp.
 
-| | Default build | `VESTA_ENABLE_NPU=1` |
+| | Default build | `LODNARB_ENABLE_NPU=1` |
 | --- | --- | --- |
 | Qualcomm dependency | none | `com.qualcomm.qti:geniex-android:0.6.1`, from Maven Central |
 | Native bridge | absent | `native/android-npu/` copied into the project |
@@ -221,7 +221,7 @@ macOS / Linux:
 npx expo prebuild --platform android --clean
 
 # NPU-enabled build
-VESTA_ENABLE_NPU=1 npx expo prebuild --platform android --clean
+LODNARB_ENABLE_NPU=1 npx expo prebuild --platform android --clean
 cd android && ./gradlew assembleRelease
 ```
 
@@ -230,8 +230,8 @@ NPU-enabled release APK:
 
 ```powershell
 cd apps/mobile
-$env:VESTA_ENABLE_NPU="1"
-$env:VESTA_SCHEDULING_ONLY="1"
+$env:LODNARB_ENABLE_NPU="1"
+$env:LODNARB_SCHEDULING_ONLY="1"
 npx expo prebuild --platform android --clean
 cd android
 .\gradlew.bat assembleRelease
@@ -259,7 +259,7 @@ variable was not set when `expo prebuild` ran — re-run it with `--clean`.
 
 ### What the flag changes
 
-| Property | Default build | `VESTA_ENABLE_NPU=1` | Why |
+| Property | Default build | `LODNARB_ENABLE_NPU=1` | Why |
 | --- | --- | --- | --- |
 | `android.minSdkVersion` | *(absent → 24)* | **27** | The AAR's own manifest floor; the merger errors, not warns, below it. |
 | `reactNativeArchitectures` | `armeabi-v7a,arm64-v8a,x86,x86_64` | **`arm64-v8a`** | The AAR ships arm64 natives and no others. |
@@ -355,7 +355,7 @@ explicitly.
 
 ### How it arrives: the SDK pulls it
 
-The SDK ships a model manager, and Vesta uses it rather than downloading
+The SDK ships a model manager, and LODNARB uses it rather than downloading
 anything itself. This is not a shortcut — the asset URLs are resolved from a
 release manifest keyed by chipset and precision that only the SDK can read
 (`GENIEX_AIHUBBASEURL`, default
@@ -410,15 +410,15 @@ Against the acquisition questions:
 | Where the files go | `filesDir/geniex/…` — app-private, and nowhere near the `.gguf` directory. |
 | Credentials in git? | None involved. `.gitignore` already covers `.qai-hub/`, `qai_hub_token*` and the artifact extensions. |
 
-### What Vesta actually asks for, and how to see it
+### What LODNARB actually asks for, and how to see it
 
 The chipset guard passing moved the failure one layer out, to
 `rc=-100010` — `GENIEX_ERROR_COMMON_HUB_MODEL_NOT_FOUND`, an HTTP 404 from the
 remote hub. A bare code is unactionable, so the request is now logged in full
-before a byte moves (`adb logcat -s VestaNpu`):
+before a byte moves (`adb logcat -s LodnarbNpu`):
 
 ```
-VestaNpu  I  pull: model=ai-hub-models/Qwen3-4B-Instruct-2507 \
+LodnarbNpu  I  pull: model=ai-hub-models/Qwen3-4B-Instruct-2507 \
                chipset=<resolved> precision=w4a16 hub=AIHUB \
                runtime=qairt compute=npu
 ```
@@ -430,7 +430,7 @@ there is no path by which one reaches a log line.
 ### Ask the hub, do not re-derive its catalogue
 
 The 404 was diagnosed with three strings in flight — model name, chipset,
-precision — all three supplied from Vesta's own catalog. A hand-maintained copy
+precision — all three supplied from LODNARB's own catalog. A hand-maintained copy
 of someone else's catalogue is wrong the moment they change it, and cannot say
 which of the three is wrong when it is.
 
@@ -485,7 +485,7 @@ the same shape. That is an implementation package, not an API.
 
 There is no public companion, no re-export and no supported alternative route.
 Reflection would reach it, and is deliberately not used: it would break an
-encapsulation the vendor declared on purpose, and would bind Vesta to a private
+encapsulation the vendor declared on purpose, and would bind LODNARB to a private
 signature that can change in any patch release.
 
 So the dry run is assembled from what is public. What is lost is the
@@ -496,7 +496,7 @@ asset exists for this chip before spending gigabytes finding out.
 
 An earlier revision of this document recorded "answered: no". **That was wrong,
 and it was wrong because of a bug on this side.** `listHubModels()` does return
-Qwen3-4B-Instruct-2507 — as **`qualcomm/Qwen3-4B-Instruct-2507`**. Vesta was
+Qwen3-4B-Instruct-2507 — as **`qualcomm/Qwen3-4B-Instruct-2507`**. LODNARB was
 asking for `ai-hub-models/Qwen3-4B-Instruct-2507`, the identifier in Qualcomm's
 Android sample `model_list.json`, so the exact-match lookup missed and the card
 reported the model unavailable while the hub was listing it.
@@ -551,9 +551,9 @@ The full request is logged before the pull and **again at the moment it fails**,
 beside the rc and `Build.SOC_MODEL`:
 
 ```
-adb logcat -s VestaNpu
-VestaNpu  I  pull: model=qualcomm/Qwen3-4B-Instruct-2507 chipset=SM8850 …
-VestaNpu  W  pull FAILED rc=-100010 for model=… chipset=… (Build.SOC_MODEL=SM8850) :: …
+adb logcat -s LodnarbNpu
+LodnarbNpu  I  pull: model=qualcomm/Qwen3-4B-Instruct-2507 chipset=SM8850 …
+LodnarbNpu  W  pull FAILED rc=-100010 for model=… chipset=… (Build.SOC_MODEL=SM8850) :: …
 ```
 
 The request also rides in the on-screen error now, because an rc with no subject
@@ -578,13 +578,13 @@ So **Models → Qualcomm NPU** now renders Qualcomm's own catalogue:
 - It is filtered to this device through the same canonical chipset machinery the
   load-time guard uses. Models for other chipsets are counted, not listed —
   a count is informative, a row you cannot install is not.
-- Vision models (`ModelType.VLM`) are offered, and the card says what Vesta will
+- Vision models (`ModelType.VLM`) are offered, and the card says what LODNARB will
   do with one. They were excluded and counted, on the theory that an
   `LlmWrapper` cannot take a VLM bundle — which cost five models Qualcomm
   publishes directly pullable Snapdragon 8 Elite Gen 5 assets for. The published
   archives say otherwise: `genie_config.json` in every one of them describes a
   text dialog over the `part*_of_*.bin` shards and never mentions the vision
-  encoder, which is wired by the sample app's own pipeline instead. So Vesta
+  encoder, which is wired by the sample app's own pipeline instead. So LODNARB
   attempts the text half and says so on the row. **Loading one has not been
   verified on device yet.**
 - A model type no wrapper in this build takes is **named** in the UI and in the
@@ -606,7 +606,7 @@ An installed hub model is an ordinary registry row — `backend=qualcomm_npu`,
 manually imported bundle. **Activation stays an explicit choice**: only a device
 with nothing active at all gets one picked for it.
 
-### Vesta's preferred model, when the hub does not have it
+### LODNARB's preferred model, when the hub does not have it
 
 The Qwen3 4B card stays. It is a recommendation, and a recommendation does not
 stop being one because the vendor is between releases. What changes is which
@@ -729,7 +729,7 @@ offering none — it sends the reader somewhere that is not the problem.
 ### `-100005`, and why it is retried without being named
 
 One code is treated specially without appearing in that table, and the
-distinction is deliberate: Vesta retries it, and still does not claim to know
+distinction is deliberate: LODNARB retries it, and still does not claim to know
 what it means.
 
 There is no name to be had. `javap -constants` gives three codes and this is not
@@ -775,7 +775,7 @@ above is exactly what it is asking for.
 
 One naming trap worth keeping straight: the `genie` asset in the release
 manifest is for the older Genie CLI workflow, and `geniex_qairt` is the one this
-SDK consumes. Vesta asks for the latter by asking GenieX rather than by
+SDK consumes. LODNARB asks for the latter by asking GenieX rather than by
 hand-rolling a URL, which is the point.
 
 ### What the SDK will tell you about itself
@@ -837,10 +837,10 @@ before returning `JNI_VERSION_1_6`, does three things: installs a
 VERBOSE and ERROR as ERROR), redirects this process's stdout and stderr into
 the same tag as `[STDOUT] …` / `[STDERR] …`, and writes one self-test line to
 each. GenieX is at maximum verbosity, in logcat, under a single tag, before
-Vesta's first line of Kotlin runs.
+LODNARB's first line of Kotlin runs.
 
 So the only thing that was actually missing was reading it, and that is what
-`VestaNpuModule.genieXLogReport()` does — an app may read its own logcat
+`LodnarbNpuModule.genieXLogReport()` does — an app may read its own logcat
 entries without `READ_LOGS`, and every GenieX line comes from our process. It
 runs `logcat -d -v threadtime -s GenieXSdk:V`, keeps the newest lines up to a
 budget (logcat's own `-t` is applied by logd to the whole buffer and the tag
@@ -855,7 +855,7 @@ counts are load-bearing:
   process rather than merely present in the binary.
 
 The capture joins the identity probe, the cache report and the list probe in the
-single block the Diagnostics screen copies and writes under `VestaNpu`.
+single block the Diagnostics screen copies and writes under `LodnarbNpu`.
 
 #### What this does not answer
 
@@ -967,7 +967,7 @@ pins that invariant in a test.
 
 ---
 
-## 9. The QAIRT session is stateful, and Vesta owns it
+## 9. The QAIRT session is stateful, and LODNARB owns it
 
 llama.cpp rebuilds its cache from the prompt on every call. QAIRT does not: it
 keeps a KV cache with an append-only write offset (`n_past`), and the two things
@@ -984,7 +984,7 @@ the model answers with the previous chat still in attention.
 `n_past + prompt_tokens > max_cl`, where `max_cl` is the largest context length
 compiled into the bundle's graphs. It is not configurable: the plugin rejects a
 caller-supplied `n_ctx` outright, so the model row's `contextSize` reaches
-nothing. Vesta reads the real number from `metadata.json`'s graph names
+nothing. LODNARB reads the real number from `metadata.json`'s graph names
 (`ar<AR>_cl<CL>_<shard>_of_<total>`) at load and reports it as
 `bundleContextTokens`.
 
@@ -995,7 +995,7 @@ the prompt had changed; `n_past` had grown underneath it, because every turn,
 every background memory extraction and every new chat appended into one cache
 that was never reset.
 
-### What Vesta does about it
+### What LODNARB does about it
 
 - **A conversation owns the session.** `BackendGenerateOptions.conversationId`
   is declared by the caller, and the backend resets whenever the owner changes.
@@ -1006,7 +1006,7 @@ that was never reset.
   nobody" so the first turn after a load does not reset a session that is
   already clean.
 - **Cancellation resets.** A stopped turn leaves decoded tokens resident that no
-  future message array accounts for, because Vesta persists no assistant message
+  future message array accounts for, because LODNARB persists no assistant message
   for it. The next incremental render would re-send a user message the cache
   already holds.
 - **Memory extraction never touches a live session.** It is queued to
@@ -1037,7 +1037,7 @@ exception.
 
 ### Reading the runtime's own numbers
 
-GenieX logs at TRACE into logcat under `GenieXSdk` from before Vesta's first
+GenieX logs at TRACE into logcat under `GenieXSdk` from before LODNARB's first
 line of Kotlin, so these are already captured and `genieXLogReport` can pull
 them:
 
@@ -1055,7 +1055,7 @@ it `true` by construction.
 
 ## 10. Sampling: what reaches each GenieX plugin, and what cannot
 
-`docs/BUGS.md` #53 was the whole of this section before it was written: Vesta's
+`docs/BUGS.md` #53 was the whole of this section before it was written: LODNARB's
 only intra-generation loop control (`DEFAULT_GENERATE.penaltyRepeat`, 1.1) was
 applied in llama.rn's own `completion` call and nowhere else, so both GenieX
 lanes decoded with the penalty at the plugin default of **1.0, which is off** —
@@ -1080,7 +1080,7 @@ the same version `plugins/with-system-actions.js` injects):
 `SamplerConfig` carries `temperature`, `topP`, `topK`, `minP`,
 **`repetitionPenalty`**, `presencePenalty`, `frequencyPenalty`, `seed`,
 `grammarPath`, `grammarString`. Every numeric field uses **0 as a
-"defer to the bundle/plugin default" sentinel**, which is why Vesta sends
+"defer to the bundle/plugin default" sentinel**, which is why LODNARB sends
 nothing rather than a zero for a value it has no opinion about. `jniutils.cpp`
 copies all of them by Kotlin field name, so the Kotlin surface is the real
 surface — there is no second config object behind it.
@@ -1115,29 +1115,29 @@ The qualifiers are load-bearing:
 - **The repeat WINDOW does not exist on either GenieX lane, and this is an
   asymmetry rather than an omission.** `geniex_SamplerConfig` has no last-N
   member at all. The llama.cpp plugin never assigns `s.penalty_last_n`, so
-  llama.cpp's own default stands and nothing Vesta sends can widen it; the QAIRT
+  llama.cpp's own default stands and nothing LODNARB sends can widen it; the QAIRT
   plugin sets `out.penalty_last_n` **only** from the context bundle's
   `dialog.sampler` block, which no API reaches. So llama.rn's 256 stays a
-  llama.rn fact. Vesta sends no key for it, reports no row for it, and does not
+  llama.rn fact. LODNARB sends no key for it, reports no row for it, and does not
   approximate it out of another knob.
 - **Stop sequences are refused by QAIRT, not degraded.** `QairtLlm::generate`
   returns `GENIEX_ERROR_COMMON_PARAM_NOT_SUPPORTED` when `stop_count > 0`, so
   sending one is a **failed generation**, not a feature that quietly does
   nothing. On the GenieX llama.cpp lane the matcher is
   `strcmp(token_buf, s) == 0` against **one detokenized token**, so a
-  multi-token sequence llama.rn would catch never matches there. Vesta sends
+  multi-token sequence llama.rn would catch never matches there. LODNARB sends
   none on any lane today — `DEFAULT_GENERATE.stopSequences` is `[]` and no
   caller sets one — so this row is a capability statement, not a behaviour.
 - **`presencePenalty` / `frequencyPenalty` are real on both plugins and are
   deliberately not wired.** llama.rn is not sent them either, so wiring them
   would not be parity; it would be a new sampling policy.
 
-### Where it lives in Vesta
+### Where it lives in LODNARB
 
 `lib/llm/sampling.ts` holds the table as `SAMPLER_SUPPORT` with the source
 citations, and `requestedSampling(lane, …)` **drops every control the lane
 cannot carry** before anything is sent or reported — so a diagnostics line
-cannot claim Vesta asked QAIRT for a window that has no argument. The value
+cannot claim LODNARB asked QAIRT for a window that has no argument. The value
 travels `GenerateOptions.penaltyRepeat` → `BackendGenerateOptions.penaltyRepeat`
 → `NpuGenerateOptions.repetitionPenalty` → `SamplerConfig.repetitionPenalty`,
 and the rename at the last TS hop is on purpose: the bridge speaks the SDK's
@@ -1151,7 +1151,7 @@ a different change, made silently.
 
 ### Diagnostics says REQUESTED, never attested
 
-`RunRecord.requestedSampling` is what Vesta **sent**. Neither plugin reports its
+`RunRecord.requestedSampling` is what LODNARB **sent**. Neither plugin reports its
 applied sampler back through the SDK — `ProfilingData` carries timings, token
 counts and a stop reason and nothing about sampling — so there is nothing to
 attest with, and the section says so in those words. An absent control renders

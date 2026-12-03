@@ -14,7 +14,7 @@
 // a safety boundary — the same class of invention, the same emptiness of
 // evidence, a different outcome. All three arrived with confidence 1.00.
 //
-// Nothing on Vesta's side suppressed anything, because nothing on Vesta's side
+// Nothing on LODNARB's side suppressed anything, because nothing on LODNARB's side
 // was empowered to. The screen had `argumentsNotInInput`, which correctly
 // printed "not in the prompt: time" next to a call it then displayed as a call.
 // A note is not a gate.

@@ -1,6 +1,6 @@
 // A ChatGPT-plan thread's turn branches to the remote lane BEFORE anything local:
 //
-//   - Vesta's deterministic layers still answer first (a timer needs no model, local or remote);
+//   - LODNARB's deterministic layers still answer first (a timer needs no model, local or remote);
 //   - after them, the remote runner is called and its response is the turn's response;
 //   - the local engine claim is never acquired, `prepareEngine` never runs, nothing is generated
 //     or loaded locally, the router lane is never consulted, memories and knowledge are never

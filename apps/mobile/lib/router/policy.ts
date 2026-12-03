@@ -1,10 +1,10 @@
-// The one instruction every Vesta router model is given, whichever engine runs it.
+// The one instruction every LODNARB router model is given, whichever engine runs it.
 //
-// WHY THIS IS IN VESTA AND NOT IN THE TRAINING REPOSITORY
+// WHY THIS IS IN LODNARB AND NOT IN THE TRAINING REPOSITORY
 //
 // `docs/router-temporal-rules.md` §7 used to say the wording was "the
 // `vesta-router` side's to write". That was the wrong home for it. What the text
-// says is not a training preference — it is Vesta's grounding contract, stated to
+// says is not a training preference — it is LODNARB's grounding contract, stated to
 // the model in advance:
 //
 //     an argument must come from the user's request; the context line is not the
@@ -22,7 +22,7 @@
 // It is not a whole system prompt, and this module supplies no default one.
 // `deviceRouterEngineLoader` still REQUIRES the caller to pass `systemPrompt`,
 // because the rest of a router model's instruction — its output format, its
-// outcome vocabulary — belongs to that model's contract and no Vesta router model
+// outcome vocabulary — belongs to that model's contract and no LODNARB router model
 // exists yet for either engine. This is the policy block that prompt must
 // CONTAIN, verbatim.
 //
@@ -56,7 +56,7 @@
  *   rule 4             a required argument is where a model confabulates, because
  *                      the schema says it must be present.
  *
- * Deliberately NOT here: what "tomorrow" or "Friday" resolves to. Vesta owns
+ * Deliberately NOT here: what "tomorrow" or "Friday" resolves to. LODNARB owns
  * scheduling semantics and enforces them by re-deriving the value
  * (`lib/router/temporal.ts`); restating the rules here would be a second
  * authority that can disagree with the first.

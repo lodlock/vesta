@@ -2,7 +2,7 @@
 //
 // The whole point of this module is that there is no second import system. The
 // GenieX model manager already accepts a local directory — `HubSource.LOCALFS`
-// with `local_path` — and Vesta already drives that through `importBundle()`
+// with `local_path` — and LODNARB already drives that through `importBundle()`
 // for QAIRT bundles, progress, cancel and all. This adds the GGUF-shaped
 // arguments and the registry row, and nothing else.
 //
@@ -116,7 +116,7 @@ export function genieXImportRequest(
  *   runtimeModelName   set, which is what separates this from an ordinary
  *                      GGUF: the runtime owns the file and is asked for it by
  *                      name. `GenieXLlamaCppBackend.supports()` keys on exactly
- *                      this pair, so nothing Vesta downloads itself can be
+ *                      this pair, so nothing LODNARB downloads itself can be
  *                      captured by that lane.
  *
  * `sizeBytes` is the MODEL FILE's size, not the directory total: activation
@@ -125,7 +125,7 @@ export function genieXImportRequest(
  *
  * ## `sha256` is a LOCAL BASELINE, and is not evidence of provenance
  *
- * The digest passed in is one Vesta computed over the imported bytes itself.
+ * The digest passed in is one LODNARB computed over the imported bytes itself.
  * It cannot say who published them — there is no external digest to compare
  * against and the user chose the file — so it establishes exactly one thing:
  * what the file was AT IMPORT, which makes a later change detectable. That is
@@ -148,7 +148,7 @@ export function genieXImportedRow(
     displayName: string;
     modelName: string;
     contextSize?: number;
-    /** What Vesta hashed the imported file to, or null when it could not. */
+    /** What LODNARB hashed the imported file to, or null when it could not. */
     sha256?: string | null;
   },
 ): NewModel {
@@ -190,7 +190,7 @@ export function genieXImportedRow(
  *
  * `ModelPaths.model_path` comes from the GenieX manager and may or may not
  * carry a scheme — the native side calls `stripScheme()` on it everywhere it
- * touches the filesystem, precisely because it cannot assume. Vesta's side has
+ * touches the filesystem, precisely because it cannot assume. LODNARB's side has
  * the opposite requirement: `expo-file-system` addresses files by URI, so the
  * bare path a manifest sometimes hands back reads as a missing file to
  * `getInfoAsync()`. Stored as a URI once, both the activation size check and

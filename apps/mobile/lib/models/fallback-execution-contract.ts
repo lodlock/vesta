@@ -236,7 +236,7 @@ export function fallbackTransitionDecision(request: FallbackRequest, target: Exe
  *
  * ONE rule is replaced, not dropped: "the target is the profile's selected
  * choice for its lane" becomes "the user approved THIS exact target for THIS
- * run". The profile rule exists so that Vesta never runs, unasked, a target the
+ * run". The profile rule exists so that LODNARB never runs, unasked, a target the
  * user did not configure; here the user picked the target on a screen that
  * named it. Consent is therefore REQUIRED, whatever `askBeforeFallback` says.
  */

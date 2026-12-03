@@ -1,6 +1,6 @@
 // World time, answered from the device.
 //
-// Vesta used to tell the user it had no live data access and to check a world
+// LODNARB used to tell the user it had no live data access and to check a world
 // clock. It had the answer the whole time: the current instant, plus the IANA
 // tz database that ships with Android and backs ICU. So these tests pin the
 // thing that makes that true — a fixed instant in, a correct wall clock out,

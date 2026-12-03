@@ -94,7 +94,7 @@ export interface ThreadRoutingOverride {
 /**
  * A conversation routed to a ChatGPT-plan model: a REMOTE target, persisted as version 2.
  *
- * Identity is the Vesta profile id (one issued client registration) plus the account-scoped
+ * Identity is the LODNARB profile id (one issued client registration) plus the account-scoped
  * model slug. The profile id is authoritative for this conversation: switching the active
  * ChatGPT account elsewhere never retargets it, a signed-out or removed profile is reported as
  * such, and a slug the account no longer lists is reported unavailable — nothing is substituted.

@@ -15,8 +15,7 @@ that adds G21. `integration-sdk58` points at the same commit and is the branch c
 `.worktrees/i58`. Next APK number: **1208**.
 
 **Created:** 2026-12-02; **approved by the owner** 2026-12-02 together with the goal-scoped
-workflow. Planning only: no goal below has been started by this document, and no branch or
-worktree has been created for one.
+workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `f33ef31`).
 
 ---
 
@@ -45,7 +44,7 @@ worktree has been created for one.
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| — | none active | — | — | — | Owner decisions D-R1…D-R10 (G01), then start G01 |
+| G01 | LODNARB rebrand | IMPLEMENTED (source) | `rebrand-lodnarb` (`.worktrees/ln`) | Owner signing setup (`docs/RELEASING.md`); first LODNARB APK 1208; physical checklist below; R8 dex and JNI export checks on that APK | Owner creates the release key and pins its fingerprint; then build 1208 and run the physical checklist |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -57,7 +56,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 
 | ID | Name | Bugs | Status | Depends on | Proposed branch |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | #92 (label only) | NOT STARTED | owner decisions D-R* | `rebrand-lodnarb` |
+| G01 | LODNARB rebrand | #92 (fixed in source), #95, #96 | IMPLEMENTED (source) | owner release key (for the APK) | `rebrand-lodnarb` |
 | G02 | Diagnostics truthfulness | #88 #90 #17 #94 #12 #16 | NOT STARTED | — | `diagnostics-truthfulness` |
 | G03 | Qualcomm Hub discovery | #91 | NOT STARTED | — | `npu-hub-discovery-sm8850` |
 | G04 | Tool-turn rendering and reasoning | #89 #7 #54 #55 #65 #3 | NOT STARTED | — | `tool-turn-rendering` |
@@ -87,7 +86,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
    native namespaces, deep links, widget, assistant registration, notification channels, build
    infrastructure and every user-visible string. Each later goal adds more of these, so the
    rebrand is cheapest now. It is isolated: no feature, no architectural change, no unrelated
-   fix. It needs owner decisions D-R1…D-R4 before its branch is cut.
+   fix. Decisions made and source migration implemented 2026-12-02; APK and physical acceptance outstanding.
 2. **G02 Diagnostics truthfulness** (#88, #90 first). Small, TypeScript-only, and it improves
    the evidence every later physical test relies on. It was first in the post-acceptance order.
 3. **G03 Qualcomm Hub discovery** (#91). Narrow, and it blocks NPU model choice on the
@@ -138,8 +137,43 @@ G21-M1 runtime theme tokens ──> every later G21 milestone; G08/G09 UI work  
 
 ## G01 — LODNARB rebrand
 
-**Status:** NOT STARTED. Prioritized first by the owner (2026-12-02). Do not begin
-implementation until the D-R decisions are made.
+**Status:** IMPLEMENTED (source), 2026-12-02, on `rebrand-lodnarb` in `.worktrees/ln` (from
+`integration-2026-10-25` at `f33ef31`). Not merged. The first LODNARB APK and the physical
+acceptance below are outstanding; the APK needs the owner's release-signing setup first (or an
+explicitly debug-signed `-DevSigning` test build, if the owner chooses one).
+
+**Owner decisions (2026-12-02), resolving D-R1…D-R10:** publisher PostCog (`postcog.com`);
+product LODNARB; application ID **and** Kotlin namespace `com.postcog.lodnarb` (D-R1 b, D-R2);
+`lodnarb://` exclusively (D-R3); persisted internal identifiers renamed where safe, since the app
+starts empty (D-R4, overriding the earlier recommendation); comprehensive internal rename of
+project-owned identifiers including `LODNARB_*` build variables, but the shared allocator
+directory `.git/vesta-build-numbers/` and its state are preserved (D-R5); default assistant name
+LODNARB, kept separate from the platform identity, existing artwork retained until the permanent
+LODNARB artwork is ready (D-R6); upstream EAS owner/project removed after verifying nothing uses
+them, slug `lodnarb` (D-R7); a new permanent owner-controlled release certificate, fail-closed,
+no silent debug fallback (D-R8); future repository `lodlock/lodnarb`, renamed later by the owner
+(D-R9); versionName 0.4.0 (D-R10). LODNARB installs beside Vesta; no uninstall, no data
+clearing, no migration, no assumed access to Vesta's private storage or credentials.
+
+**What the source migration did** (details: CHANGELOG `[Unreleased]`, commit message):
+inventory rows 1–13 and 16–20, 23 and 24 renamed; row 14 verified unaffected (no router digest
+changed; the canonical-inference and tool-surface freeze tests pass unchanged); row 15 artwork
+retained (inventory in `AGENT_HANDOFF.md`); row 21 is the owner's later action; row 22
+preserved and extended (README "Upstream and attribution"). `apps/mobile/lib/brand.ts` holds
+`PLATFORM` and `DEFAULT_ASSISTANT_NAME`. Guard tests: `lib/__tests__/brand.test.ts` (identity
+agrees with `app.json`, every Kotlin package, JNI symbols, AIDL, R8 rules for the reflective
+loads, system prompt in EN/IT) and `lib/__tests__/rebrand-guard.test.ts` (every remaining
+Vesta-era token in code, native, plugins, scripts and CI is on an explicit allowlist with its
+reason). Signing: `plugins/with-android-signing.js` (Gradle guard), `plugins/release-signing.js`
+(APK signer vs. `apps/mobile/signing/release-cert.sha256`), `build-release.ps1 -DevSigning`.
+
+**Intentional legacy identifiers** (allowlisted): router manifest/eval contract fields
+`minVestaVersion`/`maxVestaVersion`/`vestaVersion` and reason codes `vesta-too-old`/
+`vesta-too-new`/`vesta-version-unknown`; `vesta-router` artifact names, repository and the
+`vesta_router` Python package; `.git/vesta-build-numbers/`; upstream artwork
+`assets/brand/vesta-*`; the frozen `lib/dev/prompt-v2.ts`/`prompt-v3.ts`; the upstream
+Discussions link (#95). Historical docs keep Vesta; upstream-authored `docs/ARCHITECTURE.md`,
+`SPEC.md` and `PRD.md` carry an Italian note pointing to the current identifiers.
 **Related:** BUGS #92 (the hardcoded "v0.1.0 — Fase 5" footer is a branding string);
 ROADMAP "LODNARB rebrand" (requirements); handoff "LODNARB rebrand / application-ID change".
 **Proposed branch:** `rebrand-lodnarb`.
@@ -196,7 +230,7 @@ migration cost.
 | 23 | Agent/project docs | `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `AGENT_HANDOFF.md`, current subsystem docs | No | Current-state docs adopt the new name; historical docs keep "Vesta" (non-goal above). |
 | 24 | Diagnostics/export wording | report headers and file names in `lib/diagnostics/`; tests that embed `/data/user/0/com.cosmico.vesta/…` paths (redaction, NPU, router-lifecycle fixtures) | Exports already shared keep old names | Fixtures move with #1; redaction must still cover the new paths. |
 
-### Outstanding decisions (owner)
+### Decisions as presented (all resolved 2026-12-02; see "Owner decisions" above)
 
 - **D-R1 — Application ID (required before work starts).**
   - (a) Keep `com.cosmico.vesta`: upgrades in place, keeps data, models, credentials, the
@@ -237,7 +271,17 @@ migration cost.
   `vesta://` occurrence against an explicit allowlist (historical docs, intentional aliases);
   `build-release.ps1 -Profile full` tree and APK verification; R8 dex check that the keep rules
   hit the renamed classes; JNI export check on the Needle library.
-- **Physical (one full-profile APK, fresh install if D-R1(b)):** launcher label and icon;
+  - *Done 2026-12-02 (source):* tsc; Jest (all suites, incl. the two new guards and the
+    signing tests); plugin suites; clean `full` prebuild + `verify-tree`; JVM
+    `testDebugUnitTest` (app 128/128); Gradle dry-run of the signing guard (refuses without the
+    key, names missing properties, announces `-PlodnarbDevSigning=debug`, debug builds
+    unaffected); shared allocator byte-identical, next = 1208.
+  - *Outstanding (needs the APK):* `build-release.ps1 -Profile full` APK verification incl. the
+    signer check; R8 dex check (`LodnarbNpuModule`/`LodnarbRouterModule` constructors kept);
+    `liblodnarb_needle_jni.so` exports `Java_com_postcog_lodnarb_NeedleNative_*` (fetch the
+    Needle engine first, #96).
+- **Physical (one full-profile APK, fresh install beside Vesta, which stays installed and
+  untouched):** the APK's signer is the pinned LODNARB certificate; launcher label and icon;
   splash; Settings footer; system prompt persona answer in EN and IT; widget add, chat bar,
   mic, cold/warm/backgrounded links; default-assistant selection, ACTION_ASSIST, lock-screen
   assist and Open chat; foreground service notification and channel names; a reminder
@@ -609,9 +653,7 @@ overlay and widget work uses tokens.
 
 | ID | Decision | Blocks |
 |---|---|---|
-| D-R1 | New application ID or keep `com.cosmico.vesta` | G01 start |
-| D-R2…D-R4 | Namespace, deep-link scheme, persisted identifiers | G01 start |
-| D-R5…D-R10 | Code/env identifiers, name presentation and assets, EAS, signing, GitHub rename, versionName | parts of G01 |
+| D-R1…D-R10 | ~~Rebrand identity decisions~~ **Resolved 2026-12-02** (see G01 "Owner decisions"); the owner's release key and fingerprint pin, the LODNARB artwork and the #95 contacts remain owner actions | before the first LODNARB APK (key) |
 | D-I1 | ~~Fast-forward `integration-2026-10-25` to the index commit~~ **Resolved 2026-12-02:** owner authorized the documentation-only fast-forward | — |
 | D-M1…D-M7 | MCP network policy, catalog/KV rule, confirmation default, frontier threads, inbound actions, current server UI, supported clients | G10 milestones |
 | #54 | Reasoning replay into history | G04-M2 |

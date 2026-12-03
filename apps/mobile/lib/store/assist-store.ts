@@ -140,7 +140,7 @@ export interface AssistInvocationContext {
    */
   foreground?: boolean;
   /**
-   * The native owner token (VestaAssistInvocations): which MainActivity instance this
+   * The native owner token (LodnarbAssistInvocations): which MainActivity instance this
    * invocation owns. With it, every exit closes exactly that instance — or nothing, if a newer
    * invocation or the user's own launch owns it now. Without it (a native build lacking the
    * contract) the legacy finish-the-current-Activity path is used.
@@ -159,7 +159,7 @@ export type LaunchAdoption =
 
 // A last-resort ceiling on waiting for speech, in case an engine neither
 // speaks nor reports. The native speaker now runs its own two-stage watchdog
-// (see VestaSpeaker: a short one for "never started", then a length-derived one
+// (see LodnarbSpeaker: a short one for "never started", then a length-derived one
 // for an utterance in progress), so this only has to be longer than anything
 // the engine could legitimately take — it is a backstop, not the policy. The
 // old flat 8s here WAS the policy, and it cut long answers off mid-sentence.
@@ -1029,7 +1029,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
             // An explicit provider handoff. Asking first is the confirm
             // step; anything else is a finished answer. A LAUNCH is not
             // spoken: the provider's app is already taking the screen (and,
-            // for Voice, the microphone), so Vesta just gets out of the way.
+            // for Voice, the microphone), so LODNARB just gets out of the way.
             if (res.handoff) {
               if (res.handoff.awaitingConfirmation && res.handoff.pendingId) {
                 set((state) => ({
@@ -1246,7 +1246,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         stopSpeaking();
         set({ openChatError: null });
         // A handoff still waiting for Confirm continues in a conversation of its own: the
-        // request and Vesta's question are written as a new chat, and the SAME pending request
+        // request and LODNARB's question are written as a new chat, and the SAME pending request
         // is re-owned by it (not recreated), so it can still be sent at most once.
         const continued = await continueHandoffInChat();
         let chatId: string | null;
@@ -1290,7 +1290,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         awaitingForeground = 0;
         set({
           active: false,
-          // NOT `leaving`: Open Chat stays in Vesta, and the app is exactly what
+          // NOT `leaving`: Open Chat stays in LODNARB, and the app is exactly what
           // should render next.
           leaving: false,
           sessionId: 0,
@@ -1317,7 +1317,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
      * Back — the same thing as Done. Back out of an assistant interaction and
      * the interaction is over: the auto-finish is cancelled, speech stops, the
      * transient state goes, and the Activity finishes so the user lands back in
-     * whatever they came from rather than in Vesta's chat screen.
+     * whatever they came from rather than in LODNARB's chat screen.
      */
     back: () => leave(),
 
@@ -1415,7 +1415,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
           finishAssistantActivity();
           return;
         }
-        // Otherwise it is the user bringing Vesta back: show the app. A stale flag here would
+        // Otherwise it is the user bringing LODNARB back: show the app. A stale flag here would
         // hold the root on a bare background.
         leftAwaitingForeground = 0;
         set({ leaving: false });
@@ -1444,7 +1444,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       if (!token) return;
       // Natively too. Gone to the background: its Activity is closed there (finished, or its
       // task kept behind), so no late resume brings this card's app back. Came back to the
-      // front: the user is returning to Vesta, and the full app owns the Activity from now on.
+      // front: the user is returning to LODNARB, and the full app owns the Activity from now on.
       if (appState === "active") void transferAssistInvocation(token);
       else void finishAssistInvocation(token);
     },

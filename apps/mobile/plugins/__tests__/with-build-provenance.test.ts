@@ -204,11 +204,11 @@ describe("the plugin itself", () => {
   // that has to work is the plugin reading the tree it was invoked in.
   it("adds buildProvenance without disturbing the rest of extra", () => {
     const out = plugin({
-      name: "Vesta",
+      name: "LODNARB",
       extra: { router: {}, eas: { projectId: "x" } },
     }) as { extra: Record<string, unknown>; name: string };
 
-    expect(out.name).toBe("Vesta");
+    expect(out.name).toBe("LODNARB");
     expect(out.extra.router).toEqual({});
     expect(out.extra.eas).toEqual({ projectId: "x" });
 
@@ -218,7 +218,7 @@ describe("the plugin itself", () => {
   });
 
   it("does not require an existing extra", () => {
-    const out = plugin({ name: "Vesta" }) as { extra: Record<string, unknown> };
+    const out = plugin({ name: "LODNARB" }) as { extra: Record<string, unknown> };
     expect(out.extra.buildProvenance).toBeDefined();
   });
 

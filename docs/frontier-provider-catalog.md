@@ -8,8 +8,8 @@ Automatic frontier escalation and provider API calls are **PLANNED** and do not 
 Code: `apps/mobile/lib/frontier/`. Screen: `app/frontier-providers.tsx` (Settings → Frontier
 providers). Storage: migration 16 in `lib/storage/database.ts`.
 
-Product principle: Vesta works *with* frontier AIs; it does not compete with or impersonate them.
-Vesta stays the local-first execution shell and the only device-action authority. A frontier
+Product principle: LODNARB works *with* frontier AIs; it does not compete with or impersonate them.
+LODNARB stays the local-first execution shell and the only device-action authority. A frontier
 provider is an optional reasoning destination whose output is a proposal like any other.
 
 ---
@@ -223,7 +223,7 @@ tool registry, dispatcher, guards, orchestrator or native bridges, and a test en
 
 ## 8. Shipped providers (catalog `2026-10-29.1`)
 
-Only behavior established by physical testing is `device_verified`. Facts implied by how Vesta
+Only behavior established by physical testing is `device_verified`. Facts implied by how LODNARB
 builds a handoff (it sends `text/plain`; an intent has no return channel) are
 `shipped/declared`. Everything else is `unknown`. Date and app version were not recorded with
 the observations, so `verifiedAt`/`appVersion` are null. No shipped provider has models or

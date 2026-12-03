@@ -1,4 +1,4 @@
-// The FunctionGemma routing backend — Vesta's side of it, and only that.
+// The FunctionGemma routing backend — LODNARB's side of it, and only that.
 //
 // WHAT IS DELIBERATELY NOT HERE
 //
@@ -11,7 +11,7 @@
 //
 // AND NO RAW MODEL TEXT IN THE ORDINARY PATH
 //
-// Vesta does not ask for the engine's native output and does not need it. A chat
+// LODNARB does not ask for the engine's native output and does not need it. A chat
 // turn has no use for it and nowhere to put it, so `includeRawOutput` is off on
 // every call the orchestrator makes; the host is free to omit `raw` entirely from
 // a production reply and this adapter treats its absence as normal rather than as
@@ -29,7 +29,7 @@
 //   The ROUTER HOST owns running FunctionGemma and turning whatever it emits into
 //   the normalized envelope described in `docs/router-backends.md`.
 //
-//   VESTA owns choosing this backend, transmitting that choice explicitly,
+//   LODNARB owns choosing this backend, transmitting that choice explicitly,
 //   screening what comes back against the user's own words, and executing.
 //
 // So this adapter is the same shape as the Needle one and does less: it asks the
@@ -81,7 +81,7 @@ async function probe(): Promise<RouterBackendAvailability> {
   if (!isRouterAvailable()) {
     return {
       available: false,
-      reason: "this build has no router module (VESTA_ENABLE_ROUTER=1 required)",
+      reason: "this build has no router module (LODNARB_ENABLE_ROUTER=1 required)",
     };
   }
 
@@ -123,7 +123,7 @@ async function probe(): Promise<RouterBackendAvailability> {
  * The one branch that IS FunctionGemma-shaped is the absence of one: there is no
  * raw-text parsing path here. A host that returns a `raw` blob and no `decision`
  * for this engine has not implemented the contract, and it is reported as that
- * rather than guessed at — Vesta will not fall back to reading model text it has
+ * rather than guessed at — LODNARB will not fall back to reading model text it has
  * no business reading.
  */
 async function propose(request: RouterRequest): Promise<RouterProposal> {

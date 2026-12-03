@@ -5,7 +5,7 @@ The router model has its own repository:
 **https://github.com/lodlock/vesta-router** — checked out locally alongside this
 one.
 
-This directory is **not** a copy of it. It holds the two things Vesta itself is
+This directory is **not** a copy of it. It holds the two things LODNARB itself is
 authoritative for and tests against: the contract, and the worked examples of
 the two documents that cross the boundary between the repositories.
 
@@ -38,17 +38,17 @@ that repository did not exist; they are not here now, and a test asserts it —
 Four reasons, in order of how much they would hurt to get wrong:
 
 1. **Weights do not belong in an app repo's history.** Every experimental
-   `.cact` is tens of megabytes and permanent. Vesta already keeps `.gguf` files
+   `.cact` is tens of megabytes and permanent. LODNARB already keeps `.gguf` files
    and the Needle vendor drop out of git for exactly this reason.
 2. **The two move at different rates and for different reasons.** A retrained
-   router is not a new Vesta, and a Vesta release does not re-qualify a model.
+   router is not a new LODNARB, and a LODNARB release does not re-qualify a model.
 3. **Training needs a different toolchain.** Python, CUDA, a fine-tuning stack
    and a quantizer have no business in an Expo app's dependency tree.
 4. **Releases are the promotion mechanism.** This repository's releases already
    mean something else.
 
 The seam between the two repositories is exactly **two documents** — a manifest
-and an update index — and Vesta validates both rather than trusting either.
+and an update index — and LODNARB validates both rather than trusting either.
 `vesta-router/CONTRACT.md` records the boundary from the other side.
 
 ---

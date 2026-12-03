@@ -202,7 +202,7 @@ describe("launch outcomes", () => {
     expect(r.message).toMatch(/can't give it an opening prompt or hear its reply/);
     const done = await confirmProviderHandoff(r.pendingId!, ACTOR, h.env);
     expect(done.status).toBe("launched");
-    expect(done.message).toMatch(/Vesta doesn't receive its replies/);
+    expect(done.message).toMatch(/LODNARB doesn't receive its replies/);
     expect(h.launches).toEqual([{ action: ANDROID_INTENT_ACTIONS.VIEW, packageName: "com.openai.chatgpt",
       mimeType: null, textExtra: null, dataUri: "https://chatgpt.com/voice" }]);
     expect(handoffTraces().find((e) => e.event === "launch_result")?.detail).toMatchObject({ accepted: true,
@@ -280,7 +280,7 @@ describe("lock-held pending requests", () => {
     expect(h.launches).toEqual([]);
   });
 
-  it("unlocked but Vesta not in the foreground: no forced launch; the next foreground completes it", async () => {
+  it("unlocked but LODNARB not in the foreground: no forced launch; the next foreground completes it", async () => {
     const h = harness();
     const id = await held(h);
     h.state.foreground = false;
@@ -295,13 +295,13 @@ describe("lock-held pending requests", () => {
       .toEqual(["user_present", "foreground"]);
   });
 
-  it("a confirm while Vesta is not foreground holds instead of launching", async () => {
+  it("a confirm while LODNARB is not foreground holds instead of launching", async () => {
     const h = harness();
     const r = await request(h, "Ask ChatGPT hi");
     h.state.foreground = false;
     const p = await confirmProviderHandoff(r.pendingId!, ACTOR, h.env);
     expect(p).toMatchObject({ status: "pending_foreground" });
-    expect(p.message).toMatch(/open Vesta to continue/);
+    expect(p.message).toMatch(/open LODNARB to continue/);
     expect(h.launches).toEqual([]);
   });
 

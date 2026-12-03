@@ -465,7 +465,7 @@ it("marks a synthesized failure as synthetic in the evidence line too", () => {
         failure: {
           kind: "generation-failed-before-output",
           reason: "Injected fail-before-output (test failure injection…).",
-          nativeCode: "VESTA_INJECTED_FAILURE",
+          nativeCode: "LODNARB_INJECTED_FAILURE",
           evidence: {
             backend: "qualcomm_npu",
             operation: "generate",

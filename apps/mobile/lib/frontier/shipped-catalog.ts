@@ -3,7 +3,7 @@
  *
  * Only behavior that was physically established on a device is encoded as observed/verified.
  * Everything else is `unknown` — no package name, endpoint, plan, model list or API capability
- * is guessed. Facts that follow from how Vesta itself builds a handoff (it sends `text/plain`,
+ * is guessed. Facts that follow from how LODNARB itself builds a handoff (it sends `text/plain`,
  * an intent has no return channel) are `shipped`/`declared`, not `device_verified`.
  *
  * No shipped provider lists models: a consumer-app handoff does not select a model, and no
@@ -47,13 +47,13 @@ const documented = (notes: string): Provenance =>
 const unknown = <T>(notes?: string): Fact<T> => unknownFact<T>(notEstablished(notes));
 
 /**
- * Vesta's own choice of transport per handoff capability — a declared catalog decision, not an
+ * LODNARB's own choice of transport per handoff capability — a declared catalog decision, not an
  * observation. Explicit text handoff prefers ACTION_SEND (the share route) where a provider also
  * has PROCESS_TEXT; a user who wants the other one disables SEND for that provider.
  */
 const prefer = (byCapability: Partial<Record<HandoffCapabilityId, string>>): Partial<Record<HandoffCapabilityId, TransportPreference>> =>
   Object.fromEntries(Object.entries(byCapability).map(([c, transportId]) =>
-    [c, { transportId, provenance: declared("Vesta's transport choice for explicit handoff.") }]));
+    [c, { transportId, provenance: declared("LODNARB's transport choice for explicit handoff.") }]));
 
 const DEFAULT_TRANSPORT_POLICY = { enabled: true, requireConfirmation: true, lockScreenEligible: false };
 const DEFAULT_PROVIDER_POLICY = { enabled: true, visibleToRouting: true };
@@ -76,7 +76,7 @@ function appText(spec: AppTextSpec): TransportDefinition {
     label,
     intent: {
       action: spec.action,
-      mimeType: known("text/plain", declared("Vesta's handoff sends text/plain.")),
+      mimeType: known("text/plain", declared("LODNARB's handoff sends text/plain.")),
       packageName: spec.packageName,
       dataUri: unknown("Not used by a text handoff."),
     },
@@ -167,7 +167,7 @@ const chatgpt = shippedProvider({
       facts: {
         prompt: unknown("No inference path is wired yet (PLANNED)."),
         submission: unknown("No inference path is wired yet (PLANNED)."),
-        response: known("bidirectional_api", documented("The API returns the response to Vesta.")),
+        response: known("bidirectional_api", documented("The API returns the response to LODNARB.")),
         network: known("required", declared("Inference runs on the provider's service; the prompt leaves the device.")),
         account: known("required", documented("Requires a signed-in ChatGPT account with plan usage authorized.")),
         auth: known("oauth_pkce_dynamic_client", documented(

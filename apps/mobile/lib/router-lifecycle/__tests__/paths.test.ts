@@ -12,7 +12,7 @@ import path from "path";
 
 import { routerDownloadsDir, routerModelPaths, routerModelsDir } from "../paths";
 
-const ROOT = "/data/user/0/com.cosmico.vesta/files";
+const ROOT = "/data/user/0/com.postcog.lodnarb/files";
 
 describe("the layout", () => {
   it("puts an engine's models under its own directory", () => {
@@ -46,7 +46,7 @@ describe("a manifest cannot choose a directory", () => {
   it.each([
     ["../../../databases", "1.0.0", "a.cact"],
     ["needle", "../../../databases", "a.cact"],
-    ["needle", "1.0.0", "../../../vesta.db"],
+    ["needle", "1.0.0", "../../../lodnarb.db"],
     ["needle", "1.0.0", "sub/dir/a.cact"],
     ["needle", "", "a.cact"],
   ])("refuses engine=%p version=%p filename=%p", (engine, version, filename) => {
@@ -57,7 +57,7 @@ describe("a manifest cannot choose a directory", () => {
 describe("no model filename is hard-coded, for any engine", () => {
   it("names no artifact and no extension anywhere in the module", () => {
     // The whole `lib/router-lifecycle/` module, not just paths.ts: the point is
-    // that Vesta carries no router model filename at all. `.cact` and
+    // that LODNARB carries no router model filename at all. `.cact` and
     // `.litertlm` live in ONE place - `lib/router/registry.ts` - as a FORMAT
     // derived from the declared engine, and the filename is derived from the
     // version by `routerArtifactFilename()`.

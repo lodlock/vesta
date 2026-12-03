@@ -6,6 +6,12 @@
 **Status:** Living document — allineato all'implementazione (Fase 0–4)
 **Tagline:** *Intelligence that never leaves home.*
 
+> **Nota (2026-12-02):** dalla versione 0.4.0 il prodotto di questo fork si chiama
+> **LODNARB** (editore PostCog, `com.postcog.lodnarb`). Questo documento è opera del
+> progetto upstream Vesta e conserva il nome originale e gli identificatori dell'epoca
+> (`com.cosmico.vesta`, `vesta.db`, `VESTA_*`, `vesta://`); gli identificatori attuali
+> sono nel codice e in `CLAUDE.md`.
+
 > Questo documento descrive l'architettura COME IMPLEMENTATA e verificata su device
 > (Pixel 10 Pro) attraverso le Fasi 0–4. Le decisioni sono tracciate negli ADR (§7):
 > dove la realtà ha superato il design originale di marzo, l'ADR corrispondente è

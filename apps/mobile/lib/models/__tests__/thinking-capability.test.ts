@@ -160,7 +160,7 @@ describe("chat template analysis", () => {
     expect(signals.switches).toEqual(["enable_thinking"]);
     expect(signals.markers).toContain("<think>");
     // The switch outranks the marker: reporting Qwen3's hybrid template as
-    // always-on would make Vesta's own `enableThinking: false` look like it was
+    // always-on would make LODNARB's own `enableThinking: false` look like it was
     // fighting the model.
     expect(analyzeChatTemplate(OPTIONAL_TEMPLATE, "gguf-chat-template", "t")!.capability)
       .toBe("OPTIONAL_THINKING");
@@ -530,7 +530,7 @@ describe("the thinking switch control", () => {
 
   it("is not offered when OPTIONAL came from the publisher and no template was read", () => {
     // A QAIRT bundle identified as Qwen3-8B by its runtime key: the STATE is
-    // honoured, and Vesta still has no template of its own to send a switch
+    // honoured, and LODNARB still has no template of its own to send a switch
     // through. It must not pretend otherwise.
     const row = model({
       hfRepo: null, hfFile: null, backend: "qualcomm_npu", artifact: "qairt_context",
@@ -601,7 +601,7 @@ describe("what a turn is told", () => {
     expect(enableThinkingForTurn({ preference: "off", suppressed: false })).toBe(false);
   });
 
-  it("lets Vesta's own suppression win over the preference", () => {
+  it("lets LODNARB's own suppression win over the preference", () => {
     // The assist surface is spoken aloud; a background extraction is not a
     // conversation. Neither may start reasoning because a chat preference says
     // so.

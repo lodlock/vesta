@@ -3,7 +3,7 @@
 // The install failed with `rc=-100010` (hub model not found) on a device where
 // the runtime, the chipset and the QAIRT plugin had all just been proven good.
 // At that point three strings decide whether an asset resolves — the model
-// name, the chipset and the precision — and Vesta was supplying all three from
+// name, the chipset and the precision — and LODNARB was supplying all three from
 // its own catalog. A hand-maintained copy of someone else's catalogue is wrong
 // the moment they change it, and it cannot tell you WHICH of the three is
 // wrong when it is.
@@ -169,7 +169,7 @@ export function explainResolution(
 // amount of client code will conjure it. It also says something about the
 // shape of this feature — a hard-coded list of one downloadable model was
 // always going to be wrong whenever Qualcomm's list changed, and it is wrong
-// now. So the hub becomes the catalogue, and Vesta's own entry becomes a
+// now. So the hub becomes the catalogue, and LODNARB's own entry becomes a
 // preference expressed against it rather than a promise made instead of it.
 
 /** A catalogue as of one successful query. */
@@ -252,9 +252,9 @@ export interface ExcludedHubModel {
   canonicalSoc: string;
 }
 
-/** What the hub offers, split by whether Vesta can do anything with it. */
+/** What the hub offers, split by whether LODNARB can do anything with it. */
 export interface HubBreakdown {
-  /** Installable here: right chipset class, and a model type Vesta can load. */
+  /** Installable here: right chipset class, and a model type LODNARB can load. */
   compatible: CompatibleHubModel[];
   /** Wrong silicon. Counted, not listed — it is not actionable. */
   otherChipsets: number;
@@ -263,7 +263,7 @@ export interface HubBreakdown {
 }
 
 /**
- * The model types Vesta's QAIRT lane will attempt.
+ * The model types LODNARB's QAIRT lane will attempt.
  *
  * `com.geniex.sdk.bean.ModelType` is an enum with exactly two members — LLM and
  * VLM — so this set is the whole vocabulary rather than a sample of it, and
@@ -289,10 +289,10 @@ export interface HubBreakdown {
  * So loading one of these through the text dialog is the same operation as
  * loading Qwen3-4B-Instruct-2507, with an unused encoder sitting beside it on
  * disk. That makes it worth ATTEMPTING; it does not make it proven. The claim
- * this set now makes is "Vesta will try", and every VLM row says exactly that
+ * this set now makes is "LODNARB will try", and every VLM row says exactly that
  * to the user — see isVisionType and the Models screen.
  *
- * What has NOT changed: this is still a fact about what Vesta can hand to a
+ * What has NOT changed: this is still a fact about what LODNARB can hand to a
  * wrapper, never a judgement about the model, and never a name rule.
  */
 const RUNNABLE_TYPES = new Set(["LLM", "VLM"]);
@@ -300,7 +300,7 @@ const RUNNABLE_TYPES = new Set(["LLM", "VLM"]);
 /**
  * Whether the runtime types this row as a vision model.
  *
- * Vesta loads it through the text dialog either way (see RUNNABLE_TYPES), so
+ * LODNARB loads it through the text dialog either way (see RUNNABLE_TYPES), so
  * this exists to say so on the row rather than to gate anything. The comparison
  * is against the SDK enum's own spelling, trimmed and upper-cased, because the
  * value crosses the bridge as a string.
@@ -322,7 +322,7 @@ export function isVisionType(modelType: string): boolean {
  * Null is "this caller does not know", and it is not the same as LLM even
  * though it ends up there. Two callers legitimately do not know:
  *
- *   - Vesta's own curated catalog entries (`NpuCatalogModel`), which have never
+ *   - LODNARB's own curated catalog entries (`NpuCatalogModel`), which have never
  *     carried a type field
  *   - a bundle imported from local storage, whose type is inside an archive the
  *     model manager has not unpacked yet
@@ -404,7 +404,7 @@ export type HubAvailability =
   | { status: "absent"; checkedAt: number; cached: boolean };
 
 /**
- * Whether Vesta's own preferred model can be pulled right now.
+ * Whether LODNARB's own preferred model can be pulled right now.
  *
  * `absent` carries the timestamp on purpose. It is the difference between "not
  * published" and "was not published when we last looked", and only the second

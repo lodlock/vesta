@@ -100,7 +100,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
           <TextInput
             ref={inputRef}
             style={styles.input}
-            placeholder="Message Vesta..."
+            placeholder="Message LODNARB..."
             placeholderTextColor={colors.textPlaceholder}
             value={text}
             onChangeText={setText}

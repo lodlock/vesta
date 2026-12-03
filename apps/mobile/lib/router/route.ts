@@ -6,7 +6,7 @@
 //       → selected router backend        (preference.ts + backends/)
 //       → prepared session admits it     (session-gate.ts; refused → escalate)
 //       → normalized proposal            (RouterProposal)
-//       → Vesta's screen                 (screen.ts — shared, identical for all)
+//       → LODNARB's screen                 (screen.ts — shared, identical for all)
 //       → canonical decision             (RouterDecision)
 //       → existing validation / permission / tool execution path
 //
@@ -21,7 +21,7 @@
 //
 // `processMessage` calls this on every chat turn, so the default-build path has to
 // be free — not merely fast. `routerHostPresent()` is a synchronous module lookup,
-// and a build without `VESTA_ENABLE_ROUTER=1` returns `unavailable` from it with
+// and a build without `LODNARB_ENABLE_ROUTER=1` returns `unavailable` from it with
 // **no IPC and no database read**. That matters more than it looks: resolving the
 // selected backend first would mean a SQLite read per message on every device that
 // can never route, and the read would be for a preference nothing could act on.
@@ -86,7 +86,7 @@ export async function routeRequest(
   if (!routerHostPresent()) {
     const decision = unavailableHere(
       options.backend ?? DEFAULT_ROUTER_BACKEND,
-      "this build has no router module (VESTA_ENABLE_ROUTER=1 required)",
+      "this build has no router module (LODNARB_ENABLE_ROUTER=1 required)",
       lang,
     );
     // No preference is read on this path, so without a caller-named backend the id is the
@@ -122,7 +122,7 @@ export async function routeRequest(
   // ERR_ENGINE_UNSUPPORTED is: a client that skipped the check must not get
   // further than one that did not.
   //
-  // In practice this firing at all is a Vesta bug rather than a user-visible
+  // In practice this firing at all is a LODNARB bug rather than a user-visible
   // condition — `captureRouterTemporalContext` cannot produce a context that
   // fails it — so it is logged loudly and the turn escalates unchanged.
   const problem = routerTemporalContextProblem(request.temporal);

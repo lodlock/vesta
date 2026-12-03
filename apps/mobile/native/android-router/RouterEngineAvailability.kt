@@ -1,11 +1,11 @@
-package com.cosmico.vesta
+package com.postcog.lodnarb
 
 /**
  * "Can THIS engine run in this process?" — asked per engine, never once for all.
  *
  * THE LINE THIS REPLACES
  *
- * `VestaRouterService.submit()` used to open with
+ * `LodnarbRouterService.submit()` used to open with
  *
  *     if (!NeedleNative.available) { … ERR_NATIVE_LIBRARY … }
  *
@@ -18,7 +18,7 @@ package com.cosmico.vesta
  *
  * It is not hypothetical. It is the ordinary case on any ABI Needle is not
  * vendored for: the Needle vendor drop is arm64-v8a only, so on an x86_64 device
- * `libvesta_needle_jni.so` is absent by construction while LiteRT-LM's x86_64
+ * `liblodnarb_needle_jni.so` is absent by construction while LiteRT-LM's x86_64
  * library is right there in the APK. The old gate turned that device into one
  * where no engine works; the correct answer is that one engine works and the other
  * says why it does not.
@@ -88,7 +88,7 @@ internal object RouterEngineAvailability {
     private fun needleAvailability(): EngineAvailability =
         if (NeedleNative.available) EngineAvailability.OK
         else EngineAvailability.unavailable(
-            NeedleNative.loadFailure ?: "libvesta_needle_jni did not load",
+            NeedleNative.loadFailure ?: "liblodnarb_needle_jni did not load",
         )
 
     private fun functionGemmaAvailability(): EngineAvailability =

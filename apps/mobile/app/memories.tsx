@@ -1,4 +1,4 @@
-// The Memory screen: what Vesta has concluded about the user, in the user's
+// The Memory screen: what LODNARB has concluded about the user, in the user's
 // hands.
 //
 // Extraction is a small model guessing at the end of a turn, and the guess it
@@ -75,11 +75,11 @@ function strings(lang: Language) {
   const it = lang === "it";
   return {
     desc: it
-      ? "Quello che Vesta ha imparato su di te dalle vostre conversazioni. Viene usato per personalizzare le risposte. Correggi quello che ha frainteso, elimina quello che non vuoi che ricordi."
-      : "What Vesta has learned about you from your conversations. It is used to personalize replies. Correct anything it misunderstood, delete anything you'd rather it forgot.",
+      ? "Quello che LODNARB ha imparato su di te dalle vostre conversazioni. Viene usato per personalizzare le risposte. Correggi quello che ha frainteso, elimina quello che non vuoi che ricordi."
+      : "What LODNARB has learned about you from your conversations. It is used to personalize replies. Correct anything it misunderstood, delete anything you'd rather it forgot.",
     empty: it
-      ? "Vesta non ha ancora salvato nessun ricordo a lungo termine."
-      : "Vesta hasn't saved any long-term memories yet.",
+      ? "LODNARB non ha ancora salvato nessun ricordo a lungo termine."
+      : "LODNARB hasn't saved any long-term memories yet.",
     emptyHint: it
       ? "I ricordi vengono estratti dalle conversazioni: appariranno qui quando ce ne saranno."
       : "Memories are drawn from your conversations — they'll appear here once there are some.",
@@ -94,8 +94,8 @@ function strings(lang: Language) {
     deleteTitle: it ? "Dimenticare questo ricordo?" : "Forget this memory?",
     deleteBody: (content: string) =>
       it
-        ? `Vesta smetterà di usare "${content}" nelle risposte future. La conversazione da cui proviene non viene toccata.`
-        : `Vesta will stop using "${content}" in future replies. The conversation it came from is left untouched.`,
+        ? `LODNARB smetterà di usare "${content}" nelle risposte future. La conversazione da cui proviene non viene toccata.`
+        : `LODNARB will stop using "${content}" in future replies. The conversation it came from is left untouched.`,
     emptyTitle: it ? "Il ricordo è vuoto" : "The memory is empty",
     emptyBody: it
       ? "Scrivi qualcosa, oppure elimina il ricordo."
@@ -105,7 +105,7 @@ function strings(lang: Language) {
       ? `Un ricordo deve stare in meno di ${MEMORY_CONTENT_MAX} caratteri.`
       : `A memory has to fit in under ${MEMORY_CONTENT_MAX} characters.`,
     saveFailTitle: it ? "Salvataggio non riuscito" : "Couldn't save",
-    placeholder: it ? "Cosa dovrebbe ricordare Vesta?" : "What should Vesta remember?",
+    placeholder: it ? "Cosa dovrebbe ricordare LODNARB?" : "What should LODNARB remember?",
     // Provenance, in three honest shapes — see sourceLine().
     fromTitled: (title: string, when: string) =>
       it ? `Da "${title}" · ${when}` : `From "${title}" · ${when}`,
@@ -194,7 +194,7 @@ export function sourceLine(
  * in badgers", the turn "badgers... I mean beavers" tells the user in one look
  * both that the fact is wrong and what it should say. A turn MAY carry the
  * [Time context: ...] annotation the orchestrator prepends for the model —
- * that is Vesta talking to itself, not the user, so it is dropped rather than
+ * that is LODNARB talking to itself, not the user, so it is dropped rather than
  * quoted back at them. Matched by the marker specifically: a stored message
  * that merely opens with a bracket is the user's own words and stays.
  */

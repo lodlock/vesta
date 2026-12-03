@@ -83,7 +83,7 @@ export default function McpScreen() {
     }
     Alert.alert(
       "Expose on Wi-Fi?",
-      "Vesta will accept MCP requests from any device on this network. The connection is plain HTTP, so the client token travels unencrypted and the exposed tools return your calendar, contacts and document text." +
+      "LODNARB will accept MCP requests from any device on this network. The connection is plain HTTP, so the client token travels unencrypted and the exposed tools return your calendar, contacts and document text." +
         "\n\nLeave this off to keep the server on the phone only (127.0.0.1) and connect over adb.",
       [
         { text: "Cancel", style: "cancel" },
@@ -109,7 +109,7 @@ export default function McpScreen() {
         : `First forward the computer's port to the phone over USB:\n\nadb forward tcp:${MCP_PORT} tcp:${MCP_PORT}\n\n`;
       Alert.alert(
         c.name,
-        `${prefix}Add to your MCP client:\n\nclaude mcp add --transport http vesta ${url} --header "Authorization: Bearer ${c.token}"`,
+        `${prefix}Add to your MCP client:\n\nclaude mcp add --transport http lodnarb ${url} --header "Authorization: Bearer ${c.token}"`,
       );
     } catch (e) {
       Alert.alert("MCP", e instanceof Error ? e.message : String(e));

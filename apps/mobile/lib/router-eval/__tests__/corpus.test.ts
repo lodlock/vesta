@@ -96,7 +96,7 @@ describe("a temporal expectation the tool surface could not execute", () => {
     );
   }
 
-  it("refuses a canonical string Vesta cannot dispatch", () => {
+  it("refuses a canonical string LODNARB cannot dispatch", () => {
     // The convention this check exists for. A corpus written in "Thursday 18:00"
     // expects a value that fails `new Date()`, so a model emitting it verbatim
     // would be refused at dispatch - and every model would fail the case with no
@@ -115,7 +115,7 @@ describe("a temporal expectation the tool surface could not execute", () => {
     });
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.problems[0].reason).toMatch(/not one Vesta can dispatch/);
+    expect(result.problems[0].reason).toMatch(/not one LODNARB can dispatch/);
     expect(result.problems[0].reason).toMatch(/\$temporal/);
   });
 

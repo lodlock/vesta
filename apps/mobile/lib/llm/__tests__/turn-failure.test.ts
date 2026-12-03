@@ -48,7 +48,7 @@ function record(over: Partial<FallbackExecutionRecord> = {}): FallbackExecutionR
       failure: {
         kind: "generation-failed-before-output",
         reason: "Injected cleanup-unconfirmed (test failure injection).",
-        nativeCode: "VESTA_INJECTED_FAILURE",
+        nativeCode: "LODNARB_INJECTED_FAILURE",
       },
     },
     cleanup: {

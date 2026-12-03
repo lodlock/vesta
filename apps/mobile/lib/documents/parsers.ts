@@ -53,7 +53,7 @@ async function ensurePdfWorker(pdfjs: typeof import("pdfjs-dist/legacy/build/pdf
   g.pdfjsWorker = worker;
   // Must be non-empty or pdfjs throws "No workerSrc specified" before falling
   // back to the main-thread handler.
-  (pdfjs.GlobalWorkerOptions as { workerSrc: string }).workerSrc = "vesta-inline";
+  (pdfjs.GlobalWorkerOptions as { workerSrc: string }).workerSrc = "lodnarb-inline";
   pdfWorkerReady = true;
 }
 
