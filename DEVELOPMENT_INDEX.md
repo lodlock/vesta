@@ -8,12 +8,15 @@
 >
 > Rules for working against it: `AGENTS.md` → "Goal-scoped development".
 
-**Baseline:** `integration-2026-10-25` = `a88bb9f` (SDK 58 + assistant overlay, owner-accepted
-on build 1207 with qualifications, 2026-12-02). `integration-sdk58` points at the same commit and
-is the branch checked out in `.worktrees/i58`. Next APK number: **1208**.
+**Baseline:** `integration-2026-10-25`. Its last code change is `a88bb9f` (SDK 58 + assistant
+overlay, owner-accepted on build 1207 with qualifications, 2026-12-02). After the owner approved
+this index, it was fast-forwarded (documentation only, D-I1) to the `integration-sdk58` commit
+that adds G21. `integration-sdk58` points at the same commit and is the branch checked out in
+`.worktrees/i58`. Next APK number: **1208**.
 
-**Created:** 2026-12-02. Planning only: no goal below has been started by this document, and
-no branch or worktree has been created for one.
+**Created:** 2026-12-02; **approved by the owner** 2026-12-02 together with the goal-scoped
+workflow. Planning only: no goal below has been started by this document, and no branch or
+worktree has been created for one.
 
 ---
 
@@ -42,7 +45,7 @@ no branch or worktree has been created for one.
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| — | none active | — | — | — | Owner decisions D-R1…D-R4 below, then start G01 |
+| — | none active | — | — | — | Owner decisions D-R1…D-R10 (G01), then start G01 |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -74,6 +77,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 | G18 | Frontier providers follow-ups | — | PARTIAL | G11 (escalation) | `frontier-escalation-consent` |
 | G19 | Publication and lineage | — | DECISION ONLY | owner | none |
 | G20 | Deferred directions | — | PARKED | — | none |
+| G21 | User-customizable visual theming | — | NOT STARTED (static palette exists) | G01 (soft), G11 (per-profile themes) | `theme-tokens-runtime` |
 
 ---
 
@@ -99,7 +103,10 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 9. **G10 MCP**: security foundation, then the server redesign, then the client. The client's
    tool-permission milestone needs **G11-M1** (a tool-policy model) first.
 10. **G12 Router lifecycle** P2→P4, with **G13** alongside once production preparation exists.
-11. **G14, G15, G17, G16, G18** by owner preference; none blocks another's acceptance.
+11. **G14, G15, G17, G16, G18, G21** by owner preference; none blocks another's acceptance.
+    G21 (theming) is a future goal and must not delay G01. Until it starts, new UI work takes
+    colors from the central theme module rather than adding hardcoded ones, which keeps G21's
+    migration small.
 
 Rationale for putting the small diagnostic and discovery fixes (2–4) after the rebrand rather
 than before it: each touches very few identity strings, so the rebrand does not make them
@@ -120,6 +127,9 @@ G11 profiles ──> G16 memory scoping, G18 escalation consent                 
 G12 router P2 ──> G12 P3 ──> G12 P4 ──> router-mediated action (BLOCKED until P4)
 G12 P2 ──> G13 production router diagnostics fields
 G10-S1 security foundation ──> G10-SV1 server redesign, G10-CL1 client registry
+G01 rebrand ──> G21 theming (brand palette/assets settle first)               [soft]
+G11 profiles ──> G21-M6 per-profile themes
+G21-M1 runtime theme tokens ──> every later G21 milestone; G08/G09 UI work     [soft]
 ```
 
 "Soft" means the later goal can start but would redo work if the earlier one lands after it.
@@ -517,6 +527,82 @@ Not scheduled; each needs owner approval to become a goal: vision/image input, w
 RAG retrieval beyond the brute-force scan, router model training (in `vesta-router`, outside
 this repo), iOS port and Mac Hub (parked), encryption at rest.
 
+## G21 — User-customizable visual theming
+
+**Status:** NOT STARTED. Future goal, added 2026-12-02 at the owner's request; it must not
+delay G01. **Related:** ROADMAP "User-customizable visual theming"; ROADMAP "Mostly transparent
+assistant background" (G08) and "Compact chat-bar widget" (G09) are surfaces it will theme.
+**Proposed branches:** `theme-tokens-runtime` (M1), then one branch per later milestone.
+
+**Current state (inspected at `a88bb9f`).** A single static palette, `apps/mobile/lib/theme.ts`
+(`colors`, ~99 lines, light only, imported by ~32 screens/components). Roughly 15 inline color
+literals remain in `app/` and `components/`. The widget has its own Android resources
+(`native/android/src/main/res/values/widget_colors.xml`, drawables). `app.json` fixes
+`userInterfaceStyle: "light"` and the splash/adaptive-icon background. Nothing is
+user-configurable and the palette cannot change at runtime.
+
+**Objective.** Every application-owned visual element draws from configurable theme
+properties, which the user can choose from presets or override individually, with live preview
+and advisory readability checks.
+
+**Scope (milestones).**
+- **M1 Runtime theme tokens.** A semantic token set (surfaces, text, accents, semantic states,
+  bubbles, overlay scrim, borders, controls) supplied at runtime instead of the static import;
+  migrate the existing `colors` consumers and the inline literals; a guard test that flags new
+  hardcoded colors outside the theme module (with an allowlist).
+- **M2 Presets.** Basic built-in presets (for example the current light palette, a dark
+  preset, a high-contrast preset) and a "follow system" light/dark choice.
+- **M3 Advanced overrides.** Individual color and opacity overrides per token, layered over a
+  preset (preset → user override, the same "absent key = inherit" idea the frontier catalog
+  uses); reset per token and for the whole theme.
+- **M4 Surface coverage.** Chat (bubbles, Markdown, code, confirmation cards, producer/debug
+  details), assistant overlay (card, scrim/transparency with G08), navigation and headers,
+  controls (buttons, switches, inputs, sliders), diagnostics screens, settings, and the widget
+  (Android resources/RemoteViews: only the colors RemoteViews can apply, refreshed on theme
+  change).
+- **M5 Theme management.** Duplicate, rename, reset, import and export (a versioned, validated
+  JSON document holding no secrets and no device data; an invalid or newer-version file is
+  refused with a reason, never half-applied); live preview before applying.
+- **M6 Per-profile themes (optional).** A profile or thread may name a theme; depends on G11's
+  profile model.
+- **M7 Readability.** Advisory contrast warnings (WCAG-style contrast ratio for text/background
+  pairs, low opacity over busy backgrounds) shown in the editor. **Advisory only:** they never
+  block saving a theme.
+- **M8 Android-controlled surfaces.** A document (in this goal's subsystem doc) listing what
+  the app cannot fully theme and why: system status and navigation bars beyond what the
+  platform allows, the splash screen (fixed at build time in `app.json`), the launcher icon and
+  adaptive icon, notifications and their channels, system dialogs (permissions, role picker,
+  share sheet, keyboard), the lock screen and the default-assistant system UI, Material You
+  dynamic color where the OS owns it, and widget limits imposed by RemoteViews and launchers.
+
+**Non-goals.**
+- Changing layout, typography scale or component structure (could be a later goal).
+- Replacing brand artwork (G01 owns identity assets).
+- Any theme state entering prompts, diagnostics provenance or model context.
+- Downloading themes from a network catalog (offline-first; import is from a local file).
+
+**Dependencies.** G01 soft (brand palette and assets settle first; the rebrand also renames the
+"Vesta Design System" header in `lib/theme.ts`); G11 for M6; coordinates with G08/G09 so new
+overlay and widget work uses tokens.
+
+**Outstanding decisions (owner).**
+- **D-T1** Preset list and whether "follow system" dark mode ships in M2.
+- **D-T2** Whether per-profile themes (M6) are wanted at all, and whether a thread-level theme
+  is allowed.
+- **D-T3** Whether Android 12+ dynamic color (Material You) is offered as a preset source.
+- **D-T4** Theme export format name/extension and whether it may embed images (proposed: no
+  images, colors and opacities only).
+
+**Acceptance.**
+- **Automated:** token resolution and override-layering unit tests; import/export validation
+  tests (malformed, wrong version, unknown keys); contrast computation tests; the
+  hardcoded-color guard; screen snapshot or render tests for representative surfaces under at
+  least two presets.
+- **Physical:** switch presets live across chat, overlay (including over another app),
+  navigation, controls, diagnostics and the widget; an override with reduced opacity; export,
+  re-import, duplicate and reset; a low-contrast override shows a warning and still saves;
+  follow-system light/dark switching; EN and IT labels in the editor.
+
 ---
 
 ## Cross-goal outstanding decisions (summary)
@@ -526,10 +612,11 @@ this repo), iOS port and Mac Hub (parked), encryption at rest.
 | D-R1 | New application ID or keep `com.cosmico.vesta` | G01 start |
 | D-R2…D-R4 | Namespace, deep-link scheme, persisted identifiers | G01 start |
 | D-R5…D-R10 | Code/env identifiers, name presentation and assets, EAS, signing, GitHub rename, versionName | parts of G01 |
-| D-I1 | Fast-forward `integration-2026-10-25` to the commit that adds this index (it was committed on `integration-sdk58`, which shares the worktree) | G01 branch cut |
+| D-I1 | ~~Fast-forward `integration-2026-10-25` to the index commit~~ **Resolved 2026-12-02:** owner authorized the documentation-only fast-forward | — |
 | D-M1…D-M7 | MCP network policy, catalog/KV rule, confirmation default, frontier threads, inbound actions, current server UI, supported clients | G10 milestones |
 | #54 | Reasoning replay into history | G04-M2 |
 | #85 | Quick Chat restore or remove | G09-M3 |
 | G11 | Meaning of "user profile"; global-only tool policy first | G11-M1, G10-CL2 |
 | G12 | Router P2 before a trained router model exists | G12-P2 |
 | G19 | Push, `main` reconciliation | publication |
+| D-T1…D-T4 | Theme presets, per-profile themes, dynamic color, export format | G21 milestones |

@@ -76,6 +76,10 @@ subsystem docs; it does not replace them.
   explicitly authorizes their removal.
 - Use the shared build-number allocator (`docs/build-numbers.md`). Do not run release builds
   concurrently until `docs/BUGS.md` #93 (Windows lock-file `EPERM`) is resolved.
+- Where practical, new UI takes colors from the central theme module
+  (`apps/mobile/lib/theme.ts`) instead of adding hardcoded colors, so the future theming goal
+  (G21) stays small. This is a guideline for new code, not a mandate to migrate existing code
+  inside an unrelated goal.
 - The Project Filesystem Boundaries below are absolute and are not relaxed by any goal.
 
 

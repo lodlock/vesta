@@ -448,6 +448,25 @@ Requirements:
 - Isolated from feature development and architectural change. Historical documents keep the
   name Vesta.
 
+## User-customizable visual theming — PLANNED
+
+Requested by the owner 2026-12-02. Goal **G21** in `DEVELOPMENT_INDEX.md` (milestones,
+decisions, acceptance). A future goal: it must not delay the LODNARB rebrand. Not started; today
+there is one static light palette (`apps/mobile/lib/theme.ts`).
+
+Every application-owned visual element should eventually use configurable theme properties:
+- basic theme presets;
+- advanced individual color and opacity overrides;
+- chat, assistant overlay, navigation, controls, diagnostics and widget theming;
+- theme import/export, duplication, reset and live previews;
+- optional per-profile themes;
+- advisory (never blocking) contrast and readability warnings;
+- documentation of Android-controlled surfaces that cannot be fully customized (system bars,
+  splash, launcher icon, notifications, system dialogs, lock screen, widget/RemoteViews limits).
+
+Until G21 starts, new UI work should take colors from the central theme module rather than
+adding hardcoded colors, where practical.
+
 ## MCP: bidirectional (server and client)
 
 Requirement recorded 2026-12-02. Goal **G10** in `DEVELOPMENT_INDEX.md` stages it into
