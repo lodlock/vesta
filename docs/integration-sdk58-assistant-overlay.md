@@ -2,15 +2,14 @@
 
 ## Status (2026-12-02)
 
-- **Merged and automated-tested on `integration-sdk58`** (worktree `.worktrees/i58`).
-- **Built: 1206** (full profile, `b200163`, clean). Installed and partly tested by the user;
-  not pushed.
-- **Built: 1207** (full profile, `fe5613d`, clean), which contains the 1206 fixes. Not
-  installed by the agent. See section "Build 1207" below.
-- **Physical acceptance of the combined app: IN PROGRESS.** Next: the focused retest on 1207
-  (A–F, in "Build 1206 physical testing and follow-up fixes").
-- `integration-2026-10-25` (`53ee6e4`) is preserved unchanged. It is to be fast-forwarded only
-  after the combined app passes physical acceptance (user decision, 2026-12-02).
+- **ACCEPTED by the owner on build 1207, with qualifications** (2026-12-02). This is **19/26**
+  checklist items passed with 7 outstanding, not an unconditional 26/26. The owner rated the
+  outstanding items nonblocking for the migration. See "Owner acceptance (build 1207)" below.
+- Merged and automated-tested on `integration-sdk58` (worktree `.worktrees/i58`). Built 1206
+  (`b200163`) and 1207 (`fe5613d`), both full profile and clean. Not pushed.
+- `integration-2026-10-25` was fast-forwarded to the accepted `integration-sdk58` HEAD after
+  acceptance (user decision, 2026-12-02). Before that, it was `53ee6e4`. The handoff records
+  the exact references.
 
 ## Topology
 
@@ -249,6 +248,54 @@ the remaining context, and widget delivery per request. BUILD SUCCESSFUL, exit 0
     ledger before and after.
 - 1202 and 1206, with their mappings, were re-hashed afterwards and are unchanged.
 
+## Owner acceptance (build 1207)
+
+Owner-reported on 2026-12-02 for build 1207 (`fe5613d`):
+
+| Area | Passed | Notes |
+|---|---|---|
+| Lock-screen provenance | 4/4 | BUGS #83 |
+| Countdown behavior | 5/5 | |
+| Output limits | 5/6 | The settings, the custom 4,096 preference and the "Cut off" notice worked. Failed: the full diagnostic export has no per-generation requested/effective limit (BUGS #88). |
+| Widget | 5/8 | Navigation works on cold, warm and backgrounded launches. Voice pre-fills without sending. Header and chat-bar taps open the most recent conversation. The independent repeated-request and duplicate-delivery checks remain **unverified**. |
+| Previously outstanding functionality | 0/3 | Deferred, not failed: embedding-model release, download retry/cancellation, MCP connectivity. |
+| **Total** | **19/26** | 7 outstanding, all rated nonblocking by the owner. |
+
+Export evidence (Qwen3 4B NPU, context 4,096):
+- A T-bone steak answer: 1,746 prompt tokens, 128 generated, with the visible 128-token cutoff
+  notice.
+- A carnival and circus answer: 1,746 prompt tokens, 388 generated.
+- So the old 320-token ceiling is no longer enforced universally.
+
+**Outstanding physical tests** (retained, not blocking):
+- embedding-model release;
+- download retry and cancellation;
+- widget per-request delivery (repeated requests, no duplicate);
+- MCP connectivity.
+
+The corrected `adb forward` instruction does not complete the MCP redesign, and it is not
+evidence of connectivity.
+
+**New issues and requirements from this testing,** recorded and not implemented during
+finalization:
+- BUGS:
+  - #88 output limit missing from the export;
+  - #89 a `general_chat` tool call rendered only "Done!";
+  - #90 the contradictory fallback summary;
+  - #91 SM8850 Qualcomm Hub discovery: 0 compatible, 21 excluded;
+  - #92 the hardcoded "Fase 5" Settings footer;
+  - #93 the Windows build-number lock-file EPERM.
+- ROADMAP, PLANNED:
+  - 12/24-hour/system time format;
+  - collapsible diagnostic sections;
+  - Never/Indefinite/custom result-display durations;
+  - compact widget with optional thread shortcuts;
+  - configurable widget voice behavior.
+
+Previously recorded items stay open: the MCP redesign, the mostly transparent assistant
+background, selectable message text, Quick Chat (BUGS #85), router diagnostics in the export and
+FunctionGemma (BUGS #82).
+
 ## Build 1206 physical testing and follow-up fixes (2026-12-02)
 
 The user tested 1206 on the device. The fixes below are committed on `integration-sdk58` after
@@ -468,4 +515,6 @@ report, an issue or a chat.
 - Diagnostic follow-ups:
   - KV reuse > total;
   - blank ChatGPT timing;
-  - the contradictory fallback summary.
+  - the contradictory fallback summary (BUGS #90).
+- Everything recorded under "Owner acceptance (build 1207)": BUGS #88–#93 and the new ROADMAP
+  items.

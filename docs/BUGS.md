@@ -3001,8 +3001,10 @@ action receipt stays in `turnOrigin`, as before. Tests: `lib/lockscreen/__tests_
 "Open chat keeps the run's own diagnostics" (four of them fail on the old code).
 
 ### 84. Widget links opened Expo Router's Unmatched Route screen
-**Status:** **Fixed** (automated tests; device retest pending). **Pre-existing, not an SDK 58
-regression** (established from the code; not reproduced on an SDK 55 build).
+**Status:** **Fixed; navigation device-verified on 1207** (cold, warm and backgrounded launches;
+voice pre-fills without sending; header and chat bar open the most recent conversation).
+Per-request delivery (repeated requests, no duplicate) is **not yet device-verified**.
+**Pre-existing, not an SDK 58 regression** (established from the code; not reproduced on an SDK 55 build).
 
 `vesta:///chat?voice_text=What%20time%20is%20it?` (widget mic → recognizer) showed Unmatched
 Route. Go back revealed the chat with the prompt pre-filled; Sitemap closed the app.
@@ -3068,7 +3070,11 @@ The dialog is still Claude-specific. The client-neutral redesign is ROADMAP → 
 redesign".
 
 ### 87. Assistant answers were cut at a fixed 320 tokens, with nothing saying so
-**Status:** **Fixed** (automated tests; device retest pending).
+**Status:** **Fixed; device-verified on 1207** (5/6 output-limit checks). The settings, the custom
+4,096 preference and the "Cut off" notice worked. On Qwen3 4B NPU (context 4,096), one answer
+stopped at 128 generated tokens with the notice, and another ran to 388 generated tokens, both
+with 1,746-token prompts. The old 320 ceiling no longer applies universally. The failed check is
+the full diagnostic export, which has no per-generation requested/effective limit (#88).
 
 Build 1206: an assistant answer about Florida ended mid-answer. The run: Qwen3 4B Instruct 2507
 on GenieX/QAIRT NPU, context 4,096, prompt 1,743, 320 generated, stop reason `length`.
@@ -3102,6 +3108,71 @@ on GenieX/QAIRT NPU, context 4,096, prompt 1,743, 320 generated, stop reason `le
 - A length stop shows "Cut off · reached the N-token output limit" on the chat bubble and the
   assistant card, whatever the metadata visibility.
 - Thread chat keeps its fixed 4,096.
+
+## Physical acceptance of build 1207 — 2026-12-02
+
+The owner accepted the SDK 58 migration and assistant-overlay integration on build 1207
+(`integration-sdk58`, `fe5613d`), with qualifications: **19/26** checklist items passed and 7
+are outstanding. The owner rated all seven nonblocking for the migration. The results and the
+outstanding list are in `docs/integration-sdk58-assistant-overlay.md` → "Owner acceptance". The
+issues below came out of that testing. All are **Open**; none was changed during migration
+finalization.
+
+### 88. The full diagnostic export has no per-generation output limit
+**Status:** Open.
+
+The run record and message metadata carry `outputLimit` (requested, effective, clamp reason,
+capacity, prompt count; #87), and the message details show it. The full diagnostic export
+(`lib/diagnostics/`) does not include it for individual generations, so an export cannot show
+why a run stopped where it did. Example: the 1207 export shows a 128-token stop without the
+requested or effective limit. Add the requested and effective limits (and the clamp reason when
+there is one) per generation, and leave a field absent when it is unknown.
+
+### 89. A general_chat tool call rendered only "Done!"
+**Status:** Open (from the 1207 export; not investigated).
+
+A question about polar bear history produced a `general_chat` tool call. The rendered answer was
+only "Done!", with no answer to the question. A chat-only tool call should not end the turn on
+a generic action receipt. Investigate the classification, dispatch and post path in
+`docs/structured-output.md`.
+
+### 90. Fallback diagnostics: "primary succeeded" and "no final model produced an answer"
+**Status:** Open (seen again on 1207; first noted on the SDK 58 line).
+
+One fallback diagnostic reports primary success and also says that no final model produced an
+answer. At most one of those can describe the turn. Diagnostics record facts; they must not hold
+two contradictory ones.
+
+### 91. Qualcomm Hub discovery finds no model for SM8850 despite a working Samsung-targeted one
+**Status:** Open.
+
+On an SM8850 device, discovery reports **0 compatible and 21 excluded** models. A
+Samsung-Galaxy-targeted SM8850 artifact has nonetheless been demonstrated running on the same
+device. Audit:
+- the catalog's target matching;
+- the chipset alias table (`lib/models/chipset-identity.ts`);
+- runtime admission.
+
+A Samsung-specific SM8850 target should be a compatibility **candidate** for SM8850. Genuine
+safeguards must stay: a wrong-SoC artifact is still refused, the runtime load still decides, and
+a candidate is not a verified compatibility claim.
+
+### 92. Settings footer shows a hardcoded "v0.1.0 — Fase 5 (Reliability & Release)"
+**Status:** Open.
+
+`app/settings.tsx` hardcodes the footer. It is neither the version nor the build. Replace it with
+the embedded build/version provenance (`lib/build/`), or remove it. Do not use development-phase
+labels.
+
+### 93. Windows: the build-number concurrency test intermittently fails with EPERM
+**Status:** Open (investigation retained).
+
+`plugins/__tests__/build-number.test.ts` → "never issues one number twice across processes and
+worktrees" fails intermittently on Windows. Windows returns `EPERM` on the temp lock file. Seen
+twice in about five runs around build 1207. The real counter and ledger were never affected.
+Determine whether `plugins/build-number.js`'s O_EXCL lock can hit the same `EPERM` under real
+concurrent Gradle runs (antivirus or indexer holding a just-deleted file, for example), or
+whether only the test harness can.
 
 ## Existing parked issues
 

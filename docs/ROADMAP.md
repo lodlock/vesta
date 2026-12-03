@@ -95,6 +95,15 @@ Regression tests:
 - `What time is it?` → time tool / correct answer
 - `This is a new message.` → no time/date discussion
 
+### Configurable 12-hour / 24-hour / system time format — PLANNED
+Requested 2026-12-02 (build 1207 acceptance); not implemented.
+
+- A setting with three values: system/locale (default), 12-hour and 24-hour.
+- It applies everywhere Vesta formats a time for the user, **including spoken and written
+  deterministic time answers** (world time, timer/alarm confirmations), in English and Italian.
+- It is presentation only. It must not change the prompt's `[Time context: …]` rendering. That
+  rendering is a KV-stability invariant (CLAUDE.md §7) and is not a user preference.
+
 ## Memory system v2
 
 ### Better memory admission gate
@@ -281,6 +290,14 @@ records nothing about the router.
 - **Facts only:** each record says which process observed it (main app or `:router`). Inferred
   causes are labelled as inferences.
 
+### Collapsible diagnostic sections — PLANNED
+Requested 2026-12-02 (build 1207 acceptance). New diagnostic sections should be collapsible and
+collapsed by default, so the Diagnostics screen stays scannable as sections are added. This is a
+presentation change: the full export keeps every section's content.
+
+The per-generation output limit missing from the full export is a defect, not a roadmap item:
+`docs/BUGS.md` #88.
+
 ### Build provenance / APK traceability — IMPLEMENTED
 Every installable/test Android build should be traceable back to the APK and source state that produced it.
 
@@ -376,6 +393,41 @@ Constraints that already exist and must hold:
 This is likely an Activity theme/window change plus the root layout's "leaving" background, not
 a JS-only change.
 
+### Result display duration: Never, Indefinite and custom seconds — PLANNED
+Requested 2026-12-02 (build 1207 acceptance). Today the assistant's auto-dismiss settings
+(including `assist_long_answer_dismiss_seconds`) offer fixed second presets. Add:
+- **Never show / dismiss immediately:** the card closes as soon as the turn completes.
+- **Indefinite:** the card stays until the user dismisses it manually.
+- **Custom seconds:** a validated number.
+
+"Immediately after completion" and "until manually dismissed" are two different behaviors and
+must not share one value (for example 0). A turn that needs confirmation is never auto-dismissed
+past its confirmation, whatever the setting.
+
+## Home-screen widget
+
+### Compact chat-bar widget, optional expanded thread shortcuts — PLANNED
+Requested 2026-12-02 (build 1207 acceptance).
+
+- Default: a compact **single-row** widget, a chat bar with a microphone.
+- Consider an expanded **two-row** size that adds shortcuts to favorite or frequently used
+  threads. A shortcut opens that thread. It never switches the thread's model or profile
+  silently (thread routing rules apply).
+- The current links (`vesta://chat?voice_text=…&req=…`, `?focus=true`) and per-request delivery
+  (`docs/BUGS.md` #84) stay the transport.
+
+### Configurable widget voice behavior — PLANNED
+Requested 2026-12-02 (build 1207 acceptance). Today widget voice input only pre-fills the
+composer and never sends it.
+
+- A setting chooses between **composer prefill** (default; privacy-first) and **direct assistant
+  execution**.
+- Direct execution must work when Vesta is **not** the Android default assistant, so it cannot
+  depend on `ACTION_ASSIST`.
+- Direct execution goes through the same orchestrator, guards, permission and **confirmation**
+  as any other turn. A consequential action still asks. Lock-screen policy still applies.
+- Quick Chat (`docs/BUGS.md` #85) is a related, separate decision.
+
 ## Local MCP server
 
 ### MCP server redesign — APPROVED, PLANNED
@@ -389,7 +441,9 @@ work.
 - a pairing dialog that prints a Claude Code command.
 
 The USB instruction was corrected from `adb reverse` to `adb forward` (`docs/BUGS.md` #86); the
-rest is unchanged. End-to-end connectivity from a desktop client has not been tested.
+rest is unchanged. End-to-end connectivity from a desktop client has not been tested. The
+corrected instruction does **not** complete this redesign, and it is not evidence of working
+connectivity. MCP connectivity remains an outstanding physical test (owner, 2026-12-02).
 
 **Requirements:**
 - **Port:** user-configurable, with an availability check before the server binds. A port in use
