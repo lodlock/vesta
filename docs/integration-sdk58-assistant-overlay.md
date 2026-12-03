@@ -5,10 +5,10 @@
 - **Merged and automated-tested on `integration-sdk58`** (worktree `.worktrees/i58`).
 - **Built: 1206** (full profile, `b200163`, clean). Installed and partly tested by the user;
   not pushed.
-- **Physical acceptance of the combined app: IN PROGRESS.**
-  - Build 1206 findings were fixed after `b200163` (section "Build 1206 physical testing and
-    follow-up fixes" below).
-  - Not built yet. The next APK is expected to be **1207**.
+- **Built: 1207** (full profile, `fe5613d`, clean), which contains the 1206 fixes. Not
+  installed by the agent. See section "Build 1207" below.
+- **Physical acceptance of the combined app: IN PROGRESS.** Next: the focused retest on 1207
+  (A–F, in "Build 1206 physical testing and follow-up fixes").
 - `integration-2026-10-25` (`53ee6e4`) is preserved unchanged. It is to be fast-forwarded only
   after the combined app passes physical acceptance (user decision, 2026-12-02).
 
@@ -206,10 +206,54 @@ Not blockers, but they remain open:
 - router production host control;
 - historical ledger import.
 
+## Build 1207 (2026-12-03)
+
+`.\scripts\build-release.ps1 -Profile full` from `.worktrees/i58` at `fe5613d`. The fixes are in
+`e9e66e9` plus `fe5613d`, the pre-build corrections: an output limit above the presets bounded by
+the remaining context, and widget delivery per request. BUILD SUCCESSFUL, exit 0.
+
+- **Script verification passed:** "build 1207 of fe5613d1… matches profile 'full'". Generated
+  and APK features both show NPU on, Router on, Scheduling-only off.
+- **Provenance:** commit `fe5613d`, `dirty: false`.
+- **Identity:** `com.cosmico.vesta` 1207 / 0.3.0. minSdk 27, targetSdk 36, compileSdk 37,
+  arm64-v8a.
+- **Signing:** one v2 signer, cert SHA-256 `fac61745…033b9c`, the same as 1202 and 1206, so it
+  installs over them.
+- **R8** ran (`minifyReleaseWithR8`).
+  - The shipped `MainActivity` dex calls each of the five `VestaAssistInvocations` hooks once.
+  - ModelConfig, LlmWrapper, litertlm Engine, VestaRouterModule, NeedleNative,
+    VestaAssistInvocations and AssistInvocationCore keep their names in the mapping.
+  - Both widget URL builders (`VestaVoiceActivity`, `VestaQuickChatActivity`) carry `&req=` in
+    the dex.
+- **CMake 3.31.6 / Ninja** (from `Sdk/cmake/3.31.6`) in all 7 native projects.
+- **Build numbers:** the ledger gained exactly one record, `allocate 1207` (`fe5613d`,
+  `assembleRelease`). The shared counter and this checkout's counter are 1207, with no lock
+  left. A later JVM test run left both byte-identical.
+- **Tests at `fe5613d`:**
+  - tsc clean;
+  - Jest 339/339 suites, 6,446/6,446 tests. `plugins/__tests__/build-number.test.ts` →
+    "never issues one number twice across processes" failed intermittently, once in a full run
+    and once in three reruns. The cause was Windows `EPERM` taking the lock file in its temp
+    directory. `build-number.js` is unchanged, and the real counter and ledger were untouched.
+    This is recorded as a test flake and not investigated here;
+  - plugins 12/12 suites, 357 tests;
+  - JVM `:app:testDebugUnitTest` on the 1207 tree 128/128;
+  - lint: the one error in a touched file (`settings.tsx:316`) is pre-existing and not on a
+    changed line.
+- **Archived** at `.i58-logs/build-1207/` (gitignored):
+  - `Vesta-1207-full-fe5613d-sdk58-overlay.apk`, 134,542,546 bytes, SHA-256
+    `6bfb29f4fbe86021c66d487ded96a630ea6590a7e3a255e3232908f94a46c55b`;
+  - `mapping-1207.txt`, 61,027,400 bytes, SHA-256
+    `2cb67e8fd0bae43c0c6ad812c98710dcd24386458bb6bdf1eca57891587eb09a`;
+  - also `output-metadata.json`, `app.config`, `SHA256SUMS`, the build and JVM logs, and the
+    ledger before and after.
+- 1202 and 1206, with their mappings, were re-hashed afterwards and are unchanged.
+
 ## Build 1206 physical testing and follow-up fixes (2026-12-02)
 
 The user tested 1206 on the device. The fixes below are committed on `integration-sdk58` after
-`b200163`. **No APK has been built from them.** The root causes are in `docs/BUGS.md` #83–#87.
+`b200163` (`e9e66e9`, `fe5613d`) and are **built as 1207**. The root causes are in
+`docs/BUGS.md` #83–#87.
 
 ### What changed
 
