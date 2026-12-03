@@ -530,6 +530,7 @@ There is no active Mac Hub implementation. The Mac Hub and iOS port are parked.
 
 | Work area | Read first |
 |---|---|
+| Development goals, order, branch names | `DEVELOPMENT_INDEX.md` |
 | Current scope / planned work | `docs/ROADMAP.md`, `docs/BUGS.md` |
 | Execution planning, fallback, stickiness, engine ownership | `docs/model-execution-planner.md` |
 | Qualcomm / GenieX / QAIRT | `docs/NPU-BACKEND.md` |

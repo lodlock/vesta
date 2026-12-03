@@ -1,0 +1,535 @@
+# Development index
+
+> **Purpose:** the single list of development goals: what each one is, what it covers and
+> excludes, what it depends on, where it stands, what accepts it, and the order to take them
+> in. It is an **index**. Requirements live in `docs/ROADMAP.md`, defects in `docs/BUGS.md`,
+> subsystem contracts in `docs/*.md`, and live state in `AGENT_HANDOFF.md`. When this file and
+> one of those disagree, the source document wins and this index gets fixed.
+>
+> Rules for working against it: `AGENTS.md` → "Goal-scoped development".
+
+**Baseline:** `integration-2026-10-25` = `a88bb9f` (SDK 58 + assistant overlay, owner-accepted
+on build 1207 with qualifications, 2026-12-02). `integration-sdk58` points at the same commit and
+is the branch checked out in `.worktrees/i58`. Next APK number: **1208**.
+
+**Created:** 2026-12-02. Planning only: no goal below has been started by this document, and
+no branch or worktree has been created for one.
+
+---
+
+## How to read this file
+
+- **Goal IDs (`G01`…) are stable.** A goal that is finished, split or abandoned keeps its ID,
+  and its status says so. New goals take the next free number. The ID never encodes priority;
+  the order is in "Recommended sequence".
+- **Bug numbers are the BUGS numbers, unchanged.** `docs/BUGS.md` has three duplicated
+  numbers. They are disambiguated here by a short label and never renumbered:
+  - #26a: `ISO8601` format tag. #26b: routed alarm next-occurrence caveat.
+  - #79a: reminder subject trailing particle. #79b: native log redactor `Authorization`.
+  - #80a: native error text redaction. #80b: empty conversation on Return to default.
+- **Roadmap references** use the `docs/ROADMAP.md` heading text.
+- **Status vocabulary:** NOT STARTED, PARTIAL (some of it is shipped), IMPLEMENTED (code
+  exists, acceptance outstanding), ACCEPTED, BLOCKED, PARKED.
+- **Branch names** are proposals. A branch is created only when the owner approves the goal
+  (or one of its milestones), from the then-current accepted integration baseline, in a
+  worktree under `.worktrees/`.
+- **Acceptance** is proportional: test what the goal changed plus the regressions it can
+  plausibly cause. Outstanding work in *other* goals never blocks a goal's acceptance.
+
+---
+
+## Active goals
+
+| ID | Goal | Status | Branch | Outstanding tests | Next action |
+|---|---|---|---|---|---|
+| — | none active | — | — | — | Owner decisions D-R1…D-R4 below, then start G01 |
+
+The last finished line of work is the SDK 58 migration + assistant overlay integration
+(`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
+outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 below.
+
+---
+
+## Goal summary
+
+| ID | Name | Bugs | Status | Depends on | Proposed branch |
+|---|---|---|---|---|---|
+| G01 | LODNARB rebrand | #92 (label only) | NOT STARTED | owner decisions D-R* | `rebrand-lodnarb` |
+| G02 | Diagnostics truthfulness | #88 #90 #17 #94 #12 #16 | NOT STARTED | — | `diagnostics-truthfulness` |
+| G03 | Qualcomm Hub discovery | #91 | NOT STARTED | — | `npu-hub-discovery-sm8850` |
+| G04 | Tool-turn rendering and reasoning | #89 #7 #54 #55 #65 #3 | NOT STARTED | — | `tool-turn-rendering` |
+| G05 | Build tooling and code health | #93 #92 | NOT STARTED | — | `build-number-windows-lock`, `react-compiler-lint` |
+| G06 | Device re-test sweep | many (list in G06) | NOT STARTED | an APK from any goal | none (test-only) |
+| G07 | Chat message interaction | — | NOT STARTED | — | `selectable-message-text` |
+| G08 | Assistant surface | #83 #20 | PARTIAL | — | `assistant-surface-ux` |
+| G09 | Widget and quick entry | #84 #85 | PARTIAL | — | `widget-compact-voice` |
+| G10 | MCP: bidirectional | #86 | PARTIAL (inherited server) | G01 (setup text), G11-M1 (client) | `mcp-security-foundation`, `mcp-server-redesign`, `mcp-client-*` |
+| G11 | Execution pipeline and profiles | — | PARTIAL | — | `profile-tool-policy` |
+| G12 | Router lifecycle to production | #82 #22 #23 #24 | PARTIAL (Phase 1, 2A) | — | `router-model-install` |
+| G13 | Router diagnostics export | #82 | NOT STARTED | G12 (production fields) | `router-diagnostics-export` |
+| G14 | Scheduling and time | #5 #26a #26b #27 #30 #37 #4 #19 | PARTIAL | — | `scheduling-time-correctness`, `time-format-setting` |
+| G15 | Model management and resources | #18 #21 #50 #51 #52 | PARTIAL | — | `model-download-resume` |
+| G16 | Memory v2 | #2 #8 #9 #10 | NOT STARTED | G11 (later) | `memory-v2-admission` |
+| G17 | Context, composer and failure UX | #13 #14 #15 | NOT STARTED | — | `context-aware-composer` |
+| G18 | Frontier providers follow-ups | — | PARTIAL | G11 (escalation) | `frontier-escalation-consent` |
+| G19 | Publication and lineage | — | DECISION ONLY | owner | none |
+| G20 | Deferred directions | — | PARKED | — | none |
+
+---
+
+## Recommended sequence
+
+1. **G01 LODNARB rebrand** (owner priority, 2026-12-02). Identity touches the application ID,
+   native namespaces, deep links, widget, assistant registration, notification channels, build
+   infrastructure and every user-visible string. Each later goal adds more of these, so the
+   rebrand is cheapest now. It is isolated: no feature, no architectural change, no unrelated
+   fix. It needs owner decisions D-R1…D-R4 before its branch is cut.
+2. **G02 Diagnostics truthfulness** (#88, #90 first). Small, TypeScript-only, and it improves
+   the evidence every later physical test relies on. It was first in the post-acceptance order.
+3. **G03 Qualcomm Hub discovery** (#91). Narrow, and it blocks NPU model choice on the
+   owner's SM8850 device.
+4. **G04 Tool-turn rendering** (#89 first). A visible answer-quality defect.
+5. **G05 Build tooling** (#93, then the build-number planned items; #92 is resolved by G01 or
+   here, whichever lands first). Lets the concurrent-build restriction be lifted. It can run
+   at any point, but no two release builds may run concurrently until #93 is resolved.
+6. **G06 Device re-test sweep.** Not a branch: it rides along on the APKs that steps 1–4
+   produce, and closes the "fixed, device re-test outstanding" backlog.
+7. **G07 Selectable message text** (requested twice), then the long-press menu.
+8. **G08 Assistant surface** and **G09 Widget**: the PLANNED UX from the 1206/1207 acceptance.
+9. **G10 MCP**: security foundation, then the server redesign, then the client. The client's
+   tool-permission milestone needs **G11-M1** (a tool-policy model) first.
+10. **G12 Router lifecycle** P2→P4, with **G13** alongside once production preparation exists.
+11. **G14, G15, G17, G16, G18** by owner preference; none blocks another's acceptance.
+
+Rationale for putting the small diagnostic and discovery fixes (2–4) after the rebrand rather
+than before it: each touches very few identity strings, so the rebrand does not make them
+harder, while every feature goal (7+) adds new user-visible text, native components or setup
+instructions that would otherwise be renamed twice.
+
+---
+
+## Dependency graph
+
+```text
+G01 rebrand ──────────────┬─> G10 MCP (guided setup examples name the app)
+                          └─> G09/G08 (new UI strings, widget components)   [soft]
+G02 diagnostics ──> G06 re-test sweep (better evidence)                      [soft]
+G05 build tooling (#93) ──> lifting "no concurrent release builds"
+G11-M1 tool policy ──> G10-CL2 client tool permissions ──> G10-CL3 orchestration
+G11 profiles ──> G16 memory scoping, G18 escalation consent                   [soft]
+G12 router P2 ──> G12 P3 ──> G12 P4 ──> router-mediated action (BLOCKED until P4)
+G12 P2 ──> G13 production router diagnostics fields
+G10-S1 security foundation ──> G10-SV1 server redesign, G10-CL1 client registry
+```
+
+"Soft" means the later goal can start but would redo work if the earlier one lands after it.
+
+---
+
+## G01 — LODNARB rebrand
+
+**Status:** NOT STARTED. Prioritized first by the owner (2026-12-02). Do not begin
+implementation until the D-R decisions are made.
+**Related:** BUGS #92 (the hardcoded "v0.1.0 — Fase 5" footer is a branding string);
+ROADMAP "LODNARB rebrand" (requirements); handoff "LODNARB rebrand / application-ID change".
+**Proposed branch:** `rebrand-lodnarb`.
+
+**Objective.** Establish LODNARB as the product and project identity everywhere a user, a
+client, the OS or a build tool sees it, while preserving Git history, fork ancestry and upstream
+attribution.
+
+**Scope.** Every item in the dependency inventory below that the owner's decisions put in
+scope, plus the tests and docs that name those identifiers.
+
+**Non-goals.**
+- No feature, bug fix, refactor or architecture change, even where a renamed file has an open
+  bug (record it instead).
+- No history rewrite, no squashing, no force-push, no detaching from the upstream fork.
+- No mass rename of internal TypeScript/Kotlin identifiers or code comments that no user, OS
+  or client sees (unless D-R5 decides otherwise).
+- Historical documents (`docs/GAMEPLAN.md`, `docs/FASE0-RESULTS.md`, ADRs, BUGS entries,
+  CHANGELOG history) keep the name Vesta: they describe what happened under that name.
+- No moving the local checkout (`<project root>`) or its worktrees; the filesystem
+  boundary rules apply.
+- No push or GitHub repository rename as part of the branch; those are owner actions (G19).
+
+### Dependency inventory
+
+Found by inspection of `a88bb9f` (2026-12-02). Paths are relative to `apps/mobile/` unless
+stated. "Persisted" means Android or the app stores the identifier, so changing it has a
+migration cost.
+
+| # | Surface | Where | Persisted / external contract | Notes |
+|---|---|---|---|---|
+| 1 | **Application ID** | `app.json` `android.package` = `com.cosmico.vesta` (also `ios.bundleIdentifier`, iOS parked) | **Yes.** It *is* the Android app identity | Changing it makes a different app: no upgrade over existing installs. See D-R1. |
+| 2 | Kotlin/Gradle namespace | `native/android/src/main/java/com/cosmico/vesta/*.kt` (19 files), `native/android-npu/VestaNpuModule.kt`, `native/android-router/*.kt` (+ `test/`, `androidTest/`) | No (independent of the application ID in Gradle) | Can be changed with or without #1 (D-R2). |
+| 3 | AIDL package | `native/android-router/aidl/com/cosmico/vesta/IVestaRouter*.aidl` | Binder interface descriptor between the app and `:router` | Same APK on both sides, so it moves with #2 atomically. |
+| 4 | JNI symbols | `native/android-router/cpp/needle/needle_jni.cpp` (`Java_com_cosmico_vesta_*`) | Native linkage | Must be renamed together with #2, or Needle fails with `UnsatisfiedLinkError`. |
+| 5 | R8 keep rules | `app.json` `expo-build-properties.extraProguardRules` (`com.cosmico.vesta.**`, two `VestaNpuModule`/`VestaRouterModule` constructors) | Build | A missed rule shows up only in a release (R8) build as "feature not built in". |
+| 6 | Reflection by class name | `SystemActionsPackage.kt` `Class.forName(...)` for the NPU and router modules | Runtime | Moves with #2. |
+| 7 | Config plugins that copy/inject native code | `plugins/with-system-actions.js` (manifest components, Kotlin copy paths, `MainActivity` hooks), `plugins/with-needle-router.js` (service, `:router` process, AIDL/JNI paths), NPU plugin, plugin tests (`plugins/__tests__/*`) | Generated tree | Requires a clean prebuild via `build-release.ps1`. |
+| 8 | Manifest components | `.VestaVoiceActivity` (ACTION_ASSIST), `.VestaQuickChatActivity`, `.VestaWidgetProvider`, `.VestaService`, router service | **Yes**, if the application ID is kept: placed widgets, launcher shortcuts and the assistant activity are bound to the component name | With a kept ID, renaming a component class removes placed widgets. With a new ID it is free. |
+| 9 | Deep-link scheme | `app.json` `scheme: "vesta"`; `vesta://chat` (voice_text, req, focus), `vesta://settings`; built in `VestaVoiceActivity.kt`, widget PendingIntents and `lib/` routing; tests for #84 | External contract (shortcuts, automations, other apps) | If both apps are installed side by side, two apps claiming `vesta://` produce a chooser or misroute. D-R3. |
+| 10 | Widget | `VestaWidgetProvider.kt`, `res/xml/vesta_widget_info.xml`, `res/layout/vesta_widget_layout.xml`, `res/values/widget_strings.xml` (`widget_label`), `vesta_widget_preview.xml`, `ic_vesta_*` drawables | Placed instances (kept ID only) | Label and preview are user-visible. |
+| 11 | Assistant registration | ACTION_ASSIST activity (ADR-020, `with-system-actions.js`), `ROLE_ASSISTANT` held by the package; lock-screen assist (`VestaLockAssist.kt`, headless task `VestaLockedAssist`) | **Yes**: the default-assistant role belongs to the package | A new ID means the user re-selects the default assistant; the headless task name is a JS↔Kotlin contract. |
+| 12 | Notification channels | foreground service channel in `VestaService.kt` (name "Vesta Service", description "Keeps Vesta's AI model loaded in memory"); `reminders` channel in `lib/native/reminders.ts` | **Channel IDs are persisted by Android** with the user's per-channel settings | Names and descriptions can change freely; changing an ID orphans the user's settings (kept app ID only). |
+| 13 | Display name and persona | `app.json` `expo.name`; chat system prompt `You are Vesta…` / `Sei Vesta…` (`lib/orchestrator/prompt-builder.ts`); UI strings (EN + IT) across `app/`, `components/`, `lib/`; spoken text; widget/notification text; Settings footer (#92) | System prompt bytes = KV prefix | Changing the persona name changes the static system prompt once: one cache-invalidating prefix change, accepted deliberately, and prompt-builder tests updated. Bilingual. |
+| 14 | Router policy text | `lib/router/policy.ts`, `context-template.ts` | Inference-contract digests | **Not affected:** "Vesta" appears only in comments there (verified 2026-12-02). Keep it that way so no router digest changes. |
+| 15 | Icons and splash | `assets/brand/vesta-*.png` (icon, adaptive foreground, splash), `native/android/src/main/res/drawable/ic_vesta_*` | No | New artwork must be supplied (D-R6). |
+| 16 | Persisted internal identifiers | `vesta.db`; Keystore alias `vesta.secret.v1` (`VestaSecretStore.kt`); config keys; `filesDir` paths (`router/…`, GenieX bundles); FileProvider authority `${applicationId}.fileprovider` (follows #1 automatically); `res/xml/vesta_file_paths.xml` | **Yes** | Recommend keeping them (D-R4): renaming needs migrations and gives the user nothing. With a new app ID they start empty anyway. |
+| 17 | MCP identity | MCP `serverInfo`, pairing/setup text on the MCP screen, `claude mcp add … <name>` example | External contract (client configs) | Change with G10's guided setup examples, or here if G10 has not started. |
+| 18 | Build infrastructure | env vars `VESTA_ENABLE_NPU`, `VESTA_ENABLE_ROUTER`, `VESTA_SCHEDULING_ONLY`, `VESTA_PREBUILD_RUN`, `VESTA_BUILD_NUMBERS`, signing vars (`plugins/with-android-signing.js`); `plugins/build-features.js` profiles; `scripts/build-release.ps1` (APK names `Vesta-<n>-…`); provenance stamps (`plugins/with-build-provenance.js`, `lib/build/`); shared allocator dir `.git/vesta-build-numbers/`; `.github/workflows/ci.yml`, `release.yml` | Provenance verification compares stamps; ledger is append-only | **Build numbers continue monotonically across the rebrand** (gaps fine, reuse never), whatever the app ID. Renaming env vars breaks every documented command. D-R5. |
+| 19 | Expo/EAS identity | `app.json` `slug: "vesta"`, `owner: "rldfst90"`, `extra.eas.projectId` | External (EAS) | `owner`/`projectId` look like the upstream author's EAS project. Decide whether to remove or replace (D-R7). |
+| 20 | Signing | `with-android-signing.js`; current APKs are signed with the debug certificate `fac61745…033b9c` | **Yes**: signature continuity is required for in-place upgrades | A new app ID is a natural point to introduce a release keystore (D-R8); with a kept ID the certificate must not change. |
+| 21 | GitHub identity | `origin` = `lodlock/vesta`; companion `lodlock/vesta-router` (router releases, update index URLs, manifest examples and fixtures, `docs/router-*.md`) | External | A GitHub rename keeps the fork network and redirects old URLs. Router update URLs are data in `index.json`, not compiled in. D-R9; executed under G19. |
+| 22 | Upstream attribution | `README.md` (fork statement, credits to RisorseArtificiali/vesta by Rinaldo Festa), `LICENSE` (upstream copyright notice), `CHANGELOG.md`, `upstream` remote | Legal/attribution | Must be **preserved**: LODNARB is stated as a fork of Vesta, the upstream copyright line stays, the `upstream` remote stays, history is not rewritten. |
+| 23 | Agent/project docs | `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `AGENT_HANDOFF.md`, current subsystem docs | No | Current-state docs adopt the new name; historical docs keep "Vesta" (non-goal above). |
+| 24 | Diagnostics/export wording | report headers and file names in `lib/diagnostics/`; tests that embed `/data/user/0/com.cosmico.vesta/…` paths (redaction, NPU, router-lifecycle fixtures) | Exports already shared keep old names | Fixtures move with #1; redaction must still cover the new paths. |
+
+### Outstanding decisions (owner)
+
+- **D-R1 — Application ID (required before work starts).**
+  - (a) Keep `com.cosmico.vesta`: upgrades in place, keeps data, models, credentials, the
+    assistant role and placed widgets; the internal identity no longer matches the product.
+  - (b) New ID (for example under a domain the owner controls, `com.<owner-domain>.lodnarb`):
+    clean identity, can be installed **side by side** with the old app, but it is a fresh
+    install: multi-GB models re-downloaded or re-imported, ChatGPT re-sign-in (Keystore keys
+    cannot move), assistant role re-selected, widgets re-placed, conversations/memories lost
+    unless an export/import path is built (that path would be its own goal, not part of G01).
+  - Recommendation: (b), chosen by the owner, with fresh-install acceptance and no automated
+    data migration in G01; `cosmico` appears to be the upstream author's namespace. If the
+    owner's existing on-device data must survive, choose (a).
+- **D-R2 — Kotlin namespace.** Rename with the application ID (recommended: #2–#7 then move
+  together in one isolated change), or keep `com.cosmico.vesta` as an internal namespace.
+- **D-R3 — Deep-link scheme.** `lodnarb://` as the only scheme (recommended with a new app
+  ID, so the old and new apps never compete for `vesta://`), or keep `vesta://` as an alias
+  (only if external automations depend on it).
+- **D-R4 — Persisted internal identifiers** (#16, notification channel IDs #12). Recommended:
+  keep them unchanged; change only user-visible names.
+- **D-R5 — Code and build identifiers.** Recommended: keep `VESTA_*` env vars, the allocator
+  directory, Kotlin/TS class names (`Vesta*Module`, JS module names) and comments in G01;
+  rename later only if the owner wants it, with aliases. Alternative: rename env vars now with
+  backward-compatible aliases.
+- **D-R6 — Name presentation and assets.** Exact display form ("LODNARB"?), how it is
+  spoken by TTS in English and Italian, and the new icon/splash/widget artwork.
+- **D-R7 — EAS** `owner`/`projectId`/`slug`: remove, replace or keep.
+- **D-R8 — Signing.** Introduce a release keystore with the new ID, or keep the debug
+  certificate for now.
+- **D-R9 — GitHub repositories.** Rename `lodlock/vesta` (and `lodlock/vesta-router`), and
+  when. Executed by the owner (G19), never by an agent without explicit authorization.
+- **D-R10 — versionName.** Whether the rebrand bumps `expo.version` (0.3.0 → 0.4.0 for
+  example) to mark the identity change.
+
+### Acceptance
+
+- **Automated:** tsc; full Jest; plugin suites; JVM `:app:testDebugUnitTest` (router and assist
+  tests reference the package); a guard test listing every remaining `com.cosmico.vesta` /
+  `vesta://` occurrence against an explicit allowlist (historical docs, intentional aliases);
+  `build-release.ps1 -Profile full` tree and APK verification; R8 dex check that the keep rules
+  hit the renamed classes; JNI export check on the Needle library.
+- **Physical (one full-profile APK, fresh install if D-R1(b)):** launcher label and icon;
+  splash; Settings footer; system prompt persona answer in EN and IT; widget add, chat bar,
+  mic, cold/warm/backgrounded links; default-assistant selection, ACTION_ASSIST, lock-screen
+  assist and Open chat; foreground service notification and channel names; a reminder
+  notification; deep links; `:router` bind with Needle and FunctionGemma load/Init (JNI and
+  AIDL); NPU model load; ChatGPT sign-in; MCP screen still off by default; if side by side,
+  that each link opens the app it belongs to.
+
+---
+
+## G02 — Diagnostics truthfulness
+
+**Status:** NOT STARTED. **Proposed branch:** `diagnostics-truthfulness`.
+**Related:** BUGS #88 (export lacks per-generation output limit), #90 (fallback "primary
+succeeded" + "no final model produced an answer"), #17 (impossible token accounting; the
+SDK 58 line saw KV reuse 1,764 of 1,751), #94 (ChatGPT timing fields blank in the UI but
+present in the export), #12, #16. ROADMAP "Collapsible diagnostic sections", "Routing metadata
+for deterministic / model-skipped turns", "More precise session-reset reason", "Current vs
+historical diagnostics", "Conversation context-state diagnostics".
+
+- **Objective:** the diagnostics UI and export state each fact once, correctly, on a defined
+  basis, with absent values absent.
+- **Scope:** M1 #88 and #90 (first); M2 #17 and #94; M3 #12/#16 and the session-reset reason;
+  M4 collapsible sections.
+- **Non-goals:** router diagnostics (G13); resource instrumentation (G15); new metrics.
+- **Decisions:** none blocking. #17 may show that a runtime figure cannot be put on a common
+  basis; then it is renamed, never clamped.
+- **Acceptance:** focused Jest for `lib/diagnostics/`, `lib/llm/` metadata and the screens
+  touched; tsc. Physical: one export after a fallback turn, an output-limited turn and a
+  ChatGPT-plan turn, checked field by field.
+
+## G03 — Qualcomm Hub discovery (SM8850)
+
+**Status:** NOT STARTED. **Branch:** `npu-hub-discovery-sm8850`. **Related:** BUGS #91;
+`docs/NPU-BACKEND.md`.
+
+- **Objective:** a Samsung-targeted SM8850 artifact is offered as a compatibility *candidate*
+  on an SM8850 device.
+- **Scope:** catalog target matching, `lib/models/chipset-identity.ts` aliases, admission
+  wording.
+- **Non-goals:** relaxing wrong-SoC refusal; claiming verified compatibility; NPU loop #3 (G04).
+- **Acceptance:** chipset/discovery unit tests including wrong-SoC refusal; physical discovery
+  on the SM8850 device lists the candidate and a load decides.
+
+## G04 — Tool-turn rendering and reasoning
+
+**Status:** NOT STARTED. **Branch:** `tool-turn-rendering`. **Related:** BUGS #89 (first), #7,
+#54 (a prompt-stability **decision**), #55, #65, #3 (NPU Qwen3 1.7B loop, investigation);
+`docs/structured-output.md`, `docs/thinking-capability.md`; ROADMAP "Consistent reasoning UI
+across backends".
+
+- **Objective:** a tool turn always ends in a truthful, useful visible result, and reasoning is
+  handled consistently without leaking into history.
+- **Scope:** M1 #89; M2 #7/#55/#65; M3 #3 investigation (raw CPU vs NPU stream comparison).
+- **Non-goals:** sampler or prompt redesign beyond what a milestone's root cause requires;
+  router changes.
+- **Decisions:** #54 (whether reasoning is ever replayed into history) needs owner approval
+  because it changes prompt bytes.
+- **Acceptance:** structured-output and orchestrator tests; physical repro of the #89 prompt.
+
+## G05 — Build tooling and code health
+
+**Status:** NOT STARTED. **Branches:** `build-number-windows-lock` (M1–M2),
+`react-compiler-lint` (M3). **Related:** BUGS #93, #92 (if G01 has not removed it);
+`docs/build-numbers.md` "Planned"; handoff build-number follow-ups; lint 34 errors
+(`docs/expo-sdk58-migration.md` per-site classification, + 1 overlay `react-hooks/purity`).
+
+- **Objective:** a build-number allocator that is reliable on Windows and whose ledger can
+  answer "which numbers have an APK"; a clean lint baseline.
+- **Scope:** M1 #93 root cause (test harness vs real O_EXCL lock); M2 completion events,
+  end-to-end Gradle validation, importing the external `vesta-build-env` history when the
+  owner supplies it, `setup-android.js` on a fresh SDK; M3 React Compiler lint cleanup.
+- **Non-goals:** enabling Gradle's configuration cache; changing the numbering rule.
+- **Acceptance:** plugin suites repeated (≥20 runs of the concurrency test on Windows); a real
+  release build shows exactly one `allocate` and one `complete` record. The rule "no concurrent
+  release builds" is lifted only when M1 is accepted.
+
+## G06 — Device re-test sweep
+
+**Status:** NOT STARTED. **Branch:** none: test-only, no code. If a re-test fails, the failure
+becomes a BUGS entry and a scoped fix goal; it is not fixed inside the sweep.
+
+**Items** (all "fixed, device re-test outstanding" or "needs a device re-read" in BUGS): #39,
+#44, #45, #46, #47, #48, #49, #53, #56, #57, #58, #59, #60, #61, #62, #63, #64, #67, #69, #70,
+#72, #73, #74, #75, #22, #23, #4 (original paste), #79b (native redactor, NPU build), the
+stall-recovery prompt-ending fix, and the 1207 outstanding items: widget per-request delivery
+(repeated request, no duplicate; with G09), #83 lock-screen Open chat producer (with G08).
+
+- **Acceptance:** each item is recorded in BUGS as device-verified (build number, device,
+  date) or reopened.
+- **Ordering:** group by the APK that steps 1–4 of the sequence produce; no dedicated build.
+
+## G07 — Chat message interaction
+
+**Status:** NOT STARTED. **Branch:** `selectable-message-text` (M1), `message-long-press-menu`
+(M2). **Related:** ROADMAP "Selectable message text", "Long-press message menu", "Message
+details refinements", "Developer/debug training capture", "Search past conversations".
+
+- **Scope:** M1 selection across nested Markdown `Text` runs + whole-message copy; M2 the menu
+  (copy, details, retry, edit-and-resend, delete); M3 training capture (debug only, local);
+  M4 conversation search.
+- **Non-goals:** branching conversations unless approved; any change to prompt rendering.
+- **Acceptance:** component tests; physical selection and copy in user and assistant bubbles,
+  EN/IT.
+
+## G08 — Assistant surface
+
+**Status:** PARTIAL (overlay accepted on 1207). **Branch:** `assistant-surface-ux`.
+**Related:** ROADMAP "Mostly transparent assistant background", "Result display duration:
+Never, Indefinite and custom seconds"; BUGS #83 (re-test), #20 (parked);
+`docs/integration-sdk58-assistant-overlay.md`, `docs/lockscreen-policy.md`.
+
+- **Scope:** M1 transparent background (Activity theme/window); M2 Never/Indefinite/custom
+  durations (two distinct values, confirmation never auto-dismissed).
+- **Non-goals:** changing invocation ownership or the dismissal rules.
+- **Acceptance:** assist-store and plugin tests; physical over-app invocation, Open chat,
+  Done/Back/Home, lock screen.
+
+## G09 — Widget and quick entry
+
+**Status:** PARTIAL (#84 navigation verified on 1207). **Branch:** `widget-compact-voice`.
+**Related:** ROADMAP "Compact chat-bar widget…", "Configurable widget voice behavior"; BUGS
+#84 (remaining repeated-request / duplicate-delivery checks), #85 (Quick Chat).
+
+- **Scope:** M1 compact single-row widget; M2 voice behavior setting (prefill default; direct
+  execution through the normal orchestrator, guards and confirmation, without ACTION_ASSIST);
+  M3 Quick Chat decision.
+- **Decision:** #85, restore an entry point or remove Quick Chat.
+- **Acceptance:** plugin/Kotlin tests; physical add/resize, cold/warm links, repeated requests,
+  both voice modes, non-default-assistant device state.
+
+## G10 — MCP: bidirectional
+
+**Status:** PARTIAL. The inherited MCP **server** exists (`lib/mcp/`, `McpHttpServer.kt`,
+`McpServerModule.kt`; design `docs/superpowers/specs/2026-07-07-vesta-mcp-server-design.md`,
+ADR-017). It is off by default and **remains disabled**; its end-to-end connectivity has never
+been tested (1207 outstanding item). No MCP **client** exists.
+**Related:** ROADMAP "MCP: bidirectional (server and client)" (the requirements; this entry
+only stages them); BUGS #86.
+
+**Objective.** The app (LODNARB after G01) can act as an MCP **server** that exposes only
+explicitly authorized capabilities to external clients, and as an MCP **client** that consumes
+tools from external MCP servers through the existing orchestration, routing and guard path.
+The two roles are independently configurable and both disabled by default.
+
+**Non-goals (whole goal).**
+- Bridging external MCP tools to inbound MCP clients. Never automatic; it would need its own
+  explicit permission and its own goal.
+- Letting the router propose MCP tools: the router's canonical tool surface is fixed
+  (CLAUDE.md §8).
+- Sending tools to a ChatGPT-plan thread (that lane sends no tools; changing it is G18).
+- TLS, mDNS discovery, a cloud relay (later hardening; record separately if wanted).
+
+**Milestones.** Each is independently testable and gets its own branch.
+
+| Milestone | Content | Depends on | Branch |
+|---|---|---|---|
+| **S1 Security foundation** | Threat model; capability and permission model shared by both roles; credentials (inbound tokens, outbound client credentials) in the Keystore-backed secret store (`VestaSecretStore` pattern), never plain SQLite; `redactSecrets` coverage for every new log/export path; audit records for inbound calls and outbound tool calls; external tool output treated as untrusted data (prompt injection) | — | `mcp-security-foundation` |
+| **SV1 Server redesign** | The approved ROADMAP redesign: configurable port with availability check, per-client revocable/rotatable tokens, client-neutral connection info, guided setup examples for supported cloud and local clients, USB `adb forward`, loopback default, LAN opt-in stating plain HTTP | S1, G01 (names in examples) | `mcp-server-redesign` |
+| **SV2 Server capability authorization** | Per-client grants of which local tools/data are exposed (read-only first); integration with profiles and privacy policy; inbound action tools only with on-device confirmation (separate approval) | SV1, G11-M1 | `mcp-server-capabilities` |
+| **CL1 Client server registry** | Add/remove external MCP servers (Streamable HTTP; stdio is not available on Android), per-server enable, credentials in the secret store, local vs remote network class, offline behavior (unreachable server → its tools are absent, never blocking), guided setup examples for supported cloud and local servers | S1 | `mcp-client-registry` |
+| **CL2 Client tool permissions** | Discovery and schema validation; per-tool allow/ask/deny (deny by default); per-profile and privacy-policy scoping (which threads/profiles may use a tool, what data may leave the device); stored catalog snapshot | CL1, G11-M1 | `mcp-client-permissions` |
+| **CL3 Client orchestration** | Dynamically generated system-prompt tool catalog (see D-M2); calls through output classification → validation → grounding/admission → confirmation → dispatch with provenance; tool-loop bounds; provider-routing rules (local model vs frontier threads); diagnostics provenance | CL2 | `mcp-client-orchestration` |
+| **A Acceptance** | Server: physical connectivity from at least one desktop client over USB and over LAN, token revoke/rotate. Client: one local (LAN) and one cloud server; offline behavior; permission refusals; confirmation of a consequential tool | per milestone | — |
+
+**Outstanding decisions (owner).**
+- **D-M1 Outbound network policy.** CLAUDE.md §19 says a default build's only outbound request
+  is a user-picked model download. A user-configured remote MCP server is an opt-in outbound
+  connection like ChatGPT plan. Confirm that reading, and whether remote (internet) servers are
+  allowed at all or only loopback/LAN.
+- **D-M2 Tool catalog vs KV stability.** CLAUDE.md §7 requires a static system prompt.
+  Proposed: the catalog is a deterministic, sorted function of the *configuration*
+  (enabled servers × permitted tools × profile), changes only when that configuration changes,
+  and each change is an accepted re-prefill. It never varies per turn or with server
+  reachability (an unreachable tool is refused at call time rather than removed from the
+  prompt). Needs approval.
+- **D-M3 Confirmation default** for client tools that the server marks read-only vs everything
+  else (proposed: everything not marked read-only asks).
+- **D-M4 Frontier threads.** Whether external MCP tools may ever be offered on a frontier
+  (cloud model) thread; proposed: no, until G18 designs it.
+- **D-M5 Inbound action tools.** Whether inbound clients may invoke consequential actions at
+  all (the current slice is read-only), and the on-phone confirmation UX if so.
+- **D-M6 Current server UI.** Leave the inherited server's toggle visible (off by default) or
+  hide it until SV1 lands.
+- **D-M7 Supported clients** for guided setup examples (for example Claude Code, Claude
+  Desktop, Cursor; for the client role, which cloud and local servers).
+
+## G11 — Execution pipeline and profiles
+
+**Status:** PARTIAL (per-thread model override implemented 2026-10-19). **Branch:**
+`profile-tool-policy` (M1). **Related:** ROADMAP "Per-chat customization", "Editable system
+prompt", "Editable pre-model routing layer", "Editable post-model layer", "Deterministic
+calculator (lock-screen eligible)", "Role-aware model selection".
+
+- **Scope:** **M1 tool-policy model** (which tools a profile/thread may use, the shape MCP
+  CL2/SV2 plug into); M2 editable persona/system-prompt layer separated from internal
+  tool/safety rules; M3 per-chat profile; M4 editable pre/post layers; M5 calculator; M6 roles.
+- **Decision:** what "user profile" means (per-chat profile vs account profile; the ChatGPT
+  account profiles are a different thing) and whether M1 is global-only first.
+- **Acceptance:** policy unit tests; prompt-stability tests for M2; physical per-thread policy.
+
+## G12 — Router lifecycle to production
+
+**Status:** PARTIAL. Phase 1 session gate merged (`cda7de3`); Phase 2A native safety committed
+(`8986441`) and carried in the SDK 58 line; on build 1202 the developer lifecycle passed and
+production host control was DEFERRED. **Related:** BUGS #82 (FunctionGemma timeouts, do not
+just raise the timeout), #22, #23, #24; handoff "Router lifecycle" (Phase 2 prerequisites
+1–7); ROADMAP "Router model artifact, training and release contract" subsections;
+`docs/router-*.md` (note: `router-backends.md` §2f/§6 are stale for FunctionGemma).
+
+- **Milestones:** 2A device validation (`RouterEngineDeviceTest`, arm64 FunctionGemma
+  serialization, `prepareSession`, host-control identity); **P2** `router-model-install`
+  (import/verify/activate UI, readiness, warm-up calling `prepareSelected`, resumable router
+  download reusing existing download machinery); **P3** `router-provenance-identity`; **P4**
+  physical acceptance; then the router-mediated action (BLOCKED until P4); bundled baseline
+  model once a trained artifact exists; on-device A/B (blocked by `docs/router-evaluation.md`
+  §8).
+- **Decision:** whether P2 proceeds before any trained Vesta router model exists (today only
+  stock Needle 3 and an experimental FunctionGemma r2e2).
+- **Acceptance:** per `docs/router-evaluation.md` and the handoff prerequisites; physical on
+  arm64.
+
+## G13 — Router diagnostics export
+
+**Status:** NOT STARTED. **Branch:** `router-diagnostics-export`. **Related:** ROADMAP "Router
+diagnostics in the full diagnostic export"; BUGS #82. Developer-spike fields can start
+independently; production fields depend on G12 P2. Bounded, privacy-first, survives `:router`
+death.
+
+## G14 — Scheduling and time
+
+**Status:** PARTIAL. **Branches:** `scheduling-time-correctness`, `time-format-setting`.
+**Related:** BUGS #5, #26a, #26b, #27, #30, #37, #4, #19; ROADMAP "Configurable 12-hour /
+24-hour / system time format", "Demand-driven current-time tool use";
+`docs/router-temporal-rules.md`.
+
+- **Non-goals:** changing the `[Time context: …]` rendering (KV invariant).
+- **Decision:** whether fixing #26a/#30 widens grounding evidence (that would bump
+  `ROUTER_ADMISSION_POLICY_VERSION`).
+- **Acceptance:** parser/grounding tests EN+IT; physical spoken/written time answers.
+
+## G15 — Model management and resources
+
+**Status:** PARTIAL. **Branch:** `model-download-resume` (M1). **Related:** BUGS #18, #21,
+#50, #51, #52; ROADMAP "Resumable model downloads", "Generic Unload button in Settings",
+"Explicit reload/loading state", "Advanced GGUF Runtime Tuning", "Broaden local model / bundle
+import", "Resource instrumentation & capacity", "Broader capability metadata"; 1207
+outstanding physical tests: embedding-model release, download retry/cancellation.
+
+- **Scope:** M1 resumable verified downloads; M2 Unload button and reload state; M3 engine debt
+  #50–#52; M4 resource instrumentation; M5 capability metadata; M6 GGUF tuning and import.
+- **Acceptance:** download/integrity tests (fail-closed); physical interrupted multi-GB
+  download, retry, cancel, embedding release under memory pressure.
+
+## G16 — Memory v2
+
+**Status:** NOT STARTED. **Branch:** `memory-v2-admission`. **Related:** BUGS #2, #8, #9, #10;
+ROADMAP "Memory system v2", "Memory management extensions". Not to be done opportunistically
+(CLAUDE.md §16). Profile scoping waits for G11.
+
+## G17 — Context, composer and failure UX
+
+**Status:** NOT STARTED. **Branch:** `context-aware-composer`. **Related:** BUGS #13, #14,
+#15; ROADMAP "Context-aware composer", "Oversized-paste handoff", "Preserve partial output on
+failure", "Rolling conversation summarization", "Exact prior-message retrieval".
+History-window and summary changes are prompt-stability changes.
+
+## G18 — Frontier providers follow-ups
+
+**Status:** PARTIAL (catalog, handoff, ChatGPT plan A+B accepted). **Branch:**
+`frontier-escalation-consent`. **Related:** ROADMAP "Frontier provider routing" PLANNED list;
+`docs/chatgpt-plan-oauth.md` §9; handoff deferred items (custom-provider **Save model** form
+raw validation text; compact producer debug truncation in short bubbles). Escalation is never
+automatic by default.
+
+## G19 — Publication and lineage
+
+**Status:** DECISION ONLY; no agent action without explicit authorization.
+- Nothing since the 2026-10 integration work has been pushed. `main` (`3d59c9c`) is an older
+  lineage that does not contain the integration line.
+- Decisions: when to push `integration-2026-10-25`; whether `main` is fast-forwarded,
+  merged or retired; the GitHub rename (D-R9); the companion router repo.
+- Constraints: preserve history and fork ancestry; no force-push; keep the `upstream` remote.
+
+## G20 — Deferred directions (PARKED)
+
+Not scheduled; each needs owner approval to become a goal: vision/image input, web/search,
+RAG retrieval beyond the brute-force scan, router model training (in `vesta-router`, outside
+this repo), iOS port and Mac Hub (parked), encryption at rest.
+
+---
+
+## Cross-goal outstanding decisions (summary)
+
+| ID | Decision | Blocks |
+|---|---|---|
+| D-R1 | New application ID or keep `com.cosmico.vesta` | G01 start |
+| D-R2…D-R4 | Namespace, deep-link scheme, persisted identifiers | G01 start |
+| D-R5…D-R10 | Code/env identifiers, name presentation and assets, EAS, signing, GitHub rename, versionName | parts of G01 |
+| D-I1 | Fast-forward `integration-2026-10-25` to the commit that adds this index (it was committed on `integration-sdk58`, which shares the worktree) | G01 branch cut |
+| D-M1…D-M7 | MCP network policy, catalog/KV rule, confirmation default, frontier threads, inbound actions, current server UI, supported clients | G10 milestones |
+| #54 | Reasoning replay into history | G04-M2 |
+| #85 | Quick Chat restore or remove | G09-M3 |
+| G11 | Meaning of "user profile"; global-only tool policy first | G11-M1, G10-CL2 |
+| G12 | Router P2 before a trained router model exists | G12-P2 |
+| G19 | Push, `main` reconciliation | publication |

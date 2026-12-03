@@ -428,7 +428,53 @@ composer and never sends it.
   as any other turn. A consequential action still asks. Lock-screen policy still applies.
 - Quick Chat (`docs/BUGS.md` #85) is a related, separate decision.
 
-## Local MCP server
+## LODNARB rebrand — PLANNED, FIRST PRIORITY
+
+Prioritized by the owner on 2026-12-02 as the first major development goal: the earlier the new
+identity is established, the fewer components need renaming later. Goal **G01** in
+`DEVELOPMENT_INDEX.md`, which holds the full dependency inventory and the owner decisions
+(above all the new application ID). Not started.
+
+Requirements:
+- LODNARB becomes the product and project identity wherever a user, the OS, a client or a
+  build tool sees it: application ID (subject to owner decision), native package namespaces,
+  deep links, widget, assistant registration, notification channels, build infrastructure,
+  GitHub repository identity.
+- Git history and fork ancestry are preserved: no history rewrite, no detaching from the
+  upstream fork, the `upstream` remote stays.
+- Upstream attribution is preserved: LODNARB is stated to be a fork of
+  [Vesta](https://github.com/RisorseArtificiali/vesta) by Rinaldo Festa, and the upstream
+  copyright notice stays in `LICENSE`.
+- Isolated from feature development and architectural change. Historical documents keep the
+  name Vesta.
+
+## MCP: bidirectional (server and client)
+
+Requirement recorded 2026-12-02. Goal **G10** in `DEVELOPMENT_INDEX.md` stages it into
+security, server and client milestones and lists the open owner decisions. Not implemented
+beyond the inherited server, which **remains disabled**.
+
+The app supports MCP in two independent roles:
+1. **Server:** it exposes explicitly authorized capabilities to external MCP clients.
+2. **Client:** it consumes tools from external MCP servers through its existing orchestration
+   and routing architecture.
+
+Requirements common to both roles:
+- Each role is configured independently, and both are **disabled by default**.
+- External MCP server availability and tool permissions integrate with user profiles, privacy
+  policies, offline operation, provider routing and the system prompt's tool catalog, which is
+  generated from the configuration. That catalog must respect prompt/KV stability (CLAUDE.md
+  §7): it changes when the configuration changes, never per turn or with reachability.
+- External tools never gain authority from being offered: every client tool call goes through
+  output classification, validation, grounding/admission, permission and confirmation, with
+  provenance. External tool output is untrusted data.
+- Offline: an unreachable server's tools are unavailable, and nothing blocks on it.
+- Credentials (inbound tokens and outbound client credentials) live in Keystore-backed secure
+  storage and pass through `redactSecrets` on every diagnostic, export and log path.
+- User-friendly configuration with guided setup examples for supported cloud and local
+  clients (server role) and servers (client role), none presented as the only one.
+- **External MCP tools are never automatically exposed to inbound MCP clients.** Any such
+  bridging requires a separate, explicit permission and its own approved goal.
 
 ### MCP server redesign — APPROVED, PLANNED
 Approved by the owner 2026-12-02. Do not implement the whole redesign as a side effect of other

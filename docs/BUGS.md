@@ -3174,6 +3174,19 @@ Determine whether `plugins/build-number.js`'s O_EXCL lock can hit the same `EPER
 concurrent Gradle runs (antivirus or indexer holding a just-deleted file, for example), or
 whether only the test harness can.
 
+## Development index consolidation — 2026-12-02
+
+Recorded while building `DEVELOPMENT_INDEX.md` from findings that were in `AGENT_HANDOFF.md`
+but had no backlog entry. Nothing was investigated or changed.
+
+### 94. ChatGPT-plan timing fields are blank in the UI but present in the export
+**Status:** Open (noted on the SDK 58 line; not investigated).
+
+For a ChatGPT-plan turn, the message details show no timing values, while the full diagnostic
+export carries them. One of the two surfaces is reading the wrong field or dropping it. Absent
+must mean "not recorded", so a value that exists must not be shown as blank. Related: on the
+same line, a KV reuse of 1,764 of 1,751 tokens was reported, which is another instance of #17.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

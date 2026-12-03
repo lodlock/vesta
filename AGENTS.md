@@ -48,6 +48,36 @@ replace current-state material instead of prepending a new milestone while
 retaining every superseded milestone. Durable subsystem details belong in
 subsystem docs; completed chronology belongs in git history or an archive.
 
+## Goal-scoped development
+
+`DEVELOPMENT_INDEX.md` is the project development index: goal IDs, related BUGS/ROADMAP
+entries, scope and non-goals, dependencies, status, outstanding decisions, acceptance
+requirements, the recommended order and proposed branch names. Keep it current when a goal
+starts, changes status or finishes. It indexes `docs/BUGS.md`, `docs/ROADMAP.md` and the
+subsystem docs; it does not replace them.
+
+- Each development branch must have a clearly defined primary objective, scope, non-goals,
+  dependencies and acceptance criteria, taken from its `DEVELOPMENT_INDEX.md` goal (or
+  milestone). A branch serves one goal.
+- Start new development branches from the current accepted integration baseline (named at the
+  top of `DEVELOPMENT_INDEX.md`).
+- Create worktrees only when beginning an approved task, exclusively within the project's
+  authorized `.worktrees/` directory. Do not create speculative branches or worktrees.
+- Unrelated bugs or improvement opportunities discovered during development or testing must be
+  recorded in `docs/BUGS.md` or `docs/ROADMAP.md` rather than automatically implemented.
+- Expand the active task's scope only when a finding directly prevents its acceptance or the
+  owner explicitly approves the expansion.
+- Distinguish confirmed regressions, pre-existing defects, incomplete functionality and new
+  feature requests.
+- Acceptance testing is proportional to the change: test the changed functionality and the
+  regressions it can plausibly cause. Do not require unrelated outstanding features to pass
+  before accepting a scoped change.
+- Preserve existing branches, worktrees, recovery records and build artifacts unless the owner
+  explicitly authorizes their removal.
+- Use the shared build-number allocator (`docs/build-numbers.md`). Do not run release builds
+  concurrently until `docs/BUGS.md` #93 (Windows lock-file `EPERM`) is resolved.
+- The Project Filesystem Boundaries below are absolute and are not relaxed by any goal.
+
 
 ## Project Filesystem Boundaries
 
