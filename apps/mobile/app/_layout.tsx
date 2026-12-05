@@ -3,7 +3,6 @@ import { StatusBar } from "expo-status-bar";
 import { useState, useEffect, useRef } from "react";
 import {
   View,
-  ActivityIndicator,
   AppState,
   NativeEventEmitter,
   NativeModules,
@@ -12,6 +11,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useChatStore } from "../lib/store/chat-store";
 import { useAssistStore } from "../lib/store/assist-store";
 import { AssistOverlay } from "../components/AssistOverlay";
+import { StartupSplash } from "../components/StartupSplash";
 import {
   consumeAssistRequest,
   onAssistRequest,
@@ -163,11 +163,8 @@ export default function RootLayout() {
   }, []);
 
   if (!ready) {
-    return (
-      <View style={{ flex: 1, backgroundColor: colors.bg, justifyContent: "center", alignItems: "center" }}>
-        <ActivityIndicator size="large" color={colors.accent} />
-      </View>
-    );
+    // Continues the native splash for as long as init really runs (BUGS #101).
+    return <StartupSplash />;
   }
 
   // Back or Done, with the Activity on its way out. Rendering the navigator

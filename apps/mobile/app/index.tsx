@@ -329,12 +329,14 @@ export default function ChatScreen() {
         keyboardDismissMode="interactive"
         ListEmptyComponent={
           <View style={styles.empty}>
-            <View style={styles.logoCircle}>
-              <Image
-                source={require("../assets/brand/lodnarb-dragon-logo.png")}
-                style={styles.logoImage}
-              />
-            </View>
+            {/* The approved transparent emblem itself (848x1087, tight alpha bounds),
+                not the padded 1024 square icon art, and on the surface directly rather
+                than inside a second circular background. */}
+            <Image
+              source={require("../assets/brand/lodnarb-dragon-master.png")}
+              style={styles.emptyEmblem}
+              accessible={false}
+            />
             {/* The wordmark is artwork; the name stays readable to screen readers. */}
             <Image
               source={require("../assets/brand/lodnarb-wordmark-light-surface.png")}
@@ -489,19 +491,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     paddingTop: 120,
   },
-  logoCircle: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: colors.accentMuted,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 16,
-  },
-  logoImage: {
-    width: 40,
-    height: 40,
+  // lodnarb-dragon-master.png is 848x1087: the emblem's own aspect ratio, never
+  // stretched or re-padded. 112 dp tall is about four wordmark heights.
+  emptyEmblem: {
+    height: 112,
+    aspectRatio: 848 / 1087,
     resizeMode: "contain",
+    marginBottom: 20,
   },
   // lodnarb-wordmark-light-surface.png is 1338x205; keep that aspect ratio.
   emptyWordmark: {

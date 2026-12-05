@@ -9,6 +9,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -80,6 +83,18 @@ class LodnarbRouterModule(reactContext: ReactApplicationContext) :
          */
         const val ERR_DEATH_UNVERIFIED = "ERR_DEATH_UNVERIFIED"
 
+        /**
+         * A development artifact location exists but this app cannot open it.
+         *
+         * Distinct from ERR_MODEL_MISSING on purpose (docs/BUGS.md #99): a directory
+         * that `adb shell mkdir` created is owned by `shell`, mode 2770, and the app's
+         * uid can neither list nor traverse it. `File.exists()` on a file inside it is
+         * then false, which used to be reported as "missing" while the file was
+         * sitting right there. The fix for the two is different: push the file vs.
+         * let the app own the directory.
+         */
+        const val ERR_ARTIFACT_INACCESSIBLE = "ERR_ARTIFACT_INACCESSIBLE"
+
         /** Long enough for a 34 MB read plus needle_load on a cold page cache. */
         const val DEFAULT_LOAD_TIMEOUT_MS = 120_000L
         const val DEFAULT_CALL_TIMEOUT_MS = 30_000L
@@ -133,6 +148,14 @@ class LodnarbRouterModule(reactContext: ReactApplicationContext) :
     }
 
     override fun getName(): String = "LodnarbRouterModule"
+
+    override fun initialize() {
+        super.initialize()
+        // The app creates its own development directories, so that an owner's
+        // `adb push` lands in a directory this uid owns (docs/router-device-testing.md
+        // §3). Never fatal: a failure is reported by status() as evidence.
+        runCatching { ensureDevelopmentDirs() }
+    }
 
     private val mainPid = Process.myPid()
     private val handler = Handler(Looper.getMainLooper())
@@ -350,6 +373,10 @@ class LodnarbRouterModule(reactContext: ReactApplicationContext) :
         out.put("defaultModelPath", defaultModelFile()?.absolutePath ?: JSONObject.NULL)
         out.put("modelPresent", defaultModelFile()?.exists() ?: false)
         out.put("modelSizeBytes", defaultModelFile()?.takeIf { it.exists() }?.length() ?: JSONObject.NULL)
+        // Raw filesystem evidence for both development locations. Classified in
+        // TypeScript (lib/router-spike/artifact-access.ts) into present / missing /
+        // inaccessible / ambiguous; nothing here is a verdict.
+        out.put("developmentArtifacts", developmentArtifactEvidence())
         out.put("routerPid", if (routerPid > 0) routerPid else JSONObject.NULL)
         out.put("processSeparated", routerPid > 0 && routerPid != mainPid)
 
@@ -404,6 +431,10 @@ class LodnarbRouterModule(reactContext: ReactApplicationContext) :
         val explicit = modelPath?.takeIf { it.isNotBlank() }
         val path = explicit ?: when (val resolved = developmentArtifact(engine)) {
             is ArtifactPath.Found -> resolved.path
+            is ArtifactPath.Inaccessible -> {
+                promise.reject(ERR_ARTIFACT_INACCESSIBLE, resolved.reason)
+                return
+            }
             is ArtifactPath.None -> {
                 // Reached when the engine has no development convention of its own,
                 // or the convention found nothing / found too much. Every one of
@@ -593,6 +624,8 @@ class LodnarbRouterModule(reactContext: ReactApplicationContext) :
     private sealed interface ArtifactPath {
         data class Found(val path: String) : ArtifactPath
         data class None(val reason: String) : ArtifactPath
+        /** It may well be there; this uid cannot open the way to it. Never "missing". */
+        data class Inaccessible(val reason: String) : ArtifactPath
     }
 
     /**
@@ -613,11 +646,21 @@ class LodnarbRouterModule(reactContext: ReactApplicationContext) :
         val external = reactApplicationContext.getExternalFilesDir(null)
             ?: return ArtifactPath.None("this device gave the app no external files directory")
 
+        runCatching { ensureDevelopmentDirs() }
+
         return when (engine) {
-            RouterEngines.NEEDLE -> ArtifactPath.Found(File(external, MODEL_SUBPATH).absolutePath)
+            RouterEngines.NEEDLE -> {
+                val file = File(external, MODEL_SUBPATH)
+                inaccessibleReason(file.parentFile!!)?.let { return ArtifactPath.Inaccessible(it) }
+                if (statErrno(file) == OsConstants.EACCES) {
+                    return ArtifactPath.Inaccessible("${file.absolutePath} exists but this app may not stat it")
+                }
+                ArtifactPath.Found(file.absolutePath)
+            }
 
             RouterEngines.FUNCTION_GEMMA -> {
                 val dir = File(external, FUNCTION_GEMMA_SUBDIR)
+                inaccessibleReason(dir)?.let { return ArtifactPath.Inaccessible(it) }
                 val candidates = dir.listFiles { file ->
                     file.isFile && file.name.endsWith(FUNCTION_GEMMA_EXTENSION, ignoreCase = true)
                 }?.sortedBy { it.name } ?: emptyList()
@@ -640,6 +683,100 @@ class LodnarbRouterModule(reactContext: ReactApplicationContext) :
 
             else -> ArtifactPath.None("no development artifact convention for \"$engine\"")
         }
+    }
+
+    // ---- development storage: ownership and evidence --------------------------
+
+    /**
+     * Creates `files/needle/` and `files/functiongemma/` when they do not exist.
+     *
+     * Only creates. An existing entry is never chmod-ed, renamed, replaced or
+     * deleted, whoever owns it — that is the owner's call (the procedure in
+     * docs/router-device-testing.md §3 says how). Returns what it created.
+     */
+    private fun ensureDevelopmentDirs(): List<String> {
+        val external = reactApplicationContext.getExternalFilesDir(null) ?: return emptyList()
+        val created = mutableListOf<String>()
+        for (sub in listOf(File(MODEL_SUBPATH).parent!!, FUNCTION_GEMMA_SUBDIR)) {
+            val dir = File(external, sub)
+            if (statErrno(dir) == OsConstants.ENOENT && dir.mkdir()) created += dir.absolutePath
+        }
+        return created
+    }
+
+    /** 0 when stat succeeds, else the errno. ENOENT and EACCES are different facts. */
+    private fun statErrno(file: File): Int = try {
+        Os.stat(file.absolutePath); 0
+    } catch (e: ErrnoException) {
+        e.errno
+    }
+
+    private fun accessOk(file: File, mode: Int): Boolean = try {
+        Os.access(file.absolutePath, mode)
+    } catch (e: ErrnoException) {
+        false
+    }
+
+    /**
+     * Why this uid cannot list/traverse [dir], or null when it can (or [dir] is absent,
+     * which is a different answer handled by the caller).
+     */
+    private fun inaccessibleReason(dir: File): String? {
+        val st = try { Os.stat(dir.absolutePath) } catch (e: ErrnoException) {
+            return if (e.errno == OsConstants.ENOENT) null
+            else "${dir.absolutePath} cannot be inspected (errno ${e.errno})"
+        }
+        if (accessOk(dir, OsConstants.R_OK or OsConstants.X_OK)) return null
+        return "${dir.absolutePath} exists but this app (uid ${Process.myUid()}) cannot open it; " +
+            "it is owned by uid ${st.st_uid}, mode ${Integer.toOctalString(st.st_mode and 0x0fff)}. " +
+            "It was probably created by `adb shell mkdir` (docs/router-device-testing.md §3)"
+    }
+
+    /** One path's evidence. No conclusion. */
+    private fun pathEvidence(file: File): JSONObject = JSONObject().apply {
+        put("path", file.absolutePath)
+        try {
+            val st = Os.stat(file.absolutePath)
+            put("statErrno", 0)
+            put("ownerUid", st.st_uid)
+            put("mode", st.st_mode and 0x0fff)
+            put("isDirectory", OsConstants.S_ISDIR(st.st_mode))
+            put("sizeBytes", if (OsConstants.S_ISREG(st.st_mode)) st.st_size else JSONObject.NULL)
+            put("readable", accessOk(file, OsConstants.R_OK))
+            put("searchable", accessOk(file, OsConstants.X_OK))
+        } catch (e: ErrnoException) {
+            put("statErrno", e.errno)
+            put("statError", if (e.errno == OsConstants.ENOENT) "ENOENT"
+                else if (e.errno == OsConstants.EACCES) "EACCES" else "errno ${e.errno}")
+        }
+    }
+
+    private fun developmentArtifactEvidence(): JSONObject {
+        val created = runCatching { ensureDevelopmentDirs() }.getOrDefault(emptyList())
+        val out = JSONObject()
+        out.put("appUid", Process.myUid())
+        out.put("createdNow", JSONArray(created))
+        val external = reactApplicationContext.getExternalFilesDir(null)
+        if (external == null) {
+            out.put("externalFilesDir", JSONObject.NULL)
+            return out
+        }
+        out.put("externalFilesDir", pathEvidence(external))
+        val needleFile = File(external, MODEL_SUBPATH)
+        out.put(RouterEngines.NEEDLE, JSONObject().apply {
+            put("directory", pathEvidence(needleFile.parentFile!!))
+            put("file", pathEvidence(needleFile))
+        })
+        val gemmaDir = File(external, FUNCTION_GEMMA_SUBDIR)
+        out.put(RouterEngines.FUNCTION_GEMMA, JSONObject().apply {
+            put("directory", pathEvidence(gemmaDir))
+            // null = the directory could not be listed; [] = listed and empty.
+            val listed = gemmaDir.listFiles { f -> f.name.endsWith(FUNCTION_GEMMA_EXTENSION, ignoreCase = true) }
+            put("candidates", listed?.sortedBy { it.name }?.let { files ->
+                JSONArray().apply { files.forEach { put(pathEvidence(it)) } }
+            } ?: JSONObject.NULL)
+        })
+        return out
     }
 
     /** Needle's fixed development path, for the status report. Unchanged. */

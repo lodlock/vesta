@@ -24,6 +24,7 @@ import {
   genieXImportedRow,
   genieXModelUri,
   pickSpikeGguf,
+  spikeDirectoryNote,
   GENIEX_SPIKE_PRECISION,
 } from "../geniex-gguf-import";
 import { canActivate, canVerify } from "../activation";
@@ -305,3 +306,17 @@ function installed(row: NewModel): InstalledModel {
     sizeBytes: row.sizeBytes ?? 0,
   } as InstalledModel;
 }
+
+describe("spikeDirectoryNote (docs/BUGS.md #99)", () => {
+  const dir = "/storage/emulated/0/Android/data/com.postcog.lodnarb/files/geniex-spike";
+  it("an absent directory is reported as absent, with no adb shell mkdir advice", () => {
+    const note = spikeDirectoryNote(dir, false);
+    expect(note).toMatch(/^Nothing at/);
+    expect(note).toContain("no adb shell mkdir");
+  });
+  it("a present but unlistable directory is never reported as empty", () => {
+    const note = spikeDirectoryNote(dir, true);
+    expect(note).not.toMatch(/^Nothing/);
+    expect(note).toContain("cannot open it");
+  });
+});

@@ -100,7 +100,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
           <TextInput
             ref={inputRef}
             style={styles.input}
-            placeholder="Message LODNARB..."
+            // Generic until assistant names are configurable: the composer addresses the
+            // assistant, which is neither the platform (LODNARB) nor the model.
+            placeholder="Message..."
             placeholderTextColor={colors.textPlaceholder}
             value={text}
             onChangeText={setText}

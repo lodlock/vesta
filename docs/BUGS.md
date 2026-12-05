@@ -3252,6 +3252,199 @@ The corrected verifier passed on the existing build-1210 APK (not rebuilt or re-
 the APK is archived with its R8 mapping in `recovery/lodnarb-1210-official/` (main checkout,
 untracked). No build number was consumed by the fix.
 
+## Physical testing of build 1210 — 2026-12-05
+
+The owner's first physical round on the official LODNARB APK 1210 (`caf92cb`, fresh install
+beside Vesta). G01 is **not accepted**. Fixes below are in source on `rebrand-lodnarb`, not in
+an APK; every device check is outstanding until the next official build.
+
+### 99. Router artifacts pushed with adb read as missing
+**Status:** Probable root cause fixed in source (2026-12-05); device confirmation outstanding.
+**Class:** documentation regression from the rebrand plus a latent code gap (Vesta's code did
+the same).
+
+Both artifacts were pushed to `files/needle/needle3.cact` and
+`files/functiongemma/vesta-router-0.1.0-exp.1.litertlm` with matching SHA-256; `:router`
+bound, and both engines reported missing artifacts, also after a force-stop. `files/` is owned
+by the app (`u0_a917`), but `needle/` and `functiongemma/` are owned by `shell`, group
+`ext_data_rw`, mode `drwxrws---`. They were created by `adb shell mkdir -p`, which
+`docs/router-device-testing.md` §3 told the owner to run (written in `1b44799` for the
+rebrand). On Android 11+ the app's uid is neither that owner nor in that group, so it cannot
+list or traverse those directories: `File.exists()` on the Needle file is false, and
+`listFiles()` on the FunctionGemma directory returns null. The module reported both as
+"missing". The files' own `0666` mode is irrelevant when the directory cannot be traversed.
+Process identity and path resolution are not involved: the main process resolves the path
+with `getExternalFilesDir(null)` (the same `/storage/emulated/0/Android/data/com.postcog.lodnarb/files`),
+`:router` is the same uid, and the rebrand changed only the package segment. Neither Vesta
+nor LODNARB ever created these directories; on Vesta they evidently already existed with app
+ownership.
+
+**Probable, not yet proven on the device**: the app uid's supplementary groups were not
+observed. The new evidence rows below settle it on the next APK.
+
+Fix:
+- `LodnarbRouterModule` creates `files/needle/` and `files/functiongemma/` itself
+  (module `initialize()`, every `status()`, every development load). It only creates and
+  never chmods, renames or deletes an existing entry.
+- `status()` reports `developmentArtifacts`, raw `Os.stat`/`Os.access` evidence (errno,
+  owner uid, mode, readable/searchable, app uid) for both locations.
+  `lib/router-spike/artifact-access.ts` classifies it as `present` / `missing` /
+  `inaccessible` / `ambiguous` / `unknown`. The router developer screen shows one row per
+  engine, with the owner and mode when access fails.
+- A development load whose directory exists but cannot be opened is refused with the new
+  `ERR_ARTIFACT_INACCESSIBLE` and the reason, never `ERR_MODEL_MISSING`.
+- `docs/router-device-testing.md` §3 drops `adb shell mkdir`. It adds a provisioning
+  procedure (open the developer screen first, check ownership, push) and a recovery
+  procedure for the existing directories: rename them aside, let the app create its own, and
+  `mv` the files in (same filesystem, so the bytes are unchanged; re-check the hashes).
+  Nothing is deleted. `scripts/needle/fetch-needle-android.py --print-adb` no longer prints
+  the `mkdir`.
+- The Diagnostics GenieX GGUF import has the same trap with `files/geniex-spike/`. The screen
+  now creates that directory and says "exists but cannot be opened" rather than "nothing
+  there".
+
+No storage permission was broadened, nothing needs root, and production artifact
+verification (`RouterArtifactGuard`, internal `files/router/…` only) is unchanged.
+Tests: `lib/router-spike/__tests__/artifact-access.test.ts` (8, including the exact 1210
+device state); `spikeDirectoryNote` in `geniex-gguf-import.test.ts`. The Kotlin change is
+compiled only by the next APK build: Gradle was not run.
+
+### 100. "Set LODNARB as assistant" did nothing
+**Status:** Fixed in source (2026-12-05); device check outstanding. **Class:** pre-existing
+defect (byte-identical in Vesta), latent there because Vesta already held the role.
+
+`SystemActionsModule.requestAssistantRole()` started
+`RoleManager.createRequestRoleIntent(ROLE_ASSISTANT)`. The platform declares the assistant
+role not requestable, so that activity finishes at once and shows nothing. The module still
+resolved `"requested"`, and Settings cleared its note for that outcome. Vesta's button said
+"already the assistant" only because it took the `"held"` branch.
+
+Fix: no role request. The button opens the system chooser
+(`ACTION_VOICE_INPUT_SETTINGS`, else `ACTION_MANAGE_DEFAULT_APPS_SETTINGS`; an unexported
+OEM screen counts as absent), says "Choose LODNARB as the digital assistant app, then come
+back", and re-checks `isRoleHeld` when LODNARB returns to the foreground: "LODNARB is now your
+digital assistant", or "LODNARB wasn't selected. Your assistant setting is unchanged." That
+second message covers cancelling, choosing another app and choosing None, which are
+indistinguishable from here. Every outcome produces a visible note. Nothing changes the
+role. Tests: `app/__tests__/settings-assistant-role.test.tsx` (9).
+
+### 101. Cold start showed the splash briefly, then a blank spinner for about five seconds
+**Status:** Fixed in source (2026-12-05); device check outstanding. **Class:** pre-existing
+(the baseline had the same bare `ActivityIndicator`); noticeable now that a real logo exists.
+
+expo-splash-screen hides the native splash on React's first frame, while `RootLayout` waits
+for `init()`, which on an ordinary launch awaits the boot model load (`ensureModelLoaded`).
+That is the multi-second part, and the screen during it was a spinner on cream. Now
+`components/StartupSplash.tsx` continues the native splash exactly: the same image, 240 dp
+width and background, centred, with a small indicator below. It is shown only while init
+really runs, with no added delay. A test keeps its constants equal to the `app.json` splash
+entry. Whether the boot model load should block the first chat frame at all is a separate
+question, not changed here.
+
+### 102. A fresh install shows "Italiano" in Settings while the app is in English
+**Status:** Open. **Class:** pre-existing since the upstream MVP (`cda06d8`), not a rebrand
+regression.
+
+`chat-store` defaults `language` to `"it"`, and nothing derives it from the device locale. The
+setting does not translate the UI, which is English-only text. It selects the assistant's
+language: the prompt and reply language, confirmations, and status strings such as
+"Interruzione…". So a fresh install is set to answer in Italian while every label is
+English. Proposed fix (needs a decision because it changes the default prompt language):
+default from the device locale (Italian → `it`, anything else → `en`) when no value is
+stored, and label the row as the assistant's language. Not changed during G01.
+
+### 103. Fresh install offers only llama.cpp CPU; the GenieX compute settings are absent
+**Status:** Root cause established; not a regression. Planned as **G22**. One provisioning
+trap fixed (see #99).
+
+A newly downloaded Qwen3 4B Instruct 2507 GGUF offered only llama.cpp CPU, and Settings had no
+GenieX compute section, although Diagnostics reports the GenieX runtime and bridge and QAIRT
+2.45. Findings:
+
+- **The APK carries every backend.** 1210's `lib/arm64-v8a` has `libgeniex*.so`,
+  `libgeniex_plugin_llama_cpp.so`, `libgeniex_plugin_qairt.so`, `libggml-cpu.so`,
+  `libggml-opencl.so`, `libggml-hexagon.so` with `libggml-htp-v73/75/79/81.so`, the QNN HTP
+  V79/V81 libraries and llama.rn's variants.
+- **Nothing was removed or hidden by the rebrand.** `GenieXComputeSelector` is unchanged
+  since thread routing (`29f14d9`, build 1094). It renders only for a model whose row is
+  `backend: geniex_llama_cpp`, `artifact: gguf`, with a GenieX `runtimeModelName`; Settings
+  mounts it for the primary model, Models for each row. The rebrand diff in the GenieX files
+  is renames only, and the native event and module names match.
+- **Why it is absent.** An ordinary GGUF download registers a `llama_cpp` row (llama.rn CPU).
+  The only way to create a `geniex_llama_cpp` row, in Vesta and in LODNARB alike, is
+  Diagnostics → *GenieX llama.cpp lane (SPIKE)* → Import GGUF: a developer harness that
+  imports one `adb`-pushed, Q4_0-named GGUF from `files/geniex-spike/` through the GenieX
+  model manager (LOCALFS). Vesta's `Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0.gguf` row came
+  from there, and the GPU/HTP/hybrid selection and per-thread GPU on build 1094 all sit on
+  that row. A fresh install has no such row, so there is no selector and only one execution
+  candidate.
+- **Evidence does not hide lanes.** `compute-unknown` (no success on this device yet) is
+  relaxed to EXPERIMENTAL by the fallback profile, thread routing and the candidate chain. Only
+  the advisory execution plan lists it as excluded with that reason. The selector needs no
+  evidence. Selection persistence (`geniex_compute_unit:<modelId>`) and its delivery to the
+  native load (`llm-engine` hydrates it, `geniex-llamacpp-backend` passes it to `npuLoad`) are
+  unchanged and covered by `settings-geniex-compute.test.tsx` and the backend suites.
+
+**Restoring the previous capability on 1210 or later:** open Diagnostics once, which now
+creates `files/geniex-spike/` as the app. Then `adb push` the HiFi Q4_0 GGUF there, without
+`mkdir`, and use *Import GGUF*. Activate it from Models; the per-model compute selector then
+appears in Models and in Settings for the primary.
+
+The user-facing lane is G22: discovery, download or import without `adb`, a choice between
+ordinary and GenieX llama.cpp for compatible artifacts, and a compatibility check from GGUF
+metadata instead of the filename.
+
+### 104. Ordinary model acquisition reaches CPU execution only
+**Status:** Established by audit (2026-12-05). Inherited from Vesta, not a rebrand regression:
+`catalog.ts` and `npu-catalog.ts` differ from the baseline `f33ef31` only in comment wording.
+Planned under **G22** (scope extended) and G03.
+
+The owner reports that the whole built-in downloadable catalog appears CPU-only. Audit of
+every entry:
+
+| Catalog entry | Artifact | Registered backend | Execution today | Alternative runtime selectable |
+|---|---|---|---|---|
+| Qwen3 1.7B (`unsloth/Qwen3-1.7B-GGUF`) | GGUF Q4_K_M | `llama_cpp` (llama.rn) | CPU only | No, before or after download |
+| Qwen3 4B Instruct 2507 (`unsloth/Qwen3-4B-Instruct-2507-GGUF`) | GGUF Q4_K_M | `llama_cpp` | CPU only | No |
+| Qwen3 8B (`Qwen/Qwen3-8B-GGUF`) | GGUF Q4_K_M | `llama_cpp` | CPU only | No |
+| Nomic Embed v1.5 | GGUF Q4_K_M | `llama_cpp`, embedding context | CPU (by design: embeddings stay on llama.cpp) | Not applicable |
+| Qwen3 4B Instruct 2507, NPU (`qualcomm/Qwen3-4B-Instruct-2507`, pull `ai-hub-models/…`) | QAIRT context bundle w4a16 | `qualcomm_npu` | HTP only, SM8850 only (no CPU fallback by design) | Not applicable |
+
+- **The llama.rn lane is CPU by construction.** Every load passes `gpuLayers: 0`
+  (`llm-engine` default, `llamacpp-backend`, `fallback-ports`, `thread-target`), and the
+  lane labels itself `cpu`. llama.rn's `…_hexagon_opencl` variants are in the APK and
+  unused. This is the same as in Vesta.
+- **GenieX llama.cpp is not reachable through ordinary acquisition.** No catalog entry and no
+  download path registers a `geniex_llama_cpp` row. Only the Diagnostics developer import
+  does (#103). There is no "run this GGUF with GenieX" choice before or after download, so
+  GenieX CPU, GPU (OpenCL), HTP and hybrid, which build 1094 exercised, are inaccessible to a
+  new user.
+- **Even if they were routed to GenieX, the catalog's quants limit the lanes.** All GGUF entries
+  are Q4_K_M. The Hexagon backend has no K-quant kernels, so HTP and hybrid would not run the
+  matmuls on the DSP. GPU and GenieX CPU are plausible, but no device has run them with these
+  files. A Q4_0 (or other Hexagon-supported) variant would be needed for HTP.
+- **QAIRT is the only accelerated entry.** It is offered only when the NPU runtime is
+  available and the chipset matches SM8850. Its installation goes through Qualcomm Hub
+  discovery, which on the owner's SM8850 device has shown 0 compatible models (#91, G03).
+  Whether its card appears and installs on 1210 has not been reported.
+
+Conclusion: yes. On a fresh install, ordinary acquisition delivers CPU execution for every
+GGUF entry, and acceleration depends on one chipset-specific QAIRT entry and Hub discovery.
+The previously implemented GenieX acceleration is effectively inaccessible to new users. That
+is an inherited product gap, not something the rebrand removed. Compatibility safeguards and
+compute attestation are unaffected and must stay so: lanes are declared per artifact, a
+wrong-SoC bundle is refused, and labels come from what ran.
+
+### G01 branding corrections from the same round (not defects)
+
+- The empty state now shows the approved transparent emblem (`lodnarb-dragon-master.png`,
+  848×1087, tight alpha bounds) on the surface, 112 dp tall. Before, it was the padded
+  1024-px icon art at 40 dp inside a 72 dp circle. The artwork is unchanged.
+- About now uses the owner's text. The composer placeholder is "Message…" until
+  assistant names are configurable, keeping platform, assistant and model identity separate.
+- The empty-state tagline is unchanged pending the owner's backronym catalog (outstanding
+  input; no replacement written).
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

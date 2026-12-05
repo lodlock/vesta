@@ -10,6 +10,7 @@
 // exactly that (lib/router-spike/__tests__/no-production-path.test.ts). Needle
 // routes nothing today.
 
+import type { DevelopmentArtifactEvidence } from "../router-spike/artifact-access";
 import { NativeModules, Platform } from "react-native";
 
 import { ROUTER_ERRORS } from "../router-spike/errors";
@@ -101,6 +102,11 @@ export interface RouterStatus {
   defaultModelPath: string | null;
   modelPresent: boolean;
   modelSizeBytes: number | null;
+  /**
+   * Raw stat/access evidence for both development artifact locations, or absent
+   * from a native build that predates it. Classify with lib/router-spike/artifact-access.ts.
+   */
+  developmentArtifacts?: DevelopmentArtifactEvidence;
   mainMemory: ProcessMemory | null;
   /** The :router process's own report, or null when nothing is bound. */
   router: RouterProcessStatus | null;

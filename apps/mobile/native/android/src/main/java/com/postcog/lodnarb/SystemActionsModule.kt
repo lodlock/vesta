@@ -369,16 +369,24 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
     }
 
     /**
-     * Opens the system UI for choosing the digital assistant.
+     * Opens the system screen where the user chooses the digital assistant.
      *
-     * ROLE_ASSISTANT is not a role an app can pop a "grant?" dialog for on
-     * every Android build — it is exclusive and some versions mark it
-     * non-requestable — so this tries the role request first and falls back to
-     * the voice-input settings screen. Either way the user makes the choice in
-     * a system screen; there is no path here that sets the default itself.
+     * NO ROLE REQUEST (docs/BUGS.md #100). ROLE_ASSISTANT is declared
+     * `requestable="false"` by the platform's role definitions, so
+     * `RoleManager.createRequestRoleIntent(ROLE_ASSISTANT)` returns an intent whose
+     * activity finishes at once with RESULT_CANCELED and shows nothing. The previous
+     * version started it, reported "requested", and the button appeared to do
+     * nothing. The accepted pre-rebrand build never showed it only because that app
+     * already held the role and took the "held" branch.
      *
-     * Resolves "held", "requested", "settings", "no-activity" or "unavailable"
-     * so the UI can say something accurate.
+     * So the user goes straight to the system chooser: the voice-input/assistant
+     * settings screen, or the Default apps screen where that does not exist. The
+     * choice is always the user's, in a system screen; nothing here sets the role.
+     * The UI re-checks [isDefaultAssistant] when LODNARB comes back to the foreground
+     * to say whether it was selected — selection, cancellation and choosing another
+     * app all end there, and none of them returns a result to us.
+     *
+     * Resolves "held", "settings", "no-activity" or "unavailable".
      */
     @ReactMethod
     fun requestAssistantRole(promise: Promise) {
@@ -389,43 +397,24 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
                     promise.resolve("held")
                     return
                 }
-                if (roles != null && roles.isRoleAvailable(RoleManager.ROLE_ASSISTANT)) {
-                    // createRequestRoleIntent throws for a role this build does
-                    // not let an app request; that is a fall-through to the
-                    // settings screen, not a failure.
-                    val request = try {
-                        roles.createRequestRoleIntent(RoleManager.ROLE_ASSISTANT)
-                    } catch (e: Exception) {
-                        null
+            }
+            for (action in listOf(
+                Settings.ACTION_VOICE_INPUT_SETTINGS,
+                Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS,
+            )) {
+                when (startFromForeground(Intent(action))) {
+                    Launch.STARTED -> {
+                        promise.resolve("settings")
+                        return
                     }
-                    if (request != null) {
-                        when (startFromForeground(request)) {
-                            // The role dialog is answered on top of the app that
-                            // asked, so with no foreground Activity there is
-                            // nothing sensible to show. Say so.
-                            Launch.NO_ACTIVITY -> {
-                                promise.resolve("no-activity")
-                                return
-                            }
-                            Launch.STARTED -> {
-                                promise.resolve("requested")
-                                return
-                            }
-                            Launch.NO_HANDLER -> {
-                                // No role UI on this build — try settings below.
-                            }
-                        }
+                    Launch.NO_ACTIVITY -> {
+                        promise.resolve("no-activity")
+                        return
                     }
+                    Launch.NO_HANDLER -> Unit // try the next screen
                 }
             }
-            // Fallback: the system voice-input/assistant settings screen. Also
-            // launched from the Activity — it is navigation the user asked for,
-            // and it should land on top of LODNARB like any other screen.
-            when (startFromForeground(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))) {
-                Launch.STARTED -> promise.resolve("settings")
-                Launch.NO_ACTIVITY -> promise.resolve("no-activity")
-                Launch.NO_HANDLER -> promise.resolve("unavailable")
-            }
+            promise.resolve("unavailable")
         } catch (e: Exception) {
             promise.reject("ASSISTANT_ROLE_ERROR", e.message, e)
         }
@@ -461,6 +450,9 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
             activity.startActivity(intent)
             Launch.STARTED
         } catch (e: ActivityNotFoundException) {
+            Launch.NO_HANDLER
+        } catch (e: SecurityException) {
+            // An OEM settings screen that is not exported to apps: try the next one.
             Launch.NO_HANDLER
         }
     }

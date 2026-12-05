@@ -37,6 +37,12 @@ export const ROUTER_ERRORS = {
   TIMEOUT: "ERR_TIMEOUT",
   /** A RemoteException on dispatch that was not process death. */
   REMOTE: "ERR_REMOTE",
+  /**
+   * The development artifact location exists but this app cannot open it — for
+   * example a directory `adb shell mkdir` created as `shell` (docs/BUGS.md #99).
+   * Not ERR_MODEL_MISSING: the file may well be there, and the fix differs.
+   */
+  ARTIFACT_INACCESSIBLE: "ERR_ARTIFACT_INACCESSIBLE",
 
   // ---- :router process ----
   //
@@ -207,6 +213,9 @@ const EXPLANATIONS: Record<string, string> = {
   [ROUTER_ERRORS.TIMEOUT]:
     "No reply in time. The native call may still be running; killing :router is the only way to stop it.",
   [ROUTER_ERRORS.REMOTE]: "The Binder call failed on dispatch.",
+  [ROUTER_ERRORS.ARTIFACT_INACCESSIBLE]:
+    "The artifact's directory exists but this app cannot open it — usually one created by " +
+    "`adb shell mkdir`. See docs/router-device-testing.md §3 for the provisioning procedure.",
   [ROUTER_ERRORS.NATIVE_LIBRARY]:
     "That engine's native library did not load on this ABI. Needle is vendored for " +
     "arm64-v8a only; LiteRT-LM ships arm64-v8a and x86_64. The other engine is unaffected.",

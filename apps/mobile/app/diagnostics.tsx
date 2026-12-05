@@ -150,6 +150,7 @@ import {
 import {
   pickSpikeGguf,
   GENIEX_SPIKE_DIR,
+  spikeDirectoryNote,
 } from "../lib/models/geniex-gguf-import";
 import { formatPullTrace, lastPulledModelName } from "../lib/models/npu-pull-trace";
 import {
@@ -853,7 +854,16 @@ export default function DiagnosticsScreen() {
   useEffect(() => {
     let live = true;
     npuExternalImportDir()
-      .then((dir) => {
+      .then(async (dir) => {
+        // The APP creates the push directory, so `adb push` lands in a directory this
+        // uid owns. One made by `adb shell mkdir` is shell-owned (drwxrws---) and
+        // unreadable by the app (docs/BUGS.md #99). Creating is all this does: an
+        // existing directory, whoever owns it, is left alone.
+        if (dir) {
+          await FileSystem.makeDirectoryAsync(`file://${dir}/${GENIEX_SPIKE_DIR}`, {
+            intermediates: true,
+          }).catch(() => {});
+        }
         if (live) setSpikeDir(dir);
       })
       .catch(() => {});
@@ -880,7 +890,9 @@ export default function DiagnosticsScreen() {
       try {
         names = await FileSystem.readDirectoryAsync(dir);
       } catch {
-        setSpikeNote(`Nothing at ${spikeDir}/${GENIEX_SPIKE_DIR}/ — create it and push a GGUF.`);
+        // Present but unlistable is a different fault from absent, with a different fix.
+        const info = await FileSystem.getInfoAsync(dir).catch(() => null);
+        setSpikeNote(spikeDirectoryNote(`${spikeDir}/${GENIEX_SPIKE_DIR}`, info?.exists === true));
         return;
       }
       const pick = pickSpikeGguf(names);

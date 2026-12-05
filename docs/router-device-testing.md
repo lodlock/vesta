@@ -60,9 +60,17 @@ as runtime evidence only (`docs/router-backends.md` §8b).
 The rename changed the application ID, so every app-private path changed with it. Files
 pushed for the old Vesta app (`/sdcard/Android/data/com.cosmico.vesta/…`, as written in the
 historical `docs/experiments/needle-router-service-spike.md`) are **not** visible to
-LODNARB. Push them again under the new ID. Android creates the external files directory when
-the app first runs, so create it with `mkdir -p` first. These directories are removed when
-the app is uninstalled.
+LODNARB. Push them again under the new ID. These directories are removed when the app is
+uninstalled.
+
+**Never create these directories with `adb shell mkdir`** (docs/BUGS.md #99). On Android 11+
+a directory that `shell` creates inside `Android/data/<package>/files/` is owned by `shell`,
+group `ext_data_rw`, mode `drwxrws---`. The app's own uid is in neither, so it cannot list or
+traverse it, and the artifact inside reads as absent even though `adb shell sha256sum` sees
+it. The app creates `files/needle/` and `files/functiongemma/` itself (when the router module
+initializes, and again whenever the developer screen asks for status). `adb push` into an
+app-owned directory works: the directory carries group `ext_data_rw` with the setgid bit, so
+`shell` may write there, and the pushed file is mode `0666`, so the app may read it.
 
 ### Developer screen (Settings → *Open Router Developer Screen*)
 
@@ -77,13 +85,50 @@ The only way to load a model on the device today. Resolution is in
 An absolute path typed on the screen always wins. That is how you choose between several
 candidates, for example by keeping each one in its own directory under `files/`.
 
-```powershell
-adb shell mkdir -p /sdcard/Android/data/com.postcog.lodnarb/files/needle
-adb push apps/mobile/native/needle/models/needle3.cact /sdcard/Android/data/com.postcog.lodnarb/files/needle/needle3.cact
+#### Provisioning (fresh install)
 
-adb shell mkdir -p /sdcard/Android/data/com.postcog.lodnarb/files/functiongemma
-adb push <model>.litertlm /sdcard/Android/data/com.postcog.lodnarb/files/functiongemma/
+1. Open LODNARB, then Settings → *Open Router Developer Screen*. The screen's status call
+   creates both directories.
+2. Check that the app owns them. The owner column must be the app's user (`u0_a<N>`), not
+   `shell`:
+
+   ```powershell
+   adb shell ls -ld /sdcard/Android/data/com.postcog.lodnarb/files/needle /sdcard/Android/data/com.postcog.lodnarb/files/functiongemma
+   ```
+
+3. Push without `mkdir`:
+
+   ```powershell
+   adb push apps/mobile/native/needle/models/needle3.cact /sdcard/Android/data/com.postcog.lodnarb/files/needle/needle3.cact
+   adb push <model>.litertlm /sdcard/Android/data/com.postcog.lodnarb/files/functiongemma/
+   adb shell sha256sum /sdcard/Android/data/com.postcog.lodnarb/files/needle/needle3.cact /sdcard/Android/data/com.postcog.lodnarb/files/functiongemma/*.litertlm
+   ```
+
+4. Pull to refresh the developer screen. *Needle artifact* and *FunctionGemma artifact* must
+   both say `present`. `inaccessible` means a directory on the way is not the app's (the
+   detail line names its owner uid and mode); `missing` means the app can see the
+   directory and the file is not in it.
+
+#### Recovering directories that `adb shell mkdir` already created
+
+Nothing is deleted. The shell-owned directories are renamed out of the way, the app creates
+its own, and the files are moved (a rename on the same filesystem, so the bytes do not change)
+into them. No root and no permission change is needed: `shell` owns the old directories and
+is in the new ones' group.
+
+```powershell
+$F = "/sdcard/Android/data/com.postcog.lodnarb/files"
+adb shell mv $F/needle $F/needle.adb-created
+adb shell mv $F/functiongemma $F/functiongemma.adb-created
+# Open LODNARB → Settings → Open Router Developer Screen (creates needle/ and functiongemma/ as the app)
+adb shell ls -ld $F/needle $F/functiongemma          # owner must be u0_a<N>, not shell
+adb shell mv $F/needle.adb-created/needle3.cact $F/needle/
+adb shell mv $F/functiongemma.adb-created/vesta-router-0.1.0-exp.1.litertlm $F/functiongemma/
+adb shell sha256sum $F/needle/needle3.cact $F/functiongemma/vesta-router-0.1.0-exp.1.litertlm
 ```
+
+Compare the hashes with the ones recorded at push time. The two `*.adb-created` directories
+are then empty and harmless; removing them is the owner's decision (`adb shell rmdir`).
 
 `python scripts/needle/fetch-needle-android.py --print-adb` prints the Needle commands with
 the new ID.
@@ -107,8 +152,9 @@ chat model. Testing a router as a **chat route** depends on that install path
 ## 4. Checklist for a physical test of both engines
 
 1. Install a `full` APK. Engines are present only in `full`; the `default` and
-   `npu-scheduling-only` profiles have no router. Open the app once so the external files
-   directory exists.
+   `npu-scheduling-only` profiles have no router. Open the router developer screen once so
+   the app creates its own `needle/` and `functiongemma/` directories (§3; never
+   `adb shell mkdir`).
 2. Push `needle3.cact` to the Needle path. On the developer screen: bind the service, then
    load and Init (`liblodnarb_needle_jni.so` must load; the JNI symbols are
    `Java_com_postcog_lodnarb_NeedleNative_*`).

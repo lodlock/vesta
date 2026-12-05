@@ -52,6 +52,7 @@ import {
   unbindRouter,
   type RouterStatus,
 } from "../lib/native/router-spike";
+import { classifyFunctionGemma, classifyNeedle, type ArtifactAccess } from "../lib/router-spike/artifact-access";
 import { type RouterEnvelope } from "../lib/router-spike/envelope";
 import { ROUTER_ERRORS, explain } from "../lib/router-spike/errors";
 import { livenessLabel } from "../lib/router-spike/liveness";
@@ -381,8 +382,9 @@ export default function RouterSpikeScreen() {
         {router?.nativeLoadFailure ? (
           <Row label="Load failure" value={router.nativeLoadFailure} tone="bad" />
         ) : null}
-        <Row label="Model present" value={status?.modelPresent ? "yes" : "no"}
-          tone={status?.modelPresent ? "good" : "bad"} />
+        <ArtifactRow label="Needle artifact" access={classifyNeedle(status?.developmentArtifacts)} />
+        <ArtifactRow label="FunctionGemma artifact"
+          access={classifyFunctionGemma(status?.developmentArtifacts)} />
         <Row label="Model size" value={bytes(status?.modelSizeBytes)} />
         <Row label="Model loaded" value={router?.modelLoaded ? "yes" : "no"}
           tone={router?.modelLoaded ? "good" : undefined} />
@@ -615,6 +617,23 @@ function describeEvidence(verdict: RouterCallVerdict): string {
 }
 
 // ---- tiny presentational helpers ------------------------------------------
+
+/**
+ * One development artifact location. "missing" and "inaccessible" are different
+ * answers with different fixes (docs/BUGS.md #99), so the detail is always shown
+ * unless the file is present.
+ */
+function ArtifactRow({ label, access }: { label: string; access: ArtifactAccess }) {
+  return (
+    <>
+      <Row label={label} value={access.state}
+        tone={access.state === "present" ? "good" : access.state === "unknown" ? undefined : "bad"} />
+      {access.state !== "present" ? (
+        <Text style={styles.mono} selectable>{access.detail}</Text>
+      ) : null}
+    </>
+  );
+}
 
 function Row({ label, value, tone }: { label: string; value: string; tone?: "good" | "bad" }) {
   return (

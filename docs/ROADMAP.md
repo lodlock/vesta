@@ -443,6 +443,14 @@ install beside Vesta with no migration, a new permanent owner-held release key (
 signing), artwork retained for now. The first LODNARB APK (1208) and the physical acceptance
 checklist in `DEVELOPMENT_INDEX.md` G01 are outstanding; the GitHub rename is an owner action.
 
+**Build 1210 first physical round (2026-12-05):** not yet accepted. Branding corrections
+(transparent emblem in the empty state, About text, generic composer placeholder, splash
+continuation during init) are in source; see BUGS "Physical testing of build 1210". The
+empty-state tagline will come from the owner's existing approved catalog of 20+ backronyms
+through a shuffle bag. **Outstanding input:** that exact catalog. No replacement catalog and
+no static alternative is to be written in the meantime; the inherited line stays until it
+arrives.
+
 Requirements:
 - LODNARB becomes the product and project identity wherever a user, the OS, a client or a
   build tool sees it: application ID (subject to owner decision), native package namespaces,
@@ -759,6 +767,31 @@ Examples:
 
 The state should reflect actual runtime state and must not claim completion before
 native teardown/load has completed.
+
+### GenieX llama.cpp lane for ordinary users — PLANNED (G22, recorded 2026-12-05)
+
+Build 1210's fresh install offered only llama.cpp CPU for a downloaded Qwen3 4B Instruct
+2507 GGUF (BUGS #103). The APK carries every GenieX path (llama.cpp CPU, OpenCL GPU,
+Hexagon HTP v73–v81, hybrid, QAIRT), but a GGUF reaches the `geniex_llama_cpp` lane only
+through the Diagnostics developer import of an `adb`-pushed, Q4_0-named file. Requirements:
+
+- A fresh user can discover, download or import a GGUF compatible with GenieX llama.cpp,
+  without `adb` or the Diagnostics screen.
+- For a compatible artifact the user can choose ordinary llama.cpp or GenieX llama.cpp, and
+  within GenieX the CPU, GPU (OpenCL), HTP and hybrid compute units, with the per-model
+  selector that exists today (`components/GenieXComputeSelector.tsx`).
+- Compatibility is established from the artifact, not its name: read `general.file_type`
+  from the GGUF metadata (today `pickSpikeGguf` trusts the filename tag); HTP needs a quant
+  the Hexagon backend has kernels for (Q4_0, Q4_1, Q8_0, IQ4_NL, MXFP4).
+- A structurally compatible lane is offered as experimental before any successful run on
+  this device; it becomes confirmed only from its own successful generation (existing
+  evidence rules). Nothing is labelled as accelerated without that evidence.
+- No silent substitution between lanes or providers; the default stays the user's choice.
+- The goal is to present the fastest practical compatible local options to new users.
+- The built-in catalog (BUGS #104: four Q4_K_M GGUFs on llama.rn CPU, one SM8850 QAIRT
+  bundle) declares per entry which lanes its artifact can use. It carries a Hexagon-supported
+  quant where HTP is offered, and lets the user pick the lane at download time or change it
+  later on the installed row.
 
 ### Broaden local model / bundle import
 Local GGUF import already exists. Extend import UX through Android's storage picker/SAF
@@ -1180,6 +1213,32 @@ Updates come from GitHub Releases on `lodlock/vesta-router` initially. Every URL
 is data read out of the index rather than a compiled-in host, and nothing in the
 app calls the GitHub API — a release asset is an ordinary HTTPS GET — so moving
 to a static bucket later changes what `index.json` contains and not the app.
+
+#### End-user router model installation — REQUIREMENTS (G12, recorded 2026-12-05)
+
+Recorded from the owner after the first physical test of LODNARB build 1210, where
+provisioning both router models needed `adb` and hit an Android ownership trap (BUGS #99).
+**Not implemented during G01.** These extend "Settings → Router Model" and "Install, verify,
+activate, roll back" and belong to G12 P2 (`router-model-install`), on the private
+`<files>/router/<engine>/models/<version>/` layout (`lib/router-lifecycle/paths.ts`):
+
+- Easy in-app installation of **both** Needle and FunctionGemma models.
+- Official recommended models are distributed through the independently maintained
+  `vesta-router` repository, potentially as versioned release assets. That repository stays
+  independent of the application repository.
+- Evaluate optional prepackaged models, subject to size and redistribution licensing (the
+  bundled-baseline decision above is the starting point, not a conclusion for FunctionGemma).
+- Users can import their own compatible router artifacts through Android's file picker (SAF).
+- Consider user-configurable model repositories or download URLs.
+- Show each model's identity, version, source, size, compatibility, integrity and
+  installation status.
+- Download progress, cancellation, retry, updates and removal.
+- Verify every artifact before it is admitted to the runtime (manifest, digest, contract and
+  compatibility checks fail closed, as today's `prepare` path does).
+- Integrate with the existing planned production router lifecycle and private storage; no
+  second install system.
+- No ADB, developer screen or manual filesystem manipulation for ordinary users.
+- No automatic network download without the user's authorization.
 
 #### Install, verify, activate, roll back — DONE
 `apps/mobile/lib/router-lifecycle/`, driven through three ports

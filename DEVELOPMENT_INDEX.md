@@ -44,7 +44,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | IMPLEMENTED (source) | `rebrand-lodnarb` (`.worktrees/ln`) | Physical checklist below on APK 1210 | **APK 1210** (official, `full`, `caf92cb`) built 2026-12-05; its post-build signer check failed on the build-tools 37 apksigner format (#98, verifier fixed). The unchanged APK then passed signer, provenance, profile, R8 dex and JNI export checks and is archived in `recovery/lodnarb-1210-official/`. Earlier: signing preflight after 1208/1209 (#97). Next: owner installs 1210 and runs the physical checklist |
+| G01 | LODNARB rebrand | IMPLEMENTED (source); **physical round 1 on APK 1210 not accepted** | `rebrand-lodnarb` (`.worktrees/ln`) | Physical checklist below on the next official APK | **APK 1210** (official, `full`, `caf92cb`) verified offline and archived in `recovery/lodnarb-1210-official/` (#98 verifier fix). Owner's first physical round (2026-12-05) found #99 (router artifacts in `adb shell mkdir` directories read as missing), #100 (assistant button no-op), #101 (blank spinner after splash), #102 (Italiano default, open), #103 (GenieX lane needs the developer import; → G22) and branding corrections; fixed in source. Next: the next official `full` APK (1211), then the checklist again |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -56,7 +56,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 
 | ID | Name | Bugs | Status | Depends on | Proposed branch |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | #92 (fixed in source), #95, #96, #97 (fixed) | IMPLEMENTED (source) | none in source (owner reports official signing configured) | `rebrand-lodnarb` |
+| G01 | LODNARB rebrand | #92 (fixed in source), #95, #96, #97, #98, #99, #100, #101 (fixed in source), #102 (open) | IMPLEMENTED (source); physical round 1 not accepted | none in source (owner reports official signing configured) | `rebrand-lodnarb` |
 | G02 | Diagnostics truthfulness | #88 #90 #17 #94 #12 #16 | NOT STARTED | — | `diagnostics-truthfulness` |
 | G03 | Qualcomm Hub discovery | #91 | NOT STARTED | — | `npu-hub-discovery-sm8850` |
 | G04 | Tool-turn rendering and reasoning | #89 #7 #54 #55 #65 #3 | NOT STARTED | — | `tool-turn-rendering` |
@@ -77,6 +77,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 | G19 | Publication and lineage | — | DECISION ONLY | owner | none |
 | G20 | Deferred directions | — | PARKED | — | none |
 | G21 | User-customizable visual theming | — | NOT STARTED (static palette exists) | G01 (soft), G11 (per-profile themes) | `theme-tokens-runtime` |
+| G22 | GenieX llama.cpp lane for ordinary users | #103 #104 | NOT STARTED | G15 M6 (import UX, soft) | `geniex-gguf-lane` |
 
 ---
 
@@ -86,7 +87,9 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
    native namespaces, deep links, widget, assistant registration, notification channels, build
    infrastructure and every user-visible string. Each later goal adds more of these, so the
    rebrand is cheapest now. It is isolated: no feature, no architectural change, no unrelated
-   fix. Decisions made and source migration implemented 2026-12-02; APK and physical acceptance outstanding.
+   fix. Decisions made and source migration implemented 2026-12-02; APK 1210 built 2026-12-05;
+   its first physical round was not accepted, the findings are fixed in source, and a new
+   official APK plus a second round are outstanding.
 2. **G02 Diagnostics truthfulness** (#88, #90 first). Small, TypeScript-only, and it improves
    the evidence every later physical test relies on. It was first in the post-acceptance order.
 3. **G03 Qualcomm Hub discovery** (#91). Narrow, and it blocks NPU model choice on the
@@ -102,7 +105,10 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 9. **G10 MCP**: security foundation, then the server redesign, then the client. The client's
    tool-permission milestone needs **G11-M1** (a tool-policy model) first.
 10. **G12 Router lifecycle** P2→P4, with **G13** alongside once production preparation exists.
-11. **G14, G15, G17, G16, G18, G21** by owner preference; none blocks another's acceptance.
+11. **G22 GenieX llama.cpp lane for ordinary users** (#103): restores, for new users, the
+    accelerated GGUF execution that build 1094 had only through a developer import. By owner
+    preference relative to G02–G04; it does not block G01.
+12. **G14, G15, G17, G16, G18, G21** by owner preference; none blocks another's acceptance.
     G21 (theming) is a future goal and must not delay G01. Until it starts, new UI work takes
     colors from the central theme module rather than adding hardcoded ones, which keeps G21's
     migration small.
@@ -360,6 +366,46 @@ migration cost.
   channel names; a reminder notification (same icon); the widget and Quick Chat dragon logo; deep links; `:router` bind with Needle and FunctionGemma load/Init (JNI and
   AIDL; weights and `com.postcog.lodnarb` paths in `docs/router-device-testing.md`); NPU model load; ChatGPT sign-in; MCP screen still off by default; if side by side,
   that each link opens the app it belongs to.
+  - *Round 1 on APK 1210 (owner, 2026-12-05): not accepted.* Findings and where they stand
+    (BUGS "Physical testing of build 1210"):
+    - Router artifacts read as missing: probable cause, `adb shell mkdir` made shell-owned
+      directories (#99). Fixed in source: the app creates its directories, and diagnostics
+      separate missing from inaccessible. The recovery procedure is in
+      `docs/router-device-testing.md` §3.
+    - "Set LODNARB as assistant" did nothing (#100, pre-existing). Fixed in source.
+    - About five seconds of blank spinner after the splash (#101, pre-existing). Fixed in
+      source: the splash continues while init runs.
+    - Italiano shown on a fresh install (#102, pre-existing since upstream). Open; needs a
+      decision.
+    - Only llama.cpp CPU, and no GenieX compute settings (#103). Not a regression: the lane
+      needs the Diagnostics developer import. The procedure is in #103; the user-facing lane
+      is G22.
+    - Branding corrections: the transparent emblem in the empty state, larger; the owner's
+      About text; the "Message…" placeholder. Done in source.
+    - The whole catalog is CPU-only (#104, inherited). Every GGUF entry is Q4_K_M on llama.rn
+      CPU; GenieX is reachable only through the developer import; the only accelerated entry
+      is the SM8850 QAIRT card behind Hub discovery (#91). G22 and G03.
+    - Tagline: waits for the owner's backronym catalog.
+  - *Round 2 (next official APK) must add:*
+    - Router developer screen, both engines:
+      - the app-owned directories exist on first open;
+      - the artifact rows read `present` after the push, or after the §3 recovery on this
+        device;
+      - Needle and FunctionGemma load and Init.
+    - Assistant button:
+      - with the role not held, the chooser opens;
+      - choosing LODNARB and coming back reports "now your digital assistant";
+      - Back without choosing reports "unchanged";
+      - pressing it again reports "already".
+    - Cold launch keeps the dragon on screen until the chat appears, with no jump.
+    - The empty-state emblem, unpadded and uncircled, and its size next to the wordmark.
+    - The About text and the composer placeholder.
+    - Models screen: whether the SM8850 QAIRT card appears and installs (#104, #91).
+    - The GenieX HiFi Q4_0 import through Diagnostics:
+      - the compute selector appears in Models and Settings;
+      - CPU, GPU, HTP and hybrid each load and are labelled by what ran.
+    - The remaining items of the original checklist, which round 1 did not report as
+      passed.
 
 ---
 
@@ -572,6 +618,15 @@ just raise the timeout), #22, #23, #24; handoff "Router lifecycle" (Phase 2 prer
   §8).
 - **Decision:** whether P2 proceeds before any trained Vesta router model exists (today only
   stock Needle 3 and an experimental FunctionGemma r2e2).
+- **End-user installation requirements (owner, 2026-12-05; recorded, not implemented in G01):**
+  P2 must install both Needle and FunctionGemma in-app with no ADB, developer screen or manual
+  filesystem step; official models come from the independent `vesta-router` repository
+  (possibly versioned release assets); evaluate prepackaged models (size, redistribution
+  licence); SAF import of the user's own compatible artifacts; consider user-configurable
+  repositories/URLs; show identity, version, source, size, compatibility, integrity and
+  status; progress, cancel, retry, update, remove; verify before admission; reuse the planned
+  lifecycle and private storage; never download without the user's authorization. Full list:
+  ROADMAP "End-user router model installation". Motivated by BUGS #99.
 - **Acceptance:** per `docs/router-evaluation.md` and the handoff prerequisites; physical on
   arm64.
 
@@ -721,6 +776,44 @@ overlay and widget work uses tokens.
 
 ---
 
+## G22 — GenieX llama.cpp lane for ordinary users
+
+**Status:** NOT STARTED (recorded 2026-12-05 from the build-1210 physical round). **Branch:**
+`geniex-gguf-lane`. **Related:** BUGS #103; ROADMAP "GenieX llama.cpp lane for ordinary
+users", "Broaden local model / bundle import" (G15 M6).
+
+**Objective.** A fresh user can get a GGUF onto the GenieX llama.cpp lane and choose its compute
+unit (CPU, GPU/OpenCL, HTP, hybrid) the way build 1094 did, without `adb` or the Diagnostics
+harness. Present the fastest practical compatible local options without silently substituting
+a lane or claiming unverified acceleration.
+
+**Scope.** Discovery/download/SAF import of GenieX-compatible GGUFs; registration through the
+existing GenieX model manager import (`importGenieXGguf`, LOCALFS); quantization read from GGUF
+metadata (`general.file_type`) instead of the filename; for a compatible artifact, an explicit
+choice of ordinary llama.cpp vs GenieX llama.cpp; the existing per-model compute selector;
+structurally compatible lanes offered as experimental before any success on the device.
+
+**Catalog (from the #104 audit).** Every built-in GGUF entry is Q4_K_M on llama.rn CPU
+(`gpuLayers: 0`), and nothing offers a GenieX lane before or after download. In scope:
+- each catalog entry declares the lanes its artifact is structurally compatible with;
+- Hexagon-supported quant variants (Q4_0 etc.) where HTP is offered;
+- the user chooses the runtime/lane at download time, and can change it afterwards on the
+  installed row (an alternate registration of the same bytes, not a silent move of
+  `InstalledModel.backend`);
+- whether the llama.rn lane should ever use GPU layers is a decision to record here. It is
+  not assumed.
+
+**Non-goals.** Qualcomm Hub chipset expansion (G03); new runtimes; changing evidence or
+attestation rules; automatic lane switching.
+
+**Dependencies.** None hard; G15 M6 import UX is related.
+
+**Acceptance.** Unit tests for metadata-based compatibility and registration; physical on the
+owner's device: download or import, choose GenieX, run CPU, GPU, HTP and hybrid, each labelled
+by what actually ran, and per-thread selection as on build 1094.
+
+---
+
 ## Cross-goal outstanding decisions (summary)
 
 | ID | Decision | Blocks |
@@ -734,3 +827,5 @@ overlay and widget work uses tokens.
 | G12 | Router P2 before a trained router model exists | G12-P2 |
 | G19 | Push, `main` reconciliation | publication |
 | D-T1…D-T4 | Theme presets, per-profile themes, dynamic color, export format | G21 milestones |
+| #102 | Default assistant language from the device locale (changes the default prompt language) | #102 fix |
+| Backronyms | The owner's existing approved catalog (20+ entries) for the empty-state tagline shuffle bag; outstanding input, nothing to be invented meanwhile | G01 tagline |

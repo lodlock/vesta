@@ -21,12 +21,12 @@ The graphics carry no text besides the name. Rotating backronyms are separate, a
 | `lodnarb-adaptive-background.png` | `assets/brand/` | `android.adaptiveIcon.backgroundImage` (circuit halo, the recommended default) |
 | `lodnarb-adaptive-background-solid.png` | `assets/brand/` | not used; the plain ivory fallback background |
 | `lodnarb-adaptive-monochrome.png` | `assets/brand/` | `android.adaptiveIcon.monochromeImage` (Android 13+ themed icon) |
-| `lodnarb-splash-icon.png` | `assets/brand/` | `expo-splash-screen` `image`, `imageWidth` 240 |
-| `lodnarb-dragon-logo.png` | `assets/brand/` | chat empty state (`app/index.tsx`), first-token indicator (`components/FlameIndicator.tsx`) |
+| `lodnarb-splash-icon.png` | `assets/brand/` | `expo-splash-screen` `image`, `imageWidth` 240; continued by `components/StartupSplash.tsx` while init runs |
+| `lodnarb-dragon-logo.png` | `assets/brand/` | first-token indicator (`components/FlameIndicator.tsx`) |
 | `lodnarb-wordmark-light-surface.png` | `assets/brand/` | chat empty-state title (`app/index.tsx`); the app is light-only |
 | `lodnarb-wordmark-dark-surface.png` | `assets/brand/` | not used yet (no dark UI) |
 | `lodnarb-lockup-{light,dark}-surface.png` | `assets/brand/` | repository `README.md` header (`<picture>`, follows the GitHub colour scheme) |
-| `lodnarb-dragon-master.png` | `assets/brand/` | not used; the source master for future vector/animation work |
+| `lodnarb-dragon-master.png` | `assets/brand/` | chat empty state (`app/index.tsx`): the transparent emblem at its own 848×1087 aspect, 112 dp tall, no background circle (owner correction after build 1210); also the source master for future vector/animation work |
 | `lodnarb-widget-logo.png` | `assets/brand/` | not used; the 512 px source of the widget logo |
 | `lodnarb-notification-master.png` | `assets/brand/` | not used; the 512 px source of the notification mask |
 | `lodnarb-widget-logo-192.png` | `native/android/src/main/res/drawable-nodpi/ic_lodnarb_logo.png` | home-screen widget (`layout/lodnarb_widget_layout.xml`), Quick Chat (`LodnarbQuickChatActivity`) |

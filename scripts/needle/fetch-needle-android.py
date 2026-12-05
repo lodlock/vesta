@@ -120,8 +120,10 @@ def fetch() -> int:
 
 def print_adb() -> None:
     local = os.path.join(vendor_dir(), "models", "needle3.cact")
-    print("\nPush the weights to the device:\n")
-    print(f'  adb shell mkdir -p "{os.path.dirname(DEVICE_PATH)}"')
+    print("\nFirst open LODNARB -> Settings -> Open Router Developer Screen, so the app")
+    print("creates its own needle/ directory. Do NOT `adb shell mkdir` it: a shell-owned")
+    print("directory is unreadable by the app (docs/BUGS.md #99,")
+    print("docs/router-device-testing.md section 3). Then push the weights:\n")
     print(f'  adb push "{local}" "{DEVICE_PATH}"')
     print("\n(The app never downloads this. It reads exactly that path.)")
 

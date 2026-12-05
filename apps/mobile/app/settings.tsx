@@ -1,5 +1,6 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
+  AppState,
   View,
   Text,
   TouchableOpacity,
@@ -85,6 +86,7 @@ import {
   requestAssistantRole,
   type AssistantRoleOutcome,
 } from "../lib/native/assist";
+import { assistantRequestNote, assistantReturnNote } from "../lib/assist/role-flow";
 import { colors, spacing, radii, typography } from "../lib/theme";
 import {
   LOCK_CAPABILITIES,
@@ -864,7 +866,7 @@ export default function SettingsScreen() {
       <Text style={styles.sectionTitle}>About</Text>
       <View style={styles.card}>
         <Text style={styles.aboutText}>
-          LODNARB is an offline-first AI assistant that runs entirely on your device. No cloud, no data leaves your phone.
+          {PLATFORM.productName} is a privacy-first AI assistant platform designed to run locally on your device. You choose when to use external models, services and tools, and what information you allow them to access.
         </Text>
         <Text style={styles.versionText}>
           {PLATFORM.productName} {LODNARB_APP_VERSION} · {PLATFORM.publisher}
@@ -964,22 +966,35 @@ function AssistantCard() {
     chooseOutputTokens(n);
   };
 
+  // Set while the system assistant chooser is open. The chooser returns no result,
+  // so the outcome is the role re-checked when LODNARB is foregrounded again
+  // (docs/BUGS.md #100). Cancelling, choosing another app and choosing "None" all
+  // read as "not selected"; nothing here changes the role.
+  const awaitingChooser = useRef(false);
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state !== "active" || !awaitingChooser.current) return;
+      awaitingChooser.current = false;
+      isDefaultAssistant()
+        .then((held) => {
+          setIsDefault(held);
+          setNote(assistantReturnNote(held));
+        })
+        .catch(() => setNote(assistantReturnNote(null)));
+    });
+    return () => sub.remove();
+  }, []);
+
   const request = async () => {
     try {
       const outcome: AssistantRoleOutcome = await requestAssistantRole();
-      if (outcome === "held") setNote("LODNARB is already your assistant.");
-      else if (outcome === "settings")
-        setNote("Pick LODNARB under “Digital assistant app”.");
-      else if (outcome === "no-activity")
-        setNote("Open LODNARB and try again.");
-      else if (outcome === "unavailable")
-        setNote("This device has no assistant setting.");
-      else setNote(null);
+      if (outcome === "held") setIsDefault(true);
+      awaitingChooser.current = outcome === "settings";
+      setNote(assistantRequestNote(outcome));
     } catch (e) {
+      awaitingChooser.current = false;
       setNote(e instanceof Error ? e.message : String(e));
     }
-    // The choice happens in a system screen we don't get a result from.
-    setTimeout(refresh, 1500);
   };
 
   return (

@@ -234,8 +234,7 @@ export async function getProcessStartMillis(): Promise<number | null> {
 
 export type AssistantRoleOutcome =
   | "held" // LODNARB already holds the role
-  | "requested" // the system role dialog is up
-  | "settings" // no role dialog on this build; the settings screen is up
+  | "settings" // the system assistant chooser is up (ROLE_ASSISTANT is not requestable; BUGS #100)
   | "no-activity" // LODNARB has no foreground Activity to host the chooser
   | "unavailable"; // no assistant setting reachable at all
 

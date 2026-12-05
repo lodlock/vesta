@@ -210,6 +210,21 @@ export function genieXModelUri(path: string): string {
  */
 export const GENIEX_SPIKE_DIR = "geniex-spike";
 
+/**
+ * Why the push directory could not be listed. `exists` comes from a stat, which
+ * succeeds on a directory the app cannot open: that is the `adb shell mkdir` case
+ * (docs/BUGS.md #99), and it is never reported as "nothing there".
+ */
+export function spikeDirectoryNote(path: string, exists: boolean): string {
+  if (!exists) {
+    return `Nothing at ${path}/. Reopen this screen to let LODNARB create it, then push a GGUF (no adb shell mkdir).`;
+  }
+  return (
+    `${path}/ exists but LODNARB cannot open it — it was probably created by adb shell mkdir ` +
+    "and is owned by shell. See docs/router-device-testing.md §3 for how to move it aside without deleting anything."
+  );
+}
+
 export type SpikeGgufPick =
   | { ok: true; file: string; displayName: string }
   | { ok: false; reason: string };
