@@ -12,7 +12,7 @@
 overlay, owner-accepted on build 1207 with qualifications, 2026-12-02). After the owner approved
 this index, it was fast-forwarded (documentation only, D-I1) to the `integration-sdk58` commit
 that adds G21. `integration-sdk58` points at the same commit and is the branch checked out in
-`.worktrees/i58`. Next APK number: **1208**.
+`.worktrees/i58`. Next APK number: **1210** (1208 and 1209 were allocated by `rebrand-lodnarb` runs on 2026-12-05 that left no APK).
 
 **Created:** 2026-12-02; **approved by the owner** 2026-12-02 together with the goal-scoped
 workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `f33ef31`).
@@ -44,7 +44,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | IMPLEMENTED (source) | `rebrand-lodnarb` (`.worktrees/ln`) | First LODNARB APK 1208 (official signing); physical checklist below; R8 dex and JNI export checks on that APK | Release prerequisites checked 2026-12-05 (Needle in place, clean tree, pin unchanged, next 1208; owner reports official signing configured). Owner builds 1208 with `-Signing official -PromptForCredentials` and runs the physical checklist |
+| G01 | LODNARB rebrand | IMPLEMENTED (source) | `rebrand-lodnarb` (`.worktrees/ln`) | First LODNARB APK, number 1210 or later (official signing); physical checklist below; R8 dex and JNI export checks on that APK | Release prerequisites checked 2026-12-05 (Needle in place, clean tree, pin unchanged; owner reports official signing configured). Owner builds with `-Signing official -PromptForCredentials` and runs the physical checklist |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
