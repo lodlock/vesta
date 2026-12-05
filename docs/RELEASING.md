@@ -326,7 +326,10 @@ longer read, and an official build that finds only them says so.
 
 `apksigner` must be findable for the signer check: set `ANDROID_HOME` (or
 `ANDROID_SDK_ROOT`) to the Android SDK; the newest `build-tools/*/apksigner`
-is used.
+is used (or `LODNARB_APKSIGNER`). The check reads both apksigner output formats
+and fails closed on anything it does not recognise, an unverified APK, more than
+one signer or signer certificate, or a missing or malformed certificate digest
+(`docs/BUGS.md` #98).
 
 ### Build
 
@@ -503,11 +506,21 @@ into issues.
 With the Android SDK build-tools (any OS):
 
 ```bash
-apksigner verify --print-certs lodnarb-<version>.apk
+apksigner verify --verbose --print-certs lodnarb-<version>.apk
 ```
 
-Compare `Signer #1 certificate SHA-256 digest` with the published fingerprint
-(colons and case do not matter). For official builds it must be
+It must say `Verifies` and `Number of signers: 1`. Compare the signer's
+**certificate** SHA-256 digest with the published fingerprint (colons and case
+do not matter). The line's name depends on the build-tools version:
+
+| build-tools | Line |
+|---|---|
+| 36.1.0 and earlier | `Signer #1 certificate SHA-256 digest: …` |
+| 37.0.0 | `V2 Signer: certificate SHA-256 digest: …` (one label per signature scheme: `V1`, `V2`, `V3.0 Signer`, …) |
+
+Do not compare the `public key SHA-256 digest` line: it is a digest of the key,
+not of the certificate, and is a different value. A `Source Stamp Signer` is not
+the APK's signer. For official builds it must be
 `CB:75:2B:5C:A0:5C:AF:FE:4C:CE:B7:0B:3D:C2:86:6D:6C:C6:B7:C1:C2:F3:B9:C7:D2:48:38:9A:CE:65:79:CB`.
 `apksigner` lives in `<Android SDK>/build-tools/<version>/` (`apksigner.bat` on
 Windows).
@@ -519,7 +532,9 @@ keytool -printcert -jarfile lodnarb-<version>.apk
 ```
 
 (`keytool` reads the APK's v1 signature block; if it reports that the file is
-not signed, use `apksigner`, which also checks the v2/v3 schemes.)
+not signed, use `apksigner`, which also checks the v2/v3 schemes. Build 1210,
+the first official APK (minSdk 27), carries only a v2 signature, so `keytool`
+reports it as unsigned.)
 
 The repository tooling does the same check, plus the APK's embedded signing
 provenance:

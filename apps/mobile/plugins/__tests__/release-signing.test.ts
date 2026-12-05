@@ -5,7 +5,8 @@ import path from "path";
 
 const {
   normalizeFingerprint,
-  parseSignerDigests,
+  parseApksignerOutput,
+  singleSignerCertificate,
   readPinnedFingerprint,
   readSigningStamp,
   verifyApkSigner,
@@ -31,8 +32,16 @@ function mobileRootWithPin(pin: string | null): string {
   return dir;
 }
 
-const out = (digest: string, dn = "CN=PostCog") =>
-  `Verifies\nSigner #1 certificate DN: ${dn}\nSigner #1 certificate SHA-256 digest: ${digest}\n`;
+/** `apksigner verify --verbose --print-certs` output; build-tools 37 names the signer by scheme. */
+const out = (digest: string, dn = "CN=PostCog", label = "V2 Signer:") =>
+  `Verifies\nNumber of signers: 1\n${label} certificate DN: ${dn}\n${label} certificate SHA-256 digest: ${digest}\n`;
+const FIXTURES = path.join(__dirname, "fixtures", "apksigner");
+const fixture = (name: string) => fs.readFileSync(path.join(FIXTURES, name), "utf8");
+// Real output for the build-1210 official APK (public certificate data only).
+const REAL_37 = fixture("build-tools-37.0.0-v2-official.txt");
+const REAL_36 = fixture("build-tools-36.1.0-v2-official.txt");
+// The same signer's PUBLIC KEY digest, which must never be taken for the certificate's.
+const PUBKEY = "722eabf6f85c040f0999160b7951df388830e42ba65a10b06d7e7aa767c6866b";
 const DEBUG_DN = "CN=Android Debug, O=Android, C=US";
 const env = { LODNARB_APKSIGNER: "fake-apksigner" };
 
@@ -40,11 +49,11 @@ const env = { LODNARB_APKSIGNER: "fake-apksigner" };
 const config = (signing: unknown) => async () => ({ extra: { buildProvenance: { schema: 3, signing } } });
 const stamp = (mode: string, certSha256?: string) => config({ mode, buildType: "release", ...(certSha256 ? { certSha256 } : {}) });
 
-async function verify(mode: string, opts: { pin?: string | null; signer?: string; dn?: string; readConfig?: () => Promise<unknown>; status?: number; expectedSha256?: string; env?: object }) {
+async function verify(mode: string, opts: { pin?: string | null; signer?: string; dn?: string; stdout?: string; readConfig?: () => Promise<unknown>; status?: number; expectedSha256?: string; env?: object }) {
   return verifyApkSigner("x.apk", mode, {
     mobileRoot: mobileRootWithPin(opts.pin === undefined ? `${colon(OFFICIAL)}\n` : opts.pin),
     env: opts.env ?? env,
-    run: fakeRun(opts.status ? "" : out(opts.signer ?? OFFICIAL, opts.dn), opts.status ?? 0),
+    run: fakeRun(opts.status ? "" : (opts.stdout ?? out(opts.signer ?? OFFICIAL, opts.dn)), opts.status ?? 0),
     readConfig: opts.readConfig,
     expectedSha256: opts.expectedSha256,
   });
@@ -58,10 +67,92 @@ describe("release-signing", () => {
     expect(normalizeFingerprint("abc")).toBeNull();
   });
 
-  it("reads signer digests from apksigner output", () => {
-    expect(parseSignerDigests(out(OFFICIAL))).toEqual([OFFICIAL]);
-    expect(parseSignerDigests(out(colon(OFFICIAL)))).toEqual([OFFICIAL]);
-    expect(parseSignerDigests("Verifies\n")).toEqual([]);
+  describe("apksigner output (both formats, fail-closed)", () => {
+    const only = (stdout: string) => singleSignerCertificate(parseApksignerOutput(stdout));
+
+    it("reads the real build-tools 37.0.0 'V2 Signer:' output of the official APK", () => {
+      const p = parseApksignerOutput(REAL_37);
+      expect(p.verifies).toBe(true);
+      expect(p.numberOfSigners).toBe(1);
+      expect(p.problems).toEqual([]);
+      expect(p.signers).toEqual([
+        { label: "V2 Signer", scheme: "V2", index: null, certSha256: OFFICIAL, dn: "CN=LODNARB, O=PostCog", publicKeySha256: PUBKEY },
+      ]);
+      expect(only(REAL_37)).toMatchObject({ ok: true, certSha256: OFFICIAL, dns: ["CN=LODNARB, O=PostCog"] });
+    });
+
+    it("reads the real build-tools 36.1.0 legacy 'Signer #1' output of the same APK identically", () => {
+      const p = parseApksignerOutput(REAL_36);
+      expect(p.signers).toEqual([
+        { label: "Signer #1", scheme: "any", index: 1, certSha256: OFFICIAL, dn: "CN=LODNARB, O=PostCog", publicKeySha256: PUBKEY },
+      ]);
+      expect(only(REAL_36)).toMatchObject({ ok: true, certSha256: OFFICIAL });
+    });
+
+    it("accepts colon notation and LF or CRLF line endings", () => {
+      expect(only(out(colon(OFFICIAL)))).toMatchObject({ ok: true, certSha256: OFFICIAL });
+      expect(only(out(OFFICIAL).replace(/\n/g, "\r\n"))).toMatchObject({ ok: true, certSha256: OFFICIAL });
+      expect(only(out(OFFICIAL, "CN=PostCog", "Signer #1"))).toMatchObject({ ok: true, certSha256: OFFICIAL });
+    });
+
+    it("never takes a public-key digest for the certificate digest", () => {
+      const keyOnly = REAL_37.split(/\r?\n/).filter((l) => !/certificate SHA-256 digest/.test(l)).join("\n");
+      const p = parseApksignerOutput(keyOnly);
+      expect(p.signers[0].certSha256).toBeNull();
+      expect(p.signers[0].publicKeySha256).toBe(PUBKEY);
+      const r = only(keyOnly);
+      expect(r.ok).toBe(false);
+      expect(r.reason).toContain("printed no certificate SHA-256 digest");
+      // A public key digest that happens to equal the pin does not make the certificate the pin.
+      const spoof = out(OTHER) + `V2 Signer: public key SHA-256 digest: ${OFFICIAL}\n`;
+      expect(only(spoof)).toMatchObject({ ok: true, certSha256: OTHER });
+    });
+
+    it("fails closed on a missing or malformed certificate digest", () => {
+      const missing = only("Verifies\nNumber of signers: 1\nV2 Signer: certificate DN: CN=PostCog\n");
+      expect(missing.ok).toBe(false);
+      expect(missing.reason).toContain("printed no certificate SHA-256 digest");
+      const short = only(out("cb752b5c"));
+      expect(short.ok).toBe(false);
+      expect(short.reason).toContain("is not one SHA-256 fingerprint");
+      const none = only("Verifies\nNumber of signers: 1\n");
+      expect(none.ok).toBe(false);
+      expect(none.reason).toContain("no signer certificate");
+    });
+
+    it("fails closed on an invalid signature", () => {
+      for (const bad of [out(OFFICIAL).replace("Verifies", "DOES NOT VERIFY"), out(OFFICIAL).replace("Verifies\n", ""),
+        `${out(OFFICIAL)}ERROR: APK Signature Scheme v2 signer #1: digest mismatch\n`]) {
+        expect(only(bad).ok).toBe(false);
+      }
+    });
+
+    it("fails closed on more than one signer, in either format, or two certificates across schemes", () => {
+      const twoLegacy = `Verifies\nNumber of signers: 2\nSigner #1 certificate SHA-256 digest: ${OFFICIAL}\nSigner #2 certificate SHA-256 digest: ${OTHER}\n`;
+      expect(only(twoLegacy)).toMatchObject({ ok: false, reason: expect.stringContaining("apksigner reports 2") });
+      // Even if the count line were to claim one signer, two labelled signers in one scheme refuse.
+      const twoV2 = `Verifies\nNumber of signers: 1\nV2 Signer #1: certificate SHA-256 digest: ${OFFICIAL}\nV2 Signer #2: certificate SHA-256 digest: ${OTHER}\n`;
+      expect(only(twoV2)).toMatchObject({ ok: false, reason: expect.stringContaining("found 2 V2 signers") });
+      // A v2 and a v3 block naming different certificates (e.g. rotation) are not "one signer".
+      const rotated = `${out(OFFICIAL)}V3.0 Signer: certificate SHA-256 digest: ${OTHER}\n`;
+      expect(only(rotated)).toMatchObject({ ok: false, reason: expect.stringContaining("exactly one signer certificate, found 2") });
+      // The same certificate under v2 and v3 is one signer.
+      const sameAcrossSchemes = `${out(OFFICIAL)}V3.0 Signer: certificate SHA-256 digest: ${OFFICIAL}\n`;
+      expect(only(sameAcrossSchemes)).toMatchObject({ ok: true, certSha256: OFFICIAL, labels: ["V2 Signer", "V3.0 Signer"] });
+    });
+
+    it("requires the signer count, and refuses an unknown signer label instead of skipping it", () => {
+      const noCount = only(`Verifies\nV2 Signer: certificate SHA-256 digest: ${OFFICIAL}\n`);
+      expect(noCount).toMatchObject({ ok: false, reason: expect.stringContaining("Number of signers") });
+      const future = only(`Verifies\nNumber of signers: 1\nV5 Signer: certificate SHA-256 digest: ${OFFICIAL}\n`);
+      expect(future).toMatchObject({ ok: false, reason: expect.stringContaining('unrecognised apksigner signer label "V5 Signer"') });
+    });
+
+    it("keeps a source-stamp certificate apart from the APK signer", () => {
+      const p = parseApksignerOutput(`${out(OFFICIAL)}Source Stamp Signer: certificate SHA-256 digest: ${OTHER}\n`);
+      expect(p.sourceStamp).toEqual({ certSha256: OTHER });
+      expect(singleSignerCertificate(p)).toMatchObject({ ok: true, certSha256: OFFICIAL });
+    });
   });
 
   it("the repository pins exactly the official PostCog certificate the owner supplied", () => {
@@ -91,6 +182,27 @@ describe("release-signing", () => {
       expect(text(r)).toContain("Signed with the pinned official PostCog LODNARB certificate.");
     });
 
+    it("passes on the real build-tools 37.0.0 and 36.1.0 output of build 1210, asking apksigner for --verbose", async () => {
+      for (const stdout of [REAL_37, REAL_36]) {
+        const run = fakeRun(stdout);
+        const r = await verifyApkSigner("x.apk", "official", {
+          mobileRoot: mobileRootWithPin(OFFICIAL),
+          env,
+          run,
+          readConfig: stamp("official", OFFICIAL),
+        });
+        expect(r.ok).toBe(true);
+        expect(text(r)).toContain("CN=LODNARB, O=PostCog");
+        expect(run.mock.calls[0]).toEqual(expect.arrayContaining([expect.arrayContaining(["verify", "--verbose", "--print-certs"])]));
+      }
+    });
+
+    it("refuses a certificate digest that is not the pin even when the public-key digest is", async () => {
+      const r = await verify("official", { stdout: `${out(OTHER)}V2 Signer: public key SHA-256 digest: ${OFFICIAL}\n`, readConfig: stamp("official", OFFICIAL) });
+      expect(r.ok).toBe(false);
+      expect(text(r)).toContain("not the pinned official certificate");
+    });
+
     it("rejects any other signer, including a debug key", async () => {
       const other = await verify("official", { signer: OTHER, readConfig: stamp("official", OFFICIAL) });
       expect(other.ok).toBe(false);
@@ -109,7 +221,7 @@ describe("release-signing", () => {
       const two = await verifyApkSigner("x.apk", "official", {
         mobileRoot: mobileRootWithPin(OFFICIAL),
         env,
-        run: fakeRun(`${out(OFFICIAL)}Signer #2 certificate SHA-256 digest: ${OTHER}\n`),
+        run: fakeRun(out(OFFICIAL).replace("Number of signers: 1", "Number of signers: 2") + `V2 Signer #2: certificate SHA-256 digest: ${OTHER}\n`),
         readConfig: stamp("official", OFFICIAL),
       });
       expect(two.ok).toBe(false);

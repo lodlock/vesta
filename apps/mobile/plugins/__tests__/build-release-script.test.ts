@@ -136,7 +136,10 @@ beforeAll(async () => {
   stage.apksigner = path.join(root, "fake-apksigner.js");
   fs.writeFileSync(
     stage.apksigner,
-    `process.stdout.write("Signer #1 certificate DN: " + (process.env.FAKE_SIGNER_DN || "CN=Test") + "\\nSigner #1 certificate SHA-256 digest: " + (process.env.FAKE_SIGNER_DIGEST || ${JSON.stringify(RELEASE_CERT)}) + "\\n");\n`,
+    // Emits the build-tools 37.0.0 format ("V2 Signer:"), the one that broke build 1210's
+    // verification; and, like the real tool, prints the signer count only under --verbose.
+    `const verbose = process.argv.includes("--verbose");\n` +
+      `process.stdout.write("Verifies\\n" + (verbose ? "Number of signers: 1\\n" : "") + "V2 Signer: certificate DN: " + (process.env.FAKE_SIGNER_DN || "CN=Test") + "\\nV2 Signer: certificate SHA-256 digest: " + (process.env.FAKE_SIGNER_DIGEST || ${JSON.stringify(RELEASE_CERT)}) + "\\n");\n`,
   );
 }, 120000);
 

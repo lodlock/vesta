@@ -30,6 +30,7 @@
 // under node; the build-script tests use that to stand in for the SDK tool,
 // while the parsing and comparison below stay real).
 
+/* global __dirname */
 const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
@@ -60,24 +61,129 @@ function readPinnedFingerprint(mobileRoot, fsImpl = fs) {
   return { ok: true, value };
 }
 
-/** Signer certificate SHA-256 digests from `apksigner verify --print-certs` output. */
-function parseSignerDigests(output) {
-  const digests = [];
-  const re = /^Signer #\d+ certificate SHA-256 digest:\s*([0-9a-fA-F:]+)\s*$/gm;
-  let m;
-  while ((m = re.exec(output)) !== null) {
-    const d = normalizeFingerprint(m[1]);
-    if (d) digests.push(d);
+/**
+ * What `apksigner verify --verbose --print-certs` said, parsed fail-closed.
+ *
+ * apksigner names each signer it prints, and the naming changed between
+ * SDK build-tools releases:
+ *
+ *   build-tools <= 36.1.0   "Signer #1 certificate SHA-256 digest: <hex>"
+ *   build-tools 37.0.0      "V2 Signer: certificate SHA-256 digest: <hex>"
+ *                           (one label per scheme: V1, V2, V3.0, V3.1, V3.2
+ *                           Hybrid Classical/PQC; "Signer #N" when a scheme
+ *                           has more than one signer)
+ *
+ * Both are read. Every line that carries a certificate, key or public-key
+ * field is attributed to its label, and a label this parser does not know is
+ * a problem, never skipped: a future format must fail loudly, not quietly
+ * yield zero or fewer signers. "Source Stamp Signer" is a source-stamp
+ * certificate, not an APK signer, and is reported separately. A signer's
+ * "public key SHA-256 digest" is a different value from its certificate's
+ * and is never used as one.
+ *
+ * @returns {{
+ *   verifies: boolean, doesNotVerify: boolean, numberOfSigners: number|null,
+ *   signers: {label: string, scheme: string, index: number|null, certSha256: string|null,
+ *             dn: string|null, publicKeySha256: string|null}[],
+ *   sourceStamp: {certSha256: string|null} | null,
+ *   problems: string[],
+ * }}
+ */
+function parseApksignerOutput(output) {
+  const result = { verifies: false, doesNotVerify: false, numberOfSigners: null, signers: [], sourceStamp: null, problems: [] };
+  const byLabel = new Map();
+  const FIELD = /^(.+?):? (certificate DN|certificate SHA-256 digest|certificate SHA-1 digest|certificate MD5 digest|key algorithm|key size \(bits\)|public key SHA-256 digest|public key SHA-1 digest|public key MD5 digest): ?(.*)$/;
+  const LEGACY = /^Signer #(\d+)$/;
+  const SCHEMED = /^(V1|V2|V3\.0|V3\.1|V3\.2 Hybrid Classical|V3\.2 Hybrid PQC) Signer(?: #(\d+))?(?: \([^()]*\))?$/;
+  for (const raw of `${output ?? ""}`.split(/\r?\n/)) {
+    const line = raw.trimEnd();
+    if (line === "Verifies") { result.verifies = true; continue; }
+    if (line === "DOES NOT VERIFY") { result.doesNotVerify = true; continue; }
+    if (/^ERROR:/.test(line)) { result.problems.push(`apksigner reported an error: ${line}`); continue; }
+    const count = /^Number of signers: (.*)$/.exec(line);
+    if (count) {
+      const n = /^\d+$/.test(count[1].trim()) ? Number(count[1].trim()) : NaN;
+      if (Number.isNaN(n)) result.problems.push(`unreadable "Number of signers" line: ${line}`);
+      else if (result.numberOfSigners !== null && result.numberOfSigners !== n) result.problems.push("apksigner reported two different signer counts");
+      else result.numberOfSigners = n;
+      continue;
+    }
+    const m = FIELD.exec(line);
+    if (!m) continue;
+    const label = m[1].replace(/:$/, "");
+    const field = m[2];
+    const value = m[3].trim();
+    let entry = byLabel.get(label);
+    if (!entry) {
+      if (label === "Source Stamp Signer") {
+        entry = { kind: "stamp", label, fields: {} };
+      } else {
+        const legacy = LEGACY.exec(label);
+        const schemed = legacy ? null : SCHEMED.exec(label);
+        if (!legacy && !schemed) {
+          result.problems.push(`unrecognised apksigner signer label "${label}" (line: ${line})`);
+          continue;
+        }
+        entry = legacy
+          ? { kind: "signer", label, scheme: "any", index: Number(legacy[1]), fields: {} }
+          : { kind: "signer", label, scheme: schemed[1], index: schemed[2] ? Number(schemed[2]) : null, fields: {} };
+      }
+      byLabel.set(label, entry);
+    }
+    if (Object.prototype.hasOwnProperty.call(entry.fields, field) && entry.fields[field] !== value) {
+      result.problems.push(`apksigner printed two different "${field}" values for ${label}`);
+      continue;
+    }
+    entry.fields[field] = value;
   }
-  return digests;
+  for (const entry of byLabel.values()) {
+    const rawCert = entry.fields["certificate SHA-256 digest"];
+    const cert = rawCert === undefined ? null : normalizeFingerprint(rawCert);
+    if (rawCert !== undefined && !cert) result.problems.push(`${entry.label}: certificate SHA-256 digest "${rawCert}" is not one SHA-256 fingerprint`);
+    if (entry.kind === "stamp") {
+      result.sourceStamp = { certSha256: cert };
+      continue;
+    }
+    if (rawCert === undefined) result.problems.push(`${entry.label}: apksigner printed no certificate SHA-256 digest`);
+    const rawKey = entry.fields["public key SHA-256 digest"];
+    result.signers.push({
+      label: entry.label,
+      scheme: entry.scheme,
+      index: entry.index,
+      certSha256: cert,
+      dn: entry.fields["certificate DN"] ?? null,
+      publicKeySha256: rawKey === undefined ? null : normalizeFingerprint(rawKey),
+    });
+  }
+  return result;
 }
 
-function signerDns(output) {
-  const dns = [];
-  const re = /^Signer #\d+ certificate DN:\s*(.+?)\s*$/gm;
-  let m;
-  while ((m = re.exec(output)) !== null) dns.push(m[1]);
-  return dns;
+/**
+ * The one signer certificate apksigner attests, or why there is not exactly one.
+ * @returns {{ ok: true, certSha256: string, dns: string[], labels: string[] } | { ok: false, reason: string }}
+ */
+function singleSignerCertificate(parsed) {
+  const no = (reason) => ({ ok: false, reason });
+  if (parsed.doesNotVerify || !parsed.verifies) return no('apksigner did not report "Verifies"');
+  if (parsed.problems.length) return no(`apksigner output could not be read safely: ${parsed.problems.join("; ")}`);
+  if (parsed.signers.length === 0) return no("apksigner reported no signer certificate");
+  if (parsed.numberOfSigners === null) return no('apksigner did not report "Number of signers" (it must run with --verbose)');
+  if (parsed.numberOfSigners !== 1) return no(`expected exactly one signer, apksigner reports ${parsed.numberOfSigners}`);
+  const perScheme = new Map();
+  for (const s of parsed.signers) perScheme.set(s.scheme, (perScheme.get(s.scheme) ?? 0) + 1);
+  for (const [scheme, n] of perScheme) {
+    if (n !== 1) return no(`expected exactly one signer, found ${n} ${scheme === "any" ? "" : `${scheme} `}signers`);
+  }
+  const certs = [...new Set(parsed.signers.map((s) => s.certSha256))];
+  if (certs.length !== 1) {
+    return no(`expected exactly one signer certificate, found ${certs.length}: ${certs.map(colon).join(", ")}`);
+  }
+  return {
+    ok: true,
+    certSha256: certs[0],
+    dns: [...new Set(parsed.signers.map((s) => s.dn).filter((d) => d !== null))],
+    labels: parsed.signers.map((s) => s.label),
+  };
 }
 
 /**
@@ -174,19 +280,19 @@ async function verifyApkSigner(apkPath, mode, options = {}) {
   if (!tool) return fail("apksigner not found (set ANDROID_HOME, or LODNARB_APKSIGNER); the signer cannot be verified");
   const isBatch = /\.(bat|cmd)$/i.test(tool.command);
   // A .bat needs a shell on Windows; quote every argument for it.
-  const args = [...tool.args, "verify", "--print-certs", apkPath];
+  // --verbose: "Verifies" and "Number of signers" are required evidence below.
+  const args = [...tool.args, "verify", "--verbose", "--print-certs", apkPath];
   const r = isBatch
     ? run(`"${tool.command}"`, args.map((a) => `"${a}"`), { encoding: "utf8", windowsHide: true, shell: true })
     : run(tool.command, args, { encoding: "utf8", windowsHide: true });
   const out = `${r.stdout ?? ""}`;
   if (r.status !== 0) return fail(`apksigner could not verify ${apkPath} (exit ${r.status}): ${(r.stderr ?? "").trim()}`);
 
-  const digests = parseSignerDigests(out);
-  const dns = signerDns(out);
-  if (digests.length === 0) return fail("apksigner reported no signer certificate");
-  lines.push(`Signer certificate SHA-256: ${digests.map(colon).join(", ")}${dns.length ? ` (${dns.join("; ")})` : ""}`);
-  if (digests.length !== 1) return fail(`expected exactly one signer, found ${digests.length}`);
-  const signer = digests[0];
+  const single = singleSignerCertificate(parseApksignerOutput(out));
+  if (!single.ok) return fail(single.reason);
+  const signer = single.certSha256;
+  const dns = single.dns;
+  lines.push(`Signer certificate SHA-256: ${colon(signer)}${dns.length ? ` (${dns.join("; ")})` : ""} [${single.labels.join(", ")}]`);
   const debugDn = dns.some((dn) => /CN=Android Debug/i.test(dn));
 
   if (mode === "development") {
@@ -246,7 +352,8 @@ module.exports = {
   MODES,
   normalizeFingerprint,
   readPinnedFingerprint,
-  parseSignerDigests,
+  parseApksignerOutput,
+  singleSignerCertificate,
   readSigningStamp,
   findApksigner,
   verifyApkSigner,

@@ -1,0 +1,17 @@
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Signer #1 certificate DN: CN=LODNARB, O=PostCog
+Signer #1 certificate SHA-256 digest: cb752b5ca05caffe4cceb70b3dc2866d6cc6b7c1c2f3b9c7d248389ace6579cb
+Signer #1 certificate SHA-1 digest: 12c8f03cc1bf2d7ae79c362ded59928c3aed11cc
+Signer #1 certificate MD5 digest: 41798370197298dea62e36cd802d3ab8
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 4096
+Signer #1 public key SHA-256 digest: 722eabf6f85c040f0999160b7951df388830e42ba65a10b06d7e7aa767c6866b
+Signer #1 public key SHA-1 digest: 8f7390fc689617f23b3f281d32495a4e845f2c4d
+Signer #1 public key MD5 digest: 25eb752a4ce77046003bdbd65d6d9011

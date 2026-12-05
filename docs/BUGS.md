@@ -3226,6 +3226,32 @@ prompt or prebuild, and `lodnarb-signing.gradle` refuses at configuration time, 
 allocation block. Both name the quoting/backslash mistake. The numbers stay consumed (gaps
 are fine).
 
+### 98. Post-build signer check could not read build-tools 37 apksigner output
+**Status:** Fixed on `rebrand-lodnarb` (2026-12-05). Regression in the verifier, not the APK.
+
+Build **1210** (official, `full`, commit `caf92cb`) compiled, was signed correctly and passed
+the profile check, but `build-release.ps1` stopped with
+`SIGNING: apksigner reported no signer certificate`. `plugins/release-signing.js` read only
+`Signer #N certificate SHA-256 digest:` lines. That is what build-tools 36.1.0 and earlier
+print; 37.0.0, the newest installed and therefore the one selected, names signers per
+signature scheme (`V2 Signer: certificate SHA-256 digest:`). Zero digests matched, and the
+check failed closed. The owner's independent `apksigner` 37.0.0 run showed one v2 signer
+`CN=LODNARB, O=PostCog` with the pinned certificate.
+
+Fix: `parseApksignerOutput` reads both formats (`Signer #N`; `V1`/`V2`/`V3.0`/`V3.1`/
+`V3.2 Hybrid …` `Signer[ #N]`), attributes every certificate/key line to its label and refuses
+an unknown label rather than skipping it. Apksigner now runs with `--verbose`, and the check
+requires `Verifies`, `Number of signers: 1`, at most one signer per scheme, a single
+distinct certificate across schemes, and a well-formed certificate digest for every signer.
+Public-key digests and a source-stamp certificate are kept apart from the signer certificate.
+The pin, the comparison rules and every mode's refusals are unchanged. Real 37.0.0 and 36.1.0
+output of build 1210 are test fixtures (`plugins/__tests__/fixtures/apksigner/`), and the
+build-script test's stand-in apksigner now emits the 37.0.0 format.
+
+The corrected verifier passed on the existing build-1210 APK (not rebuilt or re-signed), and
+the APK is archived with its R8 mapping in `recovery/lodnarb-1210-official/` (main checkout,
+untracked). No build number was consumed by the fix.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

@@ -12,7 +12,7 @@
 overlay, owner-accepted on build 1207 with qualifications, 2026-12-02). After the owner approved
 this index, it was fast-forwarded (documentation only, D-I1) to the `integration-sdk58` commit
 that adds G21. `integration-sdk58` points at the same commit and is the branch checked out in
-`.worktrees/i58`. Next APK number: **1210** (1208 and 1209 were allocated by `rebrand-lodnarb` runs on 2026-12-05 that left no APK).
+`.worktrees/i58`. Next APK number: **1211**. 1208 and 1209 were allocated by `rebrand-lodnarb` runs on 2026-12-05 that left no APK; 1210 is the first official LODNARB APK (`rebrand-lodnarb` at `caf92cb`).
 
 **Created:** 2026-12-02; **approved by the owner** 2026-12-02 together with the goal-scoped
 workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `f33ef31`).
@@ -44,7 +44,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | IMPLEMENTED (source) | `rebrand-lodnarb` (`.worktrees/ln`) | First LODNARB APK, number 1210 or later (official signing); physical checklist below; R8 dex and JNI export checks on that APK | Release prerequisites checked 2026-12-05 (Needle in place, clean tree, pin unchanged; owner reports official signing configured). Signing preflight added after two failed attempts consumed 1208/1209 (#97). Owner builds with `-Signing official -PromptForCredentials` (or `-StoredCredentials`) and runs the physical checklist |
+| G01 | LODNARB rebrand | IMPLEMENTED (source) | `rebrand-lodnarb` (`.worktrees/ln`) | Physical checklist below on APK 1210 | **APK 1210** (official, `full`, `caf92cb`) built 2026-12-05; its post-build signer check failed on the build-tools 37 apksigner format (#98, verifier fixed). The unchanged APK then passed signer, provenance, profile, R8 dex and JNI export checks and is archived in `recovery/lodnarb-1210-official/`. Earlier: signing preflight after 1208/1209 (#97). Next: owner installs 1210 and runs the physical checklist |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -324,7 +324,15 @@ migration cost.
     conflicting password sources, and an official build with a non-pinned key; development
     warns; `assembleDebug` unaffected; `:app:signingReport` shows AGP loading the PKCS12 key
     through the release config. Allocator byte-identical before/after, next = 1208.
-  - *Outstanding (needs the APK):* `build-release.ps1 -Profile full -Signing official` APK
+  - *Done 2026-12-05 (APK 1210, `caf92cb`, not rebuilt):* the official signer check, after the
+    #98 verifier fix, with apksigner 37.0.0 and 36.1.0; `build-features verify-apk full` (build
+    1210, commit); embedded provenance `dirty: false`, signing `official` + pin; badging
+    `com.postcog.lodnarb` 1210/0.4.0; R8: `LodnarbNpuModule`/`LodnarbRouterModule`
+    `(ReactApplicationContext)` constructors and `NeedleNative` native methods kept (dexdump);
+    `liblodnarb_needle_jni.so` exports the 5 matching `Java_com_postcog_lodnarb_NeedleNative_*`;
+    no `cosmico`/`vesta://` in the dex, manifest or JNI libraries. Archived with its R8 mapping
+    and hashes in `recovery/lodnarb-1210-official/`.
+  - *Formerly outstanding, now done above:* `build-release.ps1 -Profile full -Signing official` APK
     verification incl. the signer check and the embedded signing stamp (the Gradle →
     `createReleaseExpoConfig` → provenance path is exercised only by a real APK build; a
     missing stamp fails the post-build check closed); R8 dex check (`LodnarbNpuModule`/`LodnarbRouterModule` constructors kept);
