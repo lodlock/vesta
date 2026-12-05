@@ -22,9 +22,19 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   CI and APK names follow the new identity. The system prompt names the default
   assistant LODNARB in English and Italian (`lib/brand.ts` keeps the platform
   identity separate from the assistant name).
-- **Release signing is fail-closed**: release builds need the owner's permanent
-  LODNARB release key and are checked against a pinned certificate fingerprint;
-  the only debug-signed path is the explicit `-DevSigning`.
+- **Release signing is fail-closed, with three explicit modes**
+  (`lodnarbSigningMode` / `build-release.ps1 -Signing`): **official** (PostCog's
+  permanent key, certificate pinned in `apps/mobile/signing/release-cert.sha256`,
+  `CB:75:2B:5C:…:79:CB`), **community** (a developer's own key and own
+  fingerprint, never the official one, no PostCog credential needed) and
+  **development** (debug key, announced). No default mode, no fallback between
+  modes. Before packaging, Gradle opens the selected PKCS12 or JKS keystore and
+  checks its certificate; afterwards the APK's actual signer and its embedded
+  signing provenance are checked. `-PromptForCredentials` injects passwords
+  for one Gradle run only. Build provenance (schema 3) records the signing mode;
+  Diagnostics → Build shows it. Release properties are `LODNARB_OFFICIAL_*` /
+  `LODNARB_COMMUNITY_*` (the pre-release `LODNARB_UPLOAD_*` and `-DevSigning`
+  are retired).
 - The upstream EAS owner/project association was removed (nothing used it).
 - Settings → About shows the real version instead of a hardcoded phase label (#92).
 - Upstream attribution, the MIT licence notice, Git history and the router

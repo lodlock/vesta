@@ -284,6 +284,20 @@ function requestedPrebuildRun(env = process.env) {
   return typeof value === "string" && PREBUILD_RUN_PATTERN.test(value) ? value : null;
 }
 
+// The signing stamp. Unlike the feature flags, this variable is not a shell
+// input: plugins/lodnarb-signing.gradle sets it on each expo-constants
+// create<Variant>ExpoConfig task (and removes any inherited copy) from the same
+// Gradle invocation's lodnarbSigningMode, so inside that task it describes the
+// build being packaged. It is read here so this file stays the one LODNARB_*
+// reader; with-build-provenance.js validates it (parseSigningStamp).
+const SIGNING_STAMP_ENV = "LODNARB_SIGNING_STAMP";
+
+/** The raw signing stamp Gradle handed this process, or null. Unvalidated. */
+function requestedSigningStamp(env = process.env) {
+  const value = env[SIGNING_STAMP_ENV];
+  return typeof value === "string" && value.trim() !== "" ? value : null;
+}
+
 /**
  * Writes the token into a withGradleProperties modResults array, or REMOVES a
  * previous one when this prebuild has none — so a plain prebuild never leaves a
@@ -737,6 +751,8 @@ module.exports = {
   PREBUILD_RUN_KEY,
   requestedPrebuildRun,
   setPrebuildRun,
+  SIGNING_STAMP_ENV,
+  requestedSigningStamp,
   readGeneratedTree,
   generatedMarkers,
   checkGeneratedMarkers,

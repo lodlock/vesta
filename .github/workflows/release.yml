@@ -1,9 +1,12 @@
 name: Release
 
-# Builds a signed release APK and attaches it to a GitHub Release when a version
-# tag (v*) is pushed. Signing is driven by four repo secrets (see
-# docs/RELEASING.md); the with-android-signing config plugin wires them into the
-# generated Gradle project at prebuild time.
+# Builds an OFFICIAL (PostCog-signed) release APK and attaches it to a GitHub
+# Release when a version tag (v*) is pushed. Signing is driven by four repo
+# secrets (see docs/RELEASING.md) and lodnarbSigningMode=official; the
+# with-android-signing config plugin applies plugins/lodnarb-signing.gradle,
+# which verifies the key against the pinned certificate before packaging.
+# A fork without the secrets fails here, by design: community builds are made
+# locally with lodnarbSigningMode=community.
 
 on:
   push:
@@ -68,9 +71,8 @@ jobs:
         run: node scripts/setup-android.js --profile default --skip-npm --accept-licenses
 
       # Regenerates android/ and runs the config plugins, including
-      # with-android-signing (which signs the release build type with the LODNARB
-      # release key from the LODNARB_UPLOAD_* Gradle properties, and refuses to
-      # package a release build without them).
+      # with-android-signing (which wires plugins/lodnarb-signing.gradle into the
+      # release build type: no mode or no valid key, no release artifact).
       - name: Expo prebuild (Android)
         run: npx expo prebuild --platform android --no-install
 
@@ -79,29 +81,33 @@ jobs:
         working-directory: apps/mobile/android
         run: echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m" >> gradle.properties
 
-      # storeFile is resolved relative to the app module, so decode into app/.
-      - name: Decode upload keystore
+      # Outside the checkout: the signing script refuses a keystore inside it,
+      # and nothing under the workspace can be archived by accident.
+      - name: Decode official keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: echo "$KEYSTORE_B64" | base64 --decode > android/app/release.keystore
+        run: |
+          umask 077
+          echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/lodnarb-official.keystore"
 
       - name: Assemble signed release APK
         working-directory: apps/mobile/android
         env:
           # Gradle reads ORG_GRADLE_PROJECT_x as project property x — no
           # passwords on the command line, no writing them to a file.
-          ORG_GRADLE_PROJECT_LODNARB_UPLOAD_STORE_FILE: release.keystore
-          ORG_GRADLE_PROJECT_LODNARB_UPLOAD_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ORG_GRADLE_PROJECT_LODNARB_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ORG_GRADLE_PROJECT_LODNARB_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+          # The keystore format (PKCS12 or JKS) is read from the file itself.
+          ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_FILE: ${{ runner.temp }}/lodnarb-official.keystore
+          ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease -PlodnarbSigningMode=official --no-daemon --stacktrace
 
-      # The Gradle guard already refused to package without the key; this checks
-      # the certificate that actually signed the APK against the PUBLIC
-      # fingerprint pinned in apps/mobile/signing/release-cert.sha256, and fails
-      # closed when the pin is missing (docs/RELEASING.md).
-      - name: Verify the APK is signed with the pinned LODNARB release certificate
-        run: node plugins/release-signing.js verify-apk android/app/build/outputs/apk/release/app-release.apk --mode release
+      # Gradle already refused to package unless the key's certificate equals the
+      # pin; this checks the certificate that actually signed the APK, and the
+      # APK's embedded signing provenance, against the PUBLIC fingerprint pinned
+      # in apps/mobile/signing/release-cert.sha256 (docs/RELEASING.md).
+      - name: Verify the APK is signed with the pinned official certificate
+        run: node plugins/release-signing.js verify-apk android/app/build/outputs/apk/release/app-release.apk --mode official
 
       - name: Name the APK after the tag
         working-directory: apps/mobile/android
@@ -120,4 +126,4 @@ jobs:
       # runners are ephemeral).
       - name: Remove decoded keystore
         if: always()
-        run: rm -f android/app/release.keystore
+        run: rm -f "$RUNNER_TEMP/lodnarb-official.keystore"

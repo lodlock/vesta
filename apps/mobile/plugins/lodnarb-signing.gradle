@@ -1,0 +1,273 @@
+// LODNARB release signing. FAIL-CLOSED, three explicit modes, no fallback.
+//
+// Applied to the generated android/app/build.gradle by
+// plugins/with-android-signing.js (one `apply from:` line placed before the
+// `android {}` block). This file is source: it lives outside the generated
+// tree, so `expo prebuild --clean` cannot lose or alter it.
+//
+// MODE. A release APK/bundle is packaged only when the Gradle property
+// `lodnarbSigningMode` names one of:
+//
+//   official     the permanent PostCog key. Reads LODNARB_OFFICIAL_*. The
+//                key's certificate must equal the public pin in
+//                apps/mobile/signing/release-cert.sha256.
+//   community    a developer's own independently generated key. Reads
+//                LODNARB_COMMUNITY_*. The key's certificate must equal the
+//                developer's own LODNARB_COMMUNITY_CERT_SHA256, and must NOT
+//                be the official certificate. Needs no PostCog credential and
+//                no change to the official pin.
+//   development  the template's debug keystore. Non-production; announced.
+//
+// No mode, an unknown mode, or a selected mode whose configuration is
+// incomplete or wrong stops the build before any task runs. The modes read
+// disjoint property namespaces, so one mode can never pick up another's key,
+// and nothing ever substitutes the debug key for a missing release key.
+//
+// Per-mode properties (official shown; community uses LODNARB_COMMUNITY_):
+//
+//   LODNARB_OFFICIAL_STORE_FILE      absolute path to the keystore, outside this checkout
+//   LODNARB_OFFICIAL_STORE_PASSWORD
+//   LODNARB_OFFICIAL_KEY_ALIAS
+//   LODNARB_OFFICIAL_KEY_PASSWORD
+//   LODNARB_OFFICIAL_STORE_TYPE      optional: PKCS12 or JKS. Otherwise read
+//                                    from the file's header. Must agree with it.
+//   LODNARB_COMMUNITY_CERT_SHA256    community only: your key's PUBLIC fingerprint
+//
+// Any Gradle property source works: user-level ~/.gradle/gradle.properties, or
+// ORG_GRADLE_PROJECT_<name> environment variables for the duration of one
+// build (how scripts/build-release.ps1 -PromptForCredentials and the CI
+// release workflow inject passwords without writing them anywhere). A
+// password supplied both ways with different values is refused rather than
+// resolved by precedence.
+//
+// BEFORE PACKAGING, for official and community, the keystore is opened and the
+// certificate of the selected alias is compared with the expected fingerprint.
+// After the build, plugins/release-signing.js checks the APK's actual signer
+// again, from the APK.
+//
+// PROVENANCE. Each expo-constants `create<Variant>ExpoConfig` task is handed
+// LODNARB_SIGNING_STAMP (mode, build type, expected certificate - public facts
+// only), which plugins/with-build-provenance.js embeds in the APK. The same
+// tasks have every ORG_GRADLE_PROJECT_LODNARB_* variable removed from their
+// environment, so no injected credential reaches the process that writes the
+// APK's app.config.
+//
+// SECRETS. No password is ever stored in a project extension, logged, or put
+// in an exception message; messages name properties, never values. See
+// docs/RELEASING.md.
+
+import groovy.json.JsonOutput
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.UnrecoverableKeyException
+import java.security.cert.X509Certificate
+
+def lodnarbMobileRoot = rootDir.absoluteFile.parentFile
+// apps/mobile -> apps -> the checkout (or worktree) root.
+def lodnarbCheckoutRoot = lodnarbMobileRoot.parentFile?.parentFile
+def lodnarbPinFile = new File(lodnarbMobileRoot, 'signing/release-cert.sha256')
+def lodnarbModes = ['official', 'community', 'development']
+
+def lodnarbText = { String name ->
+    def v = findProperty(name)
+    if (v == null) return null
+    def s = v.toString().trim()
+    return s.isEmpty() ? null : s
+}
+
+// "AB:cd:..." or "abcd..." (comments allowed) -> 64 lowercase hex, or null.
+def lodnarbNormalizeFingerprint = { String text ->
+    if (text == null) return null
+    def hex = text.readLines().collect { it.replaceAll(/#.*$/, '') }.join('').replaceAll(/[\s:]/, '').toLowerCase()
+    return (hex ==~ /[0-9a-f]{64}/) ? hex : null
+}
+
+def lodnarbColon = { String hex -> hex == null ? null : hex.toUpperCase().findAll(/../).join(':') }
+
+def lodnarbOfficialPin = lodnarbPinFile.isFile() ? lodnarbNormalizeFingerprint(lodnarbPinFile.text) : null
+
+// The keystore's format from its first bytes: the file says what it is.
+def lodnarbSniffStoreType = { File f ->
+    byte[] head = new byte[4]
+    int n = 0
+    f.withInputStream { n = it.read(head) }
+    if (n == 4 && (head[0] & 0xff) == 0xfe && (head[1] & 0xff) == 0xed && (head[2] & 0xff) == 0xfe && (head[3] & 0xff) == 0xed) return 'JKS'
+    if (n == 4 && (head[0] & 0xff) == 0xce && (head[1] & 0xff) == 0xce && (head[2] & 0xff) == 0xce && (head[3] & 0xff) == 0xce) return 'JCEKS'
+    if (n >= 1 && (head[0] & 0xff) == 0x30) return 'PKCS12'
+    return null
+}
+
+def lodnarbModeRaw = lodnarbText('lodnarbSigningMode')
+def lodnarbMode = lodnarbModes.contains(lodnarbModeRaw) ? lodnarbModeRaw : null
+def lodnarbPrefix = lodnarbMode == 'official' ? 'LODNARB_OFFICIAL_' : (lodnarbMode == 'community' ? 'LODNARB_COMMUNITY_' : null)
+
+// Configuration problems of the selected release-key mode. Only property
+// presence, file existence and the file header are examined here; the
+// keystore is opened only when a release artifact is actually being packaged.
+def lodnarbProblems = []
+File lodnarbStoreFile = null
+String lodnarbStoreType = null
+String lodnarbExpectedCert = null
+
+if (lodnarbPrefix != null) {
+    def p = lodnarbPrefix
+    def required = ['STORE_FILE', 'STORE_PASSWORD', 'KEY_ALIAS', 'KEY_PASSWORD']
+    if (lodnarbMode == 'community') required << 'CERT_SHA256'
+    required.each { suffix ->
+        if (lodnarbText(p + suffix) == null) lodnarbProblems << (p + suffix + ' is not set')
+    }
+    // Injected (environment) and stored values that disagree: refuse instead of
+    // letting Gradle's property precedence silently pick one. Values are
+    // compared, never printed.
+    ['STORE_PASSWORD', 'KEY_PASSWORD'].each { suffix ->
+        def fromEnv = System.getenv('ORG_GRADLE_PROJECT_' + p + suffix)
+        def resolved = findProperty(p + suffix)
+        if (fromEnv != null && resolved != null && fromEnv != resolved.toString()) {
+            lodnarbProblems << (p + suffix + ' is supplied by ORG_GRADLE_PROJECT_' + p + suffix +
+                ' and by another Gradle property source with a different value; keep exactly one')
+        }
+    }
+    def storePath = lodnarbText(p + 'STORE_FILE')
+    if (storePath != null) {
+        def f = new File(storePath)
+        if (!f.isAbsolute()) {
+            lodnarbProblems << (p + 'STORE_FILE must be an absolute path (it is resolved against nothing)')
+        } else if (!f.isFile()) {
+            lodnarbProblems << ('the keystore named by ' + p + 'STORE_FILE does not exist')
+        } else {
+            def canonical = f.canonicalFile
+            def inside = lodnarbCheckoutRoot != null && canonical.path.toLowerCase().startsWith(lodnarbCheckoutRoot.canonicalPath.toLowerCase() + File.separator)
+            if (inside) {
+                lodnarbProblems << ('the keystore named by ' + p + 'STORE_FILE is inside this checkout; keep keystores outside the project directory')
+            } else {
+                def sniffed = lodnarbSniffStoreType(canonical)
+                def declared = lodnarbText(p + 'STORE_TYPE')?.toUpperCase()
+                if (declared != null && !(declared in ['PKCS12', 'JKS'])) {
+                    lodnarbProblems << (p + 'STORE_TYPE must be PKCS12 or JKS')
+                } else if (sniffed == null) {
+                    lodnarbProblems << ('the keystore named by ' + p + 'STORE_FILE is not a PKCS12 or JKS keystore')
+                } else if (sniffed == 'JCEKS') {
+                    lodnarbProblems << ('the keystore named by ' + p + 'STORE_FILE is JCEKS; convert it to PKCS12 (keytool -importkeystore)')
+                } else if (declared != null && declared != sniffed) {
+                    lodnarbProblems << (p + 'STORE_TYPE says ' + declared + ' but the file is ' + sniffed)
+                } else {
+                    lodnarbStoreFile = canonical
+                    lodnarbStoreType = sniffed
+                }
+            }
+        }
+    }
+    if (lodnarbMode == 'official') {
+        if (lodnarbOfficialPin == null) {
+            lodnarbProblems << 'apps/mobile/signing/release-cert.sha256 is missing or does not hold one SHA-256 fingerprint'
+        }
+        lodnarbExpectedCert = lodnarbOfficialPin
+    } else {
+        def declaredCert = lodnarbText('LODNARB_COMMUNITY_CERT_SHA256')
+        lodnarbExpectedCert = lodnarbNormalizeFingerprint(declaredCert)
+        if (declaredCert != null && lodnarbExpectedCert == null) {
+            lodnarbProblems << 'LODNARB_COMMUNITY_CERT_SHA256 is not one SHA-256 fingerprint'
+        } else if (lodnarbExpectedCert != null && lodnarbExpectedCert == lodnarbOfficialPin) {
+            lodnarbProblems << ('LODNARB_COMMUNITY_CERT_SHA256 is the official PostCog certificate; a community build ' +
+                'uses your own key (official builds use lodnarbSigningMode=official)')
+        }
+    }
+}
+
+// Read by the signingConfigs/buildTypes lines with-android-signing.js injects.
+// Holds no password: those are read straight from the Gradle properties.
+project.ext.lodnarbSigning = [
+    mode            : lodnarbMode,
+    useDebugKey     : lodnarbMode == 'development',
+    useReleaseConfig: lodnarbPrefix != null && lodnarbProblems.isEmpty() && lodnarbStoreFile != null,
+    prefix          : lodnarbPrefix ?: 'LODNARB_UNSELECTED_',
+    storeFile       : lodnarbStoreFile,
+    storeType       : lodnarbStoreType,
+    keyAlias        : lodnarbPrefix != null ? lodnarbText(lodnarbPrefix + 'KEY_ALIAS') : null,
+].asImmutable()
+
+// Opens the keystore and checks the selected key against the expected
+// certificate. Returns problems; never includes a password.
+def lodnarbVerifyKeystore = {
+    def p = lodnarbPrefix
+    def problems = []
+    def alias = lodnarbText(p + 'KEY_ALIAS')
+    def ks = KeyStore.getInstance(lodnarbStoreType)
+    try {
+        lodnarbStoreFile.withInputStream { ks.load(it, findProperty(p + 'STORE_PASSWORD').toString().toCharArray()) }
+    } catch (Exception e) {
+        problems << ('could not open the ' + lodnarbStoreType + ' keystore named by ' + p + 'STORE_FILE (' +
+            e.getClass().simpleName + (e.message ? ': ' + e.message : '') + '); check ' + p + 'STORE_PASSWORD')
+        return problems
+    }
+    if (!ks.containsAlias(alias)) return problems << ('the keystore has no alias named by ' + p + 'KEY_ALIAS')
+    if (!ks.isKeyEntry(alias)) return problems << ('the alias named by ' + p + 'KEY_ALIAS is not a private key entry')
+    try {
+        ks.getKey(alias, findProperty(p + 'KEY_PASSWORD').toString().toCharArray())
+    } catch (UnrecoverableKeyException ignored) {
+        return problems << (p + 'KEY_PASSWORD does not unlock the key')
+    }
+    def cert = ks.getCertificate(alias)
+    if (!(cert instanceof X509Certificate)) return problems << 'the selected key has no X.509 certificate'
+    def actual = MessageDigest.getInstance('SHA-256').digest(cert.encoded).encodeHex().toString()
+    def dn = cert.subjectX500Principal.name
+    if (dn.contains('CN=Android Debug')) {
+        problems << ('the selected key is an Android debug key (' + dn + '); use lodnarbSigningMode=development for debug-signed builds')
+    } else if (actual != lodnarbExpectedCert) {
+        def what = lodnarbMode == 'official' ? 'the pinned official certificate (apps/mobile/signing/release-cert.sha256)' : 'LODNARB_COMMUNITY_CERT_SHA256'
+        problems << ('the selected key\'s certificate is ' + lodnarbColon(actual) + ', not ' + what + ' ' + lodnarbColon(lodnarbExpectedCert))
+    } else if (lodnarbMode == 'community' && actual == lodnarbOfficialPin) {
+        problems << 'the selected key is the official PostCog key; official builds use lodnarbSigningMode=official'
+    }
+    return problems
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def packagesRelease = graph.allTasks.any { t -> t.project == project && (t.name ==~ /(package|bundle)Release/) }
+    if (!packagesRelease) return
+    def fail = { String why ->
+        throw new GradleException('LODNARB signing: refusing to package a release build: ' + why + '. See docs/RELEASING.md.')
+    }
+    if (lodnarbModeRaw == null) {
+        fail('no signing mode selected. Pass -PlodnarbSigningMode=official (PostCog), community (your own key) or development (debug key, non-production)')
+    }
+    if (lodnarbMode == null) fail("unknown lodnarbSigningMode '" + lodnarbModeRaw + "' (official, community or development)")
+    if (lodnarbMode == 'development') {
+        logger.warn('LODNARB signing: development mode - this release build is signed with the DEBUG key. NOT a production build.')
+        return
+    }
+    def problems = new ArrayList(lodnarbProblems)
+    if (lodnarbMode == 'official' && findProperty('LODNARB_UPLOAD_STORE_FILE') != null && lodnarbText('LODNARB_OFFICIAL_STORE_FILE') == null) {
+        problems << 'LODNARB_UPLOAD_* properties are no longer read; rename them to LODNARB_OFFICIAL_*'
+    }
+    if (problems.isEmpty()) problems.addAll(lodnarbVerifyKeystore())
+    if (!problems.isEmpty()) fail(lodnarbMode + ' mode: ' + problems.join('; '))
+    logger.lifecycle('LODNARB signing: ' + lodnarbMode + ' mode - ' + lodnarbStoreType + ' key verified before packaging; certificate SHA-256 ' + lodnarbColon(lodnarbExpectedCert))
+}
+
+// Provenance stamp and credential isolation for expo-constants' app.config tasks.
+def lodnarbStampFor = { String variant ->
+    def v = variant.toLowerCase()
+    if (v.endsWith('release')) {
+        def stamp = [mode: lodnarbMode ?: 'not-selected', buildType: 'release']
+        if (lodnarbMode == 'official' || lodnarbMode == 'community') {
+            if (lodnarbExpectedCert != null) stamp.certSha256 = lodnarbExpectedCert
+        }
+        return stamp
+    }
+    if (v.endsWith('debug')) return [mode: 'development', buildType: 'debug']
+    return null
+}
+
+rootProject.allprojects { p ->
+    p.tasks.matching { t -> t.name ==~ /create\w*ExpoConfig/ && t instanceof Exec }.configureEach { t ->
+        def variant = (t.name =~ /^create(\w*)ExpoConfig$/)[0][1]
+        t.doFirst {
+            def env = new HashMap(t.environment).findAll { k, v -> !(k.toString().toUpperCase().startsWith('ORG_GRADLE_PROJECT_LODNARB_')) }
+            env.remove('LODNARB_SIGNING_STAMP')
+            def stamp = lodnarbStampFor(variant)
+            if (stamp != null) env.put('LODNARB_SIGNING_STAMP', JsonOutput.toJson(stamp))
+            t.environment = env
+        }
+    }
+}

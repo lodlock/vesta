@@ -25,9 +25,17 @@ const SCRIPT = path.resolve(MOBILE_ROOT, "..", "..", "scripts", "build-release.p
 const RUN = "testrun0001";
 const SHA = "a6a9af4fb955958bfc3b7af25708cc8e387e550a";
 const OTHER_SHA = "0000000000000000000000000000000000000001";
-// The release certificate the fake apksigner reports, and a different one.
+// The official certificate the fake apksigner reports by default, a community
+// developer's own certificate, and an unrelated one.
 const RELEASE_CERT = "a1".repeat(32);
 const OTHER_CERT = "b2".repeat(32);
+const COMMUNITY_CERT = "c3".repeat(32);
+const CREDENTIAL_ENV = [
+  "ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD",
+  "ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_PASSWORD",
+  "ORG_GRADLE_PROJECT_LODNARB_COMMUNITY_STORE_PASSWORD",
+  "ORG_GRADLE_PROJECT_LODNARB_COMMUNITY_KEY_PASSWORD",
+];
 
 function shellAvailable(exe: string): boolean {
   if (process.platform !== "win32" && exe === "powershell.exe") return false;
@@ -49,7 +57,9 @@ type Case = {
   gradle: string; // ok:<apk>:<code> | nobump:<apk> | fail | throw
   pwshOnly?: boolean;
   pin?: "release" | "other" | "none"; // apps/mobile/signing/release-cert.sha256; default release
-  devSigning?: boolean;
+  signing?: "official" | "community" | "development"; // -Signing; default official
+  signer?: string; // the digest the fake apksigner reports; default RELEASE_CERT
+  prompt?: boolean; // -PromptForCredentials, answered by a fake ReadCredentials step
 };
 type Result = {
   name: string;
@@ -61,21 +71,30 @@ type Result = {
   cwdAfter: string;
   output: string;
   token: string | null;
+  creds: string[];
 };
 
-const MANAGED = ["LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PREBUILD_RUN"];
+const MANAGED = ["LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PREBUILD_RUN", ...CREDENTIAL_ENV];
 
 let root = "";
 const stage: Record<string, string> = {};
 
-async function apk(file: string, versionCode: number, commit: string, features: Record<string, string>) {
+const OFFICIAL_SIGNING = { mode: "official", buildType: "release", certSha256: RELEASE_CERT };
+
+async function apk(
+  file: string,
+  versionCode: number,
+  commit: string,
+  features: Record<string, string>,
+  signing: Record<string, string> = OFFICIAL_SIGNING,
+) {
   const JSZip = require("jszip");
   const zip = new JSZip();
   zip.file(
     "assets/app.config",
     JSON.stringify({
       android: { versionCode },
-      extra: { buildProvenance: { schema: 2, commit, features: { source: "android/gradle.properties", treeFound: true, ...features } } },
+      extra: { buildProvenance: { schema: 3, commit, features: { source: "android/gradle.properties", treeFound: true, ...features }, signing } },
     }),
   );
   fs.writeFileSync(file, await zip.generateAsync({ type: "nodebuffer" }));
@@ -96,11 +115,17 @@ beforeAll(async () => {
   stage.goodApk = await apk(path.join(root, "good.apk"), 1101, SHA, FULL_FEATURES);
   stage.staleApk = await apk(path.join(root, "stale.apk"), 1100, SHA, FULL_FEATURES);
   stage.otherCommitApk = await apk(path.join(root, "other.apk"), 1101, OTHER_SHA, FULL_FEATURES);
+  stage.communityApk = await apk(path.join(root, "community.apk"), 1101, SHA, FULL_FEATURES, {
+    mode: "community",
+    buildType: "release",
+    certSha256: COMMUNITY_CERT,
+  });
+  stage.devApk = await apk(path.join(root, "dev.apk"), 1101, SHA, FULL_FEATURES, { mode: "development", buildType: "release" });
   // Stands in for the SDK's apksigner; plugins/release-signing.js parses and compares for real.
   stage.apksigner = path.join(root, "fake-apksigner.js");
   fs.writeFileSync(
     stage.apksigner,
-    `process.stdout.write(${JSON.stringify(`Signer #1 certificate DN: CN=Test\nSigner #1 certificate SHA-256 digest: ${RELEASE_CERT}\n`)});\n`,
+    `process.stdout.write("Signer #1 certificate DN: " + (process.env.FAKE_SIGNER_DN || "CN=Test") + "\\nSigner #1 certificate SHA-256 digest: " + (process.env.FAKE_SIGNER_DIGEST || ${JSON.stringify(RELEASE_CERT)}) + "\\n");\n`,
   );
 }, 120000);
 
@@ -128,6 +153,7 @@ function harness(cases: Case[], shell: string): string {
       fs.writeFileSync(path.join(mobile, "signing", "release-cert.sha256"), `${pin === "release" ? RELEASE_CERT : OTHER_CERT}\n`);
     }
     const trace = path.join(caseDir, "trace.txt");
+    const creds = path.join(caseDir, "creds.txt");
 
     const [pKind, pArg] = [c.prebuild.split(":")[0], c.prebuild.slice(c.prebuild.indexOf(":") + 1)];
     let prebuildBody = "";
@@ -158,23 +184,28 @@ function harness(cases: Case[], shell: string): string {
 
     lines.push(
       `# --- ${c.name}`,
-      `$m = ${psq(mobile)}; $t = ${psq(trace)}`,
+      `$m = ${psq(mobile)}; $t = ${psq(trace)}; $cr = ${psq(creds)}`,
+      `$env:FAKE_SIGNER_DIGEST = ${psq(c.signer === "debug" ? OTHER_CERT : (c.signer ?? RELEASE_CERT))}; $env:FAKE_SIGNER_DN = ${psq(c.signer === "debug" ? "CN=Android Debug, O=Android, C=US" : "CN=Test")}`,
+      // What each later step can see of the injected credentials, and how Gradle was asked to run.
+      "$recCreds = { param($what, $ctx) Add-Content -LiteralPath $cr -Value (\"$what OPW=\" + $env:ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD + '|OKPW=' + $env:ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_PASSWORD + '|CPW=' + $env:ORG_GRADLE_PROJECT_LODNARB_COMMUNITY_STORE_PASSWORD + '|MODE=' + $ctx.Signing + '|NODAEMON=' + $ctx.NoDaemon) }.GetNewClosure()",
       "$rec = { param($what) Add-Content -LiteralPath $t -Value (\"$what NPU=\" + $env:LODNARB_ENABLE_NPU + '|ROUTER=' + $env:LODNARB_ENABLE_ROUTER + '|SCHED=' + (Test-Path Env:LODNARB_SCHEDULING_ONLY) + '|RUN=' + $env:LODNARB_PREBUILD_RUN) }.GetNewClosure()",
       `$steps = @{`,
       `  Prebuild = { param($ctx) & $rec 'prebuild'; ${prebuildBody} }.GetNewClosure()`,
-      `  Gradle = { param($ctx) & $rec 'gradle'; ${gradleBody} }.GetNewClosure()`,
-      `  HeadCommit = { param($ctx) & $rec 'head'; '${SHA}' }.GetNewClosure()`,
+      `  Gradle = { param($ctx) & $rec 'gradle'; & $recCreds 'gradle' $ctx; ${gradleBody} }.GetNewClosure()`,
+      `  HeadCommit = { param($ctx) & $rec 'head'; & $recCreds 'head' $ctx; '${SHA}' }.GetNewClosure()`,
+      `  ReadCredentials = { param($ctx) & $rec 'prompt'; $mk = { param($t) $x = New-Object System.Security.SecureString; foreach ($ch in $t.ToCharArray()) { $x.AppendChar($ch) }; return ,$x }; @{ StorePassword = (& $mk 'test-store-pw'); KeyPassword = (& $mk 'test-key-pw') } }.GetNewClosure()`,
       `}`,
       setEnv,
       "$before = Snap",
       `Set-Location -LiteralPath ${psq(caseDir)}; $cwdBefore = (Get-Location).Path`,
-      `$out = & $script -Profile ${c.profile ?? "full"} ${c.dryRun ? "-DryRun " : ""}${c.devSigning ? "-DevSigning " : ""}-MobileRoot $m -RunToken '${RUN}' -StepOverrides $steps *>&1 | Out-String -Width 4096`,
+      `$out = & $script -Profile ${c.profile ?? "full"} ${c.dryRun ? "-DryRun " : ""}-Signing ${c.signing ?? "official"} ${c.prompt ? "-PromptForCredentials " : ""}-MobileRoot $m -RunToken '${RUN}' -StepOverrides $steps *>&1 | Out-String -Width 4096`,
       "$code = $LASTEXITCODE",
       "$after = Snap",
       // [string]: 5.1's ConvertTo-Json serializes Get-Content's note properties.
       "$traceLines = @(); if (Test-Path -LiteralPath $t) { $traceLines = @(Get-Content -LiteralPath $t | ForEach-Object { [string]$_ }) }",
+      "$credLines = @(); if (Test-Path -LiteralPath $cr) { $credLines = @(Get-Content -LiteralPath $cr | ForEach-Object { [string]$_ }) }",
       "$props = Get-Content -LiteralPath (Join-Path $m 'android/gradle.properties') | Where-Object { $_ -like 'lodnarb.prebuildRun=*' }",
-      `$res = [ordered]@{ name = ${psq(c.name)}; exit = $code; trace = $traceLines; before = $before; after = $after; cwdBefore = $cwdBefore; cwdAfter = (Get-Location).Path; output = $out; token = $(if ($props) { ($props | Select-Object -First 1).Split('=')[1] } else { $null }) }`,
+      `$res = [ordered]@{ name = ${psq(c.name)}; exit = $code; trace = $traceLines; before = $before; after = $after; cwdBefore = $cwdBefore; cwdAfter = (Get-Location).Path; output = $out; creds = $credLines; token = $(if ($props) { ($props | Select-Object -First 1).Split('=')[1] } else { $null }) }`,
       "Write-Output ('CASE_RESULT ' + ($res | ConvertTo-Json -Compress -Depth 6))",
     );
   });
@@ -196,6 +227,7 @@ function run(shell: string, cases: Case[]): Record<string, Result> {
     if (!line.startsWith("CASE_RESULT ")) continue;
     const res = JSON.parse(line.slice("CASE_RESULT ".length)) as Result;
     res.trace = Array.isArray(res.trace) ? res.trace : res.trace ? [res.trace as unknown as string] : [];
+    res.creds = Array.isArray(res.creds) ? res.creds : res.creds ? [res.creds as unknown as string] : [];
     results[res.name] = res;
   }
   if (Object.keys(results).length === 0) {
@@ -291,10 +323,62 @@ const CASES: Case[] = [
   {
     name: "dev-signing",
     pin: "none",
-    devSigning: true,
+    signing: "development",
+    signer: "debug",
     env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
     prebuild: "regen:full",
+    gradle: "ok:devApk:1101",
+  },
+  {
+    name: "community",
+    pin: "release",
+    signing: "community",
+    signer: COMMUNITY_CERT,
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
+    prebuild: "regen:full",
+    gradle: "ok:communityApk:1101",
+  },
+  {
+    name: "community-signed-with-official-key",
+    signing: "community",
+    signer: RELEASE_CERT,
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
+    prebuild: "regen:full",
+    gradle: "ok:communityApk:1101",
+  },
+  {
+    name: "official-requested-community-apk",
+    signing: "official",
+    signer: RELEASE_CERT,
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
+    prebuild: "regen:full",
+    gradle: "ok:communityApk:1101",
+  },
+  {
+    name: "prompted-credentials",
+    prompt: true,
+    env: {
+      LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true },
+      ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD: { absent: true },
+      ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_PASSWORD: { value: "caller-had-this" },
+    },
+    prebuild: "regen:full",
     gradle: "ok:goodApk:1101",
+  },
+  {
+    name: "prompted-credentials-gradle-fails",
+    prompt: true,
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
+    prebuild: "regen:full",
+    gradle: "throw",
+  },
+  {
+    name: "prompt-with-development",
+    prompt: true,
+    signing: "development",
+    env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
+    prebuild: "regen:full",
+    gradle: "ok:devApk:1101",
   },
   {
     name: "dry-run",
@@ -326,7 +410,7 @@ describeIfShell.each(SHELLS)("scripts/build-release.ps1 under %s", (shell) => {
 
   it("success: runs every stage with the profile environment, then restores absent / value", () => {
     const r = get("success");
-    expect(r.exit).toBe(0);
+    expect({ exit: r.exit, output: r.exit === 0 ? "" : r.output }).toEqual({ exit: 0, output: "" });
     expect(steps(r)).toEqual(["prebuild", "gradle", "head"]);
     // During prebuild: the profile, not the caller's values; SCHED cleared.
     expect(r.trace[0]).toBe(`prebuild NPU=1|ROUTER=1|SCHED=False|RUN=${RUN}`);
@@ -336,37 +420,91 @@ describeIfShell.each(SHELLS)("scripts/build-release.ps1 under %s", (shell) => {
     expect(r.after.LODNARB_PREBUILD_RUN).toEqual({ Present: true, Value: "caller-run-token" });
     expect(r.output).toContain("OK:");
     expect(r.output).toContain(`is build 1101 of ${SHA}`);
-    expect(r.output).toContain("Signed with the pinned LODNARB release certificate.");
-    expect(r.output).toContain("signed with the LODNARB release key");
+    expect(r.output).toContain("Signed with the pinned official PostCog LODNARB certificate.");
+    expect(r.output).toContain("signed with the official PostCog key");
     expect(r.token).toBe(RUN);
+    // Official mode, asked of Gradle explicitly; no credential injected, daemon allowed.
+    expect(r.creds[0]).toBe("gradle OPW=|OKPW=|CPW=|MODE=official|NODAEMON=False");
   });
 
   it("a release build with no pinned certificate fails closed", () => {
     const r = get("release-no-pin");
     expect(r.exit).toBe(1);
     expect(steps(r)).toEqual(["prebuild", "gradle", "head"]);
-    expect(r.output).toContain("no pinned release certificate");
+    expect(r.output).toContain("no pinned official certificate");
     expect(r.output).not.toContain("OK:");
   });
 
   it("an APK signed by any other certificate is rejected", () => {
     const r = get("release-wrong-signer");
     expect(r.exit).toBe(1);
-    expect(r.output).toContain(`not the pinned LODNARB release certificate ${OTHER_CERT}`);
+    expect(r.output).toContain("not the pinned official certificate B2:B2");
   });
 
-  it("-DevSigning is explicit, announced, and needs no pin", () => {
+  it("-Signing development is explicit, announced, and needs no pin", () => {
     const r = get("dev-signing");
-    expect(r.exit).toBe(0);
-    expect(r.output).toContain("Signing: DEBUG key (-DevSigning) - NOT a production build");
-    expect(r.output).toContain("DEBUG-SIGNED (-PlodnarbDevSigning=debug): NOT a production LODNARB build.");
-    expect(r.output).toContain("signed with DEBUG key - not for production");
+    expect({ exit: r.exit, output: r.exit === 0 ? "" : r.output }).toEqual({ exit: 0, output: "" });
+    expect(r.output).toContain("Signing: development - DEBUG key - NOT a production build");
+    expect(r.output).toContain("DEVELOPMENT-SIGNED (lodnarbSigningMode=development): NOT a production LODNARB build.");
+    expect(r.output).toContain("signed with the DEBUG key - not for production");
+    expect(r.creds[0]).toContain("|MODE=development|");
+  });
+
+  it("-Signing community uses the developer's own certificate and never claims to be official", () => {
+    const r = get("community");
+    expect({ exit: r.exit, output: r.exit === 0 ? "" : r.output }).toEqual({ exit: 0, output: "" });
+    expect(r.output).toContain("Signing: community - your own key");
+    expect(r.output).toContain("COMMUNITY-SIGNED");
+    expect(r.output).toContain("signed with your community key - not an official PostCog build");
+    expect(r.creds[0]).toContain("|MODE=community|");
+  });
+
+  it("a community build signed with the official key is refused", () => {
+    const r = get("community-signed-with-official-key");
+    expect(r.exit).toBe(1);
+    expect(r.output).toContain("official PostCog certificate");
+  });
+
+  it("there is no fallback between modes: an official request with a community APK is refused", () => {
+    const r = get("official-requested-community-apk");
+    expect(r.exit).toBe(1);
+    expect(r.output).toContain("embedded provenance says community");
+  });
+
+  it("-PromptForCredentials hands the passwords to the Gradle step only, with --no-daemon, then restores", () => {
+    const r = get("prompted-credentials");
+    expect({ exit: r.exit, output: r.exit === 0 ? "" : r.output }).toEqual({ exit: 0, output: "" });
+    expect(steps(r)).toEqual(["prompt", "prebuild", "gradle", "head"]);
+    expect(r.creds).toEqual([
+      "gradle OPW=test-store-pw|OKPW=test-key-pw|CPW=|MODE=official|NODAEMON=True",
+      // Gone before the next step: the caller's own value is back, the absent one absent.
+      "head OPW=|OKPW=caller-had-this|CPW=|MODE=official|NODAEMON=True",
+    ]);
+    expect(r.after.ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_PASSWORD).toEqual({ Present: true, Value: "caller-had-this" });
+    expect(r.after.ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD).toEqual({ Present: false, Value: null });
+    // Never echoed.
+    expect(r.output).not.toContain("test-store-pw");
+    expect(r.output).not.toContain("test-key-pw");
+  });
+
+  it("-PromptForCredentials removes the passwords even when Gradle throws", () => {
+    const r = get("prompted-credentials-gradle-fails");
+    expect(r.exit).toBe(1);
+    expect(r.after.ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD).toEqual({ Present: false, Value: null });
+    expect(r.output).not.toContain("test-store-pw");
+  });
+
+  it("-PromptForCredentials is refused for development signing, before anything runs", () => {
+    const r = get("prompt-with-development");
+    expect(r.exit).toBe(1);
+    expect(r.trace).toEqual([]);
+    expect(r.output).toContain("-PromptForCredentials applies to -Signing official or community");
   });
 
   if (shell === "pwsh") {
     it("success: an originally EMPTY variable is restored as present-and-empty", () => {
       const r = get("success-with-empty-var");
-      expect(r.exit).toBe(0);
+      expect({ exit: r.exit, output: r.exit === 0 ? "" : r.output }).toEqual({ exit: 0, output: "" });
       expect(r.before.LODNARB_ENABLE_NPU).toEqual({ Present: true, Value: "" });
       expect(r.after.LODNARB_ENABLE_NPU).toEqual({ Present: true, Value: "" });
       expect(r.after.LODNARB_SCHEDULING_ONLY).toEqual({ Present: true, Value: "" });
@@ -438,9 +576,20 @@ describeIfShell.each(SHELLS)("scripts/build-release.ps1 under %s", (shell) => {
     expect(r.output).toContain("did not allocate a build number (counter 1100 -> 1100)");
   });
 
+  it("-Signing is required: no mode, no build", () => {
+    const r = spawnSync(
+      shell,
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", SCRIPT, "-Profile", "full", "-DryRun"],
+      { encoding: "utf8", windowsHide: true },
+    );
+    expect(r.status).not.toBe(0);
+    expect(`${r.stdout}${r.stderr}`).toMatch(/Signing/);
+    expect(`${r.stdout}${r.stderr}`).not.toContain("Dry run: would run");
+  });
+
   it("-DryRun runs nothing, changes nothing, and leaves the old tree alone", () => {
     const r = get("dry-run");
-    expect(r.exit).toBe(0);
+    expect({ exit: r.exit, output: r.exit === 0 ? "" : r.output }).toEqual({ exit: 0, output: "" });
     expect(r.trace).toEqual([]);
     expect(r.output).toContain("Nothing was run and no environment variable was changed.");
     expect(r.token).toBe("oldrun00001");

@@ -31,6 +31,7 @@ const CLEAN: BuildProvenance = {
   builtAt: "2026-09-22T11:32:07.000Z",
   gitUnavailableReason: null,
   features: { npu: "on", router: "on", schedulingOnly: "off", recorded: true, treeFound: true },
+  signing: { mode: "official", buildType: "release", certSha256: "cb752b5c".padEnd(64, "0") },
   stamped: true,
 };
 
@@ -39,7 +40,7 @@ const rowMap = (p: BuildProvenance) =>
   Object.fromEntries(buildProvenanceRows(p, iso).map((r) => [r.label, r.value]));
 
 describe("buildProvenanceRows", () => {
-  it("produces the eight fields, in the order the screen reads them", () => {
+  it("produces the nine fields, in the order the screen reads them", () => {
     expect(buildProvenanceRows(CLEAN, iso).map((r) => r.label)).toEqual([
       "Version",
       "Build",
@@ -49,6 +50,7 @@ describe("buildProvenanceRows", () => {
       "Built with NPU",
       "Built with Router",
       "Scheduling-only",
+      "Signing",
     ]);
   });
 
@@ -83,9 +85,10 @@ describe("buildProvenanceRows", () => {
         recorded: false,
         treeFound: null,
       },
+      signing: { mode: "not-recorded", buildType: null, certSha256: null },
       stamped: false,
     };
-    expect(Object.values(rowMap(blank))).toEqual(Array(8).fill("not recorded"));
+    expect(Object.values(rowMap(blank))).toEqual(Array(9).fill("not recorded"));
   });
 
   // The instant is stored, not read from the clock: the same provenance
@@ -93,6 +96,21 @@ describe("buildProvenanceRows", () => {
   it("formats the stored instant through the caller's formatter", () => {
     expect(rowMap(CLEAN).Built).toBe("2026-09-22T11:32:07.000Z");
     expect(buildProvenanceRows(CLEAN, () => "LOCAL")[4].value).toBe("LOCAL");
+  });
+
+  it("distinguishes official, community and development signing", () => {
+    expect(rowMap(CLEAN).Signing).toBe("official (PostCog) CB752B5C…");
+    const community = { mode: "community", buildType: "release", certSha256: "ab".repeat(32) } as const;
+    expect(rowMap({ ...CLEAN, signing: community }).Signing).toBe("community ABABABAB…");
+    expect(rowMap({ ...CLEAN, signing: { mode: "development", buildType: "release", certSha256: null } }).Signing).toBe(
+      "development (debug key)",
+    );
+    expect(rowMap({ ...CLEAN, signing: { mode: "development", buildType: "debug", certSha256: null } }).Signing).toBe(
+      "development (debug build)",
+    );
+    expect(rowMap({ ...CLEAN, signing: { mode: "not-selected", buildType: "release", certSha256: null } }).Signing).toBe(
+      "no mode selected",
+    );
   });
 
   it("falls back to the ISO string when only that was stamped", () => {

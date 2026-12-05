@@ -126,6 +126,29 @@ Automation is the bonus, not the whole point.
 
 ---
 
+## Install LODNARB (no build needed)
+
+Official APKs are published on this repository's **GitHub Releases** page,
+signed with PostCog's permanent release key. You need no signing key and no
+build tools: download `lodnarb-<version>.apk`, open it on the phone (allow
+*install unknown apps* when asked) or run `adb install lodnarb-<version>.apk`.
+Later official APKs install over it and keep your data.
+
+To check that an APK really is official, compare its signing certificate with
+the official SHA-256 fingerprint:
+
+```text
+CB:75:2B:5C:A0:5C:AF:FE:4C:CE:B7:0B:3D:C2:86:6D:6C:C6:B7:C1:C2:F3:B9:C7:D2:48:38:9A:CE:65:79:CB
+```
+
+using `apksigner verify --print-certs <apk>` from the Android SDK
+build-tools. A build signed with any other key — your own, a community
+developer's, or a debug key — **cannot update an official install** (or vice
+versa) without uninstalling first, which deletes the app's data. Details:
+[docs/RELEASING.md](docs/RELEASING.md#installing-an-official-apk).
+
+---
+
 ## Quick start
 
 > LODNARB is an Expo app with native Kotlin modules, so it runs as a
@@ -259,8 +282,11 @@ shipped without the Qualcomm bridge exactly that way. The supported entry point
 takes the shell out of the question:
 
 ```powershell
-.\scripts\build-release.ps1 -Profile full      # NPU on, Router on, Scheduling-only off
+.\scripts\build-release.ps1 -Profile full -Signing development   # NPU on, Router on, Scheduling-only off
 ```
+
+(`-Signing` is required; see [Release signing](#release-signing) for the
+community and official modes.)
 
 It sets (or clears) every variable from one profile table
 (`apps/mobile/plugins/build-features.js`), runs a clean prebuild, checks the
@@ -288,13 +314,29 @@ runtime capability, which the runtime sections report separately.
 
 ### Release signing
 
-A release APK is signed with the owner's permanent **LODNARB release key** and
-nothing else. Without it configured, Gradle refuses to package a release build,
-and `build-release.ps1` then checks the APK's actual signer against the public
-fingerprint pinned in `apps/mobile/signing/release-cert.sha256`. There is no
-silent fallback to the debug key: `.\scripts\build-release.ps1 -Profile full
--DevSigning` makes an explicitly labelled, debug-signed, **non-production**
-test build. Owner setup: **[docs/RELEASING.md](docs/RELEASING.md)**.
+Every release build names one of three signing modes, and there is no default
+and no fallback between them:
+
+```powershell
+.\scripts\build-release.ps1 -Profile full -Signing community -PromptForCredentials  # your own key
+.\scripts\build-release.ps1 -Profile full -Signing development                      # debug key, non-production
+.\scripts\build-release.ps1 -Profile full -Signing official -PromptForCredentials   # PostCog only
+```
+
+- **community** — your own key, generated with `keytool`, with your own
+  certificate fingerprint in `LODNARB_COMMUNITY_CERT_SHA256`. You need no
+  PostCog credential and never touch the official pin.
+- **development** — the template's debug key, announced as non-production.
+- **official** — PostCog's permanent key; its certificate must equal the public
+  pin in `apps/mobile/signing/release-cert.sha256`.
+
+Before packaging, Gradle opens the selected keystore (PKCS12 or JKS) and
+checks its certificate; afterwards the script checks the APK's actual signer.
+A missing, wrong or incomplete key stops the build. `-PromptForCredentials`
+passes the passwords to that one Gradle run without writing them anywhere.
+The APK records its mode, shown in **Diagnostics → Build → Signing**.
+Key generation, per-OS configuration (Windows, Linux, macOS), backups and
+verification: **[docs/RELEASING.md](docs/RELEASING.md)**.
 
 ### Build numbers
 
@@ -309,8 +351,9 @@ Installing the result on a phone is **optional and device-specific** — the APK
 lands in `apps/mobile/android/app/build/outputs/apk/release/`, and how you get
 it onto a device (`adb install -r <apk>`, a file transfer, or the vendor's own
 tooling) depends on your device, its unlock state and your signing setup. An
-unsigned or debug-signed release APK will not install over a differently signed
-one; see [docs/RELEASING.md](docs/RELEASING.md) for the signing configuration.
+APK will not install over one signed with a different certificate (official,
+community and development builds all differ); see
+[docs/RELEASING.md](docs/RELEASING.md#android-update-compatibility).
 
 ---
 
@@ -437,7 +480,7 @@ vesta/
 | Document | Description |
 |----------|-------------|
 | [Qualcomm NPU backend](docs/NPU-BACKEND.md) | **Build requirements, licensing, model bundles, error codes** |
-| [Releasing](docs/RELEASING.md) | Signing configuration and the release build |
+| [Releasing](docs/RELEASING.md) | Installing official APKs, signing modes, key setup, verification |
 | [Architecture](docs/ARCHITECTURE.md) | System design, principles, data flows |
 | [Specification](docs/SPEC.md) | Database schemas, tool schemas, API contracts |
 | [Product Requirements](docs/PRD.md) | Vision, user stories, success metrics |

@@ -44,7 +44,7 @@ import type { DiagnosticsSection } from "./report";
 import type { ModelBackendId } from "../models/types";
 // Type-only: the accessor next to it touches expo-constants, and this module
 // stays importable from a plain node test.
-import type { BuildProvenance, GeneratedFeatureState } from "../build/provenance";
+import type { BuildProvenance, GeneratedFeatureState, SigningProvenance } from "../build/provenance";
 
 /**
  * What is worth knowing about the hub without reprinting it.
@@ -377,7 +377,27 @@ export function buildProvenanceRows(
     { label: "Built with NPU", value: describeGeneratedFeature(p.features.npu) },
     { label: "Built with Router", value: describeGeneratedFeature(p.features.router) },
     { label: "Scheduling-only", value: describeGeneratedFeature(p.features.schedulingOnly) },
+    // The mode the build was packaged under, as the build recorded it — a
+    // build-time statement, not the APK attesting its own signature.
+    { label: "Signing", value: describeSigning(p.signing) },
   ];
+}
+
+/** The Signing value: one short token, the certificate prefix where known. */
+export function describeSigning(s: SigningProvenance): string {
+  const cert = s.certSha256 ? ` ${s.certSha256.slice(0, 8).toUpperCase()}…` : "";
+  switch (s.mode) {
+    case "official":
+      return `official (PostCog)${cert}`;
+    case "community":
+      return `community${cert}`;
+    case "development":
+      return s.buildType === "debug" ? "development (debug build)" : "development (debug key)";
+    case "not-selected":
+      return "no mode selected";
+    default:
+      return NOT_RECORDED;
+  }
 }
 
 /**

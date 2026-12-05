@@ -67,6 +67,20 @@
 // at configuration time, so a raw `gradlew assembleRelease` says what tree it
 // is packaging, and fails only when a build profile was explicitly requested
 // (`-PlodnarbExpectedProfile=full`) and the tree does not match it.
+//
+// SIGNING (schema 3)
+//
+// Which signing mode the APK was packaged under — official (PostCog key),
+// community (a developer's own key) or development (debug key) — plus the
+// build type and, for official/community, the PUBLIC certificate fingerprint
+// the build verified the key against before packaging. It arrives in
+// LODNARB_SIGNING_STAMP, which plugins/lodnarb-signing.gradle sets on each
+// expo-constants create<Variant>ExpoConfig task from the same Gradle
+// invocation's lodnarbSigningMode property (and removes for any variant it
+// cannot classify), so it describes this build, not a shell. Outside Gradle
+// (Metro, `expo config`) it is absent and the block is omitted: "not
+// recorded". It never carries a credential; the APK's real signer is checked
+// separately by plugins/release-signing.js.
 
 const { execFileSync } = require("child_process");
 const path = require("path");
@@ -76,10 +90,32 @@ const {
   provenanceFeatures,
   requestedPrebuildRun,
   setPrebuildRun,
+  requestedSigningStamp,
 } = require("./build-features");
 
 /** Bump when the shape of the injected object changes. Read by the app. */
-const PROVENANCE_SCHEMA = 2;
+const PROVENANCE_SCHEMA = 3;
+
+const SIGNING_MODES = ["official", "community", "development", "not-selected"];
+
+/**
+ * The signing stamp Gradle handed this process, validated; null when absent
+ * or malformed. Only whitelisted public fields survive.
+ */
+function parseSigningStamp(raw) {
+  if (typeof raw !== "string" || raw.trim() === "") return null;
+  let s;
+  try {
+    s = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!s || typeof s !== "object") return null;
+  if (!SIGNING_MODES.includes(s.mode)) return null;
+  if (s.buildType !== "release" && s.buildType !== "debug") return null;
+  const cert = typeof s.certSha256 === "string" && /^[0-9a-f]{64}$/.test(s.certSha256) ? s.certSha256 : null;
+  return omitNullish({ mode: s.mode, buildType: s.buildType, certSha256: cert });
+}
 
 /**
  * Whether `git status --porcelain` output describes a dirty tree.
@@ -156,7 +192,7 @@ function describeGitFailure(e) {
  * Pure apart from the two injected effects, so a test can assert the exact
  * shape the app will parse.
  */
-function buildProvenanceValue(run, now, stamps) {
+function buildProvenanceValue(run, now, stamps, signingStamp = null) {
   const git = collectGitState(run);
   // Null-valued keys are OMITTED rather than written as null. Two reasons: the
   // reader treats a missing key and a null key identically (both become "not
@@ -174,6 +210,8 @@ function buildProvenanceValue(run, now, stamps) {
     gitUnavailableReason: git.unavailable,
     // From the generated tree's stamps, handed in by the caller — see header.
     features: stamps ? provenanceFeatures(stamps) : null,
+    // From Gradle, for this variant — see header. Public facts only.
+    signing: parseSigningStamp(signingStamp),
   });
 }
 
@@ -275,8 +313,15 @@ function withBuildProvenance(config) {
         windowsHide: true,
       });
     // The generated tree, read from disk. Inside createExpoConfig this is the
-    // tree Gradle is about to package; nothing here consults the environment.
-    cached = buildProvenanceValue(run, new Date(), readFeatureStamps(path.join(cwd, "android")));
+    // tree Gradle is about to package; features never consult the environment.
+    // The signing stamp is the one value Gradle sets on this very task (see
+    // header), read through build-features.js, the single LODNARB_* reader.
+    cached = buildProvenanceValue(
+      run,
+      new Date(),
+      readFeatureStamps(path.join(cwd, "android")),
+      requestedSigningStamp(),
+    );
   }
 
   const next = {
@@ -313,6 +358,7 @@ module.exports.isDirtyPorcelain = isDirtyPorcelain;
 module.exports.collectGitState = collectGitState;
 module.exports.buildProvenanceValue = buildProvenanceValue;
 module.exports.PROVENANCE_SCHEMA = PROVENANCE_SCHEMA;
+module.exports.parseSigningStamp = parseSigningStamp;
 module.exports.injectFeatureReportBlock = injectFeatureReportBlock;
 module.exports.GRADLE_BLOCK = GRADLE_BLOCK;
 module.exports.BLOCK_START = BLOCK_START;

@@ -25,7 +25,10 @@ const plugin = require("../with-build-provenance") as {
   buildProvenanceValue: (
     run: (args: string[]) => string,
     now: Date,
+    stamps?: unknown,
+    signingStamp?: string,
   ) => Record<string, unknown>;
+  parseSigningStamp: (raw: unknown) => Record<string, unknown> | null;
   PROVENANCE_SCHEMA: number;
 };
 
@@ -186,6 +189,37 @@ describe("buildProvenanceValue", () => {
     ]);
     expect(value).not.toHaveProperty("dirty");
     expect(value).not.toHaveProperty("commit");
+  });
+
+  it("embeds the signing stamp Gradle handed it, public fields only", () => {
+    const git = fakeGit({ "rev-parse": `${SHA}\n`, status: "" });
+    const cert = "cb".repeat(32);
+    const official = plugin.buildProvenanceValue(
+      git,
+      now,
+      null,
+      JSON.stringify({ mode: "official", buildType: "release", certSha256: cert, storePassword: "hunter2" }),
+    );
+    expect(official.signing).toEqual({ mode: "official", buildType: "release", certSha256: cert });
+    expect(JSON.stringify(official)).not.toContain("hunter2");
+    expect(plugin.buildProvenanceValue(git, now, null, '{"mode":"development","buildType":"debug"}').signing).toEqual({
+      mode: "development",
+      buildType: "debug",
+    });
+    expect(plugin.buildProvenanceValue(git, now, null, '{"mode":"community","buildType":"release"}').signing).toEqual({
+      mode: "community",
+      buildType: "release",
+    });
+  });
+
+  it("omits signing (not recorded) when the stamp is absent or malformed", () => {
+    const git = fakeGit({ "rev-parse": `${SHA}\n`, status: "" });
+    for (const raw of [undefined, "", "not json", '"official"', '{"mode":"release","buildType":"release"}', '{"mode":"official"}']) {
+      expect(plugin.buildProvenanceValue(git, now, null, raw)).not.toHaveProperty("signing");
+    }
+    expect(
+      plugin.parseSigningStamp('{"mode":"official","buildType":"release","certSha256":"CB:75"}'),
+    ).toEqual({ mode: "official", buildType: "release" });
   });
 
   it("records the timestamp it was given, not the clock", () => {

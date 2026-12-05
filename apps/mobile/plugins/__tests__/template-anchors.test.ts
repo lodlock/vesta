@@ -14,7 +14,14 @@ import * as fs from "fs";
 import * as path from "path";
 import * as zlib from "zlib";
 
-const { injectReleaseSigning, RELEASE_SIGNING_LINE, GUARD_START, GUARD_END } = require("../with-android-signing");
+const {
+  injectReleaseSigning,
+  RELEASE_SIGNING_LINE,
+  RELEASE_SIGNING_CONFIG,
+  APPLY_START,
+  APPLY_END,
+  SIGNING_SCRIPT,
+} = require("../with-android-signing");
 const {
   registerSystemActionsPackage,
   addAppDependency,
@@ -66,35 +73,45 @@ describe("the installed Expo SDK's Android template", () => {
 });
 
 describe("with-android-signing against the shipped template", () => {
-  it("wires the release build type to the guarded upload keystore", () => {
+  it("applies the source signing script before android {} and wires the release build type", () => {
     const out = injectReleaseSigning(appBuildGradle!);
     expect(out).toContain(RELEASE_SIGNING_LINE);
-    expect(out).toContain("if (project.hasProperty('LODNARB_UPLOAD_STORE_FILE'))");
+    expect(out).toContain(RELEASE_SIGNING_CONFIG);
+    const apply = out.indexOf('apply from: new File(rootDir.getAbsoluteFile().getParentFile(), "plugins/lodnarb-signing.gradle")');
+    expect(apply).toBeGreaterThan(-1);
+    // Before android {}: the script defines what the signingConfigs block reads.
+    expect(apply).toBeLessThan(out.search(/^android \{/m));
+    expect(out.indexOf(APPLY_START)).toBeLessThan(apply);
+    expect(out.indexOf(APPLY_END)).toBeGreaterThan(apply);
     // The debug build type keeps the debug keystore.
     expect(out).toMatch(/debug \{\s*\n\s*signingConfig signingConfigs\.debug/);
   });
 
   it("never falls back to the debug key silently", () => {
-    const out = injectReleaseSigning(appBuildGradle!);
-    // The only path to signingConfigs.debug for the release build type is the explicit flag.
-    expect(RELEASE_SIGNING_LINE).toMatch(/^signingConfig findProperty\('lodnarbDevSigning'\) == 'debug' \? signingConfigs\.debug : /);
-    expect(RELEASE_SIGNING_LINE).toMatch(/signingConfigs\.release : null\)$/);
-    expect(RELEASE_SIGNING_LINE).not.toMatch(/signingConfigs\.release : signingConfigs\.debug/);
-    // The guard refuses to package a release artifact without the key, and announces debug signing.
-    const guard = out.slice(out.indexOf(GUARD_START), out.indexOf(GUARD_END));
-    expect(guard).toContain("(package|bundle)Release");
-    expect(guard).toContain("throw new GradleException('LODNARB release signing: refusing to package");
-    expect(guard).toContain("LODNARB_UPLOAD_STORE_PASSWORD");
-    expect(guard).toContain("does not exist");
-    expect(guard).toContain("logger.warn('LODNARB release signing: -PlodnarbDevSigning=debug");
-    // No secret value is ever printed: the guard names properties, never reads passwords into messages.
-    expect(guard).not.toMatch(/\+\s*findProperty\('LODNARB_UPLOAD_(STORE|KEY)_PASSWORD'\)/);
+    // The only path to signingConfigs.debug for the release build type is
+    // development mode; an incomplete key is null, which the script refuses.
+    expect(RELEASE_SIGNING_LINE).toBe(
+      "signingConfig lodnarbSigning.useDebugKey ? signingConfigs.debug : " +
+        "(lodnarbSigning.useReleaseConfig ? signingConfigs.release : null)",
+    );
+    // Passwords come straight from the selected mode's Gradle properties.
+    expect(RELEASE_SIGNING_CONFIG).toContain("storePassword findProperty(lodnarbSigning.prefix + 'STORE_PASSWORD')");
+    expect(RELEASE_SIGNING_CONFIG).toContain("storeType lodnarbSigning.storeType");
   });
 
   it("refuses a half-applied tree", () => {
     const out = injectReleaseSigning(appBuildGradle!);
-    const noGuard = out.slice(0, out.indexOf(GUARD_START));
-    expect(() => injectReleaseSigning(noGuard)).toThrow(/not wired/);
+    const noApply = out.slice(0, out.indexOf(APPLY_START)) + out.slice(out.indexOf(APPLY_END) + APPLY_END.length);
+    expect(() => injectReleaseSigning(noApply)).toThrow(/part of the LODNARB signing wiring/);
+  });
+
+  it("refuses a tree carrying the retired single-mode wiring", () => {
+    const retired = appBuildGradle!.replace(
+      /(\/\/ see[^\n]*\n\s*)signingConfig signingConfigs\.debug/,
+      "$1signingConfig findProperty('lodnarbDevSigning') == 'debug' ? signingConfigs.debug : null",
+    );
+    expect(retired).not.toBe(appBuildGradle);
+    expect(() => injectReleaseSigning(retired)).toThrow(/retired single-mode signing wiring/);
   });
 
   it("is idempotent", () => {
@@ -106,7 +123,13 @@ describe("with-android-signing against the shipped template", () => {
     const drifted = appBuildGradle!.replace(/\/\/ Caution![^\n]*\n/, "");
     expect(() => injectReleaseSigning(drifted)).toThrow(/no longer matches the Expo template/);
   });
+
+  it("the applied script exists in source, outside the generated tree", () => {
+    expect(fs.existsSync(SIGNING_SCRIPT)).toBe(true);
+    expect(path.relative(mobileRoot, SIGNING_SCRIPT)).toBe(path.join("plugins", "lodnarb-signing.gradle"));
+  });
 });
+
 
 describe("with-system-actions against the shipped template", () => {
   it("imports and registers SystemActionsPackage inside PackageList(...).apply", () => {

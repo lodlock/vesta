@@ -1,0 +1,6 @@
+# Official PostCog LODNARB release certificate - PUBLIC SHA-256 fingerprint.
+# Supplied by the owner on 2026-12-04. Not a secret: it is in every official APK.
+# Official builds (lodnarbSigningMode=official) refuse any other certificate.
+# Community builds never edit this file; they declare their own fingerprint in
+# LODNARB_COMMUNITY_CERT_SHA256 (docs/RELEASING.md).
+CB:75:2B:5C:A0:5C:AF:FE:4C:CE:B7:0B:3D:C2:86:6D:6C:C6:B7:C1:C2:F3:B9:C7:D2:48:38:9A:CE:65:79:CB

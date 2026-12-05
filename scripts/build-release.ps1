@@ -23,15 +23,17 @@
        prebuild — which exits 0 — cannot pass with an old tree), that its
        feature stamps match the profile, and that the files each stamp stands
        for are really there (or really gone); stops before Gradle otherwise;
-    5. runs assembleRelease with -PlodnarbExpectedProfile=<profile>, so Gradle
-       re-checks the tree at configuration time, before packaging;
+    5. runs assembleRelease with -PlodnarbExpectedProfile=<profile> and
+       -PlodnarbSigningMode=<mode>, so Gradle re-checks the tree, and (official
+       / community) opens the selected keystore and checks its certificate,
+       at configuration time, before packaging;
     6. re-verifies the tree, reads the build number this run allocated from the
        counter file (read-only), and verifies the APK's own embedded provenance:
        the profile, that build number, and the commit at HEAD;
-    6b. verifies WHICH certificate signed the APK, from the APK itself
-       (plugins/release-signing.js): by default it must be the pinned LODNARB
-       release certificate (apps/mobile/signing/release-cert.sha256), and the
-       build fails closed when the key, the pin or apksigner is missing;
+    6b. verifies WHICH certificate signed the APK, from the APK itself, and
+       that the APK's embedded signing provenance agrees
+       (plugins/release-signing.js --mode <mode>); fails closed when the key,
+       the pin (official) or apksigner is missing, or anything disagrees;
     7. restores the caller's LODNARB_* variables EXACTLY — absent stays absent,
        an empty value stays empty, a value stays that value — on every outcome,
        and only then exits.
@@ -50,18 +52,38 @@
   npu-scheduling-only  NPU on, Router off, Scheduling-only on — the sequence
                        README documented before `full` existed.
 
-.PARAMETER DevSigning
-  A NON-PRODUCTION test build signed with the debug key: passes
-  -PlodnarbDevSigning=debug to Gradle and checks the APK in debug mode. Without
-  it the build needs the LODNARB release key (docs/RELEASING.md) and never falls
-  back to the debug key.
+.PARAMETER Signing
+  Required; there is no default and no fallback between modes.
+  official     the permanent PostCog key (LODNARB_OFFICIAL_* Gradle
+               properties); the APK must be signed by the certificate pinned in
+               apps/mobile/signing/release-cert.sha256.
+  community    your own independently generated key (LODNARB_COMMUNITY_*
+               properties, including your own LODNARB_COMMUNITY_CERT_SHA256).
+               Needs no PostCog credential and no change to the official pin.
+  development  the debug key. A NON-PRODUCTION test build, announced as such.
+  See docs/RELEASING.md.
+
+.PARAMETER PromptForCredentials
+  official/community only. Prompts (hidden input) for the keystore and key
+  passwords and hands them to this one Gradle run as
+  ORG_GRADLE_PROJECT_LODNARB_<MODE>_STORE_PASSWORD / _KEY_PASSWORD process
+  environment variables, with --no-daemon so no Gradle daemon outlives the
+  build holding them. They are set only around the Gradle step and removed
+  (restored to their previous state) immediately after it, before any other
+  step runs. Nothing is written to disk. Do not also keep the passwords in a
+  gradle.properties file: a value supplied both ways is refused when the two
+  differ.
 
 .PARAMETER DryRun
   Print the profile, the environment it would set and the commands it would
   run, then exit. Sets nothing, runs no prebuild and no Gradle.
 
 .EXAMPLE
-  .\scripts\build-release.ps1 -Profile full
+  .\scripts\build-release.ps1 -Profile full -Signing official -PromptForCredentials
+.EXAMPLE
+  .\scripts\build-release.ps1 -Profile full -Signing community
+.EXAMPLE
+  .\scripts\build-release.ps1 -Profile full -Signing development
 #>
 [CmdletBinding()]
 param(
@@ -74,11 +96,16 @@ param(
 
   [switch]$DryRun,
 
-  [switch]$DevSigning,
+  [Parameter(Mandatory = $true)]
+  [ValidateSet("official", "community", "development")]
+  [string]$Signing,
+
+  [switch]$PromptForCredentials,
 
   # Test seams (scripts/__tests__ via apps/mobile/plugins/__tests__): a fixture
   # apps/mobile root, a fixed run token instead of a random one, and stand-ins
-  # for the three steps that would otherwise run Expo, Gradle and git. The
+  # for the steps that would otherwise run Expo, Gradle, git and the password
+  # prompt (ReadCredentials). The
   # verification steps are never replaceable.
   [Parameter(DontShow = $true)] [string]$MobileRoot,
   [Parameter(DontShow = $true)] [string]$RunToken,
@@ -94,12 +121,16 @@ $android = Join-Path $MobileRoot "android"
 $versionFile = Join-Path $MobileRoot "version.properties"
 # Always the repository's copy: the verifier is what is under test, never a fixture.
 $features = Join-Path $repoRoot "apps/mobile/plugins/build-features.js"
-$signing = Join-Path $repoRoot "apps/mobile/plugins/release-signing.js"
-$signingMode = if ($DevSigning) { "debug" } else { "release" }
+$signingVerifier = Join-Path $repoRoot "apps/mobile/plugins/release-signing.js"
+$signingPrefix = switch ($Signing) { "official" { "LODNARB_OFFICIAL_" } "community" { "LODNARB_COMMUNITY_" } default { $null } }
+$credentialEnv = @(
+  "ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD", "ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_PASSWORD",
+  "ORG_GRADLE_PROJECT_LODNARB_COMMUNITY_STORE_PASSWORD", "ORG_GRADLE_PROJECT_LODNARB_COMMUNITY_KEY_PASSWORD"
+)
 $apkPath = Join-Path $android "app/build/outputs/apk/release/app-release.apk"
 
 # Every variable this script may change. Restored exactly in `finally`.
-$managedEnv = @("LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PREBUILD_RUN")
+$managedEnv = @("LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PREBUILD_RUN") + $credentialEnv
 
 function Save-EnvState([string[]]$names) {
   $state = @{}
@@ -113,6 +144,12 @@ function Save-EnvState([string[]]$names) {
     }
   }
   return $state
+}
+
+function Select-EnvState([hashtable]$state, [string[]]$names) {
+  $subset = @{}
+  foreach ($n in $names) { if ($state.ContainsKey($n)) { $subset[$n] = $state[$n] } }
+  return $subset
 }
 
 function Restore-EnvState([hashtable]$state) {
@@ -140,6 +177,19 @@ function Invoke-Native([scriptblock]$command) {
 
 function Stop-Build([string]$message) { throw [System.InvalidOperationException]::new($message) }
 
+# A SecureString's plaintext, only for the instant it is copied into the
+# process environment. The unmanaged copy is zeroed and freed.
+function ConvertFrom-SecureStringPlain([System.Security.SecureString]$secure) {
+  $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+  try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+  finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+
+if ($PromptForCredentials -and -not $signingPrefix) {
+  Write-Host "BUILD STOPPED: -PromptForCredentials applies to -Signing official or community; development uses the debug key and needs no password." -ForegroundColor Red
+  exit 1
+}
+
 # --- 1. The profile's environment, from the one table -------------------------
 $envJson = & node $features profile-env $BuildProfile
 if ($LASTEXITCODE -ne 0) {
@@ -154,23 +204,24 @@ foreach ($p in $profileEnv.PSObject.Properties) {
   $shown = if ($null -eq $p.Value) { "<cleared>" } else { $p.Value }
   Write-Host ("  {0,-24} {1}" -f $p.Name, $shown)
 }
-if ($DevSigning) {
-  Write-Host "Signing: DEBUG key (-DevSigning) - NOT a production build" -ForegroundColor Yellow
-} else {
-  Write-Host "Signing: LODNARB release key (fails closed if it is not configured)"
+switch ($Signing) {
+  "official" { Write-Host "Signing: official - PostCog release key (LODNARB_OFFICIAL_*), pinned certificate; fails closed" }
+  "community" { Write-Host "Signing: community - your own key (LODNARB_COMMUNITY_*), your own certificate; NOT an official PostCog build" -ForegroundColor Yellow }
+  "development" { Write-Host "Signing: development - DEBUG key - NOT a production build" -ForegroundColor Yellow }
 }
-Write-Host "Steps: clean expo prebuild (run token) -> verify token + stamps + generated files -> assembleRelease -PlodnarbExpectedProfile=$BuildProfile -> verify tree + APK (profile, build number, commit)"
+if ($PromptForCredentials) { Write-Host "Credentials: prompted now, passed to the Gradle step only, as process environment variables (--no-daemon)" }
+Write-Host "Steps: clean expo prebuild (run token) -> verify token + stamps + generated files -> assembleRelease -PlodnarbExpectedProfile=$BuildProfile -PlodnarbSigningMode=$Signing -> verify tree + APK (profile, build number, commit) -> verify signer"
 
 if ($DryRun) {
   Write-Host ""
   Write-Host "Dry run: would run, in $MobileRoot"
   Write-Host "  npx expo prebuild --platform android --clean      (LODNARB_PREBUILD_RUN=<fresh token>)"
   Write-Host "  node plugins/build-features.js verify-tree $BuildProfile <android> --run <token>"
-  $devFlag = if ($DevSigning) { " -PlodnarbDevSigning=debug" } else { "" }
-  Write-Host "  (in android/) gradlew.bat assembleRelease -PlodnarbExpectedProfile=$BuildProfile$devFlag"
+  $daemonFlag = if ($PromptForCredentials) { " --no-daemon" } else { "" }
+  Write-Host "  (in android/) gradlew assembleRelease -PlodnarbExpectedProfile=$BuildProfile -PlodnarbSigningMode=$Signing$daemonFlag"
   Write-Host "  node plugins/build-features.js verify-tree $BuildProfile <android> --run <token>"
   Write-Host "  node plugins/build-features.js verify-apk $BuildProfile app/build/outputs/apk/release/app-release.apk --version-code <allocated> --commit <HEAD>"
-  Write-Host "  node plugins/release-signing.js verify-apk app/build/outputs/apk/release/app-release.apk --mode $signingMode"
+  Write-Host "  node plugins/release-signing.js verify-apk app/build/outputs/apk/release/app-release.apk --mode $Signing"
   Write-Host "Nothing was run and no environment variable was changed."
   exit 0
 }
@@ -186,13 +237,23 @@ $defaultSteps = @{
   Gradle     = {
     param($ctx)
     Push-Location -LiteralPath $ctx.AndroidRoot
-    $gradleArgs = @("assembleRelease", "-PlodnarbExpectedProfile=$($ctx.Profile)")
-    if ($ctx.DevSigning) { $gradleArgs += "-PlodnarbDevSigning=debug" }
-    try { .\gradlew.bat @gradleArgs } finally { Pop-Location }
+    $gradleArgs = @("assembleRelease", "-PlodnarbExpectedProfile=$($ctx.Profile)", "-PlodnarbSigningMode=$($ctx.Signing)")
+    if ($ctx.NoDaemon) { $gradleArgs += "--no-daemon" }
+    $onWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+    try { if ($onWindows) { .\gradlew.bat @gradleArgs } else { ./gradlew @gradleArgs } } finally { Pop-Location }
   }
   HeadCommit = {
     param($ctx)
     git -C $ctx.RepoRoot rev-parse HEAD
+  }
+  # Hidden input. Enter on the key prompt reuses the keystore password (PKCS12
+  # keystores made by keytool use one password for both).
+  ReadCredentials = {
+    param($ctx)
+    $store = Read-Host -AsSecureString "LODNARB $($ctx.Signing) keystore password"
+    $key = Read-Host -AsSecureString "LODNARB $($ctx.Signing) key password (Enter = same as keystore)"
+    if ($key.Length -eq 0) { $key = $store }
+    return @{ StorePassword = $store; KeyPassword = $key }
   }
 }
 $steps = @{}
@@ -205,7 +266,8 @@ $ctx = @{
   MobileRoot  = $MobileRoot
   AndroidRoot = $android
   RunToken    = $RunToken
-  DevSigning  = [bool]$DevSigning
+  Signing     = $Signing
+  NoDaemon    = [bool]$PromptForCredentials
 }
 
 function Read-VersionCode {
@@ -226,7 +288,16 @@ function Assert-Tree([string]$when) {
 
 $savedEnv = Save-EnvState $managedEnv
 $exitCode = 1
+$credentials = $null
 try {
+  if ($PromptForCredentials) {
+    # Asked before the long prebuild, held as SecureStrings until the Gradle step.
+    $credentials = & $steps.ReadCredentials $ctx
+    if (-not $credentials -or -not $credentials.StorePassword -or $credentials.StorePassword.Length -eq 0) {
+      Stop-Build "no keystore password was entered."
+    }
+  }
+
   # Set or CLEAR every flag, inside the protected scope. Clearing matters: a
   # profile that only set what it wants on would inherit LODNARB_SCHEDULING_ONLY=1.
   foreach ($p in $profileEnv.PSObject.Properties) {
@@ -246,9 +317,19 @@ try {
   Assert-Tree "after prebuild"
   $versionBefore = Read-VersionCode
 
-  # --- 5. Assemble; Gradle re-checks the tree before packaging --------------
-  Invoke-Native { & $steps.Gradle $ctx }
-  if ($LASTEXITCODE -ne 0) { Stop-Build "gradlew assembleRelease failed (exit $LASTEXITCODE)." }
+  # --- 5. Assemble; Gradle re-checks the tree and the key before packaging ---
+  if ($credentials) {
+    [Environment]::SetEnvironmentVariable("ORG_GRADLE_PROJECT_$($signingPrefix)STORE_PASSWORD", (ConvertFrom-SecureStringPlain $credentials.StorePassword), "Process")
+    [Environment]::SetEnvironmentVariable("ORG_GRADLE_PROJECT_$($signingPrefix)KEY_PASSWORD", (ConvertFrom-SecureStringPlain $credentials.KeyPassword), "Process")
+  }
+  try {
+    Invoke-Native { & $steps.Gradle $ctx }
+    $gradleExit = $LASTEXITCODE
+  } finally {
+    # Gone before any later step (verification, git) can inherit them.
+    if ($credentials) { Restore-EnvState (Select-EnvState $savedEnv $credentialEnv) }
+  }
+  if ($gradleExit -ne 0) { Stop-Build "gradlew assembleRelease failed (exit $gradleExit)." }
 
   # --- 6. Nothing moved underneath us, and the APK is THIS run's -------------
   Assert-Tree "after assembleRelease"
@@ -269,11 +350,15 @@ try {
   if ($LASTEXITCODE -ne 0) { Stop-Build "the APK is not this run's build of profile '$BuildProfile': $apkPath" }
 
   # --- 6b. Which certificate signed it, read from the APK ---------------------
-  Invoke-Native { & node $signing verify-apk $apkPath --mode $signingMode --mobile-root $MobileRoot }
+  Invoke-Native { & node $signingVerifier verify-apk $apkPath --mode $Signing --mobile-root $MobileRoot }
   if ($LASTEXITCODE -ne 0) { Stop-Build "the APK's signer is not the one this build requires (see the SIGNING line above): $apkPath" }
 
   Write-Host ""
-  $signedWith = if ($DevSigning) { "DEBUG key - not for production" } else { "the LODNARB release key" }
+  $signedWith = switch ($Signing) {
+    "official" { "the official PostCog key" }
+    "community" { "your community key - not an official PostCog build" }
+    default { "the DEBUG key - not for production" }
+  }
   Write-Host "OK: $apkPath is build $versionAfter of $commit, matches profile '$BuildProfile', signed with $signedWith." -ForegroundColor Green
   $exitCode = 0
 } catch {
@@ -284,5 +369,8 @@ try {
   # Every outcome, including Ctrl+C: the caller's shell gets back exactly the
   # LODNARB_* state it had.
   Restore-EnvState $savedEnv
+  if ($credentials) {
+    foreach ($k in @("StorePassword", "KeyPassword")) { if ($credentials[$k]) { $credentials[$k].Dispose() } }
+  }
 }
 exit $exitCode

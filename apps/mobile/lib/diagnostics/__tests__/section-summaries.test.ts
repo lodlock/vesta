@@ -46,6 +46,7 @@ const build: BuildProvenance = {
   dirty: false, builtAtMs: now.getTime(), builtAt: now.toISOString(),
   gitUnavailableReason: null, stamped: true,
   features: { npu: "on", router: "on", schedulingOnly: "off", recorded: true, treeFound: true },
+  signing: { mode: "official", buildType: "release", certSha256: null },
 };
 
 const hub: HubDiag = {

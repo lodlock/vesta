@@ -1,33 +1,41 @@
 #!/usr/bin/env node
-// Verifies WHICH certificate signed a built APK, from the APK itself.
+// Verifies WHICH certificate signed a built APK, from the APK itself, and that
+// the APK's embedded signing provenance agrees with it.
 //
-// The Gradle guard (plugins/with-android-signing.js) refuses to package a
-// release build without the LODNARB release key configured. This is the second
-// half: after the build, the APK's signer must be the owner's permanent release
-// certificate, identified by its PUBLIC SHA-256 fingerprint pinned in
-// apps/mobile/signing/release-cert.sha256. The fingerprint is not a secret; the
-// keystore and its passwords never enter the repository.
+// plugins/lodnarb-signing.gradle refuses to package a release build unless an
+// explicit signing mode is selected and, for official/community, the selected
+// key's certificate matches the expected fingerprint. This is the second half:
+// after the build, the APK's actual signer (apksigner) and the signing stamp
+// the build embedded in assets/app.config (plugins/with-build-provenance.js)
+// must both say the same thing as the mode that was asked for.
 //
-//   node plugins/release-signing.js verify-apk <apk> --mode release|debug [--mobile-root <dir>]
+//   node plugins/release-signing.js verify-apk <apk> --mode official|community|development
+//        [--expected-sha256 <fingerprint>] [--mobile-root <dir>]
 //
-//   release  FAILS unless the pin file exists and the APK has exactly one
-//            signer whose certificate SHA-256 equals it. No pin, no apksigner,
-//            an unverifiable APK, or a different certificate (including the
-//            debug key) all stop the build.
-//   debug    a build explicitly made with -PlodnarbDevSigning=debug. Prints the
-//            signer and says it is NOT a production build. Fails only if the
-//            APK does not verify at all.
+//   official     FAILS unless the pin apps/mobile/signing/release-cert.sha256
+//                exists, the APK has exactly one signer, that signer is the
+//                pin, and the APK's stamp says official with the same
+//                certificate.
+//   community    FAILS unless the APK has exactly one signer, its stamp says
+//                community, the signer equals the stamp's certificate (and
+//                --expected-sha256, when given), and the signer is neither the
+//                official certificate nor an Android debug key.
+//   development  a debug-signed, NON-PRODUCTION build. Prints the signer and
+//                says so; fails if the APK does not verify, its stamp does not
+//                say development, or the signer is the official certificate.
 //
-// apksigner comes from the newest Android SDK build-tools under ANDROID_HOME /
-// ANDROID_SDK_ROOT, or from LODNARB_APKSIGNER (a .js path runs under node; the
-// build-script tests use that to stand in for the SDK tool, while the parsing
-// and comparison below stay real).
+// The fingerprint is public; the keystore and its passwords never pass through
+// here. apksigner comes from the newest Android SDK build-tools under
+// ANDROID_HOME / ANDROID_SDK_ROOT, or from LODNARB_APKSIGNER (a .js path runs
+// under node; the build-script tests use that to stand in for the SDK tool,
+// while the parsing and comparison below stay real).
 
 const fs = require("fs");
 const path = require("path");
 const { spawnSync } = require("child_process");
 
 const PIN_RELATIVE = path.join("signing", "release-cert.sha256");
+const MODES = ["official", "community", "development"];
 
 /** Normalises "AB:cd:…" / "abcd…" to 64 lowercase hex characters, or null. */
 function normalizeFingerprint(text) {
@@ -36,14 +44,16 @@ function normalizeFingerprint(text) {
   return /^[0-9a-f]{64}$/.test(hex) ? hex : null;
 }
 
+const colon = (hex) => hex.toUpperCase().match(/../g).join(":");
+
 /**
- * The pinned release fingerprint.
+ * The pinned official fingerprint.
  * @returns {{ ok: true, value: string } | { ok: false, reason: string }}
  */
 function readPinnedFingerprint(mobileRoot, fsImpl = fs) {
   const file = path.join(mobileRoot, PIN_RELATIVE);
   if (!fsImpl.existsSync(file)) {
-    return { ok: false, reason: `no pinned release certificate: ${PIN_RELATIVE} does not exist (see docs/RELEASING.md)` };
+    return { ok: false, reason: `no pinned official certificate: ${PIN_RELATIVE} does not exist (see docs/RELEASING.md)` };
   }
   const value = normalizeFingerprint(fsImpl.readFileSync(file, "utf8"));
   if (!value) return { ok: false, reason: `${PIN_RELATIVE} does not hold one SHA-256 fingerprint` };
@@ -68,6 +78,28 @@ function signerDns(output) {
   let m;
   while ((m = re.exec(output)) !== null) dns.push(m[1]);
   return dns;
+}
+
+/**
+ * The signing stamp from an APK's embedded config, validated. Anything
+ * malformed is `null` ("not recorded"), never a guess.
+ * @returns {{mode: string, buildType: string, certSha256: string|null} | null}
+ */
+function readSigningStamp(config) {
+  const s = config && config.extra && config.extra.buildProvenance && config.extra.buildProvenance.signing;
+  if (!s || typeof s !== "object") return null;
+  if (![...MODES, "not-selected"].includes(s.mode)) return null;
+  if (s.buildType !== "release" && s.buildType !== "debug") return null;
+  return { mode: s.mode, buildType: s.buildType, certSha256: normalizeFingerprint(s.certSha256) };
+}
+
+/** Reads and parses assets/app.config out of an APK. */
+async function readEmbeddedConfig(apkPath, fsImpl = fs) {
+  const JSZip = require("jszip");
+  const zip = await JSZip.loadAsync(fsImpl.readFileSync(apkPath));
+  const entry = zip.file("assets/app.config");
+  if (!entry) throw new Error(`${apkPath} contains no assets/app.config`);
+  return JSON.parse(await entry.async("string"));
 }
 
 function compareVersionsDesc(a, b) {
@@ -101,18 +133,41 @@ function findApksigner(env = process.env, fsImpl = fs) {
 }
 
 /**
- * @returns {{ ok: boolean, lines: string[] }}
+ * @param {string} apkPath
+ * @param {string} mode official | community | development
+ * @param {{ mobileRoot: string, expectedSha256?: string, env?: object, run?: Function,
+ *           fsImpl?: object, readConfig?: (apk: string) => Promise<object> }} options
+ * @returns {Promise<{ ok: boolean, lines: string[] }>}
  */
-function verifyApkSigner(apkPath, mode, { mobileRoot, env = process.env, run = spawnSync, fsImpl = fs } = {}) {
+async function verifyApkSigner(apkPath, mode, options = {}) {
+  const { mobileRoot, expectedSha256, env = process.env, run = spawnSync, fsImpl = fs } = options;
+  const readConfig = options.readConfig ?? ((apk) => readEmbeddedConfig(apk, fsImpl));
   const lines = [];
   const fail = (msg) => ({ ok: false, lines: [...lines, `SIGNING: ${msg}`] });
-  if (mode !== "release" && mode !== "debug") return fail(`unknown mode '${mode}' (release|debug)`);
+  if (!MODES.includes(mode)) return fail(`unknown mode '${mode}' (official|community|development)`);
 
-  let pin = null;
-  if (mode === "release") {
-    const read = readPinnedFingerprint(mobileRoot, fsImpl);
-    if (!read.ok) return fail(read.reason);
-    pin = read.value;
+  // The official pin: required for official, and the thing community and
+  // development builds must NOT be signed with. A missing pin is fatal only
+  // where it is the expectation.
+  const pinRead = readPinnedFingerprint(mobileRoot, fsImpl);
+  const pin = pinRead.ok ? pinRead.value : null;
+  if (mode === "official" && !pin) return fail(pinRead.reason);
+
+  let expected = null;
+  if (expectedSha256 !== undefined) {
+    expected = normalizeFingerprint(expectedSha256);
+    if (!expected) return fail("--expected-sha256 is not one SHA-256 fingerprint");
+  }
+
+  let stamp;
+  try {
+    stamp = readSigningStamp(await readConfig(apkPath));
+  } catch (e) {
+    return fail(`cannot read the APK's embedded provenance: ${e && e.message ? e.message : e}`);
+  }
+  if (!stamp) return fail("the APK's embedded provenance records no signing mode; it was not built by this signing configuration");
+  if (stamp.mode !== mode || stamp.buildType !== "release") {
+    return fail(`the APK's embedded provenance says ${stamp.mode} (${stamp.buildType} build type), but ${mode} was requested`);
   }
 
   const tool = findApksigner(env, fsImpl);
@@ -129,43 +184,70 @@ function verifyApkSigner(apkPath, mode, { mobileRoot, env = process.env, run = s
   const digests = parseSignerDigests(out);
   const dns = signerDns(out);
   if (digests.length === 0) return fail("apksigner reported no signer certificate");
-  lines.push(`Signer certificate SHA-256: ${digests.join(", ")}${dns.length ? ` (${dns.join("; ")})` : ""}`);
+  lines.push(`Signer certificate SHA-256: ${digests.map(colon).join(", ")}${dns.length ? ` (${dns.join("; ")})` : ""}`);
+  if (digests.length !== 1) return fail(`expected exactly one signer, found ${digests.length}`);
+  const signer = digests[0];
+  const debugDn = dns.some((dn) => /CN=Android Debug/i.test(dn));
 
-  if (mode === "debug") {
-    lines.push("DEBUG-SIGNED (-PlodnarbDevSigning=debug): NOT a production LODNARB build.");
+  if (mode === "development") {
+    if (pin && signer === pin) return fail("a development build is signed with the official certificate; use --mode official");
+    lines.push("DEVELOPMENT-SIGNED (lodnarbSigningMode=development): NOT a production LODNARB build.");
     return { ok: true, lines };
   }
-  if (digests.length !== 1) return fail(`expected exactly one signer, found ${digests.length}`);
-  if (digests[0] !== pin) {
-    return fail(`the APK is signed by ${digests[0]}, not the pinned LODNARB release certificate ${pin}`);
+  if (debugDn) return fail(`the APK is signed with an Android debug key, which ${mode} mode never accepts`);
+  if (mode === "official") {
+    if (signer !== pin) return fail(`the APK is signed by ${colon(signer)}, not the pinned official certificate ${colon(pin)}`);
+    if (stamp.certSha256 !== pin) return fail("the APK's embedded provenance names a different certificate than the official pin");
+    if (expected && expected !== pin) return fail("--expected-sha256 is not the official pin");
+    lines.push("Signed with the pinned official PostCog LODNARB certificate.");
+    return { ok: true, lines };
   }
-  lines.push("Signed with the pinned LODNARB release certificate.");
+  // community
+  if (pin && signer === pin) return fail("a community build is signed with the official PostCog certificate; use --mode official");
+  if (!stamp.certSha256) return fail("the APK's embedded provenance records no community certificate");
+  if (signer !== stamp.certSha256) {
+    return fail(`the APK is signed by ${colon(signer)}, not the community certificate it declares ${colon(stamp.certSha256)}`);
+  }
+  if (expected && signer !== expected) return fail(`the APK is signed by ${colon(signer)}, not --expected-sha256 ${colon(expected)}`);
+  lines.push("COMMUNITY-SIGNED: signed with the developer's own key; NOT an official PostCog build.");
   return { ok: true, lines };
 }
 
-function main(argv) {
+async function main(argv) {
   const [cmd, apk, ...rest] = argv;
   const opt = (name) => {
     const i = rest.indexOf(name);
     return i >= 0 ? rest[i + 1] : undefined;
   };
   if (cmd !== "verify-apk" || !apk) {
-    process.stderr.write("usage: release-signing.js verify-apk <apk> --mode release|debug [--mobile-root <dir>]\n");
+    process.stderr.write(
+      "usage: release-signing.js verify-apk <apk> --mode official|community|development [--expected-sha256 <fp>] [--mobile-root <dir>]\n",
+    );
     return 2;
   }
   const mobileRoot = opt("--mobile-root") ?? path.resolve(__dirname, "..");
-  const res = verifyApkSigner(apk, opt("--mode"), { mobileRoot });
+  const res = await verifyApkSigner(apk, opt("--mode"), { mobileRoot, expectedSha256: opt("--expected-sha256") });
   for (const l of res.lines) (res.ok ? process.stdout : process.stderr).write(`${l}\n`);
   return res.ok ? 0 : 1;
 }
 
-if (require.main === module) process.exitCode = main(process.argv.slice(2));
+if (require.main === module) {
+  main(process.argv.slice(2)).then(
+    (code) => (process.exitCode = code),
+    (e) => {
+      process.stderr.write(`SIGNING: ${e && e.stack ? e.stack : e}\n`);
+      process.exitCode = 1;
+    },
+  );
+}
 
 module.exports = {
   PIN_RELATIVE,
+  MODES,
   normalizeFingerprint,
   readPinnedFingerprint,
   parseSignerDigests,
+  readSigningStamp,
   findApksigner,
   verifyApkSigner,
 };

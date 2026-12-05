@@ -480,7 +480,7 @@ function main(argv) {
 
   console.log("");
   if (problems.length === 0) {
-    console.log("Ready. Build with: .\\scripts\\build-release.ps1 -Profile " + profiles[0] + "  (Windows), or prebuild + Gradle as in README.");
+    console.log("Ready. Build with: .\\scripts\\build-release.ps1 -Profile " + profiles[0] + " -Signing <community|development|official>  (Windows), or prebuild + Gradle as in README and docs/RELEASING.md.");
     return 0;
   }
   console.log(problems.length + " problem(s):");

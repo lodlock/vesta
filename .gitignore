@@ -12,10 +12,16 @@ web-build/
 # macOS
 .DS_Store
 
-# Secrets & keys
+# Secrets & keys. Keystores belong outside the checkout entirely
+# (docs/RELEASING.md); these patterns are the backstop, not the plan.
 *.pem
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.bks
+keystore.properties
+signing.properties
 .env
 .env.*
 .env*.local

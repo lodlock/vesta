@@ -36,6 +36,14 @@
 //                               from the build shell's LODNARB_* variables, which
 //                               are prebuild inputs and say nothing about a
 //                               tree generated earlier.
+//   signing (schema 3)          the signing mode the APK was packaged under —
+//                               official (PostCog key), community (a
+//                               developer's own key) or development (debug
+//                               key) — handed to the provenance plugin by the
+//                               same Gradle invocation that selected it
+//                               (plugins/lodnarb-signing.gradle). A build-time
+//                               statement: the APK does not attest its own
+//                               signature, so this is never shown as proof.
 //
 // Three separate facts, deliberately not merged anywhere:
 //   source provenance            commit + dirty: what source this came from.
@@ -74,6 +82,33 @@ export interface RawBuildProvenance {
     router?: string;
     schedulingOnly?: string;
   } | null;
+  /** Schema 3. Public facts only; never a credential. */
+  signing?: {
+    mode?: string;
+    buildType?: string;
+    certSha256?: string;
+  } | null;
+}
+
+/**
+ * The signing mode a build was packaged under.
+ *
+ * `not-selected` is a release-variant config generated without a mode (no
+ * APK can be packaged that way, but the config task can still run);
+ * `not-recorded` is an APK built before signing provenance existed, or outside
+ * Gradle. Neither is "development".
+ */
+export type SigningMode = "official" | "community" | "development" | "not-selected" | "not-recorded";
+
+export interface SigningProvenance {
+  mode: SigningMode;
+  /** The Android build type the config was generated for, or null. */
+  buildType: "release" | "debug" | null;
+  /**
+   * The PUBLIC certificate fingerprint the build checked the key against
+   * before packaging (official/community), 64 lowercase hex. Null otherwise.
+   */
+  certSha256: string | null;
 }
 
 /**
@@ -130,6 +165,8 @@ export interface BuildProvenance {
   gitUnavailableReason: string | null;
   /** What the Android tree was GENERATED with. See {@link GeneratedFeatures}. */
   features: GeneratedFeatures;
+  /** Which signing mode the build was packaged under. See {@link SigningProvenance}. */
+  signing: SigningProvenance;
   /**
    * No `extra.buildProvenance` at all.
    *
@@ -174,6 +211,25 @@ export function readGeneratedFeatures(raw: unknown): GeneratedFeatures {
   };
 }
 
+const SIGNING_MODES: readonly SigningMode[] = ["official", "community", "development", "not-selected"];
+
+/** The signing block, validated. Anything malformed is not-recorded. */
+export function readSigningProvenance(raw: unknown): SigningProvenance {
+  const block =
+    raw !== null && typeof raw === "object"
+      ? (raw as NonNullable<RawBuildProvenance["signing"]>)
+      : null;
+  const mode = SIGNING_MODES.find((m) => m === block?.mode);
+  const buildType =
+    block?.buildType === "release" || block?.buildType === "debug" ? block.buildType : null;
+  if (!mode || !buildType) return { mode: "not-recorded", buildType: null, certSha256: null };
+  const cert =
+    typeof block?.certSha256 === "string" && /^[0-9a-f]{64}$/.test(block.certSha256)
+      ? block.certSha256
+      : null;
+  return { mode, buildType, certSha256: cert };
+}
+
 /**
  * Reads provenance out of an Expo config, defensively.
  *
@@ -207,6 +263,7 @@ export function readBuildProvenance(
     builtAt: nonEmptyString(stamp?.builtAt),
     gitUnavailableReason: nonEmptyString(stamp?.gitUnavailableReason),
     features: readGeneratedFeatures(stamp?.features),
+    signing: readSigningProvenance(stamp?.signing),
     stamped: stamp !== null,
   };
 }

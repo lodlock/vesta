@@ -44,7 +44,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | IMPLEMENTED (source) | `rebrand-lodnarb` (`.worktrees/ln`) | Owner signing setup (`docs/RELEASING.md`); first LODNARB APK 1208; physical checklist below; R8 dex and JNI export checks on that APK | Owner creates the release key and pins its fingerprint; then build 1208 and run the physical checklist |
+| G01 | LODNARB rebrand | IMPLEMENTED (source) | `rebrand-lodnarb` (`.worktrees/ln`) | First LODNARB APK 1208 (official signing); physical checklist below; R8 dex and JNI export checks on that APK | Owner configures `LODNARB_OFFICIAL_*` (`docs/RELEASING.md` → Official signing), then builds 1208 with `-Signing official -PromptForCredentials` and runs the physical checklist |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -56,7 +56,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 
 | ID | Name | Bugs | Status | Depends on | Proposed branch |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | #92 (fixed in source), #95, #96 | IMPLEMENTED (source) | owner release key (for the APK) | `rebrand-lodnarb` |
+| G01 | LODNARB rebrand | #92 (fixed in source), #95, #96 | IMPLEMENTED (source) | owner's local official-signing configuration (for the APK) | `rebrand-lodnarb` |
 | G02 | Diagnostics truthfulness | #88 #90 #17 #94 #12 #16 | NOT STARTED | — | `diagnostics-truthfulness` |
 | G03 | Qualcomm Hub discovery | #91 | NOT STARTED | — | `npu-hub-discovery-sm8850` |
 | G04 | Tool-turn rendering and reasoning | #89 #7 #54 #55 #65 #3 | NOT STARTED | — | `tool-turn-rendering` |
@@ -139,8 +139,25 @@ G21-M1 runtime theme tokens ──> every later G21 milestone; G08/G09 UI work  
 
 **Status:** IMPLEMENTED (source), 2026-12-02, on `rebrand-lodnarb` in `.worktrees/ln` (from
 `integration-2026-10-25` at `f33ef31`). Not merged. The first LODNARB APK and the physical
-acceptance below are outstanding; the APK needs the owner's release-signing setup first (or an
-explicitly debug-signed `-DevSigning` test build, if the owner chooses one).
+acceptance below are outstanding; the APK needs only the owner's local official-signing
+configuration (`LODNARB_OFFICIAL_STORE_FILE` / `_KEY_ALIAS`; passwords prompted per build).
+
+**Signing (2026-12-04).** The owner generated, verified and backed up the permanent PostCog
+release key; its public certificate SHA-256
+`CB:75:2B:5C:A0:5C:AF:FE:4C:CE:B7:0B:3D:C2:86:6D:6C:C6:B7:C1:C2:F3:B9:C7:D2:48:38:9A:CE:65:79:CB`
+is pinned in `apps/mobile/signing/release-cert.sha256`. Because LODNARB is public open
+source, signing has three explicit modes (`lodnarbSigningMode`, `build-release.ps1
+-Signing`): **official** (PostCog key, pinned certificate), **community** (a developer's own
+key and own `LODNARB_COMMUNITY_CERT_SHA256`, refused if it is the official certificate; no
+PostCog credential needed) and **development** (debug key, announced). No default, no
+fallback; disjoint `LODNARB_OFFICIAL_*` / `LODNARB_COMMUNITY_*` properties (the pre-release
+`LODNARB_UPLOAD_*` / `-DevSigning` are retired). Logic in `plugins/lodnarb-signing.gradle`
+(source, applied by `with-android-signing.js`, survives clean prebuild): the selected
+keystore (PKCS12 or JKS, type read from the file header) is opened and its certificate
+checked before packaging. Build provenance schema 3 records the mode (Diagnostics → Build →
+Signing). `build-release.ps1 -PromptForCredentials` injects passwords for one `--no-daemon`
+Gradle run as `ORG_GRADLE_PROJECT_*` process variables. Owner and community instructions:
+`docs/RELEASING.md`.
 
 **Owner decisions (2026-12-02), resolving D-R1…D-R10:** publisher PostCog (`postcog.com`);
 product LODNARB; application ID **and** Kotlin namespace `com.postcog.lodnarb` (D-R1 b, D-R2);
@@ -164,8 +181,7 @@ preserved and extended (README "Upstream and attribution"). `apps/mobile/lib/bra
 agrees with `app.json`, every Kotlin package, JNI symbols, AIDL, R8 rules for the reflective
 loads, system prompt in EN/IT) and `lib/__tests__/rebrand-guard.test.ts` (every remaining
 Vesta-era token in code, native, plugins, scripts and CI is on an explicit allowlist with its
-reason). Signing: `plugins/with-android-signing.js` (Gradle guard), `plugins/release-signing.js`
-(APK signer vs. `apps/mobile/signing/release-cert.sha256`), `build-release.ps1 -DevSigning`.
+reason). Signing: see "Signing (2026-12-04)" above.
 
 **Intentional legacy identifiers** (allowlisted): router manifest/eval contract fields
 `minVestaVersion`/`maxVestaVersion`/`vestaVersion` and reason codes `vesta-too-old`/
@@ -274,14 +290,28 @@ migration cost.
   - *Done 2026-12-02 (source):* tsc; Jest (all suites, incl. the two new guards and the
     signing tests); plugin suites; clean `full` prebuild + `verify-tree`; JVM
     `testDebugUnitTest` (app 128/128); Gradle dry-run of the signing guard (refuses without the
-    key, names missing properties, announces `-PlodnarbDevSigning=debug`, debug builds
-    unaffected); shared allocator byte-identical, next = 1208.
-  - *Outstanding (needs the APK):* `build-release.ps1 -Profile full` APK verification incl. the
-    signer check; R8 dex check (`LodnarbNpuModule`/`LodnarbRouterModule` constructors kept);
+    key, names missing properties, debug builds unaffected); shared allocator byte-identical,
+    next = 1208.
+  - *Done 2026-12-04 (signing modes):* plugin/script/provenance suites (template anchors 22,
+    release-signing 16, build-release script 45 under Windows PowerShell 5.1 and PowerShell 7,
+    provenance plugin and app parser, Diagnostics rows); clean `full` prebuild + `verify-tree`
+    with the new wiring; real-Gradle self-test with **throwaway** keys only (no owner
+    credential accessed): `--dry-run assembleRelease` passes for community PKCS12 and JKS
+    keys and refuses no mode, an unknown mode, missing properties, a wrong store or key
+    password, a certificate mismatch, a community fingerprint equal to the official pin, an
+    Android debug key, a store-type mismatch, a relative path, a keystore inside the checkout,
+    conflicting password sources, and an official build with a non-pinned key; development
+    warns; `assembleDebug` unaffected; `:app:signingReport` shows AGP loading the PKCS12 key
+    through the release config. Allocator byte-identical before/after, next = 1208.
+  - *Outstanding (needs the APK):* `build-release.ps1 -Profile full -Signing official` APK
+    verification incl. the signer check and the embedded signing stamp (the Gradle →
+    `createReleaseExpoConfig` → provenance path is exercised only by a real APK build; a
+    missing stamp fails the post-build check closed); R8 dex check (`LodnarbNpuModule`/`LodnarbRouterModule` constructors kept);
     `liblodnarb_needle_jni.so` exports `Java_com_postcog_lodnarb_NeedleNative_*` (fetch the
     Needle engine first, #96).
 - **Physical (one full-profile APK, fresh install beside Vesta, which stays installed and
-  untouched):** the APK's signer is the pinned LODNARB certificate; launcher label and icon;
+  untouched):** the APK's signer is the pinned official certificate and Diagnostics → Build
+  shows *Signing: official (PostCog) CB752B5C…*; launcher label and icon;
   splash; Settings footer; system prompt persona answer in EN and IT; widget add, chat bar,
   mic, cold/warm/backgrounded links; default-assistant selection, ACTION_ASSIST, lock-screen
   assist and Open chat; foreground service notification and channel names; a reminder

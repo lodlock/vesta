@@ -46,7 +46,38 @@ describe("readBuildProvenance", () => {
         recorded: false,
         treeFound: null,
       },
+      // Likewise signing provenance (schema 3).
+      signing: { mode: "not-recorded", buildType: null, certSha256: null },
       stamped: true,
+    });
+  });
+
+  describe("signing (schema 3)", () => {
+    const withSigning = (signing: unknown) =>
+      readBuildProvenance({ extra: { buildProvenance: { schema: 3, signing } } }).signing;
+    const CERT = "cb".repeat(32);
+
+    it("reads each mode the build can record", () => {
+      expect(withSigning({ mode: "official", buildType: "release", certSha256: CERT })).toEqual({
+        mode: "official",
+        buildType: "release",
+        certSha256: CERT,
+      });
+      expect(withSigning({ mode: "community", buildType: "release", certSha256: CERT }).mode).toBe("community");
+      expect(withSigning({ mode: "development", buildType: "debug" })).toEqual({
+        mode: "development",
+        buildType: "debug",
+        certSha256: null,
+      });
+      expect(withSigning({ mode: "not-selected", buildType: "release" }).mode).toBe("not-selected");
+    });
+
+    it("never guesses: an unknown mode, build type or malformed certificate is not recorded", () => {
+      expect(withSigning(undefined).mode).toBe("not-recorded");
+      expect(withSigning({ mode: "release", buildType: "release" }).mode).toBe("not-recorded");
+      expect(withSigning({ mode: "official" }).mode).toBe("not-recorded");
+      expect(withSigning({ mode: "official", buildType: "release", certSha256: "XYZ" }).certSha256).toBeNull();
+      expect(withSigning("official").mode).toBe("not-recorded");
     });
   });
 
