@@ -175,13 +175,34 @@ clearing, no migration, no assumed access to Vesta's private storage or credenti
 **What the source migration did** (details: CHANGELOG `[Unreleased]`, commit message):
 inventory rows 1–13 and 16–20, 23 and 24 renamed; row 14 verified unaffected (no router digest
 changed; the canonical-inference and tool-surface freeze tests pass unchanged); row 15 artwork
-retained (inventory in `AGENT_HANDOFF.md`); row 21 is the owner's later action; row 22
+replaced on 2026-12-05 (below); row 21 is the owner's later action; row 22
 preserved and extended (README "Upstream and attribution"). `apps/mobile/lib/brand.ts` holds
 `PLATFORM` and `DEFAULT_ASSISTANT_NAME`. Guard tests: `lib/__tests__/brand.test.ts` (identity
 agrees with `app.json`, every Kotlin package, JNI symbols, AIDL, R8 rules for the reflective
 loads, system prompt in EN/IT) and `lib/__tests__/rebrand-guard.test.ts` (every remaining
 Vesta-era token in code, native, plugins, scripts and CI is on an explicit allowlist with its
 reason). Signing: see "Signing (2026-12-04)" above.
+
+**Artwork (2026-12-05).** The owner's *LODNARB Production Artwork v1* package (its SHA-256
+manifest verified 30/30) replaces every active upstream image:
+- the launcher icon and the adaptive foreground, background and monochrome layers;
+- the splash;
+- the widget and Quick Chat logo (`ic_lodnarb_logo`, `drawable-nodpi`);
+- a white alpha small icon for the foreground service (`ic_lodnarb_notification`, previously
+  the stock `ic_dialog_info`) and for reminders (`expo-notifications` `icon`);
+- the chat empty state: the dragon plus the light-surface wordmark image, with
+  `accessibilityLabel` LODNARB;
+- the README lockups.
+
+All of it is wired through `app.json`, `native/android/src/main/res` and the existing config
+plugins, so it survives a clean prebuild. The mapping, SDK 58 scaling notes, generated sizes
+and SHA-256 values are in `apps/mobile/assets/brand/ARTWORK.md`. The guard is
+`lib/__tests__/brand-artwork.test.ts`.
+
+Rotating backronyms beneath the name are **not** implemented. They need the owner-approved
+catalog, which is supplied separately. The requirement: a local shuffle bag (no repeat until
+the bag is exhausted), as accessible text kept separate from the graphics. The upstream
+`assets/brand/vesta-*` files stay in the tree, unreferenced.
 
 **Intentional legacy identifiers** (allowlisted): router manifest/eval contract fields
 `minVestaVersion`/`maxVestaVersion`/`vestaVersion` and reason codes `vesta-too-old`/
@@ -309,13 +330,26 @@ migration cost.
     missing stamp fails the post-build check closed); R8 dex check (`LodnarbNpuModule`/`LodnarbRouterModule` constructors kept);
     `liblodnarb_needle_jni.so` exports `Java_com_postcog_lodnarb_NeedleNative_*` (fetch the
     Needle engine first, #96).
+  - *Done 2026-12-05 (artwork):*
+    - the package's SHA-256 manifest, 30/30;
+    - tsc; lint at the baseline (40 problems / 25 errors);
+    - full Jest, including the new artwork guard;
+    - a clean prebuild + `verify-tree` for each of the three profiles (`full`, `default`,
+      `npu-scheduling-only`): each generates byte-identical LODNARB launcher and splash
+      resources plus both notification icons, and no flame drawable;
+    - JVM `testDebugUnitTest` on the `full` tree, 128/128 (compiles the new `R.drawable`
+      references);
+    - offline mask simulations: adaptive foreground radius 32.3 dp of the 33 dp safe zone;
+      splash radius 76.6 dp of the 96 dp mask radius;
+    - shared allocator byte-identical.
 - **Physical (one full-profile APK, fresh install beside Vesta, which stays installed and
   untouched):** the APK's signer is the pinned official certificate and Diagnostics → Build
-  shows *Signing: official (PostCog) CB752B5C…*; launcher label and icon;
-  splash; Settings footer; system prompt persona answer in EN and IT; widget add, chat bar,
+  shows *Signing: official (PostCog) CB752B5C…*; launcher label and icon (circle and
+  squircle masks, the Android 13+ themed icon); the splash, uncropped; the chat empty-state
+  dragon and wordmark; the first-token indicator; Settings footer; system prompt persona answer in EN and IT; widget add, chat bar,
   mic, cold/warm/backgrounded links; default-assistant selection, ACTION_ASSIST, lock-screen
-  assist and Open chat; foreground service notification and channel names; a reminder
-  notification; deep links; `:router` bind with Needle and FunctionGemma load/Init (JNI and
+  assist and Open chat; foreground service notification (the LODNARB white small icon, not the info glyph) and
+  channel names; a reminder notification (same icon); the widget and Quick Chat dragon logo; deep links; `:router` bind with Needle and FunctionGemma load/Init (JNI and
   AIDL); NPU model load; ChatGPT sign-in; MCP screen still off by default; if side by side,
   that each link opens the app it belongs to.
 
@@ -683,7 +717,7 @@ overlay and widget work uses tokens.
 
 | ID | Decision | Blocks |
 |---|---|---|
-| D-R1…D-R10 | ~~Rebrand identity decisions~~ **Resolved 2026-12-02** (see G01 "Owner decisions"); the owner's release key and fingerprint pin, the LODNARB artwork and the #95 contacts remain owner actions | before the first LODNARB APK (key) |
+| D-R1…D-R10 | ~~Rebrand identity decisions~~ **Resolved 2026-12-02** (see G01 "Owner decisions"); the certificate pin (2026-12-04) and the LODNARB artwork (2026-12-05) are integrated; the owner's local official-signing configuration, the backronym catalog and the #95 contacts remain owner actions | before the first LODNARB APK (key) |
 | D-I1 | ~~Fast-forward `integration-2026-10-25` to the index commit~~ **Resolved 2026-12-02:** owner authorized the documentation-only fast-forward | — |
 | D-M1…D-M7 | MCP network policy, catalog/KV rule, confirmation default, frontier threads, inbound actions, current server UI, supported clients | G10 milestones |
 | #54 | Reasoning replay into history | G04-M2 |

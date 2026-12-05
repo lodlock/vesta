@@ -46,6 +46,7 @@ const ALLOWED_FILES: Array<[string, string]> = [
   [path.join("lib", "dev", "prompt-v3.ts"), "historical prompt-layout experiment, frozen"],
   [SELF, "this guard"],
   [path.join("lib", "__tests__", "brand.test.ts"), "asserts the R8 rules no longer name the old namespace"],
+  [path.join("lib", "__tests__", "brand-artwork.test.ts"), "asserts no active source references the upstream Vesta artwork"],
 ];
 
 function walk(p: string, out: string[]): void {

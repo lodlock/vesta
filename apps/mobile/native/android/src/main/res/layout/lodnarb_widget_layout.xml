@@ -22,7 +22,7 @@
             android:id="@+id/widget_flame_icon"
             android:layout_width="32dp"
             android:layout_height="32dp"
-            android:src="@drawable/ic_lodnarb_flame"
+            android:src="@drawable/ic_lodnarb_logo"
             android:contentDescription="@string/widget_label" />
 
         <LinearLayout

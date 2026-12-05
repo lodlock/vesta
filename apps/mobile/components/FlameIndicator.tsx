@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from "react";
 import { View, Text, Animated, Image, StyleSheet, Easing } from "react-native";
 import { colors } from "../lib/theme";
 
-const flameLogo = require("../assets/brand/vesta-flame-logo-1024x1024.png");
+const flameLogo = require("../assets/brand/lodnarb-dragon-logo.png");
 
 /**
  * Animated flame indicator shown while waiting for the first token.

@@ -79,7 +79,7 @@ class LodnarbService : Service() {
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("LODNARB")
             .setContentText(status)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_lodnarb_notification)
             .setOngoing(true)
 
         // Tapping the notification reopens the app. Guard against a null launch

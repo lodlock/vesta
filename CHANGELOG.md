@@ -35,6 +35,18 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
   Diagnostics → Build shows it. Release properties are `LODNARB_OFFICIAL_*` /
   `LODNARB_COMMUNITY_*` (the pre-release `LODNARB_UPLOAD_*` and `-DevSigning`
   are retired).
+- **LODNARB artwork** replaces the upstream Vesta flame everywhere the app shows a
+  brand image:
+  - the launcher icon, the adaptive icon (foreground, circuit-halo background and an
+    Android 13+ themed monochrome layer) and the splash;
+  - the widget and Quick Chat logo;
+  - the chat empty state, now the dragon with the LODNARB wordmark;
+  - the first-token indicator;
+  - the README lockups.
+
+  The foreground-service notification now uses a LODNARB white-mask small icon
+  instead of Android's generic info glyph, and reminders use the same icon.
+  Mapping and hashes: `apps/mobile/assets/brand/ARTWORK.md`.
 - The upstream EAS owner/project association was removed (nothing used it).
 - Settings → About shows the real version instead of a hardcoded phase label (#92).
 - Upstream attribution, the MIT licence notice, Git history and the router

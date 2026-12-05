@@ -30,6 +30,7 @@ import {
 } from "../lib/navigation/widget-link";
 import { useKeyboardHeight } from "../lib/ui/keyboard";
 import { colors, spacing, typography, radii } from "../lib/theme";
+import { PLATFORM } from "../lib/brand";
 import type { Language, Message } from "../lib/orchestrator/types";
 import { stopAcknowledgement } from "../lib/chat/stop-acknowledgement";
 import { MANAGE_USAGE_URL } from "../lib/chatgpt-plan/contract";
@@ -330,11 +331,18 @@ export default function ChatScreen() {
           <View style={styles.empty}>
             <View style={styles.logoCircle}>
               <Image
-                source={require("../assets/brand/vesta-flame-logo-1024x1024.png")}
+                source={require("../assets/brand/lodnarb-dragon-logo.png")}
                 style={styles.logoImage}
               />
             </View>
-            <Text style={styles.emptyTitle}>LODNARB</Text>
+            {/* The wordmark is artwork; the name stays readable to screen readers. */}
+            <Image
+              source={require("../assets/brand/lodnarb-wordmark-light-surface.png")}
+              style={styles.emptyWordmark}
+              accessible
+              accessibilityRole="header"
+              accessibilityLabel={PLATFORM.productName}
+            />
             <Text style={styles.emptySubtitle}>
               Intelligence that never leaves home.
             </Text>
@@ -495,9 +503,11 @@ const styles = StyleSheet.create({
     height: 40,
     resizeMode: "contain",
   },
-  emptyTitle: {
-    color: colors.textPrimary,
-    ...typography.heading,
+  // lodnarb-wordmark-light-surface.png is 1338x205; keep that aspect ratio.
+  emptyWordmark: {
+    width: 176,
+    height: 27,
+    resizeMode: "contain",
   },
   emptySubtitle: {
     color: colors.textMuted,

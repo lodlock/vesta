@@ -84,7 +84,7 @@ class LodnarbQuickChatActivity : Activity() {
 
         // Flame icon
         val flameIcon = ImageView(this).apply {
-            setImageResource(R.drawable.ic_lodnarb_flame)
+            setImageResource(R.drawable.ic_lodnarb_logo)
         }
         val flameParams = LinearLayout.LayoutParams(dp(26f), dp(26f)).apply {
             marginEnd = dp(10f)

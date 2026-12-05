@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="apps/mobile/assets/brand/vesta-flame-logo-1024x1024.png" alt="LODNARB" width="120" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="apps/mobile/assets/brand/lodnarb-lockup-dark-surface.png" />
+    <img src="apps/mobile/assets/brand/lodnarb-lockup-light-surface.png" alt="LODNARB" width="400" />
+  </picture>
 </p>
 
 <h1 align="center">LODNARB</h1>
@@ -510,9 +513,11 @@ originate upstream and remain under the original authorship.
 - Upstream documentation kept in `docs/` is upstream's work, carried forward and
   amended in place where this fork's behaviour has changed.
 - **LODNARB** is this fork's name from version 0.4.0 (publisher PostCog). The
-  name *Vesta* belongs to the upstream project. The artwork currently in
-  `apps/mobile/assets/brand/` and the widget drawables is upstream's Vesta
-  artwork, kept only until the LODNARB artwork replaces it.
+  name *Vesta* belongs to the upstream project. The app icon, splash, widget,
+  notification and in-app artwork are LODNARB's own (`apps/mobile/assets/brand/lodnarb-*`,
+  see its `ARTWORK.md`). Upstream's Vesta artwork (`assets/brand/vesta-*`,
+  `flame-192.png`) is kept in the tree as upstream's work but is no longer used
+  by the app.
 
 ---
 

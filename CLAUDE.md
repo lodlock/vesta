@@ -35,7 +35,12 @@ update to `com.cosmico.vesta`, and nothing migrates from a Vesta installation.
 - Deliberately unchanged legacy names: the router manifest/eval contract fields
   (`minVestaVersion`, `maxVestaVersion`, `vestaVersion`, `vesta-too-old`, …), `vesta-router`
   artifact names and repository, the shared allocator directory `.git/vesta-build-numbers/`,
-  the upstream artwork in `assets/brand/vesta-*` until replaced, and historical records.
+  the upstream artwork files `assets/brand/vesta-*` (kept, referenced by nothing), and
+  historical records.
+- Brand artwork is the owner-supplied LODNARB set (`apps/mobile/assets/brand/ARTWORK.md`:
+  mapping, hashes, SDK 58 scaling). Never regenerate, redraw or re-pad it; wire it only through
+  `app.json`, `native/android/src/main/res` and config plugins. Rotating backronyms are text,
+  separate from the graphics (PLANNED; owner-supplied catalog).
 
 ### Terminology
 

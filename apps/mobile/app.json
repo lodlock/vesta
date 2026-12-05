@@ -4,14 +4,16 @@
     "slug": "lodnarb",
     "version": "0.4.0",
     "orientation": "portrait",
-    "icon": "./assets/brand/vesta-app-icon-1024x1024.png",
+    "icon": "./assets/brand/lodnarb-app-icon-1024x1024.png",
     "userInterfaceStyle": "light",
     "scheme": "lodnarb",
     "android": {
       "package": "com.postcog.lodnarb",
       "adaptiveIcon": {
-        "backgroundColor": "#F8F5F1",
-        "foregroundImage": "./assets/brand/vesta-flame-logo-1024x1024.png"
+        "backgroundColor": "#F8F5F0",
+        "foregroundImage": "./assets/brand/lodnarb-adaptive-foreground.png",
+        "backgroundImage": "./assets/brand/lodnarb-adaptive-background.png",
+        "monochromeImage": "./assets/brand/lodnarb-adaptive-monochrome.png"
       },
       "permissions": [
         "com.android.alarm.permission.SET_ALARM",
@@ -27,7 +29,12 @@
     "plugins": [
       "expo-sqlite",
       "expo-router",
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "icon": "./native/android/src/main/res/drawable-xxxhdpi/ic_lodnarb_notification.png"
+        }
+      ],
       "llama.rn",
       "./plugins/with-system-actions",
       "./plugins/with-needle-router",
@@ -38,9 +45,10 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/brand/vesta-flame-logo-1024x1024.png",
+          "image": "./assets/brand/lodnarb-splash-icon.png",
+          "imageWidth": 240,
           "resizeMode": "contain",
-          "backgroundColor": "#F8F5F1"
+          "backgroundColor": "#F8F5F0"
         }
       ],
       [
