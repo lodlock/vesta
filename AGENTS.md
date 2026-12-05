@@ -82,6 +82,18 @@ subsystem docs; it does not replace them.
   inside an unrelated goal.
 - The Project Filesystem Boundaries below are absolute and are not relaxed by any goal.
 
+## Local commits
+
+- A development agent is authorized to make ordinary local Git commits on its assigned goal
+  branch without separate approval for each commit. The exceptions are a task that
+  explicitly prohibits commits and a task that is read-only.
+- This authorization covers committing only. It does not authorize merging, pushing,
+  changing or committing to any other branch, deleting branches or worktrees, history
+  rewrites or other destructive operations, or anything outside the Project Filesystem
+  Boundaries below. Each of those still needs the owner's explicit approval.
+- Commit the `AGENT_HANDOFF.md` and `DEVELOPMENT_INDEX.md` updates with the work they
+  describe, so that a release build starts from a clean tree.
+
 
 ## Project Filesystem Boundaries
 

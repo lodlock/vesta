@@ -44,7 +44,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | IMPLEMENTED (source) | `rebrand-lodnarb` (`.worktrees/ln`) | First LODNARB APK 1208 (official signing); physical checklist below; R8 dex and JNI export checks on that APK | Owner configures `LODNARB_OFFICIAL_*` (`docs/RELEASING.md` → Official signing), then builds 1208 with `-Signing official -PromptForCredentials` and runs the physical checklist |
+| G01 | LODNARB rebrand | IMPLEMENTED (source) | `rebrand-lodnarb` (`.worktrees/ln`) | First LODNARB APK 1208 (official signing); physical checklist below; R8 dex and JNI export checks on that APK | Release prerequisites checked 2026-12-05 (Needle in place, clean tree, pin unchanged, next 1208; owner reports official signing configured). Owner builds 1208 with `-Signing official -PromptForCredentials` and runs the physical checklist |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -56,7 +56,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 
 | ID | Name | Bugs | Status | Depends on | Proposed branch |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | #92 (fixed in source), #95, #96 | IMPLEMENTED (source) | owner's local official-signing configuration (for the APK) | `rebrand-lodnarb` |
+| G01 | LODNARB rebrand | #92 (fixed in source), #95, #96 | IMPLEMENTED (source) | none in source (owner reports official signing configured) | `rebrand-lodnarb` |
 | G02 | Diagnostics truthfulness | #88 #90 #17 #94 #12 #16 | NOT STARTED | — | `diagnostics-truthfulness` |
 | G03 | Qualcomm Hub discovery | #91 | NOT STARTED | — | `npu-hub-discovery-sm8850` |
 | G04 | Tool-turn rendering and reasoning | #89 #7 #54 #55 #65 #3 | NOT STARTED | — | `tool-turn-rendering` |
@@ -328,8 +328,8 @@ migration cost.
     verification incl. the signer check and the embedded signing stamp (the Gradle →
     `createReleaseExpoConfig` → provenance path is exercised only by a real APK build; a
     missing stamp fails the post-build check closed); R8 dex check (`LodnarbNpuModule`/`LodnarbRouterModule` constructors kept);
-    `liblodnarb_needle_jni.so` exports `Java_com_postcog_lodnarb_NeedleNative_*` (fetch the
-    Needle engine first, #96).
+    `liblodnarb_needle_jni.so` exports `Java_com_postcog_lodnarb_NeedleNative_*` (the Needle
+    engine is in place in `.worktrees/ln`, #96; readiness checked 2026-12-05).
   - *Done 2026-12-05 (artwork):*
     - the package's SHA-256 manifest, 30/30;
     - tsc; lint at the baseline (40 problems / 25 errors);
@@ -350,7 +350,7 @@ migration cost.
   mic, cold/warm/backgrounded links; default-assistant selection, ACTION_ASSIST, lock-screen
   assist and Open chat; foreground service notification (the LODNARB white small icon, not the info glyph) and
   channel names; a reminder notification (same icon); the widget and Quick Chat dragon logo; deep links; `:router` bind with Needle and FunctionGemma load/Init (JNI and
-  AIDL); NPU model load; ChatGPT sign-in; MCP screen still off by default; if side by side,
+  AIDL; weights and `com.postcog.lodnarb` paths in `docs/router-device-testing.md`); NPU model load; ChatGPT sign-in; MCP screen still off by default; if side by side,
   that each link opens the app it belongs to.
 
 ---

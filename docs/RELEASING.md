@@ -238,6 +238,20 @@ NOT a production LODNARB build`, and the APK's provenance says
 [update compatibility](#android-update-compatibility)). An ordinary
 `npx expo run:android` debug build needs none of this.
 
+### Unattended agent builds
+
+When a task authorizes a release-mode compilation (for example to check R8, the release
+build type or a native link), a development agent uses `-Signing development`. This mode
+reads no `LODNARB_OFFICIAL_*` or `LODNARB_COMMUNITY_*` property, prompts for nothing, and
+needs none of the owner's signing credentials. It therefore runs unattended, and the agent
+never touches the keystore, its passwords or the user-level `gradle.properties`. Such an
+APK is a test artifact and is never released.
+
+It is still a real build. It allocates a build number from the shared allocator
+(`docs/build-numbers.md`), so it runs only when the task explicitly allows a build, and not
+alongside another release build (BUGS #93). Official builds (`-Signing official`) stay with
+the owner.
+
 ---
 
 ## Official signing (PostCog)
