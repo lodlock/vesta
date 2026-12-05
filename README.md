@@ -335,8 +335,22 @@ and no fallback between them:
 
 Before packaging, Gradle opens the selected keystore (PKCS12 or JKS) and
 checks its certificate; afterwards the script checks the APK's actual signer.
-A missing, wrong or incomplete key stops the build. `-PromptForCredentials`
-passes the passwords to that one Gradle run without writing them anywhere.
+A missing, wrong or incomplete key stops the build, and the configuration is
+checked before any password prompt and before a build number is allocated.
+
+Official and community builds need one explicit credential source:
+`-PromptForCredentials` (safer) passes the passwords to that one Gradle run
+without writing them anywhere; `-StoredCredentials` reads
+`LODNARB_<OFFICIAL|COMMUNITY>_STORE_PASSWORD` and `…_KEY_PASSWORD` from your
+user-level `gradle.properties`, so the build can run unattended at the cost of
+a plaintext password at rest.
+
+Write Windows paths in `gradle.properties` **with forward slashes and without
+quotation marks**, for example
+`LODNARB_OFFICIAL_STORE_FILE=C:/Users/<you>/keys/lodnarb.p12`. It is a Java
+properties file: a backslash starts an escape sequence, and quotation marks
+become part of the value.
+
 The APK records its mode, shown in **Diagnostics → Build → Signing**.
 Key generation, per-OS configuration (Windows, Linux, macOS), backups and
 verification: **[docs/RELEASING.md](docs/RELEASING.md)**.

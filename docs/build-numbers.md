@@ -69,6 +69,13 @@ Decided from `gradle.startParameter` at configuration time:
   any unrecognised task. The build attempt keeps its number even if compilation
   then fails.
 
+A release **signing** refusal is the exception that costs nothing: the release
+signing script is applied before the allocation block, and it refuses a bad
+`official`/`community` configuration (no mode, missing property, malformed
+path, wrong password, wrong certificate) at configuration time, before a
+number is allocated. `build-release.ps1` checks the configuration even
+earlier, before prompting or prebuilding. See `docs/RELEASING.md`.
+
 `expo prebuild`, `npx expo config` and Metro only **read** this checkout's
 counter and never touch the shared state.
 

@@ -64,15 +64,30 @@
   See docs/RELEASING.md.
 
 .PARAMETER PromptForCredentials
-  official/community only. Prompts (hidden input) for the keystore and key
+  official/community only; this or -StoredCredentials is required for those
+  modes. The safer choice: passwords exist only for this run. Prompts (hidden input) for the keystore and key
   passwords and hands them to this one Gradle run as
   ORG_GRADLE_PROJECT_LODNARB_<MODE>_STORE_PASSWORD / _KEY_PASSWORD process
   environment variables, with --no-daemon so no Gradle daemon outlives the
   build holding them. They are set only around the Gradle step and removed
   (restored to their previous state) immediately after it, before any other
-  step runs. Nothing is written to disk. Do not also keep the passwords in a
-  gradle.properties file: a value supplied both ways is refused when the two
-  differ.
+  step runs. Nothing is written to disk. Refused (before the prompt) when the
+  user-level gradle.properties also stores either password.
+
+.PARAMETER StoredCredentials
+  official/community only. The owner's explicit choice to read both passwords
+  from stored Gradle properties (<GRADLE_USER_HOME>/gradle.properties, e.g.
+  LODNARB_OFFICIAL_STORE_PASSWORD / LODNARB_OFFICIAL_KEY_PASSWORD) or from
+  ORG_GRADLE_PROJECT_* variables already in the environment. Needs no
+  interaction, so the build can run unattended. Plaintext passwords on disk
+  are the weaker option; see docs/RELEASING.md.
+
+  For official/community, the signing configuration is checked BEFORE any
+  prompt, prebuild or Gradle run (plugins/signing-preflight.js): property
+  presence, the keystore path as Java reads it (forward slashes, no quotation
+  marks), the file and its type, and the credential choice. A mistake found
+  there costs no build number. Gradle then opens the keystore and checks the
+  certificate at configuration time, before the build-number allocation.
 
 .PARAMETER DryRun
   Print the profile, the environment it would set and the commands it would
@@ -81,7 +96,9 @@
 .EXAMPLE
   .\scripts\build-release.ps1 -Profile full -Signing official -PromptForCredentials
 .EXAMPLE
-  .\scripts\build-release.ps1 -Profile full -Signing community
+  .\scripts\build-release.ps1 -Profile full -Signing official -StoredCredentials
+.EXAMPLE
+  .\scripts\build-release.ps1 -Profile full -Signing community -StoredCredentials
 .EXAMPLE
   .\scripts\build-release.ps1 -Profile full -Signing development
 #>
@@ -101,6 +118,8 @@ param(
   [string]$Signing,
 
   [switch]$PromptForCredentials,
+
+  [switch]$StoredCredentials,
 
   # Test seams (scripts/__tests__ via apps/mobile/plugins/__tests__): a fixture
   # apps/mobile root, a fixed run token instead of a random one, and stand-ins
@@ -122,6 +141,7 @@ $versionFile = Join-Path $MobileRoot "version.properties"
 # Always the repository's copy: the verifier is what is under test, never a fixture.
 $features = Join-Path $repoRoot "apps/mobile/plugins/build-features.js"
 $signingVerifier = Join-Path $repoRoot "apps/mobile/plugins/release-signing.js"
+$signingPreflight = Join-Path $repoRoot "apps/mobile/plugins/signing-preflight.js"
 $signingPrefix = switch ($Signing) { "official" { "LODNARB_OFFICIAL_" } "community" { "LODNARB_COMMUNITY_" } default { $null } }
 $credentialEnv = @(
   "ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD", "ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_PASSWORD",
@@ -185,8 +205,16 @@ function ConvertFrom-SecureStringPlain([System.Security.SecureString]$secure) {
   finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
 }
 
-if ($PromptForCredentials -and -not $signingPrefix) {
-  Write-Host "BUILD STOPPED: -PromptForCredentials applies to -Signing official or community; development uses the debug key and needs no password." -ForegroundColor Red
+if (($PromptForCredentials -or $StoredCredentials) -and -not $signingPrefix) {
+  Write-Host "BUILD STOPPED: -PromptForCredentials / -StoredCredentials apply to -Signing official or community; development uses the debug key and needs no password." -ForegroundColor Red
+  exit 1
+}
+if ($PromptForCredentials -and $StoredCredentials) {
+  Write-Host "BUILD STOPPED: choose one credential source: -PromptForCredentials (safer) or -StoredCredentials (unattended)." -ForegroundColor Red
+  exit 1
+}
+if ($signingPrefix -and -not ($PromptForCredentials -or $StoredCredentials)) {
+  Write-Host "BUILD STOPPED: -Signing $Signing needs an explicit credential source: -PromptForCredentials (asked now, this run only; safer) or -StoredCredentials (read from your user-level gradle.properties; unattended). See docs/RELEASING.md." -ForegroundColor Red
   exit 1
 }
 
@@ -210,11 +238,16 @@ switch ($Signing) {
   "development" { Write-Host "Signing: development - DEBUG key - NOT a production build" -ForegroundColor Yellow }
 }
 if ($PromptForCredentials) { Write-Host "Credentials: prompted now, passed to the Gradle step only, as process environment variables (--no-daemon)" }
-Write-Host "Steps: clean expo prebuild (run token) -> verify token + stamps + generated files -> assembleRelease -PlodnarbExpectedProfile=$BuildProfile -PlodnarbSigningMode=$Signing -> verify tree + APK (profile, build number, commit) -> verify signer"
+if ($StoredCredentials) { Write-Host "Credentials: stored Gradle properties (owner's choice; unattended)" }
+Write-Host "Steps: $(if ($signingPrefix) { 'signing preflight -> ' })clean expo prebuild (run token) -> verify token + stamps + generated files -> assembleRelease -PlodnarbExpectedProfile=$BuildProfile -PlodnarbSigningMode=$Signing -> verify tree + APK (profile, build number, commit) -> verify signer"
 
 if ($DryRun) {
   Write-Host ""
   Write-Host "Dry run: would run, in $MobileRoot"
+  if ($signingPrefix) {
+    $credChoice = if ($PromptForCredentials) { "prompt" } else { "stored" }
+    Write-Host "  node plugins/signing-preflight.js --mode $Signing --credentials $credChoice   (before any prompt)"
+  }
   Write-Host "  npx expo prebuild --platform android --clean      (LODNARB_PREBUILD_RUN=<fresh token>)"
   Write-Host "  node plugins/build-features.js verify-tree $BuildProfile <android> --run <token>"
   $daemonFlag = if ($PromptForCredentials) { " --no-daemon" } else { "" }
@@ -290,6 +323,15 @@ $savedEnv = Save-EnvState $managedEnv
 $exitCode = 1
 $credentials = $null
 try {
+  # --- 0. Signing configuration, before any prompt, prebuild or build number --
+  if ($signingPrefix) {
+    $credChoice = if ($PromptForCredentials) { "prompt" } else { "stored" }
+    Invoke-Native { & node $signingPreflight --mode $Signing --credentials $credChoice --mobile-root $MobileRoot }
+    if ($LASTEXITCODE -ne 0) {
+      Stop-Build "the $Signing signing configuration is not usable (see the SIGNING PREFLIGHT lines above). Nothing was prompted, prebuilt or built, and no build number was allocated."
+    }
+  }
+
   if ($PromptForCredentials) {
     # Asked before the long prebuild, held as SecureStrings until the Gradle step.
     $credentials = & $steps.ReadCredentials $ctx

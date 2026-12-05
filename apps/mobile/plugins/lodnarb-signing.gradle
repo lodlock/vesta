@@ -38,7 +38,16 @@
 // build (how scripts/build-release.ps1 -PromptForCredentials and the CI
 // release workflow inject passwords without writing them anywhere). A
 // password supplied both ways with different values is refused rather than
-// resolved by precedence.
+// resolved by precedence. gradle.properties is a Java properties file: write
+// Windows paths with forward slashes and no quotation marks (a backslash is an
+// escape; quotes are kept). A quoted or backslash-eaten STORE_FILE is named as
+// such rather than reported as a bare "not absolute".
+//
+// WHEN. A release request named on the command line is refused at
+// CONFIGURATION time, before the build-number block later in app/build.gradle
+// allocates a number; the task-graph check before packaging repeats it for
+// any other route. build-release.ps1 runs plugins/signing-preflight.js even
+// earlier, before prompting or prebuilding.
 //
 // BEFORE PACKAGING, for official and community, the keystore is opened and the
 // certificate of the selected alias is compared with the expected fingerprint.
@@ -128,7 +137,22 @@ if (lodnarbPrefix != null) {
         }
     }
     def storePath = lodnarbText(p + 'STORE_FILE')
+    // How the value was written, before the file system is asked: a
+    // .properties file keeps quotation marks literally and reads a backslash as
+    // an escape, so "C:\keys\x.jks" arrives as "C:keysx.jks" (quotes included).
+    def formatProblems = []
     if (storePath != null) {
+        if (storePath ==~ /^["'].*|.*["']$/) {
+            formatProblems << (p + 'STORE_FILE is wrapped in quotation marks; .properties files keep them as part of the value. Remove them')
+        }
+        def unquoted = storePath.replaceAll(/^["']|["']$/, '')
+        if (unquoted ==~ /^[A-Za-z]:(?![\\\/]).*/) {
+            formatProblems << (p + "STORE_FILE is read as '" + unquoted + "', a Windows path whose backslashes were consumed as escape characters. " +
+                'Write it with forward slashes, for example C:/Users/<you>/keys/lodnarb-release.jks')
+        }
+    }
+    lodnarbProblems.addAll(formatProblems)
+    if (storePath != null && formatProblems.isEmpty()) {
         def f = new File(storePath)
         if (!f.isAbsolute()) {
             lodnarbProblems << (p + 'STORE_FILE must be an absolute path (it is resolved against nothing)')
@@ -222,26 +246,53 @@ def lodnarbVerifyKeystore = {
     return problems
 }
 
-gradle.taskGraph.whenReady { graph ->
-    def packagesRelease = graph.allTasks.any { t -> t.project == project && (t.name ==~ /(package|bundle)Release/) }
-    if (!packagesRelease) return
-    def fail = { String why ->
-        throw new GradleException('LODNARB signing: refusing to package a release build: ' + why + '. See docs/RELEASING.md.')
-    }
+// The whole release-signing decision: null when packaging may proceed, else
+// the reason. The keystore is opened at most once per invocation.
+def lodnarbVerified = false
+def lodnarbReleaseRefusal = {
     if (lodnarbModeRaw == null) {
-        fail('no signing mode selected. Pass -PlodnarbSigningMode=official (PostCog), community (your own key) or development (debug key, non-production)')
+        return 'no signing mode selected. Pass -PlodnarbSigningMode=official (PostCog), community (your own key) or development (debug key, non-production)'
     }
-    if (lodnarbMode == null) fail("unknown lodnarbSigningMode '" + lodnarbModeRaw + "' (official, community or development)")
-    if (lodnarbMode == 'development') {
-        logger.warn('LODNARB signing: development mode - this release build is signed with the DEBUG key. NOT a production build.')
-        return
-    }
+    if (lodnarbMode == null) return "unknown lodnarbSigningMode '" + lodnarbModeRaw + "' (official, community or development)"
+    if (lodnarbMode == 'development' || lodnarbVerified) return null
     def problems = new ArrayList(lodnarbProblems)
     if (lodnarbMode == 'official' && findProperty('LODNARB_UPLOAD_STORE_FILE') != null && lodnarbText('LODNARB_OFFICIAL_STORE_FILE') == null) {
         problems << 'LODNARB_UPLOAD_* properties are no longer read; rename them to LODNARB_OFFICIAL_*'
     }
     if (problems.isEmpty()) problems.addAll(lodnarbVerifyKeystore())
-    if (!problems.isEmpty()) fail(lodnarbMode + ' mode: ' + problems.join('; '))
+    if (!problems.isEmpty()) return lodnarbMode + ' mode: ' + problems.join('; ')
+    lodnarbVerified = true
+    return null
+}
+def lodnarbFail = { String why ->
+    throw new GradleException('LODNARB signing: refusing to package a release build: ' + why + '. See docs/RELEASING.md.')
+}
+
+// EARLY: at configuration time, when the command line asks for a release
+// artifact. This file is applied before the build-number block in
+// app/build.gradle (plugins/with-android-signing.js places it ahead of
+// `android {}`; the allocation is appended at the end), so a refusal here
+// stops the invocation before plugins/build-number.js allocates a number.
+// Abbreviated or indirect task requests are still caught by the task-graph
+// check below, which remains the authority.
+def lodnarbRequestsRelease = gradle.startParameter.taskNames.any { String n ->
+    def task = n.substring(n.lastIndexOf(':') + 1)
+    task ==~ /(assemble|bundle|package)\w*Release|assemble|bundle|build/
+}
+if (lodnarbRequestsRelease) {
+    def why = lodnarbReleaseRefusal()
+    if (why != null) lodnarbFail(why + ' (refused at configuration time; no build number was allocated)')
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def packagesRelease = graph.allTasks.any { t -> t.project == project && (t.name ==~ /(package|bundle)Release/) }
+    if (!packagesRelease) return
+    def why = lodnarbReleaseRefusal()
+    if (why != null) lodnarbFail(why)
+    if (lodnarbMode == 'development') {
+        logger.warn('LODNARB signing: development mode - this release build is signed with the DEBUG key. NOT a production build.')
+        return
+    }
     logger.lifecycle('LODNARB signing: ' + lodnarbMode + ' mode - ' + lodnarbStoreType + ' key verified before packaging; certificate SHA-256 ' + lodnarbColon(lodnarbExpectedCert))
 }
 

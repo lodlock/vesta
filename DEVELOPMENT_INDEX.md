@@ -44,7 +44,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | IMPLEMENTED (source) | `rebrand-lodnarb` (`.worktrees/ln`) | First LODNARB APK, number 1210 or later (official signing); physical checklist below; R8 dex and JNI export checks on that APK | Release prerequisites checked 2026-12-05 (Needle in place, clean tree, pin unchanged; owner reports official signing configured). Owner builds with `-Signing official -PromptForCredentials` and runs the physical checklist |
+| G01 | LODNARB rebrand | IMPLEMENTED (source) | `rebrand-lodnarb` (`.worktrees/ln`) | First LODNARB APK, number 1210 or later (official signing); physical checklist below; R8 dex and JNI export checks on that APK | Release prerequisites checked 2026-12-05 (Needle in place, clean tree, pin unchanged; owner reports official signing configured). Signing preflight added after two failed attempts consumed 1208/1209 (#97). Owner builds with `-Signing official -PromptForCredentials` (or `-StoredCredentials`) and runs the physical checklist |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -56,7 +56,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 
 | ID | Name | Bugs | Status | Depends on | Proposed branch |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | #92 (fixed in source), #95, #96 | IMPLEMENTED (source) | none in source (owner reports official signing configured) | `rebrand-lodnarb` |
+| G01 | LODNARB rebrand | #92 (fixed in source), #95, #96, #97 (fixed) | IMPLEMENTED (source) | none in source (owner reports official signing configured) | `rebrand-lodnarb` |
 | G02 | Diagnostics truthfulness | #88 #90 #17 #94 #12 #16 | NOT STARTED | — | `diagnostics-truthfulness` |
 | G03 | Qualcomm Hub discovery | #91 | NOT STARTED | — | `npu-hub-discovery-sm8850` |
 | G04 | Tool-turn rendering and reasoning | #89 #7 #54 #55 #65 #3 | NOT STARTED | — | `tool-turn-rendering` |

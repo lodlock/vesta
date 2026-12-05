@@ -114,6 +114,21 @@ describe("with-android-signing against the shipped template", () => {
     expect(() => injectReleaseSigning(retired)).toThrow(/retired single-mode signing wiring/);
   });
 
+  it("is applied before the build-number allocation, whichever plugin runs first", () => {
+    // lodnarb-signing.gradle refuses a bad release configuration at configuration
+    // time; that only saves the build number if it is evaluated first.
+    const apply = 'apply from: new File(rootDir.getAbsoluteFile().getParentFile(), "plugins/lodnarb-signing.gradle")';
+    const alloc = "plugins/build-number.js', '--for-invocation'";
+    for (const out of [
+      injectBuildNumberBlock(injectReleaseSigning(appBuildGradle!)),
+      injectReleaseSigning(injectBuildNumberBlock(appBuildGradle!)),
+    ]) {
+      expect(out.indexOf(apply)).toBeGreaterThan(-1);
+      expect(out.indexOf(alloc)).toBeGreaterThan(-1);
+      expect(out.indexOf(apply)).toBeLessThan(out.indexOf(alloc));
+    }
+  });
+
   it("is idempotent", () => {
     const once = injectReleaseSigning(appBuildGradle!);
     expect(injectReleaseSigning(once)).toBe(once);

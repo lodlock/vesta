@@ -60,6 +60,12 @@ type Case = {
   signing?: "official" | "community" | "development"; // -Signing; default official
   signer?: string; // the digest the fake apksigner reports; default RELEASE_CERT
   prompt?: boolean; // -PromptForCredentials, answered by a fake ReadCredentials step
+  // The credential flag passed; default: prompt when `prompt`, else stored for official/community.
+  credFlag?: "prompt" | "stored" | "none" | "both";
+  // <GRADLE_USER_HOME>/gradle.properties for this case ({KS} = the fixture keystore,
+  // written with forward slashes). Default: a correct file for the case's mode
+  // and credential choice. Never the real user-level file.
+  gradleProps?: string;
 };
 type Result = {
   name: string;
@@ -122,6 +128,11 @@ beforeAll(async () => {
   });
   stage.devApk = await apk(path.join(root, "dev.apk"), 1101, SHA, FULL_FEATURES, { mode: "development", buildType: "release" });
   // Stands in for the SDK's apksigner; plugins/release-signing.js parses and compares for real.
+  // A stand-in keystore: only its PKCS12 header (0x30) is read by the preflight,
+  // which never opens a keystore. Outside every case's "checkout".
+  fs.mkdirSync(path.join(root, "keys"), { recursive: true });
+  stage.keystore = path.join(root, "keys", "fixture-release.p12");
+  fs.writeFileSync(stage.keystore, Buffer.from([0x30, 0x82, 0x0a, 0x00]));
   stage.apksigner = path.join(root, "fake-apksigner.js");
   fs.writeFileSync(
     stage.apksigner,
@@ -154,6 +165,23 @@ function harness(cases: Case[], shell: string): string {
     }
     const trace = path.join(caseDir, "trace.txt");
     const creds = path.join(caseDir, "creds.txt");
+    const signing = c.signing ?? "official";
+    const credFlag = c.credFlag ?? (c.prompt ? "prompt" : signing === "development" ? "none" : "stored");
+    const gradleHome = path.join(caseDir, "gradle-home");
+    fs.mkdirSync(gradleHome, { recursive: true });
+    const pfx = signing === "community" ? "LODNARB_COMMUNITY_" : "LODNARB_OFFICIAL_";
+    const defaultProps =
+      `${pfx}STORE_FILE={KS}\n${pfx}KEY_ALIAS=lodnarb\n` +
+      (signing === "community" ? `LODNARB_COMMUNITY_CERT_SHA256=${COMMUNITY_CERT}\n` : "") +
+      (credFlag === "stored" ? `${pfx}STORE_PASSWORD=stored-store-pw\n${pfx}KEY_PASSWORD=stored-key-pw\n` : "");
+    fs.writeFileSync(
+      path.join(gradleHome, "gradle.properties"),
+      (c.gradleProps ?? defaultProps).replace(/\{KS\}/g, stage.keystore.split(path.sep).join("/")),
+      "latin1",
+    );
+    const flags =
+      (credFlag === "prompt" || credFlag === "both" ? "-PromptForCredentials " : "") +
+      (credFlag === "stored" || credFlag === "both" ? "-StoredCredentials " : "");
 
     const [pKind, pArg] = [c.prebuild.split(":")[0], c.prebuild.slice(c.prebuild.indexOf(":") + 1)];
     let prebuildBody = "";
@@ -184,7 +212,7 @@ function harness(cases: Case[], shell: string): string {
 
     lines.push(
       `# --- ${c.name}`,
-      `$m = ${psq(mobile)}; $t = ${psq(trace)}; $cr = ${psq(creds)}`,
+      `$m = ${psq(mobile)}; $t = ${psq(trace)}; $cr = ${psq(creds)}; $env:GRADLE_USER_HOME = ${psq(gradleHome)}`,
       `$env:FAKE_SIGNER_DIGEST = ${psq(c.signer === "debug" ? OTHER_CERT : (c.signer ?? RELEASE_CERT))}; $env:FAKE_SIGNER_DN = ${psq(c.signer === "debug" ? "CN=Android Debug, O=Android, C=US" : "CN=Test")}`,
       // What each later step can see of the injected credentials, and how Gradle was asked to run.
       "$recCreds = { param($what, $ctx) Add-Content -LiteralPath $cr -Value (\"$what OPW=\" + $env:ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD + '|OKPW=' + $env:ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_PASSWORD + '|CPW=' + $env:ORG_GRADLE_PROJECT_LODNARB_COMMUNITY_STORE_PASSWORD + '|MODE=' + $ctx.Signing + '|NODAEMON=' + $ctx.NoDaemon) }.GetNewClosure()",
@@ -198,7 +226,7 @@ function harness(cases: Case[], shell: string): string {
       setEnv,
       "$before = Snap",
       `Set-Location -LiteralPath ${psq(caseDir)}; $cwdBefore = (Get-Location).Path`,
-      `$out = & $script -Profile ${c.profile ?? "full"} ${c.dryRun ? "-DryRun " : ""}-Signing ${c.signing ?? "official"} ${c.prompt ? "-PromptForCredentials " : ""}-MobileRoot $m -RunToken '${RUN}' -StepOverrides $steps *>&1 | Out-String -Width 4096`,
+      `$out = & $script -Profile ${c.profile ?? "full"} ${c.dryRun ? "-DryRun " : ""}-Signing ${signing} ${flags}-MobileRoot $m -RunToken '${RUN}' -StepOverrides $steps *>&1 | Out-String -Width 4096`,
       "$code = $LASTEXITCODE",
       "$after = Snap",
       // [string]: 5.1's ConvertTo-Json serializes Get-Content's note properties.
@@ -220,7 +248,7 @@ function run(shell: string, cases: Case[]): Record<string, Result> {
     encoding: "utf8",
     windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, LODNARB_ENABLE_NPU: undefined, LODNARB_ENABLE_ROUTER: undefined, LODNARB_SCHEDULING_ONLY: undefined, LODNARB_PREBUILD_RUN: undefined, LODNARB_APKSIGNER: stage.apksigner },
+    env: { ...process.env, LODNARB_ENABLE_NPU: undefined, LODNARB_ENABLE_ROUTER: undefined, LODNARB_SCHEDULING_ONLY: undefined, LODNARB_PREBUILD_RUN: undefined, LODNARB_APKSIGNER: stage.apksigner, GRADLE_USER_HOME: path.join(root, "no-gradle-home"), ...Object.fromEntries(CREDENTIAL_ENV.map((k) => [k, undefined])) },
   });
   const results: Record<string, Result> = {};
   for (const line of (r.stdout ?? "").split(/\r?\n/)) {
@@ -237,6 +265,8 @@ function run(shell: string, cases: Case[]): Record<string, Result> {
 }
 
 const steps = (r: Result) => r.trace.map((l) => l.split(" ")[0]);
+
+const ENV0: EnvSpec = { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } };
 
 const CASES: Case[] = [
   {
@@ -380,6 +410,47 @@ const CASES: Case[] = [
     prebuild: "regen:full",
     gradle: "ok:devApk:1101",
   },
+  { name: "no-credential-flag", credFlag: "none", env: ENV0, prebuild: "regen:full", gradle: "ok:goodApk:1101" },
+  { name: "both-credential-flags", credFlag: "both", env: ENV0, prebuild: "regen:full", gradle: "ok:goodApk:1101" },
+  {
+    name: "quoted-backslash-path",
+    prompt: true,
+    gradleProps: 'LODNARB_OFFICIAL_STORE_FILE="C:\\keys\\lodnarb-release.jks"\nLODNARB_OFFICIAL_KEY_ALIAS=lodnarb\n',
+    env: ENV0,
+    prebuild: "regen:full",
+    gradle: "ok:goodApk:1101",
+  },
+  {
+    name: "unicode-escape-path",
+    prompt: true,
+    gradleProps: "LODNARB_OFFICIAL_STORE_FILE=C:\\users\\owner\\lodnarb-release.jks\nLODNARB_OFFICIAL_KEY_ALIAS=lodnarb\n",
+    env: ENV0,
+    prebuild: "regen:full",
+    gradle: "ok:goodApk:1101",
+  },
+  {
+    name: "missing-keystore",
+    gradleProps: "LODNARB_OFFICIAL_STORE_FILE={KS}.missing\nLODNARB_OFFICIAL_KEY_ALIAS=lodnarb\nLODNARB_OFFICIAL_STORE_PASSWORD=stored-store-pw\nLODNARB_OFFICIAL_KEY_PASSWORD=stored-key-pw\n",
+    env: ENV0,
+    prebuild: "regen:full",
+    gradle: "ok:goodApk:1101",
+  },
+  {
+    name: "stored-without-passwords",
+    credFlag: "stored",
+    gradleProps: "LODNARB_OFFICIAL_STORE_FILE={KS}\nLODNARB_OFFICIAL_KEY_ALIAS=lodnarb\n",
+    env: ENV0,
+    prebuild: "regen:full",
+    gradle: "ok:goodApk:1101",
+  },
+  {
+    name: "prompt-but-stored-passwords",
+    prompt: true,
+    gradleProps: "LODNARB_OFFICIAL_STORE_FILE={KS}\nLODNARB_OFFICIAL_KEY_ALIAS=lodnarb\nLODNARB_OFFICIAL_STORE_PASSWORD=stored-store-pw\n",
+    env: ENV0,
+    prebuild: "regen:full",
+    gradle: "ok:goodApk:1101",
+  },
   {
     name: "dry-run",
     dryRun: true,
@@ -430,8 +501,11 @@ describeIfShell.each(SHELLS)("scripts/build-release.ps1 under %s", (shell) => {
   it("a release build with no pinned certificate fails closed", () => {
     const r = get("release-no-pin");
     expect(r.exit).toBe(1);
-    expect(steps(r)).toEqual(["prebuild", "gradle", "head"]);
-    expect(r.output).toContain("no pinned official certificate");
+    // Now caught by the preflight, before the prebuild; the APK-side check
+    // (release-signing.js, "no pinned official certificate") still fails closed
+    // on its own and is covered in release-signing.test.ts.
+    expect(steps(r)).toEqual([]);
+    expect(r.output).toContain("release-cert.sha256 is missing");
     expect(r.output).not.toContain("OK:");
   });
 
@@ -498,7 +572,54 @@ describeIfShell.each(SHELLS)("scripts/build-release.ps1 under %s", (shell) => {
     const r = get("prompt-with-development");
     expect(r.exit).toBe(1);
     expect(r.trace).toEqual([]);
-    expect(r.output).toContain("-PromptForCredentials applies to -Signing official or community");
+    expect(r.output).toContain("apply to -Signing official or community");
+  });
+
+  it("an official build needs an explicit credential choice, made before anything runs", () => {
+    for (const name of ["no-credential-flag", "both-credential-flags"]) {
+      const r = get(name);
+      expect({ name, exit: r.exit, trace: r.trace }).toEqual({ name, exit: 1, trace: [] });
+    }
+    expect(get("no-credential-flag").output).toContain("needs an explicit credential source");
+    expect(get("both-credential-flags").output).toContain("choose one credential source");
+  });
+
+  it("-StoredCredentials runs unattended: no prompt, passwords left to Gradle, never echoed", () => {
+    const r = get("success");
+    expect(steps(r)).toEqual(["prebuild", "gradle", "head"]);
+    expect(r.output).toContain("Credentials: stored Gradle properties");
+    expect(r.output).toContain("SIGNING PREFLIGHT: official configuration OK");
+    // The script injects nothing; Gradle reads the stored properties itself.
+    expect(r.creds[0]).toContain("gradle OPW=|OKPW=|");
+    expect(r.output).not.toContain("stored-store-pw");
+    expect(r.output).not.toContain("stored-key-pw");
+  });
+
+  it("a quoted Windows path with backslashes stops before the prompt, the prebuild and Gradle", () => {
+    const r = get("quoted-backslash-path");
+    expect({ exit: r.exit, trace: r.trace }).toEqual({ exit: 1, trace: [] });
+    expect(r.output).toContain("wrapped in quotation marks");
+    expect(r.output).toContain("backslashes were consumed as escape characters");
+    expect(r.output).toContain("forward slashes");
+    expect(r.output).toContain("no build number was allocated");
+  });
+
+  it("a backslash path Java cannot even parse (C:\\users) is explained, before anything runs", () => {
+    const r = get("unicode-escape-path");
+    expect({ exit: r.exit, trace: r.trace }).toEqual({ exit: 1, trace: [] });
+    expect(r.output).toContain("malformed \\uxxxx escape");
+    expect(r.output).toContain("forward slashes");
+  });
+
+  it("a missing keystore, a missing stored password, or prompt + stored passwords stop before anything runs", () => {
+    expect(get("missing-keystore").output).toContain("does not exist");
+    expect(get("stored-without-passwords").output).toContain("-StoredCredentials was chosen, but LODNARB_OFFICIAL_STORE_PASSWORD is not set");
+    expect(get("prompt-but-stored-passwords").output).toContain("Use one source");
+    for (const name of ["missing-keystore", "stored-without-passwords", "prompt-but-stored-passwords"]) {
+      const r = get(name);
+      expect({ name, exit: r.exit, trace: r.trace }).toEqual({ name, exit: 1, trace: [] });
+      expect(r.output).not.toContain("stored-store-pw");
+    }
   });
 
   if (shell === "pwsh") {

@@ -120,6 +120,26 @@ stops before any task runs unless:
 4. no password is supplied by both an `ORG_GRADLE_PROJECT_…` environment
    variable and another property source with a different value.
 
+**When the checks run, and what a failure costs.** A build number is allocated
+at Gradle *configuration* time (`docs/build-numbers.md`), and a number once
+allocated is never reused. The signing checks therefore run before it:
+
+1. `build-release.ps1` runs `plugins/signing-preflight.js` first, before any
+   password prompt, prebuild or Gradle run. It reads the user-level
+   `gradle.properties` exactly as Java does and checks items 2 and 4 above,
+   the [path format](#writing-paths-in-gradleproperties) and the credential
+   choice. A failure here costs nothing.
+2. `lodnarb-signing.gradle` is applied before the build-number block in
+   `app/build.gradle`. When the command line asks for a release artifact
+   (`assembleRelease`, `bundleRelease`, `assemble`, `build`, …) it performs
+   all four checks, including opening the keystore, at configuration time,
+   and a refusal there ends the invocation before a number is allocated.
+3. The task-graph check before packaging repeats them for any request the
+   command line did not name directly. It remains the authority.
+
+A failure after allocation (in compilation, packaging or the APK checks)
+still consumes its number. Gaps are expected and harmless.
+
 Errors name the property that is wrong, never its value, for example:
 `LODNARB signing: refusing to package a release build: community mode: the
 selected key's certificate is 45:B1:…, not LODNARB_COMMUNITY_CERT_SHA256
@@ -193,16 +213,36 @@ LODNARB_COMMUNITY_KEY_ALIAS=lodnarb-community
 LODNARB_COMMUNITY_CERT_SHA256=<the SHA256 fingerprint from step 3>
 ```
 
-On Windows write the path with forward slashes (`C:/Users/<you>/keys/lodnarb-community.p12`).
 The path must be absolute and outside the repository checkout; the build refuses
-a keystore inside it.
+a keystore inside it. On Windows, write it with forward slashes and without
+quotation marks; see the next section.
 
-For the passwords, prefer [temporary credential injection](#temporary-credential-injection).
-If you accept storing them in that file instead, add
-`LODNARB_COMMUNITY_STORE_PASSWORD=` and `LODNARB_COMMUNITY_KEY_PASSWORD=`
-lines and restrict the file to your user (Linux/macOS: `chmod 600
-~/.gradle/gradle.properties`; Windows: the file lives in your profile, which
-only your account can read by default).
+#### Writing paths in gradle.properties
+
+`gradle.properties` is a Java properties file, and Java reads its values
+literally except for one character: the backslash, which starts an escape
+sequence. Two consequences for Windows paths:
+
+| Written as | Gradle reads | Result |
+|---|---|---|
+| `C:/Users/<you>/keys/lodnarb.p12` | `C:/Users/<you>/keys/lodnarb.p12` | correct |
+| `"C:/Users/<you>/keys/lodnarb.p12"` | the same, **with the quotation marks** | not an absolute path |
+| `C:\Keys\lodnarb.p12` | `C:Keyslodnarb.p12` | backslashes consumed |
+| `C:\users\<you>\lodnarb.p12` | nothing: `\u` starts a Unicode escape | the file cannot be loaded |
+
+Use **forward slashes and no quotation marks**. Java on Windows accepts
+forward slashes in paths. Doubling every backslash (`C:\\Keys\\lodnarb.p12`)
+also works but is easy to get wrong. A path containing spaces needs no quotes
+either: everything after `=` up to the end of the line is the value, with only
+leading spaces removed.
+
+`build-release.ps1` reports these mistakes by name before prompting or
+building, for example `LODNARB_OFFICIAL_STORE_FILE is wrapped in quotation
+marks …` or `… is read as 'C:Keyslodnarb.p12', a Windows path whose backslashes
+were consumed as escape characters`.
+
+For the passwords, choose one source (see [Credential sources](#credential-sources)):
+prompted for each build (safer), or stored in that file for unattended builds.
 
 ### 5. Build
 
@@ -212,7 +252,12 @@ Windows (PowerShell), with the passwords prompted for this build only:
 .\scripts\build-release.ps1 -Profile full -Signing community -PromptForCredentials
 ```
 
-Leave out `-PromptForCredentials` if the passwords are in `gradle.properties`.
+or, with the passwords stored in `gradle.properties`:
+
+```powershell
+.\scripts\build-release.ps1 -Profile full -Signing community -StoredCredentials
+```
+
 The last line reads `… signed with your community key - not an official
 PostCog build.`
 
@@ -272,8 +317,10 @@ LODNARB_OFFICIAL_STORE_FILE=<absolute path to the official keystore>
 LODNARB_OFFICIAL_KEY_ALIAS=<the official key alias>
 ```
 
-Leave the passwords out and let the build prompt for them (next section). If
-you previously followed an earlier version of this document, rename any
+Write the path [with forward slashes and no quotation marks](#writing-paths-in-gradleproperties).
+Then choose a [credential source](#credential-sources): leave the passwords out
+and let the build prompt for them (safer), or store them for unattended builds.
+If you previously followed an earlier version of this document, rename any
 `LODNARB_UPLOAD_*` properties to `LODNARB_OFFICIAL_*`; the old names are no
 longer read, and an official build that finds only them says so.
 
@@ -285,9 +332,11 @@ is used.
 
 ```powershell
 .\scripts\build-release.ps1 -Profile full -Signing official -PromptForCredentials
+# or, unattended, with the passwords stored in gradle.properties:
+.\scripts\build-release.ps1 -Profile full -Signing official -StoredCredentials
 ```
 
-Before packaging, Gradle prints `LODNARB signing: official mode - PKCS12 key
+The script first prints `SIGNING PREFLIGHT: official configuration OK`. Before packaging, Gradle prints `LODNARB signing: official mode - PKCS12 key
 verified before packaging; certificate SHA-256 CB:75:2B:…` (or `JKS`). The
 script's last two lines must read `Signed with the pinned official PostCog
 LODNARB certificate.` and `OK: … signed with the official PostCog key.`
@@ -315,6 +364,40 @@ and deletes the keystore. A fork without these secrets cannot produce an
 official build — by design.
 
 ---
+
+## Credential sources
+
+For `-Signing official` and `-Signing community`, `build-release.ps1` requires
+an explicit choice of where the passwords come from. Without one, or with both,
+it stops before doing anything.
+
+| | `-PromptForCredentials` (safer) | `-StoredCredentials` (unattended) |
+|---|---|---|
+| Where the passwords are | typed for this build only; never written anywhere | `<prefix>STORE_PASSWORD` and `<prefix>KEY_PASSWORD` in the user-level `gradle.properties`, or `ORG_GRADLE_PROJECT_…` variables already in the environment |
+| Interaction | two hidden prompts, after the preflight | none |
+| Risk | the password exists only in one build process | a plaintext password at rest in your profile; anything running as you can read it |
+| Refused when | the user-level `gradle.properties` also stores either password | either password is missing |
+
+The exact property names, with `<prefix>` = `LODNARB_OFFICIAL_` or `LODNARB_COMMUNITY_`:
+
+```properties
+LODNARB_OFFICIAL_STORE_FILE=C:/Users/<you>/keys/<official keystore>
+LODNARB_OFFICIAL_KEY_ALIAS=<the official key alias>
+# -StoredCredentials only:
+LODNARB_OFFICIAL_STORE_PASSWORD=<keystore password>
+LODNARB_OFFICIAL_KEY_PASSWORD=<key password; for PKCS12, the same value>
+```
+
+Storing the passwords is the owner's choice, and it is what makes an
+unattended official build possible. If you choose it, restrict the file to
+your account (Linux/macOS: `chmod 600 ~/.gradle/gradle.properties`; on Windows
+the file lives in your profile, which only your account and administrators can
+read by default). Keep it out of backups that leave your control, and remember
+that every Gradle build you run can read it. The fail-closed checks are the
+same either way: the keystore is opened and its certificate compared with the
+pin before any number is allocated, and the APK's signer is checked
+afterwards. Development agents never use either source; they build with
+`-Signing development` ([unattended agent builds](#unattended-agent-builds)).
 
 ## Temporary credential injection
 
@@ -345,9 +428,9 @@ unset LODNARB_PW
 (use `OFFICIAL` instead of `COMMUNITY` for an official build). The variables
 exist only for that one command.
 
-Do not *also* keep the passwords in a `gradle.properties` file: if the two
-sources disagree, the build refuses rather than guessing which one Gradle's
-precedence picked.
+Do not *also* keep the passwords in a `gradle.properties` file:
+`-PromptForCredentials` refuses that before prompting, and Gradle refuses two
+sources that disagree rather than guessing which one its precedence picked.
 
 ## Building without build-release.ps1
 

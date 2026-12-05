@@ -3212,6 +3212,20 @@ Run `python scripts/needle/fetch-needle-android.py` (or `node scripts/setup-andr
 full`) in the worktree before building a `full` APK. Worth a hard check in `build-release.ps1`
 for the `full` profile so an APK cannot ship without the engine unnoticed.
 
+### 97. Signing configuration errors consumed build numbers
+**Status:** Fixed on `rebrand-lodnarb` (2026-12-05).
+
+Two official build attempts from `.worktrees/ln` at `13fd9a9` were allocated **1208**
+(15:24:43Z) and **1209** (15:30:22Z) by the shared allocator and produced no APK. The owner
+reports that the user-level `gradle.properties` gave `LODNARB_OFFICIAL_STORE_FILE` as a quoted Windows path
+with backslashes. Java properties parsing keeps the quotation marks and consumes the
+backslashes, so the path was not absolute. The signing check ran in `taskGraph.whenReady`,
+after the configuration-time allocation, and with `-PromptForCredentials` the passwords
+had already been asked for. Now `build-release.ps1` runs `plugins/signing-preflight.js` before any
+prompt or prebuild, and `lodnarb-signing.gradle` refuses at configuration time, before the
+allocation block. Both name the quoting/backslash mistake. The numbers stay consumed (gaps
+are fine).
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat
