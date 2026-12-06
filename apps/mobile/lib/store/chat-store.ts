@@ -10,6 +10,7 @@ import type {
   OrchestratorResponse,
   ToolCallResult,
 } from "../orchestrator/types";
+import { DEFAULT_LANGUAGE } from "../orchestrator/types";
 import { processMessage, executeToolCall } from "../orchestrator/orchestrator";
 import { forgetClarification } from "../orchestrator/pending-clarification";
 import { useFallbackConsentStore } from "./fallback-consent-store";
@@ -679,7 +680,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   messages: [],
   conversationId: uuid(),
   conversationTitle: null,
-  language: "it",
+  language: DEFAULT_LANGUAGE,
   isGenerating: false,
   generatingConversationId: null,
   stopRequested: null,

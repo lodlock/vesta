@@ -6,7 +6,8 @@ If you discover a security vulnerability in LODNARB, please report it responsibl
 
 **Do not open a public GitHub issue for security vulnerabilities.**
 
-Instead, email **rinaldo@cosmico.dev** with:
+Instead, report it privately to the maintainer, **lodlock**, through GitHub's private
+vulnerability reporting: <https://github.com/lodlock/vesta/security/advisories/new>. Include:
 
 - A description of the vulnerability
 - Steps to reproduce

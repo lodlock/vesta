@@ -446,10 +446,9 @@ checklist in `DEVELOPMENT_INDEX.md` G01 are outstanding; the GitHub rename is an
 **Build 1210 first physical round (2026-12-05):** not yet accepted. Branding corrections
 (transparent emblem in the empty state, About text, generic composer placeholder, splash
 continuation during init) are in source; see BUGS "Physical testing of build 1210". The
-empty-state tagline will come from the owner's existing approved catalog of 20+ backronyms
-through a shuffle bag. **Outstanding input:** that exact catalog. No replacement catalog and
-no static alternative is to be written in the meantime; the inherited line stays until it
-arrives.
+empty-state tagline is drawn from the owner's approved catalog of 59 backronyms (supplied
+2026-12-06) through a persisted shuffle bag (`lib/backronyms.ts`). English is the default
+assistant language (#102) and the community/security contacts name lodlock (#95).
 
 Requirements:
 - LODNARB becomes the product and project identity wherever a user, the OS, a client or a

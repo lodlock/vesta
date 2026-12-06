@@ -3194,7 +3194,11 @@ same line, a KV reuse of 1,764 of 1,751 tokens was reported, which is another in
 Recorded during the source migration and deliberately not changed by it.
 
 ### 95. Community and security contacts still point at the upstream author
-**Status:** Open (owner decision needed).
+**Status:** Fixed on `rebrand-lodnarb` (2026-12-06, owner decision: the maintainer is lodlock).
+`SECURITY.md` now uses GitHub private vulnerability reporting on `lodlock/vesta`,
+`CODE_OF_CONDUCT.md` names lodlock, and the issue template links `lodlock/vesta` Discussions. The
+rebrand guard allowlists the `github.com/lodlock/vesta/` URL until the planned rename to
+`lodlock/lodnarb`. Original report:
 
 `SECURITY.md` and `CODE_OF_CONDUCT.md` send vulnerability and conduct reports to the upstream
 author's address, and `.github/ISSUE_TEMPLATE/config.yml` links questions to the upstream
@@ -3342,8 +3346,14 @@ entry. Whether the boot model load should block the first chat frame at all is a
 question, not changed here.
 
 ### 102. A fresh install shows "Italiano" in Settings while the app is in English
-**Status:** Open. **Class:** pre-existing since the upstream MVP (`cda06d8`), not a rebrand
-regression.
+**Status:** Fixed on `rebrand-lodnarb` (2026-12-06, owner decision: English by default while no
+other localization exists). **Class:** pre-existing since the upstream MVP (`cda06d8`), not a
+rebrand regression.
+
+`DEFAULT_LANGUAGE` (`lib/orchestrator/types.ts`) is `en`, and `languageFromConfig` is the one
+rule used by the chat store and the session warmer, so the warmed prefix matches the first
+turn. A stored choice always wins: an install that already saved Italiano keeps it. Device-locale
+detection was not added. Original report:
 
 `chat-store` defaults `language` to `"it"`, and nothing derives it from the device locale. The
 setting does not translate the UI, which is English-only text. It selects the assistant's
@@ -3385,8 +3395,9 @@ GenieX compute section, although Diagnostics reports the GenieX runtime and brid
   native load (`llm-engine` hydrates it, `geniex-llamacpp-backend` passes it to `npuLoad`) are
   unchanged and covered by `settings-geniex-compute.test.tsx` and the backend suites.
 
-**Restoring the previous capability on 1210 or later:** open Diagnostics once, which now
-creates `files/geniex-spike/` as the app. Then `adb push` the HiFi Q4_0 GGUF there, without
+**Restoring the previous capability on 1211 or later:** open Diagnostics once, which
+creates `files/geniex-spike/` as the app (build 1210 cannot; see #105), and check that the
+section shows no "Do not push" note. Then `adb push` the HiFi Q4_0 GGUF there, without
 `mkdir`, and use *Import GGUF*. Activate it from Models; the per-model compute selector then
 appears in Models and in Settings for the primary.
 
@@ -3435,6 +3446,27 @@ is an inherited product gap, not something the rebrand removed. Compatibility sa
 compute attestation are unaffected and must stay so: lanes are declared per artifact, a
 wrong-SoC bundle is refused, and labels come from what ran.
 
+### 105. Diagnostics never created `files/geniex-spike/`
+**Status:** Fixed in source on `rebrand-lodnarb` (2026-12-06); needs an APK. **Class:** defect in
+our own #99 fix (`02fc142`), never shipped.
+
+The owner opened Diagnostics on 1210 several times and the directory never appeared. 1210
+predates `02fc142`, so it had no creation code at all. But the `02fc142` code would not have
+worked either: it called `expo-file-system`'s legacy `makeDirectoryAsync`, whose permission
+check (`FilePermissionService.getExternalPathPermissions`) asks `File.canWrite()` of the path
+being created. Outside the app's internal `files`/`cache` directories that is false for any path
+that does not exist yet, so the call threw "isn't writable" before `mkdirs()`, and the error
+was swallowed. The screen still told the user to push to the missing directory, so `adb push`
+would have created it as shell: the #99 fault again.
+
+Now the NPU module's `ensureImportDir` (accepts only `geniex-spike`) creates it natively as
+the app and reports `created`, `present`, `inaccessible`, `not-directory`, `failed` or
+`unavailable`; it never removes or re-permissions an existing entry. Diagnostics shows a
+"Do not push" note under the push path unless the state is `created` or `present`
+(`spikeDirectoryReadiness`). The router module already created its own directories natively
+(#99), so it does not share this fault. Kotlin compile: see the G01 non-APK validation in
+`AGENT_HANDOFF.md`.
+
 ### G01 branding corrections from the same round (not defects)
 
 - The empty state now shows the approved transparent emblem (`lodnarb-dragon-master.png`,
@@ -3442,8 +3474,10 @@ wrong-SoC bundle is refused, and labels come from what ran.
   1024-px icon art at 40 dp inside a 72 dp circle. The artwork is unchanged.
 - About now uses the owner's text. The composer placeholder is "Message…" until
   assistant names are configurable, keeping platform, assistant and model identity separate.
-- The empty-state tagline is unchanged pending the owner's backronym catalog (outstanding
-  input; no replacement written).
+- The empty-state tagline is now one of the owner's 59 approved backronyms (supplied
+  2026-12-06), drawn from a persisted shuffle bag: no repeat until every line has been shown,
+  and no repeat across a refill (`lib/backronyms.ts`). One line per empty conversation, as
+  plain accessible text separate from the artwork.
 
 ## Existing parked issues
 

@@ -37,7 +37,7 @@ const ALLOWED_TOKENS: Array<[RegExp, string]> = [
   [/^vesta_router$/, "the vesta-router project's Python package"],
   [/vesta-build-numbers/, "shared build-number allocator state directory, preserved by owner decision"],
   [/brand\/vesta-/, "upstream Vesta artwork, retained until the LODNARB artwork replaces it"],
-  [/github\.com\/rinaldofesta\/vesta\//, "upstream discussions link in the issue template (owner decision pending)"],
+  [/github\.com\/lodlock\/vesta\//, "this fork's repository URL (Discussions, security advisories) until the planned rename to lodlock/lodnarb"],
 ];
 
 /** Whole files that keep the name: historical, frozen material. */

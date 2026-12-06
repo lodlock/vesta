@@ -145,12 +145,15 @@ import {
   npuGenieXLogReport,
   npuInstalledReport,
   npuExternalImportDir,
+  npuEnsureImportDir,
   type GenieXComputeUnit,
+  type ImportDirState,
 } from "../lib/native/npu";
 import {
   pickSpikeGguf,
   GENIEX_SPIKE_DIR,
   spikeDirectoryNote,
+  spikeDirectoryReadiness,
 } from "../lib/models/geniex-gguf-import";
 import { formatPullTrace, lastPulledModelName } from "../lib/models/npu-pull-trace";
 import {
@@ -792,6 +795,7 @@ export default function DiagnosticsScreen() {
   const [spikeDir, setSpikeDir] = useState<string | null>(null);
   const [spikeBusy, setSpikeBusy] = useState(false);
   const [spikeNote, setSpikeNote] = useState<string | null>(null);
+  const [spikeDirState, setSpikeDirState] = useState<ImportDirState | null>(null);
   const [spikeCompute, setSpikeCompute] = useState<GenieXComputeUnit>(
     genieXLlamaCpp().getComputeUnit(),
   );
@@ -857,14 +861,14 @@ export default function DiagnosticsScreen() {
       .then(async (dir) => {
         // The APP creates the push directory, so `adb push` lands in a directory this
         // uid owns. One made by `adb shell mkdir` is shell-owned (drwxrws---) and
-        // unreadable by the app (docs/BUGS.md #99). Creating is all this does: an
-        // existing directory, whoever owns it, is left alone.
-        if (dir) {
-          await FileSystem.makeDirectoryAsync(`file://${dir}/${GENIEX_SPIKE_DIR}`, {
-            intermediates: true,
-          }).catch(() => {});
+        // unreadable by the app (docs/BUGS.md #99). Natively: expo-file-system cannot
+        // create a not-yet-existing external path (#105). An existing directory,
+        // whoever owns it, is left alone and only reported.
+        const ensured = dir ? await npuEnsureImportDir(GENIEX_SPIKE_DIR) : null;
+        if (live) {
+          setSpikeDir(dir);
+          setSpikeDirState(ensured?.state ?? null);
         }
-        if (live) setSpikeDir(dir);
       })
       .catch(() => {});
     return () => {
@@ -1570,6 +1574,11 @@ export default function DiagnosticsScreen() {
               <Text style={styles.probeVal} selectable>
                 {spikeDir ? `${spikeDir}/${GENIEX_SPIKE_DIR}/` : "…"}
               </Text>
+              {spikeDir && spikeDirectoryReadiness(`${spikeDir}/${GENIEX_SPIKE_DIR}`, spikeDirState) && (
+                <Text style={styles.hint}>
+                  {spikeDirectoryReadiness(`${spikeDir}/${GENIEX_SPIKE_DIR}`, spikeDirState)}
+                </Text>
+              )}
               <Row label="Default compute unit" value={spikeCompute} />
               {spikeNote && <Text style={styles.hint}>{spikeNote}</Text>}
               <View style={styles.probeActions}>

@@ -48,6 +48,7 @@ interface NpuNativeModule {
   load(configJson: string): Promise<NpuRuntimeInfo>;
   loadLlamaCpp(configJson: string): Promise<NpuRuntimeInfo>;
   externalImportDir(): Promise<string | null>;
+  ensureImportDir(name: string): Promise<{ path?: string; state: string; detail?: string }>;
   generate(messagesJson: string, optionsJson: string): Promise<NpuRawResult>;
   cancel(): void;
   resetSession(): Promise<void>;
@@ -686,6 +687,48 @@ export async function npuExternalImportDir(): Promise<string | null> {
   if (!moduleAvailable()) return null;
   try {
     return await Npu!.externalImportDir();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What the native side found or did for an import directory under
+ * [npuExternalImportDir]. `created`/`present` mean this app owns and can list it;
+ * `inaccessible` is the `adb shell mkdir` case (docs/BUGS.md #99).
+ */
+export type ImportDirState =
+  | "present"
+  | "created"
+  | "inaccessible"
+  | "not-directory"
+  | "failed"
+  | "unavailable";
+
+const IMPORT_DIR_STATES: readonly ImportDirState[] = [
+  "present",
+  "created",
+  "inaccessible",
+  "not-directory",
+  "failed",
+  "unavailable",
+];
+
+/**
+ * Creates the named import directory AS THIS APP (native: expo-file-system's
+ * permission check refuses to create a path that does not exist yet outside the
+ * app's internal storage — docs/BUGS.md #105). Never removes or changes an
+ * existing entry. Null when there is no runtime in this build or the native side
+ * is older than this call.
+ */
+export async function npuEnsureImportDir(
+  name: string,
+): Promise<{ path: string | null; state: ImportDirState } | null> {
+  if (!moduleAvailable()) return null;
+  try {
+    const out = await Npu!.ensureImportDir(name);
+    const state = IMPORT_DIR_STATES.find((s) => s === out?.state) ?? "failed";
+    return { path: typeof out?.path === "string" ? out.path : null, state };
   } catch {
     return null;
   }

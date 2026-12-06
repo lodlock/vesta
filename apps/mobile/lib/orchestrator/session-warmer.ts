@@ -15,7 +15,7 @@ import { buildStablePrefix } from "./prompt-builder";
 import { getMemoriesForPrompt } from "./memory-manager";
 import { getKnowledgeForPrompt } from "./knowledge-manager";
 import { getConfig } from "../storage/database";
-import type { Language } from "./types";
+import { languageFromConfig } from "./types";
 
 // Probes for locating the reusable token boundary: two first-user-messages
 // that differ at their very FIRST character, so the longest common token
@@ -61,7 +61,8 @@ export async function warmSessionCache(): Promise<void> {
       getMemoriesForPrompt(),
       getKnowledgeForPrompt(),
     ]);
-    const language: Language = lang === "en" ? "en" : "it";
+    // Same rule as the chat store, or the warmed prefix is for the other language.
+    const language = languageFromConfig(lang);
     const stablePrefix = buildStablePrefix(language, memoriesBlock, knowledgeBlock);
     await restorePrefixSession(stablePrefix);
   } catch (err) {

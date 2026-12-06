@@ -225,6 +225,32 @@ export function spikeDirectoryNote(path: string, exists: boolean): string {
   );
 }
 
+/**
+ * Whether the push directory is ready for `adb push`, as a sentence, or null when
+ * it is. Shown BEFORE anyone pushes: pushing into a directory that does not exist
+ * makes adb create it as shell, which is exactly the #99 fault.
+ */
+export function spikeDirectoryReadiness(
+  path: string,
+  state: "present" | "created" | "inaccessible" | "not-directory" | "failed" | "unavailable" | null,
+): string | null {
+  switch (state) {
+    case "present":
+    case "created":
+      return null;
+    case "inaccessible":
+      return spikeDirectoryNote(path, true);
+    case "not-directory":
+      return `${path} exists but is a file, not a directory. Do not push until it is moved aside.`;
+    case "unavailable":
+      return "External storage is unavailable, so there is no push directory. Do not push.";
+    case "failed":
+    case null:
+    default:
+      return `LODNARB could not create ${path}/. Do not push yet: adb would create it as shell and LODNARB could not read it.`;
+  }
+}
+
 export type SpikeGgufPick =
   | { ok: true; file: string; displayName: string }
   | { ok: false; reason: string };

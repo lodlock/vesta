@@ -25,6 +25,7 @@ import {
   genieXModelUri,
   pickSpikeGguf,
   spikeDirectoryNote,
+  spikeDirectoryReadiness,
   GENIEX_SPIKE_PRECISION,
 } from "../geniex-gguf-import";
 import { canActivate, canVerify } from "../activation";
@@ -318,5 +319,24 @@ describe("spikeDirectoryNote (docs/BUGS.md #99)", () => {
     const note = spikeDirectoryNote(dir, true);
     expect(note).not.toMatch(/^Nothing/);
     expect(note).toContain("cannot open it");
+  });
+});
+
+describe("spikeDirectoryReadiness (docs/BUGS.md #105)", () => {
+  const dir = "/storage/emulated/0/Android/data/com.postcog.lodnarb/files/geniex-spike";
+  it("is silent once the app owns the directory", () => {
+    expect(spikeDirectoryReadiness(dir, "created")).toBeNull();
+    expect(spikeDirectoryReadiness(dir, "present")).toBeNull();
+  });
+  it("tells the user not to push while the directory is missing or unknown", () => {
+    for (const state of ["failed", "unavailable", null] as const) {
+      expect(spikeDirectoryReadiness(dir, state)).toMatch(/Do not push/);
+    }
+  });
+  it("reports a shell-owned directory as unreadable, not empty", () => {
+    expect(spikeDirectoryReadiness(dir, "inaccessible")).toContain("cannot open it");
+  });
+  it("reports a file in the directory's place", () => {
+    expect(spikeDirectoryReadiness(dir, "not-directory")).toContain("is a file");
   });
 });

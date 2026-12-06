@@ -31,6 +31,7 @@ import {
 import { useKeyboardHeight } from "../lib/ui/keyboard";
 import { colors, spacing, typography, radii } from "../lib/theme";
 import { PLATFORM } from "../lib/brand";
+import { nextBackronym } from "../lib/backronyms";
 import type { Language, Message } from "../lib/orchestrator/types";
 import { stopAcknowledgement } from "../lib/chat/stop-acknowledgement";
 import { MANAGE_USAGE_URL } from "../lib/chatgpt-plan/contract";
@@ -109,6 +110,23 @@ export default function ChatScreen() {
   // setting does: ChatBubble is memoized on its props.
   const language = useChatStore((s) => s.language);
   const stopLine = stopAcknowledgement(stopRequested, conversationId, responding, language);
+
+  // One backronym per empty conversation: drawn when an empty thread appears, not
+  // on every render, so the line does not change under the user while they type.
+  const [tagline, setTagline] = useState<string | null>(null);
+  const isEmpty = messages.length === 0;
+  useEffect(() => {
+    if (!isEmpty) return;
+    let live = true;
+    nextBackronym()
+      .then((line) => {
+        if (live) setTagline(line);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [isEmpty, conversationId]);
   const resolveConfirmation = useChatStore((s) => s.resolveConfirmation);
   // An explicit provider handoff ("Ask ChatGPT …") awaiting a yes/no. Drawn with
   // the same Confirm/Cancel row, answered by its own resolver: it is not a tool
@@ -345,9 +363,9 @@ export default function ChatScreen() {
               accessibilityRole="header"
               accessibilityLabel={PLATFORM.productName}
             />
-            <Text style={styles.emptySubtitle}>
-              Intelligence that never leaves home.
-            </Text>
+            {/* An approved LODNARB backronym (lib/backronyms.ts). Blank, at the same
+                height, until the draw returns, so the layout does not jump. */}
+            <Text style={styles.emptySubtitle}>{tagline ?? " "}</Text>
           </View>
         }
         ListFooterComponent={
@@ -510,6 +528,8 @@ const styles = StyleSheet.create({
     fontSize: 15,
     marginTop: 8,
     fontStyle: "italic",
+    textAlign: "center",
+    paddingHorizontal: spacing.lg,
   },
   // Header buttons
   headerBtn: {

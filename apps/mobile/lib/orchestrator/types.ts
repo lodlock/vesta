@@ -4,6 +4,17 @@ import type { LockEscalation } from "../lockscreen/policy";
 
 export type Language = "it" | "en";
 
+/**
+ * The assistant language when none is stored. English: the UI is English-only and
+ * no other localization exists yet (docs/BUGS.md #102). A stored choice always wins.
+ */
+export const DEFAULT_LANGUAGE: Language = "en";
+
+/** The stored `language` config value, or [DEFAULT_LANGUAGE] when absent or unknown. */
+export function languageFromConfig(raw: string | null | undefined): Language {
+  return raw === "it" || raw === "en" ? raw : DEFAULT_LANGUAGE;
+}
+
 export interface ParsedToolCall {
   tool: string;
   parameters: Record<string, unknown>;

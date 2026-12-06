@@ -178,6 +178,9 @@ class LodnarbNpuModule(reactContext: ReactApplicationContext) :
 
     companion object {
         private const val TAG = "LodnarbNpu"
+
+        /** The one import directory [ensureImportDir] may create; mirrors GENIEX_SPIKE_DIR in TS. */
+        private const val GENIEX_SPIKE_IMPORT_DIR = "geniex-spike"
         private const val EVENT_TOKEN = "lodnarbNpuToken"
         private const val EVENT_PULL = "lodnarbNpuPullProgress"
 
@@ -2335,6 +2338,58 @@ class LodnarbNpuModule(reactContext: ReactApplicationContext) :
             android.util.Log.w(TAG, "externalImportDir failed", e)
             promise.resolve(null)
         }
+    }
+
+    /**
+     * Creates the spike's push directory under [externalImportDir] AS THIS APP, so a
+     * later `adb push` lands in a directory the app owns (docs/BUGS.md #99).
+     *
+     * Native because expo-file-system cannot do it: its permission check asks
+     * `File.canWrite()` of the path being created, which is false for any path that
+     * does not exist yet outside the app's internal directories, so
+     * `makeDirectoryAsync` refuses before calling mkdir (docs/BUGS.md #105).
+     *
+     * Only the one fixed name is accepted: this is not a general mkdir. An existing
+     * entry, whoever owns it, is never removed, replaced or re-permissioned; it is
+     * only reported. Resolves `{ path, state }` with state one of `present`,
+     * `created`, `inaccessible` (exists but this uid cannot list it — the
+     * `adb shell mkdir` case), `not-directory`, `failed`, or `unavailable` (no
+     * external storage). Never rejects.
+     */
+    @ReactMethod
+    fun ensureImportDir(name: String, promise: Promise) {
+        val out = Arguments.createMap()
+        try {
+            if (name != GENIEX_SPIKE_IMPORT_DIR) {
+                out.putString("state", "failed")
+                out.putString("detail", "only $GENIEX_SPIKE_IMPORT_DIR may be created")
+                promise.resolve(out)
+                return
+            }
+            val root = reactApplicationContext.getExternalFilesDir(null)
+            if (root == null) {
+                out.putString("state", "unavailable")
+                promise.resolve(out)
+                return
+            }
+            val dir = File(root, name)
+            out.putString("path", dir.absolutePath)
+            val state = when {
+                // The parent is this app's own directory, so the child's existence is
+                // visible even when the child itself is not readable.
+                dir.exists() && !dir.isDirectory -> "not-directory"
+                dir.exists() -> if (dir.canRead() && dir.canExecute() && dir.list() != null) "present" else "inaccessible"
+                dir.mkdir() -> "created"
+                // Lost a race with another creator: report what is there now.
+                dir.isDirectory -> if (dir.list() != null) "present" else "inaccessible"
+                else -> "failed"
+            }
+            out.putString("state", state)
+        } catch (e: Throwable) {
+            android.util.Log.w(TAG, "ensureImportDir failed", e)
+            out.putString("state", "failed")
+        }
+        promise.resolve(out)
     }
 
     // ── Generate ─────────────────────────────────────────────────────────
