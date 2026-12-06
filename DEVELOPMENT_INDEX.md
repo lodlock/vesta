@@ -44,7 +44,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | IMPLEMENTED (source); **physical round 1 on APK 1210 not accepted** | `rebrand-lodnarb` (`.worktrees/ln`) | Physical checklist below on the next official APK | **APK 1210** (official, `full`, `caf92cb`) verified offline and archived in `recovery/lodnarb-1210-official/` (#98 verifier fix). Owner's first physical round (2026-12-05) found #99 (router artifacts in `adb shell mkdir` directories read as missing), #100 (assistant button no-op), #101 (blank spinner after splash), #102 (Italiano default, open), #103 (GenieX lane needs the developer import; → G22) and branding corrections; fixed in source. Next: the next official `full` APK (1211), then the checklist again |
+| G01 | LODNARB rebrand | IMPLEMENTED (source, HEAD `5db1a9e`); **physical round 1 on APK 1210 not accepted**; changed Kotlin **not yet compiled** | `rebrand-lodnarb` (`.worktrees/ln`) | Non-APK JVM validation (blocked, owner decision); physical round 2 on the next official APK | **APK 1210** (official, `full`, `caf92cb`) is the only LODNARB APK (1208/1209 consumed without output, #97); archived in `recovery/lodnarb-1210-official/`. Round 1 (2026-12-05) found #99–#104; follow-ups (2026-12-06) fixed #105 (GenieX push directory), #102 (English default), #95 (lodlock contacts) and added the backronyms. Next: owner decides how to preserve the live 1210 outputs so a clean `full` prebuild can run, then `:app:testDebugUnitTest`; then official **1211** (next number) and round 2 |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -56,7 +56,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 
 | ID | Name | Bugs | Status | Depends on | Proposed branch |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | #92 (fixed in source), #95, #96, #97, #98, #99, #100, #101 (fixed in source), #102 (open) | IMPLEMENTED (source); physical round 1 not accepted | none in source (owner reports official signing configured) | `rebrand-lodnarb` |
+| G01 | LODNARB rebrand | #92, #95, #99–#102, #105 (fixed in source), #96, #97, #98 | IMPLEMENTED (source); physical round 1 not accepted; Kotlin not yet compiled | none in source (owner reports official signing configured) | `rebrand-lodnarb` |
 | G02 | Diagnostics truthfulness | #88 #90 #17 #94 #12 #16 | NOT STARTED | — | `diagnostics-truthfulness` |
 | G03 | Qualcomm Hub discovery | #91 | NOT STARTED | — | `npu-hub-discovery-sm8850` |
 | G04 | Tool-turn rendering and reasoning | #89 #7 #54 #55 #65 #3 | NOT STARTED | — | `tool-turn-rendering` |
@@ -144,9 +144,8 @@ G21-M1 runtime theme tokens ──> every later G21 milestone; G08/G09 UI work  
 ## G01 — LODNARB rebrand
 
 **Status:** IMPLEMENTED (source), 2026-12-02, on `rebrand-lodnarb` in `.worktrees/ln` (from
-`integration-2026-10-25` at `f33ef31`). Not merged. The first LODNARB APK and the physical
-acceptance below are outstanding; the APK needs only the owner's local official-signing
-configuration (`LODNARB_OFFICIAL_STORE_FILE` / `_KEY_ALIAS`; passwords prompted per build).
+`integration-2026-10-25` at `f33ef31`). Not merged. The first LODNARB APK is **1210** (official, `full`, `caf92cb`); its round 1 was
+not accepted, and physical acceptance below is outstanding on the next official APK (**1211**).
 
 **Signing (2026-12-04).** The owner generated, verified and backed up the permanent PostCog
 release key; its public certificate SHA-256
@@ -205,17 +204,18 @@ plugins, so it survives a clean prebuild. The mapping, SDK 58 scaling notes, gen
 and SHA-256 values are in `apps/mobile/assets/brand/ARTWORK.md`. The guard is
 `lib/__tests__/brand-artwork.test.ts`.
 
-Rotating backronyms beneath the name are **not** implemented. They need the owner-approved
-catalog, which is supplied separately. The requirement: a local shuffle bag (no repeat until
-the bag is exhausted), as accessible text kept separate from the graphics. The upstream
+Rotating backronyms beneath the name use the owner's 59-line catalog (2026-12-06,
+`lib/backronyms.ts`): a persisted local shuffle bag (no repeat until the bag is exhausted, none
+across a refill), one line per empty conversation, as accessible text kept separate from the
+graphics. The upstream
 `assets/brand/vesta-*` files stay in the tree, unreferenced.
 
 **Intentional legacy identifiers** (allowlisted): router manifest/eval contract fields
 `minVestaVersion`/`maxVestaVersion`/`vestaVersion` and reason codes `vesta-too-old`/
 `vesta-too-new`/`vesta-version-unknown`; `vesta-router` artifact names, repository and the
 `vesta_router` Python package; `.git/vesta-build-numbers/`; upstream artwork
-`assets/brand/vesta-*`; the frozen `lib/dev/prompt-v2.ts`/`prompt-v3.ts`; the upstream
-Discussions link (#95). Historical docs keep Vesta; upstream-authored `docs/ARCHITECTURE.md`,
+`assets/brand/vesta-*`; the frozen `lib/dev/prompt-v2.ts`/`prompt-v3.ts`; the fork's own
+`github.com/lodlock/vesta/` URL until the repository rename (#95 contacts now name lodlock). Historical docs keep Vesta; upstream-authored `docs/ARCHITECTURE.md`,
 `SPEC.md` and `PRD.md` carry an Italian note pointing to the current identifiers.
 **Related:** BUGS #92 (the hardcoded "v0.1.0 — Fase 5" footer is a branding string);
 ROADMAP "LODNARB rebrand" (requirements); handoff "LODNARB rebrand / application-ID change".
@@ -375,8 +375,8 @@ migration cost.
     - "Set LODNARB as assistant" did nothing (#100, pre-existing). Fixed in source.
     - About five seconds of blank spinner after the splash (#101, pre-existing). Fixed in
       source: the splash continues while init runs.
-    - Italiano shown on a fresh install (#102, pre-existing since upstream). Open; needs a
-      decision.
+    - Italiano shown on a fresh install (#102, pre-existing since upstream). Fixed 2026-12-06:
+      English by default (owner decision).
     - Only llama.cpp CPU, and no GenieX compute settings (#103). Not a regression: the lane
       needs the Diagnostics developer import. The procedure is in #103; the user-facing lane
       is G22.
@@ -385,7 +385,9 @@ migration cost.
     - The whole catalog is CPU-only (#104, inherited). Every GGUF entry is Q4_K_M on llama.rn
       CPU; GenieX is reachable only through the developer import; the only accelerated entry
       is the SM8850 QAIRT card behind Hub discovery (#91). G22 and G03.
-    - Tagline: waits for the owner's backronym catalog.
+    - Tagline: the owner's backronyms, supplied and wired 2026-12-06.
+    - Diagnostics never created `files/geniex-spike/` (#105; 1210 lacked the code, and the
+      `02fc142` attempt could not work). Fixed natively 2026-12-06.
   - *Round 2 (next official APK) must add:*
     - Router developer screen, both engines:
       - the app-owned directories exist on first open;
@@ -401,6 +403,10 @@ migration cost.
     - The empty-state emblem, unpadded and uncircled, and its size next to the wordmark.
     - The About text and the composer placeholder.
     - Models screen: whether the SM8850 QAIRT card appears and installs (#104, #91).
+    - Settings shows English on a fresh install; the empty state shows a backronym, and a new
+      chat shows a different one.
+    - Diagnostics GenieX section: `files/geniex-spike/` exists, owned by the app, before any
+      push, and no "Do not push" note is shown.
     - The GenieX HiFi Q4_0 import through Diagnostics:
       - the compute selector appears in Models and Settings;
       - CPU, GPU, HTP and hybrid each load and are labelled by what ran.
@@ -818,7 +824,7 @@ by what actually ran, and per-thread selection as on build 1094.
 
 | ID | Decision | Blocks |
 |---|---|---|
-| D-R1…D-R10 | ~~Rebrand identity decisions~~ **Resolved 2026-12-02** (see G01 "Owner decisions"); the certificate pin (2026-12-04) and the LODNARB artwork (2026-12-05) are integrated; the owner's local official-signing configuration, the backronym catalog and the #95 contacts remain owner actions | before the first LODNARB APK (key) |
+| D-R1…D-R10 | ~~Rebrand identity decisions~~ **Resolved 2026-12-02** (see G01 "Owner decisions"); the certificate pin (2026-12-04) and the LODNARB artwork (2026-12-05) are integrated; the backronym catalog and the #95 contacts were supplied 2026-12-06 | — |
 | D-I1 | ~~Fast-forward `integration-2026-10-25` to the index commit~~ **Resolved 2026-12-02:** owner authorized the documentation-only fast-forward | — |
 | D-M1…D-M7 | MCP network policy, catalog/KV rule, confirmation default, frontier threads, inbound actions, current server UI, supported clients | G10 milestones |
 | #54 | Reasoning replay into history | G04-M2 |
@@ -827,5 +833,6 @@ by what actually ran, and per-thread selection as on build 1094.
 | G12 | Router P2 before a trained router model exists | G12-P2 |
 | G19 | Push, `main` reconciliation | publication |
 | D-T1…D-T4 | Theme presets, per-profile themes, dynamic color, export format | G21 milestones |
-| #102 | Default assistant language from the device locale (changes the default prompt language) | #102 fix |
-| Backronyms | The owner's existing approved catalog (20+ entries) for the empty-state tagline shuffle bag; outstanding input, nothing to be invented meanwhile | G01 tagline |
+| ~~#102~~ | **Resolved 2026-12-06:** English by default until other localizations exist | — |
+| ~~Backronyms~~ | **Resolved 2026-12-06:** owner supplied 59 lines | — |
+| G01-V1 | How to preserve the live 1210 outputs in `.worktrees/ln/apps/mobile/android/app/build/outputs/` (byte-identical copies are archived) so a clean `full` prebuild can run for the non-APK JVM validation | G01 Kotlin compile, APK 1211 |

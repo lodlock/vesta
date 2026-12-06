@@ -440,8 +440,9 @@ Owner decisions: application ID and Kotlin namespace `com.postcog.lodnarb`, publ
 (`postcog.com`), `lodnarb://` only, slug `lodnarb`, versionName 0.4.0, default assistant name
 LODNARB (separate from the platform identity), comprehensive internal rename, fresh separate
 install beside Vesta with no migration, a new permanent owner-held release key (fail-closed
-signing), artwork retained for now. The first LODNARB APK (1208) and the physical acceptance
-checklist in `DEVELOPMENT_INDEX.md` G01 are outstanding; the GitHub rename is an owner action.
+signing), artwork retained for now. The first LODNARB APK is 1210 (1208 and 1209 were
+consumed without output, BUGS #97); physical acceptance (`DEVELOPMENT_INDEX.md` G01) is
+outstanding and the next build number is 1211; the GitHub rename is an owner action.
 
 **Build 1210 first physical round (2026-12-05):** not yet accepted. Branding corrections
 (transparent emblem in the empty state, About text, generic composer placeholder, splash
