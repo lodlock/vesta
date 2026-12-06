@@ -100,3 +100,7 @@ QAI_HUB_API_TOKEN*
 # the build with that instruction rather than producing a routerless APK.
 apps/mobile/native/needle/
 *.cact
+
+# Project-contained build environment for non-APK validation (isolated Gradle
+# home seeded from the local cache, temp, Android/Expo homes). Never tracked.
+/.build-env/

@@ -44,7 +44,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | IMPLEMENTED (source, HEAD `5db1a9e`); **physical round 1 on APK 1210 not accepted**; changed Kotlin **not yet compiled** | `rebrand-lodnarb` (`.worktrees/ln`) | Non-APK JVM validation (blocked, owner decision); physical round 2 on the next official APK | **APK 1210** (official, `full`, `caf92cb`) is the only LODNARB APK (1208/1209 consumed without output, #97); archived in `recovery/lodnarb-1210-official/`. Round 1 (2026-12-05) found #99–#104; follow-ups (2026-12-06) fixed #105 (GenieX push directory), #102 (English default), #95 (lodlock contacts) and added the backronyms. Next: owner decides how to preserve the live 1210 outputs so a clean `full` prebuild can run, then `:app:testDebugUnitTest`; then official **1211** (next number) and round 2 |
+| G01 | LODNARB rebrand | IMPLEMENTED (source, HEAD `5db1a9e`); **physical round 1 on APK 1210 not accepted**; changed Kotlin **compiled; 128 JVM tests pass** (G01-V1) | `rebrand-lodnarb` (`.worktrees/ln`) | Physical round 2 on the next official APK | **APK 1210** (official, `full`, `caf92cb`) is the only LODNARB APK (1208/1209 consumed without output, #97); archived in `recovery/lodnarb-1210-official/`. Round 1 (2026-12-05) found #99–#104; follow-ups (2026-12-06) fixed #105 (GenieX push directory), #102 (English default), #95 (lodlock contacts) and added the backronyms. G01-V1 (2026-12-06): three unarchived 1210 outputs preserved in `recovery/lodnarb-1210-official/supplemental-original-outputs/`, clean `full` prebuild in the project-contained env `.worktrees/ln/.build-env/`, `:app:testDebugUnitTest --rerun-tasks` passed, allocator untouched. Next: owner authorizes official **1211** (next number), then round 2 |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -56,7 +56,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 
 | ID | Name | Bugs | Status | Depends on | Proposed branch |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | #92, #95, #99–#102, #105 (fixed in source), #96, #97, #98 | IMPLEMENTED (source); physical round 1 not accepted; Kotlin not yet compiled | none in source (owner reports official signing configured) | `rebrand-lodnarb` |
+| G01 | LODNARB rebrand | #92, #95, #99–#102, #105 (fixed in source), #96, #97, #98 | IMPLEMENTED (source); physical round 1 not accepted; Kotlin compiled + JVM tests pass (G01-V1) | none in source (owner reports official signing configured) | `rebrand-lodnarb` |
 | G02 | Diagnostics truthfulness | #88 #90 #17 #94 #12 #16 | NOT STARTED | — | `diagnostics-truthfulness` |
 | G03 | Qualcomm Hub discovery | #91 | NOT STARTED | — | `npu-hub-discovery-sm8850` |
 | G04 | Tool-turn rendering and reasoning | #89 #7 #54 #55 #65 #3 | NOT STARTED | — | `tool-turn-rendering` |
@@ -835,4 +835,4 @@ by what actually ran, and per-thread selection as on build 1094.
 | D-T1…D-T4 | Theme presets, per-profile themes, dynamic color, export format | G21 milestones |
 | ~~#102~~ | **Resolved 2026-12-06:** English by default until other localizations exist | — |
 | ~~Backronyms~~ | **Resolved 2026-12-06:** owner supplied 59 lines | — |
-| G01-V1 | Clean prebuild authorized 2026-12-06 but stopped at the preservation checks: three 1210 outputs were never archived (`native-debug-symbols.zip`, `sdkDependencies.txt`, the manifest-merger report) and the archive lists 9 files, not 11. Owner to decide whether to archive them first; also whether the in-project Gradle home is seeded by copy or by download | G01 Kotlin compile, APK 1211 |
+| G01-V1 | RESOLVED 2026-12-06. The archive lists 9 original files (not 11, as first reported). Owner authorized copying the three never-archived 1210 outputs (`native-debug-symbols.zip`, `sdkDependencies.txt`, manifest-merger report) into a separate supplemental folder with its own checksums and provenance, and seeding an in-project Gradle home from `~/.gradle` (9.4.1 distribution + `modules-2` only). Clean `full` prebuild, Kotlin compile and 128 JVM tests passed; no build number consumed | G01 Kotlin compile (done); APK 1211 still needs owner authorization |
