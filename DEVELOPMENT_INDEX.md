@@ -835,4 +835,4 @@ by what actually ran, and per-thread selection as on build 1094.
 | D-T1…D-T4 | Theme presets, per-profile themes, dynamic color, export format | G21 milestones |
 | ~~#102~~ | **Resolved 2026-12-06:** English by default until other localizations exist | — |
 | ~~Backronyms~~ | **Resolved 2026-12-06:** owner supplied 59 lines | — |
-| G01-V1 | How to preserve the live 1210 outputs in `.worktrees/ln/apps/mobile/android/app/build/outputs/` (byte-identical copies are archived) so a clean `full` prebuild can run for the non-APK JVM validation | G01 Kotlin compile, APK 1211 |
+| G01-V1 | Clean prebuild authorized 2026-12-06 but stopped at the preservation checks: three 1210 outputs were never archived (`native-debug-symbols.zip`, `sdkDependencies.txt`, the manifest-merger report) and the archive lists 9 files, not 11. Owner to decide whether to archive them first; also whether the in-project Gradle home is seeded by copy or by download | G01 Kotlin compile, APK 1211 |
