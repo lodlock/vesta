@@ -3467,6 +3467,28 @@ the app and reports `created`, `present`, `inaccessible`, `not-directory`, `fail
 (#99), so it does not share this fault. Kotlin compile: see the G01 non-APK validation in
 `AGENT_HANDOFF.md`.
 
+### 106. A build-number test consumed real build number 1211
+**Status:** Open (found 2026-12-06, G01 release preflight). **Class:** test-isolation defect,
+triggered by the agent's environment. 1211 is consumed. It must not be reused, and the shared
+state must not be edited.
+
+During the official-release preflight, `plugins/__tests__` was run with the project-contained
+build environment (`.worktrees/ln/.build-env/env.sh`). That environment points `TEMP`/`TMP` at
+`.worktrees/ln/.build-env/tmp`, which is inside a real git worktree. `build-number.test.ts`
+builds its fixture source trees under `os.tmpdir()` (`lodnarb-build-number-*`), expecting a
+directory outside any repository. Inside the worktree, `locateSharedState` found the real
+repository and allocated from the shared state `.git/vesta-build-numbers/`. The ledger entry
+(`2026-12-06T16:52:17.036Z`) reads: `n` 1211, checkout
+`.worktrees/ln/.build-env/tmp/lodnarb-build-number-YKHuxd/apps/mobile`, `tasks` null, after
+shared 1210. Two tests in that suite also failed, among them "allocates in standalone mode
+inside the source tree" ("…\.worktrees\ln\.git exists"). The other 430 plugin tests passed.
+No APK was produced and no lock was left behind.
+
+PLANNED (not implemented): the suite should refuse to run, or pin its fixtures to an empty
+directory known to be outside every git checkout, when `os.tmpdir()` lies inside one. Until
+then, do not run JS tests with `TEMP` inside the repository. Use `env.sh` only for
+Gradle/Expo work.
+
 ### G01 branding corrections from the same round (not defects)
 
 - The empty state now shows the approved transparent emblem (`lodnarb-dragon-master.png`,
