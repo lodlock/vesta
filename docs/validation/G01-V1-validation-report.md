@@ -107,5 +107,6 @@ compiler in process.
 - Not exercised: native C++, R8, packaging and the device. The `ensureImportDir` path needs
   physical round 2.
 - `.build-env` is about 5.4 GB.
-- Superseded later the same day: during the release preflight, build number 1211 was consumed
-  by a test (BUGS #106). See `G01-release-preflight-2026-12-06.md`.
+- Later the same day, a test run during the release preflight consumed build number 1211 (an
+  allowed gap); the test-isolation defect is fixed (BUGS #106). See
+  `G01-release-preflight-2026-12-06.md`.

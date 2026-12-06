@@ -12,7 +12,7 @@
 overlay, owner-accepted on build 1207 with qualifications, 2026-12-02). After the owner approved
 this index, it was fast-forwarded (documentation only, D-I1) to the `integration-sdk58` commit
 that adds G21. `integration-sdk58` points at the same commit and is the branch checked out in
-`.worktrees/i58`. Next APK number: **1212** (1211 was consumed without an APK by a test during the 2026-12-06 release preflight, BUGS #106). 1208 and 1209 were allocated by `rebrand-lodnarb` runs on 2026-12-05 that left no APK; 1210 is the first official LODNARB APK (`rebrand-lodnarb` at `caf92cb`).
+`.worktrees/i58`. Next APK number: whatever the shared allocator issues (counter at 1211; 1211 was consumed without an APK by a test during the 2026-12-06 release preflight, an allowed gap, BUGS #106 fixed). 1208 and 1209 were allocated by `rebrand-lodnarb` runs on 2026-12-05 that left no APK; 1210 is the first official LODNARB APK (`rebrand-lodnarb` at `caf92cb`).
 
 **Created:** 2026-12-02; **approved by the owner** 2026-12-02 together with the goal-scoped
 workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `f33ef31`).
@@ -44,7 +44,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | IMPLEMENTED (source, HEAD `5db1a9e`); **physical round 1 on APK 1210 not accepted**; changed Kotlin **compiled; 128 JVM tests pass** (G01-V1) | `rebrand-lodnarb` (`.worktrees/ln`) | Physical round 2 on the next official APK | **APK 1210** (official, `full`, `caf92cb`) is the only LODNARB APK (1208/1209 consumed without output, #97); archived in `recovery/lodnarb-1210-official/`. Round 1 (2026-12-05) found #99–#104; follow-ups (2026-12-06) fixed #105 (GenieX push directory), #102 (English default), #95 (lodlock contacts) and added the backronyms. G01-V1 (2026-12-06): three unarchived 1210 outputs preserved in `recovery/lodnarb-1210-official/supplemental-original-outputs/`, clean `full` prebuild in the project-contained env `.worktrees/ln/.build-env/`, `:app:testDebugUnitTest --rerun-tasks` passed, allocator untouched. Release preflight (2026-12-06) stopped: a `build-number` test run under the isolated env consumed **1211** (#106); the isolated Gradle home needs `ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_FILE`/`_KEY_ALIAS` per process plus `-PromptForCredentials`. Next: owner decides on official **1212**, then round 2 |
+| G01 | LODNARB rebrand | IMPLEMENTED (source, HEAD `5db1a9e`); **physical round 1 on APK 1210 not accepted**; changed Kotlin **compiled; 128 JVM tests pass** (G01-V1) | `rebrand-lodnarb` (`.worktrees/ln`) | Physical round 2 on the next official APK | **APK 1210** (official, `full`, `caf92cb`) is the only LODNARB APK (1208/1209 consumed without output, #97); archived in `recovery/lodnarb-1210-official/`. Round 1 (2026-12-05) found #99–#104; follow-ups (2026-12-06) fixed #105 (GenieX push directory), #102 (English default), #95 (lodlock contacts) and added the backronyms. G01-V1 (2026-12-06): three unarchived 1210 outputs preserved in `recovery/lodnarb-1210-official/supplemental-original-outputs/`, clean `full` prebuild in the project-contained env `.worktrees/ln/.build-env/`, `:app:testDebugUnitTest --rerun-tasks` passed, allocator untouched. Release preflight (2026-12-06): ready for the standard `build-release.ps1 -Profile full -Signing official` command in the owner's own shell (normal `~/.gradle/gradle.properties`; `.build-env/` is agent-local and optional); a test run consumed 1211 (allowed gap) and that test-isolation defect is fixed (#106). Next: official build when the owner asks, then round 2 |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -145,7 +145,7 @@ G21-M1 runtime theme tokens ──> every later G21 milestone; G08/G09 UI work  
 
 **Status:** IMPLEMENTED (source), 2026-12-02, on `rebrand-lodnarb` in `.worktrees/ln` (from
 `integration-2026-10-25` at `f33ef31`). Not merged. The first LODNARB APK is **1210** (official, `full`, `caf92cb`); its round 1 was
-not accepted, and physical acceptance below is outstanding on the next official APK (**1212**; 1211 consumed without output, #106).
+not accepted, and physical acceptance below is outstanding on the next official APK (number issued by the allocator; 1211 was an allowed gap, #106).
 
 **Signing (2026-12-04).** The owner generated, verified and backed up the permanent PostCog
 release key; its public certificate SHA-256

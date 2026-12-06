@@ -1,8 +1,20 @@
 # G01: official release preflight (2026-12-06)
 
-**Result: STOPPED.** Build number **1211 was consumed without an APK** by a JS test run during
-this preflight (BUGS #106). The next number is **1212**, and it is not authorized. The official
-build was not run, nothing was signed or installed, and both 1210 archives are intact.
+**Result: READY for the standard release command; no APK built yet (owner instruction).**
+Build number 1211 was consumed without an APK by a JS test run during this preflight. That is an
+ordinary allowed gap: the allocator issues the next number by itself, nothing restores or
+reuses 1211, and no approval of the gap is needed. The test-isolation defect behind it is fixed
+(BUGS #106). Nothing was signed or installed, and both 1210 archives are intact.
+
+**Owner correction, same day (supersedes §3's resolution, §5 and §7 as first written):** the
+project-contained environment `.build-env/` exists only to keep *this agent's* writes inside
+the project. It is agent-local and optional, never part of the build workflow. The owner and
+every contributor run the documented release script in their own shell, where Gradle uses the
+normal `~/.gradle/gradle.properties` (or `GRADLE_USER_HOME` if they set one). The signing
+"interference" in §3 exists only inside the agent's environment; there is no signing problem
+in a normal shell, and no extra wrapper, flag, counter prediction or per-process property is
+required. Official, community and development modes, and both `-StoredCredentials` and
+`-PromptForCredentials`, are unchanged.
 
 Branch `rebrand-lodnarb`, from HEAD `19f863d`.
 
@@ -84,14 +96,20 @@ What was done afterwards:
      A write audit after the release is the check.
   2. `build-release.ps1` runs Gradle **without `--offline`**. The cache resolved everything
      offline, but any network fetch would write only into the isolated home.
-  3. **A new hazard: `TEMP` inside the repository breaks tests** that assume `os.tmpdir()` lies
-     outside git (#106). Use `env.sh`/`env.ps1` only for Expo and Gradle builds, never for jest.
+  3. `TEMP` inside the repository exposed a test-isolation defect (#106). **Fixed:** the
+     build-number fixtures without their own `.git` are fenced to their own directory, and the
+     suite fails if the real allocator state changes. 432/432 plugin tests pass with `TEMP`
+     inside the worktree, the real counter and ledger byte-identical.
   4. PowerShell could not be executed in this session; the permission classifier refused it
      three times. The `.ps1` files are reviewed but not run.
   5. The JDK, the Android SDK (`<Android SDK>`: CMake 3.31.6, NDK 27.1, build-tools
      37.0.0) and the keystore are read-only prerequisites outside the project.
 
 ## 3. Signing compatibility
+
+**Agent environment only.** This section describes what happens when the release script runs
+*inside the agent's isolated environment*. It does not apply to a normal shell, where
+`~/.gradle/gradle.properties` is read as documented in `docs/RELEASING.md`.
 
 **The isolated Gradle home does interfere with official signing, as confirmed.**
 `signing-preflight.js` and `lodnarb-signing.gradle` read `<GRADLE_USER_HOME>/gradle.properties`.
@@ -139,47 +157,40 @@ The three signing modes stay distinct:
 | Item | State |
 |---|---|
 | Clean branch / provenance | `rebrand-lodnarb` `19f863d…` clean before the docs commit. Seven commits since 1210: the round-1 fixes, the apksigner fix and docs |
-| Allocator | **counter 1211 (consumed by #106); next 1212**; no lock; no other allocation |
+| Allocator | counter 1211 (1211 is an allowed gap, #106); the next build takes whatever the allocator issues; no lock; no other allocation |
 | Feature profile | `full` (NPU on, Router on, Scheduling-only off); generated tree token `ffc59955…`, `verify-tree full` passed in G01-V1. The release script makes a fresh clean prebuild |
 | Vendor artifacts | Needle `libneedle.a` `5e0a5daa…c60a`, `needle.h` `3aa71394…4e55` (ignored, present); GenieX `geniex-android-0.6.1.aar` `2dff6eac…619f` (isolated cache); CMake 3.31.6, NDK 27.1.12297006 |
 | Kotlin / generated tree | compiled and tested twice (G01-V1, and this preflight) |
 | 1210 archives | all three manifests verify; `PROVENANCE.md`, `SHA256SUMS`, `SHA256SUMS.original` and the supplemental files are unchanged; 0 files newer than the G01-V1 marker |
 | Identity / config | `com.postcog.lodnarb`, `expo.version` 0.4.0, no `versionCode` in `app.json`; pin `CB:75:2B:5C:…:65:79:CB`; seed 1205; release build type with R8 (`minifyEnabled`), signing from `lodnarb-signing.gradle` |
 
-## 5. Owner-executable command (not run; requires authorization of 1212)
+## 5. Standard release command (not run; the owner said not to build yet)
 
-`.build-env/release-official.ps1` (`7325a786…98e`) wraps the unmodified documented command
-`scripts\build-release.ps1 -Profile full -Signing official -PromptForCredentials`. It runs as its
-own process (`pwsh -NoProfile`), so every variable dies with it.
-
-Before anything runs, it refuses unless all of these hold:
-
-- the branch and tree are clean;
-- the version is 0.4.0;
-- the counter equals `-ExpectedCounter`;
-- there is no lock;
-- there is no `recovery/lodnarb-<next>-official`;
-- no password variable is already set.
-
-It records HEAD, the allocator state before and after, a transcript and the exit code in
-`.build-env/logs/release-<UTC>/`. It never retries.
-
-Because 1211 is gone, the counter must be stated explicitly:
+The supported path is the documented one (`docs/RELEASING.md`), run from `.worktrees/ln` in the
+owner's own PowerShell session, with no agent environment loaded:
 
 ```powershell
-pwsh -NoProfile -File <project root>\.worktrees\ln\.build-env\release-official.ps1 -ExpectedCounter 1211 -StoreFile 'C:/<path to official keystore>' -KeyAlias '<official alias>'
+.\scripts\build-release.ps1 -Profile full -Signing official -StoredCredentials
+# or, to type the passwords at hidden prompts instead of storing them:
+.\scripts\build-release.ps1 -Profile full -Signing official -PromptForCredentials
 ```
 
-- `-StoreFile`: forward slashes, no quotation marks inside the value.
-- The keystore and key passwords are typed at the script's two hidden prompts. Press Enter at
-  the second prompt to reuse the first for PKCS12.
-- Before the run, commit or confirm a clean tree.
-- The PowerShell transcript may not capture native (Gradle) output. If the build fails, keep the
-  console output.
+- Gradle reads the owner's existing `~/.gradle/gradle.properties` exactly as for any
+  contributor: `LODNARB_OFFICIAL_STORE_FILE`, `LODNARB_OFFICIAL_KEY_ALIAS` and, for
+  `-StoredCredentials`, the two password properties. Nothing is copied, exposed or added.
+- The build number is issued automatically by the shared allocator under its lock and
+  recorded in its ledger. Nobody specifies or predicts it.
+- Before the run: a clean tree, and no other build allocating at the same time (#93).
+- On failure, do not reuse the number; a later run simply takes the next one.
+
+`.build-env/release-official.ps1` remains as an optional, agent-local convenience for running
+inside the isolated environment only. Its `-ExpectedCounter` parameter and counter check were
+removed; it no longer predicts or checks a build number. It is not needed by the owner or any
+contributor and is not part of the release workflow.
 
 ## 6. Archiving the eventual release
 
-`.build-env/archive-release.sh` (`1014948e…57d4`) is run after the build, on success or failure:
+Optional and agent-local: after a build run inside the agent environment, on success or failure, `.build-env/archive-release.sh` (`1014948e…57d4`) archives it. After an ordinary build, `docs/RELEASING.md` applies:
 
 ```
 bash <project root>/.worktrees/ln/.build-env/archive-release.sh
@@ -201,10 +212,10 @@ bash <project root>/.worktrees/ln/.build-env/archive-release.sh
 
 ## 7. Remaining prerequisites
 
-1. Owner decision on #106: accept that 1211 is consumed (gaps are allowed; reuse is not) and
-   authorize official **1212**.
-2. Owner-held non-secret values for `-StoreFile` and `-KeyAlias`, and the passwords at the
-   prompts.
-3. Review `release-official.ps1` and `env.ps1`. They are untested because PowerShell could not
-   run here.
-4. Nothing else may allocate concurrently (BUGS #93).
+1. The owner's go-ahead to build (withheld for now).
+2. A clean tree on `rebrand-lodnarb` and no concurrent allocation (BUGS #93).
+3. The owner's normal signing setup in `~/.gradle/gradle.properties`, unchanged; passwords
+   stored there (`-StoredCredentials`) or typed at the prompts (`-PromptForCredentials`).
+
+No genuine blocker remains on the release path itself. The native C++, R8 and packaging steps
+are first exercised by the release build (§2 limitation 1).

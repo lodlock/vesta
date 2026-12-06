@@ -44,6 +44,70 @@ function write(file: string, text: string) {
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
+// #106: a fixture's temporary directory may itself lie inside a real checkout
+// (TEMP pointed into the project). Discovery walks up to the nearest .git, so a
+// fixture without its own .git would find the real repository and allocate
+// from its shared state. Such fixtures therefore run behind this fence: every
+// path outside the fixture is reported missing to reads and refused to writes,
+// so nothing above the fixture can be discovered or touched.
+function fenced(fixture: string) {
+  const top = path.resolve(fixture);
+  const inside = (p: unknown) => {
+    const rel = path.relative(top, path.resolve(String(p)));
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  };
+  const fail = (code: string, p: unknown) => Object.assign(new Error(`${code}: outside the test fixture: ${String(p)}`), { code });
+  const guard =
+    (code: string, f: (...a: never[]) => unknown) =>
+    (p: unknown, ...rest: unknown[]) => {
+      if (!inside(p)) throw fail(code, p);
+      return (f as (...a: unknown[]) => unknown)(p, ...rest);
+    };
+  return {
+    statSync: guard("ENOENT", fs.statSync),
+    readFileSync: guard("ENOENT", fs.readFileSync),
+    readdirSync: guard("ENOENT", fs.readdirSync),
+    writeFileSync: guard("EACCES", fs.writeFileSync),
+    appendFileSync: guard("EACCES", fs.appendFileSync),
+    mkdirSync: guard("EACCES", fs.mkdirSync),
+    unlinkSync: guard("EACCES", fs.unlinkSync),
+    renameSync: (from: string, to: string) => {
+      if (!inside(from)) throw fail("EACCES", from);
+      if (!inside(to)) throw fail("EACCES", to);
+      fs.renameSync(from, to);
+    },
+  };
+}
+
+/** A source tree with no .git of its own, fenced so it cannot see one above it. */
+function makeTreeWithoutGit(seed = 1000) {
+  const fixture = tmp();
+  const mobile = path.join(fixture, "apps", "mobile");
+  write(counter.seedPath(mobile), `VERSION_CODE=${seed}\n`);
+  return { mobile, io: fenced(fixture) };
+}
+
+// Second line of defence for #106: whatever the fixtures do, the real
+// repository's shared allocator state must be byte-identical afterwards.
+function realAllocatorSnapshot(): Record<string, string | null> | null {
+  let dir: string;
+  try {
+    dir = counter.locateSharedState(path.resolve(__dirname, "..", ".."), { env: NO_ENV }).dir;
+  } catch {
+    return null; // a source distribution without git has no shared state to protect
+  }
+  const snap: Record<string, string | null> = {};
+  for (const name of [counter.SHARED_COUNTER_FILENAME, counter.LEDGER_FILENAME, counter.LOCK_FILENAME]) {
+    const file = path.join(dir, name);
+    snap[name] = fs.existsSync(file) ? fs.readFileSync(file, "latin1") : null;
+  }
+  return snap;
+}
+const realAllocatorBefore = realAllocatorSnapshot();
+afterAll(() => {
+  expect(realAllocatorSnapshot()).toEqual(realAllocatorBefore);
+});
+
 /** A main checkout: <root>/.git (directory) and <root>/apps/mobile with a seed. */
 function makeRepo(seed = 1000): { root: string; mobile: string; git: string } {
   const root = tmp();
@@ -225,20 +289,18 @@ describe("locating the shared state", () => {
   });
 
   it("refuses to allocate without git unless standalone mode is asked for", () => {
-    const mobile = path.join(tmp(), "apps", "mobile");
-    write(counter.seedPath(mobile), "VERSION_CODE=1000\n");
-    expect(() => counter.incrementBuildNumber(mobile, { env: NO_ENV })).toThrow(/LODNARB_BUILD_NUMBERS=standalone/);
+    const { mobile, io } = makeTreeWithoutGit();
+    expect(() => counter.incrementBuildNumber(mobile, { env: NO_ENV, io })).toThrow(/LODNARB_BUILD_NUMBERS=standalone/);
     expect(fs.existsSync(counter.counterPath(mobile))).toBe(false);
   });
 
   it("allocates in standalone mode inside the source tree, and says so", () => {
-    const mobile = path.join(tmp(), "apps", "mobile");
-    write(counter.seedPath(mobile), "VERSION_CODE=1000\n");
+    const { mobile, io } = makeTreeWithoutGit();
     const notes: string[] = [];
     const env = { LODNARB_BUILD_NUMBERS: "standalone" };
-    const r = counter.incrementBuildNumber(mobile, { env, now: NOW, onNote: (n: string) => notes.push(n) });
+    const r = counter.incrementBuildNumber(mobile, { env, io, now: NOW, onNote: (n: string) => notes.push(n) });
     expect(r).toMatchObject({ next: 1001, mode: "standalone" });
-    expect(counter.incrementBuildNumber(mobile, { env }).next).toBe(1002);
+    expect(counter.incrementBuildNumber(mobile, { env, io }).next).toBe(1002);
     const dir = path.join(mobile, counter.STANDALONE_DIRNAME);
     expect(ledgerLines(dir).map((l) => l.n)).toEqual([1001, 1002]);
     expect(notes.join("\n")).toMatch(/unique within this source tree only/);
@@ -259,9 +321,8 @@ describe("locating the shared state", () => {
   // Prebuild and `expo config` only read: a source distribution with no git
   // can prebuild, and reading never touches the shared state.
   it("reads without git and without creating shared state", () => {
-    const mobile = path.join(tmp(), "apps", "mobile");
-    write(counter.seedPath(mobile), "VERSION_CODE=1000\n");
-    expect(counter.readBuildNumber(mobile, { env: NO_ENV })).toBe(1000);
+    const { mobile, io } = makeTreeWithoutGit();
+    expect(counter.readBuildNumber(mobile, { env: NO_ENV, io })).toBe(1000);
     const { root, mobile: m2 } = makeRepo();
     expect(counter.readBuildNumber(m2, { env: NO_ENV })).toBe(1000);
     expect(fs.existsSync(sharedDir(root))).toBe(false);

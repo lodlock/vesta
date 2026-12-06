@@ -3468,9 +3468,10 @@ the app and reports `created`, `present`, `inaccessible`, `not-directory`, `fail
 `AGENT_HANDOFF.md`.
 
 ### 106. A build-number test consumed real build number 1211
-**Status:** Open (found 2026-12-06, G01 release preflight). **Class:** test-isolation defect,
-triggered by the agent's environment. 1211 is consumed. It must not be reused, and the shared
-state must not be edited.
+**Status:** Fixed 2026-12-06 (test fixtures only; the allocator is unchanged). **Class:**
+test-isolation defect, exposed by the agent's environment. 1211 is simply a gap, like any
+number that produced no APK; nothing restores, reuses or approves it, and the shared state was
+not edited.
 
 During the official-release preflight, `plugins/__tests__` was run with the project-contained
 build environment (`.worktrees/ln/.build-env/env.sh`). That environment points `TEMP`/`TMP` at
@@ -3484,10 +3485,17 @@ shared 1210. Two tests in that suite also failed, among them "allocates in stand
 inside the source tree" ("…\.worktrees\ln\.git exists"). The other 430 plugin tests passed.
 No APK was produced and no lock was left behind.
 
-PLANNED (not implemented): the suite should refuse to run, or pin its fixtures to an empty
-directory known to be outside every git checkout, when `os.tmpdir()` lies inside one. Until
-then, do not run JS tests with `TEMP` inside the repository. Use `env.sh` only for
-Gradle/Expo work.
+Fix (`plugins/__tests__/build-number.test.ts`): the three fixtures that deliberately have no
+`.git` of their own ("refuses to allocate without git", "allocates in standalone mode", "reads
+without git") now pass the allocator a fenced filesystem (`fenced()`, via the module's existing
+injectable `io`). Every path outside the fixture reads as missing and every write outside it is
+refused, so discovery cannot reach a repository above the fixture wherever `os.tmpdir()` is.
+The other fixtures already carry their own `.git`, where discovery stops. As a second line of
+defence the suite snapshots the real repository's shared counter, ledger and lock before it
+runs and fails if any byte differs afterwards. Fixtures stay under `os.tmpdir()`; no external
+directory is used. Verified with `TEMP` inside the worktree (the failing scenario): 101/101 in
+the suite and 432/432 across `plugins/__tests__`, with the real counter and ledger
+byte-identical.
 
 ### G01 branding corrections from the same round (not defects)
 
