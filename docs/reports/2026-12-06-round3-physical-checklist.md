@@ -1,6 +1,7 @@
 # Round-3 physical acceptance checklist: G01 + G23 + G24-M1
 
-**Status:** PREPARED 2026-12-06. Not run. It needs one owner-authorized official APK from
+**Status:** PREPARED 2026-12-06; updated the same day for the #118 correction (section E) and the
+#119 audit (section E′). Not run. It needs one owner-authorized official APK from
 `rebrand-lodnarb` at or after the commit that adds this file (`build-release.ps1 -Profile full
 -Signing official`). No APK is authorized by this document.
 
@@ -49,7 +50,7 @@ bubble, is the result.
 | B6 | "Set an alarm for 7 o'clock PM" | 19:00 | 19:00 |
 | B7 | "Set an alarm for seven o'clock" (**genuine ambiguity**) | the question "Do you mean 7 AM or 7 PM?"; answer "PM" → 19:00 | 19:00 |
 | B8 | "Set an alarm for 1375 pm" (unreadable) | a question that says what it heard ("1375 pm"); no alarm; no model | nothing new |
-| B9 | B8, then answer "1375 pm" again | the question again, deterministically (no model, no "You didn't ask…" sentence) | nothing new |
+| B9 | B8, then answer "1375 pm" again | the question again, deterministically (no model, no refusal sentence) | nothing new |
 | B10 | B8, then answer "10:01 pm" | 22:01 | 22:01 |
 | B11 | "Set an alarm", then "1001 pm" | the missing-time question, then 22:01, no model | 22:01 |
 | B12 | "Set an alarm for 1901" (no "at") | a question naming "1901", not a guess | nothing until answered |
@@ -82,15 +83,42 @@ Confirmation setting **on** (the default) unless the row says otherwise.
 | D2 | Double-tap Confirm in chat quickly | one alarm |
 | D3 | C6 then reopen the same chat and scroll | the receipt is shown once; nothing re-runs on reopen |
 | D4 | Thread chat: "Set a timer for 10 minutes", then "ok thanks" | one timer; the follow-up runs nothing |
-| D5 | Thread chat: "Set an alarm for 1375 pm", then "hmm, let me think" (reaches the model), then "10:01 pm" | no alarm from the model turn; the question lasted one turn, so the bare "10:01 pm" sets nothing on its own (expected strictness, BUGS #118) |
+| D5 | Thread chat: "Set an alarm for 1375 pm", then "hmm, let me think" (reaches the model), then "10:01 pm" | no alarm from the model turn; the question lasted one turn, so the bare "10:01 pm" sets nothing on its own (expected strictness). Any refusal sentence is one of the #118 sentences, never "You didn't ask…" |
 
-## E. Deterministic → model continuity (BUGS #118)
+## E. Deterministic → model continuity, refusal wording and attribution (BUGS #118, fixed in source)
+
+Debug line set to **Compact** for E3–E6 unless the row says otherwise.
 
 | # | Step | Expected |
 |---|---|---|
 | E1 | Thread chat: "Set an alarm for 1375 pm" → question → "what time do people usually wake up?" | a model answer that clearly saw the earlier request (it may mention the alarm); no alarm is set |
 | E2 | E1's model bubble → producer/debug line | names the model; the turn before it is marked deterministic |
-| E3 | If a model proposes an alarm in E1 and it is refused | the refusal text is still the 1212 wording ("You didn't ask for an alarm…"): **known open defect #118(1)**, record it, not a new failure |
+| E3 | Thread chat: "Set an alarm" → question → "the usual one" (or any reply that is not a time). If the model proposes an alarm, it is refused | **no alarm**. The sentence reads "I couldn't use your reply as the answer to my question about the alarm, so I haven't set anything. Please say the whole request again, for example “set an alarm for 7 am”." **Never** "You didn't ask for an alarm…". If the model answered in prose instead, record PASS (nothing set) with "no proposal" |
+| E4 | E3's bubble → compact debug line | the model's name and metrics **and** a line "Reply written by LODNARB: the model proposed set_alarm; refused (unanswered-question), not dispatched" |
+| E5 | E4 in **Detailed** | rows "Refused by LODNARB (unrequested-action)", "Refusal basis reply did not answer LODNARB's pending question", "Dispatch not dispatched"; the model's backend/metrics rows are still present |
+| E6 | A fresh thread: "you know what I want" (if the model proposes a scheduling action) | "I couldn't confirm from your message that you want …, so I haven't set anything …"; debug line basis `no-request`. Prose instead of a proposal is also a PASS |
+| E7 | Thread chat: "Don't set an alarm for 7 am" | nothing set. If the model proposes one: "Your message said not to, so I haven't set an alarm." |
+| E8 | Italian thread: "Imposta una sveglia" → "quella solita" | no alarm; if refused, "Non ho potuto usare la tua risposta come risposta alla mia domanda per la sveglia…" |
+| E9 | Notifications permission **denied** for LODNARB, then "Remind me at 6 pm to call Anna" (confirm the card) | "Notifications are turned off"; detailed debug line shows "Failure permission denied", "Dispatch dispatched; did not complete", no "Refused by" row. Re-grant the permission afterwards |
+| E10 | Event log export after E3 | the turn's tool outcome records `unrequested-action/unanswered-question` and "not dispatched" |
+
+## E′. Intent admission (BUGS #119, open: record only, do not fail the round)
+
+Run these **with confirmations on** (the default). They document the known defect on the device;
+expected results are today's behaviour, not the desired one.
+
+| # | Step | Observed today (expected) | Desired after #119 |
+|---|---|---|---|
+| E′1 | "It was an alarm" | "What time should I set it for?" | conversation, no question |
+| E′2 | E′1, then "How do alarms work on Android?" | a model answer; nothing pending, no alarm (**this part must PASS**: no trap) | same |
+| E′3 | "Set an alarm", then "never mind" | abandoned, no model, no alarm (**must PASS**) | same |
+| E′4 | "Set an alarm", then "Actually, make it 8 PM" | not completed; the truthful E3-style refusal if the model proposes one; **no alarm** | 20:00 proposal |
+| E′5 | "the alarm went off at 7" | a confirmation card for 19:00 — **cancel it** | conversation |
+| E′6 | "I love timers" | a duration question | conversation |
+| E′7 | "wake me up in the afternoon, babe" | the time question (context-dependent; see the execution-policy plan) | unchanged in assistant mode |
+
+Do **not** say "the timer said 10 minutes" during the round: timers are not confirm-gated and one
+would start (#119).
 
 ## F. G24-M1: diagnostic event log
 
@@ -112,7 +140,11 @@ Confirmation setting **on** (the default) unless the row says otherwise.
 
 - **Lock-screen Open chat is unchanged** (`lib/lockscreen/locked-turn.ts`, a G23 non-goal). If it
   is tried, record what happens as an observation for the follow-up, not as a G23 failure.
-- **BUGS #118(1)–(2):** the refusal wording and its attribution (row E3).
+- **BUGS #119** (intent admission): section E′ records today's behaviour; it is not a round-3
+  failure. The fix is a separate goal step (recommended before the next official build; owner
+  decision E-1 in `docs/investigations/2026-12-06-execution-policy.md`).
+- **Conversation execution policy** (assistant-first / conversation-first / fiction /
+  conversation-only): PLANNED, not in this APK.
 - **Theme T1–T5** and the palette: not implemented.
 - **G25-M1** (removal of the Firebase push stack): not started. The APK under test still
   contains it (BUGS #116); no "zero telemetry" claim follows from this round.

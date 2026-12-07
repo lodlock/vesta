@@ -4,6 +4,7 @@ import {
   messageProducerRows,
   parseMessageProducer,
   producerAddsToModelRows,
+  producerAttributionNotice,
   producerCompactSegments,
   serializeMessageProducer,
   type MessageProducer,
@@ -72,6 +73,7 @@ describe("a deterministic timer", () => {
       Layer: "scheduling parser",
       Action: "set_timer",
       "Action status": "executed",
+      Dispatch: "dispatched; completed",
       Result: "tool receipt",
       Router: "not invoked",
       "Turn duration": "12ms",
@@ -180,5 +182,65 @@ describe("model messages", () => {
     expect(producerAddsToModelRows({ ...plain, kind: "remote_model" })).toBe(false);
     expect(producerAddsToModelRows({ ...plain, router: routed.router })).toBe(true);
     expect(producerAddsToModelRows({ ...plain, action: { tool: "navigate_to", status: "refused" } })).toBe(true);
+  });
+});
+
+// BUGS #118: whose sentence a model message shows, and what became of the action.
+describe("attribution and dispatch outcome", () => {
+  const base: MessageProducer = {
+    v: 1,
+    kind: "local_model",
+    router: { invoked: false },
+    visible: "lodnarb_text",
+    startedAt: 0,
+    finishedAt: 5,
+  };
+
+  it("names LODNARB as the author of a refusal of the model's proposal, with the basis", () => {
+    expect(
+      producerAttributionNotice({
+        ...base,
+        action: { tool: "set_alarm", status: "refused", refusal: { rule: "unrequested-action", basis: "no-request" } },
+      }),
+    ).toBe("Reply written by LODNARB: the model proposed set_alarm; refused (no-request), not dispatched");
+    expect(
+      producerAttributionNotice({
+        ...base,
+        action: { tool: "make_call", status: "refused", refusal: { rule: "ambiguous-contact" } },
+      }),
+    ).toBe("Reply written by LODNARB: the model proposed make_call; refused (ambiguous-contact), not dispatched");
+    expect(producerAttributionNotice({ ...base, action: { tool: "set_alarm", status: "held_by_lock" } })).toMatch(
+      /held by lock policy, not dispatched/,
+    );
+  });
+
+  it("says nothing for the model's own prose, a tool receipt, or a deterministic/router message", () => {
+    expect(producerAttributionNotice({ ...base, visible: "model_prose" })).toBeNull();
+    expect(
+      producerAttributionNotice({ ...base, visible: "tool_receipt", action: { tool: "set_timer", status: "executed" } }),
+    ).toBeNull();
+    expect(producerAttributionNotice({ ...base, kind: "deterministic" })).toBeNull();
+    expect(producerAttributionNotice({ ...base, kind: "router" })).toBeNull();
+  });
+
+  it("rows carry the refusal rule, basis and that nothing was dispatched", () => {
+    const rows = rowsOf({
+      ...base,
+      action: { tool: "set_alarm", status: "refused", refusal: { rule: "unrequested-action", basis: "withheld" } },
+    });
+    expect(rows["Refused by"]).toBe("LODNARB (unrequested-action)");
+    expect(rows["Refusal basis"]).toBe("the message negated the request");
+    expect(rows.Dispatch).toBe("not dispatched");
+  });
+
+  it("a permission denial is a dispatch failure, not a refusal", () => {
+    const rows = rowsOf({
+      ...base,
+      visible: "tool_receipt",
+      action: { tool: "set_reminder", status: "failed", failure: "permission_denied" },
+    });
+    expect(rows.Failure).toBe("permission denied");
+    expect(rows.Dispatch).toBe("dispatched; did not complete");
+    expect(rows["Refused by"]).toBeUndefined();
   });
 });

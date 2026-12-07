@@ -3890,54 +3890,148 @@ Original finding:
 - Historical APKs and archives are not modified.
 
 ### 118. Pre-upgrade (1212): a guard refusal after a clarification reads as the model denying the request
-**Status:** Open, PRE-EXISTING (observed on 1212, before the G23 changes; **not** a failure of
-G23). The incident's parsing failure is fixed in source by G23 (#111); one wording defect
-remains. **Class:** misleading refusal text and attribution (no unsafe action). **Goal:** G23
-follow-up (refusal wording) / G02 (attribution).
+**Status:** FIXED IN SOURCE (2026-12-06, `rebrand-lodnarb`); physical check in round 3.
+PRE-EXISTING: observed on 1212 before the G23 changes, so it is **not** a G23 failure. **Class:**
+misleading refusal text and attribution; no unsafe action. **Goal:** G23 follow-up, with the
+attribution part from G02.
 
-Physical, 1212, ordinary thread chat:
+Physical, 1212, ordinary thread chat. Two sequences in the same conversation:
 
 ```text
 user     Set an alarm for 1001 pm
 LODNARB  What time should I set it for?           (deterministic, 7 ms)
 user     1001 pm
 "Qwen3 4B Instruct": You didn't ask for an alarm, timer, reminder or event, so I haven't set anything.
+
+user     it was an alarm
+LODNARB  What time should I set it for?           (deterministic)
+user     1001 pm
+"Qwen3 4B Instruct": (the same sentence)
 ```
 
-Investigation (source reading plus `lib/orchestrator/__tests__/deterministic-model-transition.test.ts`,
-which drives the real orchestrator and inspects the model's actual input):
+**Investigation.** Source reading, plus `lib/orchestrator/__tests__/deterministic-model-transition.test.ts`,
+which drives the real orchestrator and inspects the model's actual input.
 
-- **Deterministic turns are in the model's history.** The clarification is a `text` response,
-  persisted as an ordinary assistant message, and `runTurn` replays it; only an in-memory
-  failure bubble (`Message.failure`, `planFailure` with no text) is skipped. The conversation
-  was two messages long, far inside the 20-message window, so **nothing was trimmed**.
-- **The model understood the context.** The last sentence is not model prose: it is LODNARB's
-  own admission refusal, `unrequestedActionRefusal` (`lib/guards/admission.ts`). The model
-  proposed `set_alarm`; the guard refused it because 1212's parser could not read "1001 pm",
-  either in the request or as the answer to its own question, so no scheduling authority
-  existed. That refusal was correct: context is not authority.
-- **Fixed by G23:** "Set an alarm for 1001 pm" now proposes 22:01 with no question and no
-  model; "1001 pm" answering the parser's question completes it with no model; an unreadable
-  time-shaped answer ("1375 pm") re-asks deterministically and never reaches the model.
+- **No context was lost.** The clarification is persisted as an ordinary assistant message and
+  replayed, and nothing was trimmed.
+- **The sentence is not model prose.** It is LODNARB's own refusal, `unrequestedActionRefusal`.
+  The model proposed `set_alarm`. The guard refused it because 1212's parser could not read
+  "1001 pm", so no scheduling authority existed. **The refusal was correct; its explanation and
+  attribution were not.**
+- **G23 (#111) fixes the parsing.**
+  - "Set an alarm for 1001 pm", and "1001 pm" as the answer to the parser's question, both set
+    22:01 with no model.
+  - An unreadable time-shaped answer re-asks deterministically.
+- In the second sequence, "it was an alarm" should not have opened a question at all. That is
+  #119.
 
-Remaining defects (not fixed; recorded for the owner):
+**Correction (2026-12-06).** Every safeguard is unchanged: the same calls are refused, and
+grounding, confirmation, cancellation, pending-question lifetime, profile isolation and
+duplicate protection are untouched.
 
-1. **The refusal text is false in this situation.** "You didn't ask for an alarm…" is what the
-   user reads after they did ask. It is correct only for an unprompted proposal. When the
-   conversation held the parser's own clarification for the same family this turn (the
-   pending question was taken and not completed), the refusal should say that the time could
-   not be read and nothing was set, and re-ask. A wording change only: it does not widen
-   authority, so `ROUTER_ADMISSION_POLICY_VERSION` is unchanged.
-2. **Attribution.** The bubble's producer line names the model, because the model generated the
-   refused call, so the guard's own sentence reads as the model's. The producer record should
-   say "refused by LODNARB (unrequested-action)" alongside the model that proposed it (G02).
+1. **The wording comes from the rejection evidence.**
+   - `unrequestedActionRefusal(tool, authority, lang, evidence)` takes structural evidence: the
+     pending question's family and slot, and whether the utterance negated the request. The
+     evidence has no text.
+   - It returns a `basis` and a sentence built from it:
 
-Regression coverage added (10 tests): the incident phrases with no model; the unreadable
-answer staying deterministic; the request and LODNARB's question reaching the model in order as
-user/assistant turns (EN and IT); a deterministic receipt's `[Tool: … → success]` annotation;
-byte-stable prefixes across a deterministic → model → model sequence; no authority from that
-context (a model `set_alarm` after a non-answer is refused, and the question lasts one turn);
-no repeat of an executed deterministic timer; per-conversation isolation.
+     | Basis | When | English sentence |
+     |---|---|---|
+     | `unanswered-question` | The conversation was waiting on LODNARB's own question for this family, and the reply could not be used as the answer. This is the incident. | "I couldn't use your reply as the answer to my question about the alarm, so I haven't set anything. Please say the whole request again, for example “set an alarm for 7 am”." |
+     | `other-family` | The pending question, or the recognized request, was for a different action. | "Your request was for an alarm, not a timer, …" |
+     | `withheld` | The utterance negated the request. | "Your message said not to, so I haven't set an alarm." |
+     | `no-request` | Nothing this turn was recognized. | "I couldn't confirm from your message that you want an alarm, so I haven't set anything. If you do, say it with the details, for example …". This is LODNARB's finding, never a claim about the user. |
+
+   - Italian is equivalent. No wording claims the user did not ask.
+   - Two cases never reach this guard, because the deterministic layer asks about them itself:
+     genuine ambiguity, and an unreadable time-shaped answer.
+   - A denied permission is a **dispatch** outcome, not a refusal. `ToolCallResult.errorCode` is
+     `permission_denied`, alongside `lock_policy`, `invalid_parameters`, `ungrounded`,
+     `inadmissible`, `time_in_past`, `unknown_tool` and `action_failed`, and the user still sees
+     the existing "Notifications are turned off".
+   - A test pins that the evidence never changes **whether** a call is refused. This is a
+     wording change only, so `ROUTER_ADMISSION_POLICY_VERSION` is unchanged.
+2. **Provenance.**
+   - The producer record's `action` now carries `refusal: { rule, basis? }` for a refused action
+     and `failure` for a failed dispatch.
+   - A model message whose visible text is LODNARB's own keeps the model's generation line and
+     real metrics, because the model did run. In both compact and detailed views, it adds
+     "Reply written by LODNARB: the model proposed set_alarm; refused (unanswered-question), not
+     dispatched".
+   - The detailed rows add "Refused by", "Refusal reason", "Refusal basis", "Failure" and
+     "Dispatch".
+3. **Local diagnostic evidence.**
+   - The turn-trace outcome line records `rule/basis`, the structural reason and "not
+     dispatched".
+   - The persisted producer record holds the rule, basis, failure class and dispatch outcome as
+     enumerations, never prose.
+
+**Tests:**
+- guard wording and evidence independence (`lib/guards/__tests__/admission.test.ts`);
+- the producer format and attribution notice (`message-producer-format.test.ts`,
+  `components/__tests__/message-producer-line.test.tsx`);
+- the end-to-end wording, producer and permission-denial cases, and the pending-question flows
+  (`deterministic-model-transition.test.ts`);
+- the earlier unrequested-action tests, updated to the new sentences.
+
+### 119. Deterministic scheduling admits vocabulary, not an affirmative request to act
+**Status:** Open, PRE-EXISTING. The same results come from 1212's parser (`0fec2e1`) and from
+current source on every audited case, so this is **not** a G23 regression. **Class:** intent
+admission; some cases can produce an unrequested action. **Goal:** G23 follow-up. Recorded
+separately from #118 (wording and attribution).
+
+**Owner question:** does deterministic admission require affirmative action intent, or only
+scheduling vocabulary, retained pending state or other broad evidence?
+
+**Answer: vocabulary.**
+- `parseSchedulingCommand` recognizes a family from trigger words (`SCHEDULING_TRIGGERS`).
+- It declines only questions (`?` or a question opener), negated or withdrawn requests,
+  another person's device, and a leading message action.
+- It has no notion of tense, narration, quotation or "statement about".
+- Pending state is not the problem. It is per conversation, lasts one turn, and accepts only a
+  valid answer. A question, a statement or "never mind" leaves nothing behind (tests below).
+
+Audit, current source, 2026-12-06 (`lib/scheduling/__tests__/intent-admission-audit.test.ts`):
+
+| Utterance | Result today | Effect |
+|---|---|---|
+| "Why didn't my alarm work?", "How do alarms work on Android(?)", "What happens if I set an alarm for yesterday(?)", "If I said set an alarm for 7, would you?", "I hate the sound of alarms.", "alarms are annoying", "Don't set an alarm.", IT question/negation | none | correct: conversation |
+| "It was an alarm", "my alarm is too loud", "I was late because of my alarm", "I love timers", "I said it was a timer", "my reminder didn't go off", "that reminder was useful", "Era una sveglia", "Odio le sveglie" | ambiguous (asks the time/duration/subject) | **an unrelated clarification opens** |
+| "the alarm went off at 7", "my alarm was set for 7 am" | resolved alarm | **a confirmation card** to arm an alarm (or an alarm armed, with confirmations off) |
+| "the timer said 10 minutes", "my timer ran for 10 minutes", "in the story the timer ran 5 minutes" | resolved timer | **a timer starts at once**: timers are not confirm-gated |
+| "I had a reminder at 6 to call mum" | resolved reminder | confirmation card |
+| "the meeting was at 3 yesterday" | resolved event **today** 15:00, titled "was yesterday" | confirmation card, wrong day |
+| 'she yelled "set an alarm for 7"', '"wake me up at 6", she whispered' | resolved alarm | quoted commands are executed as the user's |
+| "an alarm" | resolved alarm **13:00** | "an" read as the number one |
+| "the meeting was boring", "I had a meeting yesterday", "I read a book", "book" | `deferred: calendar` | **the model is granted calendar authority**; a model `create_event` passes unrequested-action admission (confirm-gated) |
+| "Set an alarm" → "Actually, make it 8 PM" / "make it 8 PM" / "actually 8 pm" | not accepted as the answer; goes to the model, whose `set_alarm` is refused | fails closed; the user must restate (with the truthful #118 sentence) |
+| "Set an alarm" → "8 PM" / "at 8 pm" / "for 8 pm" / "8 pm please" | completes 20:00, no model | correct |
+
+The 1212 sequence "it was an alarm" → "What time should I set it for?" → "1001 pm" now sets
+22:01 (confirm-gated) because "1001 pm" is readable. In that conversation that was what the user
+wanted: they were correcting the model. The defect is the question being opened by a statement.
+
+**Not a parser defect:** "wake me up in the afternoon, babe" is a valid command in an assistant
+conversation. Whether it is fiction is a property of the conversation. See the execution-policy
+plan, `docs/investigations/2026-12-06-execution-policy.md`.
+
+**Regression coverage.** Correct behaviour is pinned by ordinary tests. Each defect is a
+`it.failing` test, in two places:
+- `intent-admission-audit.test.ts`: 23 cases;
+- `deterministic-model-transition.test.ts`: the 3 correction-shaped answers.
+
+Jest passes them while the defect exists and fails them once it is fixed; the fixer then turns
+them into ordinary tests.
+
+**Proposed fix (not implemented):** require an affirmative request.
+- Decline statements about scheduling: past-tense or narrative verbs, a possessive or definite
+  subject with no imperative, and quoted spans.
+- Do not read an article as a number.
+- Stop a bare calendar noun from granting deferred authority.
+- Accept correction-shaped answers to a pending question.
+
+The fix changes deterministic behaviour and needs a physical check. Recommended before the next
+official build (execution-policy doc, decision E-1).
 
 ## Existing parked issues
 

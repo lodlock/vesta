@@ -99,6 +99,7 @@ import {
   familyOfParse,
   parseSchedulingCommand,
   unreadableAnswer,
+  withholdsRequest,
   type ScheduleParse,
   type SchedulingClarification,
 } from "../scheduling/parse";
@@ -106,7 +107,11 @@ import { schedulingAuthorityFrom, type SchedulingAuthority } from "../scheduling
 import { holdClarification, takeClarification } from "./pending-clarification";
 import { abandonmentMarker, abandonmentAcknowledgement } from "../scheduling/cancellation";
 import { parserGrounding, apiGrounding } from "../scheduling/grounding";
-import { admissionRefusal, unrequestedActionRefusal } from "../guards/admission";
+import {
+  admissionRefusal,
+  unrequestedActionRefusal,
+  type UnrequestedEvidence,
+} from "../guards/admission";
 import { unresolvedContactTarget } from "./contact-target";
 import { answerIfTimeQuestion, deviceZone } from "../time/world-time";
 import { isExplicitProviderCommand, tryExplicitProviderHandoff } from "../frontier-handoff/service";
@@ -984,6 +989,7 @@ function actionFromResponse(
       return {
         tool: response.tool,
         status: response.result.lockEscalation ? "held_by_lock" : response.result.success ? "executed" : "failed",
+        ...(!response.result.success && response.result.errorCode ? { failure: response.result.errorCode } : {}),
       };
     case "pending_tool_call":
       return { tool: response.tool, status: "awaiting_confirmation" };
@@ -1193,6 +1199,13 @@ async function runTurn(
   }
 
   const schedulingAuthority = schedulingAuthorityForTurn(userText, lang, sentAt, pending);
+  // What the deterministic layer saw this turn, for the WORDING of an unrequested-action refusal
+  // only (BUGS #118): a reply that did not answer this conversation's own question must not be
+  // told it never asked. Structural facts, no text; it cannot admit anything.
+  const refusalEvidence: UnrequestedEvidence = {
+    pending: pending ? { family: pending.family, reason: pending.reason } : null,
+    withheld: withholdsRequest(userText, lang),
+  };
 
   // Tool routing, before the model and before the model-loaded check — a routed
   // action must work while a chat model is downloading, failed to load, or was
@@ -1619,7 +1632,7 @@ async function runTurn(
         // cannot say: "now" grounds a time and asks for nothing. Answered by the
         // parser's recognition of the user's request alone — never by the
         // history, where a model's refused or hallucinated call also lives.
-        unrequestedActionRefusal(call.tool, schedulingAuthority, lang);
+        unrequestedActionRefusal(call.tool, schedulingAuthority, lang, refusalEvidence);
       if (inadmissible) {
         console.warn(
           `[Orchestrator] refusing ${call.tool} (${inadmissible.rule}): ${inadmissible.reason}`,
@@ -1635,10 +1648,15 @@ async function runTurn(
           loop: "not-reached",
         });
         noteTurnToolOutcome(surface, 
-          `refused by lib/guards (${inadmissible.rule}): ${inadmissible.reason}`,
+          `refused by lib/guards (${inadmissible.rule}${inadmissible.basis ? `/${inadmissible.basis}` : ""}): ` +
+            `${inadmissible.reason}; not dispatched`,
         );
         renderSource = "guard-refusal";
-        notes.action = { tool: call.tool, status: "refused" };
+        notes.action = {
+          tool: call.tool,
+          status: "refused",
+          refusal: { rule: inadmissible.rule, ...(inadmissible.basis ? { basis: inadmissible.basis } : {}) },
+        };
         return { type: "text", content: inadmissible.message };
       }
 
@@ -1658,7 +1676,7 @@ async function runTurn(
         console.warn(`[Orchestrator] loop protection refused ${call.tool}: ${admitted.reason}`);
         noteTurnToolOutcome(surface, `refused by loop protection: ${admitted.reason}`);
         renderSource = "loop-protection";
-        notes.action = { tool: call.tool, status: "refused" };
+        notes.action = { tool: call.tool, status: "refused", refusal: { rule: "loop-protection" } };
         return { type: "text", content: toolLoopMessage(admitted.rule, lang) };
       }
 
@@ -1675,6 +1693,7 @@ async function runTurn(
         notes.action = {
           tool: call.tool,
           status: toolResult.lockEscalation ? "held_by_lock" : toolResult.success ? "executed" : "failed",
+          ...(!toolResult.success && toolResult.errorCode ? { failure: toolResult.errorCode } : {}),
         };
         if (toolResult.lockEscalation) {
           renderSource = "guard-refusal";
@@ -1802,7 +1821,7 @@ async function runTurn(
           console.warn(`[Orchestrator] withholding ${call.tool}: ${unresolved.reason}`);
           noteTurnToolOutcome(surface, `withheld before the confirm card: ${unresolved.reason}`);
           renderSource = "guard-refusal";
-          notes.action = { tool: call.tool, status: "refused" };
+          notes.action = { tool: call.tool, status: "refused", refusal: { rule: "unresolved-contact" } };
           return { type: "text", content: unresolved.message };
         }
         noteTurnToolOutcome(surface, "confirm gate: proposed, nothing dispatched yet");

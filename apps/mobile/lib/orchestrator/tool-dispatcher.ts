@@ -138,6 +138,7 @@ export async function dispatchToolCall(
         success: false,
         message: lockRefusalMessage(lang),
         error: `lock_policy:${admission.escalation.policy}`,
+        errorCode: "lock_policy",
         lockEscalation: admission.escalation,
       };
     }
@@ -146,7 +147,7 @@ export async function dispatchToolCall(
   const parameters = normalizeToolParams(tool, rawParameters);
   const validationError = validateParams(tool, parameters);
   if (validationError) {
-    return { success: false, message: "Invalid parameters", error: validationError };
+    return { success: false, message: "Invalid parameters", error: validationError, errorCode: "invalid_parameters" };
   }
 
   // The last gate before something is armed at a time. Schema validation only
@@ -160,6 +161,7 @@ export async function dispatchToolCall(
       success: false,
       message: groundingRefusal(lang),
       error: ungrounded,
+      errorCode: "ungrounded",
     };
   }
 
@@ -180,6 +182,7 @@ export async function dispatchToolCall(
       success: false,
       message: inadmissible.message,
       error: inadmissible.reason,
+      errorCode: "inadmissible",
     };
   }
 
@@ -264,10 +267,11 @@ export async function dispatchToolCall(
           success: false,
           message: `Unknown tool: ${tool}`,
           error: `Tool "${tool}" is not registered`,
+          errorCode: "unknown_tool",
         };
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { success: false, message: "Action failed", error: message };
+    return { success: false, message: "Action failed", error: message, errorCode: "action_failed" };
   }
 }

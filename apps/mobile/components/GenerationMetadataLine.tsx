@@ -34,6 +34,7 @@ import {
 import {
   messageProducerRows,
   producerAddsToModelRows,
+  producerAttributionNotice,
   producerCompactSegments,
   type MessageProducer,
 } from "../lib/orchestrator/message-producer";
@@ -116,6 +117,10 @@ export function GenerationMetadataLine({ metadata, producer, confirmedSuccess, v
   const threadRouting = metadata ? threadRoutingNotice(metadata) : null;
   // A remote server that answered with a different model than requested: both are named.
   const modelMismatch = metadata ? remoteModelMismatchNotice(metadata) : null;
+  // Shown in BOTH modes, like the fallback notice: the model named above ran, but the sentence
+  // in the bubble is LODNARB's own (a guard refused what the model proposed). Without it the
+  // collapsed line credits the model with a refusal it never wrote (BUGS #118).
+  const attribution = metadata && producer ? producerAttributionNotice(producer) : null;
 
   return (
     <View style={styles.wrap}>
@@ -183,6 +188,11 @@ export function GenerationMetadataLine({ metadata, producer, confirmedSuccess, v
                 testID="metadata-thread-routing-notice"
               >
                 {threadRouting}
+              </Text>
+            )}
+            {attribution && (
+              <Text style={styles.fallback} numberOfLines={2} testID="metadata-attribution-notice">
+                {attribution}
               </Text>
             )}
             {modelMismatch && (

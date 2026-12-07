@@ -434,15 +434,21 @@ describe("unrequestedActionRefusal", () => {
     for (const tool of ["set_alarm", "set_timer", "set_reminder", "create_event"]) {
       const r = unrequestedActionRefusal(tool, null, EN);
       expect(r?.rule).toBe("unrequested-action");
-      expect(r?.message).toMatch(/didn't ask for an alarm/);
+      expect(r?.basis).toBe("no-request");
+      // LODNARB's own finding, never a claim about what the user did (BUGS #118).
+      expect(r?.message).toMatch(/^I couldn't confirm from your message/);
+      expect(r?.message).not.toMatch(/didn't ask/);
     }
-    expect(unrequestedActionRefusal("set_alarm", null, IT)?.message).toMatch(/Non mi hai chiesto/);
+    expect(unrequestedActionRefusal("set_alarm", null, IT)?.message).toMatch(/^Non ho potuto confermare/);
   });
 
   it("takes no words at all: a trigger word in a question or a negation grants nothing", () => {
     // The old rule read raw text and admitted all of these. There is now no
     // parameter a string could be passed through.
-    expect(unrequestedActionRefusal.length).toBeLessThanOrEqual(3);
+    // The fourth parameter is structural evidence (families, slots, a boolean) for the wording
+    // only; it carries no string, and the evidence-independence test below pins that it cannot
+    // admit anything.
+    expect(unrequestedActionRefusal.length).toBeLessThanOrEqual(4);
     for (const text of [
       "Why did you try to set an alarm now?",
       "I don't want an alarm.",
@@ -461,6 +467,77 @@ describe("unrequestedActionRefusal", () => {
     // Exact, never class-wide: a calendar hand-off authorizes no alarm.
     expect(unrequestedActionRefusal("set_alarm", calendar, EN)?.rule).toBe("unrequested-action");
     expect(unrequestedActionRefusal("set_reminder", calendar, EN)?.rule).toBe("unrequested-action");
+  });
+
+  // BUGS #118: the explanation comes from the evidence; the decision never does.
+  describe("truthful wording from the rejection evidence (BUGS #118)", () => {
+    const pendingTime = { pending: { family: "alarm" as const, reason: "missing-time" as const } };
+
+    it("a reply that did not answer LODNARB's own question is not told it never asked", () => {
+      const r = unrequestedActionRefusal("set_alarm", null, EN, pendingTime);
+      expect(r?.basis).toBe("unanswered-question");
+      expect(r?.message).toBe(
+        "I couldn't use your reply as the answer to my question about the alarm, so I haven't set anything. Please say the whole request again, for example “set an alarm for 7 am”.",
+      );
+      expect(unrequestedActionRefusal("set_alarm", null, IT, pendingTime)?.message).toMatch(
+        /^Non ho potuto usare la tua risposta come risposta alla mia domanda per la sveglia/,
+      );
+      const timer = unrequestedActionRefusal("set_timer", null, EN, {
+        pending: { family: "timer", reason: "missing-duration" },
+      });
+      expect(timer?.message).toMatch(/^I couldn't use your reply as the answer to my question about the timer/);
+      expect(timer?.message).toContain("“set a timer for 10 minutes”");
+    });
+
+    it("a different action than the one asked about is named as such", () => {
+      const r = unrequestedActionRefusal("set_timer", null, EN, pendingTime);
+      expect(r?.basis).toBe("other-family");
+      expect(r?.message).toBe("Your request was for an alarm, not a timer, so I haven't set a timer.");
+      // The same sentence when the parser recognized a request for another family.
+      const calendar = authorityOf("Add lunch with Marco to my calendar");
+      expect(unrequestedActionRefusal("set_alarm", calendar, EN)?.message).toBe(
+        "Your request was for a calendar event, not an alarm, so I haven't set an alarm.",
+      );
+    });
+
+    it("a negated request says so", () => {
+      const r = unrequestedActionRefusal("set_alarm", null, EN, { withheld: true });
+      expect(r?.basis).toBe("withheld");
+      expect(r?.message).toBe("Your message said not to, so I haven't set an alarm.");
+      expect(unrequestedActionRefusal("set_alarm", null, IT, { withheld: true })?.message).toMatch(/di non farlo/);
+    });
+
+    it("no wording claims the user did not ask", () => {
+      const evidences = [{}, pendingTime, { withheld: true }, { pending: { family: "timer" as const, reason: "missing-duration" as const } }];
+      for (const tool of ["set_alarm", "set_timer", "set_reminder", "create_event"]) {
+        for (const e of evidences) {
+          expect(unrequestedActionRefusal(tool, null, EN, e)?.message).not.toMatch(/didn't ask|never asked/);
+          expect(unrequestedActionRefusal(tool, null, IT, e)?.message).not.toMatch(/Non mi hai chiesto/);
+        }
+      }
+    });
+
+    it("evidence never changes WHETHER a call is refused", () => {
+      const authorities = [
+        null,
+        authorityOf("Add lunch with Marco to my calendar"),
+      ];
+      const evidences = [
+        {},
+        pendingTime,
+        { withheld: true },
+        { pending: { family: "calendar" as const, reason: "missing-time" as const } },
+        { pending: { family: "timer" as const, reason: "missing-duration" as const }, withheld: true },
+      ];
+      for (const tool of ["set_alarm", "set_timer", "set_reminder", "create_event", "make_call", "general_chat"]) {
+        for (const a of authorities) {
+          const decided = unrequestedActionRefusal(tool, a, EN) === null;
+          for (const e of evidences) {
+            expect(unrequestedActionRefusal(tool, a, EN, e) === null).toBe(decided);
+          }
+        }
+      }
+    });
   });
 
   it("does not apply to anything that is not a scheduling action", () => {

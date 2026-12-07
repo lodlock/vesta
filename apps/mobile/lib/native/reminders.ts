@@ -47,6 +47,7 @@ export async function scheduleReminder(
       success: false,
       message: "Invalid reminder time",
       error: `Could not parse datetime "${datetime}"`,
+      errorCode: "invalid_parameters",
     };
   }
   // Allow a small grace window for "now"-ish times; reject genuine past times.
@@ -55,6 +56,7 @@ export async function scheduleReminder(
       success: false,
       message: "That time has already passed",
       error: "Reminder time must be in the future",
+      errorCode: "time_in_past",
     };
   }
 
@@ -65,6 +67,7 @@ export async function scheduleReminder(
         success: false,
         message: "Notifications are turned off",
         error: "Enable notifications to use reminders.",
+        errorCode: "permission_denied",
       };
     }
     await Notifications.scheduleNotificationAsync({
@@ -78,6 +81,6 @@ export async function scheduleReminder(
     return { success: true, message: `Reminder set: "${text}"` };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    return { success: false, message: "Failed to set reminder", error: message };
+    return { success: false, message: "Failed to set reminder", error: message, errorCode: "action_failed" };
   }
 }

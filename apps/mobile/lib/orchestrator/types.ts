@@ -124,10 +124,26 @@ export type OrchestratorResponse =
       planFailure?: import("../chatgpt-plan/plan-failure").PlanTurnFailure;
     };
 
+/**
+ * Why a dispatched call did not complete, as the code that refused or failed it classified it.
+ * Machine-readable, beside the free-text `error`, so a diagnostic never has to read prose.
+ */
+export type ToolErrorCode =
+  | "lock_policy"
+  | "invalid_parameters"
+  | "ungrounded"
+  | "inadmissible"
+  | "permission_denied"
+  | "time_in_past"
+  | "unknown_tool"
+  | "action_failed";
+
 export interface ToolCallResult {
   success: boolean;
   message: string;
   error?: string;
+  /** Set on a failure where the classification is known. See {@link ToolErrorCode}. */
+  errorCode?: ToolErrorCode;
   // For read/query tools (e.g. get_calendar_events, search_contacts): the
   // fetched data, serialized for the model to ground a natural-language answer
   // in. The orchestrator feeds this back for a second generation.

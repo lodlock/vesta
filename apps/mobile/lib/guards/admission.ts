@@ -87,6 +87,8 @@ import {
 } from "./utterance";
 import { schedulesSomething } from "../scheduling/grounding";
 import { TOOL_FAMILY, type SchedulingAuthority } from "../scheduling/authority";
+import type { Family } from "../scheduling/triggers";
+import type { AmbiguityReason } from "../scheduling/parse";
 import type { Language } from "../orchestrator/types";
 
 /** Which rule refused. A value, never recovered by reading the reason. */
@@ -104,6 +106,12 @@ export interface AdmissionRefusal {
   reason: string;
   /** What the user is told, in their language. */
   message: string;
+  /**
+   * For `unrequested-action` only: what LODNARB actually saw instead of a request it could act
+   * on, which is what the sentence above is written from. A value, for diagnostics; see
+   * {@link UnrequestedBasis}.
+   */
+  basis?: UnrequestedBasis;
 }
 
 /** Tools whose target is a person in the address book. */
@@ -346,25 +354,138 @@ function fabricatedBodyRefusal(
 // refusal, so `ROUTER_ADMISSION_POLICY_VERSION` is unchanged.
 
 /**
+ * What LODNARB saw instead of a request it could act on, when it refuses an unrequested
+ * scheduling call. It decides the SENTENCE, never the refusal (BUGS #118): every basis refuses
+ * exactly the calls the null-evidence form refuses.
+ *
+ *   no-request           nothing this turn was recognized as a request for any scheduling
+ *                        action. The model may well have understood the user correctly; what
+ *                        is true is that LODNARB could not confirm it, so that is what is said.
+ *   unanswered-question  the conversation was waiting on LODNARB's own question for THIS
+ *                        family, and the reply did not answer it in a form LODNARB could read.
+ *                        The user DID ask; "you didn't ask" would be false (the 1212 incident).
+ *   other-family         the request LODNARB recognized (or the question it asked) was for a
+ *                        different family than the call.
+ *   withheld             the utterance named the action and negated or withdrew it.
+ *
+ * Genuine ambiguity and an unreadable time-shaped answer never reach this guard: the
+ * deterministic layer asks about them itself. A denied permission is a dispatch outcome
+ * (`ToolCallResult.errorCode: "permission_denied"`), not an admission refusal.
+ */
+export type UnrequestedBasis = "no-request" | "unanswered-question" | "other-family" | "withheld";
+
+/**
+ * Structural facts the deterministic layer established this turn, for the refusal's wording.
+ *
+ * Deliberately no string: the transcript and the utterance are context, never authority, and
+ * nothing here can make this guard admit a call. See the `unrequestedActionRefusal` tests.
+ */
+export interface UnrequestedEvidence {
+  /** The scheduling question this conversation was waiting on, taken this turn and not answered. */
+  pending?: { family: Family; reason: AmbiguityReason } | null;
+  /** The current utterance negated or withdrew the request it mentioned (`withholdsRequest`). */
+  withheld?: boolean;
+}
+
+const NO_EVIDENCE: UnrequestedEvidence = {};
+
+const FAMILY_NOUN: Record<Language, Record<Family, string>> = {
+  en: { alarm: "an alarm", timer: "a timer", reminder: "a reminder", calendar: "a calendar event" },
+  it: { alarm: "una sveglia", timer: "un timer", reminder: "un promemoria", calendar: "un evento" },
+};
+
+const FAMILY_THE: Record<Language, Record<Family, string>> = {
+  en: { alarm: "the alarm", timer: "the timer", reminder: "the reminder", calendar: "the event" },
+  it: { alarm: "la sveglia", timer: "il timer", reminder: "il promemoria", calendar: "l'evento" },
+};
+
+const FAMILY_EXAMPLE: Record<Language, Record<Family, string>> = {
+  en: {
+    alarm: "“set an alarm for 7 am”",
+    timer: "“set a timer for 10 minutes”",
+    reminder: "“remind me at 6 pm to call Anna”",
+    calendar: "“add lunch with Marco tomorrow at 1 pm to my calendar”",
+  },
+  it: {
+    alarm: "“imposta una sveglia alle 7”",
+    timer: "“imposta un timer di 10 minuti”",
+    reminder: "“ricordami alle 18 di chiamare Anna”",
+    calendar: "“aggiungi pranzo con Marco domani alle 13 al calendario”",
+  },
+};
+
+function unrequestedMessage(
+  family: Family,
+  basis: UnrequestedBasis,
+  evidence: UnrequestedEvidence,
+  lang: Language,
+): string {
+  const it = lang === "it";
+  const noun = FAMILY_NOUN[lang][family];
+  const example = FAMILY_EXAMPLE[lang][family];
+  switch (basis) {
+    case "unanswered-question": {
+      // Not "I couldn't read a time": the reply may hold a perfectly readable time in a form the
+      // answer reader does not accept ("actually, make it 8 PM"). What is true in every case is
+      // that LODNARB could not use it as the answer.
+      const the = FAMILY_THE[lang][family];
+      return it
+        ? `Non ho potuto usare la tua risposta come risposta alla mia domanda per ${the}, quindi non ho impostato nulla. Ripeti la richiesta completa, per esempio ${example}.`
+        : `I couldn't use your reply as the answer to my question about ${the}, so I haven't set anything. Please say the whole request again, for example ${example}.`;
+    }
+    case "other-family": {
+      const asked = FAMILY_NOUN[lang][evidence.pending!.family];
+      return it
+        ? `La tua richiesta riguardava ${asked}, non ${noun}, quindi non ho impostato ${noun}.`
+        : `Your request was for ${asked}, not ${noun}, so I haven't set ${noun}.`;
+    }
+    case "withheld":
+      return it
+        ? `Il tuo messaggio diceva di non farlo, quindi non ho impostato ${noun}.`
+        : `Your message said not to, so I haven't set ${noun}.`;
+    case "no-request":
+      return it
+        ? `Non ho potuto confermare dal tuo messaggio che vuoi ${noun}, quindi non ho impostato nulla. Se è così, dimmelo con i dettagli, per esempio ${example}.`
+        : `I couldn't confirm from your message that you want ${noun}, so I haven't set anything. If you do, say it with the details, for example ${example}.`;
+  }
+}
+
+/** Which basis the evidence supports for a call of `family`. */
+function unrequestedBasis(family: Family, evidence: UnrequestedEvidence): UnrequestedBasis {
+  if (evidence.withheld) return "withheld";
+  if (evidence.pending) return evidence.pending.family === family ? "unanswered-question" : "other-family";
+  return "no-request";
+}
+
+/**
  * Why a model-proposed scheduling call must not run because no deterministic
  * recognition of the user's request authorizes it, or null when one does.
+ *
+ * `evidence` shapes only the sentence the user reads (BUGS #118). Whether the call is refused is
+ * decided by `tool` and `authority` alone, exactly as before.
  */
 export function unrequestedActionRefusal(
   tool: string,
   authority: SchedulingAuthority | null,
   lang: Language = "en",
+  evidence: UnrequestedEvidence = NO_EVIDENCE,
 ): AdmissionRefusal | null {
   if (!schedulesSomething(tool)) return null;
   if (authority !== null && TOOL_FAMILY[tool] === authority.family) return null;
+  const family = TOOL_FAMILY[tool];
+  // An authority for another family is the only "other" fact when nothing is pending.
+  const worded: UnrequestedEvidence =
+    !evidence.pending && authority ? { ...evidence, pending: { family: authority.family, reason: "missing-time" } } : evidence;
+  const basis = unrequestedBasis(family, worded);
   return {
     rule: "unrequested-action",
+    basis,
     reason:
       `${tool} was proposed, but no request of the user's was recognized as asking for ` +
       (authority ? `one (only for a ${authority.family})` : "one") +
+      `; basis ${basis}` +
+      (worded.pending ? ` (pending ${worded.pending.family}/${worded.pending.reason})` : "") +
       "; a temporal word, a mention or the conversation's history does not authorize it",
-    message:
-      lang === "it"
-        ? "Non mi hai chiesto una sveglia, un timer, un promemoria o un evento, quindi non ho impostato nulla."
-        : "You didn't ask for an alarm, timer, reminder or event, so I haven't set anything.",
+    message: unrequestedMessage(family, basis, worded, lang),
   };
 }

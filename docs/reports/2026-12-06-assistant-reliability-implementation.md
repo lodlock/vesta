@@ -297,3 +297,58 @@ with G25. Not implemented.
 | `tsc --noEmit` | clean |
 | ESLint, new test file | 0 errors; 1 `import/first` warning (the same jest.mock-before-import pattern as `unrequested-action.test.ts`) |
 
+
+## Part 4: BUGS #118 correction, #119 intent-admission audit, execution-policy plan (2026-12-06)
+
+### 4.1 #118 corrected in source
+
+The refusal itself was correct. Its explanation and its attribution were wrong. Every
+safeguard is unchanged: the same calls are refused, and grounding, confirmation, cancellation,
+pending-question lifetime, profile isolation and duplicate protection are untouched.
+`ROUTER_ADMISSION_POLICY_VERSION` stays at 2, because only the wording changed.
+
+| Change | Where |
+|---|---|
+| The refusal sentence comes from structural rejection evidence, as a `basis`: `unanswered-question`, `other-family`, `withheld` or `no-request` (EN/IT). Genuine ambiguity and unreadable time answers are asked about deterministically before the guard. | `lib/guards/admission.ts` (`UnrequestedEvidence`, `UnrequestedBasis`); evidence built in `runTurn` |
+| Dispatch failures are classified (`ToolCallResult.errorCode`): `permission_denied`, `lock_policy`, `invalid_parameters`, `ungrounded`, `inadmissible`, `time_in_past`, `unknown_tool`, `action_failed`. | `lib/orchestrator/types.ts`, `tool-dispatcher.ts`, `lib/native/reminders.ts`, `system-actions.ts` |
+| The producer record carries `action.refusal {rule, basis}` and `action.failure`. Detailed rows add Refused by, Refusal reason, Refusal basis, Failure and Dispatch. | `lib/orchestrator/message-producer.ts`, `orchestrator.ts` |
+| On a model message whose text is LODNARB's own, the compact and detailed line keeps the model's name and metrics and adds "Reply written by LODNARB: the model proposed …; refused (…), not dispatched". | `producerAttributionNotice`, `components/GenerationMetadataLine.tsx` |
+| The turn-trace outcome records `rule/basis`, the structural reason and "not dispatched". | `orchestrator.ts` |
+
+### 4.2 #119 intent-admission audit (open; not fixed)
+
+The parser admits scheduling **vocabulary**, not an affirmative request to act.
+- Statements open clarifications.
+- Narrative and quoted utterances resolve actions; a timer starts unconfirmed.
+- "an alarm" is read as 13:00.
+- Calendar nouns grant the model deferred authority.
+- Correction-shaped answers to a pending question are not accepted.
+
+1212's parser (`0fec2e1`) gives identical results on every audited case, so this is not a G23
+regression. Pending questions do not trap the user: a topic change, a question or "never mind"
+leaves nothing pending. The full table is in BUGS #119. The context-dependent case ("wake me up
+in the afternoon, babe") is left to the execution policy.
+
+### 4.3 Execution policy (plan only)
+
+`docs/investigations/2026-12-06-execution-policy.md` covers:
+- the reusable mechanisms: the lock-policy ladder, the routing-override column, the frontier
+  overlay, scheduling authority, the single dispatch boundary and the producer record;
+- the owner's requirements;
+- the proposed four modes and five enforcement points;
+- the test matrix;
+- the sequence: #119, then EP1–EP6 under G11;
+- decisions E-1…E-6.
+
+### 4.4 Tests and validation
+
+| Check | Result |
+|---|---|
+| New `lib/scheduling/__tests__/intent-admission-audit.test.ts` | 45 tests: 22 pass as correct behaviour; 23 `it.failing` record #119 defects |
+| `deterministic-model-transition.test.ts` | 10 → 27 tests: #118 wording, producer and permission cases; pending-question flows (topic change, statement, "never mind", negated reply, valid answers); 3 `it.failing` correction-shaped answers |
+| `admission.test.ts` | new wording per basis (EN/IT); no sentence says "didn't ask"; evidence never changes whether a call is refused |
+| Producer format and line tests | attribution notice, refusal/failure/dispatch rows, a permission denial is not a refusal |
+| `unrequested-action.test.ts` | 4 assertions updated from the old sentence to the new basis-specific sentences |
+| Full Jest | **359 suites, 6,804 tests, all passing** |
+| `tsc --noEmit` | clean |
+| ESLint on changed files | no new errors. The one error, `import/namespace` on `reminders.ts:27` (`AndroidImportance`), is present in the committed file too |

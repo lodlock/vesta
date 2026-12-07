@@ -45,7 +45,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
 | G01 | LODNARB rebrand | IMPLEMENTED (source); **physical round 2 on APK 1212: mostly passed, not yet accepted** (#107–#109 and two refinements corrected in source, 2026-12-06) | `rebrand-lodnarb` (`.worktrees/ln`) | Owner review of the palette proposal; next official APK (first with the four-component version, e.g. `0.4.0.<n>`); round-3 check of the corrected items only | Round 2 on **1212** (`0fec2e1`, archived in `recovery/lodnarb-1212-official/`) passed identity, branding, backronyms, About/language, assistant invocation/cancel, router Spike 25/25 ×2, app-created `geniex-spike/`, launcher/splash, widget launches, notifications, scheduling and deep links (details: BUGS "Physical acceptance of build 1212"). Corrected in source: Settings footer build number (#107, with the owner's MAJOR.MINOR.PATCH.BUILD version scheme), assistant settings status/action/instructions (#108), widget/Quick Chat placeholder (#109), startup backronym line; palette **proposed** in `docs/lodnarb-palette-proposal.md`, not applied. Untested: accelerated GenieX inference; the app's own creation of the router directories (existing ones are still shell-owned). Earlier APK 1210 (`caf92cb`) archived in `recovery/lodnarb-1210-official/`; 1208, 1209, 1211 and 1213 (agent Kotlin compile) are allowed gaps. Palette and theme decisions settled 2026-12-06 (theme T-1…T-4); the palette is applied by theme T1, not in round 3. Next: an authorized official build and round 3 (`docs/reports/2026-12-06-round3-physical-checklist.md` §A, with G23 and G24-M1) |
-| G23–G26 | Assistant reliability, diagnostic event log, no automatic reporting, onboarding presets | Investigated 2026-12-06 (`docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md`; BUGS #110–#118). **G24-M1 and G23 implemented in source** on `rebrand-lodnarb`; D-A1–D-A4, D-P1, D-V1 and theme T-1…T-4 resolved; #117 verified on the archived 1210/1212 APKs; 1212 continuity finding investigated (#118: context intact, refusal wording open) | `rebrand-lodnarb` | Round 3: `docs/reports/2026-12-06-round3-physical-checklist.md` | Owner authorizes one official build; run round 3 (G01 + G23 + G24-M1). Then G25-M1 (not before round 3 passes); theme T1 after the owner reviews `docs/theme-architecture.md` |
+| G23–G26 | Assistant reliability, diagnostic event log, no automatic reporting, onboarding presets | Investigated 2026-12-06 (`docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md`; BUGS #110–#119). **G24-M1 and G23 implemented in source** on `rebrand-lodnarb`; D-A1–D-A4, D-P1, D-V1 and theme T-1…T-4 resolved; #117 verified on the archived 1210/1212 APKs; #118 (refusal wording/attribution) corrected in source; #119 (scheduling intent admission, pre-existing) open, recommended before the next build (E-1); execution policy planned (G11-EP) | `rebrand-lodnarb` | Round 3: `docs/reports/2026-12-06-round3-physical-checklist.md` | Owner decides E-1 (#119 first or not), then authorizes one official build; run round 3 (G01 + G23 + G24-M1). Then G25-M1 (not before round 3 passes); theme T1 after the owner reviews `docs/theme-architecture.md` |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -67,7 +67,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 | G08 | Assistant surface | #83 #20 | PARTIAL | — | `assistant-surface-ux` |
 | G09 | Widget and quick entry | #84 #85 | PARTIAL | — | `widget-compact-voice` |
 | G10 | MCP: bidirectional | #86 | PARTIAL (inherited server) | G01 (setup text), G11-M1 (client) | `mcp-security-foundation`, `mcp-server-redesign`, `mcp-client-*` |
-| G11 | Execution pipeline and profiles | — | PARTIAL | — | `profile-tool-policy` |
+| G11 | Execution pipeline and profiles | — | PARTIAL; execution-policy track G11-EP PLANNED (2026-12-06) | #119 (for EP) | `profile-tool-policy`, `execution-policy-core` |
 | G12 | Router lifecycle to production | #82 #22 #23 #24 | PARTIAL (Phase 1, 2A) | — | `router-model-install` |
 | G13 | Router diagnostics export | #82 | NOT STARTED | G12 (production fields) | `router-diagnostics-export` |
 | G14 | Scheduling and time | #5 #26a #26b #27 #30 #37 #4 #19 | PARTIAL | — | `scheduling-time-correctness`, `time-format-setting` |
@@ -79,7 +79,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 | G20 | Deferred directions | — | PARKED | — | none |
 | G21 | User-customizable visual theming | — | NOT STARTED (static palette exists); architecture and T-1…T-4 decided, document under owner review | G01 (soft), G11 (per-profile themes) | `theme-tokens-runtime` |
 | G22 | GenieX llama.cpp lane for ordinary users | #103 #104 | NOT STARTED | G15 M6 (import UX, soft) | `geniex-gguf-lane` |
-| G23 | Assistant interaction reliability (alarm clarification, Open chat) | #110 #111 #112 #113 #118 | **IMPLEMENTED in source** on `rebrand-lodnarb` (D-A1), physical retest outstanding (round 3) | G24-M1 (done) | committed on `rebrand-lodnarb` |
+| G23 | Assistant interaction reliability (alarm clarification, Open chat) | #110 #111 #112 #113 #118 #119 | **IMPLEMENTED in source** on `rebrand-lodnarb` (D-A1), #118 corrected in source; #119 intent admission OPEN (next follow-up); physical retest outstanding (round 3) | G24-M1 (done) | committed on `rebrand-lodnarb` |
 | G24 | Local diagnostic event log | #114 #115 | **M1 IMPLEMENTED in source** on `rebrand-lodnarb` (`e76f7e4`); M2+ not started | D-A1 (base, M1) | M1 on `rebrand-lodnarb`; later `diagnostic-event-log` |
 | G25 | No automatic external reporting | #116 | NOT STARTED (audit done; M1 mechanism and migration requirements accepted, start held until round 3 passes) | round-3 validation of G23/G24-M1 | `privacy-no-auto-reporting`, `user-bug-report` |
 | G26 | Onboarding configuration presets | — | NOT STARTED (recorded) | G11, G24, G25 | none yet |
@@ -699,6 +699,28 @@ calculator (lock-screen eligible)", "Role-aware model selection".
   notification is always built and delivered locally, after the profile and permission policy
   evaluates whatever an integration returned.
 - **Acceptance:** policy unit tests; prompt-stability tests for M2; physical per-thread policy.
+- **Execution policy track G11-EP (PLANNED 2026-12-06; owner requirements; not started).**
+  Modes: assistant-first (today's behaviour, default), conversation-first, fiction (no implicit
+  real-world actions), and conversation-only (no real-world execution). They are inherited
+  global → profile → thread, with a per-thread override column, and enforced in host code:
+  - before deterministic interception;
+  - at authority issuance;
+  - in the router lane;
+  - at orchestrator admission;
+  - at `dispatchToolCall`.
+
+  An explicit `/do` invocation is allowed in fiction. The policy only narrows. It must
+  eventually cover custom rules, Tasker, MCP and provider handoff. It reuses the lock-policy
+  ladder, the routing-override column and the frontier overlay. Sequence:
+  - #119 first;
+  - EP1 policy core;
+  - EP2 enforcement and test matrix;
+  - EP3 per-thread override;
+  - EP4 explicit invocation;
+  - EP5 profiles;
+  - EP6 integrations.
+
+  Decisions E-1…E-6. Document: `docs/investigations/2026-12-06-execution-policy.md`.
 
 **Recorded from the 1212 round-2 test (2026-12-06; not implemented in G01; BUGS "Physical acceptance of build 1212"):** per-capability lock-screen permissions (deterministic time/date and others) are a policy requirement shared with G08; see G08.
 
@@ -986,12 +1008,31 @@ D-A1):** `assist-clarification-reliability`. **Related:** BUGS #110, #111, #112,
   - Physical: the incident's exact utterances; `seven oh one PM`; Open chat from clarify,
     failed and done cards; Done/Back/Home unchanged. Full list:
     `docs/reports/2026-12-06-round3-physical-checklist.md` (sections B–E).
-- **Pre-upgrade finding (#118, 1212):** "Set an alarm for 1001 pm" → question → "1001 pm" →
-  "You didn't ask for an alarm…". Investigated: the deterministic turns were in the model's
-  input; the sentence is LODNARB's admission refusal (no parser authority for "1001 pm" on
-  1212). G23 reads both utterances without a model. Open follow-ups: the refusal wording when
-  the parser's own question was pending, and its attribution to the model (G02). Regression
-  tests: `lib/orchestrator/__tests__/deterministic-model-transition.test.ts`.
+- **#118 (1212 pre-upgrade finding): FIXED IN SOURCE 2026-12-06.** "Set an alarm for 1001 pm"
+  → question → "1001 pm" → "You didn't ask for an alarm…".
+  - Investigation: the deterministic turns were in the model's input. The sentence was LODNARB's
+    refusal; on 1212 the parser could not read the time, so there was no authority. G23 reads
+    both utterances with no model.
+  - Correction: the wording comes from the rejection evidence (`unanswered-question`,
+    `other-family`, `withheld`, `no-request`), and the decision is unchanged. A denied
+    permission is a classified dispatch failure. The producer record and compact line show that
+    LODNARB wrote the refusal while the model's metrics are kept. The refusal rule, basis and
+    dispatch outcome go into the diagnostic evidence.
+  - Tests: `deterministic-model-transition.test.ts`, `admission.test.ts`, producer format and
+    line tests.
+- **#119 (intent admission): OPEN, pre-existing, the next G23 follow-up.**
+  - The scheduling parser admits vocabulary, not an affirmative request. Statements open
+    clarifications ("It was an alarm").
+  - Narrative and quoted utterances resolve actions; "the timer said 10 minutes" starts an
+    ungated timer.
+  - Calendar nouns grant the model deferred authority.
+  - Correction-shaped answers ("actually, make it 8 PM") are not accepted.
+  - 26 `it.failing` cases (`lib/scheduling/__tests__/intent-admission-audit.test.ts` and
+    `deterministic-model-transition.test.ts`).
+  - Recommended before the next official build (decision E-1). Branch: `scheduling-intent-admission`.
+- **Execution policy (PLANNED, G11-EP):** the owner's 1212 finding "wake me up in the afternoon,
+  babe" is context-dependent, so it is handled by a conversation/profile execution policy, not
+  the parser. Plan and sequence: `docs/investigations/2026-12-06-execution-policy.md`.
 
 ## G24 — Local diagnostic event log
 
@@ -1091,6 +1132,8 @@ reporting"; report §5.
 | D-T1…D-T4 | Theme presets, per-profile themes, dynamic color, export format | G21 milestones |
 | ~~T-1…T-4~~ | **Resolved 2026-12-06:** system appearance by default with Light/Dark overrides; white bordered assistant bubbles; mist splash (conditional); success `#36704F` (`docs/theme-architecture.md` §6) | — |
 | Theme doc | Owner review of `docs/theme-architecture.md` before T1 | G21-T1 |
+| E-1 | Fix #119 (scheduling intent admission) before the next official build? Recommended yes | next official build; G11-EP |
+| E-2…E-6 | Execution-policy mode names/default, explicit invocation form, fiction read-only answers, conversation-first interception, profile ceilings (`docs/investigations/2026-12-06-execution-policy.md` §9) | G11-EP |
 | Round 3 | Authorize one official build and run `docs/reports/2026-12-06-round3-physical-checklist.md` | G01, G23, G24-M1 acceptance; G25-M1 start |
 | ~~#102~~ | **Resolved 2026-12-06:** English by default until other localizations exist | — |
 | ~~Backronyms~~ | **Resolved 2026-12-06:** owner supplied 59 lines | — |

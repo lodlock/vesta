@@ -77,10 +77,45 @@ export type ProducerActionStatus =
   | "refused"
   | "held_by_lock";
 
+/**
+ * Which LODNARB rule refused an action before anything ran. Its own vocabulary, for the reason
+ * the router's is: a persisted format must not change shape because the guards' in-memory types
+ * did. The orchestrator assigns a guard's `rule` here, so a new rule is a compile error there.
+ */
+export type RecordedRefusalRule =
+  | "ambiguous-contact"
+  | "other-device"
+  | "superseded"
+  | "content-mention"
+  | "fabricated-body"
+  | "unrequested-action"
+  /** The address book could not settle a contact the request named (contact-target). */
+  | "unresolved-contact"
+  /** The per-turn tool-loop ledger refused a repeat. */
+  | "loop-protection";
+
+/** For `unrequested-action`: what LODNARB saw instead of a request (BUGS #118). */
+export type RecordedRefusalBasis = "no-request" | "unanswered-question" | "other-family" | "withheld";
+
+/** Why a dispatched action did not complete, as the dispatcher classified it. */
+export type RecordedDispatchFailure =
+  | "lock_policy"
+  | "invalid_parameters"
+  | "ungrounded"
+  | "inadmissible"
+  | "permission_denied"
+  | "time_in_past"
+  | "unknown_tool"
+  | "action_failed";
+
 export interface ProducerAction {
   /** The dispatcher tool name. */
   tool: string;
   status: ProducerActionStatus;
+  /** Set with `status: "refused"`: the rule that refused it. Nothing was dispatched. */
+  refusal?: { rule: RecordedRefusalRule; basis?: RecordedRefusalBasis };
+  /** Set with `status: "failed"`, when the result carried a class: why it did not complete. */
+  failure?: RecordedDispatchFailure;
 }
 
 /**
@@ -190,6 +225,35 @@ const STATUS_LABELS: Record<ProducerActionStatus, string> = {
   held_by_lock: "held by lock policy",
 };
 
+const REFUSAL_RULE_LABELS: Record<RecordedRefusalRule, string> = {
+  "ambiguous-contact": "more than one person was named",
+  "other-device": "another person's device",
+  superseded: "withdrawn by the same message",
+  "content-mention": "only mentioned inside a message",
+  "fabricated-body": "no content was given",
+  "unrequested-action": "not recognized as a request",
+  "unresolved-contact": "contact could not be resolved",
+  "loop-protection": "repeated tool call",
+};
+
+const REFUSAL_BASIS_LABELS: Record<RecordedRefusalBasis, string> = {
+  "no-request": "no scheduling request recognized this turn",
+  "unanswered-question": "reply did not answer LODNARB's pending question",
+  "other-family": "request was for a different action",
+  withheld: "the message negated the request",
+};
+
+const FAILURE_LABELS: Record<RecordedDispatchFailure, string> = {
+  lock_policy: "held by lock policy",
+  invalid_parameters: "invalid parameters",
+  ungrounded: "value not grounded in the request",
+  inadmissible: "refused at dispatch",
+  permission_denied: "permission denied",
+  time_in_past: "time already passed",
+  unknown_tool: "unknown tool",
+  action_failed: "the action failed",
+};
+
 const VISIBLE_LABELS: Record<VisibleResultSource, string> = {
   model_prose: "model prose",
   tool_receipt: "tool receipt",
@@ -252,6 +316,13 @@ export function messageProducerRows(p: MessageProducer, confirmedSuccess?: boole
     if (p.action.status === "awaiting_confirmation" && confirmedSuccess !== undefined) {
       push("After confirmation", confirmedSuccess ? "succeeded" : "not completed");
     }
+    if (p.action.refusal) {
+      push("Refused by", `LODNARB (${p.action.refusal.rule})`);
+      push("Refusal reason", REFUSAL_RULE_LABELS[p.action.refusal.rule]);
+      if (p.action.refusal.basis) push("Refusal basis", REFUSAL_BASIS_LABELS[p.action.refusal.basis]);
+    }
+    if (p.action.failure) push("Failure", FAILURE_LABELS[p.action.failure]);
+    push("Dispatch", dispatchOutcome(p.action.status));
   }
   push("Result", VISIBLE_LABELS[p.visible]);
   push("Router", routerSummary(p.router));
@@ -275,6 +346,45 @@ export function messageProducerRows(p: MessageProducer, confirmedSuccess?: boole
   }
   push("Turn duration", ms(p.finishedAt - p.startedAt));
   return rows;
+}
+
+/** Whether the action reached the device, in one phrase. */
+function dispatchOutcome(status: ProducerActionStatus): string {
+  switch (status) {
+    case "executed":
+      return "dispatched; completed";
+    case "failed":
+      return "dispatched; did not complete";
+    case "awaiting_confirmation":
+      return "not dispatched yet";
+    case "refused":
+    case "held_by_lock":
+      return "not dispatched";
+  }
+}
+
+/**
+ * The line a MODEL message needs when the sentence on screen is not the model's (BUGS #118).
+ *
+ * The model ran — its generation line stays, with its real metrics — but what it produced was a
+ * proposal LODNARB refused or held, and the text the user reads is LODNARB's own. Without this,
+ * the compact view shows only the model's name above a sentence the model never wrote. Null for
+ * every message whose visible text is the model's prose or the tool's receipt, and for
+ * deterministic or router messages, whose own compact line already names LODNARB's layer.
+ */
+export function producerAttributionNotice(p: MessageProducer): string | null {
+  if (p.kind !== "local_model" && p.kind !== "remote_model") return null;
+  if (p.visible !== "lodnarb_text") return null;
+  const a = p.action;
+  if (!a) return "Reply written by LODNARB, not the model";
+  if (a.status === "refused") {
+    const why = a.refusal ? ` (${a.refusal.basis ?? a.refusal.rule})` : "";
+    return `Reply written by LODNARB: the model proposed ${a.tool}; refused${why}, not dispatched`;
+  }
+  if (a.status === "held_by_lock") {
+    return `Reply written by LODNARB: the model proposed ${a.tool}; held by lock policy, not dispatched`;
+  }
+  return "Reply written by LODNARB, not the model";
 }
 
 /**

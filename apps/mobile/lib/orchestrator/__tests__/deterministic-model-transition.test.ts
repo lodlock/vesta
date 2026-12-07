@@ -53,6 +53,7 @@ jest.mock("../../native/system-actions", () => ({
 jest.mock("../../native/reminders", () => ({
   scheduleReminder: jest.fn(async () => ({ success: true, message: "reminder set" })),
 }));
+import { scheduleReminder } from "../../native/reminders";
 jest.mock("../../native/calendar", () => ({ getCalendarEvents: jest.fn() }));
 jest.mock("../document-retriever", () => ({ queryDocuments: jest.fn() }));
 
@@ -255,5 +256,166 @@ describe("the context authorizes nothing", () => {
     expect(turns[0].content).toContain("hello there");
     expect(peekClarification("A")).not.toBeNull();
     expect(peekClarification("B")).toBeNull();
+  });
+});
+
+// BUGS #118 correction. The refusal stays exactly as strict; what changes is that its sentence
+// is written from what LODNARB actually saw, and the message's producer record says that
+// LODNARB, not the model, wrote it — while still recording that the model ran and proposed it.
+describe("BUGS #118: truthful refusal wording and provenance", () => {
+  type WithProducer = OrchestratorResponse & { producer?: import("../message-producer").MessageProducer };
+
+  it("a non-answer to LODNARB's own question is told the time could not be read, not that it never asked", async () => {
+    mockGenerate.mockResolvedValue(proposal("set_alarm", { time: "22:01" }) as never);
+    const c = thread("w-pending");
+    await c.say("Set an alarm");
+    const res = (await c.say("the usual one")) as WithProducer;
+    expect(mockGenerate).toHaveBeenCalledTimes(1);
+    expect(mockAlarm).not.toHaveBeenCalled();
+    expect(text(res)).toBe(
+      "I couldn't use your reply as the answer to my question about the alarm, so I haven't set anything. Please say the whole request again, for example “set an alarm for 7 am”.",
+    );
+    expect(text(res)).not.toMatch(/didn't ask/);
+    // Provenance: a model handled the turn and proposed the call; LODNARB refused it and wrote
+    // the sentence; nothing was dispatched.
+    expect(res.producer).toMatchObject({
+      kind: "local_model",
+      visible: "lodnarb_text",
+      action: {
+        tool: "set_alarm",
+        status: "refused",
+        refusal: { rule: "unrequested-action", basis: "unanswered-question" },
+      },
+    });
+    // The pending-question lifetime is unchanged: one turn.
+    expect(peekClarification("w-pending")).toBeNull();
+  });
+
+  it("a model proposal with nothing recognized this turn says LODNARB could not confirm it", async () => {
+    mockGenerate.mockResolvedValue(proposal("set_alarm", { time: "22:01" }) as never);
+    const c = thread("w-none");
+    const res = (await c.say("you know what I want")) as WithProducer;
+    expect(mockAlarm).not.toHaveBeenCalled();
+    expect(text(res)).toMatch(/^I couldn't confirm from your message that you want an alarm, so I haven't set anything\./);
+    expect(res.producer?.action?.refusal).toEqual({ rule: "unrequested-action", basis: "no-request" });
+  });
+
+  it("a negated request is refused as negated", async () => {
+    mockGenerate.mockResolvedValue(proposal("set_alarm", { time: "07:00" }) as never);
+    const c = thread("w-neg");
+    const res = (await c.say("Don't set an alarm for 7 am")) as WithProducer;
+    expect(mockAlarm).not.toHaveBeenCalled();
+    // The parser declines a negated request, so it reaches the model as conversation.
+    expect(mockGenerate).toHaveBeenCalledTimes(1);
+    expect(text(res)).toBe("Your message said not to, so I haven't set an alarm.");
+    expect(res.producer?.action?.refusal?.basis).toBe("withheld");
+  });
+
+  it("a different action than the pending question's is named", async () => {
+    mockGenerate.mockResolvedValue(proposal("set_timer", { minutes: 10 }) as never);
+    const c = thread("w-other");
+    await c.say("Set an alarm");
+    const res = (await c.say("no wait")) as WithProducer;
+    expect(mockTimer).not.toHaveBeenCalled();
+    expect(text(res)).toBe("Your request was for an alarm, not a timer, so I haven't set a timer.");
+    expect(res.producer?.action?.refusal?.basis).toBe("other-family");
+  });
+
+  it("a denied permission is a dispatch failure with its own class, not a refusal", async () => {
+    (scheduleReminder as jest.Mock).mockResolvedValueOnce({
+      success: false,
+      message: "Notifications are turned off",
+      error: "Enable notifications to use reminders.",
+      errorCode: "permission_denied",
+    });
+    const c = thread("w-perm");
+    const res = (await c.say("Remind me at 6 pm to call Anna")) as WithProducer;
+    expect(mockGenerate).not.toHaveBeenCalled();
+    expect(res).toMatchObject({ type: "tool_call", tool: "set_reminder" });
+    expect(text(res)).not.toMatch(/didn't ask|couldn't confirm/);
+    expect(res.producer).toMatchObject({
+      kind: "deterministic",
+      action: { tool: "set_reminder", status: "failed", failure: "permission_denied" },
+    });
+    expect(res.producer?.action?.refusal).toBeUndefined();
+  });
+});
+
+// Intent admission across turns (#119 audit): a pending deterministic question never traps the
+// conversation, and a genuine follow-up still completes it.
+describe("pending questions do not trap the conversation", () => {
+  it("a question about alarms after LODNARB asks goes to the model and leaves nothing pending", async () => {
+    mockGenerate.mockResolvedValue(prose("Android alarms are set in the Clock app.") as never);
+    const c = thread("topic");
+    await c.say("Set an alarm");
+    const res = await c.say("How do alarms work on Android?");
+    expect(res.type).toBe("text");
+    expect(mockGenerate).toHaveBeenCalledTimes(1);
+    expect(mockAlarm).not.toHaveBeenCalled();
+    expect(peekClarification("topic")).toBeNull();
+  });
+
+  it("an unrelated statement changes the subject; the question is not asked again", async () => {
+    mockGenerate.mockResolvedValue(prose("Oh no, sorry to hear that.") as never);
+    const c = thread("subject");
+    await c.say("Set an alarm");
+    const res = await c.say("I hate the sound of alarms.");
+    expect(text(res)).toBe("Oh no, sorry to hear that.");
+    expect(peekClarification("subject")).toBeNull();
+    expect(mockAlarm).not.toHaveBeenCalled();
+  });
+
+  it("'never mind' abandons the pending question with no model and no action", async () => {
+    const c = thread("cancel");
+    await c.say("Set an alarm");
+    const res = await c.say("never mind");
+    expect(res.type).toBe("text");
+    expect(mockGenerate).not.toHaveBeenCalled();
+    expect(mockAlarm).not.toHaveBeenCalled();
+    expect(peekClarification("cancel")).toBeNull();
+  });
+
+  it("'Don't set an alarm' as the reply to the question sets nothing", async () => {
+    mockGenerate.mockResolvedValue(prose("Okay, no alarm.") as never);
+    const c = thread("negreply");
+    await c.say("Set an alarm");
+    await c.say("Don't set an alarm.");
+    expect(mockAlarm).not.toHaveBeenCalled();
+    expect(peekClarification("negreply")).toBeNull();
+  });
+
+  it.each(["8 PM", "at 8 pm", "for 8 pm", "8 pm please"])(
+    "a genuine answer to the pending question (%s) completes it deterministically",
+    async (reply) => {
+      const c = thread(`followup-${reply}`);
+      await c.say("Set an alarm");
+      const res = await c.say(reply);
+      expect(res).toMatchObject({ type: "tool_call", tool: "set_alarm", parameters: { time: "20:00" } });
+      expect(mockGenerate).not.toHaveBeenCalled();
+    },
+  );
+
+  // KNOWN DEFECT #119 (follow-up half): a correction-shaped answer is not accepted, so it
+  // reaches the model, whose set_alarm is then refused (truthfully, after #118). Fails closed —
+  // nothing is set — but the user has to restate. Flip to `it` when the answer reader accepts it.
+  it.failing.each(["Actually, make it 8 PM", "make it 8 PM", "actually 8 pm"])(
+    "KNOWN DEFECT #119: '%s' completes the pending question",
+    async (reply) => {
+      mockGenerate.mockResolvedValue(proposal("set_alarm", { time: "20:00" }) as never);
+      const c = thread(`correction-${reply}`);
+      await c.say("Set an alarm");
+      const res = await c.say(reply);
+      expect(res).toMatchObject({ type: "tool_call", tool: "set_alarm", parameters: { time: "20:00" } });
+      expect(mockGenerate).not.toHaveBeenCalled();
+    },
+  );
+
+  it("today, a correction-shaped answer is refused with the truthful wording and sets nothing", async () => {
+    mockGenerate.mockResolvedValue(proposal("set_alarm", { time: "20:00" }) as never);
+    const c = thread("correction-today");
+    await c.say("Set an alarm");
+    const res = await c.say("Actually, make it 8 PM");
+    expect(mockAlarm).not.toHaveBeenCalled();
+    expect(text(res)).toMatch(/^I couldn't use your reply as the answer to my question about the alarm/);
   });
 });

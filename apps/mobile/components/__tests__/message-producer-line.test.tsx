@@ -146,3 +146,60 @@ it("a model answer whose turn consulted the router gains the router rows when ex
   expect(detailed).toContain("Router escalated to the chat model (chat)");
   expect(detailed).toContain("Router backend (selected) FunctionGemma");
 });
+
+// BUGS #118. The model ran and proposed set_alarm; LODNARB's guard refused it and wrote the
+// sentence in the bubble. The model's own line and metrics stay — it did run — and a notice in
+// BOTH modes says whose sentence it is, so the refusal is not read as the model's.
+describe("a model proposal refused by LODNARB (BUGS #118)", () => {
+  const refused: MessageProducer = {
+    v: 1,
+    kind: "local_model",
+    router: { invoked: false },
+    action: {
+      tool: "set_alarm",
+      status: "refused",
+      refusal: { rule: "unrequested-action", basis: "unanswered-question" },
+    },
+    visible: "lodnarb_text",
+    startedAt: 0,
+    finishedAt: 1,
+  };
+
+  it("compact: keeps the model's name and metrics and adds LODNARB's authorship", () => {
+    const text = flat(render(<GenerationMetadataLine metadata={localRun} producer={refused} visibility="compact" />));
+    expect(text).toContain("Qwen3 4B");
+    expect(text).toContain("tok/s");
+    expect(text).toContain(
+      "Reply written by LODNARB: the model proposed set_alarm; refused (unanswered-question), not dispatched",
+    );
+  });
+
+  it("detailed: the refusal rule, basis and dispatch outcome are rows", () => {
+    const text = flat(render(<GenerationMetadataLine metadata={localRun} producer={refused} visibility="detailed" />));
+    for (const s of [
+      "Source Local model",
+      "Action set_alarm",
+      "Action status refused by LODNARB",
+      "Refused by LODNARB (unrequested-action)",
+      "Refusal reason not recognized as a request",
+      "Refusal basis reply did not answer LODNARB's pending question",
+      "Dispatch not dispatched",
+      "Result LODNARB's own text",
+    ]) {
+      expect(text).toContain(s);
+    }
+  });
+
+  it("a model's own prose carries no authorship notice", () => {
+    const prose: MessageProducer = { ...refused, action: undefined, visible: "model_prose" };
+    const text = flat(render(<GenerationMetadataLine metadata={localRun} producer={prose} visibility="compact" />));
+    expect(text).not.toContain("Reply written by LODNARB");
+  });
+
+  it("a remote model's refused proposal is attributed the same way", () => {
+    const text = flat(
+      render(<GenerationMetadataLine metadata={remoteRun} producer={{ ...refused, kind: "remote_model" }} visibility="compact" />),
+    );
+    expect(text).toContain("Reply written by LODNARB");
+  });
+});

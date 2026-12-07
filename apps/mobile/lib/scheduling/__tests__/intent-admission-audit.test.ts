@@ -1,0 +1,120 @@
+// Intent-admission audit (BUGS #119): does the deterministic scheduling layer require an
+// affirmative request to ACT, or does it fire on scheduling vocabulary?
+//
+// Physical findings on 1212, ordinary thread chat: "it was an alarm" and "wake me up in the
+// afternoon, babe" both opened the deterministic "What time should I set it for?". The audit
+// below ran every case against current source AND against 1212's own parser (commit 0fec2e1);
+// the two agree on every case, so none of the defects is a G23 regression.
+//
+// Two kinds of test:
+//
+//   it(...)          behaviour that is already right and must stay right;
+//   it.failing(...)  a KNOWN DEFECT, recorded as #119. Jest passes it while the defect exists
+//                    and FAILS it once the parser is fixed — at which point the fixer turns it
+//                    into an ordinary `it` and updates BUGS #119. Nothing here is a fix.
+//
+// The test is "no action and no clarification": status `none` and no `deferred` family, which
+// is what both the deterministic fast path and model-route authority (./authority) read.
+
+import { parseSchedulingCommand, type ScheduleParse } from "../parse";
+import { schedulingAuthorityFrom } from "../authority";
+
+const now = new Date(2026, 11, 6, 9, 0, 0);
+const parse = (t: string, lang: "en" | "it" = "en"): ScheduleParse => parseSchedulingCommand(t, { now, lang });
+
+/** Neither starts an action or a clarification, nor grants a model scheduling authority. */
+function expectConversation(t: string, lang: "en" | "it" = "en") {
+  const p = parse(t, lang);
+  expect({ t, status: p.status, deferred: p.status === "none" ? p.deferred : undefined }).toEqual({
+    t,
+    status: "none",
+    deferred: undefined,
+  });
+  expect(schedulingAuthorityFrom(p, "new-request")).toBeNull();
+}
+
+describe("already conversation: questions, negations, hypotheticals", () => {
+  it.each([
+    "Why didn't my alarm work?",
+    "Why didn't my alarm work",
+    "How do alarms work on Android?",
+    "How do alarms work on Android",
+    "What happens if I set an alarm for yesterday?",
+    "What happens if I set an alarm for yesterday",
+    "If I said set an alarm for 7, would you?",
+    "what if I said wake me up at 6",
+    "I hate the sound of alarms.",
+    "alarms are annoying",
+    "Don't set an alarm.",
+    "Don't set an alarm for 7 am",
+  ])("%s", (t) => expectConversation(t));
+
+  it.each(["Perché la sveglia non ha suonato?", "Non impostare una sveglia"])("IT: %s", (t) =>
+    expectConversation(t, "it"),
+  );
+});
+
+describe("clear commands stay deterministic", () => {
+  it.each([
+    ["Set an alarm for 7 pm", "resolved"],
+    ["Set an alarm for 1001 pm", "resolved"],
+    ["Set a timer for 10 minutes", "resolved"],
+    ["Remind me at 6 pm to call Anna", "resolved"],
+    ["Set an alarm", "ambiguous"],
+    ["wake me up", "ambiguous"],
+  ] as const)("%s → %s", (t, status) => {
+    expect(parse(t).status).toBe(status);
+  });
+});
+
+// ── Known defects (#119): vocabulary treated as a request ────────────────────────────────────
+
+describe("KNOWN DEFECT #119: a statement ABOUT scheduling opens a clarification", () => {
+  it.failing.each([
+    "It was an alarm",
+    "my alarm is too loud",
+    "I was late because of my alarm",
+    "I love timers",
+    "I said it was a timer",
+    "my reminder didn't go off",
+    "that reminder was useful",
+  ])("%s", (t) => expectConversation(t));
+
+  it.failing.each(["Era una sveglia", "Odio le sveglie"])("IT: %s", (t) => expectConversation(t, "it"));
+});
+
+describe("KNOWN DEFECT #119: a narrative, quoted or noun-only utterance RESOLVES an action", () => {
+  // The worst shape: a complete action is built. Alarms, reminders and events are confirm-gated
+  // by default (a card, not an execution); a timer is NOT gated and would start at once.
+  it.failing.each([
+    "the alarm went off at 7", // alarm 19:00, label "went off"
+    "my alarm was set for 7 am", // alarm 07:00
+    "the timer said 10 minutes", // timer 10 min — ungated
+    "my timer ran for 10 minutes", // timer 10 min — ungated
+    "in the story the timer ran 5 minutes", // timer 5 min — ungated
+    "I had a reminder at 6 to call mum", // reminder 18:00
+    "the meeting was at 3 yesterday", // event TODAY 15:00, title "was yesterday"
+    'she yelled "set an alarm for 7"', // quoted command
+    '"wake me up at 6", she whispered', // quoted command
+    "an alarm", // alarm 13:00: "an" read as the number one
+  ])("%s", (t) => expectConversation(t));
+});
+
+describe("KNOWN DEFECT #119: a calendar noun grants the model scheduling authority", () => {
+  // `deferred: "calendar"` is the parser saying "the user asked for an event; let the model
+  // finish it" — so a model create_event on these turns passes unrequested-action admission
+  // (confirm-gated by default).
+  it.failing.each(["the meeting was boring", "I had a meeting yesterday", "I read a book", "book"])("%s", (t) =>
+    expectConversation(t),
+  );
+});
+
+// Context-dependent, deliberately NOT marked as a defect here: "wake me up in the afternoon,
+// babe" is a valid real-world command in an assistant conversation and fiction in a roleplay
+// one. Telling them apart needs the conversation/profile execution policy (PLANNED, see
+// docs/investigations/2026-12-06-execution-policy.md), not a parser heuristic about "babe".
+describe("context-dependent: an imperative is a command in assistant context", () => {
+  it.each(["wake me up in the afternoon, babe", "wake me up in the afternoon"])("%s asks for the time", (t) => {
+    expect(parse(t)).toMatchObject({ status: "ambiguous", reason: "missing-time", family: "alarm" });
+  });
+});

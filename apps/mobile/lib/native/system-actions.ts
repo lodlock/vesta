@@ -50,7 +50,7 @@ export async function setAlarm(
     return { success: true, message: `Alarm set for ${time}` };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return { success: false, message: "Failed to set alarm", error: msg };
+    return { success: false, message: "Failed to set alarm", error: msg, errorCode: "action_failed" };
   }
 }
 
@@ -96,7 +96,7 @@ export async function setTimer(
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return { success: false, message: "Failed to set timer", error: msg };
+    return { success: false, message: "Failed to set timer", error: msg, errorCode: "action_failed" };
   }
 }
 
@@ -153,7 +153,7 @@ export async function createEvent(
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return { success: false, message: "Failed to create event", error: msg };
+    return { success: false, message: "Failed to create event", error: msg, errorCode: "action_failed" };
   }
 }
 

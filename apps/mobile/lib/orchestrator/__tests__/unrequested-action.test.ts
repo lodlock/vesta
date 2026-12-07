@@ -148,7 +148,7 @@ describe("the physical failure: model history never becomes authority", () => {
     expect(first.type).toBe("text");
     expect(mockAlarm).not.toHaveBeenCalled();
     // The refusal is in the transcript the next model will read.
-    expect(c.history.map((m) => m.content).join("\n")).toMatch(/didn't ask for an alarm/);
+    expect(c.history.map((m) => m.content).join("\n")).toMatch(/couldn't confirm from your message that you want an alarm/);
 
     // Turn 2 — routing changed; model B, a different model, reads that history.
     mockGenerate.mockResolvedValueOnce(
@@ -159,7 +159,7 @@ describe("the physical failure: model history never becomes authority", () => {
     expect(mockGenerate).toHaveBeenCalledTimes(2);
     expect(mockAlarm).not.toHaveBeenCalled();
     expect(second.type).toBe("text");
-    expect(text(second)).toMatch(/didn't ask for an alarm/);
+    expect(text(second)).toMatch(/^I couldn't confirm from your message that you want an alarm/);
   });
 
   it("a hallucinated, refused set_alarm in history: a later bare 'now' is still refused", async () => {
@@ -259,7 +259,7 @@ describe("MUST REFUSE — a scheduling word, a question or a negation is not a r
     c.assistantSaid("Should I set an alarm?");
     const res = await c.say("yes, now");
     expect(mockAlarm).not.toHaveBeenCalled();
-    expect(text(res)).toMatch(/didn't ask for an alarm/);
+    expect(text(res)).toMatch(/^I couldn't confirm from your message that you want an alarm/);
   });
 
   it("'ping me in 10 minutes' is not recognized scheduling vocabulary, so a model's timer is refused", async () => {
@@ -378,7 +378,7 @@ describe("docs/BUGS.md #77 end to end — a withheld request does nothing", () =
     // Declined by the parser, so it reached the model — whose set_timer has no
     // authority to run.
     expect(mockGenerate).toHaveBeenCalledTimes(1);
-    expect(text(res)).toMatch(/didn't ask for an alarm, timer/);
+    expect(text(res)).toBe("Your message said not to, so I haven't set a timer.");
   });
 
   it.each([
