@@ -45,7 +45,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
 | G01 | LODNARB rebrand | IMPLEMENTED (source); **physical round 2 on APK 1212: mostly passed, not yet accepted** (#107–#109 and two refinements corrected in source, 2026-12-06) | `rebrand-lodnarb` (`.worktrees/ln`) | Owner review of the palette proposal; next official APK (first with the four-component version, e.g. `0.4.0.<n>`); round-3 check of the corrected items only | Round 2 on **1212** (`0fec2e1`, archived in `recovery/lodnarb-1212-official/`) passed identity, branding, backronyms, About/language, assistant invocation/cancel, router Spike 25/25 ×2, app-created `geniex-spike/`, launcher/splash, widget launches, notifications, scheduling and deep links (details: BUGS "Physical acceptance of build 1212"). Corrected in source: Settings footer build number (#107, with the owner's MAJOR.MINOR.PATCH.BUILD version scheme), assistant settings status/action/instructions (#108), widget/Quick Chat placeholder (#109), startup backronym line; palette **proposed** in `docs/lodnarb-palette-proposal.md`, not applied. Untested: accelerated GenieX inference; the app's own creation of the router directories (existing ones are still shell-owned). Earlier APK 1210 (`caf92cb`) archived in `recovery/lodnarb-1210-official/`; 1208, 1209, 1211 and 1213 (agent Kotlin compile) are allowed gaps. Next: owner palette decision, then an official build and a round-3 check of #107–#109, the loading line and the palette |
-| G23–G26 | Assistant reliability, diagnostic event log, no automatic reporting, onboarding presets | **INVESTIGATED 2026-12-06** (report only, no code): `docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md`; BUGS #110–#117 | none yet (proposals below) | — | Owner review of the report and decisions D-A1–D-A4, D-P1, D-V1; then G24-M1 + G23 in one APK (see Recommended sequence) |
+| G23–G26 | Assistant reliability, diagnostic event log, no automatic reporting, onboarding presets | Investigated 2026-12-06 (`docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md`; BUGS #110–#117). **G24-M1 and G23 implemented in source** on `rebrand-lodnarb`; D-A1–D-A4, D-P1 and D-V1 resolved | `rebrand-lodnarb` | — | Owner review; then one authorized official build and a physical retest (G01 round 3 + G24-M1 + G23); G25-M1 separately scoped |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -95,12 +95,12 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
    fix. Decisions made and source migration implemented 2026-12-02; APK 1210 built 2026-12-05;
    its first physical round was not accepted, the findings are fixed in source, and a new
    official APK plus a second round are outstanding.
-1a. **G24-M1 then G23** (investigated 2026-12-06, BUGS #110–#117): the minimum assistant/
-   scheduling/navigation event log first, then the alarm-clarification and Open chat fixes,
-   in one APK so the physical retest produces evidence. Both are small and TypeScript-only.
-   Base branch is owner decision D-A1 (recommended: cut from `rebrand-lodnarb` after the
-   round-3 APK is built). **G25-M1** (manifest/network guards and the physical network
-   tests) needs no code and can run on the round-3 APK. G24-M2+ ride with the goals they
+1a. **G24-M1 then G23: implemented in source 2026-12-06** on `rebrand-lodnarb` (D-A1: no
+   intermediate round-3 APK, separate goal commits), with D-V1 (base 0.4.1, #117). Next: owner
+   review, then one authorized official build and a single physical retest covering G01
+   round 3, G24-M1 and G23. **G25-M1** (D-P1 resolved: remove the push stack, guards, network
+   tests) is separately scoped and not started. **Theme T1** (`docs/theme-architecture.md`) can
+   ride with G01 once decisions T-1…T-4 are settled. G24-M2+ ride with the goals they
    instrument; G26 waits for G11.
 2. **G02 Diagnostics truthfulness** (#88, #90 first). Small, TypeScript-only, and it improves
    the evidence every later physical test relies on. It was first in the post-acceptance order.
@@ -654,7 +654,7 @@ The two roles are independently configurable and both disabled by default.
 | **SV1 Server redesign** | The approved ROADMAP redesign: configurable port with availability check, per-client revocable/rotatable tokens, client-neutral connection info, guided setup examples for supported cloud and local clients, USB `adb forward`, loopback default, LAN opt-in stating plain HTTP | S1, G01 (names in examples) | `mcp-server-redesign` |
 | **SV2 Server capability authorization** | Per-client grants of which local tools/data are exposed (read-only first); integration with profiles and privacy policy; inbound action tools only with on-device confirmation (separate approval) | SV1, G11-M1 | `mcp-server-capabilities` |
 | **CL1 Client server registry** | Add/remove external MCP servers (Streamable HTTP; stdio is not available on Android), per-server enable, credentials in the secret store, local vs remote network class, offline behavior (unreachable server → its tools are absent, never blocking), guided setup examples for supported cloud and local servers | S1 | `mcp-client-registry` |
-| **CL2 Client tool permissions** | Discovery and schema validation; per-tool allow/ask/deny (deny by default); per-profile and privacy-policy scoping (which threads/profiles may use a tool, what data may leave the device); stored catalog snapshot | CL1, G11-M1 | `mcp-client-permissions` |
+| **CL2 Client tool permissions** | Discovery and schema validation; per-tool allow/ask/deny (deny by default); per-profile and privacy-policy scoping (which threads/profiles may use a tool, what data may leave the device); stored catalog snapshot. **Notifications (D-P1):** a server's returned data may only *propose* a notification; LODNARB evaluates it under the profile/permission policy and builds and delivers it locally. No server gets a push channel or notification authority, in any profile or preset | CL1, G11-M1 | `mcp-client-permissions` |
 | **CL3 Client orchestration** | Dynamically generated system-prompt tool catalog (see D-M2); calls through output classification → validation → grounding/admission → confirmation → dispatch with provenance; tool-loop bounds; provider-routing rules (local model vs frontier threads); diagnostics provenance | CL2 | `mcp-client-orchestration` |
 | **A Acceptance** | Server: physical connectivity from at least one desktop client over USB and over LAN, token revoke/rotate. Client: one local (LAN) and one cloud server; offline behavior; permission refusals; confirmation of a consequential tool | per milestone | — |
 
@@ -692,6 +692,9 @@ calculator (lock-screen eligible)", "Role-aware model selection".
   tool/safety rules; M3 per-chat profile; M4 editable pre/post layers; M5 calculator; M6 roles.
 - **Decision:** what "user profile" means (per-chat profile vs account profile; the ChatGPT
   account profiles are a different thing) and whether M1 is global-only first.
+- **Invariant (D-P1, 2026-12-06):** no profile, preset or policy can enable remote push. A
+  notification is always built and delivered locally, after the profile and permission policy
+  evaluates whatever an integration returned.
 - **Acceptance:** policy unit tests; prompt-stability tests for M2; physical per-thread policy.
 
 **Recorded from the 1212 round-2 test (2026-12-06; not implemented in G01; BUGS "Physical acceptance of build 1212"):** per-capability lock-screen permissions (deterministic time/date and others) are a policy requirement shared with G08; see G08.
@@ -802,7 +805,11 @@ this repo), iOS port and Mac Hub (parked), encryption at rest.
 
 ## G21 — User-customizable visual theming
 
-**Status:** NOT STARTED. Future goal, added 2026-12-02 at the owner's request; it must not
+**Status:** NOT STARTED. **Architecture proposal for review (2026-12-06):**
+`docs/theme-architecture.md`: typed semantic tokens, light (mist `#EAF1EF`) and dark presets,
+validated overrides, reactive resolution, native access before JS, staged plan T1–T5 and open
+decisions T-1…T-4. The owner approved the palette and asked for the foundation to be brought
+forward. The advanced editor is not to be built yet. Future goal, added 2026-12-02 at the owner's request; it must not
 delay G01. **Related:** ROADMAP "User-customizable visual theming"; ROADMAP "Mostly transparent
 assistant background" (G08) and "Compact chat-bar widget" (G09) are surfaces it will theme.
 **Proposed branches:** `theme-tokens-runtime` (M1), then one branch per later milestone.
@@ -993,8 +1000,10 @@ retest outstanding. **Proposed branch:** `diagnostic-event-log`.
 
 ## G25 — No automatic external reporting
 
-**Status:** NOT STARTED (dependency and APK audit done 2026-12-06). **Proposed branches:**
-`privacy-no-auto-reporting` (M1), `user-bug-report` (M2). **Related:** BUGS #116; ROADMAP
+**Status:** NOT STARTED (dependency and APK audit done 2026-12-06). **D-P1 RESOLVED 2026-12-06:**
+strictly local notifications; M1 is a separately scoped milestone, not started; removal
+mechanism proposed in `docs/investigations/2026-12-06-d-p1-local-notifications.md`. **Proposed
+branches:** `privacy-no-auto-reporting` (M1), `user-bug-report` (M2). **Related:** BUGS #116; ROADMAP
 "No automatic external reporting" (a standing requirement) and "User-initiated bug
 reporting"; report §5.
 
@@ -1006,8 +1015,12 @@ reporting"; report §5.
     - a Jest static network-call allowlist;
     - the physical network tests (per-UID netstats, jobscheduler, DNS log, an
       offline → online cycle);
-    - removal of FCM, Installations and datatransport if D-P1 approves, with a
-      local-notification check;
+    - removal of FCM, Installations and datatransport (D-P1 resolved): replace
+      `expo-notifications` with a LODNARB-owned local-notification module (AlarmManager,
+      channels, cancellation, permissions, boot re-arm), with no push code path; guards in
+      `verify-apk` (manifest denylist/allowlist, no `com/google/firebase/` or `datatransport`
+      classes in dex) and a Jest dependency guard; reminders, reboot recovery, foreground
+      service, alarms and timers checked physically;
     - an audit of LiteRT-LM, GenieX and the install-referrer caller.
   - **M2:** the user-initiated report flow (destination, public disclosure, optional
     attachments, preview and redaction, explicit submit, no queue).
@@ -1050,6 +1063,6 @@ reporting"; report §5.
 | ~~D-A2~~ | **Resolved 2026-12-06:** Open chat invalidates the card's confirmation; the proposal transfers unexecuted and needs a fresh confirmation in chat. Navigation never authorizes or repeats an action | — |
 | ~~D-A3~~ | **Resolved 2026-12-06:** an explicit spoken Open chat command (implemented, G23) | — |
 | ~~D-A4~~ | **Resolved 2026-12-06:** policy version bumped to 2 (implemented, G23) | — |
-| D-P1 | Remove FCM / Firebase Installations / datatransport from the build (BUGS #116) | G25-M1 |
+| ~~D-P1~~ | **Resolved 2026-12-06:** strictly local notifications; remove the push stack (G25-M1, separately scoped; mechanism in `docs/investigations/2026-12-06-d-p1-local-notifications.md`) | — |
 | ~~D-V1~~ | **Resolved 2026-12-06:** base version 0.4.1 (set in `app.json`); #117 resolved by era-aware verification without weakening new-APK rules | — |
 | G01-V1 | RESOLVED 2026-12-06. The archive lists 9 original files (not 11, as first reported). Owner authorized copying the three never-archived 1210 outputs (`native-debug-symbols.zip`, `sdkDependencies.txt`, manifest-merger report) into a separate supplemental folder with its own checksums and provenance, and seeding an in-project Gradle home from `~/.gradle` (9.4.1 distribution + `modules-2` only). Clean `full` prebuild, Kotlin compile and 128 JVM tests passed; no build number consumed | G01 Kotlin compile (done); APK 1211 still needs owner authorization |

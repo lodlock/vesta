@@ -3827,8 +3827,17 @@ Original finding:
 - That is the "numerous screen-off events" in the export, and they evict real handoff entries.
 
 ### 116. The APK ships an unconfigured Firebase Messaging / Installations / datatransport stack
-**Status:** Open (audit finding; not proven to transmit). **Class:** privacy audit. **Goal:**
-G25.
+**Status:** Open; **decision D-P1 RESOLVED 2026-12-06** (strictly local notifications, remove the
+push stack); fix pending as G25-M1. **Class:** privacy audit. **Goal:** G25 (M1).
+
+D-P1: local notifications only, with no mechanism for anyone to push notifications to users, in
+every profile and preset (an architectural guarantee, not a setting). Findings and the proposed
+removal mechanism (replace `expo-notifications` with a LODNARB-owned local-notification module;
+manifest, dependency and dex guards): `docs/investigations/2026-12-06-d-p1-local-notifications.md`.
+Firebase types are compiled into expo-notifications itself (10 files), so a Gradle exclusion or
+manifest-only removal is rejected.
+
+Original finding:
 
 - 1212's manifest and R8 mapping contain `FirebaseMessagingService`, `FirebaseInitProvider`,
   Firebase Installations and Google `datatransport` (the CCT backend with JobScheduler and

@@ -409,6 +409,16 @@ Owner requirement, 2026-12-06.
 - "Zero telemetry" may be claimed only after the dependency audit and network tests in the
   investigation report §5 pass. The Firebase/datatransport stack in the current APK
   (BUGS #116) must be resolved first.
+- **Strictly local notifications (D-P1, resolved 2026-12-06).** There is never a mechanism for
+  the developer or any service to push notifications to users:
+  - no push tokens and no Firebase, Expo or other push delivery;
+  - no developer announcements and no silent pushes;
+  - no notification payloads sent to external providers.
+
+  User-authorized integrations (for example remote MCP) may return information. LODNARB
+  evaluates it under the profile and permission policies, then builds and delivers the
+  notification locally. This holds in every profile and preset. Removal of the existing stack:
+  G25-M1 (`docs/investigations/2026-12-06-d-p1-local-notifications.md`).
 
 ### User-initiated bug reporting — PLANNED (G25-M2)
 One "Report a problem" flow:
