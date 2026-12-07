@@ -3733,7 +3733,23 @@ awaiting owner review.
 - No spoken "open chat" command exists (D-A3).
 
 ### 114. Deterministic assistant turns leave no diagnostic record
-**Status:** Open. **Class:** pre-existing gap. **Goal:** G24 (M1).
+**Status:** IMPLEMENTED in source (G24-M1, 2026-12-06), physical retest outstanding. **Class:**
+pre-existing gap. **Goal:** G24 (M1).
+
+Fix: the persisted local event log `lib/diagnostics/event-log.ts` (migration 20,
+`diagnostic_events`), fed by `lib/assist/assist-events.ts` from the assistant store. It records
+invocations (with the native owner token's presence), a content-free transcript shape, the
+deterministic layer and scheduling parse (basis, status, reason, family, whether a pending
+clarification was offered), clarification open/re-ask/answer/abandon, confirmation
+proposed/approved/declined/expired, every dispatch (tool, attempted, success, error code,
+source, action id), model routing, Open chat (trigger, card phase, row, result), the native
+finish/transfer outcomes and how each interaction ended. Correlated by process id, invocation
+and clarification chain. Exported as "assistant interactions (event log)"; Diagnostics → Event
+log has on/off (default on), a 24-hour content opt-in, a reproduction marker and Clear. Tests:
+`lib/diagnostics/__tests__/event-log.test.ts` (real SQLite: restart, retention, off-means-off,
+content expiry, credential exclusion), `lib/store/__tests__/assist-event-log.test.ts`.
+
+Original finding:
 
 - `turn-trace` is written only by `processMessage`, which is not the path the assist surface
   takes.
@@ -3743,7 +3759,14 @@ awaiting owner review.
   Minimum instrumentation: report §3.
 
 ### 115. Screen-off/user-present broadcasts flood the provider-handoff trace
-**Status:** Open. **Class:** pre-existing defect (diagnostic noise). **Goal:** G24 (M2).
+**Status:** FIXED in source (with G24-M1, 2026-12-06, owner-requested). **Class:** pre-existing
+defect (diagnostic noise). **Goal:** G24.
+
+Fix: a device broadcast is recorded only while a request is actually held for the device
+(`awaiting_device`); with nothing held it decides nothing and records nothing
+(`lib/frontier-handoff/service.ts`; test in `native-bridge.test.ts`).
+
+Original finding:
 
 - `installHandoffDeviceObservers` records every device broadcast as a `device_event` in the
   60-entry handoff trace, even with no handoff held.

@@ -106,6 +106,7 @@ import {
   openHandoffQuestionFor,
 } from "../frontier-handoff/service";
 import type { HandoffResult } from "../frontier-handoff/executor";
+import { loadEventLogSettings } from "../diagnostics/event-log";
 
 // A destructive tool call parsed but not yet executed — awaiting the user's
 // explicit confirmation. Held in memory only: a restart never auto-executes it.
@@ -708,6 +709,9 @@ export const useChatStore = create<ChatState>((set, get) => {
     // so it is timed separately from the reads that follow it.
     const lang = await timePhase("database", () => getConfig("language"));
     if (lang === "it" || lang === "en") set({ language: lang });
+    // The diagnostic event log's own settings, so the content opt-in is known before the first
+    // transcript is emitted. Never awaited by anything that matters; a failure is the defaults.
+    void loadEventLogSettings();
 
     // Presentation only, so a failure here must not hold up the boot or the
     // chat: an unreadable setting falls back to the default.

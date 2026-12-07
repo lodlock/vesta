@@ -80,6 +80,21 @@ import {
   transferHandoffToChat,
 } from "../frontier-handoff/service";
 import type { HandoffResult } from "../frontier-handoff/executor";
+import {
+  actionDispatch,
+  assistClarify,
+  assistConfirm,
+  assistDeterministic,
+  assistEnd,
+  assistInvocation,
+  assistModel,
+  assistNative,
+  assistOpenChat,
+  assistTranscript,
+  newActionId,
+  type AssistIds,
+  type EndReason,
+} from "../assist/assist-events";
 
 export type AssistPhase =
   | "idle"
@@ -417,6 +432,16 @@ export const useAssistStore = create<AssistState>((set, get) => {
   const ownedToken = (id: number): string | null =>
     id !== 0 && owned?.sessionId === id ? owned.token : null;
 
+  // The diagnostic event log's correlation (G24): the invocation, and the first invocation of
+  // the clarification chain it continues. Diagnostic only; nothing here reads it back.
+  let chainId = 0;
+  const ids = (id: number): AssistIds => ({ invocationId: id, chainId: chainId || id });
+  // Records how the live interaction ended, once, for the session that is ending.
+  const recordEnd = (reason: EndReason) => {
+    const id = get().sessionId;
+    if (id !== 0 && get().active) assistEnd(ids(id), reason, get().phase);
+  };
+
   // Tells llama.cpp to stop decoding, if this turn had it running.
   //
   // The session guard already stops an abandoned answer from being SHOWN, but
@@ -494,10 +519,11 @@ export const useAssistStore = create<AssistState>((set, get) => {
     return saved?.conversationId ?? null;
   };
 
-  const leave = () => {
+  const leave = (reason: EndReason = "done") => {
     // Idempotent: Done racing the auto-finish, or a second leave from a late continuation,
     // finds the interaction already over and does nothing more.
     if (get().leaving && get().sessionId === 0) return;
+    recordEnd(reason);
     // Leaving before this invocation's own Activity arrived: that arrival is still coming, and
     // must be finished too rather than shown. With an owner token native does that itself
     // (the arrival is dismissed before it is shown); otherwise endIfSettled does.
@@ -518,7 +544,9 @@ export const useAssistStore = create<AssistState>((set, get) => {
     if (token) {
       // Closes exactly the instance this invocation owns, by an explicit native transition —
       // no backstop timer. Until the Activity goes the root stays a bare background.
+      const endedIds = ids(id);
       void finishAssistInvocation(token).then((outcome) => {
+        assistNative(endedIds, "finish", outcome);
         // The user opened the app over this card: that launch, not a blank screen, shows.
         if (outcome === "not_owner" && get().leaving && get().sessionId === 0) {
           set({ leaving: false });
@@ -548,9 +576,10 @@ export const useAssistStore = create<AssistState>((set, get) => {
     autoFinish = setTimeout(() => {
       autoFinish = null;
       if (!isCurrent(id) || get().phase !== "confirm") return;
+      assistConfirm(ids(id), "expired", { kind: get().handoffPending ? "handoff" : "tool", tool: get().pending?.tool ?? null });
       dropHandoffPending();
       set({ pending: null });
-      leave();
+      leave("confirm_expired");
     }, CONFIRM_IDLE_MS);
   };
 
@@ -689,7 +718,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
     autoFinish = setTimeout(() => {
       autoFinish = null;
       set({ autoFinishPending: false, resultDeadline: null });
-      if (completionMayLeave(id)) leave();
+      if (completionMayLeave(id)) leave("timeout");
       else if (dismissing === id) dismissing = 0;
     }, ms);
     // The deadline this very timer fires at: what the card's countdown shows.
@@ -743,7 +772,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
     if (!isCurrent(id)) return;
     if (status === "launched") {
       set({ phase: "done", failed: false, message });
-      leave();
+      leave("handoff_launched");
       return;
     }
     if (status === "cancelled") {
@@ -760,6 +789,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
   const runModel = async (id: number, text: string) => {
     if (!isCurrent(id)) return;
     set({ phase: "thinking", message: "" });
+    assistModel(ids(id), "start", { loadedAtStart: isLoaded() });
     // Measured, not assumed. "Every question reloads the model" can mean the
     // process was killed, or that a resident model had to re-evaluate its
     // prompt prefix; the numbers say which, and they are wanted before any
@@ -788,11 +818,15 @@ export const useAssistStore = create<AssistState>((set, get) => {
       // A model load plus a generation is the longest wait in the app. The
       // user may well have given up and gone somewhere else by now; if they
       // have, this answer belongs to nothing and is dropped rather than shown.
-      if (!isCurrent(id)) return;
+      if (!isCurrent(id)) {
+        assistModel(ids(id), "dropped", {}, Date.now() - startedAt);
+        return;
+      }
       if (res.type === "text") {
         // Belt and braces over the runtime's own reasoning suppression: never
         // show, and never speak, a thinking block.
         const answer = visibleAnswer(res.content);
+        assistModel(ids(id), answer ? "answer" : "error", { length: answer.length }, Date.now() - startedAt);
         if (!answer) {
           set({ phase: "answer", failed: true, message: "No answer." });
           return;
@@ -826,8 +860,11 @@ export const useAssistStore = create<AssistState>((set, get) => {
         completion = { sessionId: id, ms: seconds * 1000, kind: long ? "long_answer" : "result" };
         armCompletion(id);
       } else if (res.type === "error") {
+        assistModel(ids(id), "error", {}, Date.now() - startedAt);
         set({ phase: "answer", failed: true, message: res.error });
       } else if (res.type === "pending_tool_call") {
+        assistModel(ids(id), "proposal", {}, Date.now() - startedAt);
+        assistConfirm(ids(id), "proposed", { kind: "tool", tool: res.tool, source: "model" });
         // A proposal, not an action: nothing has run. Recorded (not written, not completed) so
         // a confirmed run is attributed to the model that proposed it.
         set((state) => ({
@@ -853,6 +890,14 @@ export const useAssistStore = create<AssistState>((set, get) => {
         // Recorded with its receipt and the run behind it — like a deterministic action, never
         // written unless the user asks (Open chat), and never run again by that.
         const failed = !res.result.success;
+        assistModel(ids(id), "action", {}, Date.now() - startedAt);
+        actionDispatch(ids(id), newActionId(), {
+          tool: res.tool,
+          attempted: !res.result.lockEscalation,
+          success: res.result.success,
+          error: res.result.error ?? null,
+          source: "model",
+        });
         if (!failed) dismissing = id;
         set({ phase: "done", failed, message: res.message });
         if (!failed) {
@@ -867,6 +912,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       }
     } catch (err) {
       if (!isCurrent(id)) return;
+      assistModel(ids(id), "error", {}, Date.now() - startedAt);
       set({
         phase: "answer",
         failed: true,
@@ -897,6 +943,8 @@ export const useAssistStore = create<AssistState>((set, get) => {
       // The id bump is what makes that stick: every continuation still in
       // flight for the previous session now fails its own liveness check, so
       // none of them can speak, persist, dismiss or write to the screen.
+      // A live interaction that is not being continued ends here, superseded by this one.
+      if (!get().clarifying) recordEnd("superseded");
       stopSpeaking();
       cancelAutoFinish();
       dropHandoffPending();
@@ -919,6 +967,14 @@ export const useAssistStore = create<AssistState>((set, get) => {
       // the parser nor the model, and a follow-up that retracts must not be
       // glued onto the utterance it is retracting.
       const abandoned = isAbandoned(transcript, language());
+      chainId = previous ? chainId || id : id;
+      assistInvocation(ids(id), {
+        followUp: previous !== null,
+        foreground: context?.foreground ?? null,
+        nativeOwner: !!context?.token,
+        lang: language(),
+      });
+      assistTranscript(ids(id), transcript, language());
 
       // This invocation's own foreground arrival, if it has not happened yet. Re-derived for
       // every invocation, so nothing an earlier one expected carries over.
@@ -954,6 +1010,8 @@ export const useAssistStore = create<AssistState>((set, get) => {
         // session record, so it is never written to the chat history either.
         const acknowledgement =
           language() === "it" ? "Va bene, lascio stare." : "Okay, cancelled.";
+        assistDeterministic(ids(id), { layer: "abandonment", response: "text" }, 0);
+        if (previous) assistClarify(ids(id), "abandoned");
         dismissing = id;
         set({ phase: "done", failed: false, message: acknowledgement });
         await finishAndDismiss(id, acknowledgement);
@@ -964,9 +1022,16 @@ export const useAssistStore = create<AssistState>((set, get) => {
         // Deterministic layers ONLY. Never processMessage: that runs a full
         // chat generation the moment a model happens to be resident. Null
         // means none of them handled it.
+        const parseStartedAt = Date.now();
         const result = await processDeterministic(text, language(), undefined, handoffOwner(id));
+        assistDeterministic(
+          ids(id),
+          result ? { layer: result.layer, response: result.response.type, scheduling: result.scheduling } : null,
+          Date.now() - parseStartedAt,
+        );
         if (!isCurrent(id)) return;
         if (!result) {
+          if (previous) assistClarify(ids(id), "abandoned");
           // Not a scheduling command. The assistant is a catch-all, so unless
           // the user turned it off, ask the model.
           if (await settingEnabled("assist_auto_model")) {
@@ -980,6 +1045,14 @@ export const useAssistStore = create<AssistState>((set, get) => {
         switch (res.type) {
           case "tool_call": {
             const failed = !res.result.success;
+            if (previous) assistClarify(ids(id), "answered", { family: result.scheduling?.family ?? null });
+            actionDispatch(ids(id), newActionId(), {
+              tool: res.tool,
+              attempted: !res.result.lockEscalation,
+              success: res.result.success,
+              error: res.result.error ?? null,
+              source: "deterministic",
+            });
             // Claimed BEFORE the phase settles, so no app state change can fall between the
             // result appearing and its completion sequence taking ownership of the ending.
             if (!failed) dismissing = id;
@@ -1006,6 +1079,8 @@ export const useAssistStore = create<AssistState>((set, get) => {
             return;
           }
           case "pending_tool_call":
+            if (previous) assistClarify(ids(id), "answered", { family: result.scheduling?.family ?? null });
+            assistConfirm(ids(id), "proposed", { kind: "tool", tool: res.tool, source: "deterministic" });
             set((state) => ({
               phase: "confirm",
               message: res.message,
@@ -1032,6 +1107,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
             // for Voice, the microphone), so LODNARB just gets out of the way.
             if (res.handoff) {
               if (res.handoff.awaitingConfirmation && res.handoff.pendingId) {
+                assistConfirm(ids(id), "proposed", { kind: "handoff" });
                 set((state) => ({
                   phase: "confirm",
                   message: res.content,
@@ -1079,6 +1155,11 @@ export const useAssistStore = create<AssistState>((set, get) => {
             // follow-up completes — the original utterance for scheduling,
             // or the world-time question minus its ambiguous place, so
             // "Chicago" finishes it without repeating the question.
+            assistClarify(ids(id), previous ? "reasked" : "open", {
+              reason: result.clarification?.reason ?? result.scheduling?.reason ?? null,
+              family: result.clarification?.family ?? result.scheduling?.family ?? null,
+              structured: result.clarification !== undefined,
+            });
             set({ phase: "clarify", message: res.content, clarifying: result.resume });
             await say(id, res.content);
             return;
@@ -1105,6 +1186,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         // Cleared first so a second tap cannot answer twice; the service's
         // own state transition is the real duplicate-dispatch guard.
         set({ handoffPending: null, phase: "working" });
+        assistConfirm(ids(handoff.sessionId), approved ? "approved" : "declined", { kind: "handoff" });
         const actor = { surface: "assist" as const, conversationId: handoffOwner(handoff.sessionId) };
         let r: HandoffResult;
         try {
@@ -1125,14 +1207,17 @@ export const useAssistStore = create<AssistState>((set, get) => {
       if (!pending) return;
       const id = get().sessionId;
       set({ pending: null, phase: "working" });
+      assistConfirm(ids(id), approved ? "approved" : "declined", { kind: "tool", tool: pending.tool });
       if (!approved) {
         set({ phase: "done", message: "Cancelled.", failed: false });
         // Leaves like Done: the interaction is over, so the Activity finishes. A bare
         // dismissal would unmount the card into the full app on whatever chat was open.
-        leave();
+        leave("cancelled");
         return;
       }
       let result: ToolCallResult;
+      const dispatchStartedAt = Date.now();
+      const actionId = newActionId();
       try {
         result = await executeToolCall(
           pending.tool,
@@ -1147,6 +1232,13 @@ export const useAssistStore = create<AssistState>((set, get) => {
           error: err instanceof Error ? err.message : String(err),
         };
       }
+      actionDispatch(ids(id), actionId, {
+        tool: pending.tool,
+        attempted: !result.lockEscalation,
+        success: result.success,
+        error: result.error ?? null,
+        source: `confirmed:${pending.grounding.source}`,
+      }, Date.now() - dispatchStartedAt);
       if (!isCurrent(id)) return;
       const failed = !result.success;
       if (!failed) dismissing = id;
@@ -1198,13 +1290,29 @@ export const useAssistStore = create<AssistState>((set, get) => {
     // (the one open before the assistant was invoked) is shown in its place.
     openChat: async (select?: SelectConversation, forSessionId?: number) => {
       const id = get().sessionId;
-      if (!isCurrent(id) || !get().active) return null;
+      const tappedAt = Date.now();
+      const phase = get().phase;
+      const report = (result: Parameters<typeof assistOpenChat>[1]["result"], row: Parameters<typeof assistOpenChat>[1]["row"] = null, conversationId: string | null = null) =>
+        assistOpenChat(ids(forSessionId ?? id), { trigger: "tap", phase, row, result, conversationId }, Date.now() - tappedAt);
+      if (!isCurrent(id) || !get().active) {
+        report("refused_stale");
+        return null;
+      }
       // A tap made on an earlier card (replaced by a newer invocation, or already on its way
       // out) is not a request to open this one.
-      if (forSessionId !== undefined && forSessionId !== id) return null;
-      if (get().leaving) return null;
+      if (forSessionId !== undefined && forSessionId !== id) {
+        report("refused_stale");
+        return null;
+      }
+      if (get().leaving) {
+        report("refused_leaving");
+        return null;
+      }
       // A second tap joins the first rather than writing a second conversation.
-      if (openChatInFlight?.sessionId === id) return openChatInFlight.promise;
+      if (openChatInFlight?.sessionId === id) {
+        report("joined");
+        return openChatInFlight.promise;
+      }
 
       const fail = (): null => {
         if (isCurrent(id)) {
@@ -1227,6 +1335,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         get().handoffPending?.sessionId === id ||
         (s.sessionId === id && (s.persistedChatId !== null || (s.complete && !!s.prompt && !!s.response)));
       if (!writable) {
+        report("nothing_to_open");
         set({
           openChatError:
             language() === "it"
@@ -1248,6 +1357,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         // A handoff still waiting for Confirm continues in a conversation of its own: the
         // request and LODNARB's question are written as a new chat, and the SAME pending request
         // is re-owned by it (not recreated), so it can still be sent at most once.
+        const row = get().handoffPending?.sessionId === id ? "handoff" : "completed";
         const continued = await continueHandoffInChat();
         let chatId: string | null;
         if (continued !== undefined) {
@@ -1260,16 +1370,26 @@ export const useAssistStore = create<AssistState>((set, get) => {
         }
         // A newer invocation owns the screen now. Its surface is not ours to take down, and
         // this turn's conversation (if one was written) stays in history.
-        if (!isCurrent(id)) return null;
-        if (!chatId) return fail();
+        if (!isCurrent(id)) {
+          report("superseded", row, chatId);
+          return null;
+        }
+        if (!chatId) {
+          report("persist_failed", row);
+          return fail();
+        }
         if (select) {
           try {
             await select(chatId);
           } catch (err) {
             console.warn("[assist] Open chat could not show the conversation:", err);
+            report("select_failed", row, chatId);
             return fail();
           }
-          if (!isCurrent(id)) return null;
+          if (!isCurrent(id)) {
+            report("superseded", row, chatId);
+            return null;
+          }
         }
         // Hand the Activity to the full app, natively, LAST: once transferred no dismissal of
         // this invocation can close it, so nothing may fail after this. Anything but a
@@ -1277,10 +1397,19 @@ export const useAssistStore = create<AssistState>((set, get) => {
         const token = ownedToken(id);
         if (token) {
           const transferred = await transferAssistInvocation(token);
-          if (!isCurrent(id)) return null;
-          if (transferred !== "transferred") return fail();
+          assistNative(ids(id), "transfer", transferred);
+          if (!isCurrent(id)) {
+            report("superseded", row, chatId);
+            return null;
+          }
+          if (transferred !== "transferred") {
+            report("not_owner", row, chatId);
+            return fail();
+          }
           owned = null;
         }
+        report("opened_conversation", row, chatId);
+        recordEnd("open_chat");
         // The surface is done; the conversation is not. Ending the session stops
         // anything still in flight from speaking over the chat screen, and the
         // chat itself is already on disk. The transient record goes too — leaving
@@ -1311,7 +1440,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
     },
 
     /** Done — leave and hand the screen back to whatever came before. */
-    close: () => leave(),
+    close: () => leave("done"),
 
     /**
      * Back — the same thing as Done. Back out of an assistant interaction and
@@ -1319,7 +1448,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
      * transient state goes, and the Activity finishes so the user lands back in
      * whatever they came from rather than in LODNARB's chat screen.
      */
-    back: () => leave(),
+    back: () => leave("back"),
 
     dismiss: () => get().endSession(),
 
@@ -1440,6 +1569,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       // properly — finishing the Activity, or showing this turn's own conversation.
       if (dismissing === id || takingOver === id) return;
       const token = ownedToken(id);
+      recordEnd(appState === "active" ? "returned_to_app" : "backgrounded");
       get().dismiss();
       if (!token) return;
       // Natively too. Gone to the background: its Activity is closed there (finished, or its
@@ -1458,6 +1588,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       // one is not left over, and its card is about to be shown in this very task.
       if (launch === null || launch.state === "app" || launch.state === "none") {
         if (owned !== null && owned === launch?.awaiting) return "kept";
+        recordEnd("launch_app");
         get().endSession();
         return "app";
       }
@@ -1473,6 +1604,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       if (launch.state === "pending") return "pending";
       // Bound to an invocation this runtime is not showing (expired before it was read, or
       // lost). Close it; never fall through to the full app on whatever chat was selected.
+      recordEnd("launch_refused");
       get().endSession();
       set({ leaving: true });
       if (launch.token) void finishAssistInvocation(launch.token);
@@ -1483,7 +1615,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       const id = get().sessionId;
       if (!isCurrent(id) || ownedToken(id) !== token || !get().active) return;
       if (BUSY_PHASES.has(get().phase) || takingOver === id) return;
-      leave();
+      leave("home");
     },
   };
 });

@@ -46,6 +46,7 @@ import {
   tryExplicitProviderHandoff,
 } from "../service";
 import type { HandoffOrigin } from "../pending";
+import { handoffTraces } from "../trace";
 
 const rn = jest.requireMock("react-native") as {
   NativeModules: { SystemActionsModule: Record<string, jest.Mock> };
@@ -195,6 +196,28 @@ describe("end to end through the real device ports", () => {
     expect(mockNative.launchProviderHandoff).toHaveBeenCalledTimes(1);
     expect(settled).toEqual(["launched"]);
     off();
+  });
+
+  it("screen broadcasts are traced only while a request is held for the device (BUGS #115)", async () => {
+    restore = useCatalog();
+    installHandoffDeviceObservers(() => "en");
+    const device = mockEmitted.find((e) => e.name === "lodnarbHandoffDevice")!.cb;
+    const deviceEvents = () => handoffTraces().filter((t) => t.event === "device_event").length;
+
+    // Nothing held: a screen_off decides nothing and records nothing.
+    const before = deviceEvents();
+    device("screen_off");
+    device("user_present");
+    await new Promise((res) => setImmediate(res));
+    expect(deviceEvents()).toBe(before);
+
+    // A request held for unlock: the same broadcasts are now evidence, and are recorded.
+    mockNative.getHandoffDeviceState.mockResolvedValue({ keyguard: "locked", foreground: false });
+    const r = await tryExplicitProviderHandoff("Ask ChatGPT hi", "en", CHAT);
+    await confirmHandoff(r!.pendingId!, actor, "en");
+    device("screen_off");
+    await new Promise((res) => setImmediate(res));
+    expect(deviceEvents()).toBe(before + 1);
   });
 
   it("a custom provider's package is passed as configured, with no visibility prerequisite", async () => {

@@ -96,6 +96,7 @@ import { captureRouterTemporalContext } from "../router/temporal-context";
 import {
   answerClarification,
   clarificationToHold,
+  familyOfParse,
   parseSchedulingCommand,
   type ScheduleParse,
   type SchedulingClarification,
@@ -649,6 +650,32 @@ export interface DeterministicResult {
   clarification?: SchedulingClarification;
   /** Which layer answered. For the message's producer record; see ./message-producer. */
   layer: DeterministicLayer;
+  /**
+   * How the scheduling parser read the turn, when the scheduling layer answered. Diagnostic
+   * only (the event log, G24): enumerations, never text, and nothing decides on it.
+   */
+  scheduling?: SchedulingReadingSummary;
+}
+
+/** A content-free summary of one scheduling reading, for the diagnostic event log. */
+export interface SchedulingReadingSummary {
+  basis: SchedulingAuthority["basis"];
+  status: ScheduleParse["status"];
+  reason?: string;
+  family?: string;
+  /** Whether a pending clarification was offered to the reading. */
+  pendingOffered: boolean;
+}
+
+function summarizeReading(reading: SchedulingReading, pendingOffered: boolean): SchedulingReadingSummary {
+  const p = reading.parsed;
+  return {
+    basis: reading.basis,
+    status: p.status,
+    ...(p.status === "ambiguous" ? { reason: p.reason, ...(p.family ? { family: p.family } : {}) } : {}),
+    ...(p.status === "resolved" ? { family: familyOfParse(p) ?? undefined } : {}),
+    pendingOffered,
+  };
 }
 
 /**
@@ -726,11 +753,13 @@ export async function tryDeterministicAnswer(
   if (scheduled) {
     // The parser's only prose is a clarification question, and a follow-up
     // completes the ORIGINAL utterance ("set an alarm tomorrow at four" + "pm").
-    if (scheduled.type !== "text") return { response: scheduled, layer: "scheduling" };
+    const scheduling = summarizeReading(reading, pending !== null);
+    if (scheduled.type !== "text") return { response: scheduled, layer: "scheduling", scheduling };
     const clarification = clarificationToHold(reading.text, reading.parsed, lang);
     return {
       response: scheduled,
       layer: "scheduling",
+      scheduling,
       resume: reading.text,
       ...(clarification ? { clarification } : {}),
     };

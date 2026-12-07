@@ -75,6 +75,13 @@ import {
 } from "../lib/diagnostics/turn-trace-report";
 import { handoffTraceReport } from "../lib/frontier-handoff/trace";
 import {
+  eventLogReportBlock,
+  eventLogReportSummary,
+  gatherEventLog,
+  type EventLogSnapshot,
+} from "../lib/diagnostics/event-log";
+import { DiagnosticEventLogControls } from "../components/DiagnosticEventLogControls";
+import {
   formatChatGptPlanSection,
   loadChatGptPlanDiagnostics,
   type ChatGptPlanDiagnostics,
@@ -250,6 +257,8 @@ interface Diag {
   npu: NpuCapability;
   /** ChatGPT-plan account state (nonsecret only). Null when it could not be read. */
   chatgptPlan: ChatGptPlanDiagnostics | null;
+  /** The persisted diagnostic event log (G24): assistant interactions, newest last. */
+  eventLog: EventLogSnapshot;
   /**
    * What the last fallback execution did, process-local.
    *
@@ -341,8 +350,11 @@ async function gather(): Promise<Diag> {
   const fallbackReport = gatherFallbackReport();
   // Local SQLite only; never a network request.
   const chatgptPlan = await loadChatGptPlanDiagnostics(chatGptAuthAvailable()).catch(() => null);
+  // Local SQLite only. Survives restarts, unlike every trace above.
+  const eventLog = await gatherEventLog();
   return {
     chatgptPlan,
+    eventLog,
     executionPlan,
     modelLoaded: info.loaded,
     modelName: active?.displayName ?? null,
@@ -768,6 +780,15 @@ function reportSections(
             full: turnTraceReportBlock(diag.turnTrace),
             essential: true,
           },
+          // The persisted event log (G24): assistant invocations, parses, clarifications,
+          // dispatches, Open chat and how each ended, correlated by invocation. Operational
+          // metadata only unless the user opted in to content, which the header says.
+          {
+            name: "assistant interactions (event log)",
+            summary: eventLogReportSummary(diag.eventLog),
+            full: eventLogReportBlock(diag.eventLog),
+            essential: true,
+          },
         ]
       : []),
     // Explicit provider handoffs ("Ask ChatGPT …"): ids, codes and lengths only,
@@ -1180,6 +1201,10 @@ export default function DiagnosticsScreen() {
           </View>
         </>
       )}
+
+      {/* The persisted event log's own controls (G24). Changing them refreshes the report so
+          the header it carries states the setting the export was made under. */}
+      {diag && <DiagnosticEventLogControls snapshot={diag.eventLog} onChanged={refresh} />}
 
       {/* View controls, kept well away from the two export actions above.
           They change what is on the screen and nothing else: neither report is

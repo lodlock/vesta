@@ -616,6 +616,35 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE messages ADD COLUMN producer_meta TEXT;
     `,
   },
+  {
+    // The local diagnostic event log (G24, `lib/diagnostics/event-log.ts`). Operational
+    // metadata only — codes, counts, lengths, enums, durations and correlation ids — as a
+    // JSON map in `fields`. `content` holds interaction content (a transcript) ONLY while the
+    // user's separate content opt-in was live, and is blanked once `content_expires_at` passes.
+    // Bounded by age and row count on every write. Never read by anything that decides
+    // behaviour, never transmitted. A new table: no existing row is touched.
+    version: 20,
+    sql: `
+      CREATE TABLE IF NOT EXISTS diagnostic_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at INTEGER NOT NULL,
+        process_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        category TEXT NOT NULL,
+        event TEXT NOT NULL,
+        outcome TEXT,
+        duration_ms INTEGER,
+        invocation_id TEXT,
+        chain_id TEXT,
+        action_id TEXT,
+        conversation_id TEXT,
+        fields TEXT,
+        content TEXT,
+        content_expires_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_diagnostic_events_at ON diagnostic_events(at);
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's

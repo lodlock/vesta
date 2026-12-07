@@ -220,8 +220,14 @@ export function installHandoffDeviceObservers(lang: () => Language): void {
   try {
     unsubscribeDevice = subscribeHandoffDeviceEvents(
       (e) => {
-        recordHandoffTrace({ at: ports.now(), event: "device_event", pendingId: null, providerId: null, transportId: null,
-          detail: { event: e } });
+        // Only while a request is actually held for the device (BUGS #115). Every screen
+        // broadcast used to be recorded, which filled the 60-entry trace with screen_off lines
+        // and evicted the handoff entries it exists to keep. With nothing held, a broadcast
+        // decides nothing, so there is nothing to record.
+        if (registry.list(["awaiting_device"]).length > 0) {
+          recordHandoffTrace({ at: ports.now(), event: "device_event", pendingId: null, providerId: null,
+            transportId: null, detail: { event: e } });
+        }
         if (e === "user_present") void reevaluateHeldHandoffs("user_present", lang());
       },
       () => void reevaluateHeldHandoffs("foreground", lang()),
