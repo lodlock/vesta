@@ -1,10 +1,10 @@
 # Round-3 physical acceptance checklist: G01 + G23 + G24-M1
 
 **Status:** PREPARED 2026-12-06; updated the same day for the #118 correction (section E), and
-on 2026-12-07 for the #119 fix (section E′ is now an acceptance section). Not run. It needs one
-owner-authorized official APK from branch `scheduling-intent-admission` (which contains all of
-`rebrand-lodnarb` up to `267b418`) at or after the commit that turns section E′ into acceptance
-requirements (`build-release.ps1 -Profile full -Signing official`). No APK is authorized by this
+on 2026-12-07 for the #119 fix (section E′ is now an acceptance section) and the #120 fix
+(section E″). Not run. It needs one owner-authorized official APK from branch
+`scheduling-intent-admission` (which contains all of `rebrand-lodnarb` up to `267b418`) at or
+after the #120 commit (the commit that adds section E″) (`build-release.ps1 -Profile full -Signing official`). No APK is authorized by this
 document.
 
 **Expected identity of the APK under test:** application ID `com.postcog.lodnarb`; version
@@ -130,6 +130,30 @@ deterministic question, no confirmation card, no action.
 | E′15 | Italian thread: "Era una sveglia", then "Svegliami alle 7" | the first is conversation; the second is a 07:00 card (cancel it) |
 | E′16 | "wake me up in the afternoon, babe" | the time question (unchanged: still a command in assistant-first use; the execution policy is PLANNED) |
 
+## E″. Polite requests (BUGS #120, fixed in source: acceptance, these must PASS)
+
+Same setup as E′: thread chat, confirmations on, note the Clock app's alarms and timers before
+and check afterwards. Rows marked **voice** are spoken through the keyboard microphone or the
+assistant, so the recognizer decides the punctuation; the expected result must not depend on
+whether a "?" or a comma appears in the transcript.
+
+| # | Step | Expected |
+|---|---|---|
+| E″1 | "Can you set an alarm for 7 am?" (typed, with the "?") | a confirmation card for **07:00**, no model (debug line: deterministic); cancel it |
+| E″2 | "can you set an alarm for 7 am" (typed, no "?") | the same card as E″1; cancel it |
+| E″3 | **voice**: "could you set a timer for one minute" | the timer starts at once (deterministic, ungated, as E′12); cancel it in Clock |
+| E″4 | "Can you set an alarm?" | "What time should I set it for?"; answer "8 pm" → a card for **20:00**; cancel it |
+| E″5 | "Can you set an alarm for 1001 pm?" | a card for **22:01** at once, no question, no model (compact time, as B2); cancel it |
+| E″6 | `Can you set an alarm for 7 am called "gym"?` | a card for 07:00 labelled **gym** (not "can you"); cancel it |
+| E″7 | "Can you set alarms?" | conversation (a capability answer); no time question, no card |
+| E″8 | "Could you set an alarm for 7 if I asked?" | conversation; no card. If the model proposes one, LODNARB's refusal line ("I couldn't confirm from your message…") |
+| E″9 | "She asked, can you set an alarm for 7?" and then **voice** "she asked can you set an alarm for 7" | conversation both times; no card |
+| E″10 | "can you not set an alarm for 7" | conversation; nothing set |
+| E″11 | Assistant (**voice**): "can you set a timer for one minute" | the timer starts, no model; cancel it |
+| E″12 | Assistant: "can you set alarms" | no card; the assistant hands over to conversation |
+| E″13 | Italian thread: "Puoi impostare una sveglia per le 7?" | a card for **07:00** with no label; cancel it |
+| E″14 | Italian thread: "Potresti impostare sveglie?" | conversation; no card |
+
 ## F. G24-M1: diagnostic event log
 
 | # | Step | Expected |
@@ -152,11 +176,16 @@ deterministic question, no confirmation card, no action.
   is tried, record what happens as an observation for the follow-up, not as a G23 failure.
 - **BUGS #119** is fixed in source and is now acceptance (section E′), not an outstanding item.
   Not covered by the fix, by design: "hey babe wake me up at 7" with no comma is no longer a
-  deterministic command (the vocative is not separated); "can you set an alarm for 7" is still
-  declined as a question and the model's proposal refused (BUGS #120, pre-existing, fails
-  closed). Record either if observed.
+  deterministic command (the vocative is not separated). Record it if observed.
+- **BUGS #120** is fixed in source and is acceptance (section E″). Not covered, by design: "are
+  you able to set an alarm…" and "would you mind setting…" are still conversation; an
+  imperative with a "?" ("set an alarm for 7?") is still declined as a question.
+- **BUGS #121** (pre-existing, not fixed): an alarm label can pick up the opening words
+  ("hey, set an alarm for 7" → label "hey"; "I want to set an alarm for 7" → "i want"). Record
+  the label shown; do not fail the round on it.
 - **Conversation execution policy** (assistant-first / conversation-first / fiction /
-  conversation-only): PLANNED, not in this APK.
+  conversation-only) and **optional action suggestions** (the "Set an actual alarm?" chip):
+  PLANNED, not in this APK.
 - **Theme T1–T5** and the palette: not implemented.
 - **G25-M1** (removal of the Firebase push stack): not started. The APK under test still
   contains it (BUGS #116); no "zero telemetry" claim follows from this round.

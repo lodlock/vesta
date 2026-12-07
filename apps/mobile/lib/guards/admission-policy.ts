@@ -86,6 +86,11 @@
 // before the router lane and grants a router nothing: no routed call that version 2 refused
 // is admitted by this change. A stricter host satisfies every manifest that declares 2.
 //
+// Polite requests (2026-12-07, G23 #120). The parser now answers "can you set an alarm for 7?"
+// itself, before the router lane runs, and the lane's `asksForScheduling` reads a polite opener
+// as a request only with an action verb and without a capability, hypothetical or reported-speech
+// shape — which it used to admit. Routed calls gain refusals and lose none. Still 2.
+//
 // WHEN TO INCREMENT IT
 //
 // Whenever admission or execution semantics change in a way that could

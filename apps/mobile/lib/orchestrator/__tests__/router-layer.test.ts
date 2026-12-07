@@ -453,11 +453,36 @@ describe("a scheduling proposal on a message that does not ask for one is not di
     );
   });
 
-  it("a polite request the parser declines as a question is still the router's to act on", async () => {
+  // BUGS #120: the parser now answers a polite request itself, before any router runs.
+  it("a polite request is the parser's: the router is not consulted and one timer is dispatched", async () => {
     backendProposes(proposal({ calls: [call("set_timer", { minutes: 10 })] }));
-    const res = await send("could you set a timer for 10 minutes");
-    expect(res.type).toBe("tool_call");
-    expect(mockDispatch).toHaveBeenCalledWith("set_timer", { minutes: 10 }, "en", expect.objectContaining({ source: "model" }));
+    const res = await send("could you set a timer for 10 minutes?");
+    expect(res).toMatchObject({ type: "tool_call", tool: "set_timer" });
+    expect(propose).not.toHaveBeenCalled();
+    expect(mockDispatch).toHaveBeenCalledTimes(1);
     expect(mockGenerate).not.toHaveBeenCalled();
+  });
+
+  it("a capability question ('can you set timers?') runs nothing the router proposes", async () => {
+    backendProposes(proposal({ calls: [call("set_timer", { minutes: 10 })] }));
+    const res = await send("can you set timers?");
+    expect(propose).toHaveBeenCalled();
+    expect(mockDispatch).not.toHaveBeenCalled();
+    expect(res.type).toBe("text");
+  });
+
+  // ...and the router lane reads the shapes that only LOOK polite the same way the parser does.
+  it.each([
+    ["could you set an alarm for 7 am if I asked?", call("set_alarm", { time: "07:00" })],
+    ["she asked, can you set a timer for 10 minutes?", call("set_timer", { minutes: 10 })],
+    ["he said, set a timer for 10 minutes", call("set_timer", { minutes: 10 })],
+  ])("'%s' escalates to the model and runs nothing", async (said, proposed) => {
+    backendProposes(proposal({ calls: [proposed] }));
+    const res = await send(said);
+    expect(propose).toHaveBeenCalled();
+    expect(mockDispatch).not.toHaveBeenCalled();
+    expect((res as { producer?: { router?: { escalation?: string } } }).producer?.router?.escalation).toBe(
+      "not_requested",
+    );
   });
 });

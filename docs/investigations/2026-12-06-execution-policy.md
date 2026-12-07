@@ -2,10 +2,11 @@
 
 **Status:** PLANNED — investigation and proposed sequence only; the policy itself is not
 implemented. Owner review needed (§9): E-1 approved 2026-12-07 and #119 (step 1) is fixed in
-source on `scheduling-intent-admission`; E-2…E-6 are still open. The four-mode architecture is
+source on `scheduling-intent-admission`, as is #120 (polite requests); E-2…E-7 are still open.
+Optional action suggestions (§10) were added 2026-12-07 as a PLANNED part of this track. The four-mode architecture is
 the owner's preferred direction. **Date:** 2026-12-06, updated 2026-12-07. **Goal:** G11
 (execution pipeline and profiles), new milestone track G11-EP. **Related:** BUGS #119 (parser
-intent admission, fixed in source), #120 (polite question-shaped requests, open), #118 (refusal
+intent admission, fixed in source), #120 (polite question-shaped requests, fixed in source), #118 (refusal
 wording, fixed in source), G23, G10 (MCP), G26 (presets).
 
 **Requirements the eventual system must meet (owner, 2026-12-07):**
@@ -138,6 +139,13 @@ P3 (router lane) can sit directly next to the two call sites of that gate. What 
 policy is exactly the context-dependent case: a well-formed imperative such as "wake me up in
 the afternoon, babe", which the parser rightly still treats as a command.
 
+**#120 (2026-12-07).** A polite request ("can you set an alarm for 7?", "puoi impostare una
+sveglia per le 7?") is now a request, read as the imperative it stands for, with or without the
+"?". Capability questions ("can you set alarms?"), scenarios ("…if I asked?") and reported speech
+("she asked, can you…") are not, with or without the comma. That is still intent *shape*, the
+same in every mode; whether the request may execute in this conversation remains the policy's
+question.
+
 ## 6. Test matrix (to be implemented with EP2)
 
 Each utterance runs under each mode, with confirmation on and off, through the real
@@ -188,6 +196,9 @@ Each step is a scoped branch with its own acceptance. None is authorized by this
    - Changing the mode drops the thread's pending clarification.
 5. **EP4, explicit invocation.** The `/do` and `/fai` recognizer, the slash-command catalog
    entry, and tests showing it grants nothing beyond `assistant_first`.
+   - **EP4b, optional action suggestions (PLANNED, §10).** A dismissible chip offered when the
+     mode suppressed a request the parser recognized; tapping it is explicit invocation on the
+     origin text. No extra model call; display creates no pending state.
 6. **EP5, profile inheritance.** Once G11 decides what a profile is: the profile layer and
    ceiling in the resolver, plus the G26 onboarding presets that choose a mode.
 7. **EP6, other integrations.** Custom deterministic rules (G11-M4), Tasker and private-app
@@ -214,3 +225,113 @@ Each step is a scoped branch with its own acceptance. None is authorized by this
 | E-4 | Does `fiction` keep read-only deterministic answers (world time)? | Yes; they change nothing in the world. |
 | E-5 | Does `conversation_first` still intercept high-confidence commands? | Yes, with confirmation forced. |
 | E-6 | May a profile set a ceiling that a thread cannot relax? | Yes, mirroring the lock-policy floor. |
+| E-7 | Optional action suggestions (§10): defaults per mode, and whether they ship with EP2 or after EP4 | Off in `assistant_first` (it already acts) and `conversation_only` (forced, not configurable); on in `conversation_first`; **off by default in `fiction`**, user-enableable. Ship after EP4, as EP4b, because selecting a suggestion is an explicit invocation. |
+
+## 10. Optional action suggestions (PLANNED, owner request 2026-12-07)
+
+**Not implemented. Nothing in this section is built or authorized; it records the design so
+E-2…E-7 can be decided with it in view.**
+
+When real-world intent is uncertain *for this conversation*, LODNARB lets the model answer as
+conversation and offers a small, dismissible action suggestion beside or beneath the reply,
+instead of either interrupting with a clarification or acting.
+
+```text
+User:   Wake me up in the afternoon, babe.
+Model:  Of course, darling. Get some rest.
+        [ Set an actual alarm? ]          ← optional chip; ignoring it does nothing
+```
+
+Selecting the chip opens a structured action proposal for that family and asks for any missing
+parameter (here, the time), then follows the normal confirmation and dispatch path.
+
+### 10.1 When a suggestion appears
+
+A suggestion is a by-product of decisions the host already makes. It needs **no model
+invocation of its own**.
+
+| Source | Example | Available today? |
+|---|---|---|
+| The parser recognized a request, and the mode suppressed interception (P1) | "wake me up in the afternoon, babe" in `conversation_first` or `fiction` | The recognition, yes (`asksForScheduling` + the parse); the suppression is EP2 |
+| A model or router proposal refused at P2–P4 by the execution policy (not by grounding or admission) | a `fiction` thread where the model emits `set_alarm` | The refusal record, yes (`producer.action.refusal`); the `execution-policy` rule is EP2 |
+
+Never a source: model prose ("I'll wake you at 3"), conversation history, an earlier refused
+call, a refusal for **any other** reason (ungrounded value, unrequested action, remote device,
+negation). Those are refusals because the request is wrong, not because the conversation is the
+wrong place for it, and a chip would invite the user to confirm the mistake. A suggestion is
+therefore only ever offered for something the parser recognized as a request in the user's own
+current words.
+
+### 10.2 What a suggestion is, and is not
+
+- **Display only.** It is a record attached to the assistant message:
+  `{ conversationId, profileId, originMessageId, family | tool, policyEpoch, createdAt }`. It is
+  not a pending action, not a pending clarification, and not authority. Showing it creates no
+  state the next turn can complete; "8 pm" after a suggestion is an ordinary message.
+- **No interruption.** The model's reply is rendered unchanged; the chip never replaces it and is
+  never placed before it.
+- **No mandatory clarification and no automatic execution.** Nothing happens unless the user
+  taps it. Dismissing or ignoring it has no side effect; dismissal is remembered only so the chip
+  stays hidden.
+- **Selecting it is an explicit invocation** (§4, E-3) on the origin message's text: the same
+  parser, authority, grounding, admission, confirmation, duplicate protection and dispatch as
+  `/do <that text>`. It grants nothing `/do` would not, and it is refused wherever `/do` is
+  refused (`conversation_only`; a profile ceiling).
+
+### 10.3 Binding and staleness
+
+A tap is validated host-side against current state before anything else runs. The chip is
+inert (rendered disabled, or removed) when any of these is true:
+
+- the conversation is not the one the suggestion was created in, or its profile changed;
+- the origin turn was stopped, cancelled, failed, edited or deleted, or its message regenerated;
+- a newer user turn exists in that conversation (a suggestion answers its own turn only);
+- the thread's or profile's effective execution policy changed since (`policyEpoch`), or
+  suggestions were turned off;
+- the screen is locked and the lock policy holds the tool (the lock gate applies unchanged);
+- the same action was already dispatched from this origin (duplicate protection).
+
+A stale tap does nothing and says why in one line; it never falls through to a new request.
+
+### 10.4 Configuration
+
+A separate setting from the execution mode, resolved the same way (global → profile → thread,
+absent means inherit, a profile ceiling a thread cannot relax, unknown values resolve to *off*):
+
+| Mode | Suggestions | Notes |
+|---|---|---|
+| `assistant_first` | off (n/a) | Clear commands already run; uncertain ones are asked about, as today. |
+| `conversation_first` | **on** by default | Replaces the clarification for a command it does not intercept. |
+| `fiction` | **off** by default, user-enableable | Subject to owner review (E-7). A chip in a story is itself an interruption. |
+| `conversation_only` | **forced off** | No actionable suggestion at all; not configurable. |
+
+### 10.5 Scope over time
+
+Scheduling first (alarm, timer, reminder, calendar), because the parser already recognizes those
+requests. Later, each integration that gains a deterministic recognizer or an execution-policy
+refusal can offer one: Tasker and private-app intents, MCP client tools (G10-CL2), application
+launching and other permitted tools (EP6). An integration without its own host-side recognizer
+offers no suggestion; a model's say-so is not a substitute.
+
+### 10.6 How it fits E-2…E-7 and the sequence
+
+| Decision | Effect on suggestions |
+|---|---|
+| E-2 (modes, default) | The mode table gains the suggestions column above. With the default `assistant_first`, nothing changes for anyone. |
+| E-3 (explicit invocation) | A chip is a tap-form of `/do` on the origin text; it needs E-3's grant rules, and adds none. |
+| E-4 (`fiction` read-only answers) | Independent. Suggestions in `fiction` are E-7's question, not E-4's. |
+| E-5 (`conversation_first` interception) | High-confidence commands are still intercepted; a suggestion covers what it does not intercept, instead of a held clarification. |
+| E-6 (profile ceiling) | The ceiling also caps suggestions: a profile set to `conversation_only` or "no suggestions" cannot be relaxed by a thread. |
+| E-7 (new) | Defaults per mode and when it ships. |
+
+Sequence: **EP4b, action suggestions**, after EP4 (explicit invocation) and before EP5. It
+depends on EP2 (the P1 suppression and the `execution-policy` refusal it reads) and EP4 (the
+invocation path a tap uses). Scope: the suggestion record on the message, the chip UI (theme
+colours, EN/IT), tap validation (§10.3), the setting and its resolver, and tests:
+
+- displaying, ignoring and dismissing dispatch nothing and hold no pending state;
+- a tap runs exactly the `/do` path, including clarification and confirmation, and dispatches once;
+- every §10.3 staleness case is inert; a second tap is a duplicate;
+- `conversation_only` and a profile ceiling never show one; `fiction` shows none by default;
+- no extra `generate()` call is made to produce a suggestion;
+- the §6 matrix gains a "suggestion shown" column.

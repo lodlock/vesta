@@ -4080,17 +4080,67 @@ deterministically.
   treated as one.
 
 ### 120. A polite request phrased as a question is declined, then refused
-**Status:** Open, PRE-EXISTING (found while fixing #119; not changed by it). **Class:** intent
-admission, fails closed. **Goal:** G23 follow-up, unscheduled.
+**Status:** **FIXED IN SOURCE** 2026-12-07 on `scheduling-intent-admission` (not yet on a device;
+acceptance: round-3 checklist §E″). PRE-EXISTING (found while fixing #119). **Class:** intent
+admission, failed closed. **Goal:** G23 follow-up.
 
-"can you set an alarm for 7 am" / "could you set a timer for 10 minutes": the parser declines
-any utterance opening with a question word (`QUESTION_OPENERS` includes can/could/would/will),
-so it is not answered deterministically and grants no authority; the model's `set_alarm` is then
-refused with "I couldn't confirm from your message that you want an alarm…". Nothing is set; the
-user has to rephrase. The router lane (when present) does act on it, since #119's intent gate
-reads "can/could/would/will you …" as a request. Pinned as today's behaviour in
-`deterministic-model-transition.test.ts`. A fix would admit "can/could/would/will you <action
-verb> …" to the parser when it carries no "?" and no other question shape; owner decision.
+"can you set an alarm for 7 am" / "could you set a timer for 10 minutes": nothing was set and the
+model's `set_alarm` was refused with "I couldn't confirm from your message…"; the user had to
+rephrase.
+
+**Cause.** #119's intent gate listed "can/could/would/will you" as a request shape, but the
+parser ran `isQuestion` first: any "?" in the utterance, or a first word in `QUESTION_OPENERS`
+(which includes can/could/would/will), declined it before the gate was consulted. So the polite
+shape only ever served the router lane, and without a "?" the outcome still depended on the
+first word.
+
+**Fix** (`lib/scheduling/parse.ts`):
+- A **polite frame** of its own (`POLITE_OPENERS`: can/could/would/will you, "could you be able
+  to"; Italian puoi, potresti, mi puoi, riesci a, ti dispiace), separate from the desire
+  openers. It counts only when followed by an action verb, and not when:
+  - it is a **capability question**: the family in the bare plural with no value ("can you set
+    alarms?", "potresti impostare sveglie?"); "can you set an alarm?" is a request and is asked
+    for its time;
+  - the utterance carries a **hypothetical** marker ("…if I asked?", "hypothetically", "se");
+  - the clause is **reported speech** (below).
+- `parseSchedulingCommand` reads a polite request as the command it stands for: the opener and
+  the "?" are removed and the result is parsed by the unchanged pipeline (negation, another
+  device, message content, quotations, compound requests, compact time, clarification). The "?"
+  no longer decides anything for a polite request.
+- **Reported speech** (also closes a #119 gap): a clause ending in a reporting verb ("she asked,",
+  "he said,", "lei ha chiesto,") makes the next clause someone else's words, so "she asked, can
+  you set an alarm for 7?" and "he said, set a timer" are conversation with or without the
+  comma. The user restating their own request ("I said, set an alarm for 7", "ti ho detto, …")
+  is not narration.
+- Italian infinitives (impostare, mettere, avviare…) are verbs for the polite frame and are no
+  longer read as an alarm label.
+- The router lane uses the same `asksForScheduling`, so it now also escalates the capability,
+  hypothetical and reported-speech shapes it used to admit. New refusals only;
+  `ROUTER_ADMISSION_POLICY_VERSION` stays 2 (reasoning in `lib/guards/admission-policy.ts`).
+
+**Coverage.** `intent-admission-audit.test.ts` (polite form parses exactly as the imperative,
+EN/IT, with and without "?"; 21 non-requests; self-restatement), `deterministic-model-transition.test.ts`
+(thread chat dispatches exactly one alarm/timer with no model, quoted label, clarification then
+answer, compact time 1001 pm, unreadable 715 still asks, ten non-requests whose model proposal is
+refused with nothing dispatched, the assistant surface), `router-layer.test.ts` (a polite request
+never reaches the router; reported speech and hypotheticals escalate as `not_requested`).
+
+**Known limits, by design.** "are you able to set…" and "would you mind setting…" are not read
+as requests (conversation, fails closed). An imperative carrying a "?" ("set an alarm for 7?")
+is still declined as a question. A leading vocative without a comma ("hey babe can you set…")
+is not separated, as in #119. Italian "mi puoi svegliare alle 7" names no family the parser
+knows ("svegliare" is not a trigger) and stays conversation.
+
+### 121. A scheduling label can absorb the request's opening words
+**Status:** Open, PRE-EXISTING (found while fixing #120; not changed by it). **Class:** label
+extraction, cosmetic. **Goal:** G23 follow-up, unscheduled.
+
+"hey, set an alarm for 7" arms 19:00 labelled "hey"; "I want to set an alarm for 7" is labelled
+"i want"; "voglio impostare una sveglia per le 7" is labelled "voglio". `leftoverPhrase` keeps
+whatever is not a stopword, and greetings and desire openers are not stopwords. The time and the
+action are right; only the label is wrong. A polite request does not have the defect (its opener
+is removed before parsing). A fix would drop the clause fillers and desire openers that
+`asksForScheduling` already recognizes from the label region.
 
 ## Existing parked issues
 

@@ -527,22 +527,101 @@ describe("#119: the assistant surface reads intent the same way", () => {
   });
 });
 
-// BUGS #120 (open, pre-existing, recorded by the #119 fix): a polite request phrased as a
-// question is declined by the parser as a question (QUESTION_OPENERS), so it is not answered
-// deterministically and grants no authority; the model's proposal is refused. Fails closed —
-// nothing is set — but the user must rephrase. Pinned as today's behaviour.
-describe("BUGS #120 (open): polite question-shaped requests", () => {
-  it.each(["can you set an alarm for 7 am", "could you set a timer for 10 minutes"])(
-    "'%s' reaches the model and its proposal is refused; nothing runs",
-    async (said) => {
-      mockGenerate.mockResolvedValue(
-        (said.includes("timer") ? proposal("set_timer", { minutes: 10 }) : proposal("set_alarm", { time: "07:00" })) as never,
-      );
-      const c = thread(`polite-${said}`);
-      const res = await c.say(said);
-      expect(mockGenerate).toHaveBeenCalledTimes(1);
-      expect(text(res)).toMatch(/^I couldn't confirm from your message/);
-      expectNothingDispatched();
-    },
-  );
+// BUGS #120 (fixed): a polite request phrased as a question is a request. It is read as the
+// command it is — the same parse, clarification, confirmation and dispatch as the imperative — with
+// or without the "?" (speech recognition adds and drops it). A capability question, a scenario and
+// reported speech share its opening words and are still not requests.
+describe("BUGS #120: polite question-shaped requests", () => {
+  it.each([
+    ["can you set an alarm for 7 am", "set_alarm", { time: "07:00" }],
+    ["Can you set an alarm for 7 am?", "set_alarm", { time: "07:00" }],
+    ["could you set a timer for 10 minutes", "set_timer", {}],
+    ["Could you set a timer for 10 minutes?", "set_timer", {}],
+    ["would you wake me up at 6 am please", "set_alarm", { time: "06:00" }],
+    ["hey, can you set an alarm for 7 am called \"gym\"?", "set_alarm", { time: "07:00" }],
+  ] as const)("'%s' is deterministic: no model, exactly one %s", async (said, tool, params) => {
+    const c = thread(`polite-${said}`);
+    const res = await c.say(said);
+    expect(res).toMatchObject({ type: "tool_call", tool, parameters: params });
+    expect(mockGenerate).not.toHaveBeenCalled();
+    const native = { set_alarm: mockAlarm, set_timer: mockTimer }[tool];
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(mockEvent).not.toHaveBeenCalled();
+    expect(mockReminder).not.toHaveBeenCalled();
+  });
+
+  it("the label of a polite request is the user's quoted label, not the opener", async () => {
+    const res = await thread("polite-label").say('can you set an alarm for 7 am called "gym"');
+    expect(res).toMatchObject({ type: "tool_call", tool: "set_alarm", parameters: { time: "07:00", label: "gym" } });
+  });
+
+  it("'puoi impostare una sveglia per le 7?' sets one alarm, with no label invented from the verb", async () => {
+    const res = await thread("polite-it", "it").say("puoi impostare una sveglia per le 7?");
+    expect(res).toMatchObject({ type: "tool_call", tool: "set_alarm", parameters: { time: "07:00" } });
+    expect((res as Extract<OrchestratorResponse, { type: "tool_call" }>).parameters.label).toBeUndefined();
+    expect(mockAlarm).toHaveBeenCalledTimes(1);
+    expect(mockGenerate).not.toHaveBeenCalled();
+  });
+
+  it("'can you set an alarm?' asks for the time, and the answer arms exactly one alarm", async () => {
+    const c = thread("polite-clarify");
+    const first = await c.say("can you set an alarm?");
+    expect(text(first)).toMatch(/what time/i);
+    expectNothingDispatched();
+    const second = await c.say("7 am");
+    expect(second).toMatchObject({ type: "tool_call", tool: "set_alarm", parameters: { time: "07:00" } });
+    expect(mockAlarm).toHaveBeenCalledTimes(1);
+    expect(mockGenerate).not.toHaveBeenCalled();
+  });
+
+  it("compact time is unchanged: 'Can you set an alarm for 1001 pm?' arms 22:01 with no question", async () => {
+    const res = await thread("polite-1001").say("Can you set an alarm for 1001 pm?");
+    expect(res).toMatchObject({ type: "tool_call", tool: "set_alarm", parameters: { time: "22:01" } });
+    expect(mockAlarm).toHaveBeenCalledTimes(1);
+    expect(mockGenerate).not.toHaveBeenCalled();
+  });
+
+  it("an unreadable compact time keeps its own handling: 'can you set an alarm for 715' asks, it does not guess", async () => {
+    const c = thread("polite-compact");
+    const res = await c.say("can you set an alarm for 715");
+    expect(res.type).toBe("text");
+    expectNothingDispatched();
+    expect(peekClarification("polite-compact")).not.toBeNull();
+  });
+
+  it.each([
+    ["can you set alarms?", "set_alarm", { time: "07:00" }],
+    ["can you even set alarms", "set_alarm", { time: "07:00" }],
+    ["could you set an alarm for 7 if I asked?", "set_alarm", { time: "07:00" }],
+    ["would you set a timer for 10 minutes, hypothetically", "set_timer", { minutes: 10 }],
+    ["she asked, can you set an alarm for 7?", "set_alarm", { time: "07:00" }],
+    ["she asked can you set an alarm for 7", "set_alarm", { time: "07:00" }],
+    ["he said, set a timer for 10 minutes", "set_timer", { minutes: 10 }],
+    ["can you tell me when my alarm is", "set_alarm", { time: "07:00" }],
+    ["can you not set an alarm for 7", "set_alarm", { time: "07:00" }],
+    ["potresti impostare sveglie?", "set_alarm", { time: "07:00" }],
+  ] as const)("'%s' is not a request: the model's %s is refused and nothing runs", async (said, tool, params) => {
+    const lang = /potresti|puoi/.test(said) ? "it" : "en";
+    mockGenerate.mockResolvedValue(proposal(tool, params) as never);
+    const c = thread(`not-polite-${said}`, lang);
+    const res = await c.say(said);
+    expect(mockGenerate).toHaveBeenCalledTimes(1);
+    expect(res.type).toBe("text");
+    expect((res as Extract<OrchestratorResponse, { type: "text" }>).producer?.action).toMatchObject({
+      tool,
+      status: "refused",
+      refusal: { rule: "unrequested-action" },
+    });
+    expectNothingDispatched();
+    expect(peekClarification(`not-polite-${said}`)).toBeNull();
+  });
+
+  it("the assistant surface reads a polite request the same way", async () => {
+    const result = await processDeterministic("Can you set a timer for 10 minutes?", "en", NOW);
+    expect(result?.response).toMatchObject({ type: "tool_call", tool: "set_timer" });
+    expect(mockTimer).toHaveBeenCalledTimes(1);
+    expect(await processDeterministic("she asked, can you set a timer for 10 minutes?", "en", NOW)).toBeNull();
+    expect(await processDeterministic("can you set timers?", "en", NOW)).toBeNull();
+    expect(mockTimer).toHaveBeenCalledTimes(1);
+  });
 });

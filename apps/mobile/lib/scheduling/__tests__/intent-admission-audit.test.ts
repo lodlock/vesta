@@ -212,3 +212,78 @@ describe("affirmative requests stay deterministic (no keyword allowlist)", () =>
     expect(schedulingAuthorityFrom(p, "new-request")).not.toBeNull();
   });
 });
+
+// BUGS #120: a polite request phrased as a question is a request, read as the command it is.
+// The "?" decides nothing either way (speech recognition adds and drops it).
+describe("#120: polite requests are requests", () => {
+  it.each<[string, "en" | "it", string]>([
+    ["can you set an alarm for 7", "en", "set an alarm for 7"],
+    ["Can you set an alarm for 7?", "en", "set an alarm for 7"],
+    ["could you set a timer for 10 minutes", "en", "set a timer for 10 minutes"],
+    ["would you wake me up at 6", "en", "wake me up at 6"],
+    ["will you remind me to call mom at 6?", "en", "remind me to call mom at 6"],
+    ["hey, can you please set an alarm for 7?", "en", "hey, set an alarm for 7"],
+    ["could you be able to set a timer for 5 minutes?", "en", "set a timer for 5 minutes"],
+    ["can you set an alarm", "en", "set an alarm"],
+    ["can you set an alarm for 715", "en", "set an alarm for 715"],
+    ['can you set an alarm for 7 called "gym"?', "en", 'set an alarm for 7 called "gym"'],
+    ["puoi impostare una sveglia per le 7?", "it", "imposta una sveglia per le 7"],
+    ["mi puoi mettere un timer di 10 minuti", "it", "metti un timer di 10 minuti"],
+    ["riesci a impostare un timer di 5 minuti?", "it", "imposta un timer di 5 minuti"],
+  ])("'%s' parses exactly as '%s'", (polite, lang, command) => {
+    const a = parse(polite, lang);
+    const b = parse(command, lang);
+    expect(a.status).not.toBe("none");
+    expect({ status: a.status, ...("intent" in a ? { intent: a.intent } : {}), ...("reason" in a ? { reason: a.reason } : {}) }).toEqual({
+      status: b.status,
+      ...("intent" in b ? { intent: b.intent } : {}),
+      ...("reason" in b ? { reason: b.reason } : {}),
+    });
+  });
+
+  it.each<[string, "en" | "it"]>([
+    // capability questions
+    ["can you set alarms?", "en"],
+    ["can you set alarms", "en"],
+    ["can you even set alarms?", "en"],
+    ["could you set reminders for me", "en"],
+    ["potresti impostare sveglie?", "it"],
+    // not an action verb
+    ["can you tell me when my alarm is", "en"],
+    ["can you check my timer?", "en"],
+    // hypotheticals
+    ["could you set an alarm for 7 if I asked?", "en"],
+    ["would you set an alarm for 7, if I asked", "en"],
+    ["would you set a timer for 10 minutes, hypothetically", "en"],
+    ["If I said set an alarm for 7, would you?", "en"],
+    ["puoi impostare una sveglia alle 7 se te lo chiedo?", "it"],
+    // reported speech, with and without the comma
+    ["she asked, can you set an alarm for 7?", "en"],
+    ["she asked can you set an alarm for 7", "en"],
+    ["my boss told me, could you schedule a meeting tomorrow at 3", "en"],
+    ["he said, set a timer for 10 minutes", "en"],
+    ["he said set a timer for 10 minutes", "en"],
+    ["lei ha chiesto, puoi impostare una sveglia per le 7?", "it"],
+    // quotations and negations
+    ['she asked "can you set an alarm for 7?"', "en"],
+    ["can you not set an alarm for 7", "en"],
+    ["don't set an alarm, can you", "en"],
+  ])("'%s' is not a request", (t, lang) => {
+    expect(asksForScheduling(t, lang)).toBe(false);
+    expectConversation(t, lang);
+  });
+
+  it.each<[string, "en" | "it"]>([
+    ["I said, set an alarm for 7", "en"],
+    ["I told you, set a timer for 10 minutes", "en"],
+    ["ti ho detto, imposta una sveglia per le 7", "it"],
+  ])("'%s': the user restating their own request is not reported speech", (t, lang) => {
+    expect(asksForScheduling(t, lang)).toBe(true);
+    expect(parse(t, lang).status).toBe("resolved");
+  });
+
+  it("a remote-device or message request stays declined when asked politely", () => {
+    expectConversation("can you set an alarm on my wife's phone for 6");
+    expectConversation("could you text Noemi that I set an alarm for 6");
+  });
+});

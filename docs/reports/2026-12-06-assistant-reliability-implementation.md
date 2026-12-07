@@ -15,7 +15,8 @@ rename, destructive cleanup and any Gradle run. No historical APK or archive was
 | `29e21d2` | theme architecture proposal, D-P1 findings and removal mechanism, this report, goal docs |
 | *(follow-up docs commit, Part 3)* | owner review follow-up: theme decisions, historical APK verification, the 1212 continuity finding and its regression tests, G25-M1 migration requirements, update-discovery plan, round-3 checklist |
 | `267b418` | Part 4: #118 truthful refusal wording and LODNARB attribution; #119 audit; execution-policy plan |
-| *(Part 5 commit, branch `scheduling-intent-admission`)* | #119 fix: scheduling intent admission (E-1); #120 recorded |
+| `a7a238b` (branch `scheduling-intent-admission`) | Part 5: #119 fix, scheduling intent admission (E-1); #120 recorded |
+| *(Part 6 commit, same branch)* | Part 6: #120 fix, polite requests; reported speech; #121 recorded; optional action suggestions planned (§10 of the execution-policy plan) |
 
 ---
 
@@ -418,3 +419,74 @@ event is created.
 Round-3 checklist §E′ is now an acceptance section (16 rows, thread chat, assistant and Italian),
 no longer a record of waived defects; "the timer said 10 minutes" is now safe to say and is
 itself a row. Needs one owner-authorized official APK from `scheduling-intent-admission`.
+
+---
+
+## Part 6: #120 polite requests, fixed in source; action suggestions planned (2026-12-07)
+
+**Branch:** `scheduling-intent-admission`, continued from `a7a238b`. No new worktree, merge, push,
+APK or Gradle run.
+
+### 6.1 Why "can you" was accepted and the request still rejected
+
+#119's gate (`asksForScheduling`) listed "can/could/would/will you" as a request shape, but
+`parseSchedulingCommand` called `isQuestion` **before** the gate: a "?" anywhere, or a first word
+in `QUESTION_OPENERS` (which includes can/could/would/will), returned `none` first. The polite
+shape therefore only ever reached the router lane. The model route had no parser authority for
+it, so a model's `set_alarm` was refused (#118 wording) and nothing was set.
+
+### 6.2 What changed
+
+- **Polite frame** (`POLITE_OPENERS`, EN/IT), separate from the desire openers. Admitted only
+  with an action verb after the opener, and not for a capability question (bare plural family,
+  no value), a hypothetical marker, or reported speech.
+- **Read as the command it stands for:** the opener and "?" are removed and the unchanged
+  pipeline parses the rest, so negation, remote-device and message-content refusals,
+  quotations, compound requests, compact time, clarification and confirmation all apply as for
+  the imperative. The "?" decides nothing for a polite request (speech recognition adds and drops
+  it).
+- **Reported speech:** a clause ending in a reporting verb makes the next clause someone else's
+  words, with or without the comma; the user restating ("I said, …") is excluded. This also
+  closes #119's recorded gap ('she said, set an alarm for 7' without quotation marks).
+- Italian infinitives are polite-frame verbs and are not alarm labels.
+- **Router lane:** the same gate, now stricter (capability, hypothetical, reported speech
+  escalate as `not_requested`). `ROUTER_ADMISSION_POLICY_VERSION` stays 2; note added to
+  `lib/guards/admission-policy.ts`.
+- **Unchanged:** #119 protections, compact-time readings, #118 attribution, grounding,
+  confirmation, cancellation, duplicate protection, profile isolation.
+
+### 6.3 Recorded, not fixed
+
+- **#121 (pre-existing):** a label can absorb the opening words ("hey, set an alarm for 7" →
+  "hey"; "I want to…" → "i want"). Cosmetic; polite requests are not affected.
+- **#120 limits by design:** "are you able to…", "would you mind setting…", an imperative with a
+  "?", a comma-less leading vocative, Italian "mi puoi svegliare" (no trigger).
+
+### 6.4 Optional action suggestions (PLANNED)
+
+Recorded as §10 of `docs/investigations/2026-12-06-execution-policy.md`: a dismissible chip
+("Set an actual alarm?") under a conversational reply when the mode suppressed a request the
+parser recognized. Display creates no pending state and costs no model call; a tap is explicit
+invocation on the origin text, bound to conversation, profile, turn and policy epoch, inert when
+stale. New decision **E-7** (defaults: on in `conversation_first`, off by default in `fiction`,
+forced off in `conversation_only`); proposed as **EP4b**, after EP4. Not implemented.
+
+### 6.5 Tests and validation
+
+Synthetic mocks only; no real alarm, timer, reminder or event.
+
+| Check | Result |
+|---|---|
+| `intent-admission-audit.test.ts` | 87 → 125. 13 polite forms (EN/IT, with/without "?", quoted label, compact time) parse exactly as the imperative; 21 non-requests (capability, non-action verb, hypothetical, reported speech with and without comma, quotation, negation); 3 self-restatements; remote-device/message still declined |
+| `deterministic-model-transition.test.ts` | 53 → 73, confirmations off. The #120 pin replaced: 6 polite requests dispatch exactly one alarm/timer with no model; quoted label; Italian with no invented label; "can you set an alarm?" → time question → one alarm; "Can you set an alarm for 1001 pm?" → 22:01; unreadable "715" still asks; 10 non-requests where the model's proposal is refused and **no native call** is made; assistant surface |
+| `router-layer.test.ts` | 29 → 33. A polite request never reaches the router and dispatches once; capability, hypothetical and reported-speech proposals are not dispatched |
+| Full Jest | **359 suites, 6,947 tests, all passing** |
+| `tsc --noEmit` | clean |
+| ESLint on changed files | 0 errors; 2 warnings, pre-existing (import order in a test file) |
+
+### 6.6 Physical acceptance
+
+Round-3 checklist **§E″** (14 rows: typed with and without "?", voice, clarification, compact
+time, quoted label, capability, hypothetical, reported speech, negation, assistant, Italian).
+Needs one owner-authorized official APK from `scheduling-intent-admission` at or after the Part 6
+commit.

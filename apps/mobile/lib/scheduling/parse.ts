@@ -176,7 +176,10 @@ const PM_HINTS: Record<Language, string[]> = {
 // Tokens that can never be part of a label / title / reminder subject.
 const STOPWORDS: Record<Language, string[]> = {
   en: ["set", "a", "an", "the", "for", "at", "on", "in", "me", "my", "to", "of", "please", "and", "with", "up", "start", "give", "make", "put", "new", "add", "create", "about", "that", "this", "it", "s", "o", "clock", "timer", "alarm", "reminder", "remind", "wake", "schedule", "appointment", "meeting", "calendar", "book", "countdown", "something", "anything", "thing"],
-  it: ["imposta", "metti", "un", "uno", "una", "il", "la", "lo", "le", "i", "gli", "per", "alle", "alla", "all", "a", "di", "da", "mi", "me", "e", "ed", "con", "fai", "fammi", "dammi", "crea", "aggiungi", "nuovo", "nuova", "che", "su", "timer", "sveglia", "svegliami", "promemoria", "ricordami", "appuntamento", "evento", "agenda", "calendario", "fissa", "ricorda", "qualcosa"],
+  it: ["imposta", "metti", "un", "uno", "una", "il", "la", "lo", "le", "i", "gli", "per", "alle", "alla", "all", "a", "di", "da", "mi", "me", "e", "ed", "con", "fai", "fammi", "dammi", "crea", "aggiungi", "nuovo", "nuova", "che", "su", "timer", "sveglia", "svegliami", "promemoria", "ricordami", "appuntamento", "evento", "agenda", "calendario", "fissa", "ricorda", "qualcosa",
+    // Infinitives: the verb of "puoi impostare…" / "voglio impostare…" is not a label (BUGS #120).
+    "impostare", "impostarmi", "mettere", "mettermi", "creare", "aggiungere", "fissare", "avviare",
+    "programmare", "inserire", "segnare", "svegliarmi", "ricordarmi", "darmi"],
 };
 
 // Phrases that introduce an earlier heads-up alongside a timer. These say
@@ -1738,7 +1741,11 @@ const CLAUSE_FILLERS: Record<Language, string[]> = {
 // forms they do not list.
 const IMPERATIVE_EXTRA: Record<Language, string[]> = {
   en: ["begin", "run", "warn"],
-  it: ["avvia", "fai", "fammi", "programma", "segna", "inserisci", "ricorda", "ricordamelo", "avvisami"],
+  it: [
+    "avvia", "fai", "fammi", "programma", "segna", "inserisci", "ricorda", "ricordamelo", "avvisami",
+    // Infinitives, for the polite form ("puoi avviare un timer", BUGS #120).
+    "avviare", "programmare", "segnare", "inserire", "avvisarmi",
+  ],
 };
 // Italian imperatives carry their object as a suffix: "mettilo in agenda", "impostala per le 7".
 const IT_CLITIC_IMPERATIVE =
@@ -1751,9 +1758,6 @@ const DESIRE_OPENERS: Record<Language, string[][]> = {
     ["i", "want"], ["i", "wanna"], ["i", "need"], ["i", "d", "to"], ["id", "to"], ["i", "would", "to"],
     ["i", "have", "to"], ["i", "ve", "got", "to"], ["i", "gotta"], ["let", "s"],
     ["lets"], ["go", "ahead", "and"], ["i", "need", "you", "to"], ["i", "want", "you", "to"],
-    // Polite requests. The parser itself still declines these as questions (QUESTION_OPENERS);
-    // this is what lets the router lane, which can read them, act on them.
-    ["can", "you"], ["could", "you"], ["would", "you"], ["will", "you"], ["can", "u"],
     // The reminding idiom asks to be reminded: "don't forget to remind me", "make sure I don't
     // forget" (whose negation `withholdsRequest` already reads as no negation of the request).
     ["don", "t", "forget", "to"], ["dont", "forget", "to"], ["do", "not", "forget", "to"],
@@ -1761,10 +1765,65 @@ const DESIRE_OPENERS: Record<Language, string[][]> = {
   ],
   it: [
     ["voglio"], ["vorrei"], ["mi", "serve"], ["serve"], ["ho", "bisogno", "di"], ["devo"],
-    ["puoi"], ["potresti"], ["mi", "puoi"], ["mi", "potresti"], ["dovresti"],
+    ["dovresti"],
     ["non", "dimenticare", "di"], ["non", "farmi", "dimenticare"], ["non", "farmi", "scordare"],
   ],
 };
+// Polite requests (BUGS #120): "can you set an alarm for 7", "puoi impostare una sveglia per le
+// 7?". Phrased as a question, meant as a request. Read with three checks the other frames do not
+// need, because a question about LODNARB has the same opening words:
+//   - the opener is followed (after POLITE_GAP) by an ACTION VERB — "can you tell me when my
+//     alarm is" and "can you even set alarms" are not requests;
+//   - a capability question names the family in the bare plural with no value: "can you set
+//     alarms?" / "puoi impostare sveglie?" asks what LODNARB can do. "can you set an alarm?"
+//     is a request that still lacks its time, and is asked for it like "set an alarm";
+//   - a hypothetical marker anywhere in the utterance ("could you set an alarm for 7 if I
+//     asked?") makes it a scenario, not a request.
+// Neither the "?" nor its absence decides anything: speech recognition adds and drops it.
+const POLITE_OPENERS: Record<Language, string[][]> = {
+  en: [
+    ["can", "you"], ["could", "you"], ["would", "you"], ["will", "you"], ["can", "u"], ["could", "u"],
+    ["would", "u"], ["could", "you", "be", "able", "to"], ["would", "you", "be", "able", "to"],
+    ["will", "you", "be", "able", "to"],
+  ],
+  it: [["mi", "puoi"], ["mi", "potresti"], ["puoi"], ["potresti"], ["riesci", "a"], ["ti", "dispiace"]],
+};
+const POLITE_GAP: Record<Language, string[]> = {
+  en: ["just", "also", "quickly", "kindly", "go", "ahead", "and"],
+  it: ["per", "favore", "anche", "solo", "gentilmente", "subito"],
+};
+const HYPOTHETICAL_MARKERS: Record<Language, string[]> = {
+  en: ["if", "unless", "suppose", "supposing", "hypothetically", "theoretically", "theory", "imagine", "pretend"],
+  it: ["se", "ipoteticamente", "teoricamente", "teoria", "immagina", "supponiamo", "fingi"],
+};
+// The family named in the bare plural: the object of a capability question.
+const BARE_PLURAL_FAMILY: Record<Language, string[]> = {
+  en: ["alarms", "timers", "reminders", "events", "appointments", "meetings", "countdowns"],
+  it: ["sveglie", "timer", "promemoria", "eventi", "appuntamenti"],
+};
+
+// Reported speech (BUGS #120, and #119's narration without quotation marks): a clause that ends
+// in a reporting verb reports what someone ELSE said, and the clause after it is that speech.
+// "she asked, can you set an alarm for 7" and "he said, set a timer" ask LODNARB for nothing —
+// the same answer as without the comma, where the reporting clause opens the request clause and
+// no frame matches. The user restating their own request ("I said, set an alarm for 7", "ti ho
+// detto, imposta la sveglia") is not narration.
+const REPORTING_VERBS: Record<Language, string[]> = {
+  en: [
+    "said", "says", "asked", "asks", "told", "tells", "yelled", "yells", "shouted", "shouts",
+    "screamed", "wrote", "writes", "texted", "texts", "replied", "replies", "whispered",
+    "messaged", "emailed", "added", "answered",
+  ],
+  it: [
+    "detto", "disse", "dice", "chiesto", "chiese", "chiede", "scritto", "scrisse", "scrive",
+    "urlato", "urlò", "gridato", "risposto", "rispose", "risponde", "aggiunto",
+  ],
+};
+const SELF_RESTATEMENTS: Record<Language, string[][]> = {
+  en: [["i", "said"], ["as", "i", "said"], ["i", "told", "you"], ["i", "asked", "you"], ["i", "asked"], ["i", "say"]],
+  it: [["ho", "detto"], ["ti", "ho", "detto"], ["ti", "ho", "chiesto"], ["ho", "chiesto"], ["come", "ho", "detto"], ["ripeto"]],
+};
+
 // "I'd like an alarm" arrives as "i d an alarm". "I'd" is also "I had" ("I'd set an alarm"), so
 // these open a request only before a scheduling NOUN, never directly before a verb.
 const NOUN_DESIRE_OPENERS: Record<Language, string[][]> = {
@@ -1845,30 +1904,49 @@ function statesValue(tokens: string[], lang: Language): boolean {
  * whole utterance's tokens: a nominal command may state its value in another clause ("Timer,
  * 30 seconds").
  */
-function clauseRequests(tokens: string[], all: string[], lang: Language): boolean {
+type RequestKind = "imperative" | "desire" | "polite" | "nominal";
+
+function clauseRequests(tokens: string[], all: string[], lang: Language): RequestKind | null {
   let i = 0;
   while (i < tokens.length && CLAUSE_FILLERS[lang].includes(tokens[i])) i++;
-  if (i >= tokens.length) return false;
+  if (i >= tokens.length) return null;
 
   // Imperative. A verb alone is not a request.
-  if (isImperativeVerb(tokens[i], lang)) return i + 1 < tokens.length;
+  if (isImperativeVerb(tokens[i], lang)) return i + 1 < tokens.length ? "imperative" : null;
   // "time me" is the one verb-shaped trigger whose verb is not an action verb on its own.
-  if (triggerAt(tokens, i, lang)?.phrase === "time me") return true;
+  if (triggerAt(tokens, i, lang)?.phrase === "time me") return "imperative";
+
+  // Polite: the opener, then an action verb — unless it is a capability question or a scenario.
+  // The longest opener wins ("could you be able to" over "could you").
+  const polite = POLITE_OPENERS[lang]
+    .filter((run) => tokenRunAt(tokens, i, run))
+    .sort((a, b) => b.length - a.length)[0];
+  if (polite) {
+    let j = i + polite.length;
+    while (j < tokens.length && POLITE_GAP[lang].includes(tokens[j])) j++;
+    const verbal = isImperativeVerb(tokens[j], lang) || triggerAt(tokens, j, lang)?.phrase === "time me";
+    if (!verbal || j + 1 >= tokens.length) return null;
+    if (all.some((t) => HYPOTHETICAL_MARKERS[lang].includes(t))) return null;
+    let k = j + 1;
+    while (k < tokens.length && ["me", "up", "mi"].includes(tokens[k])) k++;
+    if (BARE_PLURAL_FAMILY[lang].includes(tokens[k] ?? "") && !statesValue(all, lang)) return null;
+    return "polite";
+  }
 
   // Desire: the opener, then an action verb or a scheduling noun.
   for (const run of DESIRE_OPENERS[lang]) {
     if (!tokenRunAt(tokens, i, run)) continue;
     // "don't let me forget …" is itself the request to be reminded.
-    if (FORGET_WORDS[lang].includes(run[run.length - 1]) && i + run.length < tokens.length) return true;
+    if (FORGET_WORDS[lang].includes(run[run.length - 1]) && i + run.length < tokens.length) return "desire";
     let j = i + run.length;
     while (j < tokens.length && DESIRE_GAP[lang].includes(tokens[j])) j++;
-    if (isImperativeVerb(tokens[j], lang) || triggerAt(tokens, j, lang)) return true;
+    if (isImperativeVerb(tokens[j], lang) || triggerAt(tokens, j, lang)) return "desire";
   }
   for (const run of NOUN_DESIRE_OPENERS[lang]) {
     if (!tokenRunAt(tokens, i, run)) continue;
     let j = i + run.length;
     while (j < tokens.length && NOMINAL_OPENERS[lang].includes(tokens[j])) j++;
-    if (!isImperativeVerb(tokens[j], lang) && triggerAt(tokens, j, lang)) return true;
+    if (!isImperativeVerb(tokens[j], lang) && triggerAt(tokens, j, lang)) return "desire";
   }
 
   // Nominal: [opener] (value)* noun, the noun followed by a value, an introducer or the end.
@@ -1887,13 +1965,38 @@ function clauseRequests(tokens: string[], all: string[], lang: Language): boolea
     break;
   }
   const noun = triggerAt(tokens, j, lang);
-  if (!noun) return false;
+  if (!noun) return null;
   // A verb-shaped trigger after leading values ("tomorrow at 7 wake me up") is an imperative.
-  if (isImperativeVerb(tokens[j], lang)) return true;
+  if (isImperativeVerb(tokens[j], lang)) return "imperative";
   const next = tokens[noun.end];
   const continues =
     next === undefined || NOMINAL_CONTINUATIONS[lang].includes(next) || valueEndAt(tokens, noun.end, lang) > noun.end;
-  return continues && statesValue(all, lang);
+  return continues && statesValue(all, lang) ? "nominal" : null;
+}
+
+/** True when a normalized clause reports someone else's words, so the next clause is theirs. */
+function reportsSpeech(tokens: string[], lang: Language): boolean {
+  let i = 0;
+  while (i < tokens.length && CLAUSE_FILLERS[lang].includes(tokens[i])) i++;
+  const rest = tokens.slice(i);
+  if (SELF_RESTATEMENTS[lang].some((run) => run.length === rest.length && tokenRunAt(rest, 0, run))) return false;
+  return rest.slice(-3).some((t) => REPORTING_VERBS[lang].includes(t));
+}
+
+/** The request shapes of the utterance's clauses, quotations and reported speech excluded. */
+function requestKinds(raw: string, lang: Language): RequestKind[] {
+  const unquoted = withoutQuotations(raw);
+  const all = normalizeUtterance(unquoted, lang).text.split(" ").filter(Boolean);
+  const kinds: RequestKind[] = [];
+  let reported = false;
+  for (const clause of unquoted.split(CLAUSE_BREAK)) {
+    const tokens = normalizeUtterance(clause, lang).text.split(" ").filter(Boolean);
+    if (tokens.length === 0) continue;
+    const kind = reported ? null : clauseRequests(tokens, all, lang);
+    if (kind) kinds.push(kind);
+    reported = reportsSpeech(tokens, lang);
+  }
+  return kinds;
 }
 
 /**
@@ -1902,12 +2005,29 @@ function clauseRequests(tokens: string[], all: string[], lang: Language): boolea
  * decides those, and only after this has said yes.
  */
 export function asksForScheduling(raw: string, lang: Language): boolean {
-  const unquoted = withoutQuotations(raw);
-  const all = normalizeUtterance(unquoted, lang).text.split(" ").filter(Boolean);
-  return unquoted.split(CLAUSE_BREAK).some((clause) => {
-    const text = normalizeUtterance(clause, lang).text;
-    return text ? clauseRequests(text.split(" ").filter(Boolean), all, lang) : false;
-  });
+  return requestKinds(raw, lang).length > 0;
+}
+
+/**
+ * True when the utterance asks for scheduling in the polite, question-shaped form ("can you set
+ * an alarm for 7?"), which the parser must not decline as a question (BUGS #120).
+ */
+export function politelyAsksForScheduling(raw: string, lang: Language): boolean {
+  return requestKinds(raw, lang).includes("polite");
+}
+
+const POLITE_OPENER_TEXT: Record<Language, RegExp> = {
+  en: /\b(?:can|could|would|will)\s+(?:you|u)(?:\s+be\s+able\s+to)?\s+/i,
+  it: /\b(?:mi\s+)?(?:puoi|potresti)\s+|\briesci\s+a\s+|\bti\s+dispiace\s+/i,
+};
+
+/**
+ * The polite request as the command it is: the first polite opener and the question marks
+ * removed ("can you set an alarm for 7?" → "set an alarm for 7"). Nothing else changes, so every
+ * value, label and correction is read from the user's own words exactly as before.
+ */
+function asCommand(raw: string, lang: Language): string {
+  return raw.replace(POLITE_OPENER_TEXT[lang], "").replace(/\?/g, " ").trim();
 }
 
 export interface ParseOptions {
@@ -1920,6 +2040,14 @@ export function parseSchedulingCommand(
   opts: ParseOptions,
 ): ScheduleParse {
   const { now, lang } = opts;
+  // A polite request is read as the command it is (BUGS #120). Everything below — negation,
+  // another device, a message that mentions scheduling, quotations, compound requests,
+  // clarification and confirmation — applies to it unchanged. The opener is removed once per
+  // pass; a reading that removes nothing falls through rather than recursing.
+  if (politelyAsksForScheduling(raw, lang)) {
+    const command = asCommand(raw, lang);
+    if (command && command !== raw) return parseSchedulingCommand(command, opts);
+  }
   const norm = normalizeUtterance(raw, lang);
   if (!norm.text) return { status: "none" };
 
