@@ -577,18 +577,51 @@ function verifyEmbeddedConfig(config, name, identity = {}) {
 }
 
 /**
+ * The last build number issued before the four-component scheme (BUGS #117). APKs up to and
+ * including it were built with a three-component manifest versionName equal to the base
+ * (`0.4.0`); every later number gets MAJOR.MINOR.PATCH.BUILD. Build numbers are never reused,
+ * so an APK's OWN embedded build number says which rule it was built under — a historical APK
+ * verifies under its original rule without any rule for new APKs being relaxed. Fixed history:
+ * never raise it.
+ */
+const LAST_PRE_SCHEME_BUILD = 1212;
+
+/**
+ * Which manifest-version rule an APK was built under, from its embedded build number.
+ *
+ * @param {unknown} versionCode
+ * @returns {"four-component" | "pre-scheme-three-component"}
+ */
+function versionRuleFor(versionCode) {
+  return Number.isSafeInteger(versionCode) && /** @type {number} */ (versionCode) > 0 &&
+    /** @type {number} */ (versionCode) <= LAST_PRE_SCHEME_BUILD
+    ? "pre-scheme-three-component"
+    : "four-component";
+}
+
+/**
  * Verifies Gradle's `output-metadata.json` for the APK — the versionCode and
  * versionName AGP wrote into the manifest, i.e. what Android App Info shows —
  * against the APK's embedded config: versionCode equal, versionName exactly
- * MAJOR.MINOR.PATCH.BUILD composed from the embedded base and that number.
+ * MAJOR.MINOR.PATCH.BUILD composed from the embedded base and that number — or, for an APK
+ * built before that scheme (build number <= LAST_PRE_SCHEME_BUILD), exactly the base, its
+ * original rule. The rule applied is returned so the caller can state it.
  * Pure; the caller reads the file.
+ *
+ * `expectedOutputFile` names the file Gradle wrote when the APK being checked is a renamed
+ * archive copy (`output-metadata.json` records Gradle's own name); without it the APK's own
+ * file name is expected.
  *
  * @param {unknown} metadata parsed output-metadata.json
  * @param {any} config the APK's embedded app.config
  * @param {string} apkName the APK's file name
- * @returns {{problems: string[], versionName: string|null}}
+ * `requiredRule` "four-component" pins the rule instead of choosing it by era: a NEW build
+ * (the release script) is never judged by the historical rule, whatever its number.
+ *
+ * @param {{expectedOutputFile?: string|null, requiredRule?: string|null}} [options]
+ * @returns {{problems: string[], versionName: string|null, rule: string|null}}
  */
-function verifyOutputMetadata(metadata, config, apkName) {
+function verifyOutputMetadata(metadata, config, apkName, options = {}) {
   const problems = [];
   const elements =
     metadata && typeof metadata === "object" && Array.isArray(/** @type {any} */ (metadata).elements)
@@ -598,11 +631,13 @@ function verifyOutputMetadata(metadata, config, apkName) {
     return {
       problems: ["output-metadata.json does not describe exactly one APK; the manifest version cannot be checked."],
       versionName: null,
+      rule: null,
     };
   }
   const element = elements[0];
-  if (element.outputFile !== apkName) {
-    problems.push(`output-metadata.json describes ${element.outputFile}, not ${apkName}.`);
+  const outputFile = options.expectedOutputFile || apkName;
+  if (element.outputFile !== outputFile) {
+    problems.push(`output-metadata.json describes ${element.outputFile}, not ${outputFile}.`);
   }
   const embeddedCode = config && config.android ? config.android.versionCode : undefined;
   if (element.versionCode !== embeddedCode) {
@@ -610,18 +645,27 @@ function verifyOutputMetadata(metadata, config, apkName) {
       `Manifest versionCode ${element.versionCode} differs from the APK's embedded build number ${embeddedCode === undefined ? "(not recorded)" : embeddedCode}.`,
     );
   }
+  const rule = options.requiredRule === "four-component" ? "four-component" : versionRuleFor(embeddedCode);
+  const base = config ? config.version : undefined;
   let expected = null;
-  try {
-    expected = composeVersionName(config ? config.version : undefined, embeddedCode);
-  } catch (e) {
-    problems.push(`The expected version cannot be composed: ${e.message}`);
+  if (rule === "pre-scheme-three-component") {
+    if (isBaseVersion(base)) expected = base;
+    else problems.push(`The expected version cannot be composed: the base version must be MAJOR.MINOR.PATCH (strict SemVer), got '${base}'.`);
+  } else {
+    try {
+      expected = composeVersionName(base, embeddedCode);
+    } catch (e) {
+      problems.push(`The expected version cannot be composed: ${e.message}`);
+    }
   }
   if (expected !== null && element.versionName !== expected) {
     problems.push(
-      `Manifest versionName is '${element.versionName}', expected '${expected}' (MAJOR.MINOR.PATCH.BUILD).`,
+      rule === "pre-scheme-three-component"
+        ? `Manifest versionName is '${element.versionName}', expected '${expected}' (pre-scheme build <= ${LAST_PRE_SCHEME_BUILD}: MAJOR.MINOR.PATCH).`
+        : `Manifest versionName is '${element.versionName}', expected '${expected}' (MAJOR.MINOR.PATCH.BUILD).`,
     );
   }
-  return { problems, versionName: typeof element.versionName === "string" ? element.versionName : null };
+  return { problems, versionName: typeof element.versionName === "string" ? element.versionName : null, rule };
 }
 
 /**
@@ -664,9 +708,12 @@ async function verifyApk(apkPath, name, identity = {}, fsImpl = fs) {
       problems: [...result.problems, `Cannot read ${identity.outputMetadata}: ${e.message}`],
     };
   }
-  const checked = verifyOutputMetadata(metadata, config, path.basename(apkPath));
+  const checked = verifyOutputMetadata(metadata, config, path.basename(apkPath), {
+    expectedOutputFile: identity.expectedOutputFile || null,
+    requiredRule: identity.requiredRule || null,
+  });
   const problems = [...result.problems, ...checked.problems];
-  return { ...result, ok: problems.length === 0, problems, versionName: checked.versionName };
+  return { ...result, ok: problems.length === 0, problems, versionName: checked.versionName, versionRule: checked.rule };
 }
 
 /**
@@ -732,7 +779,7 @@ function gradleReport(androidRoot, expectedProfile, fsImpl = fs) {
 //   node plugins/build-features.js profiles
 //   node plugins/build-features.js profile-env <profile>
 //   node plugins/build-features.js verify-tree <profile> [androidRoot] [--run <token>]
-//   node plugins/build-features.js verify-apk <profile> <apk> [--version-code <n>] [--commit <sha>] [--output-metadata <json>]
+//   node plugins/build-features.js verify-apk <profile> <apk> [--version-code <n>] [--commit <sha>] [--output-metadata <json> [--output-file <name>] [--version-rule four-component|by-era]]
 //   node plugins/build-features.js read-version-code <version.properties>
 //   node plugins/build-features.js gradle-report <androidRoot> [profile]
 
@@ -776,13 +823,27 @@ async function main(argv, out = console) {
         out.error(`MISMATCH: --version-code is not a build number: ${options["version-code"]}`);
         return 1;
       }
+      const ruleOption = options["version-rule"];
+      if (ruleOption !== undefined && ruleOption !== "four-component" && ruleOption !== "by-era") {
+        out.error(`MISMATCH: --version-rule must be four-component or by-era, got ${ruleOption}`);
+        return 1;
+      }
       const result = await verifyApk(path.resolve(args[1]), args[0], {
         versionCode,
         commit: options.commit || null,
         outputMetadata: options["output-metadata"] ? path.resolve(options["output-metadata"]) : null,
+        expectedOutputFile: options["output-file"] || null,
+        requiredRule: options["version-rule"] || null,
       });
       if (result.stamps) out.error(`APK features: ${describeStamps(result.stamps)}`);
       if (result.versionName) out.error(`APK version: ${result.versionName}`);
+      if (result.versionRule) {
+        out.error(
+          result.versionRule === "pre-scheme-three-component"
+            ? `Version rule: pre-scheme (build <= ${LAST_PRE_SCHEME_BUILD}), manifest versionName MAJOR.MINOR.PATCH`
+            : "Version rule: MAJOR.MINOR.PATCH.BUILD",
+        );
+      }
       for (const p of result.problems) out.error(`MISMATCH: ${p}`);
       return result.ok ? 0 : 1;
     }
@@ -805,7 +866,7 @@ async function main(argv, out = console) {
       out.error(
         "usage: build-features.js profiles | profile-env <profile> | " +
           "verify-tree <profile> [androidRoot] [--run <token>] | " +
-          "verify-apk <profile> <apk> [--version-code <n>] [--commit <sha>] [--output-metadata <json>] | " +
+          "verify-apk <profile> <apk> [--version-code <n>] [--commit <sha>] [--output-metadata <json> [--output-file <name>] [--version-rule four-component|by-era]] | " +
           "read-version-code <file> | gradle-report <androidRoot> [profile]",
       );
       return 2;
@@ -840,6 +901,8 @@ module.exports = {
   verifyEmbeddedConfig,
   verifyApk,
   verifyOutputMetadata,
+  versionRuleFor,
+  LAST_PRE_SCHEME_BUILD,
   readVersionCode,
   gradleReport,
   main,

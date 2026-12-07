@@ -3841,8 +3841,18 @@ G25.
 - Removal is owner decision D-P1.
 
 ### 117. Preserved APKs fail the four-component manifest-version check
-**Status:** Open. **Class:** G01 follow-up defect. **Goal:** G01 (tool in G05 if G01 is
-accepted first).
+**Status:** FIXED in source (2026-12-06, with D-V1); not yet run against the archived 1210/1212
+files. **Class:** G01 follow-up defect. **Goal:** G01 (tool in G05 if G01 is accepted first).
+
+Fix (`plugins/build-features.js`): the rule is chosen by the APK's own embedded build number:
+at or below `LAST_PRE_SCHEME_BUILD` = 1212, the versionName must equal the base exactly; above
+it, MAJOR.MINOR.PATCH.BUILD as before. The output states the rule applied. `--output-file`
+names the file Gradle wrote, for a renamed archive copy. `build-release.ps1` pins
+`--version-rule four-component`, so a new build is never judged by the historical rule.
+Requirements for new APKs are unchanged. Tests: `plugins/__tests__/build-features.test.ts`
+("era-aware rule"). D-V1: base version 0.4.1 (`app.json`). See `docs/build-numbers.md`.
+
+Original finding:
 
 - `verify-apk full <1212> --version-code 1212 --commit 0fec2e1…` passes.
 - Adding `--output-metadata` with the archived `output-metadata.json` fails:

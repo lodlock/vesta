@@ -543,17 +543,83 @@ describe("the four-component manifest version (MAJOR.MINOR.PATCH.BUILD)", () => 
 
   it("accepts a manifest versionName composed from the embedded base and build number", () => {
     const r = features.verifyOutputMetadata(metadata(1213, "0.4.1.1213"), embedded("0.4.1", 1213), "app-release.apk");
-    expect(r).toEqual({ problems: [], versionName: "0.4.1.1213" });
+    expect(r).toEqual({ problems: [], versionName: "0.4.1.1213", rule: "four-component" });
   });
 
   it.each([
-    ["the pre-scheme three-component name", metadata(1212, "0.4.0"), "Manifest versionName is '0.4.0', expected '0.4.0.1212'"],
-    ["a hand-typed suffix", metadata(1212, "0.4.0.1211"), "expected '0.4.0.1212'"],
-    ["a second build number", metadata(1213, "0.4.0.1213"), "Manifest versionCode 1213 differs from the APK's embedded build number 1212."],
-    ["another APK's metadata", metadata(1212, "0.4.0.1212", "other.apk"), "describes other.apk, not app-release.apk"],
+    ["a three-component name on a scheme-era APK", metadata(1213, "0.4.1"), "Manifest versionName is '0.4.1', expected '0.4.1.1213' (MAJOR.MINOR.PATCH.BUILD)"],
+    ["a hand-typed suffix", metadata(1213, "0.4.1.1211"), "expected '0.4.1.1213'"],
+    ["a second build number", metadata(1214, "0.4.1.1214"), "Manifest versionCode 1214 differs from the APK's embedded build number 1213."],
+    ["another APK's metadata", metadata(1213, "0.4.1.1213", "other.apk"), "describes other.apk, not app-release.apk"],
   ])("rejects %s", (_label, meta, message) => {
-    const r = features.verifyOutputMetadata(meta, embedded("0.4.0", 1212), "app-release.apk");
+    const r = features.verifyOutputMetadata(meta, embedded("0.4.1", 1213), "app-release.apk");
     expect(r.problems.join("\n")).toContain(message);
+  });
+
+  // BUGS #117: a historical APK verifies under the rule it was built with, chosen by its own
+  // embedded build number; the rule for new APKs is unchanged.
+  describe("era-aware rule (BUGS #117)", () => {
+    it("the last pre-scheme build is fixed history", () => {
+      expect(features.LAST_PRE_SCHEME_BUILD).toBe(1212);
+      expect(features.versionRuleFor(1212)).toBe("pre-scheme-three-component");
+      expect(features.versionRuleFor(1210)).toBe("pre-scheme-three-component");
+      expect(features.versionRuleFor(1213)).toBe("four-component");
+      expect(features.versionRuleFor(undefined)).toBe("four-component");
+      expect(features.versionRuleFor(0)).toBe("four-component");
+    });
+
+    it("accepts 1212's original three-component versionName and says which rule it used", () => {
+      const r = features.verifyOutputMetadata(metadata(1212, "0.4.0"), embedded("0.4.0", 1212), "app-release.apk");
+      expect(r).toEqual({ problems: [], versionName: "0.4.0", rule: "pre-scheme-three-component" });
+    });
+
+    it("a pre-scheme APK must still match its own base exactly", () => {
+      const four = features.verifyOutputMetadata(metadata(1212, "0.4.0.1212"), embedded("0.4.0", 1212), "app-release.apk");
+      expect(four.problems.join("\n")).toContain("expected '0.4.0' (pre-scheme build <= 1212: MAJOR.MINOR.PATCH)");
+      const other = features.verifyOutputMetadata(metadata(1212, "0.3.9"), embedded("0.4.0", 1212), "app-release.apk");
+      expect(other.problems.length).toBe(1);
+      const code = features.verifyOutputMetadata(metadata(1211, "0.4.0"), embedded("0.4.0", 1212), "app-release.apk");
+      expect(code.problems.join("\n")).toContain("differs from the APK's embedded build number 1212");
+    });
+
+    it("a renamed archive copy is checked against the explicitly expected output-file name", () => {
+      const meta = metadata(1212, "0.4.0", "app-release.apk");
+      const renamed = "LODNARB-0.4.0-1212-full.apk";
+      expect(features.verifyOutputMetadata(meta, embedded("0.4.0", 1212), renamed).problems[0]).toContain(
+        "describes app-release.apk, not LODNARB-0.4.0-1212-full.apk",
+      );
+      expect(features.verifyOutputMetadata(meta, embedded("0.4.0", 1212), renamed, { expectedOutputFile: "app-release.apk" }).problems).toEqual([]);
+      expect(features.verifyOutputMetadata(meta, embedded("0.4.0", 1212), renamed, { expectedOutputFile: "other.apk" }).problems[0]).toContain("not other.apk");
+    });
+
+    it("a new build pins the four-component rule, whatever its number", () => {
+      const r = features.verifyOutputMetadata(metadata(1212, "0.4.0"), embedded("0.4.0", 1212), "app-release.apk", {
+        requiredRule: "four-component",
+      });
+      expect(r.rule).toBe("four-component");
+      expect(r.problems.join("\n")).toContain("expected '0.4.0.1212' (MAJOR.MINOR.PATCH.BUILD)");
+      const script = fs.readFileSync(path.join(__dirname, "..", "..", "..", "..", "scripts", "build-release.ps1"), "utf8");
+      expect(script).toMatch(/verify-apk \$BuildProfile \$apkPath[^\n]*--version-rule four-component/);
+    });
+
+    it("the CLI states the rule it applied", async () => {
+      const JSZip = require("jszip");
+      const zip = new JSZip();
+      zip.file("assets/app.config", JSON.stringify(embedded("0.4.0", 1212)));
+      const dir = tempDir("lodnarb-apk-");
+      const apk = path.join(dir, "LODNARB-0.4.0-1212-renamed.apk");
+      fs.writeFileSync(apk, await zip.generateAsync({ type: "nodebuffer" }));
+      const meta = path.join(dir, "output-metadata.json");
+      fs.writeFileSync(meta, JSON.stringify(metadata(1212, "0.4.0")));
+      const err: string[] = [];
+      const io = { log: () => {}, error: (m: string) => err.push(m) };
+      const code = await features.main(
+        ["verify-apk", "full", apk, "--version-code", "1212", "--output-metadata", meta, "--output-file", "app-release.apk"],
+        io,
+      );
+      expect(err).toContain("Version rule: pre-scheme (build <= 1212), manifest versionName MAJOR.MINOR.PATCH");
+      expect(code).toBe(0);
+    });
   });
 
   it("rejects metadata that does not describe exactly one APK", () => {

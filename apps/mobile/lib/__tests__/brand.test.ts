@@ -12,7 +12,7 @@ describe("LODNARB platform identity", () => {
     expect(appJson.slug).toBe("lodnarb");
     expect(appJson.scheme).toBe(PLATFORM.scheme);
     expect(appJson.android.package).toBe(PLATFORM.applicationId);
-    expect(appJson.version).toBe("0.4.0");
+    expect(appJson.version).toBe("0.4.1");
   });
 
   it("carries no upstream EAS owner or project association", () => {

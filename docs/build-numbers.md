@@ -35,9 +35,18 @@ Nothing types the suffix, and nothing allocates a second number for it.
 
 `build-release.ps1` verifies the result. `verify-apk --output-metadata` checks
 that the manifest's versionCode equals the APK's embedded build number, and that
-its versionName is exactly the embedded base plus that number. An APK built
-before this scheme (1212 and earlier: versionName `0.4.0`) fails that check by
-design; its other checks are unchanged.
+its versionName is exactly the embedded base plus that number. The release script passes
+`--version-rule four-component`, so a new build is always held to that rule.
+
+Preserved APKs from before the scheme (build number 1212 and earlier, versionName `0.4.0`) are
+verified under their original rule (BUGS #117). Run without `--version-rule`, or with
+`--version-rule by-era`, `verify-apk` chooses the rule by the APK's own embedded build number:
+at or below `LAST_PRE_SCHEME_BUILD` (1212, fixed history), the versionName must equal the base
+exactly. The output states the rule applied (`Version rule: …`). An archive copy renamed after
+the build is checked with `--output-file <name Gradle wrote>`, because `output-metadata.json`
+records Gradle's own file name. Historical APKs and archives are never modified.
+
+    node plugins/build-features.js verify-apk full <archived.apk> --version-code 1212       --commit <sha> --output-metadata <archived output-metadata.json> --output-file app-release.apk
 
 ## State
 

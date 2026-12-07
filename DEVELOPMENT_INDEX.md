@@ -473,8 +473,11 @@ migration cost.
     - the startup loading line;
     - the palette, if the owner has settled one by then.
   - *Follow-ups recorded 2026-12-06 (investigation; nothing implemented):*
-    - **Next base version:** **0.4.1** is proposed, pending owner confirmation (D-V1). BUILD
+    - **Next base version:** **0.4.1**, confirmed (D-V1) and set in `app.json` 2026-12-06. BUILD
       stays the allocated versionCode; the four-component scheme is unchanged.
+    - **#117 fixed in source 2026-12-06:** era-aware `verify-apk` rule (pre-scheme <= 1212),
+      `--output-file`, release script pinned to the four-component rule. Not yet run against the
+      archived 1210/1212 files.
     - **Historical verification (BUGS #117):**
       - `verify-apk` without `--output-metadata` still verifies 1210 and 1212;
       - with it, the pre-scheme `0.4.0` versionName fails the new rule.
@@ -1048,5 +1051,5 @@ reporting"; report §5.
 | ~~D-A3~~ | **Resolved 2026-12-06:** an explicit spoken Open chat command (implemented, G23) | — |
 | ~~D-A4~~ | **Resolved 2026-12-06:** policy version bumped to 2 (implemented, G23) | — |
 | D-P1 | Remove FCM / Firebase Installations / datatransport from the build (BUGS #116) | G25-M1 |
-| D-V1 | Next base version 0.4.1 | next official APK |
+| ~~D-V1~~ | **Resolved 2026-12-06:** base version 0.4.1 (set in `app.json`); #117 resolved by era-aware verification without weakening new-APK rules | — |
 | G01-V1 | RESOLVED 2026-12-06. The archive lists 9 original files (not 11, as first reported). Owner authorized copying the three never-archived 1210 outputs (`native-debug-symbols.zip`, `sdkDependencies.txt`, manifest-merger report) into a separate supplemental folder with its own checksums and provenance, and seeding an in-project Gradle home from `~/.gradle` (9.4.1 distribution + `modules-2` only). Clean `full` prebuild, Kotlin compile and 128 JVM tests passed; no build number consumed | G01 Kotlin compile (done); APK 1211 still needs owner authorization |

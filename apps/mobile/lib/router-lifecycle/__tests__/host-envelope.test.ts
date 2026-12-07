@@ -112,7 +112,7 @@ describe("the envelope this build reports", () => {
     // on purpose: this is the number a manifest's `minVestaVersion` was written
     // against, so a build that fell below it must fail here rather than on a
     // device.
-    expect(LODNARB_APP_VERSION).toBe("0.4.0");
+    expect(LODNARB_APP_VERSION).toBe("0.4.1");
   });
 
   it("speaks router protocol 3", () => {
@@ -210,7 +210,7 @@ describe("the app-version axis, on the real build", () => {
     );
   });
 
-  it.each(["0.4.1", "0.5.0", "1.0.0"])("refuses a manifest requiring %s", (min) => {
+  it.each(["0.4.2", "0.5.0", "1.0.0"])("refuses a manifest requiring %s", (min) => {
     // The direction that must keep working. A host that satisfied every floor
     // would satisfy `minVestaVersion` by accident rather than by comparison.
     const result = checkCompatibilityAxes(parsed({ minVestaVersion: min }).compatibility, thisBuild());

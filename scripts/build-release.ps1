@@ -392,7 +392,7 @@ try {
 
   if (-not (Test-Path -LiteralPath $apkPath)) { Stop-Build "assembleRelease reported success but wrote no $apkPath." }
   if (-not (Test-Path -LiteralPath $outputMetadataPath)) { Stop-Build "assembleRelease reported success but wrote no $outputMetadataPath." }
-  Invoke-Native { & node $features verify-apk $BuildProfile $apkPath --version-code $versionAfter --commit $commit --output-metadata $outputMetadataPath }
+  Invoke-Native { & node $features verify-apk $BuildProfile $apkPath --version-code $versionAfter --commit $commit --output-metadata $outputMetadataPath --version-rule four-component }
   if ($LASTEXITCODE -ne 0) { Stop-Build "the APK is not this run's build of profile '$BuildProfile': $apkPath" }
 
   # --- 6b. Which certificate signed it, read from the APK ---------------------
