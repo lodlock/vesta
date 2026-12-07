@@ -148,6 +148,9 @@ $credentialEnv = @(
   "ORG_GRADLE_PROJECT_LODNARB_COMMUNITY_STORE_PASSWORD", "ORG_GRADLE_PROJECT_LODNARB_COMMUNITY_KEY_PASSWORD"
 )
 $apkPath = Join-Path $android "app/build/outputs/apk/release/app-release.apk"
+# AGP's record of the manifest it wrote: versionCode and the four-component
+# versionName (MAJOR.MINOR.PATCH.BUILD) that Android App Info shows.
+$outputMetadataPath = Join-Path $android "app/build/outputs/apk/release/output-metadata.json"
 
 # Every variable this script may change. Restored exactly in `finally`.
 $managedEnv = @("LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PREBUILD_RUN") + $credentialEnv
@@ -253,7 +256,7 @@ if ($DryRun) {
   $daemonFlag = if ($PromptForCredentials) { " --no-daemon" } else { "" }
   Write-Host "  (in android/) gradlew assembleRelease -PlodnarbExpectedProfile=$BuildProfile -PlodnarbSigningMode=$Signing$daemonFlag"
   Write-Host "  node plugins/build-features.js verify-tree $BuildProfile <android> --run <token>"
-  Write-Host "  node plugins/build-features.js verify-apk $BuildProfile app/build/outputs/apk/release/app-release.apk --version-code <allocated> --commit <HEAD>"
+  Write-Host "  node plugins/build-features.js verify-apk $BuildProfile app/build/outputs/apk/release/app-release.apk --version-code <allocated> --commit <HEAD> --output-metadata app/build/outputs/apk/release/output-metadata.json"
   Write-Host "  node plugins/release-signing.js verify-apk app/build/outputs/apk/release/app-release.apk --mode $Signing"
   Write-Host "Nothing was run and no environment variable was changed."
   exit 0
@@ -388,7 +391,8 @@ try {
   }
 
   if (-not (Test-Path -LiteralPath $apkPath)) { Stop-Build "assembleRelease reported success but wrote no $apkPath." }
-  Invoke-Native { & node $features verify-apk $BuildProfile $apkPath --version-code $versionAfter --commit $commit }
+  if (-not (Test-Path -LiteralPath $outputMetadataPath)) { Stop-Build "assembleRelease reported success but wrote no $outputMetadataPath." }
+  Invoke-Native { & node $features verify-apk $BuildProfile $apkPath --version-code $versionAfter --commit $commit --output-metadata $outputMetadataPath }
   if ($LASTEXITCODE -ne 0) { Stop-Build "the APK is not this run's build of profile '$BuildProfile': $apkPath" }
 
   # --- 6b. Which certificate signed it, read from the APK ---------------------
@@ -401,7 +405,9 @@ try {
     "community" { "your community key - not an official PostCog build" }
     default { "the DEBUG key - not for production" }
   }
-  Write-Host "OK: $apkPath is build $versionAfter of $commit, matches profile '$BuildProfile', signed with $signedWith." -ForegroundColor Green
+  # The versionName verify-apk just checked against the embedded base + build.
+  $fullVersion = (Get-Content -LiteralPath $outputMetadataPath -Raw | ConvertFrom-Json).elements[0].versionName
+  Write-Host "OK: $apkPath is LODNARB $fullVersion (build $versionAfter) of $commit, matches profile '$BuildProfile', signed with $signedWith." -ForegroundColor Green
   $exitCode = 0
 } catch {
   Write-Host ""

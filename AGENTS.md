@@ -94,6 +94,21 @@ subsystem docs; it does not replace them.
 - Commit the `AGENT_HANDOFF.md` and `DEVELOPMENT_INDEX.md` updates with the work they
   describe, so that a release build starts from a clean tree.
 
+### Completion requires a committed, clean working tree (owner rule, 2026-12-06)
+
+- Never return completed work with agent-authored changes left uncommitted. This includes
+  Markdown documentation (`AGENT_HANDOFF.md`, `DEVELOPMENT_INDEX.md`, `docs/BUGS.md` and
+  any other doc the task touched).
+- At the start of a task, record the initial `git status`. Pre-existing owner changes are
+  not yours: preserve them, and never stage, commit, revert or reformat them.
+- Before reporting completion, commit your own completed goal-scoped changes locally on the
+  goal branch, then run `git status` again and report the final state. Anything left
+  uncommitted must be explained: either it was pre-existing owner work, or it is still
+  in progress and named as such.
+- If a permission restriction blocks the scoped commit, report the task as **blocked or
+  incomplete** and ask for that specific permission to be resolved. Never bypass the
+  permission system, and never describe uncommitted work as done.
+
 
 ## Project Filesystem Boundaries
 

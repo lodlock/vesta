@@ -83,10 +83,16 @@ import {
 } from "../lib/models/download-retry";
 import {
   isDefaultAssistant,
-  requestAssistantRole,
-  type AssistantRoleOutcome,
+  openAssistantSettings,
+  type AssistantSettingsOutcome,
 } from "../lib/native/assist";
-import { assistantRequestNote, assistantReturnNote } from "../lib/assist/role-flow";
+import {
+  ASSISTANT_SETUP_STEPS,
+  assistantButtonLabel,
+  assistantRequestNote,
+  assistantReturnNote,
+  assistantStatusText,
+} from "../lib/assist/role-flow";
 import { colors, spacing, radii, typography } from "../lib/theme";
 import {
   LOCK_CAPABILITIES,
@@ -102,7 +108,8 @@ import {
 } from "../lib/lockscreen/policy";
 import type { Language } from "../lib/orchestrator/types";
 import { PLATFORM } from "../lib/brand";
-import { LODNARB_APP_VERSION } from "../lib/build/app-version";
+import { getBuildProvenance } from "../lib/build/provenance";
+import { displayVersion } from "../lib/build/version-name";
 
 /** "Unlimited" reads better than the value that encodes it. */
 function retryLimitLabel(limit: RetryLimit): string {
@@ -869,18 +876,27 @@ export default function SettingsScreen() {
           {PLATFORM.productName} is a privacy-first AI assistant platform designed to run locally on your device. You choose when to use external models, services and tools, and what information you allow them to access.
         </Text>
         <Text style={styles.versionText}>
-          {PLATFORM.productName} {LODNARB_APP_VERSION} · {PLATFORM.publisher}
+          {PLATFORM.productName} {aboutVersion()} · {PLATFORM.publisher}
         </Text>
       </View>
     </ScrollView>
   );
 }
 
+// The About footer's version: MAJOR.MINOR.PATCH.BUILD from the same embedded
+// build provenance Diagnostics → Build reads (never a typed number), so the
+// footer, Diagnostics and Android App Info name one build.
+function aboutVersion(): string {
+  const p = getBuildProvenance();
+  return displayVersion(p.versionName, p.versionCode);
+}
+
 // Lets the user make LODNARB the system assistant, so the assistant gesture
 // goes straight to a spoken scheduling command. Opens a SYSTEM screen and
 // nothing more — an app cannot, and should not, make itself the default.
 function AssistantCard() {
-  const [isDefault, setIsDefault] = useState(false);
+  // The role as the system reports it; null until read, or when unreadable.
+  const [isDefault, setIsDefault] = useState<boolean | null>(null);
   const [note, setNote] = useState<string | null>(null);
   // Both default ON: the assistant is meant to be a catch-all that answers out
   // loud. Unset reads as on, so an existing install needs no migration.
@@ -902,7 +918,7 @@ function AssistantCard() {
     getConfig(ASSIST_OUTPUT_LIMIT_KEY)
       .then((v) => setOutputTokens(parseAssistOutputLimit(v)))
       .catch(() => setOutputTokens(DEFAULT_ASSIST_OUTPUT_TOKENS));
-    isDefaultAssistant().then(setIsDefault).catch(() => setIsDefault(false));
+    isDefaultAssistant().then(setIsDefault).catch(() => setIsDefault(null));
     getConfig("assist_auto_model")
       .then((v) => setAutoModel(v !== "false"))
       .catch(() => setAutoModel(true));
@@ -966,33 +982,38 @@ function AssistantCard() {
     chooseOutputTokens(n);
   };
 
-  // Set while the system assistant chooser is open. The chooser returns no result,
-  // so the outcome is the role re-checked when LODNARB is foregrounded again
-  // (docs/BUGS.md #100). Cancelling, choosing another app and choosing "None" all
-  // read as "not selected"; nothing here changes the role.
-  const awaitingChooser = useRef(false);
+  // The role is re-read every time LODNARB comes back to the foreground, so a
+  // change made in Android settings (from this button or not) shows up on
+  // return. `openedFrom` is the role when the button opened the system setting;
+  // it is set only then, and it decides whether a note about the change is
+  // shown. The setting returns no result: cancelling, choosing another app and
+  // choosing "None" all read as "not selected". Nothing here changes the role.
+  const openedFrom = useRef<boolean | null | undefined>(undefined);
   useEffect(() => {
     const sub = AppState.addEventListener("change", (state) => {
-      if (state !== "active" || !awaitingChooser.current) return;
-      awaitingChooser.current = false;
+      if (state !== "active") return;
+      const before = openedFrom.current;
+      openedFrom.current = undefined;
       isDefaultAssistant()
         .then((held) => {
           setIsDefault(held);
-          setNote(assistantReturnNote(held));
+          if (before !== undefined) setNote(assistantReturnNote(before, held));
         })
-        .catch(() => setNote(assistantReturnNote(null)));
+        .catch(() => {
+          setIsDefault(null);
+          if (before !== undefined) setNote(assistantReturnNote(before, null));
+        });
     });
     return () => sub.remove();
   }, []);
 
-  const request = async () => {
+  const openSettings = async () => {
     try {
-      const outcome: AssistantRoleOutcome = await requestAssistantRole();
-      if (outcome === "held") setIsDefault(true);
-      awaitingChooser.current = outcome === "settings";
+      const outcome: AssistantSettingsOutcome = await openAssistantSettings();
+      openedFrom.current = outcome === "settings" ? isDefault : undefined;
       setNote(assistantRequestNote(outcome));
     } catch (e) {
-      awaitingChooser.current = false;
+      openedFrom.current = undefined;
       setNote(e instanceof Error ? e.message : String(e));
     }
   };
@@ -1004,15 +1025,15 @@ function AssistantCard() {
           ? "LODNARB is your digital assistant. The assistant gesture starts voice input and runs timers, alarms and reminders without loading the model."
           : "Make LODNARB your digital assistant, and the assistant gesture will start voice input and run timers, alarms and reminders straight away."}
       </Text>
+      <Text style={styles.toggleTitle}>{assistantStatusText(isDefault)}</Text>
+      <Text style={styles.toggleHint}>{ASSISTANT_SETUP_STEPS}</Text>
       {note && <Text style={styles.knowledgeDesc}>{note}</Text>}
       <TouchableOpacity
         style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
-        onPress={request}
+        onPress={openSettings}
         activeOpacity={0.8}
       >
-        <Text style={styles.btnPrimaryText}>
-          {isDefault ? "Assistant settings" : "Set LODNARB as assistant"}
-        </Text>
+        <Text style={styles.btnPrimaryText}>{assistantButtonLabel(isDefault)}</Text>
       </TouchableOpacity>
 
       <View style={[styles.toggleRow, { marginTop: spacing.lg }]}>

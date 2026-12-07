@@ -380,7 +380,11 @@ Raw native/runtime errors may remain internal where needed for classification an
 
 ## 14. Build identity and generated native features must be truthful
 
-`expo.version` / versionName is manual. Android versionCode is automatic.
+The version is **MAJOR.MINOR.PATCH.BUILD**. The base `expo.version` (strict SemVer) is manual;
+BUILD is the automatically allocated Android versionCode. Gradle composes the manifest
+versionName from the two, and Settings and Diagnostics compose the same string from the embedded
+config. Anything that needs SemVer (router compatibility, MCP) uses the base. Never type the
+suffix or allocate a second number (`docs/build-numbers.md`).
 
 Core rule: **gaps are fine; reuse is not**.
 

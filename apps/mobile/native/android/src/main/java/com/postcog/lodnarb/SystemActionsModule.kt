@@ -371,33 +371,27 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
     /**
      * Opens the system screen where the user chooses the digital assistant.
      *
+     * A SETTINGS ACTION, NOTHING ELSE (G01 round 2). It opens the screen whether
+     * or not LODNARB already holds the role; whether it does is a separate status
+     * the UI reads from [isDefaultAssistant]. The earlier version answered "held"
+     * without opening anything once LODNARB was selected, so a button labelled
+     * "Assistant settings" only reported a status.
+     *
      * NO ROLE REQUEST (docs/BUGS.md #100). ROLE_ASSISTANT is declared
      * `requestable="false"` by the platform's role definitions, so
      * `RoleManager.createRequestRoleIntent(ROLE_ASSISTANT)` returns an intent whose
-     * activity finishes at once with RESULT_CANCELED and shows nothing. The previous
-     * version started it, reported "requested", and the button appeared to do
-     * nothing. The accepted pre-rebrand build never showed it only because that app
-     * already held the role and took the "held" branch.
+     * activity finishes at once with RESULT_CANCELED and shows nothing. The user
+     * goes to the system settings instead: the voice-input/assistant settings
+     * screen ("Digital assistant app" on Pixel/AOSP; OEMs differ), or the Default
+     * apps screen where that does not exist. The choice is always the user's, in a
+     * system screen; nothing here sets the role. The UI re-checks
+     * [isDefaultAssistant] whenever LODNARB returns to the foreground.
      *
-     * So the user goes straight to the system chooser: the voice-input/assistant
-     * settings screen, or the Default apps screen where that does not exist. The
-     * choice is always the user's, in a system screen; nothing here sets the role.
-     * The UI re-checks [isDefaultAssistant] when LODNARB comes back to the foreground
-     * to say whether it was selected — selection, cancellation and choosing another
-     * app all end there, and none of them returns a result to us.
-     *
-     * Resolves "held", "settings", "no-activity" or "unavailable".
+     * Resolves "settings", "no-activity" or "unavailable".
      */
     @ReactMethod
-    fun requestAssistantRole(promise: Promise) {
+    fun openAssistantSettings(promise: Promise) {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val roles = reactApplicationContext.getSystemService(RoleManager::class.java)
-                if (roles != null && roles.isRoleHeld(RoleManager.ROLE_ASSISTANT)) {
-                    promise.resolve("held")
-                    return
-                }
-            }
             for (action in listOf(
                 Settings.ACTION_VOICE_INPUT_SETTINGS,
                 Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS,
@@ -416,7 +410,7 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
             }
             promise.resolve("unavailable")
         } catch (e: Exception) {
-            promise.reject("ASSISTANT_ROLE_ERROR", e.message, e)
+            promise.reject("ASSISTANT_SETTINGS_ERROR", e.message, e)
         }
     }
 

@@ -97,7 +97,7 @@ class LodnarbQuickChatActivity : Activity() {
         }
 
         val editText = EditText(this).apply {
-            hint = "Message LODNARB\u2026"
+            hint = "Message..." // the main composer's neutral placeholder (components/ChatInput.tsx)
             setHintTextColor(placeholderColor)
             setTextColor(textColor)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)

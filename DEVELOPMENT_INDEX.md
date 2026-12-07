@@ -12,7 +12,7 @@
 overlay, owner-accepted on build 1207 with qualifications, 2026-12-02). After the owner approved
 this index, it was fast-forwarded (documentation only, D-I1) to the `integration-sdk58` commit
 that adds G21. `integration-sdk58` points at the same commit and is the branch checked out in
-`.worktrees/i58`. Next APK number: whatever the shared allocator issues (last issued 1212 = official LODNARB APK at `0fec2e1`, 2026-12-06; 1211 was consumed without an APK by a test, an allowed gap, BUGS #106 fixed). 1208 and 1209 were allocated by `rebrand-lodnarb` runs on 2026-12-05 that left no APK; 1210 is the first official LODNARB APK (`rebrand-lodnarb` at `caf92cb`).
+`.worktrees/i58`. Next APK number: whatever the shared allocator issues (last issued **1213**, consumed without an APK by an agent's `:app:compileDebugKotlin` on 2026-12-07, an allowed gap, BUGS "Build number 1213"; 1212 = official LODNARB APK at `0fec2e1`, 2026-12-06; 1211 was consumed without an APK by a test, an allowed gap, BUGS #106 fixed). 1208 and 1209 were allocated by `rebrand-lodnarb` runs on 2026-12-05 that left no APK; 1210 is the first official LODNARB APK (`rebrand-lodnarb` at `caf92cb`).
 
 **Created:** 2026-12-02; **approved by the owner** 2026-12-02 together with the goal-scoped
 workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `f33ef31`).
@@ -44,7 +44,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | IMPLEMENTED (source, HEAD `5db1a9e`); **physical round 1 on APK 1210 not accepted**; changed Kotlin **compiled; 128 JVM tests pass** (G01-V1) | `rebrand-lodnarb` (`.worktrees/ln`) | Physical round 2 on **APK 1212** | **APK 1212** (official, `full`, `0fec2e1`, owner-built 2026-12-06 with the standard command) is archived and independently verified in `recovery/lodnarb-1212-official/` (APK SHA-256 `1f957ed0…328e84`, pinned signer, provenance clean, 24/24 outputs byte-identical); not yet installed. **APK 1210** (official, `full`, `caf92cb`; 1208/1209 consumed without output, #97) archived in `recovery/lodnarb-1210-official/`. Round 1 (2026-12-05) found #99–#104; follow-ups (2026-12-06) fixed #105 (GenieX push directory), #102 (English default), #95 (lodlock contacts) and added the backronyms. G01-V1 (2026-12-06): three unarchived 1210 outputs preserved in `recovery/lodnarb-1210-official/supplemental-original-outputs/`, clean `full` prebuild in the project-contained env `.worktrees/ln/.build-env/`, `:app:testDebugUnitTest --rerun-tasks` passed, allocator untouched. Release preflight (2026-12-06): ready for the standard `build-release.ps1 -Profile full -Signing official` command in the owner's own shell (normal `~/.gradle/gradle.properties`; `.build-env/` is agent-local and optional); a test run consumed 1211 (allowed gap) and that test-isolation defect is fixed (#106). Next: round-2 physical acceptance on 1212 |
+| G01 | LODNARB rebrand | IMPLEMENTED (source); **physical round 2 on APK 1212: mostly passed, not yet accepted** (#107–#109 and two refinements corrected in source, 2026-12-06) | `rebrand-lodnarb` (`.worktrees/ln`) | Owner review of the palette proposal; next official APK (first with the four-component version, e.g. `0.4.0.<n>`); round-3 check of the corrected items only | Round 2 on **1212** (`0fec2e1`, archived in `recovery/lodnarb-1212-official/`) passed identity, branding, backronyms, About/language, assistant invocation/cancel, router Spike 25/25 ×2, app-created `geniex-spike/`, launcher/splash, widget launches, notifications, scheduling and deep links (details: BUGS "Physical acceptance of build 1212"). Corrected in source: Settings footer build number (#107, with the owner's MAJOR.MINOR.PATCH.BUILD version scheme), assistant settings status/action/instructions (#108), widget/Quick Chat placeholder (#109), startup backronym line; palette **proposed** in `docs/lodnarb-palette-proposal.md`, not applied. Untested: accelerated GenieX inference; the app's own creation of the router directories (existing ones are still shell-owned). Earlier APK 1210 (`caf92cb`) archived in `recovery/lodnarb-1210-official/`; 1208, 1209, 1211 and 1213 (agent Kotlin compile) are allowed gaps. Next: owner palette decision, then an official build and a round-3 check of #107–#109, the loading line and the palette |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -56,7 +56,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 
 | ID | Name | Bugs | Status | Depends on | Proposed branch |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | #92, #95, #99–#102, #105 (fixed in source), #96, #97, #98 | IMPLEMENTED (source); physical round 1 not accepted; Kotlin compiled + JVM tests pass (G01-V1) | none in source (owner reports official signing configured) | `rebrand-lodnarb` |
+| G01 | LODNARB rebrand | #92, #95, #99–#102, #105, #107–#109, #96, #97, #98 | IMPLEMENTED (source); round 2 on 1212 mostly passed; #107–#109 fixed in source | owner palette decision | `rebrand-lodnarb` |
 | G02 | Diagnostics truthfulness | #88 #90 #17 #94 #12 #16 | NOT STARTED | — | `diagnostics-truthfulness` |
 | G03 | Qualcomm Hub discovery | #91 | NOT STARTED | — | `npu-hub-discovery-sm8850` |
 | G04 | Tool-turn rendering and reasoning | #89 #7 #54 #55 #65 #3 | NOT STARTED | — | `tool-turn-rendering` |
@@ -145,7 +145,10 @@ G21-M1 runtime theme tokens ──> every later G21 milestone; G08/G09 UI work  
 
 **Status:** IMPLEMENTED (source), 2026-12-02, on `rebrand-lodnarb` in `.worktrees/ln` (from
 `integration-2026-10-25` at `f33ef31`). Not merged. The first LODNARB APK is **1210** (official, `full`, `caf92cb`); its round 1 was
-not accepted. Physical acceptance below is outstanding on **APK 1212** (official, `full`, `0fec2e1`; archived and verified in `recovery/lodnarb-1212-official/`; 1211 was an allowed gap, #106).
+not accepted. Round 2 on **APK 1212** (official, `full`, `0fec2e1`; archived in
+`recovery/lodnarb-1212-official/`; 1211 was an allowed gap, #106) mostly passed on 2026-12-06.
+Its corrections (#107–#109, the startup backronym line) are in source, and a palette proposal
+awaits the owner. G01 is not yet accepted.
 
 **Signing (2026-12-04).** The owner generated, verified and backed up the permanent PostCog
 release key; its public certificate SHA-256
@@ -412,6 +415,49 @@ migration cost.
       - CPU, GPU, HTP and hybrid each load and are labelled by what ran.
     - The remaining items of the original checklist, which round 1 did not report as
       passed.
+  - *Round 2 on APK 1212 (owner, 2026-12-06): mostly passed, not yet accepted.* Full record:
+    BUGS "Physical acceptance of build 1212".
+    - **Passed:**
+      - installation and Diagnostics identity;
+      - startup dragon and empty-state branding; backronyms; the neutral composer
+        placeholder; About and the explicit language preference;
+      - unlocked assistant invocation, Open chat and cancellation;
+      - Needle and FunctionGemma Spike 25/25, both overlap tests and the reload checks;
+      - `geniex-spike/` created by the app (`u0_a917`);
+      - launcher masks, the themed icon and splash cropping; widget cold and warm launches;
+      - notification icons and channels; timers, alarms and reminders;
+      - separate LODNARB and Vesta deep links.
+    - **Failed, now corrected in source:**
+      - the Settings footer lacked the build number (#107); it now shows the
+        four-component version `MAJOR.MINOR.PATCH.BUILD` (owner decision, same day; see
+        `docs/build-numbers.md`);
+      - the assistant button's label and action disagreed, and setup had no instructions
+        (#108);
+      - the widget and Quick Chat said "Message LODNARB…" (#109).
+    - **Refinements:**
+      - the startup loading screen shows a backronym from the shared bag (done in source);
+      - a default palette proposal from the dragon artwork is in
+        `docs/lodnarb-palette-proposal.md` (**owner review**; nothing applied).
+    - **Untested:**
+      - accelerated GenieX inference (no eligible accelerated model registered; G22/G03);
+      - the app's own creation of `files/needle/` and `files/functiongemma/`: the existing
+        directories are still shell-owned, though readable, so it is **not** verified.
+    - **Recorded for other goals:**
+      - G08/G11 lock-screen per-capability permissions;
+      - G22 accelerated acquisition;
+      - G03 (21 Hub models, all excluded);
+      - G15/G22 on-device Hugging Face GGUF browser;
+      - G12 `ERR_SESSION_NOT_READY` in ordinary chat (designed, no production session);
+      - G02 KV reuse 1575 of 1528 (#17).
+  - *Round 3 (next official APK) checks only:*
+    - the About footer and Android App Info show the same `MAJOR.MINOR.PATCH.BUILD`, also
+      shown in Diagnostics → Build;
+    - the assistant card: status shown separately; the button opens Android settings in both
+      states; the instructions match the device; returning updates the status (now, still,
+      no longer, unchanged);
+    - the widget and Quick Chat show `Message...`;
+    - the startup loading line;
+    - the palette, if the owner has settled one by then.
 
 ---
 
@@ -436,6 +482,8 @@ historical diagnostics", "Conversation context-state diagnostics".
   touched; tsc. Physical: one export after a fallback turn, an output-limited turn and a
   ChatGPT-plan turn, checked field by field.
 
+**Recorded from the 1212 round-2 test (2026-12-06; not implemented in G01; BUGS "Physical acceptance of build 1212"):** a chat response showed "KV cache reuse: 1575 of 1528 tokens", a recurrence of #17. Investigate what each figure measures; do not clamp the display.
+
 ## G03 — Qualcomm Hub discovery (SM8850)
 
 **Status:** NOT STARTED. **Branch:** `npu-hub-discovery-sm8850`. **Related:** BUGS #91;
@@ -448,6 +496,8 @@ historical diagnostics", "Conversation context-state diagnostics".
 - **Non-goals:** relaxing wrong-SoC refusal; claiming verified compatibility; NPU loop #3 (G04).
 - **Acceptance:** chipset/discovery unit tests including wrong-SoC refusal; physical discovery
   on the SM8850 device lists the candidate and a load decides.
+
+**Recorded from the 1212 round-2 test (2026-12-06; not implemented in G01; BUGS "Physical acceptance of build 1212"):** Hub returned 21 models on the owner's SM8850 device, all excluded by the SM8850 filter, so the current browser offers no compatible model (#91).
 
 ## G04 — Tool-turn rendering and reasoning
 
@@ -522,6 +572,8 @@ Never, Indefinite and custom seconds"; BUGS #83 (re-test), #20 (parked);
 - **Non-goals:** changing invocation ownership or the dismissal rules.
 - **Acceptance:** assist-store and plugin tests; physical over-app invocation, Open chat,
   Done/Back/Home, lock screen.
+
+**Recorded from the 1212 round-2 test (2026-12-06; not implemented in G01; BUGS "Physical acceptance of build 1212"):** lock-screen time requests currently fall under "general questions" (the owner allows them with details hidden). Wanted, with G11: independent lock-screen permissions for deterministic time/date and other individual capabilities, without relaxing general model answers or private data. Feature request.
 
 ## G09 — Widget and quick entry
 
@@ -606,6 +658,8 @@ calculator (lock-screen eligible)", "Role-aware model selection".
   account profiles are a different thing) and whether M1 is global-only first.
 - **Acceptance:** policy unit tests; prompt-stability tests for M2; physical per-thread policy.
 
+**Recorded from the 1212 round-2 test (2026-12-06; not implemented in G01; BUGS "Physical acceptance of build 1212"):** per-capability lock-screen permissions (deterministic time/date and others) are a policy requirement shared with G08; see G08.
+
 ## G12 — Router lifecycle to production
 
 **Status:** PARTIAL. Phase 1 session gate merged (`cda7de3`); Phase 2A native safety committed
@@ -635,6 +689,8 @@ just raise the timeout), #22, #23, #24; handoff "Router lifecycle" (Phase 2 prer
   ROADMAP "End-user router model installation". Motivated by BUGS #99.
 - **Acceptance:** per `docs/router-evaluation.md` and the handoff prerequisites; physical on
   arm64.
+
+**Recorded from the 1212 round-2 test (2026-12-06; not implemented in G01; BUGS "Physical acceptance of build 1212"):** both router engines pass the standalone Spike tests (Needle and FunctionGemma 25/25) while ordinary chat reports `ERR_SESSION_NOT_READY`, the designed fail-closed result with no prepared production session. Keep standalone inference and the production session lifecycle as separate facts; the lifecycle is this goal's.
 
 ## G13 — Router diagnostics export
 
@@ -667,6 +723,8 @@ outstanding physical tests: embedding-model release, download retry/cancellation
   #50–#52; M4 resource instrumentation; M5 capability metadata; M6 GGUF tuning and import.
 - **Acceptance:** download/integrity tests (fail-closed); physical interrupted multi-GB
   download, retry, cancel, embedding release under memory pressure.
+
+**Recorded from the 1212 round-2 test (2026-12-06; not implemented in G01; BUGS "Physical acceptance of build 1212"):** plan, with G22, an on-device Hugging Face GGUF browser and acquisition workflow that ordinary users can use without a computer, ADB or developer-only import screens.
 
 ## G16 — Memory v2
 
@@ -817,6 +875,8 @@ attestation rules; automatic lane switching.
 **Acceptance.** Unit tests for metadata-based compatibility and registration; physical on the
 owner's device: download or import, choose GenieX, run CPU, GPU, HTP and hybrid, each labelled
 by what actually ran, and per-thread selection as on build 1094.
+
+**Recorded from the 1212 round-2 test (2026-12-06; not implemented in G01; BUGS "Physical acceptance of build 1212"):** every ordinarily downloadable model available to the owner registered for CPU execution; GenieX is present but no eligible accelerated model is registered, so accelerated GenieX inference is physically untested on 1212. Ordinary on-device acquisition and runtime selection belong here (#103, #104), with the HF browser planned with G15.
 
 ---
 

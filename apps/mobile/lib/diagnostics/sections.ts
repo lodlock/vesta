@@ -45,6 +45,7 @@ import type { ModelBackendId } from "../models/types";
 // Type-only: the accessor next to it touches expo-constants, and this module
 // stays importable from a plain node test.
 import type { BuildProvenance, GeneratedFeatureState, SigningProvenance } from "../build/provenance";
+import { displayVersion } from "../build/version-name";
 
 /**
  * What is worth knowing about the hub without reprinting it.
@@ -357,7 +358,15 @@ export function buildProvenanceRows(
   at: (ms: number) => string,
 ): { label: string; value: string }[] {
   return [
-    { label: "Version", value: p.versionName ?? NOT_RECORDED },
+    // MAJOR.MINOR.PATCH.BUILD, composed from the two embedded facts — the same
+    // string the manifest's versionName carries (plugins/version-name.js).
+    {
+      label: "Version",
+      value:
+        p.versionName === null && p.versionCode === null
+          ? NOT_RECORDED
+          : displayVersion(p.versionName, p.versionCode),
+    },
     {
       label: "Build",
       value: p.versionCode === null ? NOT_RECORDED : String(p.versionCode),

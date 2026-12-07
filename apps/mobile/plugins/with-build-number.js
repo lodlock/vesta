@@ -55,6 +55,7 @@
 const { withAppBuildGradle } = require("expo/config-plugins");
 const path = require("path");
 const { readBuildNumber } = require("./build-number");
+const { BASE_VERSION_GROOVY } = require("./version-name");
 
 /** Fences the generated block so it can be replaced rather than duplicated. */
 const BLOCK_START = "// >>> lodnarb build number (plugins/with-build-number.js) >>>";
@@ -120,7 +121,16 @@ const GRADLE_BLOCK = [
   '    throw new GradleException("LODNARB build number: build-number.js printed something that is not a build number: \'" + lodnarbBuildNumber + "\'")',
   "}",
   "android.defaultConfig.versionCode = lodnarbBuildNumber.toInteger()",
-  'logger.lifecycle("LODNARB build number: " + lodnarbBuildNumber)',
+  "// versionName = MAJOR.MINOR.PATCH.BUILD (plugins/version-name.js): the base",
+  "// prebuild wrote from app.json expo.version, plus the number just allocated.",
+  "// Composed here, from this one allocation, so the manifest (Android App Info,",
+  "// output-metadata.json) and the APK's app.config cannot name two builds.",
+  "def lodnarbBaseVersion = String.valueOf(android.defaultConfig.versionName)",
+  `if (!(lodnarbBaseVersion ==~ /${BASE_VERSION_GROOVY}/)) {`,
+  '    throw new GradleException("LODNARB version: app.json expo.version must be MAJOR.MINOR.PATCH (strict SemVer); the generated versionName is [" + lodnarbBaseVersion + "]. Re-run the clean prebuild.")',
+  "}",
+  'android.defaultConfig.versionName = lodnarbBaseVersion + "." + lodnarbBuildNumber',
+  'logger.lifecycle("LODNARB build number: " + lodnarbBuildNumber + " (version " + android.defaultConfig.versionName + ")")',
   BLOCK_END,
   "",
 ].join("\n");

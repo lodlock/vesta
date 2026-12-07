@@ -70,7 +70,7 @@ jest.mock("../../lib/orchestrator/knowledge-manager", () => ({
 }));
 jest.mock("../../lib/native/assist", () => ({
   isDefaultAssistant: jest.fn(async () => false),
-  requestAssistantRole: jest.fn(async () => "opened"),
+  openAssistantSettings: jest.fn(async () => "settings"),
 }));
 
 const TITLE = "Show under replies";

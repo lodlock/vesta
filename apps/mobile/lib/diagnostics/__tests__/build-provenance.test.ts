@@ -54,13 +54,18 @@ describe("buildProvenanceRows", () => {
     ]);
   });
 
-  it("shows the version, the build number, the short SHA and a clean tree", () => {
+  it("shows the four-component version, the build number, the short SHA and a clean tree", () => {
     expect(rowMap(CLEAN)).toMatchObject({
-      Version: "0.2.0",
+      Version: "0.2.0.3",
       Build: "3",
       Commit: "5970b43",
       Dirty: "no",
     });
+  });
+
+  it("never invents the build half of the version", () => {
+    expect(rowMap({ ...CLEAN, versionCode: null }).Version).toBe("0.2.0 (build not recorded)");
+    expect(rowMap({ ...CLEAN, versionName: null }).Version).toBe("version not recorded (build 3)");
   });
 
   // Build 0 is a legitimate versionCode and must not read as absent.

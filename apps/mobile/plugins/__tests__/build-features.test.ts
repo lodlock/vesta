@@ -522,6 +522,62 @@ describe("verifying the APK's embedded provenance", () => {
   });
 });
 
+describe("the four-component manifest version (MAJOR.MINOR.PATCH.BUILD)", () => {
+  const FULL = { npu: "on", router: "on", schedulingOnly: "off" };
+  const embedded = (version: unknown, versionCode: unknown) => ({
+    version,
+    android: { versionCode },
+    extra: { buildProvenance: { schema: 3, features: FULL } },
+  });
+  const metadata = (versionCode: unknown, versionName: unknown, outputFile = "app-release.apk") => ({
+    version: 3,
+    elements: [{ type: "SINGLE", versionCode, versionName, outputFile }],
+  });
+
+  it("requires a strict MAJOR.MINOR.PATCH base whenever a build number is asserted", () => {
+    expect(features.verifyEmbeddedConfig(embedded("0.4.0", 1213), "full", { versionCode: 1213 }).ok).toBe(true);
+    const r = features.verifyEmbeddedConfig(embedded("0.4.0.1213", 1213), "full", { versionCode: 1213 });
+    expect(r.ok).toBe(false);
+    expect(r.problems).toContain("APK: base version is '0.4.0.1213', not MAJOR.MINOR.PATCH (strict SemVer).");
+  });
+
+  it("accepts a manifest versionName composed from the embedded base and build number", () => {
+    const r = features.verifyOutputMetadata(metadata(1213, "0.4.1.1213"), embedded("0.4.1", 1213), "app-release.apk");
+    expect(r).toEqual({ problems: [], versionName: "0.4.1.1213" });
+  });
+
+  it.each([
+    ["the pre-scheme three-component name", metadata(1212, "0.4.0"), "Manifest versionName is '0.4.0', expected '0.4.0.1212'"],
+    ["a hand-typed suffix", metadata(1212, "0.4.0.1211"), "expected '0.4.0.1212'"],
+    ["a second build number", metadata(1213, "0.4.0.1213"), "Manifest versionCode 1213 differs from the APK's embedded build number 1212."],
+    ["another APK's metadata", metadata(1212, "0.4.0.1212", "other.apk"), "describes other.apk, not app-release.apk"],
+  ])("rejects %s", (_label, meta, message) => {
+    const r = features.verifyOutputMetadata(meta, embedded("0.4.0", 1212), "app-release.apk");
+    expect(r.problems.join("\n")).toContain(message);
+  });
+
+  it("rejects metadata that does not describe exactly one APK", () => {
+    expect(features.verifyOutputMetadata({ elements: [] }, embedded("0.4.0", 1), "a.apk").problems[0]).toContain("exactly one APK");
+    expect(features.verifyOutputMetadata(null, embedded("0.4.0", 1), "a.apk").problems[0]).toContain("exactly one APK");
+  });
+
+  it("verifyApk reads output-metadata.json when asked, and a missing file fails", async () => {
+    const JSZip = require("jszip");
+    const zip = new JSZip();
+    zip.file("assets/app.config", JSON.stringify(embedded("0.4.1", 1213)));
+    const dir = tempDir("lodnarb-apk-");
+    const apk = path.join(dir, "app-release.apk");
+    fs.writeFileSync(apk, await zip.generateAsync({ type: "nodebuffer" }));
+    const meta = path.join(dir, "output-metadata.json");
+    fs.writeFileSync(meta, JSON.stringify(metadata(1213, "0.4.1.1213")));
+    const ok = await features.verifyApk(apk, "full", { versionCode: 1213, outputMetadata: meta });
+    expect(ok).toMatchObject({ ok: true, versionName: "0.4.1.1213" });
+    const missing = await features.verifyApk(apk, "full", { versionCode: 1213, outputMetadata: path.join(dir, "nope.json") });
+    expect(missing.ok).toBe(false);
+    expect(missing.problems.join("\n")).toContain("Cannot read");
+  });
+});
+
 describe("the CLI", () => {
   const capture = () => {
     const out: string[] = [];

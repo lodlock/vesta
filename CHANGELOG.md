@@ -8,6 +8,23 @@ and this project aims to adhere to [Semantic Versioning](https://semver.org/spec
 
 ## [Unreleased]
 
+### Changed — version scheme and G01 round-2 corrections
+
+- **The version is MAJOR.MINOR.PATCH.BUILD** (for example `0.4.1.1213`). BUILD is
+  the number the shared build-number allocator issues, which is also the Android
+  versionCode; it is never typed or allocated twice. Gradle composes the manifest
+  versionName, which Android App Info shows. Settings → About and Diagnostics →
+  Build show the same string, read from the APK's embedded provenance.
+  `app.json` `expo.version` stays the strict-SemVer base used by router
+  compatibility and MCP. `build-release.ps1` verifies the composed versionName
+  through `output-metadata.json` and names it in its `OK:` line.
+- Settings → digital assistant shows whether LODNARB is the assistant as a
+  separate status, refreshed on every return to the app. Its button always opens
+  Android's assistant settings, and the card explains the path, including the
+  OEM variants. The app never sets the role itself.
+- The home-screen widget and Quick Chat use the neutral `Message...` placeholder.
+- The startup loading screen shows one backronym from the existing shuffle bag.
+
 ### Changed — LODNARB rebrand (0.4.0)
 
 - **The app is now LODNARB**, published by PostCog: application ID and Kotlin

@@ -244,6 +244,8 @@ KV cache reuse: 3024 of 2808 tokens
 
 Reuse cannot exceed the prompt it is reused against, so at least one of the two numbers is not what its label says — candidates include a reuse figure that is really the runtime's `n_past` (the cache write offset, which includes previously generated tokens), a prompt figure counted after trimming, and counts taken from different points in the turn.
 
+Recurred on build 1212 (2026-12-06): "KV cache reuse: 1575 of 1528 tokens". Planned in G02.
+
 **Desired:** audit the definition and the label of every token figure on the diagnostics/metadata surfaces, and either report them against a common basis or name them for what the runtime actually measures. Do not clamp the display to hide the disagreement.
 
 ### 39. A GenieX llama.cpp session was never reset, so a background extraction pass kept answering for the chat
@@ -3263,7 +3265,9 @@ beside Vesta). G01 is **not accepted**. Fixes below are in source on `rebrand-lo
 an APK; every device check is outstanding until the next official build.
 
 ### 99. Router artifacts pushed with adb read as missing
-**Status:** Probable root cause fixed in source (2026-12-05); device confirmation outstanding.
+**Status:** On 1212 (round 2) both engines load the pushed artifacts (Spike 25/25 each).
+The existing `needle/` and `functiongemma/` directories are still shell-owned, though now
+readable, so the app's own creation of them is **not physically verified**.
 **Class:** documentation regression from the rebrand plus a latent code gap (Vesta's code did
 the same).
 
@@ -3314,7 +3318,8 @@ device state); `spikeDirectoryNote` in `geniex-gguf-import.test.ts`. The Kotlin 
 compiled only by the next APK build: Gradle was not run.
 
 ### 100. "Set LODNARB as assistant" did nothing
-**Status:** Fixed in source (2026-12-05); device check outstanding. **Class:** pre-existing
+**Status:** Fixed; the button now opens Android's settings on 1212 (round 2). Its
+label/action contract and the missing instructions are #108. **Class:** pre-existing
 defect (byte-identical in Vesta), latent there because Vesta already held the role.
 
 `SystemActionsModule.requestAssistantRole()` started
@@ -3333,7 +3338,7 @@ indistinguishable from here. Every outcome produces a visible note. Nothing chan
 role. Tests: `app/__tests__/settings-assistant-role.test.tsx` (9).
 
 ### 101. Cold start showed the splash briefly, then a blank spinner for about five seconds
-**Status:** Fixed in source (2026-12-05); device check outstanding. **Class:** pre-existing
+**Status:** Fixed; confirmed on 1212 (round 2, 2026-12-06). **Class:** pre-existing
 (the baseline had the same bare `ActivityIndicator`); noticeable now that a real logo exists.
 
 expo-splash-screen hides the native splash on React's first frame, while `RootLayout` waits
@@ -3447,7 +3452,8 @@ compute attestation are unaffected and must stay so: lanes are declared per arti
 wrong-SoC bundle is refused, and labels come from what ran.
 
 ### 105. Diagnostics never created `files/geniex-spike/`
-**Status:** Fixed in source on `rebrand-lodnarb` (2026-12-06); needs an APK. **Class:** defect in
+**Status:** Fixed; confirmed on 1212 (round 2, 2026-12-06): the directory is app-owned
+(`u0_a917`). **Class:** defect in
 our own #99 fix (`02fc142`), never shipped.
 
 The owner opened Diagnostics on 1210 several times and the directory never appeared. 1210
@@ -3508,6 +3514,163 @@ byte-identical.
   2026-12-06), drawn from a persisted shuffle bag: no repeat until every line has been shown,
   and no repeat across a refill (`lib/backronyms.ts`). One line per empty conversation, as
   plain accessible text separate from the artwork.
+
+## Physical acceptance of build 1212 (round 2) — 2026-12-06
+
+The owner's second round, on official APK 1212 (`0fec2e1`, `full`, archived in
+`recovery/lodnarb-1212-official/`), installed fresh beside Vesta. G01 is **not yet accepted**:
+three G01 defects (#107–#109) and two G01 refinements were found, and they are corrected in
+source (below), not in an APK. The next official APK repeats only those items, plus anything
+the correction could plausibly regress.
+
+**Passed on 1212:**
+- Official installation; Diagnostics identity (official PostCog signer, build provenance).
+- Branding and text:
+  - the startup dragon (#101 confirmed: no blank spinner);
+  - the empty-state emblem and wordmark;
+  - the backronym line;
+  - the neutral main-composer placeholder;
+  - the About text and the explicit language preference (#102 confirmed);
+  - launcher circle and squircle masks, the themed icon, and splash cropping.
+- Assistant:
+  - unlocked invocation and Open chat;
+  - cancellation.
+- Router spike: Needle 25/25 and FunctionGemma 25/25, both overlap tests, and the reported
+  reload checks.
+- Directories: `files/geniex-spike/` was created by the app, owner `u0_a917` (#105 confirmed
+  on the device).
+- Widget cold and warm launches.
+- Notifications: the small icons and the channel names.
+- Timers, alarms and reminders.
+- Deep links: LODNARB's and Vesta's links each open their own app.
+
+**Evidence that is not a pass:**
+- The existing `files/needle/` and `files/functiongemma/` are still **shell-owned**, though the
+  app can now read them. The app's automatic creation of the router directories (#99) is
+  therefore **not physically verified**: these directories predate it. A fresh install, or the
+  §3 rename-aside procedure, is needed to observe it.
+- **Accelerated GenieX inference is untested on 1212.** No eligible accelerated model is
+  registered; see the G22 and G03 items below.
+
+### 107. Settings footer omits the build number
+**Status:** Fixed in source (2026-12-06); device check outstanding. **Class:** G01 defect
+(incomplete: the footer was rewritten in G01 from app.json only).
+
+The footer read `LODNARB 0.4.0 · PostCog`, with no build. It now shows the four-component
+version from the same embedded build provenance Diagnostics reads
+(`getBuildProvenance()` → `displayVersion`), for example `LODNARB 0.4.1.1213 · PostCog`. It
+never uses a typed number. The owner's follow-up decision (same day) made the version itself
+four-component: MAJOR.MINOR.PATCH.BUILD, with BUILD the allocated versionCode. The base stays
+strict SemVer wherever SemVer is required. Gradle composes the manifest versionName from the
+base and the one allocated number, so Settings, Diagnostics, Android App Info and the release
+script's `output-metadata.json` check all show the same string (`docs/build-numbers.md` →
+"The four-component version"). Tests: `plugins/__tests__/version-name.test.ts`, the
+`build-features` and `build-release-script` suites, Diagnostics `build-provenance` and
+`section-summaries`, and the footer test in `app/__tests__/settings-assistant-role.test.tsx`. The Groovy block was exercised with the Gradle 9.4.1 Groovy jar: it
+composes `0.4.0.1213` and refuses `0.4`, `0.4.0.1212`, `0.04.0` and null. No Gradle build
+was run.
+
+### 108. Assistant setup: the button's label and action disagreed, and setup had no instructions
+**Status:** Fixed in source (2026-12-06); device check outstanding. **Class:** G01 defect,
+follow-up to #100.
+
+- On this device the #100 button opens Android's *Digital assistant app* settings, not a role
+  chooser. The owner had to tap the current assistant (Vesta), then pick LODNARB, and nothing
+  said so.
+- Once LODNARB held the role, the button read *Assistant settings*, but tapping it only
+  reported "already your digital assistant" and opened nothing: the native method
+  short-circuited on `held`.
+
+Now status and action are separate:
+- A status line reads "Status: LODNARB is / is not your digital assistant" (or "couldn't
+  check"). It is re-read on mount and on **every** return to the foreground, so a change
+  made in Android settings by any route is shown.
+- The button always opens Android's assistant settings
+  (`SystemActionsModule.openAssistantSettings`: `ACTION_VOICE_INPUT_SETTINGS`, else
+  `ACTION_MANAGE_DEFAULT_APPS_SETTINGS`). It reads *Set LODNARB as assistant* or *Open
+  assistant settings*.
+- Fixed instructions describe the path, including OEM variants: tap "Digital assistant app",
+  which shows the current one; choose LODNARB; confirm; come back. Alternatively Settings ›
+  Apps › Default apps › Digital assistant app, or "Assistant & voice input"; or search
+  Settings for "digital assistant".
+- After the settings screen, a note compares the role before and after: now, still, no
+  longer, or unchanged.
+
+The role is never requested, forced or set by the app. Tests:
+`app/__tests__/settings-assistant-role.test.tsx` (10).
+
+### 109. The widget's chat bar and Quick Chat still said "Message LODNARB…"
+**Status:** Fixed in source (2026-12-06); device check outstanding. **Class:** G01 defect
+(the round-1 placeholder correction covered only the main composer).
+
+`widget_hint` and the Quick Chat `EditText` hint are now `Message...`, the main composer's
+placeholder. `lib/__tests__/neutral-placeholder.test.ts` holds all three to one string. The
+widget redesign stays G09.
+
+### G01 refinements from the same round (not defects)
+
+- **Startup loading phrase:**
+  - The app-controlled loading screen (`StartupSplash`) shows one backronym, drawn from the
+    same persisted shuffle bag as the empty chat, so the chat then shows a different line.
+  - The line appears when the draw resolves. The draw waits for the database that init is
+    opening anyway, and if init finishes first the line simply never shows.
+  - Nothing waits for it; the native splash is unchanged and the catalog is not duplicated.
+  - Tests: `components/__tests__/StartupSplash.test.tsx`.
+- **Default palette:** the inherited Vesta tan/terracotta tokens do not match the teal, navy
+  and ivory dragon. A light and dark proposal, sampled from the approved artwork and
+  contrast-checked, is in `docs/lodnarb-palette-proposal.md` **for owner review**; no colour
+  has changed. G21 keeps runtime theming.
+
+### Build number 1213 consumed by an agent Kotlin compile (allowed gap)
+
+To compile the corrected Kotlin without an APK, the agent copied the two changed files into
+the existing generated tree, whose copies were byte-identical to HEAD before. It then ran
+`:app:compileDebugKotlin` there with the project-contained build environment. The compile
+succeeded: no errors, only existing deprecation warnings.
+
+That task is not on the allocator's closed read-only list (`READ_ONLY_TASKS`,
+`NON_ARTIFACT_PATTERNS` in `plugins/build-number.js`), so by design it consumed **1213**:
+- ledger `2026-12-07T00:36:38.709Z`;
+- tasks `[":app:compileDebugKotlin"]`;
+- commit `24f7744`;
+- no APK.
+
+That is the allocator working as specified: misclassifying toward "consume" costs only a gap.
+The next official APK will be 1214 or later. Nothing was edited, restored or reused. The 1212
+APK in the build directory and its archive are unchanged.
+
+For a non-APK Kotlin compile, use `:app:testDebugUnitTest`, which compiles the same sources
+and is classified as non-artifact. Whether `compile*Kotlin`/`compile*JavaWithJavac` should
+join the read-only list is a G05 question; nothing was changed here.
+
+### Recorded for other goals (not implemented in G01)
+
+- **G08/G11, lock-screen capability permissions:**
+  - Today a lock-screen time request falls under "general questions", which the owner allows
+    with details hidden.
+  - Wanted: independent lock-screen permissions for deterministic time/date and other
+    individual capabilities, without relaxing access to general model answers or private data.
+  - Feature request.
+- **G22, accelerated models through ordinary acquisition:**
+  - Every ordinarily downloadable model available to the owner registers for CPU execution.
+    GenieX is present, but no eligible accelerated model is registered (#103, #104 confirmed
+    on 1212).
+  - Ordinary on-device acquisition and runtime selection belong to G22.
+- **G03, Qualcomm Hub discovery:** Hub returned 21 models, all excluded by SM8850 filtering, so
+  the current browser offers no compatible model. A further observation for #91.
+- **G15/G22, on-device Hugging Face GGUF browser:** plan an acquisition workflow that ordinary
+  users can run on the device, with no computer, ADB or developer import screen. Feature
+  request.
+- **G12, router in ordinary chat:**
+  - Both router engines pass the standalone Spike tests, yet ordinary chat reported
+    `ERR_SESSION_NOT_READY`. That is the designed fail-closed result while no production
+    router session is prepared (`lib/router/route.ts`; the session gate since `cda7de3`,
+    `docs/expo-sdk58-migration.md`).
+  - Standalone inference and the production session lifecycle are separate facts; the
+    production lifecycle is G12's.
+- **G02, token accounting:** a chat response reported "KV cache reuse: 1575 of 1528 tokens".
+  This recurs #17 (reuse larger than the prompt it is measured against). Investigate the
+  metric semantics in G02; do not clamp the display.
 
 ## Existing parked issues
 

@@ -44,7 +44,7 @@ jest.mock("../../lib/orchestrator/knowledge-manager", () => ({
   importKnowledgeFile: jest.fn(), removeKnowledgeFile: jest.fn(), listKnowledgeFiles: jest.fn(async () => []),
   KnowledgeTooLargeError: class extends Error {},
 }));
-jest.mock("../../lib/native/assist", () => ({ isDefaultAssistant: jest.fn(async () => false), requestAssistantRole: jest.fn() }));
+jest.mock("../../lib/native/assist", () => ({ isDefaultAssistant: jest.fn(async () => false), openAssistantSettings: jest.fn() }));
 
 const hifi = (): InstalledModel => installedModel("hifi", {
   displayName: "Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0",

@@ -1,12 +1,13 @@
-// "Set LODNARB as assistant" (docs/BUGS.md #100): the chooser returns no result, so the
-// outcome is the role re-checked on return. Nothing here sets the role.
+// The digital-assistant card (docs/BUGS.md #100, G01 round 2): the button always
+// opens Android's assistant setting; whether LODNARB holds the role is a separate
+// status, re-read on every return to the foreground. Nothing here sets the role.
 
 import React from "react";
 import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { AppState, Text, TouchableOpacity } from "react-native";
 import SettingsScreen from "../settings";
-import { isDefaultAssistant, requestAssistantRole } from "../../lib/native/assist";
-import { assistantRequestNote, assistantReturnNote } from "../../lib/assist/role-flow";
+import { isDefaultAssistant, openAssistantSettings } from "../../lib/native/assist";
+import { ASSISTANT_SETUP_STEPS, assistantRequestNote, assistantReturnNote } from "../../lib/assist/role-flow";
 jest.mock("../../lib/models/model-registry", () => ({ getActiveModel: jest.fn(async () => null) }));
 
 const mockPush = jest.fn();
@@ -50,9 +51,17 @@ jest.mock("../../lib/orchestrator/knowledge-manager", () => ({
   listKnowledgeFiles: jest.fn(async () => []),
   KnowledgeTooLargeError: class extends Error {},
 }));
+// The About footer reads the installed APK's provenance (G01 round 2, BUGS #107).
+let mockProvenance: { versionName: string | null; versionCode: number | null } = {
+  versionName: "0.4.1",
+  versionCode: 1213,
+};
+jest.mock("../../lib/build/provenance", () => ({
+  getBuildProvenance: () => mockProvenance,
+}));
 jest.mock("../../lib/native/assist", () => ({
   isDefaultAssistant: jest.fn(async () => false),
-  requestAssistantRole: jest.fn(async () => "settings"),
+  openAssistantSettings: jest.fn(async () => "settings"),
 }));
 
 function textOf(node: { props: { children?: unknown } }): string {
@@ -63,7 +72,6 @@ function textOf(node: { props: { children?: unknown } }): string {
   };
   return collect(node.props.children).join("");
 }
-
 
 let appStateListener: ((s: string) => void) | null = null;
 beforeEach(() => {
@@ -88,26 +96,30 @@ const button = (tree: ReactTestRenderer, label: RegExp) =>
   tree.root.findAllByType(TouchableOpacity).find((n) => label.test(n.findAllByType(Text).map(textOf).join("")))!;
 
 async function press(tree: ReactTestRenderer) {
-  await act(async () => { button(tree, /as assistant|Assistant settings/).props.onPress(); });
+  await act(async () => { button(tree, /as assistant|Open assistant settings/).props.onPress(); });
 }
 async function returnToApp() {
   await act(async () => { appStateListener?.("active"); });
 }
 
-test("not held: opens the chooser and says what to do", async () => {
+test("not held: shows the status separately, explains the settings path, and opens settings", async () => {
   const tree = await render();
+  expect(allText(tree)).toContain("Status: LODNARB is not your digital assistant.");
+  expect(allText(tree)).toContain(ASSISTANT_SETUP_STEPS);
+  expect(allText(tree)).toContain("Set LODNARB as assistant");
   await press(tree);
-  expect(requestAssistantRole).toHaveBeenCalledTimes(1);
+  expect(openAssistantSettings).toHaveBeenCalledTimes(1);
   expect(allText(tree)).toContain(assistantRequestNote("settings"));
 });
 
-test("selected in the chooser: on return it says so and the button changes", async () => {
+test("selected in Android settings: on return the status and the button change", async () => {
   const tree = await render();
   await press(tree);
   (isDefaultAssistant as jest.Mock).mockResolvedValueOnce(true);
   await returnToApp();
   expect(allText(tree)).toContain("LODNARB is now your digital assistant.");
-  expect(allText(tree)).toContain("Assistant settings");
+  expect(allText(tree)).toContain("Status: LODNARB is your digital assistant.");
+  expect(allText(tree)).toContain("Open assistant settings");
 });
 
 test("cancelled or another app chosen: on return it says nothing changed", async () => {
@@ -119,27 +131,58 @@ test("cancelled or another app chosen: on return it says nothing changed", async
   expect(allText(tree)).toContain("Set LODNARB as assistant");
 });
 
-test("already held: says so and opens nothing", async () => {
-  (requestAssistantRole as jest.Mock).mockResolvedValueOnce("held");
-  const tree = await render();
-  await press(tree);
-  expect(allText(tree)).toContain("LODNARB is already your digital assistant.");
-  (isDefaultAssistant as jest.Mock).mockClear();
-  await returnToApp();
-  expect(isDefaultAssistant).not.toHaveBeenCalled();
+test("already held: the settings button still opens settings, not a status message", async () => {
+  (isDefaultAssistant as jest.Mock).mockResolvedValue(true);
+  try {
+    const tree = await render();
+    expect(allText(tree)).toContain("Status: LODNARB is your digital assistant.");
+    await press(tree);
+    expect(openAssistantSettings).toHaveBeenCalledTimes(1);
+    expect(allText(tree)).toContain(assistantRequestNote("settings"));
+    expect(allText(tree)).not.toContain("already");
+    await returnToApp();
+    expect(allText(tree)).toContain("LODNARB is still your digital assistant.");
+  } finally {
+    (isDefaultAssistant as jest.Mock).mockResolvedValue(false);
+  }
 });
 
-test("an ordinary foregrounding without a pending chooser re-checks nothing", async () => {
-  await render();
-  (isDefaultAssistant as jest.Mock).mockClear();
+test("held, then switched away in Android settings: on return it says so", async () => {
+  (isDefaultAssistant as jest.Mock).mockResolvedValueOnce(true);
+  const tree = await render();
+  await press(tree);
+  (isDefaultAssistant as jest.Mock).mockResolvedValueOnce(false);
   await returnToApp();
-  expect(isDefaultAssistant).not.toHaveBeenCalled();
+  expect(allText(tree)).toContain("LODNARB is no longer your digital assistant.");
+  expect(allText(tree)).toContain("Status: LODNARB is not your digital assistant.");
+});
+
+test("any return to the foreground refreshes the status, without a change note", async () => {
+  const tree = await render();
+  (isDefaultAssistant as jest.Mock).mockClear();
+  (isDefaultAssistant as jest.Mock).mockResolvedValueOnce(true);
+  await returnToApp();
+  expect(isDefaultAssistant).toHaveBeenCalledTimes(1);
+  expect(allText(tree)).toContain("Status: LODNARB is your digital assistant.");
+  expect(allText(tree)).not.toContain("now your digital assistant");
+});
+
+test("an unreadable role is shown as unknown, not as 'not selected'", async () => {
+  (isDefaultAssistant as jest.Mock).mockRejectedValueOnce(new Error("binder"));
+  const tree = await render();
+  expect(allText(tree)).toContain("Status: couldn't check the digital assistant setting.");
+  expect(assistantReturnNote(false, null)).toBe("Couldn't check the assistant setting.");
 });
 
 test.each(["no-activity", "unavailable", "something-new"])("outcome %p always produces a visible note", (o) => {
   expect(assistantRequestNote(o).length).toBeGreaterThan(0);
 });
 
-test("an unreadable role is not reported as 'not selected'", () => {
-  expect(assistantReturnNote(null)).toBe("Couldn't check the assistant setting.");
+test("About footer: the four-component version from build provenance, never a typed number", async () => {
+  const tree = await render();
+  expect(allText(tree)).toContain("LODNARB 0.4.1.1213 · PostCog");
+  mockProvenance = { versionName: "0.4.1", versionCode: null };
+  const unrecorded = await render();
+  expect(allText(unrecorded)).toContain("LODNARB 0.4.1 (build not recorded) · PostCog");
+  mockProvenance = { versionName: "0.4.1", versionCode: 1213 };
 });

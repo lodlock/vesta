@@ -11,8 +11,12 @@
 // The values arrive two ways, both of them decided at build time:
 //
 //   versionName                 from app.json (`expo.version`), moved by hand
-//                               at checkpoints. app.json carries no
-//                               versionCode at all.
+//                               at checkpoints: the BASE MAJOR.MINOR.PATCH.
+//                               The version shown is MAJOR.MINOR.PATCH.BUILD,
+//                               composed from this and versionCode by
+//                               lib/build/version-name.ts, the same string
+//                               Gradle puts in the manifest. app.json carries
+//                               no versionCode at all.
 //   versionCode                 from apps/mobile/version.properties, the build
 //                               counter, via plugins/with-build-number.js.
 //                               Gradle advances that counter at CONFIGURATION
@@ -137,7 +141,10 @@ export interface GeneratedFeatures {
 }
 
 export interface BuildProvenance {
-  /** app.json `expo.version`. */
+  /**
+   * app.json `expo.version`: the BASE version, MAJOR.MINOR.PATCH. The displayed
+   * version is `displayVersion(versionName, versionCode)` (lib/build/version-name.ts).
+   */
   versionName: string | null;
   /**
    * The build number: apps/mobile/version.properties, advanced automatically

@@ -450,8 +450,10 @@ cd android && ./gradlew assembleRelease -PlodnarbExpectedProfile=full -PlodnarbS
 node plugins/release-signing.js verify-apk android/app/build/outputs/apk/release/app-release.apk --mode community
 ```
 
-This skips the prebuild run-token and APK build-number/commit checks the
-script performs.
+This skips the prebuild run-token, the APK build-number and commit checks, and
+the four-component version check that the script performs
+(`node plugins/build-features.js verify-apk <profile> <apk> --version-code <n>
+--commit <sha> --output-metadata android/app/build/outputs/apk/release/output-metadata.json`).
 
 ---
 
@@ -549,9 +551,12 @@ node apps/mobile/plugins/release-signing.js verify-apk <apk> --mode community --
 ## Cutting a release
 
 1. Make sure the branch is green and `apps/mobile/app.json` has the intended
-   `version` (versionName, moved by hand). `versionCode` is allocated
-   automatically by the shared build-number allocator — never add it to
-   `app.json` (see `docs/build-numbers.md`).
+   `version`: the base MAJOR.MINOR.PATCH, moved by hand. `versionCode` is
+   allocated automatically by the shared build-number allocator, so never add
+   it to `app.json`. The APK's versionName, as Android App Info shows it, is the
+   four-component `MAJOR.MINOR.PATCH.BUILD` composed at build time (see
+   `docs/build-numbers.md` → "The four-component version"). The script's final
+   `OK:` line names it.
 2. Move the `CHANGELOG.md` `[Unreleased]` section under a new
    `## [x.y.z] — <date>` heading.
 3. Build locally with `.\scripts\build-release.ps1 -Profile <profile> -Signing official -PromptForCredentials`,

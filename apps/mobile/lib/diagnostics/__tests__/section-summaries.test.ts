@@ -125,7 +125,7 @@ describe("headlines keep the verdict and lose only the detail", () => {
 
   it("says which APK this is, and says so loudly when it cannot", () => {
     expect(buildHeadline(build)).toEqual({
-      summary: "0.4.0 · build 1042 · aaaaaaa · clean · NPU on, Router on",
+      summary: "0.4.0.1042 · build 1042 · aaaaaaa · clean · NPU on, Router on",
       attention: false,
     });
     expect(buildHeadline({ ...build, dirty: true }).summary).toContain("DIRTY");

@@ -93,12 +93,22 @@ async function apk(
   commit: string,
   features: Record<string, string>,
   signing: Record<string, string> = OFFICIAL_SIGNING,
+  // What the fake Gradle's output-metadata.json records as the manifest's
+  // versionName; null writes no metadata file at all.
+  versionName: string | null = `0.4.0.${versionCode}`,
 ) {
+  if (versionName !== null) {
+    fs.writeFileSync(
+      `${file}.output-metadata.json`,
+      JSON.stringify({ version: 3, elements: [{ type: "SINGLE", versionCode, versionName, outputFile: "app-release.apk" }] }),
+    );
+  }
   const JSZip = require("jszip");
   const zip = new JSZip();
   zip.file(
     "assets/app.config",
     JSON.stringify({
+      version: "0.4.0",
       android: { versionCode },
       extra: { buildProvenance: { schema: 3, commit, features: { source: "android/gradle.properties", treeFound: true, ...features }, signing } },
     }),
@@ -126,6 +136,9 @@ beforeAll(async () => {
     buildType: "release",
     certSha256: COMMUNITY_CERT,
   });
+  // Manifest versionName from before the four-component scheme (build 1212's shape).
+  stage.oldNameApk = await apk(path.join(root, "old-name.apk"), 1101, SHA, FULL_FEATURES, OFFICIAL_SIGNING, "0.4.0");
+  stage.noMetaApk = await apk(path.join(root, "no-meta.apk"), 1101, SHA, FULL_FEATURES, OFFICIAL_SIGNING, null);
   stage.devApk = await apk(path.join(root, "dev.apk"), 1101, SHA, FULL_FEATURES, { mode: "development", buildType: "release" });
   // Stands in for the SDK's apksigner; plugins/release-signing.js parses and compares for real.
   // A stand-in keystore: only its PKCS12 header (0x30) is read by the preflight,
@@ -197,7 +210,10 @@ function harness(cases: Case[], shell: string): string {
     let gradleBody = "";
     const outDir = "(Join-Path $m 'android/app/build/outputs/apk/release')";
     if (g[0] === "ok" || g[0] === "nobump") {
-      gradleBody = `New-Item -ItemType Directory -Force -Path ${outDir} | Out-Null; Copy-Item -LiteralPath ${psq(stage[g[1]])} -Destination (Join-Path ${outDir} 'app-release.apk')`;
+      const meta = `${stage[g[1]]}.output-metadata.json`;
+      gradleBody =
+        `New-Item -ItemType Directory -Force -Path ${outDir} | Out-Null; Copy-Item -LiteralPath ${psq(stage[g[1]])} -Destination (Join-Path ${outDir} 'app-release.apk')` +
+        (fs.existsSync(meta) ? `; Copy-Item -LiteralPath ${psq(meta)} -Destination (Join-Path ${outDir} 'output-metadata.json')` : "");
       if (g[0] === "ok") gradleBody += `; Set-Content -LiteralPath (Join-Path $m 'version.properties') -Value 'VERSION_CODE=${g[2]}'`;
     } else if (g[0] === "fail") {
       gradleBody = "cmd /c exit 1";
@@ -326,6 +342,18 @@ const CASES: Case[] = [
     env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } },
     prebuild: "regen:full",
     gradle: "ok:staleApk:1101",
+  },
+  {
+    name: "pre-scheme-version-name",
+    env: ENV0,
+    prebuild: "regen:full",
+    gradle: "ok:oldNameApk:1101",
+  },
+  {
+    name: "no-output-metadata",
+    env: ENV0,
+    prebuild: "regen:full",
+    gradle: "ok:noMetaApk:1101",
   },
   {
     name: "wrong-commit-apk",
@@ -493,7 +521,8 @@ describeIfShell.each(SHELLS)("scripts/build-release.ps1 under %s", (shell) => {
     expect(r.after.LODNARB_SCHEDULING_ONLY).toEqual({ Present: true, Value: "1" });
     expect(r.after.LODNARB_PREBUILD_RUN).toEqual({ Present: true, Value: "caller-run-token" });
     expect(r.output).toContain("OK:");
-    expect(r.output).toContain(`is build 1101 of ${SHA}`);
+    expect(r.output).toContain(`is LODNARB 0.4.0.1101 (build 1101) of ${SHA}`);
+    expect(r.output).toContain("APK version: 0.4.0.1101");
     expect(r.output).toContain("Signed with the pinned official PostCog LODNARB certificate.");
     expect(r.output).toContain("signed with the official PostCog key");
     expect(r.token).toBe(RUN);
@@ -686,6 +715,20 @@ describeIfShell.each(SHELLS)("scripts/build-release.ps1 under %s", (shell) => {
     const r = get("stale-apk");
     expect(r.exit).toBe(1);
     expect(r.output).toContain("APK: build number is 1100, but this run allocated 1101.");
+  });
+
+  it("a manifest versionName that is not MAJOR.MINOR.PATCH.BUILD is rejected", () => {
+    const r = get("pre-scheme-version-name");
+    expect(r.exit).toBe(1);
+    expect(r.output).toContain("Manifest versionName is '0.4.0', expected '0.4.0.1101' (MAJOR.MINOR.PATCH.BUILD).");
+    expect(r.output).not.toContain("OK:");
+  });
+
+  it("a Gradle 'success' without output-metadata.json is rejected", () => {
+    const r = get("no-output-metadata");
+    expect(r.exit).toBe(1);
+    expect(r.output).toContain("wrote no");
+    expect(r.output).toContain("output-metadata.json");
   });
 
   it("an APK built from another commit is rejected", () => {

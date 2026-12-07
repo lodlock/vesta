@@ -232,19 +232,19 @@ export async function getProcessStartMillis(): Promise<number | null> {
   }
 }
 
-export type AssistantRoleOutcome =
-  | "held" // LODNARB already holds the role
-  | "settings" // the system assistant chooser is up (ROLE_ASSISTANT is not requestable; BUGS #100)
-  | "no-activity" // LODNARB has no foreground Activity to host the chooser
+export type AssistantSettingsOutcome =
+  | "settings" // the system assistant setting is up (ROLE_ASSISTANT is not requestable; BUGS #100)
+  | "no-activity" // LODNARB has no foreground Activity to host it
   | "unavailable"; // no assistant setting reachable at all
 
 /**
- * Opens the system UI for picking the digital assistant. Never sets it —
- * the choice is the user's, made in a system screen.
+ * Opens the system setting where the user picks the digital assistant, whether
+ * or not LODNARB holds the role now; the role itself is {@link isDefaultAssistant}.
+ * Never sets it — the choice is the user's, made in a system screen.
  */
-export async function requestAssistantRole(): Promise<AssistantRoleOutcome> {
-  if (!available() || typeof SystemActionsModule.requestAssistantRole !== "function") {
+export async function openAssistantSettings(): Promise<AssistantSettingsOutcome> {
+  if (!available() || typeof SystemActionsModule.openAssistantSettings !== "function") {
     return "unavailable";
   }
-  return (await SystemActionsModule.requestAssistantRole()) as AssistantRoleOutcome;
+  return (await SystemActionsModule.openAssistantSettings()) as AssistantSettingsOutcome;
 }

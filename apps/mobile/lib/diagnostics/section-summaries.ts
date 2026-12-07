@@ -18,6 +18,7 @@ import type { StartupTrace } from "../dev/startup-trace";
 import type { AssistTurnTrace } from "../assist/assist-trace";
 import type { SessionCacheInfo } from "../llm/session-cache";
 import type { BuildProvenance, GeneratedFeatureState } from "../build/provenance";
+import { composeVersionName } from "../build/version-name";
 import type { HubIdentityProbe } from "../models/npu-hub-probe";
 import { formatBytes } from "../models/format";
 import {
@@ -60,7 +61,7 @@ export function buildHeadline(build: BuildProvenance): SectionHeadline {
     return { summary: "no provenance stamp — this build cannot name itself", attention: true };
   }
   const parts = [
-    build.versionName ?? "version not recorded",
+    composeVersionName(build.versionName, build.versionCode) ?? build.versionName ?? "version not recorded",
     build.versionCode === null ? "build not recorded" : `build ${build.versionCode}`,
     build.commitShort ?? "commit not recorded",
   ];

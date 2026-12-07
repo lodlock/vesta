@@ -3,10 +3,12 @@
 // WHY A MODULE FOR ONE STRING
 //
 // Because the string had started to appear in more than one place, and the two
-// places were allowed to disagree. `app.json`'s `expo.version` is the
-// versionName Gradle stamps into the manifest and the value
-// `lib/build/provenance.ts` reads back off the embedded config — so it is the
-// version the Diagnostics Build card shows and the version a router manifest's
+// places were allowed to disagree. `app.json`'s `expo.version` is the BASE
+// version (MAJOR.MINOR.PATCH, strict SemVer): the base of the manifest
+// versionName Gradle composes (MAJOR.MINOR.PATCH.BUILD, lib/build/version-name.ts)
+// and the value `lib/build/provenance.ts` reads back off the embedded config —
+// so it is the base of the version the Diagnostics Build card and Settings show,
+// and the version a router manifest's
 // `minVestaVersion` is screened against (`lib/router-model/compat.ts` via
 // `RouterHost.vestaVersion`). Meanwhile `lib/mcp/mcp-server.ts` announced
 // `serverInfo.version` as a hand-typed literal, which had already fallen a
@@ -38,7 +40,10 @@
 import appJson from "../../app.json";
 
 /**
- * `expo.version` from `apps/mobile/app.json`.
+ * `expo.version` from `apps/mobile/app.json`: the three-component BASE version,
+ * which is what SemVer consumers (router compatibility, MCP `serverInfo`) need.
+ * Not the four-component display version; that needs the build number, which
+ * only the installed APK's provenance knows.
  *
  * Moved by hand, at checkpoints only — unlike versionCode, which
  * `plugins/build-number.js` advances on every artifact-producing build. See

@@ -51,6 +51,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { isBaseVersion, composeVersionName } = require("./version-name");
 
 /** Every stamped feature, in display order. */
 const FEATURES = [
@@ -532,6 +533,11 @@ function verifyTree(androidRoot, name, options = {}, fsImpl = fs) {
  * number the run allocated and the commit it built. An APK with no `features`
  * block predates stamping and fails like any other not-recorded value.
  *
+ * The embedded `version` must be the strict MAJOR.MINOR.PATCH base whenever
+ * the caller asserts a build number: the four-component version is composed
+ * from it (plugins/version-name.js), so a malformed base is a malformed
+ * version.
+ *
  * @param {{versionCode?: number|null, commit?: string|null}} [identity]
  */
 function verifyEmbeddedConfig(config, name, identity = {}) {
@@ -546,6 +552,12 @@ function verifyEmbeddedConfig(config, name, identity = {}) {
   if (!features) problems.push("The APK's embedded build provenance carries no feature stamps.");
   problems.push(...compareToProfile(stamps, name).map((m) => `APK: ${m}`));
   if (identity.versionCode !== undefined && identity.versionCode !== null) {
+    const base = config ? config.version : undefined;
+    if (!isBaseVersion(base)) {
+      problems.push(
+        `APK: base version is ${base === undefined ? "not recorded" : `'${base}'`}, not MAJOR.MINOR.PATCH (strict SemVer).`,
+      );
+    }
     const actual = config && config.android ? config.android.versionCode : undefined;
     if (actual !== identity.versionCode) {
       problems.push(
@@ -564,7 +576,59 @@ function verifyEmbeddedConfig(config, name, identity = {}) {
   return { ok: problems.length === 0, stamps, problems };
 }
 
-/** Reads `assets/app.config` out of an APK and verifies it. */
+/**
+ * Verifies Gradle's `output-metadata.json` for the APK — the versionCode and
+ * versionName AGP wrote into the manifest, i.e. what Android App Info shows —
+ * against the APK's embedded config: versionCode equal, versionName exactly
+ * MAJOR.MINOR.PATCH.BUILD composed from the embedded base and that number.
+ * Pure; the caller reads the file.
+ *
+ * @param {unknown} metadata parsed output-metadata.json
+ * @param {any} config the APK's embedded app.config
+ * @param {string} apkName the APK's file name
+ * @returns {{problems: string[], versionName: string|null}}
+ */
+function verifyOutputMetadata(metadata, config, apkName) {
+  const problems = [];
+  const elements =
+    metadata && typeof metadata === "object" && Array.isArray(/** @type {any} */ (metadata).elements)
+      ? /** @type {any} */ (metadata).elements
+      : null;
+  if (!elements || elements.length !== 1) {
+    return {
+      problems: ["output-metadata.json does not describe exactly one APK; the manifest version cannot be checked."],
+      versionName: null,
+    };
+  }
+  const element = elements[0];
+  if (element.outputFile !== apkName) {
+    problems.push(`output-metadata.json describes ${element.outputFile}, not ${apkName}.`);
+  }
+  const embeddedCode = config && config.android ? config.android.versionCode : undefined;
+  if (element.versionCode !== embeddedCode) {
+    problems.push(
+      `Manifest versionCode ${element.versionCode} differs from the APK's embedded build number ${embeddedCode === undefined ? "(not recorded)" : embeddedCode}.`,
+    );
+  }
+  let expected = null;
+  try {
+    expected = composeVersionName(config ? config.version : undefined, embeddedCode);
+  } catch (e) {
+    problems.push(`The expected version cannot be composed: ${e.message}`);
+  }
+  if (expected !== null && element.versionName !== expected) {
+    problems.push(
+      `Manifest versionName is '${element.versionName}', expected '${expected}' (MAJOR.MINOR.PATCH.BUILD).`,
+    );
+  }
+  return { problems, versionName: typeof element.versionName === "string" ? element.versionName : null };
+}
+
+/**
+ * Reads `assets/app.config` out of an APK and verifies it. With
+ * `identity.outputMetadata` (a path), also verifies the manifest version that
+ * file records; a missing or unreadable file is a failure, not a skip.
+ */
 async function verifyApk(apkPath, name, identity = {}, fsImpl = fs) {
   const JSZip = require("jszip");
   let bytes;
@@ -588,7 +652,21 @@ async function verifyApk(apkPath, name, identity = {}, fsImpl = fs) {
   } catch (e) {
     return { ok: false, stamps: null, problems: [`assets/app.config is not JSON: ${e.message}`] };
   }
-  return verifyEmbeddedConfig(config, name, identity);
+  const result = verifyEmbeddedConfig(config, name, identity);
+  if (!identity.outputMetadata) return result;
+  let metadata;
+  try {
+    metadata = JSON.parse(fsImpl.readFileSync(identity.outputMetadata, "utf8"));
+  } catch (e) {
+    return {
+      ...result,
+      ok: false,
+      problems: [...result.problems, `Cannot read ${identity.outputMetadata}: ${e.message}`],
+    };
+  }
+  const checked = verifyOutputMetadata(metadata, config, path.basename(apkPath));
+  const problems = [...result.problems, ...checked.problems];
+  return { ...result, ok: problems.length === 0, problems, versionName: checked.versionName };
 }
 
 /**
@@ -654,7 +732,7 @@ function gradleReport(androidRoot, expectedProfile, fsImpl = fs) {
 //   node plugins/build-features.js profiles
 //   node plugins/build-features.js profile-env <profile>
 //   node plugins/build-features.js verify-tree <profile> [androidRoot] [--run <token>]
-//   node plugins/build-features.js verify-apk <profile> <apk> [--version-code <n>] [--commit <sha>]
+//   node plugins/build-features.js verify-apk <profile> <apk> [--version-code <n>] [--commit <sha>] [--output-metadata <json>]
 //   node plugins/build-features.js read-version-code <version.properties>
 //   node plugins/build-features.js gradle-report <androidRoot> [profile]
 
@@ -701,8 +779,10 @@ async function main(argv, out = console) {
       const result = await verifyApk(path.resolve(args[1]), args[0], {
         versionCode,
         commit: options.commit || null,
+        outputMetadata: options["output-metadata"] ? path.resolve(options["output-metadata"]) : null,
       });
       if (result.stamps) out.error(`APK features: ${describeStamps(result.stamps)}`);
+      if (result.versionName) out.error(`APK version: ${result.versionName}`);
       for (const p of result.problems) out.error(`MISMATCH: ${p}`);
       return result.ok ? 0 : 1;
     }
@@ -725,7 +805,7 @@ async function main(argv, out = console) {
       out.error(
         "usage: build-features.js profiles | profile-env <profile> | " +
           "verify-tree <profile> [androidRoot] [--run <token>] | " +
-          "verify-apk <profile> <apk> [--version-code <n>] [--commit <sha>] | " +
+          "verify-apk <profile> <apk> [--version-code <n>] [--commit <sha>] [--output-metadata <json>] | " +
           "read-version-code <file> | gradle-report <androidRoot> [profile]",
       );
       return 2;
@@ -759,6 +839,7 @@ module.exports = {
   verifyTree,
   verifyEmbeddedConfig,
   verifyApk,
+  verifyOutputMetadata,
   readVersionCode,
   gradleReport,
   main,

@@ -7,6 +7,38 @@ it. Implementation: `apps/mobile/plugins/build-number.js` (the allocator) and
 `apps/mobile/plugins/with-build-number.js` (the Gradle hook and the Expo config
 read). Tests: `apps/mobile/plugins/__tests__/build-number.test.ts`.
 
+## The four-component version
+
+The version users see is **MAJOR.MINOR.PATCH.BUILD**, for example `0.4.1.1213`
+(owner decision, 2026-12-06):
+
+- **MAJOR.MINOR.PATCH** is the base version, `apps/mobile/app.json`
+  `expo.version`. It is moved by hand at checkpoints and is strict SemVer:
+  three numbers, no leading zeros, no suffix. Everything that requires SemVer
+  keeps using exactly this:
+  - the router compatibility screen (`vestaVersion`, `minVestaVersion`);
+  - the MCP `serverInfo.version`;
+  - the embedded Expo config's `version`.
+- **BUILD** is the number this allocator issued, which is also the Android
+  `versionCode`. It is the same integer, allocated once.
+
+The Gradle block that `with-build-number.js` appends assigns `versionCode`, then
+sets the manifest `versionName` to the base that prebuild wrote plus `.` plus
+that number. A base that is not strict MAJOR.MINOR.PATCH stops the build. So
+Android App Info and `output-metadata.json` carry the four-component version.
+The app composes the same string from its embedded config (`version` and
+`android.versionCode`) for Settings → About and Diagnostics → Build. The rules
+live in `plugins/version-name.js`, and `lib/build/version-name.ts` is the app's
+copy; `plugins/__tests__/version-name.test.ts` holds the two to one table.
+
+Nothing types the suffix, and nothing allocates a second number for it.
+
+`build-release.ps1` verifies the result. `verify-apk --output-metadata` checks
+that the manifest's versionCode equals the APK's embedded build number, and that
+its versionName is exactly the embedded base plus that number. An APK built
+before this scheme (1212 and earlier: versionName `0.4.0`) fails that check by
+design; its other checks are unchanged.
+
 ## State
 
 | File | Tracked | Meaning |
