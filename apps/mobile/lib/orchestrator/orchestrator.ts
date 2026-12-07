@@ -98,6 +98,7 @@ import {
   clarificationToHold,
   familyOfParse,
   parseSchedulingCommand,
+  unreadableAnswer,
   type ScheduleParse,
   type SchedulingClarification,
 } from "../scheduling/parse";
@@ -316,9 +317,13 @@ function readScheduling(
   pending: SchedulingClarification | null,
 ): SchedulingReading {
   const continued = pending ? answerClarification(pending, userText, { now, lang }) : null;
-  return continued
-    ? { text: continued.text, parsed: continued.parse, basis: "continuation" }
-    : { text: userText, parsed: parseSchedulingCommand(userText, { now, lang }), basis: "new-request" };
+  if (continued) return { text: continued.text, parsed: continued.parse, basis: "continuation" };
+  // A time-shaped reply to a pending time question that cannot be read ("1375 pm") is asked
+  // about again, saying what was heard — never read as a new request, and never left for the
+  // model to guess at.
+  const unread = pending ? unreadableAnswer(pending, userText, { now, lang }) : null;
+  if (unread) return { text: pending!.resume, parsed: unread, basis: "continuation" };
+  return { text: userText, parsed: parseSchedulingCommand(userText, { now, lang }), basis: "new-request" };
 }
 
 /**
@@ -651,6 +656,12 @@ export interface DeterministicResult {
   /** Which layer answered. For the message's producer record; see ./message-producer. */
   layer: DeterministicLayer;
   /**
+   * What the scheduling layer actually read, when it answered: the utterance itself, or for a
+   * continuation the original request completed by the answer. What a conversation written
+   * for this turn records as the request.
+   */
+  input?: string;
+  /**
    * How the scheduling parser read the turn, when the scheduling layer answered. Diagnostic
    * only (the event log, G24): enumerations, never text, and nothing decides on it.
    */
@@ -704,8 +715,9 @@ export async function tryDeterministicAnswer(
   lang: Language,
   now: Date,
   confirmEnabled: boolean,
-  // The clarification this conversation is waiting on, if any. Only thread chat
-  // passes one; the assistant surface resumes through `resume` instead.
+  // The clarification this conversation (or assistant interaction) is waiting on, if any.
+  // Thread chat and the assistant surface both pass one; world-time questions, which have no
+  // structured clarification, still resume through `resume`.
   pending: SchedulingClarification | null = null,
   // Who owns this turn, for an explicit provider handoff. Absent = that layer
   // does not run (it holds per-owner pending state, so an anonymous caller
@@ -754,12 +766,14 @@ export async function tryDeterministicAnswer(
     // The parser's only prose is a clarification question, and a follow-up
     // completes the ORIGINAL utterance ("set an alarm tomorrow at four" + "pm").
     const scheduling = summarizeReading(reading, pending !== null);
-    if (scheduled.type !== "text") return { response: scheduled, layer: "scheduling", scheduling };
+    const input = reading.text;
+    if (scheduled.type !== "text") return { response: scheduled, layer: "scheduling", scheduling, input };
     const clarification = clarificationToHold(reading.text, reading.parsed, lang);
     return {
       response: scheduled,
       layer: "scheduling",
       scheduling,
+      input,
       resume: reading.text,
       ...(clarification ? { clarification } : {}),
     };
@@ -813,6 +827,10 @@ export async function processDeterministic(
   assistOwner: string | null = null,
   // The lock-screen surface. See ProcessOptions.lockScreen.
   lock: LockGate | null = null,
+  // The scheduling question this assistant interaction is waiting on (BUGS #110). A reply is
+  // read by the parser's own answer reader, exactly as thread chat reads one; anything that
+  // is not an answer is read as a new request.
+  pending: SchedulingClarification | null = null,
 ): Promise<DeterministicResult | null> {
   const startedAt = Date.now();
   let confirmEnabled = true;
@@ -821,7 +839,7 @@ export async function processDeterministic(
   } catch (err) {
     console.warn("[Orchestrator] Failed to read the confirmation setting:", err);
   }
-  const result = await tryDeterministicAnswer(userText, lang, sentAt, confirmEnabled, null, {
+  const result = await tryDeterministicAnswer(userText, lang, sentAt, confirmEnabled, pending, {
     surface: "assist",
     conversationId: assistOwner,
     messageId: null,

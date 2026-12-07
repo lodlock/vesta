@@ -51,12 +51,23 @@ export type AmbiguityReason =
   | "ambiguous-meridiem"
   | "compound-request"
   | "out-of-range"
-  | "time-in-past";
+  | "time-in-past"
+  // A time-shaped value was said where the time belongs, but it cannot be read as one
+  // ("for 1901" with no am/pm, "1375 pm", a stray number after the time). Asked about in its
+  // own words, so a reading failure never looks like "no time was given" (BUGS #111).
+  | "unreadable-time";
 
 // Extra facts a clarification question needs. Only the meridiem question has
 // any: it has to name the hour it is asking about ("4 AM or 4 PM?").
 export interface AmbiguityDetail {
   hour12?: number;
+  /** `unreadable-time`: the time-shaped words as heard ("701 p.m."). For the question only. */
+  heard?: string;
+  /**
+   * `unreadable-time`: the normalized request with the unreadable words removed, which is what
+   * an answer completes. Never stuffed back into the request: the answer replaces them.
+   */
+  withoutHeard?: string;
 }
 
 export type ScheduleParse =
@@ -662,6 +673,8 @@ export function scanClock(tokens: string[], lang: Language): ClockHit | null {
       let explicit = h === 0 || h > 12;
       let hour = h;
       const mer = readMeridiem(tokens, end, lang);
+      // "19:01 pm" contradicts itself; asked about (unreadable-time), never resolved to 31:01.
+      if (mer && (h === 0 || h > 12)) continue;
       if (mer) {
         hour = to24(h, mer);
         explicit = true;
@@ -800,6 +813,37 @@ export function scanClock(tokens: string[], lang: Language): ClockHit | null {
       (lang === "en" && /^(at|by|around|for)$/.test(prev)) ||
       (lang === "it" && /^(alle|all|le|ore|verso)$/.test(prev));
     if (!anchored) continue;
+
+    // A compact dictated clock: "701 p.m.", "1230 a.m.", "at 1901" (BUGS #111). Recognizers
+    // write "seven oh one PM" this way. Read only where it cannot be something else:
+    //   - with an am/pm after it, as a 12-hour time (the hour must be 1-12);
+    //   - without one, only after "at" (alle/ore) or opening a segment — "for 2026" or
+    //     "by 1500" is as likely a year or a count, so it is left for the unreadable-time
+    //     question rather than guessed. Four digits are a 24-hour reading; three ("at 701")
+    //     still go through the meridiem rules.
+    if (/^\d{3,4}$/.test(tokens[i])) {
+      const v = Number(tokens[i]);
+      const h = Math.floor(v / 100);
+      const m = v % 100;
+      if (h > 23 || m > 59) continue;
+      const mer = readMeridiem(tokens, num.next, lang);
+      if (mer) {
+        if (h < 1 || h > 12) continue;
+        const end = num.next + (tokens[num.next] === "am" || tokens[num.next] === "pm" ? 1 : 2);
+        best = { hour: to24(h, mer), minute: m, explicit: true, spans: [{ start: i, end }] };
+        i = end - 1;
+        continue;
+      }
+      const strong =
+        i === 0 ||
+        (lang === "en" && prev === "at") ||
+        (lang === "it" && /^(alle|all|ore)$/.test(prev));
+      if (!strong) continue;
+      const explicit = tokens[i].length === 4 || h === 0 || h > 12;
+      best = { hour: h, minute: m, explicit, spans: [{ start: i, end: num.next }] };
+      i = num.next - 1;
+      continue;
+    }
     if (num.value > 23) continue;
 
     let hour = num.value;
@@ -807,9 +851,22 @@ export function scanClock(tokens: string[], lang: Language): ClockHit | null {
     let end = num.next;
     let explicit = hour > 12 || hour === 0;
 
+    // "seven oh one", "nineteen o five", "7 oh 1": minutes 01-09 spoken with "oh" (BUGS #112).
+    // Without this the minutes defaulted to 0 and "oh one" became the alarm's label — a 19:00
+    // alarm for a 19:01 request. "o clock" is a different form, handled below.
+    let ohMinutes = false;
+    if (lang === "en" && (tokens[end] === "oh" || tokens[end] === "o") && tokens[end + 1] !== "clock") {
+      const digit = readNumber(tokens, end + 1, lang);
+      if (digit && digit.next === end + 2 && Number.isInteger(digit.value) && digit.value >= 0 && digit.value <= 9) {
+        minute = digit.value;
+        end = digit.next;
+        ohMinutes = true;
+      }
+    }
+
     // "seven fifteen" — a following bare number under 60 is the minutes, but
     // only when it isn't itself the start of a unit phrase ("five minutes").
-    const mins = readNumber(tokens, end, lang);
+    const mins = ohMinutes ? null : readNumber(tokens, end, lang);
     if (
       mins &&
       mins.value < 60 &&
@@ -822,6 +879,9 @@ export function scanClock(tokens: string[], lang: Language): ClockHit | null {
     if (tokens[end] === "o" && tokens[end + 1] === "clock") end += 2;
 
     const mer = readMeridiem(tokens, end, lang);
+    // "19 pm" is not a 12-hour time: left unread, so it is asked about rather than turned into
+    // an impossible hour.
+    if (mer && (hour < 1 || hour > 12)) continue;
     if (mer) {
       hour = to24(hour, mer);
       explicit = true;
@@ -833,6 +893,89 @@ export function scanClock(tokens: string[], lang: Language): ClockHit | null {
   }
 
   return best;
+}
+
+/**
+ * A time-shaped value where a time belongs that {@link scanClock} could not read, or null.
+ *
+ * Only asked when no clock was found. It is what separates "you didn't say a time" from "you
+ * said something I couldn't read as one", so the user is told which. Never a reading: nothing
+ * here becomes a value.
+ *
+ *   - an anchored 3-4 digit number ("for 1901", "by 2026");
+ *   - a number with am/pm that is not a valid 12-hour time ("1375 pm", "19 pm");
+ *   - an anchored hour followed by "oh"/"o" and something that is not a digit.
+ */
+export function findUnreadableClock(tokens: string[], lang: Language): Span | null {
+  let found: Span | null = null;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    const prev = tokens[i - 1] ?? "";
+    const anchored = i === 0 || CLOCK_ANCHORS[lang].includes(prev);
+    const hhmm = /^(\d{1,2}):(\d{2})$/.exec(t);
+    if (hhmm) {
+      const mer = readMeridiem(tokens, i + 1, lang);
+      const h = Number(hhmm[1]);
+      if (Number(hhmm[2]) > 59 || h > 23 || (mer && (h === 0 || h > 12))) {
+        found = { start: i, end: i + 1 + (mer ? (tokens[i + 1] === "am" || tokens[i + 1] === "pm" ? 1 : 2) : 0) };
+      }
+      continue;
+    }
+    if (/^\d+$/.test(t)) {
+      if (UNITS[lang][tokens[i + 1] ?? ""] !== undefined) continue;
+      const mer = readMeridiem(tokens, i + 1, lang);
+      const merLen = mer ? (tokens[i + 1] === "am" || tokens[i + 1] === "pm" ? 1 : 2) : 0;
+      if (mer && (Number(t) > 12 || Number(t) === 0) && !(t.length >= 3 && t.length <= 4 && validCompact12(t))) {
+        found = { start: i, end: i + 1 + merLen };
+      } else if (anchored && t.length >= 3 && t.length <= 4) {
+        found = { start: i, end: i + 1 + merLen };
+      }
+      continue;
+    }
+    if (lang === "en" && anchored && (tokens[i + 1] === "oh" || tokens[i + 1] === "o") && tokens[i + 2] !== "clock") {
+      const hour = readNumber(tokens, i, lang);
+      if (hour && hour.next === i + 1 && hour.value <= 23) found = { start: i, end: Math.min(tokens.length, i + 3) };
+    }
+  }
+  return found;
+}
+
+/**
+ * Words straight after a read clock that are themselves time-shaped — "7:01 pm 7", "at 7 pm
+ * 2" — which would otherwise become an alarm's label. Not a value and not a label: the
+ * request is asked about instead (unreadable-time). Null when the clock stands alone.
+ */
+export function clockResidue(tokens: string[], clockEnd: number, lang: Language): Span | null {
+  const t = tokens[clockEnd];
+  if (t === undefined) return null;
+  if (lang === "en" && (t === "oh" || t === "o") && tokens[clockEnd + 1] !== "clock" && readNumber(tokens, clockEnd + 1, lang)) {
+    return { start: clockEnd, end: clockEnd + 2 };
+  }
+  const n = readNumber(tokens, clockEnd, lang);
+  if (!n || UNITS[lang][tokens[n.next] ?? ""] !== undefined) return null;
+  let end = n.next;
+  if (tokens[end] === "o" && tokens[end + 1] === "clock") end += 2;
+  const mer = readMeridiem(tokens, end, lang);
+  if (mer) end += tokens[end] === "am" || tokens[end] === "pm" ? 1 : 2;
+  // Only when nothing but the residue follows, or it carried a time marker of its own.
+  if (end === tokens.length || end > n.next) return { start: clockEnd, end };
+  return null;
+}
+
+/** A 3-4 digit compact reading that is a valid 12-hour time ("701", "1230"). */
+function validCompact12(t: string): boolean {
+  const v = Number(t);
+  const h = Math.floor(v / 100);
+  return h >= 1 && h <= 12 && v % 100 <= 59;
+}
+
+/** The heard words as the question repeats them: "701 p m" → "701 p.m.". */
+function heardText(tokens: string[], span: Span): string {
+  return tokens
+    .slice(span.start, span.end)
+    .join(" ")
+    .replace(/\ba m\b/g, "a.m.")
+    .replace(/\bp m\b/g, "p.m.");
 }
 
 function to24(hour12: number, meridiem: "am" | "pm"): number {
@@ -1720,8 +1863,23 @@ export function parseSchedulingCommand(
     };
   }
 
+  // Said a time-shaped value that cannot be read: ask about THAT, never "what time?" as if
+  // nothing had been said (BUGS #111). `withoutHeard` is what an answer completes.
+  const unreadable = (seg: string[], span: Span): ScheduleParse => {
+    const heard = heardText(seg, span);
+    const removed = [...seg.slice(0, span.start), ...seg.slice(span.end)].join(" ");
+    const withoutHeard = text.includes(seg.join(" ")) ? text.replace(seg.join(" "), removed).replace(/\s+/g, " ").trim() : text;
+    return { status: "ambiguous", reason: "unreadable-time", normalized: text, detail: { heard, withoutHeard }, family };
+  };
+  const missingTime = (): ScheduleParse => {
+    const u = pickLast((t) => findUnreadableClock(t, lang));
+    return u ? unreadable(u.tokens, u.hit) : { status: "ambiguous", reason: "missing-time", normalized: text, family };
+  };
+
   if (family === "alarm") {
-    if (!clock) return { status: "ambiguous", reason: "missing-time", normalized: text, family };
+    if (!clock) return missingTime();
+    const residue = clockResidue(clock.tokens, clock.hit.spans[clock.hit.spans.length - 1].end, lang);
+    if (residue) return unreadable(clock.tokens, residue);
     const targetDay = dateForHit(day?.hit ?? null, now);
     const settled = resolveClockInstant(
       clock.hit,
@@ -1779,7 +1937,7 @@ export function parseSchedulingCommand(
         },
       };
     }
-    if (!clock) return { status: "ambiguous", reason: "missing-time", normalized: text, family };
+    if (!clock) return missingTime();
 
     const targetDay = dateForHit(day?.hit ?? null, now);
     const settled = resolveClockInstant(
@@ -2107,7 +2265,11 @@ export function clarificationToHold(
   // declined before any is built); restated here so the hold cannot outlive a
   // change to that order.
   if (withholdsRequest(raw, lang)) return null;
-  return { family: parsed.family, reason: parsed.reason, resume: raw };
+  // An unreadable time is answered in place of the words that could not be read: the answer
+  // completes the request WITHOUT them, so they cannot linger as a label or a second time.
+  const resume =
+    parsed.reason === "unreadable-time" && parsed.detail?.withoutHeard ? parsed.detail.withoutHeard : raw;
+  return { family: parsed.family, reason: parsed.reason, resume };
 }
 
 /** The family a parse speaks for, whatever its status, or null for none. */
@@ -2144,6 +2306,7 @@ function slotOf(c: SchedulingClarification): Slot | null {
     case "missing-time":
     case "time-in-past":
     case "ambiguous-meridiem":
+    case "unreadable-time":
       return "time";
     case "missing-subject":
       return "subject";
@@ -2160,6 +2323,36 @@ function onlyAnswers(tokens: string[], spans: Span[], lang: Language): boolean {
     (t) => !BEFORE_WORDS[lang].includes(t) && !AT_WORDS[lang].includes(t),
   );
   return leftoverPhrase(kept, [], lang) === null;
+}
+
+/**
+ * A reply to a pending TIME question that holds a time-shaped value the parser cannot read
+ * ("1375 pm", "19:01 pm") and nothing else: the same question again, as `unreadable-time`,
+ * naming what was heard. Null for anything else — a readable answer is
+ * {@link answerClarification}'s, and a reply that is not about the time is a new utterance.
+ */
+export function unreadableAnswer(
+  pending: SchedulingClarification,
+  reply: string,
+  opts: ParseOptions,
+): ScheduleParse | null {
+  const { lang } = opts;
+  if (slotOf(pending) !== "time") return null;
+  const norm = normalizeUtterance(reply, lang);
+  if (!norm.text) return null;
+  if (isQuestion(reply, norm.text, lang) || replyNegates(reply, lang)) return null;
+  if (detectFamilies(norm.text, lang).length > 0) return null;
+  const tokens = norm.text.split(" ").filter(Boolean);
+  if (scanClock(tokens, lang)) return null;
+  const span = findUnreadableClock(tokens, lang);
+  if (!span || !onlyAnswers(tokens, [span, ...(scanDay(tokens, lang)?.spans ?? [])], lang)) return null;
+  return {
+    status: "ambiguous",
+    reason: "unreadable-time",
+    normalized: norm.text,
+    detail: { heard: heardText(tokens, span), withoutHeard: pending.resume },
+    family: pending.family,
+  };
 }
 
 /**

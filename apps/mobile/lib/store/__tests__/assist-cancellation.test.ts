@@ -290,23 +290,22 @@ describe("a superseding invocation also stops the old work", () => {
 });
 
 describe("Open Chat before the turn has anything to open", () => {
-  // It used to stop the generation and reveal the app — on whatever chat was open before the
-  // assistant was invoked. This turn owns no conversation yet, so there is nothing of its own
-  // to show, and nothing else may be shown instead.
-  it("fails closed on the card, and leaves the generation running", async () => {
+  // BUGS #113: Open chat always navigates. A turn still generating owns no conversation yet, so
+  // nothing of it is carried over: the generation is abandoned (this turn's own, never another
+  // surface's) and a NEW empty chat opens with an explanation — never the chat open before.
+  it("abandons this turn's generation and opens a new empty chat with an explanation", async () => {
     const { turn, generation } = await startGenerating();
+    const select = jest.fn(async () => {});
 
-    await expect(state().openChat()).resolves.toBeNull();
+    await expect(state().openChat(select)).resolves.toBe("");
 
-    expect(mockStopGeneration).not.toHaveBeenCalled();
-    expect(state()).toMatchObject({ active: true, leaving: false, phase: "thinking" });
-    expect(state().openChatError).toMatch(/nothing from this request/);
+    expect(select).toHaveBeenCalledWith(null, { notice: expect.stringMatching(/wasn't finished/) });
+    expect(state()).toMatchObject({ active: false, leaving: false });
 
-    // The answer still arrives, and is written down as a model answer always is.
+    // A late answer writes nothing: the turn is over.
     generation.resolve({ type: "text", content: "the answer" });
     await turn;
-    expect(state().phase).toBe("answer");
-    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockCreate).not.toHaveBeenCalled();
   });
 
   it("once the answer is complete, opening it stops nothing", async () => {

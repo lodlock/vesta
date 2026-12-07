@@ -211,6 +211,11 @@ export interface WrittenTurnDetails {
   producer?: MessageProducer;
   /** An action that already ran: stored as the message's toolCall/toolResult, as thread chat does. */
   action?: { tool: string; parameters: Record<string, unknown>; result: ToolCallResult };
+  /**
+   * A proposal that has NOT run (Open chat from a confirm card, D-A2): stored as a toolCall with
+   * no result, which is how thread chat stores a proposal awaiting its confirmation.
+   */
+  proposal?: { tool: string; parameters: Record<string, unknown> };
 }
 
 /**
@@ -249,7 +254,9 @@ export async function persistAssistSessionMessages(
           toolCall: JSON.stringify({ tool: details.action.tool, parameters: details.action.parameters }),
           toolResult: JSON.stringify(details.action.result),
         }
-      : {}),
+      : details.proposal
+        ? { toolCall: JSON.stringify({ tool: details.proposal.tool, parameters: details.proposal.parameters }) }
+        : {}),
     ...(details.generation ? { generation: details.generation } : {}),
     ...(details.producer ? { producer: details.producer } : {}),
     ...(details.turnOrigin ? { turnOrigin: details.turnOrigin } : {}),

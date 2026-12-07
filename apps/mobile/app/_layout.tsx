@@ -23,7 +23,8 @@ import { finishTrace, recordNativeToJs } from "../lib/dev/startup-trace";
 import { unloadEmbeddingModel, isEmbeddingLoaded } from "../lib/llm/embed-engine";
 import { colors } from "../lib/theme";
 import { openRequestedConversation } from "../lib/lockscreen/continuation";
-import { selectAssistConversation } from "../lib/assist/open-chat";
+import { openAssistChat } from "../lib/assist/open-chat";
+import type { SelectConversation } from "../lib/store/assist-store";
 import { resolveAssistLaunch } from "../lib/assist/launch-gate";
 import { installDeviceRouterSessionGate } from "../lib/router-lifecycle/session-device";
 
@@ -37,6 +38,22 @@ installDeviceRouterSessionGate();
 function openContinuedConversation(navMounted: boolean): void {
   openRequestedConversation(useChatStore.getState(), navMounted ? router : null);
 }
+
+// Open chat's app-side step, for the tapped button and the spoken command alike: show the
+// conversation the assistant turn was written to (or a new empty chat when nothing could be
+// carried over), and prove it before the assistant surface goes. Registered with the store at
+// load so a spoken "open chat" does not depend on the overlay having mounted.
+const openChatForAssist: SelectConversation = (chatId, extras) =>
+  openAssistChat(
+    useChatStore.getState(),
+    () => {
+      const s = useChatStore.getState();
+      return { conversationId: s.conversationId, messageCount: s.messages.length };
+    },
+    chatId,
+    extras,
+  );
+useAssistStore.getState().setOpenChatSelector(openChatForAssist);
 
 export default function RootLayout() {
   const init = useChatStore((s) => s.init);
@@ -190,16 +207,7 @@ export default function RootLayout() {
           // the one selected before the overlay goes. Without this the chat
           // screen would show whatever was open before the assistant was
           // invoked, which has nothing to do with what the user just asked.
-          onOpenChat={(chatId) =>
-            selectAssistConversation(
-              useChatStore.getState(),
-              () => {
-                const s = useChatStore.getState();
-                return { conversationId: s.conversationId, messageCount: s.messages.length };
-              },
-              chatId,
-            )
-          }
+          onOpenChat={openChatForAssist}
         />
       </SafeAreaProvider>
     );

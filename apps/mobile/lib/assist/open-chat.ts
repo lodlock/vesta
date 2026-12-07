@@ -12,6 +12,46 @@ export interface AssistChatSelector {
   ensureModelLoaded(): Promise<unknown>;
 }
 
+/** What else Open chat hands the app with the conversation (G23). */
+export interface OpenChatExtras {
+  /** One line over the chat, saying what was (or was not) carried over. */
+  notice?: string;
+  /** A proposal whose card confirmation was invalidated; it waits for a fresh one (D-A2). */
+  proposal?: { messageId: string; tool: string; parameters: Record<string, unknown>; grounding: import("../scheduling/grounding").Grounding };
+}
+
+/** The chat store calls an Open chat with extras needs. */
+export interface AssistChatTarget extends AssistChatSelector {
+  clearConversation(): void;
+  showNotice(text: string): void;
+  armTransferredProposal(conversationId: string, proposal: NonNullable<OpenChatExtras["proposal"]>): boolean;
+}
+
+/**
+ * Open chat's whole app-side step. `conversationId` null means nothing of this request could be
+ * carried over safely: a NEW empty chat is shown (no row exists until its first message — the
+ * conversation-row lifecycle), never whichever chat was open before. Throws when the exact
+ * conversation could not be shown, or a carried proposal could not be armed on it.
+ */
+export async function openAssistChat(
+  chat: AssistChatTarget,
+  current: () => SelectedChat,
+  conversationId: string | null,
+  extras: OpenChatExtras = {},
+): Promise<void> {
+  if (conversationId === null) {
+    chat.clearConversation();
+    if (extras.notice) chat.showNotice(extras.notice);
+    chat.ensureModelLoaded().catch(() => {});
+    return;
+  }
+  await selectAssistConversation(chat, current, conversationId);
+  if (extras.proposal && !chat.armTransferredProposal(conversationId, extras.proposal)) {
+    throw new Error("Open chat: the carried proposal could not be armed");
+  }
+  if (extras.notice) chat.showNotice(extras.notice);
+}
+
 /** What the chat store shows after the load. */
 export interface SelectedChat {
   conversationId: string;

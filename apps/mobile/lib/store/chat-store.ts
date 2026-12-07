@@ -220,6 +220,17 @@ interface ChatState {
   setMetadataVisibility: (v: MetadataVisibility) => Promise<void>;
   updateModelStatus: () => void;
   dismissNotice: () => void;
+  /** A one-line notice over the chat (assistant Open chat explains what it carried over). */
+  showNotice: (text: string) => void;
+  /**
+   * An assistant proposal carried into `conversationId` by Open chat (owner decision D-A2):
+   * the card's own confirmation was invalidated, so the action waits here for a FRESH
+   * confirmation. Armed only while that conversation is the one on screen; nothing runs here.
+   */
+  armTransferredProposal: (
+    conversationId: string,
+    proposal: { messageId: string; tool: string; parameters: Record<string, unknown>; grounding: Grounding },
+  ) => boolean;
   /**
    * Make `target` THIS conversation's model, going forward.
    *
@@ -1402,6 +1413,14 @@ export const useChatStore = create<ChatState>((set, get) => {
   },
 
   dismissNotice: () => set({ notice: null }),
+
+  showNotice: (text: string) => set({ notice: text }),
+
+  armTransferredProposal: (conversationId, proposal) => {
+    if (get().conversationId !== conversationId) return false;
+    set({ pendingConfirmation: { ...proposal } });
+    return true;
+  },
 
   setThreadModel: async (target) => {
     // Captured before the await: the choice belongs to the conversation the

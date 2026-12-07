@@ -80,6 +80,10 @@ import {
   transferHandoffToChat,
 } from "../frontier-handoff/service";
 import type { HandoffResult } from "../frontier-handoff/executor";
+import type { SchedulingClarification } from "../scheduling/parse";
+import { holdClarification } from "../orchestrator/pending-clarification";
+import type { OpenChatExtras } from "../assist/open-chat";
+import { isOpenChatCommand } from "../assist/open-chat-command";
 import {
   actionDispatch,
   assistClarify,
@@ -94,6 +98,7 @@ import {
   newActionId,
   type AssistIds,
   type EndReason,
+  type OpenChatRow,
 } from "../assist/assist-events";
 
 export type AssistPhase =
@@ -143,8 +148,10 @@ export interface ResultDeadline {
  * The conversation Open chat should show, selected by the app. Resolves once that exact
  * conversation is the one on screen; throws when it could not be. Open chat only leaves the
  * assistant surface after this succeeds, so a failure never reveals whatever chat was open.
+ * `null` asks for a NEW empty chat (nothing of the request could be carried over), with
+ * `extras.notice` saying why; `extras.proposal` is a proposal waiting for a fresh confirmation.
  */
-export type SelectConversation = (conversationId: string) => Promise<void>;
+export type SelectConversation = (conversationId: string | null, extras?: OpenChatExtras) => Promise<void>;
 
 /** What the foreground looked like when an invocation was handed over. */
 export interface AssistInvocationContext {
@@ -265,11 +272,14 @@ interface AssistState {
    * keyguard/foreground checks live in the handoff service. Kept apart from
    * `pending` because it is not a tool call and never reaches the dispatcher.
    */
-  handoffPending: { pendingId: string; sessionId: number } | null;
-  // The utterance a clarification was asked about. A follow-up is parsed as
-  // "<original> <answer>" so "4 PM" can complete "alarm tomorrow at four"
-  // deterministically, without a model and without the parser needing state.
+  handoffPending: { pendingId: string; sessionId: number; ownerSessionId?: number } | null;
+  // The utterance a clarification was asked about. With a structured `clarification` (every
+  // scheduling question) it is only the record of what was asked: the reply is read by the
+  // parser's own answer reader (BUGS #110). Without one (a world-time question) a follow-up is
+  // still parsed as "<resume> <answer>" ("what time is it in" + "Chicago").
   clarifying: string | null;
+  /** The parser's own record of the scheduling question being asked, when there is one. */
+  clarification: SchedulingClarification | null;
   // What this turn was and whether it has been written down. Everything the
   // persistence policy needs lives here rather than being re-derived from the
   // phase, which cannot distinguish a deterministic confirmation from a model
@@ -337,7 +347,13 @@ interface AssistState {
    * `forSessionId` is the invocation whose card the tap was made on. A tap that lands after that
    * card was replaced or dismissed is refused — it never opens (or writes) another turn.
    */
-  openChat: (select?: SelectConversation, forSessionId?: number) => Promise<string | null>;
+  openChat: (
+    select?: SelectConversation,
+    forSessionId?: number,
+    trigger?: "tap" | "voice",
+  ) => Promise<string | null>;
+  /** The app's Open chat step, registered once at load, for the spoken command (D-A3). */
+  setOpenChatSelector: (select: SelectConversation) => void;
   /** Leave the assistant and return to the previous app. */
   close: () => void;
   /** Back: end the interaction and hand the screen back. */
@@ -442,6 +458,29 @@ export const useAssistStore = create<AssistState>((set, get) => {
     if (id !== 0 && get().active) assistEnd(ids(id), reason, get().phase);
   };
 
+  // What a turn that FAILED showed, so Open chat can write it down truthfully (BUGS #113):
+  // the request, the failure exactly as shown, and the attempted action's own receipt. Never a
+  // success receipt and never a re-run. Owned by the session it describes.
+  let failure: {
+    sessionId: number;
+    prompt: string;
+    message: string;
+    action?: { tool: string; parameters: Record<string, unknown>; result: ToolCallResult };
+  } | null = null;
+  const recordFailure = (
+    id: number,
+    prompt: string,
+    message: string,
+    action?: { tool: string; parameters: Record<string, unknown>; result: ToolCallResult },
+  ) => {
+    failure = { sessionId: id, prompt, message, ...(action ? { action } : {}) };
+  };
+  // The phase the card was in when Answer re-opened the recognizer, so a spoken "open chat"
+  // in reply is read against the card the user was looking at.
+  let listenedFrom: AssistPhase | null = null;
+  // The app's Open chat step (registered at load) for the spoken command.
+  let openChatSelector: SelectConversation | null = null;
+
   // Tells llama.cpp to stop decoding, if this turn had it running.
   //
   // The session guard already stops an abandoned answer from being SHOWN, but
@@ -493,7 +532,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
     const h = get().handoffPending;
     if (!h) return;
     set({ handoffPending: null });
-    cancelHandoff(h.pendingId, { surface: "assist", conversationId: handoffOwner(h.sessionId) }, language());
+    cancelHandoff(h.pendingId, { surface: "assist", conversationId: handoffOwner(h.ownerSessionId ?? h.sessionId) }, language());
   };
 
   // Open chat with a handoff waiting: undefined when there is none (ordinary Open chat), else
@@ -503,7 +542,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
     const h = get().handoffPending;
     if (!h || !isCurrent(h.sessionId)) return undefined;
     set({ handoffPending: null });
-    const from = { surface: "assist" as const, conversationId: handoffOwner(h.sessionId) };
+    const from = { surface: "assist" as const, conversationId: handoffOwner(h.ownerSessionId ?? h.sessionId) };
     let saved: Awaited<ReturnType<typeof persistAssistSessionMessages>> = null;
     try {
       saved = await persistAssistSessionMessages(get().session);
@@ -780,6 +819,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       await finishAndDismiss(id, message);
       return;
     }
+    recordFailure(id, get().session.prompt ?? get().transcript, message);
     set({ phase: "done", failed: true, message });
     await say(id, message);
   };
@@ -828,6 +868,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         const answer = visibleAnswer(res.content);
         assistModel(ids(id), answer ? "answer" : "error", { length: answer.length }, Date.now() - startedAt);
         if (!answer) {
+          recordFailure(id, text, "No answer.");
           set({ phase: "answer", failed: true, message: "No answer." });
           return;
         }
@@ -861,6 +902,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         armCompletion(id);
       } else if (res.type === "error") {
         assistModel(ids(id), "error", {}, Date.now() - startedAt);
+        recordFailure(id, text, res.error);
         set({ phase: "answer", failed: true, message: res.error });
       } else if (res.type === "pending_tool_call") {
         assistModel(ids(id), "proposal", {}, Date.now() - startedAt);
@@ -898,6 +940,9 @@ export const useAssistStore = create<AssistState>((set, get) => {
           error: res.result.error ?? null,
           source: "model",
         });
+        if (failed) {
+          recordFailure(id, text, res.message, { tool: res.tool, parameters: res.parameters, result: res.result });
+        }
         if (!failed) dismissing = id;
         set({ phase: "done", failed, message: res.message });
         if (!failed) {
@@ -913,11 +958,9 @@ export const useAssistStore = create<AssistState>((set, get) => {
     } catch (err) {
       if (!isCurrent(id)) return;
       assistModel(ids(id), "error", {}, Date.now() - startedAt);
-      set({
-        phase: "answer",
-        failed: true,
-        message: err instanceof Error ? err.message : String(err),
-      });
+      const message = err instanceof Error ? err.message : String(err);
+      recordFailure(id, text, message);
+      set({ phase: "answer", failed: true, message });
     }
   };
 
@@ -932,12 +975,65 @@ export const useAssistStore = create<AssistState>((set, get) => {
     pending: null,
     handoffPending: null,
     clarifying: null,
+    clarification: null,
     session: { ...emptySession },
     autoFinishPending: false,
     resultDeadline: null,
     openChatError: null,
 
     handle: async (transcript: string, invocationId?: number, context?: AssistInvocationContext) => {
+      // The spoken "open chat" (D-A3): navigation, recognized before anything else reads the
+      // utterance, so it is never an answer, never glued onto a request and never content. It
+      // continues the interaction on screen — this invocation adopts it, as a follow-up does —
+      // and takes exactly the path the button takes. Nothing is dispatched or confirmed by it.
+      if (isOpenChatCommand(transcript, language())) {
+        const live = get().sessionId;
+        const cardUp = get().active && live !== 0;
+        const id = nextSessionId(invocationId);
+        stopSpeaking();
+        cancelAutoFinish();
+        if (leavingFallback !== null) {
+          clearTimeout(leavingFallback);
+          leavingFallback = null;
+        }
+        awaitingForeground = context?.foreground === false ? id : 0;
+        leftAwaitingForeground = 0;
+        owned = context?.token ? { sessionId: id, token: context.token } : null;
+        if (context?.foreground !== undefined) lastAppState = context.foreground ? "active" : "background";
+        chainId = cardUp ? chainId || live : id;
+        assistInvocation(ids(id), {
+          followUp: cardUp,
+          foreground: context?.foreground ?? null,
+          nativeOwner: !!context?.token,
+          lang: language(),
+        });
+        assistTranscript(ids(id), transcript, language());
+        const phase: AssistPhase = cardUp
+          ? get().phase === "listening" && listenedFrom
+            ? listenedFrom
+            : get().phase
+          : "working";
+        if (failure?.sessionId === live && cardUp) failure = { ...failure, sessionId: id };
+        set((state) => ({
+          active: true,
+          leaving: false,
+          sessionId: id,
+          phase,
+          openChatError: null,
+          handoffPending: state.handoffPending && cardUp
+            ? { ...state.handoffPending, sessionId: id, ownerSessionId: state.handoffPending.ownerSessionId ?? state.handoffPending.sessionId }
+            : state.handoffPending,
+          session: cardUp
+            ? { ...state.session, sessionId: id }
+            : { ...emptySession, sessionId: id, invokedAt: Date.now() },
+          ...(cardUp
+            ? {}
+            : { transcript: "", message: "", failed: false, pending: null, clarifying: null, clarification: null }),
+        }));
+        listenedFrom = null;
+        await get().openChat(undefined, id, "voice");
+        return;
+      }
       // A new invocation silences the previous answer rather than talking over
       // it, and takes ownership of the screen from any pending auto-finish.
       // The id bump is what makes that stick: every continuation still in
@@ -958,8 +1054,13 @@ export const useAssistStore = create<AssistState>((set, get) => {
       }
 
       const previous = get().clarifying;
-      // A follow-up completes the earlier utterance rather than replacing it.
-      const text = previous ? `${previous} ${transcript}` : transcript;
+      // The parser's own record of the question, when it asked one. A reply to it is read by
+      // the parser's answer reader (BUGS #110), never glued raw onto the whole request: that
+      // supplies the "at" a bare "7 o'clock" needs and reads nothing but the asked slot.
+      const pendingQuestion = previous ? get().clarification : null;
+      // Without a structured question (world time) a follow-up still completes the resume text.
+      const text = previous && !pendingQuestion ? `${previous} ${transcript}` : transcript;
+      listenedFrom = null;
       const id = nextSessionId(invocationId);
       // Dictation has no backspace, so a request is taken back by talking:
       // "…actually, cancel". Checked on the RAW transcript before anything is
@@ -993,6 +1094,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         failed: false,
         pending: null,
         clarifying: null,
+        clarification: null,
         openChatError: null,
         // A follow-up continues the same interaction for persistence purposes
         // (one thing the user is doing, one conversation if it is written);
@@ -1023,7 +1125,17 @@ export const useAssistStore = create<AssistState>((set, get) => {
         // chat generation the moment a model happens to be resident. Null
         // means none of them handled it.
         const parseStartedAt = Date.now();
-        const result = await processDeterministic(text, language(), undefined, handoffOwner(id));
+        const result = await processDeterministic(
+          text,
+          language(),
+          undefined,
+          handoffOwner(id),
+          null,
+          pendingQuestion,
+        );
+        // What the deterministic layer read: for an answered question, the original request
+        // completed by the answer. That is the request a written conversation records.
+        const read = result?.input ?? text;
         assistDeterministic(
           ids(id),
           result ? { layer: result.layer, response: result.response.type, scheduling: result.scheduling } : null,
@@ -1065,13 +1177,15 @@ export const useAssistStore = create<AssistState>((set, get) => {
               await completeSession(
                 id,
                 previous ? "clarification" : "deterministic",
-                text,
+                read,
                 res.message,
                 {
                   ...(res.producer ? { producer: res.producer } : {}),
                   action: { tool: res.tool, parameters: res.parameters, result: res.result },
                 },
               );
+            } else {
+              recordFailure(id, read, res.message, { tool: res.tool, parameters: res.parameters, result: res.result });
             }
             // A failure stays on screen to be read; a success speaks and goes.
             if (failed) await say(id, res.message);
@@ -1087,13 +1201,13 @@ export const useAssistStore = create<AssistState>((set, get) => {
               pending: {
                 tool: res.tool,
                 parameters: res.parameters,
-                grounding: parserGrounding(text, language()),
+                grounding: parserGrounding(read, language()),
                 ...(res.producer ? { producer: res.producer } : {}),
               },
               // Remember the request now; confirm() supplies the outcome.
               session: {
                 ...state.session,
-                prompt: text,
+                prompt: read,
                 kind: previous ? "clarification" : "deterministic",
               },
             }));
@@ -1143,7 +1257,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
               await completeSession(
                 id,
                 previous ? "clarification" : "deterministic",
-                text,
+                read,
                 res.content,
                 res.producer ? { producer: res.producer } : {},
               );
@@ -1160,22 +1274,34 @@ export const useAssistStore = create<AssistState>((set, get) => {
               family: result.clarification?.family ?? result.scheduling?.family ?? null,
               structured: result.clarification !== undefined,
             });
-            set({ phase: "clarify", message: res.content, clarifying: result.resume });
+            set((state) => ({
+              phase: "clarify",
+              message: res.content,
+              clarifying: result.resume ?? null,
+              clarification: result.clarification ?? null,
+              // Recorded (not written) so Open chat can carry the question into a chat where a
+              // typed answer completes it.
+              session: {
+                ...(state.session.sessionId === id ? state.session : { ...emptySession, sessionId: id }),
+                prompt: read,
+                response: res.content,
+                kind: previous ? "clarification" : "deterministic",
+              },
+            }));
             await say(id, res.content);
             return;
           }
           case "error":
+            recordFailure(id, read, res.error);
             set({ phase: "done", failed: true, message: res.error });
             await say(id, res.error);
             return;
         }
       } catch (err) {
         if (!isCurrent(id)) return;
-        set({
-          phase: "done",
-          failed: true,
-          message: err instanceof Error ? err.message : String(err),
-        });
+        const message = err instanceof Error ? err.message : String(err);
+        recordFailure(id, text, message);
+        set({ phase: "done", failed: true, message });
       }
     },
 
@@ -1187,7 +1313,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         // own state transition is the real duplicate-dispatch guard.
         set({ handoffPending: null, phase: "working" });
         assistConfirm(ids(handoff.sessionId), approved ? "approved" : "declined", { kind: "handoff" });
-        const actor = { surface: "assist" as const, conversationId: handoffOwner(handoff.sessionId) };
+        const actor = { surface: "assist" as const, conversationId: handoffOwner(handoff.ownerSessionId ?? handoff.sessionId) };
         let r: HandoffResult;
         try {
           r = !approved
@@ -1241,6 +1367,13 @@ export const useAssistStore = create<AssistState>((set, get) => {
       }, Date.now() - dispatchStartedAt);
       if (!isCurrent(id)) return;
       const failed = !result.success;
+      if (failed) {
+        recordFailure(id, get().session.prompt ?? get().transcript, result.message, {
+          tool: pending.tool,
+          parameters: pending.parameters,
+          result,
+        });
+      }
       if (!failed) dismissing = id;
       set({ phase: "done", message: result.message, failed });
       if (!failed) {
@@ -1269,6 +1402,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       cancelAutoFinish();
       // Set before the recognizer takes the foreground: `listening` is what
       // tells the backgrounding guard that this turn is still going.
+      listenedFrom = get().phase;
       set({ phase: "listening" });
       await startAssistCapture();
     },
@@ -1279,21 +1413,29 @@ export const useAssistStore = create<AssistState>((set, get) => {
       await runModel(get().sessionId, get().message);
     },
 
-    // The user is taking over. This turn gets written down if it hasn't been,
-    // and the id that comes back is the conversation to open — THIS
-    // interaction, never whatever chat happened to be active beforehand.
+    // The user is taking over (a tap on Open chat, or the spoken command). Always navigates into
+    // LODNARB: this interaction's own conversation when something of it can be carried over
+    // safely, otherwise a new empty chat with an explanation — never whatever chat was active
+    // before the assistant was invoked.
     //
     // Owned by the invocation on screen when it was tapped. Every await is followed by a
     // liveness check: if a newer invocation took the screen meanwhile, this one neither opens
-    // anything nor touches that invocation's surface. And it fails CLOSED — no conversation of
-    // this invocation's own means the card stays up with a notice, never that some other chat
-    // (the one open before the assistant was invoked) is shown in its place.
-    openChat: async (select?: SelectConversation, forSessionId?: number) => {
+    // anything nor touches that invocation's surface. The only refusals left are a stale tap
+    // and a native owner that is not this invocation; both keep the card with a notice.
+    openChat: async (select?: SelectConversation, forSessionId?: number, trigger: "tap" | "voice" = "tap") => {
       const id = get().sessionId;
       const tappedAt = Date.now();
-      const phase = get().phase;
-      const report = (result: Parameters<typeof assistOpenChat>[1]["result"], row: Parameters<typeof assistOpenChat>[1]["row"] = null, conversationId: string | null = null) =>
-        assistOpenChat(ids(forSessionId ?? id), { trigger: "tap", phase, row, result, conversationId }, Date.now() - tappedAt);
+      const phaseAtTap = get().phase;
+      const report = (
+        result: Parameters<typeof assistOpenChat>[1]["result"],
+        row: OpenChatRow | null = null,
+        conversationId: string | null = null,
+      ) =>
+        assistOpenChat(
+          ids(forSessionId ?? id),
+          { trigger, phase: phaseAtTap, row, result, conversationId },
+          Date.now() - tappedAt,
+        );
       if (!isCurrent(id) || !get().active) {
         report("refused_stale");
         return null;
@@ -1313,38 +1455,55 @@ export const useAssistStore = create<AssistState>((set, get) => {
         report("joined");
         return openChatInFlight.promise;
       }
+      const show = select ?? openChatSelector;
 
+      const it = language() === "it";
       const fail = (): null => {
         if (isCurrent(id)) {
           set({
-            openChatError:
-              language() === "it"
-                ? "Non è stato possibile aprire questa richiesta in una chat."
-                : "Couldn't open this request in a chat.",
+            openChatError: it
+              ? "Non è stato possibile aprire questa richiesta in una chat."
+              : "Couldn't open this request in a chat.",
           });
         }
         return null;
       };
 
-      // Nothing of this invocation's exists to open yet — still listening, parsing or
-      // generating, or a question still waiting on its answer. Say so and change nothing else:
-      // the turn keeps running (an answer still on its way is not thrown away), and no other
-      // conversation is offered in its place.
-      const s = get().session;
-      const writable =
-        get().handoffPending?.sessionId === id ||
-        (s.sessionId === id && (s.persistedChatId !== null || (s.complete && !!s.prompt && !!s.response)));
-      if (!writable) {
-        report("nothing_to_open");
-        set({
-          openChatError:
-            language() === "it"
-              ? "Non c'è ancora niente di questa richiesta da aprire in una chat."
-              : "There's nothing from this request to open in a chat yet.",
-        });
-        return null;
-      }
+      // Writes a NEW conversation for this request; null when the write failed.
+      const write = async (
+        prompt: string,
+        response: string,
+        details: Parameters<typeof persistAssistSessionMessages>[1] = {},
+      ) => {
+        try {
+          return await persistAssistSessionMessages(
+            { ...emptySession, sessionId: id, prompt, response },
+            { ...(get().session.invokedAt ? { promptAt: get().session.invokedAt } : {}), ...details },
+          );
+        } catch (err) {
+          console.warn("[assist] Open chat could not write the request:", err);
+          return null;
+        }
+      };
 
+      // ── What Open chat carries (BUGS #113; owner decisions D-A2, D-A3) ──────────────────
+      //
+      // Open chat ALWAYS navigates into LODNARB. Whether anything of the request can be
+      // carried over is a separate question, answered per card:
+      //
+      //   completed  the request and its result/receipt, as before — never re-run;
+      //   handoff    the request re-owned by the new chat, still awaiting its own confirm;
+      //   clarify    the request and the question, and the parser's question re-held for that
+      //              conversation, so a TYPED answer completes it through thread chat;
+      //   confirm    the card's confirmation is INVALIDATED; the proposal is written as not
+      //              run and waits in the chat for a fresh, explicit confirmation (D-A2);
+      //   failed     the request and the failure exactly as shown, with the attempted
+      //              action's own receipt — never a success, never a re-run;
+      //   otherwise  (still listening/working/thinking, nothing to carry, or the write
+      //              failed) a NEW empty chat with a one-line explanation.
+      //
+      // Never the conversation that was open before, never a fabricated result, never a
+      // repeated action. Navigation authorizes nothing.
       const run = async (): Promise<string | null> => {
         takingOver = id;
         cancelAutoFinish();
@@ -1354,46 +1513,133 @@ export const useAssistStore = create<AssistState>((set, get) => {
         if (dismissing === id) dismissing = 0;
         stopSpeaking();
         set({ openChatError: null });
-        // A handoff still waiting for Confirm continues in a conversation of its own: the
-        // request and LODNARB's question are written as a new chat, and the SAME pending request
-        // is re-owned by it (not recreated), so it can still be sent at most once.
-        const row = get().handoffPending?.sessionId === id ? "handoff" : "completed";
-        const continued = await continueHandoffInChat();
-        let chatId: string | null;
-        if (continued !== undefined) {
-          chatId = continued;
-        } else {
-          // Writes what this turn already produced — its receipt, never a re-run. Nothing is
-          // stopped: a turn reaches here only once its answer is complete, and a generation
-          // still running belongs to a turn with nothing to open yet (refused above).
+
+        const s = get().session;
+        const own = s.sessionId === id;
+        const phase = get().phase;
+        let row: OpenChatRow;
+        let chatId: string | null = null;
+        let extras: OpenChatExtras = {};
+        let emptyNotice: string | undefined;
+        const couldNotMove = it
+          ? "Non è stato possibile spostare qui la richiesta dell'assistente, quindi si è aperta una chat nuova."
+          : "The assistant request couldn't be moved here, so a new chat was opened.";
+
+        if (get().handoffPending) {
+          row = "handoff";
+          // The request and LODNARB's question are written as a new chat, and the SAME pending
+          // request is re-owned by it (not recreated), so it can still be sent at most once.
+          chatId = (await continueHandoffInChat()) ?? null;
+          if (!chatId) emptyNotice = couldNotMove;
+        } else if (own && (s.persistedChatId !== null || (s.complete && !!s.prompt && !!s.response))) {
+          row = "completed";
+          // What this turn already produced — its receipt, never a re-run.
           chatId = await persistSession();
+          if (!chatId) emptyNotice = couldNotMove;
+        } else if (phase === "clarify" && own && s.prompt) {
+          row = "clarify";
+          const question = get().clarification;
+          const saved = await write(s.prompt, get().message, s.evidence?.producer ? { producer: s.evidence.producer } : {});
+          if (saved) {
+            chatId = saved.conversationId;
+            if (question) {
+              holdClarification(saved.conversationId, question, saved.userMessageId);
+              extras = {
+                notice: it
+                  ? "Rispondi qui per completare la richiesta."
+                  : "Answer here to finish the request.",
+              };
+            }
+            assistClarify(ids(id), "transferred", {
+              reason: question?.reason ?? null,
+              family: question?.family ?? null,
+              structured: question !== null,
+            });
+          } else {
+            emptyNotice = couldNotMove;
+          }
+        } else if (phase === "confirm" && get().pending && own && s.prompt) {
+          row = "confirm";
+          const proposal = get().pending!;
+          // Invalidated FIRST: from here the card can no longer confirm it, whatever happens.
+          set({ pending: null });
+          assistConfirm(ids(id), "invalidated", { kind: "tool", tool: proposal.tool });
+          const saved = await write(s.prompt, get().message, {
+            proposal: { tool: proposal.tool, parameters: proposal.parameters },
+            ...(proposal.producer ? { producer: proposal.producer } : {}),
+            ...(proposal.generation ? { generation: proposal.generation } : {}),
+          });
+          if (saved) {
+            chatId = saved.conversationId;
+            extras = {
+              proposal: {
+                messageId: saved.assistantMessageId,
+                tool: proposal.tool,
+                parameters: proposal.parameters,
+                grounding: proposal.grounding,
+              },
+              notice: it
+                ? "Non ancora eseguito: confermalo qui per eseguirlo."
+                : "Not done yet: confirm it here to run it.",
+            };
+          } else {
+            emptyNotice = it
+              ? "L'azione proposta non è stata eseguita e non è stato possibile spostarla qui."
+              : "The proposed action was not run, and it couldn't be moved here.";
+          }
+        } else if (failure?.sessionId === id) {
+          row = "failed";
+          const f = failure;
+          const saved = await write(f.prompt, f.message, f.action ? { action: f.action } : {});
+          if (saved) chatId = saved.conversationId;
+          else emptyNotice = couldNotMove;
+        } else {
+          // Nothing finished to carry: still listening, parsing or generating, a request the
+          // model was not asked, or a spoken "open chat" with no card. The turn ends here.
+          // A spoken "open chat" with no request behind it is simply "open the app".
+          row = trigger === "voice" && phase === "working" && !s.prompt ? "empty" : "unfinished";
+          abandonGeneration();
+          if (row === "unfinished") {
+            emptyNotice = it
+              ? "La richiesta all'assistente non era finita, quindi non è stata spostata qui."
+              : "The assistant request wasn't finished, so it wasn't moved here.";
+          }
         }
+
         // A newer invocation owns the screen now. Its surface is not ours to take down, and
         // this turn's conversation (if one was written) stays in history.
         if (!isCurrent(id)) {
           report("superseded", row, chatId);
           return null;
         }
-        if (!chatId) {
-          report("persist_failed", row);
-          return fail();
-        }
-        if (select) {
+        let shown: string | null = chatId;
+        // No app-side step registered (a test, or a host without the chat screen): the
+        // conversation is written and the surface hands over without selecting it.
+        try {
+          if (show) await show(chatId, chatId ? extras : { ...(emptyNotice ? { notice: emptyNotice } : {}) });
+        } catch (err) {
+          console.warn("[assist] Open chat could not show the conversation:", err);
+          if (chatId === null) {
+            report("select_failed", row);
+            return fail();
+          }
+          // The written conversation could not be shown: a new empty chat instead, never some
+          // other conversation. It stays in history.
           try {
-            await select(chatId);
-          } catch (err) {
-            console.warn("[assist] Open chat could not show the conversation:", err);
+            await show!(null, { notice: couldNotMove });
+            shown = null;
+          } catch {
             report("select_failed", row, chatId);
             return fail();
           }
-          if (!isCurrent(id)) {
-            report("superseded", row, chatId);
-            return null;
-          }
+        }
+        if (!isCurrent(id)) {
+          report("superseded", row, chatId);
+          return null;
         }
         // Hand the Activity to the full app, natively, LAST: once transferred no dismissal of
-        // this invocation can close it, so nothing may fail after this. Anything but a
-        // confirmed transfer fails closed on the card.
+        // this invocation can close it. Anything but a confirmed transfer fails closed on the
+        // card (another invocation, or the user's own launch, owns the Activity).
         const token = ownedToken(id);
         if (token) {
           const transferred = await transferAssistInvocation(token);
@@ -1408,27 +1654,29 @@ export const useAssistStore = create<AssistState>((set, get) => {
           }
           owned = null;
         }
-        report("opened_conversation", row, chatId);
+        report(shown ? "opened_conversation" : "opened_empty", row, shown);
         recordEnd("open_chat");
-        // The surface is done; the conversation is not. Ending the session stops
-        // anything still in flight from speaking over the chat screen, and the
-        // chat itself is already on disk. The transient record goes too — leaving
-        // it behind is what let a later invocation find a previous turn's
-        // persistedChatId and hand it back out of Open Chat.
+        // The surface is done; the conversation is not. Ending the session stops anything
+        // still in flight from speaking over the chat screen. The transient record goes too.
         persistInFlight = null;
         awaitingForeground = 0;
+        failure = null;
+        listenedFrom = null;
         set({
           active: false,
-          // NOT `leaving`: Open Chat stays in LODNARB, and the app is exactly what
-          // should render next.
+          // NOT `leaving`: Open Chat stays in LODNARB, and the app is exactly what should
+          // render next.
           leaving: false,
           sessionId: 0,
           phase: "idle",
+          pending: null,
           clarifying: null,
+          clarification: null,
           openChatError: null,
           session: { ...emptySession },
         });
-        return chatId;
+        // The conversation opened, or "" for a new empty chat.
+        return shown ?? "";
       };
 
       const promise = run().finally(() => {
@@ -1437,6 +1685,10 @@ export const useAssistStore = create<AssistState>((set, get) => {
       });
       openChatInFlight = { sessionId: id, promise };
       return promise;
+    },
+
+    setOpenChatSelector: (select: SelectConversation) => {
+      openChatSelector = select;
     },
 
     /** Done — leave and hand the screen back to whatever came before. */
@@ -1499,6 +1751,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         failed: false,
         pending: null,
         clarifying: null,
+        clarification: null,
         openChatError: null,
         // The transient record goes with it. A model answer that was written
         // down stays in history — this clears the in-memory session, never the
@@ -1507,6 +1760,8 @@ export const useAssistStore = create<AssistState>((set, get) => {
         session: { ...emptySession },
       });
       // Nothing is owed to a session that no longer exists.
+      failure = null;
+      listenedFrom = null;
       awaitingForeground = 0;
       dismissing = 0;
       completion = null;

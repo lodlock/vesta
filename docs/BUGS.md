@@ -3686,7 +3686,17 @@ model or router ran. Full report with evidence, proposals and tests:
 awaiting owner review.
 
 ### 110. Assistant clarification follow-ups bypass the parser's answer reader
-**Status:** Open (investigated 2026-12-06). **Class:** pre-existing defect. **Goal:** G23.
+**Status:** FIXED in source (G23, 2026-12-06), physical retest outstanding. **Class:**
+pre-existing defect. **Goal:** G23.
+
+Fix: the store keeps the parser's structured `clarification` and passes it, with the raw reply,
+to `processDeterministic(…, pending)`; `readScheduling` reads it with `answerClarification`
+(and `unreadableAnswer` for an unreadable time). Concatenation remains only for world time,
+which has no structured question. `DeterministicResult.input` is the completed request, which a
+written conversation records. Tests: `lib/orchestrator/__tests__/deterministic-follow-up.test.ts`
+(real parser), `lib/store/__tests__/assist-open-chat-transfer.test.ts`.
+
+Original finding:
 
 - `assist-store.handle` appends each spoken follow-up raw onto `clarifying`, which is the whole
   earlier utterance, and `processDeterministic` parses the result as a new request with
@@ -3697,7 +3707,19 @@ awaiting owner review.
 - Existing assist tests mock `processDeterministic`, so the real composition was never tested.
 
 ### 111. Compact dictated clock readings ("701 p.m.", "1230 a.m.", "1901") are unread
-**Status:** Open. **Class:** pre-existing defect. **Goal:** G23.
+**Status:** FIXED in source (G23, 2026-12-06), physical retest outstanding. **Class:**
+pre-existing defect. **Goal:** G23.
+
+Fix: `scanClock` reads a compact 3–4 digit clock with a meridiem (hour 1–12) or, without one,
+only with a strong anchor ("at", "alle", utterance start). A time-like token that cannot be read
+("1375 pm", "19:01 pm", "19 p.m.") becomes the new `unreadable-time` clarification, which says
+what was heard and is answered by `unreadableAnswer`; it is never silently dropped or
+reinterpreted. An hour over 12 with a meridiem is no longer accepted (pre-existing impossible
+hour). Grounding's temporal evidence widened with it; `ROUTER_ADMISSION_POLICY_VERSION` is 2
+(D-A4), with the example manifest and `docs/router-model-contract.md` updated. Tests:
+`lib/scheduling/__tests__/dictated-clock.test.ts`.
+
+Original finding:
 
 - `scanClock` skips any number over 23 and has no rule for a 3–4 digit compact reading, so
   the request becomes `missing-time`.
@@ -3709,7 +3731,14 @@ awaiting owner review.
   `ROUTER_ADMISSION_POLICY_VERSION` bump (D-A4).
 
 ### 112. "seven oh one PM" sets a 19:00 alarm labelled "oh one"
-**Status:** Open. **Class:** pre-existing defect, **wrong-value action**. **Goal:** G23.
+**Status:** FIXED in source (G23, 2026-12-06), physical retest outstanding. **Class:**
+pre-existing defect, **wrong-value action**. **Goal:** G23.
+
+Fix: after the hour, `oh`/`o` + one digit (word or numeral) is read as minutes 01–09. Explicit
+regression: "seven oh one PM" → 19:01 with no "oh one" label
+(`lib/scheduling/__tests__/dictated-clock.test.ts`).
+
+Original finding:
 
 - After the hour, `oh`/`o` + a digit is not read as minutes 01–09. The minutes default to 0
   and the rest becomes the label.
@@ -3720,7 +3749,32 @@ awaiting owner review.
 - No question is asked.
 
 ### 113. Open chat cannot leave a clarify, failed, error, confirm or busy card
-**Status:** Open. **Class:** pre-existing design gap. **Goal:** G23.
+**Status:** FIXED in source (G23, 2026-12-06), physical retest outstanding. **Class:**
+pre-existing design gap. **Goal:** G23.
+
+Fix: Open chat always navigates; transfer is a separate decision per card
+(`assist-store.openChat`):
+
+- completed → its receipt, never re-run;
+- handoff → re-owned, as before;
+- clarify → request + question written, the question re-held for that conversation
+  (`holdClarification`), so a typed answer completes it;
+- confirm → the card's confirmation is invalidated and the proposal is written as a toolCall
+  without a result, armed in the chat for a fresh confirmation (D-A2,
+  `chat-store.armTransferredProposal`);
+- failed → request, the failure as shown, and the attempted action's own failed receipt;
+- unfinished/unwritable → a new empty chat with an explanation (`openAssistChat(null)`), the
+  turn's own generation abandoned.
+
+Refusals left: a stale tap, a card already leaving, and a native owner that is not this
+invocation (fails closed on the card). Spoken "open chat" (D-A3,
+`lib/assist/open-chat-command.ts`): a whole-utterance EN/IT command checked before any
+deterministic layer; it adopts the live card and takes the button's path. Not covered: the
+lock-screen surface (`lib/lockscreen/locked-turn.ts`) keeps its own continuation path. Tests:
+`lib/store/__tests__/assist-open-chat-transfer.test.ts`, `lib/assist/__tests__/open-chat*.test.ts`,
+updated `assist-action-history`, `assist-cancellation`, `assist-dismiss-race`.
+
+Original finding:
 
 - `openChat` refuses unless the session is complete or already persisted. It keeps the card
   with a notice and has no navigation fallback. Transfer eligibility and navigation are one

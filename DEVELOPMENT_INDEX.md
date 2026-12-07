@@ -79,8 +79,8 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 | G20 | Deferred directions | — | PARKED | — | none |
 | G21 | User-customizable visual theming | — | NOT STARTED (static palette exists) | G01 (soft), G11 (per-profile themes) | `theme-tokens-runtime` |
 | G22 | GenieX llama.cpp lane for ordinary users | #103 #104 | NOT STARTED | G15 M6 (import UX, soft) | `geniex-gguf-lane` |
-| G23 | Assistant interaction reliability (alarm clarification, Open chat) | #110 #111 #112 #113 | NOT STARTED (investigated) | D-A1 (base); G24-M1 (soft, for retest evidence) | `assist-clarification-reliability` |
-| G24 | Local diagnostic event log | #114 #115 | NOT STARTED (investigated) | D-A1 (base, M1) | `diagnostic-event-log` |
+| G23 | Assistant interaction reliability (alarm clarification, Open chat) | #110 #111 #112 #113 | **IMPLEMENTED in source** on `rebrand-lodnarb` (D-A1), physical retest outstanding | G24-M1 (done) | committed on `rebrand-lodnarb` |
+| G24 | Local diagnostic event log | #114 #115 | **M1 IMPLEMENTED in source** on `rebrand-lodnarb` (`e76f7e4`); M2+ not started | D-A1 (base, M1) | M1 on `rebrand-lodnarb`; later `diagnostic-event-log` |
 | G25 | No automatic external reporting | #116 | NOT STARTED (audit done) | D-P1 (dependency removal) | `privacy-no-auto-reporting`, `user-bug-report` |
 | G26 | Onboarding configuration presets | — | NOT STARTED (recorded) | G11, G24, G25 | none yet |
 
@@ -917,8 +917,12 @@ by what actually ran, and per-thread selection as on build 1094.
 
 ## G23 — Assistant interaction reliability
 
-**Status:** NOT STARTED (investigated 2026-12-06). **Proposed branch:**
-`assist-clarification-reliability`. **Related:** BUGS #110, #111, #112, #113; report
+**Status:** IMPLEMENTED in source 2026-12-06 on `rebrand-lodnarb` (owner decision D-A1), as its
+own commit after G24-M1. M1–M3 done, including D-A2 (confirm cards carry the proposal
+unexecuted for a fresh confirmation) and D-A3 (spoken "open chat"); D-A4 done
+(`ROUTER_ADMISSION_POLICY_VERSION` 2). Physical retest outstanding (needs an owner-authorized
+APK). The lock-screen Open chat path is unchanged (non-goal). **Proposed branch (superseded by
+D-A1):** `assist-clarification-reliability`. **Related:** BUGS #110, #111, #112, #113; report
 `docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md` §1–§2.
 
 - **Objective:**
@@ -955,7 +959,10 @@ by what actually ran, and per-thread selection as on build 1094.
 
 ## G24 — Local diagnostic event log
 
-**Status:** NOT STARTED (investigated 2026-12-06). **Proposed branch:** `diagnostic-event-log`.
+**Status:** M1 IMPLEMENTED in source 2026-12-06 on `rebrand-lodnarb` (`e76f7e4`): migration 20
+`diagnostic_events`, assistant events, Diagnostics controls (on/off, 24 h content opt-in,
+reproduction marker, Clear), export section, #115 fixed. M2+ NOT STARTED. Physical persistence
+retest outstanding. **Proposed branch:** `diagnostic-event-log`.
 **Related:** BUGS #114, #115; ROADMAP "Local diagnostic event log"; report §3–§4.
 
 - **Objective:** one shared, persisted, bounded, privacy-separated local event log that makes
@@ -1036,10 +1043,10 @@ reporting"; report §5.
 | D-T1…D-T4 | Theme presets, per-profile themes, dynamic color, export format | G21 milestones |
 | ~~#102~~ | **Resolved 2026-12-06:** English by default until other localizations exist | — |
 | ~~Backronyms~~ | **Resolved 2026-12-06:** owner supplied 59 lines | — |
-| D-A1 | Base branch for G24-M1/G23: wait for G01's merge, or cut from `rebrand-lodnarb` (recommended: after the round-3 APK is built) | G23, G24-M1 |
-| D-A2 | Open chat on a pending confirm card: decline and note (recommended) or carry it | G23-M3 |
-| D-A3 | A spoken "open chat" / "apri la chat" surface command | G23-M3 (optional) |
-| D-A4 | Widen grounding evidence for the new clock forms and bump `ROUTER_ADMISSION_POLICY_VERSION` (recommended) | G23-M1 |
+| ~~D-A1~~ | **Resolved 2026-12-06:** continue on `rebrand-lodnarb`, no intermediate round-3 APK; G24-M1 then G23 as separate commits; no merge of unaccepted rebrand work | — |
+| ~~D-A2~~ | **Resolved 2026-12-06:** Open chat invalidates the card's confirmation; the proposal transfers unexecuted and needs a fresh confirmation in chat. Navigation never authorizes or repeats an action | — |
+| ~~D-A3~~ | **Resolved 2026-12-06:** an explicit spoken Open chat command (implemented, G23) | — |
+| ~~D-A4~~ | **Resolved 2026-12-06:** policy version bumped to 2 (implemented, G23) | — |
 | D-P1 | Remove FCM / Firebase Installations / datatransport from the build (BUGS #116) | G25-M1 |
 | D-V1 | Next base version 0.4.1 | next official APK |
 | G01-V1 | RESOLVED 2026-12-06. The archive lists 9 original files (not 11, as first reported). Owner authorized copying the three never-archived 1210 outputs (`native-debug-symbols.zip`, `sdkDependencies.txt`, manifest-merger report) into a separate supplemental folder with its own checksums and provenance, and seeding an in-project Gradle home from `~/.gradle` (9.4.1 distribution + `modules-2` only). Clean `full` prebuild, Kotlin compile and 128 JVM tests passed; no build number consumed | G01 Kotlin compile (done); APK 1211 still needs owner authorization |

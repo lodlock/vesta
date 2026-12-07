@@ -285,7 +285,7 @@ describe("Open chat writes a completed model-selected action once, as it ran", (
     const chatId = await state().openChat(select, id);
 
     expect(chatId).not.toBeNull();
-    expect(select).toHaveBeenCalledWith(chatId);
+    expect(select).toHaveBeenCalledWith(chatId, {});
     // Nothing ran again: one generation, no dispatch from the store.
     expect(orch.processMessage).toHaveBeenCalledTimes(1);
     expect(orch.executeToolCall).not.toHaveBeenCalled();
@@ -363,16 +363,30 @@ describe("only an explicit tap on THIS card is Open chat", () => {
 });
 
 describe("proposals, confirmations, cancellations and failures stay truthful", () => {
-  it("a pending model proposal is not an action: nothing written, Open chat has nothing to open", async () => {
+  // D-A2: Open chat on a confirm card invalidates the card's confirmation and carries the
+  // proposal into the chat as NOT RUN, armed for a fresh confirmation there.
+  it("a pending model proposal is not an action: Open chat carries it unexecuted, for a fresh confirmation", async () => {
     modelProposal();
     const id = await invoke("set a timer for forty-five seconds");
     expect(state().phase).toBe("confirm");
     expect(state().session).toMatchObject({ kind: "model", complete: false, prompt: "set a timer for forty-five seconds" });
     expect(state().session.evidence).toBeUndefined();
-    expect(await state().openChat(select, id)).toBeNull();
-    expect(state().openChatError).toMatch(/nothing from this request/);
+    const chatId = await state().openChat(select, id);
+    expect(chatId).toBeTruthy();
     expect(orch.executeToolCall).not.toHaveBeenCalled();
-    expect(count("messages")).toBe(0);
+    // The card can no longer confirm it.
+    expect(state().pending).toBeNull();
+    await state().confirm(true);
+    expect(orch.executeToolCall).not.toHaveBeenCalled();
+    const [user, assistant] = await db.getMessages(chatId!);
+    expect(user.content).toBe("set a timer for forty-five seconds");
+    expect(JSON.parse(assistant.toolCall!)).toMatchObject({ tool: "set_timer" });
+    // No result: it did not run.
+    expect(assistant.toolResult ?? null).toBeNull();
+    expect(select).toHaveBeenCalledWith(chatId, expect.objectContaining({
+      proposal: expect.objectContaining({ messageId: assistant.id, tool: "set_timer", grounding: expect.objectContaining({ source: "model" }) }),
+      notice: expect.stringMatching(/Not done yet/),
+    }));
   });
 
   it("a confirmed model proposal is executed once, not auto-written, and Open chat stores its real result", async () => {
@@ -419,17 +433,27 @@ describe("proposals, confirmations, cancellations and failures stay truthful", (
     expect(state()).toMatchObject({ phase: "done", failed: true });
     expect(state().session.complete).toBe(false);
     expect(state().session.evidence).toBeUndefined();
-    expect(await state().openChat(select, id)).toBeNull();
-    expect(count("messages")).toBe(0);
+    // Open chat writes the failure truthfully: the request, the failure as shown, and the
+    // attempted action's own failed receipt. Never a success, never a second dispatch.
+    const chatId = await state().openChat(select, id);
+    expect(chatId).toBeTruthy();
+    expect(orch.executeToolCall).toHaveBeenCalledTimes(1);
+    const [user, assistant] = await db.getMessages(chatId!);
+    expect(user.content).toBe("set a timer for forty-five seconds");
+    expect(assistant.content).toBe("Action failed");
+    expect(JSON.parse(assistant.toolResult!)).toMatchObject({ success: false, error: "no clock app" });
   });
 
-  it("a model-selected action that failed is neither written nor recorded", async () => {
+  it("a model-selected action that failed is not auto-written; Open chat writes the failure as it was", async () => {
     modelTimer({ success: false });
     const id = await invoke("give me forty-five seconds on the clock");
     expect(state()).toMatchObject({ phase: "done", failed: true });
     expect(state().session.complete).toBe(false);
-    expect(await state().openChat(select, id)).toBeNull();
     expect(count("messages")).toBe(0);
+    const chatId = await state().openChat(select, id);
+    const [, assistant] = await db.getMessages(chatId!);
+    expect(JSON.parse(assistant.toolResult!)).toMatchObject({ success: false });
+    expect(orch.executeToolCall).not.toHaveBeenCalled();
   });
 });
 

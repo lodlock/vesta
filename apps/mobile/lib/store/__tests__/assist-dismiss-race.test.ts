@@ -452,7 +452,7 @@ describe("Open chat opens exactly this invocation's conversation, with what it a
 
     expect(opened).not.toBeNull();
     expect(opened).not.toBe(PREVIOUS_CHAT);
-    expect(select).toHaveBeenCalledWith(opened);
+    expect(select).toHaveBeenCalledWith(opened, {});
     const [user, assistant] = savedMessages();
     expect(user).toMatchObject({ role: "user", content: "set a 30 second timer", conversationId: opened });
     expect(user.createdAt).toBe(invokedAt);
@@ -548,14 +548,29 @@ describe("Open chat fails closed when ownership cannot be established", () => {
     await settle(turn);
   });
 
-  it("a write that fails is reported, and nothing is selected", async () => {
+  // BUGS #113: navigation is independent of transfer. A write that fails opens a NEW empty
+  // chat with an explanation — never some other conversation, and never a refusal to launch.
+  it("a write that fails opens a new empty chat with an explanation", async () => {
     mockSave.mockRejectedValue(new Error("SQLITE_FULL"));
     const { turn } = await invoke("set a 30 second timer", 51, true);
     const select = jest.fn(async () => {});
 
+    expect(await state().openChat(select)).toBe("");
+    expect(select).toHaveBeenCalledTimes(1);
+    expect(select).toHaveBeenCalledWith(null, { notice: expect.stringMatching(/couldn't be moved here/) });
+    expect(state()).toMatchObject({ active: false, sessionId: 0 });
+    await settle(turn);
+  });
+
+  it("when even the empty chat cannot be shown, the card stays with a notice", async () => {
+    mockSave.mockRejectedValue(new Error("SQLITE_FULL"));
+    const { turn } = await invoke("set a 30 second timer", 52, true);
+    const select = jest.fn(async () => {
+      throw new Error("no chat screen");
+    });
+
     expect(await state().openChat(select)).toBeNull();
-    expect(select).not.toHaveBeenCalled();
-    expect(state()).toMatchObject({ active: true, sessionId: 51 });
+    expect(state()).toMatchObject({ active: true, sessionId: 52 });
     expect(state().openChatError).toMatch(/Couldn't open/);
     await settle(turn);
   });

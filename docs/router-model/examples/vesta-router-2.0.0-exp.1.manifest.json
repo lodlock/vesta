@@ -40,7 +40,7 @@
     "maxVestaVersion": null,
     "requiredRouterProtocolVersion": 3,
     "toolSchemaVersion": 2,
-    "minRouterAdmissionPolicyVersion": 1
+    "minRouterAdmissionPolicyVersion": 2
   },
 
   "inferenceContract": {

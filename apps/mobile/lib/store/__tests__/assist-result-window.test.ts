@@ -350,7 +350,7 @@ describe("the user acts before the window ends", () => {
     const opened = await state().openChat(select);
     expect(opened).not.toBeNull();
     expect(opened).not.toBe(PREVIOUS_CHAT);
-    expect(select).toHaveBeenCalledWith(opened);
+    expect(select).toHaveBeenCalledWith(opened, {});
     expect(state()).toMatchObject({ active: false, leaving: false, autoFinishPending: false });
 
     await advance(60_000);
@@ -581,7 +581,7 @@ describe("one setting for every ordinary completed result card", () => {
     const opened = await state().openChat(select);
     expect(opened).toBe(written);
     expect(opened).not.toBe(PREVIOUS_CHAT);
-    expect(select).toHaveBeenCalledWith(written);
+    expect(select).toHaveBeenCalledWith(written, {});
     expect(state()).toMatchObject({ active: false, autoFinishPending: false });
 
     await advance(60_000);

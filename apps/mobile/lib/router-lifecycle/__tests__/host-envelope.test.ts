@@ -128,9 +128,11 @@ describe("the envelope this build reports", () => {
     expect(host.supportedManifestVersions).toEqual([...SUPPORTED_ROUTER_MANIFEST_VERSIONS]);
   });
 
-  it("enforces admission policy v1", () => {
-    expect(thisBuild().routerAdmissionPolicyVersion).toBe(1);
-    expect(ROUTER_ADMISSION_POLICY_VERSION).toBe(1);
+  // 2 since G23 (D-A4): grounding reads compact and "oh" clocks. A manifest declaring 1 is
+  // still satisfied; the comparison is `>=`.
+  it("enforces admission policy v2", () => {
+    expect(thisBuild().routerAdmissionPolicyVersion).toBe(2);
+    expect(ROUTER_ADMISSION_POLICY_VERSION).toBe(2);
   });
 
   it("reports the LiteRT-LM runtime version with its prerelease suffix", () => {

@@ -65,6 +65,17 @@
 //      contact target before a confirmation card is built so an unresolvable
 //      target is never offered for approval.
 //
+// WHAT VERSION 2 CHANGES (2026-12-06, G23, owner decision D-A4)
+//
+// Grounding's temporal evidence (`lib/scheduling/grounding.ts`) and the parser it agrees
+// with (`scanClock`, used by the temporal screen) now read compact dictated clocks ("701
+// p.m.", "1230 a.m.", "at 1901") and minutes spoken with "oh" ("seven oh one"). A value that
+// was refused as unreadable can now be admitted, so evidence WIDENED and this number moved.
+// Nothing else changed: every refusal of version 1 still refuses, a contradictory reading
+// ("19 pm", "19:01 pm") is still refused, and a time-shaped value the parser cannot read is
+// now an explicit `unreadable-time` question rather than a silent missing time. A manifest
+// that declares 1 is still satisfied (the comparison is `>=`).
+//
 // WHEN TO INCREMENT IT
 //
 // Whenever admission or execution semantics change in a way that could
@@ -117,7 +128,7 @@
  * this build provides is refused, never loaded and never silently replaced by
  * another backend's model.
  */
-export const ROUTER_ADMISSION_POLICY_VERSION = 1;
+export const ROUTER_ADMISSION_POLICY_VERSION = 2;
 
 /**
  * What a manifest that declares no requirement is read as.

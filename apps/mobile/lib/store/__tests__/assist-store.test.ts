@@ -120,7 +120,7 @@ describe("scheduling stays local", () => {
 
     await state().handle("set a five minute timer");
 
-    expect(mockScheduling).toHaveBeenCalledWith("set a five minute timer", "en", undefined, expect.stringMatching(/^assist-session:\d+$/));
+    expect(mockScheduling).toHaveBeenCalledWith("set a five minute timer", "en", undefined, expect.stringMatching(/^assist-session:\d+$/), null, null);
     expect(mockProcess).not.toHaveBeenCalled();
     expect(mockEnsureModelLoaded).not.toHaveBeenCalled();
     expect(spokenWords()).toEqual(["Timer set for 5 minutes"]);
@@ -212,6 +212,8 @@ describe("clarification stays local", () => {
       "en",
       undefined,
       expect.stringMatching(/^assist-session:\d+$/),
+      null,
+      null,
     );
     // Resolved by the parser — still no model.
     expect(mockEnsureModelLoaded).not.toHaveBeenCalled();

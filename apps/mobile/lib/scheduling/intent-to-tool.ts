@@ -220,6 +220,9 @@ export function clarificationFor(
       "That sounded like two things at once — which should I set first?",
     "out-of-range": "That duration doesn't look right — how long should it be?",
     "time-in-past": "That time has already passed — when should I set it for?",
+    "unreadable-time": detail?.heard
+      ? `I heard “${detail.heard}” but couldn't read it as a time. What time should I set it for? For example “7:01 PM” or “seven oh one PM”.`
+      : "I couldn't read that as a time. What time should I set it for?",
   };
   const it: Record<AmbiguityReason, string> = {
     "missing-duration": "Di quanto deve essere il timer?",
@@ -231,6 +234,9 @@ export function clarificationFor(
       "Mi sembrano due cose insieme — quale imposto per prima?",
     "out-of-range": "Quella durata non torna — di quanto deve essere?",
     "time-in-past": "Quell'orario è già passato — per quando lo imposto?",
+    "unreadable-time": detail?.heard
+      ? `Ho sentito “${detail.heard}” ma non riesco a leggerlo come orario. A che ora lo imposto? Per esempio “19:01”.`
+      : "Non riesco a leggerlo come orario. A che ora lo imposto?",
   };
   return lang === "it" ? it[reason] : en[reason];
 }

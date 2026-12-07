@@ -95,6 +95,12 @@ const TEMPORAL_PATTERNS: Record<Language, RegExp[]> = {
     /\b\d{1,2}\s*[:.]\s*\d{2}\b/,
     /\b\d{1,2}\s*(?:a\.?m\.?|p\.?m\.?)\b/,
     /\bo'?clock\b/,
+    // Compact dictated clocks — "701 p.m.", "1230am" — and minutes spoken with "oh":
+    // "seven oh one", "7 o 1". `scanClock` reads both (BUGS #111, #112); the screen must not
+    // refuse a time the parser resolves. Widening evidence: ROUTER_ADMISSION_POLICY_VERSION 2.
+    // (An anchored compact reading, "at 1901", is already evidence by the anchor rule below.)
+    /\b\d{3,4}\s*(?:a\.?m\.?|p\.?m\.?)\b/,
+    /\b(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|twenty one|twenty two|twenty three)\s+(?:oh|o)\s+(?:[0-9]|one|two|three|four|five|six|seven|eight|nine)\b/,
     // Durations and offsets: "in 5", "for 30 seconds", "half an hour".
     /\b\d+\s*(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|week|weeks|month|months|year|years)\b/,
     // "half an hour", "half a minute", "a quarter of an hour", "half past".
