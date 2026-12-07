@@ -1,0 +1,120 @@
+# Round-3 physical acceptance checklist: G01 + G23 + G24-M1
+
+**Status:** PREPARED 2026-12-06. Not run. It needs one owner-authorized official APK from
+`rebrand-lodnarb` at or after the commit that adds this file (`build-release.ps1 -Profile full
+-Signing official`). No APK is authorized by this document.
+
+**Expected identity of the APK under test:** application ID `com.postcog.lodnarb`; version
+`0.4.1.<n>` where `<n>` is whatever the shared allocator issues (higher than 1213); the first
+APK under the four-component rule. Record `<n>`, the commit and the APK SHA-256 at the top of
+the results.
+
+**How to record each row:** PASS / FAIL / NOT RUN, plus the observed text or value. For a FAIL,
+note the time, then export Diagnostics (with the event log) before trying anything else.
+
+**Before starting:**
+
+1. Install over 1212 (same signer, higher versionCode), not a clean install, so the upgrade path
+   is exercised.
+2. Diagnostics → Event log: logging **on** (the default). Content opt-in **off**.
+3. Note the current Clock app alarm list, so new alarms can be told apart.
+4. Make sure LODNARB is the default digital assistant (G01 row A3 checks this).
+
+---
+
+## A. G01 round 3 (corrected items only)
+
+| # | Step | Expected |
+|---|---|---|
+| A1 | Settings → footer | `LODNARB 0.4.1.<n> · PostCog`, the same string as Diagnostics → build and Android App Info → version (#107) |
+| A2 | Android App Info → LODNARB | version `0.4.1.<n>`; no stale "0.4.0" |
+| A3 | Settings → Assistant | the status line is correct ("LODNARB is your digital assistant"); the button opens Android's assistant settings; the instructions are shown; change the role in Android and return: the status updates on return (#108) |
+| A4 | Home-screen widget chat bar, and Quick Chat | placeholder `Message...` (#109) |
+| A5 | Cold start | the startup loading/backronym line shows and the splash hands over without a seam |
+| A6 | Palette | **not in this round**: the palette and theme (T1) are not implemented. The app should look as it did on 1212 |
+
+## B. G23: alarm parsing (thread chat and the assistant)
+
+Run each in **thread chat** (type it) and on the **assistant** (say it). After each alarm that
+is set, **open the Clock app and read the alarm's actual time and label**: that value, not the
+bubble, is the result.
+
+| # | Utterance | Expected (both surfaces) | Clock app |
+|---|---|---|---|
+| B1 | "Set an alarm for 701 p.m." (the incident) | a 19:01 proposal at once; no question; no model | 19:01, no stray label |
+| B2 | "Set an alarm for 1001 pm" (the 1212 pre-upgrade finding, BUGS #118) | 22:01 at once; no question; no model | 22:01 |
+| B3 | "Set an alarm for 1230 a.m." | 00:30 | 00:30 |
+| B4 | "Set an alarm at 1901" | 19:01 | 19:01 |
+| B5 | "Set an alarm for seven oh one PM" (**wrong-time regression**) | 19:01. **Never** 19:00, and never a label "oh one" | 19:01, no "oh one" label |
+| B6 | "Set an alarm for 7 o'clock PM" | 19:00 | 19:00 |
+| B7 | "Set an alarm for seven o'clock" (**genuine ambiguity**) | the question "Do you mean 7 AM or 7 PM?"; answer "PM" → 19:00 | 19:00 |
+| B8 | "Set an alarm for 1375 pm" (unreadable) | a question that says what it heard ("1375 pm"); no alarm; no model | nothing new |
+| B9 | B8, then answer "1375 pm" again | the question again, deterministically (no model, no "You didn't ask…" sentence) | nothing new |
+| B10 | B8, then answer "10:01 pm" | 22:01 | 22:01 |
+| B11 | "Set an alarm", then "1001 pm" | the missing-time question, then 22:01, no model | 22:01 |
+| B12 | "Set an alarm for 1901" (no "at") | a question naming "1901", not a guess | nothing until answered |
+| B13 | Italian: "Imposta una sveglia alle 19:01", and "Imposta una sveglia" → "alle 7" | 19:01; then the missing-time question and 07:00 | 19:01; 07:00 |
+
+## C. G23: clarification transfer, fresh confirmation, Open chat
+
+Confirmation setting **on** (the default) unless the row says otherwise.
+
+| # | Step | Expected |
+|---|---|---|
+| C1 | Assistant: "Set an alarm for 1375 pm" → the question card → **tap Open chat** | LODNARB opens a chat showing the request and the question; typing "10:01 pm" there completes it as 22:01 (Clock: 22:01). The question is answered once, not twice |
+| C2 | Same as C1, but **say "open chat"** at the question card | the same as C1 |
+| C3 | Assistant: "Set an alarm for 701 p.m." → the **confirm** card → tap Open chat | the chat shows the proposal **not yet run**, with its own Confirm/Cancel. The Clock app has no new alarm until **Confirm in chat** is tapped. The card itself can no longer confirm |
+| C4 | C3, then Confirm in chat | exactly **one** 19:01 alarm in the Clock app |
+| C5 | C3, then Cancel in chat | no alarm |
+| C6 | Assistant: a request that completes ("Set a timer for 2 minutes") → the done card → Open chat | the receipt appears in a chat; the timer is **not** started a second time (Clock: one timer) |
+| C7 | Assistant: something that fails (for example deny the alarm permission or use an unsupported request) → the failed card → Open chat | the chat shows the failure exactly as it happened, never as success |
+| C8 | Assistant: start a model answer, and tap Open chat while it is generating | a new empty chat with a short explanation; the abandoned turn does not appear later |
+| C9 | Say "open chat" with no card on screen | a new empty chat |
+| C10 | Say "open chat GPT and ask what the weather is" | **not** the Open chat command (handled as ordinary input or a provider handoff, never as navigation) |
+| C11 | Italian: "apri la chat" on a question card | the same as C2 |
+| C12 | Done / Back / Home on each card type | unchanged from 1212 |
+
+## D. Duplicate-action prevention
+
+| # | Step | Expected |
+|---|---|---|
+| D1 | C3 → Confirm in chat → go back to the assistant and try the old card | the card cannot confirm; still one alarm |
+| D2 | Double-tap Confirm in chat quickly | one alarm |
+| D3 | C6 then reopen the same chat and scroll | the receipt is shown once; nothing re-runs on reopen |
+| D4 | Thread chat: "Set a timer for 10 minutes", then "ok thanks" | one timer; the follow-up runs nothing |
+| D5 | Thread chat: "Set an alarm for 1375 pm", then "hmm, let me think" (reaches the model), then "10:01 pm" | no alarm from the model turn; the question lasted one turn, so the bare "10:01 pm" sets nothing on its own (expected strictness, BUGS #118) |
+
+## E. Deterministic → model continuity (BUGS #118)
+
+| # | Step | Expected |
+|---|---|---|
+| E1 | Thread chat: "Set an alarm for 1375 pm" → question → "what time do people usually wake up?" | a model answer that clearly saw the earlier request (it may mention the alarm); no alarm is set |
+| E2 | E1's model bubble → producer/debug line | names the model; the turn before it is marked deterministic |
+| E3 | If a model proposes an alarm in E1 and it is refused | the refusal text is still the 1212 wording ("You didn't ask for an alarm…"): **known open defect #118(1)**, record it, not a new failure |
+
+## F. G24-M1: diagnostic event log
+
+| # | Step | Expected |
+|---|---|---|
+| F1 | Diagnostics → Event log | logging on; content opt-in off; Clear and "Mark reproduction start" present |
+| F2 | Tap **Mark reproduction start**, then run B1 and C3/C4 on the assistant | — |
+| F3 | Export Diagnostics | the "assistant interactions (event log)" section contains, in order and correlated by invocation and action ids: the reproduction marker, invocation, deterministic layer and parse summary, confirmation, Open chat (trigger, card phase, result), the dispatch with tool and outcome, and how the interaction ended |
+| F4 | **Privacy with the reproduction marker**: in F3's export | transcripts appear **only as shapes** (for example "W W W for N3 MER"), never the spoken words. Marking a reproduction did **not** turn on content capture; the content opt-in is still off |
+| F5 | Force-stop LODNARB (Android App Info → Force stop), reopen, export again | every event from F2–F3 is still there; a new process-start event follows them (**persistence across process restart**) |
+| F6 | Reboot the phone, reopen, export | the same events persist |
+| F7 | Turn the content opt-in **on**, run B1 by voice, export | the words appear for events emitted while the opt-in was on, and the opt-in shows its 24-hour expiry |
+| F8 | Turn the opt-in **off**, export | the stored words are blanked; only shapes remain |
+| F9 | Turn logging **off**, run B1, export | nothing after the `log_disabled` marker; LODNARB behaves exactly as with logging on |
+| F10 | Turn logging back on; Clear; export | the log is empty apart from new events |
+| F11 | Lock and unlock the screen several times with no handoff pending, export | no screen-off/user-present flood in the handoff trace (#115) |
+
+## G. Outstanding and out of scope (record, do not fail the round on these)
+
+- **Lock-screen Open chat is unchanged** (`lib/lockscreen/locked-turn.ts`, a G23 non-goal). If it
+  is tried, record what happens as an observation for the follow-up, not as a G23 failure.
+- **BUGS #118(1)–(2):** the refusal wording and its attribution (row E3).
+- **Theme T1–T5** and the palette: not implemented.
+- **G25-M1** (removal of the Firebase push stack): not started. The APK under test still
+  contains it (BUGS #116); no "zero telemetry" claim follows from this round.
+- Accelerated GenieX inference and the app's own creation of router directories: still
+  untested from round 2.

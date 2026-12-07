@@ -429,6 +429,45 @@ One "Report a problem" flow:
 - an explicit Submit;
 - no background queue or retry.
 
+### Distribution-aware update discovery — PLANNED (G19-M1; cross-reference G25)
+Owner requirement, 2026-12-06. Planning only; not to be implemented now.
+
+- **Distribution channel is its own build input**, independent of the signing mode
+  (`official` / `community` / `development`) and of the feature profile (`full`, `default`,
+  `npu-scheduling-only`). Proposed values: `github` (APKs from GitHub Releases), `sideload`
+  (no update discovery at all), and one value per store (for example `play`, `fdroid`) when a
+  store distribution exists. Recorded in build provenance like the other inputs; a build
+  without it is `not-recorded`, which disables discovery (fail closed).
+- **GitHub/APK distributions** may optionally check the public GitHub Releases of the
+  official repository for a newer **compatible** version.
+  - **Opt-in, off by default.** Nothing is checked until the user turns it on. Turning it on
+    is not consent to anything else.
+  - **Configurable check frequency** (for example daily, weekly, manual only), plus a
+    user-initiated "Check now".
+  - The check is an anonymous read of the public release list: no account, no device
+    identifier, no installation ID, no usage or diagnostic data, no cookies; the request
+    carries nothing a release feed does not need. It is labelled as a user-authorized network
+    operation (ROADMAP "No automatic external reporting"), never a reporting channel.
+  - Shows the installed and the available version (MAJOR.MINOR.PATCH.BUILD), and the release
+    notes.
+  - **Acquisition is explicitly user-initiated**: the user opens the release page or starts
+    the download themselves. No automatic APK download and no silent installation.
+- **Store distributions** delegate update management to their store. No GitHub check exists
+  in those builds (not merely disabled).
+- **Notifications are local.** An "update available" notification, if the user enables one,
+  is built and delivered locally by LODNARB from the result of its own check (D-P1, G25). No
+  remote push, no device registration, no telemetry, no automatic diagnostic reporting.
+- **Compatibility guards** decide whether a release is offered at all, before anything is
+  shown:
+  - **signing compatibility:** only a release signed with the certificate this install was
+    signed with (official → the public pin; community → that developer's own certificate),
+    because Android refuses an update from a different signer;
+  - **application identity:** the same application ID (`com.postcog.lodnarb`);
+  - **feature-profile compatibility:** a release built with the same feature profile, unless
+    the release notes declare a supported transition;
+  - **downgrade protection:** only a strictly higher versionCode; never an older or equal one.
+  A release that fails a guard is not offered, and Diagnostics says why.
+
 ### Onboarding configuration presets — PLANNED (G26)
 At first run, the user may pick **Privacy First**, **Balanced/Hybrid** or **Functionality
 First**.

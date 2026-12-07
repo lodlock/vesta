@@ -12,7 +12,8 @@ rename, destructive cleanup and any Gradle run. No historical APK or archive was
 | `e76f7e4` | G24-M1: persisted local diagnostic event log with assistant events; #114, #115 |
 | `f7eabcf` | G23: dictated clock readings, parser-read follow-ups, Open chat transfer, spoken "open chat"; #110–#113; D-A2, D-A3, D-A4 |
 | `65796d8` | D-V1: base version 0.4.1; era-aware historical APK verification (#117) |
-| *(docs commit)* | theme architecture proposal, D-P1 findings and removal mechanism, this report, goal docs |
+| `29e21d2` | theme architecture proposal, D-P1 findings and removal mechanism, this report, goal docs |
+| *(follow-up docs commit, Part 3)* | owner review follow-up: theme decisions, historical APK verification, the 1212 continuity finding and its regression tests, G25-M1 migration requirements, update-discovery plan, round-3 checklist |
 
 ---
 
@@ -184,11 +185,13 @@ issue (BUGS #93). It is not caused by these changes.
 - export, Clear and the opt-in behave as the unit tests show.
 
 **#117**
-- run `verify-apk` with `--output-metadata` and `--output-file app-release.apk` against the
-  archived 1210 and 1212 files (read-only).
+- ~~run `verify-apk` against the archived 1210 and 1212 files~~ **done** (Part 3, §3.1).
 
 **G25-M1 and theme T1**
-- not started; they await owner review.
+- not started. Theme decisions are settled (§3.3); T1 waits for the owner's review of
+  `docs/theme-architecture.md`. G25-M1 waits for the round-3 physical validation (§3.4).
+
+The full physical list is `docs/reports/2026-12-06-round3-physical-checklist.md`.
 
 ## Blockers
 
@@ -199,3 +202,98 @@ None for the scoped work. Everything further needs owner review or authorization
 - starting G25-M1;
 - the merge;
 - the rename.
+
+---
+
+## Part 3: Owner review follow-up (2026-12-06)
+
+No APK, installation, theme implementation, notification replacement, merge, push or Gradle
+run. Historical artifacts were read only.
+
+### 3.1 Historical APK verification (#117)
+
+Run from `apps/mobile` at `29e21d2` with the revised verifier, against the preserved official
+APKs and **their original Gradle `output-metadata.json`**:
+
+- 1210: `recovery/lodnarb-1210-official/LODNARB-1210-full-caf92cb-official.apk`, metadata
+  `original-build-outputs/apk/output-metadata.json` (`versionCode` 1210, `versionName` `0.4.0`,
+  `outputFile` `app-release.apk`), commit `caf92cba1333f14b063c5f4cf63976b9ce62e657`.
+- 1212: `recovery/lodnarb-1212-official/LODNARB-1212-full-0fec2e1-official.apk`, metadata
+  `original-build-outputs/outputs/apk/release/output-metadata.json` (`versionCode` 1212,
+  `versionName` `0.4.0`, `outputFile` `app-release.apk`), commit
+  `0fec2e19d57414d0650b0001c01a46fb09c13021`.
+
+| Case | Command shape | 1210 | 1212 |
+|---|---|---|---|
+| Historical rule, archived copy | `verify-apk full <apk> --version-code N --commit C --output-metadata M --output-file app-release.apk` (rule by era, the default) | **exit 0**: `APK features: NPU: on · Router: on · Scheduling-only: off`, `APK version: 0.4.0`, `Version rule: pre-scheme (build <= 1212), manifest versionName MAJOR.MINOR.PATCH` | **exit 0**, identical lines |
+| Same, `--version-rule by-era` explicitly | | exit 0 | exit 0 |
+| Gradle's original `app-release.apk` copy, no `--output-file` | | exit 0 | exit 0 |
+| **New-release rule** pinned, as `build-release.ps1` does | `… --version-rule four-component` | **exit 1**: `MISMATCH: Manifest versionName is '0.4.0', expected '0.4.0.1210' (MAJOR.MINOR.PATCH.BUILD).` | **exit 1**: `… expected '0.4.0.1212' …` |
+| Archived name without `--output-file` | | — | exit 1: `output-metadata.json describes app-release.apk, not LODNARB-1212-full-0fec2e1-official.apk.` |
+| Wrong build number (1210 for 1212) | | — | exit 1: `build number is 1212, but this run allocated 1210.` |
+| Wrong commit | | — | exit 1: `built from commit 0fec2e1…, but this run built caf92cb…` |
+| Wrong metadata (1210's for 1212) | | — | exit 1: `Manifest versionCode 1210 differs from the APK's embedded build number 1212.` |
+| Wrong profile (`default`) | | — | exit 1: `Expected NPU=off; generated stamp says on.` / `Router=off` |
+| Signer | `release-signing.js verify-apk <apk> --mode official` | exit 0, `CB:75:2B:5C…65:79:CB (CN=LODNARB, O=PostCog)`, pinned | exit 0, same |
+
+Conclusion: historical three-component versions are accepted under their original rule, and
+the four-component MAJOR.MINOR.PATCH.BUILD rule that new releases must meet still refuses them,
+so new-APK requirements are not weakened. `build-features.test.ts`: 60/60.
+
+**Artifacts untouched:** all 48 files under both archive folders were hashed (SHA-256) and
+listed with size and modification time before and after: identical. The recorded `SHA256SUMS`
+(APK, mapping) and `SHA256SUMS.original` (9 and 24 original outputs) all verify.
+
+### 3.2 Pre-upgrade finding on 1212: deterministic → model continuity (BUGS #118)
+
+"Set an alarm for 1001 pm" → deterministic "What time should I set it for?" → "1001 pm" →
+"You didn't ask for an alarm…" attributed to Qwen3 4B.
+
+- **Not lost context.** The clarification is persisted as an ordinary assistant message and
+  replayed into the model's history; only in-memory failure bubbles are skipped; a
+  two-message conversation is nowhere near the 20-message window.
+- **Not a model misreading.** The sentence is LODNARB's own `unrequestedActionRefusal`. The
+  model proposed `set_alarm` from that context; the guard refused because 1212's parser could
+  not read "1001 pm", so no scheduling authority existed. Correct by the context-is-not-authority
+  invariant.
+- **Addressed by G23:** both utterances are now read by the parser (22:01, no model), and an
+  unreadable time-shaped answer re-asks deterministically.
+- **Remaining defects (open, not fixed):** the refusal wording is false when the user had asked
+  and the parser's own question was pending; and the producer line attributes the guard's
+  sentence to the model. Both are recorded in BUGS #118.
+- **Regression tests:** `lib/orchestrator/__tests__/deterministic-model-transition.test.ts`
+  (10, real orchestrator, assertions on the model's actual `CompletionMessage[]` input with
+  synthetic thread fixtures in chat-store's stored shapes). All pass.
+
+### 3.3 Theme decisions recorded
+
+`docs/theme-architecture.md` §6: T-1 follow the system appearance by default with explicit
+Light/Dark overrides (effective when T4 ships; light until then); T-2 white bordered assistant
+bubbles; T-3 mist splash, offline integration check passed (transparent field, §4.2), physical
+check at T4, ivory kept if it fails; T-4 `#36704F`. The user-overridable architecture and the
+live miniature interface preview (§2.6) are kept as requirements. Not implemented.
+
+### 3.4 G25-M1 migration requirements
+
+`docs/investigations/2026-12-06-d-p1-local-notifications.md` §5a–§6: the replacement waits for
+round-3 validation. Because expo-notifications stores pending reminders only as Java-serialized
+objects in its own SharedPreferences, the migration is a bridge release (LODNARB-owned
+reminder table, import while expo is present) then the swap, with explicit legacy-alarm
+cancellation, idempotent re-arm, same channel ID and reboot/package-replaced recovery, so no
+reminder is lost or delivered twice. The 1212 archive confirms the push stack (27 manifest
+lines; Firebase Messaging, Installations and DataTransport in `sdkDependencies.txt`).
+
+### 3.5 Distribution-aware update discovery (plan only)
+
+ROADMAP "Distribution-aware update discovery" and `DEVELOPMENT_INDEX.md` G19-M1, cross-referenced
+with G25. Not implemented.
+
+### 3.6 Validation of this follow-up
+
+| Check | Result |
+|---|---|
+| New test file | 10/10 |
+| Full Jest | **358 suites, 6,729 tests, all passing** (one more suite and 10 more tests than Part 2) |
+| `tsc --noEmit` | clean |
+| ESLint, new test file | 0 errors; 1 `import/first` warning (the same jest.mock-before-import pattern as `unrequested-action.test.ts`) |
+

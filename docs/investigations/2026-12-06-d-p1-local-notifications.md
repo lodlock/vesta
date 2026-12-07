@@ -5,6 +5,10 @@
 - Removal: **not implemented**. It is the separately scoped milestone **G25-M1**, as the owner
   directed.
 - No Gradle run, no APK, no dependency changed.
+- **Owner review (2026-12-06):** the LODNARB-owned module is accepted as the direction. The
+  replacement **does not start** until the current assistant reliability fixes (G23, G24-M1)
+  are physically validated. The migration must preserve existing behaviour without duplicate
+  delivery (§6).
 
 **Owner decision (2026-12-06, resolved):** local notifications only.
 
@@ -40,7 +44,13 @@
   - the `c2dm` RECEIVE permission and `FirebaseInstanceIdReceiver`.
 - The existing release merged manifest
   (`apps/mobile/android/app/build/intermediates/merged_manifests/release/processReleaseManifest/AndroidManifest.xml`,
-  from an earlier build and only read here) contains all of them:
+  from an earlier build and only read here) contains all of them. **Confirmed on the shipped
+  official build 1212** from its archived outputs (read only,
+  `recovery/lodnarb-1212-official/original-build-outputs/`): the merged
+  `processReleaseMainManifest/AndroidManifest.xml` has 27 Firebase/c2dm/DataTransport lines,
+  and `sdkDependencies.txt` lists `firebase-messaging`, `firebase-installations`,
+  `firebase-datatransport`, `firebase-iid-interop`, `firebase-measurement-connector` and the
+  `com.google.android.datatransport` group. The manifest has:
   - `com.google.android.c2dm.permission.RECEIVE`;
   - `ExpoFirebaseMessagingService` and `FirebaseMessagingService` (`MESSAGING_EVENT`);
   - `FirebaseInstanceIdReceiver`;
@@ -59,6 +69,9 @@
   - `RemoteNotificationContent.kt`;
   - `FirebaseNotificationTrigger.kt`;
   - `DebugLogging.kt`.
+- expo-notifications also carries `serverregistration/` (`ServerRegistrationModule`,
+  `InstallationId`, `RegistrationInfo`): a persisted installation identifier and registration
+  record for Expo's push service. LODNARB never calls it; it disappears with the library.
 - **Other findings for the G25 audit (not push):**
   - `expo-application` declares the Play install-referrer library, which is where
     `BIND_GET_INSTALL_REFERRER_SERVICE` comes from. Its caller is still to be audited
@@ -130,6 +143,48 @@ module has no push code path at all.
 surveyed bundles a push path. The local part LODNARB needs is small, and Android-only code
 fits CLAUDE.md §19 ("minimal native code") because there is no TypeScript alternative to
 AlarmManager.
+
+## 5a. Sequencing
+
+1. Now: nothing. G23 and G24-M1 are physically validated first (round-3 checklist,
+   `docs/reports/2026-12-06-round3-physical-checklist.md`).
+2. G25-M1 starts only on the owner's instruction, on its own branch from the accepted
+   baseline, and its APK needs its own authorization.
+
+## 6. Migration requirements (owner, 2026-12-06)
+
+The replacement must preserve, with **no duplicate delivery**:
+
+| What | Where it lives today | How the migration preserves it |
+|---|---|---|
+| Notification channels | the `reminders` channel, created by `reminders.ts` through expo-notifications; the foreground-service channel created by `LodnarbService.kt` | Channels belong to the package and survive the update. The new module creates the **same channel ID** (`reminders`) with the same name and importance; `createNotificationChannel` on an existing ID keeps the user's own settings (sound, importance, blocked). The service channel is not touched |
+| User permission | `POST_NOTIFICATIONS` granted to the package; exact-alarm capability (`canScheduleExactAlarms`) | Per-package grants survive the update. The module reads them; it never re-prompts a user who already granted, and reports a denied or revoked state truthfully |
+| Pending reminders | **only** in expo-notifications' own store: SharedPreferences `expo.modules.notifications.SharedPreferencesNotificationsStore`, keys `notification_request-<id>`, values Base64 Java-serialized `NotificationRequest` objects, plus AlarmManager `PendingIntent`s addressed to expo's `NotificationsService`. LODNARB keeps no record of its own | The serialized values cannot be read once expo's classes are gone, so the import must happen **while expo-notifications is still present**. G25-M1 is therefore two steps: **(a) bridge** — reminders are also written to a LODNARB-owned SQLite table (numbered migration), and on first start the existing pending ones are imported through `getAllScheduledNotificationsAsync`; **(b) swap** — the release without expo-notifications re-arms every future reminder from that table. A device that skips the bridge release finds the legacy store with un-importable entries: the count is readable (the keys), so LODNARB tells the user locally how many reminders could not be carried over, rather than dropping them silently |
+| Cancellations | `cancelScheduledNotificationAsync` and the store | A cancelled reminder is deleted from the LODNARB table at once; the swap re-arms only rows that are pending and in the future |
+| Reboot recovery | expo's `NotificationsService` receiver on `BOOT_COMPLETED`, `REBOOT`, `QUICKBOOT_POWERON`, `MY_PACKAGE_REPLACED` | The module's `BootReceiver` handles the same four actions and re-arms from the LODNARB table. `MY_PACKAGE_REPLACED` is what re-arms reminders on the swap update itself |
+| Alarms and timers | `AlarmClock` intents to the Clock app (`SystemActionsModule.kt`) | Not part of this subsystem; untouched. The round-3 and G25-M1 checks confirm no change |
+| Foreground service | `LodnarbService.kt`, its own channel and `startForeground` | Untouched; it never used expo-notifications |
+
+**No duplicate delivery:**
+
+- AlarmManager alarms survive an app update. On the swap, the module **cancels each legacy
+  alarm explicitly** before re-arming it, by rebuilding expo's `PendingIntent` identity (the
+  component name as a string, the action and the per-identifier data URI, as
+  `NotificationsService.createNotificationTrigger` builds it). It never relies on the removed
+  receiver class silently dropping the broadcast.
+- Each reminder has one stable ID across both stores; re-arming is idempotent
+  (`FLAG_UPDATE_CURRENT` on the same request identity), so a bridge import, a boot and a
+  package replacement arriving together arm it once.
+- A reminder whose time passed while the device was off is delivered once, marked late, and
+  then deleted; it is never re-armed.
+- The legacy SharedPreferences file is cleared only after every importable entry is in the
+  LODNARB table and armed.
+
+**Tests (G25-M1 acceptance, in addition to §4):** JS unit tests for import, idempotent re-arm,
+cancellation and late delivery; Kotlin-side logic kept small and covered by the physical
+checks: update from the current release with pending reminders (fires once, at its time),
+reboot after the update, cancel after the update, a denied permission, and the channel
+settings the user changed before the update still in force after it.
 
 ## 5. Requirements recorded elsewhere
 

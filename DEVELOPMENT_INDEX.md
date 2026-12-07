@@ -44,8 +44,8 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | IMPLEMENTED (source); **physical round 2 on APK 1212: mostly passed, not yet accepted** (#107–#109 and two refinements corrected in source, 2026-12-06) | `rebrand-lodnarb` (`.worktrees/ln`) | Owner review of the palette proposal; next official APK (first with the four-component version, e.g. `0.4.0.<n>`); round-3 check of the corrected items only | Round 2 on **1212** (`0fec2e1`, archived in `recovery/lodnarb-1212-official/`) passed identity, branding, backronyms, About/language, assistant invocation/cancel, router Spike 25/25 ×2, app-created `geniex-spike/`, launcher/splash, widget launches, notifications, scheduling and deep links (details: BUGS "Physical acceptance of build 1212"). Corrected in source: Settings footer build number (#107, with the owner's MAJOR.MINOR.PATCH.BUILD version scheme), assistant settings status/action/instructions (#108), widget/Quick Chat placeholder (#109), startup backronym line; palette **proposed** in `docs/lodnarb-palette-proposal.md`, not applied. Untested: accelerated GenieX inference; the app's own creation of the router directories (existing ones are still shell-owned). Earlier APK 1210 (`caf92cb`) archived in `recovery/lodnarb-1210-official/`; 1208, 1209, 1211 and 1213 (agent Kotlin compile) are allowed gaps. Next: owner palette decision, then an official build and a round-3 check of #107–#109, the loading line and the palette |
-| G23–G26 | Assistant reliability, diagnostic event log, no automatic reporting, onboarding presets | Investigated 2026-12-06 (`docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md`; BUGS #110–#117). **G24-M1 and G23 implemented in source** on `rebrand-lodnarb`; D-A1–D-A4, D-P1 and D-V1 resolved | `rebrand-lodnarb` | — | Owner review; then one authorized official build and a physical retest (G01 round 3 + G24-M1 + G23); G25-M1 separately scoped |
+| G01 | LODNARB rebrand | IMPLEMENTED (source); **physical round 2 on APK 1212: mostly passed, not yet accepted** (#107–#109 and two refinements corrected in source, 2026-12-06) | `rebrand-lodnarb` (`.worktrees/ln`) | Owner review of the palette proposal; next official APK (first with the four-component version, e.g. `0.4.0.<n>`); round-3 check of the corrected items only | Round 2 on **1212** (`0fec2e1`, archived in `recovery/lodnarb-1212-official/`) passed identity, branding, backronyms, About/language, assistant invocation/cancel, router Spike 25/25 ×2, app-created `geniex-spike/`, launcher/splash, widget launches, notifications, scheduling and deep links (details: BUGS "Physical acceptance of build 1212"). Corrected in source: Settings footer build number (#107, with the owner's MAJOR.MINOR.PATCH.BUILD version scheme), assistant settings status/action/instructions (#108), widget/Quick Chat placeholder (#109), startup backronym line; palette **proposed** in `docs/lodnarb-palette-proposal.md`, not applied. Untested: accelerated GenieX inference; the app's own creation of the router directories (existing ones are still shell-owned). Earlier APK 1210 (`caf92cb`) archived in `recovery/lodnarb-1210-official/`; 1208, 1209, 1211 and 1213 (agent Kotlin compile) are allowed gaps. Palette and theme decisions settled 2026-12-06 (theme T-1…T-4); the palette is applied by theme T1, not in round 3. Next: an authorized official build and round 3 (`docs/reports/2026-12-06-round3-physical-checklist.md` §A, with G23 and G24-M1) |
+| G23–G26 | Assistant reliability, diagnostic event log, no automatic reporting, onboarding presets | Investigated 2026-12-06 (`docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md`; BUGS #110–#118). **G24-M1 and G23 implemented in source** on `rebrand-lodnarb`; D-A1–D-A4, D-P1, D-V1 and theme T-1…T-4 resolved; #117 verified on the archived 1210/1212 APKs; 1212 continuity finding investigated (#118: context intact, refusal wording open) | `rebrand-lodnarb` | Round 3: `docs/reports/2026-12-06-round3-physical-checklist.md` | Owner authorizes one official build; run round 3 (G01 + G23 + G24-M1). Then G25-M1 (not before round 3 passes); theme T1 after the owner reviews `docs/theme-architecture.md` |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -75,13 +75,13 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 | G16 | Memory v2 | #2 #8 #9 #10 | NOT STARTED | G11 (later) | `memory-v2-admission` |
 | G17 | Context, composer and failure UX | #13 #14 #15 | NOT STARTED | — | `context-aware-composer` |
 | G18 | Frontier providers follow-ups | — | PARTIAL | G11 (escalation) | `frontier-escalation-consent` |
-| G19 | Publication and lineage | — | DECISION ONLY | owner | none |
+| G19 | Publication and lineage | — | DECISION ONLY; M1 update discovery PLANNED | owner; M1: G25-M1 | none; M1 `update-discovery` |
 | G20 | Deferred directions | — | PARKED | — | none |
-| G21 | User-customizable visual theming | — | NOT STARTED (static palette exists) | G01 (soft), G11 (per-profile themes) | `theme-tokens-runtime` |
+| G21 | User-customizable visual theming | — | NOT STARTED (static palette exists); architecture and T-1…T-4 decided, document under owner review | G01 (soft), G11 (per-profile themes) | `theme-tokens-runtime` |
 | G22 | GenieX llama.cpp lane for ordinary users | #103 #104 | NOT STARTED | G15 M6 (import UX, soft) | `geniex-gguf-lane` |
-| G23 | Assistant interaction reliability (alarm clarification, Open chat) | #110 #111 #112 #113 | **IMPLEMENTED in source** on `rebrand-lodnarb` (D-A1), physical retest outstanding | G24-M1 (done) | committed on `rebrand-lodnarb` |
+| G23 | Assistant interaction reliability (alarm clarification, Open chat) | #110 #111 #112 #113 #118 | **IMPLEMENTED in source** on `rebrand-lodnarb` (D-A1), physical retest outstanding (round 3) | G24-M1 (done) | committed on `rebrand-lodnarb` |
 | G24 | Local diagnostic event log | #114 #115 | **M1 IMPLEMENTED in source** on `rebrand-lodnarb` (`e76f7e4`); M2+ not started | D-A1 (base, M1) | M1 on `rebrand-lodnarb`; later `diagnostic-event-log` |
-| G25 | No automatic external reporting | #116 | NOT STARTED (audit done) | D-P1 (dependency removal) | `privacy-no-auto-reporting`, `user-bug-report` |
+| G25 | No automatic external reporting | #116 | NOT STARTED (audit done; M1 mechanism and migration requirements accepted, start held until round 3 passes) | round-3 validation of G23/G24-M1 | `privacy-no-auto-reporting`, `user-bug-report` |
 | G26 | Onboarding configuration presets | — | NOT STARTED (recorded) | G11, G24, G25 | none yet |
 
 ---
@@ -98,10 +98,13 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 1a. **G24-M1 then G23: implemented in source 2026-12-06** on `rebrand-lodnarb` (D-A1: no
    intermediate round-3 APK, separate goal commits), with D-V1 (base 0.4.1, #117). Next: owner
    review, then one authorized official build and a single physical retest covering G01
-   round 3, G24-M1 and G23. **G25-M1** (D-P1 resolved: remove the push stack, guards, network
-   tests) is separately scoped and not started. **Theme T1** (`docs/theme-architecture.md`) can
-   ride with G01 once decisions T-1…T-4 are settled. G24-M2+ ride with the goals they
-   instrument; G26 waits for G11.
+   round 3, G24-M1 and G23 (`docs/reports/2026-12-06-round3-physical-checklist.md`). #117 is
+   verified on the archived APKs. **G25-M1** (D-P1 resolved: replace the push stack with a
+   LODNARB-owned local module, guards, network tests, migration without loss or duplicates)
+   starts **only after round 3 physically validates G23/G24-M1** (owner, 2026-12-06).
+   **Theme T1** (`docs/theme-architecture.md`, T-1…T-4 decided) waits for the owner's review
+   of that document. G24-M2+ ride with the goals they instrument; G26 waits for G11; G19-M1
+   (update discovery) is planned only.
 2. **G02 Diagnostics truthfulness** (#88, #90 first). Small, TypeScript-only, and it improves
    the evidence every later physical test relies on. It was first in the post-acceptance order.
 3. **G03 Qualcomm Hub discovery** (#91). Narrow, and it blocks NPU model choice on the
@@ -796,6 +799,18 @@ automatic by default.
 - Decisions: when to push `integration-2026-10-25`; whether `main` is fast-forwarded,
   merged or retired; the GitHub rename (D-R9); the companion router repo.
 - Constraints: preserve history and fork ancestry; no force-push; keep the `upstream` remote.
+- **M1 Distribution-aware update discovery (PLANNED 2026-12-06; owner: plan only, do not
+  implement).** ROADMAP "Distribution-aware update discovery". A distribution-channel build
+  input independent of signing mode and feature profile; GitHub/APK builds may check public
+  GitHub Releases for a newer compatible version, opt-in and off by default, with a
+  configurable frequency, release notes and installed/available version comparison;
+  acquisition only by explicit user action (no automatic download, no silent install); store
+  builds delegate to the store and contain no GitHub check. Any "update available"
+  notification is local (**cross-reference G25**, D-P1): no push, device registration,
+  telemetry or automatic reporting. Guards: signing compatibility, application identity,
+  feature-profile compatibility, downgrade protection. **Depends on:** G25-M1 (the local
+  notification module), G19 publication decisions (the official release repository).
+  **Proposed branch:** `update-discovery`.
 
 ## G20 — Deferred directions (PARKED)
 
@@ -805,10 +820,14 @@ this repo), iOS port and Mac Hub (parked), encryption at rest.
 
 ## G21 — User-customizable visual theming
 
-**Status:** NOT STARTED. **Architecture proposal for review (2026-12-06):**
+**Status:** NOT STARTED. **Architecture for review (2026-12-06):**
 `docs/theme-architecture.md`: typed semantic tokens, light (mist `#EAF1EF`) and dark presets,
-validated overrides, reactive resolution, native access before JS, staged plan T1–T5 and open
-decisions T-1…T-4. The owner approved the palette and asked for the foundation to be brought
+validated overrides, reactive resolution, native access before JS, staged plan T1–T5.
+**Owner decisions T-1…T-4 (2026-12-06):** follow the system appearance by default with explicit
+Light/Dark overrides (effective from T4); white bordered assistant bubbles; mist splash if it
+integrates cleanly (offline check passed, physical at T4); success `#36704F`. The live
+miniature interface preview stays a requirement (T5). T1 starts after the owner reviews the
+document. The owner approved the palette and asked for the foundation to be brought
 forward. The advanced editor is not to be built yet. Future goal, added 2026-12-02 at the owner's request; it must not
 delay G01. **Related:** ROADMAP "User-customizable visual theming"; ROADMAP "Mostly transparent
 assistant background" (G08) and "Compact chat-bar widget" (G09) are surfaces it will theme.
@@ -965,7 +984,14 @@ D-A1):** `assist-clarification-reliability`. **Related:** BUGS #110, #111, #112,
   - Open chat tests for every matrix row, plus a stale tap and `not_owner`;
   - tsc and full Jest.
   - Physical: the incident's exact utterances; `seven oh one PM`; Open chat from clarify,
-    failed and done cards; Done/Back/Home unchanged.
+    failed and done cards; Done/Back/Home unchanged. Full list:
+    `docs/reports/2026-12-06-round3-physical-checklist.md` (sections B–E).
+- **Pre-upgrade finding (#118, 1212):** "Set an alarm for 1001 pm" → question → "1001 pm" →
+  "You didn't ask for an alarm…". Investigated: the deterministic turns were in the model's
+  input; the sentence is LODNARB's admission refusal (no parser authority for "1001 pm" on
+  1212). G23 reads both utterances without a model. Open follow-ups: the refusal wording when
+  the parser's own question was pending, and its attribution to the model (G02). Regression
+  tests: `lib/orchestrator/__tests__/deterministic-model-transition.test.ts`.
 
 ## G24 — Local diagnostic event log
 
@@ -1002,7 +1028,13 @@ retest outstanding. **Proposed branch:** `diagnostic-event-log`.
 
 **Status:** NOT STARTED (dependency and APK audit done 2026-12-06). **D-P1 RESOLVED 2026-12-06:**
 strictly local notifications; M1 is a separately scoped milestone, not started; removal
-mechanism proposed in `docs/investigations/2026-12-06-d-p1-local-notifications.md`. **Proposed
+mechanism in `docs/investigations/2026-12-06-d-p1-local-notifications.md`, **accepted by the
+owner 2026-12-06**. **Start held** until the round-3 physical validation of G23/G24-M1 passes.
+**Migration requirement (owner):** preserve notification channels, user permissions, pending
+reminders, timers, alarms, cancellations, reboot recovery and the foreground service, with no
+duplicate delivery (document §6: a bridge release imports expo's pending reminders into a
+LODNARB-owned table before the swap). **Cross-reference:** G19-M1 update discovery uses this
+module for any local "update available" notification. **Proposed
 branches:** `privacy-no-auto-reporting` (M1), `user-bug-report` (M2). **Related:** BUGS #116; ROADMAP
 "No automatic external reporting" (a standing requirement) and "User-initiated bug
 reporting"; report §5.
@@ -1057,6 +1089,9 @@ reporting"; report §5.
 | G12 | Router P2 before a trained router model exists | G12-P2 |
 | G19 | Push, `main` reconciliation | publication |
 | D-T1…D-T4 | Theme presets, per-profile themes, dynamic color, export format | G21 milestones |
+| ~~T-1…T-4~~ | **Resolved 2026-12-06:** system appearance by default with Light/Dark overrides; white bordered assistant bubbles; mist splash (conditional); success `#36704F` (`docs/theme-architecture.md` §6) | — |
+| Theme doc | Owner review of `docs/theme-architecture.md` before T1 | G21-T1 |
+| Round 3 | Authorize one official build and run `docs/reports/2026-12-06-round3-physical-checklist.md` | G01, G23, G24-M1 acceptance; G25-M1 start |
 | ~~#102~~ | **Resolved 2026-12-06:** English by default until other localizations exist | — |
 | ~~Backronyms~~ | **Resolved 2026-12-06:** owner supplied 59 lines | — |
 | ~~D-A1~~ | **Resolved 2026-12-06:** continue on `rebrand-lodnarb`, no intermediate round-3 APK; G24-M1 then G23 as separate commits; no merge of unaccepted rebrand work | — |

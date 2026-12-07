@@ -3850,8 +3850,9 @@ Original finding:
 - Removal is owner decision D-P1.
 
 ### 117. Preserved APKs fail the four-component manifest-version check
-**Status:** FIXED in source (2026-12-06, with D-V1); not yet run against the archived 1210/1212
-files. **Class:** G01 follow-up defect. **Goal:** G01 (tool in G05 if G01 is accepted first).
+**Status:** FIXED in source (2026-12-06, with D-V1); **verified against the archived official
+1210 and 1212 APKs and their original `output-metadata.json`** (2026-12-06, read only; results
+below). **Class:** G01 follow-up defect. **Goal:** G01 (tool in G05 if G01 is accepted first).
 
 Fix (`plugins/build-features.js`): the rule is chosen by the APK's own embedded build number:
 at or below `LAST_PRE_SCHEME_BUILD` = 1212, the versionName must equal the base exactly; above
@@ -3860,6 +3861,23 @@ names the file Gradle wrote, for a renamed archive copy. `build-release.ps1` pin
 `--version-rule four-component`, so a new build is never judged by the historical rule.
 Requirements for new APKs are unchanged. Tests: `plugins/__tests__/build-features.test.ts`
 ("era-aware rule"). D-V1: base version 0.4.1 (`app.json`). See `docs/build-numbers.md`.
+
+Archive verification (2026-12-06, `node plugins/build-features.js verify-apk full …` from
+`rebrand-lodnarb` at `29e21d2`; full log in
+`docs/reports/2026-12-06-assistant-reliability-implementation.md` Part 3, §3.1):
+
+| Case | 1210 (`caf92cb`) | 1212 (`0fec2e1`) |
+|---|---|---|
+| Archived copy, `--output-metadata` + `--output-file app-release.apk`, rule by era | exit 0, "pre-scheme (build <= 1212), MAJOR.MINOR.PATCH", versionName `0.4.0` | exit 0, same |
+| Gradle's own `app-release.apk` copy, no `--output-file` | exit 0 | exit 0 |
+| `--version-rule four-component` (what `build-release.ps1` requires of a new build) | exit 1: expected `0.4.0.1210` | exit 1: expected `0.4.0.1212` |
+| Archived name without `--output-file` | — | exit 1: metadata describes `app-release.apk` |
+| Wrong build number / commit / metadata file / profile | — | exit 1 each |
+| `release-signing.js verify-apk --mode official` | exit 0, pinned certificate | exit 0, pinned certificate |
+
+Before and after: 48 archive files, SHA-256, size and modification time identical; the
+recorded `SHA256SUMS` and `SHA256SUMS.original` both pass. Nothing was modified, moved or
+rebuilt.
 
 Original finding:
 
@@ -3870,6 +3888,56 @@ Original finding:
 - Proposed: choose the rule by the artifact's own era (the three-component rule for pre-scheme
   APKs, stated in the output), plus an explicit expected output-file name.
 - Historical APKs and archives are not modified.
+
+### 118. Pre-upgrade (1212): a guard refusal after a clarification reads as the model denying the request
+**Status:** Open, PRE-EXISTING (observed on 1212, before the G23 changes; **not** a failure of
+G23). The incident's parsing failure is fixed in source by G23 (#111); one wording defect
+remains. **Class:** misleading refusal text and attribution (no unsafe action). **Goal:** G23
+follow-up (refusal wording) / G02 (attribution).
+
+Physical, 1212, ordinary thread chat:
+
+```text
+user     Set an alarm for 1001 pm
+LODNARB  What time should I set it for?           (deterministic, 7 ms)
+user     1001 pm
+"Qwen3 4B Instruct": You didn't ask for an alarm, timer, reminder or event, so I haven't set anything.
+```
+
+Investigation (source reading plus `lib/orchestrator/__tests__/deterministic-model-transition.test.ts`,
+which drives the real orchestrator and inspects the model's actual input):
+
+- **Deterministic turns are in the model's history.** The clarification is a `text` response,
+  persisted as an ordinary assistant message, and `runTurn` replays it; only an in-memory
+  failure bubble (`Message.failure`, `planFailure` with no text) is skipped. The conversation
+  was two messages long, far inside the 20-message window, so **nothing was trimmed**.
+- **The model understood the context.** The last sentence is not model prose: it is LODNARB's
+  own admission refusal, `unrequestedActionRefusal` (`lib/guards/admission.ts`). The model
+  proposed `set_alarm`; the guard refused it because 1212's parser could not read "1001 pm",
+  either in the request or as the answer to its own question, so no scheduling authority
+  existed. That refusal was correct: context is not authority.
+- **Fixed by G23:** "Set an alarm for 1001 pm" now proposes 22:01 with no question and no
+  model; "1001 pm" answering the parser's question completes it with no model; an unreadable
+  time-shaped answer ("1375 pm") re-asks deterministically and never reaches the model.
+
+Remaining defects (not fixed; recorded for the owner):
+
+1. **The refusal text is false in this situation.** "You didn't ask for an alarm…" is what the
+   user reads after they did ask. It is correct only for an unprompted proposal. When the
+   conversation held the parser's own clarification for the same family this turn (the
+   pending question was taken and not completed), the refusal should say that the time could
+   not be read and nothing was set, and re-ask. A wording change only: it does not widen
+   authority, so `ROUTER_ADMISSION_POLICY_VERSION` is unchanged.
+2. **Attribution.** The bubble's producer line names the model, because the model generated the
+   refused call, so the guard's own sentence reads as the model's. The producer record should
+   say "refused by LODNARB (unrequested-action)" alongside the model that proposed it (G02).
+
+Regression coverage added (10 tests): the incident phrases with no model; the unreadable
+answer staying deterministic; the request and LODNARB's question reaching the model in order as
+user/assistant turns (EN and IT); a deterministic receipt's `[Tool: … → success]` annotation;
+byte-stable prefixes across a deterministic → model → model sequence; no authority from that
+context (a model `set_alarm` after a non-answer is refused, and the question lasts one turn);
+no repeat of an executed deterministic timer; per-conversation isolation.
 
 ## Existing parked issues
 
