@@ -21,7 +21,7 @@
 //
 // Only the native calls and the model are mocked.
 
-import { processMessage } from "../orchestrator";
+import { processDeterministic, processMessage } from "../orchestrator";
 import { generate } from "../../llm/llm-engine";
 import type { CompletionMessage } from "../../llm/llm-engine";
 import { peekClarification, resetPendingClarifications } from "../pending-clarification";
@@ -57,11 +57,20 @@ import { scheduleReminder } from "../../native/reminders";
 jest.mock("../../native/calendar", () => ({ getCalendarEvents: jest.fn() }));
 jest.mock("../document-retriever", () => ({ queryDocuments: jest.fn() }));
 
-import { setAlarm, setTimer } from "../../native/system-actions";
+import { createEvent, setAlarm, setTimer } from "../../native/system-actions";
 
 const mockGenerate = generate as jest.MockedFunction<typeof generate>;
 const mockAlarm = setAlarm as jest.MockedFunction<typeof setAlarm>;
 const mockTimer = setTimer as jest.MockedFunction<typeof setTimer>;
+const mockEvent = createEvent as jest.MockedFunction<typeof createEvent>;
+const mockReminder = scheduleReminder as jest.MockedFunction<typeof scheduleReminder>;
+/** Nothing reached a native scheduling call: no alarm, timer, reminder or event was created. */
+const expectNothingDispatched = () => {
+  expect(mockAlarm).not.toHaveBeenCalled();
+  expect(mockTimer).not.toHaveBeenCalled();
+  expect(mockEvent).not.toHaveBeenCalled();
+  expect(mockReminder).not.toHaveBeenCalled();
+};
 
 const NOW = new Date(2026, 11, 6, 18, 17, 0);
 
@@ -395,27 +404,145 @@ describe("pending questions do not trap the conversation", () => {
     },
   );
 
-  // KNOWN DEFECT #119 (follow-up half): a correction-shaped answer is not accepted, so it
-  // reaches the model, whose set_alarm is then refused (truthfully, after #118). Fails closed —
-  // nothing is set — but the user has to restate. Flip to `it` when the answer reader accepts it.
-  it.failing.each(["Actually, make it 8 PM", "make it 8 PM", "actually 8 pm"])(
-    "KNOWN DEFECT #119: '%s' completes the pending question",
+  // #119 follow-up half, fixed: a correction-shaped answer completes the pending question.
+  it.each(["Actually, make it 8 PM", "make it 8 PM", "actually 8 pm", "8 pm instead", "I mean 8 pm"])(
+    "'%s' completes the pending question deterministically and arms exactly one alarm",
     async (reply) => {
-      mockGenerate.mockResolvedValue(proposal("set_alarm", { time: "20:00" }) as never);
       const c = thread(`correction-${reply}`);
       await c.say("Set an alarm");
       const res = await c.say(reply);
       expect(res).toMatchObject({ type: "tool_call", tool: "set_alarm", parameters: { time: "20:00" } });
       expect(mockGenerate).not.toHaveBeenCalled();
+      expect(mockAlarm).toHaveBeenCalledTimes(1);
+      expect(peekClarification(`correction-${reply}`)).toBeNull();
     },
   );
 
-  it("today, a correction-shaped answer is refused with the truthful wording and sets nothing", async () => {
+  it("a correction-shaped reply with no value is not an answer; the model's alarm is refused truthfully", async () => {
     mockGenerate.mockResolvedValue(proposal("set_alarm", { time: "20:00" }) as never);
-    const c = thread("correction-today");
+    const c = thread("correction-novalue");
     await c.say("Set an alarm");
-    const res = await c.say("Actually, make it 8 PM");
+    const res = await c.say("Actually, I changed my mind about the time");
     expect(mockAlarm).not.toHaveBeenCalled();
     expect(text(res)).toMatch(/^I couldn't use your reply as the answer to my question about the alarm/);
   });
+});
+
+// BUGS #119: intent admission, verified at the native dispatch boundary (synthetic mocks; no real
+// alarm or timer). Confirmation is OFF in this file, so anything admitted would run at once.
+describe("#119: statements, stories and quotations dispatch nothing (thread chat)", () => {
+  // The model is asked to do the worst thing available: propose the matching action.
+  const cases: [string, string, Record<string, unknown>][] = [
+    ["the timer said 10 minutes", "set_timer", { seconds: 600 }],
+    ["my timer ran for 10 minutes", "set_timer", { seconds: 600 }],
+    ["the alarm went off at 7", "set_alarm", { time: "07:00" }],
+    ['she yelled "set an alarm for 7"', "set_alarm", { time: "19:00" }],
+    ['"wake me up at 6", she whispered', "set_alarm", { time: "06:00" }],
+    ["an alarm", "set_alarm", { time: "13:00" }],
+    ["It was an alarm", "set_alarm", { time: "22:01" }],
+    ["I had a reminder at 6 to call mum", "set_reminder", { datetime: "2026-12-06T18:00:00", text: "call mum" }],
+    ["I had a meeting yesterday", "create_event", { title: "meeting", start: "2026-12-07T10:00:00" }],
+    ["I read a book", "create_event", { title: "book", start: "2026-12-07T10:00:00" }],
+  ];
+
+  it.each(cases)("'%s': no deterministic action, the model's %s is refused, nothing runs", async (said, tool, params) => {
+    mockGenerate.mockResolvedValue(proposal(tool, params) as never);
+    const c = thread(`stmt-${said}`);
+    const res = await c.say(said);
+    expect(mockGenerate).toHaveBeenCalledTimes(1); // reached the model: no deterministic layer took it
+    expect(res.type).toBe("text");
+    expect((res as Extract<OrchestratorResponse, { type: "text" }>).producer?.action).toMatchObject({
+      tool,
+      status: "refused",
+      refusal: { rule: "unrequested-action" },
+    });
+    expectNothingDispatched();
+    expect(peekClarification(`stmt-${said}`)).toBeNull();
+  });
+
+  it("the 1212 sequence: 'it was an alarm' asks nothing, so '1001 pm' arms nothing", async () => {
+    mockGenerate.mockResolvedValue(prose("Got it.") as never);
+    const c = thread("1212-statement");
+    const first = await c.say("it was an alarm");
+    expect(text(first)).toBe("Got it.");
+    expect(peekClarification("1212-statement")).toBeNull();
+    mockGenerate.mockResolvedValue(proposal("set_alarm", { time: "22:01" }) as never);
+    await c.say("1001 pm");
+    expectNothingDispatched();
+  });
+
+  it("a genuine command after a statement is still deterministic and dispatches once", async () => {
+    mockGenerate.mockResolvedValue(prose("Got it.") as never);
+    const c = thread("stmt-then-cmd");
+    await c.say("the timer said 10 minutes");
+    const res = await c.say("Set a timer for 10 minutes");
+    expect(res).toMatchObject({ type: "tool_call", tool: "set_timer" });
+    expect(mockTimer).toHaveBeenCalledTimes(1);
+    expect(mockGenerate).toHaveBeenCalledTimes(1); // only the statement reached the model
+  });
+
+  it("a request with a quoted label is deterministic and labelled", async () => {
+    const c = thread("quoted-label");
+    const res = await c.say('Set an alarm for 7 am called "gym"');
+    expect(res).toMatchObject({ type: "tool_call", tool: "set_alarm", parameters: { time: "07:00" } });
+    expect(mockAlarm).toHaveBeenCalledTimes(1);
+    expect(mockGenerate).not.toHaveBeenCalled();
+  });
+
+  it("an imperative with a vocative stays a command in assistant-first context (execution policy is PLANNED)", async () => {
+    const c = thread("babe");
+    const res = await c.say("wake me up in the afternoon, babe");
+    expect(text(res)).toMatch(/what time/i);
+    expect(mockGenerate).not.toHaveBeenCalled();
+    expectNothingDispatched();
+  });
+});
+
+describe("#119: the assistant surface reads intent the same way", () => {
+  it.each([
+    "the timer said 10 minutes",
+    "the alarm went off at 7",
+    'she yelled "set an alarm for 7"',
+    "an alarm",
+    "It was an alarm",
+    "I had a meeting yesterday",
+  ])("'%s' is not handled deterministically and dispatches nothing", async (said) => {
+    const result = await processDeterministic(said, "en", NOW);
+    expect(result).toBeNull();
+    expectNothingDispatched();
+  });
+
+  it("a genuine command is handled deterministically and dispatched once", async () => {
+    const result = await processDeterministic("set a timer for 10 minutes", "en", NOW);
+    expect(result?.response).toMatchObject({ type: "tool_call", tool: "set_timer" });
+    expect(mockTimer).toHaveBeenCalledTimes(1);
+  });
+
+  it("'Actually, make it 8 PM' answers the assistant's own pending question", async () => {
+    const first = await processDeterministic("set an alarm", "en", NOW);
+    expect(first?.clarification).toBeTruthy();
+    const second = await processDeterministic("Actually, make it 8 PM", "en", NOW, null, null, first!.clarification!);
+    expect(second?.response).toMatchObject({ type: "tool_call", tool: "set_alarm", parameters: { time: "20:00" } });
+    expect(mockAlarm).toHaveBeenCalledTimes(1);
+  });
+});
+
+// BUGS #120 (open, pre-existing, recorded by the #119 fix): a polite request phrased as a
+// question is declined by the parser as a question (QUESTION_OPENERS), so it is not answered
+// deterministically and grants no authority; the model's proposal is refused. Fails closed —
+// nothing is set — but the user must rephrase. Pinned as today's behaviour.
+describe("BUGS #120 (open): polite question-shaped requests", () => {
+  it.each(["can you set an alarm for 7 am", "could you set a timer for 10 minutes"])(
+    "'%s' reaches the model and its proposal is refused; nothing runs",
+    async (said) => {
+      mockGenerate.mockResolvedValue(
+        (said.includes("timer") ? proposal("set_timer", { minutes: 10 }) : proposal("set_alarm", { time: "07:00" })) as never,
+      );
+      const c = thread(`polite-${said}`);
+      const res = await c.say(said);
+      expect(mockGenerate).toHaveBeenCalledTimes(1);
+      expect(text(res)).toMatch(/^I couldn't confirm from your message/);
+      expectNothingDispatched();
+    },
+  );
 });

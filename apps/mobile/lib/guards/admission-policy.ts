@@ -76,6 +76,16 @@
 // now an explicit `unreadable-time` question rather than a silent missing time. A manifest
 // that declares 1 is still satisfied (the comparison is `>=`).
 //
+// WHAT DID NOT MOVE IT (2026-12-07, G23 #119, owner decision E-1)
+//
+// Intent admission. The parser now reads a family only from an utterance phrased as a request
+// (`asksForScheduling`), and the router lane refuses — escalates, never dispatches — a
+// scheduling proposal on an utterance that does not ask for one. Both are NEW refusals. The
+// answer reader also accepts a correction-shaped reply ("actually, make it 8 PM"); that widens
+// what completes the parser's OWN pending question on the deterministic path, which runs
+// before the router lane and grants a router nothing: no routed call that version 2 refused
+// is admitted by this change. A stricter host satisfies every manifest that declares 2.
+//
 // WHEN TO INCREMENT IT
 //
 // Whenever admission or execution semantics change in a way that could

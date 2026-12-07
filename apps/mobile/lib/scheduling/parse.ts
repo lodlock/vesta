@@ -808,6 +808,9 @@ export function scanClock(tokens: string[], lang: Language): ClockHit | null {
     // "ten minutes" is a duration, never 10:00.
     if (UNITS[lang][tokens[num.next] ?? ""] !== undefined) continue;
     const prev = tokens[i - 1] ?? "";
+    // "an alarm" is not one o'clock (BUGS #119): an article opening a segment is an article.
+    // After a real anchor it may still be an hour ("all'una" is one o'clock).
+    if (i === 0 && ARTICLES[lang].includes(tokens[i])) continue;
     const anchored =
       i === 0 ||
       (lang === "en" && /^(at|by|around|for)$/.test(prev)) ||
@@ -1672,6 +1675,241 @@ export function resolveClockInstant(
   return { at: am.getTime() <= pm.getTime() ? am : pm, rule: "next-occurrence" };
 }
 
+// ── Affirmative request: is the user ASKING for a scheduling action? ────────
+//
+// Recognizing a scheduling word is not evidence of a request (BUGS #119). "It was an alarm",
+// "the timer said 10 minutes", "the alarm went off at 7", 'she yelled "set an alarm for 7"' and
+// "I had a meeting yesterday" all contain a family's vocabulary and a readable value, and before
+// this gate every one of them opened a clarification, built a confirmation card, granted a
+// model calendar authority — or, for the timer, which is not confirm-gated, STARTED one.
+//
+// So intent is decided before any value is extracted, and from the utterance's SHAPE rather
+// than from a list of narrative verbs nobody could finish. A clause is a request when it opens
+// (after fillers and a vocative clause) in one of three frames:
+//
+//   imperative   an action verb or a verb-shaped trigger: "set …", "start …", "wake me …",
+//                "remind me …", "imposta …", "svegliami …". A lone verb is not enough
+//                ("book" is a noun as often as a verb).
+//   desire       "I want / need / would like (you) (to) …", "let's …", "go ahead and …",
+//                "voglio / vorrei / mi serve / puoi / potresti …", followed directly by an
+//                action verb or by a scheduling noun ("I need a timer").
+//   nominal      a spoken command with no verb at all: an optional "a"/"an"/"another", then a
+//                scheduling noun or a value, the noun directly followed by a value or by the
+//                word that introduces one ("for", "at", "in", "called", "tomorrow", …), and a
+//                duration, clock or day somewhere in the clause: "timer 10 minutes", "alarm
+//                for 7", "10 minute timer", "meeting with Bob tomorrow at 3", "sveglia alle 7".
+//                "The alarm went off at 7", "my alarm is too loud" and "an alarm" are not.
+//
+// Words inside double quotation marks are someone else's words: they never make a request
+// ('she yelled "set an alarm for 7"') and never add a family to one ('set an alarm called
+// "timer"' is an alarm). An utterance that is nothing but a quotation asks for nothing.
+//
+// What this deliberately does not do: read tense, decide fiction, or guess from affection.
+// "wake me up in the afternoon, babe" is an imperative and stays a command here; whether this
+// conversation executes commands at all is the execution policy's question (PLANNED,
+// docs/investigations/2026-12-06-execution-policy.md), not a parser heuristic about "babe".
+//
+// Fail-closed in the only direction that matters: an utterance this declines reaches the model
+// as conversation with no scheduling authority (./authority). A real request it misses costs a
+// model turn; a statement it admitted cost the user a real timer.
+
+const QUOTE_SPAN = /["“”«»„][^"“”«»„]*["“”«»„]/g;
+
+/**
+ * The utterance without its double-quoted spans, or the utterance itself when it has none.
+ * A quoted span becomes a clause break, so the words around it are not run together.
+ */
+export function withoutQuotations(raw: string): string {
+  return raw.replace(QUOTE_SPAN, ", ");
+}
+
+const CLAUSE_BREAK = /[,;!?\n]+|\.(?=\s|$)|[—–]\s/;
+
+// Tokens that may open a clause without changing what it is.
+const CLAUSE_FILLERS: Record<Language, string[]> = {
+  en: [
+    "hey", "hi", "hello", "and", "also", "then", "now", "just", "oh", "alright", "right", "quick",
+    "quickly", "kindly", "pls", "plz", "actually", "sorry", "wait", "no", "instead", "but", "lodnarb",
+  ],
+  it: ["ehi", "ciao", "e", "anche", "poi", "ora", "adesso", "subito", "solo", "anzi", "scusa", "no", "ma", "però", "lodnarb", "ok"],
+};
+
+// Verbs that open an imperative request. The parser's own action verbs plus the few imperative
+// forms they do not list.
+const IMPERATIVE_EXTRA: Record<Language, string[]> = {
+  en: ["begin", "run", "warn"],
+  it: ["avvia", "fai", "fammi", "programma", "segna", "inserisci", "ricorda", "ricordamelo", "avvisami"],
+};
+// Italian imperatives carry their object as a suffix: "mettilo in agenda", "impostala per le 7".
+const IT_CLITIC_IMPERATIVE =
+  /^(metti|imposta|aggiungi|fissa|crea|segna|programma|avvia|inserisci|ricorda|fa|avvisa)(mi|ti|ci|lo|la|li|le|ne|melo|mela|meli|mele|celo|cela)$/;
+
+// Openers that state the user wants what follows. Multi-word, matched as whole token runs.
+const DESIRE_OPENERS: Record<Language, string[][]> = {
+  en: [
+    // "like" is a filler the normalizer drops: "I'd like to set" arrives as "i d to set".
+    ["i", "want"], ["i", "wanna"], ["i", "need"], ["i", "d", "to"], ["id", "to"], ["i", "would", "to"],
+    ["i", "have", "to"], ["i", "ve", "got", "to"], ["i", "gotta"], ["let", "s"],
+    ["lets"], ["go", "ahead", "and"], ["i", "need", "you", "to"], ["i", "want", "you", "to"],
+    // Polite requests. The parser itself still declines these as questions (QUESTION_OPENERS);
+    // this is what lets the router lane, which can read them, act on them.
+    ["can", "you"], ["could", "you"], ["would", "you"], ["will", "you"], ["can", "u"],
+    // The reminding idiom asks to be reminded: "don't forget to remind me", "make sure I don't
+    // forget" (whose negation `withholdsRequest` already reads as no negation of the request).
+    ["don", "t", "forget", "to"], ["dont", "forget", "to"], ["do", "not", "forget", "to"],
+    ["don", "t", "let", "me", "forget"], ["dont", "let", "me", "forget"],
+  ],
+  it: [
+    ["voglio"], ["vorrei"], ["mi", "serve"], ["serve"], ["ho", "bisogno", "di"], ["devo"],
+    ["puoi"], ["potresti"], ["mi", "puoi"], ["mi", "potresti"], ["dovresti"],
+    ["non", "dimenticare", "di"], ["non", "farmi", "dimenticare"], ["non", "farmi", "scordare"],
+  ],
+};
+// "I'd like an alarm" arrives as "i d an alarm". "I'd" is also "I had" ("I'd set an alarm"), so
+// these open a request only before a scheduling NOUN, never directly before a verb.
+const NOUN_DESIRE_OPENERS: Record<Language, string[][]> = {
+  en: [["i", "d"], ["id"], ["i", "would"]],
+  it: [],
+};
+// What may sit between a desire opener and the verb or noun it introduces.
+const DESIRE_GAP: Record<Language, string[]> = {
+  en: ["you", "to", "me", "a", "an", "another", "new", "one", "just"],
+  it: ["mi", "ti", "di", "a", "un", "una", "uno", "un altra", "nuova", "nuovo"],
+};
+
+// What may open a nominal command before its noun or value.
+const NOMINAL_OPENERS: Record<Language, string[]> = {
+  en: ["a", "an", "another", "new", "one"],
+  it: ["un", "una", "uno", "nuova", "nuovo", "altra", "altro"],
+};
+// What may directly follow the scheduling noun of a nominal command.
+const NOMINAL_CONTINUATIONS: Record<Language, string[]> = {
+  en: [
+    "for", "at", "in", "on", "to", "by", "called", "named", "labeled", "labelled", "titled",
+    "with", "tomorrow", "today", "tonight", "this", "next", "every", "about", "of", "set",
+    "please", "now", "from", "around",
+  ],
+  it: [
+    "per", "alle", "alla", "all", "a", "tra", "fra", "di", "da", "domani", "oggi", "stasera",
+    "chiamato", "chiamata", "con", "il", "lo", "la", "questo", "questa", "prossimo", "prossima",
+    "ogni", "su", "verso", "ore",
+  ],
+};
+
+function tokenRunAt(tokens: string[], i: number, run: string[]): boolean {
+  return run.every((w, k) => tokens[i + k] === w);
+}
+
+function triggerAt(tokens: string[], i: number, lang: Language): { end: number; phrase: string } | null {
+  const rest = tokens.slice(i).join(" ");
+  let best: { end: number; phrase: string } | null = null;
+  for (const phrases of Object.values(SCHEDULING_TRIGGERS[lang])) {
+    for (const p of phrases) {
+      if (phraseAt(rest, p) !== 0) continue;
+      const end = i + p.split(" ").length;
+      if (!best || end > best.end) best = { end, phrase: p };
+    }
+  }
+  return best;
+}
+
+function isImperativeVerb(t: string | undefined, lang: Language): boolean {
+  if (t === undefined) return false;
+  if (ACTION_VERBS[lang].includes(t) || IMPERATIVE_EXTRA[lang].includes(t)) return true;
+  return lang === "it" && IT_CLITIC_IMPERATIVE.test(t);
+}
+
+/** Index just past a value (clock, duration or day) that starts exactly at `i`, or -1. */
+function valueEndAt(tokens: string[], i: number, lang: Language): number {
+  const rest = tokens.slice(i);
+  let end = -1;
+  const clock = scanClock(rest, lang);
+  if (clock && clock.spans[0].start === 0) end = Math.max(end, clock.spans[clock.spans.length - 1].end);
+  for (const q of scanDurationQuantities(rest, lang)) if (q.start === 0) end = Math.max(end, q.end);
+  const day = scanDay(rest, lang);
+  if (day && day.spans[0].start === 0) end = Math.max(end, day.spans[day.spans.length - 1].end);
+  return end < 0 ? -1 : i + end;
+}
+
+/**
+ * True when the utterance states a value anywhere: a clock, a duration, a day, or a bare
+ * number ("timer for forty five"). An article is not a number here: "an alarm" states nothing.
+ */
+function statesValue(tokens: string[], lang: Language): boolean {
+  if (scanClock(tokens, lang) || scanDuration(tokens, lang) || scanDay(tokens, lang)) return true;
+  return tokens.some((t, i) => !ARTICLES[lang].includes(t) && readNumber(tokens, i, lang) !== null);
+}
+
+/**
+ * True when one normalized clause is phrased as a request (see the table above). `all` is the
+ * whole utterance's tokens: a nominal command may state its value in another clause ("Timer,
+ * 30 seconds").
+ */
+function clauseRequests(tokens: string[], all: string[], lang: Language): boolean {
+  let i = 0;
+  while (i < tokens.length && CLAUSE_FILLERS[lang].includes(tokens[i])) i++;
+  if (i >= tokens.length) return false;
+
+  // Imperative. A verb alone is not a request.
+  if (isImperativeVerb(tokens[i], lang)) return i + 1 < tokens.length;
+  // "time me" is the one verb-shaped trigger whose verb is not an action verb on its own.
+  if (triggerAt(tokens, i, lang)?.phrase === "time me") return true;
+
+  // Desire: the opener, then an action verb or a scheduling noun.
+  for (const run of DESIRE_OPENERS[lang]) {
+    if (!tokenRunAt(tokens, i, run)) continue;
+    // "don't let me forget …" is itself the request to be reminded.
+    if (FORGET_WORDS[lang].includes(run[run.length - 1]) && i + run.length < tokens.length) return true;
+    let j = i + run.length;
+    while (j < tokens.length && DESIRE_GAP[lang].includes(tokens[j])) j++;
+    if (isImperativeVerb(tokens[j], lang) || triggerAt(tokens, j, lang)) return true;
+  }
+  for (const run of NOUN_DESIRE_OPENERS[lang]) {
+    if (!tokenRunAt(tokens, i, run)) continue;
+    let j = i + run.length;
+    while (j < tokens.length && NOMINAL_OPENERS[lang].includes(tokens[j])) j++;
+    if (!isImperativeVerb(tokens[j], lang) && triggerAt(tokens, j, lang)) return true;
+  }
+
+  // Nominal: [opener] (value)* noun, the noun followed by a value, an introducer or the end.
+  let j = i;
+  while (j < tokens.length && NOMINAL_OPENERS[lang].includes(tokens[j])) j++;
+  for (;;) {
+    const v = valueEndAt(tokens, j, lang);
+    if (v > j) {
+      j = v;
+      continue;
+    }
+    if (["at", "for", "in", "on", "alle", "per", "tra", "fra"].includes(tokens[j] ?? "") && valueEndAt(tokens, j + 1, lang) > j + 1) {
+      j++;
+      continue;
+    }
+    break;
+  }
+  const noun = triggerAt(tokens, j, lang);
+  if (!noun) return false;
+  // A verb-shaped trigger after leading values ("tomorrow at 7 wake me up") is an imperative.
+  if (isImperativeVerb(tokens[j], lang)) return true;
+  const next = tokens[noun.end];
+  const continues =
+    next === undefined || NOMINAL_CONTINUATIONS[lang].includes(next) || valueEndAt(tokens, noun.end, lang) > noun.end;
+  return continues && statesValue(all, lang);
+}
+
+/**
+ * True when the utterance affirmatively asks for a scheduling action: some clause outside its
+ * quotations is phrased as a request. Says nothing about WHICH action or its values; the parser
+ * decides those, and only after this has said yes.
+ */
+export function asksForScheduling(raw: string, lang: Language): boolean {
+  const unquoted = withoutQuotations(raw);
+  const all = normalizeUtterance(unquoted, lang).text.split(" ").filter(Boolean);
+  return unquoted.split(CLAUSE_BREAK).some((clause) => {
+    const text = normalizeUtterance(clause, lang).text;
+    return text ? clauseRequests(text.split(" ").filter(Boolean), all, lang) : false;
+  });
+}
+
 export interface ParseOptions {
   now: Date;
   lang: Language;
@@ -1730,7 +1968,10 @@ export function parseSchedulingCommand(
   }
 
   const text = norm.text;
-  const families = detectFamilies(text, lang);
+  // Quoted words are someone else's: they name no family of this request (see
+  // `withoutQuotations`). Values are still read from the whole utterance.
+  const unquoted = withoutQuotations(raw);
+  const families = detectFamilies(unquoted === raw ? text : normalizeUtterance(unquoted, lang).text, lang);
   const tokens = text.split(" ").filter(Boolean);
 
   // An implicit timer ("give me forty-five minutes") counts only with a
@@ -1743,6 +1984,15 @@ export function parseSchedulingCommand(
   if (implicitTimer) families.push("timer");
 
   if (isQuestion(raw, text, lang)) return { status: "none" };
+
+  // Vocabulary is not a request (BUGS #119). Declined, never deferred: a statement, a story, a
+  // quotation or a bare noun reaches the model as conversation with no scheduling authority,
+  // and leaves no clarification behind. See `asksForScheduling`.
+  //
+  // Asked only of an utterance that names a family. The familyless timer-with-warning shape
+  // below ("forty-five minutes, with a five-minute warning") has its own, stricter test: two
+  // durations, a warning phrase and a command-sized utterance.
+  if (families.length > 0 && !asksForScheduling(raw, lang)) return { status: "none" };
 
   // A timer with an earlier warning is ONE request in two parts, so it is read
   // before anything is called compound.
@@ -2326,6 +2576,37 @@ function onlyAnswers(tokens: string[], spans: Span[], lang: Language): boolean {
 }
 
 /**
+ * The value part of a reply to a duration or time question, as tokens: the reply's last
+ * self-correction segment, provided everything before it is itself only a superseded value.
+ *
+ * "Actually, make it 8 PM", "make it 8 PM", "actually 8 pm", "8 pm instead" and "7, I mean
+ * 8 pm" all answer "What time?" with 8 PM (BUGS #119): the normalizer already splits them at
+ * the correction words, so the answer is what the last segment says. A reply whose earlier
+ * part says something other than a value ("the meeting moved, make it 8") is not one.
+ */
+const TRAILING_CORRECTIONS: Record<Language, string[]> = { en: ["instead", "then"], it: ["invece", "allora"] };
+
+function correctedAnswerTokens(norm: { segments: string[] }, lang: Language): string[] | null {
+  const segs = segmentsOf(norm.segments).filter((seg) => seg.length > 0);
+  const said = segs.at(-1);
+  if (!said) return null;
+  // "8 pm instead": a trailing correction word, which the normalizer only splits on when a
+  // value follows it.
+  const last = said.at(-1) && TRAILING_CORRECTIONS[lang].includes(said.at(-1)!) ? said.slice(0, -1) : said;
+  if (last.length === 0) return null;
+  for (const seg of segs.slice(0, -1)) {
+    const spans = [
+      ...(scanClock(seg, lang)?.spans ?? []),
+      ...(scanDuration(seg, lang)?.spans ?? []),
+      ...(scanDay(seg, lang)?.spans ?? []),
+    ];
+    const bare = seg.every((t, i) => readNumber(seg, i, lang) !== null || STOPWORDS[lang].includes(t));
+    if (!bare && !onlyAnswers(seg, spans, lang)) return null;
+  }
+  return last;
+}
+
+/**
  * A reply to a pending TIME question that holds a time-shaped value the parser cannot read
  * ("1375 pm", "19:01 pm") and nothing else: the same question again, as `unreadable-time`,
  * naming what was heard. Null for anything else — a readable answer is
@@ -2342,7 +2623,8 @@ export function unreadableAnswer(
   if (!norm.text) return null;
   if (isQuestion(reply, norm.text, lang) || replyNegates(reply, lang)) return null;
   if (detectFamilies(norm.text, lang).length > 0) return null;
-  const tokens = norm.text.split(" ").filter(Boolean);
+  const tokens = correctedAnswerTokens(norm, lang);
+  if (!tokens) return null;
   if (scanClock(tokens, lang)) return null;
   const span = findUnreadableClock(tokens, lang);
   if (!span || !onlyAnswers(tokens, [span, ...(scanDay(tokens, lang)?.spans ?? [])], lang)) return null;
@@ -2384,14 +2666,20 @@ export function answerClarification(
   if (isQuestion(reply, norm.text, lang)) return null;
   if (replyNegates(reply, lang)) return null;
   if (detectFamilies(norm.text, lang).length > 0) return null;
-  const tokens = norm.text.split(" ").filter(Boolean);
+  // A duration or time answer may come phrased as a correction ("actually, make it 8 PM"): its
+  // value is the last segment. A subject is free text, read whole.
+  const valueTokens = slot === "subject" ? null : correctedAnswerTokens(norm, lang);
+  if (slot !== "subject" && !valueTokens) return null;
+  const tokens = valueTokens ?? norm.text.split(" ").filter(Boolean);
+  // What is appended to the request: the value as said, without the correction words.
+  const said = valueTokens && valueTokens.length !== norm.text.split(" ").filter(Boolean).length ? valueTokens.join(" ") : reply;
   const daySpans = scanDay(tokens, lang)?.spans ?? [];
 
   let text: string;
   if (slot === "duration") {
     const duration = scanDuration(tokens, lang);
     if (!duration || !onlyAnswers(tokens, [...duration.spans, ...daySpans], lang)) return null;
-    text = `${pending.resume} ${reply}`;
+    text = `${pending.resume} ${said}`;
   } else if (slot === "time") {
     const clock = scanClock(tokens, lang);
     // A reminder may be answered with an offset ("in ten minutes").
@@ -2408,8 +2696,8 @@ export function answerClarification(
     // further in was already anchored by the reply's own words, or not found.
     const anchored = !clock || clock.spans[0].start !== 0;
     text = anchored
-      ? `${pending.resume} ${reply}`
-      : `${pending.resume} ${lang === "it" ? "alle" : "at"} ${reply}`;
+      ? `${pending.resume} ${said}`
+      : `${pending.resume} ${lang === "it" ? "alle" : "at"} ${said}`;
   } else {
     // A reminder's subject is free text, so there is no value to scan for:
     // what makes it an answer is that it says something and is none of the

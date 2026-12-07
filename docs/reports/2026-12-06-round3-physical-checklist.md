@@ -1,9 +1,11 @@
 # Round-3 physical acceptance checklist: G01 + G23 + G24-M1
 
-**Status:** PREPARED 2026-12-06; updated the same day for the #118 correction (section E) and the
-#119 audit (section E′). Not run. It needs one owner-authorized official APK from
-`rebrand-lodnarb` at or after the commit that adds this file (`build-release.ps1 -Profile full
--Signing official`). No APK is authorized by this document.
+**Status:** PREPARED 2026-12-06; updated the same day for the #118 correction (section E), and
+on 2026-12-07 for the #119 fix (section E′ is now an acceptance section). Not run. It needs one
+owner-authorized official APK from branch `scheduling-intent-admission` (which contains all of
+`rebrand-lodnarb` up to `267b418`) at or after the commit that turns section E′ into acceptance
+requirements (`build-release.ps1 -Profile full -Signing official`). No APK is authorized by this
+document.
 
 **Expected identity of the APK under test:** application ID `com.postcog.lodnarb`; version
 `0.4.1.<n>` where `<n>` is whatever the shared allocator issues (higher than 1213); the first
@@ -102,23 +104,31 @@ Debug line set to **Compact** for E3–E6 unless the row says otherwise.
 | E9 | Notifications permission **denied** for LODNARB, then "Remind me at 6 pm to call Anna" (confirm the card) | "Notifications are turned off"; detailed debug line shows "Failure permission denied", "Dispatch dispatched; did not complete", no "Refused by" row. Re-grant the permission afterwards |
 | E10 | Event log export after E3 | the turn's tool outcome records `unrequested-action/unanswered-question` and "not dispatched" |
 
-## E′. Intent admission (BUGS #119, open: record only, do not fail the round)
+## E′. Intent admission (BUGS #119, fixed in source: acceptance, these must PASS)
 
-Run these **with confirmations on** (the default). They document the known defect on the device;
-expected results are today's behaviour, not the desired one.
+Run in **thread chat with confirmations on** (the default) unless the row says otherwise. Before
+the section, note the Clock app's alarm and timer lists; after it, check that **nothing new was
+created** except where a row says so. "Conversation" means an ordinary model answer: no
+deterministic question, no confirmation card, no action.
 
-| # | Step | Observed today (expected) | Desired after #119 |
-|---|---|---|---|
-| E′1 | "It was an alarm" | "What time should I set it for?" | conversation, no question |
-| E′2 | E′1, then "How do alarms work on Android?" | a model answer; nothing pending, no alarm (**this part must PASS**: no trap) | same |
-| E′3 | "Set an alarm", then "never mind" | abandoned, no model, no alarm (**must PASS**) | same |
-| E′4 | "Set an alarm", then "Actually, make it 8 PM" | not completed; the truthful E3-style refusal if the model proposes one; **no alarm** | 20:00 proposal |
-| E′5 | "the alarm went off at 7" | a confirmation card for 19:00 — **cancel it** | conversation |
-| E′6 | "I love timers" | a duration question | conversation |
-| E′7 | "wake me up in the afternoon, babe" | the time question (context-dependent; see the execution-policy plan) | unchanged in assistant mode |
-
-Do **not** say "the timer said 10 minutes" during the round: timers are not confirm-gated and one
-would start (#119).
+| # | Step | Expected |
+|---|---|---|
+| E′1 | "It was an alarm" | conversation; no "What time should I set it for?" |
+| E′2 | E′1, then "1001 pm" (the 1212 sequence) | no alarm. If the model proposes one, the refusal says it could not confirm a request ("I couldn't confirm from your message…"), attributed to LODNARB |
+| E′3 | "my alarm is too loud", "I love timers", "that reminder was useful" | conversation each time; no duration/time/subject question |
+| E′4 | "the alarm went off at 7" | conversation; **no confirmation card** |
+| E′5 | "the timer said 10 minutes" (**now safe to say**; check the Clock app's timers afterwards) | conversation; **no timer started** |
+| E′6 | `she yelled "set an alarm for 7"` (typed, with the quotation marks) | conversation; no card |
+| E′7 | "an alarm" | conversation; no 13:00 card |
+| E′8 | "I had a meeting yesterday", then "I read a book" | conversation; no event card even if the model proposes one |
+| E′9 | "Set an alarm", then "Actually, make it 8 PM" | a confirmation card for **20:00**, no model; confirm it, then delete the alarm. Debug line: deterministic |
+| E′10 | "Set an alarm", then "How do alarms work on Android?", then "never mind" | a model answer to the question, nothing pending; "never mind" sets nothing |
+| E′11 | `Set an alarm for 7 am called "gym"` | a confirmation card for 07:00 labelled gym, no model; cancel it |
+| E′12 | "Set a timer for 1 minute" | starts at once (deterministic, ungated); let it run or cancel it in Clock |
+| E′13 | Assistant (long-press / assist gesture): "the timer said 10 minutes" | no timer; the assistant hands over to conversation (or Open chat), nothing dispatched |
+| E′14 | Assistant: "set an alarm", then "Actually, make it 8 PM" | a confirmation for 20:00; cancel it |
+| E′15 | Italian thread: "Era una sveglia", then "Svegliami alle 7" | the first is conversation; the second is a 07:00 card (cancel it) |
+| E′16 | "wake me up in the afternoon, babe" | the time question (unchanged: still a command in assistant-first use; the execution policy is PLANNED) |
 
 ## F. G24-M1: diagnostic event log
 
@@ -140,9 +150,11 @@ would start (#119).
 
 - **Lock-screen Open chat is unchanged** (`lib/lockscreen/locked-turn.ts`, a G23 non-goal). If it
   is tried, record what happens as an observation for the follow-up, not as a G23 failure.
-- **BUGS #119** (intent admission): section E′ records today's behaviour; it is not a round-3
-  failure. The fix is a separate goal step (recommended before the next official build; owner
-  decision E-1 in `docs/investigations/2026-12-06-execution-policy.md`).
+- **BUGS #119** is fixed in source and is now acceptance (section E′), not an outstanding item.
+  Not covered by the fix, by design: "hey babe wake me up at 7" with no comma is no longer a
+  deterministic command (the vocative is not separated); "can you set an alarm for 7" is still
+  declined as a question and the model's proposal refused (BUGS #120, pre-existing, fails
+  closed). Record either if observed.
 - **Conversation execution policy** (assistant-first / conversation-first / fiction /
   conversation-only): PLANNED, not in this APK.
 - **Theme T1–T5** and the palette: not implemented.

@@ -1,9 +1,21 @@
 # Conversation execution policy: when an imperative is a real-world command
 
-**Status:** PLANNED — investigation and proposed sequence only, nothing implemented. Owner review
-needed (§9). **Date:** 2026-12-06. **Goal:** G11 (execution pipeline and profiles), new
-milestone track G11-EP. **Related:** BUGS #119 (parser intent admission), #118 (refusal
+**Status:** PLANNED — investigation and proposed sequence only; the policy itself is not
+implemented. Owner review needed (§9): E-1 approved 2026-12-07 and #119 (step 1) is fixed in
+source on `scheduling-intent-admission`; E-2…E-6 are still open. The four-mode architecture is
+the owner's preferred direction. **Date:** 2026-12-06, updated 2026-12-07. **Goal:** G11
+(execution pipeline and profiles), new milestone track G11-EP. **Related:** BUGS #119 (parser
+intent admission, fixed in source), #120 (polite question-shaped requests, open), #118 (refusal
 wording, fixed in source), G23, G10 (MCP), G26 (presets).
+
+**Requirements the eventual system must meet (owner, 2026-12-07):**
+- roleplay and fictional dialogue never execute a real-world action implicitly;
+- an explicit real-world request is possible inside fiction where the thread and profile permit
+  it;
+- a profile restriction cannot be bypassed by a thread override;
+- enforcement in host code (deterministic interception, authority, router lane, admission,
+  dispatch), never in the system prompt; fast deterministic handling of clear commands is kept
+  in `assistant_first`.
 
 ## 1. Finding
 
@@ -119,6 +131,13 @@ execution policy covers what is left over: well-formed imperatives whose meaning
 conversation, such as "wake me up in the afternoon, babe". Doing #119 first keeps the policy
 small, and keeps `assistant_first` (today's default) from staying unsafe.
 
+**Done (2026-12-07).** `asksForScheduling` (`lib/scheduling/parse.ts`) decides affirmative
+intent before any value is read, on both the deterministic path and the router lane; the model
+route was already bounded by parser authority. EP2's P1 (before deterministic interception) and
+P3 (router lane) can sit directly next to the two call sites of that gate. What remains for the
+policy is exactly the context-dependent case: a well-formed imperative such as "wake me up in
+the afternoon, babe", which the parser rightly still treats as a command.
+
 ## 6. Test matrix (to be implemented with EP2)
 
 Each utterance runs under each mode, with confirmation on and off, through the real
@@ -142,15 +161,16 @@ orchestrator with the model and native calls mocked:
 
 Each step is a scoped branch with its own acceptance. None is authorized by this document.
 
-1. **#119 (G23 follow-up), parser intent admission.** Require an affirmative request:
+1. **#119 (G23 follow-up), parser intent admission. DONE in source 2026-12-07**
+   (`scheduling-intent-admission`; BUGS #119). Required an affirmative request:
    - decline past-tense or narrative statements, quoted commands and statements about scheduling;
    - stop "an"/"a" being read as a number where it is an article;
    - stop a calendar noun granting deferred authority;
    - accept correction-shaped answers ("actually, make it 8 PM") to a pending question.
 
    The `it.failing` cases in `lib/scheduling/__tests__/intent-admission-audit.test.ts` and
-   `deterministic-model-transition.test.ts` become ordinary tests. This changes deterministic
-   behaviour and needs a physical check. **Recommended before the next official build** (§9 E-1).
+   `deterministic-model-transition.test.ts` became ordinary tests. Physical check: round-3
+   checklist §E′.
 2. **EP1, policy core.** A pure module (`lib/policy/execution-policy.ts`):
    - the types, the resolver (global → thread, with profile as a stub), the ceiling and
      stricter-on-unknown rules, and the per-mode decision functions;
@@ -188,7 +208,7 @@ Each step is a scoped branch with its own acceptance. None is authorized by this
 
 | ID | Question | Recommendation |
 |---|---|---|
-| E-1 | Fix #119 before the next official build? | **Yes.** In today's default mode, "the timer said 10 minutes" starts an unconfirmed timer and "the alarm went off at 7" offers to arm one. |
+| ~~E-1~~ | Fix #119 before the next official build? | **Approved 2026-12-07; fixed in source.** Before the fix, "the timer said 10 minutes" started an unconfirmed timer and "the alarm went off at 7" offered to arm one. |
 | E-2 | Mode names and the default for new threads | The four names above, default `assistant_first` (today's behaviour). |
 | E-3 | The explicit-invocation form | `/do …` and `/fai …` first; a spoken wake phrase later. |
 | E-4 | Does `fiction` keep read-only deterministic answers (world time)? | Yes; they change nothing in the world. |

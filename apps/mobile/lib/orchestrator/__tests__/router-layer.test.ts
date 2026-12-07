@@ -432,3 +432,32 @@ describe("ordering", () => {
     expect(request.includeRawOutput).toBeUndefined();
   });
 });
+
+// ── 5. intent admission (BUGS #119) ─────────────────────────────────────────
+
+describe("a scheduling proposal on a message that does not ask for one is not dispatched", () => {
+  it.each([
+    ["the timer said 10 minutes", call("set_timer", { minutes: 10 })],
+    ["my timer ran for 10 minutes", call("set_timer", { minutes: 10 })],
+    ['she yelled "set an alarm for 7 am"', call("set_alarm", { time: "07:00" })],
+    ["the alarm went off at 7 am", call("set_alarm", { time: "07:00" })],
+  ])("'%s' escalates to the model and runs nothing", async (said, proposed) => {
+    backendProposes(proposal({ calls: [proposed] }));
+    const res = await send(said);
+    expect(propose).toHaveBeenCalled();
+    expect(mockDispatch).not.toHaveBeenCalled();
+    expect(mockGenerate).toHaveBeenCalled();
+    expect(res.type).toBe("text");
+    expect((res as { producer?: { router?: { escalation?: string } } }).producer?.router?.escalation).toBe(
+      "not_requested",
+    );
+  });
+
+  it("a polite request the parser declines as a question is still the router's to act on", async () => {
+    backendProposes(proposal({ calls: [call("set_timer", { minutes: 10 })] }));
+    const res = await send("could you set a timer for 10 minutes");
+    expect(res.type).toBe("tool_call");
+    expect(mockDispatch).toHaveBeenCalledWith("set_timer", { minutes: 10 }, "en", expect.objectContaining({ source: "model" }));
+    expect(mockGenerate).not.toHaveBeenCalled();
+  });
+});

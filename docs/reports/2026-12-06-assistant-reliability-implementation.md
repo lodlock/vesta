@@ -14,6 +14,8 @@ rename, destructive cleanup and any Gradle run. No historical APK or archive was
 | `65796d8` | D-V1: base version 0.4.1; era-aware historical APK verification (#117) |
 | `29e21d2` | theme architecture proposal, D-P1 findings and removal mechanism, this report, goal docs |
 | *(follow-up docs commit, Part 3)* | owner review follow-up: theme decisions, historical APK verification, the 1212 continuity finding and its regression tests, G25-M1 migration requirements, update-discovery plan, round-3 checklist |
+| `267b418` | Part 4: #118 truthful refusal wording and LODNARB attribution; #119 audit; execution-policy plan |
+| *(Part 5 commit, branch `scheduling-intent-admission`)* | #119 fix: scheduling intent admission (E-1); #120 recorded |
 
 ---
 
@@ -352,3 +354,67 @@ in the afternoon, babe") is left to the execution policy.
 | Full Jest | **359 suites, 6,804 tests, all passing** |
 | `tsc --noEmit` | clean |
 | ESLint on changed files | no new errors. The one error, `import/namespace` on `reminders.ts:27` (`AndroidImportance`), is present in the committed file too |
+
+## Part 5: #119 scheduling intent admission, fixed in source (2026-12-07)
+
+**Owner decision E-1 (approved):** fix #119 before the next official APK.
+
+**Branch lineage:** `scheduling-intent-admission`, created in the existing `.worktrees/ln` from
+`rebrand-lodnarb` at `267b418`, so it carries every rebrand, G23, G24-M1 and versioning
+correction. `rebrand-lodnarb` is unchanged. No new worktree, merge or push.
+
+### 5.1 What changed
+
+- **Intent before values.** `asksForScheduling` (`lib/scheduling/parse.ts`) decides whether the
+  user is asking for a scheduling action before any value is read. A clause outside double
+  quotation marks must open, after fillers and a vocative clause, in one of three frames:
+  imperative ("set …", "wake me …", "imposta …", "mettilo …"), desire ("I want / need / have to
+  / I'd like (to) / let's / can you …", "voglio / vorrei / puoi …", the reminding idiom), or a
+  verbless nominal command ("timer 10 minutes", "7 am alarm", "meeting with Bob tomorrow").
+  It reads shape, not a list of narrative verbs; no model is involved.
+- **Quotations** never make a request and never add a family; a quoted alarm label still works.
+- **"an alarm"** is no longer 13:00: a segment-opening article is not an hour.
+- **Declines are clean:** `none` with no `deferred`, so no clarification is opened and the model
+  is granted no scheduling authority (calendar nouns in statements included).
+- **Correction-shaped answers** ("Actually, make it 8 PM", "make it 8 PM", "actually 8 pm",
+  "8 pm instead", "I mean 8 pm") complete a pending duration/time question when the last
+  correction segment is only the value. Applies on thread chat and the assistant surface.
+- **Router lane:** a routed scheduling proposal on an utterance the gate rejects is not
+  dispatched; it escalates to the model route (producer record `escalation: not_requested`).
+  The model route was already bounded by parser authority, so all three paths now apply the
+  same intent test.
+- **Unchanged:** grounding, confirmation policy, cancellation, the one-turn per-conversation
+  pending state, profile isolation, duplicate protection, the G23 compact-time readings and
+  #118's truthful refusal and attribution.
+- **Policy version:** `ROUTER_ADMISSION_POLICY_VERSION` stays 2. Every change is a new refusal
+  for routed calls; the widened answer reader acts only on the deterministic path, before the
+  router lane. Recorded in `lib/guards/admission-policy.ts`; no compatibility test changes.
+
+### 5.2 Remaining, recorded separately
+
+- **#120 (open, pre-existing, fails closed):** "can you set an alarm for 7" is declined by the
+  parser as a question, and the model's proposal is refused; nothing is set. Owner decision.
+- **By design:** "hey babe wake me up at 7" with no comma is no longer deterministic; with a
+  comma it is. "wake me up in the afternoon, babe" is still a command (execution policy,
+  PLANNED). An unquoted "she said, set an alarm for 7" contains a request clause.
+
+### 5.3 Tests and validation
+
+All dispatch checks use synthetic mocks of the native modules; no real alarm, timer, reminder or
+event is created.
+
+| Check | Result |
+|---|---|
+| `intent-admission-audit.test.ts` | 45 → 87 tests. The 23 former `it.failing` defects are ordinary tests; added statements, stories, hypotheticals, bare nouns, whole-utterance quotations, Italian, and the requests that must stay deterministic (imperative, desire, nominal, vocative, quoted labels, reminding idiom, Italian clitics) |
+| `deterministic-model-transition.test.ts` | 27 → 53 tests, confirmations **off**. The 3 former `it.failing` answers (plus 2 more) arm exactly one 20:00 alarm with no model; for 10 statements the model proposes the matching action and **no native call is made**; the exact 1212 sequence; assistant surface (`processDeterministic`): statements unhandled and undispatched, a genuine timer dispatched once, "Actually, make it 8 PM" answers its own question; #120 pinned |
+| `router-layer.test.ts` | +5: routed `set_timer`/`set_alarm` on statements and quotations are not dispatched and escalate; a polite request is still dispatched by the router |
+| `clarification.test.ts` | correction-shaped answers added; "make it 7 instead" moved out of the non-answer list (it pinned the old behaviour) |
+| Full Jest | **359 suites, 6,885 tests, all passing** |
+| `tsc --noEmit` | clean |
+| ESLint on changed files | 0 errors; 6 warnings, all pre-existing (import order in the test file, unused imports in `orchestrator.ts`) |
+
+### 5.4 Physical acceptance
+
+Round-3 checklist §E′ is now an acceptance section (16 rows, thread chat, assistant and Italian),
+no longer a record of waived defects; "the timer said 10 minutes" is now safe to say and is
+itself a row. Needs one owner-authorized official APK from `scheduling-intent-admission`.

@@ -113,12 +113,26 @@ describe("answerClarification — answers", () => {
   });
 });
 
+// BUGS #119 (owner decision E-1): a reply phrased as a correction is an answer when its last
+// segment is nothing but the asked value. Formerly listed below as a non-answer.
+describe("answerClarification — correction-shaped answers", () => {
+  const alarm = held("Set an alarm.")!;
+  it.each(["make it 7 pm instead", "Actually, make it 7 PM", "actually 7 pm", "I mean 7 pm", "7 pm instead"])("%s", (reply) => {
+    expect(answer(alarm, reply)?.parse).toMatchObject({ status: "resolved", intent: { kind: "alarm", time: "19:00" } });
+  });
+  it("a bare corrected hour still goes through the meridiem rules", () => {
+    expect(answer(alarm, "make it 7 instead")).not.toBeNull();
+  });
+  it.each(["actually, the meeting moved", "make it louder", "actually never mind 7 pm"])("not an answer: %s", (reply) => {
+    expect(answer(alarm, reply)).toBeNull();
+  });
+});
+
 describe("answerClarification — not answers", () => {
   const alarm = held("Set an alarm.")!;
 
   it.each([
     "now",
-    "make it 7 instead", // the parser has no correction reading for a bare reply
     "from now on I'm not using you for alarms",
     "I don't want an alarm now",
     "why did you ask me what time?",

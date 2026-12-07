@@ -95,6 +95,7 @@ import { routeRequest, routerHostPresent } from "../router/route";
 import { captureRouterTemporalContext } from "../router/temporal-context";
 import {
   answerClarification,
+  asksForScheduling,
   clarificationToHold,
   familyOfParse,
   parseSchedulingCommand,
@@ -103,7 +104,7 @@ import {
   type ScheduleParse,
   type SchedulingClarification,
 } from "../scheduling/parse";
-import { schedulingAuthorityFrom, type SchedulingAuthority } from "../scheduling/authority";
+import { schedulingAuthorityFrom, TOOL_FAMILY, type SchedulingAuthority } from "../scheduling/authority";
 import { holdClarification, takeClarification } from "./pending-clarification";
 import { abandonmentMarker, abandonmentAcknowledgement } from "../scheduling/cancellation";
 import { parserGrounding, apiGrounding } from "../scheduling/grounding";
@@ -528,6 +529,18 @@ async function tryRoutedToolCall(
   if (held) {
     notes.action = { tool, status: "held_by_lock" };
     return held;
+  }
+
+  // Intent admission (BUGS #119), the same test the deterministic parser applies before it
+  // reads any value: a scheduling proposal on a message that does not ASK for scheduling —
+  // "the timer said 10 minutes", a quotation, a story — is not dispatched. It escalates, so
+  // the model route decides, and that route admits a scheduling call only on the parser's
+  // authority. Without this the router lane would be the one path where vocabulary alone
+  // could start a real timer.
+  if (TOOL_FAMILY[tool] && !asksForScheduling(userText, lang)) {
+    console.warn(`[Router] not dispatching ${tool}: the message does not ask for a scheduling action`);
+    if (invocation.invoked) invocation.escalation = "not_requested";
+    return null;
   }
 
   // Needs prose, and prose needs the chat model. See the header.

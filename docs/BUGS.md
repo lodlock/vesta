@@ -3975,10 +3975,11 @@ duplicate protection are untouched.
 - the earlier unrequested-action tests, updated to the new sentences.
 
 ### 119. Deterministic scheduling admits vocabulary, not an affirmative request to act
-**Status:** Open, PRE-EXISTING. The same results come from 1212's parser (`0fec2e1`) and from
-current source on every audited case, so this is **not** a G23 regression. **Class:** intent
-admission; some cases can produce an unrequested action. **Goal:** G23 follow-up. Recorded
-separately from #118 (wording and attribution).
+**Status:** FIXED IN SOURCE 2026-12-07 on branch `scheduling-intent-admission` (owner decision
+E-1); physical acceptance pending (round-3 checklist, section E′). PRE-EXISTING: 1212's parser
+(`0fec2e1`) gave the same results on every audited case, so it was **not** a G23 regression.
+**Class:** intent admission; some cases produced an unrequested action. **Goal:** G23
+follow-up. Recorded separately from #118 (wording and attribution).
 
 **Owner question:** does deterministic admission require affirmative action intent, or only
 scheduling vocabulary, retained pending state or other broad evidence?
@@ -3991,7 +3992,7 @@ scheduling vocabulary, retained pending state or other broad evidence?
 - Pending state is not the problem. It is per conversation, lasts one turn, and accepts only a
   valid answer. A question, a statement or "never mind" leaves nothing behind (tests below).
 
-Audit, current source, 2026-12-06 (`lib/scheduling/__tests__/intent-admission-audit.test.ts`):
+Audit before the fix, 2026-12-06 (`lib/scheduling/__tests__/intent-admission-audit.test.ts`):
 
 | Utterance | Result today | Effect |
 |---|---|---|
@@ -4015,23 +4016,81 @@ wanted: they were correcting the model. The defect is the question being opened 
 conversation. Whether it is fiction is a property of the conversation. See the execution-policy
 plan, `docs/investigations/2026-12-06-execution-policy.md`.
 
-**Regression coverage.** Correct behaviour is pinned by ordinary tests. Each defect is a
-`it.failing` test, in two places:
-- `intent-admission-audit.test.ts`: 23 cases;
-- `deterministic-model-transition.test.ts`: the 3 correction-shaped answers.
+**Fix (2026-12-07).** Intent is decided before any value is read: `asksForScheduling`
+(`lib/scheduling/parse.ts`). A family is recognized only when some clause outside double
+quotation marks is phrased as a request:
+- **imperative**: an action verb or verb-shaped trigger ("set", "start", "wake me", "remind me",
+  "imposta", "svegliami", Italian clitic forms like "mettilo"); a lone verb is not enough;
+- **desire**: "I want / need / have to", "I'd like (to)", "let's", "go ahead and", the reminding
+  idiom ("don't forget to remind me", "don't let me forget"), polite "can/could/would you", and
+  Italian "voglio / vorrei / mi serve / devo / puoi / potresti";
+- **nominal**: a verbless command, "a"/"an" or nothing, then the noun or a value, the noun
+  followed by a value or an introducer ("for", "at", "called", "tomorrow" …), and a value stated
+  somewhere ("timer 10 minutes", "Timer, 30 seconds", "7 am alarm", "meeting with Bob tomorrow").
 
-Jest passes them while the defect exists and fails them once it is fixed; the fixer then turns
-them into ordinary tests.
+The test is shape, not a list of narrative verbs: "the …", "my …", "I …", "she …", "it was …"
+never open a frame. Leading fillers and a vocative clause ("Lodnarb, …", "babe, …") are skipped.
+Also:
+- quoted words never make a request and never add a family ('set an alarm called "pasta
+  timer"' is one alarm); an utterance that is only a quotation asks for nothing;
+- a segment-opening article is never read as an hour ("an alarm" is not 13:00);
+- the familyless timer-with-warning shape keeps its own stricter test and is not gated;
+- a declined utterance is `none` with **no** `deferred`, so it grants the model no authority and
+  leaves no clarification;
+- **answers**: a duration or time reply phrased as a correction ("Actually, make it 8 PM", "make
+  it 8 PM", "actually 8 pm", "8 pm instead", "I mean 8 pm") answers the pending question when
+  its last segment is only the value. "Actually, the meeting moved" is still not an answer;
+- **router lane**: a scheduling proposal on an utterance `asksForScheduling` rejects is not
+  dispatched; it escalates to the model route (producer record: router escalation
+  `not_requested`), which admits scheduling only on the parser's authority. Before this, the
+  router lane was the one path where vocabulary alone could start a timer.
 
-**Proposed fix (not implemented):** require an affirmative request.
-- Decline statements about scheduling: past-tense or narrative verbs, a possessive or definite
-  subject with no imperative, and quoted spans.
-- Do not read an article as a number.
-- Stop a bare calendar noun from granting deferred authority.
-- Accept correction-shaped answers to a pending question.
+Unchanged: grounding, confirmation, cancellation, the one-turn per-conversation pending state,
+profile isolation, duplicate protection, the compact-time reading (G23 #111) and #118's
+truthful refusal and attribution. `ROUTER_ADMISSION_POLICY_VERSION` stays 2: every change is a
+new refusal for routed calls, and the widened answer reader acts only on the deterministic path
+before the router lane (reasoning in `lib/guards/admission-policy.ts`).
 
-The fix changes deterministic behaviour and needs a physical check. Recommended before the next
-official build (execution-policy doc, decision E-1).
+**After the fix**, every row of the audit table above that was a defect is conversation (no
+question, no card, no authority, no dispatch), and "Actually, make it 8 PM" completes 20:00
+deterministically.
+
+**Regression coverage** (all 26 former `it.failing` defect tests are ordinary tests now):
+- `intent-admission-audit.test.ts`: the 23 parser cases, plus more statements, stories,
+  hypotheticals, bare nouns, whole-utterance quotations and Italian; and the requests that must
+  stay deterministic (imperative, desire, nominal, vocative, quoted labels, the reminding idiom,
+  Italian clitics);
+- `deterministic-model-transition.test.ts`: thread chat with confirmations **off** and native
+  calls mocked — for each statement the model proposes the matching action and **no native
+  alarm/timer/reminder/event call is made**; the exact 1212 sequence; the correction-shaped
+  answers arm exactly one alarm with no model; the assistant surface (`processDeterministic`)
+  handles no statement and answers its own question with "Actually, make it 8 PM";
+- `router-layer.test.ts`: routed `set_timer`/`set_alarm` on statements and quotations are not
+  dispatched and escalate; a polite request is still dispatched by the router;
+- `clarification.test.ts`: correction-shaped answers; "make it 7 instead" moved from the
+  non-answer list (that test pinned the old behaviour).
+
+**Known limits (by design, not defects):**
+- "hey babe wake me up at 7", with no comma, is no longer a deterministic command: the vocative
+  is not separated from the verb. With a comma it is.
+- "wake me up in the afternoon, babe" is still a command: whether a conversation executes
+  commands is the execution policy's question (PLANNED,
+  `docs/investigations/2026-12-06-execution-policy.md`), not the parser's.
+- Without quotation marks, "she said, set an alarm for 7" contains a request clause and is
+  treated as one.
+
+### 120. A polite request phrased as a question is declined, then refused
+**Status:** Open, PRE-EXISTING (found while fixing #119; not changed by it). **Class:** intent
+admission, fails closed. **Goal:** G23 follow-up, unscheduled.
+
+"can you set an alarm for 7 am" / "could you set a timer for 10 minutes": the parser declines
+any utterance opening with a question word (`QUESTION_OPENERS` includes can/could/would/will),
+so it is not answered deterministically and grants no authority; the model's `set_alarm` is then
+refused with "I couldn't confirm from your message that you want an alarm…". Nothing is set; the
+user has to rephrase. The router lane (when present) does act on it, since #119's intent gate
+reads "can/could/would/will you …" as a request. Pinned as today's behaviour in
+`deterministic-model-transition.test.ts`. A fix would admit "can/could/would/will you <action
+verb> …" to the parser when it carries no "?" and no other question shape; owner decision.
 
 ## Existing parked issues
 

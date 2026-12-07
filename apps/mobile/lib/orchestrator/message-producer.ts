@@ -150,7 +150,9 @@ export type RouterInvocation =
        * Why an `act` decision still went to the chat model: a read/query tool needs a model to
        * phrase its data. Absent when the lane finished the turn or the outcome was not `act`.
        */
-      escalation?: "returns_data";
+      // `not_requested`: a scheduling proposal on an utterance that does not ask for one
+      // (`asksForScheduling`, BUGS #119) — escalated, never dispatched.
+      escalation?: "returns_data" | "not_requested";
       /** The lane threw; the turn went on to the chat model. */
       threw?: true;
       /** LODNARB-measured, around the whole routing call. */
@@ -272,6 +274,7 @@ export function routerSummary(r: RouterInvocation): string {
   if (r.threw) return "failed; the chat model answered";
   if (r.outcome === "act" && !r.escalation) return "handled the turn";
   if (r.escalation === "returns_data") return "escalated: the action returns data for the chat model";
+  if (r.escalation === "not_requested") return "escalated: the message does not ask for a scheduling action";
   return `escalated to the chat model (${r.outcome})`;
 }
 
