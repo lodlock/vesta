@@ -4142,6 +4142,92 @@ action are right; only the label is wrong. A polite request does not have the de
 is removed before parsing). A fix would drop the clause fillers and desire openers that
 `asksForScheduling` already recognizes from the label region.
 
+## Physical acceptance of build 0.4.1.1214 (round 3, partial) — 2026-12-07
+
+Official APK **0.4.1.1214**, `scheduling-intent-admission` at `0d83fc2` (shared ledger:
+`assembleRelease`, 2026-12-07T17:06Z), owner-reported, initial physical testing. Round 3 is not
+complete; the findings below are recorded, nothing was changed for them.
+
+**Confirmed on device:**
+- compact-time parsing corrections (G23);
+- truthful refusal wording and LODNARB attribution (#118);
+- improved intent admission (#119): "The timer said 10 minutes" was not intercepted; Qwen
+  proposed a timer, LODNARB refused it and dispatched nothing. **Safeguard to preserve.**
+- action authority: a standalone "Seven oh one PM" was refused (no scheduling request
+  established), while "Set an alarm for Seven oh one PM" was proposed deterministically as
+  19:01. **Authority must not be weakened to accommodate a standalone time.**
+- Settings version display (four-component version);
+- native assistant Open chat confirmation transfer (G23);
+- G24-M1 persistence: exports before and after a restart contain the same ten persisted events
+  under different process IDs.
+
+These are separate from the execution-policy and action-suggestion features, which are PLANNED
+and not in this APK (`docs/investigations/2026-12-06-execution-policy.md`).
+
+### 122. Compact response metadata truncates refusal reasons and action status
+**Status:** Open (found on 1214). **Class:** UI readability of essential outcomes. **Goal:** G23
+follow-up (UI).
+
+The collapsed metadata line under a reply clips the refusal reason and the deterministic action
+status text, so an essential outcome ("refused because…", what was set) cannot be read in full.
+`components/GenerationMetadataLine.tsx` caps each summary line with `numberOfLines` (1 or 2,
+`ellipsizeMode="tail"`); the model name and metrics were deliberately bounded for narrow phones,
+but the same treatment is applied to outcome text. **Required:** action outcomes and refusal
+reasons wrap (or have an accessible expansion that screen readers announce) and are never
+ellipsized away; only the model name/metrics may shrink. EN/IT, narrow and wide widths, font
+scaling.
+
+### 123. A pending confirmation card says the action is already done
+**Status:** Open (found on 1214). **Class:** truthful action state. **Goal:** G23 follow-up.
+
+A card still awaiting confirmation reads "Alarm set for 20:00 today" although nothing has been
+dispatched. Cause: the deterministic intent (`lib/scheduling/intent-to-tool.ts`) produces one
+`message` ("Alarm set for…", "Timer set for…") that is used both for the `pending_tool_call`
+card and for the completed result. **Required:** one consistent vocabulary for the states
+**proposed**, **pending confirmation**, **dispatched**, **completed**, **failed** and **refused**,
+used by cards, bubbles, the metadata line and the event log, across alarm, timer, reminder and
+calendar, deterministic and model routes, thread chat and the assistant, EN/IT ("Set an alarm
+for 20:00 today?" while pending; "Alarm set for 20:00 today" only after a successful dispatch).
+
+### 124. No `lifecycle.process_start` event for a process that exports before emitting
+**Status:** Open (found on 1214). **Class:** diagnostic completeness. **Goal:** G24 (M1
+correction / M2 lifecycle).
+
+After a restart the export showed the persisted events but no `process_start` for the new
+process. Cause (code reading, `lib/diagnostics/event-log.ts` `flushEventLog`): `process_start`
+is not emitted at initialization; it is prepended to the **first non-empty flush** only. An
+export calls `readEvents` → `flushEventLog`, which returns early when the queue is empty, so a
+process that has not yet emitted any event (restart, open Diagnostics, export) never records its
+start. **To investigate and fix:** record the start at initialization (app start, independent of
+other events) with the configured settings; confirm ordering against buffered events and the
+export's own flush; test restart → immediate export, and restart → event → export.
+
+### 125. Ordinary chat turns are not in the persistent event log
+**Status:** Open (found on 1214; known scope gap of M1). **Class:** diagnostic coverage. **Goal:**
+G24 (M2/M3).
+
+Only the assistant surface emits persisted events (`lib/assist/assist-events.ts`); thread-chat
+turns appear only in the process-local turn trace and are lost on restart. G24's requirement is
+application-wide: **preserved and extended**, persisted events for ordinary chat include the
+turn, deterministic layer outcome, model-proposed actions, guard refusals (rule, not text),
+confirmation shown/accepted/declined, and dispatch outcome, correlated by conversation, turn and
+action ids, under the same operational/content split and retention.
+
+### 126. Diagnostic export includes raw chat text with sensitive-content logging off
+**Status:** Open (found on 1214). **Class:** privacy, diagnostic content control. **Goal:** G24
+(M4 privacy), before any further diagnostic sharing.
+
+With the event log's content opt-in off, the full diagnostic report still contains ordinary-chat
+user messages and raw model output. Source: the legacy process-local turn trace
+(`lib/orchestrator/turn-trace.ts`: `userTextPreview`, `rawPreview`, rendered `contentPreview`,
+600 characters each), exported unconditionally by `app/diagnostics.tsx` via
+`turnTraceReportBlock`. The content setting governs only `diagnostic_events`. **Required:** an
+audit of every diagnostic capture and export path (turn trace, report sections, copy/share,
+clipboard, event log, run records, any raw-output field) against one diagnostic-content rule:
+without the opt-in, diagnostics carry shapes, lengths and fingerprints, not words. Normal
+conversation storage (the chat history the user sees) is a different thing and is not in scope:
+the setting controls **diagnostic recording**, not the conversation.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

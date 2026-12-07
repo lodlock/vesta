@@ -7,6 +7,16 @@ on 2026-12-07 for the #119 fix (section E′ is now an acceptance section) and t
 after the #120 commit (the commit that adds section E″) (`build-release.ps1 -Profile full -Signing official`). No APK is authorized by this
 document.
 
+**Run 1 (partial), 2026-12-07, 0.4.1.1214** (`0d83fc2`, owner-reported): confirmed compact
+time (B), #118 wording and attribution (E), intent admission (E′5 "the timer said 10 minutes":
+the model's timer refused, nothing dispatched), Settings version (A), assistant Open chat
+confirmation transfer (C) and event-log persistence across restart (F5). Also confirmed: a
+standalone "Seven oh one PM" is refused; "Set an alarm for Seven oh one PM" proposes 19:01. Not
+passed / recorded: F3/F5 lack a `process_start` for the new process (#124); ordinary chat is not
+in the persistent log (#125); the full report contains raw chat text with content off (#126,
+affects F4's intent); metadata truncation (#122); pending cards worded as done (#123). Remaining
+rows not yet reported.
+
 **Expected identity of the APK under test:** application ID `com.postcog.lodnarb`; version
 `0.4.1.<n>` where `<n>` is whatever the shared allocator issues (higher than 1213); the first
 APK under the four-component rule. Record `<n>`, the commit and the APK SHA-256 at the top of
