@@ -375,6 +375,61 @@ Still open / accepted limitations:
   embedded asset, so "Built" there is when that server loaded the config, not when an
   APK was produced. Release/installable builds are unaffected.
 
+### Local diagnostic event log — PLANNED (G24)
+Requested 2026-12-06 after the build-1212 assistant incident (BUGS #110–#115), in which no
+record of the interaction existed.
+
+- **One shared foundation** for every subsystem, not one log per subsystem:
+  - correlated invocation/turn/action ids, timestamps, durations and truthful outcomes;
+  - persisted with bounded retention (rows and age).
+- **Defaults:**
+  - **operational metadata**: on by default during the current development stage, with a
+    user-visible switch to turn it off;
+  - **interaction content** (transcripts, prompts, private parameters): a separate explicit
+    opt-in with expiry.
+- **Never recorded:** credentials or tokens.
+- **Controls:** disable, clear, a reproduction recording, and an explicit export.
+- **Off means off:** turning logging off changes nothing else in the app.
+- Design and milestones:
+  `docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md` §3–§4.
+
+## Privacy
+
+### No automatic external reporting — STANDING REQUIREMENT (G25)
+Owner requirement, 2026-12-06.
+
+- No diagnostic information, error or crash report ever leaves the device automatically, to
+  the developer or anyone else. That covers:
+  - every privacy profile and every future onboarding preset;
+  - nothing queued for "when connectivity returns".
+- Enabling local logging is not consent to transmission.
+- Ordinary network operations the user explicitly authorizes (downloading a chosen model, a
+  ChatGPT-plan or future cloud-model turn) are a separate category and never a reporting
+  channel.
+- "Zero telemetry" may be claimed only after the dependency audit and network tests in the
+  investigation report §5 pass. The Firebase/datatransport stack in the current APK
+  (BUGS #116) must be resolved first.
+
+### User-initiated bug reporting — PLANNED (G25-M2)
+One "Report a problem" flow:
+- the destination is shown before anything is composed, and it says whether the report will be
+  publicly visible;
+- diagnostic attachments are optional;
+- a full preview with redaction and manual removal;
+- an explicit Submit;
+- no background queue or retry.
+
+### Onboarding configuration presets — PLANNED (G26)
+At first run, the user may pick **Privacy First**, **Balanced/Hybrid** or **Functionality
+First**.
+
+- A preset only **initializes** settings that stay individually customizable. It is not a
+  restrictive mode.
+- No preset is permission to transmit private information, and none can enable automatic
+  external reporting.
+- Per-profile privacy and isolation (G11) are preserved.
+- Not to be implemented before G11, G24 and G25 settle.
+
 ## Assistant surface
 
 ### Mostly transparent assistant background — PLANNED

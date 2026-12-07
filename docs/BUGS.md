@@ -3672,6 +3672,109 @@ join the read-only list is a G05 question; nothing was changed here.
   This recurs #17 (reuse larger than the prompt it is measured against). Investigate the
   metric semantics in G02; do not clamp the display.
 
+## Assistant alarm clarification and Open chat incident on build 1212 — 2026-12-06
+
+On official APK 1212, the owner asked the assistant for an alarm at 7:01 PM. It asked "What
+time should I set it for?" three times: after "701 p.m." and after "7 o'clock", whose
+recognition the screenshot confirms. Open chat then showed "There's nothing from this request
+to open in a chat yet." and did not open the app. The full export taken right afterwards
+(`lodnarb-diagnostics-2026-12-06-1817.txt`, 284 lines) had no trace of any of this.
+
+The investigation reproduced the loop with the real parser. Nothing was dispatched, and no
+model or router ran. Full report with evidence, proposals and tests:
+**`docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md`**. Not fixed:
+awaiting owner review.
+
+### 110. Assistant clarification follow-ups bypass the parser's answer reader
+**Status:** Open (investigated 2026-12-06). **Class:** pre-existing defect. **Goal:** G23.
+
+- `assist-store.handle` appends each spoken follow-up raw onto `clarifying`, which is the whole
+  earlier utterance, and `processDeterministic` parses the result as a new request with
+  `pending = null`.
+- `answerClarification`, which thread chat uses, is never called, so the bare-clock `at`
+  anchor is never supplied. "set an alarm" + "7 o'clock" stays `missing-time`.
+- The parser's structured `clarification` is discarded by the store.
+- Existing assist tests mock `processDeterministic`, so the real composition was never tested.
+
+### 111. Compact dictated clock readings ("701 p.m.", "1230 a.m.", "1901") are unread
+**Status:** Open. **Class:** pre-existing defect. **Goal:** G23.
+
+- `scanClock` skips any number over 23 and has no rule for a 3–4 digit compact reading, so
+  the request becomes `missing-time`.
+- The question is the same one asked when no time was given, so a parsing failure looks like
+  ambiguity.
+- Proposed: compact-clock reading (with am/pm, or anchored), plus a new `unreadable-time`
+  clarification that says what was heard.
+- Grounding's temporal evidence must widen with it, which needs a
+  `ROUTER_ADMISSION_POLICY_VERSION` bump (D-A4).
+
+### 112. "seven oh one PM" sets a 19:00 alarm labelled "oh one"
+**Status:** Open. **Class:** pre-existing defect, **wrong-value action**. **Goal:** G23.
+
+- After the hour, `oh`/`o` + a digit is not read as minutes 01–09. The minutes default to 0
+  and the rest becomes the label.
+- Reproduced:
+  - `seven oh one pm` → 19:00 "oh one";
+  - `seven o one p.m.` → 19:00 "one p m";
+  - `7 oh 1 pm` → 19:00 "oh 1".
+- No question is asked.
+
+### 113. Open chat cannot leave a clarify, failed, error, confirm or busy card
+**Status:** Open. **Class:** pre-existing design gap. **Goal:** G23.
+
+- `openChat` refuses unless the session is complete or already persisted. It keeps the card
+  with a notice and has no navigation fallback. Transfer eligibility and navigation are one
+  check.
+- Proposed matrix (report §2.2), with Open chat always navigating:
+  - a clarification is written and re-held per conversation (`holdClarification`);
+  - a failure is written truthfully;
+  - an unfinished or unwritable turn opens a new empty chat with an explanation;
+  - never a previous conversation, never a re-run.
+- No spoken "open chat" command exists (D-A3).
+
+### 114. Deterministic assistant turns leave no diagnostic record
+**Status:** Open. **Class:** pre-existing gap. **Goal:** G24 (M1).
+
+- `turn-trace` is written only by `processMessage`, which is not the path the assist surface
+  takes.
+- `assist-trace` is written only for model turns, and it is not exported.
+- Every trace is process-local.
+- No assistant, scheduling-parse, clarification, dispatch or Open chat event exists anywhere.
+  Minimum instrumentation: report §3.
+
+### 115. Screen-off/user-present broadcasts flood the provider-handoff trace
+**Status:** Open. **Class:** pre-existing defect (diagnostic noise). **Goal:** G24 (M2).
+
+- `installHandoffDeviceObservers` records every device broadcast as a `device_event` in the
+  60-entry handoff trace, even with no handoff held.
+- That is the "numerous screen-off events" in the export, and they evict real handoff entries.
+
+### 116. The APK ships an unconfigured Firebase Messaging / Installations / datatransport stack
+**Status:** Open (audit finding; not proven to transmit). **Class:** privacy audit. **Goal:**
+G25.
+
+- 1212's manifest and R8 mapping contain `FirebaseMessagingService`, `FirebaseInitProvider`,
+  Firebase Installations and Google `datatransport` (the CCT backend with JobScheduler and
+  AlarmManager upload scheduling).
+- They come in through `expo-notifications`. No `google_app_id` resource is present, so
+  FirebaseApp should not initialize.
+- No crash reporter or analytics SDK is present.
+- Unverified until the network tests in report §5.2 are run. LiteRT-LM and GenieX are not yet
+  audited.
+- Removal is owner decision D-P1.
+
+### 117. Preserved APKs fail the four-component manifest-version check
+**Status:** Open. **Class:** G01 follow-up defect. **Goal:** G01 (tool in G05 if G01 is
+accepted first).
+
+- `verify-apk full <1212> --version-code 1212 --commit 0fec2e1…` passes.
+- Adding `--output-metadata` with the archived `output-metadata.json` fails:
+  `Manifest versionName is '0.4.0', expected '0.4.0.1212'`, and the archived file name differs
+  from the renamed archive copy.
+- Proposed: choose the rule by the artifact's own era (the three-component rule for pre-scheme
+  APKs, stated in the output), plus an explicit expected output-file name.
+- Historical APKs and archives are not modified.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

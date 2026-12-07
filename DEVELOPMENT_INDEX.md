@@ -45,6 +45,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
 | G01 | LODNARB rebrand | IMPLEMENTED (source); **physical round 2 on APK 1212: mostly passed, not yet accepted** (#107–#109 and two refinements corrected in source, 2026-12-06) | `rebrand-lodnarb` (`.worktrees/ln`) | Owner review of the palette proposal; next official APK (first with the four-component version, e.g. `0.4.0.<n>`); round-3 check of the corrected items only | Round 2 on **1212** (`0fec2e1`, archived in `recovery/lodnarb-1212-official/`) passed identity, branding, backronyms, About/language, assistant invocation/cancel, router Spike 25/25 ×2, app-created `geniex-spike/`, launcher/splash, widget launches, notifications, scheduling and deep links (details: BUGS "Physical acceptance of build 1212"). Corrected in source: Settings footer build number (#107, with the owner's MAJOR.MINOR.PATCH.BUILD version scheme), assistant settings status/action/instructions (#108), widget/Quick Chat placeholder (#109), startup backronym line; palette **proposed** in `docs/lodnarb-palette-proposal.md`, not applied. Untested: accelerated GenieX inference; the app's own creation of the router directories (existing ones are still shell-owned). Earlier APK 1210 (`caf92cb`) archived in `recovery/lodnarb-1210-official/`; 1208, 1209, 1211 and 1213 (agent Kotlin compile) are allowed gaps. Next: owner palette decision, then an official build and a round-3 check of #107–#109, the loading line and the palette |
+| G23–G26 | Assistant reliability, diagnostic event log, no automatic reporting, onboarding presets | **INVESTIGATED 2026-12-06** (report only, no code): `docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md`; BUGS #110–#117 | none yet (proposals below) | — | Owner review of the report and decisions D-A1–D-A4, D-P1, D-V1; then G24-M1 + G23 in one APK (see Recommended sequence) |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -78,6 +79,10 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 | G20 | Deferred directions | — | PARKED | — | none |
 | G21 | User-customizable visual theming | — | NOT STARTED (static palette exists) | G01 (soft), G11 (per-profile themes) | `theme-tokens-runtime` |
 | G22 | GenieX llama.cpp lane for ordinary users | #103 #104 | NOT STARTED | G15 M6 (import UX, soft) | `geniex-gguf-lane` |
+| G23 | Assistant interaction reliability (alarm clarification, Open chat) | #110 #111 #112 #113 | NOT STARTED (investigated) | D-A1 (base); G24-M1 (soft, for retest evidence) | `assist-clarification-reliability` |
+| G24 | Local diagnostic event log | #114 #115 | NOT STARTED (investigated) | D-A1 (base, M1) | `diagnostic-event-log` |
+| G25 | No automatic external reporting | #116 | NOT STARTED (audit done) | D-P1 (dependency removal) | `privacy-no-auto-reporting`, `user-bug-report` |
+| G26 | Onboarding configuration presets | — | NOT STARTED (recorded) | G11, G24, G25 | none yet |
 
 ---
 
@@ -90,6 +95,13 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
    fix. Decisions made and source migration implemented 2026-12-02; APK 1210 built 2026-12-05;
    its first physical round was not accepted, the findings are fixed in source, and a new
    official APK plus a second round are outstanding.
+1a. **G24-M1 then G23** (investigated 2026-12-06, BUGS #110–#117): the minimum assistant/
+   scheduling/navigation event log first, then the alarm-clarification and Open chat fixes,
+   in one APK so the physical retest produces evidence. Both are small and TypeScript-only.
+   Base branch is owner decision D-A1 (recommended: cut from `rebrand-lodnarb` after the
+   round-3 APK is built). **G25-M1** (manifest/network guards and the physical network
+   tests) needs no code and can run on the round-3 APK. G24-M2+ ride with the goals they
+   instrument; G26 waits for G11.
 2. **G02 Diagnostics truthfulness** (#88, #90 first). Small, TypeScript-only, and it improves
    the evidence every later physical test relies on. It was first in the post-acceptance order.
 3. **G03 Qualcomm Hub discovery** (#91). Narrow, and it blocks NPU model choice on the
@@ -135,6 +147,8 @@ G10-S1 security foundation ──> G10-SV1 server redesign, G10-CL1 client regis
 G01 rebrand ──> G21 theming (brand palette/assets settle first)               [soft]
 G11 profiles ──> G21-M6 per-profile themes
 G21-M1 runtime theme tokens ──> every later G21 milestone; G08/G09 UI work     [soft]
+G24-M1 event log ──> G23 physical retest (evidence)                           [soft]
+G11 profiles, G24, G25 ──> G26 onboarding presets
 ```
 
 "Soft" means the later goal can start but would redo work if the earlier one lands after it.
@@ -458,6 +472,17 @@ migration cost.
     - the widget and Quick Chat show `Message...`;
     - the startup loading line;
     - the palette, if the owner has settled one by then.
+  - *Follow-ups recorded 2026-12-06 (investigation; nothing implemented):*
+    - **Next base version:** **0.4.1** is proposed, pending owner confirmation (D-V1). BUILD
+      stays the allocated versionCode; the four-component scheme is unchanged.
+    - **Historical verification (BUGS #117):**
+      - `verify-apk` without `--output-metadata` still verifies 1210 and 1212;
+      - with it, the pre-scheme `0.4.0` versionName fails the new rule.
+      - Proposed: choose the rule by the artifact's era, plus an explicit expected file name.
+      - Historical APKs and archives are not to be modified.
+    - The 1212 assistant incident (alarm loop, Open chat, missing diagnostics) is **not** a G01
+      regression: G23/G24 (BUGS #110–#115).
+    - The palette is still pending owner review; it is not to be implemented yet.
 
 ---
 
@@ -481,6 +506,8 @@ historical diagnostics", "Conversation context-state diagnostics".
 - **Acceptance:** focused Jest for `lib/diagnostics/`, `lib/llm/` metadata and the screens
   touched; tsc. Physical: one export after a fallback turn, an output-limited turn and a
   ChatGPT-plan turn, checked field by field.
+
+**Boundary with G24 (2026-12-06):** G02 corrects the truthfulness of existing diagnostics; the new persisted event log, its controls and its coverage of non-model interactions are G24.
 
 **Recorded from the 1212 round-2 test (2026-12-06; not implemented in G01; BUGS "Physical acceptance of build 1212"):** a chat response showed "KV cache reuse: 1575 of 1528 tokens", a recurrence of #17. Investigate what each figure measures; do not clamp the display.
 
@@ -528,6 +555,11 @@ across backends".
   end-to-end Gradle validation, importing the external `vesta-build-env` history when the
   owner supplies it, `setup-android.js` on a fresh SDK; M3 React Compiler lint cleanup.
 - **Non-goals:** enabling Gradle's configuration cache; changing the numbering rule.
+- **Recorded 2026-12-06 (from G01, not changed):** `:app:compileDebugKotlin` (like any task
+  outside `READ_ONLY_TASKS`/`NON_ARTIFACT_PATTERNS` in `plugins/build-number.js`) consumes a
+  build number; it consumed 1213 (BUGS "Build number 1213", an allowed gap). Whether
+  `compile*Kotlin`/`compile*JavaWithJavac` join the non-artifact list is a G05 question. This
+  is not an allocator redesign. Until then, use `:app:testDebugUnitTest` for a non-APK compile.
 - **Acceptance:** plugin suites repeated (≥20 runs of the concurrency test on Windows); a real
   release build shows exactly one `allocate` and one `complete` record. The rule "no concurrent
   release builds" is lifted only when M1 is accepted.
@@ -569,7 +601,8 @@ Never, Indefinite and custom seconds"; BUGS #83 (re-test), #20 (parked);
 
 - **Scope:** M1 transparent background (Activity theme/window); M2 Never/Indefinite/custom
   durations (two distinct values, confirmation never auto-dismissed).
-- **Non-goals:** changing invocation ownership or the dismissal rules.
+- **Non-goals:** changing invocation ownership or the dismissal rules. Open chat transfer and
+  navigation (#113) and clarification continuity (#110) are **G23**.
 - **Acceptance:** assist-store and plugin tests; physical over-app invocation, Open chat,
   Done/Back/Home, lock screen.
 
@@ -706,7 +739,9 @@ death.
 24-hour / system time format", "Demand-driven current-time tool use";
 `docs/router-temporal-rules.md`.
 
-- **Non-goals:** changing the `[Time context: …]` rendering (KV invariant).
+- **Non-goals:** changing the `[Time context: …]` rendering (KV invariant). The spoken clock
+  forms of the 1212 incident (#111, #112) are **G23**, because they are fixed and retested together
+  with the assistant follow-up path.
 - **Decision:** whether fixing #26a/#30 widens grounding evidence (that would bump
   `ROUTER_ADMISSION_POLICY_VERSION`).
 - **Acceptance:** parser/grounding tests EN+IT; physical spoken/written time answers.
@@ -880,6 +915,112 @@ by what actually ran, and per-thread selection as on build 1094.
 
 ---
 
+## G23 — Assistant interaction reliability
+
+**Status:** NOT STARTED (investigated 2026-12-06). **Proposed branch:**
+`assist-clarification-reliability`. **Related:** BUGS #110, #111, #112, #113; report
+`docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md` §1–§2.
+
+- **Objective:**
+  - a spoken alarm/timer/reminder clarification is completed deterministically by any common
+    spoken time form;
+  - Open chat always takes the user into LODNARB, with this invocation's exact interaction or
+    an explained new chat.
+- **Scope:**
+  - M1, parser:
+    - compact clocks (`701 pm`, `1230 am`, anchored `1901`);
+    - `oh`/`o` minutes;
+    - an `unreadable-time` clarification;
+    - grounding agreement (D-A4);
+    - EN and IT.
+  - M2, the assist store: keep the parser's `SchedulingClarification` and complete follow-ups
+    through `answerClarification` (thread chat's path); an unreadable time reply re-asks and
+    never falls to the model.
+  - M3, Open chat: navigation separated from transfer eligibility, per the report's matrix
+    (clarification written and re-held per conversation; truthful failure; new empty chat with
+    an explanation; D-A2 for confirm cards; D-A3 for a spoken command).
+- **Non-goals:**
+  - the lock-screen Open chat path (follow-up);
+  - router or model changes; G24's logging (only its M1 events are used);
+  - changes to ownership, cancellation or duplicate-dispatch rules.
+- **Dependencies:** D-A1 (base branch); G24-M1 (soft: evidence for the physical retest).
+- **Acceptance:**
+  - parser tables in both languages;
+  - assist integration tests with the **real** parser (`set an alarm` + `7 o'clock`;
+    `for 701 p.m.`; unreadable → re-ask, no model);
+  - Open chat tests for every matrix row, plus a stale tap and `not_owner`;
+  - tsc and full Jest.
+  - Physical: the incident's exact utterances; `seven oh one PM`; Open chat from clarify,
+    failed and done cards; Done/Back/Home unchanged.
+
+## G24 — Local diagnostic event log
+
+**Status:** NOT STARTED (investigated 2026-12-06). **Proposed branch:** `diagnostic-event-log`.
+**Related:** BUGS #114, #115; ROADMAP "Local diagnostic event log"; report §3–§4.
+
+- **Objective:** one shared, persisted, bounded, privacy-separated local event log that makes
+  every meaningful interaction diagnosable, and is on by default during development, with a
+  switch to turn it off.
+- **Scope:**
+  - **M1:** the foundation (a migration, the writer, retention, redaction, the
+    operational/content split, controls, an export section) plus assistant, scheduling,
+    clarification, dispatch, Open chat and end events. This is the minimum for retesting G23.
+  - **M2:** lifecycle and errors; the handoff trace moved onto it (#115).
+  - **M3:** router, model, tools, permissions and alarm/timer/reminder.
+  - **M4:** network metadata and privacy/profile policy decisions.
+- **Non-goals:**
+  - any transmission (G25);
+  - truthfulness corrections to existing sections (G02);
+  - router export fields (G13).
+- **Acceptance:**
+  - a real-SQLite migration test;
+  - retention bounds;
+  - a secret-shape test through every emitter;
+  - logging off is a no-op with app behaviour unchanged;
+  - content stays absent without the opt-in, and expires.
+  - Physical: an export after a reproduction contains the correlated events across a process
+    restart.
+
+## G25 — No automatic external reporting
+
+**Status:** NOT STARTED (dependency and APK audit done 2026-12-06). **Proposed branches:**
+`privacy-no-auto-reporting` (M1), `user-bug-report` (M2). **Related:** BUGS #116; ROADMAP
+"No automatic external reporting" (a standing requirement) and "User-initiated bug
+reporting"; report §5.
+
+- **Objective:** prove, and keep proving, that no diagnostic, error or crash information
+  leaves the device automatically; offer only explicit, previewed, user-initiated reporting.
+- **Scope:**
+  - **M1:**
+    - an APK manifest allowlist in `verify-apk`;
+    - a Jest static network-call allowlist;
+    - the physical network tests (per-UID netstats, jobscheduler, DNS log, an
+      offline → online cycle);
+    - removal of FCM, Installations and datatransport if D-P1 approves, with a
+      local-notification check;
+    - an audit of LiteRT-LM, GenieX and the install-referrer caller.
+  - **M2:** the user-initiated report flow (destination, public disclosure, optional
+    attachments, preview and redaction, explicit submit, no queue).
+- **Non-goals:** user-authorized network features (model downloads, ChatGPT plan), which are
+  only labelled as such.
+- **Acceptance:** the guards fail on a seeded violation. The physical tests show zero bytes
+  for the app UID outside deliberately exercised, labelled user operations. No upload job
+  after reconnecting.
+
+## G26 — Onboarding configuration presets
+
+**Status:** NOT STARTED (recorded 2026-12-06; do not implement yet). **Related:** ROADMAP
+"Onboarding configuration presets".
+
+- **Scope (future):**
+  - Privacy First, Balanced/Hybrid and Functionality First presets that initialize
+    individually editable settings;
+  - not modes;
+  - never consent to transmit private data;
+  - never able to enable automatic reporting.
+- **Dependencies:** G11 (profiles; per-profile isolation preserved), G24 (logging setting),
+  G25.
+
 ## Cross-goal outstanding decisions (summary)
 
 | ID | Decision | Blocks |
@@ -895,4 +1036,10 @@ by what actually ran, and per-thread selection as on build 1094.
 | D-T1…D-T4 | Theme presets, per-profile themes, dynamic color, export format | G21 milestones |
 | ~~#102~~ | **Resolved 2026-12-06:** English by default until other localizations exist | — |
 | ~~Backronyms~~ | **Resolved 2026-12-06:** owner supplied 59 lines | — |
+| D-A1 | Base branch for G24-M1/G23: wait for G01's merge, or cut from `rebrand-lodnarb` (recommended: after the round-3 APK is built) | G23, G24-M1 |
+| D-A2 | Open chat on a pending confirm card: decline and note (recommended) or carry it | G23-M3 |
+| D-A3 | A spoken "open chat" / "apri la chat" surface command | G23-M3 (optional) |
+| D-A4 | Widen grounding evidence for the new clock forms and bump `ROUTER_ADMISSION_POLICY_VERSION` (recommended) | G23-M1 |
+| D-P1 | Remove FCM / Firebase Installations / datatransport from the build (BUGS #116) | G25-M1 |
+| D-V1 | Next base version 0.4.1 | next official APK |
 | G01-V1 | RESOLVED 2026-12-06. The archive lists 9 original files (not 11, as first reported). Owner authorized copying the three never-archived 1210 outputs (`native-debug-symbols.zip`, `sdkDependencies.txt`, manifest-merger report) into a separate supplemental folder with its own checksums and provenance, and seeding an in-project Gradle home from `~/.gradle` (9.4.1 distribution + `modules-2` only). Clean `full` prebuild, Kotlin compile and 128 JVM tests passed; no build number consumed | G01 Kotlin compile (done); APK 1211 still needs owner authorization |
