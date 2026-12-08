@@ -4,14 +4,31 @@
 // call, so validation, the confirmation gate and the Android intents are
 // unchanged. The parser only decides WHAT to ask for, never how it runs.
 
-import { localDateStr, pad2, addDays } from "../orchestrator/date-utils";
+import { localDateStr, pad2 } from "../orchestrator/date-utils";
+import {
+  alarmWording,
+  eventWording,
+  formatDuration,
+  reminderWording,
+  timerWording,
+  type ActionWording,
+} from "../orchestrator/action-wording";
 import type { Language } from "../orchestrator/types";
 import type { AmbiguityDetail, AmbiguityReason, ScheduleIntent } from "./parse";
+
+// Re-exported: callers have always imported it from here.
+export { formatDuration };
 
 export interface ResolvedToolCall {
   tool: string;
   parameters: Record<string, unknown>;
+  /**
+   * The COMPLETED receipt line ("Alarm set for 20:00 today"). Said only after a successful
+   * dispatch; a card awaiting confirmation shows `wording.pending` instead (BUGS #123).
+   */
   message: string;
+  /** Every sentence this action needs across its lifecycle (`lib/orchestrator/action-wording`). */
+  wording: ActionWording;
 }
 
 // "YYYY-MM-DDTHH:MM:SS" in LOCAL time — what the tool schemas specify and what
@@ -20,51 +37,8 @@ function localIso(d: Date): string {
   return `${localDateStr(d)}T${pad2(d.getHours())}:${pad2(d.getMinutes())}:00`;
 }
 
-function hhmm(d: Date): string {
-  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-}
-
-export function formatDuration(seconds: number, lang: Language): string {
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
-  const parts: string[] = [];
-  const unit = (n: number, one: string, many: string) =>
-    `${n} ${n === 1 ? one : many}`;
-  if (lang === "it") {
-    if (h) parts.push(unit(h, "ora", "ore"));
-    if (m) parts.push(unit(m, "minuto", "minuti"));
-    if (s) parts.push(unit(s, "secondo", "secondi"));
-    return parts.join(" e ");
-  }
-  if (h) parts.push(unit(h, "hour", "hours"));
-  if (m) parts.push(unit(m, "minute", "minutes"));
-  if (s) parts.push(unit(s, "second", "seconds"));
-  return parts.join(" ");
-}
-
-// The day, relative to `now`, in words the user just used.
-function dayPhrase(target: Date, now: Date, lang: Language): string {
-  const t = localDateStr(target);
-  if (t === localDateStr(now)) return lang === "it" ? "oggi" : "today";
-  if (t === localDateStr(addDays(now, 1))) return lang === "it" ? "domani" : "tomorrow";
-  return t;
-}
-
-// Android's AlarmClock.ACTION_SET_ALARM cannot schedule a specific date: it
-// always arms the next occurrence of the time. When the parsed date IS that
-// next occurrence the alarm is exactly what the user asked for; when it isn't,
-// say so rather than confirming something Android won't do.
-function alarmCaveat(time: string, date: string | undefined, now: Date, lang: Language): string {
-  if (!date) return "";
-  const [h, m] = time.split(":").map(Number);
-  const todayAt = new Date(now);
-  todayAt.setHours(h, m, 0, 0);
-  const next = todayAt.getTime() > now.getTime() ? todayAt : addDays(todayAt, 1);
-  if (localDateStr(next) === date) return "";
-  return lang === "it"
-    ? ` (Android imposta la prossima occorrenza di questo orario, non il ${date}.)`
-    : ` (Android arms the next occurrence of this time, not ${date}.)`;
+function call(tool: string, parameters: Record<string, unknown>, wording: ActionWording): ResolvedToolCall {
+  return { tool, parameters, message: wording.completed, wording };
 }
 
 /**
@@ -81,35 +55,24 @@ export function intentToToolCalls(
   lang: Language,
 ): ResolvedToolCall[] {
   if (intent.kind === "timerWithWarning") {
-    const total = formatDuration(intent.durationSeconds, lang);
     const warn = formatDuration(intent.warningSeconds, lang);
     const warnLabel = intent.label
       ? `${intent.label} — ${lang === "it" ? "avviso" : "warning"}`
       : lang === "it"
         ? "Avviso"
         : "Warning";
+    const warning: ActionWording = {
+      ...timerWording({ seconds: intent.warningSeconds, label: warnLabel }, lang),
+      completed: lang === "it" ? `Avviso a ${warn}` : `Warning at ${warn}`,
+    };
     return [
-      {
-        tool: "set_timer",
-        parameters: { minutes: intent.warningSeconds / 60, label: warnLabel },
-        message:
-          lang === "it"
-            ? `Avviso a ${warn}`
-            : `Warning at ${warn}`,
-      },
-      {
-        tool: "set_timer",
-        parameters: {
-          minutes: intent.durationSeconds / 60,
-          ...(intent.label ? { label: intent.label } : {}),
-        },
-        // The confirmation for the whole request: both timers, in the order the
-        // user will meet them.
-        message:
-          lang === "it"
-            ? `Timer di ${total}${intent.label ? ` (${intent.label})` : ""}, con un avviso a ${warn}`
-            : `Timer set for ${total}${intent.label ? ` (${intent.label})` : ""}, with a warning at ${warn}`,
-      },
+      call("set_timer", { minutes: intent.warningSeconds / 60, label: warnLabel }, warning),
+      // The confirmation for the whole request: both timers, in the order the user will meet them.
+      call(
+        "set_timer",
+        { minutes: intent.durationSeconds / 60, ...(intent.label ? { label: intent.label } : {}) },
+        timerWording({ seconds: intent.durationSeconds, label: intent.label, warningSeconds: intent.warningSeconds }, lang),
+      ),
     ];
   }
   return [intentToToolCall(intent, now, lang)];
@@ -126,66 +89,40 @@ export function intentToToolCall(
       // stays exhaustive if the type gains a case.
       return intentToToolCalls(intent, now, lang)[1];
     }
-    case "timer": {
-      const pretty = formatDuration(intent.durationSeconds, lang);
-      return {
-        tool: "set_timer",
+    case "timer":
+      return call(
+        "set_timer",
         // set_timer's schema is in minutes; a sub-minute timer is a fraction,
         // which the native bridge converts back to whole seconds.
-        parameters: {
-          minutes: intent.durationSeconds / 60,
-          ...(intent.label ? { label: intent.label } : {}),
-        },
-        message:
-          lang === "it"
-            ? `Timer di ${pretty}${intent.label ? ` (${intent.label})` : ""}`
-            : `Timer set for ${pretty}${intent.label ? ` (${intent.label})` : ""}`,
-      };
-    }
-    case "alarm": {
-      const when = intent.date
-        ? ` ${dayPhrase(new Date(`${intent.date}T00:00:00`), now, lang)}`
-        : "";
-      return {
-        tool: "set_alarm",
-        parameters: {
+        { minutes: intent.durationSeconds / 60, ...(intent.label ? { label: intent.label } : {}) },
+        timerWording({ seconds: intent.durationSeconds, label: intent.label }, lang),
+      );
+    case "alarm":
+      return call(
+        "set_alarm",
+        {
           time: intent.time,
           ...(intent.date ? { date: intent.date } : {}),
           ...(intent.label ? { label: intent.label } : {}),
         },
-        message:
-          (lang === "it"
-            ? `Sveglia alle ${intent.time}${when}`
-            : `Alarm set for ${intent.time}${when}`) +
-          alarmCaveat(intent.time, intent.date, now, lang),
-      };
-    }
-    case "reminder": {
-      const when = `${dayPhrase(intent.dateTime, now, lang)} ${hhmm(intent.dateTime)}`;
-      return {
-        tool: "set_reminder",
-        parameters: { text: intent.text, datetime: localIso(intent.dateTime) },
-        message:
-          lang === "it"
-            ? `Promemoria ${when}: ${intent.text}`
-            : `Reminder ${when}: ${intent.text}`,
-      };
-    }
-    case "calendarEvent": {
-      const when = `${dayPhrase(intent.start, now, lang)} ${hhmm(intent.start)}`;
-      return {
-        tool: "create_event",
-        parameters: {
+        alarmWording({ time: intent.time, date: intent.date, label: intent.label }, now, lang),
+      );
+    case "reminder":
+      return call(
+        "set_reminder",
+        { text: intent.text, datetime: localIso(intent.dateTime) },
+        reminderWording({ text: intent.text, at: intent.dateTime }, now, lang),
+      );
+    case "calendarEvent":
+      return call(
+        "create_event",
+        {
           title: intent.title,
           start: localIso(intent.start),
           ...(intent.end ? { end: localIso(intent.end) } : {}),
         },
-        message:
-          lang === "it"
-            ? `Evento "${intent.title}" ${when}`
-            : `Event "${intent.title}" ${when}`,
-      };
-    }
+        eventWording({ title: intent.title, start: intent.start }, now, lang),
+      );
   }
 }
 

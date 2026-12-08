@@ -87,7 +87,6 @@ import {
   parseAssistOutputLimit,
 } from "../llm/output-limit";
 import {
-  toolDescription,
   toolRequiresConfirmation,
   toolReturnsData,
 } from "../tools/tool-registry";
@@ -125,6 +124,7 @@ import {
 } from "../lockscreen/policy";
 import type { HandoffOrigin } from "../frontier-handoff/pending";
 import { intentToToolCalls, clarificationFor } from "../scheduling/intent-to-tool";
+import { actionWording, isWordedAction, outcomeText } from "./action-wording";
 
 export interface ProcessOptions {
   assistMode?: boolean;
@@ -377,11 +377,13 @@ async function tryDeterministicScheduling(
   if (toolRequiresConfirmation(primary.tool, confirmEnabled)) {
     // Confirm-gated tools are never compound — only timers are, and timers are
     // not gated — so handing the single proposed call to the UI is exact.
+    // The card asks; it does not claim (BUGS #123).
     return {
       type: "pending_tool_call",
       tool: primary.tool,
       parameters: primary.parameters,
-      message: primary.message,
+      message: primary.wording.pending,
+      wording: primary.wording,
     };
   }
 
@@ -399,12 +401,15 @@ async function tryDeterministicScheduling(
     if (last.lockEscalation) break;
   }
 
+  // Worded from the result: a failure (or a call held by the lock policy) never reads as done.
+  const result = failure ?? last!;
   return {
     type: "tool_call",
     tool: primary.tool,
     parameters: primary.parameters,
-    message: primary.message,
-    result: failure ?? last!,
+    message: outcomeText(primary.wording, result, lang),
+    wording: primary.wording,
+    result,
   };
 }
 
@@ -557,8 +562,9 @@ async function tryRoutedToolCall(
   // author the sentence a user reads before approving an action. A ~100M-parameter
   // classifier asked for one is exactly how a confirmation prompt ends up
   // describing something the call does not do.
-  const message =
-    toolDescription(tool, lang) ?? (lang === "it" ? "Azione proposta" : "Proposed action");
+  // Built from the call's own arguments (./action-wording), falling back to the registry's
+  // description, so the card names what will actually run.
+  const wording = actionWording(tool, parameters, lang, new Date());
 
   if (toolRequiresConfirmation(tool, confirmEnabled)) {
     // Does the target name one person? Asked before the card is built, for the
@@ -574,7 +580,7 @@ async function tryRoutedToolCall(
     }
     // Don't touch the device. The store shows Confirm/Cancel and dispatches via
     // executeToolCall, exactly as it does for a model-proposed action.
-    return { type: "pending_tool_call", tool, parameters, message };
+    return { type: "pending_tool_call", tool, parameters, message: wording.pending, wording };
   }
 
   const result = await dispatchGated(tool, parameters, lang, {
@@ -583,7 +589,7 @@ async function tryRoutedToolCall(
     lang,
   }, lock);
 
-  return { type: "tool_call", tool, parameters, message, result };
+  return { type: "tool_call", tool, parameters, message: outcomeText(wording, result, lang), wording, result };
 }
 
 /**
@@ -1829,7 +1835,15 @@ async function runTurn(
         return { type: "text", content: followup.text };
       }
 
-      const confirmMessage = call.message || (lang === "it" ? "Fatto!" : "Done!");
+      // LODNARB's own sentences for this call. For a device action the model's `message` is not
+      // used: it is written before anything ran, and a model that says "Done!" beside a
+      // proposal is claiming an outcome nobody has seen (BUGS #123). A pseudo-tool such as
+      // `general_chat` carries its answer in `message`, which is kept when it succeeds.
+      const wording = actionWording(call.tool, call.parameters, lang, new Date());
+      const executedMessage = (result: ToolCallResult): string =>
+        isWordedAction(call.tool) || !result.success
+          ? outcomeText(wording, result, lang)
+          : call.message || result.message || (lang === "it" ? "Fatto." : "Done.");
       if (toolRequiresConfirmation(call.tool, confirmEnabled)) {
         // The same question the router lane's gate asks, for the same reason —
         // see `lib/orchestrator/contact-target.ts`. The admission screen above
@@ -1852,7 +1866,8 @@ async function runTurn(
           type: "pending_tool_call",
           tool: call.tool,
           parameters: call.parameters,
-          message: confirmMessage,
+          message: wording.pending,
+          wording,
         };
       }
       // A model-produced call. `model` provenance means the temporal values
@@ -1876,7 +1891,8 @@ async function runTurn(
         type: "tool_call",
         tool: call.tool,
         parameters: call.parameters,
-        message: confirmMessage,
+        message: executedMessage(toolResult),
+        wording,
         result: toolResult,
       };
     };

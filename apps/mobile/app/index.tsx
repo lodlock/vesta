@@ -103,6 +103,7 @@ export default function ChatScreen() {
   const conversationTitle = useChatStore((s) => s.conversationTitle);
   const clearConversation = useChatStore((s) => s.clearConversation);
   const pendingConfirmation = useChatStore((s) => s.pendingConfirmation);
+  const dispatchingMessageId = useChatStore((s) => s.dispatchingMessageId);
   const metadataVisibility = useChatStore((s) => s.metadataVisibility);
   // LODNARB's OWN words inside a bubble — today the deterministic failure notice
   // — are rendered at display time rather than stored, so the bubble needs the
@@ -306,7 +307,7 @@ export default function ChatScreen() {
         // ChatBubble is memoized on its props, so the visibility setting has to
         // be part of extraData or flipping it in Settings would leave an open
         // chat rendering the previous choice until something else re-rendered.
-        extraData={`${pendingConfirmation?.messageId}|${pendingHandoff?.messageId}|${metadataVisibility}|${language}`}
+        extraData={`${pendingConfirmation?.messageId}|${dispatchingMessageId}|${pendingHandoff?.messageId}|${metadataVisibility}|${language}`}
         keyExtractor={(item) => item.id}
         renderItem={({ item }) => {
           const awaitingTool = pendingConfirmation?.messageId === item.id;
@@ -316,6 +317,7 @@ export default function ChatScreen() {
             <ChatBubble
               message={item}
               awaitingConfirmation={awaiting}
+              dispatching={dispatchingMessageId === item.id}
               onResolve={awaitingTool ? resolveConfirmation : awaitingHandoff ? resolveHandoffConfirmation : undefined}
               onAlwaysAllow={awaitingHandoff ? () => resolveHandoffConfirmation("always") : undefined}
               metadataVisibility={metadataVisibility}

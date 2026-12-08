@@ -30,6 +30,8 @@
 //   3. It never reaches a model. A sibling of `content`, persisted in its own column
 //      (migration 19); nothing that builds a prompt reads it.
 
+import { LIFECYCLE_LABELS, successStateOf, type ActionLifecycle } from "./action-wording";
+
 export const MESSAGE_PRODUCER_VERSION = 1;
 
 /**
@@ -219,13 +221,26 @@ const LAYER_LABELS: Record<DeterministicLayer, string> = {
   world_time: "world time",
 };
 
-const STATUS_LABELS: Record<ProducerActionStatus, string> = {
-  executed: "executed",
-  failed: "failed",
-  awaiting_confirmation: "proposed for confirmation",
-  refused: "refused by LODNARB",
-  held_by_lock: "held by lock policy",
-};
+/**
+ * The action's state in the one lifecycle vocabulary (`./action-wording`, BUGS #123). An
+ * executed action is `completed` only when the action itself happened; one handed to another
+ * app (calendar editor, dialer, SMS composer, maps) is `dispatched`. A proposal answered after
+ * this record was frozen reads as what became of it, from the message's stored result.
+ */
+function actionStateLabel(a: ProducerAction, resolved?: ActionLifecycle): string {
+  switch (a.status) {
+    case "awaiting_confirmation":
+      return LIFECYCLE_LABELS[resolved ?? "awaiting_confirmation"];
+    case "executed":
+      return LIFECYCLE_LABELS[successStateOf(a.tool)];
+    case "failed":
+      return LIFECYCLE_LABELS.failed;
+    case "refused":
+      return LIFECYCLE_LABELS.refused;
+    case "held_by_lock":
+      return "held by lock policy; not dispatched";
+  }
+}
 
 const REFUSAL_RULE_LABELS: Record<RecordedRefusalRule, string> = {
   "ambiguous-contact": "more than one person was named",
@@ -282,7 +297,10 @@ export function routerSummary(r: RouterInvocation): string {
  * The two compact lines for a message no model generated. Null for a model message: its
  * `generation` line already says what produced it, and its compact form stays as it was.
  */
-export function producerCompactSegments(p: MessageProducer): { title: string; detail: string } | null {
+export function producerCompactSegments(
+  p: MessageProducer,
+  resolved?: ActionLifecycle,
+): { title: string; detail: string } | null {
   if (p.kind !== "deterministic" && p.kind !== "router") return null;
   const title =
     p.kind === "deterministic"
@@ -290,7 +308,7 @@ export function producerCompactSegments(p: MessageProducer): { title: string; de
       : `Router${p.router.invoked && p.router.backendLabel ? ` · ${p.router.backendLabel}` : ""}`;
   const detail = [
     p.action?.tool,
-    p.action ? STATUS_LABELS[p.action.status] : VISIBLE_LABELS[p.visible],
+    p.action ? actionStateLabel(p.action, resolved) : VISIBLE_LABELS[p.visible],
     p.router.invoked ? (ms(p.router.durationMs) ? `routed in ${ms(p.router.durationMs)}` : null) : "router not invoked",
   ].filter((s): s is string => !!s);
   return { title, detail: detail.join(" · ") };
@@ -302,11 +320,11 @@ export interface ProducerRow {
 }
 
 /**
- * Every fact the record holds, in reading order. `confirmedSuccess` is the message's own stored
- * tool result for a proposal the user answered afterwards (`updateMessageToolResult`), so the
- * rows can say what became of it without rewriting the frozen record.
+ * Every fact the record holds, in reading order. `resolved` is what became of a proposal the
+ * user answered afterwards, from the message's own stored tool result
+ * (`updateMessageToolResult`), so the rows can say so without rewriting the frozen record.
  */
-export function messageProducerRows(p: MessageProducer, confirmedSuccess?: boolean): ProducerRow[] {
+export function messageProducerRows(p: MessageProducer, resolved?: ActionLifecycle): ProducerRow[] {
   const rows: ProducerRow[] = [];
   const push = (label: string, value: string | null | undefined) => {
     if (value) rows.push({ label, value });
@@ -315,9 +333,10 @@ export function messageProducerRows(p: MessageProducer, confirmedSuccess?: boole
   if (p.layer) push("Layer", LAYER_LABELS[p.layer]);
   if (p.action) {
     push("Action", p.action.tool);
-    push("Action status", STATUS_LABELS[p.action.status]);
-    if (p.action.status === "awaiting_confirmation" && confirmedSuccess !== undefined) {
-      push("After confirmation", confirmedSuccess ? "succeeded" : "not completed");
+    // The state when the answer was produced; a later answer gets its own row.
+    push("Action status", actionStateLabel(p.action));
+    if (p.action.status === "awaiting_confirmation" && resolved !== undefined && resolved !== "awaiting_confirmation") {
+      push("After confirmation", LIFECYCLE_LABELS[resolved]);
     }
     if (p.action.refusal) {
       push("Refused by", `LODNARB (${p.action.refusal.rule})`);
@@ -325,7 +344,7 @@ export function messageProducerRows(p: MessageProducer, confirmedSuccess?: boole
       if (p.action.refusal.basis) push("Refusal basis", REFUSAL_BASIS_LABELS[p.action.refusal.basis]);
     }
     if (p.action.failure) push("Failure", FAILURE_LABELS[p.action.failure]);
-    push("Dispatch", dispatchOutcome(p.action.status));
+    push("Dispatch", dispatchOutcome(p.action.status, resolved));
   }
   push("Result", VISIBLE_LABELS[p.visible]);
   push("Router", routerSummary(p.router));
@@ -352,14 +371,26 @@ export function messageProducerRows(p: MessageProducer, confirmedSuccess?: boole
 }
 
 /** Whether the action reached the device, in one phrase. */
-function dispatchOutcome(status: ProducerActionStatus): string {
+function dispatchOutcome(status: ProducerActionStatus, resolved?: ActionLifecycle): string {
   switch (status) {
     case "executed":
       return "dispatched; completed";
     case "failed":
       return "dispatched; did not complete";
     case "awaiting_confirmation":
-      return "not dispatched yet";
+      switch (resolved) {
+        case "completed":
+        case "dispatched":
+          return "dispatched after confirmation";
+        case "failed":
+          return "dispatched after confirmation; did not complete";
+        case "refused":
+          return "refused at dispatch after confirmation";
+        case "cancelled":
+          return "not dispatched; cancelled";
+        default:
+          return "not dispatched yet";
+      }
     case "refused":
     case "held_by_lock":
       return "not dispatched";

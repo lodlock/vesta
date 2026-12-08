@@ -24,6 +24,7 @@
 // keeps it, and every caller goes through the same guard, so an auto-persist
 // racing an Open Chat tap produces one conversation rather than two.
 
+import type { StoredActionWording } from "../orchestrator/action-wording";
 import { v4 as uuid } from "uuid";
 import {
   createConversation,
@@ -60,7 +61,7 @@ export interface AssistTurnEvidence {
   /** The model run behind a model-backed turn, exactly as processMessage reported it. */
   generation?: GenerationMetadata;
   /** The action that ran, as dispatched, and the receipt it returned. */
-  action?: { tool: string; parameters: Record<string, unknown>; result: ToolCallResult };
+  action?: { tool: string; parameters: Record<string, unknown>; result: ToolCallResult; wording?: StoredActionWording };
 }
 
 export interface AssistSession {
@@ -210,12 +211,12 @@ export interface WrittenTurnDetails {
   /** What handled the turn (./message-producer). */
   producer?: MessageProducer;
   /** An action that already ran: stored as the message's toolCall/toolResult, as thread chat does. */
-  action?: { tool: string; parameters: Record<string, unknown>; result: ToolCallResult };
+  action?: { tool: string; parameters: Record<string, unknown>; result: ToolCallResult; wording?: StoredActionWording };
   /**
    * A proposal that has NOT run (Open chat from a confirm card, D-A2): stored as a toolCall with
    * no result, which is how thread chat stores a proposal awaiting its confirmation.
    */
-  proposal?: { tool: string; parameters: Record<string, unknown> };
+  proposal?: { tool: string; parameters: Record<string, unknown>; wording?: StoredActionWording };
 }
 
 /**
@@ -251,11 +252,22 @@ export async function persistAssistSessionMessages(
     content: session.response,
     ...(details.action
       ? {
-          toolCall: JSON.stringify({ tool: details.action.tool, parameters: details.action.parameters }),
+          toolCall: JSON.stringify({
+            tool: details.action.tool,
+            parameters: details.action.parameters,
+            // The same lifecycle wording thread chat stores beside a call (BUGS #123).
+            ...(details.action.wording ? { wording: details.action.wording } : {}),
+          }),
           toolResult: JSON.stringify(details.action.result),
         }
       : details.proposal
-        ? { toolCall: JSON.stringify({ tool: details.proposal.tool, parameters: details.proposal.parameters }) }
+        ? {
+            toolCall: JSON.stringify({
+              tool: details.proposal.tool,
+              parameters: details.proposal.parameters,
+              ...(details.proposal.wording ? { wording: details.proposal.wording } : {}),
+            }),
+          }
         : {}),
     ...(details.generation ? { generation: details.generation } : {}),
     ...(details.producer ? { producer: details.producer } : {}),

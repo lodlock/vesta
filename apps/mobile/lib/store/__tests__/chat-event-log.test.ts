@@ -114,6 +114,7 @@ function resetStore() {
     error: null,
     notice: null,
     pendingConfirmation: null,
+    dispatchingMessageId: null,
   });
 }
 
@@ -291,5 +292,57 @@ describe("ordinary chat turns are in the persistent event log", () => {
     await useChatStore.getState().sendMessage("hello");
     expect(names()).toEqual(["chat.turn_start", "chat.turn_end"]);
     expect(find("chat.turn_end")[0]).toMatchObject({ outcome: "failed", fields: { responseType: "threw" } });
+  });
+});
+
+// BUGS #123: the stored card keeps LODNARB's lifecycle wording, and between Confirm and the
+// result the card is "dispatching", never already done.
+describe("chat proposal lifecycle state", () => {
+  const WORDING = {
+    pending: "Set an alarm for 20:00 today?",
+    completed: "Alarm set for 20:00 today",
+    failed: "The alarm for 20:00 today was not set.",
+    cancelled: "Cancelled: no alarm was set.",
+    successState: "completed" as const,
+  };
+
+  it("stores the wording with the call and marks the message dispatching until the result", async () => {
+    mockProcess.mockResolvedValue({
+      type: "pending_tool_call",
+      tool: "set_alarm",
+      parameters: { time: "20:00" },
+      message: WORDING.pending,
+      wording: WORDING,
+    } as never);
+    let release!: (r: { success: boolean; message: string }) => void;
+    mockExecute.mockImplementation(() => new Promise((r) => (release = r)));
+
+    await useChatStore.getState().sendMessage("set an alarm for 8 pm");
+    const card = useChatStore.getState().messages.find((m) => m.toolCall)!;
+    expect(card.content).toBe(WORDING.pending);
+    expect(JSON.parse(card.toolCall!)).toEqual({ tool: "set_alarm", parameters: { time: "20:00" }, wording: WORDING });
+
+    const resolving = useChatStore.getState().resolveConfirmation(true);
+    await Promise.resolve();
+    expect(useChatStore.getState().dispatchingMessageId).toBe(card.id);
+    expect(useChatStore.getState().messages.find((m) => m.id === card.id)!.toolResult ?? null).toBeNull();
+
+    release({ success: true, message: "Alarm set for 20:00" });
+    await resolving;
+    expect(useChatStore.getState().dispatchingMessageId).toBeNull();
+    expect(JSON.parse(useChatStore.getState().messages.find((m) => m.id === card.id)!.toolResult!)).toMatchObject({ success: true });
+  });
+
+  it("a decline never enters the dispatching state", async () => {
+    mockProcess.mockResolvedValue({
+      type: "pending_tool_call", tool: "set_alarm", parameters: { time: "20:00" }, message: WORDING.pending, wording: WORDING,
+    } as never);
+    const seen: (string | null)[] = [];
+    const unsubscribe = useChatStore.subscribe((s) => seen.push(s.dispatchingMessageId));
+    await useChatStore.getState().sendMessage("set an alarm for 8 pm");
+    await useChatStore.getState().resolveConfirmation(false);
+    unsubscribe();
+    expect(seen.every((v) => v === null)).toBe(true);
+    expect(mockExecute).not.toHaveBeenCalled();
   });
 });

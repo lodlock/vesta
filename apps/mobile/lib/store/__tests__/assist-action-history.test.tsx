@@ -194,6 +194,22 @@ const modelProposal = () => {
   } as never);
 };
 
+/** A model proposal that carries LODNARB's lifecycle wording, as the orchestrator now returns it. */
+const WORDING = {
+  pending: "Set a timer for 45 seconds?",
+  completed: "Timer set for 45 seconds",
+  failed: "The timer for 45 seconds was not set.",
+  cancelled: "Cancelled: no timer was set.",
+  successState: "completed" as const,
+};
+const wordedProposal = () => {
+  orch.processDeterministic.mockResolvedValueOnce(null);
+  orch.processMessage.mockResolvedValueOnce({
+    type: "pending_tool_call", tool: "set_timer", parameters: { seconds: 45 },
+    message: WORDING.pending, wording: WORDING, generation: GENERATION, producer: modelProducer("awaiting_confirmation"),
+  } as never);
+};
+
 /** The parser declines; the model answers in prose. */
 const modelAnswer = (content = "It is quarter past four.", extra: object = { generation: GENERATION, producer: modelProducer() }) => {
   orch.processDeterministic.mockResolvedValueOnce(null);
@@ -409,8 +425,9 @@ describe("proposals, confirmations, cancellations and failures stay truthful", (
     // The proposal's frozen record — not rewritten into "executed" — and the result says the rest.
     expect(assistant.producer!.action).toEqual({ tool: "set_timer", status: "awaiting_confirmation" });
     const detailed = renderBubble(assistant, "detailed");
-    expect(detailed).toContain("proposed for confirmation");
-    expect(detailed).toContain("succeeded");
+    // One lifecycle vocabulary (BUGS #123): the frozen state, then what became of it.
+    expect(detailed).toContain("Action status awaiting confirmation");
+    expect(detailed).toContain("After confirmation completed");
   });
 
   it("a cancelled proposal is never recorded as executed", async () => {
@@ -442,6 +459,52 @@ describe("proposals, confirmations, cancellations and failures stay truthful", (
     expect(user.content).toBe("set a timer for forty-five seconds");
     expect(assistant.content).toBe("Action failed");
     expect(JSON.parse(assistant.toolResult!)).toMatchObject({ success: false, error: "no clock app" });
+  });
+
+  // BUGS #123: the card's words follow the action's actual state.
+  it("worded proposal: declined says nothing was done; confirmed failure says not set, with its reason", async () => {
+    wordedProposal();
+    await invoke("set a timer for forty-five seconds");
+    expect(state().message).toBe("Set a timer for 45 seconds?");
+    // The card leaves right after a decline, so the words it showed are captured as they pass.
+    const shown: string[] = [];
+    const unsubscribe = store.subscribe((s) => shown.push(s.message));
+    await state().confirm(false);
+    await flush();
+    unsubscribe();
+    expect(shown).toContain("Cancelled: no timer was set.");
+    expect(shown.some((m) => /Timer set/.test(m))).toBe(false);
+
+    wordedProposal();
+    orch.executeToolCall.mockResolvedValueOnce({ success: false, message: "No clock app", error: "x" });
+    const id = await invoke("set a timer for forty-five seconds");
+    await state().confirm(true);
+    await flush();
+    expect(state()).toMatchObject({ phase: "done", failed: true, message: "The timer for 45 seconds was not set. No clock app" });
+    const chatId = await state().openChat(select, id);
+    const [, assistant] = await db.getMessages(chatId!);
+    expect(assistant.content).toBe("The timer for 45 seconds was not set. No clock app");
+    expect(JSON.parse(assistant.toolCall!).wording).toEqual(WORDING);
+  });
+
+  it("worded proposal: completed only after a successful dispatch", async () => {
+    wordedProposal();
+    orch.executeToolCall.mockResolvedValueOnce({ success: true, message: "ok" });
+    await invoke("set a timer for forty-five seconds");
+    expect(state().message).not.toMatch(/Timer set/);
+    await state().confirm(true);
+    await flush();
+    expect(state()).toMatchObject({ phase: "done", failed: false, message: "Timer set for 45 seconds" });
+  });
+
+  it("worded proposal carried to Open chat keeps its wording for the chat's own confirmation", async () => {
+    wordedProposal();
+    const id = await invoke("set a timer for forty-five seconds");
+    const chatId = await state().openChat(select, id);
+    const [, assistant] = await db.getMessages(chatId!);
+    expect(assistant.content).toBe("Set a timer for 45 seconds?");
+    expect(JSON.parse(assistant.toolCall!)).toMatchObject({ tool: "set_timer", wording: WORDING });
+    expect(assistant.toolResult ?? null).toBeNull();
   });
 
   it("a model-selected action that failed is not auto-written; Open chat writes the failure as it was", async () => {

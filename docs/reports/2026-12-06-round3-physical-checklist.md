@@ -18,7 +18,8 @@ affects F4's intent); metadata truncation (#122); pending cards worded as done (
 rows not yet reported.
 
 **2026-12-07, after run 1:** #124, #125 and #126 are corrected in source (section **F′** is
-their acceptance). They are not in 1214; they need the next official APK.
+their acceptance), and then #123 and #122 (section **E‴**). None of them is in 1214; they need
+the next official APK, built at or after the G23 wording commit.
 
 **Expected identity of the APK under test:** application ID `com.postcog.lodnarb`; version
 `0.4.1.<n>` where `<n>` is whatever the shared allocator issues (higher than 1213); the first
@@ -166,6 +167,27 @@ whether a "?" or a comma appears in the transcript.
 | E″12 | Assistant: "can you set alarms" | no card; the assistant hands over to conversation |
 | E″13 | Italian thread: "Puoi impostare una sveglia per le 7?" | a card for **07:00** with no label; cancel it |
 | E″14 | Italian thread: "Potresti impostare sveglie?" | conversation; no card |
+
+## E‴. Action lifecycle wording and readable metadata (BUGS #123, #122, fixed in source: acceptance)
+
+Report `docs/reports/2026-12-07-g23-action-wording.md`. Debug metadata visibility **compact**
+unless a row says otherwise. Confirm actions **on**.
+
+| # | Step | Expected |
+|---|---|---|
+| E‴1 | Thread: "set an alarm for 8 pm" | the card asks **"Set an alarm for 20:00 today?"** (never "Alarm set…" while pending); badge neutral, no ✓ |
+| E‴2 | Confirm E‴1 | briefly "Sending to the device…", then **"Alarm set for 20:00 today"** with ✓; Clock shows 20:00. Delete it in Clock |
+| E‴3 | Repeat E‴1, Cancel | **"Cancelled: no alarm was set."**, badge "set alarm · cancelled" (no ✗, no ✓); nothing in Clock |
+| E‴4 | Repeat E‴1, then send another message instead of answering | the old card reads "Cancelled: no alarm was set."; nothing set |
+| E‴5 | Revoke notification permission; "remind me at 6 pm to call Anna" (Confirm if a card asks) | **"The reminder … was not set."** plus the reason, ✗; never "Reminder …" as if set. Restore the permission |
+| E‴6 | Assistant: "set an alarm for 8 pm" → Cancel | the card says "Cancelled: no alarm was set." (Italian assistant: "Annullato: nessuna sveglia impostata.") |
+| E‴7 | Assistant: "set an alarm for 8 pm" → **Open chat** | the chat card asks "Set an alarm for 20:00 today?" with Confirm/Cancel; Confirm → "Alarm set for 20:00 today" ✓. Delete it in Clock |
+| E‴8 | Italian thread: "Puoi impostare una sveglia per le 7?" (as E″13) | the card asks "Imposto una sveglia alle 07:00 <oggi/domani>?"; Cancel → "Annullato: nessuna sveglia impostata." |
+| E‴9 | Ask for a calendar event "Dentist" tomorrow at 10 (any route that proposes `create_event`) → Confirm | the card asked `Create the event "Dentist" tomorrow 10:00?`; after Confirm the calendar editor's own receipt ("… confirm to save"), never "created" before the calendar saves it. Discard it in the calendar |
+| E‴10 | Debug metadata **compact**, a deterministic alarm card answered (E‴2 / E‴3) | the line under the bubble reads "set_alarm · completed …" / "set_alarm · cancelled; nothing was done …" and **wraps** — no "…" |
+| E‴11 | A model refusal (as E′5, "the timer said 10 minutes"), compact metadata, **largest system font size**, narrowest screen/split view | the attribution line ("… refused (…), not dispatched") is shown **in full**, wrapped; only the model name / tok/s line may be cut |
+| E‴12 | TalkBack on, focus the metadata line of E‴11 | TalkBack reads the full summary including the refusal, then the hint "Shows generation details" |
+| E‴13 | Expanded metadata on E‴2 / E‴3 | "Action status awaiting confirmation", "After confirmation completed" / "cancelled; nothing was done", "Dispatch dispatched after confirmation" / "not dispatched; cancelled" |
 
 ## F. G24-M1: diagnostic event log
 

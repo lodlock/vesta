@@ -4165,7 +4165,11 @@ These are separate from the execution-policy and action-suggestion features, whi
 and not in this APK (`docs/investigations/2026-12-06-execution-policy.md`).
 
 ### 122. Compact response metadata truncates refusal reasons and action status
-**Status:** Open (found on 1214). **Class:** UI readability of essential outcomes. **Goal:** G23
+**Status:** **Fixed in source 2026-12-07** (`scheduling-intent-admission`, the G23 commit after
+`e97a539`; not in an APK; acceptance: round-3 checklist §E‴; report
+`docs/reports/2026-12-07-g23-action-wording.md`). Only the model name and a model's metrics stay
+one line; the action status, refusal attribution and notices wrap; the summary button's
+accessibility label is the full summary. Found on 1214. **Class:** UI readability of essential outcomes. **Goal:** G23
 follow-up (UI).
 
 The collapsed metadata line under a reply clips the refusal reason and the deterministic action
@@ -4178,7 +4182,11 @@ ellipsized away; only the model name/metrics may shrink. EN/IT, narrow and wide 
 scaling.
 
 ### 123. A pending confirmation card says the action is already done
-**Status:** Open (found on 1214). **Class:** truthful action state. **Goal:** G23 follow-up.
+**Status:** **Fixed in source 2026-12-07** (same commit and report as #122; acceptance §E‴).
+`lib/orchestrator/action-wording.ts` is the one vocabulary: cards ask (`pending`), completion is
+worded only from a successful result, failures carry the result's reason, declines say nothing
+was done; deterministic, router and model routes, thread chat, the assistant, Open chat and the
+metadata line share it. The model's own `message` no longer labels a device action. Found on 1214. **Class:** truthful action state. **Goal:** G23 follow-up.
 
 A card still awaiting confirmation reads "Alarm set for 20:00 today" although nothing has been
 dispatched. Cause: the deterministic intent (`lib/scheduling/intent-to-tool.ts`) produces one
@@ -4289,6 +4297,12 @@ it remains an **alarm**: a relative alarm must not silently become a timer, or a
 ### 128. A same-day alarm's completed result carries the "next occurrence, not <date>" caveat
 **Status:** Open (found 2026-12-07; pre-existing defect). **Class:** truthful action wording.
 **Goal:** G14 (with #26b); its wording follows #123's state vocabulary.
+
+**Update 2026-12-07 (#123 fix):** the *visible* completed sentence now comes from
+`action-wording.ts` `alarmWording`, whose caveat does make the next-occurrence check (against the
+proposal's clock), so a same-day alarm's card no longer shows the caveat. Still open: `setAlarm`
+appends it unconditionally to the stored `toolResult.message`, and the check is not re-evaluated
+at confirmation time.
 
 The completed response for the 17:37 alarm said Android arms the next occurrence of the time
 rather than the requested date, although 17:37 that same day *was* the next occurrence. Cause

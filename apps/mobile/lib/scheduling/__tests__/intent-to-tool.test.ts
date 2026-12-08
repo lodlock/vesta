@@ -10,7 +10,7 @@ const NOW = new Date(2026, 8, 16, 10, 0, 0);
 
 describe("intentToToolCall", () => {
   it("maps a timer to set_timer in minutes, including sub-minute", () => {
-    expect(intentToToolCall({ kind: "timer", durationSeconds: 300 }, NOW, "en")).toEqual({
+    expect(intentToToolCall({ kind: "timer", durationSeconds: 300 }, NOW, "en")).toMatchObject({
       tool: "set_timer",
       parameters: { minutes: 5 },
       message: "Timer set for 5 minutes",

@@ -168,7 +168,8 @@ describe("reasoning and protocol in one stream", () => {
     );
     const res = await processMessage("do the thing", [], "en");
     expect(res.type).toBe("tool_call");
-    expect(userVisible(res)).toBe("Timer set");
+    // LODNARB's own receipt for the call's arguments, not the model's "Timer set" (BUGS #123).
+    expect(userVisible(res)).toBe("Timer set for 5 minutes");
     expect(userVisible(res)).not.toContain("<think>");
     expect(lastPass().channels).toEqual(
       expect.objectContaining({
@@ -400,5 +401,44 @@ describe("what the trace can answer about the last turn", () => {
     const channels = lastPass().channels!;
     expect(channels.reasoningChars).toBe("a private thought".length);
     expect(JSON.stringify(channels)).not.toContain("private thought");
+  });
+});
+
+describe("the model's message never claims an outcome (BUGS #123)", () => {
+  const SAYS_DONE =
+    '{"tool":"set_timer","parameters":{"minutes":5},"message":"Done! Your timer is set."}';
+
+  it("a failed dispatch reads as not set, with the dispatcher's reason", async () => {
+    mockDispatch.mockResolvedValueOnce({ success: false, message: "Clock app missing", error: "x" });
+    mockGenerate.mockResolvedValueOnce(gen(SAYS_DONE));
+    const res = await processMessage("do the thing", [], "en");
+    expect(res.type).toBe("tool_call");
+    expect(userVisible(res)).toBe("The timer for 5 minutes was not set. Clock app missing");
+    expect(userVisible(res)).not.toMatch(/Done|is set/);
+  });
+
+  it("a proposal awaiting confirmation asks, in LODNARB's words", async () => {
+    const { getConfig } = jest.requireMock("../../storage/database") as { getConfig: jest.Mock };
+    getConfig.mockImplementation(async (key: string) => (key === "confirm_destructive_actions" ? "true" : "false"));
+    try {
+      // set_alarm is confirm-gated; set_timer is not.
+      mockGenerate.mockResolvedValueOnce(
+        gen('{"tool":"set_alarm","parameters":{"time":"07:30"},"message":"Done! Alarm set."}'),
+      );
+      const res = await processMessage("do the thing", [], "en");
+      expect(res.type).toBe("pending_tool_call");
+      expect(userVisible(res)).toBe("Set an alarm for 07:30?");
+      expect(res.type === "pending_tool_call" && res.wording?.completed).toBe("Alarm set for 07:30");
+      expect(mockDispatch).not.toHaveBeenCalled();
+    } finally {
+      getConfig.mockImplementation(async () => "false");
+    }
+  });
+
+  it("Italian", async () => {
+    mockDispatch.mockResolvedValueOnce({ success: false, message: "Errore", error: "x" });
+    mockGenerate.mockResolvedValueOnce(gen(SAYS_DONE));
+    const res = await processMessage("fallo", [], "it");
+    expect(userVisible(res)).toBe("Il timer di 5 minuti non è stato impostato. Errore");
   });
 });

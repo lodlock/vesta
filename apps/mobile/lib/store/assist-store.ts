@@ -83,6 +83,7 @@ import type { HandoffResult } from "../frontier-handoff/executor";
 import type { SchedulingClarification } from "../scheduling/parse";
 import { holdClarification } from "../orchestrator/pending-clarification";
 import type { OpenChatExtras } from "../assist/open-chat";
+import { outcomeText, type ActionWording } from "../orchestrator/action-wording";
 import { isOpenChatCommand } from "../assist/open-chat-command";
 import {
   actionDispatch,
@@ -125,6 +126,9 @@ interface PendingAction {
   producer?: MessageProducer;
   // The model run that proposed it, when a model did.
   generation?: GenerationMetadata;
+  // LODNARB's lifecycle sentences for it (BUGS #123): the card asks `pending`; what it says
+  // afterwards comes from the result, never from the proposal.
+  wording?: ActionWording;
 }
 
 /**
@@ -918,6 +922,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
             grounding: { source: "model", utterance: text, lang: language() },
             ...(res.producer ? { producer: res.producer } : {}),
             ...(res.generation ? { generation: res.generation } : {}),
+            ...(res.wording ? { wording: res.wording } : {}),
           },
           session: {
             ...(state.session.sessionId === id ? state.session : { ...emptySession, sessionId: id }),
@@ -942,7 +947,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
           source: "model",
         });
         if (failed) {
-          recordFailure(id, text, res.message, { tool: res.tool, parameters: res.parameters, result: res.result });
+          recordFailure(id, text, res.message, { tool: res.tool, parameters: res.parameters, result: res.result, ...(res.wording ? { wording: res.wording } : {}) });
         }
         if (!failed) dismissing = id;
         set({ phase: "done", failed, message: res.message });
@@ -950,7 +955,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
           await completeSession(id, "model", text, res.message, {
             ...(res.generation ? { generation: res.generation } : {}),
             ...(res.producer ? { producer: res.producer } : {}),
-            action: { tool: res.tool, parameters: res.parameters, result: res.result },
+            action: { tool: res.tool, parameters: res.parameters, result: res.result, ...(res.wording ? { wording: res.wording } : {}) },
           });
         }
         if (failed) await say(id, res.message);
@@ -1183,11 +1188,11 @@ export const useAssistStore = create<AssistState>((set, get) => {
                 res.message,
                 {
                   ...(res.producer ? { producer: res.producer } : {}),
-                  action: { tool: res.tool, parameters: res.parameters, result: res.result },
+                  action: { tool: res.tool, parameters: res.parameters, result: res.result, ...(res.wording ? { wording: res.wording } : {}) },
                 },
               );
             } else {
-              recordFailure(id, read, res.message, { tool: res.tool, parameters: res.parameters, result: res.result });
+              recordFailure(id, read, res.message, { tool: res.tool, parameters: res.parameters, result: res.result, ...(res.wording ? { wording: res.wording } : {}) });
             }
             // A failure stays on screen to be read; a success speaks and goes.
             if (failed) await say(id, res.message);
@@ -1205,6 +1210,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
                 parameters: res.parameters,
                 grounding: parserGrounding(read, language()),
                 ...(res.producer ? { producer: res.producer } : {}),
+                ...(res.wording ? { wording: res.wording } : {}),
               },
               // Remember the request now; confirm() supplies the outcome.
               session: {
@@ -1337,7 +1343,9 @@ export const useAssistStore = create<AssistState>((set, get) => {
       set({ pending: null, phase: "working" });
       assistConfirm(ids(id), approved ? "approved" : "declined", { kind: "tool", tool: pending.tool });
       if (!approved) {
-        set({ phase: "done", message: "Cancelled.", failed: false });
+        // Says that nothing was done, in the session's language (BUGS #123).
+        const cancelled = pending.wording?.cancelled ?? (language() === "it" ? "Annullato." : "Cancelled.");
+        set({ phase: "done", message: cancelled, failed: false });
         // Leaves like Done: the interaction is over, so the Activity finishes. A bare
         // dismissal would unmount the card into the full app on whatever chat was open.
         leave("cancelled");
@@ -1370,31 +1378,40 @@ export const useAssistStore = create<AssistState>((set, get) => {
       }, Date.now() - dispatchStartedAt);
       if (!isCurrent(id)) return;
       const failed = !result.success;
+      // Worded from the result only: completed on success, the failure and its reason otherwise
+      // (BUGS #123). A proposal without wording keeps the dispatcher's own receipt.
+      const outcome = pending.wording ? outcomeText(pending.wording, result, language()) : result.message;
       if (failed) {
-        recordFailure(id, get().session.prompt ?? get().transcript, result.message, {
+        recordFailure(id, get().session.prompt ?? get().transcript, outcome, {
           tool: pending.tool,
           parameters: pending.parameters,
           result,
+          ...(pending.wording ? { wording: pending.wording } : {}),
         });
       }
       if (!failed) dismissing = id;
-      set({ phase: "done", message: result.message, failed });
+      set({ phase: "done", message: outcome, failed });
       if (!failed) {
         const session = get().session;
         await completeSession(
           id,
           session.kind ?? "deterministic",
           session.prompt ?? get().transcript,
-          result.message,
+          outcome,
           {
             ...(pending.producer ? { producer: pending.producer } : {}),
             ...(pending.generation ? { generation: pending.generation } : {}),
-            action: { tool: pending.tool, parameters: pending.parameters, result },
+            action: {
+              tool: pending.tool,
+              parameters: pending.parameters,
+              result,
+              ...(pending.wording ? { wording: pending.wording } : {}),
+            },
           },
         );
       }
-      if (failed) await say(id, result.message);
-      else await finishAndDismiss(id, result.message);
+      if (failed) await say(id, outcome);
+      else await finishAndDismiss(id, outcome);
     },
 
     // Re-opens the system recognizer for another turn. It comes back through
@@ -1568,7 +1585,11 @@ export const useAssistStore = create<AssistState>((set, get) => {
           set({ pending: null });
           assistConfirm(ids(id), "invalidated", { kind: "tool", tool: proposal.tool });
           const saved = await write(s.prompt, get().message, {
-            proposal: { tool: proposal.tool, parameters: proposal.parameters },
+            proposal: {
+              tool: proposal.tool,
+              parameters: proposal.parameters,
+              ...(proposal.wording ? { wording: proposal.wording } : {}),
+            },
             ...(proposal.producer ? { producer: proposal.producer } : {}),
             ...(proposal.generation ? { generation: proposal.generation } : {}),
           });

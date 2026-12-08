@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
-import type { Language, Message } from "../lib/orchestrator/types";
+import type { Language, Message, ToolCallResult } from "../lib/orchestrator/types";
 import { Markdown } from "./Markdown";
 import { splitReasoning } from "../lib/orchestrator/output-channels";
 import { GenerationMetadataLine } from "./GenerationMetadataLine";
@@ -8,11 +8,20 @@ import { TurnFailureNotice } from "./TurnFailureNotice";
 import { PlanFailureNotice } from "./PlanFailureNotice";
 import { lengthLimitNotice, remoteTerminalNotice, type MetadataVisibility } from "../lib/llm/generation-metadata";
 import type { PlanFailureAction } from "../lib/chatgpt-plan/plan-failure";
+import {
+  actionLifecycle,
+  outcomeText,
+  successStateOf,
+  type ActionLifecycle,
+  type StoredActionWording,
+} from "../lib/orchestrator/action-wording";
 import { colors, radii, typography } from "../lib/theme";
 
 interface Props {
   message: Message;
   awaitingConfirmation?: boolean;
+  /** The user confirmed this card and its action is being dispatched right now. */
+  dispatching?: boolean;
   onResolve?: (confirmed: boolean) => void;
   /**
    * Explicit provider handoffs only: confirm AND stop asking for this provider transport (it sets
@@ -39,8 +48,8 @@ interface Props {
  * rather than about content, so neither can be mistaken for model output.
  */
 const LABELS = {
-  en: { thinking: "Thinking", thinkingOpen: "Thinking...", action: "Preparing an action…" },
-  it: { thinking: "Ragionamento", thinkingOpen: "Ragionamento...", action: "Preparo un'azione…" },
+  en: { thinking: "Thinking", thinkingOpen: "Thinking...", action: "Preparing an action…", dispatching: "Sending to the device…", cancelled: "cancelled" },
+  it: { thinking: "Ragionamento", thinkingOpen: "Ragionamento...", action: "Preparo un'azione…", dispatching: "Invio al dispositivo…", cancelled: "annullata" },
 } as const;
 
 /**
@@ -71,6 +80,7 @@ function parseThinking(text: string): {
 export const ChatBubble = React.memo(function ChatBubble({
   message,
   awaitingConfirmation = false,
+  dispatching = false,
   onResolve,
   onAlwaysAllow,
   metadataVisibility = "off",
@@ -86,11 +96,37 @@ export const ChatBubble = React.memo(function ChatBubble({
     catch { return null; }
   }, [message.toolCall]);
 
-  const toolResult = useMemo(() => {
+  const toolResult = useMemo((): ToolCallResult | null => {
     if (!message.toolResult) return null;
     try { return JSON.parse(message.toolResult); }
     catch { return null; }
   }, [message.toolResult]);
+
+  // Where this message's action stands (BUGS #123), from what is recorded: the live card, a
+  // dispatch in flight, or the stored result. Undefined for a message with no action, and for an
+  // old proposal stored before its lifecycle wording was (nothing is inferred for it).
+  const wording: StoredActionWording | null =
+    toolCall && toolCall.wording && typeof toolCall.wording.pending === "string" ? toolCall.wording : null;
+  const actionState: ActionLifecycle | undefined = !toolCall
+    ? undefined
+    : awaitingConfirmation
+      ? "awaiting_confirmation"
+      : dispatching
+        ? "proposed"
+        : toolResult
+          ? actionLifecycle(toolResult, { successState: wording?.successState ?? successStateOf(toolCall.tool) })
+          : wording
+            ? "cancelled"
+            : undefined;
+  // A proposal's bubble says what became of it. The stored text stays the question the user was
+  // asked (it is what history replays); the bubble shows the outcome in its place, worded only
+  // from the stored result: never "set" before a successful dispatch.
+  const actionText =
+    !isUser && wording && !awaitingConfirmation
+      ? dispatching
+        ? LABELS[language].dispatching
+        : outcomeText(wording, toolResult, language)
+      : null;
 
   const { thinking, content } = useMemo(() => {
     if (isUser) return { thinking: null, content: message.content };
@@ -144,8 +180,15 @@ export const ChatBubble = React.memo(function ChatBubble({
           <TurnFailureNotice failure={message.failure} language={language} />
         )}
 
+        {/* An answered proposal: its outcome, in place of the question it asked. */}
+        {actionText ? (
+          <Text style={[styles.text, styles.actionOutcome]} testID="action-outcome-text">
+            {actionText}
+          </Text>
+        ) : null}
+
         {/* Main content — markdown for the assistant, plain text for the user */}
-        {content ? (
+        {!actionText && content ? (
           isUser ? (
             <Text style={[styles.text, styles.textUser]}>{content}</Text>
           ) : (
@@ -184,22 +227,20 @@ export const ChatBubble = React.memo(function ChatBubble({
         )}
 
         {/* Tool badge */}
-        {toolCall && (
-          <View
-            style={[
-              styles.toolBadge,
-              toolResult?.success ? styles.toolSuccess : toolResult ? styles.toolError : styles.toolPending,
-            ]}
-          >
-            <Text style={[
-              styles.toolBadgeText,
-              toolResult?.success ? styles.toolSuccessText : toolResult ? styles.toolErrorText : styles.toolPendingText,
-            ]}>
-              {toolCall.tool?.replace(/_/g, " ")}
-              {toolResult?.success ? "  ✓" : toolResult ? "  ✗" : ""}
-            </Text>
-          </View>
-        )}
+        {toolCall && (() => {
+          // Success only for a successful result; a declined or unanswered card is neutral, not
+          // an error, and never a tick.
+          const done = actionState === "completed" || actionState === "dispatched";
+          const bad = actionState === "failed" || actionState === "refused";
+          return (
+            <View style={[styles.toolBadge, done ? styles.toolSuccess : bad ? styles.toolError : styles.toolPending]}>
+              <Text style={[styles.toolBadgeText, done ? styles.toolSuccessText : bad ? styles.toolErrorText : styles.toolPendingText]}>
+                {toolCall.tool?.replace(/_/g, " ")}
+                {done ? "  ✓" : bad ? "  ✗" : actionState === "cancelled" ? ` · ${LABELS[language].cancelled}` : ""}
+              </Text>
+            </View>
+          );
+        })()}
 
         {/* How this answer was produced. Assistant messages only: a user
             message has no generation behind it, and a timestamp on one is a
@@ -210,7 +251,7 @@ export const ChatBubble = React.memo(function ChatBubble({
           <GenerationMetadataLine
             metadata={message.generation}
             producer={message.producer}
-            confirmedSuccess={toolResult ? toolResult.success === true : undefined}
+            actionState={actionState === "awaiting_confirmation" || actionState === "proposed" ? undefined : actionState}
             visibility={metadataVisibility}
           />
         )}
@@ -348,6 +389,9 @@ const styles = StyleSheet.create({
   },
   text: {
     ...typography.body,
+  },
+  actionOutcome: {
+    color: colors.assistantText,
   },
   textUser: {
     color: colors.userText,

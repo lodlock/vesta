@@ -88,8 +88,14 @@ export interface HandoffView {
 }
 
 export type OrchestratorResponse =
-  | ({ type: "tool_call"; tool: string; parameters: Record<string, unknown>; message: string; result: ToolCallResult } & GeneratedBy & WithRetainedReasoning)
-  | ({ type: "pending_tool_call"; tool: string; parameters: Record<string, unknown>; message: string } & GeneratedBy & WithRetainedReasoning)
+  | ({ type: "tool_call"; tool: string; parameters: Record<string, unknown>; message: string; result: ToolCallResult;
+      /** The action's lifecycle sentences (./action-wording); `message` is already the outcome's. */
+      wording?: import("./action-wording").ActionWording } & GeneratedBy & WithRetainedReasoning)
+  | ({ type: "pending_tool_call"; tool: string; parameters: Record<string, unknown>;
+      /** The question the card asks (`wording.pending`). Never a completion claim (BUGS #123). */
+      message: string;
+      /** What the card becomes once answered: completed / failed / cancelled (./action-wording). */
+      wording?: import("./action-wording").ActionWording } & GeneratedBy & WithRetainedReasoning)
   | ({ type: "text"; content: string; handoff?: HandoffView;
       /**
        * Set only on a lock-screen turn (`ProcessOptions.lockScreen`): the lock policy stopped

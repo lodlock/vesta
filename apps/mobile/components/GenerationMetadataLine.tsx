@@ -38,6 +38,7 @@ import {
   producerCompactSegments,
   type MessageProducer,
 } from "../lib/orchestrator/message-producer";
+import type { ActionLifecycle } from "../lib/orchestrator/action-wording";
 import { colors, radii, typography } from "../lib/theme";
 
 interface Props {
@@ -46,14 +47,15 @@ interface Props {
   /** What handled the turn. The whole record when `metadata` is absent. */
   producer?: MessageProducer;
   /**
-   * The message's stored tool result success, for a proposal the user answered after the
-   * producer record was frozen. Undefined while still pending.
+   * Where the message's action stands now, from its stored tool result: what became of a
+   * proposal the user answered after the producer record was frozen (BUGS #123). Undefined
+   * when the message carries no action or it is still awaiting confirmation.
    */
-  confirmedSuccess?: boolean;
+  actionState?: ActionLifecycle;
   visibility: MetadataVisibility;
 }
 
-export function GenerationMetadataLine({ metadata, producer, confirmedSuccess, visibility }: Props) {
+export function GenerationMetadataLine({ metadata, producer, actionState, visibility }: Props) {
   // Two DIFFERENT things decide whether this row is open, and collapsing them
   // into one boolean is what broke Detailed -> Compact on device:
   //
@@ -92,7 +94,7 @@ export function GenerationMetadataLine({ metadata, producer, confirmedSuccess, v
 
   // A message no model generated is described by its producer alone. A model producer with no
   // generation record has nothing to summarize, and nothing is invented in its place.
-  const producerOnly = !metadata && producer ? producerCompactSegments(producer) : null;
+  const producerOnly = !metadata && producer ? producerCompactSegments(producer, actionState) : null;
   if (!metadata && !producerOnly) return null;
 
   const { modelName, metrics } = metadata
@@ -100,7 +102,7 @@ export function GenerationMetadataLine({ metadata, producer, confirmedSuccess, v
     : { modelName: producerOnly!.title, metrics: producerOnly!.detail };
   const producerRows =
     expanded && producer && (!metadata || producerAddsToModelRows(producer))
-      ? messageProducerRows(producer, confirmedSuccess)
+      ? messageProducerRows(producer, actionState)
       : [];
   const rows = expanded ? [...(metadata ? generationMetadataRows(metadata) : []), ...producerRows] : [];
   // Shown in BOTH modes, because the model named above is not the one the user
@@ -122,17 +124,27 @@ export function GenerationMetadataLine({ metadata, producer, confirmedSuccess, v
   // collapsed line credits the model with a refusal it never wrote (BUGS #118).
   const attribution = metadata && producer ? producerAttributionNotice(producer) : null;
 
+  const spoken = [modelName, metrics, fallback, fallbackSession, threadRouting, attribution, modelMismatch]
+    .filter((t): t is string => !!t)
+    .join(". ");
+
   return (
     <View style={styles.wrap}>
       <TouchableOpacity
         onPress={() => setOverride(!expanded)}
         activeOpacity={0.7}
         accessibilityRole="button"
-        accessibilityLabel={
+        // The label is the WHOLE summary, untruncated, so a screen reader announces the action
+        // status, refusal and notices in full even where the model name is cut visually
+        // (BUGS #122). What a tap does is the hint, and whether it is open is the state.
+        accessibilityLabel={spoken}
+        accessibilityHint={
           metadata
-            ? expanded ? "Hide generation details" : "Show generation details"
-            : expanded ? "Hide turn details" : "Show turn details"
+            ? expanded ? "Hides generation details" : "Shows generation details"
+            : expanded ? "Hides turn details" : "Shows turn details"
         }
+        accessibilityState={{ expanded }}
+        testID="metadata-summary-button"
       >
         {/* Two lines, not one row of two halves.
 
@@ -146,7 +158,15 @@ export function GenerationMetadataLine({ metadata, producer, confirmedSuccess, v
             Now each line gets the full width inside the caret column, and the
             COMPUTE LABEL is what shrinks (to "CPU" / "NPU" — see
             shortComputeLabel), which removes width instead of redistributing
-            it. The name is ellipsized only if the name alone cannot fit. */}
+            it. The name is ellipsized only if the name alone cannot fit.
+
+            What may be cut and what may not (BUGS #122): only the MODEL NAME
+            and a model's PERFORMANCE summary are bounded to one line. Every
+            line that states an outcome — a deterministic or routed action's
+            status, a refusal, an attribution, a fallback or model-mismatch
+            notice — wraps in full at any width and font scale, because a
+            refusal reason or an action status that ends in "…" is not
+            readable at all. */}
         <View style={styles.summaryRow} testID="metadata-summary-row">
           <Text style={styles.caret}>{expanded ? "▾" : "▸"}</Text>
           {/* `minWidth: 0` beside `flex: 1` is what actually bounds this column
@@ -158,45 +178,41 @@ export function GenerationMetadataLine({ metadata, producer, confirmedSuccess, v
                 {modelName}
               </Text>
             )}
-            {metrics && (
-              <Text style={styles.metrics} numberOfLines={1} ellipsizeMode="tail">
-                {metrics}
-              </Text>
-            )}
+            {metrics &&
+              (metadata ? (
+                // A model's performance summary: compact, and nothing essential is lost if
+                // it is cut (the expanded rows carry every number).
+                <Text style={styles.metrics} numberOfLines={1} ellipsizeMode="tail" testID="metadata-metrics">
+                  {metrics}
+                </Text>
+              ) : (
+                // A deterministic or routed turn: this line IS the action's status. Wraps.
+                <Text style={styles.metrics} testID="metadata-action-status">
+                  {metrics}
+                </Text>
+              ))}
             {fallback && (
-              <Text
-                style={styles.fallback}
-                numberOfLines={2}
-                testID="metadata-fallback-notice"
-              >
+              <Text style={styles.fallback} testID="metadata-fallback-notice">
                 {fallback}
               </Text>
             )}
             {fallbackSession && (
-              <Text
-                style={styles.fallbackSession}
-                numberOfLines={2}
-                testID="metadata-fallback-session-notice"
-              >
+              <Text style={styles.fallbackSession} testID="metadata-fallback-session-notice">
                 {fallbackSession}
               </Text>
             )}
             {threadRouting && (
-              <Text
-                style={styles.fallbackSession}
-                numberOfLines={1}
-                testID="metadata-thread-routing-notice"
-              >
+              <Text style={styles.fallbackSession} testID="metadata-thread-routing-notice">
                 {threadRouting}
               </Text>
             )}
             {attribution && (
-              <Text style={styles.fallback} numberOfLines={2} testID="metadata-attribution-notice">
+              <Text style={styles.fallback} testID="metadata-attribution-notice">
                 {attribution}
               </Text>
             )}
             {modelMismatch && (
-              <Text style={styles.fallback} numberOfLines={2} testID="metadata-model-mismatch-notice">
+              <Text style={styles.fallback} testID="metadata-model-mismatch-notice">
                 {modelMismatch}
               </Text>
             )}

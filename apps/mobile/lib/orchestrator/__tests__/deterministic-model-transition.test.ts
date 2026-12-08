@@ -347,6 +347,8 @@ describe("BUGS #118: truthful refusal wording and provenance", () => {
       action: { tool: "set_reminder", status: "failed", failure: "permission_denied" },
     });
     expect(res.producer?.action?.refusal).toBeUndefined();
+    // Worded from the result: never "Reminder …" as though it were set (BUGS #123).
+    expect(text(res)).toMatch(/^The reminder .* was not set\. Notifications are turned off$/);
   });
 });
 

@@ -205,6 +205,11 @@ interface ChatState {
   // `error` one. See ./notices and NoticeBanner.
   notice: string | null;
   pendingConfirmation: PendingConfirmation | null;
+  /**
+   * The message whose confirmed action is being dispatched right now: its card reads "sending",
+   * neither the question it asked nor an outcome nobody has seen yet (BUGS #123).
+   */
+  dispatchingMessageId: string | null;
   pendingHandoff: PendingHandoffPrompt | null;
 
   // Actions
@@ -537,10 +542,15 @@ export const useChatStore = create<ChatState>((set, get) => {
           id: uuid(),
           conversationId,
           role: "assistant",
+          // The question the card asks (BUGS #123). It stays the stored text; the bubble shows
+          // what became of it from the stored result, using the wording kept beside the call.
           content: response.message,
           toolCall: JSON.stringify({
             tool: response.tool,
             parameters: response.parameters,
+            // Kept with the call so a later render needs no clock ("today" stays the day it
+            // was asked). The history replay reads only `tool`, so prompts are unchanged.
+            ...(response.wording ? { wording: response.wording } : {}),
           }),
           generation: response.generation,
           producer: response.producer,
@@ -766,6 +776,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   error: null,
   notice: null,
   pendingConfirmation: null,
+  dispatchingMessageId: null,
   pendingHandoff: null,
 
   // `loadModel: false` boots everything EXCEPT the GGUF and the keep-alive
@@ -1322,6 +1333,7 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     let result: ToolCallResult;
     if (confirmed) {
+      set({ dispatchingMessageId: pending.messageId });
       try {
         result = await executeToolCall(
           pending.tool,
@@ -1353,6 +1365,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       messages: s.messages.map((m) =>
         m.id === pending.messageId ? { ...m, toolResult: toolResultStr } : m,
       ),
+      dispatchingMessageId: s.dispatchingMessageId === pending.messageId ? null : s.dispatchingMessageId,
     }));
     try {
       await updateMessageToolResult(pending.messageId, toolResultStr);

@@ -95,7 +95,7 @@ describe("a deterministic timer message", () => {
   it("compact: shows the producer line on the bubble with no generation behind it", () => {
     const text = flat(render(<ChatBubble message={message} metadataVisibility="compact" />));
     expect(text).toContain("Deterministic · scheduling parser");
-    expect(text).toContain("set_timer · executed · router not invoked");
+    expect(text).toContain("set_timer · completed · router not invoked");
     expect(text).not.toContain("tok/s");
   });
 

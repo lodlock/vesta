@@ -1,5 +1,6 @@
 // The producer record's envelope and its presentation. Pure.
 
+import type { ActionLifecycle } from "../action-wording";
 import {
   messageProducerRows,
   parseMessageProducer,
@@ -42,8 +43,8 @@ const routed: MessageProducer = {
   finishedAt: 260,
 };
 
-const rowsOf = (p: MessageProducer, confirmed?: boolean) =>
-  Object.fromEntries(messageProducerRows(p, confirmed).map((r) => [r.label, r.value]));
+const rowsOf = (p: MessageProducer, resolved?: ActionLifecycle) =>
+  Object.fromEntries(messageProducerRows(p, resolved).map((r) => [r.label, r.value]));
 
 describe("envelope", () => {
   it("round-trips", () => {
@@ -64,7 +65,7 @@ describe("a deterministic timer", () => {
   it("compact: names the layer and action, and says the router was not invoked", () => {
     expect(producerCompactSegments(timer)).toEqual({
       title: "Deterministic · scheduling parser",
-      detail: "set_timer · executed · router not invoked",
+      detail: "set_timer · completed · router not invoked",
     });
   });
   it("expanded: Source / Action / Router / Result", () => {
@@ -72,7 +73,7 @@ describe("a deterministic timer", () => {
       Source: "Deterministic",
       Layer: "scheduling parser",
       Action: "set_timer",
-      "Action status": "executed",
+      "Action status": "completed",
       Dispatch: "dispatched; completed",
       Result: "tool receipt",
       Router: "not invoked",
@@ -85,7 +86,7 @@ describe("a router-mediated action", () => {
   it("compact: the router backend, the action and the LODNARB-observed routing time", () => {
     expect(producerCompactSegments(routed)).toEqual({
       title: "Router · FunctionGemma",
-      detail: "set_alarm · executed · routed in 240ms",
+      detail: "set_alarm · completed · routed in 240ms",
     });
   });
   it("expanded: the router facts it reported, and the tool receipt as the visible result", () => {
@@ -93,7 +94,7 @@ describe("a router-mediated action", () => {
     expect(rows).toMatchObject({
       Source: "Router",
       Action: "set_alarm",
-      "Action status": "executed",
+      "Action status": "completed",
       Result: "tool receipt",
       Router: "handled the turn",
       "Router backend (selected)": "FunctionGemma",
@@ -163,11 +164,22 @@ describe("a router call the host never answered (build 1104: unbound service)", 
 
 describe("a proposal confirmed after the record was frozen", () => {
   const pending: MessageProducer = { ...timer, action: { tool: "set_alarm", status: "awaiting_confirmation" }, visible: "confirmation_card" };
-  it("shows its outcome beside the frozen status", () => {
-    expect(rowsOf(pending)["Action status"]).toBe("proposed for confirmation");
+  it("shows its outcome beside the frozen status, in the lifecycle vocabulary (BUGS #123)", () => {
+    expect(rowsOf(pending)["Action status"]).toBe("awaiting confirmation");
     expect(rowsOf(pending)).not.toHaveProperty("After confirmation");
-    expect(rowsOf(pending, true)["After confirmation"]).toBe("succeeded");
-    expect(rowsOf(pending, false)["After confirmation"]).toBe("not completed");
+    expect(rowsOf(pending)["Dispatch"]).toBe("not dispatched yet");
+    expect(rowsOf(pending, "completed")).toMatchObject({ "After confirmation": "completed", Dispatch: "dispatched after confirmation" });
+    expect(rowsOf(pending, "failed")).toMatchObject({ "After confirmation": "failed", Dispatch: "dispatched after confirmation; did not complete" });
+    expect(rowsOf(pending, "cancelled")).toMatchObject({ "After confirmation": "cancelled; nothing was done", Dispatch: "not dispatched; cancelled" });
+  });
+  it("compact: says what became of it, never 'awaiting' after an answer", () => {
+    expect(producerCompactSegments(pending)?.detail).toBe("set_alarm · awaiting confirmation · router not invoked");
+    expect(producerCompactSegments(pending, "completed")?.detail).toBe("set_alarm · completed · router not invoked");
+    expect(producerCompactSegments(pending, "cancelled")?.detail).toBe("set_alarm · cancelled; nothing was done · router not invoked");
+  });
+  it("a hand-off action is dispatched, not completed", () => {
+    const event: MessageProducer = { ...timer, action: { tool: "create_event", status: "executed" } };
+    expect(rowsOf(event)["Action status"]).toBe("dispatched (handed to the app)");
   });
 });
 

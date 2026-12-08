@@ -174,25 +174,32 @@ describe("an admitted action runs without the chat model", () => {
     expect(mockGenerate).not.toHaveBeenCalled();
   });
 
-  it("describes the action from LODNARB's registry, not from the router", async () => {
+  it("describes the action in LODNARB's words, not the router's", async () => {
     // A router emits structure. It is not asked to author the sentence a user
-    // reads, so the message comes from the tool registry's own description.
+    // reads: the line comes from LODNARB's own wording of the call's arguments
+    // (lib/orchestrator/action-wording), or from the dispatcher's own receipt.
+    // Navigation is handed to the maps app, so its outcome is the receipt.
+    mockDispatch.mockResolvedValueOnce({ success: true, message: "" });
     backendProposes(
       proposal({ calls: [call("navigate_to", { destination: "Colosseum" })] }),
     );
     const res = await send("Take me to the Colosseum.");
-    expect(res.type === "tool_call" && res.message).toBe(
-      "Start navigation to a destination using the maps app",
-    );
+    expect(res.type === "tool_call" && res.message).toBe("Navigating to Colosseum");
   });
 
-  it("uses the Italian description in an Italian session", async () => {
+  it("uses the Italian wording in an Italian session", async () => {
+    mockDispatch.mockResolvedValueOnce({ success: true, message: "" });
     backendProposes(proposal({ calls: [call("navigate_to", { destination: "Colosseo" })] }));
     const res = await send("portami al Colosseo", "it");
     expect(res.type).toBe("tool_call");
-    expect(res.type === "tool_call" && res.message).toBe(
-      "Avvia la navigazione verso una destinazione usando l'app mappe",
-    );
+    expect(res.type === "tool_call" && res.message).toBe("Navigazione verso Colosseo");
+  });
+
+  it("never claims a routed action is done when the dispatch failed (BUGS #123)", async () => {
+    mockDispatch.mockResolvedValueOnce({ success: false, message: "No maps app", error: "ACTIVITY_NOT_FOUND" });
+    backendProposes(proposal({ calls: [call("navigate_to", { destination: "Colosseum" })] }));
+    const res = await send("Take me to the Colosseum.");
+    expect(res.type === "tool_call" && res.message).toBe("Navigation to Colosseum did not start. No maps app");
   });
 });
 
