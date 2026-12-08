@@ -34,6 +34,10 @@ export interface BackendModelRef {
   // capability answer alone was not enough. Undefined for a caller that has a
   // path and nothing else, and for rows written before the column existed.
   backend?: ModelBackendId;
+  // G22-M1: set on an alternate registration — the installed llama.cpp row
+  // whose bytes this GenieX row loads by path. Routing never reads it; the
+  // GenieX lane requires it (with no `runtimeModelName`) to load by path.
+  sharedArtifactOf?: string | null;
   contextSize: number;
   displayName: string;
   // The SoC the artifact was compiled for ("SM8850"). Null for portable

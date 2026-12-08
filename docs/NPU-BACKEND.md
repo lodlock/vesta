@@ -917,6 +917,39 @@ route moved.
   SM8850 does not run slower elsewhere, it does not run. That asymmetry is why
   the GGUF route can never be retired: it is the one that works everywhere.
 
+### GenieX execution of an installed GGUF (G22-M1, 2026-12-08)
+
+An installed `llama_cpp` GGUF can also be run by GenieX llama.cpp **without copying it**.
+"Run with GenieX (experimental)" on its Models row adds a **second registry row**
+(`backend: geniex_llama_cpp`, `artifact: gguf`, no `runtime_model_name`,
+`shared_artifact_of` = the original row's id, `gguf_file_type` from the file). The two rows
+name the same file; the original row is unchanged.
+
+- **Compatibility comes from the GGUF header,** not the filename
+  (`lib/models/gguf-header.ts` `readGgufMetadata`, `lib/models/geniex-gguf-lane.ts`). A
+  filename quant that disagrees with `general.file_type` is refused. An unknown or absent
+  `file_type` is registered with a warning and offered CPU and GPU only.
+- **Compute offers:** CPU and GPU (OpenCL) always; HTP and hybrid only for quants with Hexagon
+  kernels (Q4_0, Q4_1, Q8_0, IQ4_NL, MXFP4_MOE). Every mode on such a row is EXPERIMENTAL until
+  this device's evidence confirms it. The row has **no inherited compute mode**: the user picks
+  one at registration, and a load without a saved mode is refused before any native call.
+- **Native path load.** `loadLlamaCpp` takes exactly one of `modelName` (manager-owned model,
+  unchanged) or `modelPath`. A path is admitted only by `GgufModelPathGuard`: absolute, no
+  scheme, a single `*.gguf` name directly in `filesDir/models`, no symlink, a regular file that
+  canonicalises to that same location and starts with the GGUF magic. The SDK is then given
+  `LlmCreateInput(modelPath, …, LLAMA_CPP, unit)`; the manager is not involved. The runtime
+  answers `loadSource: "registry-path"` and `manifestRuntimeId: null`; a path load that does not
+  echo `registry-path` is unloaded and refused on the TypeScript side.
+- **Identity.** Engine reuse and session matching compare the row id as well as the path, so
+  the llama.rn row and its GenieX alternate never pass for each other. Compute evidence accepts a
+  `registry-path` load only for a path-registered row.
+- **Deletion.** A file another row still names is never unlinked, whichever row is deleted
+  first; the last row to name the file takes it. A catalog download onto a path another row
+  names is refused.
+- **What is not claimed.** `computeAttested` stays false. A GPU selection on a K-quant is
+  what was requested; whether ggml-opencl ran the matmuls on the Adreno is not attested.
+  There is no automatic fallback from a GenieX alternate to llama.rn.
+
 ---
 
 ## 7. What "NPU" is allowed to mean

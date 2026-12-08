@@ -12,6 +12,14 @@ import {
 import * as DocumentPicker from "expo-document-picker";
 import { ModelName } from "../components/ModelName";
 import { GenieXComputeSelector } from "../components/GenieXComputeSelector";
+import { GenieXAlternateAction, GenieXAlternateFacts } from "../components/GenieXAlternateAction";
+import { isGenieXPathRegistration } from "../lib/models/geniex-gguf-lane";
+
+/** Rows the Installed section lists: everything no catalog card shows. */
+function listedAsInstalled(m: InstalledModel): boolean {
+  if (isNpuModel(m)) return false;
+  return isGenieXPathRegistration(m) || !CATALOG.some((c) => c.hfRepo === m.hfRepo);
+}
 import { useModelStore, type NpuStatus } from "../lib/store/model-store";
 import { CATALOG } from "../lib/models/catalog";
 import { upstreamVariantEvidence } from "../lib/models/upstream-variants";
@@ -125,8 +133,11 @@ export default function ModelsScreen() {
   }, [refresh, loadCachedNpuHub, loadThinkingEvidence]);
 
   const installedByRepo = useCallback(
+    // The catalog card's row is the llama.cpp download. An alternate GenieX
+    // registration (G22-M1) carries the same repo but is its own entry, listed
+    // under Installed, so it is never the one this card shows or deletes.
     (repo: string): InstalledModel | undefined =>
-      installed.find((m) => m.hfRepo === repo),
+      installed.find((m) => m.hfRepo === repo && !isGenieXPathRegistration(m)),
     [installed],
   );
 
@@ -424,11 +435,11 @@ export default function ModelsScreen() {
       )}
 
       {/* Installed (non-catalog, e.g. imported or ad-hoc HF) */}
-      {installed.filter((m) => !CATALOG.some((c) => c.hfRepo === m.hfRepo) && !isNpuModel(m)).length > 0 && (
+      {installed.filter(listedAsInstalled).length > 0 && (
         <>
           <Text style={styles.sectionTitle}>Installed</Text>
           {installed
-            .filter((m) => !CATALOG.some((c) => c.hfRepo === m.hfRepo) && !isNpuModel(m))
+            .filter(listedAsInstalled)
             .map((m) => (
               <InstalledRow
                 key={m.id}
@@ -1026,7 +1037,9 @@ function InstalledRow({
       )}
       {!downloading && <Provenance model={model} />}
       {!downloading && <Thinking model={model} />}
+      {!downloading && <GenieXAlternateFacts model={model} />}
       {!downloading && <GenieXComputeSelector model={model} />}
+      {!downloading && <GenieXAlternateAction model={model} />}
       {!downloading && !activation.ok && (
         <Text style={styles.rowError}>{activation.message}</Text>
       )}

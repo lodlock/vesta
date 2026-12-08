@@ -645,6 +645,20 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       CREATE INDEX IF NOT EXISTS idx_diagnostic_events_at ON diagnostic_events(at);
     `,
   },
+  {
+    // G22-M1: an installed GGUF registered a second time for the GenieX llama.cpp
+    // lane, over the SAME bytes (`lib/models/geniex-gguf-lane.ts`).
+    // `shared_artifact_of` names the llama.cpp row the bytes came from;
+    // `gguf_file_type` is `general.file_type` as the file's own metadata declared
+    // it. Nullable, no default, no backfill: every existing row is not an
+    // alternate registration and nothing has read its metadata, and NULL says
+    // exactly that.
+    version: 21,
+    sql: `
+      ALTER TABLE models ADD COLUMN shared_artifact_of TEXT;
+      ALTER TABLE models ADD COLUMN gguf_file_type INTEGER;
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's

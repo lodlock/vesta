@@ -44,6 +44,7 @@
 // portable ones away from the backend that can always run them.
 
 import { estimateTokens } from "../context-budget";
+import { genieXUnitRefusal, isGenieXPathRegistration } from "../../models/geniex-gguf-lane";
 import { refineOutputLimit } from "../output-limit";
 import {
   isNpuBuild,
@@ -242,7 +243,12 @@ export class GenieXLlamaCppBackend implements ModelBackend {
     if (model.artifact !== "gguf") {
       return "This model is not a GGUF.";
     }
-    if (!model.runtimeModelName) {
+    // Two ways to own a GGUF on this lane: the GenieX model manager owns it
+    // (`runtimeModelName`), or the REGISTRY declares it — an alternate
+    // registration over an installed file, loaded by path (G22-M1). The second
+    // needs the row's own declaration; an undeclared GGUF reaching here through
+    // the capability order in routing.ts is a portable file and stays llama.rn's.
+    if (!model.runtimeModelName && !isGenieXPathRegistration(model)) {
       return "This GGUF is not registered with the GenieX model manager, so it runs on llama.cpp (CPU).";
     }
     if (!this.isAvailable()) {
@@ -283,14 +289,50 @@ export class GenieXLlamaCppBackend implements ModelBackend {
     // seconds; re-reading the field afterwards would let a tap that arrived
     // mid-load decide how we describe a session it did not configure.
     const requested = this.getComputeUnit(model.id);
+    const byPath = isGenieXPathRegistration(model);
+    // A path registration is offered only the units its declared quantization
+    // supports. A unit it was not offered — a legacy global default of
+    // `hybrid`, a stale saved value — is refused here rather than substituted:
+    // loading CPU instead would be a run nobody chose under a label nobody set.
+    //
+    // And the unit must be one the user CHOSE for this row. A path registration
+    // never inherits the legacy global default (`hybrid`): with no per-row
+    // choice recorded, there is no mode to load in.
+    const chosen = !byPath || (!!model.id && this.modelComputeUnits.has(model.id));
+    const unitRefusal = !chosen
+      ? "no compute mode has been chosen for it."
+      : byPath ? genieXUnitRefusal(model, requested) : null;
+    if (unitRefusal) {
+      const message = chosen
+        ? `${model.displayName} cannot run in ${requested} mode: ${unitRefusal} Choose a compute mode for it on the Models screen.`
+        : `${model.displayName} cannot load: ${unitRefusal} Choose a compute mode for it on the Models screen.`;
+      this.lastError = message;
+      throw adapterAttemptFailure(
+        new Error(message),
+        { backend: "geniex_llama_cpp", operation: "load" },
+        "compatibility-refused",
+        "The GenieX llama.cpp lane refused a compute mode this GGUF's declared quantization does not support.",
+      );
+    }
     try {
       const started = Date.now();
-      const runtime = await npuLoadLlamaCpp({
-        // Non-null by the guard above; the manager resolves the path itself.
-        modelName: model.runtimeModelName as string,
-        computeUnit: requested,
-        contextSize: model.contextSize,
-      });
+      const runtime = await npuLoadLlamaCpp(
+        byPath
+          ? {
+              // The registry's own file, by path. The native side confines it to
+              // LODNARB's models directory and checks it is a GGUF; nothing is
+              // copied or registered with the model manager.
+              modelPath: model.filePath,
+              computeUnit: requested,
+              contextSize: model.contextSize,
+            }
+          : {
+              // Non-null by the guard above; the manager resolves the path itself.
+              modelName: model.runtimeModelName as string,
+              computeUnit: requested,
+              contextSize: model.contextSize,
+            },
+      );
 
       // The manifest's own runtime, reported back by the native side. The
       // mirror of the QAIRT backend's check: a bundle that is not a GGUF must
@@ -307,6 +349,20 @@ export class GenieXLlamaCppBackend implements ModelBackend {
             : ` The refused session could not be released (${abort.errorMessage ?? "the runtime still reports ownership"}).`;
         throw new Error(
           `${model.displayName} is a ${runtime.manifestRuntimeId} model, not a GenieX llama.cpp (GGUF) model.${stranded}`,
+        );
+      }
+
+      // A path load must come back as one. A runtime that answered a path
+      // request any other way did not do what this row asked for, and its
+      // session is not described by this row.
+      if (byPath && runtime.loadSource !== "registry-path") {
+        const abort = await npuUnload();
+        const stranded =
+          abort.ownershipEmpty === true && !abort.errorCode && !abort.errorMessage
+            ? ""
+            : ` The session could not be released (${abort.errorMessage ?? "the runtime still reports ownership"}).`;
+        throw new Error(
+          `The GenieX runtime did not confirm a path load of ${model.displayName} (reported ${runtime.loadSource ?? "nothing"}).${stranded}`,
         );
       }
 
@@ -749,6 +805,9 @@ export class GenieXLlamaCppBackend implements ModelBackend {
           this.loadedComputeUnit !== null &&
           this.loadedComputeUnit !== this.getComputeUnit(this.loadedRef?.id),
         manifestRuntime: this.runtime?.manifestRuntimeId ?? "n/a",
+        // How the session's model was addressed: by manager name or, for an
+        // alternate registration (G22-M1), by the registry's own path.
+        loadSource: this.runtime?.loadSource ?? "n/a",
         runtimeVersion: this.runtime?.version ?? "n/a",
         runtimePluginVersion: this.runtime?.llamaCppVersion ?? "n/a",
         soc: this.runtime?.soc ?? "unknown",

@@ -31,6 +31,7 @@ const mockEngine = { loaded: true, path: "/geniex/hifi/model.gguf", backend: "ge
 jest.mock("../../lib/llm/llm-engine", () => ({
   getModelInfo: () => ({ loaded: mockEngine.loaded, path: mockEngine.path }),
   loadedBackendId: () => mockEngine.loaded ? mockEngine.backend : null,
+  loadedSession: () => null,
 }));
 jest.mock("../../lib/store/chat-store", () => ({
   useChatStore: (select: (s: unknown) => unknown) => select({

@@ -8,7 +8,8 @@ import {
   saveGenieXModelComputeUnit,
 } from "../lib/models/geniex-compute";
 import { genieXLlamaCppBackend } from "../lib/llm/backends/geniex-llamacpp-instance";
-import { getModelInfo, loadedBackendId } from "../lib/llm/llm-engine";
+import { getModelInfo, loadedBackendId, loadedSession } from "../lib/llm/llm-engine";
+import { genieXComputeOffers, isGenieXPathRegistration } from "../lib/models/geniex-gguf-lane";
 import { useModelStore } from "../lib/store/model-store";
 import { colors, spacing, typography } from "../lib/theme";
 
@@ -40,12 +41,17 @@ const LABELS: Record<GenieXComputeUnit, string> = {
 const PRIMARY_COMPUTE_MODES = ["npu", "hybrid", "gpu", "cpu"] as const;
 
 export function GenieXComputeSelector({ model }: { model: InstalledModel }) {
-  if (model.backend !== "geniex_llama_cpp" || model.artifact !== "gguf" || !model.runtimeModelName) return null;
+  if (model.backend !== "geniex_llama_cpp" || model.artifact !== "gguf") return null;
+  // A manager-imported row, or (G22-M1) an alternate registration loaded by path.
+  if (!model.runtimeModelName && !isGenieXPathRegistration(model)) return null;
   return <ModelComputeSelector key={model.id} model={model} />;
 }
 
 function ModelComputeSelector({ model }: { model: InstalledModel }) {
+  const byPath = isGenieXPathRegistration(model);
+  const offers = new Map(genieXComputeOffers(model).map((o) => [o.unit, o]));
   const [selected, setSelected] = useState<GenieXComputeUnit | null>(null);
+  const [read, setRead] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const operation = useRef(false);
@@ -57,17 +63,20 @@ function ModelComputeSelector({ model }: { model: InstalledModel }) {
     let alive = true;
     (async () => {
       const scoped = await loadGenieXModelComputeUnit(model.id);
-      const unit = scoped ?? await loadGenieXComputeUnit();
+      // A path registration never inherits the global default: no choice
+      // recorded means none made, and the lane refuses to load it until one is.
+      const unit = scoped ?? (byPath ? null : await loadGenieXComputeUnit());
       if (alive) {
         genieXLlamaCppBackend.setModelComputeUnit(model.id, scoped);
         setSelected(unit);
+        setRead(true);
       }
     })().catch((e) => { if (alive) setError(`Could not read compute mode: ${String(e)}`); });
     return () => { alive = false; };
   }, [model.id]);
 
   const choose = async (unit: GenieXComputeUnit) => {
-    if (operation.current || !selected) return;
+    if (operation.current || !read || offers.get(unit)?.offered === false) return;
     operation.current = true;
     setBusy(true);
     setError(null);
@@ -98,27 +107,37 @@ function ModelComputeSelector({ model }: { model: InstalledModel }) {
     }
   };
 
-  const resident = model.isActive && loadedBackendId() === "geniex_llama_cpp" && getModelInfo().path === model.filePath;
+  // The session's own row id, not the path: an alternate registration shares
+  // its path with the llama.cpp row it came from.
+  const sessionId = loadedSession()?.modelId ?? null;
+  const resident = model.isActive && loadedBackendId() === "geniex_llama_cpp" &&
+    getModelInfo().path === model.filePath && (sessionId === null || sessionId === model.id);
   const loaded = resident ? genieXLlamaCppBackend.getLoadedComputeUnit() : null;
-  const disabled = busy || !!activating || !!unloading || selected === null;
+  const disabled = busy || !!activating || !!unloading || !read;
   return (
     <View style={styles.container} testID={`primary-compute-${model.id}`}>
       <Text style={styles.title}>Primary compute mode</Text>
-      <Text style={styles.hint}>Selected: {selected ? LABELS[selected] : "Reading saved mode..."}</Text>
+      <Text style={styles.hint}>Selected: {selected ? LABELS[selected] : read ? "None chosen yet: choose one before loading" : "Reading saved mode..."}</Text>
       <View accessibilityRole="radiogroup" style={styles.choices}>
-        {PRIMARY_COMPUTE_MODES.map((unit) => (
-          <TouchableOpacity
-            key={unit}
-            accessibilityRole="radio"
-            accessibilityLabel={LABELS[unit]}
-            accessibilityState={{ checked: selected === unit, disabled }}
-            disabled={disabled}
-            onPress={() => choose(unit)}
-            style={[styles.choice, selected === unit && styles.selected, disabled && styles.disabled]}
-          >
-            <Text style={styles.choiceText}>{LABELS[unit]}</Text>
-          </TouchableOpacity>
-        ))}
+        {PRIMARY_COMPUTE_MODES.map((unit) => {
+          const offer = offers.get(unit);
+          const unavailable = offer?.offered === false;
+          const off = disabled || unavailable;
+          return (
+            <TouchableOpacity
+              key={unit}
+              accessibilityRole="radio"
+              accessibilityLabel={byPath ? `${LABELS[unit]} (experimental)` : LABELS[unit]}
+              accessibilityState={{ checked: selected === unit, disabled: off }}
+              disabled={off}
+              onPress={() => choose(unit)}
+              style={[styles.choice, selected === unit && styles.selected, off && styles.disabled]}
+            >
+              <Text style={styles.choiceText}>{LABELS[unit]}{byPath ? " · experimental" : ""}</Text>
+              {unavailable && offer?.reason && <Text style={styles.hint}>Not offered: {offer.reason}</Text>}
+            </TouchableOpacity>
+          );
+        })}
       </View>
       {loaded && <Text style={styles.hint}>Loaded: {LABELS[loaded]}</Text>}
       <Text style={styles.hint}>Saved for this model's next load. Selecting a mode is not a claim that it works;

@@ -26,6 +26,7 @@ import {
   clearActiveModel,
   removeModel,
   setModelThinkingCapability,
+  otherRowsNamingFile,
 } from "../models/model-registry";
 import { deriveThinkingRecord, thinkingRecordFromGgufInfo } from "../models/thinking-probe";
 import {
@@ -41,6 +42,7 @@ import {
   deleteModelFile,
   ensureModelsDir,
   modelPathFor,
+  MODELS_DIR,
 } from "../models/download-manager";
 import {
   listGgufFiles,
@@ -86,6 +88,8 @@ import {
   npuBundleInfo,
   npuRemoveBundle,
   onNpuPullProgress,
+  isNpuBuild,
+  type GenieXComputeUnit,
 } from "../native/npu";
 import {
   hubAvailability,
@@ -112,7 +116,15 @@ import {
   recordPullOutcome,
   formatPullTrace,
 } from "../models/npu-pull-trace";
-import { checkGgufFile } from "../models/gguf-header";
+import { checkGgufFile, readGgufFileMetadata } from "../models/gguf-header";
+import {
+  alternateEligibility,
+  alternateRow,
+  genieXUnitRefusal,
+  type AlternateEligibility,
+} from "../models/geniex-gguf-lane";
+import { saveGenieXModelComputeUnit } from "../models/geniex-compute";
+import { genieXLlamaCppBackend } from "../llm/backends/geniex-llamacpp-instance";
 import { parseSha256File, readAdjacentChecksum } from "../models/integrity";
 import { sha256File, normalizeSha256 } from "../native/file-hash";
 import { getDeviceCaps, type DeviceCaps } from "../models/device-caps";
@@ -123,6 +135,7 @@ import {
   validateGguf,
   getModelInfo,
   isLoaded,
+  loadedSession,
   sessionMatches,
 } from "../llm/llm-engine";
 import type { BackendCleanupReceipt } from "../llm/cleanup-receipt";
@@ -439,6 +452,20 @@ interface ModelState {
    * lib/models/geniex-gguf-import.
    */
   importGenieXGguf: (localPath: string, displayName: string) => Promise<void>;
+  /**
+   * G22-M1: whether an installed llama.cpp GGUF may get a GenieX llama.cpp
+   * alternate registration, read from the file's own GGUF metadata. Reads and
+   * decides; writes nothing.
+   */
+  previewGenieXAlternate: (originalId: string) => Promise<AlternateEligibility>;
+  /**
+   * G22-M1: registers the SAME bytes as a second, `geniex_llama_cpp` row loaded
+   * by path, with the compute mode the user chose. No copy, no move, no
+   * download, no model-manager import; the original row is not touched.
+   * Resolves to the new row's id, or null when refused (the reason is in
+   * `error`).
+   */
+  registerGenieXAlternate: (originalId: string, unit: GenieXComputeUnit) => Promise<string | null>;
   cancelNpuInstall: (id: string) => Promise<void>;
   verifyNpuBundle: (id: string) => Promise<void>;
   downloadFromCatalog: (model: CatalogModel) => Promise<void>;
@@ -1115,6 +1142,7 @@ async function runActivation(
         quant: model.quant,
         tokenizerPath: model.tokenizerPath,
         runtimeModelName: model.runtimeModelName,
+        sharedArtifactOf: model.sharedArtifactOf ?? null,
         chipsetOverride: model.chipsetOverride,
       }),
     });
@@ -1877,6 +1905,58 @@ export const useModelStore = create<ModelState>((set, get) => ({
   // it IS a reason for is recording our own digest, which is what turns "we
   // know nothing about this file" into "we know what it was at import" — a
   // real, checkable property, and the strongest true one available.
+  previewGenieXAlternate: async (originalId: string) => {
+    const installed = await listInstalled();
+    const original = installed.find((m) => m.id === originalId) ?? null;
+    // Metadata is read only for a row that could otherwise qualify: a refusal
+    // that needs no file read should not wait on one.
+    const precheck = alternateEligibility(original, installed, { ok: true, architecture: "?" },
+      { genieXInBuild: isNpuBuild(), modelsDir: MODELS_DIR });
+    if (!precheck.ok) return precheck;
+    const meta = await readGgufFileMetadata(original!.filePath);
+    return alternateEligibility(original, installed, meta,
+      { genieXInBuild: isNpuBuild(), modelsDir: MODELS_DIR });
+  },
+
+  registerGenieXAlternate: async (originalId: string, unit: GenieXComputeUnit) => {
+    set({ busy: true, error: null });
+    try {
+      // Decided again here, not taken from an earlier preview: the list and
+      // the file may have changed while the user read the dialog.
+      const verdict = await get().previewGenieXAlternate(originalId);
+      if (!verdict.ok) {
+        set({ error: verdict.reason });
+        return null;
+      }
+      const original = (await getModelById(originalId))!;
+      const row = alternateRow(original, verdict);
+      const unitRefusal = genieXUnitRefusal({ ...row, artifact: "gguf" }, unit);
+      if (unitRefusal) {
+        set({ error: unitRefusal });
+        return null;
+      }
+      const inserted = await insertModel(row);
+      try {
+        await saveGenieXModelComputeUnit(inserted.id, unit);
+      } catch (err) {
+        // A row with no chosen mode cannot load (the lane refuses it), so it
+        // is not left behind half-made. Only the ROW goes: the bytes are the
+        // original's and were never touched.
+        await removeModel(inserted.id);
+        throw err;
+      }
+      genieXLlamaCppBackend.setModelComputeUnit(inserted.id, unit);
+      await get().refresh();
+      if (verdict.warnings.length) set({ error: verdict.warnings.join(" ") });
+      return inserted.id;
+    } catch (err) {
+      set({ error: `Could not register the GenieX alternate: ${err instanceof Error ? err.message : String(err)}` });
+      return null;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
   importGenieXGguf: async (localPath: string, displayName: string) => {
     set({ busy: true, error: null });
     const request = genieXImportRequest(localPath, displayName);
@@ -2463,6 +2543,9 @@ export const useModelStore = create<ModelState>((set, get) => ({
     // or the engine's loaded path pointing at this row — all three lanes
     // (llama.rn, QAIRT, GenieX llama.cpp) set currentModelPath, so the path
     // answers for a bundle as well as for a GGUF.
+    // Other rows naming the same bytes (G22-M1: an alternate registration and
+    // the row it shares a file with). Read once, before anything is unloaded.
+    const sharers = await otherRowsNamingFile(model);
     const heldByRuntime = (m: InstalledModel) => {
       const i = getModelInfo();
       if (!i.loaded) return false;
@@ -2470,7 +2553,16 @@ export const useModelStore = create<ModelState>((set, get) => ({
       // only honest answer, and guessing "no" is the guess that unlinks a file
       // the runtime has open.
       if (!i.path) return true;
-      return i.path === m.filePath;
+      if (i.path !== m.filePath) return false;
+      // Same path, and another row names it too: the path cannot say WHICH row
+      // the session was built for, the session's own row id can. Without one,
+      // "maybe" again. When this row is not the one loaded, its bytes stay
+      // (a sharer names them) and the other row's session is left alone.
+      if (sharers.length > 0) {
+        const loadedId = loadedSession()?.modelId ?? null;
+        return loadedId === null || loadedId === m.id;
+      }
+      return true;
     };
     const isThisModelLoaded = wasActive || heldByRuntime(model);
 
@@ -2516,9 +2608,13 @@ export const useModelStore = create<ModelState>((set, get) => ({
     // still resolving to a path that no longer exists. The next load would then
     // fail inside the runtime instead of at a check LODNARB could explain.
     // Pinned in both directions by lib/store/__tests__/geniex-gguf-lifecycle.
+    //
+    // Shared bytes (G22-M1): a file another row still names is not unlinked,
+    // whichever of the two rows is deleted first. Only the row goes; the last
+    // row to name the file takes the file with it.
     if (model.runtimeModelName) {
       await npuRemoveBundle(model.runtimeModelName).catch(() => {});
-    } else {
+    } else if (sharers.length === 0) {
       await deleteModelFile(model.filePath);
     }
     await removeModel(id);
@@ -2597,6 +2693,17 @@ async function runDownload(
   },
 ): Promise<void> {
   const fileName = baseName(args.file.path);
+  // The downloader writes to exactly this path, and on failure unlinks it. A
+  // row that already names it — an earlier download of the same file, or an
+  // alternate GenieX registration (G22-M1) whose original row was deleted —
+  // would have its live bytes overwritten or removed. Refused, never renamed:
+  // the existing entry is the one the user has to deal with first.
+  const target = modelPathFor(fileName);
+  const holder = (await listInstalled()).find((m) => m.filePath === target);
+  if (holder) {
+    set({ error: `${fileName} is already on this device as "${holder.displayName}". Delete that entry first to download it again.` });
+    return;
+  }
   const model = await insertModel({
     displayName: args.displayName,
     hfRepo: args.repo,

@@ -55,6 +55,8 @@ jest.mock("expo-document-picker", () => ({
   getDocumentAsync: jest.fn(async () => ({ canceled: true })),
 }));
 jest.mock("../../lib/models/model-registry", () => ({
+  // G22-M1: no row in these suites shares its file with another.
+  otherRowsNamingFile: jest.fn(async () => []),
   listInstalled: jest.fn(async () => []),
   getModelById: jest.fn(),
   getActiveModel: jest.fn(async () => null),
@@ -95,6 +97,8 @@ jest.mock("../../lib/llm/llm-engine", () => ({
   validateGguf: jest.fn(async () => ({ ok: true })),
   getModelInfo: jest.fn(() => ({ loaded: false })),
   isLoaded: jest.fn(() => false),
+  loadedSession: jest.fn(() => null),
+  loadedBackendId: jest.fn(() => null),
 }));
 jest.mock("../../lib/models/device-caps", () => ({
   getDeviceCaps: jest.fn(async () => ({
@@ -545,4 +549,28 @@ describe("the Models screen while a model is loading", () => {
       rejections.stop();
     }
   });
+});
+
+// G22-M1: an alternate GenieX registration carries its original's repo. The
+// catalog card must still show (and delete) the llama.cpp row, and the
+// alternate must be visible as its own entry — not hidden behind the card.
+it("shows a catalog download on its card and its GenieX alternate under Installed", async () => {
+  const repo = "unsloth/Qwen3-4B-Instruct-2507-GGUF";
+  const original: InstalledModel = { ...model("orig", "Qwen3 4B Instruct 2507"), hfRepo: repo };
+  const alternate: InstalledModel = {
+    ...model("alt", "Qwen3 4B Instruct 2507 (GenieX)"), hfRepo: repo, filePath: original.filePath,
+    backend: "geniex_llama_cpp", sharedArtifactOf: "orig", ggufFileType: 15,
+  };
+  // The alternate first, so a first-match lookup by repo would pick it.
+  mockList.mockResolvedValue([alternate, original]);
+  const tree = await renderScreen();
+  const card = tree.root.find(
+    (n) => typeof n.type === "function" && n.type.name === "CatalogRow" && n.props.model.hfRepo === repo,
+  );
+  expect(card.props.installed?.id).toBe("orig");
+  const names = tree.root.findAllByType(ModelName).map((n) => n.props.name);
+  expect(names).toContain("Qwen3 4B Instruct 2507 (GenieX)");
+  const texts = screenTexts(tree);
+  expect(texts).toContain("Installed");
+  expect(texts).toContain("Backend: GenieX llama.cpp · EXPERIMENTAL");
 });

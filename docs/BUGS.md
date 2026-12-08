@@ -4441,6 +4441,55 @@ missing instrumentation. **Goal:** G29.
 - **Persistence:** the trace is memory-only, so launches cannot be compared across restarts.
 - **Plan:** the investigation, §2.3, including a numbers-only `lifecycle.startup` event.
 
+## G22-M1 GenieX execution of installed GGUFs — 2026-12-08
+
+Branch `geniex-gguf-lane` (from `scheduling-intent-admission` at `4fada49`). Implementation
+and validation: `docs/reports/2026-12-08-g22-m1-implementation.md`; physical checklist:
+`docs/reports/2026-12-08-g22-m1-physical-checklist.md`. **Not in an APK yet.**
+
+- **#103 / #104 (partly addressed in source).** An installed catalog or imported GGUF can now
+  be registered for GenieX llama.cpp from its Models row, sharing the file (no `adb`, no copy).
+  Still open for G22-M2: a Hexagon-quant catalog variant and a lane choice at download.
+- **Found and fixed during M1 (in source):**
+  - a catalog card looked up its row by repo only, so an alternate GenieX row with the same
+    repo could be shown, activated or deleted as the catalog download, and was hidden from the
+    Installed list. The card now takes the non-alternate row; alternates are listed under
+    Installed;
+  - a download whose target path another row still names would have overwritten (or, on
+    failure, unlinked) that row's live file. It is now refused with the holder's name.
+- **Known limitations (open):**
+  - **GPU on Q4_K_M is unattested.** A GPU selection is what was requested. Whether
+    ggml-opencl ran the K-quant matmuls on the Adreno, or per op on the CPU, is not visible to
+    LODNARB; `computeAttested` stays false. Physical numbers will show whether it helps.
+  - The compute selector's "experimental" suffix is static on a path row; the
+    confirmed/experimental state per mode is shown by the fallback profile and Diagnostics.
+  - The registration dialog offers CPU and GPU only (Android's three-button limit); HTP and
+    hybrid, where the quant allows, are chosen afterwards in the row's selector.
+  - The earlier "GenieX load failure" remains **unverified** (no build, row or error text in
+    the repository); M1 did not change or explain it.
+
+### Build numbers 1216 and 1217 consumed by agent Kotlin compiles (allowed gaps)
+
+To compile the G22-M1 Kotlin without an APK, the agent copied the changed and new native sources
+into the existing generated tree (`full` profile) and ran
+`:app:compileReleaseKotlin :app:testDebugUnitTest` twice with the project-contained build
+environment. The first run failed to compile (a suspend call outside a coroutine in the new
+path loader, fixed); the second succeeded. Because the command named `compileReleaseKotlin`,
+which is not on the allocator's non-artifact list, each run consumed a number, as the allocator
+specifies:
+- **1216:** ledger `2026-12-08T21:53:35.155Z`, tasks
+  `[":app:compileReleaseKotlin",":app:testDebugUnitTest"]`, commit `4fada49`, no APK;
+- **1217:** ledger `2026-12-08T21:58:40.512Z`, same tasks and commit, no APK.
+
+Nothing was edited, restored or reused. The release outputs in the generated tree (the 1215
+APK and its companions) are byte-identical before and after; the only new file is a debug
+manifest-merger report. The next official APK will be 1218 or later.
+
+This repeats the 1213 case: the advice recorded there (`:app:testDebugUnitTest` alone for a
+non-APK compile) was not followed because the release variant was also wanted. Whether
+`compile*Kotlin` should join the non-artifact list stays a G05 question; the allocator was not
+changed.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

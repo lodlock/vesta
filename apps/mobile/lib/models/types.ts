@@ -144,6 +144,15 @@ export interface InstalledModel {
   // artifact's own chat template was read to carry a switch and the lane
   // forwards one — see `thinkingSwitchControl`.
   thinkingPreference: import("./thinking-capability").ThinkingPreference;
+  // G22-M1. Set on an ALTERNATE registration: a `geniex_llama_cpp` row that
+  // names the same bytes as the installed llama.cpp row with this id, loaded by
+  // path rather than through the GenieX model manager. Provenance only: whether
+  // a file may be deleted is decided by every row that names it, not by this
+  // link (see `deleteModel`). Null/absent on every other row.
+  sharedArtifactOf?: string | null;
+  // G22-M1. `general.file_type` as the GGUF's own metadata declared it when an
+  // alternate registration read it. Null when nothing read it.
+  ggufFileType?: number | null;
   isActive: boolean;
   createdAt: number;
 }

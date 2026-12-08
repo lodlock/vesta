@@ -58,6 +58,8 @@ jest.mock("expo-file-system/legacy", () => ({
   createDownloadResumable: jest.fn(),
 }));
 jest.mock("../../models/model-registry", () => ({
+  // G22-M1: no row in these suites shares its file with another.
+  otherRowsNamingFile: jest.fn(async () => []),
   listInstalled: jest.fn(async () => []),
   getModelById: jest.fn(async () => null),
   getActiveModel: jest.fn(async () => null),

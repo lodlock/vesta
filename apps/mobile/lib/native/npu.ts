@@ -94,10 +94,16 @@ export interface NpuLoadConfig {
 export interface NpuLlamaCppLoadConfig {
   /**
    * The GenieX model name the import registered ("local/gemma-4-e2b-q4-0").
-   * Required: this lane only loads a model the model manager owns, because
-   * only the manager can say which runtime the model is for.
+   * Exactly one of this and {@link modelPath}: a manager-owned model is loaded
+   * by name, because only the manager can say which runtime it is for.
    */
-  modelName: string;
+  modelName?: string;
+  /**
+   * G22-M1: an installed GGUF loaded in place, by the registry's own path
+   * (`file://` URI or plain). The native side refuses anything outside
+   * LODNARB's models directory and anything that is not a GGUF.
+   */
+  modelPath?: string;
   /**
    * `"hybrid"` (default), `"npu"`, `"gpu"` or `"cpu"`.
    *
@@ -182,6 +188,14 @@ export interface NpuRuntimeInfo {
   contextSize?: number;
   /** Set only on a llama.cpp load: what the runtime logged about devices. */
   deviceSelection?: NpuDeviceSelection;
+  /**
+   * Set only on a llama.cpp load: how the model was addressed. `"manager"` —
+   * by GenieX model-manager name, with a manifest; `"registry-path"` — an
+   * installed GGUF loaded in place (G22-M1), with no manifest, whose path the
+   * native guard confined and whose GGUF magic it checked. Absent from builds
+   * before G22-M1, which only had the first.
+   */
+  loadSource?: "manager" | "registry-path" | null;
 }
 
 /** What `probe()` resolves with — either a runtime, or a reason there isn't one. */

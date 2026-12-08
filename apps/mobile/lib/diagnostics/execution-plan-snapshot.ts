@@ -1,4 +1,5 @@
 // Read-only adapter. Never refresh the model store, prepare a backend, or load a model.
+import { isGenieXPathRegistration } from "../models/geniex-gguf-lane";
 import { listInstalledForDiagnostics } from "../models/model-registry";
 import { getDeviceCaps, type DeviceCaps } from "../models/device-caps";
 import { npuReadinessSnapshot, type NpuReadiness } from "../models/npu-ready";
@@ -148,8 +149,13 @@ function computeEvidence(installed: InstalledModel[], backends: BackendDiagnosti
   const backend = backends.find((b) => b.id === "geniex_llama_cpp");
   const d = backend?.details;
   return installed.filter((m) => m.backend === "geniex_llama_cpp").flatMap((model) => {
-    const matches = backend?.available && backend.loaded && d?.runtimeModelName === model.runtimeModelName &&
-      !!model.runtimeModelName && d?.modelPath === model.filePath && d?.manifestRuntime === "llama_cpp" &&
+    // A manager row is matched by its key and manifest; a path registration
+    // (G22-M1) by its declaration and the native side's own "registry-path".
+    const addressed = model.runtimeModelName
+      ? d?.runtimeModelName === model.runtimeModelName && d?.manifestRuntime === "llama_cpp"
+      : isGenieXPathRegistration(model) && d?.runtimeModelName === "" && d?.loadSource === "registry-path";
+    const matches = backend?.available && backend.loaded && addressed &&
+      d?.modelPath === model.filePath &&
       (!d.installationKey || d.installationKey === installationIdentity(model));
     return (["npu", "gpu", "cpu"] as const).map((computeUnit): ComputeCapability => {
       if (matches && d?.requestedComputeUnit === computeUnit &&
@@ -304,7 +310,7 @@ export async function gatherModelExecutionSnapshot(
     if (session && (session.computeUnit !== geniex.requestedComputeUnit ||
         session.installationKey !== geniex.installationKey || !installed.some((m) =>
           compareComputeEvidence(session!, m, session!.computeUnit, env).status === "confirmed" &&
-          geniex.modelPath === m.filePath && geniex.runtimeModelName === m.runtimeModelName))) session = null;
+          geniex.modelPath === m.filePath && geniex.runtimeModelName === (m.runtimeModelName ?? "")))) session = null;
   }
   const observedEvidence = [...durable.map((evidence) => ({ evidence, origin: "durable" as const })),
     ...(session ? [{ evidence: session, origin: "session" as const }] : [])];

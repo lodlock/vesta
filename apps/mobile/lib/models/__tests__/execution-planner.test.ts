@@ -145,7 +145,29 @@ describe("advisory model/backend planner", () => {
       { ...gguf, runtimeModelName: null }] }));
     expect(plan.candidates).toEqual([]);
     expect(plan.excluded.map((e) => e.code)).toContain("artifact-mismatch");
+    // No manager key AND no registration link: malformed, not a path registration.
     expect(plan.excluded.map((e) => e.code)).toContain("manager-name-missing");
+  });
+
+  // G22-M1: a declared GenieX GGUF with no manager name is a path registration
+  // over an installed file. Its units follow the metadata quantization.
+  it("offers a Q4_K_M path registration CPU and GPU only; HTP is a refusal, not untested", () => {
+    const alt = model("alt", { backend: "geniex_llama_cpp", runtimeModelName: null, quant: "Q4_K_M",
+      sharedArtifactOf: "cpu" });
+    const caps: ComputeCapability[] = ["npu", "gpu", "cpu"].map((unit) => ({
+      modelId: alt.id, computeUnit: unit as ComputeCapability["computeUnit"], status: "available", reason: "supplied" }));
+    const plan = planModelExecution(input({ installed: [alt], requestedModelId: alt.id, geniexCompute: caps }));
+    expect(keys(plan)).toEqual(["alt/gpu", "alt/cpu"]);
+    expect(plan.excluded).toEqual([expect.objectContaining({ code: "quant-unsupported",
+      candidate: expect.objectContaining({ computeUnit: "npu" }) })]);
+  });
+
+  it("offers a Q4_0 path registration every pinned unit, and leaves untested ones compute-unknown", () => {
+    const alt = model("alt", { backend: "geniex_llama_cpp", runtimeModelName: null, quant: "Q4_0",
+      sharedArtifactOf: "cpu" });
+    const plan = planModelExecution(input({ installed: [alt], requestedModelId: alt.id, geniexCompute: [] }));
+    expect(plan.candidates).toEqual([]);
+    expect(plan.excluded.map((e) => e.code)).toEqual(["compute-unknown", "compute-unknown", "compute-unknown"]);
   });
 
   it("marks unknown strength/practicality explicitly; bytes do not become size or RAM estimates", () => {

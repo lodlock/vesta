@@ -35,7 +35,18 @@ export function successfulComputeEvidence(model: BackendModelRef, runtime: NpuRu
   if (!unit) return declined("The loaded session reported no compute mode.");
   if (result.canceled === true) return declined("The generation was cancelled.");
   if (!result.text) return declined("The generation produced no text.");
-  if (runtime.manifestRuntimeId !== "llama_cpp") return declined(`The manifest declares runtime "${runtime.manifestRuntimeId ?? "none"}", not llama_cpp.`);
+  // Two ways to establish that the artifact is a llama.cpp model. A manager
+  // load has a manifest, which must say llama_cpp. A registry-path load
+  // (G22-M1) has no manifest by construction: the row must be the declared
+  // path registration and the native side must report that it loaded by path,
+  // after its own confinement and GGUF check. Neither substitutes for the other.
+  if (runtime.loadSource === "registry-path") {
+    if (model.runtimeModelName || model.backend !== "geniex_llama_cpp" || model.artifact !== "gguf") {
+      return declined("The session was loaded by path, but this row is not a GenieX path registration.");
+    }
+  } else if (runtime.manifestRuntimeId !== "llama_cpp") {
+    return declined(`The manifest declares runtime "${runtime.manifestRuntimeId ?? "none"}", not llama_cpp.`);
+  }
   if (runtime.runtimeId !== "llama_cpp") return declined(`The session was created on runtime "${runtime.runtimeId ?? "none"}", not llama_cpp.`);
   if (runtime.computeUnit !== unit) return declined(`The runtime echoed compute mode "${runtime.computeUnit ?? "none"}" for a session loaded as "${unit}".`);
   // Scheme-insensitive, because the two sides store the same path by two

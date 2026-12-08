@@ -182,7 +182,13 @@ describe("planner stays advisory", () => {
   });
 
   it("has only pure runtime imports; native/storage/backend references are types only", () => {
-    const allowed = new Set(["./activation", "./format", "./npu-compat", "./planner-identity", "./catalog"]);
+    // "./geniex-gguf-lane" (G22-M1): the quantization → compute-unit rule for path
+    // registrations. Pure; its own imports are types only (asserted below).
+    const allowed = new Set(["./activation", "./format", "./npu-compat", "./planner-identity", "./catalog",
+      "./geniex-gguf-lane"]);
+    const lane = fs.readFileSync(path.join(root, "lib/models/geniex-gguf-lane.ts"), "utf8");
+    expect([...lane.matchAll(/^import (?!type\b).*?from "([^"]+)";/gm)]).toEqual([]);
+    expect(lane).not.toMatch(/\b(?:fetch|setTimeout|setInterval|require)\s*\(|Date\.now\(|Math\.random\(/);
     for (const name of plannerFiles) {
       const source = fs.readFileSync(path.join(root, "lib/models", name), "utf8");
       const imports = [...source.matchAll(/^import (?!type\b).*?from "([^"]+)";/gm)];

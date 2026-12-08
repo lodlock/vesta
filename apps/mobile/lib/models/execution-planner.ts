@@ -1,4 +1,5 @@
 // Advisory only. No registry writes, runtime calls, setting changes or execution.
+import { genieXUnitRefusal, isGenieXPathRegistration } from "./geniex-gguf-lane";
 import { canActivate } from "./activation";
 import { ramFit } from "./format";
 import { checkNpuCompatibility } from "./npu-compat";
@@ -208,9 +209,13 @@ export function planModelExecution(input: PlannerInput): ExecutionPlan {
       } else if (model.artifact !== "gguf") {
         exclude("artifact-mismatch", "A llama backend requires a separate installed GGUF."); continue;
       } else if (model.backend === "geniex_llama_cpp") {
-        if (!model.runtimeModelName) {
+        if (!model.runtimeModelName && !isGenieXPathRegistration(model)) {
           exclude("manager-name-missing", "GGUF is not registered with the GenieX model manager."); continue;
         }
+        // A path registration (G22-M1) is offered only the units its declared
+        // quantization supports; the rest are refusals, not untested pairings.
+        const unitRefusal = genieXUnitRefusal(model, computeUnit);
+        if (unitRefusal) { exclude("quant-unsupported", unitRefusal); continue; }
         const readiness = qualcommReadinessRefusal(input.npu);
         if (readiness) { exclude(readiness.code, readiness.reason); continue; }
         const evidence = (input.geniexCompute ?? []).filter((c) => c.modelId === model.id && c.computeUnit === computeUnit);

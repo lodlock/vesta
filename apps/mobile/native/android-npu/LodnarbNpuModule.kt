@@ -2125,13 +2125,24 @@ class LodnarbNpuModule(reactContext: ReactApplicationContext) :
 
                 val config = JSONObject(configJson)
                 val modelName = config.stringOrNull("modelName")
-                if (modelName == null) {
+                val requestedPath = config.stringOrNull("modelPath")
+                // Exactly one address. A manager name and a path together would
+                // leave it to this code to pick, and either pick is a load the
+                // caller did not describe.
+                if ((modelName == null) == (requestedPath == null)) {
                     promise.reject(
                         "NPU_LLAMA_CPP_NO_NAME",
-                        "This lane loads a model the GenieX model manager owns, by name.",
+                        "This lane loads either a model the GenieX model manager owns, by name, " +
+                            "or an installed GGUF by path — exactly one of the two.",
                     )
                     return@launch
                 }
+                if (requestedPath != null) {
+                    loadLlamaCppByPath(config, requestedPath, promise)
+                    return@launch
+                }
+                // Reached only with a name: the path branch returned above.
+                checkNotNull(modelName)
 
                 // Same resolution as the QAIRT path: the manager owns the files
                 // and answers with the paths AND the manifest's runtime.
@@ -2254,6 +2265,7 @@ class LodnarbNpuModule(reactContext: ReactApplicationContext) :
                         it.putString("modelPath", modelPath)
                         it.putString("tokenizerPath", tokenizerPath)
                         it.putString("manifestRuntimeId", manifestRuntime)
+                        it.putString("loadSource", "manager")
                         it.putString("resolvedModelName", paths.model_name)
                         it.putString("modelDir", paths.model_dir)
                         it.putString("manifestModelPath", paths.model_path)
@@ -2271,6 +2283,100 @@ class LodnarbNpuModule(reactContext: ReactApplicationContext) :
                 promise.reject("NPU_LLAMA_CPP_LOAD_FAILED", e.message, e)
             }
         }
+    }
+
+    /**
+     * G22-M1: a GenieX llama.cpp session over an INSTALLED GGUF, loaded in place.
+     *
+     * The registry's own file, addressed by path: nothing is copied, moved or
+     * registered with the GenieX model manager. [GgufModelPathGuard] confines
+     * the path to `<filesDir>/models` and checks it is a regular `.gguf` file
+     * with GGUF magic; that check stands in for the manager's manifest, which a
+     * path load does not have. The result says so (`loadSource`), and carries no
+     * `manifestRuntimeId` — there is no manifest to report.
+     *
+     * Everything else is the manager path's: plugin present, known compute unit,
+     * the one wrapper released first, the same device-selection capture, and no
+     * fallback. Called on [scope] by [loadLlamaCpp] after the SDK and plugin
+     * checks, so neither is repeated here.
+     */
+    private suspend fun loadLlamaCppByPath(config: JSONObject, requestedPath: String, promise: Promise) {
+        val guard = GgufModelPathGuard(File(reactApplicationContext.filesDir, "models"))
+        val verdict = guard.check(stripScheme(requestedPath))
+        if (verdict is GgufModelPathGuard.Verdict.Refused) {
+            promise.reject(verdict.code, verdict.reason)
+            return
+        }
+        val accepted = verdict as GgufModelPathGuard.Verdict.Accepted
+        val modelPath = accepted.file.path
+
+        val computeUnit =
+            (config.stringOrNull("computeUnit") ?: DEFAULT_LLAMA_CPP_COMPUTE_UNIT)
+                .trim()
+                .lowercase()
+        if (computeUnit !in LLAMA_CPP_COMPUTE_UNITS) {
+            promise.reject(
+                "NPU_LLAMA_CPP_BAD_COMPUTE_UNIT",
+                "compute_unit '$computeUnit' is not one of " +
+                    LLAMA_CPP_COMPUTE_UNITS.sorted().joinToString(", "),
+            )
+            return
+        }
+        val contextSize =
+            config.optInt("contextSize", DEFAULT_LLAMA_CPP_CTX).coerceAtLeast(0)
+
+        android.util.Log.i(
+            TAG,
+            "loadLlamaCpp(path): model_path=${quoted(modelPath)} size=${accepted.sizeBytes}" +
+                " runtime_id=${quoted(RuntimeIdValue.LLAMA_CPP.value)}" +
+                " compute_unit=${quoted(computeUnit)} n_ctx=$contextSize",
+        )
+
+        if (!releaseLlmOrReject(promise)) return
+
+        val modelConfig = ModelConfig().apply { nCtx = contextSize }
+        val marker = "LODNARB_LLAMA_CPP_LOAD_${System.nanoTime()}"
+        android.util.Log.i(GENIEX_LOG_TAG, marker)
+
+        val started = System.currentTimeMillis()
+        // A GGUF embeds its tokenizer: null, never a guessed sibling path.
+        val input =
+            LlmCreateInput(
+                modelPath,
+                null,
+                modelConfig,
+                RuntimeIdValue.LLAMA_CPP.value,
+                computeUnit,
+            )
+        val built = LlmWrapper.builder().llmCreateInput(input).build()
+        val wrapper =
+            built.getOrElse { error ->
+                promise.reject(
+                    "NPU_LLAMA_CPP_LOAD_FAILED",
+                    error.message ?: "GenieX could not create a llama.cpp session",
+                    error,
+                )
+                return
+            }
+        llm = wrapper
+        // Not a manager name, and shaped so it can never be mistaken for one
+        // (`org/repo`): removeBundle compares against this.
+        loadedModelName = "path:${accepted.file.name}"
+        loadedRuntimeId = RuntimeIdValue.LLAMA_CPP.value
+        loadedComputeUnit = computeUnit
+
+        val attestation =
+            runtimeInfo(RuntimeIdValue.LLAMA_CPP.value, computeUnit) {
+                it.putBoolean("available", true)
+                it.putString("modelPath", modelPath)
+                it.putNull("tokenizerPath")
+                it.putNull("manifestRuntimeId")
+                it.putString("loadSource", "registry-path")
+                it.putInt("contextSize", contextSize)
+                it.putDouble("loadMs", (System.currentTimeMillis() - started).toDouble())
+                it.putMap("deviceSelection", deviceSelectionReport(marker))
+            }
+        promise.resolve(attestation)
     }
 
     /**

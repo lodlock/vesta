@@ -47,6 +47,8 @@ interface ModelRow {
   chipset_override: number | null;
   thinking_capability: string | null;
   thinking_preference: string | null;
+  shared_artifact_of: string | null;
+  gguf_file_type: number | null;
   is_active: number;
   created_at: number;
 }
@@ -87,6 +89,9 @@ function mapRow(r: ModelRow): InstalledModel {
     // model's own default. An unrecognised value reads as null too: a
     // preference nothing can honour is not a preference.
     thinkingPreference: parseThinkingPreference(r.thinking_preference),
+    // Pre-v21 rows have neither; absent means "not an alternate registration".
+    sharedArtifactOf: r.shared_artifact_of ?? null,
+    ggufFileType: r.gguf_file_type ?? null,
     isActive: r.is_active === 1,
     createdAt: r.created_at,
   };
@@ -97,7 +102,8 @@ const SELECT =
           min_ram_mb, chat_template, context_size, role, state, resume_token,
           sha256, trust, backend, artifact, target_soc, runtime_version,
           runtime_model_name, tokenizer_path, bundle_files, chipset_override,
-          thinking_capability, thinking_preference, is_active, created_at FROM models`;
+          thinking_capability, thinking_preference, shared_artifact_of, gguf_file_type,
+          is_active, created_at FROM models`;
 
 // Bundle manifests are stored as JSON. A corrupt value must not take the whole
 // model list down with it — an unreadable manifest reads as "no bundle", which
@@ -140,6 +146,8 @@ export interface NewModel {
   bundleFiles?: BundleFile[];
   chipsetOverride?: boolean;
   thinking?: ThinkingStructuralRecord | null;
+  sharedArtifactOf?: string | null;
+  ggufFileType?: number | null;
 }
 
 export async function insertModel(m: NewModel): Promise<InstalledModel> {
@@ -152,8 +160,8 @@ export async function insertModel(m: NewModel): Promise<InstalledModel> {
         min_ram_mb, chat_template, context_size, role, state, resume_token,
         sha256, trust, backend, artifact, target_soc, runtime_version,
         runtime_model_name, tokenizer_path, bundle_files, chipset_override,
-        thinking_capability, is_active, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+        thinking_capability, shared_artifact_of, gguf_file_type, is_active, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
     id,
     m.displayName,
     m.hfRepo ?? null,
@@ -180,6 +188,8 @@ export async function insertModel(m: NewModel): Promise<InstalledModel> {
       : null,
     m.chipsetOverride ? 1 : 0,
     m.thinking ? serializeThinkingRecord(m.thinking) : null,
+    m.sharedArtifactOf ?? null,
+    m.ggufFileType ?? null,
     now,
   );
   const row = await d.getFirstAsync<ModelRow>(`${SELECT} WHERE id = ?`, id);
@@ -398,6 +408,20 @@ export async function clearActiveModel(): Promise<void> {
   await d.withTransactionAsync(async () => {
     await d.runAsync("UPDATE models SET is_active = 0 WHERE is_active = 1");
   });
+}
+
+/**
+ * The other rows that name the same file as `model`, by exact `file_path`.
+ *
+ * The deletion rule for shared bytes (G22-M1): a file is unlinked only when no
+ * remaining row names it. Exact string equality on purpose — every row that
+ * shares bytes was written by copying the path, and a looser match (basename,
+ * case folding) is how an unrelated file would be protected or, worse, not.
+ */
+export async function otherRowsNamingFile(model: Pick<InstalledModel, "id" | "filePath">): Promise<InstalledModel[]> {
+  const d = await getDatabase();
+  const rows = await d.getAllAsync<ModelRow>(`${SELECT} WHERE file_path = ? AND id <> ?`, model.filePath, model.id);
+  return rows.map(mapRow);
 }
 
 export async function removeModel(id: string): Promise<void> {

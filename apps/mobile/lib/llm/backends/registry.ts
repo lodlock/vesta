@@ -109,6 +109,7 @@ export function backendModelRef(model: Partial<InstalledModel> & {
     // and a caller that simply does not know which runtime a path belongs to
     // must not make one on the row's behalf — see backends/routing.ts.
     backend: model.backend,
+    sharedArtifactOf: model.sharedArtifactOf ?? null,
     contextSize: model.contextSize,
     displayName: model.displayName ?? model.filePath.split("/").pop() ?? "model",
     chatTemplate: model.chatTemplate ?? null,

@@ -384,6 +384,7 @@ export function sessionMatches(model: BackendModelRef): boolean {
   if (genieXLlamaModel) {
     return (
       genieXLlamaModel.filePath === model.filePath &&
+      (genieXLlamaModel.id ?? null) === (model.id ?? null) &&
       fingerprintFor(genieXLlamaCppBackend, model) === genieXLlamaFingerprint
     );
   }
@@ -607,9 +608,14 @@ export function loadModel(
       // different sessions on two different arrangements of hardware. Returning
       // early on the path alone left the old session in place and every later
       // label describing the new selection.
+      //
+      // The row id as well (G22-M1): an alternate registration and the row it
+      // shares bytes with have the same path, and a session built for one row
+      // is not the other row's session.
       if (
         genieXLlamaModel &&
         genieXLlamaModel.filePath === modelPath &&
+        (genieXLlamaModel.id ?? null) === (backendModel.id ?? null) &&
         fingerprint === genieXLlamaFingerprint
       ) {
         return;

@@ -166,7 +166,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(1);
+    expect(ranSqls).toHaveLength(2); // v20, then v21
     const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
     expect(statements).toHaveLength(2);
     expect(statements[0]).toMatch(/^CREATE TABLE IF NOT EXISTS diagnostic_events/);
@@ -217,7 +217,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(5); // v16, v17, v18, v19, then v20
+    expect(ranSqls).toHaveLength(6); // v16, v17, v18, v19, v20, then v21
     const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
     expect(statements).toHaveLength(3);
     for (const s of statements) expect(s).toMatch(/^CREATE TABLE IF NOT EXISTS frontier_/);
@@ -234,7 +234,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(4); // v17, v18, v19, then v20
+    expect(ranSqls).toHaveLength(5); // v17, v18, v19, v20, then v21
     expect(ranSqls[0]).toMatch(/ALTER TABLE messages ADD COLUMN turn_origin TEXT/i);
     expect(ranSqls[0]).not.toMatch(/UPDATE|INSERT|DEFAULT|conversations|config/i);
     expect(fake.version()).toBe(LATEST);
@@ -249,7 +249,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(3); // v18, v19, then v20
+    expect(ranSqls).toHaveLength(4); // v18, v19, v20, then v21
     const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
     expect(statements).toHaveLength(2);
     expect(statements[0]).toMatch(/^CREATE TABLE IF NOT EXISTS chatgpt_plan_profiles/);
@@ -257,6 +257,25 @@ describe("runMigrations — migration chain", () => {
     expect(ranSqls[0]).not.toMatch(/\b(ALTER|INSERT|UPDATE|DELETE|messages|conversations|config)\b/i);
     expect(ranSqls[0]).not.toMatch(/access_token|refresh_token|id_token|\btoken\b|secret/i);
     expect(ranSqls[0]).toMatch(/CHECK \(client_id <> 'dynamic_agent_client'\)/);
+    expect(fake.version()).toBe(LATEST);
+  });
+
+  // G22-M1: an alternate GenieX registration of an installed GGUF. Two nullable
+  // columns on `models`, no default, no backfill, nothing else touched.
+  it("from v20 adds only models.shared_artifact_of and models.gguf_file_type", async () => {
+    const fake = makeFakeDb(20);
+    await runMigrations(fake.db);
+
+    const ranSqls = fake.events
+      .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
+      .map((e) => e.sql);
+    expect(ranSqls).toHaveLength(1);
+    const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
+    expect(statements).toEqual([
+      "ALTER TABLE models ADD COLUMN shared_artifact_of TEXT",
+      "ALTER TABLE models ADD COLUMN gguf_file_type INTEGER",
+    ]);
+    expect(ranSqls[0]).not.toMatch(/\b(UPDATE|INSERT|DELETE|DEFAULT|messages|conversations|config)\b/i);
     expect(fake.version()).toBe(LATEST);
   });
 

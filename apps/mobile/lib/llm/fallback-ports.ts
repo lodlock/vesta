@@ -27,6 +27,7 @@
  *                         the pinned `computeUnit` for the GenieX lane
  */
 
+import { isGenieXPathRegistration } from "../models/geniex-gguf-lane";
 import * as FileSystem from "expo-file-system/legacy";
 import {
   generate,
@@ -115,7 +116,9 @@ export interface FallbackSurface {
  * for its own reason, which is the point of not conflating them.
  */
 export async function devicePayloadCheck(model: InstalledModel): Promise<FreshCheck> {
-  if (isNpuModel(model) || model.backend === "geniex_llama_cpp") {
+  // A path registration (G22-M1) is a single file LODNARB stores itself: no
+  // manager to ask, so it takes the file check below like any GGUF.
+  if (isNpuModel(model) || (model.backend === "geniex_llama_cpp" && !isGenieXPathRegistration(model))) {
     if (!model.runtimeModelName) {
       return {
         status: "refused",
@@ -308,6 +311,7 @@ export function deviceFallbackPorts(
           quant: row.quant,
           tokenizerPath: row.tokenizerPath,
           runtimeModelName: row.runtimeModelName,
+          sharedArtifactOf: row.sharedArtifactOf ?? null,
           chipsetOverride: row.chipsetOverride,
         }),
       });
@@ -503,6 +507,7 @@ export function deviceFallbackRetryPrimaryPorts(): FallbackRetryPrimaryPorts {
           quant: model.quant,
           tokenizerPath: model.tokenizerPath,
           runtimeModelName: model.runtimeModelName,
+          sharedArtifactOf: model.sharedArtifactOf ?? null,
           chipsetOverride: model.chipsetOverride,
         }),
       });
