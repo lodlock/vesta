@@ -21,6 +21,26 @@ rows not yet reported.
 their acceptance), and then #123 and #122 (section **E‴**). None of them is in 1214; they need
 the next official APK, built at or after the G23 wording commit.
 
+**Run 2 (partial), 2026-12-08, 0.4.1.1215** (`85a9309`, official, archived in
+`recovery/lodnarb-1215-official/`; owner-reported).
+
+**Confirmed:**
+- E‴1 (pending wording), E‴3 (cancelled: no alarm set), E‴10 (metadata wraps);
+- F5/F′4 intent: 46 events retained across restart, plus one new `lifecycle.process_start`;
+- no write failures or dropped events;
+- F′1 intent: the sentinel words are absent from three full exports with content off;
+- legacy traces are withheld.
+
+**Not yet passed:**
+- content opt-in, expiry and purge (F7, F8, F′2, F′3);
+- logging off (F9, F′5, F′8).
+
+All exports had the opt-in off. The switch is **Diagnostics → Event log → "Include what I say
+(24 h)"**, not Settings → Privacy & Safety (Confirm actions there is a different setting).
+
+**Recorded, not round-3 failures:** BUGS #129 ("Final model: none" after a primary success),
+#130/#131 (timing instrumentation, G29). Remaining rows not yet reported.
+
 **Expected identity of the APK under test:** application ID `com.postcog.lodnarb`; version
 `0.4.1.<n>` where `<n>` is whatever the shared allocator issues (higher than 1213); the first
 APK under the four-component rule. Record `<n>`, the commit and the APK SHA-256 at the top of

@@ -12,7 +12,7 @@
 overlay, owner-accepted on build 1207 with qualifications, 2026-12-02). After the owner approved
 this index, it was fast-forwarded (documentation only, D-I1) to the `integration-sdk58` commit
 that adds G21. `integration-sdk58` points at the same commit and is the branch checked out in
-`.worktrees/i58`. Next APK number: whatever the shared allocator issues (last issued **1213**, consumed without an APK by an agent's `:app:compileDebugKotlin` on 2026-12-07, an allowed gap, BUGS "Build number 1213"; 1212 = official LODNARB APK at `0fec2e1`, 2026-12-06; 1211 was consumed without an APK by a test, an allowed gap, BUGS #106 fixed). 1208 and 1209 were allocated by `rebrand-lodnarb` runs on 2026-12-05 that left no APK; 1210 is the first official LODNARB APK (`rebrand-lodnarb` at `caf92cb`).
+`.worktrees/i58`. Next APK number: whatever the shared allocator issues (last issued **1215**: official LODNARB `0.4.1.1215` at `85a9309`, 2026-12-08, archived in `recovery/lodnarb-1215-official/`; 1214 = official at `0d83fc2`, archived; before that, last issued **1213**, consumed without an APK by an agent's `:app:compileDebugKotlin` on 2026-12-07, an allowed gap, BUGS "Build number 1213"; 1212 = official LODNARB APK at `0fec2e1`, 2026-12-06; 1211 was consumed without an APK by a test, an allowed gap, BUGS #106 fixed). 1208 and 1209 were allocated by `rebrand-lodnarb` runs on 2026-12-05 that left no APK; 1210 is the first official LODNARB APK (`rebrand-lodnarb` at `caf92cb`).
 
 **Created:** 2026-12-02; **approved by the owner** 2026-12-02 together with the goal-scoped
 workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `f33ef31`).
@@ -45,7 +45,7 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
 | G01 | LODNARB rebrand | IMPLEMENTED (source); **physical round 2 on APK 1212: mostly passed, not yet accepted** (#107–#109 and two refinements corrected in source, 2026-12-06) | `rebrand-lodnarb` (`.worktrees/ln`) | Owner review of the palette proposal; next official APK (first with the four-component version, e.g. `0.4.0.<n>`); round-3 check of the corrected items only | Round 2 on **1212** (`0fec2e1`, archived in `recovery/lodnarb-1212-official/`) passed identity, branding, backronyms, About/language, assistant invocation/cancel, router Spike 25/25 ×2, app-created `geniex-spike/`, launcher/splash, widget launches, notifications, scheduling and deep links (details: BUGS "Physical acceptance of build 1212"). Corrected in source: Settings footer build number (#107, with the owner's MAJOR.MINOR.PATCH.BUILD version scheme), assistant settings status/action/instructions (#108), widget/Quick Chat placeholder (#109), startup backronym line; palette **proposed** in `docs/lodnarb-palette-proposal.md`, not applied. Untested: accelerated GenieX inference; the app's own creation of the router directories (existing ones are still shell-owned). Earlier APK 1210 (`caf92cb`) archived in `recovery/lodnarb-1210-official/`; 1208, 1209, 1211 and 1213 (agent Kotlin compile) are allowed gaps. Palette and theme decisions settled 2026-12-06 (theme T-1…T-4); the palette is applied by theme T1, not in round 3. Next: an authorized official build and round 3 (`docs/reports/2026-12-06-round3-physical-checklist.md` §A, with G23 and G24-M1) |
-| G23–G26 | Assistant reliability, diagnostic event log, no automatic reporting, onboarding presets | Investigated 2026-12-06 (`docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md`; BUGS #110–#119). **G24-M1 and G23 implemented in source** on `rebrand-lodnarb`; D-A1–D-A4, D-P1, D-V1 and theme T-1…T-4 resolved; #117 verified on the archived 1210/1212 APKs; #118 (refusal wording/attribution) corrected in source; #119 (scheduling intent admission, pre-existing) **fixed in source 2026-12-07** on `scheduling-intent-admission` (E-1 approved); #120 (polite question-shaped requests) **fixed in source 2026-12-07** on the same branch; #121 (label absorbs opening words) recorded, open; 1214 findings #122/#123 (G23) and #124–#126 (G24) **fixed in source 2026-12-07**; execution policy and optional action suggestions planned (G11-EP) | `scheduling-intent-admission` (`.worktrees/ln`; from `rebrand-lodnarb` at `267b418`, which it contains) | Round 3: `docs/reports/2026-12-06-round3-physical-checklist.md` (§E′, §E″, §E‴ and §F′ are acceptance) | Owner authorizes one official build from `scheduling-intent-admission` (at or after the G23 wording commit); run the rest of round 3 (G01 + G23 incl. #119/#120/#122/#123 + G24-M1 and the #124–#126 corrections). Then G25-M1 (not before round 3 passes); theme T1 after the owner reviews `docs/theme-architecture.md` |
+| G23–G26 | Assistant reliability, diagnostic event log, no automatic reporting, onboarding presets | Investigated 2026-12-06 (`docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md`; BUGS #110–#119). **G24-M1 and G23 implemented in source** on `rebrand-lodnarb`; D-A1–D-A4, D-P1, D-V1 and theme T-1…T-4 resolved; #117 verified on the archived 1210/1212 APKs; #118 (refusal wording/attribution) corrected in source; #119 (scheduling intent admission, pre-existing) **fixed in source 2026-12-07** on `scheduling-intent-admission` (E-1 approved); #120 (polite question-shaped requests) **fixed in source 2026-12-07** on the same branch; #121 (label absorbs opening words) recorded, open; 1214 findings #122/#123 (G23) and #124–#126 (G24) **fixed in source 2026-12-07**; execution policy and optional action suggestions planned (G11-EP) | `scheduling-intent-admission` (`.worktrees/ln`; from `rebrand-lodnarb` at `267b418`, which it contains) | Round 3: `docs/reports/2026-12-06-round3-physical-checklist.md` (§E′, §E″, §E‴ and §F′ are acceptance). **Run 2 on 0.4.1.1215** (`85a9309`, archived, 2026-12-08): §E‴1/E‴3/E‴10, event persistence (46 retained + `process_start`), no write failures, no sentinel leak with content off, legacy traces withheld: confirmed. Not yet passed: content opt-in, expiry, purge, logging-off rows (all exports had the opt-in off) | Finish round 3 on 1215 (the remaining §E‴, §F/§F′ opt-in and logging-off rows; the control is Diagnostics → Event log → "Include what I say (24 h)"). Then G25-M1 (not before round 3 passes). **Owner priority 2026-12-08: accelerated inference (G22, then G03) ahead of further parser refinement**; see `docs/investigations/2026-12-08-accelerated-inference-and-performance.md` |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
 (`docs/expo-sdk58-migration.md`, `docs/integration-sdk58-assistant-overlay.md`). Its seven
@@ -58,8 +58,8 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 | ID | Name | Bugs | Status | Depends on | Proposed branch |
 |---|---|---|---|---|---|
 | G01 | LODNARB rebrand | #92, #95, #99–#102, #105, #107–#109, #96, #97, #98 | IMPLEMENTED (source); round 2 on 1212 mostly passed; #107–#109 fixed in source | owner palette decision | `rebrand-lodnarb` |
-| G02 | Diagnostics truthfulness | #88 #90 #17 #94 #12 #16 | NOT STARTED | — | `diagnostics-truthfulness` |
-| G03 | Qualcomm Hub discovery | #91 | NOT STARTED | — | `npu-hub-discovery-sm8850` |
+| G02 | Diagnostics truthfulness | #88 #90 #17 #94 #12 #16 #129 | NOT STARTED | — | `diagnostics-truthfulness` |
+| G03 | Qualcomm Hub discovery | #91 | NOT STARTED; history and exact target identifiers recovered 2026-12-08; **priority after G22-M1** | — | `npu-hub-discovery-sm8850` |
 | G04 | Tool-turn rendering and reasoning | #89 #7 #54 #55 #65 #3 | NOT STARTED | — | `tool-turn-rendering` |
 | G05 | Build tooling and code health | #93 #92 | NOT STARTED | — | `build-number-windows-lock`, `react-compiler-lint` |
 | G06 | Device re-test sweep | many (list in G06) | NOT STARTED | an APK from any goal | none (test-only) |
@@ -78,17 +78,28 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 | G19 | Publication and lineage | — | DECISION ONLY; M1 update discovery PLANNED | owner; M1: G25-M1 | none; M1 `update-discovery` |
 | G20 | Deferred directions | — | PARKED | — | none |
 | G21 | User-customizable visual theming | — | NOT STARTED (static palette exists); architecture and T-1…T-4 decided, document under owner review | G01 (soft), G11 (per-profile themes) | `theme-tokens-runtime` |
-| G22 | GenieX llama.cpp lane for ordinary users | #103 #104 | NOT STARTED | G15 M6 (import UX, soft) | `geniex-gguf-lane` |
+| G22 | GenieX llama.cpp lane for ordinary users | #103 #104 | NOT STARTED; **investigated 2026-12-08, owner top priority**; M1 (GPU for an installed GGUF, in place) planned, awaiting authorization | G15 M6 (import UX, soft) | `geniex-gguf-lane` |
 | G23 | Assistant interaction reliability (alarm clarification, Open chat) | #110 #111 #112 #113 #118 #119 #120 #121 #122 #123 | **IMPLEMENTED in source** on `rebrand-lodnarb` (D-A1), #118 corrected in source; **#119 intent admission fixed in source** on `scheduling-intent-admission` (2026-12-07); **#120 polite requests fixed in source** (2026-12-07); #121 open (cosmetic label); **round 3 partially run on 0.4.1.1214** (`0d83fc2`): compact time, #118, #119, Open chat transfer confirmed; **#122 (metadata truncation) and #123 (lifecycle wording) fixed in source 2026-12-07** (acceptance §E‴) | G24-M1 (done) | `rebrand-lodnarb` up to `267b418`, then `scheduling-intent-admission` |
 | G24 | Local diagnostic event log | #114 #115 #124 #125 #126 | **M1 IMPLEMENTED in source** on `rebrand-lodnarb` (`e76f7e4`); persistence across restart **confirmed on 1214**; **#124, #125 (thread chat) and #126 fixed in source 2026-12-07** on `scheduling-intent-admission` (one diagnostic privacy rule at capture; process start at init; chat turn/action events), not in an APK, acceptance checklist F′; rest of M2–M4 not started | D-A1 (base, M1) | M1 on `rebrand-lodnarb`; later `diagnostic-event-log` |
 | G25 | No automatic external reporting | #116 | NOT STARTED (audit done; M1 mechanism and migration requirements accepted, start held until round 3 passes) | round-3 validation of G23/G24-M1 | `privacy-no-auto-reporting`, `user-bug-report` |
 | G26 | Onboarding configuration presets | — | NOT STARTED (recorded) | G11, G24, G25 | none yet |
 | G27 | Regional formatting preferences | — (absorbs the 12/24-hour request of 2026-12-02) | NOT STARTED (recorded 2026-12-07) | — | `regional-formatting` |
 | G28 | Optional local privacy reviewer | — | NOT STARTED (recorded 2026-12-07; future) | G11 (profiles), G24-M4, G25 | none yet |
+| G29 | Turn and startup performance instrumentation | #130 #131 | NOT STARTED (planned 2026-12-08) | G24 (event log, soft) | `performance-instrumentation` |
 
 ---
 
 ## Recommended sequence
+
+**Owner priority, 2026-12-08:**
+- **Order:** accelerated inference for ordinary use comes first: **G22-M1**, then **G03**.
+  **G12** stays a major priority; **G29** measures before anything is tuned.
+- **G14:** further scheduling-parser refinement waits, except for open correctness defects.
+- **Why:** CPU turns of about 55–63 s on 1215 match previous experience, whereas NPU turns took
+  a few seconds.
+- **Plan:** `docs/investigations/2026-12-08-accelerated-inference-and-performance.md`.
+- **The order below is the original one;** where they conflict, this paragraph takes
+  precedence.
 
 1. **G01 LODNARB rebrand** (owner priority, 2026-12-02). Identity touches the application ID,
    native namespaces, deep links, widget, assistant registration, notification channels, build
@@ -538,6 +549,22 @@ historical diagnostics", "Conversation context-state diagnostics".
   on the SM8850 device lists the candidate and a load decides.
 
 **Recorded from the 1212 round-2 test (2026-12-06; not implemented in G01; BUGS "Physical acceptance of build 1212"):** Hub returned 21 models on the owner's SM8850 device, all excluded by the SM8850 filter, so the current browser offers no compatible model (#91).
+
+**History and exact identifiers (2026-12-08).** This is an established catalog issue, not a new
+finding and not an NPU execution failure.
+- **The target change:** Hub's `qualcomm-snapdragon-8-elite-gen5` (generic SM8850) was replaced
+  by `qualcomm-snapdragon-8-elite-gen5-for-galaxy`.
+- **Physical proof of the Galaxy bundle:** it ran on the OnePlus 15 / SM8850 through local import
+  plus "Try anyway" (`1011af7`, 2026-10-03). The owner observed no quality or performance
+  difference.
+- **Hugging Face:** `qualcomm/Qwen3-4B-Instruct-2507` is now README and metadata only. Its
+  assets are on `qaihub-public-assets` S3, Galaxy-only for Gen 5, and not checked as reachable
+  from the device.
+- **Regression tests use these identifiers:**
+  - the generic key: compatible;
+  - `…-gen5-for-galaxy`: a candidate, not verified, never silently aliased;
+  - `qualcomm-snapdragon-8-elite` and `…-elite-for-galaxy` on SM8850: refused.
+- **Plan:** investigation §5.
 
 ## G04 — Tool-turn rendering and reasoning
 
@@ -998,6 +1025,39 @@ by what actually ran, and per-thread selection as on build 1094.
 
 **Recorded from the 1212 round-2 test (2026-12-06; not implemented in G01; BUGS "Physical acceptance of build 1212"):** every ordinarily downloadable model available to the owner registered for CPU execution; GenieX is present but no eligible accelerated model is registered, so accelerated GenieX inference is physically untested on 1212. Ordinary on-device acquisition and runtime selection belong here (#103, #104), with the HF browser planned with G15.
 
+**Investigation 2026-12-08** (`docs/investigations/2026-12-08-accelerated-inference-and-performance.md`
+§4); **owner top priority.**
+
+**Findings:**
+- **Runtime:** 1215 carries the GenieX llama.cpp plugin and `libggml-opencl` / `-hexagon` /
+  `-htp-v81`.
+- **Q4_0:** GPU, HTP and hybrid have run before (Vesta line, HiFi Q4_0, 2026-10-05). GPU first
+  turn: TTFT 7.18 s, prefill 244 tok/s, decode 18.2 tok/s.
+- **Q4_K_M** (the catalog): GPU is plausible but has never run; HTP is not applicable.
+- **Installed bytes cannot be reused today:**
+  - the only GenieX registration is the developer import, which takes a Q4_0-named file from
+    `geniex-spike/` and copies it through the manager's LOCALFS import;
+  - native `loadLlamaCpp` loads by manager name only, although the SDK's `LlmCreateInput` takes
+    a path.
+- **The "recent GenieX load failure"** is not recorded anywhere in the repository. The owner's
+  error text or export is needed.
+- **GPU can be tested on 1215 now** with a Q4_0 GGUF and ADB (§4.3).
+
+**G22-M1, the shortest path to GPU for an installed GGUF:**
+1. a GGUF `general.file_type` reader;
+2. a native path load for the llama.cpp lane, restricted to app-private model files (needs an
+   APK);
+3. an alternate `geniex_llama_cpp` row sharing the bytes, with deletion protected by a
+   reference check (migration);
+4. the existing compute selector, with HTP and hybrid only for Hexagon quants, EXPERIMENTAL until
+   evidence, and labels from what ran.
+
+**Then:**
+- **M2:** a catalog Q4_0 variant (`unsloth/Qwen3-4B-Instruct-2507-GGUF`, the file Qualcomm names
+  for GenieX llama.cpp) and a lane choice at download;
+- **G03;**
+- **the shared G15/G22 HF browser.**
+
 ---
 
 ## G23 — Assistant interaction reliability
@@ -1230,6 +1290,32 @@ reporting"; report §5.
 - **Note:** the owner's voluntary diagnostic dumps during development help find leaks. They
   relax no requirement and authorize no automatic transmission.
 
+## G29 — Turn and startup performance instrumentation
+
+**Status:** NOT STARTED (planned 2026-12-08). **Branch:** `performance-instrumentation`.
+**Related:** BUGS #130, #131; `docs/investigations/2026-12-08-accelerated-inference-and-performance.md`
+§2.
+
+- **Objective:** attribute every millisecond of a chat turn and of a launch to a measured phase,
+  so a fix targets the real cost.
+  - **A turn:** owner and lock wait, background-extraction overlap and KV eviction, prompt build
+    and token composition, prefix-restore outcome, new versus cached prompt tokens, prefill,
+    observed first token, decode, postprocessing.
+  - **A launch:** cold or warm, first frame, composer interactive, model ready, prefix restored,
+    and a breakdown of the model phase.
+- **First step, no code:** read `cachedPromptTokens` and `prefillMs` from the existing 1215
+  exports.
+- **Non-goals:** any tuning, prompt, cache-policy or engine change. Each fix candidate is
+  approved separately after the measurements.
+- **Invariants:**
+  - numbers and codes only, never content;
+  - the diagnostic capture policy applies;
+  - nothing enters the prompt or KV prefix;
+  - absent stays absent;
+  - an observed first-token time is labelled as observed, never as runtime TTFT.
+- **Acceptance:** unit tests per field; on the device, three cold and three warm launches plus a
+  two-turn CPU chat, exported and explained phase by phase.
+
 ## Cross-goal outstanding decisions (summary)
 
 | ID | Decision | Blocks |
@@ -1247,7 +1333,9 @@ reporting"; report §5.
 | Theme doc | Owner review of `docs/theme-architecture.md` before T1 | G21-T1 |
 | ~~E-1~~ | **Approved 2026-12-07:** fix #119 before the next official build. Fixed in source on `scheduling-intent-admission` | — |
 | E-2…E-7 | Still pending the owner's review of the execution-policy document. Execution-policy mode names/default, explicit invocation form, fiction read-only answers, conversation-first interception, profile ceilings, and (E-7) optional action-suggestion defaults and timing (`docs/investigations/2026-12-06-execution-policy.md` §9, §10) | G11-EP |
-| Round 3 | Authorize one official build from `scheduling-intent-admission` and run `docs/reports/2026-12-06-round3-physical-checklist.md` | G01, G23 (incl. #119, #120), G24-M1 acceptance; G25-M1 start |
+| Round 3 | Official build **1215** done (`85a9309`, archived 2026-12-08); run 2 partly reported. Finish the remaining rows of `docs/reports/2026-12-06-round3-physical-checklist.md` on 1215 | G01, G23 (incl. #119, #120), G24-M1 acceptance; G25-M1 start |
+| G22-M1 | Authorize the G22-M1 branch (`geniex-gguf-lane`, from the accepted baseline or from `scheduling-intent-admission` by owner choice) and its native change (path load; needs an APK) | G22-M1 |
+| GenieX load failure | Owner to supply the build, model row and error text/export of the reported GenieX load failure (not in the repository) | G22 diagnosis |
 | ~~#120~~ | **Resolved 2026-12-07 (owner brief):** admit polite requests; fixed in source on `scheduling-intent-admission` | — |
 | ~~#102~~ | **Resolved 2026-12-06:** English by default until other localizations exist | — |
 | ~~Backronyms~~ | **Resolved 2026-12-06:** owner supplied 59 lines | — |

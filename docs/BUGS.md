@@ -3146,7 +3146,31 @@ answer. At most one of those can describe the turn. Diagnostics record facts; th
 two contradictory ones.
 
 ### 91. Qualcomm Hub discovery finds no model for SM8850 despite a working Samsung-targeted one
-**Status:** Open.
+**Status:** Open. Known catalog compatibility issue, not an NPU execution failure.
+
+**History (owner, recorded 2026-12-08):**
+- Hub originally used the target `qualcomm-snapdragon-8-elite-gen5`, which covered generic
+  SM8850.
+- About a month after LODNARB's Hub browser shipped, Qualcomm replaced it with
+  `qualcomm-snapdragon-8-elite-gen5-for-galaxy`. The compatibility filter then excluded every
+  model.
+- The Galaxy bundle (SM8850-AD) ran on the owner's OnePlus 15 / SM8850 through local import plus
+  the explicit "Try anyway" override (2026-10-03, commit `1011af7`):
+  - 1802 prompt tokens;
+  - TTFT 1.87 s;
+  - prefill 965 tok/s;
+  - decode 10.7 tok/s.
+
+  The owner saw no quality or performance difference from the generic build.
+
+**Current state (checked 2026-12-08):**
+- `huggingface.co/qualcomm/Qwen3-4B-Instruct-2507` holds README and metadata only.
+- Its assets live on `qaihub-public-assets` S3, with Galaxy targets only for Gen 5. The S3 URLs
+  have not been checked as reachable from the device.
+- The AI Hub page lists "Snapdragon 8 Elite Gen 5 For Galaxy Mobile" and no generic Gen 5.
+
+G03's regression tests use these exact identifiers. See
+`docs/investigations/2026-12-08-accelerated-inference-and-performance.md` §5.
 
 On an SM8850 device, discovery reports **0 compatible and 21 excluded** models. A
 Samsung-Galaxy-targeted SM8850 artifact has nonetheless been demonstrated running on the same
@@ -4317,6 +4341,105 @@ the caveat applies, and it is evaluated against the request's anchor time. The w
 what Android will actually arm, without claiming more than `ACTION_SET_ALARM` does, in EN and IT.
 Tests: same day later, the next day via rollover, a named future day, and a target that elapses
 between proposal and confirmation (ROADMAP "Relative-time scheduling").
+
+## Physical acceptance of build 0.4.1.1215 (round 3, run 2) — 2026-12-08
+
+Official APK **0.4.1.1215**, `scheduling-intent-admission` at `85a9309`, archived and verified
+in `recovery/lodnarb-1215-official/` (`docs/reports/2026-12-08-apk-1215-archive-verification.md`).
+Owner-reported. Investigation: `docs/investigations/2026-12-08-accelerated-inference-and-performance.md`.
+
+**Confirmed on device:**
+- truthful pending wording on alarm cards (#123, §E‴1);
+- cancelled cards state that no alarm was set (§E‴3);
+- essential action metadata wraps (#122, §E‴10);
+- persistent chat events survive a restart: all 46 events retained unchanged, plus one new
+  `lifecycle.process_start` (#124, #125);
+- no event-write failures or dropped events;
+- the sentinel words are absent from three full exports with content recording off (#126);
+- legacy turn traces withhold the user text, raw output and rendered content.
+
+**Diagnostic controls: discoverability, resolved.**
+- The content switch is present in 1215 at **Diagnostics → Event log → "Include what I say
+  (24 h)"**.
+- The owner first looked in Settings, Diagnostics and Models, and toggled Confirm actions under
+  Privacy & Safety by mistake.
+- Not a missing control. Recorded for future UI work: clearer naming, and shared access through
+  Settings → Privacy & Safety (one setting, not a copy).
+- **Not yet physically passed:** content opt-in (F7, F′2), expiry, disable and purge (F8, F′3),
+  logging off (F9, F′5, F′8). Every export so far had the opt-in off.
+
+**Also observed, not defects of this build:**
+- Needle `ERR_SESSION_NOT_READY` on both chat turns: designed until G12 P2B.
+- GenieX and QNN available but unloaded, and both execution candidates CPU-only: #103/#104,
+  G22.
+- Hub 0 of 21 compatible on SM8850: #91, G03; established, not a new discovery.
+
+### 129. Fallback report says "Final model: none — this run produced no answer" after a primary success
+**Status:** Open (found 2026-12-08 on 1215; pre-existing). **Class:** diagnostics truthfulness.
+**Goal:** G02.
+
+- **Symptom:** the fallback execution section of a successful ordinary turn reads
+  `primary-succeeded` and, in the same block, "Final model: none — this run produced no
+  answer", while the rendered reply is model prose.
+- **Cause (code):** `record.finalModel` is set only on the fallback-attempt success path
+  (`lib/llm/fallback-executor.ts`, the `record.finalModel = {…}` after a fallback attempt
+  succeeds). The primary-success return (`finish({ result }, "primary-succeeded")`) never sets
+  it, so `fallback-report.ts` prints the "no answer" sentence for every primary success.
+- **Fix shape:** set `finalModel` from the primary selection (model, backend, compute unit,
+  attempt 1) on the primary-success path.
+- **Test:** a primary success renders its own name, backend and compute unit; a run with no
+  answer still renders "none".
+
+### 130. A CPU chat turn's time cannot be attributed, and prefix reuse is unproven
+**Status:** Open (found 2026-12-08 on 1215). **Class:** missing instrumentation; possible
+performance defect, not established. **Goal:** G29.
+
+- **Reported:** Qwen3 4B Instruct 2507, llama.rn CPU.
+  - Turn 1: 62,871 ms model time for 1588 prompt and 39 generated tokens at 8.33 tok/s.
+  - Turn 2: 54,791 ms for 1592 prompt and 22 generated tokens at 7.78 tok/s.
+- **Unexplained time:** decode accounts for ≈ 4.7 s and ≈ 2.8 s. The remaining ≈ 52–58 s is
+  consistent with a full re-prefill on both turns.
+- **The prefix cache:** it showed 229 MB, 1577 tokens, "primed". `primed` only means a file on
+  disk matches the prefix hash. It does not show a restore or a reuse.
+- **Already recorded per run, not in the owner's summary:**
+  - `prefillMs`;
+  - `prefillTokensPerSecond`;
+  - `cachedPromptTokens` (`timings.cache_n`).
+
+  Read them from the existing exports first.
+- **Not recorded:**
+  - new prompt tokens (`timings.prompt_n`);
+  - decode wall time;
+  - owner and lock wait;
+  - background-extraction overlap and KV eviction;
+  - prompt-build time and token composition;
+  - restore outcome and duration;
+  - observed first-token time;
+  - postprocessing stages.
+- **Hypotheses, none established:**
+  - the restore was not applied;
+  - background extraction evicted the prefix between turns;
+  - the prefix changed;
+  - a window edge.
+
+  The turn-2 prompt grew by only 4 tokens, which also needs explaining.
+- **Plan:** the investigation, §2.2.
+
+### 131. Startup timing does not separate first usable UI from model readiness
+**Status:** Open (found 2026-12-08; owner reports about 17 s from cold start). **Class:**
+missing instrumentation. **Goal:** G29.
+
+- **Recorded today:** `lib/dev/startup-trace.ts` records process age at first JS, database,
+  restore, service, model (load plus KV warm, awaited during init) and total.
+- **Missing:**
+  - cold or warm start type;
+  - first frame;
+  - composer interactive;
+  - model ready;
+  - prefix-restore result and time;
+  - a breakdown of the model phase.
+- **Persistence:** the trace is memory-only, so launches cannot be compared across restarts.
+- **Plan:** the investigation, §2.3, including a numbers-only `lifecycle.startup` event.
 
 ## Existing parked issues
 
