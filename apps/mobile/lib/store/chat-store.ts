@@ -106,7 +106,18 @@ import {
   openHandoffQuestionFor,
 } from "../frontier-handoff/service";
 import type { HandoffResult } from "../frontier-handoff/executor";
-import { loadEventLogSettings } from "../diagnostics/event-log";
+import { startEventLog } from "../diagnostics/event-log";
+import {
+  chatConfirm,
+  chatDispatch,
+  chatTurnEnd,
+  chatTurnHandled,
+  chatTurnStart,
+  newChatActionId,
+  newChatTurnId,
+  type ChatIds,
+  type ChatRouting,
+} from "./chat-events";
 
 // A destructive tool call parsed but not yet executed — awaiting the user's
 // explicit confirmation. Held in memory only: a restart never auto-executes it.
@@ -123,6 +134,11 @@ interface PendingConfirmation {
   // confirmation is the user agreeing to what they were shown; it is not evidence
   // about where the values came from. The assist surface has always passed this.
   grounding?: Grounding;
+  /**
+   * The diagnostic event log's correlation for this proposal (#125): the turn that proposed it
+   * and its action id. Absent on a proposal transferred from the assistant, which gets its own.
+   */
+  diag?: ChatIds & { actionId: string };
 }
 
 // An explicit provider handoff ("Ask ChatGPT …") waiting for the user's yes/no.
@@ -206,7 +222,11 @@ interface ChatState {
    */
   sendMessage: (text: string) => Promise<void>;
   stopGenerating: () => void;
-  resolveConfirmation: (confirmed: boolean) => Promise<void>;
+  /**
+   * Answer the pending action card. `reason` is for the diagnostic event log only: a card
+   * declined because the user sent a new message instead is recorded as such.
+   */
+  resolveConfirmation: (confirmed: boolean, reason?: "user" | "new_message") => Promise<void>;
   /**
    * The user's answer on the explicit provider handoff awaiting it here. `"always"` confirms and
    * also turns this provider transport's "Ask before handoff" policy Off — the same catalog
@@ -317,6 +337,14 @@ export const useChatStore = create<ChatState>((set, get) => {
     cancelHandoffsAwaitingUser({ surface: "chat", conversationId: get().conversationId });
   };
 
+  // Leaving a conversation drops its unanswered action card (nothing is dispatched). Recorded in
+  // the diagnostic event log so the proposal has an ending (#125); the card itself is cleared by
+  // the caller's own state update.
+  const noteDroppedConfirmation = () => {
+    const p = get().pendingConfirmation;
+    if (p?.diag) chatConfirm(p.diag, p.diag.actionId, "invalidated", p.tool, { reason: "navigation" });
+  };
+
   // The half of a turn after the user message exists: run it, then file its answer.
   //
   // Shared by `sendMessage` and `retryPlanTurn`, so a retried ChatGPT-plan turn goes through
@@ -329,6 +357,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     userMsg,
     history: currentMsgs,
     stillLive,
+    retry = false,
   }: {
     conversationId: string;
     language: Language;
@@ -336,7 +365,12 @@ export const useChatStore = create<ChatState>((set, get) => {
     userMsg: Message;
     history: Message[];
     stillLive: () => boolean;
+    retry?: boolean;
   }): Promise<void> => {
+    // The diagnostic event log's record of this turn (#125). Emitting is synchronous, writes
+    // later in a batch, and is a no-op with logging off; nothing below depends on it.
+    const diag: ChatIds = { conversationId, turnId: newChatTurnId() };
+    const turnStartedAt = Date.now();
     // History = the conversation BEFORE this turn (currentMsgs was captured
     // before userMsg was appended). processMessage appends the current text
     // itself — passing post-append state here sent the user's message to the
@@ -364,6 +398,15 @@ export const useChatStore = create<ChatState>((set, get) => {
       routing = null;
     }
     const planTarget = routing?.kind === "chatgpt_plan" ? routing.override.target : null;
+    const routingKind: ChatRouting =
+      routing?.kind === "default"
+        ? "global"
+        : routing?.kind === "override"
+          ? "thread_override"
+          : routing?.kind === "chatgpt_plan"
+            ? "chatgpt_plan"
+            : "unknown";
+    chatTurnStart(diag, { text, lang: language, routing: routingKind, retry });
     let response: OrchestratorResponse;
     try {
       response = await processMessage(
@@ -432,6 +475,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       // one. There is nothing to attribute, so nothing is attributed — the
       // banner carries the error and the turn stops being in flight.
       console.error("[chat-store] the turn threw outside the orchestrator:", err);
+      chatTurnEnd(diag, { responseType: "threw", stale: !stillLive() }, Date.now() - turnStartedAt);
       set({
         isGenerating: false,
         generatingConversationId: null,
@@ -440,6 +484,19 @@ export const useChatStore = create<ChatState>((set, get) => {
       });
       return;
     }
+
+    // What handled the turn (deterministic layer, router, model, action), from its own records.
+    const turnActionId = chatTurnHandled(diag, response);
+    chatTurnEnd(
+      diag,
+      {
+        responseType: response.type,
+        visible: response.type === "error" ? null : (response.producer?.visible ?? null),
+        failureClass: response.type === "error" ? (response.failure?.failureClass ?? null) : null,
+        stale: !stillLive(),
+      },
+      Date.now() - turnStartedAt,
+    );
 
     // Create assistant message based on response type
     let assistantMsg: Message;
@@ -509,6 +566,7 @@ export const useChatStore = create<ChatState>((set, get) => {
             // calls the deterministic layer separately and does pass
             // `parserGrounding`.)
             grounding: { source: "model", utterance: text, lang: language },
+            ...(turnActionId ? { diag: { ...diag, actionId: turnActionId } } : {}),
           },
         }));
         // A confirm card for a chat the user has left is a card they cannot
@@ -516,7 +574,12 @@ export const useChatStore = create<ChatState>((set, get) => {
         // dropped with the bubble rather than left armed: both `loadConversation`
         // and `clearConversation` already clear `pendingConfirmation`, so this
         // only stops the returning turn from putting one back.
-        if (!stillLive()) set({ pendingConfirmation: null });
+        if (!stillLive()) {
+          set({ pendingConfirmation: null });
+          if (turnActionId) {
+            chatConfirm(diag, turnActionId, "invalidated", response.tool, { reason: "conversation_left" });
+          }
+        }
         try {
           await saveMessage(pendingMsg);
           await touchConversation(conversationId);
@@ -722,7 +785,8 @@ export const useChatStore = create<ChatState>((set, get) => {
     if (lang === "it" || lang === "en") set({ language: lang });
     // The diagnostic event log's own settings, so the content opt-in is known before the first
     // transcript is emitted. Never awaited by anything that matters; a failure is the defaults.
-    void loadEventLogSettings();
+    // It also records this process's start at once (#124), not on the first later event.
+    void startEventLog();
 
     // Presentation only, so a failure here must not hold up the boot or the
     // chat: an unreadable setting falls back to the default.
@@ -1084,7 +1148,7 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     // Moving on with a new message implicitly declines any unconfirmed action.
     if (get().pendingConfirmation) {
-      await get().resolveConfirmation(false);
+      await get().resolveConfirmation(false, "new_message");
     }
     if (get().pendingHandoff) {
       await get().resolveHandoffConfirmation(false);
@@ -1237,12 +1301,24 @@ export const useChatStore = create<ChatState>((set, get) => {
     useStallRecoveryStore.getState().stop({ conversationId: get().conversationId });
   },
 
-  resolveConfirmation: async (confirmed: boolean) => {
+  resolveConfirmation: async (confirmed: boolean, reason: "user" | "new_message" = "user") => {
     const pending = get().pendingConfirmation;
     if (!pending) return;
 
     // Clear first so a second tap / concurrent send can't double-dispatch.
     set({ pendingConfirmation: null });
+
+    // A transferred proposal (assistant → Open chat) has no chat turn: it gets its own ids.
+    const diag = pending.diag ?? {
+      conversationId: get().conversationId,
+      turnId: newChatTurnId(),
+      actionId: newChatActionId(),
+    };
+    chatConfirm(diag, diag.actionId, confirmed ? "approved" : "declined", pending.tool, {
+      reason,
+      transferred: !pending.diag,
+    });
+    const dispatchStartedAt = Date.now();
 
     let result: ToolCallResult;
     if (confirmed) {
@@ -1266,6 +1342,10 @@ export const useChatStore = create<ChatState>((set, get) => {
         message: get().language === "it" ? "Annullato" : "Canceled",
         error: "declined",
       };
+    }
+
+    if (confirmed) {
+      chatDispatch(diag, diag.actionId, pending.tool, result, "confirmed", Date.now() - dispatchStartedAt);
     }
 
     const toolResultStr = JSON.stringify(result);
@@ -1322,6 +1402,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     // assistant's Open chat handed to it — is shown again with its card. Only
     // this conversation's own, and only on its own message.
     const open = openHandoffQuestionFor({ surface: "chat", conversationId: id });
+    noteDroppedConfirmation();
     set({
       conversationId: id,
       conversationTitle: title,
@@ -1346,6 +1427,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     // is never inherited from the one being left.
     const freshId = uuid();
     useThreadRoutingStore.getState().markFresh(freshId);
+    noteDroppedConfirmation();
     set({
       messages: [],
       conversationId: freshId,
@@ -1367,6 +1449,7 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     // If we deleted the active conversation, switch to the next one
     if (get().conversationId === id) {
+      noteDroppedConfirmation();
       const latest = await getLatestConversation();
       if (latest) {
         const messages = await getMessages(latest.id);
@@ -1516,6 +1599,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       userMsg,
       history: messages.slice(0, at),
       stillLive: () => get().conversationId === conversationId,
+      retry: true,
     });
   },
   };

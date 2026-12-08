@@ -51,6 +51,10 @@ function turnTrace(over: Partial<TurnTrace> = {}): TurnTrace {
     conversationId: "c1",
     userMessageId: "m1",
     userTextPreview: "This is a follow-up message",
+    userTextLength: "This is a follow-up message".length,
+    // A turn recorded under the content opt-in (the withheld form is tested in
+    // diagnostic-privacy.test.ts).
+    contentUntil: Number.MAX_SAFE_INTEGER,
     startedAt: 1_700_000_000_000,
     finishedAt: 1_700_000_001_000,
     passes: [pass()],

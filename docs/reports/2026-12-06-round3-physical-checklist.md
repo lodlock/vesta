@@ -1,4 +1,4 @@
-# Round-3 physical acceptance checklist: G01 + G23 + G24-M1
+# Round-3 physical acceptance checklist: G01 + G23 + G24
 
 **Status:** PREPARED 2026-12-06; updated the same day for the #118 correction (section E), and
 on 2026-12-07 for the #119 fix (section E′ is now an acceptance section) and the #120 fix
@@ -16,6 +16,9 @@ passed / recorded: F3/F5 lack a `process_start` for the new process (#124); ordi
 in the persistent log (#125); the full report contains raw chat text with content off (#126,
 affects F4's intent); metadata truncation (#122); pending cards worded as done (#123). Remaining
 rows not yet reported.
+
+**2026-12-07, after run 1:** #124, #125 and #126 are corrected in source (section **F′** is
+their acceptance). They are not in 1214; they need the next official APK.
 
 **Expected identity of the APK under test:** application ID `com.postcog.lodnarb`; version
 `0.4.1.<n>` where `<n>` is whatever the shared allocator issues (higher than 1213); the first
@@ -179,6 +182,24 @@ whether a "?" or a comma appears in the transcript.
 | F9 | Turn logging **off**, run B1, export | nothing after the `log_disabled` marker; LODNARB behaves exactly as with logging on |
 | F10 | Turn logging back on; Clear; export | the log is empty apart from new events |
 | F11 | Lock and unlock the screen several times with no handoff pending, export | no screen-off/user-present flood in the handoff trace (#115) |
+
+## F′. G24 corrections from 1214: privacy (#126), process start (#124), chat events (#125)
+
+Fixed in source on 2026-12-07 (report `docs/reports/2026-12-07-g24-diagnostic-privacy.md`).
+This section is acceptance for an APK built at or after that commit. Use a made-up, easily
+searched word in every message (for example **"Zanzibarquux"**) so a leak is easy to find.
+
+| # | Step | Expected |
+|---|---|---|
+| F′1 | Content opt-in **off**. In a thread: "Text Zanzibarquux hello", then "Tell me a fact about Zanzibarquux", and cancel any card. Export Diagnostics and search it for "Zanzibarquux" | **no match anywhere**. The turn trace shows `[withheld: N chars; content recording off]` for the user text, the raw output and the rendered reply. Outcomes, rules and codes are present. The chat itself still shows the messages |
+| F′2 | Opt-in **on**, repeat F′1, export | the word appears in the turn trace and event-log content for those turns only |
+| F′3 | Opt-in **off** again, export | no "Zanzibarquux" anywhere, including the turns from F′2. The thread's messages are unchanged |
+| F′4 | Force-stop LODNARB, reopen, go straight to Diagnostics and export **without doing anything else** | the export ends with a `lifecycle.process_start` for the new process (a new process id) after the earlier events |
+| F′5 | Logging **off**, force-stop, reopen, logging **on**, export | the new process has one `process_start` with `enabledLater=true`, then `log_enabled` |
+| F′6 | In a thread: "set an alarm for 8 pm", Confirm; then "set an alarm for 9 pm", Cancel; then a plain question; export | `chat.turn_start` … `chat.turn_end` for each turn, correlated by `conv=` and `inv=c<n>`. For the alarms: `action.proposal` (status `awaiting_confirmation`, proposer `deterministic`), `chat.confirm` `proposed` and then `approved` (with an `action.dispatch` `phase="confirmed"` and the same `action=` id) or `declined`. For the question: `chat.model` with the backend and model that answered |
+| F′7 | In a thread: "the timer said 10 minutes" | `action.proposal` `refused` with `refusalRule="unrequested-action"`, if the model proposed a timer; no `action.dispatch` |
+| F′8 | Logging off: chat normally, set and cancel an alarm | the app behaves exactly as with logging on; the export shows no new events and no new turn trace |
+| F′9 | Clear log | the event log and the turn trace are empty; **the chat history is unchanged** |
 
 ## G. Outstanding and out of scope (record, do not fail the round on these)
 

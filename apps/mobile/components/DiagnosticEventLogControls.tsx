@@ -71,7 +71,8 @@ export function DiagnosticEventLogControls({
         </View>
         <Text style={styles.hint}>
           Stored only on this device, kept for 7 days or 5,000 events. Codes, counts and timings
-          — never credentials, never sent anywhere. {snapshot.total} events stored.
+          — never credentials, never sent anywhere. Off: no new diagnostic records of any kind.
+          {" "}{snapshot.total} events stored.
         </Text>
         <View style={styles.row}>
           <Text style={styles.label}>Include what I say (24 h)</Text>
@@ -86,8 +87,8 @@ export function DiagnosticEventLogControls({
         </View>
         <Text style={styles.hint}>
           {content
-            ? `Transcripts are recorded until ${until(snapshot.settings.contentUntil)} and included in exports. Turning this off deletes them.`
-            : "Off: transcripts are reduced to their shape (for example “W W W for N3 MER”) and the words are not kept."}
+            ? `What you say, model output and action details are recorded until ${until(snapshot.settings.contentUntil)} and included in exports. Turning this off deletes them from every diagnostic record.`
+            : "Off: diagnostics keep lengths, shapes (for example “W W W for N3 MER”), timings and outcomes. Your words, model output and action details are not kept. Your chat history is not affected."}
         </Text>
         <View style={styles.actions}>
           <TouchableOpacity

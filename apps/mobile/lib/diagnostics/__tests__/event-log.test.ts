@@ -38,17 +38,62 @@ describe("persistence", () => {
     file.reopen();
     log = boot();
     const events = await log.readEvents();
+    // #124: the export taken straight after the restart carries the NEW process's start too,
+    // although the new process has emitted nothing yet.
     expect(events.map((e) => `${e.category}.${e.event}`)).toEqual([
       "lifecycle.process_start",
       "assistant.invocation",
       "scheduling.parse",
+      "lifecycle.process_start",
     ]);
     expect(events[1]).toMatchObject({ invocationId: "7", chainId: "7", fields: { foreground: true }, processId: firstProcess });
     expect(events[2].fields).toEqual({ status: "ambiguous", reason: "missing-time" });
+    expect(events[3].processId).toBe(log.PROCESS_ID);
+    expect(events[3].processId).not.toBe(firstProcess);
 
     log.emit({ category: "assistant", event: "invocation", invocationId: 1 });
     const after = await log.readEvents();
     expect(after.at(-1)!.processId).not.toBe(firstProcess);
+  });
+
+  it("#124: records the process start at app init, before any other event or export", async () => {
+    let log = boot();
+    log.emit({ category: "assistant", event: "invocation", invocationId: 1 });
+    await log.flushEventLog();
+    const first = log.PROCESS_ID;
+
+    // Restart; the app initializes and nothing else happens.
+    file.reopen();
+    log = boot();
+    await log.startEventLog();
+    const raw = file.raw.prepare("SELECT process_id, event FROM diagnostic_events ORDER BY id").all();
+    expect(raw).toEqual([
+      { process_id: first, event: "process_start" },
+      { process_id: first, event: "invocation" },
+      { process_id: log.PROCESS_ID, event: "process_start" },
+    ]);
+    const start = (await log.readEvents()).at(-1)!;
+    expect(start.fields).toMatchObject({ startedAt: log.PROCESS_STARTED_AT, enabledLater: false, content: "off" });
+    // Idempotent: a later event, flush and export add no second start.
+    log.emit({ category: "assistant", event: "invocation", invocationId: 2 });
+    await log.startEventLog();
+    const starts = (await log.readEvents()).filter((e) => e.event === "process_start" && e.processId === log.PROCESS_ID);
+    expect(starts).toHaveLength(1);
+  });
+
+  it("#124: logging off at launch records no start; switching it on records one, flagged late", async () => {
+    let log = boot();
+    await log.setEventLogEnabled(false);
+    file.reopen();
+    log = boot();
+    await log.startEventLog();
+    expect(await log.countEvents()).toBe(2); // the earlier process's start and log_disabled only
+    await log.setEventLogEnabled(true);
+    await log.flushEventLog();
+    const mine = (await log.readEvents()).filter((e) => e.processId === log.PROCESS_ID);
+    expect(mine.map((e) => e.event)).toEqual(["process_start", "log_enabled"]);
+    expect(mine[0].fields).toMatchObject({ startedAt: log.PROCESS_STARTED_AT, enabledLater: true });
+    expect(mine[0].fields.lateByMs).toBeGreaterThanOrEqual(0);
   });
 
   it("is bounded by row count and by age", async () => {

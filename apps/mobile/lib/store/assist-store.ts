@@ -937,6 +937,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
           tool: res.tool,
           attempted: !res.result.lockEscalation,
           success: res.result.success,
+          errorCode: res.result.errorCode ?? null,
           error: res.result.error ?? null,
           source: "model",
         });
@@ -1162,6 +1163,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
               tool: res.tool,
               attempted: !res.result.lockEscalation,
               success: res.result.success,
+              errorCode: res.result.errorCode ?? null,
               error: res.result.error ?? null,
               source: "deterministic",
             });
@@ -1362,6 +1364,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
         tool: pending.tool,
         attempted: !result.lockEscalation,
         success: result.success,
+        errorCode: result.errorCode ?? null,
         error: result.error ?? null,
         source: `confirmed:${pending.grounding.source}`,
       }, Date.now() - dispatchStartedAt);

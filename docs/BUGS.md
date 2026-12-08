@@ -4190,8 +4190,16 @@ calendar, deterministic and model routes, thread chat and the assistant, EN/IT (
 for 20:00 today?" while pending; "Alarm set for 20:00 today" only after a successful dispatch).
 
 ### 124. No `lifecycle.process_start` event for a process that exports before emitting
-**Status:** Open (found on 1214). **Class:** diagnostic completeness. **Goal:** G24 (M1
+**Status:** **Fixed in source 2026-12-07** (`scheduling-intent-admission`; not in an APK;
+acceptance: round-3 checklist F′4–F′5). **Class:** diagnostic completeness. **Goal:** G24 (M1
 correction / M2 lifecycle).
+
+**Fix:** `startEventLog()` (called from `chat-store` `init`) writes the start at app start, and
+`flushEventLog` writes a pending start even with an empty queue, so an export straight after a
+restart carries it. Written once per process. It carries `startedAt` (module load), `lateByMs`
+and `enabledLater`: logging that was off at launch and switched on later records a start
+flagged as late, with the real start time. Tests: `event-log.test.ts` (restart → init only;
+off → on). Report: `docs/reports/2026-12-07-g24-diagnostic-privacy.md`.
 
 After a restart the export showed the persisted events but no `process_start` for the new
 process. Cause (code reading, `lib/diagnostics/event-log.ts` `flushEventLog`): `process_start`
@@ -4203,8 +4211,19 @@ other events) with the configured settings; confirm ordering against buffered ev
 export's own flush; test restart → immediate export, and restart → event → export.
 
 ### 125. Ordinary chat turns are not in the persistent event log
-**Status:** Open (found on 1214; known scope gap of M1). **Class:** diagnostic coverage. **Goal:**
-G24 (M2/M3).
+**Status:** **Fixed in source 2026-12-07** for thread chat (`scheduling-intent-admission`; not in
+an APK; acceptance: checklist F′6–F′8). The rest of G24's application-wide coverage (M2–M4) is
+still open. **Class:** diagnostic coverage. **Goal:** G24 (M2/M3).
+
+**Fix:** `lib/store/chat-events.ts`, emitted from `chat-store`, writes:
+`chat.turn_start`, `chat.deterministic`, `chat.router`, `chat.model` (what actually generated),
+`action.proposal` (status, proposer, refusal rule/basis), `chat.confirm`
+(proposed/approved/declined/invalidated with its reason), `action.dispatch` (phase, error code)
+and `chat.turn_end` (type, failure class, duration). They are correlated by conversation id,
+turn id `c<n>` and action id `ca<n>`, and read from the producer record and the generation
+metadata, never re-derived. The store, retention and privacy rule are the same as for the
+assistant's events; there is no inference and no network. Tests:
+`lib/store/__tests__/chat-event-log.test.ts`.
 
 Only the assistant surface emits persisted events (`lib/assist/assist-events.ts`); thread-chat
 turns appear only in the process-local turn trace and are lost on restart. G24's requirement is
@@ -4214,8 +4233,26 @@ confirmation shown/accepted/declined, and dispatch outcome, correlated by conver
 action ids, under the same operational/content split and retention.
 
 ### 126. Diagnostic export includes raw chat text with sensitive-content logging off
-**Status:** Open (found on 1214). **Class:** privacy, diagnostic content control. **Goal:** G24
-(M4 privacy), before any further diagnostic sharing.
+**Status:** **Fixed in source 2026-12-07** (`scheduling-intent-admission`; not in an APK;
+acceptance: checklist F′1–F′3, F′9). **Class:** privacy, diagnostic content control. **Goal:**
+G24 (M4 privacy), before any further diagnostic sharing.
+
+**Fix:** one rule, `lib/diagnostics/privacy-policy.ts`, applied **at capture** by every
+diagnostic store:
+- Content (user text, model output, rendered replies, tool arguments and results, free-text
+  reasons and errors) is kept only while the expiring opt-in is live. It is stamped with the
+  opt-in's expiry, blanked on expiry, and purged from every registered store on opt-out.
+- The turn trace keeps lengths, fingerprints, channels and outcome codes. Guard reasons and
+  dispatch errors are a separate gated `detail`.
+- The event log's dispatch error text moved from a field to `content`.
+- Logging off records nothing new anywhere, the turn trace included.
+- Clear empties every diagnostic store. Conversation history is never touched.
+- Unknown settings fail closed.
+
+The audit table of every capture and export path is in
+`docs/reports/2026-12-07-g24-diagnostic-privacy.md`. Tests:
+`lib/diagnostics/__tests__/diagnostic-privacy.test.ts` (synthetic identifiable canaries across
+every export block, opt-in, opt-out, expiry, logging off, Clear vs. chat history).
 
 With the event log's content opt-in off, the full diagnostic report still contains ordinary-chat
 user messages and raw model output. Source: the legacy process-local turn trace

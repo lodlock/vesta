@@ -116,7 +116,16 @@ export function assistConfirm(
 export function actionDispatch(
   ids: AssistIds,
   actionId: string,
-  f: { tool: string; attempted: boolean; success: boolean | null; error?: string | null; source: string },
+  f: {
+    tool: string;
+    attempted: boolean;
+    success: boolean | null;
+    /** The classified failure (`ToolErrorCode`), operational. */
+    errorCode?: string | null;
+    /** The free-text error. It can quote a label or a name, so it is content (#126). */
+    error?: string | null;
+    source: string;
+  },
   durationMs?: number,
 ): void {
   const outcome: EventOutcome = !f.attempted ? "skipped" : f.success ? "ok" : "failed";
@@ -131,10 +140,12 @@ export function actionDispatch(
       tool: f.tool,
       attempted: f.attempted,
       success: f.success,
-      // A short machine-ish code only; a free-text error goes through redaction and the cap.
-      error: f.error ?? null,
+      errorCode: f.errorCode ?? (f.success === false ? "unclassified" : null),
+      errorLength: f.error ? f.error.length : null,
       source: f.source,
     },
+    // Stored only under the content opt-in, like a transcript.
+    content: f.error ?? null,
   });
 }
 

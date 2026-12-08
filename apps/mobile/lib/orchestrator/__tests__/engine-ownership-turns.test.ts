@@ -15,6 +15,7 @@ import { processMessage } from "../orchestrator";
 import { generate } from "../../llm/llm-engine";
 import { dispatchToolCall } from "../tool-dispatcher";
 import { turnTraces, __resetTurnTracesForTests } from "../turn-trace";
+import { __setEventLogSettingsForTests } from "../../diagnostics/event-log";
 import {
   acquireEngine,
   currentEngineOwner,
@@ -87,8 +88,12 @@ beforeEach(() => {
   jest.clearAllMocks();
   __resetTurnTracesForTests();
   __resetEngineOwnerForTests();
+  // The trace's raw text is asserted below, which it keeps only under the
+  // diagnostic content opt-in (BUGS #126).
+  __setEventLogSettingsForTests({ enabled: true, contentUntil: Number.MAX_SAFE_INTEGER });
   mockDispatch.mockResolvedValue({ success: true, message: "Done" });
 });
+afterAll(() => __setEventLogSettingsForTests(null));
 
 describe("a turn takes the engine and gives it back", () => {
   it("holds it across the generation and releases it on success", async () => {

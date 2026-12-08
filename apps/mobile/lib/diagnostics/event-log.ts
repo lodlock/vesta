@@ -42,7 +42,8 @@ export type EventCategory =
   | "scheduling"
   | "action"
   | "navigation"
-  | "diagnostics";
+  | "diagnostics"
+  | "chat";
 
 export type EventOutcome = "ok" | "refused" | "failed" | "cancelled" | "skipped" | "unknown";
 
@@ -103,6 +104,9 @@ const CREDENTIAL_KEY =
 export const SETTING_ENABLED = "diag_event_log_enabled";
 export const SETTING_CONTENT_UNTIL = "diag_event_log_content_until";
 
+/** When this JS runtime loaded the log module: the closest local reading of "process start". */
+export const PROCESS_STARTED_AT = Date.now();
+
 /** This JS runtime. A restart starts a new one. */
 export const PROCESS_ID = `${Date.now().toString(36)}-${Math.floor(Math.random() * 0x10000)
   .toString(36)
@@ -118,6 +122,45 @@ let writeFailures = 0;
 let dropped = 0;
 let startRecorded = false;
 const QUEUE_LIMIT = 500;
+
+// ── Diagnostic stores other than this table ──────────────────────────────────
+//
+// The privacy rule (lib/diagnostics/privacy-policy.ts) covers every diagnostic store, and a
+// content opt-out or a Clear has to reach all of them at once. Process-local stores (the turn
+// trace) register here instead of this module importing them, so the dependency points one way.
+
+export interface DiagnosticStore {
+  name: string;
+  /** Remove every piece of interaction content this store holds; keep its shapes. */
+  purgeContent(): void;
+  /** Forget everything (Clear log). */
+  clear(): void;
+}
+
+const stores = new Map<string, DiagnosticStore>();
+
+export function registerDiagnosticStore(store: DiagnosticStore): void {
+  stores.set(store.name, store);
+}
+
+function eachStore(fn: (s: DiagnosticStore) => void): void {
+  for (const s of stores.values()) {
+    try {
+      fn(s);
+    } catch {
+      // A store that fails to purge must not stop the others.
+    }
+  }
+}
+
+/**
+ * The settings as this process currently knows them, synchronously; `null` before the first
+ * read. Callers that must decide on content treat `null` as "no content" (fail closed) and as
+ * "logging on" (the default) for operational records.
+ */
+export function currentEventLogSettings(): EventLogSettings | null {
+  return settings;
+}
 
 function str(v: string, max = MAX_STRING): string {
   const r = redactSecrets(v);
@@ -214,13 +257,16 @@ export function flushEventLog(): Promise<void> {
       const s = await loadEventLogSettings();
       const batch = queue;
       queue = [];
-      if (!s.enabled || batch.length === 0) return;
+      if (!s.enabled) return;
+      // #124: the process's start is written even when nothing else is queued, so an export
+      // taken straight after a restart shows the new process.
+      if (batch.length === 0 && startRecorded) return;
       const now = Date.now();
       const contentLive = contentOptInLive(s, now);
       const db = await getDatabase();
       if (!startRecorded) {
         startRecorded = true;
-        batch.unshift({ at: now, seq: 0, input: { category: "lifecycle", event: "process_start" } });
+        batch.unshift({ at: now, seq: 0, input: processStartEvent(s, now) });
       }
       await db.withTransactionAsync(async () => {
         for (const { at, seq: n, input } of batch) {
@@ -260,6 +306,45 @@ export function flushEventLog(): Promise<void> {
     flushing = null;
   });
   return flushing;
+}
+
+/**
+ * The process-start record. `at` is when it was written; `startedAt` is when this runtime
+ * loaded the log, so a start recorded late (logging was off at launch and switched on later,
+ * or the first write failed) says how late instead of pretending the process began then.
+ */
+function processStartEvent(s: EventLogSettings, now: number): EventInput {
+  const lateBy = Math.max(0, now - PROCESS_STARTED_AT);
+  return {
+    category: "lifecycle",
+    event: "process_start",
+    fields: {
+      startedAt: PROCESS_STARTED_AT,
+      lateByMs: lateBy,
+      // Logging was off when this process began and was switched on later.
+      enabledLater: enabledAtLaunch === false,
+      content: contentOptInLive(s, now) ? "opted_in" : "off",
+    },
+  };
+}
+
+/** What the settings said at launch; `null` until `startEventLog` has read them. */
+let enabledAtLaunch: boolean | null = null;
+
+/**
+ * Called once at app start (chat-store `init`): reads the settings and records this process's
+ * start at once, independent of any later event or export (#124). With logging off nothing is
+ * written; if logging is switched on later in the same process, the start is recorded then,
+ * flagged `enabledLater` with its real `startedAt`. Never throws.
+ */
+export async function startEventLog(): Promise<void> {
+  try {
+    const s = await loadEventLogSettings();
+    if (enabledAtLaunch === null) enabledAtLaunch = s.enabled;
+    if (s.enabled) await flushEventLog();
+  } catch {
+    writeFailures += 1;
+  }
 }
 
 type Db = Awaited<ReturnType<typeof getDatabase>>;
@@ -337,10 +422,14 @@ export async function countEvents(): Promise<number> {
   return row?.n ?? 0;
 }
 
-/** Deletes every recorded event. Pending ones are discarded too. */
+/**
+ * Deletes every recorded event, pending ones too, and clears the process-local diagnostic
+ * stores (the turn trace). Conversation history is not a diagnostic store and is untouched.
+ */
 export async function clearEventLog(): Promise<void> {
   queue = [];
   await flushing;
+  eachStore((s) => s.clear());
   const db = await getDatabase();
   await db.runAsync("DELETE FROM diagnostic_events");
 }
@@ -369,6 +458,8 @@ export async function setContentOptIn(on: boolean, now = Date.now()): Promise<vo
   settings = { ...current, contentUntil };
   await setConfig(SETTING_CONTENT_UNTIL, String(contentUntil));
   if (!on) {
+    // Every diagnostic store at once: the persisted rows and the process-local traces.
+    eachStore((st) => st.purgeContent());
     await flushEventLog();
     const db = await getDatabase();
     await db.runAsync("UPDATE diagnostic_events SET content = NULL, content_expires_at = NULL");
@@ -516,6 +607,12 @@ export function eventLogReportBlock(s: EventLogSnapshot): string {
   return [...header(s, s.events.length), ...s.events.map(formatEvent)].join("\n");
 }
 
+/** Tests only: put the settings this process believes in, without a database. */
+export function __setEventLogSettingsForTests(s: EventLogSettings | null): void {
+  settings = s;
+  settingsPromise = s ? Promise.resolve(s) : null;
+}
+
 /** Tests only. */
 export function __resetEventLogForTests(): void {
   seq = 0;
@@ -527,4 +624,5 @@ export function __resetEventLogForTests(): void {
   writeFailures = 0;
   dropped = 0;
   startRecorded = false;
+  enabledAtLaunch = null;
 }

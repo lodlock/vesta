@@ -374,6 +374,14 @@ Rules:
 Detailed diagnostic wording and historical bugs belong in `docs/BUGS.md` and subsystem docs,
 not here.
 
+### Diagnostic content privacy
+
+Every diagnostic store decides **at capture** through `lib/diagnostics/privacy-policy.ts` whether
+it may keep interaction content (user/model text, tool arguments/results, free-text reasons and
+errors): only under the expiring content opt-in, purged on opt-out/expiry, nothing new with
+logging off. A new diagnostic store registers with `registerDiagnosticStore`. Conversation
+history is not a diagnostic store.
+
 ### Diagnostic secret redaction
 
 Raw native/runtime errors may remain internal where needed for classification and control flow, but any native/runtime error text that is **persisted, displayed, copied, or exported** must pass through the shared `redactSecrets` boundary in `lib/diagnostics/secret-redaction.ts`. Preserve machine-readable error code/class separately so sanitizing user-visible diagnostic text does not break failure classification. New diagnostic persistence/display/export paths must use the same boundary rather than implementing their own redaction.

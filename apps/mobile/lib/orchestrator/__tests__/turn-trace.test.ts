@@ -26,10 +26,16 @@ import {
   TURN_TRACE_CAPACITY,
   __resetTurnTracesForTests,
 } from "../turn-trace";
+import { __setEventLogSettingsForTests } from "../../diagnostics/event-log";
 
 beforeEach(() => {
   __resetTurnTracesForTests();
+  // These tests are about what a trace KEEPS, so they run with the diagnostic
+  // content opt-in live. Without it the words are withheld: see
+  // lib/diagnostics/__tests__/diagnostic-privacy.test.ts.
+  __setEventLogSettingsForTests({ enabled: true, contentUntil: Number.MAX_SAFE_INTEGER });
 });
+afterAll(() => __setEventLogSettingsForTests(null));
 
 const turn = (over: Partial<Parameters<typeof beginTurn>[0]> = {}) =>
   beginTurn({ surface: "chat",

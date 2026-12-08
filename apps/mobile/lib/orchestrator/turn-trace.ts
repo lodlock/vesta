@@ -38,9 +38,23 @@
  *   truncated to {@link TRACE_TEXT_LIMIT} characters, with the fingerprint
  *   taken over the FULL text so truncation cannot make two different outputs
  *   look like a repeat.
+ * - **Content follows the one diagnostic privacy rule** (`lib/diagnostics/
+ *   privacy-policy.ts`, BUGS #126). The user's words, the raw output, the
+ *   rendered reply and any free-text tool detail are KEPT only when the content
+ *   opt-in is live as the turn begins, and only until it expires; otherwise the
+ *   trace holds lengths, fingerprints, channels and outcomes, never the words.
+ *   An opt-out purges kept text at once; with diagnostic recording off, no new
+ *   turn is recorded at all.
  */
 
 import { sha256Utf8 } from "../crypto/sha256";
+import {
+  admitContent,
+  contentStillValid,
+  diagnosticContentUntil,
+  diagnosticRecordingEnabled,
+  registerDiagnosticStore,
+} from "../diagnostics/privacy-policy";
 import type { EngineSurface } from "../llm/engine-owner";
 
 /** Turns kept. Enough to see a repeat establish itself, small enough to read. */
@@ -151,15 +165,24 @@ export interface TurnPassTool {
   /**
    * What the dispatch did. Absent when nothing was dispatched — a confirm gate
    * and a refusal are both recorded here in words, never as a silent absence.
+   * Operational: a state and a rule/code, never the user's words.
    */
   outcome?: string;
+  /**
+   * The free-text reason behind the outcome (a guard's reason, a tool error).
+   * It can quote the user, so it is content: kept only under the opt-in.
+   */
+  detail?: string;
 }
 
 /** One generation inside a turn: what came back, and what was made of it. */
 export interface TurnPassTrace {
   kind: TurnPassKind;
   startedAt: number;
-  /** RAW backend text, truncated. The bytes before any parsing. */
+  /**
+   * RAW backend text, truncated. The bytes before any parsing. Empty when the
+   * turn's content was withheld or has expired (see {@link TurnTrace.contentUntil}).
+   */
   rawPreview: string;
   /** Characters in the untruncated raw text. */
   rawLength: number;
@@ -210,7 +233,16 @@ export interface TurnTrace {
   conversationId: string | null;
   /** The user message this turn answers, when the caller knows its id. */
   userMessageId: string | null;
+  /** The user's words, truncated; empty when content was withheld or expired. */
   userTextPreview: string;
+  /** Characters the user's message had. Always recorded. */
+  userTextLength: number;
+  /**
+   * Until when this turn's content (user text, raw output, rendered reply, tool
+   * detail) may be read; `0` = withheld (the opt-in was not live when the turn
+   * began) or purged. Decided once per turn, at `beginTurn`.
+   */
+  contentUntil: number;
   startedAt: number;
   finishedAt: number | null;
   /**
@@ -241,8 +273,20 @@ export interface TurnTrace {
     | null;
 }
 
-function truncate(text: string): string {
-  return text.length <= TRACE_TEXT_LIMIT ? text : `${text.slice(0, TRACE_TEXT_LIMIT)}…`;
+/** The turn's content as it may be kept: the bounded text, or "" when withheld. */
+function keep(turn: TurnTrace, text: string): string {
+  return admitContent(text, turn.contentUntil, TRACE_TEXT_LIMIT) ?? "";
+}
+
+function blankContent(turn: TurnTrace): void {
+  turn.contentUntil = 0;
+  turn.userTextPreview = "";
+  for (const p of turn.passes) {
+    p.rawPreview = "";
+    if (p.tool) delete p.tool.detail;
+    if (p.tool?.fingerprint.startsWith("raw:")) p.tool.fingerprint = FINGERPRINT_UNAVAILABLE;
+  }
+  if (turn.rendered) turn.rendered.contentPreview = "";
 }
 
 /**
@@ -310,6 +354,20 @@ const traces: TurnTrace[] = [];
 const openTurns = new Map<EngineSurface, TurnTrace>();
 let counter = 0;
 
+// One of the diagnostic stores an opt-out purges and a Clear empties.
+registerDiagnosticStore({
+  name: "turn-trace",
+  purgeContent() {
+    for (const t of traces) blankContent(t);
+  },
+  clear() {
+    // A turn still in flight keeps its slot so its remaining passes are not
+    // attributed elsewhere; everything finished is forgotten.
+    const open = new Set(openTurns.values());
+    for (let i = traces.length - 1; i >= 0; i--) if (!open.has(traces[i])) traces.splice(i, 1);
+  },
+});
+
 /**
  * Open a turn on one surface. Returns its id.
  *
@@ -329,17 +387,24 @@ export function beginTurn(entry: {
   if (openTurns.has(entry.surface)) finishTurn(entry.surface, null);
   counter += 1;
   const startedAt = entry.now ?? Date.now();
+  const turnId = `${entry.surface}-turn-${counter}-${startedAt.toString(36)}`;
+  // Diagnostic recording off: no trace at all. The id is still returned so a
+  // caller never has to branch; every later note is a no-op with no open turn.
+  if (!diagnosticRecordingEnabled()) return turnId;
   const turn: TurnTrace = {
-    turnId: `${entry.surface}-turn-${counter}-${startedAt.toString(36)}`,
+    turnId,
     surface: entry.surface,
     conversationId: entry.conversationId,
     userMessageId: entry.userMessageId,
-    userTextPreview: truncate(entry.userText),
+    userTextPreview: "",
+    userTextLength: entry.userText.length,
+    contentUntil: diagnosticContentUntil(startedAt),
     startedAt,
     finishedAt: null,
     passes: [],
     rendered: null,
   };
+  turn.userTextPreview = keep(turn, entry.userText);
   openTurns.set(entry.surface, turn);
   traces.push(turn);
   while (traces.length > TURN_TRACE_CAPACITY) traces.shift();
@@ -371,7 +436,7 @@ export function noteTurnPass(
   openTurn.passes.push({
     kind: pass.kind,
     startedAt: pass.now ?? Date.now(),
-    rawPreview: truncate(pass.raw),
+    rawPreview: keep(openTurn, pass.raw),
     rawLength: pass.raw.length,
     rawFingerprint: fingerprint(pass.raw),
     parsed: null,
@@ -431,16 +496,33 @@ export function noteTurnParse(
 export function noteTurnTool(surface: EngineSurface, tool: TurnPassTool): void {
   const openTurn = openTurns.get(surface);
   const pass = openTurn?.passes[openTurn.passes.length - 1];
-  if (!pass) return;
-  pass.tool = { ...tool };
+  if (!pass || !openTurn) return;
+  // The fingerprint is a digest, except in the one fallback where hashing
+  // failed and it is the raw arguments: content, withheld like any other.
+  const fingerprint =
+    tool.fingerprint.startsWith("raw:") && !contentStillValid(openTurn.contentUntil)
+      ? FINGERPRINT_UNAVAILABLE
+      : tool.fingerprint;
+  const { detail, ...rest } = tool;
+  pass.tool = { ...rest, fingerprint };
+  const kept = detail === undefined ? "" : keep(openTurn, detail);
+  if (kept) pass.tool.detail = kept;
 }
 
-/** Record the outcome on a tool already noted for the most recent pass. */
-export function noteTurnToolOutcome(surface: EngineSurface, outcome: string): void {
+/**
+ * Record the outcome on a tool already noted for the most recent pass.
+ *
+ * `outcome` is operational (a state and a rule or code). `detail` is the
+ * free-text reason, which can quote the user: kept only under the opt-in.
+ */
+export function noteTurnToolOutcome(surface: EngineSurface, outcome: string, detail?: string): void {
   const openTurn = openTurns.get(surface);
   const pass = openTurn?.passes[openTurn.passes.length - 1];
-  if (!pass?.tool) return;
+  if (!openTurn || !pass?.tool) return;
   pass.tool.outcome = outcome;
+  const kept = detail === undefined ? "" : keep(openTurn, detail);
+  if (kept) pass.tool.detail = kept;
+  else delete pass.tool.detail;
 }
 
 /**
@@ -469,7 +551,7 @@ export function finishTurn(
   openTurn.rendered = rendered
     ? {
         kind: rendered.kind,
-        contentPreview: truncate(rendered.content),
+        contentPreview: keep(openTurn, rendered.content),
         contentLength: rendered.content.length,
         ...(rendered.source ? { source: rendered.source } : {}),
       }
@@ -477,8 +559,15 @@ export function finishTurn(
   openTurns.delete(surface);
 }
 
-/** Newest last. A copy, so a reader cannot mutate the log. */
-export function turnTraces(): TurnTrace[] {
+/**
+ * Newest last. A copy, so a reader cannot mutate the log. Content whose opt-in
+ * has expired is blanked here, in the store as well as in the copy, so an
+ * expired window is never read back.
+ */
+export function turnTraces(now = Date.now()): TurnTrace[] {
+  for (const turn of traces) {
+    if (turn.contentUntil !== 0 && !contentStillValid(turn.contentUntil, now)) blankContent(turn);
+  }
   return traces.map((turn) => ({
     ...turn,
     passes: turn.passes.map((p) => ({
@@ -486,6 +575,7 @@ export function turnTraces(): TurnTrace[] {
       ...(p.tool ? { tool: { ...p.tool } } : {}),
       ...(p.channels ? { channels: { ...p.channels } } : {}),
     })),
+    ...(turn.rendered ? { rendered: { ...turn.rendered } } : {}),
   }));
 }
 

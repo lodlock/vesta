@@ -34,6 +34,7 @@ import {
   type TurnTrace,
 } from "../orchestrator/turn-trace";
 import type { EngineSurface } from "../llm/engine-owner";
+import { withheldText } from "./privacy-policy";
 
 /**
  * What is established about the LOADED model's reasoning channel.
@@ -194,6 +195,17 @@ function channelLines(pass: TurnPassTrace): string[] {
   ];
 }
 
+/**
+ * A content field as the report prints it: the kept words, or a marker that
+ * gives the length and says why the words are absent (#126). The marker is not
+ * quoted, so it cannot be mistaken for text the user or model produced.
+ */
+function contentField(turn: TurnTrace, preview: string, length: number): string {
+  if (length === 0) return '""';
+  if (turn.contentUntil === 0) return withheldText(length);
+  return JSON.stringify(preview);
+}
+
 /** What the pass's tool call was, and what was done with it. */
 function toolLines(pass: TurnPassTrace): string[] {
   const t = pass.tool;
@@ -202,10 +214,11 @@ function toolLines(pass: TurnPassTrace): string[] {
     `    Tool: ${t.name} · args fingerprint ${t.fingerprint} · hop ${t.hop}`,
     `    Loop protection: ${t.loop}`,
     `    Execution: ${t.outcome ?? "not recorded"}`,
+    ...(t.detail ? [`      Detail: ${t.detail}`] : []),
   ];
 }
 
-function passLines(pass: TurnPassTrace, index: number): string[] {
+function passLines(turn: TurnTrace, pass: TurnPassTrace, index: number): string[] {
   // A failed attempt is printed as what it is. The "Parsed:" line's fallback
   // wording ("prose, or JSON the parser rejected") would be a claim about text
   // that never existed, and a raw preview of "" reads as an empty answer
@@ -217,7 +230,7 @@ function passLines(pass: TurnPassTrace, index: number): string[] {
       ]
     : [
         `    Raw fingerprint: ${pass.rawFingerprint} · ${pass.rawLength} chars`,
-        `    Raw output: ${JSON.stringify(pass.rawPreview)}`,
+        `    Raw output: ${contentField(turn, pass.rawPreview, pass.rawLength)}`,
         `    Parsed: ${
           pass.parsed
             ? `${pass.parsed.tool}(${pass.parsed.parameterKeys.join(", ") || "no arguments"})`
@@ -265,7 +278,7 @@ function turnBlock(turn: TurnTrace, repeats: string[]): string[] {
     `  Surface: ${turn.surface} · conversation: ${turn.conversationId ?? "none"} · user message: ${turn.userMessageId ?? "none"}`,
     `  Started: ${new Date(turn.startedAt).toISOString()}`,
     `  Finished: ${turn.finishedAt === null ? "not recorded (still open, or the turn threw)" : new Date(turn.finishedAt).toISOString()}`,
-    `  User said: ${JSON.stringify(turn.userTextPreview)}`,
+    `  User said: ${contentField(turn, turn.userTextPreview, turn.userTextLength ?? turn.userTextPreview.length)}`,
     `  Thinking asked of the runtime: ${
       turn.thinkingRequested === undefined
         ? "not recorded — the turn answered before a model was consulted"
@@ -281,11 +294,11 @@ function turnBlock(turn: TurnTrace, repeats: string[]): string[] {
           "    deterministic answer, a routed tool call, or an answer that came",
           "    from somewhere other than a model.",
         ]
-      : turn.passes.flatMap((pass, i) => passLines(pass, i))),
+      : turn.passes.flatMap((pass, i) => passLines(turn, pass, i))),
     `  Rendered: ${
       turn.rendered
         ? `${turn.rendered.kind} · from ${turn.rendered.source ?? "not recorded"} · ` +
-          `${turn.rendered.contentLength} chars · ${JSON.stringify(turn.rendered.contentPreview)}`
+          `${turn.rendered.contentLength} chars · ${contentField(turn, turn.rendered.contentPreview, turn.rendered.contentLength)}`
         : "nothing — the turn produced no response"
     }`,
   ];

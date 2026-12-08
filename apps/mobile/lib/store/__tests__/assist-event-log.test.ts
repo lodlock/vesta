@@ -103,7 +103,11 @@ describe("assistant events", () => {
     const d = mockEvents.find((e) => e.event === "dispatch")!;
     expect(d).toMatchObject({ outcome: "failed", invocationId: 50 });
     expect(d.actionId).toMatch(/^a\d+$/);
-    expect(d.fields).toMatchObject({ tool: "set_alarm", attempted: true, success: false, error: "ACTIVITY_NOT_FOUND", source: "deterministic" });
+    // The free-text error is content (#126): a length in the fields, the words only in `content`,
+    // which the log keeps only under the opt-in.
+    expect(d.fields).toMatchObject({ tool: "set_alarm", attempted: true, success: false, errorCode: "unclassified", errorLength: 18, source: "deterministic" });
+    expect(d.fields).not.toHaveProperty("error");
+    expect(d.content).toBe("ACTIVITY_NOT_FOUND");
     state().close();
     expect(mockEvents.at(-1)).toMatchObject({ event: "end", fields: { reason: "done", phase: "done" } });
   });

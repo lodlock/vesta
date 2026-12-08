@@ -80,7 +80,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 | G21 | User-customizable visual theming | — | NOT STARTED (static palette exists); architecture and T-1…T-4 decided, document under owner review | G01 (soft), G11 (per-profile themes) | `theme-tokens-runtime` |
 | G22 | GenieX llama.cpp lane for ordinary users | #103 #104 | NOT STARTED | G15 M6 (import UX, soft) | `geniex-gguf-lane` |
 | G23 | Assistant interaction reliability (alarm clarification, Open chat) | #110 #111 #112 #113 #118 #119 #120 #121 #122 #123 | **IMPLEMENTED in source** on `rebrand-lodnarb` (D-A1), #118 corrected in source; **#119 intent admission fixed in source** on `scheduling-intent-admission` (2026-12-07); **#120 polite requests fixed in source** (2026-12-07); #121 open (cosmetic label); **round 3 partially run on 0.4.1.1214** (`0d83fc2`): compact time, #118, #119, Open chat transfer confirmed; #122 (metadata truncation) and #123 (pending card says "set") open | G24-M1 (done) | `rebrand-lodnarb` up to `267b418`, then `scheduling-intent-admission` |
-| G24 | Local diagnostic event log | #114 #115 #124 #125 #126 | **M1 IMPLEMENTED in source** on `rebrand-lodnarb` (`e76f7e4`); persistence across restart **confirmed on 1214**; open: #124 (no process_start before first event), #125 (chat turns not persisted), #126 (legacy trace exports raw chat text with content off); M2+ not started | D-A1 (base, M1) | M1 on `rebrand-lodnarb`; later `diagnostic-event-log` |
+| G24 | Local diagnostic event log | #114 #115 #124 #125 #126 | **M1 IMPLEMENTED in source** on `rebrand-lodnarb` (`e76f7e4`); persistence across restart **confirmed on 1214**; **#124, #125 (thread chat) and #126 fixed in source 2026-12-07** on `scheduling-intent-admission` (one diagnostic privacy rule at capture; process start at init; chat turn/action events), not in an APK, acceptance checklist F′; rest of M2–M4 not started | D-A1 (base, M1) | M1 on `rebrand-lodnarb`; later `diagnostic-event-log` |
 | G25 | No automatic external reporting | #116 | NOT STARTED (audit done; M1 mechanism and migration requirements accepted, start held until round 3 passes) | round-3 validation of G23/G24-M1 | `privacy-no-auto-reporting`, `user-bug-report` |
 | G26 | Onboarding configuration presets | — | NOT STARTED (recorded) | G11, G24, G25 | none yet |
 | G27 | Regional formatting preferences | — (absorbs the 12/24-hour request of 2026-12-02) | NOT STARTED (recorded 2026-12-07) | — | `regional-formatting` |
@@ -1088,10 +1088,19 @@ D-A1):** `assist-clarification-reliability`. **Related:** BUGS #110, #111, #112,
 **Status:** M1 IMPLEMENTED in source 2026-12-06 on `rebrand-lodnarb` (`e76f7e4`): migration 20
 `diagnostic_events`, assistant events, Diagnostics controls (on/off, 24 h content opt-in,
 reproduction marker, Clear), export section, #115 fixed. M2+ NOT STARTED. Persistence across restart **confirmed on 0.4.1.1214** (2026-12-07: the same ten
-events before and after restart, different process IDs). Open from 1214: #124 (`process_start`
-written only with the first non-empty flush), #125 (ordinary chat turns absent: application-wide
-coverage preserved as a requirement), #126 (privacy: the legacy turn trace exports raw chat text
-and model output with the content opt-in off; audit every capture/export path). **Proposed branch:** `diagnostic-event-log`.
+events before and after restart, different process IDs). **1214 corrections fixed in source
+2026-12-07** on `scheduling-intent-admission` (targeted expansion, not the whole M2–M4 backlog):
+- #126: one diagnostic privacy rule (`lib/diagnostics/privacy-policy.ts`), applied at capture
+  by every store. The turn trace keeps no words without the expiring opt-in. Opt-out and expiry
+  purge every store. Logging off records nothing new. Clear leaves chat history alone.
+- #124: `process_start` is written at app init, including for an export straight after a
+  restart; a late start is flagged `enabledLater`.
+- #125: thread-chat turn, deterministic, router, model, proposal, confirmation, dispatch and end
+  events, correlated by conversation, turn and action ids.
+
+Report: `docs/reports/2026-12-07-g24-diagnostic-privacy.md`. Acceptance is checklist F′ on the
+next APK. Application-wide coverage of the other subsystems (M2–M4) remains a requirement.
+**Proposed branch:** `diagnostic-event-log`.
 **Related:** BUGS #114, #115; ROADMAP "Local diagnostic event log"; report §3–§4.
 
 - **Objective:** one shared, persisted, bounded, privacy-separated local event log that makes

@@ -1660,9 +1660,12 @@ async function runTurn(
           hop: loop.hops() + 1,
           loop: "not-reached",
         });
-        noteTurnToolOutcome(surface, 
-          `refused by lib/guards (${inadmissible.rule}${inadmissible.basis ? `/${inadmissible.basis}` : ""}): ` +
-            `${inadmissible.reason}; not dispatched`,
+        // The rule is operational; the reason can quote the user's words (a contact name),
+        // so it is detail the trace keeps only under the content opt-in (#126).
+        noteTurnToolOutcome(
+          surface,
+          `refused by lib/guards (${inadmissible.rule}${inadmissible.basis ? `/${inadmissible.basis}` : ""}); not dispatched`,
+          inadmissible.reason,
         );
         renderSource = "guard-refusal";
         notes.action = {
@@ -1687,7 +1690,7 @@ async function runTurn(
       });
       if (!admitted.allowed) {
         console.warn(`[Orchestrator] loop protection refused ${call.tool}: ${admitted.reason}`);
-        noteTurnToolOutcome(surface, `refused by loop protection: ${admitted.reason}`);
+        noteTurnToolOutcome(surface, `refused by loop protection (${admitted.rule})`, admitted.reason);
         renderSource = "loop-protection";
         notes.action = { tool: call.tool, status: "refused", refusal: { rule: "loop-protection" } };
         return { type: "text", content: toolLoopMessage(admitted.rule, lang) };
@@ -1714,7 +1717,11 @@ async function runTurn(
         }
         if (!toolResult.success) {
           // e.g. permission denied or no data — surface the reason as text.
-          noteTurnToolOutcome(surface, `read tool failed: ${toolResult.error ?? toolResult.message}`);
+          noteTurnToolOutcome(
+            surface,
+            `read tool failed${toolResult.errorCode ? ` (${toolResult.errorCode})` : ""}`,
+            toolResult.error ?? toolResult.message,
+          );
           renderSource = "tool-result";
           return { type: "text", content: toolResult.message };
         }
@@ -1832,7 +1839,7 @@ async function runTurn(
         const unresolved = await unresolvedContactTarget(call.tool, call.parameters, lang);
         if (unresolved) {
           console.warn(`[Orchestrator] withholding ${call.tool}: ${unresolved.reason}`);
-          noteTurnToolOutcome(surface, `withheld before the confirm card: ${unresolved.reason}`);
+          noteTurnToolOutcome(surface, "withheld before the confirm card (unresolved-contact)", unresolved.reason);
           renderSource = "guard-refusal";
           notes.action = { tool: call.tool, status: "refused", refusal: { rule: "unresolved-contact" } };
           return { type: "text", content: unresolved.message };
@@ -1857,10 +1864,12 @@ async function runTurn(
         utterance: userText,
         lang,
       }, lock);
-      noteTurnToolOutcome(surface, 
+      noteTurnToolOutcome(
+        surface,
         toolResult.success
           ? "dispatched: succeeded"
-          : `dispatched: failed — ${toolResult.error ?? toolResult.message}`,
+          : `dispatched: failed${toolResult.errorCode ? ` (${toolResult.errorCode})` : ""}`,
+        toolResult.success ? undefined : (toolResult.error ?? toolResult.message),
       );
       renderSource = "tool-result";
       return {
