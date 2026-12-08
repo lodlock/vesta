@@ -70,7 +70,7 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 | G11 | Execution pipeline and profiles | — | PARTIAL; execution-policy track G11-EP PLANNED (2026-12-06) | #119 (for EP) | `profile-tool-policy`, `execution-policy-core` |
 | G12 | Router lifecycle to production | #82 #22 #23 #24 | PARTIAL (Phase 1, 2A) | — | `router-model-install` |
 | G13 | Router diagnostics export | #82 | NOT STARTED | G12 (production fields) | `router-diagnostics-export` |
-| G14 | Scheduling and time | #5 #26a #26b #27 #30 #37 #4 #19 | PARTIAL | — | `scheduling-time-correctness`, `time-format-setting` |
+| G14 | Scheduling and time | #5 #26a #26b #27 #30 #37 #4 #19 #127 #128 | PARTIAL; relative-time scheduling recorded 2026-12-07 | — (formatting via G27, soft) | `scheduling-time-correctness`, `relative-time-scheduling` |
 | G15 | Model management and resources | #18 #21 #50 #51 #52 | PARTIAL | — | `model-download-resume` |
 | G16 | Memory v2 | #2 #8 #9 #10 | NOT STARTED | G11 (later) | `memory-v2-admission` |
 | G17 | Context, composer and failure UX | #13 #14 #15 | NOT STARTED | — | `context-aware-composer` |
@@ -83,6 +83,8 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 | G24 | Local diagnostic event log | #114 #115 #124 #125 #126 | **M1 IMPLEMENTED in source** on `rebrand-lodnarb` (`e76f7e4`); persistence across restart **confirmed on 1214**; open: #124 (no process_start before first event), #125 (chat turns not persisted), #126 (legacy trace exports raw chat text with content off); M2+ not started | D-A1 (base, M1) | M1 on `rebrand-lodnarb`; later `diagnostic-event-log` |
 | G25 | No automatic external reporting | #116 | NOT STARTED (audit done; M1 mechanism and migration requirements accepted, start held until round 3 passes) | round-3 validation of G23/G24-M1 | `privacy-no-auto-reporting`, `user-bug-report` |
 | G26 | Onboarding configuration presets | — | NOT STARTED (recorded) | G11, G24, G25 | none yet |
+| G27 | Regional formatting preferences | — (absorbs the 12/24-hour request of 2026-12-02) | NOT STARTED (recorded 2026-12-07) | — | `regional-formatting` |
+| G28 | Optional local privacy reviewer | — | NOT STARTED (recorded 2026-12-07; future) | G11 (profiles), G24-M4, G25 | none yet |
 
 ---
 
@@ -123,10 +125,13 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 11. **G22 GenieX llama.cpp lane for ordinary users** (#103): restores, for new users, the
     accelerated GGUF execution that build 1094 had only through a developer import. By owner
     preference relative to G02–G04; it does not block G01.
-12. **G14, G15, G17, G16, G18, G21** by owner preference; none blocks another's acceptance.
+12. **G14, G15, G17, G16, G18, G21, G27** by owner preference; none blocks another's acceptance.
     G21 (theming) is a future goal and must not delay G01. Until it starts, new UI work takes
     colors from the central theme module rather than adding hardcoded ones, which keeps G21's
-    migration small.
+    migration small. Likewise, until G27 starts, new time/date/number presentation should go
+    through one helper per surface rather than ad-hoc string building, which keeps G27 small.
+    **G28** (privacy reviewer) is a future direction: it does not start before G11 profiles,
+    G24-M4 and G25-M1 exist.
 
 Rationale for putting the small diagnostic and discovery fixes (2–4) after the rebrand rather
 than before it: each touches very few identity strings, so the rebrand does not make them
@@ -152,6 +157,8 @@ G11 profiles ──> G21-M6 per-profile themes
 G21-M1 runtime theme tokens ──> every later G21 milestone; G08/G09 UI work     [soft]
 G24-M1 event log ──> G23 physical retest (evidence)                           [soft]
 G11 profiles, G24, G25 ──> G26 onboarding presets
+G27 regional formatting ──> G14 relative-time confirmations, G08/G09 surfaces   [soft]
+G11 profiles, G24-M4, G25 ──> G28 optional privacy reviewer
 ```
 
 "Soft" means the later goal can start but would redo work if the earlier one lands after it.
@@ -751,6 +758,17 @@ just raise the timeout), #22, #23, #24; handoff "Router lifecycle" (Phase 2 prer
   status; progress, cancel, retry, update, remove; verify before admission; reuse the planned
   lifecycle and private storage; never download without the user's authorization. Full list:
   ROADMAP "End-user router model installation". Motivated by BUGS #99.
+- **Clarification handling setting (PLANNED, recorded 2026-12-07; after P4):**
+  - *Ask directly* versus *Consult selected router first*. With the second, when deterministic
+    interpretation is incomplete, the router interprets the original request and the
+    unresolved parameters before LODNARB asks.
+  - Kept unchanged: deterministic fast paths for fully resolved commands; parser-owned
+    authority; host-owned validation and time calculation; all execution safeguards; and
+    fallback to the parser's clarification whenever the router is unavailable or its proposal
+    fails a check.
+  - To assess at start: the policy-version and inference-contract impact. The default is an
+    owner decision.
+  - Spec: ROADMAP "Clarification handling setting".
 - **Acceptance:** per `docs/router-evaluation.md` and the handoff prerequisites; physical on
   arm64.
 
@@ -765,14 +783,30 @@ death.
 
 ## G14 — Scheduling and time
 
-**Status:** PARTIAL. **Branches:** `scheduling-time-correctness`, `time-format-setting`.
-**Related:** BUGS #5, #26a, #26b, #27, #30, #37, #4, #19; ROADMAP "Configurable 12-hour /
-24-hour / system time format", "Demand-driven current-time tool use";
-`docs/router-temporal-rules.md`.
+**Status:** PARTIAL. **Branches:** `scheduling-time-correctness`, `relative-time-scheduling`.
+**Related:** BUGS #5, #26a, #26b, #27, #30, #37, #4, #19, #127, #128; ROADMAP "Relative-time
+scheduling", "Demand-driven current-time tool use"; `docs/router-temporal-rules.md`.
 
-- **Non-goals:** changing the `[Time context: …]` rendering (KV invariant). The spoken clock
-  forms of the 1212 incident (#111, #112) are **G23**, because they are fixed and retested together
-  with the assistant follow-up path.
+- **Relative-time scheduling (recorded 2026-12-07, NOT STARTED):** relative alarms, timers,
+  reminders and calendar events computed locally and anchored to the original request's
+  timestamp, never recalculated after confirmation or transfer; alarm and timer kept distinct;
+  elapsed targets, midnight rollover, timezone change, DST and Android's limits (#127). The
+  next-occurrence caveat is shown only when true, from one shared check that the routed and
+  model paths also use (#128 with #26b; wording per #123). Requirements: ROADMAP "Relative-time
+  scheduling". Owner decision 2026-12-07: confirmation stays required when *Confirm actions* is on.
+  **Reconciled with G12's clarification setting:**
+  - the parser handles only a bounded common grammar of relative forms as a fast path;
+  - long-tail phrasing goes to the router (*Consult selected router first*) or to the parser's
+    clarification;
+  - the host owns anchor and target arithmetic in one shared function. The parser does not
+    duplicate the router's natural-language interpretation.
+  - Soft dependency: the router-assisted part of G14 needs G12 P4.
+- **Non-goals:**
+  - changing the `[Time context: …]` rendering (KV invariant);
+  - the spoken clock forms of the 1212 incident (#111, #112) are **G23**, because they are
+    fixed and retested together with the assistant follow-up path;
+  - time/date **presentation** preferences, which moved to **G27** (formerly G14's
+    `time-format-setting`).
 - **Decision:** whether fixing #26a/#30 widens grounding evidence (that would bump
   `ROUTER_ADMISSION_POLICY_VERSION`).
 - **Acceptance:** parser/grounding tests EN+IT; physical spoken/written time answers.
@@ -1134,6 +1168,45 @@ reporting"; report §5.
   - never able to enable automatic reporting.
 - **Dependencies:** G11 (profiles; per-profile isolation preserved), G24 (logging setting),
   G25.
+
+## G27 — Regional formatting preferences
+
+**Status:** NOT STARTED (recorded 2026-12-07). **Proposed branch:** `regional-formatting`.
+**Related:** ROADMAP "Regional formatting preferences" (it supersedes "Configurable 12-hour /
+24-hour / system time format", 2026-12-02).
+
+- **Objective:** one shared formatting module and preference set. Its defaults come from
+  Android's locale and clock settings, each preference has a user override, and every surface
+  uses it: deterministic responses, confirmation cards, the assistant overlay, TTS, chat,
+  notifications and widgets.
+- **Scope (future):** 12/24-hour time, date formats, preferred display currency, decimal and
+  number formatting, measurement units, and spoken forms that match the written ones, in EN and
+  IT. Canonical internal values stay separate from presentation.
+- **Non-goals:**
+  - currency conversion (never silent);
+  - changing the `[Time context: …]` prompt rendering (KV invariant);
+  - making input parsing depend on the display preference.
+- **Decisions to take at start:** milestone order (time and date first is the natural M1);
+  whether model-visible text follows preferences at all.
+- **Acceptance (when scoped):** formatter tables per locale and override; one test per surface
+  showing it uses the shared module; a physical check of 12/24 h on cards, overlay, TTS,
+  notifications and widget with the Android setting both ways.
+
+## G28 — Optional local privacy reviewer
+
+**Status:** NOT STARTED (recorded 2026-12-07; future direction, do not implement yet).
+**Related:** ROADMAP "Optional local privacy reviewer".
+
+- **Objective (future):** an optional on-device review of proposed actions and external data
+  disclosures that adds warnings or holds.
+- **Invariants:** it supplements and never replaces mandatory host-side permission, profile and
+  privacy enforcement. Disabling it, or its failure, never bypasses those safeguards, and a
+  failure is labelled "not reviewed", never "passed".
+- **Open questions:** false positives and false negatives, failure behaviour, latency, local
+  compute and engine ownership.
+- **Dependencies:** G11 (profiles), G24-M4 (policy-decision events), G25 (no transmission).
+- **Note:** the owner's voluntary diagnostic dumps during development help find leaks. They
+  relax no requirement and authorize no automatic transmission.
 
 ## Cross-goal outstanding decisions (summary)
 

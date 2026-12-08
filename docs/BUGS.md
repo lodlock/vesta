@@ -4228,6 +4228,45 @@ without the opt-in, diagnostics carry shapes, lengths and fingerprints, not word
 conversation storage (the chat history the user sees) is a different thing and is not in scope:
 the setting controls **diagnostic recording**, not the conversation.
 
+### Relative-time alarm session, 2026-12-07 (owner-reported, same testing round)
+
+At about 17:17 the owner invoked the assistant with "Set a medicine alarm for 20 minutes from
+now". The deterministic parser recognized the alarm and asked for a time. The reply "5.37 p.m."
+produced a correct 17:37 proposal. Confirmation and the Open chat transfer then worked.
+**Owner decision:** with *Confirm actions* enabled, requiring confirmation is correct and is to
+be kept. Two findings, recorded only; neither is in the current correction milestone's scope:
+
+### 127. A relative alarm ("20 minutes from now") asks for a clock time instead of computing it
+**Status:** Open (found 2026-12-07). **Class:** incomplete functionality (not a regression: the
+alarm family has never read a relative offset). **Goal:** G14 (relative-time scheduling; ROADMAP
+"Relative-time scheduling").
+
+The alarm branch of `lib/scheduling/parse.ts` resolves only a clock reading (`scanClock`). A
+duration offset ("in 20 minutes", "20 minutes from now", "tra 20 minuti") is not a target time
+for an alarm, so the parser asks the meridiem/time question. Reminders already accept an offset
+(`remind me in 5`); timers take a duration. The clarification route still reached a correct
+result, so this is a missing capability, not wrong behaviour. **Required** (ROADMAP entry): the
+target is computed locally with no inference, anchored to the original request's timestamp, and
+it remains an **alarm**: a relative alarm must not silently become a timer, or a timer an alarm.
+
+### 128. A same-day alarm's completed result carries the "next occurrence, not <date>" caveat
+**Status:** Open (found 2026-12-07; pre-existing defect). **Class:** truthful action wording.
+**Goal:** G14 (with #26b); its wording follows #123's state vocabulary.
+
+The completed response for the 17:37 alarm said Android arms the next occurrence of the time
+rather than the requested date, although 17:37 that same day *was* the next occurrence. Cause
+(code reading): the deterministic alarm intent always carries `date` (`parse.ts`: "Always carry
+the resolved day"). `intent-to-tool.ts` `alarmCaveat` compares that date with the actual next
+occurrence and stays silent when they match, but that only affects the proposal text. The
+completed result comes from `lib/native/system-actions.ts` `setAlarm`, which appends the caveat
+**whenever a `date` is passed** and never makes the comparison. So every deterministic alarm, and any
+routed/model alarm with a date, gets the caveat on completion. **Required:** one shared
+next-occurrence check (the same one #26b needs for the routed and model paths) decides whether
+the caveat applies, and it is evaluated against the request's anchor time. The wording states
+what Android will actually arm, without claiming more than `ACTION_SET_ALARM` does, in EN and IT.
+Tests: same day later, the next day via rollover, a named future day, and a target that elapses
+between proposal and confirmation (ROADMAP "Relative-time scheduling").
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

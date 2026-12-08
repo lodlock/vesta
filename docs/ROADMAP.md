@@ -95,14 +95,85 @@ Regression tests:
 - `What time is it?` → time tool / correct answer
 - `This is a new message.` → no time/date discussion
 
-### Configurable 12-hour / 24-hour / system time format — PLANNED
-Requested 2026-12-02 (build 1207 acceptance); not implemented.
+### Relative-time scheduling — PLANNED (G14)
+Requested 2026-12-07 after "Set a medicine alarm for 20 minutes from now" asked for a time
+(BUGS #127). Investigate and then support relative targets ("in 20 minutes", "20 minutes from
+now", "in an hour and a half", "tra 20 minuti") across **alarms, timers, reminders and calendar
+events**, in English and Italian.
 
-- A setting with three values: system/locale (default), 12-hour and 24-hour.
-- It applies everywhere Vesta formats a time for the user, **including spoken and written
-  deterministic time answers** (world time, timer/alarm confirmations), in English and Italian.
-- It is presentation only. It must not change the prompt's `[Time context: …]` rendering. That
-  rendering is a KV-stability invariant (CLAUDE.md §7) and is not a user preference.
+- **Computed locally, no inference.** The deterministic parser resolves the target. A relative
+  request is a deterministic hit, and no chat model loads.
+- **Alarm ≠ timer.** "An alarm in 20 minutes" is a clock-time alarm at now + 20 min, which
+  shows in the clock app's alarm list. "A timer for 20 minutes" is a countdown. Neither may silently become
+  the other. A request that names neither family is not given one by the parser (authority
+  rules in CLAUDE.md §5 still apply).
+- **Anchor = the original request's timestamp.** The target is fixed when the request is
+  parsed. It is **not** recalculated after confirmation, Open chat transfer, a clarification
+  round or a retry. If time has passed, the proposal keeps its absolute target and says so:
+  - a target that elapses before confirmation is refused or re-asked, never shifted silently;
+  - the confirmation shows the absolute time ("17:37 today"), not only "in 20 minutes".
+- **Edge cases to design and test:**
+  - midnight rollover (a target on the next day must say so);
+  - device timezone change between request and confirmation or dispatch;
+  - DST gaps and overlaps (relative = elapsed time, so the wall-clock result follows the
+    zone rules; see BUGS #27 for nonexistent local times);
+  - a reminder offset versus a reminder at a clock time.
+- **Android's actual limits.** These must be stated without overstating what Android can do:
+  - `ACTION_SET_ALARM` sets an hour and minute only: it arms the next occurrence of that time
+    and has no date or second;
+  - a relative alarm more than 24 h ahead cannot be expressed as an alarm;
+  - `ACTION_SET_TIMER` has a maximum length;
+  - reminders are LODNARB-scheduled notifications (exact-alarm permission applies).
+  Where Android cannot do what was asked, refuse or explain. Never confirm something else.
+- **The caveat is shown only when it is true** (BUGS #128, #26b): the next-occurrence warning is
+  computed by one shared check against the anchor, and wording follows #123's state vocabulary.
+- **Confirmation is kept** when *Confirm actions* is enabled (owner, 2026-12-07).
+- Presentation of the resulting time follows "Regional formatting preferences" below.
+- **Division of labour with the router (reconciled 2026-12-07 with the G12 "Clarification
+  handling setting").**
+  - The deterministic parser covers only a **bounded, common grammar** of relative forms
+    ("in N <unit>", "N <unit> from now", "tra/fra N <unità>", the existing duration idioms) as
+    a fast path. Do not grow it into a broad natural-language relative-expression grammar.
+  - Long-tail phrasings ("a bit after twenty minutes", "once the half hour's up") are the
+    router's job under *Consult selected router first*. Under *Ask directly*, or with no router
+    ready, they get the parser's clarification, as today.
+  - Whoever interprets the phrase, **the host owns the arithmetic**: the anchor (the request
+    timestamp), the absolute target, rollover/timezone/DST handling, Android-limit checks and
+    the caveat. These live in one shared host function, used by the parser path and the
+    router path alike.
+
+### Regional formatting preferences — PLANNED (G27)
+This supersedes and expands "Configurable 12-hour / 24-hour / system time format" (requested
+2026-12-02, build 1207 acceptance, deferred; not implemented). Owner direction 2026-12-07: one
+centralized regional-formatting architecture rather than a single time-format switch.
+
+- **Defaults come from Android:** the system locale, the 12/24-hour clock setting
+  (`DateFormat.is24HourFormat`), the region, and the per-app language where it applies. Each
+  preference has an individual user override, and "system" is a real value, not a copy taken at
+  install.
+- **Preferences planned:**
+  - time: system / 12-hour / 24-hour;
+  - date format (order, separators, short and long forms, first day of week);
+  - preferred currency for display;
+  - decimal separator, digit grouping and number formatting;
+  - measurement units (metric / imperial / per-quantity, e.g. temperature, distance);
+  - spoken forms consistent with written forms (TTS reads 17:37 as the user's clock style
+    would show it).
+- **One shared formatting module.** It is used by deterministic responses, confirmation cards,
+  the assistant overlay, TTS, chat, notifications and widgets. No surface formats a time, date,
+  number, currency or unit on its own.
+- **Canonical values stay canonical.** Internal and tool values keep their fixed forms:
+  `HH:MM`, ISO 8601, minor-unit amounts with an ISO 4217 code, SI quantities. Formatting is
+  presentation only. Parsing user input stays independent of the display preference: "5.37 p.m."
+  and "17:37" are both understood whatever the setting is.
+- **No silent currency conversion.** A displayed amount keeps its own currency. Converting
+  between currencies would need rates, which means network access and a stated source and date,
+  and is out of scope unless the user asks for it explicitly.
+- **Prompt/KV invariant unchanged.** The `[Time context: …]` rendering is not a user preference
+  (CLAUDE.md §7). Whether model-visible text ever follows regional preferences is a separate
+  decision that must respect prefix stability.
+- **EN and IT.** Locale data comes from the platform, not hand-written tables, wherever the
+  platform provides it.
 
 ## Memory system v2
 
@@ -419,6 +490,35 @@ Owner requirement, 2026-12-06.
   evaluates it under the profile and permission policies, then builds and delivers the
   notification locally. This holds in every profile and preset. Removal of the existing stack:
   G25-M1 (`docs/investigations/2026-12-06-d-p1-local-notifications.md`).
+
+### Optional local privacy reviewer — PLANNED (G28, recorded 2026-12-07)
+An optional, on-device review layer for **proposed actions** and **external data disclosures**
+(a message body sent to a contact, text handed to a frontier provider, a calendar entry shared
+through an intent, data returned to an MCP client, a user-initiated bug report). Its purpose is
+to catch disclosures the user may not have meant to make before they leave LODNARB's control.
+
+- **Supplementary only.** Mandatory host-side enforcement (permissions, profile policy,
+  grounding/admission, confirmation, lock-screen policy, "no automatic external reporting")
+  stays authoritative and unchanged. The reviewer can add a warning, a hold or a refusal. It can
+  never grant, widen or skip anything.
+- **Off is safe.** Disabling the reviewer, or its failure, timeout or absent model, must never
+  bypass a mandatory safeguard. Those run first and independently. A reviewer failure is
+  reported as "not reviewed", not as "passed".
+- **Local only.** Review runs on device. It never sends the reviewed content anywhere to be
+  reviewed.
+- **Design questions to settle before any implementation:**
+  - false positives (warning fatigue, blocked legitimate actions) and false negatives;
+  - what a failure or timeout does (fail open to the mandatory path with a visible "not
+    reviewed" label, versus hold);
+  - latency on the action path and whether review can overlap confirmation;
+  - local compute: deterministic rules (PII shapes, secrets via `redactSecrets`) versus a small
+    classifier versus the chat model, and the engine-ownership cost (CLAUDE.md §9);
+  - per-profile defaults (G11) and how review decisions are recorded (G24-M4, shapes not
+    content).
+- **Diagnostic dumps from the owner.** During development the owner will keep supplying
+  diagnostic dumps voluntarily to help find privacy leaks (e.g. BUGS #126). This does not relax
+  any privacy requirement. It does not authorize automatic transmission (G25), and it is not a
+  substitute for the audits in G24-M4 and G25-M1.
 
 ### User-initiated bug reporting — PLANNED (G25-M2)
 One "Report a problem" flow:
@@ -1434,6 +1534,46 @@ and normalization stay authoritative over its output, and model confidence is
 never execution permission. The per-turn diagnostics work under *Routing
 metadata for deterministic / model-skipped turns* covers recording which route
 a turn took.
+
+#### Clarification handling setting — PLANNED (G12, recorded 2026-12-07)
+A user setting that decides what happens when the deterministic parser recognized a
+request but could not resolve all of its parameters:
+
+- **Ask directly**: today's behaviour. The parser's own clarification question is
+  asked at once.
+- **Consult selected router first**: before asking, the configured router
+  interprets the **original request** together with the **list of unresolved
+  parameters**. If its proposal fills them and passes every host check, the turn
+  continues as though resolved. Otherwise, the parser's clarification is asked
+  exactly as under *Ask directly*.
+
+Requirements:
+- **Deterministic fast paths stay first.** A fully resolved command never consults
+  the router; the setting only affects the incomplete case.
+- **Authority stays with the parser.** The router may only fill parameters of a
+  request the parser already recognized as an affirmative request for that family
+  (CLAUDE.md §5, BUGS #119/#120). It cannot create a request, change the family or
+  add an action. Its values go through grounding, admission, confirmation and
+  dispatch like any routed call (`source: "model"`).
+- **Host-owned calculation.** The router returns a structured interpretation
+  (for example a clock reading, or an offset with its unit). LODNARB validates it and
+  computes any absolute time itself, from the original request's timestamp.
+- **Safe fallback.** If the router is unavailable, not ready (`ERR_SESSION_NOT_READY`),
+  incompatible, refuses, disagrees with the parser or returns ungrounded values, the
+  turn falls back to the parser's clarification. There is no silent repair and no
+  escalation to the chat model in place of asking. A router failure is recorded
+  (G13/G24), never shown as an answer.
+- **Pending clarification state** is unchanged: if the question is asked, the reply
+  is read by the parser's own answer reader.
+- **Policy/contract impact to assess before implementing:**
+  - if this admits router values where the host previously only asked, assess
+    whether that narrows a refusal (`ROUTER_ADMISSION_POLICY_VERSION`, CLAUDE.md §8);
+  - a new "unresolved parameters" input, or a relative-offset value in the tool
+    surface, changes the router inference contract and digests
+    (`docs/router-model-contract.md`).
+- **Prerequisite:** a production router session (G12 P2–P4). Until then the setting
+  either does not exist or behaves as *Ask directly* and says so.
+- The default value is an owner decision.
 
 ## Frontier provider routing
 
