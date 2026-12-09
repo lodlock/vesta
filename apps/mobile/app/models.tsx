@@ -823,6 +823,10 @@ function CatalogRow({
         <Text style={styles.rowError}>{activation.message}</Text>
       )}
       {installed && <ActivationError modelId={installed.id} />}
+      {/* G22-M1: a catalog download is the commonest installed GGUF, and this
+          card — not InstalledRow — is the only place it is drawn. Without this
+          line the action existed only for imports and ad-hoc HF downloads. */}
+      {installed && !downloading && <GenieXAlternateAction model={installed} />}
 
       {downloading && prog && (
         <ProgressBar

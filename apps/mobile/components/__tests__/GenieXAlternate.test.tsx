@@ -6,7 +6,9 @@
 import React from "react";
 import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { Alert, Text, TouchableOpacity } from "react-native";
-import { GenieXAlternateAction, GenieXAlternateFacts, offersGenieXAlternate } from "../GenieXAlternateAction";
+import {
+  GenieXAlternateAction, GenieXAlternateFacts, genieXAlternateOffer, offersGenieXAlternate,
+} from "../GenieXAlternateAction";
 import { GenieXComputeSelector } from "../GenieXComputeSelector";
 import { model } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
 import type { InstalledModel } from "../../lib/models/types";
@@ -79,6 +81,34 @@ describe("offersGenieXAlternate", () => {
 
   it("does not offer a second registration", () => {
     expect(offersGenieXAlternate(orig(), [orig(), alt()], true)).toBe(false);
+  });
+});
+
+describe("genieXAlternateOffer (A1, 0.4.1.1218)", () => {
+  it("offers the action on an active, pre-migration-21 row", () => {
+    expect(genieXAlternateOffer(orig({ isActive: true, sharedArtifactOf: null, ggufFileType: null }), [], true))
+      .toEqual({ show: "action" });
+  });
+
+  it("gives a reason, not silence, for a chat GGUF that cannot be registered now", () => {
+    expect(genieXAlternateOffer(orig(), [orig(), alt()], true)).toEqual({
+      show: "reason", reason: 'GenieX: already registered as "Qwen3 (GenieX)" (listed under Installed).' });
+    expect(genieXAlternateOffer(orig({ state: "verifying" }), [], true)).toEqual({
+      show: "reason", reason: "Run with GenieX (experimental) is offered once this model is ready." });
+  });
+
+  it("draws nothing where the action does not apply", () => {
+    expect(genieXAlternateOffer(orig(), [], false)).toEqual({ show: "none" });
+    expect(genieXAlternateOffer(alt(), [], true)).toEqual({ show: "none" });
+    expect(genieXAlternateOffer(orig({ role: "embedding" }), [], true)).toEqual({ show: "none" });
+    expect(genieXAlternateOffer(orig({ backend: "qualcomm_npu", artifact: "qairt_context" }), [], true)).toEqual({ show: "none" });
+  });
+
+  it("renders the reason line in place of the button", async () => {
+    Object.assign(mockState, { installed: [orig(), alt()] });
+    const t = await mount(<GenieXAlternateAction model={orig()} />);
+    expect(t.root.findAllByType(TouchableOpacity)).toHaveLength(0);
+    expect(texts(t)).toEqual(['GenieX: already registered as "Qwen3 (GenieX)" (listed under Installed).']);
   });
 });
 

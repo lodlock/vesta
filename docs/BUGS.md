@@ -4445,7 +4445,9 @@ missing instrumentation. **Goal:** G29.
 
 Branch `geniex-gguf-lane` (from `scheduling-intent-admission` at `4fada49`). Implementation
 and validation: `docs/reports/2026-12-08-g22-m1-implementation.md`; physical checklist:
-`docs/reports/2026-12-08-g22-m1-physical-checklist.md`. **Not in an APK yet.**
+`docs/reports/2026-12-08-g22-m1-physical-checklist.md`. **First APK: 0.4.1.1218 at `c0bbcd9`**
+(archived `recovery/lodnarb-1218-official/`); physical A1 failed on it (#132), fixed in source
+after it.
 
 - **#103 / #104 (partly addressed in source).** An installed catalog or imported GGUF can now
   be registered for GenieX llama.cpp from its Models row, sharing the file (no `adb`, no copy).
@@ -4467,6 +4469,69 @@ and validation: `docs/reports/2026-12-08-g22-m1-implementation.md`; physical che
     hybrid, where the quant allows, are chosen afterwards in the row's selector.
   - The earlier "GenieX load failure" remains **unverified** (no build, row or error text in
     the repository); M1 did not change or explain it.
+
+### 132. G22-M1 A1: catalog GGUFs never offered "Run with GenieX" (0.4.1.1218)
+**Status:** Fixed in source 2026-12-09 on `geniex-gguf-lane`; not in an APK. **Class:**
+confirmed defect in G22-M1 (incomplete UI wiring), not a regression of earlier behaviour.
+
+- **Observed (owner, official 0.4.1.1218 at `c0bbcd9`):** full-screen screenshots of Models.
+  Neither installed GGUF, Qwen3 1.7B Q4_K_M nor Qwen3 4B Instruct (2507) Q4_K_M (active),
+  offered **Run with GenieX (experimental)**; the active row showed only Active, Unload,
+  Verify, Delete. Diagnostics: GenieX available, bridge linked, probe complete. Stored path
+  `file:///data/user/0/com.postcog.lodnarb/files/models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf`.
+  Physical A1 failed; the rest of the checklist was blocked.
+- **Cause (exact):** `GenieXAlternateAction` was rendered only inside `InstalledRow`
+  (`app/models.tsx`). `InstalledRow` draws the Installed section, which lists only rows **no
+  catalog card shows** (`listedAsInstalled`). A catalog download is drawn by `CatalogRow`
+  under Recommended, which never rendered the action. Both owner models are catalog downloads,
+  so the action was unreachable for them; it appeared only for imports and ad-hoc Add-from-HF
+  downloads of non-catalog repos. M1's tests rendered the component directly and the screen
+  test only checked that the alternate was listed, so nothing exercised the action on a
+  catalog card.
+- **Ruled out:**
+  - *URI vs filesystem path:* `alternateEligibility` compares the stored `file://` URI with
+    `MODELS_DIR` (`documentDirectory + "models/"`, the same URI form) and accepts it; the
+    native side strips `file://` before `GgufModelPathGuard` (`loadLlamaCppByPath`), whose
+    checks (absolute, directly in `filesDir/models`, no symlink, canonical match, GGUF magic)
+    are unchanged. Not involved: eligibility is evaluated only on tap, and the button was never
+    drawn.
+  - *Migration v21:* pre-v21 rows read `sharedArtifactOf`/`ggufFileType` as null, which the
+    gate treats as an ordinary original.
+  - *Runtime availability / UI state:* the gate reads `isNpuBuild()` (module linked, constant
+    per build), not the probe; role `primary`, state `ready`, backend `llama_cpp` were all
+    satisfied.
+- **Fix:** `CatalogRow` renders `GenieXAlternateAction` for its installed row when not
+  downloading. The gate is now `genieXAlternateOffer` → `none` (not applicable: build without
+  GenieX, QAIRT/manager rows, alternates, embedding/router models) / `action` / `reason`: an
+  installed llama.cpp chat GGUF that cannot be registered right now shows a sentence instead of
+  silently losing the button ("GenieX: already registered as "…" (listed under Installed)." or
+  "…is offered once this model is ready."). Full eligibility (models directory, GGUF metadata,
+  name/metadata agreement) is still decided on tap with its refusal shown. No path,
+  containment, symlink, canonicalization, shared-file deletion, compute-selection or
+  attestation code changed. Existing rows need no unload, delete, re-import or re-download.
+- **Tests:** `app/__tests__/models-geniex-alternate.test.tsx` (real Models screen and store;
+  the owner's two catalog rows as stored before v21 with the device URI, one active; action on
+  both cards; registration reads and records the same URI with nothing removed, unloaded or
+  rewritten; reason line once registered; a `verifying` row gains the action on refresh to
+  `ready`; nothing in a build without GenieX). Negative control: with the `CatalogRow` line
+  removed, 4 of its 5 tests fail. `GenieXAlternate.test.tsx` (offer verdicts, reason rendering);
+  `geniex-alternate-storage.test.ts` (real SQLite: a pre-v21 active catalog row with the
+  device URI is eligible as it stands).
+- **Checklist corrected:** `docs/reports/2026-12-08-g22-m1-physical-checklist.md` A1/A4/F2
+  wording, and section G: the old G2 asked for a catalog re-download while G1's GenieX row still
+  named the file, which `runDownload` refuses by design. G is now an ordered sequence (G2
+  expects that refusal; the re-download follows G3's removal of the last row).
+
+### Owner performance observations on 0.4.1.1218 (recorded, not established; G29)
+
+- **8.978 s CPU-reported response:** the owner considers this about ten times faster than
+  historical CPU experience on this device (1215 llama.rn turns took ~55–63 s, #130). Not a
+  representative CPU baseline and **not** evidence of GPU execution (no GenieX row could be
+  registered on 1218; A1 failed). Unexplained until G29 records new prompt tokens, restore
+  outcome and decode wall time; a prefix-cache hit is one candidate, not a finding.
+- **KV reuse reported as 1634 of 1589 tokens:** cached tokens exceed the prompt, which is
+  impossible as a reuse fraction. An instrumentation defect in what is reported, kept under
+  #130 / G29; not investigated or changed here.
 
 ### Build numbers 1216 and 1217 consumed by agent Kotlin compiles (allowed gaps)
 

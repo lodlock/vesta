@@ -15,14 +15,46 @@ import { isGenieXPathRegistration } from "../lib/models/geniex-gguf-lane";
 import { useModelStore } from "../lib/store/model-store";
 import { colors, spacing, typography } from "../lib/theme";
 
-/** Whether `model` is a row this action may be offered on. Pure. */
+/**
+ * What a row shows for this action. Pure.
+ *
+ * - `none`: the action does not apply to this kind of row at all (a build
+ *   without GenieX, a QAIRT or manager-imported row, an alternate itself, an
+ *   embedding or router model). Nothing is drawn.
+ * - `action`: the button.
+ * - `reason`: an installed llama.cpp chat GGUF that cannot be registered right
+ *   now. The sentence is drawn instead of the button, so the function is never
+ *   silently missing from a row that would otherwise qualify.
+ *
+ * The full eligibility (models directory, GGUF metadata, filename/metadata
+ * agreement) is decided by `alternateEligibility` when the button is tapped;
+ * its refusals are shown then.
+ */
+export type GenieXAlternateOffer =
+  | { show: "none" }
+  | { show: "action" }
+  | { show: "reason"; reason: string };
+
+export function genieXAlternateOffer(model: InstalledModel, installed: readonly InstalledModel[],
+  inBuild: boolean): GenieXAlternateOffer {
+  if (!inBuild) return { show: "none" };
+  if (model.backend !== "llama_cpp" || model.artifact !== "gguf") return { show: "none" };
+  if (model.runtimeModelName || model.sharedArtifactOf || model.role !== "primary") return { show: "none" };
+  const existing = installed.find((m) => m.id !== model.id && m.backend === "geniex_llama_cpp" &&
+    (m.sharedArtifactOf === model.id || m.filePath === model.filePath));
+  if (existing) {
+    return { show: "reason", reason: `GenieX: already registered as "${existing.displayName}" (listed under Installed).` };
+  }
+  if (model.state !== "ready") {
+    return { show: "reason", reason: "Run with GenieX (experimental) is offered once this model is ready." };
+  }
+  return { show: "action" };
+}
+
+/** Whether the button itself is drawn for `model`. Pure. */
 export function offersGenieXAlternate(model: InstalledModel, installed: readonly InstalledModel[],
   inBuild: boolean): boolean {
-  if (!inBuild) return false;
-  if (model.state !== "ready" || model.backend !== "llama_cpp" || model.artifact !== "gguf") return false;
-  if (model.runtimeModelName || model.sharedArtifactOf || model.role !== "primary") return false;
-  return !installed.some((m) => m.id !== model.id && m.backend === "geniex_llama_cpp" &&
-    (m.sharedArtifactOf === model.id || m.filePath === model.filePath));
+  return genieXAlternateOffer(model, installed, inBuild).show === "action";
 }
 
 export function GenieXAlternateAction({ model }: { model: InstalledModel }) {
@@ -30,7 +62,11 @@ export function GenieXAlternateAction({ model }: { model: InstalledModel }) {
   const preview = useModelStore((s) => s.previewGenieXAlternate);
   const register = useModelStore((s) => s.registerGenieXAlternate);
   const [busy, setBusy] = useState(false);
-  if (!offersGenieXAlternate(model, installed, isNpuBuild())) return null;
+  const offer = genieXAlternateOffer(model, installed, isNpuBuild());
+  if (offer.show === "none") return null;
+  if (offer.show === "reason") {
+    return <Text style={styles.hint} testID={`geniex-alternate-reason-${model.id}`}>{offer.reason}</Text>;
+  }
 
   const start = async () => {
     if (busy) return;

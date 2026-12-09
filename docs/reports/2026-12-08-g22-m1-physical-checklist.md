@@ -1,7 +1,7 @@
 # G22-M1 physical acceptance checklist — GenieX execution for an installed GGUF
 
-**Branch:** `geniex-gguf-lane`. **Needs:** an official APK built from this branch's commit (not
-built yet; not authorized in this milestone). **Device:** the owner's OnePlus 15 (SM8850).
+**Branch:** `geniex-gguf-lane`. **Needs:** an official APK built from this branch at or after the
+#132 fix (1218, at `c0bbcd9`, predates it and fails A1). **Device:** the owner's OnePlus 15 (SM8850).
 **Model:** the catalog Qwen3 4B Instruct 2507 GGUF Q4_K_M, already installed on the llama.cpp
 lane. A Q4_0 GGUF is optional (section E).
 
@@ -16,10 +16,10 @@ automatic backend switch, or a deleted file still named by another entry is a fa
 
 | # | Step | Expected |
 |---|---|---|
-| A1 | Note free storage (Android Settings → Storage). Open **Models**. | The Q4_K_M row shows **Run with GenieX (experimental)**. QAIRT rows and the embedding model (Nomic Embed) do not. |
+| A1 | Note free storage (Android Settings → Storage). Open **Models**. | The Q4_K_M **catalog card** under Recommended (active or not; downloaded before this build is fine) shows **Run with GenieX (experimental)**, as does any other installed llama.cpp chat GGUF (catalog card or Installed). QAIRT rows and the embedding model (Nomic Embed) do not. Nothing has to be unloaded, deleted, re-imported or re-downloaded first. *(Failed on 1218: the action was drawn only for Installed-section rows, never on catalog cards; fixed after 1218, see BUGS #132.)* |
 | A2 | Tap it. | "Reading GGUF metadata..." briefly, then a dialog: *Quantization (from the file's GGUF metadata): Q4_K_M*; *HTP and hybrid are not offered: this quantization has no Hexagon kernels*; *Nothing falls back to llama.cpp CPU automatically*; buttons **Cancel / CPU / GPU (OpenCL)**. |
 | A3 | Cancel. | Nothing changes; no new row. |
-| A4 | Repeat; choose **GPU (OpenCL)**. | A second row, *Qwen3 4B Instruct 2507 (GenieX)*: "Backend: GenieX llama.cpp · EXPERIMENTAL", "Quantization (GGUF metadata): Q4_K_M (file_type 15)", "Shares its file with: Qwen3 4B Instruct 2507". The original row is unchanged and no longer offers the action. Free storage is unchanged (no ~2.5 GB copy). |
+| A4 | Repeat; choose **GPU (OpenCL)**. | A second row, *Qwen3 4B Instruct 2507 (GenieX)*: "Backend: GenieX llama.cpp · EXPERIMENTAL", "Quantization (GGUF metadata): Q4_K_M (file_type 15)", "Shares its file with: Qwen3 4B Instruct 2507". The original row is unchanged; in place of the action it reads *GenieX: already registered as "Qwen3 4B Instruct (2507) (GenieX)" (listed under Installed).* Free storage is unchanged (no ~2.5 GB copy). |
 | A5 | On the new row, read the compute selector. | Selected: Adreno GPU (OpenCL). Every mode reads "· experimental". HTP / NPU only and HTP + CPU hybrid are disabled with "Not offered: Q4_K_M has no Hexagon (HTP) kernels…". |
 | A6 | Verify on the new row (if offered). | Hashes the same file; matches the recorded digest. |
 
@@ -70,16 +70,22 @@ paths (Add from Hugging Face `unsloth/Qwen3-4B-Instruct-2507-GGUF`, file
 | # | Step | Expected |
 |---|---|---|
 | F1 | Rename-mismatch is not reachable from the UI; skip unless a mislabelled file is at hand. | "The file name says X but its metadata declares Y. Not registered." No row. |
-| F2 | Try Run with GenieX a second time on the same original. | Not offered (button absent). |
+| F2 | Try Run with GenieX a second time on the same original. | Not offered: no button; the card states it is already registered and where the entry is. |
 
 ## G. Deletion safety (both directions)
 
+Run in this order. Each step starts from the state the previous one left. (Corrected after
+1218: the earlier G2 asked for a re-download while the GenieX row from G1 still named the
+catalog file, which the app refuses by design — a download onto a path another entry names would
+overwrite or, on failure, unlink that entry's live bytes.)
+
 | # | Step | Expected |
 |---|---|---|
-| G1 | With the GenieX row **not** loaded, delete the **original** row. | Only that row disappears. The GenieX row stays, reads "Shares its file with: a deleted entry (this entry now holds the file)", and still loads and answers. Free storage unchanged. |
-| G2 | Re-download the catalog Q4_K_M (new row), register a new GenieX alternate, then delete the **GenieX** row first. | Only that row disappears; the llama.cpp row still loads and answers. Free storage unchanged. |
-| G3 | Delete the last remaining row naming a file. | The file is removed (free storage rises by ~2.5 GB). |
-| G4 | With the GenieX row loaded and active, delete the original row. | The GenieX session is not unloaded; answering continues. |
+| G1 | With the GenieX row **not** loaded, delete the **original** row. | Only that row disappears. The GenieX row stays, reads "Shares its file with: a deleted entry (this entry now holds the file)", and still loads and answers. Free storage unchanged. The catalog card now offers **Download** (it has no llama.cpp row). |
+| G2 | While the GenieX row from G1 still exists, tap **Download** on the Q4_K_M catalog card. | Refused, nothing downloaded: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf is already on this device as "… (GenieX)". Delete that entry first to download it again." The GenieX row and its file are untouched. |
+| G3 | Delete the GenieX row (now the last row naming the file; unload it first if it is loaded). | The file is removed (free storage rises by ~2.5 GB). |
+| G4 | Download the catalog Q4_K_M again; when ready, Run with GenieX on it (any mode); then delete the **GenieX** row first. | Only the GenieX row disappears; the llama.cpp row still loads and answers. Free storage unchanged by the delete. |
+| G5 | Run with GenieX on it again; activate the GenieX row and get an answer; then, with it loaded and active, delete the **original** row. | The GenieX session is not unloaded; answering continues. The GenieX row now holds the file. |
 
 ## H. Regressions to spot-check
 

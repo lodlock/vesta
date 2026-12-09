@@ -79,3 +79,22 @@ it("reads a row written before migration 21 as not an alternate", async () => {
   const old = await reg.getModelById("old");
   expect(old).toMatchObject({ backend: "llama_cpp", sharedArtifactOf: null, ggufFileType: null });
 });
+
+// G22-M1 acceptance A1 (0.4.1.1218): the owner's catalog rows were written
+// before migration 21 and store a `file://` URI. Read back through the real
+// registry, such a row — active — is eligible as it stands: no unload, delete,
+// re-import or re-download is needed to register it.
+it("admits a pre-migration-21 catalog row with its stored file:// URI, active, as it stands", async () => {
+  const reg = boot();
+  await reg.listInstalled();
+  file.raw.prepare(`INSERT INTO models (id, display_name, hf_repo, hf_file, file_path, quant, size_bytes, context_size, role, state, is_active, created_at)
+    VALUES ('q4', 'Qwen3 4B Instruct (2507)', 'unsloth/Qwen3-4B-Instruct-2507-GGUF', 'Qwen3-4B-Instruct-2507-Q4_K_M.gguf', ?, 'Q4_K_M', 1, 4096, 'primary', 'ready', 1, 1)`).run(PATH);
+  const old = (await reg.getModelById("q4"))!;
+  expect(old).toMatchObject({ filePath: PATH, isActive: true, sharedArtifactOf: null, runtimeModelName: null });
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { alternateEligibility } = require("../../models/geniex-gguf-lane") as typeof import("../../models/geniex-gguf-lane");
+  const verdict = alternateEligibility(old, await reg.listInstalled(),
+    { ok: true, version: 3, architecture: "qwen3", name: null, fileType: 15, quantizationVersion: 2 },
+    { genieXInBuild: true, modelsDir: "file:///data/user/0/com.postcog.lodnarb/files/models/" });
+  expect(verdict).toEqual({ ok: true, quant: "Q4_K_M", fileType: 15, warnings: [] });
+});
