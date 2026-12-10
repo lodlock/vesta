@@ -13,13 +13,10 @@ import * as DocumentPicker from "expo-document-picker";
 import { ModelName } from "../components/ModelName";
 import { GenieXComputeSelector } from "../components/GenieXComputeSelector";
 import { GenieXAlternateAction, GenieXAlternateFacts } from "../components/GenieXAlternateAction";
-import { isGenieXPathRegistration } from "../lib/models/geniex-gguf-lane";
-
-/** Rows the Installed section lists: everything no catalog card shows. */
-function listedAsInstalled(m: InstalledModel): boolean {
-  if (isNpuModel(m)) return false;
-  return isGenieXPathRegistration(m) || !CATALOG.some((c) => c.hfRepo === m.hfRepo);
-}
+import { genieXOffersForQuant } from "../lib/models/geniex-gguf-lane";
+import { catalogCardRows, needsQuantCheck } from "../lib/models/catalog-identity";
+import { ComputeChooser, downloadLaneOptions, genieXRuntimeState, laneForKey } from "../components/ComputeChooser";
+import { isNpuBuild } from "../lib/native/npu";
 import { useModelStore, type NpuStatus } from "../lib/store/model-store";
 import { CATALOG } from "../lib/models/catalog";
 import { upstreamVariantEvidence } from "../lib/models/upstream-variants";
@@ -83,6 +80,7 @@ export default function ModelsScreen() {
   const refresh = useModelStore((s) => s.refresh);
   const loadThinkingEvidence = useModelStore((s) => s.loadThinkingEvidence);
   const downloadFromCatalog = useModelStore((s) => s.downloadFromCatalog);
+  const checkCatalogQuant = useModelStore((s) => s.checkCatalogQuant);
   const downloadFromRepo = useModelStore((s) => s.downloadFromRepo);
   const activate = useModelStore((s) => s.activate);
   const unload = useModelStore((s) => s.unload);
@@ -132,14 +130,31 @@ export default function ModelsScreen() {
     void loadCachedNpuHub();
   }, [refresh, loadCachedNpuHub, loadThinkingEvidence]);
 
-  const installedByRepo = useCallback(
-    // The catalog card's row is the llama.cpp download. An alternate GenieX
-    // registration (G22-M1) carries the same repo but is its own entry, listed
-    // under Installed, so it is never the one this card shows or deletes.
-    (repo: string): InstalledModel | undefined =>
-      installed.find((m) => m.hfRepo === repo && !isGenieXPathRegistration(m)),
-    [installed],
+  // G22-M2: which row each catalog card shows, by (repository, file,
+  // metadata quantization, provenance) — never by repository alone
+  // (lib/models/catalog-identity.ts). An alternate GenieX registration
+  // (G22-M1) is never a card's row; it is its own entry under Installed.
+  const cardRows = useMemo(() => catalogCardRows(CATALOG, installed), [installed]);
+  const cardRowIds = useMemo(() => new Set([...cardRows.values()].map((m) => m.id)), [cardRows]);
+  // Rows the Installed section lists: every GGUF no catalog card shows.
+  const listedAsInstalled = useCallback(
+    (m: InstalledModel) => !isNpuModel(m) && !cardRowIds.has(m.id),
+    [cardRowIds],
   );
+  // A ready file that is exactly a strict entry's (an earlier "Add from
+  // HuggingFace" of the Q4_0, say) is claimed by its card only once its own
+  // metadata has been read; until then it stays under Installed.
+  useEffect(() => {
+    installed.filter((m) => needsQuantCheck(m, CATALOG)).forEach((m) => { void checkCatalogQuant(m.id); });
+  }, [installed, checkCatalogQuant]);
+  // The entry whose runtime / compute choice is open (G22-M2, D-M2-2).
+  const [laneFor, setLaneFor] = useState<CatalogModel | null>(null);
+  const startCatalogDownload = useCallback((m: CatalogModel) => {
+    // One runtime in a build without GenieX, and embeddings stay on llama.cpp:
+    // nothing to choose.
+    if (isNpuBuild() && m.role === "primary") setLaneFor(m);
+    else void downloadFromCatalog(m);
+  }, [downloadFromCatalog]);
 
   // A bundle and a GGUF are verified against different things, so the row's
   // Verify button dispatches on the artifact rather than the two sharing one
@@ -297,7 +312,7 @@ export default function ModelsScreen() {
     const represented = (row: InstalledModel | undefined) => {
       if (row) representedIds.add(row.id);
     };
-    CATALOG.forEach((m) => represented(installedByRepo(m.hfRepo)));
+    cardRows.forEach((row) => represented(row));
     if (npu.inBuild && npu.available) {
       // These visible cards all render InstalledActions for this exact row.
       // Catalog presence or Hub availability alone never owns an installation.
@@ -305,7 +320,7 @@ export default function ModelsScreen() {
       hubBreakdown?.compatible.forEach((m) => represented(installedNpu(m.entry.name)));
     }
     return installed.filter((m) => isNpuModel(m) && !representedIds.has(m.id));
-  }, [installed, installedByRepo, installedNpu, curatedManagedIds, npu.inBuild, npu.available, hubBreakdown]);
+  }, [installed, cardRows, installedNpu, curatedManagedIds, npu.inBuild, npu.available, hubBreakdown]);
 
   return (
     <KeyboardAwareScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -357,10 +372,10 @@ export default function ModelsScreen() {
         <CatalogRow
           key={m.id}
           model={m}
-          installed={installedByRepo(m.hfRepo)}
+          installed={cardRows.get(m.id)}
           progress={progress}
           fit={fitLabel(m.minRamMb, caps?.totalRamMb ?? null, m.sizeBytesApprox, freeBytes)}
-          onDownload={() => downloadFromCatalog(m)}
+          onDownload={() => startCatalogDownload(m)}
           onActivate={activate}
           onUnload={handleUnload}
           onCancel={cancel}
@@ -368,6 +383,22 @@ export default function ModelsScreen() {
           onVerify={verify}
         />
       ))}
+
+      <ComputeChooser
+        visible={!!laneFor}
+        title={laneFor ? `Download ${laneFor.displayName}` : ""}
+        lines={laneFor ? downloadChooserLines(laneFor) : []}
+        options={laneFor ? downloadLaneOptions(genieXOffersForQuant(laneFor.quant), genieXRuntimeState(npu)) : []}
+        confirmLabel="Download"
+        onCancel={() => setLaneFor(null)}
+        onConfirm={(key) => {
+          const entry = laneFor;
+          setLaneFor(null);
+          const lane = laneForKey(key);
+          if (entry && lane) void downloadFromCatalog(entry, lane);
+        }}
+        testID="catalog-lane-chooser"
+      />
 
       {/* Qualcomm NPU.
           A whole separate section rather than another row in Recommended, and
@@ -561,6 +592,20 @@ export default function ModelsScreen() {
       )}
     </KeyboardAwareScrollView>
   );
+}
+
+/** What the download chooser says before the user picks a runtime. Pure. */
+function downloadChooserLines(m: CatalogModel): string[] {
+  return [
+    `Choose how ${m.displayName} will run. The file is downloaded once either way.`,
+    "llama.cpp runs it on the CPU with llama.rn.",
+    "GenieX llama.cpp runs the same file with Qualcomm's runtime, on the compute mode you choose. " +
+      "It is downloaded as a llama.cpp model and, once verified, registered for GenieX — no second download.",
+    m.strictFile
+      ? `Quantization: ${m.quant}. Only the exact file ${m.preferredFile}, with the SHA-256 HuggingFace publishes for it, is downloaded, and its own GGUF metadata must declare ${m.quant}.`
+      : `Quantization: ${m.quant}.`,
+    "Every GenieX mode is experimental until it has generated successfully on this device. Nothing falls back to another runtime automatically.",
+  ];
 }
 
 function fitStyle(level: FitLabel["level"]) {

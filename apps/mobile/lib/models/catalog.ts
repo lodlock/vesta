@@ -51,6 +51,31 @@ export const CATALOG: CatalogModel[] = [
     licenseUrl: APACHE,
   },
   {
+    // G22-M2. The same model as the entry above, in the quantization the
+    // Hexagon (HTP) kernels support: the file Qualcomm names for GenieX
+    // llama.cpp. Its own card, its own file, its own row; it never adopts the
+    // Q4_K_M download and the Q4_K_M card never adopts it (catalog-identity.ts).
+    id: "qwen3-4b-instruct-2507-q4_0",
+    displayName: "Qwen3 4B Instruct (2507) Q4_0",
+    description:
+      "The same model in Q4_0, the quantization Qualcomm's Hexagon (HTP) kernels support. Choose it to run on the NPU or HTP + CPU hybrid with GenieX (experimental). A separate file from the Q4_K_M entry.",
+    hfRepo: "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+    preferredFile: "Qwen3-4B-Instruct-2507-Q4_0.gguf",
+    quant: "Q4_0",
+    strictFile: true,
+    // The live tree listed 2,375,773,280 bytes on 2026-12-10; the download
+    // uses the size and SHA-256 the tree lists at that moment, never this.
+    sizeBytesApprox: 2_380_000_000,
+    minRamMb: 4096,
+    paramsB: 4,
+    contextSize: 4096,
+    role: "primary",
+    recommendedFor: "phone",
+    supportsTools: true,
+    license: "Apache-2.0",
+    licenseUrl: APACHE,
+  },
+  {
     id: "qwen3-8b-q4",
     displayName: "Qwen3 8B",
     description:

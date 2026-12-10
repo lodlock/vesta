@@ -59,7 +59,7 @@ beforeEach(() => {
   mockConfig.geniex_compute_unit = "hybrid";
   mockInBuild = true;
   Object.assign(mockState, {
-    installed: [orig()], activating: null, unloading: false, reloadActive: jest.fn(),
+    installed: [orig()], activating: null, unloading: false, reloadActive: jest.fn(), npu: undefined,
     previewGenieXAlternate: mockPreview, registerGenieXAlternate: mockRegister,
   });
 });
@@ -112,22 +112,68 @@ describe("genieXAlternateOffer (A1, 0.4.1.1218)", () => {
   });
 });
 
-describe("the registration dialog", () => {
-  it("states the metadata quantization and asks for CPU or GPU explicitly", async () => {
+// G22-M2 (D-M2-5): the registration asks in the shared compute chooser, which
+// lists all four units, rather than a three-button Alert that held CPU and GPU.
+const option = (t: ReactTestRenderer, key: string) =>
+  t.root.findAll((n) => n.type === TouchableOpacity && n.props.testID === `chooser-option-${key}`)[0];
+const confirm = (t: ReactTestRenderer) =>
+  t.root.findAll((n) => n.type === TouchableOpacity && n.props.testID === "chooser-confirm")[0];
+
+describe("the registration chooser", () => {
+  it("states the metadata quantization, offers four units with HTP/hybrid disabled for Q4_K_M, and preselects nothing", async () => {
     mockPreview.mockResolvedValueOnce({ ok: true, quant: "Q4_K_M", fileType: 15, warnings: [] });
     const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
     const t = await mount(<GenieXAlternateAction model={orig()} />);
     await act(async () => { await radio(t, "Run with GenieX (experimental)").props.onPress(); });
-    const [title, body, buttons] = alert.mock.calls[0] as [string, string, { text: string; onPress?: () => void }[]];
-    expect(title).toBe("Run with GenieX (experimental)");
+    expect(alert).not.toHaveBeenCalled();
+    const body = texts(t).join(" | ");
     expect(body).toMatch(/GGUF metadata\): Q4_K_M/);
     expect(body).toMatch(/not copied or moved/);
     expect(body).toMatch(/HTP and hybrid are not offered/);
     expect(body).toMatch(/Nothing falls back to llama\.cpp CPU automatically/);
-    expect(buttons.map((b) => b.text)).toEqual(["Cancel", "CPU", "GPU (OpenCL)"]);
+    for (const unit of ["cpu", "gpu"]) expect(option(t, `geniex:${unit}`).props.disabled).toBe(false);
+    for (const unit of ["npu", "hybrid"]) expect(option(t, `geniex:${unit}`).props.disabled).toBe(true);
+    expect(texts(t).filter((x) => /^Not offered: Q4_K_M has no Hexagon/.test(x))).toHaveLength(2);
+    // Nothing chosen yet: the confirm button cannot register anything.
+    expect(confirm(t).props.disabled).toBe(true);
+    // A disabled unit cannot be picked.
+    await act(async () => { option(t, "geniex:npu").props.onPress?.(); });
+    expect(confirm(t).props.disabled).toBe(true);
+    await act(async () => { option(t, "geniex:gpu").props.onPress(); });
     expect(mockRegister).not.toHaveBeenCalled();
-    buttons[2].onPress!();
+    await act(async () => { confirm(t).props.onPress(); });
     expect(mockRegister).toHaveBeenCalledWith("orig", "gpu");
+  });
+
+  it("offers HTP and HTP + CPU hybrid directly for a Q4_0 file", async () => {
+    mockPreview.mockResolvedValueOnce({ ok: true, quant: "Q4_0", fileType: 2, warnings: [] });
+    const t = await mount(<GenieXAlternateAction model={orig({ hfFile: "x-Q4_0.gguf" })} />);
+    await act(async () => { await radio(t, "Run with GenieX (experimental)").props.onPress(); });
+    for (const unit of ["cpu", "gpu", "npu", "hybrid"]) expect(option(t, `geniex:${unit}`).props.disabled).toBe(false);
+    await act(async () => { option(t, "geniex:hybrid").props.onPress(); });
+    await act(async () => { confirm(t).props.onPress(); });
+    expect(mockRegister).toHaveBeenCalledWith("orig", "hybrid");
+  });
+
+  it("disables every unit, with the runtime's reason, when GenieX did not start on this device", async () => {
+    Object.assign(mockState, { npu: { inBuild: true, probed: true, available: false, reason: "no HTP session" } });
+    mockPreview.mockResolvedValueOnce({ ok: true, quant: "Q4_0", fileType: 2, warnings: [] });
+    const t = await mount(<GenieXAlternateAction model={orig()} />);
+    await act(async () => { await radio(t, "Run with GenieX (experimental)").props.onPress(); });
+    for (const unit of ["cpu", "gpu", "npu", "hybrid"]) expect(option(t, `geniex:${unit}`).props.disabled).toBe(true);
+    expect(texts(t)).toContain("Not offered: The GenieX runtime did not start on this device: no HTP session");
+  });
+
+  it("Cancel registers nothing", async () => {
+    mockPreview.mockResolvedValueOnce({ ok: true, quant: "Q4_0", fileType: 2, warnings: [] });
+    const t = await mount(<GenieXAlternateAction model={orig()} />);
+    await act(async () => { await radio(t, "Run with GenieX (experimental)").props.onPress(); });
+    await act(async () => { option(t, "geniex:npu").props.onPress(); });
+    await act(async () => {
+      t.root.findAll((n) => n.type === TouchableOpacity && n.props.testID === "chooser-cancel")[0].props.onPress();
+    });
+    expect(mockRegister).not.toHaveBeenCalled();
+    expect(option(t, "geniex:npu")).toBeUndefined();
   });
 
   it("shows a refusal and registers nothing", async () => {

@@ -171,10 +171,13 @@ it("accepts the stored file:// URI as the models directory and registers the sam
   const tree = await renderScreen();
   await act(async () => { await action(card(tree, "q4"))[0].props.onPress(); });
   expect(mockReadMeta).toHaveBeenCalledWith(`${FILES}models/Qwen3-4B-Instruct-2507-Q4_K_M.gguf`);
-  const [title, body, buttons] = alert.mock.calls[0] as [string, string, { text: string; onPress?: () => void }[]];
-  expect(title).toBe("Run with GenieX (experimental)");
-  expect(body).toMatch(/GGUF metadata\): Q4_K_M/);
-  await act(async () => { buttons.find((b) => b.text === "GPU (OpenCL)")!.onPress!(); });
+  // G22-M2 (D-M2-5): the choice is made in the shared compute chooser.
+  expect(alert).not.toHaveBeenCalled();
+  const chooser = card(tree, "q4");
+  expect(textsIn(chooser)).toContain("Quantization (from the file's GGUF metadata): Q4_K_M.");
+  const pick = (testID: string) => chooser.findAll((n) => n.type === TouchableOpacity && n.props.testID === testID)[0];
+  await act(async () => { pick("chooser-option-geniex:gpu").props.onPress(); });
+  await act(async () => { pick("chooser-confirm").props.onPress(); });
   await act(async () => { await new Promise((r) => setImmediate(r)); });
   expect(registry.insertModel).toHaveBeenCalledWith(expect.objectContaining({
     backend: "geniex_llama_cpp", artifact: "gguf", runtimeModelName: null,

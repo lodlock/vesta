@@ -950,6 +950,32 @@ name the same file; the original row is unchanged.
   what was requested; whether ggml-opencl ran the matmuls on the Adreno is not attested.
   There is no automatic fallback from a GenieX alternate to llama.rn.
 
+### Q4_0 from the catalog and the runtime choice at download (G22-M2, 2026-12-10)
+
+- **A Hexagon-quant catalog entry.** "Qwen3 4B Instruct (2507) Q4_0"
+  (`unsloth/Qwen3-4B-Instruct-2507-GGUF`, `Qwen3-4B-Instruct-2507-Q4_0.gguf`) is a separate
+  card from the Q4_K_M entry. It is **strict** (`CatalogModel.strictFile`): only that exact file,
+  only with the SHA-256 the live listing publishes, no quant-substring or first-file fallback,
+  and no download when the listing is unavailable. After download the file's own
+  `general.file_type` must declare Q4_0; the label is written from the metadata, and a mismatch
+  leaves an ordinary llama.cpp row under Installed with what it really is, with no GenieX
+  registration.
+- **Card ownership** (`lib/models/catalog-identity.ts`): by repository, file, metadata
+  quantization and catalog provenance, never by repository alone. A file added by hand from the
+  same repository is listed under Installed; an ambiguous claim stays there too.
+- **Explicit runtime and compute at download** (GenieX builds, chat entries): llama.cpp
+  (llama.rn) or GenieX llama.cpp with CPU, GPU, HTP or HTP + CPU hybrid, offered from
+  `genieXComputeOffers` for the entry's quantization; nothing preselected. GenieX downloads
+  exactly as llama.cpp does and then performs the M1 registration on the ready, verified row.
+  The choice lives only in that call: an interrupted download or a restart registers nothing,
+  and "Run with GenieX" on the row remains available. A GenieX choice does not auto-activate
+  the llama.rn row.
+- **The same four-unit chooser** replaces M1's CPU/GPU-only registration dialog
+  (`components/ComputeChooser.tsx`). A unit the quantization is not offered, or every GenieX unit
+  when the runtime was probed and did not start, is drawn disabled with the reason.
+- Evidence, attestation, fallback and session rules are unchanged; `computeAttested` stays
+  false.
+
 ---
 
 ## 7. What "NPU" is allowed to mean

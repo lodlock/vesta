@@ -281,6 +281,29 @@ export async function finalizeModel(
 }
 
 /**
+ * G22-M2: records what a GGUF's OWN metadata declared about its quantization
+ * (`general.file_type`, and the label this build knows it by, or null).
+ *
+ * Written for a row a quantization-specific catalog entry depends on, once the
+ * file has been read. `quant` is overwritten on purpose: until now it held the
+ * catalog's label, which is a claim about the file, and the metadata is the
+ * file's own answer.
+ */
+export async function setModelGgufMetadata(
+  id: string,
+  fileType: number | null,
+  quant: string | null,
+): Promise<void> {
+  const d = await getDatabase();
+  await d.runAsync(
+    `UPDATE models SET gguf_file_type = ?, quant = ? WHERE id = ?`,
+    fileType,
+    quant,
+    id,
+  );
+}
+
+/**
  * Commits a downloaded NPU bundle: the paths the runtime resolved, the measured
  * total size, and the per-file manifest.
  *

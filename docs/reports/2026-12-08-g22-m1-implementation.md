@@ -99,7 +99,8 @@ daemon, no configuration cache):
   ran the K-quant matmuls on the Adreno is not visible; the physical numbers will show whether it
   helps.
 - The registration dialog offers CPU and GPU only (Android's three-button limit); HTP and hybrid
-  are chosen afterwards in the selector, where the quant allows.
+  are chosen afterwards in the selector, where the quant allows. *(Superseded by G22-M2: the
+  registration now uses the four-unit chooser, `docs/reports/2026-12-10-g22-m2-implementation.md`.)*
 - The selector's "experimental" suffix is static on a path row; confirmed state per mode is in
   the fallback profile and Diagnostics.
 - The earlier GenieX load failure is still unverified; M1 neither reproduces nor explains it.

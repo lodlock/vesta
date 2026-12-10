@@ -244,7 +244,8 @@ describe("downloading over a file another row names", () => {
       id: "qwen3-4b-2507", displayName: "Qwen3 4B Instruct 2507", description: "", hfRepo: "unsloth/Qwen3-4B-Instruct-2507-GGUF",
       preferredFile: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", quant: "Q4_K_M", sizeBytesApprox: 2.5e9, minRamMb: 6000,
       paramsB: 4, contextSize: 4096, role: "primary", recommendedFor: "phone", supportsTools: true, license: "apache-2.0",
-    });
+    // G22-M2 (D-M2-2): a GenieX build downloads a chat entry only with an explicit lane.
+    }, { runtime: "llama_cpp" });
     expect(m(insertModel)).not.toHaveBeenCalled();
     expect(m(downloadModel)).not.toHaveBeenCalled();
     expect(m(deleteModelFile)).not.toHaveBeenCalled();

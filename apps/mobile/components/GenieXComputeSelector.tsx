@@ -9,16 +9,11 @@ import {
 } from "../lib/models/geniex-compute";
 import { genieXLlamaCppBackend } from "../lib/llm/backends/geniex-llamacpp-instance";
 import { getModelInfo, loadedBackendId, loadedSession } from "../lib/llm/llm-engine";
-import { genieXComputeOffers, isGenieXPathRegistration } from "../lib/models/geniex-gguf-lane";
+import { GENIEX_UNIT_LABELS, genieXComputeOffers, isGenieXPathRegistration } from "../lib/models/geniex-gguf-lane";
 import { useModelStore } from "../lib/store/model-store";
 import { colors, spacing, typography } from "../lib/theme";
 
-const LABELS: Record<GenieXComputeUnit, string> = {
-  npu: "HTP / NPU only",
-  hybrid: "HTP + CPU hybrid",
-  gpu: "Adreno GPU (OpenCL)",
-  cpu: "CPU (GenieX llama.cpp)",
-};
+const LABELS = GENIEX_UNIT_LABELS;
 
 /**
  * Every compute unit the EXISTING GenieX llama.cpp lane can actually be asked

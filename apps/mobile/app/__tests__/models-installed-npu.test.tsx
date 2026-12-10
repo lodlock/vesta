@@ -297,7 +297,11 @@ it("dedupes only the actual row attached to a card, not every row with the same 
 
 it("preserves non-NPU Installed and Recommended behavior", async () => {
   const local = model("Local GGUF", { backend: "llama_cpp", artifact: "gguf", runtimeModelName: null });
-  const catalog = model("Catalog GGUF", { backend: "llama_cpp", artifact: "gguf", hfRepo: CATALOG[0].hfRepo });
+  // A real catalog download (G22-M2 keys a card by repository AND file).
+  const catalog = model("Catalog GGUF", {
+    backend: "llama_cpp", artifact: "gguf", runtimeModelName: null,
+    hfRepo: CATALOG[0].hfRepo, hfFile: CATALOG[0].preferredFile,
+  });
   await renderScreen([local, catalog]);
   expect(installedRow(local)).toHaveLength(1);
   expect(installedRow(catalog)).toHaveLength(0);

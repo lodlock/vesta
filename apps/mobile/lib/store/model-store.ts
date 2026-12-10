@@ -27,6 +27,7 @@ import {
   removeModel,
   setModelThinkingCapability,
   otherRowsNamingFile,
+  setModelGgufMetadata,
 } from "../models/model-registry";
 import { deriveThinkingRecord, thinkingRecordFromGgufInfo } from "../models/thinking-probe";
 import {
@@ -121,8 +122,13 @@ import {
   alternateEligibility,
   alternateRow,
   genieXUnitRefusal,
+  genieXOffersForQuant,
+  ggufFileTypeLabel,
   type AlternateEligibility,
+  type DownloadLane,
 } from "../models/geniex-gguf-lane";
+import { needsQuantCheck, pickStrictCatalogFile } from "../models/catalog-identity";
+import { CATALOG } from "../models/catalog";
 import { saveGenieXModelComputeUnit } from "../models/geniex-compute";
 import { genieXLlamaCppBackend } from "../llm/backends/geniex-llamacpp-instance";
 import { parseSha256File, readAdjacentChecksum } from "../models/integrity";
@@ -146,6 +152,13 @@ import { useChatStore } from "./chat-store";
 // Serializes the "first model auto-activates" decision so two near-simultaneous
 // downloads can't both fire a (multi-GB) load (H1 TOCTOU).
 let autoActivateInFlight = false;
+// G22-M2: rows whose GGUF metadata quantization this process already tried to
+// read for catalog ownership (`checkCatalogQuant`). One attempt per row: an
+// unreadable file must not be re-read on every render.
+const quantChecked = new Set<string>();
+export function resetCatalogQuantChecksForTests(): void {
+  quantChecked.clear();
+}
 
 /**
  * The activation that is running, and the promise every later caller joins.
@@ -468,7 +481,20 @@ interface ModelState {
   registerGenieXAlternate: (originalId: string, unit: GenieXComputeUnit) => Promise<string | null>;
   cancelNpuInstall: (id: string) => Promise<void>;
   verifyNpuBundle: (id: string) => Promise<void>;
-  downloadFromCatalog: (model: CatalogModel) => Promise<void>;
+  /**
+   * Download a catalog entry. In a GenieX build a chat entry needs an explicit
+   * `lane` (G22-M2, D-M2-2: nothing is preselected); a GenieX lane downloads
+   * exactly as llama.cpp does and then performs the M1 registration with the
+   * chosen unit. The choice lives only in this call: a download that pauses,
+   * or an app that dies, ends as an ordinary llama.cpp row and registers
+   * nothing later.
+   */
+  downloadFromCatalog: (model: CatalogModel, lane?: DownloadLane) => Promise<void>;
+  /**
+   * G22-M2: read and record the GGUF metadata quantization of a ready row that
+   * is exactly a strict catalog entry's file. Once per row per process.
+   */
+  checkCatalogQuant: (id: string) => Promise<void>;
   downloadFromRepo: (
     repo: string,
     file: HfFile,
@@ -1830,18 +1856,76 @@ export const useModelStore = create<ModelState>((set, get) => ({
     }
   },
 
-  downloadFromCatalog: async (model: CatalogModel) => {
+  downloadFromCatalog: async (model: CatalogModel, lane?: DownloadLane) => {
     set({ error: null });
 
-    // Resolve the actual downloadable file from the live repo tree; fall back to
-    // the catalog hint if the network/listing is unavailable.
+    // G22-M2 (D-M2-2). Which runtime is decided by the user before anything is
+    // fetched, never defaulted. A build without GenieX has one runtime and
+    // asks nothing.
+    const laneChoice = isNpuBuild() && model.role === "primary";
+    if (laneChoice && !lane) {
+      set({ error: `Choose how to run ${model.displayName} before downloading it.` });
+      return;
+    }
+    const genieX = lane?.runtime === "geniex_llama_cpp" ? lane : null;
+    if (genieX) {
+      if (!laneChoice) {
+        set({ error: `${model.displayName} cannot be run with GenieX in this build.` });
+        return;
+      }
+      // The same offers the chooser drew, asked again: a refusal here means
+      // nothing is downloaded, not a download registered with another unit.
+      const offer = genieXOffersForQuant(model.quant).find((o) => o.unit === genieX.unit);
+      if (!offer?.offered) {
+        set({ error: offer?.reason ?? `Unknown compute mode ${genieX.unit}.` });
+        return;
+      }
+    }
+
+    // A strict entry's exact file already on this device is never fetched a
+    // second time. Its metadata is read (if it has not been), and a GenieX
+    // choice is honoured as M1's registration of the row that holds it.
+    if (model.strictFile) {
+      const target = modelPathFor(baseName(model.preferredFile));
+      const holder = (await listInstalled()).find((m) => m.filePath === target);
+      if (holder) {
+        if (holder.state === "ready") await get().checkCatalogQuant(holder.id);
+        const checked = (await getModelById(holder.id)) ?? holder;
+        const label = ggufFileTypeLabel(checked.ggufFileType);
+        await get().refresh();
+        if (!genieX) {
+          set({ error: `${baseName(model.preferredFile)} is already on this device as "${checked.displayName}". Nothing was downloaded.` });
+          return;
+        }
+        if (label !== model.quant) {
+          set({ error: `${baseName(model.preferredFile)} is already on this device as "${checked.displayName}", but its GGUF metadata declares ${label ?? "no known quantization"}, not ${model.quant}. Nothing was downloaded or registered.` });
+          return;
+        }
+        const altId = await get().registerGenieXAlternate(checked.id, genieX.unit);
+        if (altId) {
+          set({ error: `${baseName(model.preferredFile)} was already on this device as "${checked.displayName}"; nothing was downloaded. It is now registered for GenieX.` });
+        }
+        return;
+      }
+    }
+
+    // Resolve the actual downloadable file from the live repo tree.
     let file: HfFile;
     let exactSize = true; // size came from the HF tree API → safe to verify
     try {
       const files = await listGgufFiles(model.hfRepo);
-      const picked = pickFile(files, model.preferredFile, model.quant);
-      if (!picked) throw new Error("No .gguf files found in this repo.");
-      file = picked;
+      if (model.strictFile) {
+        const pick = pickStrictCatalogFile(files, model);
+        if (!pick.ok) {
+          set({ error: pick.reason });
+          return;
+        }
+        file = pick.file;
+      } else {
+        const picked = pickFile(files, model.preferredFile, model.quant);
+        if (!picked) throw new Error("No .gguf files found in this repo.");
+        file = picked;
+      }
     } catch (err) {
       const e = err as Error & { code?: string };
       if (e.code === "GATED") {
@@ -1850,7 +1934,16 @@ export const useModelStore = create<ModelState>((set, get) => ({
         });
         return;
       }
-      // Network/listing failure — fall back to the catalog's approximate size.
+      // D-M2-3: a strict entry without its listing has no digest to verify
+      // against, and is refused rather than fetched on the catalog's word.
+      if (model.strictFile) {
+        set({
+          error: `Could not list ${model.hfRepo} to confirm ${model.preferredFile} and its SHA-256 (${e.message}). Nothing was downloaded.`,
+        });
+        return;
+      }
+      // Legacy entries: network/listing failure falls back to the catalog's
+      // approximate size, as before G22-M2.
       file = {
         path: model.preferredFile,
         sizeBytes: model.sizeBytesApprox,
@@ -1859,16 +1952,52 @@ export const useModelStore = create<ModelState>((set, get) => ({
       exactSize = false;
     }
 
-    await runDownload(set, get, {
+    const done = await runDownload(set, get, {
       repo: model.hfRepo,
       file,
       exactSize,
       displayName: model.displayName,
-      quant: model.quant,
+      // A strict entry's label is written only once the file's own metadata
+      // has said it; until then the row claims no quantization.
+      quant: model.strictFile ? null : model.quant,
       minRamMb: model.minRamMb,
       contextSize: model.contextSize,
       role: model.role,
+      expectQuant: model.strictFile ? model.quant : null,
+      // The first-model auto-activation loads llama.rn; a user who chose
+      // GenieX did not ask for that.
+      autoActivate: !genieX,
     });
+    if (!done || !genieX || done.quantMismatch) return;
+
+    // The registration M1 performs from "Run with GenieX", on the row that is
+    // now ready and verified: same eligibility, same refusals, same shared-file
+    // rules. A refusal leaves the llama.cpp row exactly as it is.
+    const altId = await get().registerGenieXAlternate(done.id, genieX.unit);
+    if (!altId) {
+      const reason = get().error ?? "the registration was refused.";
+      set({
+        error: `${model.displayName} was downloaded and verified, but registering it for GenieX did not complete: ${reason} ` +
+          `It is installed as a llama.cpp model; "Run with GenieX (experimental)" on its card can register it.`,
+      });
+    }
+  },
+
+  checkCatalogQuant: async (id: string) => {
+    if (quantChecked.has(id)) return;
+    quantChecked.add(id);
+    try {
+      const row = await getModelById(id);
+      if (!row || !needsQuantCheck(row, CATALOG)) return;
+      const meta = await readGgufFileMetadata(row.filePath);
+      // Unreadable metadata records nothing: the row stays under Installed,
+      // and nothing about it is claimed.
+      if (!meta.ok) return;
+      await setModelGgufMetadata(id, meta.fileType ?? null, ggufFileTypeLabel(meta.fileType));
+      await get().refresh();
+    } catch (err) {
+      console.warn("[catalog] could not read GGUF metadata:", err);
+    }
   },
 
   downloadFromRepo: async (repo, file, displayName) => {
@@ -2690,8 +2819,16 @@ async function runDownload(
     minRamMb: number | null;
     contextSize: number;
     role: InstalledModel["role"];
+    /**
+     * G22-M2: the quantization the file's own GGUF metadata must declare
+     * (strict catalog entries). Read after validation and recorded on the row;
+     * a mismatch keeps the row, labelled with what it really is.
+     */
+    expectQuant?: string | null;
+    /** Auto-activate the first model installed (default true). */
+    autoActivate?: boolean;
   },
-): Promise<void> {
+): Promise<{ id: string; quantMismatch: boolean } | null> {
   const fileName = baseName(args.file.path);
   // The downloader writes to exactly this path, and on failure unlinks it. A
   // row that already names it — an earlier download of the same file, or an
@@ -2702,7 +2839,7 @@ async function runDownload(
   const holder = (await listInstalled()).find((m) => m.filePath === target);
   if (holder) {
     set({ error: `${fileName} is already on this device as "${holder.displayName}". Delete that entry first to download it again.` });
-    return;
+    return null;
   }
   const model = await insertModel({
     displayName: args.displayName,
@@ -2762,7 +2899,7 @@ async function runDownload(
   const stillExists = await getModelById(id);
   if (!stillExists) {
     await deleteModelFile(modelPathFor(fileName));
-    return;
+    return null;
   }
 
   // Canceled: drop the row + partial entirely (cancel() usually already did,
@@ -2776,14 +2913,14 @@ async function runDownload(
       return { progress };
     });
     await get().refresh();
-    return;
+    return null;
   }
 
   // Paused: keep the row + partial so the user can resume later.
   if (outcome.paused) {
     await setModelState(id, "paused");
     await get().refresh();
-    return;
+    return null;
   }
 
   if (!outcome.ok) {
@@ -2804,7 +2941,7 @@ async function runDownload(
     }));
     await get().refresh();
     set({ error: outcome.error ?? "Download failed." });
-    return;
+    return null;
   }
 
   // Verify it actually loads as a GGUF before marking ready.
@@ -2814,7 +2951,7 @@ async function runDownload(
     await setModelState(id, "error");
     await get().refresh();
     set({ error: valid.error ?? "Downloaded file is not a valid model." });
-    return;
+    return null;
   }
 
   await finalizeModel(id, {
@@ -2844,6 +2981,37 @@ async function runDownload(
     console.warn("[thinking] could not record capability:", err);
   }
 
+  // G22-M2: a strict entry's file must declare, in its own metadata, the
+  // quantization the user chose it for. The row keeps what the file really
+  // is; it is not labelled with the entry's quantization, not shown on the
+  // entry's card, and not registered for GenieX by this download.
+  let quantMismatch = false;
+  if (args.expectQuant) {
+    let label: string | null = null;
+    let fileType: number | null = null;
+    let readError: string | null = null;
+    try {
+      const meta = await readGgufFileMetadata(outcome.filePath!);
+      if (meta.ok) {
+        fileType = meta.fileType ?? null;
+        label = ggufFileTypeLabel(fileType);
+        await setModelGgufMetadata(id, fileType, label);
+      } else {
+        readError = meta.error ?? "unreadable";
+      }
+    } catch (err) {
+      readError = err instanceof Error ? err.message : String(err);
+    }
+    if (label !== args.expectQuant) {
+      quantMismatch = true;
+      set({
+        error: readError
+          ? `${args.displayName} was downloaded, but its GGUF metadata could not be read (${readError}), so it is not treated as ${args.expectQuant}. It is listed under Installed as an ordinary llama.cpp model.`
+          : `${args.displayName} was downloaded, but its GGUF metadata declares ${label ?? `file_type ${fileType ?? "none"}`}, not ${args.expectQuant}. It is listed under Installed as an ordinary llama.cpp model, and HTP and hybrid are not offered for it.`,
+      });
+    }
+  }
+
   // Reaching here unverified means one thing only: the repo published no
   // SHA-256, so there was nothing authoritative to check (a failed or
   // impossible check against an existing digest never commits). Say so rather
@@ -2862,7 +3030,7 @@ async function runDownload(
 
   // Auto-activate the first model the user installs. Guarded so concurrent
   // downloads don't both pass the no-active-model check and double-load (H1).
-  if (!autoActivateInFlight) {
+  if (args.autoActivate !== false && !quantMismatch && !autoActivateInFlight) {
     autoActivateInFlight = true;
     try {
       const active = await getActiveModel();
@@ -2871,4 +3039,5 @@ async function runDownload(
       autoActivateInFlight = false;
     }
   }
+  return { id, quantMismatch };
 }

@@ -4452,7 +4452,8 @@ work physically (below).
 
 - **#103 / #104 (partly addressed in source).** An installed catalog or imported GGUF can now
   be registered for GenieX llama.cpp from its Models row, sharing the file (no `adb`, no copy).
-  Still open for G22-M2: a Hexagon-quant catalog variant and a lane choice at download.
+  A Hexagon-quant catalog variant and a lane choice at download: implemented in source by
+  G22-M2 (section below).
 - **Found and fixed during M1 (in source):**
   - a catalog card looked up its row by repo only, so an alternate GenieX row with the same
     repo could be shown, activated or deleted as the catalog download, and was hidden from the
@@ -4467,7 +4468,8 @@ work physically (below).
   - The compute selector's "experimental" suffix is static on a path row; the
     confirmed/experimental state per mode is shown by the fallback profile and Diagnostics.
   - The registration dialog offers CPU and GPU only (Android's three-button limit); HTP and
-    hybrid, where the quant allows, are chosen afterwards in the row's selector.
+    hybrid, where the quant allows, are chosen afterwards in the row's selector. *Superseded in
+    source by G22-M2's four-unit chooser.*
   - The earlier "GenieX load failure" remains **unverified** (no build, row or error text in
     the repository); M1 did not change or explain it.
 
@@ -4563,6 +4565,78 @@ archived (`docs/RELEASING.md` → "Build artifact retention"). Row-by-row result
   24 s, separate from inference. Still open there: the 8.978 s CPU result on 1218 (below)
   remains unexplained, and KV reuse reporting still exceeds the actual prompt size.
 
+### Further G22-M1 results on 0.4.1.1219 (owner, 2026-12-10, second report)
+
+Same APK (0.4.1.1219, `bcf30a1`). Row mapping:
+`docs/reports/2026-12-08-g22-m1-physical-checklist.md` → "Further results on 0.4.1.1219".
+
+- **Confirmed:**
+  - GenieX CPU inference (C1);
+  - switching GenieX CPU → GPU (C2);
+  - switching back to the original llama.rn CPU registration (C3);
+  - returning to GenieX GPU (C4);
+  - restarting the app with GPU selected (D2);
+  - alternating between a GPU conversation and a conversation with a GenieX CPU override (the
+    routing part of D1);
+  - the existing-registration explanation on the original catalog card (F2).
+- **Still physically untested:** shared-file deletion safety (G1–G5). Not reported: D3, A2,
+  A3, A5, A6, F1, H.
+- **Observed model-processing times** (from screenshots and diagnostics; observations, not
+  controlled benchmarks): GenieX CPU 28.453 s; GenieX GPU 9.601 s; llama.rn CPU 66.014 s;
+  return to GenieX GPU 10.985 s; following warm GPU turn 4.126 s; GPU after an app restart
+  10.718 s.
+- **Not passed on this evidence:** complete thread navigation. Returning to the GPU thread once
+  showed an empty conversation (#133), so D1 is passed for per-thread compute routing only.
+- **G29 evidence (recorded, not investigated):**
+  - **UI responsiveness under GPU inference.** While GenieX GPU inference runs, Android
+    animation is visibly degraded: dismissing the keyboard happens in about three slow
+    visible steps instead of a smooth animation. GPU contention with Android rendering is a
+    plausible explanation, not instrumented proof. NPU execution may compete less with
+    graphics; the G22-M2 checklist compares typing, scrolling, keyboard dismissal and
+    animations during idle, GPU, NPU and hybrid runs (section E there).
+  - **Background extraction cleared reusable conversation state:** the latest diagnostics show
+    `sessionScopeReset: true`, `sessionIncrementalReuse: false`, `sessionHolds: nothing` after
+    background extraction. Kept for the performance investigation. It is **not** assumed to
+    have caused the empty conversation or the UI degradation.
+
+### 133. Returning to a thread intermittently shows an empty conversation (0.4.1.1219)
+**Status:** **Needs audit.** Reported by the owner 2026-12-10; not investigated yet.
+**Class:** navigation / history-loading defect. Not classified as a regression or a
+pre-existing defect. Separate from G22-M1/M2 compute selection.
+
+- **Observed:** after alternating between a GenieX GPU thread and a thread with a GenieX CPU
+  override, returning from the CPU thread to the GPU thread displayed an empty conversation.
+  The conversation list still reported two messages for it. Going back to the CPU thread and
+  then to the GPU thread again showed the earlier messages.
+- **Not demonstrated:** permanent message loss.
+- **To investigate (separately, not in M2):** conversation selection and asynchronous history
+  loading, including a stale or out-of-order load result for the previously selected
+  conversation, and whether rendering waits on anything model-related. Stored history must
+  render whether or not a model is ready, and conversation and profile isolation must hold.
+- Thread-navigation acceptance is not passed just because per-thread compute routing worked.
+
+### 134. The thread model bar truncates the model name and does not show the compute configuration
+**Status:** **Open: scoped correction proposed** (owner, 2026-12-10). Not implemented in
+G22-M2.
+**Class:** presentation defect / improvement.
+
+- **Observed:** the thread model bar (`ThreadModelBar`, `components/ThreadModelPicker.tsx`)
+  is one truncated line ("Thread model: …"). With long names such as "Qwen3 4B Instruct (2507)
+  (GenieX)" the essential part is cut off, and the bar does not reliably say CPU, GPU, NPU or
+  hybrid.
+- **Wanted:** a dedicated, never-truncated CPU / GPU / NPU / Hybrid indicator; the model name
+  may truncate, with full details one tap away. Keep four facts distinct:
+  1. the thread's selected configuration;
+  2. global default versus thread override;
+  3. the runtime and compute currently loaded;
+  4. what actually executed each response (already in the message details).
+- **Why not in M2:** the bar is drawn only for thread overrides, so a default-routed thread
+  has no surface at all. Showing the selected compute needs an asynchronous read of the
+  row's saved unit, and showing the loaded state needs engine queries on the chat screen.
+  That changes the chat screen beyond M2's model-acquisition scope and cannot be isolated
+  cleanly. It is recorded here as its own scoped correction, to be scheduled by the owner
+  (`DEVELOPMENT_INDEX.md`).
+
 ### Owner performance observations on 0.4.1.1218 (recorded, not established; G29)
 
 - **8.978 s CPU-reported response:** the owner considers this about ten times faster than
@@ -4595,6 +4669,32 @@ This repeats the 1213 case: the advice recorded there (`:app:testDebugUnitTest` 
 non-APK compile) was not followed because the release variant was also wanted. Whether
 `compile*Kotlin` should join the non-artifact list stays a G05 question; the allocator was not
 changed.
+
+## G22-M2 Q4_0 catalog acquisition with explicit runtime choice — 2026-12-10
+
+Branch `geniex-gguf-lane` (continuing after G22-M1). Approved decisions D-M2-1…5 as
+recommended. Plan: `docs/investigations/2026-12-10-g22-m2-plan.md`; implementation and
+validation: `docs/reports/2026-12-10-g22-m2-implementation.md`; physical checklist:
+`docs/reports/2026-12-10-g22-m2-physical-checklist.md`. **Implemented in source; no APK built
+yet.** No native code changed.
+
+- **#103 / #104 (addressed in source, physically unverified):** a Q4_0 catalog entry for Qwen3
+  4B Instruct 2507, with an explicit choice at download between llama.cpp and GenieX
+  llama.cpp CPU / GPU / HTP / hybrid.
+- **Found and fixed during M2 (in source):**
+  - **Card identity by repository alone.** With two entries of one repository, both cards
+    would have shown the same row. A GGUF added by hand from a catalog repository was also
+    hidden behind a card that did not describe it. Cards now own rows by file, metadata
+    quantization and catalog provenance. Ambiguous rows stay under Installed.
+  - **First-file fallback and digestless fallback** would have let a quantization-specific
+    entry download a different file, or a file without a digest. The strict entry refuses
+    both. The legacy Q4_K_M entries keep their behaviour.
+- **Changed behaviour to note:**
+  - in a GenieX build, a chat catalog download requires an explicit runtime choice (D-M2-2),
+    enforced in the store as well as the UI;
+  - a GenieX choice does not auto-activate the llama.rn row;
+  - M1's registration dialog is now the four-unit chooser (D-M2-5).
+- **Not done here:** #133 (empty conversation), #134 (thread model bar), G29, G03, G12, G15.
 
 ## Existing parked issues
 

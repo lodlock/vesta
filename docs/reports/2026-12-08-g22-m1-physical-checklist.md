@@ -152,3 +152,42 @@ stays false: this does not establish exclusive GPU execution or per-operation pl
 **Verdict:** G22-M1 registration and GenieX GPU inference on Q4_K_M are physically established.
 G22-M1 is **not yet accepted**. Still outstanding: C (mode switching), D (per-thread routing,
 restart), G (deletion safety), and the unreported A/F/H rows.
+
+## Further results on 0.4.1.1219 (owner, 2026-12-10, second report)
+
+Same APK. These rows update the table above; rows not listed keep their earlier result.
+
+| Row | Result |
+|---|---|
+| C1 | **Passed.** GenieX CPU inference. |
+| C2 | **Passed.** Switching GenieX CPU → GPU. |
+| C3 | **Passed (switching).** Back to the original llama.rn CPU registration. Session release not separately reported. |
+| C4 | **Passed.** Returning to GenieX GPU. |
+| D1 | **Passed for per-thread compute routing only:** alternating a GPU conversation with a conversation carrying a GenieX CPU override worked. **Thread navigation not passed:** returning to the GPU thread once showed an empty conversation that reappeared after switching away and back (BUGS #133). |
+| D2 | **Passed.** Restarting the app with GPU selected. |
+| D3 | Not reported. |
+| F2 | **Passed.** The original catalog card explains the existing registration. |
+| G1–G5 | **Still physically untested** (shared-file deletion safety). |
+
+**Observed model-processing times** (screenshots and diagnostics; observations, not controlled
+benchmarks):
+
+| Run | Model processing |
+|---|---:|
+| GenieX CPU | 28.453 s |
+| GenieX GPU | 9.601 s |
+| llama.rn CPU | 66.014 s |
+| Return to GenieX GPU | 10.985 s |
+| Subsequent warm GPU turn | 4.126 s |
+| GPU after app restart | 10.718 s |
+
+**Also observed (G29, recorded only):**
+- Android animation is visibly degraded while GPU inference runs: keyboard dismissal takes about
+  three slow steps.
+- Background extraction cleared reusable conversation state (`sessionScopeReset: true`,
+  `sessionIncrementalReuse: false`, `sessionHolds: nothing`).
+
+**Verdict:** G22-M1 is still **not accepted**. Outstanding: G1–G5 (deletion safety), D3, the
+unreported A2/A3/A5/A6, F1 and H rows, and thread navigation (#133, tracked separately). A2's
+dialog has been replaced by the G22-M2 chooser in source; on 1219 it is still the three-button
+dialog.

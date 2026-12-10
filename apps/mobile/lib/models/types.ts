@@ -23,6 +23,14 @@ export interface CatalogModel {
   supportsTools: boolean;
   license: string;
   licenseUrl?: string;
+  /**
+   * G22-M2. A quantization-specific entry: only `preferredFile` itself, from
+   * a live listing that publishes its SHA-256, may be downloaded. No
+   * quant-substring or first-file fallback, and no download without a
+   * digest. After download the file's own GGUF metadata must declare `quant`.
+   * Absent on the legacy entries, which keep their lenient pick.
+   */
+  strictFile?: boolean;
 }
 
 // How much is actually known about the bytes on disk. Three different things

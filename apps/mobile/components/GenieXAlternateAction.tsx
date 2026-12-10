@@ -2,16 +2,19 @@
 // the facts line shown on the alternate registration it creates.
 //
 // Registering reads the GGUF's own metadata, then asks the user to choose the
-// compute mode explicitly (CPU or GPU, the two every readable GGUF is offered).
-// HTP and hybrid, where the quantization has Hexagon kernels, are chosen later
-// in the row's compute selector. Nothing is copied, moved or downloaded; the
-// original row is left exactly as it is.
+// compute mode explicitly in the shared compute chooser (G22-M2, D-M2-5): all
+// four units, those the quantization has no Hexagon kernels for drawn
+// disabled with the reason, nothing preselected. Nothing is copied, moved or
+// downloaded; the original row is left exactly as it is.
 
 import { useState } from "react";
 import { Alert, Text, TouchableOpacity, StyleSheet, View } from "react-native";
 import type { InstalledModel } from "../lib/models/types";
 import { isNpuBuild } from "../lib/native/npu";
-import { isGenieXPathRegistration } from "../lib/models/geniex-gguf-lane";
+import {
+  HEXAGON_QUANTS, genieXOffersForQuant, isGenieXPathRegistration, type AlternateEligibility,
+} from "../lib/models/geniex-gguf-lane";
+import { ComputeChooser, genieXRuntimeState, genieXUnitOptions, laneForKey } from "./ComputeChooser";
 import { useModelStore } from "../lib/store/model-store";
 import { colors, spacing, typography } from "../lib/theme";
 
@@ -59,9 +62,11 @@ export function offersGenieXAlternate(model: InstalledModel, installed: readonly
 
 export function GenieXAlternateAction({ model }: { model: InstalledModel }) {
   const installed = useModelStore((s) => s.installed);
+  const npu = useModelStore((s) => s.npu);
   const preview = useModelStore((s) => s.previewGenieXAlternate);
   const register = useModelStore((s) => s.registerGenieXAlternate);
   const [busy, setBusy] = useState(false);
+  const [verdict, setVerdict] = useState<Extract<AlternateEligibility, { ok: true }> | null>(null);
   const offer = genieXAlternateOffer(model, installed, isNpuBuild());
   if (offer.show === "none") return null;
   if (offer.show === "reason") {
@@ -72,43 +77,53 @@ export function GenieXAlternateAction({ model }: { model: InstalledModel }) {
     if (busy) return;
     setBusy(true);
     try {
-      const verdict = await preview(model.id);
-      if (!verdict.ok) {
-        Alert.alert("Cannot run with GenieX", verdict.reason);
+      const v = await preview(model.id);
+      if (!v.ok) {
+        Alert.alert("Cannot run with GenieX", v.reason);
         return;
       }
-      const quant = verdict.quant ?? "not declared";
-      const hexagon = verdict.quant && ["Q4_0", "Q4_1", "Q8_0", "IQ4_NL", "MXFP4_MOE"].includes(verdict.quant);
-      Alert.alert(
-        "Run with GenieX (experimental)",
-        [
-          `Adds a second entry for the same file, run by the Qualcomm GenieX llama.cpp runtime. ` +
-            `The file is not copied or moved, and ${model.displayName} stays as it is.`,
-          `Quantization (from the file's GGUF metadata): ${quant}.`,
-          hexagon
-            ? "Offered: CPU and Adreno GPU now; HTP and HTP + CPU hybrid can be chosen afterwards."
-            : "Offered: CPU and Adreno GPU. HTP and hybrid are not offered: this quantization has no Hexagon kernels.",
-          ...verdict.warnings,
-          "Every mode is experimental until it has generated successfully on this device. " +
-            "Nothing falls back to llama.cpp CPU automatically. Choose the compute mode:",
-        ].join("\n\n"),
-        [
-          { text: "Cancel", style: "cancel" },
-          { text: "CPU", onPress: () => { register(model.id, "cpu").catch(() => {}); } },
-          { text: "GPU (OpenCL)", onPress: () => { register(model.id, "gpu").catch(() => {}); } },
-        ],
-      );
+      setVerdict(v);
     } finally {
       setBusy(false);
     }
   };
 
+  const quant = verdict?.quant ?? "not declared";
+  const hexagon = !!verdict?.quant && HEXAGON_QUANTS.has(verdict.quant);
+  const lines = verdict ? [
+    `Adds a second entry for the same file, run by the Qualcomm GenieX llama.cpp runtime. ` +
+      `The file is not copied or moved, and ${model.displayName} stays as it is.`,
+    `Quantization (from the file's GGUF metadata): ${quant}.`,
+    hexagon
+      ? "Offered: CPU, Adreno GPU, HTP and HTP + CPU hybrid."
+      : "Offered: CPU and Adreno GPU. HTP and hybrid are not offered: this quantization has no Hexagon kernels.",
+    ...verdict.warnings,
+    "Every mode is experimental until it has generated successfully on this device. " +
+      "Nothing falls back to llama.cpp CPU automatically. Choose the compute mode:",
+  ] : [];
+
   return (
-    <TouchableOpacity accessibilityRole="button" accessibilityLabel="Run with GenieX (experimental)"
-      accessibilityState={{ disabled: busy }} disabled={busy} onPress={start}
-      style={[styles.btn, busy && styles.disabled]} testID={`geniex-alternate-${model.id}`}>
-      <Text style={styles.btnText}>{busy ? "Reading GGUF metadata..." : "Run with GenieX (experimental)"}</Text>
-    </TouchableOpacity>
+    <>
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel="Run with GenieX (experimental)"
+        accessibilityState={{ disabled: busy }} disabled={busy} onPress={start}
+        style={[styles.btn, busy && styles.disabled]} testID={`geniex-alternate-${model.id}`}>
+        <Text style={styles.btnText}>{busy ? "Reading GGUF metadata..." : "Run with GenieX (experimental)"}</Text>
+      </TouchableOpacity>
+      <ComputeChooser
+        visible={!!verdict}
+        title="Run with GenieX (experimental)"
+        lines={lines}
+        options={verdict ? genieXUnitOptions(genieXOffersForQuant(verdict.quant), genieXRuntimeState(npu)) : []}
+        confirmLabel="Register"
+        onCancel={() => setVerdict(null)}
+        onConfirm={(key) => {
+          setVerdict(null);
+          const lane = laneForKey(key);
+          if (lane?.runtime === "geniex_llama_cpp") register(model.id, lane.unit).catch(() => {});
+        }}
+        testID={`geniex-alternate-chooser-${model.id}`}
+      />
+    </>
   );
 }
 

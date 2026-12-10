@@ -131,6 +131,39 @@ export function genieXComputeOffers(
   });
 }
 
+/**
+ * The offers a path registration of a GGUF declaring `quant` would get. Pure.
+ *
+ * G22-M2: what the compute chooser shows BEFORE the registration row exists —
+ * at download time (the catalog entry's declared quantization) and in M1's
+ * "Run with GenieX" (the quantization the file's metadata declared). It asks
+ * `genieXComputeOffers` about the row that registration would create, so the
+ * chooser and the lane can never disagree about what is offered.
+ */
+export function genieXOffersForQuant(quant: string | null | undefined): ComputeOffer[] {
+  return genieXComputeOffers({
+    backend: "geniex_llama_cpp", artifact: "gguf", runtimeModelName: null,
+    sharedArtifactOf: "(pending registration)", quant: quant ?? null,
+  });
+}
+
+/** How each GenieX compute unit is named wherever the user chooses one. */
+export const GENIEX_UNIT_LABELS: Readonly<Record<GenieXComputeUnit, string>> = {
+  npu: "HTP / NPU only",
+  hybrid: "HTP + CPU hybrid",
+  gpu: "Adreno GPU (OpenCL)",
+  cpu: "CPU (GenieX llama.cpp)",
+};
+
+/**
+ * G22-M2: the runtime a catalog download is for, chosen explicitly by the
+ * user before anything is fetched. `geniex_llama_cpp` downloads exactly as
+ * `llama_cpp` does and then performs the M1 registration with `unit`.
+ */
+export type DownloadLane =
+  | { runtime: "llama_cpp" }
+  | { runtime: "geniex_llama_cpp"; unit: GenieXComputeUnit };
+
 /** Whether `unit` may be loaded for this row; the refusal sentence when not. */
 export function genieXUnitRefusal(
   m: LaneRef,
