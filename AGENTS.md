@@ -74,6 +74,10 @@ subsystem docs; it does not replace them.
   before accepting a scoped change.
 - Preserve existing branches, worktrees, recovery records and build artifacts unless the owner
   explicitly authorizes their removal.
+- Do not archive routine development or physical-acceptance APKs. Verify them in place and
+  record lightweight provenance (build, commit, profile, signing, SHA-256, verifier results).
+  Archive only actual distributed releases, specific recovery needs or on explicit owner
+  request (`docs/RELEASING.md` → "Build artifact retention").
 - Use the shared build-number allocator (`docs/build-numbers.md`). Do not run release builds
   concurrently until `docs/BUGS.md` #93 (Windows lock-file `EPERM`) is resolved.
 - Where practical, new UI takes colors from the central theme module

@@ -4447,7 +4447,8 @@ Branch `geniex-gguf-lane` (from `scheduling-intent-admission` at `4fada49`). Imp
 and validation: `docs/reports/2026-12-08-g22-m1-implementation.md`; physical checklist:
 `docs/reports/2026-12-08-g22-m1-physical-checklist.md`. **First APK: 0.4.1.1218 at `c0bbcd9`**
 (archived `recovery/lodnarb-1218-official/`); physical A1 failed on it (#132), fixed in source
-after it.
+after it. **0.4.1.1219 at `bcf30a1`** carries the fix: registration and GenieX GPU inference
+work physically (below).
 
 - **#103 / #104 (partly addressed in source).** An installed catalog or imported GGUF can now
   be registered for GenieX llama.cpp from its Models row, sharing the file (no `adb`, no copy).
@@ -4471,8 +4472,10 @@ after it.
     the repository); M1 did not change or explain it.
 
 ### 132. G22-M1 A1: catalog GGUFs never offered "Run with GenieX" (0.4.1.1218)
-**Status:** Fixed in source 2026-12-09 on `geniex-gguf-lane`; not in an APK. **Class:**
-confirmed defect in G22-M1 (incomplete UI wiring), not a regression of earlier behaviour.
+**Status:** **Fixed and physically corrected** on 0.4.1.1219 (`bcf30a1`, owner, 2026-12-10):
+both catalog models expose Run with GenieX. Fixed in source 2026-12-09 on `geniex-gguf-lane`.
+**Class:** confirmed defect in G22-M1 (incomplete UI wiring), not a regression of earlier
+behaviour.
 
 - **Observed (owner, official 0.4.1.1218 at `c0bbcd9`):** full-screen screenshots of Models.
   Neither installed GGUF, Qwen3 1.7B Q4_K_M nor Qwen3 4B Instruct (2507) Q4_K_M (active),
@@ -4521,6 +4524,44 @@ confirmed defect in G22-M1 (incomplete UI wiring), not a regression of earlier b
   wording, and section G: the old G2 asked for a catalog re-download while G1's GenieX row still
   named the file, which `runDownload` refuses by design. G is now an ordered sequence (G2
   expects that refusal; the re-download follows G3's removal of the last row).
+
+### G22-M1 physical results on 0.4.1.1219 (owner, 2026-12-10)
+
+**Build:** 0.4.1.1219 at `bcf30a1`, `full`, official PostCog signing. Verified in place: the
+provenance and official-signer verifiers both exit 0; APK SHA-256 `8c34672c…6ff07b28`. Not
+archived (`docs/RELEASING.md` → "Build artifact retention"). Row-by-row results:
+`docs/reports/2026-12-08-g22-m1-physical-checklist.md` → "Results on 0.4.1.1219".
+
+- **#132 physically corrected:** both catalog models expose Run with GenieX.
+- **Registration without download:** the installed Qwen3 4B Instruct (2507) Q4_K_M was
+  registered and activated on GenieX GPU. Both registrations reference the same existing GGUF
+  path; the original CPU registration remains available.
+- **GenieX GPU inference on Q4_K_M works** (the new fact M1 set out to establish).
+  Diagnostics:
+  - `loadSource: registry-path`;
+  - `requestedComputeUnit: gpu`;
+  - `successfulGeneration: true`;
+  - "Found device: GPUOpenCL", "Using 1 device(s): GPUOpenCL";
+  - `n_gpu_layers=-1`;
+  - durable GPU success evidence matching the installation, device and runtime;
+  - incremental session reuse.
+
+  `computeAttested` stays false: no claim of exclusive GPU execution or per-operation
+  placement.
+- **Observed turns** (one each; latency, not a controlled benchmark):
+  - llama.rn CPU: 51022 ms total, 1599 prompt tokens, prefill 35.5 tok/s, decode 8.62 tok/s;
+    TTFT unavailable.
+  - GenieX GPU, first turn: 8304 ms total, 1612 prompt tokens, prefill 221 tok/s, decode
+    17.4 tok/s, TTFT 7.31 s.
+  - GenieX GPU, warm turn: 2441 ms total, 18 prompt tokens, decode 15.9 tok/s, TTFT 370.794 ms.
+
+  That is about 6.1× and 20.9× lower observed turn latency than the CPU turn.
+- **Not tested, not passed:** mode switching (C), per-thread routing and restart (D),
+  deletion safety (G), Q4_0 (E, G22-M2), and the unreported A2/A3/A5/A6, F and H rows.
+  **G22-M1 is not yet accepted.**
+- **New observation for G29 (not investigated):** native model initialization takes about
+  24 s, separate from inference. Still open there: the 8.978 s CPU result on 1218 (below)
+  remains unexplained, and KV reuse reporting still exceeds the actual prompt size.
 
 ### Owner performance observations on 0.4.1.1218 (recorded, not established; G29)
 

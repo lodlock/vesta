@@ -98,3 +98,57 @@ overwrite or, on failure, unlink that entry's live bytes.)
 
 Build, commit, each row and mode tried, TTFT/prefill/decode per turn, the evidence state before
 and after, and every export. Failures go to `docs/BUGS.md` under the G22 heading.
+
+## Results on 0.4.1.1219 (owner, 2026-12-10)
+
+**Build:** 0.4.1.1219 at `bcf30a1`, profile `full`, official PostCog signing. Provenance and signer
+verified in place on 2026-12-10 (`verify-apk full … --version-code 1219 --commit bcf30a1…
+--version-rule four-component`, exit 0; `release-signing verify-apk --mode official`, exit 0).
+APK SHA-256 `8c34672cd9d40e3f7ae05fb5e1aea0e0bdecad793d295608805b177e6ff07b28`. Not archived:
+routine physical-acceptance builds are no longer archived (`docs/RELEASING.md` → "Build artifact
+retention").
+**Device:** OnePlus 15. **Model:** the catalog Qwen3 4B Instruct (2507) Q4_K_M already installed;
+no further download.
+
+| Row | Result |
+|---|---|
+| A1 | **Passed.** Both catalog models expose Run with GenieX (#132 physically corrected). |
+| A2, A3, A5, A6 | Not reported. |
+| A4 | **Passed (registration):** registered for GPU (OpenCL) with no further download; both registrations reference the same existing GGUF path; the original CPU registration remains available. Free-storage reading not reported. |
+| B1 | **Passed.** GenieX GPU answers; details carry TTFT, prefill and decode. |
+| B2 | **Passed (reported fields):** `loadSource: registry-path`, `requestedComputeUnit: gpu`, `successfulGeneration: true`, "Found device: GPUOpenCL", "Using 1 device(s): GPUOpenCL", `n_gpu_layers=-1`, `computeAttested: false`. |
+| B3 | **Passed.** Durable GPU success evidence matching the installation, device and runtime. |
+| B4 | **Passed.** Incremental session reuse on the second turn. |
+| B5 | Recorded below (information, not a threshold). |
+| C1, C2, C4 | Not tested. |
+| C3 | Not tested as specified. The original llama.rn CPU row was measured (below); session release was not reported. |
+| D1–D3 | Not tested. |
+| E1–E4 | Not tested (no Q4_0 installed; G22-M2). |
+| F1, F2 | Not reported. |
+| G1–G5 | Not tested. |
+| H | Not reported. |
+
+**Measured (one run each; observed latency, not a controlled benchmark):**
+
+| Measurement | llama.rn CPU | GenieX GPU first turn | GenieX GPU warm turn |
+|---|---:|---:|---:|
+| Total turn | 51022 ms | 8304 ms | 2441 ms |
+| Model processing | 50954 ms | 8227 ms | 2391 ms |
+| Prompt tokens | 1599 | 1612 | 18 |
+| Generated tokens | 49 | 15 | 31 |
+| Prefill tok/s | 35.5 | 221 | 49.1 |
+| Decode tok/s | 8.62 | 17.4 | 15.9 |
+| TTFT | unavailable | 7.31 s | 370.794 ms |
+
+About 6.1× (first turn) and 20.9× (warm turn) lower total turn time than the CPU turn. These
+are observed response latencies on different turns, not a hardware benchmark. `computeAttested`
+stays false: this does not establish exclusive GPU execution or per-operation placement.
+
+**Also observed (G29, not investigated here):**
+- Native model initialization takes ~24 s, separate from inference.
+- The earlier 8.978 s CPU result (1218) remains unexplained.
+- KV reuse reporting still exceeds the actual prompt size.
+
+**Verdict:** G22-M1 registration and GenieX GPU inference on Q4_K_M are physically established.
+G22-M1 is **not yet accepted**. Still outstanding: C (mode switching), D (per-thread routing,
+restart), G (deletion safety), and the unreported A/F/H rows.

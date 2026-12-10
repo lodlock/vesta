@@ -562,3 +562,33 @@ node apps/mobile/plugins/release-signing.js verify-apk <apk> --mode community --
 3. Build locally with `.\scripts\build-release.ps1 -Profile <profile> -Signing official -PromptForCredentials`,
    or tag and push to let the `Release` workflow build `lodnarb-<tag>.apk` and
    attach it to a GitHub Release.
+
+---
+
+## Build artifact retention
+
+Owner policy, 2026-12-10. It replaces the per-build archiving that began on 2026-12-06. That
+procedure was meant to preserve one recovery checkpoint (1210), never every internal build.
+
+- **Routine development and physical-acceptance builds are not archived.** Do not copy the APK,
+  its R8 mapping, native symbols or other Gradle outputs into `recovery/`.
+- **Still done for every build:**
+  - the standard verification: `build-release.ps1`'s own checks, or, for an APK already built,
+    `node apps/mobile/plugins/build-features.js verify-apk <profile> <apk> --version-code <n>
+    --commit <sha> --version-rule four-component` plus `release-signing.js verify-apk --mode
+    <mode>`, run in place;
+  - lightweight provenance: build number, commit, profile, signing mode, APK SHA-256 and the
+    verifier results, recorded with the relevant test results in the goal's checklist, BUGS
+    entry or handoff.
+- **Recovery:** git commits are the source-recovery mechanism. Build numbers are disposable
+  and allocated automatically (`docs/build-numbers.md`); a gap needs no record beyond the
+  allocator's ledger unless it explains something.
+- **Archive binaries and their matching debugging artifacts only for:**
+  - an actual distributed release;
+  - a specific recovery requirement;
+  - an explicit owner request.
+
+  When archiving, keep one copy: never duplicate identical artifacts.
+- **Existing archives stay as they are.** `recovery/lodnarb-1210…1218-official/` and the
+  others in `recovery/` are never deleted, moved or pruned without the owner's explicit
+  authorization.
