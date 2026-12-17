@@ -694,6 +694,17 @@ as emoji. Wanted: one consistent icon set that takes its color from the theme to
 options (bundled vector drawables, an SVG renderer, an icon font, an existing Expo package) for
 size, licensing and offline use **before** adding any dependency.
 
+### Placeholder text contrast — PLANNED (G21, recorded 2026-12-17)
+
+Input placeholder text (`text.placeholder`, `#A7B4B8`) is 1.86:1 on the page background. Target at
+least 4.5:1 for normal-sized informative text, through the theme token.
+
+### Customizable Home dashboard — PLANNED (recorded 2026-12-17)
+
+As modules become available, workspace-first Home becomes a dashboard where installed capabilities
+can be pinned and reordered. Keep the existing chat model and backend indicators, use theme tokens
+throughout, and keep it ready for dark mode.
+
 ## Optional modules — PLANNED (direction accepted by the owner 2026-12-17)
 
 Planning for UI modernization Phase 3 and later. Nothing here is implemented. Review and phase plan:
@@ -734,6 +745,14 @@ policy with three states (automatic, explicit request, manual only).
 **Models.** Official curated downloads use pinned revisions and verified hashes. Users can still
 import their own models or name a custom repository, with provenance and compatibility shown and
 unknown facts left unknown.
+
+**Forks and permission review (owner recommendations for planning).**
+
+- A user-created fork gets its own independent identity and keeps its upstream provenance and
+  version.
+- A change to execution providers, endpoints, executable content or requested permission scopes
+  triggers the appropriate permission review.
+- Unchanged permissions are not invalidated by presentation-only edits.
 
 **Undecided:** the first-party module namespace. It need not match the Android application ID.
 
@@ -949,15 +968,37 @@ Do not fabricate capabilities that have not been established.
 
 ### Shared thermal monitoring and workload coordination — PLANNED (approved 2026-12-17)
 
-Approved by the owner in UI design history v010, for future planning only. One shared host service
-observes the device's thermal state and coordinates heavy workloads, so chat and future modules do
-not each monitor heat or compete for the device on their own.
+Future functionality, not current work. Thresholds, interfaces, implementation details and the
+development phase are **undecided**.
 
-- v010 was not available when this was recorded. Reconcile its detailed requirements here before
-  designing anything.
-- Related: "Resource instrumentation & capacity" above (thermal state), `lib/llm/engine-owner.ts`
-  (one engine, turn-scoped ownership), and the experimental `ResourceCoordinator` on
-  `integration/geode-capabilities`. Review these for reuse.
+**Motivation.** The owner reports that YuE2 generation on the OnePlus 15 reaches SEVERE thermal
+status during its first generation, then slows or pauses until the device cools. Reported, not
+measured by this project.
+
+**Monitoring**
+- One shared host service covers CPU, GPU, NPU and optional-module work.
+- Measured **battery temperature** and Android's **thermal severity** are different facts and are
+  shown separately. A component temperature that is not available is never invented.
+- Prefer public Android APIs and event-driven, lifecycle-aware updates. No unnecessary polling, root
+  access or cloud dependency.
+
+**Optional surfaces**
+- A Quick Settings tile with the available battery temperature and thermal severity.
+- An ongoing notification with thermal information and workload state, in Celsius or Fahrenheit.
+
+**Coordination**
+- Heavy work can be throttled, paused, cooled and resumed, only at safe execution checkpoints.
+- Hysteresis and a cooldown prevent rapid pause/resume switching.
+- Android's thermal safety limits always take precedence.
+- A provider keeps its own thermal protection, including YuE2's existing overheating handling, and
+  that protection must work when the provider runs without LODNARB.
+
+**Optional local telemetry, per job:** peak temperature, peak severity, time throttled, time
+cooling, resume count and workload duration. Values that were not observed stay absent.
+
+Related, to review for reuse: "Resource instrumentation & capacity" above,
+`lib/llm/engine-owner.ts` (turn-scoped engine ownership), and the experimental
+`ResourceCoordinator` on `integration/geode-capabilities`.
 
 ## Conversation discovery
 

@@ -1,7 +1,7 @@
 # UI modernization: Phase 1 report
 
 **Status:** SOURCE CHECKPOINT authorized by the owner (2026-12-17). **Not final Phase 1 acceptance:**
-Metro bundling and physical Android validation are outstanding. Phase 2 and Phase 3 have not started.
+Physical Android validation is outstanding. The Metro export passed (§4). Phase 2 and Phase 3 have not started.
 
 **Worktree:** `.worktrees/ui`, branch `ui-modernization`, on `e6d8250`. Nothing is
 pushed or built. Paths are relative to `apps/mobile/` unless they start with `docs/`.
@@ -53,7 +53,7 @@ remaining inline colors.
 the page background (was 3.09:1), 5.72:1 on cards, 4.56:1 on muted surfaces. It stays lighter than
 secondary text, and tests hold each of these. One token changed, so every screen follows. Not
 changed: input **placeholder** text (`#A7B4B8`) is 1.86:1 on the page background. It is a separate
-token and is left for a G21 decision.
+token, recorded under G21 in `docs/ROADMAP.md` with a 4.5:1 target.
 
 ## 3. Bugs
 
@@ -83,16 +83,20 @@ token and is left for a G21 decision.
   failed. The fixes were then restored.
 - Three existing suites checked code by its old file location. They now check the new location; the
   widget suite also asserts there is only one link reader.
-- **Not run:** an Expo bundle export, so Metro bundling of the new files is unverified. It needs
-  separate authorization. From `apps/mobile`:
+- **Metro export passed** (owner-authorized, 2026-12-17, at `c7739b0`), exit code 0, no warnings or
+  errors. From `apps/mobile`:
 
   ```powershell
   npx expo export --platform android --output-dir dist-check
   ```
 
-  It bundles the JavaScript and assets to confirm the moved routes resolve in a production bundle.
-  Output goes only to `apps/mobile/dist-check/`. It does not run Gradle, so it makes no APK and
-  allocates no build number. The folder is not ignored by git and can be deleted afterwards.
+  1,601 modules and 30 assets in one 7.5 MB Hermes bundle. All 16 screens, the shell layout and the link hook are in
+  it, and the new test files are not. Output stays in `apps/mobile/dist-check/` (8.6 MB, kept out of
+  Git). Caches went to `node_modules/.export-tmp/`.
+
+  No Gradle run, APK or build number: the shared counter and ledger are unchanged. Reading the app
+  config did create this checkout's ignored `version.properties` at the seed value 1205, which is
+  the allocator's normal first-use behavior. This proves bundling only, not behavior on a device.
 
 ## 5. Known limitations
 
@@ -162,9 +166,7 @@ is `docs/ROADMAP.md` → "Optional modules".
   fork and reimport manifests. Official catalogs are not an allowlist. Provenance problems warn;
   only technical incompatibility blocks.
 
-Two questions these raise for Phase 3: how a fork's identity relates to its original, so it neither
-replaces it silently nor inherits its permissions; and which edits or updates require the user to
-approve permissions again.
+The owner's later recommendations on forks and permission review are in the same roadmap section.
 
 ### What a manifest does not solve
 
