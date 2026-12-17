@@ -2596,7 +2596,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
         // therefore the only one that may raise a runtime fault.
         const released = await releaseNativeSession();
         if (!released.ok) {
-          // Clear is_active even here. app/index.tsx's focus effect calls
+          // Clear is_active even here. app/(shell)/index.tsx's focus effect calls
           // ensureModelLoaded(), and a row still marked active would send it
           // to build a second session on top of one that may still be there.
           await clearActiveModel().catch(() => {});

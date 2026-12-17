@@ -79,6 +79,7 @@ export interface ConversationSelector {
 
 /** The app's navigator, injected so this module never imports one. "/" is the chat screen. */
 export interface ChatSurfaceNavigation {
+  /** Something is in front of the chat: a pushed screen, or another tab. */
   canDismiss(): boolean;
   dismissTo(href: "/"): void;
 }
@@ -87,7 +88,7 @@ export interface ChatSurfaceNavigation {
  * Shows the conversation Open chat asked for, if any. Selecting it is not enough: the app may
  * have been left on Settings (or any screen pushed above the chat) before the lock-screen
  * invocation, and the conversation would then be selected underneath it. So the screens above
- * the chat are popped. Nothing is written, run or dispatched here.
+ * the chat are popped (and the chat's tab selected). Nothing is written, run or dispatched here.
  */
 export function openRequestedConversation(
   chat: ConversationSelector,
@@ -98,7 +99,7 @@ export function openRequestedConversation(
   chat.loadConversation(id, null).catch(() => {});
   chat.ensureModelLoaded().catch(() => {});
   try {
-    // Null on a cold start: the navigator is not mounted yet and will start on the chat.
+    // Null when the navigator is not mounted: the caller asks for the chat as it starts.
     if (nav?.canDismiss()) nav.dismissTo("/");
   } catch {
     // Navigator not ready; the conversation is still selected.

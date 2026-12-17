@@ -222,7 +222,7 @@ into a test table rather than prose.
 | `accent.muted` | `accentMuted` | `#E3F2F0` | `#14313A` | |
 | `text.primary` | `textPrimary` | `#0F2A33` | `#E6EFEE` | 13.10:1 on mist; 14.63:1 dark |
 | `text.secondary` | `textSecondary` | `#4E636B` | `#A9BCC0` | 5.52:1 on mist; 8.68:1 dark |
-| `text.muted` | `textMuted` | `#7A8B91` | `#7F959B` | 3.09:1 on mist: large or decorative text only (the backronym line) |
+| `text.muted` | `textMuted` | `#586970` | `#7F959B` | 4.99:1 on mist, 5.72:1 on white. Was `#7A8B91` (3.09:1); darkened 2026-12-17 at the owner's request because screens use it for small text. Dark value not reviewed |
 | `text.placeholder` | `textPlaceholder` | `#A7B4B8` | `#5F767D` | placeholder only (2.13:1 on white, as platform placeholders are) |
 | `status.success` | `success` | **`#36704F`** (T-4, decided; was `#3E7D5A`) | `#7FC59B` | `#3E7D5A` is 4.28:1 on mist, below 4.5; `#36704F` is 5.11:1 |
 | `status.successBg` | `successBg` | success @ 12% | success @ 16% | |

@@ -526,7 +526,7 @@ describe("Model Unload Operation", () => {
         "Native context release failed",
       );
 
-      // clearActiveModel must still run: app/index.tsx's focus effect calls
+      // clearActiveModel must still run: app/(shell)/index.tsx's focus effect calls
       // ensureModelLoaded(), and a row still marked active would send it to
       // build a second session on top of one that may still be there.
       expect(mockClearActive).toHaveBeenCalledTimes(1);

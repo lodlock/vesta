@@ -5,12 +5,14 @@
  * Two consumers, kept apart on purpose:
  *
  *   Expo Router   sees the URL first, as a PATH. `lodnarb://chat` is the path `/chat`, and there
- *                 is no `chat` route — the chat screen is `/` (app/index.tsx). Without a rewrite
+ *                 is no `chat` route — the chat screen is `/` (app/(shell)/index.tsx). Without a rewrite
  *                 that is the Unmatched Route screen (build 1206). `app/+native-intent.tsx` uses
  *                 {@link redirectWidgetSystemPath} to send it to `/`. The payload never travels
  *                 through the router: it is not a route parameter.
- *   index.tsx     reads the payload from React Native `Linking` (the raw URL, unchanged by the
- *                 router rewrite) through {@link parseWidgetLink} and {@link takeWidgetLink}.
+ *   _layout.tsx   reads the payload from React Native `Linking` (the raw URL, unchanged by the
+ *                 router rewrite) through {@link takeInitialWidgetLink} and {@link takeWidgetLink},
+ *                 and holds it (shell-store.ts) until the chat screen, which may not be mounted,
+ *                 prefills it.
  *
  * Posture, unchanged: the scheme is BROWSABLE, so any app or web page can fire this link. It only
  * ever PRE-FILLS the composer; nothing is sent, run or dispatched without the user pressing send.

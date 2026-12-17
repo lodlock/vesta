@@ -1,7 +1,7 @@
 import React from "react";
 import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { Text, TouchableOpacity } from "react-native";
-import SettingsScreen from "../settings";
+import SettingsScreen from "../../components/settings/SettingsScreen";
 import { GenieXComputeSelector } from "../../components/GenieXComputeSelector";
 import { genieXLlamaCppBackend } from "../../lib/llm/backends/geniex-llamacpp-instance";
 import {

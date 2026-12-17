@@ -35,7 +35,7 @@
  * It claims the text was SUBMITTED from the composer by a person in this
  * session — not that every character was keyed in by hand. The widget's
  * `lodnarb://chat?voice_text=…` deep link is BROWSABLE, so another app or a web
- * page can PRE-FILL the composer; `app/index.tsx` deliberately never
+ * page can PRE-FILL the composer; `app/(shell)/index.tsx` deliberately never
  * auto-sends such a link, so a person still has to read the line and press
  * send. That is the app's existing posture for all chat content, and the worst
  * a successful trick achieves here is one deliberately failed generation,

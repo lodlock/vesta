@@ -29,7 +29,7 @@ import renderer, {
   type ReactTestRenderer,
 } from "react-test-renderer";
 import { Alert, Switch, Text, TouchableOpacity, View } from "react-native";
-import SettingsScreen from "../settings";
+import SettingsScreen from "../../components/settings/SettingsScreen";
 import { getPerfSettings, DEFAULT_PERF } from "../../lib/llm/perf-config";
 import { loadedBackendId } from "../../lib/llm/llm-engine";
 jest.mock("../../lib/models/model-registry", () => ({ getActiveModel: jest.fn(async () => null) }));

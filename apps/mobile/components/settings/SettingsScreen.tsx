@@ -12,25 +12,25 @@ import {
 } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import { useRouter } from "expo-router";
-import { useChatStore } from "../lib/store/chat-store";
+import { useChatStore } from "../../lib/store/chat-store";
 import {
   importKnowledgeFile,
   removeKnowledgeFile,
   listKnowledgeFiles,
   KnowledgeTooLargeError,
-} from "../lib/orchestrator/knowledge-manager";
-import { isRouterAvailable } from "../lib/native/router-spike";
+} from "../../lib/orchestrator/knowledge-manager";
+import { isRouterAvailable } from "../../lib/native/router-spike";
 import {
   ROUTER_BACKENDS,
   DEFAULT_ROUTER_BACKEND,
-} from "../lib/router/registry";
+} from "../../lib/router/registry";
 import {
   getPreferredRouterBackend,
   setPreferredRouterBackend,
-} from "../lib/router/preference";
-import type { RouterBackendId } from "../lib/router/types";
-import { getConfig, setConfig } from "../lib/storage/database";
-import type { KnowledgeFile } from "../lib/storage/database";
+} from "../../lib/router/preference";
+import type { RouterBackendId } from "../../lib/router/types";
+import { getConfig, setConfig } from "../../lib/storage/database";
+import type { KnowledgeFile } from "../../lib/storage/database";
 import {
   DEFAULT_RESULT_DISMISS_SECONDS,
   RESULT_DISMISS_CHOICES,
@@ -42,7 +42,7 @@ import {
   loadLongAnswerDismissSeconds,
   saveLongAnswerDismissSeconds,
   type LongAnswerDismissSeconds,
-} from "../lib/assist/result-dismiss";
+} from "../../lib/assist/result-dismiss";
 import {
   ASSIST_OUTPUT_LIMIT_CHOICES,
   ASSIST_OUTPUT_LIMIT_KEY,
@@ -53,12 +53,13 @@ import {
   MIN_OUTPUT_TOKENS,
   parseAssistOutputLimit,
   parseCustomOutputLimit,
-} from "../lib/llm/output-limit";
-import { getLastRun } from "../lib/llm/run-record";
-import { useModelStore } from "../lib/store/model-store";
-import { GenieXComputeSelector } from "../components/GenieXComputeSelector";
-import { getActiveModel } from "../lib/models/model-registry";
-import type { InstalledModel } from "../lib/models/types";
+} from "../../lib/llm/output-limit";
+import { getLastRun } from "../../lib/llm/run-record";
+import { useModelStore } from "../../lib/store/model-store";
+import { GenieXComputeSelector } from "../GenieXComputeSelector";
+import { StartScreenCard } from "./StartScreenCard";
+import { getActiveModel } from "../../lib/models/model-registry";
+import type { InstalledModel } from "../../lib/models/types";
 import {
   getPerfSettings,
   setPerfSettings,
@@ -67,12 +68,12 @@ import {
   DEFAULT_PERF,
   type PerfSettings,
   type PerfBackend,
-} from "../lib/llm/perf-config";
-import { loadedBackendId } from "../lib/llm/llm-engine";
+} from "../../lib/llm/perf-config";
+import { loadedBackendId } from "../../lib/llm/llm-engine";
 import {
   METADATA_VISIBILITY_CHOICES,
   metadataVisibilityLabel,
-} from "../lib/llm/generation-metadata";
+} from "../../lib/llm/generation-metadata";
 import {
   getDownloadRetrySettings,
   setDownloadRetrySettings,
@@ -80,20 +81,20 @@ import {
   RETRY_LIMIT_CHOICES,
   type DownloadRetrySettings,
   type RetryLimit,
-} from "../lib/models/download-retry";
+} from "../../lib/models/download-retry";
 import {
   isDefaultAssistant,
   openAssistantSettings,
   type AssistantSettingsOutcome,
-} from "../lib/native/assist";
+} from "../../lib/native/assist";
 import {
   ASSISTANT_SETUP_STEPS,
   assistantButtonLabel,
   assistantRequestNote,
   assistantReturnNote,
   assistantStatusText,
-} from "../lib/assist/role-flow";
-import { colors, spacing, radii, typography } from "../lib/theme";
+} from "../../lib/assist/role-flow";
+import { colors, spacing, radii, typography } from "../../lib/theme";
 import {
   LOCK_CAPABILITIES,
   LOCK_CAPABILITY_SPECS,
@@ -105,11 +106,11 @@ import {
   type LockCapabilityId,
   type LockOverrides,
   type LockPolicy,
-} from "../lib/lockscreen/policy";
-import type { Language } from "../lib/orchestrator/types";
-import { PLATFORM } from "../lib/brand";
-import { getBuildProvenance } from "../lib/build/provenance";
-import { displayVersion } from "../lib/build/version-name";
+} from "../../lib/lockscreen/policy";
+import type { Language } from "../../lib/orchestrator/types";
+import { PLATFORM } from "../../lib/brand";
+import { getBuildProvenance } from "../../lib/build/provenance";
+import { displayVersion } from "../../lib/build/version-name";
 
 /** "Unlimited" reads better than the value that encodes it. */
 function retryLimitLabel(limit: RetryLimit): string {
@@ -384,6 +385,8 @@ export default function SettingsScreen() {
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+      <StartScreenCard />
+
       {/* Model section */}
       <Text style={styles.sectionTitle}>Model</Text>
       <View style={styles.card}>

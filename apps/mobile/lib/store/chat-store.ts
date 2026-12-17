@@ -287,6 +287,10 @@ interface ChatState {
 }
 
 export const useChatStore = create<ChatState>((set, get) => {
+  // Which conversation selection is the newest. A load that finishes after a later selection
+  // is dropped (loadConversation, clearConversation, deleteAndSwitch).
+  let selection = 0;
+
   // A persistence write failed. Log it (for `adb logcat`) AND surface it, so a
   // save failure is never silent — the in-memory turn is fine, but the SQLite
   // copy isn't, and the user deserves to know it may not survive a restart.
@@ -1408,10 +1412,14 @@ export const useChatStore = create<ChatState>((set, get) => {
     // lock screen's Open chat loads the conversation init has just restored).
     if (get().conversationId !== id) abandonHandoffPrompt();
 
+    // The LAST selection wins, not the last read to finish: a slow read for a thread the user
+    // has already moved on from must not put that thread back on screen (BUGS #133 triage).
+    const mine = ++selection;
     const messages = await getMessages(id);
     // The conversation's own routing, read with its messages so the thread bar
     // and the next turn agree about it from the first frame.
     await useThreadRoutingStore.getState().hydrate(id);
+    if (mine !== selection) return;
     // A handoff question this conversation still owes an answer to — one the
     // assistant's Open chat handed to it — is shown again with its card. Only
     // this conversation's own, and only on its own message.
@@ -1440,6 +1448,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     // conversation starts on default routing — an override is per thread and
     // is never inherited from the one being left.
     const freshId = uuid();
+    selection++;
     useThreadRoutingStore.getState().markFresh(freshId);
     noteDroppedConfirmation();
     set({
@@ -1464,10 +1473,12 @@ export const useChatStore = create<ChatState>((set, get) => {
     // If we deleted the active conversation, switch to the next one
     if (get().conversationId === id) {
       noteDroppedConfirmation();
+      const mine = ++selection;
       const latest = await getLatestConversation();
       if (latest) {
         const messages = await getMessages(latest.id);
         await useThreadRoutingStore.getState().hydrate(latest.id);
+        if (mine !== selection) return;
         set({
           conversationId: latest.id,
           conversationTitle: latest.title,
@@ -1478,6 +1489,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           pendingHandoff: null,
         });
       } else {
+        if (mine !== selection) return;
         // No conversations left — start fresh (lazy, not persisted)
         const freshId = uuid();
         useThreadRoutingStore.getState().markFresh(freshId);

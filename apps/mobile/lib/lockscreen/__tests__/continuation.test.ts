@@ -589,8 +589,15 @@ describe("the app wires Open chat to its navigator", () => {
     const fs = require("fs") as typeof import("fs");
     const path = require("path") as typeof import("path");
     const src = fs.readFileSync(path.join(__dirname, "../../../app/_layout.tsx"), "utf8");
-    expect(src).toMatch(/import \{[^}]*\brouter\b[^}]*\} from "expo-router"/);
-    expect(src).toMatch(/openRequestedConversation\(useChatStore\.getState\(\), navMounted \? router : null\)/);
+    const gate = fs.readFileSync(path.join(__dirname, "../../../components/shell/StartGate.tsx"), "utf8");
+    expect(gate).toMatch(/import \{[^}]*\brouter\b[^}]*\} from "expo-router"/);
+    expect(gate).toMatch(/showChat\(router\)/);
+    // Through the shell's own chat request, which pops pushed screens AND selects the chat's tab
+    // (lib/navigation/__tests__/shell-launch.test.tsx drives it on the real router).
+    expect(src).toMatch(/openRequestedConversation\(useChatStore\.getState\(\), navMounted \? chatSurface : null\)/);
+    expect(src).toMatch(/dismissTo: \(\) => useShellStore\.getState\(\)\.requestChat\(\)/);
+    expect(src).toMatch(/if \(opened && !navMounted\) useShellStore\.getState\(\)\.requestChat\(\)/);
+    expect(src).toMatch(/<StartGate>\s*<Stack/);
     expect(src).toMatch(/state === "active" && initDone\.current\) openContinuedConversation\(true\)/);
     expect(src).not.toMatch(/takeConversationOpenRequest/);
   });

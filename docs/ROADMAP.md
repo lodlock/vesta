@@ -687,6 +687,56 @@ Every application-owned visual element should eventually use configurable theme 
 Until G21 starts, new UI work should take colors from the central theme module rather than
 adding hardcoded colors, where practical.
 
+### Theme-aware navigation icons — PLANNED (visual refinement, recorded 2026-12-17)
+
+The bottom bar and headers use text glyphs (⌂ ✦ + ≡ ⚙), which Android fonts may draw differently or
+as emoji. Wanted: one consistent icon set that takes its color from the theme tokens. Review the
+options (bundled vector drawables, an SVG renderer, an icon font, an existing Expo package) for
+size, licensing and offline use **before** adding any dependency.
+
+## Optional modules — PLANNED (direction accepted by the owner 2026-12-17)
+
+Planning for UI modernization Phase 3 and later. Nothing here is implemented. Review and phase plan:
+`docs/reports/2026-12-17-ui-modernization-phase1.md` §6 and §10.
+
+**Core requirement: maximum user customization.** Users can import unconventional, experimental and
+unverified third-party modules.
+
+- Official catalogs help discovery. They are **not** an installation allowlist, and a structurally
+  compatible module never needs central approval or publisher certification.
+- Sources to support: user-selected repositories, custom URLs, local packages, hand-written
+  manifests, community modules and the user's own modifications.
+- Where technically possible, users can edit, export, fork and reimport manifests.
+- A **provenance warning** (unverified, unknown publisher, no hash) informs the user and can be
+  accepted. A **technical incompatibility** (invalid schema, unsupported host version, missing
+  runtime) cannot be accepted away. The UI must never present one as the other.
+- Schema validation, Android execution boundaries and permission enforcement apply to every module,
+  whatever its source.
+- The user controls activation, permissions, provider choice and router access. A module cannot
+  grant itself any of them.
+
+**Tasks.**
+
+- The host owns the definitions of standard core tasks, plus validation and admission.
+- Modules may also supply **namespaced extension tasks**, so a new kind of capability does not
+  require rebuilding LODNARB. They need typed inputs and outputs and are validated before
+  registration.
+- An extension task cannot redefine a core task, change `MVP_TOOLS`, invalidate router artifacts,
+  grant itself permissions or acquire router access. It may be manual-only until compatible
+  execution and routing exist.
+
+**Also accepted:** shared task contracts; provider-specific controls; host-generated backend
+choices; separate schema, module and host versions; typed outputs and artifacts; provider–model
+links stated once; explicit permission requests; localization; bounded declarative visibility;
+size, nesting and path limits; derived provider readiness; host-owned trust; user-controlled routing
+policy with three states (automatic, explicit request, manual only).
+
+**Models.** Official curated downloads use pinned revisions and verified hashes. Users can still
+import their own models or name a custom repository, with provenance and compatibility shown and
+unknown facts left unknown.
+
+**Undecided:** the first-party module namespace. It need not match the Android application ID.
+
 ## MCP: bidirectional (server and client)
 
 Requirement recorded 2026-12-02. Goal **G10** in `DEVELOPMENT_INDEX.md` stages it into
@@ -896,6 +946,18 @@ Useful capabilities include:
 - tool/structured-output suitability where known
 
 Do not fabricate capabilities that have not been established.
+
+### Shared thermal monitoring and workload coordination — PLANNED (approved 2026-12-17)
+
+Approved by the owner in UI design history v010, for future planning only. One shared host service
+observes the device's thermal state and coordinates heavy workloads, so chat and future modules do
+not each monitor heat or compete for the device on their own.
+
+- v010 was not available when this was recorded. Reconcile its detailed requirements here before
+  designing anything.
+- Related: "Resource instrumentation & capacity" above (thermal state), `lib/llm/engine-owner.ts`
+  (one engine, turn-scoped ownership), and the experimental `ResourceCoordinator` on
+  `integration/geode-capabilities`. Review these for reuse.
 
 ## Conversation discovery
 

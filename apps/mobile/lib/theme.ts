@@ -1,54 +1,51 @@
 /**
- * LODNARB Design System — Pastel Palette
+ * LODNARB design tokens.
  *
- * Inspired by Claude, ChatGPT, Gemini & Cursor.
- * Warm, hearth-inspired pastels (Pantone references in comments).
+ * `colors` is the static light alias over the semantic tokens (lib/theme/tokens.ts, presets.ts),
+ * kept so every existing screen takes the approved palette without being rewritten. It does not
+ * react to anything: a theme store, dark mode and user overrides are G21
+ * (docs/theme-architecture.md).
  */
 
+import { LODNARB_LIGHT as t } from "./theme/presets";
+
 export const colors = {
-  // ── Backgrounds ──────────────────────────────────
-  bg:              "#F8F5F1",   // Warm cream          (Pantone 11-0604 Gardenia)
-  surface:         "#FFFFFF",   // Cards, header, input
-  surfaceMuted:    "#F0EBE3",   // Assistant bubbles   (Pantone 12-0704 White Smoke)
-  surfaceHover:    "#EAE4DA",   // Pressed states
+  bg: t.surface.background,
+  surface: t.surface.raised,
+  surfaceMuted: t.surface.muted,
+  surfaceHover: t.surface.pressed,
 
-  // ── User messages ───────────────────────────────
-  userBubble:      "#C4916E",   // Warm terracotta     (Pantone 16-1327 Toasted Nut)
-  userBubbleLight: "#D4A889",   // Lighter variant
-  userText:        "#FFFFFF",
+  userBubble: t.chat.userBubble,
+  userBubbleLight: t.chat.userBubbleAlt,
+  userText: t.chat.userText,
+  assistantBubble: t.chat.assistantBubble,
+  assistantText: t.chat.assistantText,
 
-  // ── Assistant messages ──────────────────────────
-  assistantBubble: "#F0EBE3",   // Warm sand
-  assistantText:   "#3D3529",   // Deep warm brown
+  accent: t.accent.default,
+  onAccent: t.accent.onAccent,
+  accentSoft: t.accent.soft,
+  accentMuted: t.accent.muted,
 
-  // ── Accent (hearth/fire) ────────────────────────
-  accent:          "#C07A56",   // Terracotta          (Pantone 16-1429 Sunburn)
-  accentSoft:      "#E8CEBE",   // Light terracotta    (Pantone 13-1108 Cream Tan)
-  accentMuted:     "#F3E5DA",   // Very light accent bg
+  success: t.status.success,
+  successBg: t.status.successBg,
+  error: t.status.error,
+  errorBg: t.status.errorBg,
+  // Existing screens use this one key for text as well as borders, so it is the text amber.
+  warning: t.status.warningText,
+  warningBg: t.status.warningBg,
+  info: t.status.info,
 
-  // ── Semantic ────────────────────────────────────
-  success:         "#8DAE92",   // Sage green          (Pantone 15-6316 Fair Green)
-  successBg:       "rgba(141,174,146,0.12)",
-  error:           "#C9736A",   // Soft coral           (Pantone 16-1526 Terra Cotta Rose)
-  errorBg:         "rgba(201,115,106,0.10)",
-  warning:         "#C79A54",   // Warm amber           (Pantone 15-0948 Spicy Mustard)
-  warningBg:       "rgba(199,154,84,0.12)",
-  info:            "#8BA7BE",   // Steel blue pastel   (Pantone 15-4312 Dusty Blue)
+  textPrimary: t.text.primary,
+  textSecondary: t.text.secondary,
+  textMuted: t.text.muted,
+  textPlaceholder: t.text.placeholder,
 
-  // ── Text ────────────────────────────────────────
-  textPrimary:     "#2C2620",   // Near black, warm
-  textSecondary:   "#7A7168",   // Warm medium gray
-  textMuted:       "#A89E94",   // Warm light gray
-  textPlaceholder: "#C4BAB0",   // Subtle
+  border: t.border.default,
+  borderLight: t.border.subtle,
+  divider: t.border.divider,
 
-  // ── Borders & Dividers ──────────────────────────
-  border:          "#E5DED5",   // Warm border
-  borderLight:     "#F0EBE3",   // Subtle divider
-  divider:         "rgba(0,0,0,0.06)",
-
-  // ── Misc ────────────────────────────────────────
-  disabled:        "#D5CEC5",
-  overlay:         "rgba(44,38,32,0.4)",
+  disabled: t.control.disabled,
+  overlay: t.overlay.scrim,
 } as const;
 
 export const spacing = {

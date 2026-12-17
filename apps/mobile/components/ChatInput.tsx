@@ -42,6 +42,11 @@ interface Props {
   stopping?: boolean;
   // True when input is unavailable (no model loaded).
   disabled: boolean;
+  /**
+   * The system inset this composer has to clear. Defaults to the device's own; a caller with
+   * something else between the composer and the screen edge (the shell's bar) passes 0.
+   */
+  bottomInset?: number;
 }
 
 export interface ChatInputHandle {
@@ -50,7 +55,7 @@ export interface ChatInputHandle {
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(
-  function ChatInput({ onSend, onStop, isGenerating = false, canStop, stopping = false, disabled }, ref) {
+  function ChatInput({ onSend, onStop, isGenerating = false, canStop, stopping = false, disabled, bottomInset }, ref) {
     const [text, setText] = useState("");
     const insets = useSafeAreaInsets();
     const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
@@ -82,7 +87,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
     const picker = slashPickerState(text, __DEV__);
 
     return (
-      <View style={[styles.container, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+      <View style={[styles.container, { paddingBottom: Math.max(bottomInset ?? insets.bottom, 12) }]}>
         {/* Above the composer, so it does not cover the line being composed.
             Hidden for everything that is not a command, which is almost all
             input. */}

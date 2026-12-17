@@ -10,6 +10,7 @@ import {
 import { useRouter, useFocusEffect, useNavigation } from "expo-router";
 import { useChatStore } from "../lib/store/chat-store";
 import { getAllConversationsWithPreview } from "../lib/storage/database";
+import { showChat } from "../lib/navigation/launch";
 import type { ConversationWithPreview } from "../lib/storage/database";
 import { colors, spacing, radii, typography } from "../lib/theme";
 
@@ -58,7 +59,7 @@ export default function HistoryScreen() {
         <TouchableOpacity
           onPress={() => {
             clearConversation();
-            router.back();
+            showChat(router);
           }}
           style={styles.headerBtn}
           activeOpacity={0.7}
@@ -81,12 +82,13 @@ export default function HistoryScreen() {
   );
 
   const handleTap = async (conv: ConversationWithPreview) => {
+    // The chat, not "back": this screen is also opened from Library.
     if (conv.id === currentConversationId) {
-      router.back();
+      showChat(router);
       return;
     }
     await loadConversation(conv.id, conv.title);
-    router.back();
+    showChat(router);
   };
 
   const handleDelete = (conv: ConversationWithPreview) => {

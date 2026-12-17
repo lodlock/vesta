@@ -1,9 +1,10 @@
-import { Stack, router } from "expo-router";
+import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useState, useEffect, useRef } from "react";
 import {
   View,
   AppState,
+  Linking,
   NativeEventEmitter,
   NativeModules,
 } from "react-native";
@@ -12,6 +13,7 @@ import { useChatStore } from "../lib/store/chat-store";
 import { useAssistStore } from "../lib/store/assist-store";
 import { AssistOverlay } from "../components/AssistOverlay";
 import { StartupSplash } from "../components/StartupSplash";
+import { StartGate } from "../components/shell/StartGate";
 import {
   consumeAssistRequest,
   onAssistRequest,
@@ -22,7 +24,11 @@ import {
 import { finishTrace, recordNativeToJs } from "../lib/dev/startup-trace";
 import { unloadEmbeddingModel, isEmbeddingLoaded } from "../lib/llm/embed-engine";
 import { colors } from "../lib/theme";
-import { openRequestedConversation } from "../lib/lockscreen/continuation";
+import { openRequestedConversation, type ChatSurfaceNavigation } from "../lib/lockscreen/continuation";
+import { destinationTitle } from "../lib/navigation/strings";
+import { within } from "../lib/navigation/launch";
+import { useShellStore } from "../lib/navigation/shell-store";
+import { takeInitialWidgetLink, takeWidgetLink } from "../lib/navigation/widget-link";
 import { openAssistChat } from "../lib/assist/open-chat";
 import type { SelectConversation } from "../lib/store/assist-store";
 import { resolveAssistLaunch } from "../lib/assist/launch-gate";
@@ -34,10 +40,19 @@ installDeviceRouterSessionGate();
 
 // Open chat on the lock-screen surface wrote a conversation for that turn (after the user's
 // unlock); show it, on top. Taken once, so an ordinary later launch is unaffected. `navMounted`
-// is false on the cold-start path, where the Stack has not rendered and starts on the chat.
+// is false on the cold-start path, where the Stack has not rendered: the request then decides the
+// screen it starts on, ahead of the saved layout.
+const chatSurface: ChatSurfaceNavigation = {
+  canDismiss: () => true,
+  dismissTo: () => useShellStore.getState().requestChat(),
+};
 function openContinuedConversation(navMounted: boolean): void {
-  openRequestedConversation(useChatStore.getState(), navMounted ? router : null);
+  const opened = openRequestedConversation(useChatStore.getState(), navMounted ? chatSurface : null);
+  if (opened && !navMounted) useShellStore.getState().requestChat();
 }
+
+/** How long a launch waits to learn whether a URL opened it. */
+const LAUNCH_URL_WAIT_MS = 500;
 
 // Open chat's app-side step, for the tapped button and the spoken command alike: show the
 // conversation the assistant turn was written to (or a new empty chat when nothing could be
@@ -52,11 +67,13 @@ const openChatForAssist: SelectConversation = (chatId, extras) =>
     },
     chatId,
     extras,
-  );
+    // Proven: the surface is about to go, and the chat is what must be behind it.
+  ).then(() => useShellStore.getState().requestChat());
 useAssistStore.getState().setOpenChatSelector(openChatForAssist);
 
 export default function RootLayout() {
   const init = useChatStore((s) => s.init);
+  const language = useChatStore((s) => s.language);
   const [ready, setReady] = useState(false);
   const assistActive = useAssistStore((s) => s.active);
   const assistLeaving = useAssistStore((s) => s.leaving);
@@ -71,6 +88,15 @@ export default function RootLayout() {
       // all: a spoken timer is handled by the parser, so an assistant boot
       // skips the GGUF (and the keep-alive service) entirely.
       const startedAt = Date.now();
+      // Read once per root. The widget's payload is held for the chat screen, which may not be the
+      // first one shown; the ledger in widget-link.ts makes a re-read of the same intent a no-op.
+      const launchUrl = Linking.getInitialURL();
+      launchUrl
+        .then((url) => {
+          const link = takeInitialWidgetLink(url);
+          if (link) useShellStore.getState().deliverWidgetLink(link);
+        })
+        .catch(() => {});
       // The part of the wait that happened before any JS ran. Recorded, not
       // guessed: it is the half LODNARB cannot shorten.
       getProcessStartMillis().then(recordNativeToJs).catch(() => {});
@@ -103,6 +129,8 @@ export default function RootLayout() {
       }
       finishTrace(Date.now() - startedAt);
       initDone.current = true;
+      await useShellStore.getState().hydrate();
+      useShellStore.setState({ openedByUrl: (await within(LAUNCH_URL_WAIT_MS, launchUrl)) !== null });
       if (appLaunch) openContinuedConversation(false);
       setReady(true);
       if (assist) {
@@ -112,6 +140,15 @@ export default function RootLayout() {
         });
       }
     })();
+  }, []);
+
+  // Warm launch / backgrounded app: every `url` event is its own delivery.
+  useEffect(() => {
+    const sub = Linking.addEventListener("url", ({ url }) => {
+      const link = takeWidgetLink(url);
+      if (link) useShellStore.getState().deliverWidgetLink(link);
+    });
+    return () => sub.remove();
   }, []);
 
   useEffect(() => {
@@ -216,49 +253,45 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <StatusBar style="dark" />
-      <Stack
-        screenOptions={{
-          headerStyle: { backgroundColor: colors.surface },
-          headerTintColor: colors.textPrimary,
-          headerTitleStyle: { fontWeight: "600", fontSize: 17 },
-          headerShadowVisible: false,
-          contentStyle: { backgroundColor: colors.bg },
-        }}
-      >
-        <Stack.Screen
-          name="index"
-          options={{ title: "LODNARB" }}
-        />
-        <Stack.Screen
-          name="history"
-          options={{ title: "Conversations" }}
-        />
-        <Stack.Screen
-          name="settings"
-          options={{ title: "Settings" }}
-        />
-        <Stack.Screen name="fallback-profile" options={{ title: "Fallback Profile" }} />
-        <Stack.Screen name="frontier-providers" options={{ title: "Frontier Providers" }} />
-        <Stack.Screen name="chatgpt-plan" options={{ title: "ChatGPT Plan" }} />
-        <Stack.Screen
-          name="models"
-          options={{ title: "Models" }}
-        />
-        <Stack.Screen
-          name="documents"
-          options={{ title: "Documents" }}
-        />
-        <Stack.Screen
-          name="memories"
-          options={{ title: "Memory" }}
-        />
-        <Stack.Screen
-          name="diagnostics"
-          options={{ title: "Diagnostics" }}
-        />
-        <Stack.Screen name="mcp" options={{ title: "MCP Server" }} />
-        <Stack.Screen name="router-spike" options={{ title: "Router Spike" }} />
-      </Stack>
+      <StartGate>
+        <Stack
+          screenOptions={{
+            headerStyle: { backgroundColor: colors.surface },
+            headerTintColor: colors.textPrimary,
+            headerTitleStyle: { fontWeight: "600", fontSize: 17 },
+            headerShadowVisible: false,
+            contentStyle: { backgroundColor: colors.bg },
+          }}
+        >
+          <Stack.Screen name="(shell)" options={{ headerShown: false }} />
+          <Stack.Screen name="discover" options={{ title: destinationTitle("core.discover", "assistant", language) }} />
+          <Stack.Screen
+            name="history"
+            options={{ title: "Conversations" }}
+          />
+          <Stack.Screen name="fallback-profile" options={{ title: "Fallback Profile" }} />
+          <Stack.Screen name="frontier-providers" options={{ title: "Frontier Providers" }} />
+          <Stack.Screen name="chatgpt-plan" options={{ title: "ChatGPT Plan" }} />
+          <Stack.Screen
+            name="models"
+            options={{ title: "Models" }}
+          />
+          <Stack.Screen
+            name="documents"
+            options={{ title: "Documents" }}
+          />
+          <Stack.Screen
+            name="memories"
+            options={{ title: "Memory" }}
+          />
+          <Stack.Screen
+            name="diagnostics"
+            options={{ title: "Diagnostics" }}
+          />
+          <Stack.Screen name="mcp" options={{ title: "MCP Server" }} />
+          <Stack.Screen name="router-spike" options={{ title: "Router Spike" }} />
+        </Stack>
+      </StartGate>
     </SafeAreaProvider>
   );
 }

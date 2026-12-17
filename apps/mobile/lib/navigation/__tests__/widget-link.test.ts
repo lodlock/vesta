@@ -153,14 +153,18 @@ describe("conversation targeting", () => {
   });
 });
 
-describe("the chat screen's wiring", () => {
-  const src = fs.readFileSync(path.join(__dirname, "../../../app/index.tsx"), "utf8");
+describe("the root layout's and the chat screen's wiring", () => {
+  const root = fs.readFileSync(path.join(__dirname, "../../../app/_layout.tsx"), "utf8");
+  const src = fs.readFileSync(path.join(__dirname, "../../../app/(shell)/index.tsx"), "utf8");
   it("reads the launch URL and events through their per-request takes", () => {
-    expect(src).toMatch(/getInitialURL\(\)[\s\S]{0,120}takeInitialWidgetLink\(url\)/);
-    expect(src).toMatch(/addEventListener\("url",[\s\S]{0,80}takeWidgetLink\(url\)/);
+    expect(root).toMatch(/getInitialURL\(\)[\s\S]{0,120}takeInitialWidgetLink\(url\)/);
+    expect(root).toMatch(/addEventListener\("url",[\s\S]{0,80}takeWidgetLink\(url\)/);
+    // One reader: a second one in the chat would race the root for the same request.
+    expect(src).not.toMatch(/getInitialURL|addEventListener\("url"/);
   });
   it("only pre-fills and focuses: it never sends", () => {
-    const handler = src.slice(src.indexOf("const handleWidgetLink"), src.indexOf("// Launch URL"));
+    const handler = src.slice(src.indexOf("const handleWidgetLink"), src.indexOf("// A link waiting"));
+    expect(handler.length).toBeGreaterThan(100);
     expect(handler).toMatch(/setText\(link\.text\)/);
     expect(handler).not.toMatch(/sendMessage|\.send\(|onSend/);
   });

@@ -19,7 +19,7 @@ import renderer, {
   type ReactTestRenderer,
 } from "react-test-renderer";
 import { StyleSheet, Text, TouchableOpacity } from "react-native";
-import SettingsScreen from "../settings";
+import SettingsScreen from "../../components/settings/SettingsScreen";
 jest.mock("../../lib/models/model-registry", () => ({ getActiveModel: jest.fn(async () => null) }));
 
 const configStore: Record<string, string> = {};

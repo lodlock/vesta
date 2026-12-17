@@ -4,7 +4,7 @@
 import React from "react";
 import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { Alert, Text, TextInput, TouchableOpacity } from "react-native";
-import SettingsScreen from "../settings";
+import SettingsScreen from "../../components/settings/SettingsScreen";
 jest.mock("../../lib/models/model-registry", () => ({ getActiveModel: jest.fn(async () => null) }));
 
 const mockPush = jest.fn();

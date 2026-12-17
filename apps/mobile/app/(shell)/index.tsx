@@ -11,30 +11,29 @@ import {
   Linking,
 } from "react-native";
 import { useRouter, useNavigation, useFocusEffect } from "expo-router";
-import { useChatStore } from "../lib/store/chat-store";
-import { ChatBubble, StreamingBubble } from "../components/ChatBubble";
-import { ChatInput } from "../components/ChatInput";
-import type { ChatInputHandle } from "../components/ChatInput";
-import { FlameIndicator } from "../components/FlameIndicator";
-import { NoticeBanner } from "../components/NoticeBanner";
-import { FallbackConsentDialog } from "../components/FallbackConsentDialog";
-import { StallRecoveryDialog } from "../components/StallRecoveryDialog";
-import { ThreadModelBar, ThreadModelPicker } from "../components/ThreadModelPicker";
-import { useThreadRoutingStore } from "../lib/store/thread-routing-store";
-import { DEFAULT_THREAD_ROUTING } from "../lib/models/thread-routing";
+import { useChatStore } from "../../lib/store/chat-store";
+import { ChatBubble, StreamingBubble } from "../../components/ChatBubble";
+import { ChatInput } from "../../components/ChatInput";
+import type { ChatInputHandle } from "../../components/ChatInput";
+import { FlameIndicator } from "../../components/FlameIndicator";
+import { NoticeBanner } from "../../components/NoticeBanner";
+import { FallbackConsentDialog } from "../../components/FallbackConsentDialog";
+import { StallRecoveryDialog } from "../../components/StallRecoveryDialog";
+import { ThreadModelBar, ThreadModelPicker } from "../../components/ThreadModelPicker";
+import { useThreadRoutingStore } from "../../lib/store/thread-routing-store";
+import { DEFAULT_THREAD_ROUTING } from "../../lib/models/thread-routing";
 import {
-  takeInitialWidgetLink,
-  takeWidgetLink,
   widgetPromptNeedsFreshConversation,
   type WidgetLink,
-} from "../lib/navigation/widget-link";
-import { useKeyboardHeight } from "../lib/ui/keyboard";
-import { colors, spacing, typography, radii } from "../lib/theme";
-import { PLATFORM } from "../lib/brand";
-import { nextBackronym } from "../lib/backronyms";
-import type { Language, Message } from "../lib/orchestrator/types";
-import { stopAcknowledgement } from "../lib/chat/stop-acknowledgement";
-import { MANAGE_USAGE_URL } from "../lib/chatgpt-plan/contract";
+} from "../../lib/navigation/widget-link";
+import { useShellStore } from "../../lib/navigation/shell-store";
+import { useKeyboardHeight } from "../../lib/ui/keyboard";
+import { colors, spacing, typography, radii } from "../../lib/theme";
+import { PLATFORM } from "../../lib/brand";
+import { nextBackronym } from "../../lib/backronyms";
+import type { Language, Message } from "../../lib/orchestrator/types";
+import { stopAcknowledgement } from "../../lib/chat/stop-acknowledgement";
+import { MANAGE_USAGE_URL } from "../../lib/chatgpt-plan/contract";
 
 /**
  * The "assistant is responding" placeholder, and WHOSE thread it belongs to.
@@ -192,14 +191,12 @@ export default function ChatScreen() {
     });
   }, [navigation, conversationTitle, clearConversation]);
 
-  // The home-screen widget's links (lib/navigation/widget-link.ts). Expo Router has already
-  // routed `lodnarb://chat…` to this screen (app/+native-intent.tsx); the payload comes from
-  // Linking. A voice prompt is PRE-FILLED, never sent: the scheme is BROWSABLE, so any app or web
+  // The home-screen widget's links (lib/navigation/widget-link.ts). The root layout receives them,
+  // because this screen may not be mounted when one arrives, and brings this screen to the front. A voice prompt is PRE-FILLED, never sent: the scheme is BROWSABLE, so any app or web
   // page can fire it. It goes into a fresh default-routed conversation unless the one on screen
   // is already an empty default draft, so it never lands in a thread routed to another model or
   // profile.
-  const handleWidgetLink = (link: WidgetLink | null) => {
-    if (!link) return;
+  const handleWidgetLink = (link: WidgetLink) => {
     if (link.kind === "voice") {
       const chat = useChatStore.getState();
       const routing = useThreadRoutingStore.getState().byConversation[chat.conversationId] ?? DEFAULT_THREAD_ROUTING;
@@ -215,19 +212,12 @@ export default function ChatScreen() {
     }
   };
 
-  // Launch URL (cold start, or an activity created afresh while the process lives): delivered
-  // once per request however often it is re-read. See lib/navigation/widget-link.ts.
+  // A link waiting since before this screen mounted, or one that arrived since. Taken once.
+  const waitingLink = useShellStore((s) => s.widgetLink);
   useEffect(() => {
-    Linking.getInitialURL()
-      .then((url) => handleWidgetLink(takeInitialWidgetLink(url)))
-      .catch(() => {});
-  }, []);
-
-  // Warm launch / backgrounded app: every `url` event is its own delivery.
-  useEffect(() => {
-    const sub = Linking.addEventListener("url", ({ url }) => handleWidgetLink(takeWidgetLink(url)));
-    return () => sub.remove();
-  }, []);
+    const link = useShellStore.getState().takeWidgetLink();
+    if (link) handleWidgetLink(link);
+  }, [waitingLink]);
 
   // Scroll on new complete messages
   useEffect(() => {
@@ -353,13 +343,13 @@ export default function ChatScreen() {
                 not the padded 1024 square icon art, and on the surface directly rather
                 than inside a second circular background. */}
             <Image
-              source={require("../assets/brand/lodnarb-dragon-master.png")}
+              source={require("../../assets/brand/lodnarb-dragon-master.png")}
               style={styles.emptyEmblem}
               accessible={false}
             />
             {/* The wordmark is artwork; the name stays readable to screen readers. */}
             <Image
-              source={require("../assets/brand/lodnarb-wordmark-light-surface.png")}
+              source={require("../../assets/brand/lodnarb-wordmark-light-surface.png")}
               style={styles.emptyWordmark}
               accessible
               accessibilityRole="header"
@@ -399,6 +389,9 @@ export default function ChatScreen() {
         canStop={responding}
         stopping={stopLine !== null}
         disabled={!modelLoaded && !remoteThread}
+        // The shell's bar is below the composer and clears the system inset itself. It is gone
+        // while the keyboard is open, when the padding below spans to the window's edge.
+        bottomInset={keyboardHeight > 0 ? undefined : 0}
       />
 
       {/* Only renders when the fallback executor has parked a proposal, which

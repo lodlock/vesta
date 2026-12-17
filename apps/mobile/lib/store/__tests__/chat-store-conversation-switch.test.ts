@@ -106,6 +106,52 @@ beforeEach(() => {
   });
 });
 
+// BUGS #133 triage: selection used to belong to whichever read finished last.
+describe("the newest selection wins, whatever order the reads finish in", () => {
+  const row = (conversationId: string) =>
+    ({ id: `m-${conversationId}`, conversationId, role: "user", content: conversationId, createdAt: 1 }) as never;
+
+  /** Reads that finish when told to. */
+  function slowReads() {
+    const finish: Record<string, () => void> = {};
+    mockGetMessages.mockImplementation(
+      (id: string) => new Promise((resolve) => { finish[id] = () => resolve([row(id)]); }) as never,
+    );
+    return finish;
+  }
+
+  it("a slow earlier thread does not replace the one opened after it", async () => {
+    const finish = slowReads();
+    const first = useChatStore.getState().loadConversation("slow", "Slow");
+    const second = useChatStore.getState().loadConversation("fast", "Fast");
+    finish.fast();
+    await second;
+    finish.slow();
+    await first;
+    const s = useChatStore.getState();
+    expect([s.conversationId, s.conversationTitle, s.messages.map((m) => m.content)]).toEqual(["fast", "Fast", ["fast"]]);
+  });
+
+  it("a new chat started during a slow read stays the new chat", async () => {
+    const finish = slowReads();
+    const load = useChatStore.getState().loadConversation("slow", "Slow");
+    useChatStore.getState().clearConversation();
+    const fresh = useChatStore.getState().conversationId;
+    finish.slow();
+    await load;
+    expect(useChatStore.getState().conversationId).toBe(fresh);
+    expect(useChatStore.getState().messages).toEqual([]);
+  });
+
+  it("alternating between two threads always shows the stored messages of the one selected", async () => {
+    mockGetMessages.mockImplementation((async (id: string) => [row(id)]) as never);
+    for (const id of ["gpu", "cpu", "gpu", "cpu", "gpu"]) {
+      await useChatStore.getState().loadConversation(id, id);
+      expect(useChatStore.getState().messages.map((m) => m.conversationId)).toEqual([id]);
+    }
+  });
+});
+
 describe("an answer whose conversation the user has left", () => {
   it("is PERSISTED against its own conversation and not shown in the new one", async () => {
     const hold = parked();

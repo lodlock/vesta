@@ -77,7 +77,7 @@ const styles = StyleSheet.create({
     bottom: "22%",
     alignItems: "center",
   },
-  // Same voice as the empty chat's backronym line (app/index.tsx emptySubtitle).
+  // Same voice as the empty chat's backronym line (app/(shell)/index.tsx emptySubtitle).
   line: {
     color: colors.textMuted,
     fontSize: 15,

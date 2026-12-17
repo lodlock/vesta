@@ -31,8 +31,8 @@
 // Try next fallback is disabled when the profile names no further lane, with
 // the reason shown rather than a silently dead button.
 //
-// WHERE IT APPEARS, explicitly. `app/index.tsx` stays mounted underneath a
-// pushed route (Settings, Models, History), and a React Native `Modal` is its
+// WHERE IT APPEARS, explicitly. `app/(shell)/index.tsx` stays mounted underneath
+// a pushed route (Models, History) and behind another tab (detachInactiveScreens is off), and a React Native `Modal` is its
 // own native window, so a prompt that opens while the user is on one of those
 // screens is drawn over it. That is deliberate: the decision is about a native
 // call that is in flight right now, and the alternative is a question nobody

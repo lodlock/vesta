@@ -368,7 +368,7 @@ const styles = StyleSheet.create({
   bubbleAssistant: {
     backgroundColor: colors.assistantBubble,
     borderBottomLeftRadius: 4,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderWidth: 1,
     borderColor: colors.border,
   },
   protocolNotice: {

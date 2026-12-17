@@ -4600,7 +4600,8 @@ Same APK (0.4.1.1219, `bcf30a1`). Row mapping:
     have caused the empty conversation or the UI degradation.
 
 ### 133. Returning to a thread intermittently shows an empty conversation (0.4.1.1219)
-**Status:** **Needs audit.** Reported by the owner 2026-12-10; not investigated yet.
+**Status:** **Triaged 2026-12-17 (`ui-modernization`), not reproduced, cause not established.** Open
+until a device check. Reported by the owner 2026-12-10.
 **Class:** navigation / history-loading defect. Not classified as a regression or a
 pre-existing defect. Separate from G22-M1/M2 compute selection.
 
@@ -4614,6 +4615,16 @@ pre-existing defect. Separate from G22-M1/M2 compute selection.
   conversation, and whether rendering waits on anything model-related. Stored history must
   render whether or not a model is ready, and conversation and profile isolation must hold.
 - Thread-navigation acceptance is not passed just because per-thread compute routing worked.
+- **Triage (2026-12-17, code reading and tests only):** no path was found that shows an empty
+  thread after its stored messages were read. Loading does not wait on a model.
+- **Fixed on `ui-modernization`:** `chat-store` applied whichever read finished last, so a slow
+  read for an earlier selection could replace a later one. The newest selection now wins
+  (`chat-store-conversation-switch.test.ts`). This shows a wrong thread, not an empty one, so it
+  is not proven to be this bug.
+- **Remaining candidates, unproven:** (1) a background answer saved while its thread is being read
+  can be missing from the snapshot, which would hide the latest answer; (2) the message list may
+  keep a scroll position from a longer thread and look blank.
+- **Device check:** alternate GPU and CPU threads at least 20 times, including during generation.
 
 ### 134. The thread model bar truncates the model name and does not show the compute configuration
 **Status:** **Open: scoped correction proposed** (owner, 2026-12-10). Not implemented in
@@ -4695,6 +4706,24 @@ yet.** No native code changed.
   - a GenieX choice does not auto-activate the llama.rn row;
   - M1's registration dialog is now the four-unit chooser (D-M2-5).
 - **Not done here:** #133 (empty conversation), #134 (thread model bar), G29, G03, G12, G15.
+
+## Recorded during UI modernization Phase 1 — 2026-12-17
+
+### 135. `executeToolCall` defaults to `apiGrounding` when the caller passes none
+**Status:** **Open: needs separate investigation.** Pre-existing; found by reading code in the
+Phase 0 UI audit. Not changed.
+
+`lib/orchestrator/tool-dispatcher.ts`: the comment says an unattributed dispatch is refused, but a
+missing `Grounding` becomes `apiGrounding`, which skips the temporal and utterance checks. #34 was
+one caller that omitted it. Whether any current user path still does is **not established**, and no
+exploitability is claimed. Triage before module dispatch (UI modernization Phase 5) builds on it.
+
+### 136. Jest fails some tests at default parallelism
+**Status:** **Open: needs separate investigation.** Pre-existing; cause not established.
+
+In the Phase 0 baseline at `e6d8250`, `npx jest` with default workers failed 10 tests in the
+`models-activation` and `fallback-profile` suites. Both pass alone, and everything passes with
+`--maxWorkers=4`. Use that setting until this is understood.
 
 ## Existing parked issues
 

@@ -12,7 +12,7 @@
 //
 // What these cases hold is the pairing: `generatingConversationId` is set with
 // `isGenerating` and cleared with it on every terminal path, so the derived
-// "is this thread responding" predicate — the one `app/index.tsx` passes to
+// "is this thread responding" predicate — the one `app/(shell)/index.tsx` passes to
 // StreamingFooter — is true in exactly one conversation at a time.
 
 import { useChatStore } from "../chat-store";
@@ -96,7 +96,7 @@ function parked() {
 
 
 /**
- * Exactly the selector `app/index.tsx` passes to StreamingFooter.
+ * Exactly the selector `app/(shell)/index.tsx` passes to StreamingFooter.
  *
  * Written once here so the test cannot drift from the screen: if the screen's
  * rule changes, this is what has to change with it.

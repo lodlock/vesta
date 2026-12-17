@@ -36,7 +36,7 @@ describe("LODNARB artwork", () => {
   it("no active source references upstream Vesta artwork", () => {
     const sources = [
       "app.json",
-      "app/index.tsx",
+      "app/(shell)/index.tsx",
       "components/FlameIndicator.tsx",
       "native/android/src/main/res/layout/lodnarb_widget_layout.xml",
       "native/android/src/main/java/com/postcog/lodnarb/LodnarbQuickChatActivity.kt",
