@@ -597,6 +597,11 @@ across backends".
 - **Scope:** M1 #93 root cause (test harness vs real O_EXCL lock); M2 completion events,
   end-to-end Gradle validation, importing the external `vesta-build-env` history when the
   owner supplies it, `setup-android.js` on a fresh SDK; M3 React Compiler lint cleanup.
+- **Recorded 2026-12-17 (owner requirement, not implemented):** keep sanitized, portable
+  versions of the shared build environment's initialization, native dependency (Needle)
+  installer and release wrapper scripts in the tracked `scripts/` directory; the generated
+  `.build-env/`, caches, credentials and machine-specific configuration stay out of Git
+  (`docs/ROADMAP.md` "Tracked, portable build-environment scripts").
 - **Non-goals:** enabling Gradle's configuration cache; changing the numbering rule.
 - **Recorded 2026-12-06 (from G01, not changed):** `:app:compileDebugKotlin` (like any task
   outside `READ_ONLY_TASKS`/`NON_ARTIFACT_PATTERNS` in `plugins/build-number.js`) consumes a

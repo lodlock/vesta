@@ -446,6 +446,19 @@ Still open / accepted limitations:
   embedded asset, so "Built" there is when that server loaded the config, not when an
   APK was produced. Release/installable builds are unaffected.
 
+### Tracked, portable build-environment scripts — PLANNED (G05, recorded 2026-12-17)
+
+The project-level shared build environment (`<project root>/.build-env/`, local and
+excluded from Git) currently holds the only copies of its environment initialization
+(`env.ps1`/`env.sh`), native dependency installer (`native/needle/install-needle.ps1`) and
+release wrapper (`release-official.ps1`). Requirement: keep sanitized, portable versions of
+these three in the repository's tracked `scripts/` directory, with no machine paths, no branch,
+version or profile defaults and no signing material. They take the project root, environment
+root and checkout as inputs, verify the repository identity and resolved paths, and keep the
+boundary checks (registered checkouts only, no junction/symlink paths). The generated local
+environment, its caches, credentials and any machine-specific configuration stay excluded
+from Git. Not implemented; scheduled with G05.
+
 ### Local diagnostic event log — PLANNED (G24)
 Requested 2026-12-06 after the build-1212 assistant incident (BUGS #110–#115), in which no
 record of the interaction existed.
