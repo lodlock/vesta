@@ -1,7 +1,7 @@
 # G22-M1 physical acceptance checklist — GenieX execution for an installed GGUF
 
 **Branch:** `geniex-gguf-lane`. **Needs:** an official APK built from this branch at or after the
-#132 fix (1218, at `c0bbcd9`, predates it and fails A1). **Device:** the owner's OnePlus 15 (SM8850).
+#132 fix (1218, at `ecb6b2c`, predates it and fails A1). **Device:** the owner's OnePlus 15 (SM8850).
 **Model:** the catalog Qwen3 4B Instruct 2507 GGUF Q4_K_M, already installed on the llama.cpp
 lane. A Q4_0 GGUF is optional (section E).
 
@@ -101,7 +101,7 @@ and after, and every export. Failures go to `docs/BUGS.md` under the G22 heading
 
 ## Results on 0.4.1.1219 (owner, 2026-12-10)
 
-**Build:** 0.4.1.1219 at `bcf30a1`, profile `full`, official PostCog signing. Provenance and signer
+**Build:** 0.4.1.1219 at `01a386a` (pre-rewrite `bcf30a1`), profile `full`, official PostCog signing. Provenance and signer
 verified in place on 2026-12-10 (`verify-apk full … --version-code 1219 --commit bcf30a1…
 --version-rule four-component`, exit 0; `release-signing verify-apk --mode official`, exit 0).
 APK SHA-256 `8c34672cd9d40e3f7ae05fb5e1aea0e0bdecad793d295608805b177e6ff07b28`. Not archived:

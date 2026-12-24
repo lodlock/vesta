@@ -1,7 +1,7 @@
 # G22-M1 — GenieX execution for existing installed GGUFs: implementation and validation
 
 **Date:** 2026-12-08. **Branch:** `geniex-gguf-lane` (`.worktrees/ln`), from
-`scheduling-intent-admission` at `4fada49`. **Plan:** §4.4 of
+`scheduling-intent-admission` at `125f8ce`. **Plan:** §4.4 of
 `docs/investigations/2026-12-08-accelerated-inference-and-performance.md`. **APK:** none built
 (not authorized). **Physical checklist:** `docs/reports/2026-12-08-g22-m1-physical-checklist.md`.
 

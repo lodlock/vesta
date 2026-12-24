@@ -16,7 +16,7 @@ in a normal shell, and no extra wrapper, flag, counter prediction or per-process
 required. Official, community and development modes, and both `-StoredCredentials` and
 `-PromptForCredentials`, are unchanged.
 
-Branch `rebrand-lodnarb`, from HEAD `19f863d`.
+Branch `rebrand-lodnarb`, from HEAD `9ebc530`.
 
 ## 1. The incident (#106)
 
@@ -29,7 +29,7 @@ repository and allocated from `.git/vesta-build-numbers/`:
 ```
 {"v":1,"event":"allocate","n":1211,"at":"2026-12-06T16:52:17.036Z","mode":"git",
  "checkout":".worktrees/ln/.build-env/tmp/lodnarb-build-number-YKHuxd/apps/mobile",
- "ref":"refs/heads/rebrand-lodnarb","commit":"19f863d6…","tasks":null,"after":{"source":"shared","value":1210}}
+ "ref":"refs/heads/rebrand-lodnarb","commit":"9ebc5300…","tasks":null,"after":{"source":"shared","value":1210}}
 ```
 
 The jest results were 430 passed and 2 failed, both in `build-number.test.ts`; they are
@@ -156,7 +156,7 @@ The three signing modes stay distinct:
 
 | Item | State |
 |---|---|
-| Clean branch / provenance | `rebrand-lodnarb` `19f863d…` clean before the docs commit. Seven commits since 1210: the round-1 fixes, the apksigner fix and docs |
+| Clean branch / provenance | `rebrand-lodnarb` `9ebc530…` clean before the docs commit. Seven commits since 1210: the round-1 fixes, the apksigner fix and docs |
 | Allocator | counter 1211 (1211 is an allowed gap, #106); the next build takes whatever the allocator issues; no lock; no other allocation |
 | Feature profile | `full` (NPU on, Router on, Scheduling-only off); generated tree token `ffc59955…`, `verify-tree full` passed in G01-V1. The release script makes a fresh clean prebuild |
 | Vendor artifacts | Needle `libneedle.a` `5e0a5daa…c60a`, `needle.h` `3aa71394…4e55` (ignored, present); GenieX `geniex-android-0.6.1.aar` `2dff6eac…619f` (isolated cache); CMake 3.31.6, NDK 27.1.12297006 |

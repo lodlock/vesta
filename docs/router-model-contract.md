@@ -188,7 +188,7 @@ say which half it was measured against.
 
 | | |
 |---|---|
-| **Value in this build** | `2` (G23, 2026-12-06, owner decision D-A4): grounding's temporal evidence and the parser now read compact dictated clocks ("701 p.m.", "at 1901") and "oh" minutes ("seven oh one"), so evidence widened. Every version-1 refusal still refuses. `1` was the admission/execution semantics as of *"Resolve a contact target before offering a confirmation card"* (`a1a2175`); a manifest declaring 1 is still satisfied |
+| **Value in this build** | `2` (G23, 2026-12-06, owner decision D-A4): grounding's temporal evidence and the parser now read compact dictated clocks ("701 p.m.", "at 1901") and "oh" minutes ("seven oh one"), so evidence widened. Every version-1 refusal still refuses. `1` was the admission/execution semantics as of *"Resolve a contact target before offering a confirmation card"* (`44906e5`); a manifest declaring 1 is still satisfied |
 | **Host field** | `RouterHost.routerAdmissionPolicyVersion`. Named with the `router` prefix because this repository already has a `ROUTER_POLICY_VERSION` meaning something else (the grounding block inside the model's prompt) — two fields called "policy version" one word apart is how a safety pin ends up compared against a prompt revision |
 | **Comparison** | `host.routerAdmissionPolicyVersion >= manifest.compatibility.minRouterAdmissionPolicyVersion`. `>=`, not `===`: a **stricter** host satisfies everything a model was evaluated behind |
 | **Refusal** | `admission-policy-too-old`, from `compat.ts`, reported ahead of the runnability axes |

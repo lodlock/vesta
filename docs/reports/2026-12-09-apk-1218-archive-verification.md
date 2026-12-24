@@ -17,13 +17,13 @@ earlier archives). Its `PROVENANCE.md` is the full record.
 
 | Check | Result |
 |---|---|
-| Source | `geniex-gguf-lane` at **`c0bbcd9`** (G22-M1), owner build with `build-release.ps1 -Profile full -Signing official` |
+| Source | `geniex-gguf-lane` at **`ecb6b2c`** (G22-M1), owner build with `build-release.ps1 -Profile full -Signing official` |
 | Identity / version | `com.postcog.lodnarb`, versionCode **1218**, versionName **`0.4.1.1218`** (badging, `output-metadata.json`, embedded `app.config`) |
-| Allocator | ledger `2026-12-09T00:21:48.562Z`, `.worktrees/ln/apps/mobile`, `refs/heads/geniex-gguf-lane`, `c0bbcd9`, `assembleRelease`, after 1217; counter 1218 |
-| Embedded provenance | schema 3, commit `c0bbcd9…`, `dirty: false`, `builtAt 2026-12-09T00:22:01.246Z`, `npu on · router on · schedulingOnly off` (tree found), signing `official` |
+| Allocator | ledger `2026-12-09T00:21:48.562Z`, `.worktrees/ln/apps/mobile`, `refs/heads/geniex-gguf-lane`, `ecb6b2c`, `assembleRelease`, after 1217; counter 1218 |
+| Embedded provenance | schema 3, commit `ecb6b2c…`, `dirty: false`, `builtAt 2026-12-09T00:22:01.246Z`, `npu on · router on · schedulingOnly off` (tree found), signing `official` |
 | Signer | apksigner verifies; v2 only; `CN=LODNARB, O=PostCog`; SHA-256 `cb752b5c…6579cb` = pin; RSA 4096; `release-signing.js verify-apk --mode official` exit 0 |
 | Profile / version rule | `verify-apk full … --version-rule four-component` exit 0 |
-| Negative controls | commit `4fada49` → exit 1; profile `npu-scheduling-only` → exit 1 |
+| Negative controls | commit `125f8ce` → exit 1; profile `npu-scheduling-only` → exit 1 |
 | Other | targetSdk 36, compileSdk 37, `arm64-v8a`, not debuggable; carries `libgeniex_plugin_llama_cpp.so`, `libggml-opencl.so`, `libggml-hexagon.so`, `libggml-htp-v81.so` |
 
 ## Physical result

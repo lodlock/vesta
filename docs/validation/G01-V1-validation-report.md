@@ -3,7 +3,7 @@
 **Result: PASSED.** The changed Kotlin compiles and **128 JVM tests pass** (0 failures, errors
 or skips).
 
-- Branch `rebrand-lodnarb`, from `3c0a4e1`; docs commit `19f863d`.
+- Branch `rebrand-lodnarb`, from `7c89d42`; docs commit `9ebc530`.
 - No APK or AAB was packaged. Nothing was signed or installed. No device was touched. No build
   number was allocated (counter 1210 before and after).
 
@@ -28,13 +28,13 @@ Two new files sit beside them:
 
 - `SHA256SUMS.supplemental` (343 B, `8e26c5d3ce42c1a4bb4ae74d4588d0db5c99dd624916ccefa2137f97a81248b3`).
 - `PROVENANCE.supplemental.md` (1,680 B, `bd2c6671560d92ec8c5b0274ff40146e22513fff4fcc79b62512808a94f1439e`).
-  It records them as original outputs of build 1210 (commit `caf92cb…`, ledger
+  It records them as original outputs of build 1210 (commit `e3ccf9a (pre-rewrite caf92cb)…`, ledger
   `2026-12-05T16:05:41.326Z`), not newly generated.
 
 Re-inventory of the rest of the old generated tree found nothing irreplaceable:
 
 - 71 files match source or the Expo template.
-- The stale Kotlin equals the `caf92cb` blobs.
+- The stale Kotlin equals the `e3ccf9a` blobs.
 - The hexagon `.so` files equal `node_modules/llama.rn/bin/arm64-v8a`.
 - The rest is plugin-modified template output or rendered resources.
 

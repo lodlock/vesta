@@ -6,27 +6,27 @@
   checklist items passed with 7 outstanding, not an unconditional 26/26. The owner rated the
   outstanding items nonblocking for the migration. See "Owner acceptance (build 1207)" below.
 - Merged and automated-tested on `integration-sdk58` (worktree `.worktrees/i58`). Built 1206
-  (`b200163`) and 1207 (`fe5613d`), both full profile and clean. Not pushed.
+  (`7fd4afd`) and 1207 (`06a662f`), both full profile and clean. Not pushed.
 - `integration-2026-10-25` was fast-forwarded to the accepted `integration-sdk58` HEAD after
-  acceptance (user decision, 2026-12-02). Before that, it was `53ee6e4`. The handoff records
+  acceptance (user decision, 2026-12-02). Before that, it was `1f33754`. The handoff records
   the exact references.
 
 ## Topology
 
 ```text
-53ee6e4  Merge router lifecycle Phase 1 session gate   (= integration-2026-10-25, unchanged)
- ├─ 96dbafb  fix(vesta): restore assistant overlay lifecycle and provenance
+1f33754  Merge router lifecycle Phase 1 session gate   (= integration-2026-10-25, unchanged)
+ ├─ f7665d7  fix(vesta): restore assistant overlay lifecycle and provenance
  │           (assistant-overlay-dismiss-race; SDK 55, legacy allocator)
- └─ 8986441  router host-control native safety
-     └─ 4b3ae10 … 912266d  expo-sdk58-migration (SDK 58, shared allocator, build 1202 accepted)
-          └─ integration-sdk58: merge --no-ff 96dbafb + integration follow-ups
+ └─ dc415af  router host-control native safety
+     └─ 164f1f3 (pre-rewrite 4b3ae10) … fd0d211 (pre-rewrite 912266d)  expo-sdk58-migration (SDK 58, shared allocator, build 1202 accepted)
+          └─ integration-sdk58: merge --no-ff f7665d7 + integration follow-ups
 ```
 
-`main` (`3d59c9c`) is an older lineage and does not contain `53ee6e4`.
+`main` (`3d59c9c`) is an older lineage and does not contain `1f33754`.
 
 ## Merge result
 
-`git merge --no-ff 96dbafb` onto `912266d` brings in the overlay commit's 47 files (+6,655/−181, 549 of those lines its handoff). The merge commit differs from `912266d` in 53 files, which includes the integration changes below.
+`git merge --no-ff f7665d7` onto `fd0d211` brings in the overlay commit's 47 files (+6,655/−181, 549 of those lines its handoff). The merge commit differs from `fd0d211` in 53 files, which includes the integration changes below.
 
 There were two content conflicts:
 - **`apps/mobile/plugins/with-system-actions.js`.** The only conflict was in the `module.exports`
@@ -41,7 +41,8 @@ There were two content conflicts:
   Neither side warns on template drift any more.
 - **`AGENT_HANDOFF.md`.** The SDK 58 side is the base. The overlay's 545-line in-progress
   section ("UNCOMMITTED … ready for APK 1115") was stale, so it was reduced to a current-state
-  paragraph. The full chronology remains in `git show 96dbafb:AGENT_HANDOFF.md`.
+  paragraph. The full chronology stayed in that handoff, which was later taken out of the
+  repository's history (2026-12-24) and is kept locally.
 
 `apps/mobile/app/_layout.tsx` auto-merged; tsc is clean.
 
@@ -104,7 +105,7 @@ and it was not suppressed.
 ## Build numbers
 
 - Shared state: counter 1206; ledger `adopt 1205`, `import 1117`, `allocate 1206`; **next = 1207**.
-- No APK may come from a legacy-allocator tree: `96dbafb`, `router-lifecycle-native-safety`,
+- No APK may come from a legacy-allocator tree: `f7665d7`, `router-lifecycle-native-safety`,
   `integration-2026-10-25` or `main`.
 - The external `vesta-build-env` protocol and `<old worktree outside the project>` (outside the project root) are retired.
 - Historical import of the external ledger (up to 1116) is a separate follow-up, not a blocker.
@@ -137,7 +138,7 @@ uninstall. Use one arm64 device. R8 is on.
 12. Download retry countdown.
 13. Diagnostics Build card: versionCode, commit and profile of the installed APK.
 
-**B. Assistant overlay** (the device-validation list from `96dbafb`'s handoff, first time on
+**B. Assistant overlay** (the device-validation list from `f7665d7`'s handoff, first time on
 SDK 58 and R8). Use the stock Clock app, warm and cold:
 1. "Set a 30 second timer":
    - the card appears with Done and Open chat, speaks, and auto-dismisses to the previous app,
@@ -169,7 +170,7 @@ SDK 58 and R8). Use the stock Clock app, warm and cold:
    - Home ends the window; the clock app's own pause does not.
 7. Regression: lock-screen Open chat, unlock, provider-handoff confirm/Open chat.
 
-**C. Overlay follow-ups never built before** (in `96dbafb`, after 1114):
+**C. Overlay follow-ups never built before** (in `f7665d7`, after 1114):
 1. Model-path timers (the parser declines) with no Open chat create no new conversations. Open
    chat on one creates exactly one conversation with the ✓ badge and debug line.
 2. A model answer is saved with its model line (model provenance). A tap on a replaced card
@@ -182,11 +183,11 @@ SDK 58 and R8). Use the stock Clock app, warm and cold:
 
 ## Build 1206 (2026-12-02)
 
-`.\scripts\build-release.ps1 -Profile full` from `.worktrees/i58` at `b200163`. It needed no
+`.\scripts\build-release.ps1 -Profile full` from `.worktrees/i58` at `7fd4afd`. It needed no
 integration fix.
 
 - Script verification passed: the tree and the APK carry this run's token, profile `full`,
-  build 1206 and commit `b200163`.
+  build 1206 and commit `7fd4afd` (pre-rewrite `b200163`).
 - Provenance: `dirty: false`; NPU on, Router on, Scheduling-only off.
 - Identity: `com.cosmico.vesta` 1206 / 0.3.0. One v2 signer, cert SHA-256 `fac61745…033b9c`, the
   same as 1202.
@@ -207,13 +208,13 @@ Not blockers, but they remain open:
 
 ## Build 1207 (2026-12-03)
 
-`.\scripts\build-release.ps1 -Profile full` from `.worktrees/i58` at `fe5613d`. The fixes are in
-`e9e66e9` plus `fe5613d`, the pre-build corrections: an output limit above the presets bounded by
+`.\scripts\build-release.ps1 -Profile full` from `.worktrees/i58` at `06a662f`. The fixes are in
+`5814b69` plus `06a662f`, the pre-build corrections: an output limit above the presets bounded by
 the remaining context, and widget delivery per request. BUILD SUCCESSFUL, exit 0.
 
-- **Script verification passed:** "build 1207 of fe5613d1… matches profile 'full'". Generated
+- **Script verification passed:** "build 1207 of 06a662f5 (pre-rewrite fe5613d1)… matches profile 'full'". Generated
   and APK features both show NPU on, Router on, Scheduling-only off.
-- **Provenance:** commit `fe5613d`, `dirty: false`.
+- **Provenance:** commit `06a662f`, `dirty: false`.
 - **Identity:** `com.cosmico.vesta` 1207 / 0.3.0. minSdk 27, targetSdk 36, compileSdk 37,
   arm64-v8a.
 - **Signing:** one v2 signer, cert SHA-256 `fac61745…033b9c`, the same as 1202 and 1206, so it
@@ -225,10 +226,10 @@ the remaining context, and widget delivery per request. BUILD SUCCESSFUL, exit 0
   - Both widget URL builders (`VestaVoiceActivity`, `VestaQuickChatActivity`) carry `&req=` in
     the dex.
 - **CMake 3.31.6 / Ninja** (from `Sdk/cmake/3.31.6`) in all 7 native projects.
-- **Build numbers:** the ledger gained exactly one record, `allocate 1207` (`fe5613d`,
+- **Build numbers:** the ledger gained exactly one record, `allocate 1207` (`06a662f` (pre-rewrite `fe5613d`),
   `assembleRelease`). The shared counter and this checkout's counter are 1207, with no lock
   left. A later JVM test run left both byte-identical.
-- **Tests at `fe5613d`:**
+- **Tests at `06a662f`:**
   - tsc clean;
   - Jest 339/339 suites, 6,446/6,446 tests. `plugins/__tests__/build-number.test.ts` →
     "never issues one number twice across processes" failed intermittently, once in a full run
@@ -250,7 +251,7 @@ the remaining context, and widget delivery per request. BUILD SUCCESSFUL, exit 0
 
 ## Owner acceptance (build 1207)
 
-Owner-reported on 2026-12-02 for build 1207 (`fe5613d`):
+Owner-reported on 2026-12-02 for build 1207 (`06a662f` (pre-rewrite `fe5613d`)):
 
 | Area | Passed | Notes |
 |---|---|---|
@@ -299,7 +300,7 @@ FunctionGemma (BUGS #82).
 ## Build 1206 physical testing and follow-up fixes (2026-12-02)
 
 The user tested 1206 on the device. The fixes below are committed on `integration-sdk58` after
-`b200163` (`e9e66e9`, `fe5613d`) and are **built as 1207**. The root causes are in
+`7fd4afd` (`5814b69`, `06a662f`) and are **built as 1207**. The root causes are in
 `docs/BUGS.md` #83–#87.
 
 ### What changed

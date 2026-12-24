@@ -141,9 +141,10 @@ L is more. ★ marks defects that would hurt daily use on a trip.
    template ids were counted, and the chat field and history rows have none.
 5. **Baseline.** The baseline runs on the old UI, which lacks the shell ids, so it uses deep
    links instead.
-6. **Privacy (a hard rule).** Unpushed commits `a853e95`, `702f65e`, `ec3991e` and `c8a0f08` on
+6. **Privacy (a hard rule).** Unpushed commits `9fa2e65`, `3b740ce`, `ff9d3eb` and `22acd4c` on
    this branch add absolute local paths (the project root and the SDK folder; no user name) to
-   `AGENT_HANDOFF.md`.
+   `AGENT_HANDOFF.md`. **Resolved 2026-12-24** by the history clean-up (brief 006): the
+   handoff is no longer in the history and lives in the ignored `.local/` folder.
    - Do not push this branch until the owner decides.
    - A history rewrite needs the owner's approval and was not done.
 

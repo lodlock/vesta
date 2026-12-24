@@ -1,8 +1,8 @@
 # APK 1215 findings, accelerated inference (G22, G03) and performance instrumentation
 
 **Date:** 2026-12-08. **Type:** investigation and plan. **Nothing was implemented.** No APK,
-installation, merge or push. Sources: owner reports on official 0.4.1.1215 (`85a9309`), the
-code at `85a9309`, git history and the existing records named below. Where a fact comes from
+installation, merge or push. Sources: owner reports on official 0.4.1.1215 (`705a3ac` (pre-rewrite `85a9309`)), the
+code at `705a3ac`, git history and the existing records named below. Where a fact comes from
 history rather than from this session, its record is cited.
 
 ## 1. Physical evidence on 1215 (owner-reported)
@@ -179,7 +179,7 @@ This is a **new goal: G29, Turn and startup performance instrumentation.**
 ## 3. Routing and accelerated inference on 1215
 
 - **Needle `ERR_SESSION_NOT_READY` on both turns:** designed behaviour since router Phase 1
-  (`cda7de3`).
+  (`39f187e`).
   - Production `prepareSession` and `hostControl` are G12 Phase 2B onward, and every routed chat
     turn fails closed until then. It was recorded on 1202 too (`docs/expo-sdk58-migration.md`).
   - **Not a regression, and not new.**
@@ -213,7 +213,7 @@ further scheduling-parser refinement. G14 work continues only for open correctne
 | **Runtime availability** | **Yes.** The APK carries the GenieX runtime, `libgeniex_plugin_llama_cpp.so`, `libggml-opencl.so`, `libggml-hexagon.so` and the HTP v81 library. The owner's report says GenieX is available at probe time | `unzip -l` of the archived 1215 APK; owner report |
 | **Artifact compatibility** | **Q4_0: compatible with GPU, HTP and hybrid** (Hexagon has kernels for Q4_0, Q4_1, Q8_0, IQ4_NL and MXFP4). **Q4_K_M** (the catalog's files): Qualcomm's own table lists it as "GPU / CPU, not optimized for Hexagon", so GPU is **structurally plausible but has never run on this device**, and HTP/hybrid would not put the matmuls on the DSP | `lib/models/geniex-gguf-import.ts` header; BUGS #104 |
 | **Successful initialization** | Not observed on 1215: no GenieX row exists | owner report |
-| **Attested accelerated execution** | Not on 1215. **Historical, Vesta line (2026-10-05):** `Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0`, GenieX llama.cpp, OnePlus 15 / SM8850, runtime 2.45 | commit `598a773` record, repeated in `docs/model-execution-planner.md` |
+| **Attested accelerated execution** | Not on 1215. **Historical, Vesta line (2026-10-05):** `Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0`, GenieX llama.cpp, OnePlus 15 / SM8850, runtime 2.45 | commit `b80e600` record, repeated in `docs/model-execution-planner.md` |
 
 **Historical results (2026-10-05), first turn unless noted:**
 
@@ -240,8 +240,8 @@ GPU success was recorded under `GPUOpenCL` with durable compute evidence.
 - **The only GenieX failures on record are resolved ones:**
   - R8 renaming JNI-addressed GenieX classes on 1201, fixed by keep rules (1202 onward; QAIRT
     then generated on 1206);
-  - the LOCALFS staging path (`a0dbdbc`);
-  - the local-import routing (`fa991a3`);
+  - the LOCALFS staging path (`a9bd153`);
+  - the local-import routing (`95dc428`);
   - the `-100010` Hub name/chipset strings.
 - **Its cause therefore cannot be called resolved or unresolved.** Needed from the owner: the
   build number, the model row (name, backend, compute unit), and the error text or a Diagnostics
@@ -406,7 +406,7 @@ LODNARB's Hub browser shipped, Qualcomm replaced those targets with
 **`qualcomm-snapdragon-8-elite-gen5-for-galaxy`**. The existing compatibility filter then
 excluded every model: 21 of 21 excluded, 0 compatible (#91).
 
-**Physical evidence, 2026-10-03** (commit `1011af7`; BUGS #91; `docs/model-execution-planner.md`
+**Physical evidence, 2026-10-03** (commit `bcffd07`; BUGS #91; `docs/model-execution-planner.md`
 on the Galaxy/generic identities).
 
 On the owner's **OnePlus 15, standard SM8850**:

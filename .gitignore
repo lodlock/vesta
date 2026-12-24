@@ -104,3 +104,7 @@ apps/mobile/native/needle/
 # Project-contained build environment for non-APK validation (isolated Gradle
 # home seeded from the local cache, temp, Android/Expo homes). Never tracked.
 /.build-env/
+
+# Local project notes and the agent handoff: never committed (public repository).
+/.local/
+/AGENT_HANDOFF.md

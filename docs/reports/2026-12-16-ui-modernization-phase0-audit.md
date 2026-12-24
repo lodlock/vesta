@@ -4,7 +4,7 @@
 file was changed, and nothing was committed. Phase 1 waits for approval.
 
 **Worktree:** `.worktrees/ui`, branch `ui-modernization`, created from `geniex-gguf-lane` at
-`e6d8250`. Paths below are relative to `apps/mobile/` unless they start with `docs/`.
+`765af85`. Paths below are relative to `apps/mobile/` unless they start with `docs/`.
 
 **Labels:** *Implemented* = in this tree. *Experimental* = code on another branch, not connected
 to the app. *Planned* = does not exist.
@@ -292,7 +292,7 @@ chips, stepper. They are inline styles today, duplicated across screens.
 `router-spike` declare no accessibility role or label on their screen files. Most Settings buttons
 have none either. Most screen text is English-only; `documents` and `memories` are bilingual.
 
-## 8. Baseline (this worktree, `e6d8250`, Node 22.16.0)
+## 8. Baseline (this worktree, `765af85`, Node 22.16.0)
 
 | Check | Result |
 |---|---|
@@ -332,7 +332,7 @@ Command for later, when authorized:
 
 | ID | Question | Recommendation |
 |---|---|---|
-| D1 | Is `geniex-gguf-lane` the right base? It is newer than the accepted baseline `f33ef31` but not yet accepted | **Resolved 2026-12-16 (owner): yes, keep it** |
+| D1 | Is `geniex-gguf-lane` the right base? It is newer than the accepted baseline `0a31b6f` but not yet accepted | **Resolved 2026-12-16 (owner): yes, keep it** |
 | D2 | What does "install a module" mean in the first release? | Activate a module built into the APK, then download its models separately |
 | D3 | Does an explicit chat request run a module whose automatic access is off? | No: explain, and offer to open the workspace |
 | D4 | Automatic access for a newly activated module | Off |

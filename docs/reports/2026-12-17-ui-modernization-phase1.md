@@ -3,7 +3,7 @@
 **Status:** SOURCE CHECKPOINT authorized by the owner (2026-12-17). **Not final Phase 1 acceptance:**
 Physical Android validation is outstanding. The Metro export passed (§4). Phase 2 and Phase 3 have not started.
 
-**Worktree:** `.worktrees/ui`, branch `ui-modernization`, on `e6d8250`. Nothing is
+**Worktree:** `.worktrees/ui`, branch `ui-modernization`, on `765af85`. Nothing is
 pushed or built. Paths are relative to `apps/mobile/` unless they start with `docs/`.
 
 ## 1. Result
@@ -83,7 +83,7 @@ token, recorded under G21 in `docs/ROADMAP.md` with a 4.5:1 target.
   failed. The fixes were then restored.
 - Three existing suites checked code by its old file location. They now check the new location; the
   widget suite also asserts there is only one link reader.
-- **Metro export passed** (owner-authorized, 2026-12-17, at `c7739b0`), exit code 0, no warnings or
+- **Metro export passed** (owner-authorized, 2026-12-17, at `b21b3f1`), exit code 0, no warnings or
   errors. From `apps/mobile`:
 
   ```powershell
@@ -200,7 +200,7 @@ Run on an owner-authorized build, in **both** layouts unless noted.
 
 ## 8. Rollback
 
-Phase 1 is one local commit on top of `e6d8250`, on `ui-modernization` only. Reverting that commit
+Phase 1 is one local commit on top of `765af85`, on `ui-modernization` only. Reverting that commit
 undoes it, including the documents.
 
 Data is safe either way. The only new stored value is `ui_navigation_v1`, which older builds

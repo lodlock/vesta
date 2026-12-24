@@ -1,7 +1,7 @@
 # G23 follow-up: truthful action lifecycle wording (#123) and readable metadata (#122)
 
 **Date:** 2026-12-07. **Branch:** `scheduling-intent-admission` (`.worktrees/ln`), the commit
-after `e97a539` (G24). **Not in any APK.** Found on 0.4.1.1214 (round 3, run 1). Acceptance:
+after `2f9979e` (pre-rewrite `e97a539`) (G24). **Not in any APK.** Found on 0.4.1.1214 (round 3, run 1). Acceptance:
 round-3 checklist §E‴.
 
 ## 1. Problem

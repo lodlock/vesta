@@ -1,7 +1,7 @@
 # G24 corrections from 0.4.1.1214: diagnostic privacy (#126), process start (#124), chat events (#125)
 
 **Date:** 2026-12-07. **Branch:** `scheduling-intent-admission` (`.worktrees/ln`), after
-`5cdb245`. **Status:** implemented in source and tested off-device. Not in an APK, and nothing
+`a163fcf`. **Status:** implemented in source and tested off-device. Not in an APK, and nothing
 was physically verified. Scope is limited to these three corrections. The rest of the G24
 backlog (M2–M4 coverage of other subsystems, network metadata, policy-decision events) is not
 started.

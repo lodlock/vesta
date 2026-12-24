@@ -1,6 +1,6 @@
 # Assistant reliability sequence: implementation and validation report (2026-12-06)
 
-**Branch:** `rebrand-lodnarb` (worktree `.worktrees/ln`), continued from `8070f51`, per owner
+**Branch:** `rebrand-lodnarb` (worktree `.worktrees/ln`), continued from `bd09008`, per owner
 decision D-A1.
 
 **Not done (not authorized):** APK build, installation, device change, merge, push, repository
@@ -9,20 +9,20 @@ rename, destructive cleanup and any Gradle run. No historical APK or archive was
 
 | Commit | Scope |
 |---|---|
-| `e76f7e4` | G24-M1: persisted local diagnostic event log with assistant events; #114, #115 |
-| `f7eabcf` | G23: dictated clock readings, parser-read follow-ups, Open chat transfer, spoken "open chat"; #110–#113; D-A2, D-A3, D-A4 |
-| `65796d8` | D-V1: base version 0.4.1; era-aware historical APK verification (#117) |
-| `29e21d2` | theme architecture proposal, D-P1 findings and removal mechanism, this report, goal docs |
+| `814ac13` | G24-M1: persisted local diagnostic event log with assistant events; #114, #115 |
+| `84f7ad9` | G23: dictated clock readings, parser-read follow-ups, Open chat transfer, spoken "open chat"; #110–#113; D-A2, D-A3, D-A4 |
+| `aea9302` | D-V1: base version 0.4.1; era-aware historical APK verification (#117) |
+| `b7c6a99` | theme architecture proposal, D-P1 findings and removal mechanism, this report, goal docs |
 | *(follow-up docs commit, Part 3)* | owner review follow-up: theme decisions, historical APK verification, the 1212 continuity finding and its regression tests, G25-M1 migration requirements, update-discovery plan, round-3 checklist |
-| `267b418` | Part 4: #118 truthful refusal wording and LODNARB attribution; #119 audit; execution-policy plan |
-| `a7a238b` (branch `scheduling-intent-admission`) | Part 5: #119 fix, scheduling intent admission (E-1); #120 recorded |
+| `b5bceab` | Part 4: #118 truthful refusal wording and LODNARB attribution; #119 audit; execution-policy plan |
+| `b9be586` (branch `scheduling-intent-admission`) | Part 5: #119 fix, scheduling intent admission (E-1); #120 recorded |
 | *(Part 6 commit, same branch)* | Part 6: #120 fix, polite requests; reported speech; #121 recorded; optional action suggestions planned (§10 of the execution-policy plan) |
 
 ---
 
 ## Part 1: Implementation
 
-### G24-M1: local diagnostic event log (`e76f7e4`)
+### G24-M1: local diagnostic event log (`814ac13`)
 
 **Storage**
 - `lib/diagnostics/event-log.ts`, stored in migration 20, `diagnostic_events`.
@@ -59,7 +59,7 @@ Events are correlated by process, invocation, clarification chain and action ids
 - Device screen/user-present events are recorded in the handoff trace only while a handoff is
   `awaiting_device`.
 
-### G23: assistant interaction reliability (`f7eabcf`)
+### G23: assistant interaction reliability (`84f7ad9`)
 
 **#111 and #112: the parser** (`lib/scheduling/parse.ts`)
 - Compact clocks are read: `701 p.m.`, `1230 a.m.`, and `1901` when anchored.
@@ -109,7 +109,7 @@ Events are correlated by process, invocation, clarification chain and action ids
 The lock-screen Open chat path (`lib/lockscreen/locked-turn.ts`) is unchanged. It is a
 recorded non-goal.
 
-### D-V1 and #117 (`65796d8`)
+### D-V1 and #117 (`aea9302`)
 
 - `app.json` `expo.version` is `0.4.1`. BUILD stays the allocated versionCode.
 - `verify-apk` chooses the manifest-version rule by the APK's **own** embedded build number:
@@ -215,16 +215,16 @@ run. Historical artifacts were read only.
 
 ### 3.1 Historical APK verification (#117)
 
-Run from `apps/mobile` at `29e21d2` with the revised verifier, against the preserved official
+Run from `apps/mobile` at `b7c6a99` with the revised verifier, against the preserved official
 APKs and **their original Gradle `output-metadata.json`**:
 
 - 1210: `recovery/lodnarb-1210-official/LODNARB-1210-full-caf92cb-official.apk`, metadata
   `original-build-outputs/apk/output-metadata.json` (`versionCode` 1210, `versionName` `0.4.0`,
-  `outputFile` `app-release.apk`), commit `caf92cba1333f14b063c5f4cf63976b9ce62e657`.
+  `outputFile` `app-release.apk`), commit `e3ccf9ac81d283638815260be8bfef7443a1116d`.
 - 1212: `recovery/lodnarb-1212-official/LODNARB-1212-full-0fec2e1-official.apk`, metadata
   `original-build-outputs/outputs/apk/release/output-metadata.json` (`versionCode` 1212,
   `versionName` `0.4.0`, `outputFile` `app-release.apk`), commit
-  `0fec2e19d57414d0650b0001c01a46fb09c13021`.
+  `68fb50a762a6dd3f6336aa0ecba1459d9aba4edb`.
 
 | Case | Command shape | 1210 | 1212 |
 |---|---|---|---|
@@ -234,7 +234,7 @@ APKs and **their original Gradle `output-metadata.json`**:
 | **New-release rule** pinned, as `build-release.ps1` does | `… --version-rule four-component` | **exit 1**: `MISMATCH: Manifest versionName is '0.4.0', expected '0.4.0.1210' (MAJOR.MINOR.PATCH.BUILD).` | **exit 1**: `… expected '0.4.0.1212' …` |
 | Archived name without `--output-file` | | — | exit 1: `output-metadata.json describes app-release.apk, not LODNARB-1212-full-0fec2e1-official.apk.` |
 | Wrong build number (1210 for 1212) | | — | exit 1: `build number is 1212, but this run allocated 1210.` |
-| Wrong commit | | — | exit 1: `built from commit 0fec2e1…, but this run built caf92cb…` |
+| Wrong commit | | — | exit 1: `built from commit 68fb50a…, but this run built e3ccf9a…` |
 | Wrong metadata (1210's for 1212) | | — | exit 1: `Manifest versionCode 1210 differs from the APK's embedded build number 1212.` |
 | Wrong profile (`default`) | | — | exit 1: `Expected NPU=off; generated stamp says on.` / `Router=off` |
 | Signer | `release-signing.js verify-apk <apk> --mode official` | exit 0, `CB:75:2B:5C…65:79:CB (CN=LODNARB, O=PostCog)`, pinned | exit 0, same |
@@ -327,7 +327,7 @@ The parser admits scheduling **vocabulary**, not an affirmative request to act.
 - Calendar nouns grant the model deferred authority.
 - Correction-shaped answers to a pending question are not accepted.
 
-1212's parser (`0fec2e1`) gives identical results on every audited case, so this is not a G23
+1212's parser (`68fb50a`) gives identical results on every audited case, so this is not a G23
 regression. Pending questions do not trap the user: a topic change, a question or "never mind"
 leaves nothing pending. The full table is in BUGS #119. The context-dependent case ("wake me up
 in the afternoon, babe") is left to the execution policy.
@@ -361,7 +361,7 @@ in the afternoon, babe") is left to the execution policy.
 **Owner decision E-1 (approved):** fix #119 before the next official APK.
 
 **Branch lineage:** `scheduling-intent-admission`, created in the existing `.worktrees/ln` from
-`rebrand-lodnarb` at `267b418`, so it carries every rebrand, G23, G24-M1 and versioning
+`rebrand-lodnarb` at `b5bceab`, so it carries every rebrand, G23, G24-M1 and versioning
 correction. `rebrand-lodnarb` is unchanged. No new worktree, merge or push.
 
 ### 5.1 What changed
@@ -424,7 +424,7 @@ itself a row. Needs one owner-authorized official APK from `scheduling-intent-ad
 
 ## Part 6: #120 polite requests, fixed in source; action suggestions planned (2026-12-07)
 
-**Branch:** `scheduling-intent-admission`, continued from `a7a238b`. No new worktree, merge, push,
+**Branch:** `scheduling-intent-admission`, continued from `b9be586`. No new worktree, merge, push,
 APK or Gradle run.
 
 ### 6.1 Why "can you" was accepted and the request still rejected

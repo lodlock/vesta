@@ -189,7 +189,7 @@ Statements whose purpose is merely correcting the model have been stored as inte
 ## Memory UI
 
 ### 11. Editing a lower memory was hidden by the keyboard
-**Status:** Fixed in commit `384dcf9` — device validated
+**Status:** Fixed in commit `d1f8dcf` — device validated
 
 The keyboard could cover the edited card and prevent reaching Save/Cancel. The fix adds keyboard-aware reveal logic, bottom padding, scroll preservation, and tests. Physical-device re-validation confirmed the affected lower-card edit flow is usable.
 
@@ -849,7 +849,7 @@ comparing trigger POSITIONS: whichever class was named first in the utterance wa
 the request. That refuses the row in the table above correctly and is wrong in the
 other direction, because a communication word can sit inside a scheduled item's own
 content and still come first in the sentence. Two requests were lost to it, both
-confirmed against committed `e184303`:
+confirmed against committed `c8e67d9`:
 
 | Utterance | Was | Now |
 |---|---|---|
@@ -1800,7 +1800,7 @@ stickiness*.
 
 ## Physical validation of build 1080 — 2026-10-11
 
-Four steps run against the release APK (build 1080, commit `76f29f4` plus the
+Four steps run against the release APK (build 1080, commit `58ae698` (pre-rewrite `76f29f4`) plus the
 then-uncommitted ownership, stickiness and #53 work, so the build was dirty and
 its reported SHA does not describe its behaviour). Step 3 (exact Qwen3 2507
 variants, "No thinking mode") passed. The other three produced #61–#64.
@@ -2309,7 +2309,7 @@ throw outside the orchestrator, a confirm card, and a new chat.
 
 ## Zero-output stall recovery — 2026-10-12
 
-Found by a read-only adversarial audit of `cd9a264` ("Make the zero-output
+Found by a read-only adversarial audit of `0dc12c7` ("Make the zero-output
 fallback stall a user recovery decision"), before any device validation of that
 commit. Five defects — #69 to #73, the last of them a product mismatch found in
 the repair for #70 — plus two that are the same defect in two places. Several
@@ -2584,7 +2584,7 @@ the withdrawal reason, and prints the blocked-runtime line.
 ## Thread routing physical validation — build 1094, 2026-10-21
 
 Physical testing of the per-conversation thread model routing milestone
-(`9bf490b`, merged as `29f14d9`). Thread routing itself substantially passed:
+(`0ce7327`, merged as `3ee2379`). Thread routing itself substantially passed:
 conversation-scoped confirmation, direct per-thread selection, GPU threads
 staying on GPU, Return to Default, default threads returning to the global QAIRT
 primary, Stop during a thread-model load preventing generation, and the
@@ -2860,8 +2860,8 @@ Same root cause, test integrity: `CLOCK_OR_IO` and the `fallback-ports.ts`
 forbidden-call regex in `execution-planner-isolation.test.ts` began with the same
 byte, so neither could ever match. Corrected, both expose **no** hidden violation.
 All four occurrences (the fourth a path in `AGENT_HANDOFF.md`) entered with commits
-that wrote `\b` through a step that processed escapes (1e90d57, 7c1e603, 1eb4034,
-98bc696). `lib/build/__tests__/source-integrity.test.ts` now fails on any 0x08 in
+that wrote `\b` through a step that processed escapes (1e90d57, 78f3690, 918d1ae,
+920986a). `lib/build/__tests__/source-integrity.test.ts` now fails on any 0x08 in
 a tracked text source.
 ## Diagnostic secret redaction — 2026-10-25
 
@@ -2979,8 +2979,8 @@ is a product decision rather than a lifecycle bug. Separate follow-up.
 
 ## Physical testing of build 1206 — 2026-12-02
 
-Build 1206 (`integration-sdk58`, `b200163`, SDK 58 + assistant overlay), user-reported. Fixed on
-`integration-sdk58` after `b200163`; not yet on a device (the next APK is expected to be 1207).
+Build 1206 (`integration-sdk58`, `7fd4afd` (pre-rewrite `b200163`), SDK 58 + assistant overlay), user-reported. Fixed on
+`integration-sdk58` after `7fd4afd` (pre-rewrite `b200163`); not yet on a device (the next APK is expected to be 1207).
 
 ### 83. Lock-screen Open chat dropped the answer's producer record
 **Status:** **Fixed** (automated tests; device retest pending).
@@ -3013,7 +3013,7 @@ Route. Go back revealed the chat with the prompt pre-filled; Sitemap closed the 
 
 **Root cause.** Expo Router treats `vesta://chat` as the path `/chat`. There is no `chat` route
 (the chat screen is `/`, `app/index.tsx`), and no `app/+native-intent.tsx` rewrite. That is true in
-every lineage: `main`, `8986441`, `53ee6e4` (SDK 55, expo-router 55.0.x) and `b200163` (SDK 58).
+every lineage: `main`, `dc415af`, `1f33754` (SDK 55, expo-router 55.0.x) and `7fd4afd` (SDK 58).
 The senders have built `vesta://chat?…` since the open-source launch (`85afa29`). The pre-fill
 itself worked, because `app/index.tsx` reads the URL from React Native `Linking` independently of
 the router. So the widget header and chat bar (`vesta://chat?focus=true`) are affected the same
@@ -3031,12 +3031,12 @@ Two smaller defects in the same handler:
   no query.
 - `lib/navigation/widget-link.ts` parses the payload (decoding, 1,000-character cap, first value
   wins, malformed encoding refused).
-- Delivery is deduplicated **per request, not per process** (corrected after `e9e66e9`, before
+- Delivery is deduplicated **per request, not per process** (corrected after `5814b69`, before
   1207 was built). React Native's `getInitialURL()` reads the current activity's intent live,
   and `MainActivity.onNewIntent` never replaces it. So a re-read (remount, or the system
   recreating the activity with its original intent) repeats a delivered request. A *new* widget
   request can also arrive through `getInitialURL()`, when MainActivity was destroyed while the JS
-  process lived and the request created it afresh. `e9e66e9`'s once-per-process launch slot
+  process lived and the request created it afresh. `5814b69`'s once-per-process launch slot
   would have dropped that one.
   - `VestaVoiceActivity` stamps each widget voice link with a one-time `req` id (a UUID).
   - A request is delivered once per id, by either path, however often it is read. The same words
@@ -3114,7 +3114,7 @@ on GenieX/QAIRT NPU, context 4,096, prompt 1,743, 320 generated, stop reason `le
 ## Physical acceptance of build 1207 — 2026-12-02
 
 The owner accepted the SDK 58 migration and assistant-overlay integration on build 1207
-(`integration-sdk58`, `fe5613d`), with qualifications: **19/26** checklist items passed and 7
+(`integration-sdk58`, `06a662f`), with qualifications: **19/26** checklist items passed and 7
 are outstanding. The owner rated all seven nonblocking for the migration. The results and the
 outstanding list are in `docs/integration-sdk58-assistant-overlay.md` → "Owner acceptance". The
 issues below came out of that testing. All are **Open**; none was changed during migration
@@ -3155,7 +3155,7 @@ two contradictory ones.
   `qualcomm-snapdragon-8-elite-gen5-for-galaxy`. The compatibility filter then excluded every
   model.
 - The Galaxy bundle (SM8850-AD) ran on the owner's OnePlus 15 / SM8850 through local import plus
-  the explicit "Try anyway" override (2026-10-03, commit `1011af7`):
+  the explicit "Try anyway" override (2026-10-03, commit `bcffd07`):
   - 1802 prompt tokens;
   - TTFT 1.87 s;
   - prefill 965 tok/s;
@@ -3245,7 +3245,7 @@ for the `full` profile so an APK cannot ship without the engine unnoticed.
 ### 97. Signing configuration errors consumed build numbers
 **Status:** Fixed on `rebrand-lodnarb` (2026-12-05).
 
-Two official build attempts from `.worktrees/ln` at `13fd9a9` were allocated **1208**
+Two official build attempts from `.worktrees/ln` at `deb4d70` (pre-rewrite `13fd9a9`) were allocated **1208**
 (15:24:43Z) and **1209** (15:30:22Z) by the shared allocator and produced no APK. The owner
 reports that the user-level `gradle.properties` gave `LODNARB_OFFICIAL_STORE_FILE` as a quoted Windows path
 with backslashes. Java properties parsing keeps the quotation marks and consumes the
@@ -3259,7 +3259,7 @@ are fine).
 ### 98. Post-build signer check could not read build-tools 37 apksigner output
 **Status:** Fixed on `rebrand-lodnarb` (2026-12-05). Regression in the verifier, not the APK.
 
-Build **1210** (official, `full`, commit `caf92cb`) compiled, was signed correctly and passed
+Build **1210** (official, `full`, commit `e3ccf9a` (pre-rewrite `caf92cb`)) compiled, was signed correctly and passed
 the profile check, but `build-release.ps1` stopped with
 `SIGNING: apksigner reported no signer certificate`. `plugins/release-signing.js` read only
 `Signer #N certificate SHA-256 digest:` lines. That is what build-tools 36.1.0 and earlier
@@ -3284,7 +3284,7 @@ untracked). No build number was consumed by the fix.
 
 ## Physical testing of build 1210 — 2026-12-05
 
-The owner's first physical round on the official LODNARB APK 1210 (`caf92cb`, fresh install
+The owner's first physical round on the official LODNARB APK 1210 (`e3ccf9a` (pre-rewrite `caf92cb`), fresh install
 beside Vesta). G01 is **not accepted**. Fixes below are in source on `rebrand-lodnarb`, not in
 an APK; every device check is outstanding until the next official build.
 
@@ -3300,7 +3300,7 @@ Both artifacts were pushed to `files/needle/needle3.cact` and
 bound, and both engines reported missing artifacts, also after a force-stop. `files/` is owned
 by the app (`u0_a917`), but `needle/` and `functiongemma/` are owned by `shell`, group
 `ext_data_rw`, mode `drwxrws---`. They were created by `adb shell mkdir -p`, which
-`docs/router-device-testing.md` §3 told the owner to run (written in `1b44799` for the
+`docs/router-device-testing.md` §3 told the owner to run (written in `7c48277` for the
 rebrand). On Android 11+ the app's uid is neither that owner nor in that group, so it cannot
 list or traverse those directories: `File.exists()` on the Needle file is false, and
 `listFiles()` on the FunctionGemma directory returns null. The module reported both as
@@ -3405,7 +3405,7 @@ GenieX compute section, although Diagnostics reports the GenieX runtime and brid
   `libggml-opencl.so`, `libggml-hexagon.so` with `libggml-htp-v73/75/79/81.so`, the QNN HTP
   V79/V81 libraries and llama.rn's variants.
 - **Nothing was removed or hidden by the rebrand.** `GenieXComputeSelector` is unchanged
-  since thread routing (`29f14d9`, build 1094). It renders only for a model whose row is
+  since thread routing (`3ee2379` (pre-rewrite `29f14d9`), build 1094). It renders only for a model whose row is
   `backend: geniex_llama_cpp`, `artifact: gguf`, with a GenieX `runtimeModelName`; Settings
   mounts it for the primary model, Models for each row. The rebrand diff in the GenieX files
   is renames only, and the native event and module names match.
@@ -3436,7 +3436,7 @@ metadata instead of the filename.
 
 ### 104. Ordinary model acquisition reaches CPU execution only
 **Status:** Established by audit (2026-12-05). Inherited from Vesta, not a rebrand regression:
-`catalog.ts` and `npu-catalog.ts` differ from the baseline `f33ef31` only in comment wording.
+`catalog.ts` and `npu-catalog.ts` differ from the baseline `0a31b6f` only in comment wording.
 Planned under **G22** (scope extended) and G03.
 
 The owner reports that the whole built-in downloadable catalog appears CPU-only. Audit of
@@ -3478,10 +3478,10 @@ wrong-SoC bundle is refused, and labels come from what ran.
 ### 105. Diagnostics never created `files/geniex-spike/`
 **Status:** Fixed; confirmed on 1212 (round 2, 2026-12-06): the directory is app-owned
 (`u0_a917`). **Class:** defect in
-our own #99 fix (`02fc142`), never shipped.
+our own #99 fix (`84af404`), never shipped.
 
 The owner opened Diagnostics on 1210 several times and the directory never appeared. 1210
-predates `02fc142`, so it had no creation code at all. But the `02fc142` code would not have
+predates `84af404`, so it had no creation code at all. But the `84af404` code would not have
 worked either: it called `expo-file-system`'s legacy `makeDirectoryAsync`, whose permission
 check (`FilePermissionService.getExternalPathPermissions`) asks `File.canWrite()` of the path
 being created. Outside the app's internal `files`/`cache` directories that is false for any path
@@ -3541,7 +3541,7 @@ byte-identical.
 
 ## Physical acceptance of build 1212 (round 2) — 2026-12-06
 
-The owner's second round, on official APK 1212 (`0fec2e1`, `full`, archived in
+The owner's second round, on official APK 1212 (`68fb50a` (pre-rewrite `0fec2e1`), `full`, archived in
 `recovery/lodnarb-1212-official/`), installed fresh beside Vesta. G01 is **not yet accepted**:
 three G01 defects (#107–#109) and two G01 refinements were found, and they are corrected in
 source (below), not in an APK. The next official APK repeats only those items, plus anything
@@ -3656,7 +3656,7 @@ That task is not on the allocator's closed read-only list (`READ_ONLY_TASKS`,
 `NON_ARTIFACT_PATTERNS` in `plugins/build-number.js`), so by design it consumed **1213**:
 - ledger `2026-12-07T00:36:38.709Z`;
 - tasks `[":app:compileDebugKotlin"]`;
-- commit `24f7744`;
+- commit `0303f99`;
 - no APK.
 
 That is the allocator working as specified: misclassifying toward "consume" costs only a gap.
@@ -3688,7 +3688,7 @@ join the read-only list is a G05 question; nothing was changed here.
 - **G12, router in ordinary chat:**
   - Both router engines pass the standalone Spike tests, yet ordinary chat reported
     `ERR_SESSION_NOT_READY`. That is the designed fail-closed result while no production
-    router session is prepared (`lib/router/route.ts`; the session gate since `cda7de3`,
+    router session is prepared (`lib/router/route.ts`; the session gate since `39f187e`,
     `docs/expo-sdk58-migration.md`).
   - Standalone inference and the production session lifecycle are separate facts; the
     production lifecycle is G12's.
@@ -3887,10 +3887,10 @@ Requirements for new APKs are unchanged. Tests: `plugins/__tests__/build-feature
 ("era-aware rule"). D-V1: base version 0.4.1 (`app.json`). See `docs/build-numbers.md`.
 
 Archive verification (2026-12-06, `node plugins/build-features.js verify-apk full …` from
-`rebrand-lodnarb` at `29e21d2`; full log in
+`rebrand-lodnarb` at `b7c6a99`; full log in
 `docs/reports/2026-12-06-assistant-reliability-implementation.md` Part 3, §3.1):
 
-| Case | 1210 (`caf92cb`) | 1212 (`0fec2e1`) |
+| Case | 1210 (`e3ccf9a`) | 1212 (`68fb50a`) |
 |---|---|---|
 | Archived copy, `--output-metadata` + `--output-file app-release.apk`, rule by era | exit 0, "pre-scheme (build <= 1212), MAJOR.MINOR.PATCH", versionName `0.4.0` | exit 0, same |
 | Gradle's own `app-release.apk` copy, no `--output-file` | exit 0 | exit 0 |
@@ -4001,7 +4001,7 @@ duplicate protection are untouched.
 ### 119. Deterministic scheduling admits vocabulary, not an affirmative request to act
 **Status:** FIXED IN SOURCE 2026-12-07 on branch `scheduling-intent-admission` (owner decision
 E-1); physical acceptance pending (round-3 checklist, section E′). PRE-EXISTING: 1212's parser
-(`0fec2e1`) gave the same results on every audited case, so it was **not** a G23 regression.
+(`68fb50a`) gave the same results on every audited case, so it was **not** a G23 regression.
 **Class:** intent admission; some cases produced an unrequested action. **Goal:** G23
 follow-up. Recorded separately from #118 (wording and attribution).
 
@@ -4168,7 +4168,7 @@ is removed before parsing). A fix would drop the clause fillers and desire opene
 
 ## Physical acceptance of build 0.4.1.1214 (round 3, partial) — 2026-12-07
 
-Official APK **0.4.1.1214**, `scheduling-intent-admission` at `0d83fc2` (shared ledger:
+Official APK **0.4.1.1214**, `scheduling-intent-admission` at `61393b4` (pre-rewrite `0d83fc2`) (shared ledger:
 `assembleRelease`, 2026-12-07T17:06Z), owner-reported, initial physical testing. Round 3 is not
 complete; the findings below are recorded, nothing was changed for them.
 
@@ -4190,7 +4190,7 @@ and not in this APK (`docs/investigations/2026-12-06-execution-policy.md`).
 
 ### 122. Compact response metadata truncates refusal reasons and action status
 **Status:** **Fixed in source 2026-12-07** (`scheduling-intent-admission`, the G23 commit after
-`e97a539`; not in an APK; acceptance: round-3 checklist §E‴; report
+`2f9979e`; not in an APK; acceptance: round-3 checklist §E‴; report
 `docs/reports/2026-12-07-g23-action-wording.md`). Only the model name and a model's metrics stay
 one line; the action status, refusal attribution and notices wrap; the summary button's
 accessibility label is the full summary. Found on 1214. **Class:** UI readability of essential outcomes. **Goal:** G23
@@ -4344,7 +4344,7 @@ between proposal and confirmation (ROADMAP "Relative-time scheduling").
 
 ## Physical acceptance of build 0.4.1.1215 (round 3, run 2) — 2026-12-08
 
-Official APK **0.4.1.1215**, `scheduling-intent-admission` at `85a9309`, archived and verified
+Official APK **0.4.1.1215**, `scheduling-intent-admission` at `705a3ac` (pre-rewrite `85a9309`), archived and verified
 in `recovery/lodnarb-1215-official/` (`docs/reports/2026-12-08-apk-1215-archive-verification.md`).
 Owner-reported. Investigation: `docs/investigations/2026-12-08-accelerated-inference-and-performance.md`.
 
@@ -4445,11 +4445,11 @@ missing instrumentation. **Goal:** G29.
 
 ## G22-M1 GenieX execution of installed GGUFs — 2026-12-08
 
-Branch `geniex-gguf-lane` (from `scheduling-intent-admission` at `4fada49`). Implementation
+Branch `geniex-gguf-lane` (from `scheduling-intent-admission` at `125f8ce`). Implementation
 and validation: `docs/reports/2026-12-08-g22-m1-implementation.md`; physical checklist:
-`docs/reports/2026-12-08-g22-m1-physical-checklist.md`. **First APK: 0.4.1.1218 at `c0bbcd9`**
+`docs/reports/2026-12-08-g22-m1-physical-checklist.md`. **First APK: 0.4.1.1218 at `ecb6b2c` (pre-rewrite `c0bbcd9`)**
 (archived `recovery/lodnarb-1218-official/`); physical A1 failed on it (#132), fixed in source
-after it. **0.4.1.1219 at `bcf30a1`** carries the fix: registration and GenieX GPU inference
+after it. **0.4.1.1219 at `01a386a`** carries the fix: registration and GenieX GPU inference
 work physically (below).
 
 - **#103 / #104 (partly addressed in source).** An installed catalog or imported GGUF can now
@@ -4476,12 +4476,12 @@ work physically (below).
     the repository); M1 did not change or explain it.
 
 ### 132. G22-M1 A1: catalog GGUFs never offered "Run with GenieX" (0.4.1.1218)
-**Status:** **Fixed and physically corrected** on 0.4.1.1219 (`bcf30a1`, owner, 2026-12-10):
+**Status:** **Fixed and physically corrected** on 0.4.1.1219 (`01a386a`, owner, 2026-12-10):
 both catalog models expose Run with GenieX. Fixed in source 2026-12-09 on `geniex-gguf-lane`.
 **Class:** confirmed defect in G22-M1 (incomplete UI wiring), not a regression of earlier
 behaviour.
 
-- **Observed (owner, official 0.4.1.1218 at `c0bbcd9`):** full-screen screenshots of Models.
+- **Observed (owner, official 0.4.1.1218 at `ecb6b2c` (pre-rewrite `c0bbcd9`)):** full-screen screenshots of Models.
   Neither installed GGUF, Qwen3 1.7B Q4_K_M nor Qwen3 4B Instruct (2507) Q4_K_M (active),
   offered **Run with GenieX (experimental)**; the active row showed only Active, Unload,
   Verify, Delete. Diagnostics: GenieX available, bridge linked, probe complete. Stored path
@@ -4531,7 +4531,7 @@ behaviour.
 
 ### G22-M1 physical results on 0.4.1.1219 (owner, 2026-12-10)
 
-**Build:** 0.4.1.1219 at `bcf30a1`, `full`, official PostCog signing. Verified in place: the
+**Build:** 0.4.1.1219 at `01a386a` (pre-rewrite `bcf30a1`), `full`, official PostCog signing. Verified in place: the
 provenance and official-signer verifiers both exit 0; APK SHA-256 `8c34672c…6ff07b28`. Not
 archived (`docs/RELEASING.md` → "Build artifact retention"). Row-by-row results:
 `docs/reports/2026-12-08-g22-m1-physical-checklist.md` → "Results on 0.4.1.1219".
@@ -4569,7 +4569,7 @@ archived (`docs/RELEASING.md` → "Build artifact retention"). Row-by-row result
 
 ### Further G22-M1 results on 0.4.1.1219 (owner, 2026-12-10, second report)
 
-Same APK (0.4.1.1219, `bcf30a1`). Row mapping:
+Same APK (0.4.1.1219, `01a386a` (pre-rewrite `bcf30a1`)). Row mapping:
 `docs/reports/2026-12-08-g22-m1-physical-checklist.md` → "Further results on 0.4.1.1219".
 
 - **Confirmed:**
@@ -4671,7 +4671,7 @@ path loader, fixed); the second succeeded. Because the command named `compileRel
 which is not on the allocator's non-artifact list, each run consumed a number, as the allocator
 specifies:
 - **1216:** ledger `2026-12-08T21:53:35.155Z`, tasks
-  `[":app:compileReleaseKotlin",":app:testDebugUnitTest"]`, commit `4fada49`, no APK;
+  `[":app:compileReleaseKotlin",":app:testDebugUnitTest"]`, commit `125f8ce`, no APK;
 - **1217:** ledger `2026-12-08T21:58:40.512Z`, same tasks and commit, no APK.
 
 Nothing was edited, restored or reused. The release outputs in the generated tree (the 1215
@@ -4723,7 +4723,7 @@ exploitability is claimed. Triage before module dispatch (UI modernization Phase
 ### 136. Jest fails some tests at default parallelism
 **Status:** **Open: needs separate investigation.** Pre-existing; cause not established.
 
-In the Phase 0 baseline at `e6d8250`, `npx jest` with default workers failed 10 tests in the
+In the Phase 0 baseline at `765af85`, `npx jest` with default workers failed 10 tests in the
 `models-activation` and `fallback-profile` suites. Both pass alone, and everything passes with
 `--maxWorkers=4`. Use that setting until this is understood.
 
@@ -4736,7 +4736,7 @@ Found on the owner's test phone with build 1222 (`ui-modernization`). Report:
 **Status:** Open (found 2026-12-24 on 1222). **Class:** model steering; not a Phase 1 regression
 (the prompt was not changed in Phase 1). Cause not established.
 
-**Update 2026-12-24 (brief 005, `trip-fixes`):** cause found on the PC: LODNARB's prompt, not the model. Without the system prompt Qwen3 4B 2507, Llama 3.2 3B and Qwen3 1.7B answer every request; with it the two smaller models turn counting into actions or wrap answers in `general_chat`, and one variant reproduced the refusal. The prompt also lists `general_chat` as a JSON tool "for creative requests" while telling the model not to use JSON for them. Fixed in source with one English sentence naming stories, lists and counting as conversation; Italian unchanged. Not yet checked on the NPU bundle. Report: `docs/reports/2026-12-24-trip-fixes-report.md`.
+**Update 2026-12-24 (brief 005, `trip-fixes`):** likely cause found on the PC, not yet proven on the phone: LODNARB's prompt rather than the model. Qwen3 4B 2507, the closest PC stand-in for the phone's model, did not refuse on the PC with or without the prompt, so the phone's refusal itself was not reproduced with that model. Without the system prompt Qwen3 4B 2507, Llama 3.2 3B and Qwen3 1.7B answer every request; with it the two smaller models turn counting into actions or wrap answers in `general_chat`, and one variant reproduced the refusal. The prompt also lists `general_chat` as a JSON tool "for creative requests" while telling the model not to use JSON for them. Fixed in source with one English sentence naming stories, lists and counting as conversation; Italian unchanged. Not yet checked on the NPU bundle. Report: `docs/reports/2026-12-24-trip-fixes-report.md`.
 
 - **Steps:** default routing to `qwen3_4b_instruct_2507` (GenieX, NPU). In a new conversation, send
   "Write a 300-word story about a lighthouse keeper" or "Count from 1 to 200, one number per line".

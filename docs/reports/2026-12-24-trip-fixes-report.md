@@ -1,22 +1,22 @@
 # Brief 005: fixes before the trip (PC part) — 24 December 2026
 
-Branch `trip-fixes`, from `ui-modernization` at `a2cfc1b`. Local commits only, one per fix. No
+Branch `trip-fixes`, from `ui-modernization` at `8162e09`. Local commits only, one per fix. No
 build, no phone, no push.
 
 ## Commits
 
 | Fix | Commit | What | Tests |
 |---|---|---|---|
-| #140 | `cfdd379` | `lib/strings`: one English table of UI texts by id, `t(id)`. The composer placeholder moves there. | `lib/strings/__tests__/strings.test.ts` (4) |
-| Reminders | `a5ca913` | `SCHEDULE_EXACT_ALARM` declared; reminders use `delivery: 'alarmClock'`; permission asked once on the first reminder, only with the app in front, never from the lock screen; an honest reply when it is missing. | `lib/native/__tests__/reminders.test.ts` (6) |
-| #139 | `c0c43df` | Tab labels are one line that shrinks to fit; "Workspace" no longer breaks mid-word. | `components/shell/__tests__/ShellTabBar.test.tsx` (1) |
-| #138 | `471d982` | Long chat title ends in an ellipsis beside the buttons; a tap opens the full title in a dialog that Back closes. | `components/__tests__/ChatTitle.test.tsx` (3) |
-| #141 | `2060079` | Speech keeps playing after Open chat by default; setting "Stop speaking on Open chat"; setting "Sleep/wake button silences speech" (off by default). | `lib/store/__tests__/assist-lifecycle.test.ts` (3 new, 1 changed) |
-| #137 | `33094ed` | One prompt sentence: stories, poems, lists, counting and explanations are conversation, written out in full. English only. | `lib/orchestrator/__tests__/prompt-builder.test.ts` (3) |
-| Test follow-ups | `246ea55`, `ac287c2` | Two existing tests brought in line with #140 and the reminder change (no amend: no history rewrite). | `neutral-placeholder.test.ts`, `scheduling-safety.test.ts` |
+| #140 | `d53933a` | `lib/strings`: one English table of UI texts by id, `t(id)`. The composer placeholder moves there. | `lib/strings/__tests__/strings.test.ts` (4) |
+| Reminders | `019dc71` | `SCHEDULE_EXACT_ALARM` declared; reminders use `delivery: 'alarmClock'`; permission asked once on the first reminder, only with the app in front, never from the lock screen; an honest reply when it is missing. | `lib/native/__tests__/reminders.test.ts` (6) |
+| #139 | `6869119` | Tab labels are one line that shrinks to fit; "Workspace" no longer breaks mid-word. | `components/shell/__tests__/ShellTabBar.test.tsx` (1) |
+| #138 | `0ffc006` | Long chat title ends in an ellipsis beside the buttons; a tap opens the full title in a dialog that Back closes. | `components/__tests__/ChatTitle.test.tsx` (3) |
+| #141 | `3b39759` | Speech keeps playing after Open chat by default; setting "Stop speaking on Open chat"; setting "Sleep/wake button silences speech" (off by default). | `lib/store/__tests__/assist-lifecycle.test.ts` (3 new, 1 changed) |
+| #137 | `c28c968` | One prompt sentence: stories, poems, lists, counting and explanations are conversation, written out in full. English only. | `lib/orchestrator/__tests__/prompt-builder.test.ts` (3) |
+| Test follow-ups | `1d0bd2b`, `52ed48b` | Two existing tests brought in line with #140 and the reminder change (no amend: no history rewrite). | `neutral-placeholder.test.ts`, `scheduling-safety.test.ts` |
 
 Dependencies between the commits: the reminder, #138 and #141 commits add texts to `lib/strings`,
-so they need the #140 commit. `246ea55` belongs with #140 and `ac287c2` with the reminder commit:
+so they need the #140 commit. `1d0bd2b` belongs with #140 and `52ed48b` with the reminder commit:
 taking a fix out means taking its follow-up out too. Everything else can be taken out on its own.
 
 ## #137: the model declining stories and lists
@@ -47,7 +47,9 @@ prompt versus no system prompt at all, new conversation each time, 3 runs per ce
 | Qwen3 1.7B (thinking off) | LODNARB | **0/3: a `general_chat` JSON with one line** | **0/3, same** | **3/3 wrapped in `general_chat`; cut to one line in 2** |
 | Qwen3 1.7B (thinking off) | none | 3/3 | 3/3 | 3/3 |
 
-**Cause.** LODNARB's prompt, not the models: without it every model answers every request. With
+**Likely cause, not proven until the phone check.** LODNARB's prompt, not the models. Qwen3 4B 2507
+never refused on the PC, so the phone's refusal is explained, not reproduced. Without the prompt
+every model answers every request. With
 it, the JSON action rules pull weaker models into action mode: they invent an action, wrap the
 answer in `general_chat` with a one-line message, or decline. The phone's refusal ("designed to
 respond only with structured JSON for actions…") is the same pull put into words. On the PC the
@@ -67,7 +69,7 @@ four actions: alarm, reminder, timer, navigation):
 | B: `general_chat` removed from the list | Qwen refuses the count ("not a supported action"); Llama still turns it into actions | correct |
 | A + B | Qwen story and poem become `query_document` calls | correct |
 
-**Fix (A), commit `33094ed`.** One sentence after the plain-text rule, English prompt only:
+**Fix (A), commit `c28c968`.** One sentence after the plain-text rule, English prompt only:
 "Stories, poems, lists, counting, explanations and other writing are conversation, not actions:
 always write them out in full, in plain text." The benchmark prompt
 (`scripts/benchmark/system-prompt.ts`) gets the same sentence, as the builder's header requires.
@@ -275,7 +277,7 @@ the override store, the view, the warnings, tests.
 
 - Full Jest suite with `--maxWorkers=4` on the final branch: **380 suites, 7,241 tests, all
   passed**. The first full run found 9 failures in 2 existing suites, both caused by this branch
-  and fixed in `246ea55` and `ac287c2`.
+  and fixed in `1d0bd2b` and `52ed48b`.
 - `tsc --noEmit`: clean.
 - `npm run lint` (the baseline's own command): **25 errors, 16 warnings**, the same as the
   baseline. The two errors in files this branch touched (`reminders.ts` `AndroidImportance`,
@@ -300,7 +302,7 @@ the override store, the view, the warnings, tests.
 - **In, if the phone step passes:** #137, reminders, #138, #139, #140.
 - **#141:** in with its default (keep speaking, sleep/wake off) if the build compiles and Open
   chat keeps speaking on the phone. If the native part fails to compile or misbehaves, take out
-  `2060079` alone; nothing else depends on it.
+  `3b39759` alone; nothing else depends on it.
 - **Out:** #127 (not done), #131's fix (not made; measurement only), any code for point 8.
 
 ## Phone time

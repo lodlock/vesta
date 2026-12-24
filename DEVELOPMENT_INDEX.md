@@ -3,19 +3,26 @@
 > **Purpose:** the single list of development goals: what each one is, what it covers and
 > excludes, what it depends on, where it stands, what accepts it, and the order to take them
 > in. It is an **index**. Requirements live in `docs/ROADMAP.md`, defects in `docs/BUGS.md`,
-> subsystem contracts in `docs/*.md`, and live state in `AGENT_HANDOFF.md`. When this file and
+> subsystem contracts in `docs/*.md`, and live state in the local, never-committed
+> `.local/AGENT_HANDOFF.md`. When this file and
 > one of those disagree, the source document wins and this index gets fixed.
 >
 > Rules for working against it: `AGENTS.md` → "Goal-scoped development".
+>
+> **History rewrite (2026-12-24, before first publication):** the commits after `d4d7cc5` were
+> rewritten to remove local paths, the handoff file and AI lines, so they have new ids. Commit
+> ids in the documents are the new ones. Every build up to 1222 was made before the rewrite
+> and embeds the old id, written beside the new one as "pre-rewrite `…`"; `verify-apk
+> --commit` examples keep the old id because that is what the APK carries.
 
-**Baseline:** `integration-2026-10-25`. Its last code change is `a88bb9f` (SDK 58 + assistant
+**Baseline:** `integration-2026-10-25`. Its last code change is `d777de6` (SDK 58 + assistant
 overlay, owner-accepted on build 1207 with qualifications, 2026-12-02). After the owner approved
 this index, it was fast-forwarded (documentation only, D-I1) to the `integration-sdk58` commit
 that adds G21. `integration-sdk58` points at the same commit and is the branch checked out in
-`.worktrees/i58`. Next APK number: whatever the shared allocator issues (last issued **1219**: official LODNARB `0.4.1.1219` at `bcf30a1` on `geniex-gguf-lane`, 2026-12-10, verified in place, not archived under the retention policy in `docs/RELEASING.md`; 1218 = official at `c0bbcd9`, archived; before that, last issued **1217**, consumed with 1216 by agent non-APK Kotlin compiles on `geniex-gguf-lane`, 2026-12-08, allowed gaps, BUGS "Build numbers 1216 and 1217"; last APK **1215**: official LODNARB `0.4.1.1215` at `85a9309`, 2026-12-08, archived in `recovery/lodnarb-1215-official/`; 1214 = official at `0d83fc2`, archived; before that, last issued **1213**, consumed without an APK by an agent's `:app:compileDebugKotlin` on 2026-12-07, an allowed gap, BUGS "Build number 1213"; 1212 = official LODNARB APK at `0fec2e1`, 2026-12-06; 1211 was consumed without an APK by a test, an allowed gap, BUGS #106 fixed). 1208 and 1209 were allocated by `rebrand-lodnarb` runs on 2026-12-05 that left no APK; 1210 is the first official LODNARB APK (`rebrand-lodnarb` at `caf92cb`).
+`.worktrees/i58`. Next APK number: whatever the shared allocator issues (last issued **1219**: official LODNARB `0.4.1.1219` at `01a386a` (pre-rewrite `bcf30a1`) on `geniex-gguf-lane`, 2026-12-10, verified in place, not archived under the retention policy in `docs/RELEASING.md`; 1218 = official at `ecb6b2c` (pre-rewrite `c0bbcd9`), archived; before that, last issued **1217**, consumed with 1216 by agent non-APK Kotlin compiles on `geniex-gguf-lane`, 2026-12-08, allowed gaps, BUGS "Build numbers 1216 and 1217"; last APK **1215**: official LODNARB `0.4.1.1215` at `705a3ac` (pre-rewrite `85a9309`), 2026-12-08, archived in `recovery/lodnarb-1215-official/`; 1214 = official at `61393b4` (pre-rewrite `0d83fc2`), archived; before that, last issued **1213**, consumed without an APK by an agent's `:app:compileDebugKotlin` on 2026-12-07, an allowed gap, BUGS "Build number 1213"; 1212 = official LODNARB APK at `68fb50a` (pre-rewrite `0fec2e1`), 2026-12-06; 1211 was consumed without an APK by a test, an allowed gap, BUGS #106 fixed). 1208 and 1209 were allocated by `rebrand-lodnarb` runs on 2026-12-05 that left no APK; 1210 is the first official LODNARB APK (`rebrand-lodnarb` at `e3ccf9a` (pre-rewrite `caf92cb`)).
 
 **Created:** 2026-12-02; **approved by the owner** 2026-12-02 together with the goal-scoped
-workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `f33ef31`).
+workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `0a31b6f`).
 
 ---
 
@@ -44,11 +51,11 @@ workflow. G01 started the same day on `rebrand-lodnarb` (`.worktrees/ln`, from `
 
 | ID | Goal | Status | Branch | Outstanding tests | Next action |
 |---|---|---|---|---|---|
-| G01 | LODNARB rebrand | IMPLEMENTED (source); **physical round 2 on APK 1212: mostly passed, not yet accepted** (#107–#109 and two refinements corrected in source, 2026-12-06) | `rebrand-lodnarb` (`.worktrees/ln`) | Owner review of the palette proposal; next official APK (first with the four-component version, e.g. `0.4.0.<n>`); round-3 check of the corrected items only | Round 2 on **1212** (`0fec2e1`, archived in `recovery/lodnarb-1212-official/`) passed identity, branding, backronyms, About/language, assistant invocation/cancel, router Spike 25/25 ×2, app-created `geniex-spike/`, launcher/splash, widget launches, notifications, scheduling and deep links (details: BUGS "Physical acceptance of build 1212"). Corrected in source: Settings footer build number (#107, with the owner's MAJOR.MINOR.PATCH.BUILD version scheme), assistant settings status/action/instructions (#108), widget/Quick Chat placeholder (#109), startup backronym line; palette **proposed** in `docs/lodnarb-palette-proposal.md`, not applied. Untested: accelerated GenieX inference; the app's own creation of the router directories (existing ones are still shell-owned). Earlier APK 1210 (`caf92cb`) archived in `recovery/lodnarb-1210-official/`; 1208, 1209, 1211 and 1213 (agent Kotlin compile) are allowed gaps. Palette and theme decisions settled 2026-12-06 (theme T-1…T-4); the palette is applied by theme T1, not in round 3. Next: an authorized official build and round 3 (`docs/reports/2026-12-06-round3-physical-checklist.md` §A, with G23 and G24-M1) |
-| G23–G26 | Assistant reliability, diagnostic event log, no automatic reporting, onboarding presets | Investigated 2026-12-06 (`docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md`; BUGS #110–#119). **G24-M1 and G23 implemented in source** on `rebrand-lodnarb`; D-A1–D-A4, D-P1, D-V1 and theme T-1…T-4 resolved; #117 verified on the archived 1210/1212 APKs; #118 (refusal wording/attribution) corrected in source; #119 (scheduling intent admission, pre-existing) **fixed in source 2026-12-07** on `scheduling-intent-admission` (E-1 approved); #120 (polite question-shaped requests) **fixed in source 2026-12-07** on the same branch; #121 (label absorbs opening words) recorded, open; 1214 findings #122/#123 (G23) and #124–#126 (G24) **fixed in source 2026-12-07**; execution policy and optional action suggestions planned (G11-EP) | `scheduling-intent-admission` (`.worktrees/ln`; from `rebrand-lodnarb` at `267b418`, which it contains) | Round 3: `docs/reports/2026-12-06-round3-physical-checklist.md` (§E′, §E″, §E‴ and §F′ are acceptance). **Run 2 on 0.4.1.1215** (`85a9309`, archived, 2026-12-08): §E‴1/E‴3/E‴10, event persistence (46 retained + `process_start`), no write failures, no sentinel leak with content off, legacy traces withheld: confirmed. Not yet passed: content opt-in, expiry, purge, logging-off rows (all exports had the opt-in off) | Finish round 3 on 1215 (the remaining §E‴, §F/§F′ opt-in and logging-off rows; the control is Diagnostics → Event log → "Include what I say (24 h)"). Then G25-M1 (not before round 3 passes). **Owner priority 2026-12-08: accelerated inference (G22, then G03) ahead of further parser refinement**; see `docs/investigations/2026-12-08-accelerated-inference-and-performance.md` |
-| UI modernization (no goal ID yet) | Navigation shell, settings, modules, in reviewed phases | **Phase 1 source checkpoint, not yet accepted** (2026-12-17): `docs/reports/2026-12-17-ui-modernization-phase1.md` | `ui-modernization` (`.worktrees/ui`, from `e6d8250`) | Physical checklist in the report (§7), including #133 | Owner review; Phase 2 not started |
-| Trip fixes (brief 005) | #137 #138 #139 #140 #141, late reminders; #131 measured; point 8 design | **PC part done** (2026-12-24): `docs/reports/2026-12-24-trip-fixes-report.md`; one local commit per fix | `trip-fixes` (`.worktrees/ui`, from `ui-modernization` at `a2cfc1b`) | Phone acceptance in the report (#137 on the NPU, reminders with the screen off, title and tab screenshots, speech settings) | Owner's yes for one official build, then the phone step |
-| G22-M1 | GenieX execution for an installed GGUF (shared bytes, explicit compute choice) | **IMPLEMENTED; physically working on APK 1219** (`bcf30a1`, 2026-12-10): #132 corrected, Q4_K_M registered without download, GenieX GPU and CPU inference, CPU↔GPU switching, return to llama.rn, restart with GPU and per-thread compute routing all confirmed (owner, two reports; `computeAttested: false`). **Not yet accepted:** deletion safety (G1–G5) untested; D3 and A2/A3/A5/A6, F1, H unreported; thread navigation showed an empty conversation once (#133, separate) | `geniex-gguf-lane` (`.worktrees/ln`; from `scheduling-intent-admission` at `4fada49`, which it contains) | On 1219: G1–G5, D3 and the unreported rows (`docs/reports/2026-12-08-g22-m1-physical-checklist.md`, both results sections) | Owner runs G1–G5 (deletion safety) on 1219 or the first M2 APK. #133 and #134 to be scheduled separately. Round 3 rows on 1215 still outstanding |
+| G01 | LODNARB rebrand | IMPLEMENTED (source); **physical round 2 on APK 1212: mostly passed, not yet accepted** (#107–#109 and two refinements corrected in source, 2026-12-06) | `rebrand-lodnarb` (`.worktrees/ln`) | Owner review of the palette proposal; next official APK (first with the four-component version, e.g. `0.4.0.<n>`); round-3 check of the corrected items only | Round 2 on **1212** (`68fb50a` (pre-rewrite `0fec2e1`), archived in `recovery/lodnarb-1212-official/`) passed identity, branding, backronyms, About/language, assistant invocation/cancel, router Spike 25/25 ×2, app-created `geniex-spike/`, launcher/splash, widget launches, notifications, scheduling and deep links (details: BUGS "Physical acceptance of build 1212"). Corrected in source: Settings footer build number (#107, with the owner's MAJOR.MINOR.PATCH.BUILD version scheme), assistant settings status/action/instructions (#108), widget/Quick Chat placeholder (#109), startup backronym line; palette **proposed** in `docs/lodnarb-palette-proposal.md`, not applied. Untested: accelerated GenieX inference; the app's own creation of the router directories (existing ones are still shell-owned). Earlier APK 1210 (`e3ccf9a` (pre-rewrite `caf92cb`)) archived in `recovery/lodnarb-1210-official/`; 1208, 1209, 1211 and 1213 (agent Kotlin compile) are allowed gaps. Palette and theme decisions settled 2026-12-06 (theme T-1…T-4); the palette is applied by theme T1, not in round 3. Next: an authorized official build and round 3 (`docs/reports/2026-12-06-round3-physical-checklist.md` §A, with G23 and G24-M1) |
+| G23–G26 | Assistant reliability, diagnostic event log, no automatic reporting, onboarding presets | Investigated 2026-12-06 (`docs/investigations/2026-12-06-assistant-reliability-diagnostics-privacy.md`; BUGS #110–#119). **G24-M1 and G23 implemented in source** on `rebrand-lodnarb`; D-A1–D-A4, D-P1, D-V1 and theme T-1…T-4 resolved; #117 verified on the archived 1210/1212 APKs; #118 (refusal wording/attribution) corrected in source; #119 (scheduling intent admission, pre-existing) **fixed in source 2026-12-07** on `scheduling-intent-admission` (E-1 approved); #120 (polite question-shaped requests) **fixed in source 2026-12-07** on the same branch; #121 (label absorbs opening words) recorded, open; 1214 findings #122/#123 (G23) and #124–#126 (G24) **fixed in source 2026-12-07**; execution policy and optional action suggestions planned (G11-EP) | `scheduling-intent-admission` (`.worktrees/ln`; from `rebrand-lodnarb` at `b5bceab` (pre-rewrite `267b418`), which it contains) | Round 3: `docs/reports/2026-12-06-round3-physical-checklist.md` (§E′, §E″, §E‴ and §F′ are acceptance). **Run 2 on 0.4.1.1215** (`705a3ac` (pre-rewrite `85a9309`), archived, 2026-12-08): §E‴1/E‴3/E‴10, event persistence (46 retained + `process_start`), no write failures, no sentinel leak with content off, legacy traces withheld: confirmed. Not yet passed: content opt-in, expiry, purge, logging-off rows (all exports had the opt-in off) | Finish round 3 on 1215 (the remaining §E‴, §F/§F′ opt-in and logging-off rows; the control is Diagnostics → Event log → "Include what I say (24 h)"). Then G25-M1 (not before round 3 passes). **Owner priority 2026-12-08: accelerated inference (G22, then G03) ahead of further parser refinement**; see `docs/investigations/2026-12-08-accelerated-inference-and-performance.md` |
+| UI modernization (no goal ID yet) | Navigation shell, settings, modules, in reviewed phases | **Phase 1 source checkpoint, not yet accepted** (2026-12-17): `docs/reports/2026-12-17-ui-modernization-phase1.md` | `ui-modernization` (`.worktrees/ui`, from `765af85`) | Physical checklist in the report (§7), including #133 | Owner review; Phase 2 not started |
+| Trip fixes (brief 005) | #137 #138 #139 #140 #141, late reminders; #131 measured; point 8 design | **PC part done** (2026-12-24): `docs/reports/2026-12-24-trip-fixes-report.md`; one local commit per fix. History cleaned the same day (brief 006) | `trip-fixes-clean` (cleaned history; the original `trip-fixes` in `.worktrees/ui` must never be pushed), from `ui-modernization` at `8162e09` | Phone acceptance in the report (#137 on the NPU, reminders with the screen off, title and tab screenshots, speech settings) | Owner's yes for one official build, then the phone step |
+| G22-M1 | GenieX execution for an installed GGUF (shared bytes, explicit compute choice) | **IMPLEMENTED; physically working on APK 1219** (`01a386a` (pre-rewrite `bcf30a1`), 2026-12-10): #132 corrected, Q4_K_M registered without download, GenieX GPU and CPU inference, CPU↔GPU switching, return to llama.rn, restart with GPU and per-thread compute routing all confirmed (owner, two reports; `computeAttested: false`). **Not yet accepted:** deletion safety (G1–G5) untested; D3 and A2/A3/A5/A6, F1, H unreported; thread navigation showed an empty conversation once (#133, separate) | `geniex-gguf-lane` (`.worktrees/ln`; from `scheduling-intent-admission` at `125f8ce` (pre-rewrite `4fada49`), which it contains) | On 1219: G1–G5, D3 and the unreported rows (`docs/reports/2026-12-08-g22-m1-physical-checklist.md`, both results sections) | Owner runs G1–G5 (deletion safety) on 1219 or the first M2 APK. #133 and #134 to be scheduled separately. Round 3 rows on 1215 still outstanding |
 | G22-M2 | Q4_0 from the catalog with an explicit runtime/compute choice at download | **IMPLEMENTED in source** (2026-12-10, D-M2-1…5 approved): strict Q4_0 entry for Qwen3 4B Instruct 2507, card identity by file/metadata/provenance, explicit lane (llama.cpp or GenieX CPU/GPU/HTP/hybrid) with M1 registration after verification, four-unit chooser for M1 too. No native change; **no APK yet** | `geniex-gguf-lane` (`.worktrees/ln`) | Physical: `docs/reports/2026-12-10-g22-m2-physical-checklist.md` on the first M2 APK (one Q4_0 download; NPU, hybrid, GPU, CPU on the same file; UI responsiveness comparison for G29) | Owner authorizes an official APK from this branch, then runs the M2 checklist. Then G03 |
 
 The last finished line of work is the SDK 58 migration + assistant overlay integration
@@ -82,9 +89,9 @@ outstanding acceptance items are distributed into G06, G08, G09, G10 and G15 bel
 | G19 | Publication and lineage | — | DECISION ONLY; M1 update discovery PLANNED | owner; M1: G25-M1 | none; M1 `update-discovery` |
 | G20 | Deferred directions | — | PARKED | — | none |
 | G21 | User-customizable visual theming | — | NOT STARTED (static palette exists); architecture and T-1…T-4 decided, document under owner review | G01 (soft), G11 (per-profile themes) | `theme-tokens-runtime` |
-| G22 | GenieX llama.cpp lane for ordinary users | #103 #104 #132 #133 #134 | **M1 IMPLEMENTED**, on `geniex-gguf-lane` (`.worktrees/ln`, from `scheduling-intent-admission` at `4fada49`); 1218 failed A1 (#132); **1219: registration, GPU/CPU inference, switching, restart and per-thread routing physically working**, deletion rows untested; **M2 IMPLEMENTED in source** (2026-12-10; no APK yet). #133 (empty conversation on thread return) and #134 (thread model bar) recorded, separate | G15 M6 (import UX, soft) | `geniex-gguf-lane` |
-| G23 | Assistant interaction reliability (alarm clarification, Open chat) | #110 #111 #112 #113 #118 #119 #120 #121 #122 #123 | **IMPLEMENTED in source** on `rebrand-lodnarb` (D-A1), #118 corrected in source; **#119 intent admission fixed in source** on `scheduling-intent-admission` (2026-12-07); **#120 polite requests fixed in source** (2026-12-07); #121 open (cosmetic label); **round 3 partially run on 0.4.1.1214** (`0d83fc2`): compact time, #118, #119, Open chat transfer confirmed; **#122 (metadata truncation) and #123 (lifecycle wording) fixed in source 2026-12-07** (acceptance §E‴) | G24-M1 (done) | `rebrand-lodnarb` up to `267b418`, then `scheduling-intent-admission` |
-| G24 | Local diagnostic event log | #114 #115 #124 #125 #126 | **M1 IMPLEMENTED in source** on `rebrand-lodnarb` (`e76f7e4`); persistence across restart **confirmed on 1214**; **#124, #125 (thread chat) and #126 fixed in source 2026-12-07** on `scheduling-intent-admission` (one diagnostic privacy rule at capture; process start at init; chat turn/action events), not in an APK, acceptance checklist F′; rest of M2–M4 not started | D-A1 (base, M1) | M1 on `rebrand-lodnarb`; later `diagnostic-event-log` |
+| G22 | GenieX llama.cpp lane for ordinary users | #103 #104 #132 #133 #134 | **M1 IMPLEMENTED**, on `geniex-gguf-lane` (`.worktrees/ln`, from `scheduling-intent-admission` at `125f8ce` (pre-rewrite `4fada49`)); 1218 failed A1 (#132); **1219: registration, GPU/CPU inference, switching, restart and per-thread routing physically working**, deletion rows untested; **M2 IMPLEMENTED in source** (2026-12-10; no APK yet). #133 (empty conversation on thread return) and #134 (thread model bar) recorded, separate | G15 M6 (import UX, soft) | `geniex-gguf-lane` |
+| G23 | Assistant interaction reliability (alarm clarification, Open chat) | #110 #111 #112 #113 #118 #119 #120 #121 #122 #123 | **IMPLEMENTED in source** on `rebrand-lodnarb` (D-A1), #118 corrected in source; **#119 intent admission fixed in source** on `scheduling-intent-admission` (2026-12-07); **#120 polite requests fixed in source** (2026-12-07); #121 open (cosmetic label); **round 3 partially run on 0.4.1.1214** (`61393b4`): compact time, #118, #119, Open chat transfer confirmed; **#122 (metadata truncation) and #123 (lifecycle wording) fixed in source 2026-12-07** (acceptance §E‴) | G24-M1 (done) | `rebrand-lodnarb` up to `b5bceab`, then `scheduling-intent-admission` |
+| G24 | Local diagnostic event log | #114 #115 #124 #125 #126 | **M1 IMPLEMENTED in source** on `rebrand-lodnarb` (`814ac13` (pre-rewrite `e76f7e4`)); persistence across restart **confirmed on 1214**; **#124, #125 (thread chat) and #126 fixed in source 2026-12-07** on `scheduling-intent-admission` (one diagnostic privacy rule at capture; process start at init; chat turn/action events), not in an APK, acceptance checklist F′; rest of M2–M4 not started | D-A1 (base, M1) | M1 on `rebrand-lodnarb`; later `diagnostic-event-log` |
 | G25 | No automatic external reporting | #116 | NOT STARTED (audit done; M1 mechanism and migration requirements accepted, start held until round 3 passes) | round-3 validation of G23/G24-M1 | `privacy-no-auto-reporting`, `user-bug-report` |
 | G26 | Onboarding configuration presets | — | NOT STARTED (recorded) | G11, G24, G25 | none yet |
 | G27 | Regional formatting preferences | — (absorbs the 12/24-hour request of 2026-12-02) | NOT STARTED (recorded 2026-12-07) | — | `regional-formatting` |
@@ -183,8 +190,8 @@ G11 profiles, G24-M4, G25 ──> G28 optional privacy reviewer
 ## G01 — LODNARB rebrand
 
 **Status:** IMPLEMENTED (source), 2026-12-02, on `rebrand-lodnarb` in `.worktrees/ln` (from
-`integration-2026-10-25` at `f33ef31`). Not merged. The first LODNARB APK is **1210** (official, `full`, `caf92cb`); its round 1 was
-not accepted. Round 2 on **APK 1212** (official, `full`, `0fec2e1`; archived in
+`integration-2026-10-25` at `0a31b6f` (pre-rewrite `f33ef31`)). Not merged. The first LODNARB APK is **1210** (official, `full`, `e3ccf9a` (pre-rewrite `caf92cb`)); its round 1 was
+not accepted. Round 2 on **APK 1212** (official, `full`, `68fb50a` (pre-rewrite `0fec2e1`); archived in
 `recovery/lodnarb-1212-official/`; 1211 was an allowed gap, #106) mostly passed on 2026-12-06.
 Its corrections (#107–#109, the startup backronym line) are in source, and a palette proposal
 awaits the owner. G01 is not yet accepted.
@@ -284,7 +291,7 @@ scope, plus the tests and docs that name those identifiers.
 
 ### Dependency inventory
 
-Found by inspection of `a88bb9f` (2026-12-02). Paths are relative to `apps/mobile/` unless
+Found by inspection of `d777de6` (2026-12-02). Paths are relative to `apps/mobile/` unless
 stated. "Persisted" means Android or the app stores the identifier, so changing it has a
 migration cost.
 
@@ -372,7 +379,7 @@ migration cost.
     conflicting password sources, and an official build with a non-pinned key; development
     warns; `assembleDebug` unaffected; `:app:signingReport` shows AGP loading the PKCS12 key
     through the release config. Allocator byte-identical before/after, next = 1208.
-  - *Done 2026-12-05 (APK 1210, `caf92cb`, not rebuilt):* the official signer check, after the
+  - *Done 2026-12-05 (APK 1210, `e3ccf9a` (pre-rewrite `caf92cb`), not rebuilt):* the official signer check, after the
     #98 verifier fix, with apksigner 37.0.0 and 36.1.0; `build-features verify-apk full` (build
     1210, commit); embedded provenance `dirty: false`, signing `official` + pin; badging
     `com.postcog.lodnarb` 1210/0.4.0; R8: `LodnarbNpuModule`/`LodnarbRouterModule`
@@ -429,7 +436,7 @@ migration cost.
       is the SM8850 QAIRT card behind Hub discovery (#91). G22 and G03.
     - Tagline: the owner's backronyms, supplied and wired 2026-12-06.
     - Diagnostics never created `files/geniex-spike/` (#105; 1210 lacked the code, and the
-      `02fc142` attempt could not work). Fixed natively 2026-12-06.
+      `84af404` attempt could not work). Fixed natively 2026-12-06.
   - *Round 2 (next official APK) must add:*
     - Router developer screen, both engines:
       - the app-owned directories exist on first open;
@@ -559,7 +566,7 @@ finding and not an NPU execution failure.
 - **The target change:** Hub's `qualcomm-snapdragon-8-elite-gen5` (generic SM8850) was replaced
   by `qualcomm-snapdragon-8-elite-gen5-for-galaxy`.
 - **Physical proof of the Galaxy bundle:** it ran on the OnePlus 15 / SM8850 through local import
-  plus "Try anyway" (`1011af7`, 2026-10-03). The owner observed no quality or performance
+  plus "Try anyway" (`bcffd07`, 2026-10-03). The owner observed no quality or performance
   difference.
 - **Hugging Face:** `qualcomm/Qwen3-4B-Instruct-2507` is now README and metadata only. Its
   assets are on `qaihub-public-assets` S3, Galaxy-only for Gen 5, and not checked as reachable
@@ -769,8 +776,8 @@ calculator (lock-screen eligible)", "Role-aware model selection".
 
 ## G12 — Router lifecycle to production
 
-**Status:** PARTIAL. Phase 1 session gate merged (`cda7de3`); Phase 2A native safety committed
-(`8986441`) and carried in the SDK 58 line; on build 1202 the developer lifecycle passed and
+**Status:** PARTIAL. Phase 1 session gate merged (`39f187e`); Phase 2A native safety committed
+(`dc415af` (pre-rewrite `8986441`)) and carried in the SDK 58 line; on build 1202 the developer lifecycle passed and
 production host control was DEFERRED. **Related:** BUGS #82 (FunctionGemma timeouts, do not
 just raise the timeout), #22, #23, #24; handoff "Router lifecycle" (Phase 2 prerequisites
 1–7); ROADMAP "Router model artifact, training and release contract" subsections;
@@ -925,7 +932,7 @@ delay G01. **Related:** ROADMAP "User-customizable visual theming"; ROADMAP "Mos
 assistant background" (G08) and "Compact chat-bar widget" (G09) are surfaces it will theme.
 **Proposed branches:** `theme-tokens-runtime` (M1), then one branch per later milestone.
 
-**Current state (inspected at `a88bb9f`).** A single static palette, `apps/mobile/lib/theme.ts`
+**Current state (inspected at `d777de6`).** A single static palette, `apps/mobile/lib/theme.ts`
 (`colors`, ~99 lines, light only, imported by ~32 screens/components). Roughly 15 inline color
 literals remain in `app/` and `components/`. The widget has its own Android resources
 (`native/android/src/main/res/values/widget_colors.xml`, drawables). `app.json` fixes
@@ -999,7 +1006,7 @@ overlay and widget work uses tokens.
 ## G22 — GenieX llama.cpp lane for ordinary users
 
 **Status:** **M1 IMPLEMENTED 2026-12-08; physically working on APK 1219** (2026-12-10: registration and GenieX GPU inference; acceptance rows C, D, G outstanding). **M2 PLANNED 2026-12-10**, awaiting owner decisions. Recorded 2026-12-05 from the build-1210 physical round. **Branch:**
-`geniex-gguf-lane` (`.worktrees/ln`, from `scheduling-intent-admission` at `4fada49`). **Related:** BUGS #103; ROADMAP "GenieX llama.cpp lane for ordinary
+`geniex-gguf-lane` (`.worktrees/ln`, from `scheduling-intent-admission` at `125f8ce`). **Related:** BUGS #103; ROADMAP "GenieX llama.cpp lane for ordinary
 users", "Broaden local model / bundle import" (G15 M6).
 
 **Objective.** A fresh user can get a GGUF onto the GenieX llama.cpp lane and choose its compute
@@ -1064,9 +1071,9 @@ by what actually ran, and per-thread selection as on build 1094.
 **M1 as implemented (2026-12-08):** `docs/reports/2026-12-08-g22-m1-implementation.md`. The
 registration is "Run with GenieX (experimental)" on an installed `llama_cpp` GGUF row; the
 path contract is in `docs/NPU-BACKEND.md` §6. Acceptance: the physical checklist
-`docs/reports/2026-12-08-g22-m1-physical-checklist.md` on an APK from this branch. **1218** (`c0bbcd9`) failed A1: the action was drawn only for
+`docs/reports/2026-12-08-g22-m1-physical-checklist.md` on an APK from this branch. **1218** (`ecb6b2c` (pre-rewrite `c0bbcd9`)) failed A1: the action was drawn only for
 Installed-section rows, never on catalog cards (BUGS #132); fixed in source 2026-12-09.
-**1219** (`bcf30a1`, 2026-12-10): #132 physically corrected. The installed Q4_K_M was registered
+**1219** (`01a386a`, 2026-12-10): #132 physically corrected. The installed Q4_K_M was registered
 for GenieX GPU without download and answered: `loadSource: registry-path`, GPUOpenCL bound,
 `n_gpu_layers=-1`, durable GPU evidence, session reuse. Observed turns: CPU 51022 ms, GPU first
 8304 ms, GPU warm 2441 ms (latency, not a benchmark; `computeAttested: false`). Not accepted
@@ -1170,8 +1177,8 @@ APK. #121 and #128 (G14) remain open.
     line tests.
 - **#119 (intent admission): FIXED IN SOURCE 2026-12-07** (owner decision E-1), pre-existing.
   - Branch `scheduling-intent-admission`, created in the existing `.worktrees/ln` from
-    `rebrand-lodnarb` at `267b418` (all rebrand, G23, G24-M1 and versioning corrections
-    included). `rebrand-lodnarb` itself is unchanged at `267b418`. Not merged, not pushed.
+    `rebrand-lodnarb` at `b5bceab` (all rebrand, G23, G24-M1 and versioning corrections
+    included). `rebrand-lodnarb` itself is unchanged at `b5bceab`. Not merged, not pushed.
   - `asksForScheduling` (`lib/scheduling/parse.ts`): a family is read only from a clause
     phrased as a request (imperative, desire, or verbless nominal command), outside quotations.
     Statements, stories, quotations and bare nouns are conversation with no authority and no
@@ -1199,7 +1206,7 @@ APK. #121 and #128 (G14) remain open.
 
 ## G24 — Local diagnostic event log
 
-**Status:** M1 IMPLEMENTED in source 2026-12-06 on `rebrand-lodnarb` (`e76f7e4`): migration 20
+**Status:** M1 IMPLEMENTED in source 2026-12-06 on `rebrand-lodnarb` (`814ac13`): migration 20
 `diagnostic_events`, assistant events, Diagnostics controls (on/off, 24 h content opt-in,
 reproduction marker, Clear), export section, #115 fixed. M2+ NOT STARTED. Persistence across restart **confirmed on 0.4.1.1214** (2026-12-07: the same ten
 events before and after restart, different process IDs). **1214 corrections fixed in source
@@ -1390,7 +1397,7 @@ reporting"; report §5.
 | Theme doc | Owner review of `docs/theme-architecture.md` before T1 | G21-T1 |
 | ~~E-1~~ | **Approved 2026-12-07:** fix #119 before the next official build. Fixed in source on `scheduling-intent-admission` | — |
 | E-2…E-7 | Still pending the owner's review of the execution-policy document. Execution-policy mode names/default, explicit invocation form, fiction read-only answers, conversation-first interception, profile ceilings, and (E-7) optional action-suggestion defaults and timing (`docs/investigations/2026-12-06-execution-policy.md` §9, §10) | G11-EP |
-| Round 3 | Official build **1215** done (`85a9309`, archived 2026-12-08); run 2 partly reported. Finish the remaining rows of `docs/reports/2026-12-06-round3-physical-checklist.md` on 1215 | G01, G23 (incl. #119, #120), G24-M1 acceptance; G25-M1 start |
+| Round 3 | Official build **1215** done (`705a3ac` (pre-rewrite `85a9309`), archived 2026-12-08); run 2 partly reported. Finish the remaining rows of `docs/reports/2026-12-06-round3-physical-checklist.md` on 1215 | G01, G23 (incl. #119, #120), G24-M1 acceptance; G25-M1 start |
 | G22-M1 rows | 1219: A1, A4, B1–B4, C1–C4, D2, F2 passed; D1 passed for routing only (#133). Run G1–G5 (deletion safety) and the unreported D3, A2/A3/A5/A6, F1, H rows | G22-M1 acceptance |
 | G22-M2 APK | Authorize an official APK from `geniex-gguf-lane` for the M2 checklist (D-M2-1…5 approved 2026-12-10) | G22-M2 acceptance |
 | #133, #134 | Schedule the empty-conversation investigation (#133) and the thread model bar correction (#134), each as its own scoped task | — |

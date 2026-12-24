@@ -1708,7 +1708,7 @@ Explicit provider handoff is implemented (`docs/frontier-provider-handoff.md`):
 - keyguard-held pending requests with freshness;
 - diagnostics.
 
-Explicit provider handoff, including the package-pinned ChatGPT Voice ACTION_VIEW to https://chatgpt.com/voice, was physically accepted through build 1101 and merged (743478f, f5d2d4b).
+Explicit provider handoff, including the package-pinned ChatGPT Voice ACTION_VIEW to https://chatgpt.com/voice, was physically accepted through build 1101 and merged (a89683f (pre-rewrite 743478f), 11c59f3 (pre-rewrite f5d2d4b)).
 
 PLANNED, each its own milestone:
 

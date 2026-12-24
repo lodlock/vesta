@@ -301,7 +301,7 @@ awaiting_device ─hint + usable: fresh→ validating …
   user is asked.
 - **Unlock hint:** on the OnePlus test device (builds 1097 and 1098) `screen_off` arrived and
   `user_present` never did. The foreground transition is therefore the re-evaluation trigger that
-  has been observed to work; `user_present` is treated as an optional hint (see AGENT_HANDOFF).
+  has been observed to work; `user_present` is treated as an optional hint (recorded in the local project handoff).
 - **Lock policy:** an external launch is the `provider_handoff` lock capability, whose floor is
   `defer_until_unlock` (`docs/lockscreen-policy.md`). No catalog `lockScreenEligible` override
   can permit a launch while the keyguard shows. An `unknown` keyguard state is refused

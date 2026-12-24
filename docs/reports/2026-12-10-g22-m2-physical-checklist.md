@@ -1,6 +1,6 @@
 # G22-M2 physical acceptance checklist — Q4_0 from the catalog, runtime choice at download
 
-**Applies to:** the first APK built from G22-M2 (`geniex-gguf-lane`, after `829f74e`). **No APK
+**Applies to:** the first APK built from G22-M2 (`geniex-gguf-lane`, after `8bc9c74`). **No APK
 has been built yet;** building one needs owner authorization. **Device:** the owner's OnePlus 15
 (SM8850). **Implementation:** `docs/reports/2026-12-10-g22-m2-implementation.md`.
 

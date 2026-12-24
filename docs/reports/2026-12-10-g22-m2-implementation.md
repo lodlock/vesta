@@ -1,6 +1,6 @@
 # G22-M2 implementation and validation — Q4_0 from the catalog, runtime choice at download
 
-**Date:** 2026-12-10. **Branch:** `geniex-gguf-lane` (`.worktrees/ln`), continuing after `829f74e`.
+**Date:** 2026-12-10. **Branch:** `geniex-gguf-lane` (`.worktrees/ln`), continuing after `8bc9c74`.
 **Plan:** `docs/investigations/2026-12-10-g22-m2-plan.md`, approved by the owner with D-M2-1…5 as
 recommended and the refinements below. **Physical checklist:**
 `docs/reports/2026-12-10-g22-m2-physical-checklist.md`. **No APK was built;** no native code
@@ -147,7 +147,7 @@ cards, actions and GenieX reason lines are unchanged.
 
 **`tsc --noEmit`:** clean. **ESLint** on the changed files: no new findings. Two pre-existing
 findings in `GenieXComputeSelector.tsx` (an unescaped `'` and an exhaustive-deps warning) and one
-in `app/models.tsx` (`Thinking`, line ~927) are present at `829f74e` and are unchanged.
+in `app/models.tsx` (`Thinking`, line ~927) are present at `8bc9c74` and are unchanged.
 
 Tests by plan item (§5 of the plan):
 

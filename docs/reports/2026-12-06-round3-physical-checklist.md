@@ -3,11 +3,11 @@
 **Status:** PREPARED 2026-12-06; updated the same day for the #118 correction (section E), and
 on 2026-12-07 for the #119 fix (section E′ is now an acceptance section) and the #120 fix
 (section E″). Not run. It needs one owner-authorized official APK from branch
-`scheduling-intent-admission` (which contains all of `rebrand-lodnarb` up to `267b418`) at or
+`scheduling-intent-admission` (which contains all of `rebrand-lodnarb` up to `b5bceab`) at or
 after the #120 commit (the commit that adds section E″) (`build-release.ps1 -Profile full -Signing official`). No APK is authorized by this
 document.
 
-**Run 1 (partial), 2026-12-07, 0.4.1.1214** (`0d83fc2`, owner-reported): confirmed compact
+**Run 1 (partial), 2026-12-07, 0.4.1.1214** (`61393b4`, owner-reported): confirmed compact
 time (B), #118 wording and attribution (E), intent admission (E′5 "the timer said 10 minutes":
 the model's timer refused, nothing dispatched), Settings version (A), assistant Open chat
 confirmation transfer (C) and event-log persistence across restart (F5). Also confirmed: a
@@ -21,7 +21,7 @@ rows not yet reported.
 their acceptance), and then #123 and #122 (section **E‴**). None of them is in 1214; they need
 the next official APK, built at or after the G23 wording commit.
 
-**Run 2 (partial), 2026-12-08, 0.4.1.1215** (`85a9309`, official, archived in
+**Run 2 (partial), 2026-12-08, 0.4.1.1215** (`705a3ac` (pre-rewrite `85a9309`), official, archived in
 `recovery/lodnarb-1215-official/`; owner-reported).
 
 **Confirmed:**

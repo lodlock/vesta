@@ -3,8 +3,8 @@
 Status: **compiled, automated-tested and physically accepted on build 1202 for the
 migration's scope** (2026-12-02, user-reported). Router prepare/production routing is
 **DEFERRED** to router development, not passed; see "Physical-device acceptance results".
-Baseline: SDK 55 router-safety commit `898644116cdef2c42df7a49e2e7cc552392972ec`.
-Worktree: `.worktrees/e58`. Not pushed. Merged with the assistant overlay (`96dbafb`) on
+Baseline: SDK 55 router-safety commit `dc415af1fb6b7b4ceb4988164d0109c48fe6b8f2`.
+Worktree: `.worktrees/e58`. Not pushed. Merged with the assistant overlay (`f7665d7`) on
 `integration-sdk58` (`.worktrees/i58`); see `docs/integration-sdk58-assistant-overlay.md`.
 
 Three milestones are kept separate on purpose:
@@ -136,7 +136,7 @@ decision, not part of this migration.
 - **AGP 9 legacy opt-outs** from the SDK 58 template itself:
   `android.builtInKotlin=false`, `android.newDsl=false`. Several libraries still
   call the legacy variant API. They become errors in AGP 10.
-- **Lint is not clean: 33 errors at `1d8daf3` vs 10 at baseline.** None is a
+- **Lint is not clean: 33 errors at `1f19d3c` vs 10 at baseline.** None is a
   runtime defect.
   - 9 carried over unchanged: 3 `eslint-disable` comments naming the unloaded
     `@typescript-eslint/no-require-imports` rule (`plugins/build-features.js:50`,
@@ -217,7 +217,7 @@ same debug signing identity, higher versionCode), then:
 
 ## Physical-device acceptance results
 
-Build **1202** (`4b3ae10`, full profile, SHA-256 `f9314c86…0b4b`), one physical arm64
+Build **1202** (`164f1f3` (pre-rewrite `4b3ae10`), full profile, SHA-256 `f9314c86…0b4b`), one physical arm64
 device, user-reported 2026-12-02. Release build, **R8 enabled**.
 
 **Classification: 11 categories fully passed, 2 qualified or partially validated. This is not
@@ -267,7 +267,7 @@ Each router artifact on the device matched its source by SHA-256 before testing.
   - a router-mediated action.
 
   On 1202, every routed chat turn fails closed with `ERR_SESSION_NOT_READY`. This is the
-  designed behaviour since Phase 1 (`cda7de3`), not a regression. These items belong to the
+  designed behaviour since Phase 1 (`39f187e`), not a regression. These items belong to the
   unfinished router development phases (Phase 2B onward). Checklist item 5's prepare,
   routed-proposal and `hostControl` clauses stay open until then.
 
@@ -275,13 +275,14 @@ Each router artifact on the device matched its source by SHA-256 before testing.
 
 | Build | Source | Result |
 |---|---|---|
-| 1201 | `8986441` + uncommitted migration, R8 without Vesta rules | compiled and verified; **superseded** (R8 renamed JNI-addressed GenieX/LiteRT-LM classes) |
-| 1202 | `4b3ae10`, clean tree | **deliverable**: full profile, SHA-256 `f9314c86…0b4b`, versionCode 1202, `CN=Android Debug` `fac61745…3b9c` |
+| 1201 | `dc415af` + uncommitted migration, R8 without Vesta rules | compiled and verified; **superseded** (R8 renamed JNI-addressed GenieX/LiteRT-LM classes) |
+| 1202 | `164f1f3` (pre-rewrite `4b3ae10`), clean tree | **deliverable**: full profile, SHA-256 `f9314c86…0b4b`, versionCode 1202, `CN=Android Debug` `fac61745…3b9c` |
 
 CMake evidence: every native module's fresh `CMakeCache.txt` records
 `cmake/3.31.6/bin/cmake.exe` and `cmake/3.31.6/bin/ninja.exe` (Ninja 1.12.1).
-Full details, including the archive path, are in `AGENT_HANDOFF.md`.
+Full details, including the archive path, were in the project handoff, which is local and not
+in the repository.
 
 Not part of this branch: **1117** is an SDK 55 full APK built by mistake from the main
-checkout (`8986441`, dirty) with the legacy allocator. It was never installed. It is recorded
+checkout (`dc415af`, dirty) with the legacy allocator. It was never installed. It is recorded
 as consumed in the shared ledger (`import` event) and is otherwise to be disregarded.

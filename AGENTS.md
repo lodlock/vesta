@@ -3,12 +3,14 @@ LODNARB is a local-first Android/mobile assistant application. It uses pre-exist
 
 ## Agent handoff protocol
 
-`AGENT_HANDOFF.md` is the authoritative transient handoff document for
-continuing work across sessions or coding agents.
+`.local/AGENT_HANDOFF.md` is the authoritative transient handoff document for
+continuing work across sessions or coding agents. It lives in the Git-ignored `.local/`
+folder of each checkout and is **never committed**: the repository is public, and a handoff
+collects local paths and machine notes (history clean-up, 2026-12-24).
 
 ### Starting a session
 
-If `AGENT_HANDOFF.md` exists:
+If `.local/AGENT_HANDOFF.md` exists:
 
 1. Read it before beginning substantial work.
 2. Treat it as a description of current project state, not as a substitute
@@ -18,10 +20,10 @@ If `AGENT_HANDOFF.md` exists:
 
 ## Agent handoff maintenance
 
-`AGENT_HANDOFF.md` is a living project-state file.
+`.local/AGENT_HANDOFF.md` is a living project-state file.
 
 After any substantial task that changes or establishes project state, update
-`AGENT_HANDOFF.md` before finishing, even if the task says "stop after
+`.local/AGENT_HANDOFF.md` before finishing, even if the task says "stop after
 reporting" or otherwise limits follow-up work.
 
 Updating `AGENT_HANDOFF.md` is considered part of completing the task, not an
@@ -40,8 +42,7 @@ Examples that require an update:
 Do not update it for trivial exploration that establishes no new durable
 project state.
 
-Unless explicitly told otherwise, update the handoff but do not commit it
-separately; include it with the logical commit for the work it describes.
+Update the handoff, but never stage or commit it.
 
 `CLAUDE.md` and `AGENT_HANDOFF.md` are not cumulative changelogs. Update or
 replace current-state material instead of prepending a new milestone while
@@ -95,13 +96,13 @@ subsystem docs; it does not replace them.
   changing or committing to any other branch, deleting branches or worktrees, history
   rewrites or other destructive operations, or anything outside the Project Filesystem
   Boundaries below. Each of those still needs the owner's explicit approval.
-- Commit the `AGENT_HANDOFF.md` and `DEVELOPMENT_INDEX.md` updates with the work they
-  describe, so that a release build starts from a clean tree.
+- Commit the `DEVELOPMENT_INDEX.md` update with the work it describes, so that a release
+  build starts from a clean tree. The handoff is local and never committed.
 
 ### Completion requires a committed, clean working tree (owner rule, 2026-12-06)
 
 - Never return completed work with agent-authored changes left uncommitted. This includes
-  Markdown documentation (`AGENT_HANDOFF.md`, `DEVELOPMENT_INDEX.md`, `docs/BUGS.md` and
+  Markdown documentation (`DEVELOPMENT_INDEX.md`, `docs/BUGS.md` and
   any other doc the task touched).
 - At the start of a task, record the initial `git status`. Pre-existing owner changes are
   not yours: preserve them, and never stage, commit, revert or reformat them.

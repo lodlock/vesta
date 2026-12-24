@@ -1,13 +1,13 @@
 # Investigation: assistant reliability, diagnostic coverage and privacy (2026-12-06)
 
-**Branch:** `rebrand-lodnarb` (`.worktrees/ln`), from `b4f699f`. **Type:** investigation only.
+**Branch:** `rebrand-lodnarb` (`.worktrees/ln`), from `75ddebd`. **Type:** investigation only.
 No source code was changed, no APK was built or installed, and no device was touched. The G01
-round-two corrections in `b4f699f` are untouched.
+round-two corrections in `75ddebd` are untouched.
 
 **Evidence used:**
-- the owner's account of the incident on official APK **1212** (`0fec2e1`), with its
+- the owner's account of the incident on official APK **1212** (`68fb50a` (pre-rewrite `0fec2e1`)), with its
   screenshot description;
-- the source at `b4f699f`;
+- the source at `75ddebd`;
 - parser probes run through Jest against the real parser (a temporary test file, deleted
   afterwards; the inputs and outputs are below);
 - a read-only inspection of the archived 1212 APK (`recovery/lodnarb-1212-official/`): the
@@ -464,7 +464,7 @@ profiles. Recorded as **G26 (NOT STARTED)** and in `docs/ROADMAP.md`. Not implem
   owner confirmation; BUILD stays the allocated versionCode.
 - **Historical verification (#117):**
   - `node plugins/build-features.js verify-apk full <1212 apk> --version-code 1212 --commit
-    0fec2e1…` passes (exit 0);
+    68fb50a…` passes (exit 0);
   - with `--output-metadata <archived output-metadata.json>` it fails: `Manifest versionName
     is '0.4.0', expected '0.4.0.1212'`, and the archived file names `app-release.apk`, not
     the renamed archive copy.

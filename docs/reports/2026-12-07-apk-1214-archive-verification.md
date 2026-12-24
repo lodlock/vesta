@@ -9,8 +9,8 @@ the 1210 and 1212 archives. Its `PROVENANCE.md` is the full record; this report 
 ## What was archived
 
 The owner built APK 1214 from `.worktrees/ln`, branch `scheduling-intent-admission`, at
-**`0d83fc2`** (the #120 fix), using `build-release.ps1 -Profile full -Signing official`. It
-was not built from `14051bc` or `5cdb245`: both are later commits that change only
+**`61393b4`** (the #120 fix), using `build-release.ps1 -Profile full -Signing official`. It
+was not built from `50f164e` or `a163fcf`: both are later commits that change only
 documentation.
 
 | Item | Value |
@@ -34,9 +34,9 @@ mapping are byte-identical to `app-release.apk` and `mapping.txt`.
 | Official certificate | `apksigner verify --print-certs` (build-tools 37.0.0) | verifies; v2 only; 1 signer `CN=LODNARB, O=PostCog`; SHA-256 `cb752b5c…6579cb` matches the pin `apps/mobile/signing/release-cert.sha256`; RSA 4096 |
 | Official signing check | `release-signing.js verify-apk --mode official` | exit 0 |
 | Feature profile | `verify-apk full`; embedded provenance | `full`: NPU on, Router on, Scheduling-only off (from `android/gradle.properties`, tree found) |
-| Build provenance | embedded `buildProvenance` (schema 3) | commit `0d83fc2c…`, `dirty: false`, `builtAt 2026-12-07T17:06:29.253Z`, signing `official`/`release` |
-| Allocator | shared ledger | 1214 issued `2026-12-07T17:06:08.472Z` to `.worktrees/ln/apps/mobile`, `refs/heads/scheduling-intent-admission`, `0d83fc2`, `assembleRelease`; counter 1214 |
-| Negative controls | `verify-apk` | wrong commit (`14051bc`) exit 1; wrong profile (`npu-scheduling-only`) exit 1 |
+| Build provenance | embedded `buildProvenance` (schema 3) | commit `61393b48…`, `dirty: false`, `builtAt 2026-12-07T17:06:29.253Z`, signing `official`/`release` |
+| Allocator | shared ledger | 1214 issued `2026-12-07T17:06:08.472Z` to `.worktrees/ln/apps/mobile`, `refs/heads/scheduling-intent-admission`, `61393b4`, `assembleRelease`; counter 1214 |
+| Negative controls | `verify-apk` | wrong commit (`50f164e`) exit 1; wrong profile (`npu-scheduling-only`) exit 1 |
 | Other: target, ABI, debuggable | badging | targetSdk 36, compileSdk 37, `arm64-v8a`, not debuggable |
 
 ## Preservation
