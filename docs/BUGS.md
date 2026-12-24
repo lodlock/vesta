@@ -4429,6 +4429,8 @@ performance defect, not established. **Goal:** G29.
 **Status:** Open (found 2026-12-08; owner reports about 17 s from cold start). **Class:**
 missing instrumentation. **Goal:** G29.
 
+**Update 2026-12-24 (brief 005):** code reading: the splash waits for `init()`, which awaits the model load. Not changed for the trip build; a three-run measurement from Diagnostics is in the brief 005 report's phone step.
+
 - **Recorded today:** `lib/dev/startup-trace.ts` records process age at first JS, database,
   restore, service, model (load plus KV warm, awaited during init) and total.
 - **Missing:**
@@ -4734,6 +4736,8 @@ Found on the owner's test phone with build 1222 (`ui-modernization`). Report:
 **Status:** Open (found 2026-12-24 on 1222). **Class:** model steering; not a Phase 1 regression
 (the prompt was not changed in Phase 1). Cause not established.
 
+**Update 2026-12-24 (brief 005, `trip-fixes`):** cause found on the PC: LODNARB's prompt, not the model. Without the system prompt Qwen3 4B 2507, Llama 3.2 3B and Qwen3 1.7B answer every request; with it the two smaller models turn counting into actions or wrap answers in `general_chat`, and one variant reproduced the refusal. The prompt also lists `general_chat` as a JSON tool "for creative requests" while telling the model not to use JSON for them. Fixed in source with one English sentence naming stories, lists and counting as conversation; Italian unchanged. Not yet checked on the NPU bundle. Report: `docs/reports/2026-12-24-trip-fixes-report.md`.
+
 - **Steps:** default routing to `qwen3_4b_instruct_2507` (GenieX, NPU). In a new conversation, send
   "Write a 300-word story about a lighthouse keeper" or "Count from 1 to 200, one number per line".
 - **Observed:** a refusal in 5 to 7 s. The model says it is "designed to respond only with structured
@@ -4747,6 +4751,8 @@ Found on the owner's test phone with build 1222 (`ui-modernization`). Report:
 **Status:** Open (found 2026-12-24 on 1222). **Class:** layout; whether it predates Phase 1 is not
 established.
 
+**Update 2026-12-24:** cause: the header sizes the title as if there were one right-hand button. Fixed in source on `trip-fixes` (ellipsis, tap for the full title in a dialog); not yet seen on a phone.
+
 - **Steps:** open a conversation with a long title.
 - **Observed:** the title is drawn under the ⇄ model button and is cut by the + and settings buttons,
   at the normal font and at the largest font. The owner saw the same on a conversation opened from
@@ -4755,11 +4761,15 @@ established.
 ### 139. The "Workspace" tab label wraps at the largest font
 **Status:** Open (found 2026-12-24 on 1222). **Class:** Phase 1 defect (new bottom bar).
 
+**Update 2026-12-24:** fixed in source on `trip-fixes` (one line, shrinks to fit); not yet seen on a phone.
+
 - **Steps:** system font size at its largest (`font_scale` 2.0), Workspace layout.
 - **Observed:** the third tab's label is drawn on two lines, "Workspac" / "e". The other labels fit.
 
 ### 140. The Message field's placeholder stays English in Italian
 **Status:** Open (found 2026-12-24 on 1222). **Class:** pre-existing; incomplete localization.
+
+**Update 2026-12-24:** the placeholder is now the id `chat.input.placeholder` in `lib/strings` (English only, by owner decision). The Italian composer still shows English until translation.
 
 - **Steps:** Manage → Language → Italiano, then open the chat.
 - **Observed:** the bar is Italian ("Assistente", "Spazi", "Gestione"), but the field still reads
@@ -4768,6 +4778,8 @@ established.
 ### 141. Open chat from the lock screen stops the spoken answer
 **Status:** Open (owner observation, 2026-12-24 on 1222). **Class:** not classified; it may be
 intended behavior.
+
+**Update 2026-12-24:** cause: LODNARB's own Open chat path called `stopSpeaking()`. Fixed in source on `trip-fixes`: speech continues by default, with a setting to stop it, and an optional sleep/wake-button silence. Native part not compiled or tried on a phone yet.
 
 - **Steps:** with the phone locked, ask the assistant something with the assistant button. While the
   answer is being spoken, tap Open chat.
