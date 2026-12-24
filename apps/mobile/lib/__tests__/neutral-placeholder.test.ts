@@ -9,9 +9,13 @@ import path from "path";
 const MOBILE = path.resolve(__dirname, "../..");
 const read = (rel: string) => fs.readFileSync(path.join(MOBILE, rel), "utf8");
 
+// The composer takes its placeholder from the strings table (#140), by id.
 function composerPlaceholder(): string {
-  const m = read("components/ChatInput.tsx").match(/placeholder="([^"]+)"/);
-  if (!m) throw new Error("ChatInput.tsx has no literal placeholder");
+  if (!/placeholder=\{t\("chat\.input\.placeholder"\)\}/.test(read("components/ChatInput.tsx"))) {
+    throw new Error("ChatInput.tsx does not use the chat.input.placeholder string");
+  }
+  const m = read("lib/strings/index.ts").match(/"chat\.input\.placeholder": "([^"]+)"/);
+  if (!m) throw new Error("lib/strings has no chat.input.placeholder");
   return m[1];
 }
 
