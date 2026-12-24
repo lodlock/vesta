@@ -202,7 +202,7 @@ describe("a reminder's own words reach the notification intact (docs/BUGS.md #78
       message: `Reminder today ${datetime.slice(11, 16)}: ${text}`,
     });
     expect(mockReminder).toHaveBeenCalledTimes(1);
-    expect(mockReminder).toHaveBeenCalledWith(text, datetime);
+    expect(mockReminder).toHaveBeenCalledWith(text, datetime, { mayAskExactAlarm: true });
   });
 
   it("runs with no model at all", async () => {
@@ -218,7 +218,7 @@ describe("a reminder's own words reach the notification intact (docs/BUGS.md #78
 
     expect(mockGenerate).not.toHaveBeenCalled();
     expect(res).toMatchObject({ type: "tool_call", parameters: { text: "not forget my keys" } });
-    expect(mockReminder).toHaveBeenCalledWith("not forget my keys", "2026-09-15T19:00:00");
+    expect(mockReminder).toHaveBeenCalledWith("not forget my keys", "2026-09-15T19:00:00", { mayAskExactAlarm: true });
   });
 
   it.each([
@@ -239,7 +239,7 @@ describe("a reminder's own words reach the notification intact (docs/BUGS.md #78
     );
 
     expect(res?.response.type).toBe("tool_call");
-    expect(mockReminder).toHaveBeenCalledWith("non dimenticare le chiavi", "2026-09-15T19:00:00");
+    expect(mockReminder).toHaveBeenCalledWith("non dimenticare le chiavi", "2026-09-15T19:00:00", { mayAskExactAlarm: true });
   });
 });
 
