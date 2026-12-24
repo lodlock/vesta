@@ -1,7 +1,11 @@
 // The shell's bottom bar. LODNARB's own rather than the navigator's, for three reasons: which
 // destinations it shows depends on the saved layout, not on which routes exist; it leaves the
 // layout completely while the keyboard is open, so the composer's own keyboard padding
-// (lib/ui/keyboard.ts) stays correct; and its labels wrap instead of truncating at large text.
+// (lib/ui/keyboard.ts) stays correct; and its labels stay whole at large text.
+//
+// Every tab label is one word, so a label may not wrap: at the largest font size "Workspace"
+// used to break mid-word (BUGS.md #139). Each label is one line that shrinks to fit its tab
+// instead; at ordinary sizes nothing changes, because a label that fits is not shrunk.
 
 import { useEffect, useState } from "react";
 import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from "react-native";
@@ -70,7 +74,13 @@ export function ShellTabBar({
                 {GLYPH[id]}
               </Text>
             </View>
-            <Text style={[styles.label, selected && styles.on]} maxFontSizeMultiplier={1.6}>
+            <Text
+              style={[styles.label, selected && styles.on]}
+              maxFontSizeMultiplier={1.6}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              testID={`shell-tab-label-${route}`}
+            >
               {destinationTitle(id, layout, language)}
             </Text>
           </Pressable>
