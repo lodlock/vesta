@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SlashCommandPicker } from "./SlashCommandPicker";
 import { slashPickerState } from "../lib/chat/slash-commands";
 import { colors, radii, spacing } from "../lib/theme";
+import { t } from "../lib/strings";
 
 interface Props {
   onSend: (text: string) => void;
@@ -107,7 +108,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
             style={styles.input}
             // Generic until assistant names are configurable: the composer addresses the
             // assistant, which is neither the platform (LODNARB) nor the model.
-            placeholder="Message..."
+            placeholder={t("chat.input.placeholder")}
             placeholderTextColor={colors.textPlaceholder}
             value={text}
             onChangeText={setText}
