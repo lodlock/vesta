@@ -273,10 +273,9 @@ the override store, the view, the warnings, tests.
 
 ## Checks
 
-- Full Jest suite with `--maxWorkers=4`: **380 suites, 7,238 tests, all passed** (run after the
-  two test follow-ups; the first full run found those 9 failures in 2 suites, both caused by this
-  branch and fixed). The #137 commit added 3 prompt tests after that run; the orchestrator, build
-  and dev suites (713 tests) passed with it.
+- Full Jest suite with `--maxWorkers=4` on the final branch: **380 suites, 7,241 tests, all
+  passed**. The first full run found 9 failures in 2 existing suites, both caused by this branch
+  and fixed in `246ea55` and `ac287c2`.
 - `tsc --noEmit`: clean.
 - `npm run lint` (the baseline's own command): **25 errors, 16 warnings**, the same as the
   baseline. The two errors in files this branch touched (`reminders.ts` `AndroidImportance`,
