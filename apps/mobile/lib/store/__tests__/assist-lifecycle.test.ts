@@ -40,7 +40,7 @@ jest.mock("../../native/assist", () => ({
 }));
 jest.mock("../../native/speech", () => ({
   speak: jest.fn(async () => "done"),
-  stopSpeaking: jest.fn(),
+  stopSpeaking: jest.fn(), setSpeechPowerButtonSilences: jest.fn(),
 }));
 jest.mock("../../storage/database", () => ({
   getConfig: jest.fn(async () => null),
@@ -278,15 +278,51 @@ describe("speech belongs to one invocation", () => {
     expect(mockStop).toHaveBeenCalled();
   });
 
-  it("stops speech when the user opens the chat", async () => {
+  // #141 (owner, 24 December 2026): the answer keeps playing into the chat by default.
+  it("keeps speaking when the user opens the chat, by default", async () => {
     modelAnswers("an answer");
     await state().handle("a question", 1);
     mockStop.mockClear();
 
     await state().openChat();
 
+    expect(mockStop).not.toHaveBeenCalled();
+    expect(state().sessionId).toBe(0);
+  });
+
+  it("stops speech when the user opens the chat, if the user chose that", async () => {
+    modelAnswers("an answer");
+    await state().handle("a question", 1);
+    mockStop.mockClear();
+    (getConfig as jest.Mock).mockImplementation(async (key: string) =>
+      key === "assist_open_chat_stops_speech" ? "true" : null,
+    );
+    try {
+      await state().openChat();
+    } finally {
+      (getConfig as jest.Mock).mockImplementation(async () => null);
+    }
+
     expect(mockStop).toHaveBeenCalled();
     expect(state().sessionId).toBe(0);
+  });
+
+  it("passes the sleep/wake setting to the native side before each answer is spoken", async () => {
+    const speech = jest.requireMock("../../native/speech") as { setSpeechPowerButtonSilences: jest.Mock };
+    (getConfig as jest.Mock).mockImplementation(async (key: string) =>
+      key === "assist_power_button_silences" ? "true" : null,
+    );
+    try {
+      modelAnswers("an answer");
+      await state().handle("a question", 1);
+    } finally {
+      (getConfig as jest.Mock).mockImplementation(async () => null);
+    }
+    expect(speech.setSpeechPowerButtonSilences).toHaveBeenLastCalledWith(true);
+
+    modelAnswers("another answer");
+    await state().handle("another question", 2);
+    expect(speech.setSpeechPowerButtonSilences).toHaveBeenLastCalledWith(false);
   });
 });
 

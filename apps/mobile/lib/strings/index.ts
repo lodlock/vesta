@@ -24,6 +24,14 @@ export const EN = {
   // Chat composer
   "chat.input.placeholder": "Message...",
 
+  // Assistant speech (#141)
+  "settings.assist.openChatStopsSpeech.title": "Stop speaking on Open chat",
+  "settings.assist.openChatStopsSpeech.hint":
+    "Off keeps a spoken answer playing when you tap Open chat, so it carries on in the chat.",
+  "settings.assist.powerButtonSilences.title": "Sleep/wake button silences speech",
+  "settings.assist.powerButtonSilences.hint":
+    "Pressing the sleep/wake button while an answer is spoken stops it, without opening the app. The screen stays on while the answer is read, so it never stops on its own.",
+
   // Reminders
   "reminders.set.notExact":
     'Reminder set: "{text}". It may arrive a few minutes late, because exact alarms are off for LODNARB. To fix this, allow "Alarms & reminders" for LODNARB in Android settings.',

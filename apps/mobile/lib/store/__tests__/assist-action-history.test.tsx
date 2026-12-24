@@ -41,6 +41,7 @@ jest.mock("../../native/assist", () => ({
 jest.mock("../../native/speech", () => ({
   speak: jest.fn(async () => "done"),
   stopSpeaking: jest.fn(),
+  setSpeechPowerButtonSilences: jest.fn(),
 }));
 jest.mock("../chat-store", () => ({
   useChatStore: {

@@ -40,7 +40,7 @@ jest.mock("../../native/assist", () => ({
 }));
 jest.mock("../../native/speech", () => ({
   speak: jest.fn(async () => "done"),
-  stopSpeaking: jest.fn(),
+  stopSpeaking: jest.fn(), setSpeechPowerButtonSilences: jest.fn(),
 }));
 jest.mock("../../llm/llm-engine", () => ({
   isLoaded: jest.fn(() => true),

@@ -50,7 +50,8 @@ import {
   transferAssistInvocation,
   type AssistLaunch,
 } from "../native/assist";
-import { speak, stopSpeaking } from "../native/speech";
+import { setSpeechPowerButtonSilences, speak, stopSpeaking } from "../native/speech";
+import { openChatStopsSpeech, powerButtonSilences } from "../assist/speech-policy";
 import { visibleAnswer, spokenAnswer } from "../assist/response-text";
 import { isAbandoned } from "../scheduling/cancellation";
 import { parserGrounding, type Grounding } from "../scheduling/grounding";
@@ -730,6 +731,9 @@ export const useAssistStore = create<AssistState>((set, get) => {
     if (!(await settingEnabled("assist_speak"))) return;
     if (!isCurrent(id)) return;
     const spoken = spokenAnswer(text);
+    // #141: read per answer, so a change in Settings applies to the next one.
+    setSpeechPowerButtonSilences(await powerButtonSilences());
+    if (!isCurrent(id)) return;
     await Promise.race([
       speak(spoken, language()),
       new Promise((resolve) => setTimeout(resolve, speechCeilingFor(spoken))),
@@ -1531,7 +1535,8 @@ export const useAssistStore = create<AssistState>((set, get) => {
         // Open chat fails the card stays to be read, ending like any other settled card.
         if (completion?.sessionId === id) completion = null;
         if (dismissing === id) dismissing = 0;
-        stopSpeaking();
+        // #141: the answer keeps playing into the chat unless the user chose otherwise.
+        if (await openChatStopsSpeech()) stopSpeaking();
         set({ openChatError: null });
 
         const s = get().session;

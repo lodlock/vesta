@@ -111,6 +111,13 @@ import type { Language } from "../../lib/orchestrator/types";
 import { PLATFORM } from "../../lib/brand";
 import { getBuildProvenance } from "../../lib/build/provenance";
 import { displayVersion } from "../../lib/build/version-name";
+import { t } from "../../lib/strings";
+import {
+  openChatStopsSpeech,
+  powerButtonSilences,
+  saveOpenChatStopsSpeech,
+  savePowerButtonSilences,
+} from "../../lib/assist/speech-policy";
 
 /** "Unlimited" reads better than the value that encodes it. */
 function retryLimitLabel(limit: RetryLimit): string {
@@ -905,6 +912,9 @@ function AssistantCard() {
   // loud. Unset reads as on, so an existing install needs no migration.
   const [autoModel, setAutoModel] = useState(true);
   const [speakAloud, setSpeakAloud] = useState(true);
+  // #141: both default OFF; unset reads as off.
+  const [openChatStops, setOpenChatStops] = useState(false);
+  const [powerSilences, setPowerSilences] = useState(false);
   const [resultSeconds, setResultSeconds] = useState<ResultDismissSeconds>(
     DEFAULT_RESULT_DISMISS_SECONDS,
   );
@@ -928,6 +938,8 @@ function AssistantCard() {
     getConfig("assist_speak")
       .then((v) => setSpeakAloud(v !== "false"))
       .catch(() => setSpeakAloud(true));
+    openChatStopsSpeech().then(setOpenChatStops);
+    powerButtonSilences().then(setPowerSilences);
   }, []);
   useEffect(refresh, [refresh]);
 
@@ -938,6 +950,14 @@ function AssistantCard() {
   const toggleSpeak = (on: boolean) => {
     setSpeakAloud(on);
     setConfig("assist_speak", on ? "true" : "false").catch(() => {});
+  };
+  const toggleOpenChatStops = (on: boolean) => {
+    setOpenChatStops(on);
+    saveOpenChatStopsSpeech(on).catch(() => {});
+  };
+  const togglePowerSilences = (on: boolean) => {
+    setPowerSilences(on);
+    savePowerButtonSilences(on).catch(() => {});
   };
   const chooseResultSeconds = (seconds: ResultDismissSeconds) => {
     setResultSeconds(seconds);
@@ -1066,6 +1086,34 @@ function AssistantCard() {
           value={speakAloud}
           onValueChange={toggleSpeak}
           trackColor={{ false: colors.disabled, true: colors.accent }}
+        />
+      </View>
+
+      <View style={[styles.toggleRow, { marginTop: spacing.lg }]}>
+        <View style={styles.toggleInfo}>
+          <Text style={styles.toggleTitle}>{t("settings.assist.openChatStopsSpeech.title")}</Text>
+          <Text style={styles.toggleHint}>{t("settings.assist.openChatStopsSpeech.hint")}</Text>
+        </View>
+        <Switch
+          value={openChatStops}
+          onValueChange={toggleOpenChatStops}
+          trackColor={{ false: colors.disabled, true: colors.accent }}
+          accessibilityLabel={t("settings.assist.openChatStopsSpeech.title")}
+          testID="assist-open-chat-stops-speech"
+        />
+      </View>
+
+      <View style={[styles.toggleRow, { marginTop: spacing.lg }]}>
+        <View style={styles.toggleInfo}>
+          <Text style={styles.toggleTitle}>{t("settings.assist.powerButtonSilences.title")}</Text>
+          <Text style={styles.toggleHint}>{t("settings.assist.powerButtonSilences.hint")}</Text>
+        </View>
+        <Switch
+          value={powerSilences}
+          onValueChange={togglePowerSilences}
+          trackColor={{ false: colors.disabled, true: colors.accent }}
+          accessibilityLabel={t("settings.assist.powerButtonSilences.title")}
+          testID="assist-power-button-silences"
         />
       </View>
 

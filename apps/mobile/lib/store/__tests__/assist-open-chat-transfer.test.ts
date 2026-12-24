@@ -20,7 +20,7 @@ jest.mock("../../native/assist", () => ({
   finishAssistInvocation: jest.fn(async () => "finished"),
   transferAssistInvocation: jest.fn(async () => "transferred"),
 }));
-jest.mock("../../native/speech", () => ({ speak: jest.fn(async () => "done"), stopSpeaking: jest.fn() }));
+jest.mock("../../native/speech", () => ({ speak: jest.fn(async () => "done"), stopSpeaking: jest.fn(), setSpeechPowerButtonSilences: jest.fn() }));
 jest.mock("../../storage/database", () => ({
   getConfig: jest.fn(async () => null),
   createConversation: jest.fn(async () => {}),

@@ -44,3 +44,17 @@ export function stopSpeaking(): void {
     // Nothing to stop, or no engine — either way there is nothing to report.
   }
 }
+
+/**
+ * #141: whether the sleep/wake button may silence the next spoken answer. The native side arms
+ * it only while LODNARB's own window keeps the screen on, so an automatic screen-off never
+ * silences anything. A build without the native method simply never silences.
+ */
+export function setSpeechPowerButtonSilences(enabled: boolean): void {
+  if (!available() || typeof SystemActionsModule.setSpeechPowerButtonSilences !== "function") return;
+  try {
+    SystemActionsModule.setSpeechPowerButtonSilences(enabled);
+  } catch {
+    // No native support: the button does what Android does by default.
+  }
+}

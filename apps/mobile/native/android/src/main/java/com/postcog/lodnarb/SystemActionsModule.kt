@@ -104,7 +104,19 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
     fun speak(text: String, language: String, promise: Promise) {
         try {
             var settled = false
+            // #141: the sleep/wake button may silence this answer, when the user chose
+            // so and only while LODNARB's own window can keep the screen on (see
+            // SpeechPowerButtonGuard). Armed on the main thread; the disarm below is
+            // posted there too, so it always runs after the arm.
+            val armed = java.util.concurrent.atomic.AtomicLong(0)
+            val activity = reactApplicationContext.currentActivity
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                armed.set(powerButtonGuard.arm(activity) { speaker?.stop() })
+            }
             speaker().speak(text, language) { reason ->
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    powerButtonGuard.disarm(armed.get())
+                }
                 // The engine can, on some devices, deliver both a stop and a
                 // done for the same utterance; a Promise may only settle once.
                 if (!settled) {
@@ -115,6 +127,17 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
         } catch (e: Exception) {
             promise.reject("TTS_ERROR", e.message, e)
         }
+    }
+
+    private val powerButtonGuard by lazy { SpeechPowerButtonGuard(reactApplicationContext.applicationContext) }
+
+    /**
+     * #141, the user's setting: may the sleep/wake button silence a spoken answer?
+     * Read by the next speak(); off by default.
+     */
+    @ReactMethod
+    fun setSpeechPowerButtonSilences(enabled: Boolean) {
+        powerButtonGuard.enabled = enabled
     }
 
     /** Cuts off speech — assistant dismissed, or a new invocation arrived. */
