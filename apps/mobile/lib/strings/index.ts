@@ -14,6 +14,13 @@
 // missing argument is visible rather than silently empty.
 
 export const EN = {
+  // Shared
+  "common.close": "Close",
+
+  // Chat header title (#138)
+  "chat.title.openHint": "Shows the full title",
+  "chat.title.dialogLabel": "Conversation title",
+
   // Chat composer
   "chat.input.placeholder": "Message...",
 

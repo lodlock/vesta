@@ -14,6 +14,7 @@ import { useRouter, useNavigation, useFocusEffect } from "expo-router";
 import { useChatStore } from "../../lib/store/chat-store";
 import { ChatBubble, StreamingBubble } from "../../components/ChatBubble";
 import { ChatInput } from "../../components/ChatInput";
+import { ChatTitle, CHAT_TITLE_HEADER_OPTIONS } from "../../components/ChatTitle";
 import type { ChatInputHandle } from "../../components/ChatInput";
 import { FlameIndicator } from "../../components/FlameIndicator";
 import { NoticeBanner } from "../../components/NoticeBanner";
@@ -150,6 +151,11 @@ export default function ChatScreen() {
   useLayoutEffect(() => {
     navigation.setOptions({
       title: conversationTitle || "LODNARB",
+      // #138: one line with an ellipsis beside the buttons; a tap shows the whole title.
+      headerTitle: ({ children, tintColor }: { children: string; tintColor?: string }) => (
+        <ChatTitle title={children} color={tintColor} />
+      ),
+      ...CHAT_TITLE_HEADER_OPTIONS,
       headerLeft: () => (
         <TouchableOpacity
           onPress={() => router.push("/history")}
