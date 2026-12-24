@@ -39,7 +39,8 @@
 //
 // What stays, and why (see docs/ARCHITECTURE.md §8.2 for the full table):
 // SET_ALARM (alarms + timers), READ/WRITE_CALENDAR (events), POST_NOTIFICATIONS
-// (reminders + the service notification), RECEIVE_BOOT_COMPLETED (re-arms
+// (reminders + the service notification), SCHEDULE_EXACT_ALARM (on-time
+// reminders via alarmClock delivery), RECEIVE_BOOT_COMPLETED (re-arms
 // scheduled reminders after a reboot), VIBRATE (reminder notifications),
 // FOREGROUND_SERVICE(+SPECIAL_USE) (keeps the model resident), RECORD_AUDIO
 // (the system speech recognizer), INTERNET (model downloads — the only egress).

@@ -208,6 +208,8 @@ export async function dispatchToolCall(
         return await scheduleReminder(
           parameters.text as string,
           parameters.datetime as string,
+          // Never open the exact-alarm settings screen over the keyguard.
+          { mayAskExactAlarm: !lock },
         );
 
       case "set_timer":

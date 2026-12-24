@@ -16,6 +16,10 @@
 export const EN = {
   // Chat composer
   "chat.input.placeholder": "Message...",
+
+  // Reminders
+  "reminders.set.notExact":
+    'Reminder set: "{text}". It may arrive a few minutes late, because exact alarms are off for LODNARB. To fix this, allow "Alarms & reminders" for LODNARB in Android settings.',
 } as const;
 
 export type StringId = keyof typeof EN;

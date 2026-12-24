@@ -664,6 +664,7 @@ Permessi effettivamente dichiarati (`apps/mobile/app.json`):
 | `READ_CALENDAR` / `WRITE_CALENDAR` | Leggere e creare eventi |
 | `READ_CONTACTS` | Cercare contatti per nome (NON serve allo scheduling — vedi sotto) |
 | `POST_NOTIFICATIONS` | Reminder (notifiche locali) + notifica del Foreground Service |
+| `SCHEDULE_EXACT_ALARM` | Promemoria puntuali (`delivery: 'alarmClock'`). Android 14+ lo nega di default: LODNARB lo chiede una volta, al primo promemoria e solo con l'app in primo piano; senza, il promemoria arriva in modo inesatto e la risposta lo dice |
 | `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_SPECIAL_USE` | Tenere il modello in memoria |
 | `RECORD_AUDIO` | Input vocale dal widget (riconoscitore di sistema) |
 
