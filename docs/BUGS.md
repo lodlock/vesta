@@ -4725,6 +4725,54 @@ In the Phase 0 baseline at `e6d8250`, `npx jest` with default workers failed 10 
 `models-activation` and `fallback-profile` suites. Both pass alone, and everything passes with
 `--maxWorkers=4`. Use that setting until this is understood.
 
+## Recorded during the build 1222 device check — 2026-12-24
+
+Found on the owner's test phone with build 1222 (`ui-modernization`). Report:
+`docs/reports/2026-12-24-ui-device-check-results.md`. Not fixed.
+
+### 137. The local NPU model declines ordinary creative and list requests
+**Status:** Open (found 2026-12-24 on 1222). **Class:** model steering; not a Phase 1 regression
+(the prompt was not changed in Phase 1). Cause not established.
+
+- **Steps:** default routing to `qwen3_4b_instruct_2507` (GenieX, NPU). In a new conversation, send
+  "Write a 300-word story about a lighthouse keeper" or "Count from 1 to 200, one number per line".
+- **Observed:** a refusal in 5 to 7 s. The model says it is "designed to respond only with structured
+  JSON for actions or specific requests" and must decline creative writing, or that counting is
+  "outside the scope of my functions".
+- **Not affected:** "Explain in detail how a lighthouse works…" got a 365-token answer.
+- **Suspected:** the system prompt's tool rules over-steer this model. Not checked on other models.
+  A prompt change is also a KV-prefix change (CLAUDE.md §7).
+
+### 138. The chat title runs under the header buttons
+**Status:** Open (found 2026-12-24 on 1222). **Class:** layout; whether it predates Phase 1 is not
+established.
+
+- **Steps:** open a conversation with a long title.
+- **Observed:** the title is drawn under the ⇄ model button and is cut by the + and settings buttons,
+  at the normal font and at the largest font. The owner saw the same on a conversation opened from
+  the widget.
+
+### 139. The "Workspace" tab label wraps at the largest font
+**Status:** Open (found 2026-12-24 on 1222). **Class:** Phase 1 defect (new bottom bar).
+
+- **Steps:** system font size at its largest (`font_scale` 2.0), Workspace layout.
+- **Observed:** the third tab's label is drawn on two lines, "Workspac" / "e". The other labels fit.
+
+### 140. The Message field's placeholder stays English in Italian
+**Status:** Open (found 2026-12-24 on 1222). **Class:** pre-existing; incomplete localization.
+
+- **Steps:** Manage → Language → Italiano, then open the chat.
+- **Observed:** the bar is Italian ("Assistente", "Spazi", "Gestione"), but the field still reads
+  "Message...". `components/ChatInput.tsx` has a fixed English placeholder.
+
+### 141. Open chat from the lock screen stops the spoken answer
+**Status:** Open (owner observation, 2026-12-24 on 1222). **Class:** not classified; it may be
+intended behavior.
+
+- **Steps:** with the phone locked, ask the assistant something with the assistant button. While the
+  answer is being spoken, tap Open chat.
+- **Observed:** the chat shows the answer, but the spoken answer stops when Open chat is tapped.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat
