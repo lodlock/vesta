@@ -263,3 +263,32 @@ describe("prompt content guards", () => {
     }
   });
 });
+
+// #137: writing requests are named as conversation, so small models neither turn them into
+// actions nor refuse them under the JSON rules. English only; the Italian prompt is unchanged.
+describe("writing requests are conversation (#137)", () => {
+  const LINE =
+    "Stories, poems, lists, counting, explanations and other writing are conversation, not actions: always write them out in full, in plain text.";
+
+  it("the English prompt says so once, right after the plain-text rule", () => {
+    const en = buildStablePrefix("en");
+    expect(en.split(LINE).length).toBe(2);
+    expect(en).toContain(`Do NOT generate JSON for general questions, creative requests, or conversations. ${LINE}`);
+  });
+
+  it("the Italian prompt does not carry it", () => {
+    expect(buildStablePrefix("it")).not.toContain("Stories, poems");
+  });
+
+  it("is static: two builds a minute apart are byte-identical", () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date("2026-12-24T10:00:00Z"));
+      const first = buildStablePrefix("en", "- (fact) likes tea", null);
+      jest.setSystemTime(new Date("2026-12-24T10:01:00Z"));
+      expect(buildStablePrefix("en", "- (fact) likes tea", null)).toBe(first);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});

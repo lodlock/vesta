@@ -157,7 +157,7 @@ When the user asks you to perform an action, respond EXCLUSIVELY with valid JSON
   "message": "Confirmation message for the user"
 }
 
-When the user asks a general question or wants to chat, respond normally in plain text. Do NOT generate JSON for general questions, creative requests, or conversations.
+When the user asks a general question or wants to chat, respond normally in plain text. Do NOT generate JSON for general questions, creative requests, or conversations. Stories, poems, lists, counting, explanations and other writing are conversation, not actions: always write them out in full, in plain text.
 
 RULES:
 - Times must be in HH:MM 24-hour format (e.g., "07:30" for 7:30 AM, "15:00" for 3 PM)
