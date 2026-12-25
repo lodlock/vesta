@@ -285,6 +285,9 @@ the override store, the view, the warnings, tests.
 
 ## Not tested
 
+> State of 24 December. Build 1223 has since been made (the Kotlin of #141 compiles) and tested on
+> the phone: `docs/reports/2026-12-25-build-1223-phone-test.md`.
+
 - Nothing ran on a phone, and no Android build was made. The Kotlin of #141
   (`SpeechPowerButtonGuard.kt`, two methods in `SystemActionsModule.kt`) is **not compiled**; the
   first build is its first compile. `app.json` gained a permission, so the build needs its normal

@@ -4738,6 +4738,8 @@ Found on the owner's test phone with build 1222 (`ui-modernization`). Report:
 
 **Update 2026-12-24 (brief 005, `trip-fixes`):** likely cause found on the PC, not yet proven on the phone: LODNARB's prompt rather than the model. Qwen3 4B 2507, the closest PC stand-in for the phone's model, did not refuse on the PC with or without the prompt, so the phone's refusal itself was not reproduced with that model. Without the system prompt Qwen3 4B 2507, Llama 3.2 3B and Qwen3 1.7B answer every request; with it the two smaller models turn counting into actions or wrap answers in `general_chat`, and one variant reproduced the refusal. The prompt also lists `general_chat` as a JSON tool "for creative requests" while telling the model not to use JSON for them. Fixed in source with one English sentence naming stories, lists and counting as conversation; Italian unchanged. Not yet checked on the NPU bundle. Report: `docs/reports/2026-12-24-trip-fixes-report.md`.
 
+**Update 2026-12-25 (1223, phone):** 9 of 9 story, count and factual requests on the NPU bundle were answered in plain text without a refusal, and a lock-screen story was told. Replies were identical per prompt, so these are not 9 independent samples. Report: `docs/reports/2026-12-25-build-1223-phone-test.md`.
+
 - **Steps:** default routing to `qwen3_4b_instruct_2507` (GenieX, NPU). In a new conversation, send
   "Write a 300-word story about a lighthouse keeper" or "Count from 1 to 200, one number per line".
 - **Observed:** a refusal in 5 to 7 s. The model says it is "designed to respond only with structured
@@ -4781,9 +4783,50 @@ intended behavior.
 
 **Update 2026-12-24:** cause: LODNARB's own Open chat path called `stopSpeaking()`. Fixed in source on `trip-fixes`: speech continues by default, with a setting to stop it, and an optional sleep/wake-button silence. Native part not compiled or tried on a phone yet.
 
+**Update 2026-12-25 (1223, phone): still open on the lock screen.** The native part compiles. With
+"Stop speaking on Open chat" off, Open chat on the lock screen still stopped the voice.
+Cause: the fix covers only the unlocked surface (`lib/store/assist-store.ts`). The lock-screen
+turn has its own path, `openChat` in `lib/lockscreen/locked-turn.ts`, which calls
+`ports.stopSpeaking()` always and never reads the setting. The unlocked surface and the two
+settings were not tried.
+
 - **Steps:** with the phone locked, ask the assistant something with the assistant button. While the
   answer is being spoken, tap Open chat.
 - **Observed:** the chat shows the answer, but the spoken answer stops when Open chat is tapped.
+
+### 142. A late reminder is not announced in the reply (0.4.1.1223)
+**Status:** Open (found 2026-12-25 on 1223).
+
+- **Steps:** "Alarms & reminders" not allowed for LODNARB; set a reminder and confirm it.
+- **Observed:** the reply says only that the reminder is set. It then arrived 83 s late.
+- **Expected:** the reply says it may be late, as `lib/native/reminders.ts` intends.
+- **Cause:** the fixed action wording (`outcomeText`) replaces the tool's own message.
+
+### 143. A chat opened from the assistant shows "LODNARB" as its title (0.4.1.1223)
+**Status:** Open (owner observation, 2026-12-25 on 1223).
+
+- **Steps:** ask the assistant something, tap Open chat, look at the chat's title.
+- **Observed:** the title is the placeholder "LODNARB", although the chat has a request and an answer.
+- **Cause (read in the code):** the title is saved, but both Open chat paths load the chat with
+  `loadConversation(id, null)` (`lib/assist/open-chat.ts`, `lib/lockscreen/continuation.ts`), and the
+  store shows the title it is given instead of the saved one. Opening the chat from the history
+  passes the saved title.
+
+### 144. A lock-screen story ends at the assistant's output limit
+**Status:** Recorded (owner observation, 2026-12-25 on 1223). **Class:** behavior as built.
+
+Assistant answers are limited by "assist_max_output_tokens" (default 320), so a longer story stops
+in the middle, and nothing says that the limit ended it.
+
+### 145. Diagnostics calls a conversation's own model unexplained
+**Status:** Open, cause found (2026-12-25 on 1223). Display only; the right model runs.
+
+- **Observed:** "SELECTION NOT LOADED · nothing explains it" and "BACKEND MISMATCH" beside a card
+  that correctly says the session was loaded for a conversation's own model choice.
+- **Cause:** only the "Current model" card is given the thread session (`currentThreadSession()`).
+  The stickiness section (`nextTurnRoute` in `lib/llm/fallback-stickiness.ts`) knows only the global
+  selection and fallback claims, and `describeLoadedRuntime` (`lib/diagnostics/sections.ts`) compares
+  the loaded runtime with the globally selected model.
 
 ## Existing parked issues
 
