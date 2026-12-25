@@ -4815,8 +4815,9 @@ settings were not tried.
 ### 144. A lock-screen story ends at the assistant's output limit
 **Status:** Recorded (owner observation, 2026-12-25 on 1223). **Class:** behavior as built.
 
-Assistant answers are limited by "assist_max_output_tokens" (default 320), so a longer story stops
-in the middle, and nothing says that the limit ended it.
+Assistant answers are limited by the setting `assist_max_output_tokens` (default 320, choices up to
+2048 or a custom value, Settings), so a longer story stops in the middle. The chat opened from it
+has a "Cut off" note for this. Smallest way out: raise the setting; no code change is needed.
 
 ### 145. Diagnostics calls a conversation's own model unexplained
 **Status:** Open, cause found (2026-12-25 on 1223). Display only; the right model runs.
