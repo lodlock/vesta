@@ -4829,6 +4829,27 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
   selection and fallback claims, and `describeLoadedRuntime` (`lib/diagnostics/sections.ts`) compares
   the loaded runtime with the globally selected model.
 
+### 146. A reminder that comes due while the restarted phone is still locked is lost
+**Status:** Open (found 2026-12-25 on 1223). **Class:** pre-existing defect.
+
+- **Steps:** set a reminder, restart the phone, unlock it only after the reminder's time.
+- **Observed:** no notification, then or later. The log says "will not trigger in the future,
+  removing".
+- **Cause:** alarms do not survive a restart, and an app is only started after the first unlock.
+  `ExpoSchedulingDelegate.setupScheduledNotifications` (expo-notifications) then drops every
+  one-time reminder whose time has passed. The same happens when the phone was off at that time.
+- **Possible fix:** show such a reminder at once, marked as late, before it is removed.
+
+### 147. "No model loaded" when two callers prepare the NPU at the same time
+**Status:** Fixed in source on `large-models-writing` (2026-12-25); not tried on a phone.
+
+- **Observed on 1223:** the first assistant question after a restart, with a conversation on an NPU
+  model on screen, was answered "No model loaded". The log said the Qualcomm runtime did not start.
+  A minute later the app loaded the same model normally.
+- **Cause:** `probeNpuRuntime` marked the probe as done before it had finished. A second caller in
+  that moment got "not available", without a reason.
+- **Fix:** callers during the probe share it.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

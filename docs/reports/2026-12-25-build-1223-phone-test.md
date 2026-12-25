@@ -16,7 +16,9 @@ Build `0.4.1.1223`, commit `708f213`, official signing, APK SHA-256
 | Reminder, exact alarms off, screen on | arrived 83 s late |
 | Reminder, exact alarms on, screen off | passed: shown 0.1 s after the set time |
 | Reminder, exact alarms on, screen off, forced deep idle | passed: shown 0.1 s after the set time |
-| Reminder across a restart | not tested yet |
+| Reminder that came due after a restart, before the first unlock | **FAIL**: deleted without a notification at the unlock (BUGS #146) |
+| Reminder still in the future at the first unlock after a restart | not tested yet |
+| First assistant question after a restart, NPU conversation | **FAIL**: "No model loaded"; the app itself loaded the model a minute later (BUGS #147) |
 | #138 title and #139 tab labels, two layouts, two font sizes | passed |
 | TalkBack reads the title, double tap opens it | passed; the title itself was the placeholder (#143) |
 | #141 Open chat keeps speaking, lock screen | **failed**; the lock-screen path was never changed |
