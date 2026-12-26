@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- %1$s is the day and time the reminder was set for. -->
+    <string name="reminder_late_title">LODNARB reminder (late, was due %1$s)</string>
+</resources>
