@@ -46,6 +46,7 @@ jest.mock("../../orchestrator/session-warmer", () => ({
   warmSessionCache: jest.fn(),
 }));
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => null),
   createConversation: jest.fn(async () => {}),
   saveMessage: jest.fn(async () => {}),

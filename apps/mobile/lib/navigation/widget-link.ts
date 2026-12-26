@@ -177,6 +177,8 @@ export function __resetWidgetLinkForTests(): void {
 export function widgetPromptNeedsFreshConversation(visible: {
   messageCount: number;
   routingKind: "default" | "override" | "chatgpt_plan" | "unreadable";
+  /** A story chat runs no actions, so a widget request does not belong in it. */
+  writing?: boolean;
 }): boolean {
-  return visible.messageCount > 0 || visible.routingKind !== "default";
+  return visible.messageCount > 0 || visible.routingKind !== "default" || visible.writing === true;
 }

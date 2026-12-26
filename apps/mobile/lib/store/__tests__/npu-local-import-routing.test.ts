@@ -25,6 +25,7 @@ import { importedBundleSpec } from "../../models/npu-bundle-identity";
 import * as FileSystem from "expo-file-system/legacy";
 
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => null),
   setConfig: jest.fn(async () => {}),
 }));

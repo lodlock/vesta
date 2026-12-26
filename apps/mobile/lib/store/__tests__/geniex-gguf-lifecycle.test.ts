@@ -44,6 +44,7 @@ import { sha256File } from "../../native/file-hash";
 import type { InstalledModel } from "../../models/types";
 
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => null),
   setConfig: jest.fn(async () => {}),
 }));

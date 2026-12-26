@@ -31,6 +31,7 @@ import { serializeSnapshot } from "../../models/npu-hub";
 import { pullabilityIndex } from "../../models/npu-pullability";
 
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => null),
   setConfig: jest.fn(async () => {}),
 }));

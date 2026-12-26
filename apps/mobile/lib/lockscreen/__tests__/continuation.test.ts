@@ -65,6 +65,7 @@ jest.mock("../../orchestrator/session-warmer", () => ({ schedulePrefixPersist: j
 const mockSaved: Message[] = [];
 const mockConversations: string[] = [];
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => "false"),
   getMessages: jest.fn(async (id: string) => mockSaved.filter((m) => m.conversationId === id)),
   createConversation: jest.fn(async (id: string) => {

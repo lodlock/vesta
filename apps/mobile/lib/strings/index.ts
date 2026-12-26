@@ -32,6 +32,22 @@ export const EN = {
   "settings.assist.powerButtonSilences.hint":
     "Pressing the sleep/wake button while an answer is spoken stops it, without opening the app. The screen stays on while the answer is read, so it never stops on its own.",
 
+  // Writing mode of one conversation
+  "writing.title": "Writing mode",
+  "writing.explain":
+    "For stories, roleplay, lyrics and music planning in this conversation. While it is on, LODNARB only writes here: alarms, reminders and other actions do not run, and your memories and personal context are not used.",
+  "writing.creativity": "Creativity",
+  "writing.creativityHint":
+    "Choose a value to turn the mode on. Lower stays closer to what you asked, higher is freer and can lose the thread.",
+  "writing.instruction": "What the model is told",
+  "writing.turnOff": "Turn off",
+  "writing.close": "Close",
+  "writing.bar": "Writing mode is on. Actions do not run here.",
+  "writing.change": "Change",
+  "writing.open": "Writing mode for this conversation",
+  "writing.notSaved": "The writing mode could not be saved. Please try again.",
+  "writing.notRead": "The writing mode of this conversation could not be read. Nothing was sent to the model. Please try again.",
+
   // NPU size warning (brief 007). An estimate, and it says so.
   "npuFit.title": "This model may be too large for the NPU",
   "npuFit.tooLarge":

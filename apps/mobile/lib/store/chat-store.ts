@@ -74,6 +74,8 @@ import {
   threadRoutingFor,
   useThreadRoutingStore,
 } from "./thread-routing-store";
+import { markWritingModeFresh, writingModeFor } from "./writing-mode-store";
+import { t } from "../strings";
 import {
   admitThreadChoice,
   deviceThreadTargetPorts,
@@ -427,6 +429,10 @@ export const useChatStore = create<ChatState>((set, get) => {
     chatTurnStart(diag, { text, lang: language, routing: routingKind, retry });
     let response: OrchestratorResponse;
     try {
+      // Unreadable is not "off": a line of a story must not reach the action layers by accident.
+      const writing = await writingModeFor(conversationId).catch(() => {
+        throw new Error(t("writing.notRead"));
+      });
       response = await processMessage(
         text,
         currentMsgs,
@@ -448,6 +454,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         {
           conversationId,
           messageId: userMsg.id,
+          writing,
           // The conversation's requested model, made resident under the turn's
           // own engine claim: its thread override if it has one, otherwise the
           // global primary — replacing a session another conversation's
@@ -843,6 +850,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       conversationId = uuid();
       set({ conversationId, messages: [] });
       useThreadRoutingStore.getState().markFresh(conversationId);
+      markWritingModeFresh(conversationId);
     }
 
     // Keep-alive service and model go together: both exist to hold weights in
@@ -1462,6 +1470,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     const freshId = uuid();
     selection++;
     useThreadRoutingStore.getState().markFresh(freshId);
+    markWritingModeFresh(freshId);
     noteDroppedConfirmation();
     set({
       messages: [],
@@ -1505,6 +1514,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         // No conversations left — start fresh (lazy, not persisted)
         const freshId = uuid();
         useThreadRoutingStore.getState().markFresh(freshId);
+        markWritingModeFresh(freshId);
         set({
           messages: [],
           conversationId: freshId,

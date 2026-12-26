@@ -31,6 +31,7 @@ jest.mock("../../orchestrator/orchestrator", () => ({
 }));
 
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   saveMessage: jest.fn(async () => {}),
   getMessages: jest.fn(async () => []),
   getConfig: jest.fn(async () => "en"),

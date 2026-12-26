@@ -37,6 +37,7 @@ jest.mock("expo-file-system/legacy", () => ({
   createDownloadResumable: jest.fn(),
 }));
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => null),
   setConfig: jest.fn(async () => {}),
 }));

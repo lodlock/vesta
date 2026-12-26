@@ -21,6 +21,8 @@ import { NoticeBanner } from "../../components/NoticeBanner";
 import { FallbackConsentDialog } from "../../components/FallbackConsentDialog";
 import { StallRecoveryDialog } from "../../components/StallRecoveryDialog";
 import { ThreadModelBar, ThreadModelPicker } from "../../components/ThreadModelPicker";
+import { WritingModeBar, WritingModePicker } from "../../components/WritingModePicker";
+import { useWritingModeStore, writingModeFor } from "../../lib/store/writing-mode-store";
 import { useThreadRoutingStore } from "../../lib/store/thread-routing-store";
 import { DEFAULT_THREAD_ROUTING } from "../../lib/models/thread-routing";
 import { confirmNpuTarget } from "../../lib/models/npu-fit-prompt";
@@ -148,6 +150,14 @@ export default function ChatScreen() {
   // "no model" banner is not this conversation's problem.
   const remoteThread = threadRouting.kind === "chatgpt_plan";
   const [pickerOpen, setPickerOpen] = useState(false);
+  // This conversation's writing mode. A remote thread sends its own prompt, so it has none.
+  const storedWriting = useWritingModeStore((s) => s.byConversation[conversationId]) ?? null;
+  const writing = remoteThread ? null : storedWriting;
+  const [writingOpen, setWritingOpen] = useState(false);
+  useEffect(() => {
+    // A failed read is not shown here; sending a message reports it.
+    writingModeFor(conversationId).catch(() => {});
+  }, [conversationId]);
 
   // Dynamic header with history + new chat buttons
   useLayoutEffect(() => {
@@ -180,6 +190,18 @@ export default function ChatScreen() {
           >
             <Text style={styles.headerBtnText}>&#8644;</Text>
           </TouchableOpacity>
+          {!remoteThread && (
+            <TouchableOpacity
+              onPress={() => setWritingOpen(true)}
+              style={styles.headerBtn}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel={t("writing.open")}
+              testID="writing-mode-header"
+            >
+              <Text style={styles.headerBtnText}>&#9998;</Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
             onPress={clearConversation}
             style={styles.headerBtn}
@@ -197,7 +219,7 @@ export default function ChatScreen() {
         </View>
       ),
     });
-  }, [navigation, conversationTitle, clearConversation]);
+  }, [navigation, conversationTitle, clearConversation, remoteThread]);
 
   // The home-screen widget's links (lib/navigation/widget-link.ts). The root layout receives them,
   // because this screen may not be mounted when one arrives, and brings this screen to the front. A voice prompt is PRE-FILLED, never sent: the scheme is BROWSABLE, so any app or web
@@ -208,7 +230,7 @@ export default function ChatScreen() {
     if (link.kind === "voice") {
       const chat = useChatStore.getState();
       const routing = useThreadRoutingStore.getState().byConversation[chat.conversationId] ?? DEFAULT_THREAD_ROUTING;
-      if (widgetPromptNeedsFreshConversation({ messageCount: chat.messages.length, routingKind: routing.kind })) {
+      if (widgetPromptNeedsFreshConversation({ messageCount: chat.messages.length, routingKind: routing.kind, writing: !!useWritingModeStore.getState().byConversation[chat.conversationId] })) {
         chat.clearConversation();
       }
       setTimeout(() => {
@@ -298,6 +320,7 @@ export default function ChatScreen() {
         onChange={() => setPickerOpen(true)}
         onReturnToDefault={() => void clearThreadModel()}
       />
+      <WritingModeBar mode={writing} onPress={() => setWritingOpen(true)} />
 
       <FlatList
         ref={flatListRef}
@@ -418,6 +441,19 @@ export default function ChatScreen() {
           unmounts it without resolving the parked decision; coming back
           re-renders the same still-pending prompt. */}
       <StallRecoveryDialog conversationId={conversationId} />
+
+      <WritingModePicker
+        visible={writingOpen}
+        mode={writing}
+        language={language}
+        onChange={(mode) => {
+          useWritingModeStore
+            .getState()
+            .setMode(conversationId, mode)
+            .catch(() => useChatStore.setState({ notice: t("writing.notSaved") }));
+        }}
+        onClose={() => setWritingOpen(false)}
+      />
 
       <ThreadModelPicker
         visible={pickerOpen}

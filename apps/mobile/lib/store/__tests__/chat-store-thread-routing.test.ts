@@ -37,6 +37,7 @@ jest.mock("../../orchestrator/orchestrator", () => ({
 // The conversation table's routing column, in memory.
 const mockRouting = new Map<string, string | null>();
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   saveMessage: jest.fn(async () => {}),
   getMessages: jest.fn(async () => []),
   getConfig: jest.fn(async () => "en"),

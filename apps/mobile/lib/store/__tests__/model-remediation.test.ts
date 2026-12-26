@@ -22,6 +22,7 @@ const OTHER = "b".repeat(64);
 // to retry an interrupted download). Mocked like every other edge this suite
 // stubs — expo-sqlite has no native side here.
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => null),
   setConfig: jest.fn(async () => {}),
 }));
