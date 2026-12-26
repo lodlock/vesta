@@ -579,10 +579,22 @@ export function npuUnavailableReason(): string | null {
   return probeError;
 }
 
-/** Runs the one-time probe. Safe to call repeatedly and on any device. */
-export async function probeNpuRuntime(): Promise<NpuRuntimeInfo | null> {
-  if (probeDone) return probed;
-  probeDone = true;
+let probeInFlight: Promise<NpuRuntimeInfo | null> | null = null;
+
+/**
+ * Runs the one-time probe. Safe to call repeatedly and on any device. Callers that arrive while it
+ * runs share it: answering them early said "did not start" about a runtime still starting (#147).
+ */
+export function probeNpuRuntime(): Promise<NpuRuntimeInfo | null> {
+  if (probeDone) return Promise.resolve(probed);
+  probeInFlight ??= runProbe().finally(() => {
+    probeDone = true;
+    probeInFlight = null;
+  });
+  return probeInFlight;
+}
+
+async function runProbe(): Promise<NpuRuntimeInfo | null> {
   if (!moduleAvailable()) {
     probed = null;
     probeError = null; // not a failure: this build simply has no NPU bridge
@@ -612,6 +624,7 @@ export function resetNpuProbeForTests(): void {
   probed = null;
   probeError = null;
   probeDone = false;
+  probeInFlight = null;
 }
 
 export async function npuDeviceChipset(): Promise<NpuChipsetReport | null> {
