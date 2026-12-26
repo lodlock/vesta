@@ -2390,7 +2390,12 @@ describe("a fallback generation that produces nothing", () => {
     // was for the full interval.
     expect(
       h.calls.timers.filter((t) => t.purpose === "stall-interval").map((t) => t.ms),
-    ).toEqual([STALL_RECOVERY_INTERVAL_MS, STALL_RECOVERY_INTERVAL_MS]);
+      // The primary's own bound first (it failed at once), then the two intervals.
+    ).toEqual([
+      STALL_RECOVERY_INTERVAL_MS,
+      STALL_RECOVERY_INTERVAL_MS,
+      STALL_RECOVERY_INTERVAL_MS,
+    ]);
     expect(
       h.calls.timers.filter((t) => t.purpose === "cancel-settle").map((t) => t.ms),
     ).toEqual([STALL_CANCEL_SETTLE_GRACE_MS]);
@@ -2452,10 +2457,11 @@ describe("a fallback generation that produces nothing", () => {
     });
     await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow();
     // Four intervals, four prompts, four stall timers — one per interval, never
-    // two in flight — and a cancel-settle timer for the single cancellation.
+    // two in flight — plus the primary's own, which its failure cancelled, and a
+    // cancel-settle timer for the single cancellation.
     expect(h.calls.stallPrompts).toHaveLength(4);
     expect(h.calls.stallPrompts.map((p) => p.waitCount)).toEqual([0, 1, 2, 3]);
-    expect(h.calls.timers.filter((t) => t.purpose === "stall-interval")).toHaveLength(4);
+    expect(h.calls.timers.filter((t) => t.purpose === "stall-interval")).toHaveLength(5);
     // Every timer this run armed was cancelled exactly once, which is what
     // stops a repeated wait leaking one.
     expect(h.calls.timersCancelled).toBe(h.calls.timers.length);
@@ -3559,14 +3565,88 @@ describe("the stall-recovery state machine, repaired", () => {
     expect(ids).toEqual(["run-test-stall-1"]);
   });
 
-  it("does not bound an unmarked session, so an ordinary turn is unchanged", async () => {
+  // ── Every observable primary attempt is bounded, not only a marked one ──
+
+  it("leaves an ordinary answer alone and cancels its one timer", async () => {
     const h = harness({
       stallFirstOutput: true,
       generate: [async () => completion("an ordinary answer")],
     });
     const out = await runGenerationWithFallback(h.request, h.ports);
     expect(out.result.text).toBe("an ordinary answer");
-    // The bound is not armed at all: no stall timer exists on this path.
+    expect(h.calls.timers).toEqual([
+      { ms: STALL_RECOVERY_INTERVAL_MS, purpose: "stall-interval" },
+    ]);
+    expect(h.calls.timersCancelled).toBe(1);
+    expect(h.calls.stallPrompts).toEqual([]);
+  });
+
+  it("asks about a silent ordinary primary, and Stop ends the run on it", async () => {
+    const parked = parkedUntilCancelled();
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [parked.generate],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: choose("stop"),
+    });
+    const err = await runGenerationWithFallback(h.request, h.ports).then(
+      () => null,
+      (e: Error) => e,
+    );
+    expect(err?.message).toMatch(/produced no output/);
+    // It has no earlier stall and no claim, so the sentence invents neither.
+    expect(err?.message).not.toMatch(/already been stopped|fallback-retry-primary/);
+    expect(h.calls.stallPrompts).toHaveLength(1);
+    expect(h.calls.stallPrompts[0]).toMatchObject({ attemptNumber: 1, tokensObserved: 0 });
+    expect(h.calls.cancelGeneration).toBe(1);
+    expect(h.calls.load).toEqual([]);
+    expect(h.calls.cleanup).toBe(0);
+  });
+
+  it("does not cancel a slow ordinary primary: Wait lets the same answer arrive", async () => {
+    let release!: (result: CompletionResult) => void;
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [
+        () =>
+          new Promise<CompletionResult>((resolve) => {
+            release = resolve;
+          }),
+      ],
+      stallRecovery: async (prompt) => {
+        release(completion("slow but fine"));
+        return stallRecoveryResponse(prompt, "wait");
+      },
+    });
+    const out = await runGenerationWithFallback(h.request, h.ports);
+    expect(out.result.text).toBe("slow but fine");
+    expect(h.calls.cancelGeneration).toBe(0);
+    expect(h.calls.generate).toHaveLength(1);
+  });
+
+  it("moves a silent ordinary primary to the next lane when the user asks", async () => {
+    const parked = parkedUntilCancelled();
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [parked.generate, async () => completion("from the next lane")],
+      cancelGeneration: parked.cancelGeneration,
+      stallRecovery: choose("next-fallback"),
+    });
+    const out = await runGenerationWithFallback(h.request, h.ports);
+    expect(out.result.text).toBe("from the next lane");
+    expect(h.calls.load).toHaveLength(1);
+    expect(h.records[0].fallback).toBeNull();
+    expect(h.records[0].explicitRecoveryHops).toBe(1);
+  });
+
+  it("does not bound a primary whose tokens nobody observes", async () => {
+    const h = harness({
+      stallFirstOutput: true,
+      generate: [async () => completion("a silent correction pass")],
+    });
+    const { onToken: _unused, ...silent } = h.request;
+    const out = await runGenerationWithFallback(silent, h.ports);
+    expect(out.result.text).toBe("a silent correction pass");
     expect(h.calls.timers).toEqual([]);
   });
 

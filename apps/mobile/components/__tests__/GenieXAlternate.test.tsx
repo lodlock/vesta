@@ -14,6 +14,11 @@ import { model } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
 import type { InstalledModel } from "../../lib/models/types";
 
 const mockConfig: Record<string, string> = {};
+jest.mock("../../lib/models/npu-fit-prompt", () => ({
+  confirmNpuUse: jest.fn(async () => true),
+  confirmNpuTarget: jest.fn(async () => true),
+  confirmNpuActivation: jest.fn(async () => true),
+}));
 jest.mock("../../lib/storage/database", () => ({
   getConfig: jest.fn(async (key: string) => mockConfig[key] ?? null),
   setConfig: jest.fn(async (key: string, value: string) => { mockConfig[key] = value; }),

@@ -1010,15 +1010,11 @@ export async function runGenerationWithFallback(
 
   // ── Attempt 1: the primary, exactly as the caller asked for it ─────────
   //
-  // With ONE exception, and it is the only bound this executor puts on a
-  // primary attempt: a session the user already stopped at the zero-output
-  // threshold (option A, which leaves it loaded by design) gets the same
-  // first-output deadline the stalled attempt had. Without it, A handed the
-  // next message to the exact lane that had just produced nothing for three
-  // minutes or more — as an ordinary primary attempt, with no deadline, no
-  // prompt and no recovery surface, because the stickiness policy correctly
-  // refuses that session a second automatic fallback. The turn could then wait
-  // forever (`docs/BUGS.md` #70).
+  // With ONE bound: the same first-output deadline a fallback attempt gets. It
+  // began as a rule for a session the user had already stopped at the
+  // zero-output threshold (`docs/BUGS.md` #70). An ordinary primary can be just
+  // as silent (a dense 12B on the NPU lane said nothing for 292 s, with no
+  // prompt), so every primary attempt whose output can be observed has it.
   //
   // It is a bound and not an automatic cancellation. Crossing it opens a NEW
   // stall-recovery prompt instance with the full A/B/C/D choices for this run
@@ -1047,6 +1043,10 @@ export async function runGenerationWithFallback(
     }
   })();
   const stalledSessionMark = stickyClaim?.stoppedAtStall ?? null;
+  // "No output" can only be claimed about an attempt whose tokens are seen. A
+  // caller without `onToken` (the silent JSON correction pass) would look silent
+  // while it was decoding, so it stays unbounded unless its session is marked.
+  const primaryBounded = stalledSessionMark !== null || request.onToken !== undefined;
   let emitted = 0;
   let primaryDeadline: { expired: Promise<void>; cancel(): void } | null = null;
   let openPrimaryPromptId: string | null = null;
@@ -1105,7 +1105,7 @@ export async function runGenerationWithFallback(
       throw new Error(prep.error);
     }
     let result: CompletionResult;
-    if (!stalledSessionMark) {
+    if (!primaryBounded) {
       result = await ports.generate(request.messages, request.options, observe);
     } else {
       const attempted: Promise<AttemptOutcome> = ports
@@ -1384,7 +1384,9 @@ export async function runGenerationWithFallback(
           runId,
           turnId: ports.owner.turnId,
           sessionSerial: primarySession?.serial ?? null,
-          what: "the resident session that was already stopped at the zero-output threshold",
+          what: stalledSessionMark
+            ? "the resident session that was already stopped at the zero-output threshold"
+            : "the primary attempt that produced no output",
         });
         interval.cancel = {
           requestedAt: cancel.requestedAt,
@@ -1528,9 +1530,10 @@ export async function runGenerationWithFallback(
             }
           }
         }
-        const escapes =
-          "Use /fallback-retry-primary to go back to your selected model, or pick " +
-          "another model in Manage Models.";
+        const escapes = stickyClaim
+          ? "Use /fallback-retry-primary to go back to your selected model, or pick " +
+            "another model in Manage Models."
+          : "You can pick another model for this conversation or in Manage Models.";
         interval.outcome = `${chosenSentence} ${cancel.sentence} ${unloadSentence}`.trim();
         ports.record(record);
         // Thrown rather than terminalized here, so this path keeps the ONE
@@ -1543,9 +1546,13 @@ export async function runGenerationWithFallback(
             (stalledAt - primaryStartedAt) / 1000,
           )}s across ${primaryAttemptIntervals} × ${Math.round(
             STALL_RECOVERY_INTERVAL_MS / 1000,
-          )}s, and its session had already been stopped at that threshold ` +
-            `(${Math.round(stalledSessionMark.waitedMs / 1000)}s of silence across ` +
-            `${stalledSessionMark.intervals} interval(s)). ${chosenSentence} ` +
+          )}s` +
+            (stalledSessionMark
+              ? ", and its session had already been stopped at that threshold " +
+                `(${Math.round(stalledSessionMark.waitedMs / 1000)}s of silence across ` +
+                `${stalledSessionMark.intervals} interval(s))`
+              : "") +
+            `. ${chosenSentence} ` +
             `${cancel.sentence} ${unloadSentence}` +
             // An authorized hop has not ended the turn: the post-primary
             // sequence is about to load another lane, and this sentence is

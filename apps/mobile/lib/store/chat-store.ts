@@ -26,6 +26,7 @@ import {
   saveFirstMessage,
   getLatestConversation,
   updateConversationTitle,
+  getConversationTitle,
   touchConversation,
   deleteConversation,
   updateMessageToolResult,
@@ -284,6 +285,14 @@ interface ChatState {
    * usage limit: it lifts the recorded pause first. Never automatic.
    */
   retryPlanTurn: (failureMessageId: string, opts?: { clearUsageLimit?: boolean }) => Promise<void>;
+}
+
+async function savedTitle(id: string): Promise<string | null> {
+  try {
+    return await getConversationTitle(id);
+  } catch {
+    return null;
+  }
 }
 
 export const useChatStore = create<ChatState>((set, get) => {
@@ -1419,6 +1428,9 @@ export const useChatStore = create<ChatState>((set, get) => {
     // The conversation's own routing, read with its messages so the thread bar
     // and the next turn agree about it from the first frame.
     await useThreadRoutingStore.getState().hydrate(id);
+    // Open chat knows only the id: the saved title is read here (#143). Unreadable, the chat
+    // still opens and shows the placeholder.
+    const shownTitle = title ?? (await savedTitle(id));
     if (mine !== selection) return;
     // A handoff question this conversation still owes an answer to — one the
     // assistant's Open chat handed to it — is shown again with its card. Only
@@ -1427,7 +1439,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     noteDroppedConfirmation();
     set({
       conversationId: id,
-      conversationTitle: title,
+      conversationTitle: shownTitle,
       messages,
       streamingText: "",
       error: null,

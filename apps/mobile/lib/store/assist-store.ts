@@ -1763,6 +1763,9 @@ export const useAssistStore = create<AssistState>((set, get) => {
       // Everything below is cleanup. It runs after the user has already got
       // their answer.
       const wasGenerating = get().phase === "thinking";
+      // An ordinary launch calls this with no session left. An answer still playing then is one
+      // Open chat carried into the chat on purpose (#141), and is not this call's to silence.
+      const hadSession = get().sessionId !== 0;
       dropHandoffPending();
       set({
         active: false,
@@ -1799,7 +1802,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
 
       // ── Cleanup ────────────────────────────────────────────────────────
       cancelAutoFinish();
-      stopSpeaking();
+      if (hadSession) stopSpeaking();
       // A write started by this session must not be handed to the next one.
       // The write itself still completes — clearing the surface never unwrites
       // a conversation — this only drops our claim on its promise.

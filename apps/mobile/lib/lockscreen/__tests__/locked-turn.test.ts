@@ -85,7 +85,8 @@ function surface(over: Partial<LockedTurnPorts> & { overrides?: () => Promise<Lo
     speak: async (t) => {
       spoken.push(t);
     },
-    stopSpeaking: () => {},
+    stopSpeaking: jest.fn(),
+    openChatStopsSpeech: async () => false,
     autoModel: async () => true,
     ensureModelLoaded: jest.fn(async () => {}),
     now: () => NOW,

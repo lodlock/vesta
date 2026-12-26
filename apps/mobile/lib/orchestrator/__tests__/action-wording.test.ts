@@ -52,6 +52,14 @@ describe("pending wording asks; completed wording claims", () => {
 });
 
 describe("outcome comes from the result", () => {
+  it("shows a notice the fixed wording cannot know, and nothing extra without one", () => {
+    const w = { completed: "Reminder today 11:35: x", failed: "f", cancelled: "c", successState: "completed" as const };
+    expect(outcomeText(w, { success: true, message: "m", notice: "It may arrive late." }, "en")).toBe(
+      "Reminder today 11:35: x. It may arrive late.",
+    );
+    expect(outcomeText(w, { success: true, message: "m" }, "en")).toBe("Reminder today 11:35: x");
+  });
+
   const alarm = actionWording("set_alarm", { time: "20:00", date: "2026-12-07" }, "en", NOW);
 
   it("completed only on success", () => {

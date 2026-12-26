@@ -73,6 +73,7 @@ it("still sets the reminder and says it may be late when the user declines", asy
   const r = await scheduleReminder("x", future(), { mayAskExactAlarm: true });
   expect(r.success).toBe(true);
   expect(r.message).toMatch(/^Reminder set: "x"\. It may arrive a few minutes late/);
+  expect(r.notice).toMatch(/^It may arrive a few minutes late/);
   expect(N.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
 });
 

@@ -2393,6 +2393,10 @@ further candidate — see #73, which is the second half of this entry and the on
 the first fix got wrong. A token cancels the bound, so a marked session that is
 merely slow answers normally, and an unmarked session arms no timer.
 
+**Changed 2026-12-25 (brief 007):** every primary attempt that streams its answer now has the same
+180 s first-output prompt, marked or not: a dense 12B on the NPU stayed silent for 292 s without a
+word. It asks and cancels nothing. The silent JSON correction pass has no prompt. Source only.
+
 **Superseded in part by #73 (2026-10-12).** The first fix drew `next-fallback`
 disabled on this path and refused a tap that reached it anyway, on the grounds
 that the resident session's one hop was already spent. That was the automatic
@@ -4431,6 +4435,8 @@ missing instrumentation. **Goal:** G29.
 
 **Update 2026-12-24 (brief 005):** code reading: the splash waits for `init()`, which awaits the model load. Not changed for the trip build; a three-run measurement from Diagnostics is in the brief 005 report's phone step.
 
+**Update 2026-12-25 (brief 007):** in source on `large-models-writing`: the chat opens after the history is restored and the model loads in the background; everyone shares one load and a turn waits for it. The trace's "total" no longer contains the model. Not measured on a phone.
+
 - **Recorded today:** `lib/dev/startup-trace.ts` records process age at first JS, database,
   restore, service, model (load plus KV warm, awaited during init) and total.
 - **Missing:**
@@ -4780,6 +4786,8 @@ established.
 intended behavior.
 
 **Update 2026-12-24:** cause: LODNARB's own Open chat path called `stopSpeaking()`. Fixed in source on `trip-fixes`: speech continues by default, with a setting to stop it, and an optional sleep/wake-button silence. Native part not compiled or tried on a phone yet.
+
+**Update 2026-12-25:** build 1223 still stopped on the lock screen, which has its own code path. In source on `large-models-writing`: that path reads the setting too, and the app's start after Open chat no longer stops speech when no assistant session is left. Not tried on a phone.
 
 - **Steps:** with the phone locked, ask the assistant something with the assistant button. While the
   answer is being spoken, tap Open chat.

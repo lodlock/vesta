@@ -155,6 +155,11 @@ export interface ToolCallResult {
   // in. The orchestrator feeds this back for a second generation.
   data?: string;
   /**
+   * Something the user must know about a SUCCESSFUL action that its fixed wording cannot
+   * know in advance (a reminder that may arrive late). `outcomeText` always shows it.
+   */
+  notice?: string;
+  /**
    * The lock policy refused this call on a lock-screen turn, and NOTHING was executed. Set by
    * the dispatcher only, from LODNARB's own tool classification.
    */

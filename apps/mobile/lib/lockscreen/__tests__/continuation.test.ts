@@ -111,7 +111,8 @@ function surface(over: Partial<LockedTurnPorts> & { overrides?: () => Promise<Lo
     speak: async (t) => {
       spoken.push(t);
     },
-    stopSpeaking: () => {},
+    stopSpeaking: jest.fn(),
+    openChatStopsSpeech: async () => false,
     autoModel: async () => true,
     ensureModelLoaded: jest.fn(async () => {}),
     now: () => state.clock,
@@ -186,6 +187,21 @@ describe("Open chat on a completed question", () => {
     expect(user().map((m) => m.content)).toEqual(["What's 5 times 10 minus 3?"]);
     expect(assistant().map((m) => m.content)).toEqual(["53 minus 6 is 47."]);
     expect(s.ports.openConversation).toHaveBeenCalledWith(conv);
+  });
+
+  // #141: the lock-screen path has its own Open chat, which the first fix missed.
+  it.each([[false, 0], [true, 1]])("with 'stop speaking on Open chat' = %s, speech is stopped %i times", async (on, times) => {
+    modelSays("53 minus 6 is 47.");
+    const s = surface({
+      overrides: async () => ({ general_questions: "allow_locked" }),
+      openChatStopsSpeech: async () => on,
+    });
+    await runLockedTurn("What's 5 times 10 minus 3?", 1, s.ports);
+    s.state.kg = "unlocked";
+    (s.ports.stopSpeaking as jest.Mock).mockClear();
+    await runLockedAction(1, "open_chat", s.ports);
+    expect(s.last()).toEqual({ kind: "opened" });
+    expect(s.ports.stopSpeaking).toHaveBeenCalledTimes(times);
   });
 
   it("the conversation records when and how the turn really ran, not when the chat was opened", async () => {

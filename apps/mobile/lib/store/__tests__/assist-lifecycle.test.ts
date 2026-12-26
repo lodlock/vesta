@@ -290,6 +290,18 @@ describe("speech belongs to one invocation", () => {
     expect(state().sessionId).toBe(0);
   });
 
+  // The app's window starting after Open chat ends any leftover session; there is none.
+  it("an ordinary launch after Open chat does not silence the answer", async () => {
+    modelAnswers("an answer");
+    await state().handle("a question", 1);
+    await state().openChat();
+    mockStop.mockClear();
+
+    expect(state().adoptLaunch(null)).toBe("app");
+
+    expect(mockStop).not.toHaveBeenCalled();
+  });
+
   it("stops speech when the user opens the chat, if the user chose that", async () => {
     modelAnswers("an answer");
     await state().handle("a question", 1);

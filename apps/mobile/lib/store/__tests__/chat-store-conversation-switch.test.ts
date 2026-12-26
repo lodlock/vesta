@@ -271,3 +271,28 @@ describe("an answer whose conversation the user has left", () => {
     expect(assistant?.conversationId).toBe("conv-1");
   });
 });
+
+// #143: Open chat knows only the conversation's id.
+describe("the title of a conversation opened by id only", () => {
+  const db = jest.requireMock("../../storage/database") as Record<string, jest.Mock>;
+  afterEach(() => {
+    delete db.getConversationTitle;
+  });
+
+  it("is the saved one", async () => {
+    db.getConversationTitle = jest.fn(async () => "Tell me a story");
+    await useChatStore.getState().loadConversation("c-1", null);
+    expect(useChatStore.getState().conversationTitle).toBe("Tell me a story");
+  });
+  it("a title that is passed is used as it is", async () => {
+    db.getConversationTitle = jest.fn(async () => "other");
+    await useChatStore.getState().loadConversation("c-1", "From history");
+    expect(useChatStore.getState().conversationTitle).toBe("From history");
+    expect(db.getConversationTitle).not.toHaveBeenCalled();
+  });
+  it("an unreadable title still opens the chat", async () => {
+    db.getConversationTitle = jest.fn(async () => { throw new Error("SQLITE_BUSY"); });
+    await useChatStore.getState().loadConversation("c-2", null);
+    expect(useChatStore.getState()).toMatchObject({ conversationId: "c-2", conversationTitle: null });
+  });
+});

@@ -12,9 +12,15 @@ import { setFallbackProfile } from "../../lib/models/fallback-profile-settings";
 import { defaultFallbackProfile } from "../../lib/models/fallback-profile";
 import type { InstalledModel } from "../../lib/models/types";
 import { getActiveModel } from "../../lib/models/model-registry";
+import { confirmNpuUse } from "../../lib/models/npu-fit-prompt";
 import { model as installedModel } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
 
 const mockConfig: Record<string, string> = {};
+jest.mock("../../lib/models/npu-fit-prompt", () => ({
+  confirmNpuUse: jest.fn(async () => true),
+  confirmNpuTarget: jest.fn(async () => true),
+  confirmNpuActivation: jest.fn(async () => true),
+}));
 jest.mock("../../lib/storage/database", () => ({
   getConfig: jest.fn(async (key: string) => mockConfig[key] ?? null),
   setConfig: jest.fn(async (key: string, value: string) => { mockConfig[key] = value; }),
@@ -210,6 +216,15 @@ it("the installed-row control saves an inactive model without activating it", as
   expect(mockConfig[genieXModelComputeKey("hifi")]).toBe("npu");
   expect(button(tree, "Reload selected model")).toBeUndefined();
   expect(mockReload).not.toHaveBeenCalled();
+});
+
+it("declining the NPU size warning saves nothing", async () => {
+  jest.mocked(confirmNpuUse).mockResolvedValueOnce(false);
+  jest.mocked(getActiveModel).mockResolvedValueOnce(hifi());
+  const tree = await mount();
+  await press(tree, "HTP / NPU only");
+  expect(setConfig).not.toHaveBeenCalled();
+  expect(button(tree, "HTP + CPU hybrid").props.accessibilityState.checked).toBe(true);
 });
 
 it("a write failure retains the previous choice and pending mode", async () => {

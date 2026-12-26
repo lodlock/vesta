@@ -13,6 +13,7 @@ import * as DocumentPicker from "expo-document-picker";
 import { ModelName } from "../components/ModelName";
 import { GenieXComputeSelector } from "../components/GenieXComputeSelector";
 import { GenieXAlternateAction, GenieXAlternateFacts } from "../components/GenieXAlternateAction";
+import { confirmNpuActivation } from "../lib/models/npu-fit-prompt";
 import { genieXOffersForQuant } from "../lib/models/geniex-gguf-lane";
 import { catalogCardRows, needsQuantCheck } from "../lib/models/catalog-identity";
 import { ComputeChooser, downloadLaneOptions, genieXRuntimeState, laneForKey } from "../components/ComputeChooser";
@@ -82,7 +83,13 @@ export default function ModelsScreen() {
   const downloadFromCatalog = useModelStore((s) => s.downloadFromCatalog);
   const checkCatalogQuant = useModelStore((s) => s.checkCatalogQuant);
   const downloadFromRepo = useModelStore((s) => s.downloadFromRepo);
-  const activate = useModelStore((s) => s.activate);
+  const activateNow = useModelStore((s) => s.activate);
+  const activate = useCallback(
+    async (id: string) => {
+      if (await confirmNpuActivation(id)) await activateNow(id);
+    },
+    [activateNow],
+  );
   const unload = useModelStore((s) => s.unload);
   const remove = useModelStore((s) => s.remove);
   const cancel = useModelStore((s) => s.cancel);

@@ -1035,6 +1035,16 @@ export async function updateConversationTitle(
   );
 }
 
+/** A conversation's saved title, or null when it has none (or does not exist). */
+export async function getConversationTitle(id: string): Promise<string | null> {
+  const d = await getDatabase();
+  const row = await d.getFirstAsync<{ title: string | null }>(
+    "SELECT title FROM conversations WHERE id = ?",
+    id,
+  );
+  return row?.title ?? null;
+}
+
 /**
  * The conversation's stored routing override, raw — or null for default
  * routing (no row, or a NULL column). Parsing and validation belong to

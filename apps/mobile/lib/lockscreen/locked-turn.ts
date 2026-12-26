@@ -101,6 +101,8 @@ export interface LockedTurnPorts {
   speechEnabled(): Promise<boolean>;
   speak(text: string, lang: Language): Promise<void>;
   stopSpeaking(): void;
+  /** The "Stop speaking on Open chat" setting. */
+  openChatStopsSpeech(): Promise<boolean>;
   /** The assistant's "ask the model when the parser declines" setting. */
   autoModel(): Promise<boolean>;
   ensureModelLoaded(): Promise<void>;
@@ -488,7 +490,9 @@ async function openChat(turn: LiveTurn, ports: LockedTurnPorts): Promise<void> {
   // Detached before the first write: a Done/Back racing it is then stale, and cannot cancel the
   // request that is about to move.
   live = null;
-  ports.stopSpeaking();
+  // #141: the answer keeps playing into the chat unless the user chose otherwise, as on the
+  // unlocked surface.
+  if (await ports.openChatStopsSpeech()) ports.stopSpeaking();
   const owner = lockHandoffOwner(turn.id);
   const question = turn.confirm?.kind === "handoff" ? turn.confirm.pendingId : null;
   const producer = record.origin.producer;

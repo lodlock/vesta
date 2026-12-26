@@ -23,6 +23,8 @@ import { StallRecoveryDialog } from "../../components/StallRecoveryDialog";
 import { ThreadModelBar, ThreadModelPicker } from "../../components/ThreadModelPicker";
 import { useThreadRoutingStore } from "../../lib/store/thread-routing-store";
 import { DEFAULT_THREAD_ROUTING } from "../../lib/models/thread-routing";
+import { confirmNpuTarget } from "../../lib/models/npu-fit-prompt";
+import { t } from "../../lib/strings";
 import {
   widgetPromptNeedsFreshConversation,
   type WidgetLink,
@@ -423,6 +425,9 @@ export default function ChatScreen() {
         onChoose={async (target) => {
           // Saved only if it is not already known to be unusable; a refusal
           // keeps the picker open with the reason.
+          if (!(await confirmNpuTarget(target.selection.model.id, target.selection.computeUnit))) {
+            return { ok: false, reason: t("npuFit.notChosen") };
+          }
           const result = await setThreadModel(target);
           if (result.ok) setPickerOpen(false);
           return result;
