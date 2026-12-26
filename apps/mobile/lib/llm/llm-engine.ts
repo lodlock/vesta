@@ -13,6 +13,7 @@ import {
 import type { LlmOptions, GenerateOptions, ModelInfo } from "./types";
 import { npuBackend } from "./backends/npu-instance";
 import { genieXLlamaCppBackend } from "./backends/geniex-llamacpp-instance";
+import { bigMoeBackend } from "./backends/bigmoe-instance";
 import { routeModel } from "./backends/routing";
 import type { BackendModelRef, ModelBackend } from "./backends/types";
 import type { ModelBackendId } from "../models/types";
@@ -388,6 +389,11 @@ export function sessionMatches(model: BackendModelRef): boolean {
       fingerprintFor(genieXLlamaCppBackend, model) === genieXLlamaFingerprint
     );
   }
+  const bigMoe = bigMoeBackend.loadedModel();
+  if (bigMoe) {
+    return bigMoe.id === model.id && bigMoe.filePath === model.filePath &&
+      bigMoeBackend.loadFingerprint(model) === bigMoeBackend.loadedSession()?.loadFingerprint;
+  }
   // llama.rn holds no configuration this can vary: options that change the
   // context are already folded into the path-keyed reload by its callers.
   return context !== null && currentModelPath === model.filePath;
@@ -415,6 +421,7 @@ export function isLoaded(): boolean {
 export function loadedBackendId(): ModelBackendId | null {
   if (npuModel) return "qualcomm_npu";
   if (genieXLlamaModel) return "geniex_llama_cpp";
+  if (bigMoeBackend.loadedModel()) return "bigmoe";
   return context !== null ? "llama_cpp" : null;
 }
 
@@ -433,6 +440,10 @@ function genieXSession(): {
   if (genieXLlamaModel) {
     return { model: genieXLlamaModel, backend: genieXLlamaCppBackend };
   }
+  // Not a GenieX session, but driven through the same `ModelBackend` calls. Asked of the backend
+  // and not remembered here: its process can end by itself, and then nothing is loaded.
+  const bigMoe = bigMoeBackend.loadedModel();
+  if (bigMoe) return { model: bigMoe, backend: bigMoeBackend };
   return null;
 }
 
@@ -507,6 +518,8 @@ export async function resetConversationSession(): Promise<ConversationResetOutco
     // string: this is the engine's own answer to "which lane owns the live
     // session", and inside a non-null `genieXSession()` it is never null.
     const backend = (loadedBackendId() ?? "qualcomm_npu") as ModelBackendId;
+    // Every request carries the whole conversation, so there is nothing to forget.
+    if (backend === "bigmoe") return { reset: false, reason: "stateless-lane", backend } as const;
     if (!gx.backend.resetSession) {
       return { reset: false, reason: "unsupported-by-backend", backend } as const;
     }
@@ -628,6 +641,19 @@ export function loadModel(
       currentContextSize = backendModel.contextSize;
       // GenieX exposes no KV state save/load from Kotlin at 0.4.0, so there is
       // no session cache on this path either — see supportsKvSessionCache.
+      currentKvCacheType = "n/a";
+      kvStateDirty = false;
+      return;
+    }
+
+    if (backendModel && lane === "bigmoe") {
+      await bigMoeBackend.prepare(backendModel);
+      if (sessionMatches(backendModel)) return;
+      await releaseForLoad("bigmoe");
+      // No fallback, as on the other declared lanes: the backend says what went wrong.
+      await bigMoeBackend.load(backendModel);
+      currentModelPath = modelPath;
+      currentContextSize = bigMoeBackend.contextSize() ?? backendModel.contextSize;
       currentKvCacheType = "n/a";
       kvStateDirty = false;
       return;
@@ -776,6 +802,7 @@ export function lastCleanupReceipts(): readonly BackendCleanupReceipt[] {
 export function loadedSession(): LoadedSessionIdentity | null {
   if (npuModel) return npuBackend.loadedSession?.() ?? null;
   if (genieXLlamaModel) return genieXLlamaCppBackend.loadedSession?.() ?? null;
+  if (bigMoeBackend.loadedModel()) return bigMoeBackend.loadedSession();
   return context !== null ? llamaCppSession : null;
 }
 
@@ -859,6 +886,11 @@ async function releaseAll(): Promise<EngineCleanupResult> {
       genieXLlamaFingerprint = null;
       currentModelPath = null;
     }
+  }
+  if (bigMoeBackend.loadedModel()) {
+    const receipt = await bigMoeBackend.unload();
+    receipts.push(receipt);
+    if (receipt.released) currentModelPath = null;
   }
   cleanupLedger = [...receipts, ...cleanupLedger].slice(0, CLEANUP_LEDGER_LIMIT);
   const live = loadedSession();

@@ -225,6 +225,8 @@ describe("diagnostics name the backend and the reason", () => {
     expect(allBackends().map((b) => b.id)).toEqual([
       "qualcomm_npu",
       "geniex_llama_cpp",
+      // Claims only rows registered for it.
+      "bigmoe",
       "llama.cpp",
     ]);
   });

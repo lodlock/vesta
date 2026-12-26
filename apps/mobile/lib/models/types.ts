@@ -62,7 +62,8 @@ export type ModelTrust =
 // `geniex_llama_cpp` is a GGUF the GenieX model manager owns and runs through
 // its own llama.cpp plugin on Hexagon. Same file format as `llama_cpp`,
 // different owner — which is why the pair are two values and not one.
-export type ModelBackendId = "llama_cpp" | "qualcomm_npu" | "geniex_llama_cpp";
+// `bigmoe` is an expert (MoE) GGUF run by the BigMoE engine, a process of its own.
+export type ModelBackendId = "llama_cpp" | "qualcomm_npu" | "geniex_llama_cpp" | "bigmoe";
 
 // The on-disk shape. `gguf` is one portable file; the Qualcomm formats are
 // compiled for a specific SoC and usually arrive as a directory of files.

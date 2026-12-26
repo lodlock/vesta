@@ -24,6 +24,8 @@ class SystemActionsPackage : ReactPackage {
         npuModule(reactContext)?.let { modules.add(it) }
         optionalModule(reactContext, "com.postcog.lodnarb.LodnarbRouterModule", "LodnarbRouter")
             ?.let { modules.add(it) }
+        optionalModule(reactContext, "com.postcog.lodnarb.LodnarbBigMoeModule", "LodnarbBigMoe")
+            ?.let { modules.add(it) }
         return modules
     }
 

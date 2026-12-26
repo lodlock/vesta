@@ -386,3 +386,6 @@ export async function readGgufFileMetadata(path: string): Promise<GgufMetadata> 
     return { ok: false, error: `Could not read the file: ${message}` };
   }
 }
+
+/** The walk itself, for readers of other keys (lib/bigmoe/experts.ts). */
+export const ggufWalk = { Cursor, readScalar, skipValue, GGUF_TYPE, MAX_KEY_BYTES } as const;

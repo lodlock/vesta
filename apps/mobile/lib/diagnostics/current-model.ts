@@ -57,6 +57,7 @@ const RUNTIME_LABELS: Record<ModelBackendId, string> = {
   llama_cpp: "llama.cpp (CPU)",
   geniex_llama_cpp: "Qualcomm GenieX / llama.cpp",
   qualcomm_npu: "Qualcomm NPU (QAIRT)",
+  bigmoe: "BigMoE engine",
 };
 
 /** What a compute unit is called where a reader will see it. */

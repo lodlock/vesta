@@ -1,0 +1,139 @@
+// Which files may go to the BigMoE engine: by what the file says, whole or in parts.
+
+import { readExperts } from "../experts";
+import { modelParts } from "../parts";
+import { planRegistration, registrationOffer, registrationRow, type RegistrationPorts } from "../registration";
+import { computeOffers, defaultCompute } from "../compute";
+import type { InstalledModel } from "../../models/types";
+import type { ByteSource } from "../../models/gguf-header";
+
+type Value = number | string | string[];
+
+function gguf(kv: [string, Value][]): ByteSource {
+  const out: number[] = [];
+  const u32 = (n: number) => out.push(n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >>> 24) & 255);
+  const u64 = (n: number) => { u32(n); u32(0); };
+  const str = (s: string) => { const b = new TextEncoder().encode(s); u64(b.length); out.push(...b); };
+  out.push(...new TextEncoder().encode("GGUF"));
+  u32(3); u64(1); u64(kv.length);
+  for (const [key, value] of kv) {
+    str(key);
+    if (typeof value === "number") { u32(4); u32(value); }
+    else if (typeof value === "string") { u32(8); str(value); }
+    else { u32(9); u32(8); u64(value.length); value.forEach(str); }
+  }
+  // Room for tensors, so that the size is plausible.
+  const bytes = new Uint8Array(out.length + 4096);
+  bytes.set(out);
+  return { size: bytes.length, read: async (at, n) => bytes.slice(at, at + n) };
+}
+const expert: [string, Value][] = [
+  ["general.architecture", "gemma4"], ["general.file_type", 15],
+  ["gemma4.block_count", 40], ["gemma4.expert_count", 64], ["gemma4.expert_used_count", 4],
+  ["tokenizer.ggml.tokens", ["a", "b", "c"]],
+];
+
+const dir = "file:///app/models/";
+const row = (over: Partial<InstalledModel> = {}) => ({
+  id: "a", displayName: "Expert", filePath: `${dir}expert.gguf`, sizeBytes: 100, backend: "llama_cpp", artifact: "gguf",
+  role: "primary", state: "ready", contextSize: 4096, bundleFiles: [], quant: null, ...over,
+}) as unknown as InstalledModel;
+
+function ports(source: ByteSource, sizes: Record<string, number> = { "expert.gguf": 100 }, dense = false): RegistrationPorts {
+  return {
+    modelsDir: dir,
+    readExperts: (_path, split) => readExperts(source, split),
+    fileSize: async (path) => sizes[path.slice(dir.length)] ?? null,
+    denseAllowed: async () => dense,
+  };
+}
+const plan = (m: InstalledModel, p: RegistrationPorts, all = [m]) => planRegistration(m, all, p);
+
+it("accepts a model with experts and copies the row without copying the file", async () => {
+  const verdict = await plan(row(), ports(gguf(expert)));
+  if (!verdict.ok) throw new Error(verdict.reason);
+  expect(verdict.facts).toEqual({ architecture: "gemma4", expertCount: 64, expertUsedCount: 4, layers: 40, splitCount: null, fileType: 15 });
+  expect(registrationRow(row(), verdict)).toMatchObject({
+    backend: "bigmoe", artifact: "gguf", filePath: `${dir}expert.gguf`, sizeBytes: 100, sharedArtifactOf: "a",
+  });
+});
+
+it.each([
+  ["no expert key", [["general.architecture", "llama"]] as [string, Value][]],
+  ["one expert", [["general.architecture", "llama"], ["llama.expert_count", 1]] as [string, Value][]],
+  ["another architecture's key", [["general.architecture", "llama"], ["gemma4.expert_count", 8]] as [string, Value][]],
+])("refuses an ordinary model: %s", async (_name, kv) => {
+  const verdict = await plan(row(), ports(gguf(kv)));
+  expect(verdict).toMatchObject({ ok: false, reason: expect.stringContaining("not an expert") });
+});
+
+describe("ordinary models", () => {
+  const dense = gguf([["general.architecture", "qwen3"], ["qwen3.block_count", 36]]);
+  it("are refused until the switch is on, and then carry their shape", async () => {
+    expect((await plan(row(), ports(dense))).ok).toBe(false);
+    expect(await plan(row(), ports(dense, undefined, true))).toMatchObject({ ok: true, dense: { layers: 36, sizeBytes: 100 } });
+    expect(await plan(row(), ports(gguf(expert), undefined, true))).toMatchObject({ ok: true, dense: null });
+  });
+
+  it("get NPU only, and part of the layers when they are large", () => {
+    const probe = { engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850" };
+    const modes = (sizeBytes: number) => computeOffers(probe, { layers: 40, sizeBytes }).map((o) => o.compute);
+    expect(modes(2.2e9)).toEqual(["npu_reads", "npu_only", "cpu_only"]);
+    // The engine package's own runs: 16 of 40 layers stayed mapped, 18 did not.
+    expect(modes(6.9e9)).toEqual(["npu_reads", "npu_only", "npu_layers:16", "cpu_only"]);
+    expect(modes(5.9e9)[2]).toBe("npu_layers:18");
+    expect(computeOffers(probe).map((o) => o.compute)).toEqual(["npu_reads", "cpu_only"]);
+  });
+});
+
+describe("a model in two parts", () => {
+  const first = row({ filePath: `${dir}big-00001-of-00002.gguf` });
+  const both = { "big-00001-of-00002.gguf": 100, "big-00002-of-00002.gguf": 50 };
+  const split = gguf([...expert, ["split.count", 2]]);
+
+  it("is accepted when both are there", async () => {
+    expect(await plan(first, ports(split, both))).toMatchObject({ ok: true, totalBytes: 150, parts: { length: 2 } });
+  });
+  it("names the missing part", async () => {
+    const verdict = await plan(first, ports(split, { "big-00001-of-00002.gguf": 100 }));
+    expect(verdict).toMatchObject({ ok: false, reason: expect.stringContaining("Part 2 of 2") });
+  });
+  it("is offered on part 1 only", async () => {
+    const second = row({ id: "b", filePath: `${dir}big-00002-of-00002.gguf` });
+    expect(registrationOffer(first, [first, second], true).show).toBe("action");
+    expect(registrationOffer(second, [first, second], true).show).toBe("none");
+    expect((await plan(second, ports(split, both))).ok).toBe(false);
+  });
+  it("refuses names that do not fit the file", async () => {
+    expect((await plan(first, ports(gguf([...expert, ["split.count", 3]]), both))).ok).toBe(false);
+  });
+});
+
+it("is not offered without the engine, for other lanes, or twice", async () => {
+  const done = row({ id: "b", backend: "bigmoe", displayName: "Expert (BigMoE)" });
+  expect(registrationOffer(row(), [row()], false).show).toBe("none");
+  expect(registrationOffer(done, [row(), done], true).show).toBe("none");
+  expect(registrationOffer(row({ backend: "geniex_llama_cpp" }), [], true).show).toBe("none");
+  expect(registrationOffer(row(), [row(), done], true)).toEqual({ show: "already", name: "Expert (BigMoE)" });
+  expect((await plan(row(), ports(gguf(expert)), [row(), done])).ok).toBe(false);
+});
+
+it("refuses a file outside the model folder, and a broken one", async () => {
+  expect((await plan(row({ filePath: "file:///sdcard/expert.gguf" }), ports(gguf(expert)))).ok).toBe(false);
+  const broken: ByteSource = { size: 5000, read: async (_at, n) => new Uint8Array(n) };
+  expect((await plan(row(), ports(broken))).ok).toBe(false);
+});
+
+it("knows part names only in the split tool's form", () => {
+  expect(modelParts("a-1-of-2.gguf")).toEqual(["a-1-of-2.gguf"]);
+  expect(modelParts("a-00001-of-00001.gguf")).toHaveLength(1);
+});
+
+it("offers the NPU where the phone has it, and CPU only always as a choice of its own", () => {
+  const probe = { engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850" };
+  expect(defaultCompute(computeOffers(probe))).toBe("npu_reads");
+  expect(computeOffers(probe).every((o) => o.reason === null)).toBe(true);
+  expect(defaultCompute(computeOffers({ ...probe, npuFile: false }))).toBe("cpu_only");
+  expect(defaultCompute(computeOffers({ ...probe, cpuSupported: false }))).toBeNull();
+  expect(defaultCompute(computeOffers(null))).toBeNull();
+});

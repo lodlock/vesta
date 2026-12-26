@@ -272,5 +272,5 @@ export function isNpuModel(model: Pick<InstalledModel, "artifact">): boolean {
 export function needsQualcommRuntime(
   model: Pick<InstalledModel, "artifact" | "backend">,
 ): boolean {
-  return model.backend !== "llama_cpp" || isNpuModel(model);
+  return (model.backend !== "llama_cpp" && model.backend !== "bigmoe") || isNpuModel(model);
 }

@@ -1,0 +1,45 @@
+// What is saved about the BigMoE engine: the choice per model and the switch for ordinary models.
+// Apart from compute.ts, so that the backend can be loaded without the database.
+
+import { getConfig, setConfig } from "../storage/database";
+import { isCompute, type BigMoeCompute, type DenseShape } from "./compute";
+
+const key = (modelId: string) => `bigmoe_compute:${modelId}`;
+
+/** The user's choice for this model, or null when none was made. An unknown value is an error. */
+export async function loadCompute(modelId: string): Promise<BigMoeCompute | null> {
+  const raw = await getConfig(key(modelId));
+  if (raw === null || raw === undefined) return null;
+  if (!isCompute(raw)) throw new Error("Unsupported saved compute choice.");
+  return raw;
+}
+
+export async function saveCompute(modelId: string, compute: BigMoeCompute): Promise<void> {
+  await setConfig(key(modelId), compute);
+}
+
+const shapeKey = (modelId: string) => `bigmoe_dense_shape:${modelId}`;
+
+export async function saveDenseShape(modelId: string, shape: DenseShape): Promise<void> {
+  await setConfig(shapeKey(modelId), JSON.stringify({ layers: shape.layers, sizeBytes: shape.sizeBytes }));
+}
+
+/** Null: an expert model. */
+export async function loadDenseShape(modelId: string): Promise<DenseShape | null> {
+  const raw = await getConfig(shapeKey(modelId));
+  return raw ? (JSON.parse(raw) as DenseShape) : null;
+}
+
+/**
+ * Ordinary models on this engine are off until a phone has shown right results. Expert models do
+ * not need the switch.
+ */
+const DENSE_SWITCH = "bigmoe_dense_models";
+
+export async function denseModelsAllowed(): Promise<boolean> {
+  return (await getConfig(DENSE_SWITCH)) === "on";
+}
+
+export async function allowDenseModels(on: boolean): Promise<void> {
+  await setConfig(DENSE_SWITCH, on ? "on" : "off");
+}

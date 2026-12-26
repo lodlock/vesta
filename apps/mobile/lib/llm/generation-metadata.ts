@@ -21,7 +21,7 @@
 //      a sibling of `content`, not part of it. See the prompt-isolation tests.
 
 import { isLengthStop } from "./output-limit";
-import type { RunBackendId, RunRecord } from "./run-record";
+import { ENGINE_ENDED, type RunBackendId, type RunRecord } from "./run-record";
 import type { FallbackTurnSummary } from "./fallback-attempt-log";
 import type { FallbackSessionSummary } from "./fallback-session";
 import { FALLBACK_LANE_LABELS } from "../models/fallback-profile";
@@ -465,6 +465,10 @@ export function shortComputeLabel(meta: GenerationMetadata): string {
     // HTP" and "QAIRT on the NPU" are different claims worth telling apart.
     case "geniex_llama_cpp":
       return SHORT_GENIEX_COMPUTE[meta.computeLabel] ?? "GenieX";
+    // Read from the answer's own figures: the NPU may have read this prompt or not.
+    case "bigmoe":
+      if (!meta.computeLabel.startsWith("NPU")) return "CPU";
+      return meta.computeLabel.includes("CPU") ? "NPU+CPU" : "NPU";
     case "chatgpt_plan":
       return "Cloud";
     default:
@@ -623,8 +627,13 @@ export function remoteTerminalNotice(meta: GenerationMetadata, language: "en" | 
  * to guess.
  */
 export function lengthLimitNotice(meta: GenerationMetadata, language: "en" | "it" = "en"): string | null {
-  if (meta.remote || !isLengthStop(meta.stopReason)) return null;
+  if (meta.remote) return null;
   const it = language === "it";
+  // The runtime's process vanished: not a length, but an unfinished answer all the same.
+  if (meta.stopReason?.startsWith(ENGINE_ENDED)) {
+    return `${it ? "Troncata" : "Cut off"} · ${meta.stopReason.slice(ENGINE_ENDED.length)}`;
+  }
+  if (!isLengthStop(meta.stopReason)) return null;
   const l = meta.outputLimit;
   if (l && meta.generatedTokens !== undefined && meta.generatedTokens >= l.effective) {
     return it

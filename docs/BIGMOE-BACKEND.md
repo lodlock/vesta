@@ -1,0 +1,90 @@
+# The BigMoE lane
+
+Expert (MoE) models use only a few of their experts for each word. The BigMoE engine keeps the
+experts it needs in memory and reads the others from storage, so a model can be larger than the
+phone's memory. LODNARB runs it as a process of its own; the lane's id is `bigmoe`.
+
+**Status (2026-12-25): source and PC tests. Nothing has run on a phone through LODNARB yet.**
+
+## Parts
+
+| Part | File |
+|---|---|
+| Process: start, stop, exit reason, log | `native/android-bigmoe/BigMoeEngineProcess.kt` (plain JVM), `LodnarbBigMoeModule.kt` |
+| Packaging | `plugins/with-bigmoe-engine.js` |
+| Bridge | `lib/native/bigmoe.ts` |
+| Chat client in OpenAI's format, for any server | `lib/openai-chat/client.ts` |
+| This engine's own requests: load, cancel, NPU check | `lib/bigmoe/engine.ts` |
+| Backend | `lib/llm/backends/bigmoe-backend.ts` |
+| Registration, compute choice, screen | `lib/bigmoe/`, `components/BigMoeModel.tsx` |
+
+`lib/openai-chat` imports nothing from the engine. Another server needs a base URL and headers.
+
+## Rules
+
+1. **The CPU never takes over in silence.** When the NPU cannot be opened, the engine itself goes
+   on with the CPU and says so only in its log. LODNARB therefore reads that log after a load that
+   asked for the NPU, stops the engine if the NPU was refused, and asks. "CPU only" is a choice the
+   user makes and LODNARB saves. After each answer the engine's own figures say who read the
+   prompt; the label under the answer comes from them. Fewer than 32 new tokens are always read by
+   the CPU, and that is not a fault.
+2. **No fallback in either direction.** The lane is not a fallback candidate, and a failure of it
+   does not start another model.
+3. **One engine at a time.** Every other model is released before it starts, and the other way
+   round. A release is proven by the ended process.
+4. **The process may be gone.** The backend holds the only record of what is loaded. If Android
+   ended the engine while it was idle, the next message loads the same model with the same choice.
+   If it ends in the middle of an answer, the text so far stays, with a stored "Cut off" caption
+   that names the reason. Nothing is started again before the next message. Without any text the
+   turn fails with the reason. A newer engine build ends itself after 120 seconds without an
+   answer from the NPU; that is the same case.
+5. **Loopback only.** The engine listens on 127.0.0.1 with a key that is new for each start. The
+   network rule of the build allows unencrypted traffic to that address and to no other.
+6. **The two libraries are a pair.** Their hashes are pinned in the plugin, checked at prebuild and
+   again after Gradle's last step on them. Never replace one alone.
+
+## Who does what
+
+| Choice | Saved as | Prefill device / devices / layers | Offered for |
+|---|---|---|---|
+| NPU reads, CPU writes (default) | `npu_reads` | HTP0 / auto / 0 | every model |
+| NPU only | `npu_only` | cpu / HTP0 / 99 | ordinary models |
+| N layers on the NPU | `npu_layers:N` | cpu / HTP0 / N | ordinary models above 3 GB |
+| CPU only | `cpu_only` | cpu / cpu / 0 | every model |
+
+All three arguments are always named. Layers without a named device run on the CPU, although the
+engine then still prints "offloaded N/N layers". So LODNARB reads where the weights are from the
+lines `… model buffer size`, shows that under the answer and in Diagnostics, and refuses a load
+that shows nothing on the NPU. N is chosen so that about 2,650 MiB of weights go to the NPU.
+
+Only the first choice has a check for right results: the engine compares the NPU with the CPU
+while loading. With layers on the NPU, odd text would be the only sign of an error.
+
+**Ordinary (dense) models are behind a switch** on the Models screen, off by default, until a phone
+has shown right results. Expert models do not need it.
+
+## Registration
+
+"Run with BigMoE" on a downloaded or imported GGUF reads `<architecture>.expert_count` from the
+file; the name decides nothing. The file gets a second registry row and is not copied. For a model
+in parts (`…-00001-of-0000N.gguf`) the row is that of part 1, and every part must be present.
+
+## Build
+
+```
+LODNARB_ENABLE_BIGMOE=1
+```
+
+A prebuild input. It needs nothing of the GenieX build and works with or without it. The engine
+exists for arm64 only, and the build extracts its native libraries, which takes more space. The engine package goes to `apps/mobile/native/bigmoe-package/`, which
+Git ignores. A default build contains neither the engine nor the network rule.
+
+## Known limits
+
+- A conversation cannot be tied to this lane with its own model choice, and fallback profiles do
+  not list it.
+- The build profile and the build's provenance record do not name `LODNARB_ENABLE_BIGMOE` yet.
+- Work in the background with another prompt, such as memory extraction, replaces the prompt the
+  engine remembers, so the next message is read again from the start.
+- A split file whose first part holds no tensors is refused by the general GGUF check.
+- The engine gives no percentage while loading. The screen shows the seconds.

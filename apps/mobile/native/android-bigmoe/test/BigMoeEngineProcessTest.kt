@@ -1,0 +1,184 @@
+package com.postcog.lodnarb
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class BigMoeEngineProcessTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    /** A process that ends when told to: at once, on `destroy`, or only when forced. */
+    private class FakeProcess(output: String = "", private val stubborn: Boolean = false) : Process() {
+        private val ended = CountDownLatch(1)
+        @Volatile private var code = 0
+        private val output = ByteArrayInputStream(output.toByteArray())
+        fun end(with: Int) { code = with; ended.countDown() }
+        override fun getInputStream(): InputStream = output
+        override fun getErrorStream(): InputStream = ByteArrayInputStream(ByteArray(0))
+        override fun getOutputStream(): OutputStream = OutputStream.nullOutputStream()
+        override fun waitFor(): Int { ended.await(); return code }
+        override fun waitFor(timeout: Long, unit: TimeUnit): Boolean = ended.await(if (stubborn) 20 else timeout, if (stubborn) TimeUnit.MILLISECONDS else unit)
+        override fun exitValue(): Int = if (ended.count == 0L) code else throw IllegalThreadStateException()
+        override fun isAlive(): Boolean = ended.count > 0
+        override fun destroy() { if (!stubborn) end(143) }
+        override fun destroyForcibly(): Process { end(137); return this }
+    }
+
+    private fun launch(compute: String = "npu_reads", microBatch: Int? = null): BigMoeLaunch {
+        val root = folder.root
+        return BigMoeLaunch(File(root, "lib/server.so"), File(root, "lib"), File(root, "data"), File(root, "models"),
+            File(root, "port"), File(root, "key"), 4242, 4096, BigMoeCompute.parse(compute)!!, microBatch)
+    }
+
+    private fun portOf(command: List<String>) = File(command[command.indexOf("--port-file") + 1])
+
+    @Test fun `every mode names prefill device, devices and layers`() {
+        fun placement(mode: String) = BigMoeCommand.arguments(launch(mode)).let { a ->
+            listOf("--prefill-device", "--devices", "--gpu-layers").map { a[a.indexOf(it) + 1] }
+        }
+        assertEquals(listOf("HTP0", "auto", "0"), placement("npu_reads"))
+        assertEquals(listOf("cpu", "HTP0", "99"), placement("npu_only"))
+        assertEquals(listOf("cpu", "HTP0", "16"), placement("npu_layers:16"))
+        assertEquals(listOf("cpu", "cpu", "0"), placement("cpu_only"))
+        for (bad in listOf("", "gpu", "npu_layers:", "npu_layers:0", "npu_layers:x", "16")) assertEquals(null, BigMoeCompute.parse(bad))
+        assertFalse(BigMoeCommand.arguments(launch()).contains("--ubatch"))
+        val small = BigMoeCommand.arguments(launch("npu_only", 512))
+        assertEquals("512", small[small.indexOf("--ubatch") + 1])
+    }
+
+    @Test fun `the command names the device in both modes and never the planner`() {
+        val npu = BigMoeCommand.arguments(launch())
+        val cpu = BigMoeCommand.arguments(launch("cpu_only"))
+        assertEquals("HTP0", npu[npu.indexOf("--prefill-device") + 1])
+        assertEquals("cpu", cpu[cpu.indexOf("--prefill-device") + 1])
+        for (args in listOf(npu, cpu)) {
+            assertEquals("127.0.0.1", args[args.indexOf("--host") + 1])
+            assertTrue(args.contains("--no-auto"))
+            assertFalse(args.contains("--prefill-best-effort"))
+            assertEquals("4242", args[args.indexOf("--parent-pid") + 1])
+        }
+    }
+
+    @Test fun `the environment has what the package requires and not the app's library folder`() {
+        val env = BigMoeCommand.environment(launch())
+        assertEquals("0", env["GGML_HEXAGON_DMA64"])
+        assertEquals(launch().nativeDir.path, env["ADSP_LIBRARY_PATH"])
+        assertEquals("/system/lib64:/vendor/lib64", env["LD_LIBRARY_PATH"])
+    }
+
+    @Test fun `start reads the new port, not an old one, and keeps the key out of the log`() {
+        val l = launch()
+        l.portFile.writeText("1111\n")
+        var key = ""
+        val process = FakeProcess()
+        val engine = BigMoeEngineProcess(spawn = { command, _ ->
+            assertFalse("an old port file must be gone", l.portFile.exists())
+            key = l.keyFile.readText()
+            portOf(command).writeText("40123\n")
+            process
+        })
+        val started = engine.start(l)
+        assertEquals(40123, started.port)
+        assertEquals(key, started.key)
+        assertEquals(64, key.length)
+        assertTrue(engine.isRunning())
+        engine.stop()
+    }
+
+    @Test fun `the log never shows the key`() {
+        val l = launch()
+        val engine = BigMoeEngineProcess(spawn = { command, _ ->
+            portOf(command).writeText("40123\n")
+            FakeProcess("key is ${l.keyFile.readText()}\nprefill device 'HTP0' did not open\n")
+        })
+        val started = engine.start(l)
+        val until = System.currentTimeMillis() + 2000
+        while (engine.logLines().size < 2 && System.currentTimeMillis() < until) Thread.sleep(5)
+        assertFalse(engine.logLines().any { it.contains(started.key) })
+        assertEquals(listOf("prefill device 'HTP0' did not open"), engine.npuLines())
+        engine.stop()
+    }
+
+    @Test fun `a second start is refused while one runs`() {
+        val engine = BigMoeEngineProcess(spawn = { command, _ -> portOf(command).writeText("40123\n"); FakeProcess() })
+        engine.start(launch())
+        expect(BigMoeEngineProcess.ERR_ALREADY_RUNNING) { engine.start(launch()) }
+        engine.stop()
+    }
+
+    @Test fun `an engine that ends while starting is a failure with its last words`() {
+        val engine = BigMoeEngineProcess(spawn = { _, _ -> FakeProcess("bad value for -c\n").apply { end(2) } })
+        val e = expect(BigMoeEngineProcess.ERR_START_FAILED) { engine.start(launch()) }
+        assertTrue(e.message!!.contains("code 2") && e.message!!.contains("bad value for -c"))
+        assertFalse(engine.isRunning())
+    }
+
+    @Test fun `a taken port has its own code`() {
+        val engine = BigMoeEngineProcess(spawn = { _, _ ->
+            FakeProcess("bmoe-server: cannot listen on 127.0.0.1:8765 (in use?)\n").apply { end(1) }
+        })
+        expect(BigMoeEngineProcess.ERR_PORT_IN_USE) { engine.start(launch()) }
+    }
+
+    @Test fun `an engine that never answers is ended`() {
+        val process = FakeProcess()
+        val engine = BigMoeEngineProcess(spawn = { _, _ -> process })
+        expect(BigMoeEngineProcess.ERR_START_TIMEOUT) { engine.start(launch(), timeoutMs = 100) }
+        assertFalse(process.isAlive)
+    }
+
+    @Test fun `stop is polite first and forced second`() {
+        for (stubborn in listOf(false, true)) {
+            val engine = BigMoeEngineProcess(spawn = { command, _ ->
+                portOf(command).writeText("40123\n"); FakeProcess(stubborn = stubborn)
+            })
+            engine.start(launch())
+            val stopped = engine.stop()
+            assertTrue(stopped.wasRunning && stopped.gone)
+            assertEquals(stubborn, stopped.forced)
+            assertFalse(engine.stop().wasRunning)
+        }
+    }
+
+    @Test fun `a kill from outside is told apart from a stop`() {
+        val process = FakeProcess()
+        val engine = BigMoeEngineProcess(spawn = { command, _ -> portOf(command).writeText("40123\n"); process })
+        engine.start(launch())
+        process.end(137)
+        val until = System.currentTimeMillis() + 2000
+        while (engine.lastExit() == null && System.currentTimeMillis() < until) Thread.sleep(5)
+        assertEquals(9, engine.lastExit()!!.signal)
+        assertFalse(engine.lastExit()!!.requested)
+        assertFalse(engine.isRunning())
+    }
+
+    @Test fun `half a port file is not a port`() {
+        val file = folder.newFile()
+        file.writeText("401")
+        assertNull(BigMoeEngineProcess.readPort(file))
+        file.writeText("40123\n")
+        assertEquals(40123, BigMoeEngineProcess.readPort(file))
+    }
+
+    private fun expect(code: String, block: () -> Unit): BigMoeException {
+        try {
+            block()
+        } catch (e: BigMoeException) {
+            assertEquals(code, e.code)
+            return e
+        }
+        fail("expected $code")
+        throw AssertionError()
+    }
+}

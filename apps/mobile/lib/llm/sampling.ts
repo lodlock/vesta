@@ -115,6 +115,14 @@ export const SAMPLER_SUPPORT: Record<
     penaltyLastN: "unsupported",
     stopSequences: "unsupported",
   },
+  // llama.cpp's own sampler, by the same names (`repeat_penalty`, `repeat_last_n`).
+  bigmoe: {
+    temperature: "exact",
+    topP: "exact",
+    penaltyRepeat: "exact",
+    penaltyLastN: "exact",
+    stopSequences: "exact",
+  },
 };
 
 /** True when this lane can be asked for this control at all. */

@@ -1,0 +1,284 @@
+package com.postcog.lodnarb
+
+import java.io.File
+import java.io.InputStream
+import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
+
+/** What one engine start is asked for. Everything the command line needs and nothing else. */
+internal data class BigMoeLaunch(
+    val executable: File,
+    /** Where Android extracted the native libraries: the DSP loads the NPU library from here. */
+    val nativeDir: File,
+    /** The engine's own settings and measurements. */
+    val dataDir: File,
+    val modelsDir: File,
+    val portFile: File,
+    val keyFile: File,
+    val parentPid: Int,
+    val contextSize: Int,
+    val compute: BigMoeCompute,
+    /** Tokens computed at once, or null for the engine's own size. */
+    val microBatch: Int? = null,
+)
+
+/** Who does what. The names are the ones lib/bigmoe/compute.ts saves. */
+internal data class BigMoeCompute(val prefillDevice: String, val devices: String, val layersOnNpu: Int) {
+    companion object {
+        private const val NPU = "HTP0"
+        private const val ALL_LAYERS = 99
+
+        /** Null for a name this build does not know: never a guess at what was meant. */
+        fun parse(name: String): BigMoeCompute? = when (name) {
+            "npu_reads" -> BigMoeCompute(NPU, "auto", 0)
+            "npu_only" -> BigMoeCompute("cpu", NPU, ALL_LAYERS)
+            "cpu_only" -> BigMoeCompute("cpu", "cpu", 0)
+            else -> name.removePrefix("npu_layers:").takeIf { it != name }?.toIntOrNull()
+                ?.takeIf { it in 1 until ALL_LAYERS }?.let { BigMoeCompute("cpu", NPU, it) }
+        }
+    }
+}
+
+/** Command line and environment of the engine. Pure, so the JVM tests can read them. */
+internal object BigMoeCommand {
+    fun arguments(launch: BigMoeLaunch): List<String> = listOf(
+        launch.executable.path,
+        // Loopback only, on a port the system picks: no fixed port, so none that can be taken.
+        "--host", "127.0.0.1",
+        "--port", "0",
+        "--port-file", launch.portFile.path,
+        "--api-key-file", launch.keyFile.path,
+        "--data-dir", launch.dataDir.path,
+        "--models-dir", launch.modelsDir.path,
+        // The engine ends itself when this app is gone, so it can never be left behind.
+        "--parent-pid", launch.parentPid.toString(),
+        "--chat-only",
+        // The engine's planner may drop the NPU without saying so. Without the planner, the
+        // device named below is used or the load fails.
+        "--no-auto",
+        "--cache-mb", "auto",
+        "-c", launch.contextSize.toString(),
+        // All three named in every mode: a value saved in the engine's data folder must not
+        // decide, and layers without a named device land on the CPU although the engine's log
+        // says "offloaded".
+        "--prefill-device", launch.compute.prefillDevice,
+        "--devices", launch.compute.devices,
+        "--gpu-layers", launch.compute.layersOnNpu.toString(),
+    ) + (launch.microBatch?.let { listOf("--ubatch", it.toString()) } ?: emptyList())
+
+    fun environment(launch: BigMoeLaunch): Map<String, String> = mapOf(
+        // Without it ggml asks the DSP for a kind of buffer the packaged NPU library refuses.
+        "GGML_HEXAGON_DMA64" to "0",
+        "ADSP_LIBRARY_PATH" to launch.nativeDir.path,
+        "GGML_HEXAGON_LIBHTP_DIR" to launch.nativeDir.path,
+        // An executable started by an app does not get the app's library search path. Without
+        // the vendor folder `libcdsprpc.so` is not found, and the engine then reads on the CPU
+        // with no more than a log line. The app's own folder is left out on purpose: it holds
+        // GenieX's ggml, another version, and the engine needs nothing from it.
+        "LD_LIBRARY_PATH" to "/system/lib64:/vendor/lib64",
+    )
+}
+
+/** A start or stop that did not work, with a code the TypeScript side classifies. */
+internal class BigMoeException(val code: String, message: String) : Exception(message)
+
+/** The last output of the engine, and separately every line about the NPU. */
+internal class BigMoeLog(private val maxChars: Int = 4000, private val maxNotes: Int = 40) {
+    private val tail = ArrayDeque<String>()
+    private var tailChars = 0
+    private val notes = ArrayDeque<String>()
+
+    @Synchronized
+    fun add(raw: String) {
+        val line = raw.take(MAX_LINE)
+        tail.addLast(line)
+        tailChars += line.length + 1
+        while (tailChars > maxChars && tail.size > 1) tailChars -= tail.removeFirst().length + 1
+        if (NPU_WORDS.any { line.contains(it, ignoreCase = true) }) {
+            notes.addLast(line)
+            while (notes.size > maxNotes) notes.removeFirst()
+        }
+    }
+
+    @Synchronized
+    fun lines(): List<String> = tail.toList()
+
+    /** Kept apart because the load prints far more than [maxChars] after them. */
+    @Synchronized
+    fun npuLines(): List<String> = notes.toList()
+
+    private companion object {
+        const val MAX_LINE = 600
+        val NPU_WORDS = listOf("prefill device", "prefill-device", "prefill stays", "hexagon", "HTP0", "model buffer size", "from the NPU")
+    }
+}
+
+/** How an engine process ended. `signal` is null for an ordinary exit. */
+internal data class BigMoeExit(val code: Int, val signal: Int?, val requested: Boolean, val atMs: Long)
+
+/**
+ * The engine as one child process: start, state, stop, forced stop.
+ *
+ * Pure JVM (no Android types). Start and stop are serialized; both wait and must not run on
+ * the main thread. At most one engine exists: a second start is refused, never stacked.
+ */
+internal class BigMoeEngineProcess(
+    private val spawn: (List<String>, Map<String, String>) -> Process = ::spawnProcess,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val pause: (Long) -> Unit = Thread::sleep,
+) {
+    data class Started(val port: Int, val key: String, val startMs: Long)
+    data class Stopped(val wasRunning: Boolean, val gone: Boolean, val forced: Boolean, val tookMs: Long)
+
+    private class Running(val process: Process, val log: BigMoeLog, val key: String) {
+        @Volatile var stopRequested = false
+        @Volatile var exit: BigMoeExit? = null
+        @Volatile var port: Int? = null
+    }
+
+    private val transition = Any()
+    @Volatile private var current: Running? = null
+
+    fun isRunning(): Boolean = current?.let { it.exit == null && it.process.isAlive } == true
+    fun port(): Int? = current?.port
+    fun lastExit(): BigMoeExit? = current?.exit
+    fun logLines(): List<String> = clean(current) { it.log.lines() }
+    fun npuLines(): List<String> = clean(current) { it.log.npuLines() }
+
+    /** The key is a secret of this process. It never leaves in a log line. */
+    private fun clean(running: Running?, read: (Running) -> List<String>): List<String> =
+        running?.let { r -> read(r).map { it.replace(r.key, "[key]") } } ?: emptyList()
+
+    fun start(launch: BigMoeLaunch, timeoutMs: Long = START_TIMEOUT_MS): Started = synchronized(transition) {
+        if (isRunning()) throw BigMoeException(ERR_ALREADY_RUNNING, "An engine is still running. It must be stopped first.")
+        val began = now()
+        launch.dataDir.mkdirs()
+        // An old port file would be read as the new engine's port.
+        if (launch.portFile.exists() && !launch.portFile.delete()) {
+            throw BigMoeException(ERR_START_FAILED, "The old port file could not be removed.")
+        }
+        val key = newKey()
+        writePrivate(launch.keyFile, key)
+
+        val process = try {
+            spawn(BigMoeCommand.arguments(launch), BigMoeCommand.environment(launch))
+        } catch (e: Exception) {
+            throw BigMoeException(ERR_START_FAILED, "The engine could not be started: ${e.message}")
+        }
+        val running = Running(process, BigMoeLog(), key)
+        current = running
+        val reader = daemon("bigmoe-log") { readLines(process.inputStream, running.log) }
+        daemon("bigmoe-exit") {
+            val code = process.waitFor()
+            // The last lines say why it ended: read them before the end is announced.
+            reader.join(LOG_DRAIN_MS)
+            running.exit = BigMoeExit(code, signalOf(code), running.stopRequested, now())
+        }
+
+        val deadline = began + timeoutMs
+        while (true) {
+            val port = readPort(launch.portFile)
+            if (port != null) {
+                running.port = port
+                return Started(port, key, now() - began)
+            }
+            running.exit?.let { throw startFailure(it, clean(running) { r -> r.log.lines() }) }
+            if (now() >= deadline) {
+                end(running)
+                throw BigMoeException(ERR_START_TIMEOUT, "The engine did not answer within ${timeoutMs / 1000} seconds.")
+            }
+            pause(POLL_MS)
+        }
+        @Suppress("UNREACHABLE_CODE")
+        error("unreachable")
+    }
+
+    /** Asks the engine to end, then forces it. `gone` is only true for a process that has ended. */
+    fun stop(): Stopped = synchronized(transition) {
+        val began = now()
+        val running = current
+        if (running == null || !running.process.isAlive) {
+            return Stopped(wasRunning = false, gone = true, forced = false, tookMs = 0)
+        }
+        val forced = end(running)
+        Stopped(wasRunning = true, gone = !running.process.isAlive, forced = forced, tookMs = now() - began)
+    }
+
+    /** For the app's own teardown: no waiting. `--parent-pid` ends the engine in any case. */
+    fun abandon() {
+        current?.let {
+            it.stopRequested = true
+            it.process.destroy()
+        }
+    }
+
+    private fun end(running: Running): Boolean {
+        running.stopRequested = true
+        running.process.destroy()
+        if (running.process.waitFor(STOP_WAIT_MS, TimeUnit.MILLISECONDS)) return false
+        running.process.destroyForcibly()
+        running.process.waitFor(STOP_WAIT_MS, TimeUnit.MILLISECONDS)
+        return true
+    }
+
+    companion object {
+        const val ERR_ALREADY_RUNNING = "BIGMOE_ALREADY_RUNNING"
+        const val ERR_START_FAILED = "BIGMOE_START_FAILED"
+        const val ERR_START_TIMEOUT = "BIGMOE_START_TIMEOUT"
+        const val ERR_PORT_IN_USE = "BIGMOE_PORT_IN_USE"
+        const val START_TIMEOUT_MS = 30_000L
+        const val STOP_WAIT_MS = 3_000L
+        private const val POLL_MS = 50L
+        private const val LOG_DRAIN_MS = 500L
+
+        private fun spawnProcess(command: List<String>, environment: Map<String, String>): Process =
+            ProcessBuilder(command).redirectErrorStream(true).apply { environment().putAll(environment) }.start()
+
+        private fun daemon(name: String, body: () -> Unit): Thread =
+            Thread(body, name).apply { isDaemon = true; start() }
+
+        private fun readLines(stream: InputStream, log: BigMoeLog) {
+            try {
+                stream.bufferedReader().forEachLine(log::add)
+            } catch (_: java.io.IOException) {
+                // The stream of a process that is being stopped ends this way.
+            }
+        }
+
+        /** Digits and a line end; anything else is a file that is not finished yet. */
+        fun readPort(file: File): Int? {
+            val text = try { file.readText() } catch (_: java.io.IOException) { return null }
+            if (!text.endsWith("\n")) return null
+            return text.trim().toIntOrNull()?.takeIf { it in 1..65535 }
+        }
+
+        /** Android reports a process ended by signal N as exit code 128 + N. */
+        fun signalOf(code: Int): Int? = if (code in 129..159) code - 128 else null
+
+        fun startFailure(exit: BigMoeExit, log: List<String>): BigMoeException {
+            val last = log.takeLast(3).joinToString(" ").trim()
+            if (log.any { it.contains("cannot listen on") }) {
+                return BigMoeException(ERR_PORT_IN_USE, "The engine found no free port. $last".trim())
+            }
+            val how = exit.signal?.let { "was ended by signal $it" } ?: "ended with code ${exit.code}"
+            return BigMoeException(ERR_START_FAILED, "The engine $how while starting. $last".trim())
+        }
+
+        private fun newKey(): String {
+            val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            return bytes.joinToString("") { "%02x".format(it) }
+        }
+
+        /** Only this app may read the file, and that is so before the key is in it. */
+        fun writePrivate(file: File, text: String) {
+            file.parentFile?.mkdirs()
+            if (file.exists() && !file.delete()) throw BigMoeException(ERR_START_FAILED, "The old key file could not be removed.")
+            if (!file.createNewFile()) throw BigMoeException(ERR_START_FAILED, "The key file could not be created.")
+            file.setReadable(false, false)
+            file.setWritable(false, false)
+            file.setReadable(true, true)
+            file.setWritable(true, true)
+            file.writeText(text)
+        }
+    }
+}

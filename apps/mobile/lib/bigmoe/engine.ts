@@ -1,0 +1,367 @@
+// The BigMoE engine's life: process, model, cancel. Everything that is this engine's own and not
+// OpenAI's format. Chat itself goes through lib/openai-chat.
+//
+// The rule about the NPU: the engine reads the prompt on the CPU when the NPU cannot be opened,
+// and says so in its log only. LODNARB must not pass that on in silence, so a start that asked for
+// the NPU is checked against that log and refused when the NPU is not in use.
+
+import {
+  ChatClientError,
+  requestJson,
+  streamChat,
+  type ChatCompletion,
+  type ChatEndpoint,
+  type ChatRequest,
+  type HttpFetch,
+  type StreamOptions,
+} from "../openai-chat/client";
+import type { BigMoeExit, BigMoeNative, BigMoeStatus } from "../native/bigmoe";
+import { redactSecrets } from "../diagnostics/secret-redaction";
+import { placesLayers, type BigMoeCompute } from "./compute";
+import { t } from "../strings";
+
+export type BigMoeErrorCode =
+  | "not-in-build"
+  | "start-failed"
+  | "port-in-use"
+  | "model-refused"
+  | "load-failed"
+  | "npu-unavailable"
+  | "engine-ended"
+  | "context-full"
+  | "request-failed";
+
+export class BigMoeError extends Error {
+  constructor(
+    readonly code: BigMoeErrorCode,
+    message: string,
+  ) {
+    super(redactSecrets(message));
+    this.name = "BigMoeError";
+  }
+}
+
+/** What the engine's log says about the NPU after a load that asked for it. */
+export type NpuEvidence =
+  /** It computed a test prompt there and on the CPU, and both agreed. */
+  | { state: "confirmed"; line: string }
+  | { state: "refused"; line: string }
+  /** Neither. Every prompt's own figures decide then. */
+  | { state: "unconfirmed"; line: string | null };
+
+const NPU_REFUSED = /prefill stays on the CPU|is not kept as the prefill device|did not open|is not available here/i;
+
+export function npuEvidence(lines: readonly string[]): NpuEvidence {
+  const refused = lines.find((l) => NPU_REFUSED.test(l));
+  if (refused) return { state: "refused", line: refused };
+  const confirmed = lines.find((l) => /prefill-device \S+ confirmation:/i.test(l));
+  if (confirmed) return { state: "confirmed", line: confirmed };
+  return { state: "unconfirmed", line: lines.find((l) => /not confirmed/i.test(l)) ?? null };
+}
+
+/** Where the weights really are, in MiB, as the engine's log lists its buffers. */
+export interface Placement {
+  npuMib: number;
+  cpuMib: number;
+}
+
+/**
+ * Read from the buffers and never from "offloaded N/N layers", which the engine also prints when
+ * every layer stayed on the CPU. Null when the log lists no buffer.
+ */
+export function placementIn(lines: readonly string[]): Placement | null {
+  const out: Placement = { npuMib: 0, cpuMib: 0 };
+  let found = false;
+  for (const line of lines) {
+    const m = /(\S+) model buffer size\s*=\s*([\d.]+) MiB/.exec(line);
+    if (!m) continue;
+    found = true;
+    out[/^HTP/i.test(m[1]) ? "npuMib" : "cpuMib"] += Number(m[2]);
+  }
+  return found ? out : null;
+}
+
+/** Why the engine is gone, in words. */
+export function describeExit(exit: BigMoeExit | null, log: readonly string[] = []): string {
+  // The engine ends itself then: the NPU may still be writing to memory it was given.
+  const silent = log.map((l) => /no answer from the NPU for (\d+) s/i.exec(l)).find((m) => m);
+  if (silent) return t("bigmoe.exit.npuSilent", { seconds: silent[1] });
+  if (!exit) return t("bigmoe.exit.unknown");
+  if (exit.signal === 9) return t("bigmoe.exit.killed");
+  if (exit.signal === 4) return t("bigmoe.exit.cpu");
+  if (exit.signal !== null) return t("bigmoe.exit.signal", { signal: exit.signal });
+  return t("bigmoe.exit.code", { code: exit.code });
+}
+
+export interface LoadedEngine {
+  port: number;
+  startMs: number;
+  loadMs: number;
+  contextSize: number;
+  architecture: string | null;
+  npu: NpuEvidence | null;
+  placement: Placement | null;
+}
+
+export interface EnginePhase {
+  phase: "idle" | "starting" | "loading" | "ready" | "reading" | "writing" | "stopping";
+  /** Seconds this load has taken so far. The engine names no percentage. */
+  loadSeconds?: number;
+  /** While reading: how much of the prompt is done. */
+  promptTokens?: { done: number; total: number };
+}
+
+/** The engine's own figures for one answer. */
+export interface EngineRunFigures {
+  promptTokens?: number;
+  /** Tokens of the prompt that were read now and not taken from memory. */
+  readTokens?: number;
+  cachedTokens?: number;
+  /** How many of them the NPU read. */
+  npuTokens?: number;
+  readMs?: number;
+  readPerSecond?: number;
+  firstTokenMs?: number;
+  writtenTokens?: number;
+  writtenPerSecond?: number;
+}
+
+type Json = Record<string, unknown>;
+const object = (v: unknown): Json => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {});
+const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+const text = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+
+const POLL_MS = 400;
+
+export interface EnginePorts {
+  native: BigMoeNative;
+  fetch: HttpFetch;
+  now?: () => number;
+  onPhase?: (phase: EnginePhase) => void;
+}
+
+const START_ERRORS: Record<string, BigMoeErrorCode> = {
+  BIGMOE_PORT_IN_USE: "port-in-use",
+  BIGMOE_MODEL_REFUSED: "model-refused",
+};
+
+export class BigMoeEngine {
+  private access: { root: string; headers: Record<string, string> } | null = null;
+  private readonly now: () => number;
+
+  constructor(private readonly ports: EnginePorts) {
+    this.now = ports.now ?? Date.now;
+  }
+
+  private phase(phase: EnginePhase): void {
+    this.ports.onPhase?.(phase);
+  }
+
+  private async api(method: "GET" | "POST", path: string, body?: unknown): Promise<Json> {
+    if (!this.access) throw new BigMoeError("engine-ended", t("bigmoe.error.notRunning"));
+    const { body: answer } = await requestJson(this.ports.fetch, `${this.access.root}${path}`, {
+      method,
+      headers: this.access.headers,
+      body,
+    });
+    return object(answer);
+  }
+
+  /** The process is gone, or this is the error that came with a living one. */
+  private async explain(err: unknown, code: BigMoeErrorCode): Promise<BigMoeError> {
+    if (err instanceof BigMoeError) return err;
+    const status = await this.settledStatus(err);
+    if (status && !status.running) return new BigMoeError("engine-ended", describeExit(status.exit, [...status.npuLog, ...status.log]));
+    const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof ChatClientError && err.code === "context_full") {
+      return new BigMoeError("context-full", t("bigmoe.error.contextFull"));
+    }
+    return new BigMoeError(code, t("bigmoe.error.request", { reason: message }));
+  }
+
+  /** A broken connection arrives a moment before the process counts as ended. */
+  private async settledStatus(err: unknown): Promise<BigMoeStatus | null> {
+    const broke = err instanceof ChatClientError && (err.kind === "network" || err.kind === "truncated");
+    for (let i = 0; ; i++) {
+      const status = await this.ports.native.status().catch(() => null);
+      if (!status || !status.running || !broke || i >= 4) return status;
+      await this.ports.native.delay(100);
+    }
+  }
+
+  /**
+   * Starts a new engine and loads one model. On any failure the process is stopped again, so a
+   * failed load leaves nothing behind.
+   */
+  async load(options: {
+    modelPaths: string[];
+    contextSize: number;
+    compute: BigMoeCompute;
+    microBatch?: number;
+  }): Promise<LoadedEngine> {
+    const { native } = this.ports;
+    const usesNpu = options.compute !== "cpu_only";
+    this.phase({ phase: "starting" });
+    let started: { port: number; key: string; startMs: number };
+    try {
+      started = await native.start(options);
+    } catch (err) {
+      this.phase({ phase: "idle" });
+      const code = START_ERRORS[String((err as { code?: unknown })?.code)] ?? "start-failed";
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new BigMoeError(code, t("bigmoe.error.start", { reason }));
+    }
+    this.access = {
+      root: `http://127.0.0.1:${started.port}`,
+      headers: { Authorization: `Bearer ${started.key}` },
+    };
+    const began = this.now();
+    try {
+      const model = await this.openModel(options.modelPaths[0], began);
+      const lines = (await native.status()).npuLog;
+      const placement = placementIn(lines);
+      const npu = options.compute === "npu_reads" ? npuEvidence(lines) : null;
+      if (npu?.state === "refused") throw new BigMoeError("npu-unavailable", t("bigmoe.error.npu", { reason: npu.line }));
+      if (placesLayers(options.compute) && !placement?.npuMib) {
+        throw new BigMoeError("npu-unavailable", t("bigmoe.error.npu", { reason: t("bigmoe.error.notPlaced") }));
+      }
+      this.phase({ phase: "ready" });
+      return {
+        port: started.port,
+        startMs: started.startMs,
+        loadMs: this.now() - began,
+        // What the engine built, which may be less than what was asked for.
+        contextSize: num(model.n_ctx) ?? options.contextSize,
+        architecture: text(model.arch),
+        npu,
+        placement,
+      };
+    } catch (err) {
+      let error = await this.explain(err, "load-failed");
+      if (error.code === "load-failed" && usesNpu) {
+        // A failed test prompt on the NPU ends the load. Say that it was the NPU.
+        const npu = npuEvidence((await native.status().catch(() => null))?.npuLog ?? []);
+        const named = NPU_REFUSED.test(error.message) ? error.message : null;
+        if (npu.state === "refused" || named) {
+          error = new BigMoeError("npu-unavailable", t("bigmoe.error.npu", { reason: named ?? npu.line ?? "" }));
+        }
+      }
+      await this.stop().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  private async openModel(path: string, began: number): Promise<Json> {
+    const { native } = this.ports;
+    let asked = false;
+    for (;;) {
+      const status = await native.status();
+      if (!status.running) throw new BigMoeError("engine-ended", describeExit(status.exit, [...status.npuLog, ...status.log]));
+      this.phase({ phase: "loading", loadSeconds: Math.round((this.now() - began) / 1000) });
+      try {
+        if (!asked) {
+          await this.api("POST", "/api/session/load", { model: path });
+          asked = true;
+        }
+        const info = await this.api("GET", "/api/info");
+        if (info.state === "ready") return object(info.model);
+        const last = object(info.last_load);
+        // "ended_engine" is about an earlier engine that died while loading, not about this load.
+        const over = info.state === "empty" && last.outcome && last.outcome !== "ended_engine";
+        if (info.state === "error" || over) {
+          throw new BigMoeError("load-failed", text(info.error) ?? text(last.message) ?? t("bigmoe.error.loadUnknown"));
+        }
+      } catch (err) {
+        // 503 while the engine is still preparing itself: ask again. Anything else is final.
+        if (!(err instanceof ChatClientError && err.status === 503)) throw err;
+      }
+      await native.delay(POLL_MS);
+    }
+  }
+
+  private endpoint(): ChatEndpoint {
+    if (!this.access) throw new BigMoeError("engine-ended", t("bigmoe.error.notRunning"));
+    return { baseUrl: `${this.access.root}/v1`, headers: this.access.headers };
+  }
+
+  /** The prompt in tokens, counted by the model's own template and tokenizer. Null if not told. */
+  async countTokens(request: Pick<ChatRequest, "model" | "messages">): Promise<number | null> {
+    try {
+      return num((await this.api("POST", "/v1/chat/completions/input_tokens", request)).input_tokens) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** One answer, streamed, with the engine's own figures. */
+  async chat(
+    request: ChatRequest,
+    options: Pick<StreamOptions, "onDelta" | "signal">,
+  ): Promise<{ completion: ChatCompletion; figures: EngineRunFigures }> {
+    const figures: EngineRunFigures = {};
+    const { native } = this.ports;
+    // The processor would otherwise sleep with the screen off, in the middle of a sentence.
+    await native.setBusy(true).catch(() => undefined);
+    this.phase({ phase: "reading" });
+    let writing = false;
+    try {
+      const completion = await streamChat(this.ports.fetch, this.endpoint(), { ...request, return_progress: true }, {
+        signal: options.signal,
+        replaces: (chunk) => object(chunk.bmoe).reset === true,
+        onChunk: (chunk) => {
+          const progress = object(chunk.prompt_progress);
+          const total = num(progress.total);
+          if (total !== undefined && !writing) {
+            this.phase({ phase: "reading", promptTokens: { done: num(progress.processed) ?? 0, total } });
+          }
+          readFigures(chunk, figures);
+        },
+        onDelta: (delta) => {
+          if (!writing) {
+            writing = true;
+            this.phase({ phase: "writing" });
+          }
+          options.onDelta?.(delta);
+        },
+      });
+      figures.promptTokens = completion.usage.promptTokens ?? figures.promptTokens;
+      figures.cachedTokens = completion.usage.cachedPromptTokens ?? figures.cachedTokens;
+      figures.writtenTokens = completion.usage.completionTokens ?? figures.writtenTokens;
+      return { completion, figures };
+    } catch (err) {
+      if (err instanceof ChatClientError && err.kind === "aborted") throw err;
+      throw await this.explain(err, "request-failed");
+    } finally {
+      await native.setBusy(false).catch(() => undefined);
+      const status = await native.status().catch(() => null);
+      this.phase({ phase: status?.running ? "ready" : "idle" });
+    }
+  }
+
+  /** Ends the answer being written, or the prompt being read. The stream then ends by itself. */
+  async cancel(): Promise<void> {
+    await this.api("POST", "/api/cancel");
+  }
+
+  async stop(): Promise<Awaited<ReturnType<BigMoeNative["stop"]>>> {
+    this.phase({ phase: "stopping" });
+    const stopped = await this.ports.native.stop();
+    if (stopped.gone) this.access = null;
+    this.phase({ phase: "idle" });
+    return stopped;
+  }
+}
+
+function readFigures(chunk: Json, into: EngineRunFigures): void {
+  const timings = object(chunk.timings);
+  const summary = object(object(chunk.bmoe).summary);
+  into.readTokens = num(summary.n_prompt) ?? num(timings.prompt_n) ?? into.readTokens;
+  into.cachedTokens = num(timings.cache_n) ?? into.cachedTokens;
+  into.npuTokens = num(summary.prefill_dev_tokens) ?? into.npuTokens;
+  into.readMs = num(timings.prompt_ms) ?? into.readMs;
+  into.readPerSecond = num(timings.prompt_per_second) ?? into.readPerSecond;
+  const first = num(summary.ttft_s);
+  into.firstTokenMs = first !== undefined ? Math.round(first * 1000) : into.firstTokenMs;
+  into.writtenTokens = num(timings.predicted_n) ?? into.writtenTokens;
+  into.writtenPerSecond = num(timings.predicted_per_second) ?? into.writtenPerSecond;
+}

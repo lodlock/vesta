@@ -1011,6 +1011,13 @@ export const THINKING_SWITCH_LANES: Readonly<Record<string, ThinkingSwitchLane>>
     attested: false,
     via: "GenieX's own `applyChatTemplate(..., enableThinking, ...)`",
   },
+  // The engine renders the template with `enable_thinking`, as llama.rn does. Not attested until
+  // a phone run has shown it both ways.
+  bigmoe: {
+    appliesSwitch: true,
+    attested: false,
+    via: "the BigMoE engine's `chat_template_kwargs.enable_thinking`",
+  },
 };
 
 export function thinkingSwitchLane(backend: string): ThinkingSwitchLane {

@@ -49,7 +49,9 @@ describe("LODNARB platform identity", () => {
       "utf8",
     );
     const reflective = [...pkg.matchAll(/"(com\.postcog\.lodnarb\.[A-Za-z]+)"/g)].map((m) => m[1]);
-    expect(reflective.sort()).toEqual(["com.postcog.lodnarb.LodnarbNpuModule", "com.postcog.lodnarb.LodnarbRouterModule"]);
+    expect(reflective.sort()).toEqual([
+      "com.postcog.lodnarb.LodnarbBigMoeModule", "com.postcog.lodnarb.LodnarbNpuModule", "com.postcog.lodnarb.LodnarbRouterModule",
+    ]);
     for (const cls of reflective) expect(rules).toContain(`-keep class ${cls} {`);
     expect(rules).toContain("-keep class com.postcog.lodnarb.** { *; }");
     expect(rules).not.toMatch(/cosmico|vesta/i);

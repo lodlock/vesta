@@ -191,6 +191,10 @@ export function planModelExecution(input: PlannerInput): ExecutionPlan {
       if (comparable && identity.paramsB! > preferred!.paramsB!) {
         exclude("stronger-model", "Larger member of the requested family, outside fallback scope."); continue;
       }
+      if (model.backend === "bigmoe") {
+        // The user picks this engine; nothing falls back to it or away from it by itself.
+        exclude("not-a-fallback-lane", "The BigMoE engine is used only when it is selected."); continue;
+      }
       if (model.backend === "qualcomm_npu") {
         // Before the compatibility check, which takes one boolean and therefore
         // cannot tell an unprobed runtime from an absent one: it answers

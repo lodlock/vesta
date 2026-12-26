@@ -1,0 +1,371 @@
+// The BigMoE lane against a fake engine on a real port: start, load, stream, cancel, crash,
+// long prompts, the NPU rule and the app in the background.
+
+import { BigMoeBackend, type BigMoeBackendPorts } from "../bigmoe-backend";
+import { computeOffers, type BigMoeCompute, type DenseShape } from "../../../bigmoe/compute";
+import { bigMoeActivity, subscribeBigMoeActivity } from "../../../bigmoe/activity";
+import { generationMetadataFromRun, lengthLimitNotice } from "../../generation-metadata";
+import { classifyAttemptFailure } from "../../attempt-failure";
+import type { BackendModelRef } from "../types";
+import { FakeEngine, nodeFetch } from "../../../bigmoe/__tests__/fixtures/fake-engine";
+
+const model: BackendModelRef = {
+  id: "m1",
+  displayName: "Expert 26B",
+  filePath: "file:///data/models/expert%20one.gguf",
+  contextSize: 2048,
+  backend: "bigmoe",
+  artifact: "gguf",
+  quant: "Q4_K_M",
+} as BackendModelRef;
+
+const hello = [{ role: "user" as const, content: "Hello there" }];
+const options = { purpose: "chat" } as never;
+
+let engine: FakeEngine;
+let ask: jest.Mock;
+let saved: BigMoeCompute | null;
+let shape: DenseShape | null;
+let backend: BigMoeBackend;
+
+function make(ports: Partial<BigMoeBackendPorts> = {}) {
+  return new BigMoeBackend({
+    native: () => engine,
+    fetch: nodeFetch,
+    savedCompute: async () => saved,
+    savedShape: async () => shape,
+    offers: computeOffers,
+    ask,
+    ...ports,
+  });
+}
+async function load(on = backend, m = model) {
+  await on.prepare(m);
+  await on.load(m);
+}
+const caught = (p: Promise<unknown>): Promise<Error> => p.then(() => { throw new Error("it did not fail"); }, (e) => e);
+
+beforeEach(() => {
+  engine = new FakeEngine();
+  ask = jest.fn();
+  saved = null;
+  shape = null;
+  backend = make();
+});
+afterEach(async () => { await engine.stop(); });
+
+describe("load", () => {
+  it("starts the engine with the plain path, waits until it is ready and reports what it built", async () => {
+    engine.contextSize = 1536;
+    const phases = new Set<string>();
+    const off = subscribeBigMoeActivity(() => phases.add(bigMoeActivity().phase));
+    await load();
+    off();
+    expect(engine.starts).toEqual([{ modelPaths: ["/data/models/expert one.gguf"], contextSize: 2048, compute: "npu_reads" }]);
+    expect([...phases]).toEqual(["starting", "loading", "ready"]);
+    expect(backend.contextSize()).toBe(1536);
+    expect(backend.loadedSession()).toMatchObject({ backend: "bigmoe", modelId: "m1", computeUnit: "hybrid" });
+    expect(engine.unauthorized).toBe(0);
+  });
+
+  it("passes every part of a split model", async () => {
+    await load(backend, { ...model, filePath: "file:///m/big-00001-of-00002.gguf" });
+    expect(engine.starts[0].modelPaths).toEqual(["/m/big-00001-of-00002.gguf", "/m/big-00002-of-00002.gguf"]);
+  });
+
+  it.each([
+    ["BIGMOE_START_FAILED", "exec format error", "backend-unavailable"],
+    ["BIGMOE_PORT_IN_USE", "cannot listen on 127.0.0.1", "backend-unavailable"],
+    ["BIGMOE_MODEL_REFUSED", "outside the model folder", "compatibility-refused"],
+  ])("a start that fails with %s is told and leaves nothing loaded", async (code, message, kind) => {
+    engine.startError = { code, message };
+    const err = await caught(load());
+    expect(err.message).toContain(message);
+    expect(classifyAttemptFailure(err).kind).toBe(kind);
+    expect(backend.loadedModel()).toBeNull();
+    expect(bigMoeActivity().phase).toBe("idle");
+    // And it can be tried again.
+    engine.startError = null;
+    await load();
+    expect(backend.loadedModel()).not.toBeNull();
+  });
+
+  it("a model the engine cannot open stops the process and gives the engine's reason", async () => {
+    engine.loadError = "unknown architecture";
+    expect((await caught(load())).message).toContain("unknown architecture");
+    expect(engine.running).toBe(false);
+  });
+
+  it("an engine that dies while loading is told as such, not as a network error", async () => {
+    engine.dieWhileLoading = 9;
+    expect((await caught(load())).message).toMatch(/Android ended the BigMoE engine/);
+    expect(backend.loadedModel()).toBeNull();
+  });
+
+  it("does not take an earlier engine's death for this load's failure", async () => {
+    engine.infoBeforeReady = [{ state: "empty", last_load: { outcome: "ended_engine", message: "old" } }];
+    await load();
+    expect(backend.loadedModel()).not.toBeNull();
+  });
+
+  it("never starts a second engine beside a loaded one", async () => {
+    await load();
+    await caught(backend.load({ ...model, id: "m2" }));
+    expect(engine.starts).toHaveLength(1);
+    expect(engine.maxAlive).toBe(1);
+  });
+});
+
+describe("the NPU is never replaced in silence", () => {
+  it.each([
+    "prefill device 'HTP0' is not available here (devices found: CPU); prefill stays on the CPU",
+    "prefill device 'HTP0' did not open (error 1); prefill stays on the CPU",
+    "HTP0 is not kept as the prefill device: results differ",
+  ])("refuses the load and asks: %s", async (line) => {
+    engine.npuLog = [line];
+    const err = await caught(load());
+    expect(err.message).toContain(line);
+    expect(classifyAttemptFailure(err).kind).toBe("compute-unavailable");
+    expect(ask).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", loadFailed: true });
+    expect(engine.running).toBe(false);
+    // Nothing was started again on the CPU.
+    expect(engine.starts.map((s) => s.compute)).toEqual(["npu_reads"]);
+  });
+
+  it("says so when the failed NPU test ends the load", async () => {
+    engine.npuLog = [];
+    engine.loadError = "HTP0 is not kept as the prefill device: results differ";
+    expect(classifyAttemptFailure(await caught(load())).kind).toBe("compute-unavailable");
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it("CPU only, once chosen, starts without the NPU and asks nothing", async () => {
+    saved = "cpu_only";
+    engine.npuLog = [];
+    engine.turn = (turn) => { turn.text("Hi"); turn.finish({ summary: { prefill_dev_tokens: 0 } }); };
+    await load();
+    expect(engine.starts[0].compute).toBe("cpu_only");
+    const { run } = await backend.generate(hello, options);
+    expect(run?.computeLabel).toBe("CPU");
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("a saved NPU choice on a phone without that chip is refused, not changed", async () => {
+    saved = "npu_reads";
+    engine.probeResult = { ...engine.probeResult, soc: "SM8650" };
+    expect((await caught(load())).message).toContain("SM8650");
+    expect(engine.starts).toHaveLength(0);
+  });
+
+  it("without a choice, a phone without that chip gets CPU only", async () => {
+    engine.probeResult = { ...engine.probeResult, soc: "SM8650" };
+    await load();
+    expect(engine.starts[0].compute).toBe("cpu_only");
+  });
+
+  it("a prompt the CPU read is labelled so, and asked about", async () => {
+    await load();
+    engine.turn = (turn) => { turn.text("Hi"); turn.finish({ summary: { prefill_dev_tokens: 0, n_prompt: 400 } }); };
+    const { run } = await backend.generate(hello, options);
+    expect(run?.computeLabel).toMatch(/^CPU/);
+    expect(ask).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", loadFailed: false });
+  });
+
+  it("a prompt too short for the NPU is no reason to ask", async () => {
+    await load();
+    engine.turn = (turn) => { turn.text("Hi"); turn.finish({ summary: { prefill_dev_tokens: 0, n_prompt: 9 } }); };
+    const { run } = await backend.generate(hello, options);
+    expect(run?.computeLabel).toMatch(/^CPU/);
+    expect(ask).not.toHaveBeenCalled();
+  });
+});
+
+describe("ordinary models with layers on the NPU", () => {
+  beforeEach(() => { shape = { layers: 40, sizeBytes: 6.9e9 }; });
+  const buffers = ["load_tensors:   CPU_Mapped model buffer size =  3900.00 MiB", "load_tensors:        HTP0 model buffer size =  2640.50 MiB"];
+
+  it("shows where the weights are, by the engine's buffers", async () => {
+    saved = "npu_layers:16";
+    engine.npuLog = buffers;
+    await load();
+    expect(engine.starts[0]).toMatchObject({ compute: "npu_layers:16", microBatch: 512 });
+    expect(backend.loadedSession()?.computeUnit).toBe("hybrid");
+    expect((await backend.generate(hello, options)).run?.computeLabel).toBe("NPU 2.8 GB, CPU 4.1 GB");
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [["load_tensors: offloaded 41/41 layers to GPU", buffers[0]]],
+    [[]],
+  ])("refuses a load whose layers are not shown on the NPU: %j", async (lines) => {
+    saved = "npu_only";
+    engine.npuLog = lines;
+    expect((await caught(load())).message).toContain("no part of the model was put on the NPU");
+    expect(engine.running).toBe(false);
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the engine vanishes under a visible answer", () => {
+  const visible = { purpose: "foreground" } as never;
+  beforeEach(() => load());
+
+  it("keeps the text, says why, and starts again only for the next message", async () => {
+    engine.turn = (turn) => {
+      turn.text("Once upon");
+      setTimeout(() => {
+        engine.npuLog = ["ggml-hex: HTP0 no answer from the NPU for 120 s"];
+        turn.die(6);
+      }, 10);
+    };
+    const result = await backend.generate(hello, visible);
+    expect(result).toMatchObject({ text: "Once upon", stoppedByUser: false });
+    expect(lengthLimitNotice(generationMetadataFromRun(result.run!))).toMatch(/^Cut off · The NPU gave no answer for 120 seconds/);
+    expect(backend.loadedModel()).toBeNull();
+    expect(engine.starts).toHaveLength(1);
+    engine.npuLog = [];
+    engine.turn = (turn) => { turn.text("Again"); turn.finish(); };
+    await load();
+    expect((await backend.generate(hello, visible)).text).toBe("Again");
+    expect(engine.starts).toHaveLength(2);
+  });
+
+  it("is an error when there is no text yet", async () => {
+    engine.turn = (turn) => { turn.text("", "Hmm"); setTimeout(() => turn.die(9), 10); };
+    expect((await caught(backend.generate(hello, visible))).message).toMatch(/Android ended/);
+  });
+});
+
+describe("generate", () => {
+  beforeEach(() => load());
+
+  it("streams, and records the engine's own figures", async () => {
+    engine.turn = (turn) => { turn.text("One "); turn.text("twö"); turn.finish(); };
+    const tokens: string[] = [];
+    const result = await backend.generate(hello, { purpose: "chat", temperature: 0.7, maxTokens: 100, enableThinking: false } as never, (x) => tokens.push(x));
+    expect(tokens.join("")).toBe("One twö");
+    expect(result).toMatchObject({ text: "One twö", tokensPredicted: 5, tokensPerSecond: 7.5, stoppedByUser: false });
+    expect(result.run).toMatchObject({
+      backend: "bigmoe", computeLabel: "NPU read, CPU wrote", promptTokens: 120, cachedPromptTokens: 20,
+      ttftMs: 1500, prefillTokensPerSecond: 100, reusedSession: false, stopReason: "stop",
+    });
+    expect(engine.bodies[0]).toMatchObject({ stream: true, temperature: 0.7, chat_template_kwargs: { enable_thinking: false } });
+    expect((await backend.generate(hello, options)).run?.reusedSession).toBe(true);
+  });
+
+  it("puts reasoning into a think block, in the stream and in the result", async () => {
+    engine.turn = (turn) => { turn.text("", "Let me "); turn.text("", "see."); turn.text("42"); turn.finish(); };
+    const tokens: string[] = [];
+    const { text } = await backend.generate(hello, options, (x) => tokens.push(x));
+    expect(text).toBe("<think>Let me see.</think>\n42");
+    expect(tokens.join("")).toBe(text);
+  });
+
+  it("the final text is right after the engine took text back", async () => {
+    engine.turn = (turn) => {
+      turn.text("Hello wrold");
+      turn.send({ choices: [{ index: 0, delta: { content: "Hello world" }, finish_reason: null }], bmoe: { reset: true } });
+      turn.text("!");
+      turn.finish();
+    };
+    expect((await backend.generate(hello, options)).text).toBe("Hello world!");
+  });
+
+  it("cancel keeps the text so far and the engine stays usable", async () => {
+    engine.turn = async (turn) => {
+      turn.text("Once upon");
+      await turn.cancelled;
+      turn.finish({ reason: "cancelled" });
+    };
+    const result = await backend.generate(hello, options, () => backend.stop());
+    expect(result).toMatchObject({ text: "Once upon", stoppedByUser: true });
+    expect(engine.requests).toContain("POST /api/cancel");
+    engine.turn = (turn) => { turn.text("Again"); turn.finish(); };
+    expect((await backend.generate(hello, options)).text).toBe("Again");
+    expect(engine.starts).toHaveLength(1);
+  });
+
+  it("a crash in the middle of an answer is an error, and the next load starts a new engine", async () => {
+    engine.turn = (turn) => { turn.text("Once upon"); setTimeout(() => turn.die(9), 10); };
+    const seen: string[] = [];
+    const err = await caught(backend.generate(hello, options, (x) => seen.push(x)));
+    expect(seen.join("")).toBe("Once upon");
+    expect(err.message).toMatch(/Android ended the BigMoE engine/);
+    expect(backend.loadedModel()).toBeNull();
+    expect(backend.getDiagnostics().details.lastExit).toContain("signal 9");
+    engine.turn = (turn) => { turn.text("Back"); turn.finish(); };
+    await load();
+    expect((await backend.generate(hello, options)).text).toBe("Back");
+  });
+
+  it("an error inside the stream is not a finished answer, and the model stays loaded", async () => {
+    engine.turn = (turn) => {
+      turn.text("Half");
+      turn.send({ error: { message: "decode failed", code: "failed" } });
+    };
+    expect((await caught(backend.generate(hello, options))).message).toContain("decode failed");
+    expect(backend.loadedModel()).not.toBeNull();
+  });
+
+  it("a long prompt loses its oldest turns, and never the system prompt or the last message", async () => {
+    const words = (n: number) => Array(n).fill("word").join(" ");
+    const messages = [
+      { role: "system" as const, content: "Be kind" },
+      ...Array.from({ length: 20 }, (_, i) => ({
+        role: (i % 2 ? "assistant" : "user") as "assistant" | "user", content: `${i} ${words(150)}`,
+      })),
+      { role: "user" as const, content: "And now?" },
+    ];
+    const { run } = await backend.generate(messages, options);
+    const sent = engine.bodies[0].messages;
+    expect(sent.length).toBeLessThan(messages.length);
+    expect(sent[0]).toEqual(messages[0]);
+    expect(sent[1].role).toBe("user");
+    expect(sent.at(-1)).toEqual(messages.at(-1));
+    expect(engine.countTokens(sent)).toBeLessThan(2048);
+    expect(run?.historyTrimmed).toBe(true);
+  });
+
+  it("a single message that is too long gets a clear answer", async () => {
+    engine.turn = (turn) => turn.send({ error: { message: "too long", code: "context_full" } });
+    expect((await caught(backend.generate(hello, options))).message).toMatch(/too long for this model's context/);
+  });
+
+  it("in the background: the processor is kept awake for the answer and released after it, also on failure", async () => {
+    await backend.generate(hello, options);
+    engine.turn = (turn) => turn.send({ error: { message: "x", code: "failed" } });
+    await caught(backend.generate(hello, options));
+    expect(engine.busy).toEqual([true, false, true, false]);
+  });
+
+  it("in the background: an engine that Android ended while idle is loaded again with the same choice", async () => {
+    engine.die(9);
+    expect((await backend.generate(hello, options)).text).toBe("Hello");
+    expect(engine.starts).toHaveLength(2);
+    expect(engine.starts[1]).toEqual(engine.starts[0]);
+    expect(engine.maxAlive).toBe(1);
+  });
+});
+
+describe("unload", () => {
+  it("proves the release with the ended process", async () => {
+    await load();
+    const receipt = await backend.unload();
+    expect(receipt.released).toBe(true);
+    expect(backend.loadedModel()).toBeNull();
+    expect(engine.running).toBe(false);
+  });
+
+  it("an engine that does not go stays accounted for", async () => {
+    await load();
+    jest.spyOn(engine, "stop").mockResolvedValueOnce({ wasRunning: true, gone: false, forced: true, tookMs: 9 });
+    expect((await backend.unload()).released).toBe(false);
+    expect(backend.loadedModel()).not.toBeNull();
+  });
+});
+
+it("claims only rows registered for it", () => {
+  expect(backend.supports(model)).toBe(true);
+  expect(backend.supports({ ...model, backend: "llama_cpp" })).toBe(false);
+  expect(make({ native: () => null }).supports(model)).toBe(false);
+});
