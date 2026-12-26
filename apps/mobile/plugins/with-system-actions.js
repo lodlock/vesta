@@ -13,6 +13,7 @@ const {
 const fs = require("fs");
 const path = require("path");
 const { requestedFeature, setFeatureStamp } = require("./build-features");
+const { withPublicBuild } = require("./public-build");
 
 // Template drift is a hard error throughout this plugin. Every edit below is
 // mandatory for the app to work (a native package that is not registered, a
@@ -223,7 +224,7 @@ const LEGACY_PACKAGING_PROPERTY = "expo.useLegacyPackaging";
 // regenerated from scratch: a non-NPU prebuild over a tree that once had the
 // flag set has to take the raised floor back out, or a default build would
 // quietly keep it.
-function withNpuGradleProperties(config, npu) {
+function withNpuGradleProperties(config, npu, publicBuild) {
   return withGradleProperties(config, (cfg) => {
 
     // minSdk is ADDED for an NPU build and REMOVED otherwise: it is not part of
@@ -245,8 +246,11 @@ function withNpuGradleProperties(config, npu) {
     // matters: android/ is generated but not always regenerated from scratch,
     // and a default build over a tree that once had LODNARB_ENABLE_NPU=1 must not
     // inherit a single-ABI, library-extracting configuration.
-    setProperty(cfg.modResults, ABI_PROPERTY, npu ? NPU_ABIS : TEMPLATE_ABIS);
-    setProperty(cfg.modResults, LEGACY_PACKAGING_PROPERTY, npu ? "true" : "false");
+    //
+    // A public build uses both values too: it is made for one phone, and
+    // compressed libraries keep the download small.
+    setProperty(cfg.modResults, ABI_PROPERTY, npu || publicBuild ? NPU_ABIS : TEMPLATE_ABIS);
+    setProperty(cfg.modResults, LEGACY_PACKAGING_PROPERTY, npu || publicBuild ? "true" : "false");
 
     // What this execution applied, recorded in the tree it applied it to. Build
     // provenance and the Gradle report read this, never the environment.
@@ -272,7 +276,15 @@ function setProperty(properties, key, value) {
 
 function withGenieX(config) {
   const npu = requestedFeature("npu");
-  config = withNpuGradleProperties(config, npu);
+  const publicBuild = requestedFeature("publicBuild");
+  if (npu && publicBuild) {
+    throw new Error(
+      "[with-system-actions] LODNARB_PUBLIC_BUILD and LODNARB_ENABLE_NPU are both set. " +
+        "A public build must not contain Qualcomm's GenieX.",
+    );
+  }
+  config = withNpuGradleProperties(config, npu, publicBuild);
+  config = withPublicBuild(config, publicBuild);
 
   // The dependency is symmetrical for the same reason: a stale geniex line left
   // by an earlier NPU prebuild would pull the proprietary AAR into a build that

@@ -1,0 +1,270 @@
+#!/usr/bin/env node
+// The gate of the public build: reads a FINISHED APK and refuses it when it
+// contains a Qualcomm binary or something built with the Hexagon SDK.
+//
+//   node plugins/public-apk-gate.js <apk> [--engine-manifest <json>]
+//
+// It does not trust the build profile, the stamps or file names alone. Every
+// entry of the APK is read:
+//
+//   NAME      file names of GenieX, QNN/QAIRT, SNPE and the Hexagon libraries.
+//   HEXAGON   any ELF file for the Hexagon processor (e_machine 164), whatever
+//             it is called.
+//   CONTENT   marks inside ELF files: the QNN interface, GenieX, the SDK's
+//             compiler and paths, FastRPC stubs.
+//   CLASS     GenieX/Qualcomm classes and LODNARB's NPU bridge in the DEX code.
+//   DECLARED  the phone's DSP library declared in the manifest.
+//   MISSING   the parts a usable public app needs, among them the GPU library
+//             (and that it still links to OpenCL). Without this an APK with
+//             nothing in it would pass.
+//
+// Archives inside the APK are opened as well. What the gate cannot see: a
+// binary that is encrypted or packed in a format other than zip.
+//
+// ENGINES BUILT FROM PUBLIC SOURCES (Bestagon). Such an engine has a Hexagon
+// library and FastRPC calls by nature, without the SDK. --engine-manifest names
+// a JSON file that the CI step which BUILT the engine writes:
+//
+//   [{ "path": "lib/arm64-v8a/libbestagon-….so", "sha256": "<64 hex>",
+//      "source": "https://github.com/…", "commit": "<40 hex>" }, …]
+//
+// Exactly the two names in ENGINE_PAIR are possible, and only both together:
+// host and DSP library talk to each other without a version check.
+//
+// For exactly these bytes the HEXAGON rule and the FastRPC marks do not apply,
+// and the manifest may declare the phone's DSP library.
+// The names of others and the marks of the SDK, QNN and GenieX still do. The
+// hash in the finished APK also shows that Gradle did not strip the files.
+//
+// The open DSP library imports HAP_debug_v2 by name. That is a function of the
+// phone's firmware, not a mark of the SDK, and is not looked for.
+//
+// Exit 0: passed. 1: refused, one line per finding. 2: wrong usage.
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+
+const { Buffer } = require("buffer");
+const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+
+const EM_HEXAGON = 164;
+/** name → processor, and what the file must contain to be that library at all. */
+const ENGINE_PAIR = {
+  "libbestagon-bigmoe-server.so": { machine: 183, contains: ["htp_iface", "libbestagon-bigmoe-htp-"] },
+  "libbestagon-bigmoe-htp-v81.so": { machine: EM_HEXAGON, contains: ["htp_iface", "libbestagon-bigmoe-htp-v81.so"] },
+};
+
+/** Matched against the file name (last path part), ignoring case. */
+const FORBIDDEN_NAMES = [
+  [/^libqnn/i, "Qualcomm QNN/QAIRT"],
+  [/^lib(geniex|genie)/i, "Qualcomm GenieX"],
+  [/^libnpu_jni\.so$/i, "Qualcomm GenieX"],
+  [/^lib(snpe|hta_|platformvalidator|calculator)/i, "Qualcomm QNN/SNPE"],
+  [/^lib[a-z]*(cdsprpc|adsprpc|sdsprpc)/i, "Qualcomm FastRPC"],
+  [/^libggml-(hexagon|htp)/i, "ggml Hexagon backend"],
+  [/skel\.so$/i, "Hexagon DSP library"],
+  [/v\d\dstub\.so$/i, "Hexagon DSP stub"],
+  [/\.(dlc|serialized)$/i, "Qualcomm model container"],
+];
+
+/** Never acceptable in an ELF file. */
+const SDK_MARKS = [
+  "QnnInterface_get",
+  "QnnSystemInterface_get",
+  "QnnBackend_",
+  "libQnn",
+  "geniex",
+  "libSNPE",
+  "Hexagon Clang",
+  "hexagon-sdk",
+  "HEXAGON_SDK",
+];
+
+/** Host code that talks to the DSP. Acceptable only in a named public engine. */
+const DSP_MARKS = ["remote_handle64_open", "htp_iface", "libcdsprpc", "libadsprpc", "rpcmem_"];
+
+/**
+ * Known files with a harmless mark, each with the reason. Only these marks are
+ * excused, only in this file.
+ */
+const EXCUSED = {
+  "lib/arm64-v8a/liblitertlm_jni.so": {
+    marks: ["libcdsprpc", "rpcmem_"],
+    why:
+      "Google's LiteRT-LM (Apache-2.0) looks these functions up in the phone's own library at run time, " +
+      "for shared buffers. It contains no QNN and no DSP code.",
+  },
+};
+
+const FORBIDDEN_CLASSES = ["Lcom/geniex/", "Lcom/qualcomm/", "Lcom/postcog/lodnarb/LodnarbNpuModule;"];
+
+const GPU_LIBRARY = "lib/arm64-v8a/librnllama_v8_2_dotprod_i8mm_hexagon_opencl.so";
+const REQUIRED = [
+  "AndroidManifest.xml",
+  "classes.dex",
+  "assets/app.config",
+  "assets/index.android.bundle",
+  "lib/arm64-v8a/librnllama_v8_2_dotprod_i8mm.so",
+  GPU_LIBRARY,
+  "lib/arm64-v8a/librnllama_jni_v8_2_dotprod_i8mm_hexagon_opencl.so",
+];
+
+function isElf(bytes) {
+  return bytes.length >= 20 && bytes.readUInt32BE(0) === 0x7f454c46;
+}
+
+function isZip(bytes) {
+  return bytes.length >= 4 && bytes.readUInt32BE(0) === 0x504b0304;
+}
+
+function elfMachine(bytes) {
+  return bytes[5] === 2 ? bytes.readUInt16BE(18) : bytes.readUInt16LE(18);
+}
+
+/** Validates an engine manifest and returns path → entry. Throws on any doubt. */
+function parseEngineManifest(value) {
+  if (!Array.isArray(value)) throw new Error("the engine manifest is not a list");
+  const out = new Map();
+  for (const e of value) {
+    const name = e && typeof e.path === "string" ? path.posix.basename(e.path) : "";
+    if (!e || e.path !== `lib/arm64-v8a/${name}` || !Object.hasOwn(ENGINE_PAIR, name)) {
+      throw new Error(`engine manifest: '${e && e.path}' is not one of the two engine libraries`);
+    }
+    if (!/^[0-9a-f]{64}$/.test(e.sha256)) throw new Error(`engine manifest: ${name} has no SHA-256`);
+    if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(e.source)) {
+      throw new Error(`engine manifest: ${name} names no public GitHub source`);
+    }
+    if (!/^[0-9a-f]{40}$/.test(e.commit)) throw new Error(`engine manifest: ${name} names no commit`);
+    if (out.has(e.path)) throw new Error(`engine manifest: ${name} is listed twice`);
+    out.set(e.path, e);
+  }
+  for (const name of Object.keys(ENGINE_PAIR)) {
+    if (!out.has(`lib/arm64-v8a/${name}`)) throw new Error(`engine manifest: ${name} is missing; the two libraries belong together`);
+  }
+  return out;
+}
+
+/** Findings for one file. `file` is its path in the APK. */
+function inspectFile(file, bytes, engines = new Map()) {
+  const findings = [];
+  const add = (rule, detail) => findings.push({ rule, file, detail });
+  const name = file.split(/[/!]/).pop();
+
+  for (const [pattern, what] of FORBIDDEN_NAMES) {
+    if (pattern.test(name)) {
+      add("NAME", what);
+      break;
+    }
+  }
+
+  if (isElf(bytes)) {
+    const engine = engines.get(file);
+    let publicEngine = false;
+    if (engine) {
+      const actual = crypto.createHash("sha256").update(bytes).digest("hex");
+      const wanted = ENGINE_PAIR[name];
+      if (actual !== engine.sha256) {
+        add("ENGINE", `is not the file that was built (SHA-256 ${actual}, expected ${engine.sha256})`);
+      } else if (elfMachine(bytes) !== wanted.machine || !wanted.contains.every((m) => bytes.includes(m))) {
+        add("ENGINE", "is not the library its name says");
+      } else {
+        publicEngine = true;
+      }
+    }
+    if (elfMachine(bytes) === EM_HEXAGON && !publicEngine) add("HEXAGON", "library for the Hexagon processor");
+    const excused = EXCUSED[file] ? EXCUSED[file].marks : [];
+    const marks = publicEngine ? SDK_MARKS : [...SDK_MARKS, ...DSP_MARKS];
+    const found = marks.filter((m) => !excused.includes(m) && bytes.includes(m));
+    if (found.length > 0) add("CONTENT", `contains ${found.join(", ")}`);
+  }
+
+  if (/\.dex$/.test(name)) {
+    const found = FORBIDDEN_CLASSES.filter((c) => bytes.includes(c));
+    if (found.length > 0) add("CLASS", `contains ${found.join(", ")}`);
+  }
+
+  // An engine built from public sources reaches the DSP through the phone's own
+  // library and may declare it.
+  if (file === "AndroidManifest.xml" && engines.size === 0) {
+    // Binary XML keeps its strings as UTF-8 or UTF-16.
+    if (bytes.includes("libcdsprpc.so") || bytes.includes(Buffer.from("libcdsprpc.so", "utf16le"))) {
+      add("DECLARED", "declares libcdsprpc.so");
+    }
+  }
+  return findings;
+}
+
+async function inspectZip(bytes, prefix, engines, seen, depth) {
+  const JSZip = require("jszip");
+  const zip = await JSZip.loadAsync(bytes);
+  const findings = [];
+  for (const entry of Object.values(zip.files)) {
+    if (entry.dir) continue;
+    const file = prefix + entry.name;
+    const content = await entry.async("nodebuffer");
+    seen.set(file, content.length);
+    findings.push(...inspectFile(file, content, engines));
+    if (file === GPU_LIBRARY && !content.includes("libOpenCL.so")) {
+      findings.push({ rule: "MISSING", file, detail: "the GPU library does not link to OpenCL" });
+    }
+    if (isZip(content)) {
+      if (depth >= 3) findings.push({ rule: "UNREAD", file, detail: "archives nested too deeply" });
+      else findings.push(...(await inspectZip(content, `${file}!`, engines, seen, depth + 1)));
+    }
+  }
+  return findings;
+}
+
+/**
+ * @param {Buffer} bytes the APK
+ * @param {Map<string, object>} [engines] from parseEngineManifest
+ * @returns {Promise<{ok: boolean, files: number, findings: {rule: string, file: string, detail: string}[]}>}
+ */
+async function inspectApk(bytes, engines = new Map()) {
+  const seen = new Map();
+  const findings = await inspectZip(bytes, "", engines, seen, 0);
+  for (const file of REQUIRED) {
+    if (!seen.get(file)) findings.push({ rule: "MISSING", file, detail: "not in the APK, or empty" });
+  }
+  for (const file of engines.keys()) {
+    if (!seen.has(file)) findings.push({ rule: "MISSING", file, detail: "named in the engine manifest, not in the APK" });
+  }
+  return { ok: findings.length === 0, files: seen.size, findings };
+}
+
+async function main(argv, out = console) {
+  const [apk, flag, manifest, ...rest] = argv;
+  if (!apk || apk.startsWith("--") || rest.length > 0 || (flag !== undefined && (flag !== "--engine-manifest" || !manifest))) {
+    out.error("usage: public-apk-gate.js <apk> [--engine-manifest <json>]");
+    return 2;
+  }
+  let result;
+  try {
+    const engines = manifest ? parseEngineManifest(JSON.parse(fs.readFileSync(manifest, "utf8"))) : new Map();
+    result = await inspectApk(fs.readFileSync(apk), engines);
+  } catch (e) {
+    // An APK that cannot be read has not passed.
+    out.error(`PUBLIC GATE: REFUSED. The APK could not be checked: ${e && e.message ? e.message : e}`);
+    return 1;
+  }
+  for (const f of result.findings) out.error(`${f.rule}: ${f.file}: ${f.detail}`);
+  if (!result.ok) {
+    out.error(`PUBLIC GATE: REFUSED. ${result.findings.length} findings in ${result.files} files. Do not publish this APK.`);
+    return 1;
+  }
+  out.log(`PUBLIC GATE: passed. ${result.files} files read; no Qualcomm binary and nothing built with the Hexagon SDK found.`);
+  return 0;
+}
+
+module.exports = { inspectFile, inspectApk, parseEngineManifest, main, REQUIRED, GPU_LIBRARY, EXCUSED, ENGINE_PAIR };
+
+if (require.main === module) {
+  main(process.argv.slice(2)).then(
+    (code) => (process.exitCode = code),
+    (e) => {
+      console.error(e && e.stack ? e.stack : String(e));
+      process.exitCode = 1;
+    },
+  );
+}

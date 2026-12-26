@@ -19,7 +19,7 @@ import { spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { generateTree, setTreeProperty, FULL_ENV, DEFAULT_ENV, MOBILE_ROOT } from "./fixtures/generated-tree";
+import { generateTree, setTreeProperty, FULL_ENV, DEFAULT_ENV, PUBLIC_ENV, MOBILE_ROOT } from "./fixtures/generated-tree";
 
 const SCRIPT = path.resolve(MOBILE_ROOT, "..", "..", "scripts", "build-release.ps1");
 const RUN = "testrun0001";
@@ -80,7 +80,7 @@ type Result = {
   creds: string[];
 };
 
-const MANAGED = ["LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PREBUILD_RUN", ...CREDENTIAL_ENV];
+const MANAGED = ["LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PUBLIC_BUILD", "LODNARB_ENABLE_BIGMOE", "LODNARB_PREBUILD_RUN", ...CREDENTIAL_ENV];
 
 let root = "";
 const stage: Record<string, string> = {};
@@ -96,6 +96,7 @@ async function apk(
   // What the fake Gradle's output-metadata.json records as the manifest's
   // versionName; null writes no metadata file at all.
   versionName: string | null = `0.4.0.${versionCode}`,
+  extraFiles: Record<string, Buffer | string> = {},
 ) {
   if (versionName !== null) {
     fs.writeFileSync(
@@ -105,6 +106,7 @@ async function apk(
   }
   const JSZip = require("jszip");
   const zip = new JSZip();
+  for (const [name, content] of Object.entries(extraFiles)) zip.file(name, content);
   zip.file(
     "assets/app.config",
     JSON.stringify({
@@ -117,6 +119,15 @@ async function apk(
   return file;
 }
 
+const PUBLIC_FEATURES = { npu: "off", router: "on", schedulingOnly: "off", publicBuild: "on" };
+/** Everything the public gate requires of an APK, as empty shells. */
+function publicFiles(): Record<string, Buffer | string> {
+  const gate = require("../public-apk-gate");
+  const files: Record<string, Buffer | string> = {};
+  for (const f of gate.REQUIRED) if (f !== "assets/app.config") files[f] = "libOpenCL.so";
+  return files;
+}
+
 const FULL_FEATURES = { npu: "on", router: "on", schedulingOnly: "off" };
 
 beforeAll(async () => {
@@ -124,6 +135,13 @@ beforeAll(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "lodnarb-build-script-"));
   stage.full = await generateTree(path.join(root, "stage-full"), { ...FULL_ENV, LODNARB_PREBUILD_RUN: RUN });
   stage.default = await generateTree(path.join(root, "stage-default"), { ...DEFAULT_ENV, LODNARB_PREBUILD_RUN: RUN });
+  stage.public = await generateTree(path.join(root, "stage-public"), { ...PUBLIC_ENV, LODNARB_PREBUILD_RUN: RUN });
+  stage.publicApk = await apk(path.join(root, "public.apk"), 1101, SHA, PUBLIC_FEATURES, OFFICIAL_SIGNING, undefined, publicFiles());
+  // Stamped and signed as public, but with a Qualcomm library in it.
+  stage.publicQnnApk = await apk(path.join(root, "public-qnn.apk"), 1101, SHA, PUBLIC_FEATURES, OFFICIAL_SIGNING, undefined, {
+    ...publicFiles(),
+    "lib/arm64-v8a/libQnnHtp.so": "x",
+  });
   stage.broken = await generateTree(path.join(root, "stage-broken"), { ...FULL_ENV, LODNARB_PREBUILD_RUN: RUN });
   setTreeProperty(stage.broken, "expo.useLegacyPackaging", "false");
   // A previous run's correctly stamped full tree: what a declined prebuild leaves.
@@ -204,7 +222,7 @@ function harness(cases: Case[], shell: string): string {
     if (pKind === "regen") {
       prebuildBody = `Remove-Item -LiteralPath (Join-Path $m 'android') -Recurse -Force; Copy-Item -LiteralPath ${psq(stage[pArg])} -Destination (Join-Path $m 'android') -Recurse`;
     } else if (pKind === "fail") {
-      prebuildBody = "cmd /c exit 7";
+      prebuildBody = "& node -e 'process.exit(7)'";
     }
     const g = c.gradle.split(":");
     let gradleBody = "";
@@ -216,7 +234,7 @@ function harness(cases: Case[], shell: string): string {
         (fs.existsSync(meta) ? `; Copy-Item -LiteralPath ${psq(meta)} -Destination (Join-Path ${outDir} 'output-metadata.json')` : "");
       if (g[0] === "ok") gradleBody += `; Set-Content -LiteralPath (Join-Path $m 'version.properties') -Value 'VERSION_CODE=${g[2]}'`;
     } else if (g[0] === "fail") {
-      gradleBody = "cmd /c exit 1";
+      gradleBody = "& node -e 'process.exit(1)'";
     } else if (g[0] === "throw") {
       gradleBody = "throw 'gradle exploded'";
     }
@@ -235,7 +253,7 @@ function harness(cases: Case[], shell: string): string {
       `$env:FAKE_SIGNER_DIGEST = ${psq(c.signer === "debug" ? OTHER_CERT : (c.signer ?? RELEASE_CERT))}; $env:FAKE_SIGNER_DN = ${psq(c.signer === "debug" ? "CN=Android Debug, O=Android, C=US" : "CN=Test")}`,
       // What each later step can see of the injected credentials, and how Gradle was asked to run.
       "$recCreds = { param($what, $ctx) Add-Content -LiteralPath $cr -Value (\"$what OPW=\" + $env:ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD + '|OKPW=' + $env:ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_PASSWORD + '|CPW=' + $env:ORG_GRADLE_PROJECT_LODNARB_COMMUNITY_STORE_PASSWORD + '|MODE=' + $ctx.Signing + '|NODAEMON=' + $ctx.NoDaemon) }.GetNewClosure()",
-      "$rec = { param($what) Add-Content -LiteralPath $t -Value (\"$what NPU=\" + $env:LODNARB_ENABLE_NPU + '|ROUTER=' + $env:LODNARB_ENABLE_ROUTER + '|SCHED=' + (Test-Path Env:LODNARB_SCHEDULING_ONLY) + '|RUN=' + $env:LODNARB_PREBUILD_RUN) }.GetNewClosure()",
+      "$rec = { param($what) Add-Content -LiteralPath $t -Value (\"$what NPU=\" + $env:LODNARB_ENABLE_NPU + '|ROUTER=' + $env:LODNARB_ENABLE_ROUTER + '|SCHED=' + (Test-Path Env:LODNARB_SCHEDULING_ONLY) + $(if ($env:LODNARB_PUBLIC_BUILD) { '|PUBLIC=' + $env:LODNARB_PUBLIC_BUILD }) + '|RUN=' + $env:LODNARB_PREBUILD_RUN) }.GetNewClosure()",
       `$steps = @{`,
       `  Prebuild = { param($ctx) & $rec 'prebuild'; ${prebuildBody} }.GetNewClosure()`,
       `  Gradle = { param($ctx) & $rec 'gradle'; & $recCreds 'gradle' $ctx; ${gradleBody} }.GetNewClosure()`,
@@ -267,7 +285,7 @@ function run(shell: string, cases: Case[]): Record<string, Result> {
     encoding: "utf8",
     windowsHide: true,
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, LODNARB_ENABLE_NPU: undefined, LODNARB_ENABLE_ROUTER: undefined, LODNARB_SCHEDULING_ONLY: undefined, LODNARB_PREBUILD_RUN: undefined, LODNARB_APKSIGNER: stage.apksigner, GRADLE_USER_HOME: path.join(root, "no-gradle-home"), ...Object.fromEntries(CREDENTIAL_ENV.map((k) => [k, undefined])) },
+    env: { ...process.env, LODNARB_ENABLE_NPU: undefined, LODNARB_ENABLE_ROUTER: undefined, LODNARB_SCHEDULING_ONLY: undefined, LODNARB_PUBLIC_BUILD: undefined, LODNARB_PREBUILD_RUN: undefined, LODNARB_APKSIGNER: stage.apksigner, GRADLE_USER_HOME: path.join(root, "no-gradle-home"), ...Object.fromEntries(CREDENTIAL_ENV.map((k) => [k, undefined])) },
   });
   const results: Record<string, Result> = {};
   for (const line of (r.stdout ?? "").split(/\r?\n/)) {
@@ -288,6 +306,8 @@ const steps = (r: Result) => r.trace.map((l) => l.split(" ")[0]);
 const ENV0: EnvSpec = { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { absent: true }, LODNARB_SCHEDULING_ONLY: { absent: true }, LODNARB_PREBUILD_RUN: { absent: true } };
 
 const CASES: Case[] = [
+  { name: "public", profile: "public", env: ENV0, prebuild: "regen:public", gradle: "ok:publicApk:1101" },
+  { name: "public-with-qualcomm", profile: "public", env: ENV0, prebuild: "regen:public", gradle: "ok:publicQnnApk:1101" },
   {
     name: "success",
     env: { LODNARB_ENABLE_NPU: { absent: true }, LODNARB_ENABLE_ROUTER: { value: "caller-router" }, LODNARB_SCHEDULING_ONLY: { value: "1" }, LODNARB_PREBUILD_RUN: { value: "caller-run-token" } },
@@ -491,7 +511,7 @@ const CASES: Case[] = [
   },
 ];
 
-describeIfShell.each(SHELLS)("scripts/build-release.ps1 under %s", (shell) => {
+describeIfShell.each(SHELLS.length > 0 ? SHELLS : ["no PowerShell here"])("scripts/build-release.ps1 under %s", (shell) => {
   let results: Record<string, Result> = {};
   beforeAll(() => {
     results = run(shell, CASES);
@@ -528,6 +548,18 @@ describeIfShell.each(SHELLS)("scripts/build-release.ps1 under %s", (shell) => {
     expect(r.token).toBe(RUN);
     // Official mode, asked of Gradle explicitly; no credential injected, daemon allowed.
     expect(r.creds[0]).toBe("gradle OPW=|OKPW=|CPW=|MODE=official|NODAEMON=False");
+  });
+
+  it("public: passes the gate, and an APK with a Qualcomm library in it stops the build", () => {
+    const ok = get("public");
+    expect({ exit: ok.exit, output: ok.exit === 0 ? "" : ok.output }).toEqual({ exit: 0, output: "" });
+    expect(ok.trace[0]).toBe(`prebuild NPU=|ROUTER=1|SCHED=False|PUBLIC=1|RUN=${RUN}`);
+    expect(ok.output).toContain("PUBLIC GATE: passed.");
+    const bad = get("public-with-qualcomm");
+    expect(bad.exit).toBe(1);
+    expect(bad.output).toContain("NAME: lib/arm64-v8a/libQnnHtp.so");
+    expect(bad.output).toContain("must not be published");
+    expect(bad.output).not.toContain("OK:");
   });
 
   it("a release build with no pinned certificate fails closed", () => {

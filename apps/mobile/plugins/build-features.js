@@ -76,6 +76,18 @@ const FEATURES = [
     label: "Scheduling-only",
     plugin: "plugins/with-permission-profile.js",
   },
+  {
+    id: "publicBuild",
+    env: "LODNARB_PUBLIC_BUILD",
+    stampKey: "lodnarb.features.publicBuild",
+    label: "Public",
+    plugin: "plugins/public-build.js",
+    // Added 2026-12-25. A tree or APK without this stamp predates the feature
+    // and cannot be a public build, so for this one "not recorded" satisfies a
+    // profile that wants it off. It never satisfies one that wants it on.
+    // Shown and embedded only when on, so that other builds do not change.
+    addedLater: true,
+  },
 ];
 
 const ON = "on";
@@ -97,11 +109,15 @@ const NOT_RECORDED = "not-recorded";
  *   npu-scheduling-only  the sequence README documented as "in use on this
  *                        fork" before `full` existed (NPU + reduced
  *                        permissions, no router). Kept, not invented.
+ *   public               what GitHub builds and publishes: no Qualcomm binary,
+ *                        nothing built with the Hexagon SDK. See
+ *                        plugins/public-build.js and public-apk-gate.js.
  */
 const PROFILES = {
-  full: { npu: true, router: true, schedulingOnly: false },
-  default: { npu: false, router: false, schedulingOnly: false },
-  "npu-scheduling-only": { npu: true, router: false, schedulingOnly: true },
+  full: { npu: true, router: true, schedulingOnly: false, publicBuild: false },
+  default: { npu: false, router: false, schedulingOnly: false, publicBuild: false },
+  "npu-scheduling-only": { npu: true, router: false, schedulingOnly: true, publicBuild: false },
+  public: { npu: false, router: true, schedulingOnly: false, publicBuild: true },
 };
 
 function featureById(id) {
@@ -198,7 +214,7 @@ function readFeatureStamps(androidRoot, fsImpl = fs) {
  */
 function provenanceFeatures(stamps) {
   const out = { source: "android/gradle.properties", treeFound: stamps.treeFound };
-  for (const f of FEATURES) out[f.id] = stamps[f.id];
+  for (const f of FEATURES) if (!f.addedLater || stamps[f.id] === ON) out[f.id] = stamps[f.id];
   return out;
 }
 
@@ -210,7 +226,7 @@ function describeValue(value) {
 
 /** "NPU: on · Router: on · Scheduling-only: off" */
 function describeStamps(stamps) {
-  return FEATURES.map((f) => `${f.label}: ${describeValue(stamps[f.id])}`).join(" · ");
+  return FEATURES.filter((f) => !f.addedLater || stamps[f.id] === ON).map((f) => `${f.label}: ${describeValue(stamps[f.id])}`).join(" · ");
 }
 
 function profile(name) {
@@ -249,6 +265,7 @@ function compareToProfile(stamps, name) {
   for (const f of FEATURES) {
     const expected = p[f.id] ? ON : OFF;
     const actual = stamps[f.id];
+    if (f.addedLater && expected === OFF && (actual === NOT_RECORDED || actual === undefined)) continue;
     if (actual !== expected) {
       mismatches.push(
         `Expected ${f.label}=${describeValue(expected)}; generated stamp says ${describeValue(actual)}.`,
@@ -346,6 +363,7 @@ function readGeneratedTree(androidRoot, fsImpl = fs) {
     buildGradle: read(path.join("app", "build.gradle")),
     permissions: tags(manifest, "uses-permission"),
     services: tags(manifest, "service"),
+    nativeLibraries: tags(manifest, "uses-native-library"),
     exists: (rel) => fsImpl.existsSync(path.join(androidRoot, rel)),
   };
 }
@@ -364,6 +382,9 @@ function generatedMarkers() {
   const npu = require("./with-system-actions");
   const router = require("./with-needle-router");
   const perms = require("./with-permission-profile");
+  const pub = require("./public-build");
+  // A public build is arm64-only with compressed libraries too, without the NPU.
+  const isPublic = (t) => t.props.get(featureById("publicBuild").stampKey) === "true";
   const markers = [];
 
   // NPU — with-system-actions.js: bridge copy, Maven dependency, three
@@ -398,14 +419,14 @@ function generatedMarkers() {
   markers.push({
     feature: "npu",
     what: `${npu.ABI_PROPERTY}=${npu.NPU_ABIS}`,
-    present: (t) => t.props.get(npu.ABI_PROPERTY) === npu.NPU_ABIS,
+    present: (t) => t.props.get(npu.ABI_PROPERTY) === npu.NPU_ABIS && !isPublic(t),
     on: true,
     off: false,
   });
   markers.push({
     feature: "npu",
     what: `${npu.LEGACY_PACKAGING_PROPERTY}=true`,
-    present: (t) => t.props.get(npu.LEGACY_PACKAGING_PROPERTY) === "true",
+    present: (t) => t.props.get(npu.LEGACY_PACKAGING_PROPERTY) === "true" && !isPublic(t),
     on: true,
     off: false,
   });
@@ -448,6 +469,44 @@ function generatedMarkers() {
     what: `a ${router.SERVICE_NAME} service declaration`,
     present: (t) => t.services.some((s) => s["android:name"] === router.SERVICE_NAME),
     off: false,
+  });
+
+  // Public — public-build.js: llama.rn from source, its DSP libraries not
+  // copied, the phone's DSP library not declared.
+  markers.push({
+    feature: "publicBuild",
+    what: `${pub.FROM_SOURCE_PROPERTY}=true`,
+    present: (t) => t.props.get(pub.FROM_SOURCE_PROPERTY) === "true",
+    on: true,
+    off: false,
+  });
+  markers.push({
+    feature: "publicBuild",
+    what: `${npu.ABI_PROPERTY}=${npu.NPU_ABIS}`,
+    present: (t) => t.props.get(npu.ABI_PROPERTY) === npu.NPU_ABIS,
+    on: true,
+  });
+  markers.push({
+    feature: "publicBuild",
+    what: "public-build Gradle block",
+    present: (t) => t.buildGradle.includes(pub.GRADLE_BLOCK),
+    on: true,
+    off: false,
+  });
+  markers.push({
+    feature: "publicBuild",
+    what: "llama.rn's DSP libraries in the assets",
+    present: (t) => t.exists(pub.HTP_ASSETS_DIR),
+    on: false,
+  });
+  markers.push({
+    feature: "publicBuild",
+    what: `a declaration of ${pub.DSP_LIBRARY}`,
+    // The Bestagon engine needs it; the gate then demands the engine itself.
+    present: (t) =>
+      t.props.get(pub.ENGINE_PROPERTY) !== "true" &&
+      t.nativeLibraries.some((l) => l["android:name"] === pub.DSP_LIBRARY && l["tools:node"] !== "remove"),
+    on: false,
   });
 
   // Scheduling-only — with-permission-profile.js: the permission's own
@@ -748,7 +807,7 @@ function readVersionCode(file, fsImpl = fs) {
 function gradleReport(androidRoot, expectedProfile, fsImpl = fs) {
   const stamps = readFeatureStamps(androidRoot, fsImpl);
   const lines = [`LODNARB generated features: ${describeStamps(stamps)}`];
-  const unrecorded = FEATURES.filter((f) => stamps[f.id] === NOT_RECORDED);
+  const unrecorded = FEATURES.filter((f) => !f.addedLater && stamps[f.id] === NOT_RECORDED);
   if (unrecorded.length > 0) {
     lines.push(
       "WARNING: this Android tree does not record " +

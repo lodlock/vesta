@@ -73,6 +73,9 @@ next = 1 + max(seed, this checkout's counter, shared counter,
                every other registered worktree's version.properties)
 ```
 
+From 2000 on, the number is also at least the one the clock gives; see
+[The PC and GitHub](#the-pc-and-github).
+
 Under the lock, the ledger record is appended **first**, then the shared
 counter, then this checkout's counter; each write is read back. A crash after
 the ledger line leaves the number recorded, so it is never reissued. Every
@@ -95,6 +98,34 @@ A ledger record:
 Other events: `import` (a number consumed elsewhere, recorded so it is never
 issued) and `adopt` (the high-water mark observed when a clone moved to this
 allocator).
+
+## The PC and GitHub
+
+Android installs an APK only over a lower number, and the PC and GitHub cannot
+see each other's counters. So both take their numbers from the clock (rule of
+2026-12-25):
+
+```text
+clock number = 2000 + 2 × minutes since 2026-12-25 00:00 UTC
+next         = the larger of the clock number and (highest known number + 1),
+               rounded up to even on the PC and to odd on GitHub
+```
+
+- The later build has the higher number, wherever it was made. This rests on
+  both clocks being right, and on fewer than one build a minute.
+- The two never issue the same number: even is the PC, odd is GitHub.
+- "Later" means when the number was given out, at the start of the Gradle run.
+- Numbers grow by about a million a year. Android's limit is 2.1 billion.
+
+GitHub sets `LODNARB_BUILD_NUMBERS=github`, which is refused outside GitHub
+Actions. It keeps its state in the runner's own checkout.
+
+On the PC the rule starts when the highest known number reaches 2000, which the
+tracked seed now does. **A branch without this change still counts by one**: after
+the first build under the rule it continues from that number, and can be
+lower than a newer GitHub build. Android then refuses to install it; no data is
+lost. Merge the rule into a branch before building it for a phone that runs a
+GitHub build.
 
 ## Which Gradle invocations consume a number
 

@@ -1,0 +1,202 @@
+// The gate that decides whether a finished APK may be published. Synthetic APKs
+// here; the run against a real one is recorded in docs/RELEASING.md.
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+
+import crypto from "crypto";
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+const JSZip = require("jszip");
+const gate = require("../public-apk-gate");
+
+type Files = Record<string, Buffer | string>;
+
+const HEXAGON = 164;
+const AARCH64 = 183;
+const ENGINE = "lib/arm64-v8a/libbestagon-bigmoe-htp-v81.so";
+const SERVER = "lib/arm64-v8a/libbestagon-bigmoe-server.so";
+
+function elf(machine: number, text = ""): Buffer {
+  const head = Buffer.alloc(64);
+  head.writeUInt32BE(0x7f454c46, 0);
+  head[4] = 2; // 64-bit
+  head[5] = 1; // little-endian
+  head.writeUInt16LE(machine, 18);
+  return Buffer.concat([head, Buffer.from(text)]);
+}
+
+function goodFiles(): Files {
+  const files: Files = {};
+  for (const f of gate.REQUIRED) files[f] = f.endsWith(".so") ? elf(AARCH64, "ggml") : "content";
+  files[gate.GPU_LIBRARY] = elf(AARCH64, "libOpenCL.so");
+  return files;
+}
+
+async function zip(files: Files): Promise<Buffer> {
+  const z = new JSZip();
+  for (const [name, content] of Object.entries(files)) z.file(name, content);
+  return z.generateAsync({ type: "nodebuffer" });
+}
+
+async function rules(extra: Files, engines?: Map<string, unknown>): Promise<string[]> {
+  const result = await gate.inspectApk(await zip({ ...goodFiles(), ...extra }), engines);
+  expect(result.ok).toBe(result.findings.length === 0);
+  return result.findings.map((f: { rule: string; file: string }) => `${f.rule} ${f.file}`);
+}
+
+const entry = (file: string, bytes: Buffer) => ({
+  path: file,
+  sha256: crypto.createHash("sha256").update(bytes).digest("hex"),
+  source: "https://github.com/lodlock/Bestagon",
+  commit: "a".repeat(40),
+});
+const SERVER_BYTES = elf(AARCH64, "htp_iface remote_handle64_open libcdsprpc.so libbestagon-bigmoe-htp-");
+const engineFor = (htp: Buffer, over = {}) =>
+  gate.parseEngineManifest([{ ...entry(ENGINE, htp), ...over }, entry(SERVER, SERVER_BYTES)]);
+
+describe("public APK gate", () => {
+  it("passes an APK with the CPU and GPU parts and nothing else", async () => {
+    expect(await rules({})).toEqual([]);
+  });
+
+  it.each([
+    "lib/arm64-v8a/libQnnHtp.so",
+    "lib/arm64-v8a/libQnnHtpV81Skel.so",
+    "lib/arm64-v8a/libgeniex.so",
+    "lib/arm64-v8a/libnpu_jni.so",
+    "lib/arm64-v8a/libhta_hexagon_runtime.so",
+    "lib/arm64-v8a/libcdsprpc.so",
+    "lib/arm64-v8a/libggml-hexagon.so",
+    "assets/ggml-hexagon/libggml-htp-v81.so",
+    "assets/model.dlc",
+  ])("refuses %s by its name", async (file) => {
+    expect(await rules({ [file]: "x" })).toEqual([`NAME ${file}`]);
+  });
+
+  it("refuses a Hexagon library under any name", async () => {
+    expect(await rules({ "assets/data.bin": elf(HEXAGON) })).toEqual(["HEXAGON assets/data.bin"]);
+  });
+
+  it.each(["QnnInterface_getProviders", "geniex_init", "Hexagon Clang version", "remote_handle64_open", "rpcmem_alloc"])(
+    "refuses a library that contains %s",
+    async (mark) => {
+      expect(await rules({ "lib/arm64-v8a/libplain.so": elf(AARCH64, mark) })).toEqual(["CONTENT lib/arm64-v8a/libplain.so"]);
+    },
+  );
+
+  it("refuses llama.rn's prebuilt GPU library, which has the Hexagon side in it", async () => {
+    expect(await rules({ [gate.GPU_LIBRARY]: elf(AARCH64, "libOpenCL.so htp_iface libcdsprpc.so") })).toEqual([
+      `CONTENT ${gate.GPU_LIBRARY}`,
+    ]);
+  });
+
+  it("excuses the recorded marks of LiteRT-LM, and only those", async () => {
+    const file = "lib/arm64-v8a/liblitertlm_jni.so";
+    expect(await rules({ [file]: elf(AARCH64, "libcdsprpc.so rpcmem_alloc") })).toEqual([]);
+    expect(await rules({ [file]: elf(AARCH64, "libcdsprpc.so libQnnHtp.so") })).toEqual([`CONTENT ${file}`]);
+    expect(await rules({ "lib/arm64-v8a/other.so": elf(AARCH64, "libcdsprpc.so") })).toHaveLength(1);
+  });
+
+  it("refuses GenieX classes and LODNARB's NPU bridge in any DEX file", async () => {
+    expect(await rules({ "classes7.dex": "..Lcom/geniex/sdk/LlmWrapper;.." })).toEqual(["CLASS classes7.dex"]);
+    expect(await rules({ "classes2.dex": "Lcom/postcog/lodnarb/LodnarbNpuModule;" })).toEqual(["CLASS classes2.dex"]);
+  });
+
+  it("refuses the DSP declaration in the binary manifest, in both encodings", async () => {
+    for (const enc of ["utf8", "utf16le"] as const) {
+      expect(await rules({ "AndroidManifest.xml": Buffer.from("libcdsprpc.so", enc) })).toEqual(["DECLARED AndroidManifest.xml"]);
+    }
+  });
+
+  it("looks inside archives, and refuses what it cannot open far enough", async () => {
+    const inner = await zip({ "a/libQnnHtp.so": "x" });
+    expect(await rules({ "assets/pack.jar": inner })).toEqual(["NAME assets/pack.jar!a/libQnnHtp.so"]);
+    let deep = await zip({ "x.txt": "x" });
+    for (let i = 0; i < 4; i++) deep = await zip({ "n.zip": deep });
+    expect((await rules({ "assets/deep.zip": deep })).join()).toContain("UNREAD");
+  });
+
+  it("refuses an APK that lacks a required part, or a GPU library without OpenCL", async () => {
+    for (const file of gate.REQUIRED) {
+      const files = goodFiles();
+      delete files[file];
+      const result = await gate.inspectApk(await zip(files));
+      expect(result.findings).toEqual([expect.objectContaining({ rule: "MISSING", file })]);
+    }
+    expect(await rules({ [gate.GPU_LIBRARY]: elf(AARCH64, "cpu only") })).toEqual([`MISSING ${gate.GPU_LIBRARY}`]);
+  });
+
+  describe("an engine built from public sources", () => {
+    // HAP_debug_v2: a firmware function the open library imports by name.
+    const HTP = "htp_iface remote_handle64_open HAP_debug_v2 libbestagon-bigmoe-htp-v81.so";
+    const built = elf(HEXAGON, HTP);
+    const pair = { [ENGINE]: built, [SERVER]: SERVER_BYTES };
+
+    it("is refused without a manifest and accepted, with its declaration, with the right one", async () => {
+      expect(await rules(pair)).toEqual([`HEXAGON ${ENGINE}`, `CONTENT ${ENGINE}`, `CONTENT ${SERVER}`]);
+      expect(await rules({ ...pair, "AndroidManifest.xml": "libcdsprpc.so" }, engineFor(built))).toEqual([]);
+    });
+
+    it("is refused when stripping or anything else changed a file, or one is absent", async () => {
+      const changed = elf(HEXAGON, `${HTP} `);
+      expect(await rules({ ...pair, [ENGINE]: changed }, engineFor(built))).toEqual([
+        `ENGINE ${ENGINE}`,
+        `HEXAGON ${ENGINE}`,
+        `CONTENT ${ENGINE}`,
+      ]);
+      expect(await rules({ [ENGINE]: built }, engineFor(built))).toEqual([`MISSING ${SERVER}`]);
+    });
+
+    it("is refused, whatever the manifest says, when the SDK made it or it is another library", async () => {
+      const sdk = elf(HEXAGON, `${HTP} Hexagon Clang`);
+      expect(await rules({ ...pair, [ENGINE]: sdk }, engineFor(sdk))).toEqual([`CONTENT ${ENGINE}`]);
+      for (const other of [elf(HEXAGON, "some skel"), elf(AARCH64, HTP)]) {
+        expect(await rules({ ...pair, [ENGINE]: other }, engineFor(other))).toContain(`ENGINE ${ENGINE}`);
+      }
+    });
+
+    it("does not excuse any other file", async () => {
+      expect(await rules({ ...pair, "assets/b.so": built }, engineFor(built))).toEqual(["HEXAGON assets/b.so", "CONTENT assets/b.so"]);
+    });
+
+    it("is only accepted as a pair", () => {
+      expect(() => gate.parseEngineManifest([entry(ENGINE, built)])).toThrow("belong together");
+      expect(() => gate.parseEngineManifest([])).toThrow("belong together");
+    });
+
+    it.each([
+      { path: "lib/arm64-v8a/libQnnHtp.so" },
+      { path: "lib/arm64-v8a/libbestagon-other.so" },
+      { path: "assets/libbestagon-bigmoe-htp-v81.so" },
+      { sha256: "abc" },
+      { source: "D:/engines" },
+      { commit: "main" },
+    ])("a manifest entry with %j is refused", (over) => {
+      expect(() => engineFor(built, over)).toThrow("engine manifest");
+    });
+  });
+
+  describe("the command", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lodnarb-gate-"));
+    afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const io = () => ({ log: jest.fn(), error: jest.fn() });
+
+    it("exits 0, 1 and 2, and an unreadable APK counts as refused", async () => {
+      const good = path.join(dir, "good.apk");
+      const bad = path.join(dir, "bad.apk");
+      const broken = path.join(dir, "broken.apk");
+      fs.writeFileSync(good, await zip(goodFiles()));
+      fs.writeFileSync(bad, await zip({ ...goodFiles(), "lib/arm64-v8a/libQnnHtp.so": "x" }));
+      fs.writeFileSync(broken, "not a zip");
+      expect(await gate.main([good], io())).toBe(0);
+      expect(await gate.main([bad], io())).toBe(1);
+      expect(await gate.main([broken], io())).toBe(1);
+      expect(await gate.main([path.join(dir, "none.apk")], io())).toBe(1);
+      expect(await gate.main([good, "--engine-manifest", path.join(dir, "none.json")], io())).toBe(1);
+      expect(await gate.main([], io())).toBe(2);
+      expect(await gate.main([good, "--force"], io())).toBe(2);
+    });
+  });
+});

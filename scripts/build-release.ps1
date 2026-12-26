@@ -51,6 +51,9 @@
   default              every flag off — what a bare prebuild produces.
   npu-scheduling-only  NPU on, Router off, Scheduling-only on — the sequence
                        README documented before `full` existed.
+  public               Router on, no Qualcomm binary, nothing built with the
+                       Hexagon SDK. The finished APK must also pass
+                       plugins/public-apk-gate.js. What GitHub publishes.
 
 .PARAMETER Signing
   Required; there is no default and no fallback between modes.
@@ -108,7 +111,7 @@ param(
   # The alias keeps the command line reading `-Profile full`.
   [Parameter(Mandatory = $true)]
   [Alias("Profile")]
-  [ValidateSet("full", "default", "npu-scheduling-only")]
+  [ValidateSet("full", "default", "npu-scheduling-only", "public")]
   [string]$BuildProfile,
 
   [switch]$DryRun,
@@ -120,6 +123,12 @@ param(
   [switch]$PromptForCredentials,
 
   [switch]$StoredCredentials,
+
+  # public only: build with the Bestagon engine, whose two files a CI step made
+  # from public sources. The manifest is for the gate (format:
+  # plugins/public-apk-gate.js). Without it a public build has no engine, even
+  # when the shell asks for one.
+  [string]$EngineManifest,
 
   # Test seams (scripts/__tests__ via apps/mobile/plugins/__tests__): a fixture
   # apps/mobile root, a fixed run token instead of a random one, and stand-ins
@@ -140,6 +149,7 @@ $android = Join-Path $MobileRoot "android"
 $versionFile = Join-Path $MobileRoot "version.properties"
 # Always the repository's copy: the verifier is what is under test, never a fixture.
 $features = Join-Path $repoRoot "apps/mobile/plugins/build-features.js"
+$publicGate = Join-Path $repoRoot "apps/mobile/plugins/public-apk-gate.js"
 $signingVerifier = Join-Path $repoRoot "apps/mobile/plugins/release-signing.js"
 $signingPreflight = Join-Path $repoRoot "apps/mobile/plugins/signing-preflight.js"
 $signingPrefix = switch ($Signing) { "official" { "LODNARB_OFFICIAL_" } "community" { "LODNARB_COMMUNITY_" } default { $null } }
@@ -153,7 +163,7 @@ $apkPath = Join-Path $android "app/build/outputs/apk/release/app-release.apk"
 $outputMetadataPath = Join-Path $android "app/build/outputs/apk/release/output-metadata.json"
 
 # Every variable this script may change. Restored exactly in `finally`.
-$managedEnv = @("LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PREBUILD_RUN") + $credentialEnv
+$managedEnv = @("LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PUBLIC_BUILD", "LODNARB_ENABLE_BIGMOE", "LODNARB_PREBUILD_RUN") + $credentialEnv
 
 function Save-EnvState([string[]]$names) {
   $state = @{}
@@ -258,6 +268,7 @@ if ($DryRun) {
   Write-Host "  node plugins/build-features.js verify-tree $BuildProfile <android> --run <token>"
   Write-Host "  node plugins/build-features.js verify-apk $BuildProfile app/build/outputs/apk/release/app-release.apk --version-code <allocated> --commit <HEAD> --output-metadata app/build/outputs/apk/release/output-metadata.json"
   Write-Host "  node plugins/release-signing.js verify-apk app/build/outputs/apk/release/app-release.apk --mode $Signing"
+  if ($BuildProfile -eq "public") { Write-Host "  node plugins/public-apk-gate.js app/build/outputs/apk/release/app-release.apk" }
   Write-Host "Nothing was run and no environment variable was changed."
   exit 0
 }
@@ -353,6 +364,16 @@ try {
     }
   }
   [Environment]::SetEnvironmentVariable("LODNARB_PREBUILD_RUN", $RunToken, "Process")
+  if ($BuildProfile -eq "public") {
+    if ($EngineManifest) {
+      if (-not (Test-Path -LiteralPath (Join-Path $MobileRoot "plugins/with-bigmoe-engine.js"))) {
+        Stop-Build "-EngineManifest was given, but this source has no plugins/with-bigmoe-engine.js to put the engine into the app."
+      }
+      [Environment]::SetEnvironmentVariable("LODNARB_ENABLE_BIGMOE", "1", "Process")
+    } else {
+      Remove-Item -LiteralPath "Env:LODNARB_ENABLE_BIGMOE" -ErrorAction SilentlyContinue
+    }
+  }
 
   # --- 3. Clean prebuild: the only step that reads the flags ----------------
   Invoke-Native { & $steps.Prebuild $ctx }
@@ -398,6 +419,14 @@ try {
   # --- 6b. Which certificate signed it, read from the APK ---------------------
   Invoke-Native { & node $signingVerifier verify-apk $apkPath --mode $Signing --mobile-root $MobileRoot }
   if ($LASTEXITCODE -ne 0) { Stop-Build "the APK's signer is not the one this build requires (see the SIGNING line above): $apkPath" }
+
+  # --- 6c. A public APK is judged by what is in it, not by its profile --------
+  if ($BuildProfile -eq "public") {
+    $gateArgs = @($publicGate, $apkPath)
+    if ($EngineManifest) { $gateArgs += @("--engine-manifest", $EngineManifest) }
+    Invoke-Native { & node @gateArgs }
+    if ($LASTEXITCODE -ne 0) { Stop-Build "the APK did not pass the public gate (see the lines above) and must not be published: $apkPath" }
+  }
 
   Write-Host ""
   $signedWith = switch ($Signing) {

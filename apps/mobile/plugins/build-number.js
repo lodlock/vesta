@@ -33,7 +33,9 @@
 //
 // THE RULE
 //
-//   next = 1 + max( tracked seed,
+//   next = 1 + max( tracked seed,          (from 2000 on also at least the
+//                                           clock's number, and even; see
+//                                           LANE_BASE)
 //                   this checkout's counter,
 //                   the shared counter,
 //                   the highest number in the ledger,
@@ -135,6 +137,30 @@ const LEDGER_EVENTS = new Set(["allocate", "import", "adopt"]);
 /** How long an allocation waits for another one to finish before refusing. */
 const DEFAULT_LOCK_TIMEOUT_MS = 60000;
 const LOCK_POLL_MS = 25;
+
+/**
+ * TWO PLACES THAT BUILD: the PC and GitHub. They cannot see each other's
+ * numbers, so from LANE_BASE on both take them from the clock:
+ *
+ *   floor = LANE_BASE + 2 * (whole minutes since LANE_EPOCH)
+ *
+ * The later build always gets the higher number, wherever it was made. PC
+ * numbers are even and GitHub's are odd, so the two never issue the same one.
+ * On the PC the rule starts once its high-water mark reaches LANE_BASE, which
+ * the tracked seed does. About a million numbers a year; Android's limit is
+ * 2,000 years away.
+ */
+const LANE_BASE = 2000;
+const LANE_EPOCH = Date.UTC(2026, 11, 25);
+const GITHUB_MODE = "github";
+
+/** The next number after `high` for a lane, at a time. */
+function nextLaneNumber(high, now, github) {
+  if (!github && high < LANE_BASE) return high + 1;
+  const floor = LANE_BASE + 2 * Math.floor((now.getTime() - LANE_EPOCH) / 60000);
+  const next = Math.max(high + 1, floor);
+  return Math.abs(next % 2) === (github ? 1 : 0) ? next : next + 1;
+}
 
 /**
  * Android's hard ceiling for versionCode. Authoritative: nothing here promotes
@@ -451,7 +477,7 @@ function sleepMs(ms) {
 
 /**
  * @typedef {Object} SharedState
- * @property {"git"|"standalone"} mode
+ * @property {"git"|"standalone"|"github"} mode
  * @property {string} dir            the shared state directory
  * @property {string|null} mainRoot  the main worktree root (git mode)
  * @property {string|null} worktreeRoot this checkout's worktree root (git mode)
@@ -485,9 +511,25 @@ function locateSharedState(projectRoot, options = {}) {
   const io = withDefaults(options.io);
   const env = options.env || process.env;
   const requested = env[MODE_ENV];
+  if (requested === GITHUB_MODE) {
+    // A fresh runner has no shared state worth reading: the clock orders its
+    // numbers. Its ledger stays in the source tree, so that running this mode
+    // anywhere else cannot touch the numbering shared by a PC's worktrees.
+    if (env.GITHUB_ACTIONS !== "true") {
+      throw new BuildNumberError(MODE_ENV + "=github is for GitHub Actions only; unset it to build here.");
+    }
+    return {
+      mode: GITHUB_MODE,
+      dir: path.join(projectRoot, STANDALONE_DIRNAME),
+      mainRoot: null,
+      worktreeRoot: null,
+      gitDir: null,
+      commonDir: null,
+    };
+  }
   if (requested !== undefined && requested !== "" && requested !== "standalone") {
     throw new BuildNumberError(
-      MODE_ENV + "=" + JSON.stringify(requested) + " is not understood. The only accepted value is \"standalone\", for a source tree with no git.",
+      MODE_ENV + "=" + JSON.stringify(requested) + " is not understood. Accepted: \"standalone\", for a source tree with no git, and \"github\", in GitHub Actions.",
     );
   }
 
@@ -904,7 +946,7 @@ function resolveBuildNumber(projectRoot, options = {}) {
 
   return withLock(io, state, options, () => {
     const s = gatherSources(projectRoot, io, state);
-    const next = s.high.value + 1;
+    const next = nextLaneNumber(s.high.value, now(), state.mode === GITHUB_MODE);
     if (next > MAX_VERSION_CODE) {
       throw new BuildNumberError(
         "The next build number (" + next + ") would exceed Android's maximum versionCode (" + MAX_VERSION_CODE + ").",
@@ -1059,6 +1101,7 @@ function describeState(projectRoot, options = {}) {
   const io = withDefaults(options.io);
   const state = options.state || locateSharedState(projectRoot, { io, env: options.env });
   const s = gatherSources(projectRoot, io, state);
+  const now = options.now || (() => new Date());
   return {
     mode: state.mode,
     dir: state.dir,
@@ -1068,7 +1111,7 @@ function describeState(projectRoot, options = {}) {
     ledgerMax: s.ledger.max,
     ledgerEntries: s.ledger.entries.length,
     worktrees: s.worktrees,
-    next: s.high.value + 1,
+    next: nextLaneNumber(s.high.value, now(), state.mode === GITHUB_MODE),
     nextAbove: s.high.source,
   };
 }
@@ -1089,6 +1132,9 @@ module.exports = {
   LEDGER_FILENAME,
   LOCK_FILENAME,
   MODE_ENV,
+  LANE_BASE,
+  LANE_EPOCH,
+  nextLaneNumber,
   KEY,
   MAX_VERSION_CODE,
   READ_ONLY_TASKS,
