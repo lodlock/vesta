@@ -10,7 +10,8 @@
 //   restore      language + last conversation + its messages
 //   service      starting the keep-alive foreground service
 //   model        loading the GGUF and warming the KV prefix — the big one
-//   total        mount → the spinner going away
+//   total        mount → the spinner going away. Since #131 the model loads after that, in the
+//                background, so `model` is not part of it and may be recorded later
 //
 // Cheap by construction: a handful of Date.now() calls, kept in memory, never
 // written anywhere. The point is to answer "is this us or is this Android",

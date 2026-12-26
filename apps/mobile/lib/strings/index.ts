@@ -48,6 +48,8 @@ export const EN = {
   "writing.notSaved": "The writing mode could not be saved. Please try again.",
   "writing.notRead": "The writing mode of this conversation could not be read. Nothing was sent to the model. Please try again.",
 
+  "chat.model.loading": "The model is loading. You can already write.",
+
   // NPU size warning (brief 007). An estimate, and it says so.
   "npuFit.title": "This model may be too large for the NPU",
   "npuFit.tooLarge":

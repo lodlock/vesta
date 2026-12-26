@@ -154,6 +154,7 @@ export default function SettingsScreen() {
   const router = useRouter();
   const language = useChatStore((s) => s.language);
   const modelLoaded = useChatStore((s) => s.modelLoaded);
+  const modelLoading = useChatStore((s) => s.modelLoading);
   const modelPath = useChatStore((s) => s.modelPath);
   const setLanguage = useChatStore((s) => s.setLanguage);
   const metadataVisibility = useChatStore((s) => s.metadataVisibility);
@@ -402,7 +403,7 @@ export default function SettingsScreen() {
           <View style={[styles.statusBadge, modelLoaded ? styles.statusLoaded : styles.statusNotLoaded]}>
             <View style={[styles.statusDot, modelLoaded ? styles.dotLoaded : styles.dotNotLoaded]} />
             <Text style={[styles.statusText, modelLoaded ? styles.statusLoadedText : styles.statusNotLoadedText]}>
-              {modelLoaded ? "Loaded" : "Not loaded"}
+              {modelLoaded ? "Loaded" : modelLoading ? "Loading…" : "Not loaded"}
             </Text>
           </View>
         </View>

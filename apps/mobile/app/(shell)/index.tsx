@@ -96,6 +96,7 @@ export default function ChatScreen() {
   // ends — the first press latches; a load in progress cannot be interrupted.
   const stopRequested = useChatStore((s) => s.stopRequested);
   const modelLoaded = useChatStore((s) => s.modelLoaded);
+  const modelLoading = useChatStore((s) => s.modelLoading);
   const error = useChatStore((s) => s.error);
   const notice = useChatStore((s) => s.notice);
   const dismissNotice = useChatStore((s) => s.dismissNotice);
@@ -295,7 +296,15 @@ export default function ChatScreen() {
 
   const chatContent = (
     <>
-      {!modelLoaded && !remoteThread && (
+      {/* Loading is not "no model": the chat is usable, and a message that needs the model waits
+          for it (#131). */}
+      {!modelLoaded && modelLoading && !remoteThread && (
+        <View style={styles.banner} testID="model-loading">
+          <Text style={styles.bannerText}>{t("chat.model.loading")}</Text>
+        </View>
+      )}
+
+      {!modelLoaded && !modelLoading && !remoteThread && (
         <TouchableOpacity
           style={styles.banner}
           onPress={() => router.push("/models")}
@@ -419,7 +428,7 @@ export default function ChatScreen() {
         // stall-recovery prompt (`docs/BUGS.md` #71).
         canStop={responding}
         stopping={stopLine !== null}
-        disabled={!modelLoaded && !remoteThread}
+        disabled={!modelLoaded && !modelLoading && !remoteThread}
         // The shell's bar is below the composer and clears the system inset itself. It is gone
         // while the keyboard is open, when the padding below spans to the window's edge.
         bottomInset={keyboardHeight > 0 ? undefined : 0}

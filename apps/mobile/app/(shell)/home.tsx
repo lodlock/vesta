@@ -20,6 +20,7 @@ export default function HomeScreen() {
   const conversationId = useChatStore((st) => st.conversationId);
   const title = useChatStore((st) => st.conversationTitle);
   const modelLoaded = useChatStore((st) => st.modelLoaded);
+  const modelLoading = useChatStore((st) => st.modelLoading);
   const routing = useThreadRoutingStore((st) => st.byConversation[conversationId]);
   const [mcp, setMcp] = useState<McpExposure>(null);
 
@@ -49,7 +50,7 @@ export default function HomeScreen() {
       <ShellSection title={s.homeStatus}>
         <View style={styles.status}>
           <Text style={styles.line}>{s.reply[replyLocation(routing)]}</Text>
-          <Text style={styles.line}>{modelLoaded ? s.modelLoaded : s.modelNotLoaded}</Text>
+          <Text style={styles.line}>{modelLoaded ? s.modelLoaded : modelLoading ? s.modelLoading : s.modelNotLoaded}</Text>
           {mcp === "device" || mcp === "network" ? <Text style={styles.line}>{s.mcp[mcp]}</Text> : null}
         </View>
       </ShellSection>

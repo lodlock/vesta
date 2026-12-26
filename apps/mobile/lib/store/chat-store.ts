@@ -191,6 +191,8 @@ interface ChatState {
   stopRequested: StopRequest | null;
   streamingText: string;
   modelLoaded: boolean;
+  /** A selected model is being loaded right now (#131): neither "loaded" nor "no model". */
+  modelLoading: boolean;
   modelPath: string | null;
   /**
    * How much per-message generation metadata the chat shows.
@@ -289,6 +291,9 @@ interface ChatState {
   retryPlanTurn: (failureMessageId: string, opts?: { clearUsageLimit?: boolean }) => Promise<void>;
 }
 
+/** The one model load in flight, shared by everyone who asks for the model (#131). */
+let modelLoad: Promise<void> | null = null;
+
 async function savedTitle(id: string): Promise<string | null> {
   try {
     return await getConversationTitle(id);
@@ -370,6 +375,144 @@ export const useChatStore = create<ChatState>((set, get) => {
   // Shared by `sendMessage` and `retryPlanTurn`, so a retried ChatGPT-plan turn goes through
   // exactly the same pipeline (deterministic layers, routing, persistence) as the original —
   // only without adding its user message a second time.
+  /** The load behind `ensureModelLoaded`, which is its only caller. */
+  const loadSelectedModel = async (): Promise<void> => {
+    let active: InstalledModel | null = null;
+    try {
+      await ensureLegacyMigration();
+      active = await getActiveModel();
+      // The engine answers "what is loaded" and the registry answers "what is
+      // selected"; the claim answers "and is there a reason they differ". All
+      // three are read here, together, and the decision is taken once.
+      const route = nextTurnRoute({
+        selected: active ? { modelId: active.id, displayName: active.displayName } : null,
+        // `isLoaded()` for residency and `loadedSession()` for identity, both,
+        // and never one derived from the other — see `SessionRouteInput`. With
+        // `resident` false and a row selected the basis is `nothing-loaded`,
+        // which is byte-for-byte the condition this call site used to test.
+        resident: isLoaded(),
+        live: loadedSession(),
+        claim: currentFallbackSession(),
+      });
+      if (route.attention) {
+        // The two bases that are defects rather than states. Reported and not
+        // corrected: tearing down a live session and spending a cold load on
+        // this path's own initiative — it is also called from a screen focus
+        // effect — is not something to do without being asked.
+        // `/fallback-retry-primary` is the gesture that does it.
+        console.warn(`[chat-store] session routing: ${route.sentence}`);
+      }
+      // The conversation on screen may have its OWN model. When nothing is
+      // resident, that is what to load — never the global selection under the
+      // thread's name, and never a guess when its choice cannot be honoured.
+      // Only from the cache: this is also a focus effect, and an unread
+      // conversation is read before its first turn anyway. A live session is
+      // never replaced here; the next TURN does that, under its engine claim.
+      const routing = cachedThreadRouting(get().conversationId);
+      if (routing?.kind === "chatgpt_plan") {
+        // A remote ChatGPT-plan thread: its turns never use the local engine, so opening it
+        // loads nothing. A local conversation loads its model on its own next turn.
+      } else if (routing && routing.kind !== "default" && !isLoaded()) {
+        set({ modelLoading: true });
+        const outcome = await prepareConversationTurn(
+          { conversationId: get().conversationId, routing },
+          deviceThreadTargetPorts(),
+        );
+        if (!outcome.ok) {
+          console.warn(`[chat-store] thread routing: ${outcome.route.sentence}`);
+          set({ notice: outcome.error });
+        } else if (outcome.primaryUnavailable) {
+          // Nothing is loaded here; the next TURN walks the configured
+          // fallbacks under its own engine claim.
+          console.warn(`[chat-store] thread routing: ${outcome.primaryUnavailable.error}`);
+        }
+      } else if (active && route.load) {
+        // Before the load, not after, and awaited. The NPU backend refuses on
+        // every unknown — no chipset, no probe — so a cold start straight into
+        // the assistant would otherwise reach this line with neither and turn
+        // a working NPU model into "this device doesn't report its chipset".
+        // A no-op in a default build; cached for the process in an NPU one.
+        //
+        // Asked of the row's RUNTIME, not its artifact. A GenieX llama.cpp
+        // model is a GGUF, so the artifact test skipped the probe for exactly
+        // the model that most needed it — see needsQualcommRuntime.
+        if (needsQualcommRuntime(active)) await prepareNpuBackend();
+        // An NPU bundle is a directory the GenieX model manager owns and
+        // resolves by name; `file_path` points inside it, so a plain
+        // file-exists check is the wrong question — the backend's own load
+        // does the right one, and a missing bundle surfaces as a load failure
+        // rather than as a silently errored row.
+        const isBundle = active.artifact !== "gguf";
+        const fileInfo = isBundle
+          ? { exists: true }
+          : await FileSystem.getInfoAsync(active.filePath);
+        if (fileInfo.exists) {
+          set({ modelLoading: true });
+          const perf = perfToLlmOptions(await getPerfSettings());
+          await loadModel(active.filePath, {
+            ...perf,
+            contextSize: active.contextSize,
+            gpuLayers: 0,
+            chatTemplate: active.chatTemplate ?? undefined,
+            // Routes an NPU row to the Qualcomm backend. Absent for a GGUF,
+            // which is what keeps every other caller on llama.cpp.
+            backendModel: backendModelRef({
+              ...active,
+              // Carried so a run record can name the installed model, not just
+              // whatever it was called at generation time.
+              id: active.id,
+              filePath: active.filePath,
+              artifact: active.artifact,
+              // The row's own runtime. Without it a restored GenieX model is
+              // indistinguishable from a portable GGUF and lands on the CPU.
+              backend: active.backend,
+              contextSize: active.contextSize,
+              displayName: active.displayName,
+              chatTemplate: active.chatTemplate,
+              targetSoc: active.targetSoc,
+              runtimeVersion: active.runtimeVersion,
+              quant: active.quant,
+              tokenizerPath: active.tokenizerPath,
+              runtimeModelName: active.runtimeModelName,
+              sharedArtifactOf: active.sharedArtifactOf ?? null,
+              // Carried for the same reason as `backend`: a restored row that
+              // recorded an import-time chipset override must still load.
+              chipsetOverride: active.chipsetOverride,
+            }),
+          });
+          // Cold-start prefix cache: restore the stable prefix's KV state from
+          // disk BEFORE any completion, so the first turn skips the ~30s cold
+          // prefill. Awaited to guarantee the ordering; failures start cold.
+          await warmSessionCache();
+        } else {
+          await setModelState(active.id, "error");
+        }
+      }
+    } catch (err) {
+      console.warn("[chat-store] model auto-load failed:", err);
+      // A model IS selected but didn't load (transient low-memory boot, a bad
+      // session cache, etc). Say so — otherwise the chat shows the "no model —
+      // tap to download" banner and misrepresents a model that's actually there.
+      if (active) {
+        set({ notice: modelLoadFailureNotice(get().language, active.displayName) });
+      }
+    }
+
+    const info = getModelInfo();
+    set({
+      modelLoaded: info.loaded,
+      modelPath: info.path ?? null,
+    });
+
+    // A queue left over from a previous run means the process died between a
+    // turn being recorded and its extraction being processed — the case the
+    // durable queue exists for. Now is the safe moment: a model is loaded, no
+    // conversation has claimed the session yet, and the pass will be followed
+    // by a reset. Not awaited: the chat must open at once, and the first user
+    // turn resets the session anyway when it claims it.
+    if (info.loaded) void runSessionBoundary();
+  };
+
   const completeTurn = async ({
     conversationId,
     language,
@@ -460,6 +603,12 @@ export const useChatStore = create<ChatState>((set, get) => {
           // global primary — replacing a session another conversation's
           // routing left behind. See lib/llm/thread-target.ts.
           prepareEngine: async (owner) => {
+            // A load already under way (boot) is waited for, never raced: what is resident is
+            // only known once it has settled. It reports its own failure.
+            if (modelLoad) {
+              transitionEngineOwner(owner, "loading");
+              await modelLoad.catch(() => {});
+            }
             // The routing this turn already read decides both the remote branch and this
             // preparation, so the two can never disagree; re-read only if that read threw.
             const turnRouting = routing ?? (await threadRoutingFor(conversationId));
@@ -791,6 +940,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   stopRequested: null,
   streamingText: "",
   modelLoaded: false,
+  modelLoading: false,
   modelPath: null,
   metadataVisibility: DEFAULT_METADATA_VISIBILITY,
   error: null,
@@ -859,7 +1009,9 @@ export const useChatStore = create<ChatState>((set, get) => {
       await timePhase("service", async () => {
         startLodnarbService().catch(() => {});
       });
-      await timePhase("model", () => get().ensureModelLoaded());
+      // Not awaited (#131): the chat, the history and everything LODNARB answers without a model
+      // are usable while the weights load. A turn that needs the model waits for this same load.
+      void timePhase("model", () => get().ensureModelLoaded()).catch(() => {});
     }
 
     // Ask once whether a Qualcomm runtime exists in this build, so the
@@ -890,139 +1042,15 @@ export const useChatStore = create<ChatState>((set, get) => {
   // right one and is now the stickiness POLICY's answer rather than a side
   // effect, with a basis that can be named, reported and refused. See
   // `lib/llm/fallback-stickiness.ts`.
-  ensureModelLoaded: async () => {
-    let active: InstalledModel | null = null;
-    try {
-      await ensureLegacyMigration();
-      active = await getActiveModel();
-      // The engine answers "what is loaded" and the registry answers "what is
-      // selected"; the claim answers "and is there a reason they differ". All
-      // three are read here, together, and the decision is taken once.
-      const route = nextTurnRoute({
-        selected: active ? { modelId: active.id, displayName: active.displayName } : null,
-        // `isLoaded()` for residency and `loadedSession()` for identity, both,
-        // and never one derived from the other — see `SessionRouteInput`. With
-        // `resident` false and a row selected the basis is `nothing-loaded`,
-        // which is byte-for-byte the condition this call site used to test.
-        resident: isLoaded(),
-        live: loadedSession(),
-        claim: currentFallbackSession(),
-      });
-      if (route.attention) {
-        // The two bases that are defects rather than states. Reported and not
-        // corrected: tearing down a live session and spending a cold load on
-        // this path's own initiative — it is also called from a screen focus
-        // effect — is not something to do without being asked.
-        // `/fallback-retry-primary` is the gesture that does it.
-        console.warn(`[chat-store] session routing: ${route.sentence}`);
-      }
-      // The conversation on screen may have its OWN model. When nothing is
-      // resident, that is what to load — never the global selection under the
-      // thread's name, and never a guess when its choice cannot be honoured.
-      // Only from the cache: this is also a focus effect, and an unread
-      // conversation is read before its first turn anyway. A live session is
-      // never replaced here; the next TURN does that, under its engine claim.
-      const routing = cachedThreadRouting(get().conversationId);
-      if (routing?.kind === "chatgpt_plan") {
-        // A remote ChatGPT-plan thread: its turns never use the local engine, so opening it
-        // loads nothing. A local conversation loads its model on its own next turn.
-      } else if (routing && routing.kind !== "default" && !isLoaded()) {
-        const outcome = await prepareConversationTurn(
-          { conversationId: get().conversationId, routing },
-          deviceThreadTargetPorts(),
-        );
-        if (!outcome.ok) {
-          console.warn(`[chat-store] thread routing: ${outcome.route.sentence}`);
-          set({ notice: outcome.error });
-        } else if (outcome.primaryUnavailable) {
-          // Nothing is loaded here; the next TURN walks the configured
-          // fallbacks under its own engine claim.
-          console.warn(`[chat-store] thread routing: ${outcome.primaryUnavailable.error}`);
-        }
-      } else if (active && route.load) {
-        // Before the load, not after, and awaited. The NPU backend refuses on
-        // every unknown — no chipset, no probe — so a cold start straight into
-        // the assistant would otherwise reach this line with neither and turn
-        // a working NPU model into "this device doesn't report its chipset".
-        // A no-op in a default build; cached for the process in an NPU one.
-        //
-        // Asked of the row's RUNTIME, not its artifact. A GenieX llama.cpp
-        // model is a GGUF, so the artifact test skipped the probe for exactly
-        // the model that most needed it — see needsQualcommRuntime.
-        if (needsQualcommRuntime(active)) await prepareNpuBackend();
-        // An NPU bundle is a directory the GenieX model manager owns and
-        // resolves by name; `file_path` points inside it, so a plain
-        // file-exists check is the wrong question — the backend's own load
-        // does the right one, and a missing bundle surfaces as a load failure
-        // rather than as a silently errored row.
-        const isBundle = active.artifact !== "gguf";
-        const fileInfo = isBundle
-          ? { exists: true }
-          : await FileSystem.getInfoAsync(active.filePath);
-        if (fileInfo.exists) {
-          const perf = perfToLlmOptions(await getPerfSettings());
-          await loadModel(active.filePath, {
-            ...perf,
-            contextSize: active.contextSize,
-            gpuLayers: 0,
-            chatTemplate: active.chatTemplate ?? undefined,
-            // Routes an NPU row to the Qualcomm backend. Absent for a GGUF,
-            // which is what keeps every other caller on llama.cpp.
-            backendModel: backendModelRef({
-              ...active,
-              // Carried so a run record can name the installed model, not just
-              // whatever it was called at generation time.
-              id: active.id,
-              filePath: active.filePath,
-              artifact: active.artifact,
-              // The row's own runtime. Without it a restored GenieX model is
-              // indistinguishable from a portable GGUF and lands on the CPU.
-              backend: active.backend,
-              contextSize: active.contextSize,
-              displayName: active.displayName,
-              chatTemplate: active.chatTemplate,
-              targetSoc: active.targetSoc,
-              runtimeVersion: active.runtimeVersion,
-              quant: active.quant,
-              tokenizerPath: active.tokenizerPath,
-              runtimeModelName: active.runtimeModelName,
-              sharedArtifactOf: active.sharedArtifactOf ?? null,
-              // Carried for the same reason as `backend`: a restored row that
-              // recorded an import-time chipset override must still load.
-              chipsetOverride: active.chipsetOverride,
-            }),
-          });
-          // Cold-start prefix cache: restore the stable prefix's KV state from
-          // disk BEFORE any completion, so the first turn skips the ~30s cold
-          // prefill. Awaited to guarantee the ordering; failures start cold.
-          await warmSessionCache();
-        } else {
-          await setModelState(active.id, "error");
-        }
-      }
-    } catch (err) {
-      console.warn("[chat-store] model auto-load failed:", err);
-      // A model IS selected but didn't load (transient low-memory boot, a bad
-      // session cache, etc). Say so — otherwise the chat shows the "no model —
-      // tap to download" banner and misrepresents a model that's actually there.
-      if (active) {
-        set({ notice: modelLoadFailureNotice(get().language, active.displayName) });
-      }
-    }
-
-    const info = getModelInfo();
-    set({
-      modelLoaded: info.loaded,
-      modelPath: info.path ?? null,
+  //
+  // ONE load at a time (#131): boot, the chat screen's focus, Open chat and a turn may all ask
+  // while the weights are still loading. They share that load instead of starting another.
+  ensureModelLoaded: () => {
+    modelLoad ??= loadSelectedModel().finally(() => {
+      modelLoad = null;
+      set({ modelLoading: false });
     });
-
-    // A queue left over from a previous run means the process died between a
-    // turn being recorded and its extraction being processed — the case the
-    // durable queue exists for. Now is the safe moment: a model is loaded, no
-    // conversation has claimed the session yet, and the pass will be followed
-    // by a reset. Not awaited: the chat must open at once, and the first user
-    // turn resets the session anyway when it claims it.
-    if (info.loaded) void runSessionBoundary();
+    return modelLoad;
   },
 
   /**

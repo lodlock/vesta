@@ -223,6 +223,8 @@ describe("chat-store — startup model-load failure", () => {
     mockLoadModel.mockRejectedValueOnce(new Error("OOM"));
 
     await useChatStore.getState().init();
+    // The load runs in the background (#131).
+    for (let i = 0; i < 40; i++) await Promise.resolve();
 
     const s = useChatStore.getState();
     expect(s.notice).toBe(modelLoadFailureNotice("it", "Qwen3 4B"));
@@ -235,6 +237,8 @@ describe("chat-store — startup model-load failure", () => {
     mockGetActiveModel.mockResolvedValue(null);
 
     await useChatStore.getState().init();
+    // The load runs in the background (#131).
+    for (let i = 0; i < 40; i++) await Promise.resolve();
 
     expect(useChatStore.getState().notice).toBeNull();
   });
