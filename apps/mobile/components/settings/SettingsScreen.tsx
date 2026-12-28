@@ -54,6 +54,12 @@ import {
   parseAssistOutputLimit,
   parseCustomOutputLimit,
 } from "../../lib/llm/output-limit";
+import {
+  DEFAULT_MOVE_TO_CHAT_SECONDS,
+  loadMoveToChatSeconds,
+  MOVE_TO_CHAT_CHOICES,
+  saveMoveToChatSeconds,
+} from "../../lib/assist/long-answer";
 import { getLastRun } from "../../lib/llm/run-record";
 import { useModelStore } from "../../lib/store/model-store";
 import { GenieXComputeSelector } from "../GenieXComputeSelector";
@@ -922,6 +928,7 @@ function AssistantCard() {
   const [longSeconds, setLongSeconds] = useState<LongAnswerDismissSeconds>(
     DEFAULT_LONG_ANSWER_DISMISS_SECONDS,
   );
+  const [moveSeconds, setMoveSeconds] = useState<number>(DEFAULT_MOVE_TO_CHAT_SECONDS);
   const [outputTokens, setOutputTokens] = useState<number>(DEFAULT_ASSIST_OUTPUT_TOKENS);
   const [customTokens, setCustomTokens] = useState("");
   const [customError, setCustomError] = useState<string | null>(null);
@@ -929,6 +936,7 @@ function AssistantCard() {
   const refresh = useCallback(() => {
     loadResultDismissSeconds().then(setResultSeconds);
     loadLongAnswerDismissSeconds().then(setLongSeconds);
+    loadMoveToChatSeconds().then(setMoveSeconds);
     getConfig(ASSIST_OUTPUT_LIMIT_KEY)
       .then((v) => setOutputTokens(parseAssistOutputLimit(v)))
       .catch(() => setOutputTokens(DEFAULT_ASSIST_OUTPUT_TOKENS));
@@ -1147,6 +1155,21 @@ function AssistantCard() {
               accessibilityState={{ selected: longSeconds === s }} onPress={() => chooseLongSeconds(s)}
               style={[styles.lockChip, longSeconds === s && styles.lockChipSelected]} activeOpacity={0.7}>
               <Text style={styles.toggleHint}>{s < 60 ? `${s} s` : `${s / 60} min`}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </View>
+
+      <View style={{ marginTop: spacing.lg }} testID="assist-move-to-chat">
+        <Text style={styles.toggleTitle}>{t("settings.assist.moveToChat.title")}</Text>
+        <Text style={styles.toggleHint}>{t("settings.assist.moveToChat.hint")}</Text>
+        <View style={styles.lockRow}>
+          {MOVE_TO_CHAT_CHOICES.map((s) => (
+            <TouchableOpacity key={s} testID={`assist-move-to-chat-${s}`} accessibilityRole="button"
+              accessibilityState={{ selected: moveSeconds === s }}
+              onPress={() => { setMoveSeconds(s); saveMoveToChatSeconds(s).catch(() => {}); }}
+              style={[styles.lockChip, moveSeconds === s && styles.lockChipSelected]} activeOpacity={0.7}>
+              <Text style={styles.toggleHint}>{s === 0 ? t("settings.assist.moveToChat.off") : `${s} s`}</Text>
             </TouchableOpacity>
           ))}
         </View>

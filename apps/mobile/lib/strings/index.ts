@@ -32,6 +32,16 @@ export const EN = {
   "settings.assist.powerButtonSilences.hint":
     "Pressing the sleep/wake button while an answer is spoken stops it, without opening the app. The screen stays on while the answer is read, so it never stops on its own.",
 
+  // A spoken answer that reached its length limit
+  "assist.longAnswer.spoken": "This is a long answer. It continues in the chat.",
+  "assist.longAnswer.countdown": "This answer continues in the chat in {seconds} s",
+  "assist.longAnswer.cancel": "Stay here",
+  "settings.assist.moveToChat.title": "Continue long answers in the chat",
+  "settings.assist.moveToChat.hint":
+    "When an answer reaches the length limit, the assistant counts down, opens the chat and writes the rest there. You can cancel while it counts. On the lock screen, unlock the phone and tap Open chat first.",
+  "settings.assist.moveToChat.off": "Off",
+  "chat.continue": "Continue",
+
   // Play and pause for spoken answers
   "speech.play": "Play",
   "speech.pause": "Pause",

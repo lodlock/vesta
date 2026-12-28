@@ -16,6 +16,7 @@ import {
   type ActionLifecycle,
   type StoredActionWording,
 } from "../lib/orchestrator/action-wording";
+import { t } from "../lib/strings";
 import { colors, radii, typography } from "../lib/theme";
 
 interface Props {
@@ -40,6 +41,8 @@ interface Props {
    * Defaults to "en"; the chat screen passes the store's language.
    */
   language?: Language;
+  /** Set on the newest answer only: ask the model to go on after a length limit. */
+  onContinue?: () => void;
   /** A ChatGPT-plan failure's recovery action was pressed on this message. */
   onPlanAction?: (action: Exclude<PlanFailureAction, null>, message: Message) => void;
 }
@@ -86,6 +89,7 @@ export const ChatBubble = React.memo(function ChatBubble({
   onAlwaysAllow,
   metadataVisibility = "off",
   language = "en",
+  onContinue,
   onPlanAction,
 }: Props) {
   const isUser = message.role === "user";
@@ -215,6 +219,11 @@ export const ChatBubble = React.memo(function ChatBubble({
           <Text style={styles.incomplete} testID="length-limit-notice">
             {lengthLimitNotice(message.generation, language)}
           </Text>
+        )}
+        {onContinue && !isUser && message.generation && lengthLimitNotice(message.generation, language) && (
+          <TouchableOpacity onPress={onContinue} style={styles.continueBtn} activeOpacity={0.7} accessibilityRole="button" testID="continue-answer">
+            <Text style={styles.alwaysText}>{t("chat.continue")}</Text>
+          </TouchableOpacity>
         )}
 
         {/* A ChatGPT-plan turn that did not complete, with its recovery action. In memory only. */}
@@ -384,6 +393,12 @@ const styles = StyleSheet.create({
     ...typography.caption,
     color: colors.warning,
     marginTop: 6,
+  },
+  continueBtn: {
+    minHeight: 48,
+    justifyContent: "center",
+    alignSelf: "flex-start",
+    paddingRight: 16,
   },
   bubbleFailure: {
     maxWidth: "96%",

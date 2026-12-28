@@ -28,6 +28,7 @@ import { useThreadRoutingStore } from "../../lib/store/thread-routing-store";
 import { DEFAULT_THREAD_ROUTING } from "../../lib/models/thread-routing";
 import { confirmNpuTarget } from "../../lib/models/npu-fit-prompt";
 import { t } from "../../lib/strings";
+import { CONTINUE_PROMPT } from "../../lib/assist/long-answer";
 import {
   widgetPromptNeedsFreshConversation,
   type WidgetLink,
@@ -339,7 +340,7 @@ export default function ChatScreen() {
         // ChatBubble is memoized on its props, so the visibility setting has to
         // be part of extraData or flipping it in Settings would leave an open
         // chat rendering the previous choice until something else re-rendered.
-        extraData={`${pendingConfirmation?.messageId}|${dispatchingMessageId}|${pendingHandoff?.messageId}|${metadataVisibility}|${language}`}
+        extraData={`${pendingConfirmation?.messageId}|${dispatchingMessageId}|${pendingHandoff?.messageId}|${metadataVisibility}|${language}|${isGenerating}|${messages.length}`}
         keyExtractor={(item) => item.id}
         renderItem={({ item }) => {
           const awaitingTool = pendingConfirmation?.messageId === item.id;
@@ -354,6 +355,11 @@ export default function ChatScreen() {
               onAlwaysAllow={awaitingHandoff ? () => resolveHandoffConfirmation("always") : undefined}
               metadataVisibility={metadataVisibility}
               language={language}
+              onContinue={
+                !isGenerating && item.id === messages[messages.length - 1]?.id
+                  ? () => void submitUserInput(CONTINUE_PROMPT[language])
+                  : undefined
+              }
               onPlanAction={(action, message) => {
                 switch (action) {
                   case "manage_usage":

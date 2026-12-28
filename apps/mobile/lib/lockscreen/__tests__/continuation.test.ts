@@ -647,6 +647,28 @@ describe("Open chat keeps the run's own diagnostics", () => {
     expect(mockGenerate).toHaveBeenCalledTimes(1);
   });
 
+  it("a cut-off answer ends at a sentence, says how to go on, and is kept when the surface closes", async () => {
+    modelRuns("The door opened. Nobody was there. Then the li");
+    const s = surface({ overrides: async () => ({ general_questions: "allow_locked" }) });
+    await runLockedTurn("tell me a story about a door", 41, s.ports);
+    const shown = s.last() as { text: string };
+    expect(shown.text).toBe("The door opened. Nobody was there.\n\nThis answer is longer. To continue it, unlock the phone and tap Open chat.");
+    expect(assistant()).toHaveLength(0);
+    await runLockedAction(41, "dismiss", s.ports);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(assistant().map((m) => m.content)).toEqual(["The door opened. Nobody was there."]);
+  });
+
+  it("a cut-off answer opened in the chat is written once", async () => {
+    modelRuns("The door opened. Nobody was there. Then the li");
+    const s = surface({ overrides: async () => ({ general_questions: "allow_locked" }) });
+    await runLockedTurn("tell me a story about a door", 42, s.ports);
+    s.state.kg = "unlocked";
+    await runLockedAction(42, "open_chat", s.ports);
+    await runLockedAction(42, "dismiss", s.ports);
+    expect(assistant()).toHaveLength(1);
+  });
+
   it("matches what the unlocked path returns for the same request (same producer kind, same generation fields)", async () => {
     modelRuns("Providence.");
     const direct = await processMessage("what is the capital of rhode island", [], "en", undefined, undefined, undefined,
