@@ -9,6 +9,8 @@ import {
   KeyboardAvoidingView,
   Platform,
   Linking,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from "react-native";
 import { useRouter, useNavigation, useFocusEffect } from "expo-router";
 import { offerLargerContext } from "../../lib/context/offer";
@@ -26,6 +28,7 @@ import { ThreadModelBar, ThreadModelPicker } from "../../components/ThreadModelP
 import { ModelLoadingText } from "../../components/ModelLoadingText";
 import { useLoadProgress } from "../../lib/llm/load-progress";
 import { NEW_CHAT_DRAFT } from "../../lib/chat/drafts";
+import { keepPlace } from "../../lib/chat/place";
 import { measureRoom } from "../../lib/context/room-device";
 import { afterFirstScreen } from "../../lib/navigation/first-screen";
 import { SpeechBar } from "../../components/SpeechControls";
@@ -88,6 +91,9 @@ const StreamingFooter = React.memo(function StreamingFooter({
   // ("Thinking...", "Preparing an action…") — never for model output.
   return <StreamingBubble text={streamingText} language={language} onFinalVersion={onFinalVersion} />;
 });
+
+/** So close to the end counts as at the end. */
+const AT_END = 80;
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -284,9 +290,47 @@ export default function ChatScreen() {
     if (link) handleWidgetLink(link);
   }, [waitingLink]);
 
+  // Where the user is in the chat. At its end the list stays at the end, however long it takes to
+  // lay out; elsewhere it stays where it is.
+  const atEnd = useRef(true);
+  const firstShown = useRef<string | null>(null);
+  const wanted = useRef<string | null>(null);
+  const place = useCallback(() => {
+    const id = useChatStore.getState().conversationId;
+    keepPlace({ conversationId: id, messageId: atEnd.current ? null : firstShown.current });
+  }, []);
+  const noteScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    atEnd.current = contentSize.height - layoutMeasurement.height - contentOffset.y < AT_END;
+    wanted.current = null;
+    place();
+  }, [place]);
+  const noteShown = useCallback(({ viewableItems }: { viewableItems: { item: Message }[] }) => {
+    firstShown.current = viewableItems[0]?.item.id ?? null;
+  }, []);
+  const toWanted = useCallback(() => {
+    const index = useChatStore.getState().messages.findIndex((m) => m.id === wanted.current);
+    if (index >= 0) flatListRef.current?.scrollToIndex({ index, animated: false });
+    else wanted.current = null;
+  }, []);
+  useEffect(() => {
+    const restored = useChatStore.getState().restoredPlace;
+    useChatStore.setState({ restoredPlace: null });
+    if (restored?.messageId && restored.conversationId === conversationId) {
+      atEnd.current = false;
+      wanted.current = restored.messageId;
+      setTimeout(toWanted, 100);
+      return;
+    }
+    atEnd.current = true;
+    wanted.current = null;
+    place();
+  }, [conversationId, place, toWanted]);
+
   // Scroll on new complete messages
   useEffect(() => {
-    if (messages.length > 0) {
+    if (messages.length > 0 && !wanted.current) {
+      atEnd.current = true;
       setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
     }
   }, [messages.length]);
@@ -332,6 +376,7 @@ export default function ChatScreen() {
   const afterLength = (action: LengthAction, message: Message) => {
     if (action === "continue") void submitUserInput(CONTINUE_PROMPT[language]);
     else if (action === "without-thinking") void answerWithoutThinking(message.id);
+    else if (action === "again") void answerAgain(message.id);
     else if (action === "final-version") void writeFinalVersion();
     else if (action === "more-thinking") void answerAgain(message.id, moreThinking(message.generation?.outputLimit?.thought?.asked ?? null) ?? "on");
     else void offerLargerContext();
@@ -388,6 +433,15 @@ export default function ChatScreen() {
       <FlatList
         ref={flatListRef}
         data={messages}
+        onScrollEndDrag={noteScroll}
+        onMomentumScrollEnd={noteScroll}
+        onViewableItemsChanged={noteShown}
+        onContentSizeChange={() => { if (atEnd.current && !responding) flatListRef.current?.scrollToEnd({ animated: false }); }}
+        // Not laid out yet: go near it, and again once it is.
+        onScrollToIndexFailed={({ averageItemLength, index }) => {
+          flatListRef.current?.scrollToOffset({ offset: averageItemLength * index, animated: false });
+          setTimeout(toWanted, 100);
+        }}
         // ChatBubble is memoized on its props, so the visibility setting has to
         // be part of extraData or flipping it in Settings would leave an open
         // chat rendering the previous choice until something else re-rendered.

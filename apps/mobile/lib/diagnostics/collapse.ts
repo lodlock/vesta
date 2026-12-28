@@ -33,6 +33,7 @@ export type DiagnosticsSectionId =
   | "backends"
   | "startup"
   | "current-model"
+  | "app-ends"
   | "engine-ownership"
   | "fallback-stickiness"
   | "fallback-execution"
@@ -68,6 +69,7 @@ export const DIAGNOSTICS_SECTIONS: readonly DiagnosticsSectionSpec[] = [
   { id: "backends", title: "Backends", defaultExpanded: false },
   { id: "startup", title: "Startup", defaultExpanded: false },
   { id: "current-model", title: "Current model & runtime", defaultExpanded: true },
+  { id: "app-ends", title: "Ends of the app", defaultExpanded: false },
   // Closed by default: the common answer is "nothing owns the engine", which is
   // what the headline says. It carries `attention` for a confirmation parked on
   // a turn that has gone, because approving one of those cannot execute and the

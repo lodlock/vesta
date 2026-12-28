@@ -19,7 +19,10 @@ import { useFallbackConsentStore } from "./fallback-consent-store";
 import { useStallRecoveryStore } from "./stall-recovery-store";
 import { runFallbackInjectCommand } from "../llm/fallback-inject-command";
 import type { Grounding } from "../scheduling/grounding";
-import { forgetDraft } from "../chat/drafts";
+import { forgetDraft, loadDraft, NEW_CHAT_DRAFT } from "../chat/drafts";
+import { lastPlace, type ChatPlace } from "../chat/place";
+import { keepAnswer, recoverRunningAnswers } from "../chat/running-answer";
+import { countAppEnds } from "../diagnostics/app-ends";
 import { forgetHistoryStart, historyToSend, startHistoryAt } from "../chat/history-start";
 import { notePrompt } from "../orchestrator/writing-prompt";
 import type { ThinkingChoice } from "../llm/thinking-budget";
@@ -211,6 +214,8 @@ interface ChatState {
    */
   stopRequested: StopRequest | null;
   streamingText: string;
+  /** Where the user was in the chat when the app ended. Taken by the chat screen once. */
+  restoredPlace: ChatPlace | null;
   modelLoaded: boolean;
   /**
    * A selected model is being loaded right now, or it is not known yet whether there is one
@@ -318,7 +323,7 @@ interface ChatState {
   /** Answer the same message again, this time without thinking: the first try left no answer. */
   answerWithoutThinking: (messageId: string) => Promise<void>;
   /** Answers the same message again, with this much thinking. */
-  answerAgain: (messageId: string, thinking: ThinkingChoice) => Promise<void>;
+  answerAgain: (messageId: string, thinking?: ThinkingChoice) => Promise<void>;
   /** Ends an answer still being written, and asks for the finished text alone, without thinking. */
   writeFinalVersion: () => Promise<void>;
 }
@@ -616,6 +621,9 @@ export const useChatStore = create<ChatState>((set, get) => {
             : "unknown";
     chatTurnStart(diag, { text, lang: language, routing: routingKind, retry });
     let response: OrchestratorResponse;
+    // The finished message takes this id, so that an end between the two writes leaves one, not both.
+    const answerId = uuid();
+    const running = keepAnswer(answerId, conversationId, (err) => notePersistFailure("running answer", err));
     try {
       // Unreadable is not "off": a line of a story must not reach the action layers by accident.
       const writing = await writingModeFor(conversationId).catch(() => {
@@ -636,11 +644,15 @@ export const useChatStore = create<ChatState>((set, get) => {
         await historyToSend(conversationId, currentMsgs, userMsg.id),
         language,
         (token) => {
+          running.add(token);
           set((s) => ({ streamingText: s.streamingText + token }));
         },
         // Read tools generate twice; clear the tool-call JSON so only the
         // grounded answer streams.
-        () => set({ streamingText: "" }),
+        () => {
+          running.reset();
+          set({ streamingText: "" });
+        },
         // The persisted timestamp: history replays of this turn render their
         // time context from createdAt, so the live turn must render from the
         // same instant to keep the KV prefix byte-identical.
@@ -660,6 +672,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           // global primary — replacing a session another conversation's
           // routing left behind. See lib/llm/thread-target.ts.
           prepareEngine: async (owner) => {
+            running.begin();
             // A load already under way (boot) is waited for, never raced: what is resident is
             // only known once it has settled. It reports its own failure.
             if (modelLoad) {
@@ -706,6 +719,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       // one. There is nothing to attribute, so nothing is attributed — the
       // banner carries the error and the turn stops being in flight.
       console.error("[chat-store] the turn threw outside the orchestrator:", err);
+      void running.end(true);
       chatTurnEnd(diag, { responseType: "threw", stale: !stillLive() }, Date.now() - turnStartedAt);
       set({
         isGenerating: false,
@@ -742,7 +756,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     switch (response.type) {
       case "tool_call":
         assistantMsg = {
-          id: uuid(),
+          id: answerId,
           conversationId,
           role: "assistant",
           content: response.message,
@@ -772,7 +786,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         // Destructive action proposed — show it with Confirm/Cancel and DO NOT
         // execute until the user approves (toolResult left undefined = pending).
         const pendingMsg: Message = {
-          id: uuid(),
+          id: answerId,
           conversationId,
           role: "assistant",
           // The question the card asks (BUGS #123). It stays the stored text; the bubble shows
@@ -825,8 +839,10 @@ export const useChatStore = create<ChatState>((set, get) => {
         }
         try {
           await saveMessage(pendingMsg);
+          await running.end(true);
           await touchConversation(conversationId);
         } catch (err) {
+          void running.end(true);
           notePersistFailure("pending message", err);
         }
         return;
@@ -837,11 +853,12 @@ export const useChatStore = create<ChatState>((set, get) => {
         // stopped or was interrupted: a failure bubble (in memory, never replayed), carrying
         // the stream's metadata so the debug line still says what happened.
         if (response.planFailure && !response.content.trim()) {
+          void running.end(true);
           showPlanFailure(conversationId, response.planFailure, response.generation, language, stillLive);
           return;
         }
         assistantMsg = {
-          id: uuid(),
+          id: answerId,
           conversationId,
           role: "assistant",
           content: response.content,
@@ -885,6 +902,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         // orchestrator's history replay skips it — so the next ordinary turn
         // builds exactly the prompt it would have built without it, and the
         // post-failure recovery observed on device is unchanged.
+        void running.end(true);
         if (response.planFailure) {
           showPlanFailure(conversationId, response.planFailure, undefined, language, stillLive);
           return;
@@ -927,8 +945,10 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     try {
       await saveMessage(assistantMsg);
+      await running.end(true);
       await touchConversation(conversationId);
     } catch (err) {
+      await running.end(false);
       notePersistFailure("assistant message", err);
     }
 
@@ -1011,6 +1031,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   generatingConversationId: null,
   stopRequested: null,
   streamingText: "",
+  restoredPlace: null,
   modelLoaded: false,
   // Until the first look at the selection has settled nobody knows whether there is a model. The
   // composer must work meanwhile, and "no model" would be a claim (#152).
@@ -1051,9 +1072,15 @@ export const useChatStore = create<ChatState>((set, get) => {
       .catch(() => {});
 
     // Try to restore the latest conversation
+    let recovered = 0;
     const latest = await timePhase("restore", async () => {
-      const found = await getLatestConversation();
+      recovered = await recoverRunningAnswers();
+      const place = await lastPlace();
+      const found = await getLatestConversation(place?.conversationId ?? null);
+      // The user was typing in a chat that has no message yet: back to that one, with its text.
+      if (place && found?.id !== place.conversationId && (await loadDraft(NEW_CHAT_DRAFT))) return null;
       if (found) {
+        if (place?.messageId && place.conversationId === found.id) set({ restoredPlace: place });
         const messages = await getMessages(found.id);
         set({
           conversationId: found.id,
@@ -1077,6 +1104,13 @@ export const useChatStore = create<ChatState>((set, get) => {
       useThreadRoutingStore.getState().markFresh(conversationId);
       markWritingModeFresh(conversationId);
     }
+
+    // Not awaited: it only counts, and says once that Android closed the app.
+    void countAppEnds().then((end) => {
+      if (!end) return;
+      const time = new Date(end.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      set((s) => (s.notice ? {} : { notice: t(recovered > 0 ? "ends.lowMemory.cut" : "ends.lowMemory", { time }) }));
+    }).catch(() => {});
 
     // Keep-alive service and model go together: both exist to hold weights in
     // memory, so an assist-only boot starts neither.

@@ -683,6 +683,21 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE conversations ADD COLUMN prompt TEXT;
     `,
   },
+  {
+    // The answer being written (`lib/chat/running-answer.ts`), and on a message why it was never
+    // finished. NULL: it was.
+    version: 25,
+    sql: `
+      CREATE TABLE IF NOT EXISTS running_answers (
+        id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL,
+        content TEXT NOT NULL,
+        started_at INTEGER NOT NULL,
+        saved_at INTEGER NOT NULL
+      );
+      ALTER TABLE messages ADD COLUMN unfinished TEXT;
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's
@@ -837,9 +852,10 @@ export async function updateMessageToolResult(
   );
 }
 
+/** All of a chat, oldest first, or its oldest `limit`. */
 export async function getMessages(
   conversationId: string,
-  limit = 50,
+  limit = -1,
 ): Promise<Message[]> {
   const d = await getDatabase();
   const rows = await d.getAllAsync<
@@ -847,13 +863,14 @@ export async function getMessages(
       generationMeta: string | null;
       reasoning: string | null;
       turnOriginRaw?: string | null;
+      unfinished?: string | null;
       producerRaw?: string | null;
     }
   >(
     `SELECT id, conversation_id AS conversationId, role, content, tool_call AS toolCall,
             tool_result AS toolResult, model_used AS modelUsed, latency_ms AS latencyMs,
             generation_meta AS generationMeta, reasoning, created_at AS createdAt,
-            turn_origin AS turnOriginRaw, producer_meta AS producerRaw
+            turn_origin AS turnOriginRaw, producer_meta AS producerRaw, unfinished
      FROM messages
      WHERE conversation_id = ?
      ORDER BY created_at ASC
@@ -865,7 +882,7 @@ export async function getMessages(
   // nothing. A row from before the column existed, a corrupt blob and an
   // envelope version this build predates all land on `undefined` — the message
   // is still whole, and provenance is the part allowed to be missing.
-  return rows.map(({ generationMeta, reasoning, turnOriginRaw, producerRaw, ...message }) => {
+  return rows.map(({ generationMeta, reasoning, turnOriginRaw, producerRaw, unfinished, ...message }) => {
     const generation = parseGenerationMetadata(generationMeta);
     const turnOrigin = parseTurnOrigin(turnOriginRaw);
     const producer = parseMessageProducer(producerRaw);
@@ -878,8 +895,60 @@ export async function getMessages(
       ...(reasoning ? { reasoning } : {}),
       ...(turnOrigin ? { turnOrigin } : {}),
       ...(producer ? { producer } : {}),
+      ...(unfinished ? { unfinished } : {}),
     };
   });
+}
+
+export interface RunningAnswer {
+  id: string;
+  conversationId: string;
+  content: string;
+  startedAt: number;
+  savedAt: number;
+}
+
+export async function saveRunningAnswer(a: RunningAnswer): Promise<void> {
+  const d = await getDatabase();
+  await d.runAsync(
+    "INSERT OR REPLACE INTO running_answers (id, conversation_id, content, started_at, saved_at) VALUES (?, ?, ?, ?, ?)",
+    a.id, a.conversationId, a.content, a.startedAt, a.savedAt,
+  );
+}
+
+export async function deleteRunningAnswer(id: string): Promise<void> {
+  const d = await getDatabase();
+  await d.runAsync("DELETE FROM running_answers WHERE id = ?", id);
+}
+
+export async function getRunningAnswers(): Promise<RunningAnswer[]> {
+  const d = await getDatabase();
+  return d.getAllAsync<RunningAnswer>(
+    `SELECT id, conversation_id AS conversationId, content, started_at AS startedAt, saved_at AS savedAt
+     FROM running_answers ORDER BY started_at`,
+  );
+}
+
+/**
+ * Files what is left of an answer in its chat. False, and only forgotten, when the finished message
+ * is already there (the app ended between the two writes) or the chat was deleted.
+ */
+export async function turnRunningIntoMessage(
+  a: RunningAnswer, as: { content: string; reasoning: string | null; unfinished: string },
+): Promise<boolean> {
+  const d = await getDatabase();
+  let filed = false;
+  await d.withTransactionAsync(async () => {
+    const { changes } = await d.runAsync(
+      `INSERT OR IGNORE INTO messages (id, conversation_id, role, content, reasoning, created_at, unfinished)
+       SELECT ?, id, 'assistant', ?, ?, ?, ? FROM conversations WHERE id = ?`,
+      a.id, as.content, as.reasoning, a.savedAt, as.unfinished, a.conversationId,
+    );
+    filed = changes > 0;
+    if (filed) await d.runAsync("UPDATE conversations SET message_count = message_count + 1 WHERE id = ?", a.conversationId);
+    await d.runAsync("DELETE FROM running_answers WHERE id = ?", a.id);
+  });
+  return filed;
 }
 
 export async function deleteConversation(
@@ -894,6 +963,7 @@ export async function deleteConversation(
     "DELETE FROM conversations WHERE id = ?",
     conversationId,
   );
+  await d.runAsync("DELETE FROM running_answers WHERE conversation_id = ?", conversationId);
 }
 
 // --- Config ---
@@ -978,7 +1048,8 @@ export async function saveFirstMessage(message: Message): Promise<void> {
   await touchConversation(message.conversationId);
 }
 
-export async function getLatestConversation(): Promise<Conversation | null> {
+/** The newest one, or `preferred` while it is still there. */
+export async function getLatestConversation(preferred: string | null = null): Promise<Conversation | null> {
   const d = await getDatabase();
   const row = await d.getFirstAsync<{
     id: string;
@@ -990,8 +1061,9 @@ export async function getLatestConversation(): Promise<Conversation | null> {
     `SELECT id, title, message_count, created_at, updated_at
      FROM conversations
      WHERE ${HAS_MESSAGES_SQL} OR ${HAS_THREAD_OVERRIDE_SQL} OR ${hasChoiceSql()}
-     ORDER BY updated_at DESC
+     ORDER BY id IS ? DESC, updated_at DESC
      LIMIT 1`,
+    preferred,
   );
   if (!row) return null;
   return {

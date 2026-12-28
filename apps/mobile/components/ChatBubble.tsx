@@ -8,7 +8,7 @@ import { GenerationMetadataLine } from "./GenerationMetadataLine";
 import { TurnFailureNotice } from "./TurnFailureNotice";
 import { PlanFailureNotice } from "./PlanFailureNotice";
 import { thinksAloud } from "../lib/llm/answer-check";
-import { afterThinkingAloud, lengthStop, type LengthAction } from "../lib/llm/length-stop";
+import { afterThinkingAloud, lengthStop, unfinishedStop, type LengthAction } from "../lib/llm/length-stop";
 import { remoteTerminalNotice, type MetadataVisibility } from "../lib/llm/generation-metadata";
 import type { PlanFailureAction } from "../lib/chatgpt-plan/plan-failure";
 import {
@@ -56,6 +56,7 @@ const LENGTH_BUTTON = {
   "without-thinking": { label: "chat.withoutThinking", testID: "answer-without-thinking" },
   "larger-context": { label: "chat.largerContext", testID: "larger-context" },
   "final-version": { label: "chat.finalVersion", testID: "final-version" },
+  again: { label: "chat.again", testID: "answer-again" },
   "more-thinking": { label: "chat.moreThinking", testID: "more-thinking" },
 } as const;
 
@@ -158,8 +159,9 @@ export const ChatBubble = React.memo(function ChatBubble({
       ? split
       : { ...split, thinking: message.reasoning ?? null };
   }, [message.content, message.reasoning, isUser]);
-  const cut = isUser || !message.generation ? null
-    : lengthStop(message.generation, language, !!content?.trim() || !!message.toolCall);
+  const hasAnswer = !!content?.trim() || !!message.toolCall;
+  const cut = isUser ? null : message.unfinished ? unfinishedStop(message.unfinished, language, hasAnswer)
+    : message.generation ? lengthStop(message.generation, language, hasAnswer) : null;
   const aloud = useMemo(
     () => !isUser && !message.toolCall && !!message.generation && !message.generation.remote && thinksAloud(content ?? ""),
     [content, isUser, message.toolCall, message.generation],

@@ -5,8 +5,8 @@ import { isLengthStop } from "./output-limit";
 import type { GenerationMetadata } from "./generation-metadata";
 import { moreThinking } from "./thinking-budget";
 
-export type LengthCause = "thinking" | "context" | "answer-limit" | "unknown" | "engine-ended";
-export type LengthAction = "continue" | "without-thinking" | "larger-context" | "final-version" | "more-thinking";
+export type LengthCause = "thinking" | "context" | "answer-limit" | "unknown" | "engine-ended" | "app-ended";
+export type LengthAction = "continue" | "without-thinking" | "larger-context" | "final-version" | "more-thinking" | "again";
 
 export interface LengthStop {
   cause: LengthCause;
@@ -19,6 +19,19 @@ export function afterThinkingAloud(meta: GenerationMetadata): LengthAction[] {
   const thought = meta.outputLimit?.thought;
   const early = thought && (thought.end === "limit" || thought.end === "engine");
   return early && moreThinking(thought.asked) !== null ? ["final-version", "more-thinking"] : ["final-version"];
+}
+
+/** For an answer that the end of the app cut off (`Message.unfinished`). */
+export function unfinishedStop(reason: string, language: "en" | "it", hasAnswer: boolean): LengthStop {
+  const say = (en: string, it: string) => (language === "it" ? it : en);
+  const why = reason === "low_memory"
+    ? say("Android closed LODNARB because memory was low", "Android ha chiuso LODNARB perché la memoria era scarsa")
+    : say("LODNARB was closed while it was being written", "LODNARB è stato chiuso mentre veniva scritta");
+  return {
+    cause: "app-ended",
+    notice: `${hasAnswer ? say("Not finished", "Non finita") : say("No answer yet", "Ancora nessuna risposta")} · ${why}`,
+    actions: [hasAnswer ? "continue" : "again"],
+  };
 }
 
 /** `hasAnswer`: there is text besides the thinking. Null when the answer ended by itself. */

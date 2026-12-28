@@ -219,6 +219,11 @@ export interface Message {
    */
   planFailure?: import("../chatgpt-plan/plan-failure").PlanTurnFailure;
   /**
+   * The app ended while this answer was being written: "low_memory" (by Android's record) or
+   * "unknown". `content` is what had been saved until then, possibly nothing. Persisted.
+   */
+  unfinished?: string;
+  /**
    * The reasoning block to show for this message, when `content` does not
    * carry one itself.
    *

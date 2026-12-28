@@ -4,6 +4,7 @@
 // footprint (database + prefix session cache). Everything is read locally; the
 // screen sends nothing anywhere.
 
+import { appEnds, appEndsLines, type AppEnds } from "../lib/diagnostics/app-ends";
 import { PromptPartsList } from "../components/PromptPartsList";
 import { lastPromptParts } from "../lib/diagnostics/prompt-parts";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -224,6 +225,8 @@ interface Diag {
    * describe different models. See lib/diagnostics/current-model.
    */
   currentModel: CurrentModelState;
+  /** Why earlier runs of the app ended, counted. Null: Android has no record or none was read yet. */
+  appEnds: AppEnds | null;
   contextSize: number;
   kvType: string;
   dbBytes: number;
@@ -360,6 +363,7 @@ async function gather(): Promise<Diag> {
   const engines = await readEngines();
   return {
     engines,
+    appEnds: await appEnds(),
     chatgptPlan,
     eventLog,
     executionPlan,
@@ -604,6 +608,7 @@ function formatDeviceState(
   // single "loaded:" line above cannot say which model is resident when a
   // fallback has moved the session off the selected one.
   lines.push(...currentModelReportLines(diag.currentModel));
+  lines.push(...appEndsLines(diag.appEnds).map(([label, value]) => `${label}: ${value}`));
   lines.push(`context: ${diag.contextSize} tokens, KV ${diag.kvType}`);
 
   // The GLOBAL newest foreground turn, whichever lane produced it — named as
@@ -2019,6 +2024,17 @@ export default function DiagnosticsScreen() {
       </View>
       </CollapsibleSection>
 
+      <CollapsibleSection
+        id="app-ends"
+        title={diagnosticsSection("app-ends").title}
+        summary={diag?.appEnds ? `${diag.appEnds.counts.low_memory ?? 0} for low memory` : "not recorded"}
+        expanded={screenExpanded("app-ends")}
+        onToggle={toggleScreen}
+      >
+        <View style={styles.card}>
+          {appEndsLines(diag?.appEnds ?? null).map(([label, value]) => <Row key={label} label={label} value={value} wrap />)}
+        </View>
+      </CollapsibleSection>
 
       {/* Whose work the engine is doing. One card, read from one module, and
           read-only — the screen acquires nothing and cancels nothing.

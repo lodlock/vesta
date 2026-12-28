@@ -17,6 +17,8 @@ import {
   saveMessage,
   updateMessageToolResult,
   getLatestConversation,
+  saveRunningAnswer,
+  deleteRunningAnswer,
 } from "../../storage/database";
 import { processMessage } from "../../orchestrator/orchestrator";
 import { loadModel, isLoaded, getModelInfo } from "../../llm/llm-engine";
@@ -54,6 +56,9 @@ jest.mock("../../storage/database", () => ({
   touchConversation: jest.fn(async () => {}),
   deleteConversation: jest.fn(async () => {}),
   updateMessageToolResult: jest.fn(async () => {}),
+  saveRunningAnswer: jest.fn(async () => {}),
+  deleteRunningAnswer: jest.fn(async () => {}),
+  getRunningAnswers: jest.fn(async () => []),
 }));
 
 jest.mock("../../llm/llm-engine", () => ({
@@ -273,4 +278,20 @@ describe("notices — pure localized strings", () => {
     expect(modelLoadFailureNotice("en", "Qwen3 4B")).toContain("Qwen3 4B");
     expect(modelLoadFailureNotice("it", "X")).not.toBe(modelLoadFailureNotice("en", "X"));
   });
+});
+
+it("keeps a running answer under the id of the finished message, and forgets it only after that is stored", async () => {
+  resetStore();
+  const order: string[] = [];
+  mockSaveMessage.mockImplementation(async (m) => { order.push(`message ${m.role} ${m.role === "assistant" ? m.id : ""}`); });
+  jest.mocked(saveRunningAnswer).mockImplementation(async (a) => { order.push(`running ${a.id} ${a.content}`); });
+  jest.mocked(deleteRunningAnswer).mockImplementation(async (id) => { order.push(`forget ${id}`); });
+  mockProcess.mockImplementation((async (...args: unknown[]) => {
+    (args[3] as (t: string) => void)("Hello");
+    await Promise.resolve();
+    return { type: "text", content: "Hello there" };
+  }) as never);
+  await useChatStore.getState().sendMessage("hi");
+  const id = useChatStore.getState().messages.at(-1)!.id;
+  expect(order).toEqual(["message user ", `running ${id} Hello`, `message assistant ${id}`, `forget ${id}`]);
 });

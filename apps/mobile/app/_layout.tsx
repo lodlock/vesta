@@ -11,6 +11,7 @@ import {
   NativeModules,
 } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { saveRunningAnswerNow } from "../lib/chat/running-answer";
 import { useChatStore } from "../lib/store/chat-store";
 import { useAssistStore } from "../lib/store/assist-store";
 import { AssistOverlay } from "../components/AssistOverlay";
@@ -201,6 +202,7 @@ export default function RootLayout() {
     // Reclaim the embedding model's RAM when the app is backgrounded; it
     // lazy-reloads on the next document import/query.
     const sub = AppState.addEventListener("change", (state) => {
+      if (state !== "active") void saveRunningAnswerNow();
       if (state === "background") {
         unloadEmbeddingModel().catch(() => {});
       }

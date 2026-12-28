@@ -35,6 +35,8 @@ In code: `reason` means kind 1, `warning` or `risk` kind 2 (`lib/compute/modes.t
 | NPU engine: 4 threads, 7,000 MB cache | fixed | own numbers |
 | Context: fixed sizes, up to what the model was made for | fixed | any size from 256 tokens, with a warning beyond what the model was made for or the free memory |
 | Thinking: fixed limits | fixed | any limit, or none |
+| A running answer is saved every 3 seconds | new | own number of seconds, 1 to 3600 |
+| Messages shown when a chat is opened: the oldest 50 | fixed | all |
 | Record of live figures: 20,000 entries | fixed | own number |
 | Automatic error reports: 50 | fixed | own number |
 | Temperature 5, top-k 1,000, repetition penalty 0.5 to 3, looking back 8,192 tokens | highest values | 100, 1,000,000, 0.01 to 100, 1,048,576 |

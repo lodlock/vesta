@@ -5009,6 +5009,23 @@ row; it now asks the engine.
 - **To look at on a phone:** an expert model with "NPU only"; the GPU with a quantization it has no code
   for; "not checked" under an answer after "Use anyway".
 
+### 164. An answer was lost when Android closed the app while it was written
+**Status:** Changed in code, not tried on a phone. `lib/chat/running-answer.ts`, `lib/diagnostics/app-ends.ts`.
+
+- An answer reached the database only when it was finished. Now it is saved every 3 seconds (Settings →
+  Limits) with its thinking. The next start shows what was there, why it ended, and "Continue" or
+  "Answer again".
+- The app comes back to the chat that was open and to the same place in it. Drafts were saved before.
+- Android's reason for each end is counted under Diagnostics → "Ends of the app"; an end for low memory
+  is told once. Ends of a merely cached app are only counted.
+- Not covered: a spoken answer on the assistant's card. It is still saved when it is finished.
+
+### 165. A chat with more than 50 messages opened with its oldest 50 only
+**Status:** Changed in code, not tried on a phone.
+
+- After a restart, or after another chat, the newer messages were missing on screen and in what the model
+  was sent. They were always in the database.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

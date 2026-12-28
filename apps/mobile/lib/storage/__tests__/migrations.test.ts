@@ -140,7 +140,7 @@ describe("runMigrations — migration chain", () => {
   // oldest version a phone in the field could still be on. Both are ADD
   // COLUMN, both are nullable, and NOTHING else in the chain names `messages`
   // — which is what keeps an upgraded install's existing rows intact.
-  it("from v7 adds exactly four nullable columns to messages, and nothing else", async () => {
+  it("from v7 adds exactly five nullable columns to messages, and nothing else", async () => {
     const fake = makeFakeDb(7);
     await runMigrations(fake.db);
 
@@ -148,11 +148,12 @@ describe("runMigrations — migration chain", () => {
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
     const touchingMessages = ranSqls.filter((sql) => /\bmessages\b/i.test(sql));
-    expect(touchingMessages).toHaveLength(4);
+    expect(touchingMessages).toHaveLength(5);
     expect(touchingMessages[0]).toMatch(/ALTER TABLE messages ADD COLUMN generation_meta TEXT/i);
     expect(touchingMessages[1]).toMatch(/ALTER TABLE messages ADD COLUMN reasoning TEXT/i);
     expect(touchingMessages[2]).toMatch(/ALTER TABLE messages ADD COLUMN turn_origin TEXT/i);
     expect(touchingMessages[3]).toMatch(/ALTER TABLE messages ADD COLUMN producer_meta TEXT/i);
+    expect(touchingMessages[4]).toMatch(/ALTER TABLE messages ADD COLUMN unfinished TEXT/i);
   });
 
   // Retained reasoning for a turn whose visible answer is not the model's own
@@ -166,7 +167,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(5); // v20 to v24
+    expect(ranSqls).toHaveLength(6); // v20 to v25
     const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
     expect(statements).toHaveLength(2);
     expect(statements[0]).toMatch(/^CREATE TABLE IF NOT EXISTS diagnostic_events/);
@@ -188,7 +189,7 @@ describe("runMigrations — migration chain", () => {
     // reasoning, and NULL is the honest value for it.
     expect(ranSqls[0]).not.toMatch(/UPDATE/i);
     // The only later steps touching messages are v17's turn_origin and v19's producer_meta.
-    expect(ranSqls.filter((sql) => /\bmessages\b/i.test(sql))).toHaveLength(3);
+    expect(ranSqls.filter((sql) => /\bmessages\b/i.test(sql))).toHaveLength(4);
   });
 
   // A conversation's own model choice (thread routing override). One nullable
@@ -217,7 +218,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(9); // v16 to v24
+    expect(ranSqls).toHaveLength(10); // v16 to v25
     const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
     expect(statements).toHaveLength(3);
     for (const s of statements) expect(s).toMatch(/^CREATE TABLE IF NOT EXISTS frontier_/);
@@ -234,7 +235,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(8); // v17 to v24
+    expect(ranSqls).toHaveLength(9); // v17 to v25
     expect(ranSqls[0]).toMatch(/ALTER TABLE messages ADD COLUMN turn_origin TEXT/i);
     expect(ranSqls[0]).not.toMatch(/UPDATE|INSERT|DEFAULT|conversations|config/i);
     expect(fake.version()).toBe(LATEST);
@@ -249,7 +250,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(7); // v18 to v24
+    expect(ranSqls).toHaveLength(8); // v18 to v25
     const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
     expect(statements).toHaveLength(2);
     expect(statements[0]).toMatch(/^CREATE TABLE IF NOT EXISTS chatgpt_plan_profiles/);
@@ -269,7 +270,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(4);
+    expect(ranSqls).toHaveLength(5);
     const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
     expect(statements).toEqual([
       "ALTER TABLE models ADD COLUMN shared_artifact_of TEXT",
