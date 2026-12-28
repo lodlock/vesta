@@ -10,6 +10,8 @@ const mockStored: Record<string, string | null> = {};
 let mockBroken = false;
 jest.mock("expo-router", () => ({ useLocalSearchParams: () => mockParams }));
 jest.mock("../../lib/llm/llm-engine", () => ({ loadedBackendId: () => mockLane }));
+const mockChat = { conversationId: "c1", messages: [] as { role: string; content: string }[] };
+jest.mock("../../lib/store/chat-store", () => ({ useChatStore: { getState: () => mockChat } }));
 jest.mock("../../lib/storage/database", () => ({
   getConfig: async (key: string) => {
     if (mockBroken) throw new Error("no");
@@ -46,6 +48,23 @@ beforeEach(() => {
   useSamplingStore.setState({ user: null, presets: null, byConversation: {} });
 });
 afterEach(() => act(async () => tree.unmount()));
+
+it("says at a small limit that it is little for a task with many rules", async () => {
+  await mount("c1");
+  await press("thinking-512");
+  expect(textOf("thinking-small")).toContain("choose at least 2,048");
+  await press("thinking-2048");
+  expect(find("thinking-small")).toHaveLength(0);
+  mockChat.messages = [{ role: "user", content: "Rule. ".repeat(300) }];
+  await press("thinking-1024");
+  expect(textOf("thinking-small")).toContain("The last message in this chat");
+  mockChat.messages = [];
+  await type("thinking-own", "77");
+  await press("thinking-own-use");
+  expect((await samplingFor("c1", null))?.thinking).toBe(77);
+  await press("thinking-on");
+  expect(textOf("thinking-none")).toContain("leave no room for an answer");
+});
 
 it("sets a default for all chats, a value for one chat, and resets each", async () => {
   await mount();

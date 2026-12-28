@@ -12,13 +12,14 @@ through llama.rn nor through the Vulkan engine.**
 |---|---|---|---|---|
 | CPU only | yes | yes | yes | no |
 | GPU only | Adreno, or Vulkan, see below | no | yes | no |
-| NPU only | no | ordinary models that the NPU can hold | yes | yes |
+| NPU only | no | ordinary models that the NPU can hold; expert models with a warning, never seen working | yes | yes |
 | NPU + CPU | no | NPU reads, CPU writes; for large ordinary models also a number of layers | GenieX's own division | no |
 | GPU + CPU | a number of layers on the GPU | no | no | no |
 | NPU + GPU | no | no | no | no |
 
 All six are always listed. One that cannot be used is grey and gives one reason: the phone, the
-engine or the file.
+engine or the file. One that can work but is not recommended stays choosable: LODNARB asks once, then
+"Use anyway" (`docs/LIMITS.md`). Automatic and the default for all models never take such a mode.
 
 "The first reads, the second writes" holds only for BigMoE. On llama.rn, "GPU + CPU" shares the
 layers, and both processors take part in reading and writing. The screen says so.

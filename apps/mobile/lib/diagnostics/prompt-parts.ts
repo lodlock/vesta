@@ -30,8 +30,9 @@ export function splitPrompt(texts: readonly { id: string; text: string }[], tota
   return { parts: parts.map((p) => ({ id: p.id, tokens: Math.round(p.tokens * scale) })), total };
 }
 
-export function notePromptParts(texts: readonly { id: string; text: string }[], total?: number): void {
+export function notePromptParts(texts: readonly { id: string; text: string }[], total?: number): PromptParts {
   last = splitPrompt(texts, total);
+  return last;
 }
 
 export function lastPromptParts(): PromptParts | null {

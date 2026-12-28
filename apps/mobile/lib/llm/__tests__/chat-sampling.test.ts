@@ -37,7 +37,7 @@ it("reads typed values, warns about extreme ones and refuses impossible ones", (
   expect(parseControl("temperature", " 0,8 ")).toBe(0.8);
   expect(isUnusual("temperature", 2)).toBe(true);
   expect(parseControl("temperature", "2")).toBe(2);
-  for (const bad of ["", "0", "-1", "9", "1e3", "x"]) expect(parseControl("temperature", bad)).toBeNull();
+  for (const bad of ["", "0", "-1", "101", "1e3", "x"]) expect(parseControl("temperature", bad)).toBeNull();
   expect(parseControl("topK", "1.5")).toBeNull();
 });
 

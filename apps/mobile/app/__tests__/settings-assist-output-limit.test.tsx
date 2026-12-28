@@ -106,11 +106,11 @@ test("presets stop at 2048, but a custom value above it is accepted, stored and 
   expect(textOf(byId(again, "assist-output-limit-custom-current").findByType(Text))).toBe("Custom: 4096");
 });
 
-test.each(["abc", "15", "4096.5", "999999"])("an invalid custom value %p is refused with a message and stores nothing", async (raw) => {
+test.each(["abc", "15", "4096.5", "9999999"])("an invalid custom value %p is refused with a message and stores nothing", async (raw) => {
   const tree = await render();
   await typeCustom(tree, raw);
   expect(configStore[KEY]).toBeUndefined();
-  expect(textOf(byId(tree, "assist-output-limit-custom-error"))).toMatch(/whole number from 16 to 131072/);
+  expect(textOf(byId(tree, "assist-output-limit-custom-error"))).toMatch(/whole number from 16 to 1048576/);
 });
 
 test("above the measured suggestion, a custom value asks once and is saved only on 'Use anyway'", async () => {

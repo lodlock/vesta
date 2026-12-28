@@ -865,10 +865,11 @@ requested attempt. After any intervening wait, repeat the checks. Recheck:
    override. Preserve exact targets; no SM8850/SM8850-AD aliases or guard bypass.
 3. Positive exact-model/backend/compute evidence (pinned HTP0 for HTP, real GPU
    evidence for GPU, positive CPU runtime evidence). Conflicting/unknown compute
-   evidence refuses. Releasing a matching HTP session can erase current evidence;
+   evidence is a warning when the option is offered, not a refusal of the user's choice. Releasing a matching HTP session can erase current evidence;
    do not recycle the old diagnostic snapshot as proof.
 4. Current RAM/practicality and backend resource pressure/budgets where available.
-   Known impracticality/refusal blocks even an explicit custom choice. Unknown
+   Known impracticality only keeps an option from being recommended; the user's own choice runs
+   (`docs/LIMITS.md`). A fresh refusal of resources still blocks. Unknown
    resource observations remain labelled and may proceed for other eligible
    failures if fresh admission/payload pass; OOM recovery requires positive evidence.
 5. Run cancellation, shared execution ownership and clean-session state again

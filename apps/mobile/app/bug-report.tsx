@@ -6,7 +6,7 @@ import { Alert, Switch, Text, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { BugButton, bug, reasonOf } from "../components/BugReportParts";
 import { FormField, KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
-import { readChat, readMemories, readPrompts } from "../lib/bug-reports/capture";
+import { readChat, readLiveFigures, readMemories, readPrompts } from "../lib/bug-reports/capture";
 import { deleteReports, getReport, updateReport } from "../lib/bug-reports/store";
 import { CATEGORIES, type BugReport, type Category, type UserText } from "../lib/bug-reports/types";
 import { t } from "../lib/strings";
@@ -46,6 +46,10 @@ export default function BugReportScreen() {
       if (category === "chat") attached.chat = on ? await readChat(report.incident, chatCount) : null;
       if (category === "memories") attached.memories = on ? await readMemories() : null;
       if (category === "prompts") attached.prompts = on ? await readPrompts(report.incident) : null;
+      if (category === "figures") {
+        attached.figures = on ? readLiveFigures(report.incident) : null;
+        if (on && !attached.figures) throw new Error(t("bug.figures.none"));
+      }
       save({ include: { ...report.include, [category]: on }, attached });
     } catch (err) {
       setState((s) => ({ ...s, error: t("bug.include.failed", { reason: reasonOf(err) }) }));
@@ -98,6 +102,7 @@ export default function BugReportScreen() {
                   {off && <Text style={bug.hint}>{t("bug.include.noChat")}</Text>}
                   {on && category === "chat" && <Text style={bug.hint}>{t("bug.chat.copied", { count: report.attached.chat?.length ?? 0 })}</Text>}
                   {on && category === "memories" && <Text style={bug.hint}>{t("bug.memories.copied", { count: report.attached.memories?.length ?? 0 })}</Text>}
+                  {category === "figures" && <Text style={bug.hint}>{t("bug.figures.hint")}</Text>}
                 </View>
                 <Switch value={on} disabled={off || busy} onValueChange={(next) => void include(category, next)}
                   accessibilityLabel={t(`bug.category.${category}`)} testID={`bug-include-${category}`} />

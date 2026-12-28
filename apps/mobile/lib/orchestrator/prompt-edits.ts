@@ -40,7 +40,6 @@ export interface PromptPreset {
 }
 
 export const NO_EDIT: PromptEdit = { texts: {}, off: [], own: [] };
-export const MAX_PROMPT_PRESETS = 20;
 
 const wordingKey = (lang: Language, id: string) => `${lang}:${id}`;
 const OWN = "own:";

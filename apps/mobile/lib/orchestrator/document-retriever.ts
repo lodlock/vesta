@@ -7,17 +7,18 @@
 import { embed, EMBED_QUERY_PREFIX, EmbeddingModelMissingError } from "../llm/embed-engine";
 import { getAllChunks, getDocuments, type StoredChunk } from "../storage/database";
 import type { ToolCallResult, Language } from "./types";
+import { limit, loadLimits } from "../limits";
 import { topKByCosine } from "../documents/similarity";
 
-const TOP_K = 5;
 // Relevance floor for L2-normalized nomic cosine. On-topic chunks score well
-// above this; unrelated queries fall below it. May need on-device tuning.
-const MIN_SCORE = 0.28;
+// above the default; unrelated queries fall below it. The user can change it (lib/limits.ts).
+const minScore = () => limit("documentMatch") / 100;
 
 export async function queryDocuments(
   query: string,
   lang: Language,
 ): Promise<ToolCallResult> {
+  await loadLimits();
   let chunks: StoredChunk[];
   try {
     chunks = await getAllChunks();
@@ -67,12 +68,12 @@ export async function queryDocuments(
     };
   }
 
-  const top = topKByCosine(queryVec, chunks, TOP_K);
+  const top = topKByCosine(queryVec, chunks, limit("documentParts"));
 
   // Relevance floor: if even the best match is weak, don't feed unrelated
   // passages to the model (which is told to answer "using ONLY this data" and
   // would otherwise confabulate) — say we found nothing instead.
-  if (top.length === 0 || top[0].score < MIN_SCORE) {
+  if (top.length === 0 || top[0].score < minScore()) {
     return {
       success: false,
       message:

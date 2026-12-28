@@ -3,14 +3,22 @@
 import { ENGINE_ENDED } from "./run-record";
 import { isLengthStop } from "./output-limit";
 import type { GenerationMetadata } from "./generation-metadata";
+import { moreThinking } from "./thinking-budget";
 
 export type LengthCause = "thinking" | "context" | "answer-limit" | "unknown" | "engine-ended";
-export type LengthAction = "continue" | "without-thinking" | "larger-context";
+export type LengthAction = "continue" | "without-thinking" | "larger-context" | "final-version" | "more-thinking";
 
 export interface LengthStop {
   cause: LengthCause;
   notice: string;
   actions: LengthAction[];
+}
+
+/** What helps when the model went on thinking in its answer. */
+export function afterThinkingAloud(meta: GenerationMetadata): LengthAction[] {
+  const thought = meta.outputLimit?.thought;
+  const early = thought && (thought.end === "limit" || thought.end === "engine");
+  return early && moreThinking(thought.asked) !== null ? ["final-version", "more-thinking"] : ["final-version"];
 }
 
 /** `hasAnswer`: there is text besides the thinking. Null when the answer ended by itself. */

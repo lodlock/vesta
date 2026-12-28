@@ -4,7 +4,7 @@ import React from "react";
 import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { Alert, ScrollView, Switch, Text, TextInput, TouchableOpacity } from "react-native";
 
-const mockParams: { conversationId?: string } = {};
+const mockParams: { conversationId?: string; sent?: string } = {};
 const mockStored: Record<string, string | null> = {};
 let mockBroken = false;
 const mockChat = { conversationId: "c1", messages: [] as { role: string; content: string }[], language: "en" };
@@ -54,6 +54,18 @@ beforeEach(() => {
   useWritingModeStore.setState({ byConversation: {} });
 });
 afterEach(() => act(async () => tree.unmount()));
+
+it("shows the whole text that is sent, at once when the chat asks for it", async () => {
+  await mount();
+  expect(find("prompt-sent")).toHaveLength(0);
+  await press("prompt-show-sent");
+  expect(textOf("prompt-sent")).toContain("likes tea");
+  await act(async () => tree.unmount());
+  mockParams.sent = "1";
+  await mount("c1");
+  expect(find("prompt-sent").length).toBeGreaterThan(0);
+  delete mockParams.sent;
+});
 
 it("changes a part for all chats, and one chat can differ and go back", async () => {
   await mount();

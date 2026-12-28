@@ -8,12 +8,15 @@
 import {
   ChatClientError,
   requestJson,
+  readEvents,
   streamChat,
+  streamText,
   type ChatCompletion,
   type ChatEndpoint,
   type ChatRequest,
   type HttpFetch,
   type StreamOptions,
+  type TextRequest,
 } from "../openai-chat/client";
 import type { BigMoeExit, BigMoeNative, BigMoeStatus } from "../native/bigmoe";
 import { redactSecrets } from "../diagnostics/secret-redaction";
@@ -130,6 +133,23 @@ export interface EngineRunFigures {
   firstTokenMs?: number;
   writtenTokens?: number;
   writtenPerSecond?: number;
+}
+
+/** Null: the engine does not measure it here. */
+export interface TokenFigures {
+  wallMs: number;
+  cpuMs: number;
+  readMib: number;
+  memoryMib: number | null;
+  cacheMib: number | null;
+  cacheHitPct: number | null;
+  cpuTempC: number | null;
+}
+
+type AnswerOptions = Pick<StreamOptions, "onDelta" | "signal">;
+export interface EngineAnswer {
+  completion: ChatCompletion;
+  figures: EngineRunFigures;
 }
 
 type Json = Record<string, unknown>;
@@ -319,11 +339,28 @@ export class BigMoeEngine {
     }
   }
 
+  /** The text the model would read for this chat, by its own template. Null if not told. */
+  async renderPrompt(request: Pick<ChatRequest, "model" | "messages">): Promise<string | null> {
+    try {
+      return text((await this.api("POST", "/apply-template", request)).prompt);
+    } catch {
+      return null;
+    }
+  }
+
   /** One answer, streamed, with the engine's own figures. */
-  async chat(
-    request: ChatRequest,
-    options: Pick<StreamOptions, "onDelta" | "signal">,
-  ): Promise<{ completion: ChatCompletion; figures: EngineRunFigures }> {
+  chat(request: ChatRequest, options: AnswerOptions): Promise<EngineAnswer> {
+    return this.answer((o) => streamChat(this.ports.fetch, this.endpoint(), { ...request, return_progress: true }, o), options);
+  }
+
+  /** Goes on with a text exactly where it ends. What the engine has read of it is not read again. */
+  continueText(request: TextRequest, options: AnswerOptions): Promise<EngineAnswer> {
+    return this.answer((o) => streamText(this.ports.fetch, this.endpoint(), request, o), options);
+  }
+
+  private async answer(
+    stream: (options: StreamOptions) => Promise<ChatCompletion>, options: AnswerOptions,
+  ): Promise<EngineAnswer> {
     const figures: EngineRunFigures = {};
     const { native } = this.ports;
     // The processor would otherwise sleep with the screen off, in the middle of a sentence.
@@ -331,7 +368,7 @@ export class BigMoeEngine {
     this.phase({ phase: "reading" });
     let writing = false;
     try {
-      const completion = await streamChat(this.ports.fetch, this.endpoint(), { ...request, return_progress: true }, {
+      const completion = await stream({
         signal: options.signal,
         replaces: (chunk) => object(chunk.bmoe).reset === true,
         onChunk: (chunk) => {
@@ -362,6 +399,21 @@ export class BigMoeEngine {
       const status = await native.status().catch(() => null);
       this.phase({ phase: status?.running ? "ready" : "idle" });
     }
+  }
+
+  /** The engine's own figures for every token, as long as it runs or until `signal`. */
+  async watch(onToken: (token: TokenFigures) => void, signal: AbortSignal): Promise<void> {
+    if (!this.access) return;
+    await readEvents(this.ports.fetch, `${this.access.root}/api/events`, this.access.headers, (e) => {
+      // Other events have no `wall_ms`. The engine says -1 for what it does not measure.
+      if (num(e.wall_ms) === undefined) return;
+      const measured = (v: unknown) => { const n = num(v); return n === undefined || n < 0 ? null : n; };
+      onToken({
+        wallMs: num(e.wall_ms)!, cpuMs: num(e.cpu_ms) ?? 0, readMib: num(e.read_mib) ?? 0,
+        memoryMib: measured(e.rss_mib), cacheMib: measured(e.cache_budget_mib),
+        cacheHitPct: measured(e.cache_hit_pct), cpuTempC: measured(e.cpu_temp_c),
+      });
+    }, signal);
   }
 
   /** Ends the answer being written, or the prompt being read. The stream then ends by itself. */

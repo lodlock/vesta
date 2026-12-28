@@ -1,4 +1,5 @@
 import { router, Stack } from "expo-router";
+import { loadLimits } from "../lib/limits";
 import { StatusBar } from "expo-status-bar";
 import { useState, useEffect, useRef } from "react";
 import {
@@ -13,6 +14,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { useChatStore } from "../lib/store/chat-store";
 import { useAssistStore } from "../lib/store/assist-store";
 import { AssistOverlay } from "../components/AssistOverlay";
+import { LivePanel } from "../components/LivePanel";
 import { StartupSplash } from "../components/StartupSplash";
 import { StartGate } from "../components/shell/StartGate";
 import {
@@ -157,6 +159,9 @@ export default function RootLayout() {
       }
     })();
   }, []);
+
+  // The user's own numbers, for the readers that cannot wait for them.
+  useEffect(() => { void loadLimits(); }, []);
 
   // Warm launch / backgrounded app: every `url` event is its own delivery.
   useEffect(() => {
@@ -307,13 +312,16 @@ export default function RootLayout() {
               options={{ title: "Diagnostics" }}
             />
             <Stack.Screen name="sampling" options={{ title: t("sampling.title") }} />
+            <Stack.Screen name="limits" options={{ title: t("limits.title") }} />
             <Stack.Screen name="prompt" options={{ title: t("prompts.title") }} />
+            <Stack.Screen name="live-figures" options={{ title: t("live.title") }} />
             <Stack.Screen name="bug-reports" options={{ title: t("bug.title") }} />
             <Stack.Screen name="bug-report" options={{ title: t("bug.report") }} />
             <Stack.Screen name="bug-report-preview" options={{ title: t("bug.preview.title") }} />
             <Stack.Screen name="mcp" options={{ title: "MCP Server" }} />
             <Stack.Screen name="router-spike" options={{ title: "Router Spike" }} />
           </Stack>
+          <LivePanel />
         </View>
       </StartGate>
     </SafeAreaProvider>

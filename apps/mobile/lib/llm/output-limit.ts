@@ -44,7 +44,7 @@ export const ASSIST_OUTPUT_LIMIT_CHOICES: readonly number[] = [128, 192, 320, 51
  * the loaded model's context, which every lane applies at generation time.
  */
 export const MIN_OUTPUT_TOKENS = 16;
-export const MAX_OUTPUT_TOKENS = 131072;
+export const MAX_OUTPUT_TOKENS = 1_048_576;
 
 /** A custom value typed by the user, or null when it is not a whole number in range. */
 export function parseCustomOutputLimit(text: string): number | null {
@@ -92,6 +92,19 @@ export interface OutputLimit {
   promptTokensSource?: PromptTokenSource;
   /** Of `effective`, the most that thinking could take. Present where the engine keeps to it. */
   thinking?: number;
+  /** How the thinking went. Present where the engine keeps to the limit and the model thought. */
+  thought?: ThinkingOutcome;
+}
+
+export interface ThinkingOutcome {
+  /** The limit chosen for this answer; null for none. `thinking` may be less, for want of room. */
+  asked: number | null;
+  tokens: number;
+  /**
+   * `model`: it came to an end by itself. `limit`: LODNARB ended it, after a sentence. `engine`: the
+   * engine cut it at the limit, wherever that was. `unfinished`: the answer ended while thinking.
+   */
+  end: "model" | "limit" | "engine" | "unfinished";
 }
 
 /**

@@ -31,6 +31,7 @@ jest.mock("../../build/provenance", () => ({
 jest.mock("../../llm/llm-engine", () => ({ loadedSession: () => { throw new Error("engine is broken"); } }));
 jest.mock("../../diagnostics/event-log", () => ({
   flushEventLog: async () => undefined,
+  currentEventLogSettings: () => ({ enabled: mockLogOn, contentUntil: 0 }),
   loadEventLogSettings: async () => ({ enabled: mockLogOn, contentUntil: 0 }),
   readEvents: async () => Array.from({ length: 300 }, (_, i) => ({ at: i, n: i, content: "said something private" })),
   formatEvent: (e: { n: number; content: string | null }) => `event ${e.n} ${e.content ?? ""}`.trim(),
@@ -41,12 +42,15 @@ jest.mock("../../storage/database", () => ({
   getAllMemories: async () => [{ content: "a memory" }],
 }));
 
-import { addCaptured, captureFault, readChat, reportError, reportMessage, reportNow } from "../capture";
+import { addCaptured, captureFault, notePhone, phoneAt, readChat, readLiveFigures, reportError, reportMessage, reportNow } from "../capture";
+import { sampleOf } from "../../live/figures";
+import { recordFigures } from "../../live/record";
 import { __forgetRecorderForTests, checkLastRun, installCrashRecorder } from "../crash";
 import {
   __forgetForTests, countRepeat, createReport, DEFAULT_SETTINGS, deleteReports, getMeta, getReport, getSettings, listReports,
-  MAX_CAPTURED, noteHandedOut, REPORT_MIGRATIONS, setMeta, setSettings, updateReport,
+  noteHandedOut, REPORT_MIGRATIONS, setMeta, setSettings, updateReport,
 } from "../store";
+import { LIMITS } from "../../limits";
 import { nothingIncluded, type Fact } from "../types";
 
 const fact = (id: string, facts: Fact[]) => facts.find((f) => f.id === id) as (Fact & { value?: unknown; missing?: string }) | undefined;
@@ -97,9 +101,9 @@ describe("the store", () => {
     expect(addCaptured(incident())).toBe(addCaptured(incident({ at: incident().at + 1000 })));
     expect(all()[0].repeats).toBe(1);
     expect(countRepeat(incident({ message: "another fault" }))).toBeNull();
-    for (let i = 1; i < MAX_CAPTURED; i++) expect(addCaptured(incident({ code: `c${i}` }))).not.toBeNull();
+    for (let i = 1; i < LIMITS.bugReports.standard; i++) expect(addCaptured(incident({ code: `c${i}` }))).not.toBeNull();
     expect(addCaptured(incident({ code: "one too many" }))).toBeNull();
-    expect(listReports()).toHaveLength(MAX_CAPTURED);
+    expect(listReports()).toHaveLength(LIMITS.bugReports.standard);
     expect(createReport(incident(), "draft", "by hand")).toBeTruthy();
   });
 
@@ -138,6 +142,23 @@ describe("a snapshot", () => {
     expect(old.facts.filter((f) => f.id === "phone.heat").map((f) => [f.when, "missing" in f && f.missing])).toEqual([
       ["incident", "notCollected"], ["report", false],
     ]);
+  });
+
+  it("an answer without an error is reported as not wanted, with its thinking and the phone as it was", async () => {
+    await notePhone();
+    const generation = {
+      v: 1, generatedAt: 1, backend: "bigmoe", backendLabel: "x", computeLabel: "y", stopReason: "stop", promptParts: [{ id: "own", tokens: 12 }],
+      outputLimit: { requested: 4608, effective: 4608, thinking: 512, thought: { asked: 512, tokens: 530, end: "limit" } },
+    } as never;
+    const report = getReport(await reportMessage({ id: "m20", conversationId: "c", role: "assistant", content: "x", createdAt: Date.now(), generation }))!.incident;
+    expect(report).toMatchObject({ kind: "unwanted", code: null });
+    const told = JSON.stringify(report.facts);
+    expect(told).toContain("530 tokens; ended at the limit, after a sentence; limit asked for: 512");
+    expect(told).toContain("own 12");
+    expect(report.facts.filter((f) => f.id === "phone.heat" && f.when === "incident")).toMatchObject([{ value: "light" }]);
+    // No field twice, although the phone, the engines and the answer are each read in several places.
+    const fields = report.facts.map((f) => `${f.when} ${f.id}`);
+    expect(fields.filter((f, i) => fields.indexOf(f) !== i)).toEqual([]);
   });
 
   it("takes the last messages up to the fault", async () => {
@@ -256,4 +277,18 @@ it("has no way to send anything", () => {
 it("asks for no new permission", () => {
   const { expo } = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "..", "app.json"), "utf8"));
   expect(expo.android.permissions.filter((p: string) => /STORAGE|MEDIA|INTERNET|READ_LOGS|DUMP/.test(p))).toEqual([]);
+});
+
+it("takes heat and memory at a fault from the user's own record", async () => {
+  const at = Date.UTC(2026, 11, 1);
+  const phone = { heat: "severe", headroom: 1.1, batteryC: 46, batteryPercent: 1, batteryMa: 1, freeMemoryMb: 123, appMemoryMb: 1, appCpuMs: 1, cores: 8, gpuPct: null, freeStorageMb: 9 };
+  recordFigures(sampleOf({ at, phone, session: null, loading: false, progress: null, promptTokens: null, activity: null, run: null, tokens: null }, []));
+  const near = phoneAt(at + 5_000);
+  expect(fact("phone.heat", near)!.value).toBe("severe");
+  expect(fact("phone.batteryC", near)!.value).toBe(46);
+  expect(fact("phone.memoryFreeMb", near)!.value).toBe(123);
+  expect(fact("phone.cpuC", near)!.missing).toBe("unavailable");
+  expect(fact("phone.heat", phoneAt(at + 60_000))!.missing).toBe("notCollected");
+  expect(readLiveFigures(incident({ at }))).toHaveLength(2);
+  expect(readLiveFigures(incident({ at: at - 3_600_000 }))).toBeNull();
 });

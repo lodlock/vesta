@@ -13,7 +13,11 @@ export const bigMoeBackend = new BigMoeBackend({
     const { fetch } = require("expo/fetch") as typeof import("expo/fetch");
     return fetch(url, init);
   }) as HttpFetch,
-  savedCompute: (id, probe) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).currentCompute(id, probe),
+  // Every load asks this first, so the user's own thread and cache numbers are known by then.
+  savedCompute: async (id, probe) => {
+    await (require("../../limits") as typeof import("../../limits")).loadLimits();
+    return (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).currentCompute(id, probe);
+  },
   npuCheck: {
     load: (id, compute) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).npuCheckForLoad(id, compute),
     save: (id, compute, result) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).saveNpuCheck(id, compute, result),

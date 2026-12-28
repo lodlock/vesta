@@ -28,9 +28,28 @@ export interface AppExit {
   description: string | null;
 }
 
+/** For the overlay with live figures. Null: this phone does not tell an app. */
+export interface LiveState {
+  heat: string | null;
+  /** 1.0 is where Android slows the phone down strongly. */
+  headroom: number | null;
+  batteryC: number | null;
+  batteryPercent: number | null;
+  /** As the phone reports it; whether charging counts as plus differs between makers. */
+  batteryMa: number | null;
+  freeMemoryMb: number | null;
+  appMemoryMb: number | null;
+  /** Processor time the app has used so far, over all cores. */
+  appCpuMs: number;
+  cores: number;
+  gpuPct: number | null;
+  freeStorageMb: number | null;
+}
+
 interface Native {
   noBackupDir?: string;
   phoneState(): Promise<PhoneState>;
+  liveState?(): Promise<LiveState>;
   /** Null below Android 11, which keeps no record. */
   appExits(max: number): Promise<AppExit[] | null>;
   copySensitive(label: string, text: string): Promise<void>;
@@ -58,6 +77,8 @@ export function noBackupDirectory(): string {
 }
 
 export const phoneState = () => required().phoneState();
+/** Null in a build without it. */
+export const liveState = async (): Promise<LiveState | null> => (await native()?.liveState?.()) ?? null;
 export const appExits = async (max: number) => (await native()?.appExits(max)) ?? null;
 export const copySensitive = (label: string, text: string) => required().copySensitive(label, text);
 export const saveText = (name: string, mime: string, text: string) => required().saveText(name, mime, text);

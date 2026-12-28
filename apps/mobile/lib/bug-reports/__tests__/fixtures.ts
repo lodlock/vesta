@@ -88,6 +88,7 @@ export const report = (change: Partial<BugReport> = {}): BugReport => ({
     chat: [{ at: 1_800_000_000_000, role: "user", text: `the private question, ${SECRET_TEXT}` }],
     memories: ["likes invented tea"],
     prompts: ["[all chats, assistant, own:1] call me Captain"],
+    figures: ["utc,batteryC", "2026-12-28T09:59:59.000Z,41.5"],
     error: null,
   },
   incident: incident(),

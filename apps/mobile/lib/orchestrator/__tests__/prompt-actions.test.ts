@@ -1,6 +1,7 @@
 import { ACTION_GROUPS, actionGroupsFor, actionGroupsIn } from "../prompt-actions";
 import { buildStablePrefix, promptSections } from "../prompt-builder";
-import { MAX_MEMORIES, memoriesOfChat, selectMemories } from "../memory-selection";
+import { LIMITS } from "../../limits";
+import { memoriesOfChat, selectMemories } from "../memory-selection";
 import { splitPrompt } from "../../diagnostics/prompt-parts";
 import { writingSections } from "../writing-prompt";
 
@@ -55,7 +56,7 @@ describe("the memories a chat needs", () => {
   it("prefers those on the topic, and is limited", () => {
     const picked = selectMemories(ranked, "What do dogs eat?");
     expect(picked[0].id).toBe("dog");
-    expect(picked).toHaveLength(MAX_MEMORIES);
+    expect(picked).toHaveLength(LIMITS.memories.standard);
     expect(selectMemories([memory("a", "x".repeat(800)), memory("b", "y".repeat(800))], "")).toHaveLength(1);
   });
   it("stays the same for the chat, without one that was deleted", () => {

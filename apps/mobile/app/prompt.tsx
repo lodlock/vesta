@@ -10,7 +10,7 @@ import { getKnowledgeForPrompt } from "../lib/orchestrator/knowledge-manager";
 import { getMemoriesForPrompt } from "../lib/orchestrator/memory-manager";
 import { actionGroupsFor, type ActionGroup } from "../lib/orchestrator/prompt-actions";
 import {
-  aboutTokens, addSection, defaultText, isActionPart, isDataPart, isEdited, isOwn, joinSections, keepText, MAX_PROMPT_PRESETS,
+  aboutTokens, addSection, defaultText, isActionPart, isDataPart, isEdited, isOwn, joinSections, keepText,
   NO_EDIT, PROMPT_KINDS, restore, sameEdit, setText, shownSections, switchSection,
   type PromptEdit, type PromptKind, type PromptPreset, type ShownSection,
 } from "../lib/orchestrator/prompt-edits";
@@ -136,7 +136,7 @@ function Part({ part, name, startText, onSave, onSwitch, onRestore, onKeep, befo
 }
 
 export default function PromptScreen() {
-  const { conversationId } = useLocalSearchParams<{ conversationId?: string }>();
+  const { conversationId, sent: showSent } = useLocalSearchParams<{ conversationId?: string; sent?: string }>();
   const chatId = conversationId ?? null;
   const language = useChatStore((s) => s.language);
   const all = usePromptStore((s) => s.all);
@@ -148,6 +148,7 @@ export default function PromptScreen() {
   const [warned, setWarned] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);
   const [presetName, setPresetName] = useState("");
+  const [sentOpen, setSentOpen] = useState(showSent === "1");
 
   useEffect(() => {
     readFacts(chatId).then(setFacts, () => setError(t("prompts.notOpened")));
@@ -183,7 +184,7 @@ export default function PromptScreen() {
   const setPresets = (next: PromptPreset[]) => saved(usePromptStore.getState().setPresets(next));
   const others = (name: string) => presets.filter((p) => p.kind !== kind || p.name !== name);
   const name = presetName.trim();
-  const canSave = isEdited(edit) && name !== "" && others(name).length < MAX_PROMPT_PRESETS;
+  const canSave = isEdited(edit) && name !== "";
   const removePreset = (gone: string) =>
     Alert.alert(t("prompts.preset.deleteTitle", { name: gone }), undefined, [
       { text: t("sampling.cancel"), style: "cancel" },
@@ -224,6 +225,15 @@ export default function PromptScreen() {
       <Text style={styles.text} testID="prompt-total">
         {sent.length === 0 ? t("prompts.nothing") : t("prompts.total", { tokens: aboutTokens(joinSections(kind, sent)).toLocaleString("en-US") })}
       </Text>
+      {sent.length > 0 && (
+        <Link label={t(sentOpen ? "prompts.hideSent" : "prompts.showSent")} onPress={() => setSentOpen(!sentOpen)} testID="prompt-show-sent" />
+      )}
+      {sentOpen && sent.length > 0 && (
+        <View style={styles.part}>
+          <Text style={styles.hint}>{t("prompts.sentHint")}</Text>
+          <Text style={styles.body} selectable testID="prompt-sent">{joinSections(kind, sent)}</Text>
+        </View>
+      )}
       {actionsChanged && <Text style={styles.warning} testID="prompt-actions-changed">{t("prompts.actionsChanged")}</Text>}
 
       {parts.map((part) => (

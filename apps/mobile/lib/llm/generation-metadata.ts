@@ -24,6 +24,7 @@ import { t } from "../strings";
 import { isLengthStop } from "./output-limit";
 import type { RunBackendId, RunRecord } from "./run-record";
 import { lengthStop } from "./length-stop";
+import type { PromptPart } from "../diagnostics/prompt-parts";
 import type { FallbackTurnSummary } from "./fallback-attempt-log";
 import type { FallbackSessionSummary } from "./fallback-session";
 import { FALLBACK_LANE_LABELS } from "../models/fallback-profile";
@@ -177,6 +178,8 @@ export interface GenerationMetadata {
    * The count is what makes that visible instead of puzzling.
    */
   generations?: number;
+  /** What the prompt was made of, in estimated tokens. Sizes only, never a word of it. */
+  promptParts?: PromptPart[];
 
   /**
    * Set only when a FALLBACK attempt produced this answer.
@@ -272,6 +275,7 @@ export function generationMetadataFromRun(
   run: RunRecord,
   extra: {
     generations?: number;
+    promptParts?: PromptPart[];
     fallback?: FallbackTurnSummary;
     fallbackSession?: FallbackSessionSummary;
     threadRouting?: { targetLabel: string };
@@ -316,6 +320,7 @@ export function generationMetadataFromRun(
   if (run.historyTrimmed !== undefined) meta.historyTrimmed = run.historyTrimmed;
   if (run.reusedSession !== undefined) meta.reusedSession = run.reusedSession;
   if (extra.generations !== undefined) meta.generations = extra.generations;
+  if (extra.promptParts !== undefined) meta.promptParts = extra.promptParts;
   // Only when a fallback actually produced this answer. The caller passes
   // nothing on an ordinary turn, so the key is absent rather than falsy.
   if (extra.fallback !== undefined) meta.fallback = extra.fallback;
@@ -652,6 +657,17 @@ export function outputLimitLine(l: import("./output-limit").OutputLimit): string
   return `${l.effective} tokens (requested ${l.requested}; capped by context capacity${of})`;
 }
 
+const THOUGHT_END = {
+  model: "ended by itself",
+  limit: "ended at the limit, after a sentence",
+  engine: "cut by the engine at the limit",
+  unfinished: "not finished when the answer ended",
+} as const;
+
+export function thinkingLine({ asked, tokens, end }: import("./output-limit").ThinkingOutcome): string {
+  return `${tokens} tokens; ${THOUGHT_END[end]}; ${asked === null ? "no limit chosen" : `limit asked for: ${asked}`}`;
+}
+
 /** "Server reported model X (requested Y)", or null when they agree or the server sent none. */
 export function remoteModelMismatchNotice(meta: GenerationMetadata): string | null {
   const r = meta.remote;
@@ -730,6 +746,7 @@ export function generationMetadataRows(meta: GenerationMetadata): MetadataRow[] 
   push("TTFT", formatDuration(meta.ttftMs));
   push("Prefill time", formatDuration(meta.prefillMs));
   push("Prompt tokens", measured(meta.promptTokens) ? String(meta.promptTokens) : null);
+  push("Prompt parts (estimated)", meta.promptParts?.map((p) => `${p.id} ${p.tokens}`).join(", "));
   if (measured(meta.cachedPromptTokens)) {
     push(
       "KV cache reuse",
@@ -749,6 +766,7 @@ export function generationMetadataRows(meta: GenerationMetadata): MetadataRow[] 
   if (meta.outputLimit) {
     const l = meta.outputLimit;
     push("Output limit", outputLimitLine(l));
+    if (l.thought) push("Thinking", thinkingLine(l.thought));
   }
   const sampled = meta.sampling;
   if (sampled) {
