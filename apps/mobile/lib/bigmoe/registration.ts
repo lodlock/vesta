@@ -11,23 +11,31 @@ import { t } from "../strings";
 import { readExpertsOfFile, type ExpertFacts, type ExpertRead } from "./experts";
 import { modelParts, partName } from "./parts";
 import type { BigMoeCompute, DenseShape } from "./compute";
+import { engineKnows } from "./engine-models";
 import { denseModelsAllowed, saveCompute, saveDenseShape } from "./settings";
+import { replacesGenieX } from "./variant";
 
 type Row = Pick<InstalledModel, "id" | "displayName" | "backend" | "artifact" | "role" | "runtimeModelName" |
   "sharedArtifactOf" | "state" | "filePath">;
 
 /** Whether the action applies to this row at all, and what to show. No file is read. */
-export type RegistrationOffer = { show: "none" } | { show: "action" } | { show: "already"; name: string };
+export type RegistrationOffer = { show: "none" } | { show: "action" | "takeover" } | { show: "already"; name: string };
 
 export function registrationOffer(model: Row, installed: readonly Row[], inBuild: boolean): RegistrationOffer {
-  if (!inBuild || refuseRow(model)) return { show: "none" };
+  const takeover = isTakeoverRow(model) && model.state === "ready" && replacesGenieX();
+  if (!inBuild || (!takeover && refuseRow(model))) return { show: "none" };
   const part = partName(model.filePath);
   if (part && part.count > 1 && part.index !== 1) return { show: "none" };
   const existing = existingFor(model, installed);
-  return existing ? { show: "already", name: existing.displayName } : { show: "action" };
+  return existing ? { show: "already", name: existing.displayName } : { show: takeover ? "takeover" : "action" };
 }
 
-function existingFor(model: Row, installed: readonly Row[]): Row | undefined {
+/** A chat model in GGUF format that GenieX ran (lib/bigmoe/takeover.ts). */
+export function isTakeoverRow(model: Pick<Row, "backend" | "artifact" | "role">): boolean {
+  return model.backend === "geniex_llama_cpp" && model.artifact === "gguf" && model.role === "primary";
+}
+
+export function existingFor(model: Row, installed: readonly Row[]): Row | undefined {
   return installed.find((m) => m.id !== model.id && m.backend === "bigmoe" && m.filePath === model.filePath);
 }
 
@@ -73,6 +81,12 @@ export async function planRegistration(
   if (!model.filePath.startsWith(ports.modelsDir) || model.filePath.slice(ports.modelsDir.length).includes("/")) {
     return no(t("bigmoe.refuse.place", { model: model.displayName }));
   }
+  return inspectModel(model, ports);
+}
+
+/** What the file itself says, and whether the engine takes it. */
+export async function inspectModel(model: InstalledModel, ports: RegistrationPorts): Promise<RegistrationVerdict> {
+  const no = (reason: string) => ({ ok: false as const, reason });
   const part = partName(model.filePath);
   if (part && part.count > 1 && part.index !== 1) {
     return no(t("bigmoe.refuse.firstPart", { index: part.index, count: part.count }));
@@ -81,6 +95,9 @@ export async function planRegistration(
   const read = await ports.readExperts(model.filePath, parts.length > 1);
   if (!read.ok) return no(t("bigmoe.refuse.unreadable", { reason: read.error }));
   const { facts } = read;
+  if (!engineKnows(facts.architecture)) {
+    return no(t("bigmoe.refuse.architecture", { model: model.displayName, architecture: facts.architecture }));
+  }
   const dense = facts.expertCount <= 1;
   if (dense && !(await ports.denseAllowed())) return no(t("bigmoe.refuse.notExpert", { model: model.displayName }));
   if (dense && !facts.layers) return no(t("bigmoe.refuse.unreadable", { reason: "the number of layers is missing" }));
@@ -94,7 +111,10 @@ export async function planRegistration(
     if (!size) return no(t("bigmoe.refuse.partMissing", { index: i + 1, count: parts.length }));
     totalBytes += size;
   }
-  return { ok: true, facts, parts, totalBytes, dense: dense ? { layers: facts.layers!, sizeBytes: totalBytes } : null };
+  return { ok: true, facts, parts, totalBytes, dense: dense ? {
+    layers: facts.layers!, sizeBytes: totalBytes,
+    architecture: facts.architecture, width: facts.width, fileType: facts.fileType,
+  } : null };
 }
 
 /** The new row: the same bytes, facts and trust as the first one, on this engine. */
@@ -127,7 +147,7 @@ export function registrationRow(original: InstalledModel, plan: RegistrationPlan
   };
 }
 
-function devicePorts(): RegistrationPorts {
+export function registrationPorts(): RegistrationPorts {
   const { MODELS_DIR } = require("../models/download-manager") as typeof import("../models/download-manager");
   return {
     modelsDir: MODELS_DIR,
@@ -144,7 +164,7 @@ const registry = () => require("../models/model-registry") as typeof import("../
 
 export async function previewRegistration(modelId: string): Promise<RegistrationVerdict> {
   const installed = await registry().listInstalled();
-  return planRegistration(installed.find((m) => m.id === modelId), installed, devicePorts());
+  return planRegistration(installed.find((m) => m.id === modelId), installed, registrationPorts());
 }
 
 /** Adds the row with the user's choice. Decided anew here: files may have changed meanwhile. */

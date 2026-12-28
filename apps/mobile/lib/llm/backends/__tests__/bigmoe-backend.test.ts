@@ -162,10 +162,17 @@ describe("the NPU is never replaced in silence", () => {
     expect(engine.starts).toHaveLength(0);
   });
 
-  it("without a choice, a phone without that chip gets CPU only", async () => {
+  it("without a choice, a phone without that chip is asked, and nothing starts", async () => {
     engine.probeResult = { ...engine.probeResult, soc: "SM8650" };
-    await load();
-    expect(engine.starts[0].compute).toBe("cpu_only");
+    expect((await caught(load())).message).toContain("SM8650");
+    expect(ask).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", loadFailed: true });
+    expect(engine.starts).toHaveLength(0);
+  });
+
+  it("does not offer CPU only where the engine cannot run at all", async () => {
+    engine.probeResult = { ...engine.probeResult, cpuSupported: false };
+    await caught(load());
+    expect(ask).not.toHaveBeenCalled();
   });
 
   it("a prompt the CPU read is labelled so, and asked about", async () => {

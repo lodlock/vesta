@@ -3,30 +3,11 @@
 import { readExperts } from "../experts";
 import { modelParts } from "../parts";
 import { planRegistration, registrationOffer, registrationRow, type RegistrationPorts } from "../registration";
-import { computeOffers, defaultCompute } from "../compute";
+import { computeOffers, defaultCompute, untested } from "../compute";
 import type { InstalledModel } from "../../models/types";
 import type { ByteSource } from "../../models/gguf-header";
+import { gguf, type Value } from "./fixtures/gguf";
 
-type Value = number | string | string[];
-
-function gguf(kv: [string, Value][]): ByteSource {
-  const out: number[] = [];
-  const u32 = (n: number) => out.push(n & 255, (n >> 8) & 255, (n >> 16) & 255, (n >>> 24) & 255);
-  const u64 = (n: number) => { u32(n); u32(0); };
-  const str = (s: string) => { const b = new TextEncoder().encode(s); u64(b.length); out.push(...b); };
-  out.push(...new TextEncoder().encode("GGUF"));
-  u32(3); u64(1); u64(kv.length);
-  for (const [key, value] of kv) {
-    str(key);
-    if (typeof value === "number") { u32(4); u32(value); }
-    else if (typeof value === "string") { u32(8); str(value); }
-    else { u32(9); u32(8); u64(value.length); value.forEach(str); }
-  }
-  // Room for tensors, so that the size is plausible.
-  const bytes = new Uint8Array(out.length + 4096);
-  bytes.set(out);
-  return { size: bytes.length, read: async (at, n) => bytes.slice(at, at + n) };
-}
 const expert: [string, Value][] = [
   ["general.architecture", "gemma4"], ["general.file_type", 15],
   ["gemma4.block_count", 40], ["gemma4.expert_count", 64], ["gemma4.expert_used_count", 4],
@@ -52,7 +33,7 @@ const plan = (m: InstalledModel, p: RegistrationPorts, all = [m]) => planRegistr
 it("accepts a model with experts and copies the row without copying the file", async () => {
   const verdict = await plan(row(), ports(gguf(expert)));
   if (!verdict.ok) throw new Error(verdict.reason);
-  expect(verdict.facts).toEqual({ architecture: "gemma4", expertCount: 64, expertUsedCount: 4, layers: 40, splitCount: null, fileType: 15 });
+  expect(verdict.facts).toEqual({ architecture: "gemma4", expertCount: 64, expertUsedCount: 4, layers: 40, width: null, splitCount: null, fileType: 15 });
   expect(registrationRow(row(), verdict)).toMatchObject({
     backend: "bigmoe", artifact: "gguf", filePath: `${dir}expert.gguf`, sizeBytes: 100, sharedArtifactOf: "a",
   });
@@ -84,6 +65,22 @@ describe("ordinary models", () => {
     expect(modes(5.9e9)[2]).toBe("npu_layers:18");
     expect(computeOffers(probe).map((o) => o.compute)).toEqual(["npu_reads", "cpu_only"]);
   });
+});
+
+it("knows a tested model by its file: family, layers, width and quantization", () => {
+  const shape = { layers: 32, sizeBytes: 2.6e9, architecture: "qwen35", width: 2560, fileType: 2 };
+  expect(untested(shape)).toBe(false);
+  // Same family and layers, but the 9B; and the same model in another quantization.
+  expect(untested({ ...shape, width: 4096 })).toBe(true);
+  expect(untested({ ...shape, fileType: 15 })).toBe(true);
+  // An expert model, and an entry from before the facts were kept: nothing is claimed.
+  expect(untested(null)).toBe(false);
+  expect(untested({ layers: 32, sizeBytes: 1 })).toBe(false);
+});
+
+it("refuses a type of model the engine does not know", async () => {
+  const verdict = await plan(row(), ports(gguf([["general.architecture", "newthing"], ["newthing.block_count", 9]]), undefined, true));
+  expect(verdict).toMatchObject({ ok: false, reason: expect.stringContaining("newthing") });
 });
 
 describe("a model in two parts", () => {
@@ -129,11 +126,11 @@ it("knows part names only in the split tool's form", () => {
   expect(modelParts("a-00001-of-00001.gguf")).toHaveLength(1);
 });
 
-it("offers the NPU where the phone has it, and CPU only always as a choice of its own", () => {
+it("offers the NPU where the phone has it, and never picks CPU only by itself", () => {
   const probe = { engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850" };
   expect(defaultCompute(computeOffers(probe))).toBe("npu_reads");
   expect(computeOffers(probe).every((o) => o.reason === null)).toBe(true);
-  expect(defaultCompute(computeOffers({ ...probe, npuFile: false }))).toBe("cpu_only");
+  expect(defaultCompute(computeOffers({ ...probe, npuFile: false }))).toBeNull();
   expect(defaultCompute(computeOffers({ ...probe, cpuSupported: false }))).toBeNull();
   expect(defaultCompute(computeOffers(null))).toBeNull();
 });

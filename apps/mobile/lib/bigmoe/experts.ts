@@ -8,6 +8,8 @@ export interface ExpertFacts {
   expertCount: number;
   expertUsedCount: number | null;
   layers: number | null;
+  /** Embedding length. With the layers it tells the sizes of a model family apart. */
+  width: number | null;
   /** How many files the model is split into, as the file says. Null when that was not read. */
   splitCount: number | null;
   fileType: number | null;
@@ -30,7 +32,7 @@ export async function readExperts(src: ByteSource, readSplit: boolean, window = 
       const key = await c.str(ggufWalk.MAX_KEY_BYTES);
       if (!readSplit && key.startsWith("tokenizer.")) break;
       const type = await c.u32();
-      const wanted = /\.(expert_(used_)?count|block_count)$/.test(key) || key === "general.architecture" ||
+      const wanted = /\.(expert_(used_)?count|block_count|embedding_length)$/.test(key) || key === "general.architecture" ||
         key === "general.file_type" || key === "split.count";
       if (wanted && type !== ggufWalk.GGUF_TYPE.ARRAY) found[key] = await ggufWalk.readScalar(c, type);
       else await ggufWalk.skipValue(c, type);
@@ -48,6 +50,7 @@ export async function readExperts(src: ByteSource, readSplit: boolean, window = 
         expertCount: count(`${architecture}.expert_count`) ?? 0,
         expertUsedCount: count(`${architecture}.expert_used_count`),
         layers: count(`${architecture}.block_count`),
+        width: count(`${architecture}.embedding_length`),
         splitCount: readSplit ? Math.max(1, count("split.count") ?? 1) : null,
         fileType: count("general.file_type"),
       },

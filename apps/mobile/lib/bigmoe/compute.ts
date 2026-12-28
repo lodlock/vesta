@@ -6,6 +6,7 @@
 
 import type { BigMoeProbe } from "../native/bigmoe";
 import { t } from "../strings";
+import { isTestedDense } from "./engine-models";
 
 /** `npu_layers:16` is "the last 16 layers on the NPU". Also the saved form and the native one. */
 export type BigMoeCompute = "npu_reads" | "npu_only" | "cpu_only" | `npu_layers:${number}`;
@@ -14,6 +15,17 @@ export type BigMoeCompute = "npu_reads" | "npu_only" | "cpu_only" | `npu_layers:
 export interface DenseShape {
   layers: number;
   sizeBytes: number;
+  /** What tells whether it was tested. Absent on entries from before it was kept. */
+  architecture?: string;
+  width?: number | null;
+  fileType?: number | null;
+}
+
+/** True when the facts are known and not on the list of tested models. */
+export function untested(dense: DenseShape | null): boolean {
+  return !!dense?.architecture && !isTestedDense({
+    architecture: dense.architecture, layers: dense.layers, width: dense.width ?? null, fileType: dense.fileType ?? null,
+  });
 }
 
 export function layersOnNpu(compute: BigMoeCompute): number | null {
@@ -79,7 +91,7 @@ export function computeOffers(probe: BigMoeProbe | null, dense: DenseShape | nul
   return [...onNpu.map((compute) => ({ compute, reason: npu })), { compute: "cpu_only", reason: engine }];
 }
 
-/** The NPU where the phone has it. Null when the engine cannot run here at all. */
+/** The NPU where the phone has it, otherwise nothing: "CPU only" is picked by the user or not at all. */
 export function defaultCompute(offers: readonly ComputeOffer[]): BigMoeCompute | null {
-  return offers.find((o) => o.reason === null)?.compute ?? null;
+  return offers.find((o) => o.reason === null && o.compute !== "cpu_only")?.compute ?? null;
 }

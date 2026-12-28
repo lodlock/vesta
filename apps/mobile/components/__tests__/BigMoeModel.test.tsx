@@ -5,6 +5,7 @@ import React from "react";
 import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { Alert, Text } from "react-native";
 import { BigMoeAction, BigMoeCard, BigMoeDenseSwitch, BigMoeWaitLimit } from "../BigMoeModel";
+import { GgufReplacement } from "../GgufReplacement";
 import { loadNpuWaitSeconds } from "../../lib/bigmoe/settings";
 import { askAboutNpu } from "../../lib/bigmoe/npu-question";
 import { model } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
@@ -24,6 +25,15 @@ jest.mock("../../lib/native/bigmoe", () => ({
   ...jest.requireActual("../../lib/native/bigmoe"),
   bigMoeNative: () => ({ probe: async () => mockProbe }),
   isBigMoeBuild: () => mockBuild,
+}));
+let mockPublic = false;
+jest.mock("../../lib/bigmoe/variant", () => ({ replacesGenieX: () => mockPublic }));
+const mockTakeOver = jest.fn();
+const mockRecover = jest.fn();
+jest.mock("../../lib/bigmoe/takeover", () => ({
+  previewTakeover: (...a: unknown[]) => mockPreview(...a),
+  takeOver: (...a: unknown[]) => mockTakeOver(...a),
+  recoverTakeover: (...a: unknown[]) => mockRecover(...a),
 }));
 const mockPreview = jest.fn();
 const mockRegister = jest.fn();
@@ -47,7 +57,10 @@ beforeEach(() => {
   for (const k of Object.keys(mockConfig)) delete mockConfig[k];
   mockProbe = { engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850" };
   mockBuild = true;
-  Object.assign(mockState, { installed: [file], activating: null, unloading: false, refresh: jest.fn(), reloadActive: jest.fn() });
+  mockPublic = false;
+  mockTakeOver.mockResolvedValue({ ok: true });
+  mockRecover.mockResolvedValue(false);
+  Object.assign(mockState, { installed: [file], activating: null, unloading: false, refresh: jest.fn(), activate: jest.fn(), downloadFromCatalog: jest.fn(), reloadActive: jest.fn() });
   mockPreview.mockResolvedValue({
     ok: true, parts: ["a", "b"], totalBytes: 17e9, dense: null,
     facts: { architecture: "gemma4", expertCount: 64, expertUsedCount: 4, layers: 40, splitCount: 2, fileType: 15 },
@@ -66,12 +79,14 @@ it("adds a model with the NPU as the default", async () => {
   expect(mockRegister).toHaveBeenCalledWith("orig", "npu_reads");
 });
 
-it("CPU only can be picked, and is the default without the right chip", async () => {
+it("without the right chip nothing is picked, and CPU only needs the user", async () => {
   mockProbe = { ...mockProbe, soc: "SM8650" };
   await mount(<BigMoeAction model={file} />);
   await press("bigmoe-register-orig");
-  expect(checked("cpu_only")).toBe(true);
+  expect(checked("cpu_only")).toBe(false);
   expect(byId("bigmoe-compute-npu_reads").props.disabled).toBe(true);
+  expect(byId("bigmoe-register-confirm").props.disabled).toBe(true);
+  await press("bigmoe-compute-cpu_only");
   await press("bigmoe-register-confirm");
   expect(mockRegister).toHaveBeenCalledWith("orig", "cpu_only");
 });
@@ -144,4 +159,73 @@ it("a failed NPU changes nothing until the user says so", async () => {
   await act(async () => buttons()[1].onPress());
   expect(mockConfig["bigmoe_compute:moe"]).toBe("cpu_only");
   expect(reload).toHaveBeenCalledTimes(1);
+});
+
+describe("in the app without GenieX", () => {
+  const geniex = model("gx", { filePath: "file:///g/a.gguf", backend: "geniex_llama_cpp", runtimeModelName: "local/a", state: "ready" });
+  const bundle = model("qnn", { backend: "qualcomm_npu", artifact: "qairt_context", runtimeModelName: "qualcomm/Qwen3-4B-Instruct-2507" });
+  const dense = { layers: 36, sizeBytes: 2.4e9, architecture: "qwen3", width: 2560, fileType: 2 };
+  const alertButtons = () => (Alert.alert as jest.Mock).mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[];
+  beforeEach(() => { mockPublic = true; });
+
+  it("offers a GenieX model once, says that it is untested, and loads it only if it was selected", async () => {
+    mockPreview.mockResolvedValue({ ok: true, parts: ["a"], totalBytes: 2.4e9, dense, facts: {} });
+    await mount(<BigMoeAction model={geniex} />);
+    expect(mockTakeOver).not.toHaveBeenCalled();
+    expect(texts()).toContain("Use with the new NPU engine");
+    await press("bigmoe-register-gx");
+    expect(texts().join()).toContain("has not been tested on the NPU");
+    await press("bigmoe-register-confirm");
+    expect(mockTakeOver).toHaveBeenCalledWith("gx", "npu_reads");
+    expect(mockRegister).not.toHaveBeenCalled();
+    expect(mockState.activate).not.toHaveBeenCalled();
+    await act(async () => tree.unmount());
+    await mount(<BigMoeAction model={{ ...geniex, isActive: true }} />);
+    await press("bigmoe-register-gx");
+    await press("bigmoe-register-confirm");
+    expect(mockState.activate).toHaveBeenCalledWith("gx");
+  });
+
+  it("finishes a takeover that was cut off", async () => {
+    mockRecover.mockResolvedValue(true);
+    await mount(<BigMoeAction model={geniex} />);
+    expect(mockState.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("needs no switch for ordinary models", async () => {
+    await mount(<BigMoeDenseSwitch />);
+    expect(tree.toJSON()).toBeNull();
+  });
+
+  it("names the GGUF of a bundle, downloads after a yes, and then offers to delete the bundle", async () => {
+    const remove = jest.fn();
+    await mount(<GgufReplacement model={bundle} onRemove={remove} />);
+    expect(texts().join()).toContain("Qwen3 4B Instruct (2507) Q4_0, about");
+    expect(byId("bundle-delete-qnn")).toBeUndefined();
+    await press("gguf-download-qnn");
+    expect(mockState.downloadFromCatalog).not.toHaveBeenCalled();
+    alertButtons()[1].onPress!();
+    const entry = (mockState.downloadFromCatalog as jest.Mock).mock.calls[0][0];
+    expect(entry.id).toBe("qwen3-4b-instruct-2507-q4_0");
+    await act(async () => tree.unmount());
+
+    mockState.installed = [bundle, model("new", { backend: "llama_cpp", artifact: "gguf", state: "ready", ggufFileType: 2,
+      hfRepo: entry.hfRepo, hfFile: entry.preferredFile, filePath: "file:///m/new.gguf" })];
+    await mount(<GgufReplacement model={bundle} onRemove={remove} />);
+    expect(byId("gguf-download-qnn")).toBeUndefined();
+    await press("bundle-delete-qnn");
+    expect(remove).toHaveBeenCalledWith(bundle);
+  });
+
+  it("does not put a similar model in a bundle's place", async () => {
+    await mount(<GgufReplacement model={{ ...bundle, runtimeModelName: "qualcomm/Qwen3-4B" }} onRemove={jest.fn()} />);
+    expect(texts().join()).toContain("no other version");
+    expect(tree.root.findAll((n) => !!n.props.onPress)).toHaveLength(0);
+  });
+});
+
+it("with GenieX in the app, its models and bundles are left alone", async () => {
+  await mount(<><BigMoeAction model={model("gx", { backend: "geniex_llama_cpp", state: "ready" })} />
+    <GgufReplacement model={model("q", { backend: "qualcomm_npu", runtimeModelName: "qualcomm/Qwen3-8B" })} onRemove={jest.fn()} /></>);
+  expect(tree.toJSON()).toBeNull();
 });

@@ -3,6 +3,7 @@
 
 import { getConfig, setConfig } from "../storage/database";
 import { isCompute, type BigMoeCompute, type DenseShape } from "./compute";
+import { replacesGenieX } from "./variant";
 
 const key = (modelId: string) => `bigmoe_compute:${modelId}`;
 
@@ -21,7 +22,7 @@ export async function saveCompute(modelId: string, compute: BigMoeCompute): Prom
 const shapeKey = (modelId: string) => `bigmoe_dense_shape:${modelId}`;
 
 export async function saveDenseShape(modelId: string, shape: DenseShape): Promise<void> {
-  await setConfig(shapeKey(modelId), JSON.stringify({ layers: shape.layers, sizeBytes: shape.sizeBytes }));
+  await setConfig(shapeKey(modelId), JSON.stringify(shape));
 }
 
 /** Null: an expert model. */
@@ -32,12 +33,13 @@ export async function loadDenseShape(modelId: string): Promise<DenseShape | null
 
 /**
  * Ordinary models on this engine are off until a phone has shown right results. Expert models do
- * not need the switch.
+ * not need the switch. Where GenieX is not in the app, there is no switch: every ordinary model may
+ * be used, and one that is not on the list of tested models says so (./engine-models).
  */
 const DENSE_SWITCH = "bigmoe_dense_models";
 
 export async function denseModelsAllowed(): Promise<boolean> {
-  return (await getConfig(DENSE_SWITCH)) === "on";
+  return replacesGenieX() || (await getConfig(DENSE_SWITCH)) === "on";
 }
 
 export async function allowDenseModels(on: boolean): Promise<void> {

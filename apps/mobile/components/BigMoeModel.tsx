@@ -6,12 +6,14 @@ import { Alert, Modal, StyleSheet, Switch, Text, TouchableOpacity, View } from "
 import type { InstalledModel } from "../lib/models/types";
 import { bigMoeNative, isBigMoeBuild, type BigMoeProbe } from "../lib/native/bigmoe";
 import { bigMoeBackend } from "../lib/llm/backends/bigmoe-instance";
-import { computeHint, computeLabel, computeOffers, defaultCompute,
+import { computeHint, computeLabel, computeOffers, defaultCompute, untested,
   type BigMoeCompute, type ComputeOffer, type DenseShape } from "../lib/bigmoe/compute";
 import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, loadNpuWaitSeconds, parseNpuWaitSeconds, saveCompute,
   saveNpuWaitSeconds } from "../lib/bigmoe/settings";
 import { FormField } from "./KeyboardAwareForm";
 import { previewRegistration, registerModel, registrationOffer, type RegistrationPlan } from "../lib/bigmoe/registration";
+import { previewTakeover, recoverTakeover, takeOver } from "../lib/bigmoe/takeover";
+import { replacesGenieX } from "../lib/bigmoe/variant";
 import { useBigMoeActivity } from "../lib/bigmoe/activity";
 import type { EnginePhase } from "../lib/bigmoe/engine";
 import { useModelStore } from "../lib/store/model-store";
@@ -58,23 +60,35 @@ function Choices({ offers, dense, selected, disabled, onChoose }: {
   );
 }
 
-/** On a downloaded or imported GGUF: "Run with BigMoE". Nothing in a build without the engine. */
+/**
+ * On a downloaded or imported GGUF: "Run with BigMoE". On one that GenieX ran, in the app without
+ * GenieX: "Use with the new NPU engine". Nothing in a build without the engine.
+ */
 export function BigMoeAction({ model }: { model: InstalledModel }) {
   const installed = useModelStore((s) => s.installed);
   const refresh = useModelStore((s) => s.refresh);
+  const activate = useModelStore((s) => s.activate);
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState<RegistrationPlan | null>(null);
   const [picked, setPicked] = useState<BigMoeCompute | null>(null);
   const probed = useProbe(plan !== null);
   const offers = probed && plan ? computeOffers(probed.probe, plan.dense) : null;
   const offer = registrationOffer(model, installed, isBigMoeBuild());
+  const takeover = offer.show === "takeover";
+  useEffect(() => {
+    if (!takeover) return;
+    recoverTakeover(model).then((changed) => (changed ? refresh() : undefined))
+      .catch((err) => console.warn("[bigmoe] takeover not finished:", err));
+    // Once per entry: it finishes what a killed app left.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [takeover, model.id]);
   if (offer.show === "none") return null;
   if (offer.show === "already") {
     return <Text style={styles.hint}>{t("bigmoe.register.already", { model: offer.name })}</Text>;
   }
   const choice = picked ?? (offers ? defaultCompute(offers) : null);
   const close = () => { setPlan(null); setPicked(null); };
-  const refuse = (reason: string) => Alert.alert(t("bigmoe.register.refused"), reason);
+  const refuse = (reason: string) => Alert.alert(t(takeover ? "bigmoe.takeover.refused" : "bigmoe.register.refused"), reason);
   const run = async (work: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -87,36 +101,41 @@ export function BigMoeAction({ model }: { model: InstalledModel }) {
     }
   };
   const start = () => run(async () => {
-    const verdict = await previewRegistration(model.id);
+    const verdict = await (takeover ? previewTakeover : previewRegistration)(model.id);
     if (verdict.ok) setPlan(verdict);
     else refuse(verdict.reason);
   });
   const confirm = () => run(async () => {
     if (!choice) return;
-    const result = await registerModel(model.id, choice);
+    const result = await (takeover ? takeOver : registerModel)(model.id, choice);
     close();
     if (!result.ok) refuse(result.reason);
     await refresh();
+    // It was selected and could not run until now.
+    if (takeover && result.ok && model.isActive) await activate(model.id);
   });
+  const word = takeover ? "takeover" : "register";
   return (
     <>
-      <TouchableOpacity accessibilityRole="button" accessibilityLabel={t("bigmoe.register.button")}
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel={t(`bigmoe.${word}.button`)}
         accessibilityState={{ disabled: busy }} disabled={busy} onPress={start}
         style={[styles.button, busy && styles.disabled]} testID={`bigmoe-register-${model.id}`}>
-        <Text style={styles.text}>{t(busy ? "bigmoe.register.reading" : "bigmoe.register.button")}</Text>
+        <Text style={styles.text}>{t(busy ? "bigmoe.register.reading" : `bigmoe.${word}.button`)}</Text>
       </TouchableOpacity>
       <Modal visible={plan !== null} transparent animationType="fade" onRequestClose={close}>
         <View style={styles.backdrop}>
           <View style={styles.sheet}>
-            <Text style={styles.title}>{t("bigmoe.register.title")}</Text>
-            <Text style={styles.text}>{t(plan?.dense ? "bigmoe.dense.body" : "bigmoe.register.body", { model: model.displayName })}</Text>
+            <Text style={styles.title}>{t(`bigmoe.${word}.title`)}</Text>
+            <Text style={styles.text}>{t(takeover ? "bigmoe.takeover.body" : plan?.dense ? "bigmoe.dense.body" : "bigmoe.register.body", { model: model.displayName })}</Text>
             {plan && !plan.dense && <Text style={styles.hint}>{expertLine(plan)}</Text>}
             {plan && plan.parts.length > 1 && (
               <Text style={styles.hint}>
                 {t("bigmoe.register.parts", { count: plan.parts.length, size: (plan.totalBytes / 1e9).toFixed(1) })}
               </Text>
             )}
-            <Text style={styles.hint}>{t("bigmoe.register.shared")}</Text>
+            <Text style={styles.hint}>{t(takeover ? "bigmoe.takeover.file" : "bigmoe.register.shared")}</Text>
+            {plan && untested(plan.dense) && <Text style={styles.hint}>{t("bigmoe.dense.untested")}</Text>}
+            {offers && !choice && <Text style={styles.hint}>{t("bigmoe.compute.pickCpu")}</Text>}
             {offers && plan && <Choices offers={offers} dense={plan.dense} selected={choice} onChoose={setPicked} />}
             <View style={styles.row}>
               <TouchableOpacity accessibilityRole="button" onPress={close} style={styles.button}>
@@ -125,7 +144,7 @@ export function BigMoeAction({ model }: { model: InstalledModel }) {
               <TouchableOpacity accessibilityRole="button" onPress={confirm} disabled={busy || !choice}
                 accessibilityState={{ disabled: busy || !choice }} testID="bigmoe-register-confirm"
                 style={[styles.button, (busy || !choice) && styles.disabled]}>
-                <Text style={styles.text}>{t("bigmoe.register.confirm")}</Text>
+                <Text style={styles.text}>{t(`bigmoe.${word}.confirm`)}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -196,6 +215,7 @@ function Card({ model }: { model: InstalledModel }) {
     <View style={styles.card} testID={`bigmoe-card-${model.id}`}>
       <Text style={styles.title}>{t("bigmoe.compute.title")}</Text>
       {offers && <Choices offers={offers} dense={shape?.dense ?? null} selected={selected} disabled={busy} onChoose={choose} />}
+      {shape && untested(shape.dense) && <Text style={styles.hint}>{t("bigmoe.dense.untested")}</Text>}
       {phase && <Text style={styles.hint} accessibilityLiveRegion="polite">{phase}</Text>}
       {loaded && selected && loaded !== selected && (
         <>
@@ -212,9 +232,9 @@ function Card({ model }: { model: InstalledModel }) {
   );
 }
 
-/** Lets ordinary models be added too. Nothing in a build without the engine. */
+/** Lets ordinary models be added too. Nothing without the engine, or where they need no switch. */
 export function BigMoeDenseSwitch() {
-  const inBuild = isBigMoeBuild();
+  const inBuild = isBigMoeBuild() && !replacesGenieX();
   const [on, setOn] = useState(false);
   useEffect(() => {
     let alive = true;

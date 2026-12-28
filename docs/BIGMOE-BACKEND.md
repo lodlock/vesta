@@ -25,7 +25,8 @@ phone's memory. LODNARB runs it as a process of its own; the lane's id is `bigmo
 1. **The CPU never takes over in silence.** When the NPU cannot be opened, the engine itself goes
    on with the CPU and says so only in its log. LODNARB therefore reads that log after a load that
    asked for the NPU, stops the engine if the NPU was refused, and asks. "CPU only" is a choice the
-   user makes and LODNARB saves. After each answer the engine's own figures say who read the
+   user makes and LODNARB saves. It is never preselected, also not on a phone without the right
+   chip: there the load is refused and the same question comes. After each answer the engine's own figures say who read the
    prompt; the label under the answer comes from them. Fewer than 32 new tokens are always read by
    the CPU, and that is not a fault.
 2. **No fallback in either direction.** The lane is not a fallback candidate, and a failure of it
@@ -63,8 +64,27 @@ that shows nothing on the NPU. N is chosen so that about 2,650 MiB of weights go
 Only the first choice has a check for right results: the engine compares the NPU with the CPU
 while loading. With layers on the NPU, odd text would be the only sign of an error.
 
-**Ordinary (dense) models are behind a switch** on the Models screen, off by default, until a phone
-has shown right results. Expert models do not need it.
+**Ordinary (dense) models** are behind a switch on the Models screen, off by default, in an app that
+also has GenieX. In the app without GenieX there is no switch: every ordinary model can be used.
+`TESTED_DENSE_MODELS` in `lib/bigmoe/engine-models.ts` is the one list of those that passed on a
+phone; any other shows a note that it is untested. A model is matched by architecture, layers, width
+and quantization from its file, so a fine-tune of the same shape counts as the same model.
+
+## Models that ran through GenieX (app without GenieX)
+
+- **GGUF:** "Use with the new NPU engine" on the entry (`lib/bigmoe/takeover.ts`). The entry keeps
+  its id, digest and selection and changes its engine. A file in GenieX's own folder is renamed into
+  LODNARB's model folder, because the engine reads only that one; nothing is copied. If the app is
+  killed in between, the Models screen finishes the step. Refused, with the reason: a file that is
+  missing or has another size than recorded, an architecture or quantization that is not known, a
+  model in several files, a file outside the known folders. The recorded size is compared, not the
+  digest; "Verify" does that.
+- **An entry that shares its file with an ordinary one** changes engine in place. The ordinary
+  entry stays, and the file goes with the last of the two.
+- **QAIRT bundles** cannot run on this engine. The entry names the same model as a GGUF from the
+  catalog, asks before the download, and offers to delete the bundle once the GGUF is there
+  (`lib/bigmoe/replacement.ts`). Only the same whole name counts, never a similar model.
+- A conversation that was tied to the GenieX model does not follow it to this lane (see limits).
 
 ## Registration
 

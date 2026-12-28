@@ -304,6 +304,24 @@ export async function setModelGgufMetadata(
 }
 
 /**
+ * Hands a GGUF row that GenieX ran to the BigMoE engine (lib/bigmoe/takeover.ts). The same row and
+ * the same bytes: size, digest, trust, source and selection stay. What only GenieX used goes.
+ */
+export async function moveToBigMoe(
+  id: string,
+  to: { displayName: string; filePath: string; quant: string | null; fileType: number | null },
+): Promise<void> {
+  const d = await getDatabase();
+  await d.runAsync(
+    `UPDATE models SET backend = 'bigmoe', display_name = ?, file_path = ?, quant = ?, gguf_file_type = ?,
+            runtime_model_name = NULL, tokenizer_path = NULL, bundle_files = NULL, target_soc = NULL,
+            runtime_version = NULL, chipset_override = 0
+      WHERE id = ? AND backend = 'geniex_llama_cpp'`,
+    to.displayName, to.filePath, to.quant, to.fileType, id,
+  );
+}
+
+/**
  * Commits a downloaded NPU bundle: the paths the runtime resolved, the measured
  * total size, and the per-file manifest.
  *

@@ -110,14 +110,12 @@ export class BigMoeBackend implements ModelBackend {
   }
 
   /**
-   * Reads this model's saved choice before a load compares it. Without a choice the default is
-   * the NPU where the phone has it.
+   * Reads this model's saved choice before a load compares it. Without a choice it is the NPU, also
+   * on a phone that lacks it: the load then says so and asks.
    */
   async prepare(model: BackendModelRef): Promise<void> {
     if (!model.id) return;
-    const saved = await this.ports.savedCompute(model.id);
-    const compute = saved ?? this.ports.offers(await this.probe()).find((o) => o.reason === null)?.compute;
-    if (compute) this.computes.set(model.id, compute);
+    this.computes.set(model.id, (await this.ports.savedCompute(model.id)) ?? "npu_reads");
     if (await this.ports.savedShape(model.id)) this.dense.add(model.id);
   }
 
@@ -162,9 +160,13 @@ export class BigMoeBackend implements ModelBackend {
     // One engine at a time. The caller releases first; this is the check that it did.
     if (this.session) this.fail(new BigMoeError("start-failed", t("bigmoe.error.stillRunning")), "load");
     const compute = this.compute(model);
-    const offer = this.ports.offers(await this.probe())
-      .find((o) => (o.compute === "cpu_only") === (compute === "cpu_only"));
-    if (offer?.reason) this.fail(new BigMoeError("npu-unavailable", offer.reason), "load");
+    const offers = this.ports.offers(await this.probe());
+    const offer = offers.find((o) => (o.compute === "cpu_only") === (compute === "cpu_only"));
+    if (offer?.reason) {
+      const cpuCould = offers.some((o) => o.compute === "cpu_only" && o.reason === null);
+      if (cpuCould && model.id) this.ports.ask({ modelId: model.id, modelName: model.displayName, loadFailed: true });
+      this.fail(new BigMoeError("npu-unavailable", offer.reason), "load");
+    }
 
     const engine = new BigMoeEngine({ native, fetch: this.ports.fetch, onPhase: setBigMoeActivity });
     try {
