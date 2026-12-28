@@ -13,12 +13,16 @@ it("every engine lists all six, and gives a reason for what it cannot do", () =>
     expect(list.map((o) => o.mode)).toEqual([...COMPUTE_MODES]);
     for (const o of list) expect(o.reason === null || o.reason.length > 10).toBe(true);
   }
-  expect(lists.map(can)).toEqual([["gpu_cpu", "gpu", "cpu"], ["cpu"], ["npu_cpu", "cpu"], [], ["npu"]]);
+  expect(lists.map(can)).toEqual([["gpu_cpu", "gpu", "cpu"], ["cpu"], ["npu_cpu", "npu", "cpu"], [], ["npu"]]);
   expect(can(bigMoeOffers(probe, { layers: 32, sizeBytes: 2e9 }))).toEqual(["npu_cpu", "npu", "cpu"]);
 });
 
-it("the GPU is offered only for quantizations it has code for", () => {
-  const ok = (fileType: number | null, expert = false) => can(llamaOffers(gpu, { layers: 36, fileType, expert })).includes("gpu");
+it("the GPU is offered for every quantization, with a warning where it lacks code", () => {
+  const ok = (fileType: number | null, expert = false) => {
+    const offer = llamaOffers(gpu, { layers: 36, fileType, expert }).find((o) => o.mode === "gpu")!;
+    expect(offer.reason).toBeNull();
+    return !offer.warning;
+  };
   expect([1, 2, 3, 7, 14, 15, 18].every((f) => ok(f))).toBe(true);
   expect([0, 10, 16, 17, 30, null].some((f) => ok(f))).toBe(false);
   expect([ok(2, true), ok(7, true), ok(15, true)]).toEqual([true, true, false]);

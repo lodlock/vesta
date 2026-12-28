@@ -20,6 +20,7 @@
 //      that is concatenated into message content, and `Message.generation` is
 //      a sibling of `content`, not part of it. See the prompt-isolation tests.
 
+import { t } from "../strings";
 import { isLengthStop } from "./output-limit";
 import type { RunBackendId, RunRecord } from "./run-record";
 import { lengthStop } from "./length-stop";
@@ -677,6 +678,11 @@ export function fallbackSessionNotice(meta: GenerationMetadata): string | null {
     `Fallback session active · primary ${fb.primaryModelName} ` +
     `(${FALLBACK_LANE_LABELS[fb.primaryLane]})${onlyCpu(meta)}`
   );
+}
+
+/** Under an answer from a mode that failed its comparison and was chosen all the same. */
+export function uncheckedNotice(meta: GenerationMetadata): string | null {
+  return meta.computeLabel.endsWith(t("compute.notChecked")) ? t("compute.unchecked.answer") : null;
 }
 
 /** The CPU is the last step and the slow one, so a fallback to it is always named. */

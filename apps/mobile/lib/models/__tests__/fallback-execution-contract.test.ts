@@ -79,13 +79,13 @@ it("permits a checked custom HiFi target without ranking it as equivalent or alt
   expect(JSON.stringify({ request, fresh, failed, approval })).toBe(before);
 });
 
-it("allows a custom experimental GPU preference without admitting it to execution", () => {
+it("runs an experimental GPU preference that the user chose", () => {
   const { request, fresh, failed } = fixture();
   const option = buildFallbackChoices(fresh.input).options.gpu[0];
   expect(option.capability).toBe("EXPERIMENTAL");
   const target: ExecutionTarget = { lane: "gpu", selection: option.selection };
   request.profile.custom.gpu = target.selection;
-  expect(fallbackTransitionDecision(request, target, [failed], { ...fresh, target }, { runId: request.runId, target }, false).allowed).toBe(false);
+  expect(fallbackTransitionDecision(request, target, [failed], { ...fresh, target }, { runId: request.runId, target }, false).allowed).toBe(true);
 });
 
 it("uses the existing recommendation and honours None instead of finding a substitute", () => {
@@ -98,7 +98,18 @@ it("uses the existing recommendation and honours None instead of finding a subst
   expect(fallbackTransitionDecision(request, target, [failed], fresh, approval, false).allowed).toBe(false);
 });
 
-it.each(["removed", "not-ready", "provenance", "runtime", "compute", "compute-conflict", "impractical", "payload", "payload-unknown", "resources"])(
+it.each(["not tested here", "impractical"])("runs what the user put into the list although it is %s", (kind) => {
+  const { request, target, fresh, failed, approval } = fixture();
+  if (kind === "impractical") fresh.input.installed.find((m) => m.id === "hifi")!.minRamMb = 65536;
+  else fresh.input.geniexCompute = [];
+  expect(fallbackTransitionDecision(request, target, [failed], fresh, approval, false).allowed).toBe(true);
+  expect(buildFallbackChoices(fresh.input).options.htp.find((o) => o.selection.model.id === "hifi")).toMatchObject(
+    { recommended: false, risk: expect.any(String) });
+  request.profile.mode = "recommended";
+  expect(fallbackTransitionDecision(request, target, [failed], fresh, approval, false).allowed).toBe(false);
+});
+
+it.each(["removed", "not-ready", "provenance", "runtime", "payload", "payload-unknown", "resources"])(
   "rechecks and refuses fresh %s drift without replacing a saved choice", (kind) => {
     const { request, target, fresh, failed, approval } = fixture();
     const row = fresh.input.installed.find((m) => m.id === "hifi")!;
@@ -106,10 +117,6 @@ it.each(["removed", "not-ready", "provenance", "runtime", "compute", "compute-co
     if (kind === "not-ready") row.state = "error";
     if (kind === "provenance") row.filePath = "/replacement.gguf";
     if (kind === "runtime") fresh.input.npu = { ...fresh.input.npu, available: false };
-    if (kind === "compute") fresh.input.geniexCompute = [];
-    if (kind === "compute-conflict") fresh.input.geniexCompute = [...fresh.input.geniexCompute!,
-      { modelId: "hifi", computeUnit: "npu", status: "unknown", reason: "conflict" }];
-    if (kind === "impractical") row.minRamMb = 65536;
     if (kind === "payload") fresh.payload = { status: "refused", reason: "Missing file" };
     if (kind === "payload-unknown") fresh.payload = { status: "unknown", reason: "Read failed" };
     if (kind === "resources") fresh.resources = { status: "refused", reason: "Current backend memory pressure" };

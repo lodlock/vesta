@@ -8,6 +8,8 @@ import { fitsWhole, isCompute, layersOnNpu, type BigMoeCompute, type DenseShape 
 import { replacesGenieX } from "./variant";
 import type { BigMoeProbe } from "../native/bigmoe";
 import { bigMoeCompute, bigMoeOffers, resolveMode } from "../compute/modes";
+import type { RiskAnswer } from "../compute/risk";
+import { noteUnchecked } from "../compute/unchecked";
 import { loadDefaultMode } from "../compute/store";
 
 const key = (modelId: string) => `bigmoe_compute:${modelId}`;
@@ -23,7 +25,8 @@ export async function loadCompute(modelId: string): Promise<BigMoeCompute | null
 /** Null goes back to Automatic. */
 export async function saveCompute(modelId: string, compute: BigMoeCompute | null): Promise<void> {
   // Choosing it again is asking for another try.
-  if (compute && (await loadNpuCheck(modelId, compute))?.verdict !== "passed") await setConfig(checkKey(modelId, compute), "");
+  const check = compute && (await loadNpuCheck(modelId, compute));
+  if (compute && check?.verdict !== "passed" && !check?.accepted) await forgetNpuCheck(modelId, compute);
   await setConfig(key(modelId), compute ?? "");
 }
 
@@ -41,6 +44,31 @@ export async function loadNpuCheck(modelId: string, compute: BigMoeCompute): Pro
 export async function saveNpuCheck(modelId: string, compute: BigMoeCompute, result: Omit<CheckResult, "scope" | "at">): Promise<void> {
   const scope = scopeKey(await checkScope(null));
   await setConfig(checkKey(modelId, compute), JSON.stringify({ result: { ...result, scope, at: Date.now() } }));
+}
+
+/** "Check again": the next load compares once more. */
+export async function forgetNpuCheck(modelId: string, compute: BigMoeCompute): Promise<void> {
+  await setConfig(checkKey(modelId, compute), "");
+}
+
+/** "Use anyway" after a failed comparison. */
+export async function acceptNpuCheck(modelId: string, compute: BigMoeCompute): Promise<void> {
+  const check = await loadNpuCheck(modelId, compute);
+  if (check && check.verdict !== "passed") await setConfig(checkKey(modelId, compute), JSON.stringify({ result: { ...check, accepted: true } }));
+}
+
+/** The user's answer to the warning, before the choice itself is saved. */
+export async function settleNpuCheck(modelId: string, compute: BigMoeCompute | null, answer: RiskAnswer): Promise<void> {
+  if (compute && answer === "anyway") await acceptNpuCheck(modelId, compute);
+  if (compute && answer === "again") await forgetNpuCheck(modelId, compute);
+}
+
+/** For a load: a mode that the user accepted counts as passed, and its answers say "not checked". */
+export async function npuCheckForLoad(modelId: string, compute: BigMoeCompute): Promise<CheckResult | null> {
+  const check = await loadNpuCheck(modelId, compute);
+  const accepted = !!check?.accepted && check.verdict !== "passed";
+  noteUnchecked("bigmoe", modelId, accepted);
+  return accepted ? { ...check, verdict: "passed" } : check;
 }
 
 /** Whether Automatic puts this model wholly on the NPU: it fits, and no comparison spoke against it. */
@@ -75,6 +103,7 @@ export async function withPinnedCompute(modelId: string, unit: "npu" | "gpu" | "
 
 /** The model's own choice, then the default from the settings where this model can use it, or Automatic. */
 export async function currentCompute(modelId: string, probe: BigMoeProbe | null): Promise<CurrentCompute> {
+  noteUnchecked("bigmoe", modelId, false);
   const pin = pins.get(modelId);
   if (pin) return { compute: pin, automatic: false };
   const own = await loadCompute(modelId);

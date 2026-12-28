@@ -2,6 +2,7 @@
 import { genieXUnitRefusal, isGenieXPathRegistration } from "./geniex-gguf-lane";
 import { canActivate } from "./activation";
 import { ramFit } from "./format";
+import { t } from "../strings";
 import { tooLargeForMemory } from "./memory-fit";
 import { checkNpuCompatibility } from "./npu-compat";
 import { plannerIdentity, type PlannerIdentity } from "./planner-identity";
@@ -42,6 +43,8 @@ export interface GgufWay {
   backend: "bigmoe" | "llama_cpp";
   computeUnit: PlanComputeUnit;
   reason: string | null;
+  /** It can be used, but LODNARB advises against it: offered, never recommended. */
+  warning?: string | null;
   /** A comparison with the CPU passed on this phone. */
   confirmed?: boolean;
   /** Nobody has tested this model on the NPU, so it is offered but not recommended. */
@@ -98,6 +101,8 @@ export interface PlanCandidate {
   /** Parameter size is a proxy within a family, not a measured quality score. */
   relativeStrength: "same-logical-model" | "smaller-in-family" | "unknown";
   practicality: "practical" | "impractical" | "unknown";
+  /** What the user is told before "Use anyway". Never a refusal. */
+  risk?: string;
   compatibilityOverride: { required: boolean; recorded: boolean; reason: string | null };
   /** Lexicographic order, exposed for later diagnostics/policy composition. */
   ranking: readonly number[];
@@ -190,14 +195,15 @@ export function planModelExecution(input: PlannerInput): ExecutionPlan {
     const own = model.backend === "llama_cpp" || model.backend === "bigmoe" ? input.gguf?.[model.id] : undefined;
     const ways: readonly (Omit<GgufWay, "backend"> & { backend: ModelBackendId })[] =
       own?.ways ?? units.map((computeUnit) => ({ backend: model.backend, computeUnit, reason: null }));
-    for (const { backend, computeUnit, reason: refusal } of ways) {
+    for (const { backend, computeUnit, reason: refusal, warning } of ways) {
       const fit = ramFit(model.minRamMb && model.minRamMb > 0 ? model.minRamMb : null,
         input.device.totalRamMb);
       const applicableBudgets = (input.budgets ?? []).filter((b) => b.backend === backend &&
         b.computeUnit === computeUnit && Number.isFinite(b.maxParamsB) && b.maxParamsB > 0);
       const overBudget = applicableBudgets.filter((b) =>
         identity.paramsB !== null && identity.paramsB > b.maxParamsB);
-      const practicality = fit === "insufficient" || overBudget.length ? "impractical"
+      const tooLarge = tooLargeForMemory({ ...model, backend }, input.installed, input.device.totalRamMb);
+      const practicality = tooLarge || fit === "insufficient" || overBudget.length ? "impractical"
         : fit === "unknown" || (applicableBudgets.length > 0 && identity.paramsB === null) ? "unknown" : "practical";
       const candidate: PlanCandidate = {
         modelId: model.id, displayName: model.displayName, identity, artifact: model.artifact,
@@ -219,9 +225,10 @@ export function planModelExecution(input: PlannerInput): ExecutionPlan {
       if (comparable && identity.paramsB! > preferred!.paramsB!) {
         exclude("stronger-model", "Larger member of the requested family, outside fallback scope."); continue;
       }
-      if (tooLargeForMemory({ ...model, backend }, input.installed, input.device.totalRamMb)) {
-        exclude("too-large", "Too large for this phone's memory on this engine."); continue;
-      }
+      // An expert model on the NPU engine reads its experts from storage as needed.
+      const streams = backend === "bigmoe" && !!own?.expert;
+      const risks = [warning, practicality === "impractical" && !streams ? t("models.fit.risk") : null].filter(Boolean);
+      if (risks.length) candidate.risk = risks.join(" ");
       if (refusal !== null) { exclude("mode-unavailable", refusal); continue; }
       if (backend === "bigmoe") {
         if (!own) { exclude("modes-unread", "What the NPU engine can do with this model was not read."); continue; }

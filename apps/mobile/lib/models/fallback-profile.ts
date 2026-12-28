@@ -99,6 +99,8 @@ export interface FallbackOption {
   recommended: boolean;
   capability: FallbackCapability;
   capabilityReason: string;
+  /** What the user is told before "Use anyway"; absent when nothing stands against it. */
+  risk?: string;
   /**
    * Whether this model has a distinct thinking/reasoning channel, and on what
    * evidence.
@@ -216,7 +218,7 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
       : !code && (confirmed || way?.confirmed) ? "CONFIRMED"
       : recorded ? "CONFIRMED_PREVIOUSLY"
       : unprobed ? "PENDING"
-      : code === "compute-unknown" ? "EXPERIMENTAL" : "SUPPORTED";
+      : code === "compute-unknown" || candidate.risk ? "EXPERIMENTAL" : "SUPPORTED";
     const option: FallbackOption = { selection: fallbackSelection(model, candidate), candidate, recommended: false,
       // Scoped by ARTIFACT: an observation recorded against bytes that have
       // since been replaced does not reach the row that replaced them.
@@ -232,8 +234,14 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
         : candidate.backend === "llama_cpp" ? "Bundled llama.cpp CPU backend accepts installed GGUF; load success is not guaranteed."
         : candidate.backend === "qualcomm_npu" ? "Existing strict QAIRT artifact/runtime admission passes; execution is not confirmed."
         : evidence.map((e) => e.reason).join("; ")) };
-    if (capability === "EXPERIMENTAL") option.capabilityReason =
+    if (candidate.risk) {
+      option.risk = candidate.risk;
+      option.capabilityReason = candidate.risk;
+    } else if (capability === "EXPERIMENTAL") {
+      option.capabilityReason =
       `GenieX llama.cpp can attempt ${candidate.computeUnit === "npu" ? "pinned HTP0" : candidate.computeUnit === "gpu" ? "GPUOpenCL" : "CPU with zero offloaded layers"}; exact model support is untested. ${reason ?? ""}`;
+      option.risk = option.capabilityReason;
+    }
     if (capability === "PENDING") option.capabilityReason =
       `${reason ?? "Qualcomm runtime scope is not established."} No execution history for this exact pairing is currently readable either.`;
     if (capability === "CONFIRMED_PREVIOUSLY") option.capabilityReason = [
@@ -267,7 +275,7 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
     // Loading an expert model takes long and much memory, and an untested NPU model needs a yes.
     // The user can add both. GPU + CPU is no better a chance than the GPU.
     const gguf = input.gguf?.[candidate.modelId];
-    if (gguf?.expert || lane === "gpu_cpu" ||
+    if (option.risk || gguf?.expert || lane === "gpu_cpu" ||
         gguf?.ways.some((w) => w.untested && w.backend === candidate.backend && w.computeUnit === candidate.computeUnit)) continue;
     if (requested && gguf && candidate.relation === "unclassified" && candidate.practicality !== "impractical" &&
         candidate.modelId !== requested.id && sizeOf(candidate.modelId) < (requested.sizeBytes ?? 0)) smaller.push(option);

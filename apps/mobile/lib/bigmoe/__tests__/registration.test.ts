@@ -60,7 +60,10 @@ describe("ordinary models", () => {
     // The engine package's own runs: 16 of 40 layers stayed mapped, 18 did not.
     expect(modes(6.9e9)).toEqual(["npu_reads", "npu_only", "npu_layers:16", "cpu_only"]);
     expect(modes(5.9e9)[2]).toBe("npu_layers:18");
-    expect(computeOffers(probe).map((o) => o.compute)).toEqual(["npu_reads", "cpu_only"]);
+    // An expert model on the NPU alone is offered, with a warning; so is a phone that does not name its chip.
+    expect(computeOffers(probe).map((o) => [o.compute, !!o.warning])).toEqual([["npu_reads", false], ["npu_only", true], ["cpu_only", false]]);
+    expect(computeOffers({ ...probe, soc: null })[0]).toMatchObject({ reason: null, warning: expect.stringContaining("which chip") });
+    expect(computeOffers({ ...probe, soc: "SM8650" })[0].reason).toContain("SM8650");
   });
 });
 

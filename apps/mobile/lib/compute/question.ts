@@ -8,7 +8,9 @@ export interface ComputeQuestion {
   modelName: string;
   mode: ComputeMode;
   reason: string;
-  /** What can be used instead; at most two fit beside "Not now". */
+  /** Uses the mode although its results differed from the CPU's. */
+  anyway?: () => Promise<void>;
+  /** What can be used instead; two buttons fit beside "Not now". */
   others: readonly ComputeMode[];
   /** Saves the mode for this model and loads it. */
   use: (mode: ComputeMode) => Promise<void>;
@@ -23,7 +25,14 @@ export function askForOtherMode(question: ComputeQuestion): void {
   const title = t("compute.ask.title", { mode: modeLabel(question.mode) });
   Alert.alert(title, t("compute.ask.body", { model: question.modelName, reason: question.reason }), [
     { text: t("compute.ask.leave"), style: "cancel", onPress: close },
-    ...question.others.slice(0, 2).map((mode) => ({
+    ...(question.anyway ? [{
+      text: t("risk.anyway"),
+      onPress: () => {
+        close();
+        question.anyway!().catch((err) => Alert.alert(title, err instanceof Error ? err.message : String(err)));
+      },
+    }] : []),
+    ...question.others.slice(0, question.anyway ? 1 : 2).map((mode) => ({
       text: modeLabel(mode),
       onPress: () => {
         close();

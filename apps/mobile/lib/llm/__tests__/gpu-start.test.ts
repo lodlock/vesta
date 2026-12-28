@@ -53,7 +53,8 @@ jest.mock("../../compute/device", () => ({
 }));
 
 import { resetGpuStateForTest } from "../../compute/device";
-import { saveLlamaCompute } from "../../compute/store";
+import { forgetLlamaCheck, loadChecks, saveLlamaCompute } from "../../compute/store";
+import { getLastRun } from "../run-record";
 import { classifyAttemptFailure } from "../attempt-failure";
 import { backendModelRef } from "../backends/registry";
 import { generate, getKvCacheType, isLoaded, loadedSession, loadModel, loadSessionFile, noteLlamaCompute, sessionMatches, unloadModel } from "../llm-engine";
@@ -129,13 +130,13 @@ it("wrong results: nothing stays loaded, the user is asked, and it is not tried 
   expect(classifyAttemptFailure(error).kind).toBe("policy-guard-refused");
   expect(isLoaded()).toBe(false);
   expect(mockAlive).toBe(0);
-  expect(buttons().map((b) => b.text)).toEqual(["Not now", "CPU only", "GPU + CPU"]);
+  expect(buttons().map((b) => b.text)).toEqual(["Not now", "Use anyway", "CPU only"]);
   mockOpened.length = 0;
   await caught(load());
   expect(mockOpened).toEqual([]);
   // The user picks another one: it is saved and loaded, and nothing before that.
   expect(mockActivate).not.toHaveBeenCalled();
-  buttons()[1].onPress();
+  buttons()[2].onPress();
   await new Promise((r) => setTimeout(r, 0));
   expect(mockConfig["llama_compute:m"]).toBe("cpu");
   expect(mockActivate).toHaveBeenCalledWith("m");
@@ -171,7 +172,6 @@ it("the mark is there while it starts, and gone after an ordinary error", async 
 
 it.each([
   ["no graphics part for this phone", () => { mockGpu = false; }, "does not support this phone"],
-  ["a quantization without GPU code", () => { mockFacts = { layers: 36, fileType: 17, expert: false }; }, "cannot calculate"],
   ["nothing on the GPU", () => { mockGpuMib = "0.00"; }, "no part of it was on the GPU"],
 ])("%s: said, and not run on the CPU instead", async (_name, set, message) => {
   await saveLlamaCompute("m", "gpu");
@@ -179,6 +179,36 @@ it.each([
   expect((await caught(load())).message).toContain(message);
   expect(isLoaded()).toBe(false);
   expect(Alert.alert).toHaveBeenCalledTimes(1);
+});
+
+it("a quantization without GPU code runs when the user wants it", async () => {
+  mockFacts = { layers: 36, fileType: 17, expert: false };
+  await saveLlamaCompute("m", "gpu");
+  await load();
+  expect(loadedSession()).toMatchObject({ computeUnit: "gpu" });
+});
+
+it("wrong results can be used anyway: no other check, and the answers say so", async () => {
+  mockWrong = 7;
+  await saveLlamaCompute("m", "gpu");
+  await caught(load());
+  buttons()[1].onPress();
+  await new Promise((r) => setTimeout(r, 0));
+  expect(mockActivate).toHaveBeenCalledWith("m");
+  mockOpened.length = 0;
+  await load();
+  expect(layers()).toEqual([999]);
+  await generate([{ role: "user", content: "Hi" }], { purpose: "foreground" } as never);
+  expect(getLastRun()?.computeLabel).toBe("GPU, not checked");
+  // The same choice again keeps it; "Check again" does not.
+  await saveLlamaCompute("m", "gpu");
+  expect((await loadChecks("m")).gpu?.accepted).toBe(true);
+  await forgetLlamaCheck("m", "gpu");
+  mockWrong = 0;
+  await unloadModel();
+  await load();
+  await generate([{ role: "user", content: "Hi" }], { purpose: "foreground" } as never);
+  expect(getLastRun()?.computeLabel).toBe("GPU");
 });
 
 it("a fallback or a conversation's own model stays on the CPU it names", async () => {

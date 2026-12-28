@@ -4,15 +4,16 @@
 
 import { t } from "../strings";
 import { agreement, CHECK_NEEDED, CHECK_PLACES, nextWords, scopeKey, type Checkable, type CheckResult, type Checks, type CheckScope } from "./check";
-import { gpuFileRefusal, type FileFacts, type GpuState } from "./modes";
+import type { GpuState } from "./modes";
 import { weightsIn, type LlamaCompute } from "./llama-compute";
 
 export interface StartPorts {
   gpu: () => Promise<GpuState>;
-  facts: () => Promise<FileFacts | null>;
   scope: () => Promise<CheckScope>;
   checks: () => Promise<Checks>;
   saveCheck: (compute: LlamaCompute, result: CheckResult) => Promise<void>;
+  /** The mode runs although its comparison failed, because the user said so. */
+  unchecked?: (on: boolean) => void;
   unfinished: () => Promise<LlamaCompute | null>;
   mark: (compute: LlamaCompute | null) => Promise<void>;
   /** Opens the model; `device` is null for the CPU. Gives llama.cpp's own lines while loading. */
@@ -31,12 +32,10 @@ export async function startOnGpu(compute: LlamaCompute, ports: StartPorts): Prom
   const gpu = await ports.gpu();
   if (gpu.device === null) return no(gpu.why ?? t("compute.no.gpu"));
   const { device } = gpu;
-  const refusal = gpuFileRefusal(await ports.facts());
-  if (refusal) no(refusal);
   const scope = scopeKey(await ports.scope());
   const saved = (await ports.checks())[compute];
   const known = saved?.scope === scope ? saved : null;
-  if (known && known.verdict !== "passed") no(t("compute.failed.check", { agreed: known.agreed, places: known.places }));
+  if (known && known.verdict !== "passed" && !known.accepted) no(t("compute.failed.check", { agreed: known.agreed, places: known.places }));
 
   // A driver can end the whole app. Then this mark is what the next start finds.
   await ports.mark(compute);
@@ -61,6 +60,7 @@ export async function startOnGpu(compute: LlamaCompute, ports: StartPorts): Prom
         no(t("compute.failed.check", { agreed, places: CHECK_PLACES }));
       }
     }
+    ports.unchecked?.(known?.verdict === "failed");
     return weights;
   } finally {
     await ports.mark(null);

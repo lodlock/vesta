@@ -18,6 +18,7 @@
 import React, { useEffect, useState } from "react";
 import { Modal, View, Text, StyleSheet, TouchableOpacity, ScrollView } from "react-native";
 import { gatherModelExecutionSnapshot } from "../lib/diagnostics/execution-plan-snapshot";
+import { confirmOption } from "../lib/compute/risk";
 import { buildFallbackChoices, FALLBACK_CAPABILITY_LABELS, type FallbackOption } from "../lib/models/fallback-profile";
 import {
   describeThreadOrigin,
@@ -209,9 +210,10 @@ export function ThreadModelPicker({
                   onPress={() => {
                     setChoosing(key);
                     setChooseError(null);
-                    void onChoose(target)
+                    void confirmOption(option)
+                      .then((yes) => (yes ? onChoose(target) : null))
                       .then((result) => {
-                        if (!result.ok) setChooseError(result.reason);
+                        if (result && !result.ok) setChooseError(result.reason);
                       })
                       .catch((err) => setChooseError(err instanceof Error ? err.message : String(err)))
                       .finally(() => setChoosing(null));
@@ -225,6 +227,7 @@ export function ThreadModelPicker({
                     {key === currentKey ? " · current" : ""}
                     {key === choosing ? " · checking…" : ""}
                   </Text>
+                  {option.risk && <Text style={styles.label}>{option.risk}</Text>}
                   <Text style={styles.label}>
                     {loadTimes[key] ? t("thread.loadTime", { seconds: Math.max(1, Math.round(loadTimes[key]! / 1000)) }) : t("thread.loadUnknown")}
                   </Text>

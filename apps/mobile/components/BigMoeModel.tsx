@@ -8,7 +8,7 @@ import { bigMoeNative, isBigMoeBuild, type BigMoeProbe } from "../lib/native/big
 import { bigMoeBackend } from "../lib/llm/backends/bigmoe-instance";
 import { computeHint, computeLabel, computeOffers, defaultCompute, untested,
   type BigMoeCompute, type ComputeOffer, type DenseShape } from "../lib/bigmoe/compute";
-import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, loadNpuWaitSeconds, parseNpuWaitSeconds, saveCompute, wholeOnNpu,
+import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, loadNpuCheck, loadNpuWaitSeconds, settleNpuCheck, parseNpuWaitSeconds, saveCompute, wholeOnNpu,
   saveNpuWaitSeconds } from "../lib/bigmoe/settings";
 import { FormField } from "./KeyboardAwareForm";
 import { completeFacts, registrationOffer, type RegistrationPlan } from "../lib/bigmoe/registration";
@@ -21,6 +21,9 @@ import { llamaCompute } from "../lib/compute/llama-compute";
 import { loadedSession, noteLlamaCompute } from "../lib/llm/llm-engine";
 import { bigMoeCompute, bigMoeMode, bigMoeOffers, ggufOffers, isLayerSplit, llamaOffers, resolveMode, type ComputeMode, type FileFacts, type ModeOffer } from "../lib/compute/modes";
 import { loadDefaultMode } from "../lib/compute/store";
+import { askRisk, withCheck, type RiskAnswer } from "../lib/compute/risk";
+import { acceptLlamaCheck, forgetLlamaCheck, loadChecks } from "../lib/compute/store";
+import type { CheckResult } from "../lib/compute/check";
 import { automaticNote, ModeList } from "./ComputeModes";
 import type { EnginePhase } from "../lib/bigmoe/engine";
 import { useModelStore } from "../lib/store/model-store";
@@ -50,13 +53,13 @@ function Choices({ offers, dense, selected, disabled, onChoose }: {
 }) {
   return (
     <View accessibilityRole="radiogroup" style={styles.choices}>
-      {offers.map(({ compute, reason }) => {
+      {offers.map(({ compute, reason, warning }) => {
         const off = disabled || reason !== null;
-        const note = reason ?? computeHint(compute, dense);
+        const note = reason ?? warning ?? computeHint(compute, dense);
         return (
           <TouchableOpacity key={compute} accessibilityRole="radio" accessibilityLabel={computeLabel(compute)}
             accessibilityState={{ checked: selected === compute, disabled: off }} disabled={off}
-            onPress={() => onChoose(compute)} testID={`bigmoe-compute-${compute}`}
+            onPress={() => void (async () => { if (!warning || await askRisk(computeLabel(compute), warning)) onChoose(compute); })()} testID={`bigmoe-compute-${compute}`}
             style={[styles.choice, selected === compute && styles.selected, off && styles.disabled]}>
             <Text style={styles.text}>{computeLabel(compute)}</Text>
             {note && <Text style={styles.hint}>{note}</Text>}
@@ -185,12 +188,13 @@ export function BigMoeCard({ model }: { model: InstalledModel }) {
 
 function Card({ model }: { model: InstalledModel }) {
   const probed = useProbe(true);
+  const [check, setCheck] = useState<CheckResult | null>(null);
   const [shape, setShape] = useState<{ dense: DenseShape | null; whole: boolean } | null>(null);
   const [preset, setPreset] = useState<ComputeMode | null>(null);
   const [llama, setLlama] = useState<{ offers: ModeOffer[]; facts: FileFacts | null } | null>(null);
   // An ordinary model of its own can also run on llama.cpp, which has the GPU modes and the usual CPU mode.
   const free = canChangeEngine(model);
-  const own = probed && shape ? bigMoeOffers(probed.probe, shape.dense) : null;
+  const own = probed && shape ? withCheck(bigMoeOffers(probed.probe, shape.dense), "npu", check) : null;
   const offers = !own || (free && !llama) ? null : !llama ? own : ggufOffers(llama.offers, own)
     .map((o) => (o.mode === "cpu" && !shape?.dense ? own.find((n) => n.mode === "cpu")! : o));
   const layered = probed && shape ? computeOffers(probed.probe, shape.dense).find((o) => isLayerSplit(o.compute)) : null;
@@ -204,15 +208,19 @@ function Card({ model }: { model: InstalledModel }) {
   useEffect(() => {
     let alive = true;
     if (!free) return;
-    Promise.all([gpuState(), fileFacts(model.filePath)])
-      .then(([gpu, facts]) => { if (alive) setLlama({ offers: llamaOffers(gpu, facts), facts }); })
+    Promise.all([gpuState(), fileFacts(model.filePath), loadChecks(model.id)])
+      .then(([gpu, facts, checks]) => {
+        const split = llamaCompute("gpu_cpu", facts);
+        const offers = withCheck(withCheck(llamaOffers(gpu, facts), "gpu", checks.gpu), "gpu_cpu", split && checks[split]);
+        if (alive) setLlama({ offers, facts });
+      })
       .catch((err) => { if (alive) setError(String(err)); });
     return () => { alive = false; };
-  }, [free, model.filePath]);
+  }, [free, model.id, model.filePath, activating]);
   useEffect(() => {
     let alive = true;
-    Promise.all([loadCompute(model.id), loadDenseShape(model.id), loadDefaultMode(), wholeOnNpu(model.id)])
-      .then(([c, dense, forAll, whole]) => { if (alive) { setSaved(c); setShape({ dense, whole }); setPreset(forAll); } })
+    Promise.all([loadCompute(model.id), loadDenseShape(model.id), loadDefaultMode(), wholeOnNpu(model.id), loadNpuCheck(model.id, "npu_only")])
+      .then(([c, dense, forAll, whole, compared]) => { if (alive) { setCheck(compared); setSaved(c); setShape({ dense, whole }); setPreset(forAll); } })
       .catch((err) => { if (alive) setError(String(err)); });
     return () => { alive = false; };
     // Read again after a load: the question about the NPU may have changed the choice.
@@ -231,21 +239,24 @@ function Card({ model }: { model: InstalledModel }) {
   const busy = !!activating || !!unloading;
   const phase = mine || activating === model.id ? phaseText(activity) : null;
   const fail = (err: unknown) => setError(err instanceof Error ? err.message : String(err));
-  const choose = (compute: BigMoeCompute | null) => {
+  const choose = (compute: BigMoeCompute | null, answer: RiskAnswer = null) => {
     setError(null);
-    saveCompute(model.id, compute).then(() => {
+    settleNpuCheck(model.id, compute, answer).then(() => saveCompute(model.id, compute)).then(async () => {
+      setCheck(await loadNpuCheck(model.id, "npu_only"));
       bigMoeBackend.setCompute(model.id, compute ?? automatic);
       setSaved(compute);
     }).catch(fail);
   };
-  const chooseMode = (mode: ComputeMode | null) => {
+  const chooseMode = (mode: ComputeMode | null, answer: RiskAnswer) => {
     // The CPU alone: an expert model stays here, where it may be larger than memory.
     const there = free && (mode === "gpu" || mode === "gpu_cpu" || (mode === "cpu" && shape?.dense));
     const compute = there ? llamaCompute(mode, llama?.facts ?? null) : null;
-    if (!there) return choose(mode && bigMoeCompute(mode));
+    if (!there) return choose(mode && bigMoeCompute(mode), answer);
     if (!compute) return;
     setError(null);
-    runOnLlama(model.id, compute).then(() => { noteLlamaCompute(model.id, compute); return refresh(); }).catch(fail);
+    const settle = answer === "anyway" ? acceptLlamaCheck(model.id, compute)
+      : answer === "again" ? forgetLlamaCheck(model.id, compute) : Promise.resolve();
+    settle.then(() => runOnLlama(model.id, compute)).then(() => { noteLlamaCompute(model.id, compute); return refresh(); }).catch(fail);
   };
   return (
     <View style={styles.card} testID={`bigmoe-card-${model.id}`}>

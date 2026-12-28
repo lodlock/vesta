@@ -3857,9 +3857,8 @@ describe("the confirmation's thread choices", () => {
     const offered = [...proposal.alternates!, ...proposal.otherModels!].map((c) => c.key);
     expect(offered).not.toContain(key("qairt", "qualcomm_npu", "npu"));
     expect(offered).not.toContain(key("hifi", "geniex_llama_cpp", "npu"));
-    // Screened by the fresh gate: the GenieX CPU lane has no compute evidence
-    // (EXPERIMENTAL), so the gate would refuse it and it is not offered.
-    expect(offered).not.toContain(key("hifi", "geniex_llama_cpp", "cpu"));
+    // Not tested here is the user's own risk: it is offered, never proposed.
+    expect(offered).toContain(key("hifi", "geniex_llama_cpp", "cpu"));
     // The smaller family member is an eligible FALLBACK; models the planner
     // does not relate to the failed one are "another model for this thread".
     expect(proposal.alternates!.map((c) => c.key)).toContain(key("cpu", "llama_cpp", "cpu"));

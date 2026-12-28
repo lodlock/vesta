@@ -46,6 +46,8 @@ export interface CheckResult {
   verdict: "passed" | "failed" | "ended";
   agreed: number;
   places: number;
+  /** The user chose the mode although the comparison failed. */
+  accepted?: boolean;
   /** What it is valid for, see {@link CheckScope}. */
   scope: string;
   at: number;

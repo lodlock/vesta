@@ -24,6 +24,7 @@ import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
 import {
   compactMetadataSegments,
   fallbackNotice,
+  uncheckedNotice,
   fallbackSessionNotice,
   generationMetadataRows,
   remoteModelMismatchNotice,
@@ -118,13 +119,14 @@ export function GenerationMetadataLine({ metadata, producer, actionState, visibi
   // two above: a thread's target can itself have fallen back.
   const threadRouting = metadata ? threadRoutingNotice(metadata) : null;
   // A remote server that answered with a different model than requested: both are named.
+  const unchecked = metadata ? uncheckedNotice(metadata) : null;
   const modelMismatch = metadata ? remoteModelMismatchNotice(metadata) : null;
   // Shown in BOTH modes, like the fallback notice: the model named above ran, but the sentence
   // in the bubble is LODNARB's own (a guard refused what the model proposed). Without it the
   // collapsed line credits the model with a refusal it never wrote (BUGS #118).
   const attribution = metadata && producer ? producerAttributionNotice(producer) : null;
 
-  const spoken = [modelName, metrics, fallback, fallbackSession, threadRouting, attribution, modelMismatch]
+  const spoken = [modelName, metrics, fallback, fallbackSession, threadRouting, unchecked, attribution, modelMismatch]
     .filter((t): t is string => !!t)
     .join(". ");
 
@@ -206,6 +208,7 @@ export function GenerationMetadataLine({ metadata, producer, actionState, visibi
                 {threadRouting}
               </Text>
             )}
+            {unchecked && <Text style={styles.fallback} testID="metadata-unchecked-notice">{unchecked}</Text>}
             {attribution && (
               <Text style={styles.fallback} testID="metadata-attribution-notice">
                 {attribution}

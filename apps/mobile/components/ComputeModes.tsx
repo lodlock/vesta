@@ -7,12 +7,14 @@ import type { InstalledModel } from "../lib/models/types";
 import { computeHint } from "../lib/bigmoe/compute";
 import { missingEngine } from "../lib/models/engine-in-build";
 import { automaticNpuMode, npuPlan, runOnNpu, type NpuPlan } from "../lib/bigmoe/one-entry";
+import { askRisk, withCheck, type RiskAnswer } from "../lib/compute/risk";
+import { loadNpuCheck, settleNpuCheck } from "../lib/bigmoe/settings";
 import { fileFacts, gpuState } from "../lib/compute/device";
 import { gpuLayersOf, llamaCompute, llamaMode, type LlamaCompute } from "../lib/compute/llama-compute";
 import { defaultOffers } from "../lib/compute/default-offers";
 import { bigMoeCompute, bundleOffers, COMPUTE_MODES, ggufOffers, llamaOffers, modeLabel, resolveMode,
   type ComputeMode, type FileFacts, type ModeOffer, type Resolved } from "../lib/compute/modes";
-import { loadChecks, loadDefaultMode, loadLlamaCompute, saveDefaultMode, saveLlamaCompute } from "../lib/compute/store";
+import { acceptLlamaCheck, forgetLlamaCheck, loadChecks, loadDefaultMode, loadLlamaCompute, saveDefaultMode, saveLlamaCompute } from "../lib/compute/store";
 import { loadedLlamaCompute, loadedSession, noteLlamaCompute } from "../lib/llm/llm-engine";
 import { useModelStore } from "../lib/store/model-store";
 import { FormField } from "./KeyboardAwareForm";
@@ -35,15 +37,20 @@ export function ModeList({ id, offers, selected, automatic, hints = {}, disabled
   automatic: string;
   hints?: Partial<Record<ComputeMode, string | null>>;
   disabled?: boolean;
-  onChoose: (mode: ComputeMode | null) => void;
+  /** `answer` says how the user took a warning; null when there was none. */
+  onChoose: (mode: ComputeMode | null, answer: RiskAnswer) => void;
 }) {
-  const row = (mode: ComputeMode | null, label: string, reason: string | null, note: string | null) => {
+  const press = async (mode: ComputeMode | null, label: string, offer?: ModeOffer) => {
+    const answer = offer?.warning ? await askRisk(label, offer.warning, offer.recheck) : null;
+    if (!offer?.warning || answer) onChoose(mode, answer);
+  };
+  const row = (mode: ComputeMode | null, label: string, reason: string | null, note: string | null, offer?: ModeOffer) => {
     const off = disabled || reason !== null;
     const chosen = selected === mode;
     return (
       <TouchableOpacity key={mode ?? "automatic"} accessibilityRole="radio" accessibilityLabel={label}
         accessibilityHint={reason ?? note ?? undefined} accessibilityState={{ checked: chosen, disabled: off }} disabled={off}
-        onPress={() => onChoose(mode)} testID={`compute-${id}-${mode ?? "automatic"}`}
+        onPress={() => void press(mode, label, offer)} testID={`compute-${id}-${mode ?? "automatic"}`}
         style={[styles.choice, chosen && styles.selected, off && styles.disabled]}>
         <Text style={styles.text}>{label}</Text>
         {(reason ?? note) && <Text style={styles.hint}>{reason ?? note}</Text>}
@@ -53,7 +60,7 @@ export function ModeList({ id, offers, selected, automatic, hints = {}, disabled
   return (
     <View accessibilityRole="radiogroup" style={styles.choices}>
       {row(null, t("compute.automatic"), null, automatic)}
-      {offers.map((o) => row(o.mode, modeLabel(o.mode), o.reason, hints[o.mode] ?? null))}
+      {offers.map((o) => row(o.mode, modeLabel(o.mode), o.reason, o.warning ?? hints[o.mode] ?? null, o))}
     </View>
   );
 }
@@ -100,7 +107,10 @@ function LlamaCard({ model }: { model: InstalledModel }) {
       const [gpu, facts, own, preset, checks, npu] = await Promise.all([
         gpuState(), fileFacts(model.filePath), loadLlamaCompute(model.id), loadDefaultMode(), loadChecks(model.id), npuPlan(model)]);
       const check = own ? checks[own] : undefined;
-      if (alive) setKnown({ offers: ggufOffers(llamaOffers(gpu, facts), npu?.offers ?? null), facts, own, preset, npu,
+      const split = own && llamaMode(own) === "gpu_cpu" ? own : llamaCompute("gpu_cpu", facts);
+      const llama = withCheck(withCheck(llamaOffers(gpu, facts), "gpu", checks.gpu), "gpu_cpu", split && checks[split]);
+      const npuCheck = npu && await loadNpuCheck(model.id, "npu_only");
+      if (alive) setKnown({ offers: ggufOffers(llama, npu ? withCheck(npu.offers, "npu", npuCheck) : null), facts, own, preset, npu,
         agreed: check?.verdict === "passed" ? t("compute.check.passed", { agreed: check.agreed, places: check.places }) : null });
     })().catch((err) => { if (alive) fail(err); });
     return () => { alive = false; };
@@ -116,24 +126,29 @@ function LlamaCard({ model }: { model: InstalledModel }) {
   // Another engine may still hold it: then the change also applies at the next load.
   const loaded = loadedSession()?.modelId === model.id ? loadedLlamaCompute() ?? "other" : null;
   const max = facts?.layers ? facts.layers - 1 : 0;
-  const save = (compute: LlamaCompute | null) => {
+  const save = (compute: LlamaCompute | null, answer: RiskAnswer = null) => {
     setError(null);
-    saveLlamaCompute(model.id, compute).then(() => {
+    (async () => {
+      // Before the choice is saved: saving forgets a failed comparison that was not accepted.
+      if (compute && answer === "anyway") await acceptLlamaCheck(model.id, compute);
+      if (compute && answer === "again") await forgetLlamaCheck(model.id, compute);
+      await saveLlamaCompute(model.id, compute);
+    })().then(() => {
       noteLlamaCompute(model.id, compute ?? (resolved.mode && llamaCompute(resolved.mode, facts)));
       setReading((n) => n + 1);
     }).catch(fail);
   };
-  const choose = (mode: ComputeMode | null) => {
+  const choose = (mode: ComputeMode | null, answer: RiskAnswer) => {
     setLayersText(null);
     const onNpu = mode && bigMoeCompute(mode);
     const automatic = mode === null && resolved.mode ? bigMoeCompute(resolved.mode) : null;
     if ((onNpu && mode !== "cpu") || (automatic && resolved.mode !== "cpu")) {
       setError(null);
-      runOnNpu(model.id, onNpu).then((done) => (done.ok ? refresh() : setError(done.reason))).catch(fail);
+      settleNpuCheck(model.id, onNpu, answer).then(() => runOnNpu(model.id, onNpu)).then((done) => (done.ok ? refresh() : setError(done.reason))).catch(fail);
       return;
     }
     // The same mode again keeps the number of layers and only asks for another try.
-    save(mode === null ? null : own && llamaMode(own) === mode ? own : llamaCompute(mode, facts));
+    save(mode === null ? null : own && llamaMode(own) === mode ? own : llamaCompute(mode, facts), answer);
   };
   const typeLayers = (text: string) => {
     setLayersText(text);

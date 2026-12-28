@@ -113,17 +113,16 @@ export function freshAttemptDecision(request: FallbackRequest, target: Execution
     return { allowed: false, reason: "Target lane does not match its owning backend/compute pair." };
   }
   const option = resolveFallbackSelection(target.lane, target.selection, buildFallbackChoices(fresh.input));
-  // Advisory Custom attemptability is weaker than this future execution gate.
-  if (!option || option.capability === "EXPERIMENTAL" ||
+  // What LODNARB advises against is never recommended, so here it is the user's own choice.
+  if (!option ||
       (option.selection.model.backend === "llama_cpp" && fresh.input.llamaCpp?.available !== true)) {
     return { allowed: false, reason: "Installed identity/readiness, compatibility or positive compute evidence no longer matches." };
   }
-  if (option.candidate.practicality === "impractical" || fresh.resources.status === "refused") {
+  if (fresh.resources.status === "refused") {
     return { allowed: false, reason: `Current resources refuse this attempt: ${fresh.resources.reason}` };
   }
   if (fresh.payload.status !== "pass") return { allowed: false, reason: `Payload check ${fresh.payload.status}: ${fresh.payload.reason}` };
-  // Unknown resource pressure is permitted only with fresh admission and no known
-  // impracticality. Diagnostics must retain the uncertainty, not claim a fit.
+  // Unknown resource pressure is permitted only with fresh admission. Diagnostics must retain the uncertainty, not claim a fit.
   return { allowed: true };
 }
 

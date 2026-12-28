@@ -28,12 +28,12 @@ export async function loadLlamaCompute(modelId: string): Promise<LlamaCompute | 
   return raw;
 }
 
-/** The user's choice, also when it is the same again: what stood against it is asked anew. */
+/** The user's choice, also when it is the same again: what stood against it is asked anew, unless they accepted it. */
 export async function saveLlamaCompute(modelId: string, compute: LlamaCompute | null): Promise<void> {
   if (compute && compute !== "cpu") {
     await setConfig(startKey(modelId), "");
     const { [compute]: gone, ...rest } = await loadChecks(modelId);
-    if (gone && gone.verdict !== "passed") await setConfig(checkKey(modelId), JSON.stringify(rest));
+    if (gone && gone.verdict !== "passed" && !gone.accepted) await setConfig(checkKey(modelId), JSON.stringify(rest));
   }
   await setConfig(choiceKey(modelId), compute ?? "");
 }
@@ -44,6 +44,18 @@ export async function loadChecks(modelId: string): Promise<Checks> {
 
 export async function saveCheck(modelId: string, compute: LlamaCompute, result: CheckResult): Promise<void> {
   await setConfig(checkKey(modelId), JSON.stringify({ ...(await loadChecks(modelId)), [compute]: result }));
+}
+
+/** "Use anyway" after a failed comparison. */
+export async function acceptLlamaCheck(modelId: string, compute: LlamaCompute): Promise<void> {
+  const check = (await loadChecks(modelId))[compute];
+  if (check && check.verdict !== "passed") await saveCheck(modelId, compute, { ...check, accepted: true });
+}
+
+/** "Check again": the next start compares once more. */
+export async function forgetLlamaCheck(modelId: string, compute: LlamaCompute): Promise<void> {
+  const { [compute]: gone, ...rest } = await loadChecks(modelId);
+  if (gone) await setConfig(checkKey(modelId), JSON.stringify(rest));
 }
 
 /**

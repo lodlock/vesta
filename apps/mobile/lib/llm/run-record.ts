@@ -11,6 +11,9 @@
 // and the screen shows only what it was told. A field the runtime does not
 // report stays undefined and is displayed as "not reported", never as zero.
 
+import { isUnchecked } from "../compute/unchecked";
+import { t } from "../strings";
+
 /** Start of a `stopReason` when the runtime's process vanished under an answer; the reason follows. */
 export const ENGINE_ENDED = "engine-ended: ";
 
@@ -204,6 +207,8 @@ export type RunRecordInput = Omit<RunRecord, "at"> & { at?: number };
  */
 export function recordRun(run: RunRecordInput): RunRecord {
   const record: RunRecord = { ...run, at: run.at ?? Date.now() };
+  // The mode failed its comparison with the CPU, and the user chose it all the same.
+  if (record.computeLabel !== "CPU" && isUnchecked(run.backend, run.modelId)) record.computeLabel += `, ${t("compute.notChecked")}`;
   lastRunByPurpose.set(run.purpose, record);
   return record;
 }

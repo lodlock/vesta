@@ -1,4 +1,5 @@
 import React from "react";
+import { Alert } from "react-native";
 import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { Text, TouchableOpacity, StyleSheet } from "react-native";
 import FallbackProfileScreen from "../fallback-profile";
@@ -410,7 +411,12 @@ it("retains a saved choice on loss of session evidence, downgrading to Experimen
 
 it("saves an experimental GPU choice only to the profile, leaving primary compute untouched", async () => {
   mockConfig["geniex_compute_unit:hifi"] = "npu";
-  const tree = await mount(); await press(tree, "Custom"); await select(tree, "gpu", "hifi");
+  const tree = await mount(); await press(tree, "Custom"); 
+  jest.spyOn(Alert, "alert").mockImplementationOnce((_t, _b, buttons) => buttons![0].onPress!());
+  await select(tree, "gpu", "hifi");
+  expect(mockConfig[FALLBACK_PROFILE_KEY]).toBeUndefined();
+  jest.spyOn(Alert, "alert").mockImplementationOnce((_t, _b, buttons) => buttons!.at(-1)!.onPress!());
+  await select(tree, "gpu", "hifi");
   await press(tree, "Save profile");
   expect((await getFallbackProfile()).custom.gpu?.computeUnit).toBe("gpu");
   expect(mockConfig["geniex_compute_unit:hifi"]).toBe("npu");

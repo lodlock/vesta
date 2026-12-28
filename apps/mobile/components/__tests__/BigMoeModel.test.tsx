@@ -6,7 +6,7 @@ import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { Alert, Text } from "react-native";
 import { BigMoeAction, BigMoeCard, BigMoeDenseSwitch, BigMoeWaitLimit } from "../BigMoeModel";
 import { GgufReplacement } from "../GgufReplacement";
-import { currentCompute, loadCompute, loadNpuCheck, loadNpuWaitSeconds, saveCompute, saveDenseShape, saveNpuCheck } from "../../lib/bigmoe/settings";
+import { currentCompute, loadCompute, loadNpuCheck, npuCheckForLoad, loadNpuWaitSeconds, saveCompute, saveDenseShape, saveNpuCheck } from "../../lib/bigmoe/settings";
 import { askAboutNpu } from "../../lib/bigmoe/npu-question";
 import { model } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
 
@@ -143,8 +143,17 @@ it("the card saves the choice", async () => {
   await mount(<BigMoeCard model={row} />);
   expect(texts()).toContain("Now: NPU + CPU.");
   // All six are there; what an expert model or this engine cannot do says why.
-  for (const m of ["npu_gpu", "gpu_cpu", "gpu", "npu"]) expect(mode(m).disabled).toBe(true);
+  for (const m of ["npu_gpu", "gpu_cpu", "gpu"]) expect(mode(m).disabled).toBe(true);
   expect(texts()).toContain("The NPU engine has no graphics part.");
+  // Not recommended is not forbidden: it asks once.
+  const asked = () => (Alert.alert as jest.Mock).mock.calls.at(-1)![2] as { text: string; onPress: () => void }[];
+  await press("compute-moe-npu");
+  expect(asked().map((b) => b.text)).toEqual(["Cancel", "Use anyway"]);
+  await act(async () => asked()[0].onPress());
+  expect(mockConfig["bigmoe_compute:moe"]).toBeUndefined();
+  await press("compute-moe-npu");
+  await act(async () => asked()[1].onPress());
+  expect(mockConfig["bigmoe_compute:moe"]).toBe("npu_only");
   await press("compute-moe-cpu");
   expect(mockConfig["bigmoe_compute:moe"]).toBe("cpu_only");
   expect(mode("cpu").checked).toBe(true);
@@ -187,16 +196,28 @@ it("a failed NPU changes nothing until the user says so", async () => {
   const question = { modelId: "moe", modelName: "Expert", loadFailed: true, reload };
   type Button = { text: string; onPress: () => void };
   const buttons = () => (Alert.alert as jest.Mock).mock.calls.at(-1)![2] as Button[];
+  const settled = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
   askAboutNpu(question);
   askAboutNpu(question);
+  await settled();
   expect(Alert.alert).toHaveBeenCalledTimes(1);
   buttons()[0].onPress();
   expect(mockConfig).toEqual({});
   expect(reload).not.toHaveBeenCalled();
   askAboutNpu(question);
+  await settled();
   await act(async () => buttons()[1].onPress());
   expect(mockConfig["bigmoe_compute:moe"]).toBe("cpu_only");
   expect(reload).toHaveBeenCalledTimes(1);
+  // Different results on the NPU: the user may use it all the same.
+  await saveCompute("moe", "npu_only");
+  await saveNpuCheck("moe", "npu_only", { verdict: "failed", agreed: 30, places: 40 });
+  askAboutNpu(question);
+  await settled();
+  expect(buttons().map((b) => b.text)).toEqual(["Keep the NPU", "Use anyway", "Use CPU only"]);
+  await act(async () => buttons()[1].onPress());
+  expect(await npuCheckForLoad("moe", "npu_only")).toMatchObject({ verdict: "passed", accepted: true });
+  expect(await currentCompute("moe", null)).toMatchObject({ compute: "npu_only" });
 });
 
 describe("in the app without GenieX", () => {

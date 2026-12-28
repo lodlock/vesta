@@ -3,7 +3,8 @@
 
 import { Alert } from "react-native";
 import { t } from "../strings";
-import { saveCompute } from "./settings";
+import type { BigMoeCompute } from "./compute";
+import { acceptNpuCheck, loadCompute, loadNpuCheck, saveCompute } from "./settings";
 
 export interface NpuQuestion {
   modelId: string;
@@ -21,21 +22,27 @@ export function askAboutNpu(question: NpuQuestion): void {
   if (open) return;
   open = true;
   const close = () => { open = false; };
-  Alert.alert(
+  const run = (work: () => Promise<void>) => {
+    close();
+    work().then(() => question.reload())
+      .catch((err) => Alert.alert(t("bigmoe.ask.title"), err instanceof Error ? err.message : String(err)));
+  };
+  const show = (failed: BigMoeCompute | null) => Alert.alert(
     t("bigmoe.ask.title"),
     t(question.loadFailed ? "bigmoe.ask.loadFailed" : "bigmoe.ask.promptMissed", { model: question.modelName }),
     [
       { text: t("bigmoe.ask.leave"), style: "cancel", onPress: close },
-      {
-        text: t("bigmoe.ask.cpuOnly"),
-        onPress: () => {
-          close();
-          saveCompute(question.modelId, "cpu_only")
-            .then(() => question.reload())
-            .catch((err) => Alert.alert(t("bigmoe.ask.title"), err instanceof Error ? err.message : String(err)));
-        },
-      },
+      ...(failed ? [{ text: t("risk.anyway"), onPress: () => run(() => acceptNpuCheck(question.modelId, failed)) }] : []),
+      { text: t("bigmoe.ask.cpuOnly"), onPress: () => run(() => saveCompute(question.modelId, "cpu_only")) },
     ],
     { cancelable: true, onDismiss: close },
   );
+  // Only a mode whose results differed can be used all the same. One that did not start cannot.
+  if (!question.loadFailed) show(null);
+  else failedCheck(question.modelId).catch(() => null).then(show);
+}
+
+async function failedCheck(modelId: string): Promise<BigMoeCompute | null> {
+  const compute = (await loadCompute(modelId)) ?? "npu_only";
+  return (await loadNpuCheck(modelId, compute))?.verdict === "failed" ? compute : null;
 }

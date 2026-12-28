@@ -1,3 +1,4 @@
+import { confirmOption } from "../lib/compute/risk";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, View, Text, TouchableOpacity, StyleSheet } from "react-native";
 import { gatherModelExecutionSnapshot, type ModelExecutionSnapshot } from "../lib/diagnostics/execution-plan-snapshot";
@@ -271,6 +272,7 @@ export default function FallbackProfileScreen() {
             testID={`fallback-${lane}-${option.selection.model.id}`} style={[styles.option,
               current && sameFallbackSelection(current, option.selection) && styles.selected]}
             onPress={() => void confirmNpuTarget(option.selection.model.id, option.selection.computeUnit)
+                .then((ok) => ok && confirmOption(option))
               .then((ok) => { if (ok) choose(lane, option.selection); })}>
             <Text style={styles.body}>{option.selection.model.displayName}{option.recommended ? " — Recommended" : ""}</Text>
             <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[option.capability]}</Text>
@@ -314,6 +316,7 @@ export default function FallbackProfileScreen() {
               accessibilityState={{ checked, disabled }} disabled={disabled}
               testID={`fallback-then-${lane}-${option.selection.model.id}`} style={[styles.option, checked && styles.selected]}
               onPress={() => void confirmNpuTarget(option.selection.model.id, option.selection.computeUnit)
+                .then((ok) => ok && confirmOption(option))
                 .then((ok) => { if (ok) chooseThen(lane, option.selection); })}>
               <Text style={styles.body}>{option.selection.model.displayName}</Text>
               <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[option.capability]}</Text>

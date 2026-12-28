@@ -7,6 +7,7 @@ import { expoSqliteOver, tempSqliteFile } from "../../storage/__tests__/real-sql
 import { getModelById, insertModel, listInstalled } from "../../models/model-registry";
 import type { InstalledModel } from "../../models/types";
 import { currentCompute, loadCompute, saveCompute, saveNpuCheck, savedDenseShape, withPinnedCompute } from "../../bigmoe/settings";
+import { acceptCheck } from "../accept";
 import { runOnNpu } from "../../bigmoe/one-entry";
 import { saveLlamaCompute } from "../store";
 import { pinnedLlamaCompute } from "../current";
@@ -67,11 +68,14 @@ it("an ordinary model has the same five ways on either engine", async () => {
   expect(await table((await getModelById(model.id))!)).toEqual(all);
 });
 
-it("says no without an NPU, without a graphics chip, and after a failed check on the NPU", async () => {
+it("says no without an NPU or a graphics chip, and warns after a failed check on the NPU", async () => {
   mockGpu = { device: null };
   expect(await table(model)).toMatchObject({ "llama_cpp gpu": false, "llama_cpp hybrid": false, "llama_cpp cpu": true, "bigmoe npu": true });
   await saveNpuCheck(model.id, "npu_only", { verdict: "failed", agreed: 3, places: 20 } as never);
-  expect(await table(model)).toMatchObject({ "bigmoe npu": false, "bigmoe hybrid": true });
+  const npu = async () => (await ggufWays([model]))[model.id].ways[0];
+  expect(await npu()).toMatchObject({ reason: null, warning: expect.stringContaining("3 of 20") });
+  await acceptCheck({ ...model, backend: "bigmoe" }, "npu");
+  expect(await npu()).toMatchObject({ reason: null, confirmed: false, warning: expect.stringContaining("not checked") });
   mockProbe = { ...phone, soc: "SM8650" };
   expect(await table(model)).toMatchObject({ "bigmoe npu": false, "bigmoe hybrid": false, "llama_cpp cpu": true });
 });

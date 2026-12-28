@@ -71,8 +71,10 @@ export function layersThatFit({ layers, sizeBytes }: DenseShape): number {
 
 export interface ComputeOffer {
   compute: BigMoeCompute;
-  /** Null when it can be chosen, otherwise why not. */
+  /** Why it cannot work here. Null when it can be chosen. */
   reason: string | null;
+  /** It can be chosen, but LODNARB advises against it. */
+  warning?: string;
 }
 
 /** The packaged NPU library is for Hexagon v81, which is this chipset. */
@@ -83,12 +85,12 @@ export function computeOffers(probe: BigMoeProbe | null, dense: DenseShape | nul
   const engine = !probe || !probe.engineFile ? t("bigmoe.offer.noEngine")
     : !probe.cpuSupported ? t("bigmoe.offer.cpuTooOld") : null;
   const npu = engine ?? (!probe!.npuFile ? t("bigmoe.offer.noNpuFile")
-    : !NPU_CHIPSET.test(probe!.soc ?? "") ? t("bigmoe.offer.otherChip", { chip: probe!.soc ?? t("bigmoe.offer.unknownChip") })
-    : null);
-  const onNpu: BigMoeCompute[] = ["npu_reads"];
-  if (dense) onNpu.push("npu_only");
+    : probe!.soc && !NPU_CHIPSET.test(probe!.soc) ? t("bigmoe.offer.otherChip", { chip: probe!.soc }) : null);
+  const chip = npu === null && !probe!.soc ? t("bigmoe.offer.chipNotNamed") : null;
+  const onNpu: BigMoeCompute[] = ["npu_reads", "npu_only"];
   if (dense && isLarge(dense)) onNpu.push(`npu_layers:${layersThatFit(dense)}`);
-  return [...onNpu.map((compute) => ({ compute, reason: npu })), { compute: "cpu_only", reason: engine }];
+  const warning = (compute: BigMoeCompute) => chip ?? (!dense && compute === "npu_only" ? t("compute.warn.npuOnlyExpert") : null);
+  return [...onNpu.map((compute) => ({ compute, reason: npu, ...(npu === null && warning(compute) ? { warning: warning(compute)! } : {}) })), { compute: "cpu_only", reason: engine }];
 }
 
 /** An ordinary model the NPU can hold is much faster there. Qwen3 4B read 1,240 instead of 130 tokens a second. */
@@ -98,6 +100,6 @@ export function fitsWhole(dense: DenseShape | null): boolean {
 
 /** The NPU where the phone has it, otherwise nothing: "CPU only" is picked by the user or not at all. */
 export function defaultCompute(offers: readonly ComputeOffer[], dense: DenseShape | null): BigMoeCompute | null {
-  const possible = offers.filter((o) => o.reason === null && o.compute !== "cpu_only").map((o) => o.compute);
+  const possible = offers.filter((o) => o.reason === null && !o.warning && o.compute !== "cpu_only").map((o) => o.compute);
   return fitsWhole(dense) && possible.includes("npu_only") ? "npu_only" : possible[0] ?? null;
 }

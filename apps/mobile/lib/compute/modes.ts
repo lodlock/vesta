@@ -27,8 +27,12 @@ export const modeLabel = (mode: ComputeMode): string => t(LABELS[mode]);
 
 export interface ModeOffer {
   mode: ComputeMode;
-  /** Null when it can be chosen, otherwise why not. */
+  /** Why it cannot work here. Null when it can be chosen. */
   reason: string | null;
+  /** It can be chosen, but LODNARB advises against it. The user is asked once. */
+  warning?: string;
+  /** The warning is a failed comparison with the CPU, which can be repeated. */
+  recheck?: boolean;
 }
 
 /** What a GGUF says about itself, as far as the choice depends on it. */
@@ -43,13 +47,13 @@ export type GpuState = { device: string } | { device: null; why?: string };
 
 /**
  * Quantizations llama.rn 0.11.4 has GPU code for (`lm_ggml_opencl_supports_op`), by GGUF file type.
- * With any other the CPU would do the work, and the label would be a lie. Expert layers have code
- * for fewer.
+ * With any other the CPU does a part of the work. Expert layers have code for fewer.
  */
 const GPU_FILE_TYPES = new Set([1, 2, 3, 7, 14, 15, 18]);
 const GPU_EXPERT_FILE_TYPES = new Set([2, 7]);
 
-export function gpuFileRefusal(facts: FileFacts | null): string | null {
+/** What to know before the GPU is used with this file, or null. */
+export function gpuFileWarning(facts: FileFacts | null): string | null {
   if (!facts || facts.fileType === null) return t("compute.no.fileUnknown");
   if ((facts.expert ? GPU_EXPERT_FILE_TYPES : GPU_FILE_TYPES).has(facts.fileType)) return null;
   const type = ggufFileTypeLabel(facts.fileType) ?? String(facts.fileType);
@@ -58,11 +62,12 @@ export function gpuFileRefusal(facts: FileFacts | null): string | null {
 
 export function llamaOffers(gpu: GpuState, facts: FileFacts | null): ModeOffer[] {
   const npu = t("compute.no.npuEngine");
-  const onGpu = gpu.device === null ? gpu.why ?? t("compute.no.gpu") : gpuFileRefusal(facts);
+  const onGpu = gpu.device === null ? gpu.why ?? t("compute.no.gpu") : null;
+  const warning = onGpu === null ? gpuFileWarning(facts) : null;
   return offers({
     npu, npu_cpu: npu, npu_gpu: t("compute.no.npuGpu"), gpu: onGpu, cpu: null,
     gpu_cpu: onGpu ?? (facts?.layers && facts.layers > 1 ? null : t("compute.no.layers")),
-  });
+  }, { gpu: warning, gpu_cpu: warning });
 }
 
 export function bigMoeOffers(probe: BigMoeProbe | null, dense: DenseShape | null): ModeOffer[] {
@@ -71,11 +76,12 @@ export function bigMoeOffers(probe: BigMoeProbe | null, dense: DenseShape | null
     const offer = found.find((o) => o.compute === compute);
     return offer ? offer.reason : missing;
   };
+  const warning = (compute: BigMoeCompute) => found.find((o) => o.compute === compute)?.warning ?? null;
   return offers({
     npu_cpu: reason("npu_reads", ""), cpu: reason("cpu_only", ""),
-    npu: reason("npu_only", t("compute.no.npuOnlyExpert")),
+    npu: reason("npu_only", ""),
     npu_gpu: t("compute.no.npuGpu"), gpu: t("compute.no.bigmoeGpu"), gpu_cpu: t("compute.no.bigmoeGpu"),
-  });
+  }, { npu_cpu: warning("npu_reads"), npu: warning("npu_only") });
 }
 
 const NPU_MODES: readonly ComputeMode[] = ["npu_cpu", "npu"];
@@ -111,8 +117,9 @@ export function bundleOffers(): ModeOffer[] {
   return offers({ npu: null, npu_cpu: no, npu_gpu: no, gpu: no, gpu_cpu: no, cpu: no });
 }
 
-function offers(reasons: Record<ComputeMode, string | null>): ModeOffer[] {
-  return COMPUTE_MODES.map((mode) => ({ mode, reason: reasons[mode] }));
+function offers(reasons: Record<ComputeMode, string | null>, warnings: Partial<Record<ComputeMode, string | null>> = {}): ModeOffer[] {
+  return COMPUTE_MODES.map((mode) => ({ mode, reason: reasons[mode],
+    ...(reasons[mode] === null && warnings[mode] ? { warning: warnings[mode]! } : {}) }));
 }
 
 export function bigMoeMode(compute: BigMoeCompute): ComputeMode {
@@ -138,13 +145,13 @@ export interface Resolved {
 /**
  * The model's own choice, then the default from the settings where this model can use it, then
  * Automatic. A model's own choice is never replaced, also when it cannot be used: the load then
- * says so.
+ * says so. A mode with a warning is only ever the model's own choice.
  */
 export function resolveMode(own: ComputeMode | null, preset: ComputeMode | null, list: readonly ModeOffer[],
   backend: ModelBackendId, whole = false): Resolved {
   if (own) return { mode: own, from: "model", skipped: null };
   const wish = preset ? list.find((o) => o.mode === preset) ?? null : null;
-  if (wish && wish.reason === null) return { mode: wish.mode, from: "default", skipped: null };
+  if (wish && wish.reason === null && !wish.warning) return { mode: wish.mode, from: "default", skipped: null };
   return { mode: automaticMode(list, backend, whole), from: "automatic", skipped: wish };
 }
 

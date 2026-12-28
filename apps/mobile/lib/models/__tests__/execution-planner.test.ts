@@ -249,10 +249,9 @@ describe("existing identity metadata", () => {
     });
 });
 
-it("never plans a model that is too large for memory, also not as the fallback of its BigMoE entry", () => {
+it("a model that is too large for memory is planned with a warning, behind everything that fits", () => {
   const moe = model("moe", { backend: "bigmoe", artifact: "gguf", sizeBytes: 21.2e9 });
   const same = model("same", { backend: "llama_cpp", artifact: "gguf", sizeBytes: 21.2e9 });
   const plan = planModelExecution(input({ installed: [moe, same], requestedModelId: "moe" }));
-  expect(plan.candidates).toEqual([]);
-  expect(plan.excluded.find((e) => e.candidate.modelId === "same")).toMatchObject({ code: "too-large" });
+  expect(plan.candidates.find((c) => c.modelId === "same")).toMatchObject({ practicality: "impractical", risk: expect.stringContaining("too large") });
 });

@@ -58,7 +58,8 @@ describe("planner stays advisory", () => {
     // `buildFallbackChoices`, which is the profile layer's job, so no ranking or
     // admission rule exists outside the planner. Asserted below.
     expect(callers.map((file) => path.relative(root, file).replace(/\\/g, "/")).sort()).toEqual([
-      // Types: the ways of a GGUF that the planner is handed.
+      // Types: a unit, and the ways of a GGUF that the planner is handed.
+      "lib/compute/accept.ts",
       "lib/compute/all-ways.ts",
       "lib/diagnostics/execution-plan-report.ts", "lib/diagnostics/execution-plan-snapshot.ts",
       "lib/llm/fallback-attempt-log.ts", "lib/llm/fallback-executor.ts",
@@ -108,6 +109,8 @@ describe("planner stays advisory", () => {
       // user to choose a conversation's model from. It reads no stored profile
       // and writes none.
       "components/ThreadModelPicker.tsx",
+      // A type: the option that is asked about before "Use anyway".
+      "lib/compute/risk.ts",
       "lib/diagnostics/current-model.ts",
       "lib/diagnostics/fallback-report.ts", "lib/diagnostics/fallback-stickiness.ts",
       // The configured-candidate walk for a primary that could not run: pure,
@@ -191,7 +194,9 @@ describe("planner stays advisory", () => {
     // "./geniex-gguf-lane" (G22-M1): the quantization → compute-unit rule for path
     // registrations. Pure; its own imports are types only (asserted below).
     const allowed = new Set(["./activation", "./format", "./npu-compat", "./planner-identity", "./catalog",
-      "./geniex-gguf-lane", "./memory-fit"]);
+      "./geniex-gguf-lane", "./memory-fit",
+      // The app's texts: a table and a pure lookup.
+      "../strings"]);
     // "./memory-fit": arithmetic on sizes. Its one import splits a file name and imports nothing.
     const fit = fs.readFileSync(path.join(root, "lib/models/memory-fit.ts"), "utf8");
     expect([...fit.matchAll(/^import (?!type\b).*?from "([^"]+)";/gm)].map((x) => x[1])).toEqual(["../bigmoe/parts"]);
