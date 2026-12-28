@@ -58,6 +58,7 @@ import {
 } from "../llm/generation-metadata";
 import { startLodnarbService } from "../native/lodnarb-service";
 import { prepareNpuBackend } from "../models/npu-ready";
+import { beginModelLoad, endModelLoad } from "../llm/load-progress";
 import { needsQualcommRuntime } from "../models/npu-compat";
 import { backendModelRef } from "../llm/backends/registry";
 import { timePhase, markSkippedModel } from "../dev/startup-trace";
@@ -414,6 +415,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         // loads nothing. A local conversation loads its model on its own next turn.
       } else if (routing && routing.kind !== "default" && !isLoaded()) {
         set({ modelLoading: true });
+        beginModelLoad();
         const outcome = await prepareConversationTurn(
           { conversationId: get().conversationId, routing },
           deviceThreadTargetPorts(),
@@ -448,6 +450,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           : await FileSystem.getInfoAsync(active.filePath);
         if (fileInfo.exists) {
           set({ modelLoading: true });
+          beginModelLoad();
           const perf = perfToLlmOptions(await getPerfSettings());
           await loadModel(active.filePath, {
             ...perf,
@@ -1049,6 +1052,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     modelLoad ??= loadSelectedModel().finally(() => {
       modelLoad = null;
       set({ modelLoading: false });
+      endModelLoad();
     });
     return modelLoad;
   },

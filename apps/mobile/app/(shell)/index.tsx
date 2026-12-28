@@ -21,6 +21,7 @@ import { NoticeBanner } from "../../components/NoticeBanner";
 import { FallbackConsentDialog } from "../../components/FallbackConsentDialog";
 import { StallRecoveryDialog } from "../../components/StallRecoveryDialog";
 import { ThreadModelBar, ThreadModelPicker } from "../../components/ThreadModelPicker";
+import { ModelLoadingText } from "../../components/ModelLoadingText";
 import { SpeechBar } from "../../components/SpeechControls";
 import { WritingModeBar, WritingModePicker } from "../../components/WritingModePicker";
 import { useWritingModeStore, writingModeFor } from "../../lib/store/writing-mode-store";
@@ -302,7 +303,7 @@ export default function ChatScreen() {
           for it (#131). */}
       {!modelLoaded && modelLoading && !remoteThread && (
         <View style={styles.banner} testID="model-loading">
-          <Text style={styles.bannerText}>{t("chat.model.loading")}</Text>
+          <ModelLoadingText style={styles.bannerText} suffix={t("chat.model.loading.hint")} />
         </View>
       )}
 

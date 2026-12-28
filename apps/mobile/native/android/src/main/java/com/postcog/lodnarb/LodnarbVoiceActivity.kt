@@ -285,7 +285,7 @@ class LodnarbVoiceActivity : Activity() {
         if (kind != "opened") openingChat = false
         when (kind) {
             "working" -> {
-                setStatus("…")
+                setStatus(text.ifBlank { "…" })
                 setButtons(listOf("Cancel" to { dismissAndFinish() }))
             }
             "result" -> {

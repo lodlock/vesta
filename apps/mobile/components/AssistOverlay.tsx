@@ -31,6 +31,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAssistStore, type SelectConversation } from "../lib/store/assist-store";
 import { t } from "../lib/strings";
 import { useChatStore } from "../lib/store/chat-store";
+import { ModelLoadingText } from "./ModelLoadingText";
 import { Markdown } from "./Markdown";
 import { msUntilNextTick, secondsUntil } from "../lib/assist/result-dismiss";
 import { lengthLimitNotice } from "../lib/llm/generation-metadata";
@@ -166,13 +167,11 @@ export function AssistOverlay({
           {busy && (
             <View style={styles.busyRow}>
               <ActivityIndicator color={colors.accent} />
-              <Text style={styles.busyText}>
-                {phase === "listening"
-                  ? "Listening…"
-                  : phase === "thinking"
-                    ? "Asking the model…"
-                    : "Working…"}
-              </Text>
+              {phase === "thinking" ? (
+                <ModelLoadingText style={styles.busyText} idle="Asking the model…" />
+              ) : (
+                <Text style={styles.busyText}>{phase === "listening" ? "Listening…" : "Working…"}</Text>
+              )}
             </View>
           )}
 

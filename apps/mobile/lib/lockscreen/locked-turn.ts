@@ -43,10 +43,11 @@ import type { Language, OrchestratorResponse, ToolCallResult } from "../orchestr
 import { parserGrounding, type Grounding } from "../scheduling/grounding";
 import { isAbandoned, abandonmentAcknowledgement } from "../scheduling/cancellation";
 import { visibleAnswer, spokenAnswer } from "../assist/response-text";
+import { t as message } from "../strings";
 import { endAtSentence, wasCutOff } from "../assist/long-answer";
 import { cancelHandoff, confirmHandoff, transferHandoffToChat } from "../frontier-handoff/service";
 import type { HandoffActor } from "../frontier-handoff/executor";
-import { stopGeneration } from "../llm/llm-engine";
+import { isLoaded, stopGeneration } from "../llm/llm-engine";
 import type { GenerationMetadata } from "../llm/generation-metadata";
 import type { MessageProducer } from "../orchestrator/message-producer";
 import type { LockedTurnRecord, WrittenContinuation } from "./continuation";
@@ -68,7 +69,7 @@ import {
  */
 export type LockedOutcome =
   /** The request is in hand (sent at once, so the surface knows JS is alive). */
-  | { kind: "working" }
+  | { kind: "working"; text?: string }
   /** A finished result, shown (and spoken) on the lock screen. */
   | { kind: "result"; text: string; failed: boolean; continuable?: true }
   /** Redacted: a fixed status line. The result itself waits for `reveal` after unlock. */
@@ -400,8 +401,11 @@ export async function runLockedTurn(text: string, id: number, ports: LockedTurnP
     }
     if (!(await ports.autoModel())) return await escalate(turn, ports, null);
     turn.generating = true;
+    const wasLoaded = isLoaded();
+    if (!wasLoaded) ports.present(id, { kind: "working", text: message("model.loading") });
     await ports.ensureModelLoaded();
     if (!isLive(turn)) return;
+    if (!wasLoaded) ports.present(id, { kind: "working" });
     const res = await processMessage(text, [], lang, undefined, undefined, undefined, {
       assistMode: true,
       lockScreen: turn.gate,

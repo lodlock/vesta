@@ -59,6 +59,7 @@ import { isAbandoned } from "../scheduling/cancellation";
 import { parserGrounding, type Grounding } from "../scheduling/grounding";
 import { recordAssistTurn } from "../assist/assist-trace";
 import { isLoaded, getLastCompletion, stopGeneration } from "../llm/llm-engine";
+import { getActiveModel } from "../models/model-registry";
 import { getLastWarmMs } from "../orchestrator/session-warmer";
 import { getConfig } from "../storage/database";
 import {
@@ -940,8 +941,11 @@ export const useAssistStore = create<AssistState>((set, get) => {
         armCompletion(id);
       } else if (res.type === "error") {
         assistModel(ids(id), "error", {}, Date.now() - startedAt);
-        recordFailure(id, text, res.error);
-        set({ phase: "answer", failed: true, message: res.error });
+        // A model is chosen but did not load: the chat's own notice names it.
+        const error = isLoaded() || !(await getActiveModel().catch(() => null)) ? res.error : t("model.loadFailed");
+        if (!isCurrent(id)) return;
+        recordFailure(id, text, error);
+        set({ phase: "answer", failed: true, message: error });
       } else if (res.type === "pending_tool_call") {
         assistModel(ids(id), "proposal", {}, Date.now() - startedAt);
         assistConfirm(ids(id), "proposed", { kind: "tool", tool: res.tool, source: "model" });
