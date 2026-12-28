@@ -577,6 +577,7 @@ There is no active Mac Hub implementation. The Mac Hub and iOS port are parked.
 | Explicit provider handoff | `docs/frontier-provider-handoff.md` |
 | ChatGPT plan OAuth / account profiles | `docs/chatgpt-plan-oauth.md` |
 | Lock-screen assistant / lock policy | `docs/lockscreen-policy.md` |
+| Offline bug reports | `docs/bug-reports.md` |
 | System architecture / ADR history | `docs/ARCHITECTURE.md` |
 | Technical schemas/interfaces | `docs/SPEC.md` |
 | Product intent | `docs/PRD.md` |

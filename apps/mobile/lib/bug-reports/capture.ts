@@ -1,0 +1,292 @@
+// Making a report: everything that is measured, at the moment it is measured.
+//
+// Every source is read on its own and may fail on its own: a broken engine, database or native
+// module costs its own lines ("not available") and never the report. The app's other parts are
+// loaded when needed, so that opening the reports needs none of them.
+//
+// The words of an error can quote what the user wrote, so they fall under the diagnostic privacy
+// rule (lib/diagnostics/privacy-policy.ts). An automatic report keeps the error's code, type and
+// places in the code, and only the length of its words. The words come in when the user asks for
+// the report.
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+
+import { t, type StringId } from "../strings";
+import type { Message } from "../orchestrator/types";
+import { countRepeat, createReport, capturedCount, getReport, getSettings, MAX_CAPTURED, reportForMessage, updateReport } from "./store";
+import type { Attached, Category, Fact, FactSection, Incident, IncidentKind } from "./types";
+
+const LOG_LINES = 40;
+const OLDER_LOG_LINES = 160;
+const MAX_TEXT = 8_000;
+
+type Value = string | number | boolean | null | undefined;
+
+const limit = (s: string | null | undefined): string | null => {
+  if (!s) return null;
+  return s.length <= MAX_TEXT ? s : `${s.slice(0, MAX_TEXT)}\n${t("bug.cutAt", { limit: MAX_TEXT, total: s.length })}`;
+};
+
+const attempt = async <T>(read: () => T | Promise<T>): Promise<T | null> => {
+  try {
+    return await read();
+  } catch {
+    return null;
+  }
+};
+
+/** Collects facts of one moment. An empty value is "not available", never a guess. */
+class Facts {
+  readonly list: Fact[] = [];
+  constructor(private readonly when: Fact["when"]) {}
+
+  add(section: FactSection, id: string, value: Value, category?: Category): void {
+    this.addNamed(section, id, t(`bug.fact.${id}` as StringId), value, category);
+  }
+
+  addNamed(section: FactSection, id: string, label: string, value: Value, category?: Category): void {
+    const base = { id: `${section}.${id}`, label, section, when: this.when, ...(category ? { category } : {}) };
+    const empty = value === null || value === undefined || value === "" || (typeof value === "number" && !Number.isFinite(value));
+    this.list.push(empty ? { ...base, missing: "unavailable" } : { ...base, value: value as string | number | boolean });
+  }
+}
+
+/** The version that is running, for this start and for the record of the last one. */
+export function runningVersion(): { version: string | null; commit: string | null } {
+  const { getBuildProvenance } = require("../build/provenance") as typeof import("../build/provenance");
+  const { displayVersion } = require("../build/version-name") as typeof import("../build/version-name");
+  const build = getBuildProvenance();
+  return { version: displayVersion(build.versionName, build.versionCode), commit: build.commitShort };
+}
+
+export async function collectFacts(when: Fact["when"]): Promise<Fact[]> {
+  const facts = new Facts(when);
+  const [phone, device, running, build, session, run, config] = await Promise.all([
+    attempt(() => (require("../native/bug-reports") as typeof import("../native/bug-reports")).phoneState()),
+    attempt(() => (require("../native/system-actions") as typeof import("../native/system-actions")).getDeviceInfo()),
+    attempt(runningVersion),
+    attempt(() => (require("../build/provenance") as typeof import("../build/provenance")).getBuildProvenance()),
+    attempt(() => (require("../llm/llm-engine") as typeof import("../llm/llm-engine")).loadedSession() ?? "none"),
+    attempt(() => (require("../llm/run-record") as typeof import("../llm/run-record")).getLastRun() ?? "none"),
+    attempt(readConfig),
+  ]);
+
+  facts.add("app", "version", running?.version);
+  facts.add("app", "commit", running?.commit);
+  facts.add("app", "uncommitted", build?.dirty);
+  facts.add("app", "buildParts", build && `NPU ${build.features.npu}, router ${build.features.router}`);
+  facts.add("app", "signing", build?.signing.mode);
+
+  const none = t("bug.fact.none");
+  const loaded = session === "none" ? null : session;
+  const model = loaded?.modelId
+    ? await attempt(() => (require("../models/model-registry") as typeof import("../models/model-registry")).getModelById(loaded.modelId!))
+    : null;
+  facts.add("engine", "loadedModel", session === "none" ? none : model?.displayName);
+  if (loaded) {
+    facts.add("engine", "loadedEngine", loaded.backend);
+    facts.add("engine", "loadedCompute", loaded.computeUnit);
+    facts.add("engine", "contextSize", model?.contextSize);
+  }
+  // The last answer that was finished: after a failure that is the one before it.
+  const last = run === "none" ? null : run;
+  facts.add("engine", "lastModel", run === "none" ? none : last?.modelName);
+  if (last) {
+    facts.add("engine", "lastAt", new Date(last.at).toISOString());
+    facts.add("engine", "lastEngine", last.backendLabel);
+    facts.add("engine", "lastCompute", last.computeLabel);
+    facts.add("engine", "lastArtifact", last.artifactLabel);
+    facts.add("engine", "runtimeVersion", last.runtimeVersion);
+    facts.add("engine", "loadMs", last.coldLoadMs);
+    facts.add("engine", "firstTokenMs", last.ttftMs);
+    facts.add("engine", "promptTokens", last.promptTokens);
+    facts.add("engine", "answerTokens", last.generatedTokens);
+    facts.add("engine", "tokensPerSecond", last.decodeTokensPerSecond);
+    facts.add("engine", "stopReason", last.stopReason);
+  }
+
+  facts.add("settings", "language", config?.language);
+  facts.add("settings", "threads", config?.perf.threads);
+  facts.add("settings", "keepInMemory", config?.perf.useMlock);
+  facts.add("settings", "smallCache", config?.perf.kvQuant);
+  facts.add("settings", "confirmActions", config && config.confirm !== "false");
+
+  facts.add("phone", "android", phone && `${phone.androidVersion} (API ${phone.sdk})`);
+  facts.add("phone", "chip", device?.soc);
+  facts.add("phone", "abi", phone?.abi);
+  facts.add("phone", "maker", device?.manufacturer, "device");
+  facts.add("phone", "model", device?.model, "device");
+  facts.add("phone", "memoryTotalMb", device && Math.round(device.totalMemMb));
+  facts.add("phone", "memoryFreeMb", device && Math.round(device.availMemMb));
+  facts.add("phone", "storageTotalMb", phone?.totalStorageMb && Math.round(phone.totalStorageMb));
+  facts.add("phone", "storageFreeMb", phone && phone.freeStorageMb !== null ? Math.round(phone.freeStorageMb) : null);
+  facts.add("phone", "heat", phone?.heat);
+  facts.add("phone", "battery", phone?.batteryPercent);
+  facts.add("phone", "charging", phone?.charging);
+  facts.add("phone", "powerSave", phone?.powerSave);
+  return facts.list;
+}
+
+async function readConfig() {
+  const { getConfig } = require("../storage/database") as typeof import("../storage/database");
+  const { getPerfSettings } = require("../llm/perf-config") as typeof import("../llm/perf-config");
+  return {
+    language: await getConfig("language"),
+    confirm: await getConfig("confirm_destructive_actions"),
+    perf: await getPerfSettings(),
+  };
+}
+
+/** Facts that change by the minute and were not measured when the fault happened. */
+export function notMeasuredThen(): Fact[] {
+  return (["memoryFreeMb", "heat", "storageFreeMb"] as const).map((id) => ({
+    id: `phone.${id}`, label: t(`bug.fact.${id}`), section: "phone", when: "incident", missing: "notCollected",
+  }));
+}
+
+/** The event log up to `until`. What was said or written is never part of it. */
+export async function collectLog(until: number): Promise<{ log: string[]; olderLog: string[] }> {
+  const lines = await attempt(async () => {
+    const log = require("../diagnostics/event-log") as typeof import("../diagnostics/event-log");
+    await log.flushEventLog();
+    return (await log.readEvents(1_000)).filter((e) => e.at <= until).map((e) => log.formatEvent({ ...e, content: null }));
+  });
+  if (!lines) return { log: [t("bug.logUnavailable")], olderLog: [] };
+  return { log: lines.slice(-LOG_LINES), olderLog: lines.slice(-(LOG_LINES + OLDER_LOG_LINES), -LOG_LINES) };
+}
+
+export interface Fault {
+  kind: IncidentKind;
+  code?: string | null;
+  message?: string | null;
+  stack?: string | null;
+  conversationId?: string | null;
+  messageId?: string | null;
+  /** The text on the error banner, so that its button finds this report. Not stored. */
+  shown?: string;
+}
+
+async function incidentNow(fault: Fault): Promise<Incident> {
+  const at = Date.now();
+  const [facts, log] = await Promise.all([collectFacts("incident"), collectLog(at)]);
+  return {
+    kind: fault.kind,
+    at,
+    code: limit(fault.code),
+    message: limit(fault.message),
+    stack: limit(fault.stack),
+    facts,
+    ...log,
+    conversationId: fault.conversationId ?? null,
+    messageId: fault.messageId ?? null,
+  };
+}
+
+const titleOf = (kind: IncidentKind, code?: string | null) =>
+  kind === "manual" || kind === "chat" ? "" : `${t(`bug.kind.${kind}` as StringId)}${code ? ` (${code})` : ""}`;
+
+/** The user asked for a report. */
+export async function reportNow(fault: Fault): Promise<string> {
+  return createReport(await incidentNow(fault), "draft", titleOf(fault.kind, fault.code)).id;
+}
+
+let capturing = false;
+/** The automatic report behind the error on screen. The banner does not outlive the process. */
+let onScreen: { conversationId: string; text: string; id: string } | null = null;
+
+/** Only the lines that name places in the code; the first ones repeat the error's words. */
+export const framesOf = (stack: string | null | undefined): string | null =>
+  stack?.split("\n").filter((line) => /^\s*at\s/.test(line)).join("\n") || null;
+
+export const withheld = (message: string | null | undefined): string | null =>
+  message ? t("bug.wordsNotKept", { length: message.length }) : null;
+
+/** Adds the words to an untouched automatic report, because the user now asks for it. */
+function withWords(id: string, words: string | null): string {
+  const report = getReport(id);
+  if (words && report?.status === "captured") updateReport(id, { attached: { ...report.attached, error: limit(words) } });
+  return id;
+}
+
+/** Adds an automatic report, or counts a repeat. Null: switched off or no room. */
+export function addCaptured(incident: Incident): string | null {
+  const repeated = countRepeat(incident);
+  if (repeated) return repeated;
+  if (capturedCount() >= MAX_CAPTURED) return null;
+  return createReport(incident, "captured", titleOf(incident.kind, incident.code)).id;
+}
+
+/** Automatic reports need this setting and the event log's own switch. */
+export async function mayCapture(): Promise<boolean> {
+  const { loadEventLogSettings } = require("../diagnostics/event-log") as typeof import("../diagnostics/event-log");
+  return getSettings().autoCapture && (await loadEventLogSettings()).enabled;
+}
+
+/**
+ * Records a fault on this phone. Never throws and never runs twice at once: a fault in here must
+ * not become a report about itself.
+ */
+export async function captureFault(fault: Fault): Promise<string | null> {
+  if (capturing) return null;
+  capturing = true;
+  try {
+    if (!(await mayCapture())) return null;
+    const id = addCaptured(await incidentNow({ ...fault, message: withheld(fault.message), stack: framesOf(fault.stack) }));
+    const text = fault.shown ?? fault.message;
+    if (id && text && fault.conversationId) onScreen = { conversationId: fault.conversationId, text, id };
+    return id;
+  } catch {
+    return null;
+  } finally {
+    capturing = false;
+  }
+}
+
+/** Reports one message of a chat: the report made when it failed, or a new one from its record. */
+export async function reportMessage(message: Message): Promise<string> {
+  const failure = message.failure;
+  const words = (failure && [failure.reason, failure.detail].filter(Boolean).join("\n")) || null;
+  const existing = reportForMessage(message.id);
+  if (existing) return withWords(existing, words);
+  const { generationMetadataRows } = require("../llm/generation-metadata") as typeof import("../llm/generation-metadata");
+  const answer = new Facts("incident");
+  if (message.generation) {
+    generationMetadataRows(message.generation).forEach((row, i) => answer.addNamed("answer", `row${i}`, row.label, row.value));
+  }
+  const [now, log] = await Promise.all([collectFacts("report"), collectLog(message.createdAt)]);
+  const kind: IncidentKind = failure || message.planFailure ? "failedAnswer" : "answer";
+  const code = failure?.failureClass ?? failure?.terminal ?? message.planFailure?.kind ?? message.generation?.stopReason ?? null;
+  return createReport({
+    kind,
+    at: message.createdAt,
+    code: limit(code),
+    message: limit(words),
+    stack: null,
+    facts: [...answer.list, ...notMeasuredThen(), ...now],
+    ...log,
+    conversationId: message.conversationId,
+    messageId: message.id,
+  }, "draft", titleOf(kind, code)).id;
+}
+
+/** Copies the last messages up to the fault out of the chat. The report keeps this copy. */
+export async function readChat(incident: Incident, count: number): Promise<NonNullable<Attached["chat"]>> {
+  if (!incident.conversationId) return [];
+  const { getMessages } = require("../storage/database") as typeof import("../storage/database");
+  const messages = await getMessages(incident.conversationId, 100_000);
+  // A little later than the fault, because the answer is stored just after it.
+  return messages.filter((m) => m.createdAt <= incident.at + 5_000).slice(-count)
+    .map((m) => ({ at: m.createdAt, role: m.role, text: m.content }));
+}
+
+export async function readMemories(): Promise<string[]> {
+  const { getAllMemories } = require("../storage/database") as typeof import("../storage/database");
+  return (await getAllMemories()).map((m) => m.content);
+}
+
+/** The error on screen: the report made when it appeared, or a new one. */
+export async function reportError(message: string, conversationId: string): Promise<string> {
+  return onScreen?.conversationId === conversationId && onScreen.text === message && getReport(onScreen.id)
+    ? withWords(onScreen.id, message)
+    : reportNow({ kind: "error", message, conversationId });
+}

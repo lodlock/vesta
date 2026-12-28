@@ -45,6 +45,8 @@ interface Props {
   onContinue?: () => void;
   /** A ChatGPT-plan failure's recovery action was pressed on this message. */
   onPlanAction?: (action: Exclude<PlanFailureAction, null>, message: Message) => void;
+  /** Offered on a failed or cut-off answer. */
+  onReport?: (message: Message) => void;
 }
 
 /**
@@ -91,6 +93,7 @@ export const ChatBubble = React.memo(function ChatBubble({
   language = "en",
   onContinue,
   onPlanAction,
+  onReport,
 }: Props) {
   const isUser = message.role === "user";
   const [thinkExpanded, setThinkExpanded] = useState(false);
@@ -238,6 +241,13 @@ export const ChatBubble = React.memo(function ChatBubble({
           <Text style={styles.incomplete} testID="remote-stopped-notice">
             {language === "it" ? "Interrotta prima che arrivasse una risposta." : "Stopped before any answer arrived."}
           </Text>
+        )}
+
+        {onReport && !isUser && (message.failure || (message.planFailure && message.planFailure.kind !== "stopped") ||
+          (message.generation && (lengthLimitNotice(message.generation, language) || remoteTerminalNotice(message.generation, language)))) && (
+          <TouchableOpacity onPress={() => onReport(message)} style={styles.continueBtn} activeOpacity={0.7} accessibilityRole="button" testID="report-answer">
+            <Text style={styles.alwaysText}>{t("bug.report")}</Text>
+          </TouchableOpacity>
         )}
 
         {/* Tool badge */}

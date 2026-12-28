@@ -22,6 +22,7 @@ import {
   fallbackFailureInjection,
   __resetFallbackInjectionForTests,
 } from "../../llm/fallback-failure-injection";
+import { captureFault } from "../../bug-reports/capture";
 import { describeTurnFailure, type TurnFailure } from "../../llm/turn-failure";
 
 jest.mock("uuid", () => {
@@ -89,6 +90,8 @@ jest.mock("../../models/model-registry", () => ({
 jest.mock("../../models/thinking-observed", () => ({
   recordThinkingObservation: jest.fn(async () => {}),
 }));
+
+jest.mock("../../bug-reports/capture", () => ({ captureFault: jest.fn(async () => null) }));
 
 const mockProcess = processMessage as jest.MockedFunction<typeof processMessage>;
 const mockSaveMessage = saveMessage as jest.MockedFunction<typeof saveMessage>;
@@ -299,5 +302,28 @@ describe("recovery after the failed turn is unchanged", () => {
     const historyHandedOver = mockProcess.mock.calls[1][1];
     expect(historyHandedOver).toHaveLength(2);
     expect(historyHandedOver[1].failure?.terminal).toBe("cleanup-unconfirmed");
+  });
+});
+
+describe("the bug report of a failed answer", () => {
+  const fail = async (failure: Partial<TurnFailure> | null) => {
+    mockProcess.mockImplementation(async (_t, _h, _l, _o, _r, _s, opts) => ({
+      type: "error" as const, error: "shown",
+      ...(failure ? { failure: { ...cleanupUnconfirmed(opts?.messageId ?? "?"), ...failure } } : {}),
+    }));
+    await store().submitUserInput("hello");
+    return jest.mocked(captureFault).mock.calls;
+  };
+
+  it("is recorded with the message it belongs to", async () => {
+    expect(await fail({})).toEqual([[expect.objectContaining({
+      kind: "failedAnswer", code: "generation-failed-before-output", shown: "shown", messageId: store().messages[1].id,
+    })]]);
+  });
+
+  it("is not made for the user's own stop or a refusal that is no fault", async () => {
+    expect(await fail({ failureClass: "user-cancelled" })).toEqual([]);
+    expect(await fail({ terminal: "cancelled" })).toEqual([]);
+    expect(await fail(null)).toEqual([]);
   });
 });

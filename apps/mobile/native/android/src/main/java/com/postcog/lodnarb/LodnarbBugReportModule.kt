@@ -1,0 +1,164 @@
+package com.postcog.lodnarb
+
+import android.app.Activity
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PersistableBundle
+import android.os.PowerManager
+import android.os.StatFs
+import com.facebook.react.bridge.ActivityEventListener
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.BaseActivityEventListener
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+
+/** What a bug report needs from Android (lib/native/bug-reports.ts). It has no network code. */
+class LodnarbBugReportModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
+    private class Save(val text: String, val promise: Promise)
+
+    private var saving: Save? = null
+
+    private val picked: ActivityEventListener = object : BaseActivityEventListener() {
+        override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+            if (requestCode != REQUEST_SAVE) return
+            val save = saving ?: return
+            saving = null
+            val uri = data?.data
+            if (resultCode != Activity.RESULT_OK || uri == null) save.promise.resolve(false)
+            else Thread({ write(uri, save) }, "bug-report-save").start()
+        }
+    }
+
+    init {
+        context.addActivityEventListener(picked)
+    }
+
+    override fun invalidate() {
+        context.removeActivityEventListener(picked)
+        super.invalidate()
+    }
+
+    override fun getName() = "LodnarbBugReport"
+
+    override fun getConstants(): Map<String, Any> = mapOf("noBackupDir" to context.noBackupFilesDir.path)
+
+    @ReactMethod
+    fun phoneState(promise: Promise) {
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val battery = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val storage = runCatching { StatFs(context.filesDir.path) }.getOrNull()
+        promise.resolve(Arguments.createMap().apply {
+            putString("androidVersion", Build.VERSION.RELEASE)
+            putInt("sdk", Build.VERSION.SDK_INT)
+            putString("abi", Build.SUPPORTED_ABIS.firstOrNull())
+            if (storage == null) putNull("freeStorageMb") else putDouble("freeStorageMb", storage.availableBytes / MB)
+            if (storage == null) putNull("totalStorageMb") else putDouble("totalStorageMb", storage.totalBytes / MB)
+            val heat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power?.currentThermalStatus else null
+            putString("heat", heat?.let { HEAT.getOrNull(it) ?: "status $it" })
+            val percent = battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+            if (percent == null) putNull("batteryPercent") else putInt("batteryPercent", percent)
+            if (battery == null) putNull("charging") else putBoolean("charging", battery.isCharging)
+            if (power == null) putNull("powerSave") else putBoolean("powerSave", power.isPowerSaveMode)
+        })
+    }
+
+    @ReactMethod
+    fun appExits(max: Double, promise: Promise) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return promise.resolve(null)
+        try {
+            val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val list = Arguments.createArray()
+            for (exit in manager.getHistoricalProcessExitReasons(context.packageName, 0, max.toInt())) {
+                // Only the app's own process; a helper process ending is not the app ending.
+                if (exit.processName != context.packageName) continue
+                list.pushMap(Arguments.createMap().apply {
+                    putDouble("at", exit.timestamp.toDouble())
+                    putString("reason", reasonName(exit.reason))
+                    putInt("status", exit.status)
+                    putInt("importance", exit.importance)
+                    if (exit.pss > 0) putDouble("memoryMb", exit.pss / 1024.0) else putNull("memoryMb")
+                    putString("description", exit.description)
+                })
+            }
+            promise.resolve(list)
+        } catch (e: Exception) {
+            promise.reject("BUG_REPORT_EXITS", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun copySensitive(label: String, text: String, promise: Promise) {
+        try {
+            val clip = ClipData.newPlainText(label, text)
+            // Keeps the text out of Android's clipboard preview. The name is fixed, so it is also
+            // set below Android 13, where some keyboards read it.
+            clip.description.extras = PersistableBundle().apply { putBoolean(SENSITIVE, true) }
+            (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
+            promise.resolve(null)
+        } catch (e: Exception) {
+            promise.reject("BUG_REPORT_COPY", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun saveText(fileName: String, mimeType: String, text: String, promise: Promise) {
+        val activity = context.currentActivity
+            ?: return promise.reject("BUG_REPORT_SAVE", "LODNARB is not in the foreground.")
+        if (saving != null) return promise.reject("BUG_REPORT_SAVE", "Another file is being saved.")
+        saving = Save(text, promise)
+        try {
+            activity.startActivityForResult(
+                Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(mimeType)
+                    .putExtra(Intent.EXTRA_TITLE, fileName),
+                REQUEST_SAVE,
+            )
+        } catch (e: ActivityNotFoundException) {
+            saving = null
+            promise.reject("BUG_REPORT_SAVE", "This phone has no file picker.")
+        }
+    }
+
+    private fun write(uri: Uri, save: Save) {
+        try {
+            val stream = context.contentResolver.openOutputStream(uri, "wt")
+                ?: throw java.io.IOException("The chosen place cannot be written to.")
+            stream.use { it.write(save.text.toByteArray(Charsets.UTF_8)) }
+            save.promise.resolve(true)
+        } catch (e: Exception) {
+            save.promise.reject("BUG_REPORT_SAVE", e.message, e)
+        }
+    }
+
+    companion object {
+        private const val REQUEST_SAVE = 0x4C42
+        private const val MB = 1024.0 * 1024.0
+        /** ClipDescription.EXTRA_IS_SENSITIVE, named only from Android 13 on. */
+        private const val SENSITIVE = "android.content.extra.IS_SENSITIVE"
+        private val HEAT = listOf("none", "light", "moderate", "severe", "critical", "emergency", "shutdown")
+
+        internal fun reasonName(reason: Int): String = when (reason) {
+            ApplicationExitInfo.REASON_CRASH -> "crash"
+            ApplicationExitInfo.REASON_CRASH_NATIVE -> "native_crash"
+            ApplicationExitInfo.REASON_ANR -> "not_responding"
+            ApplicationExitInfo.REASON_LOW_MEMORY -> "low_memory"
+            ApplicationExitInfo.REASON_SIGNALED -> "signal"
+            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "too_many_resources"
+            ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "start_failed"
+            ApplicationExitInfo.REASON_EXIT_SELF -> "ended_itself"
+            ApplicationExitInfo.REASON_USER_REQUESTED -> "user_request"
+            else -> "other_$reason"
+        }
+    }
+}

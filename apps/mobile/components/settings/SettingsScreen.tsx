@@ -797,6 +797,20 @@ export default function SettingsScreen() {
         </TouchableOpacity>
       </View>
 
+      <Text style={styles.sectionTitle}>{t("bug.title")}</Text>
+      <View style={styles.card}>
+        <Text style={styles.knowledgeDesc}>{t("bug.settings.hint")}</Text>
+        <TouchableOpacity
+          style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
+          onPress={() => router.push("/bug-reports")}
+          activeOpacity={0.8}
+          accessibilityRole="button"
+          testID="open-bug-reports"
+        >
+          <Text style={styles.btnPrimaryText}>{t("bug.open")}</Text>
+        </TouchableOpacity>
+      </View>
+
       {/* Tool routing — developer only, and gated for one honest reason.
           Chat does call the router on every local turn, but no normal-chat code
           binds, loads or initializes it: only the developer screen does, so in
