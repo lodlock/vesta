@@ -137,6 +137,9 @@ import { sha256File, normalizeSha256 } from "../native/file-hash";
 import { isUnfinishedDownload } from "../models/unfinished-download";
 import { computeRate, etaSeconds, formatBytes } from "../models/format";
 import { mayStartByItself } from "../models/memory-fit";
+import {
+  PLAIN, forgetAddress, hideAddress, locate, mayContinue, sameFile, saveAddress, savedAddress, type AddressFile,
+} from "../models/direct-address";
 import { registerNewExpert } from "../bigmoe/first-start";
 import { startLodnarbService } from "../native/lodnarb-service";
 import { cancelModelImport, deleteImportedOriginal, importModelFile, removeUnfinishedImports, unfinishedImportPath,
@@ -522,6 +525,10 @@ interface ModelState {
    * is exactly a strict catalog entry's file. Once per row per process.
    */
   checkCatalogQuant: (id: string) => Promise<void>;
+  /** A file from a direct address, inspected before (lib/models/direct-address.ts). */
+  downloadFromAddress: (
+    file: AddressFile, choice: { displayName: string; quant: string | null; sha256: string | null },
+  ) => Promise<void>;
   downloadFromRepo: (
     repo: string,
     file: HfFile,
@@ -2064,6 +2071,17 @@ export const useModelStore = create<ModelState>((set, get) => ({
     });
   },
 
+  downloadFromAddress: async (file, choice) => {
+    set({ error: null });
+    try {
+      await runDownload(set, get, addressDownload(file, file.fileName, {
+        displayName: choice.displayName, quant: choice.quant, contextSize: 4096, role: "primary", minRamMb: null,
+      }, choice.sha256));
+    } catch (err) {
+      set({ error: hideAddress(err instanceof Error ? err.message : String(err)) });
+    }
+  },
+
   continueDownload: async (id) => {
     if (get().progress[id]?.status === "downloading") return;
     const showStart = (on: boolean) => set((s) => {
@@ -2077,6 +2095,17 @@ export const useModelStore = create<ModelState>((set, get) => ({
     try {
       const row = await getModelById(id);
       if (!row || !isUnfinishedDownload(row)) { showStart(false); return; }
+      if (!row.hfRepo) {
+        const saved = await savedAddress(id);
+        if (!saved) throw new Error(t("models.address.forgotten"));
+        const now = await locate(saved.address);
+        const same = sameFile(saved, now);
+        await runDownload(set, get, {
+          ...addressDownload({ ...now, address: saved.address }, row.hfFile!, row, saved.sha256),
+          unfinished: { id, samePartial: same },
+        });
+        return;
+      }
       const named = (await listGgufFiles(row.hfRepo!)).filter((f) => baseName(f.path) === row.hfFile);
       const same = named.find((f) => !!f.sha256 && f.sha256 === row.sha256);
       const file = same ?? named[0];
@@ -2857,6 +2886,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
       await deleteModelFile(model.filePath);
     }
     await removeModel(id);
+    await forgetAddress(id);
 
     // Removing the active model: promote another ready model so the app isn't
     // left with no model loaded while others are installed (M1).
@@ -2888,6 +2918,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
       return;
     }
     await cancelTask(id);
+    await forgetAddress(id);
     if (model) {
       await deleteModelFile(model.filePath);
       await removeModel(id);
@@ -2951,12 +2982,26 @@ async function freeModelPath(fileName: string): Promise<string> {
   return modelPathFor(`${base}-${Date.now()}.gguf`);
 }
 
-// Shared download flow for catalog + ad-hoc repo downloads.
+/** What `runDownload` needs for a direct address. */
+function addressDownload(
+  file: Pick<AddressFile, "address" | "url" | "size" | "ranges" | "version">, fileName: string,
+  row: Pick<InstalledModel, "displayName" | "quant" | "contextSize" | "role" | "minRamMb">, sha256: string | null,
+): Parameters<typeof runDownload>[2] {
+  return {
+    repo: null, direct: file, exactSize: true,
+    file: { path: fileName, sizeBytes: file.size ?? 0, sha256 },
+    displayName: row.displayName, quant: row.quant, contextSize: row.contextSize, role: row.role, minRamMb: row.minRamMb,
+  };
+}
+
+// Shared download flow for catalog, ad-hoc repo and direct-address downloads.
 async function runDownload(
   set: (partial: Partial<ModelState> | ((s: ModelState) => Partial<ModelState>)) => void,
   get: () => ModelState,
   args: {
-    repo: string;
+    /** Null: from a direct address, which is then in `direct`. */
+    repo: string | null;
+    direct?: Pick<AddressFile, "address" | "url" | "size" | "ranges" | "version">;
     file: HfFile;
     exactSize: boolean;
     displayName: string;
@@ -3007,6 +3052,9 @@ async function runDownload(
     state: "downloading",
   })).id;
 
+  const direct = args.direct;
+  if (direct) await saveAddress(id, { ...direct, sha256: args.file.sha256 });
+
   set((s) => ({
     progress: {
       ...s.progress,
@@ -3024,7 +3072,9 @@ async function runDownload(
 
   const outcome = await downloadModel({
     modelId: id,
-    url: resolveUrl(args.repo, args.file.path),
+    url: direct ? direct.url : resolveUrl(args.repo!, args.file.path),
+    ...(direct ? { headers: PLAIN } : {}),
+    ...(direct?.ranges && direct.size ? { mayContinue: () => mayContinue(direct.url, direct) } : {}),
     fileName,
     expectedBytes: args.file.sizeBytes,
     verifySize: args.exactSize,
@@ -3045,6 +3095,13 @@ async function runDownload(
       setResumeToken(id, token).catch(() => {});
     },
   });
+
+  if (direct) {
+    if (outcome.error) outcome.error = hideAddress(outcome.error);
+    // What cannot be continued would only fill the phone.
+    if (!outcome.ok && !outcome.interrupted) await deleteModelFile(modelPathFor(fileName));
+    if (!outcome.interrupted) await forgetAddress(id);
+  }
 
   // If the row was removed mid-flight (user cancel), stop — and sweep any file
   // the download may have committed in the cancel race so it can't orphan (C1).
@@ -3113,7 +3170,7 @@ async function runDownload(
     sizeBytes: outcome.sizeBytes,
     // Only a digest we computed AND matched is recorded as such.
     sha256: outcome.sha256 ?? null,
-    trust: outcome.verified ? "verified_upstream" : "unverified",
+    trust: !outcome.verified ? "unverified" : direct ? "verified_user_checksum" : "verified_upstream",
   });
 
   // Thinking capability for the bytes that just landed. `finalizeModel` clears
@@ -3172,7 +3229,9 @@ async function runDownload(
   // than letting "ready" imply the bytes were vouched for.
   if (!outcome.verified) {
     set({
-      error: `${args.displayName} was installed without an integrity check — its repository publishes no SHA-256 for this file.`,
+      error: direct
+        ? t("models.address.unchecked", { model: args.displayName })
+        : `${args.displayName} was installed without an integrity check — its repository publishes no SHA-256 for this file.`,
     });
   }
   set((s) => {

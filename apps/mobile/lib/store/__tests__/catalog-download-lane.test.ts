@@ -18,9 +18,10 @@
 import { registerNewExpert } from "../../bigmoe/first-start";
 import { resetCatalogQuantChecksForTests, useModelStore } from "../model-store";
 import { finalizeModel, insertModel } from "../../models/model-registry";
-import { downloadModel } from "../../models/download-manager";
+import { deleteModelFile, downloadModel } from "../../models/download-manager";
 import { readGgufFileMetadata } from "../../models/gguf-header";
 import { listGgufFiles } from "../../models/hf-client";
+import { locate, type AddressFile } from "../../models/direct-address";
 import { isNpuBuild } from "../../native/npu";
 import { saveGenieXModelComputeUnit } from "../../models/geniex-compute";
 import { CATALOG } from "../../models/catalog";
@@ -36,11 +37,14 @@ const Q4_K_M = CATALOG.find((c) => c.id === "qwen3-4b-instruct-2507")!;
 
 const mockRows: InstalledModel[] = [];
 let mockNextId = 1;
+const mockConfig = new Map<string, string>();
 
+jest.mock("../../models/direct-address", () => ({ ...jest.requireActual("../../models/direct-address"), locate: jest.fn() }));
 jest.mock("../../storage/database", () => ({
   getConversationWritingMode: jest.fn(async () => null),
-  getConfig: jest.fn(async () => null),
-  setConfig: jest.fn(async () => {}),
+  getConfig: jest.fn(async (k: string) => mockConfig.get(k) ?? null),
+  setConfig: jest.fn(async (k: string, v: string) => { if (k.startsWith("model_address:")) mockConfig.set(k, v); }),
+  deleteConfig: jest.fn(async (k: string) => { mockConfig.delete(k); }),
 }));
 jest.mock("expo-file-system/legacy", () => ({
   documentDirectory: "file:///docs/",
@@ -163,6 +167,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockRows.length = 0;
   mockNextId = 1;
+  mockConfig.clear();
   resetCatalogQuantChecksForTests();
   m(isNpuBuild).mockReturnValue(true);
   m(listGgufFiles).mockResolvedValue(LISTING);
@@ -387,6 +392,54 @@ describe("a download that stopped", () => {
     m(downloadModel).mockResolvedValue({ ok: false, error: "SHA-256 mismatch" } as never);
     await useModelStore.getState().continueDownload(stopped().id);
     expect(stopped()).toMatchObject({ state: "error", resumeToken: null });
+  });
+});
+
+describe("a direct address", () => {
+  const file: AddressFile = {
+    address: "https://files.example.com/x.gguf?key=secret", url: "https://cdn.example.com/x.gguf?sig=secret",
+    host: "files.example.com", fileName: "x.gguf", size: 1000, ranges: true, version: "one",
+    name: "X", architecture: "qwen3", quant: "Q4_K_M",
+  };
+  const get = (over: Partial<AddressFile> = {}, sha256: string | null = null) =>
+    useModelStore.getState().downloadFromAddress({ ...file, ...over }, { displayName: "X", quant: "Q4_K_M", sha256 });
+
+  it("becomes an ordinary model, checked only by a checksum of the user's", async () => {
+    downloads("x.gguf", null);
+    await get();
+    expect(mockRows[0]).toMatchObject({ hfRepo: null, hfFile: "x.gguf", quant: "Q4_K_M", state: "ready", trust: "unverified" });
+    expect(useModelStore.getState().error).toMatch(/not checked against a known checksum/);
+    expect(JSON.stringify(mockRows)).not.toMatch(/secret/);
+    expect([...mockConfig]).toEqual([]);
+    mockRows.length = 0;
+    downloads("x.gguf", "4".repeat(64));
+    await get({}, "4".repeat(64));
+    expect(mockRows[0]).toMatchObject({ trust: "verified_user_checksum" });
+  });
+
+  it("goes on after a break when the server still has the same file, and else begins again", async () => {
+    m(downloadModel).mockResolvedValue({ ok: false, interrupted: true, sizeBytes: 700, error: `lost ${file.url}` } as never);
+    await get();
+    expect(mockRows[0]).toMatchObject({ state: "error", resumeToken: "700" });
+    expect(useModelStore.getState().error).toBe("lost cdn.example.com");
+    const now = { url: "https://cdn.example.com/x.gguf?sig=new", size: 1000, ranges: true, version: "one" };
+    m(locate).mockResolvedValue(now);
+    await useModelStore.getState().continueDownload(mockRows[0].id);
+    expect(locate).toHaveBeenCalledWith(file.address);
+    expect(downloadModel).toHaveBeenLastCalledWith(expect.objectContaining({ url: now.url, continuePartial: true }));
+    m(locate).mockResolvedValue({ ...now, version: "two" });
+    await useModelStore.getState().continueDownload(mockRows[0].id);
+    expect(downloadModel).toHaveBeenLastCalledWith(expect.objectContaining({ continuePartial: false }));
+    await useModelStore.getState().remove(mockRows[0].id);
+    expect([...mockConfig]).toEqual([]);
+  });
+
+  it("keeps no part of a file that cannot be continued", async () => {
+    m(downloadModel).mockResolvedValue({ ok: false, error: "broken" } as never);
+    await get({ ranges: false });
+    expect(m(downloadModel).mock.calls[0][0].mayContinue).toBeUndefined();
+    expect(deleteModelFile).toHaveBeenCalledWith(`${DIR}x.gguf`);
+    expect(mockRows[0]).toMatchObject({ state: "error", resumeToken: null });
   });
 });
 

@@ -57,6 +57,8 @@ const SIZE_TOLERANCE_BYTES = 1024;
 interface ActiveTask {
   task: FileSystem.DownloadResumable;
   canceled: boolean;
+  /** Stopped by the app because the phone was filling up. */
+  full?: boolean;
   /** Ends the pause between two tries at once. */
   wake?: () => void;
 }
@@ -66,6 +68,8 @@ const active = new Map<string, ActiveTask>();
 /** Pauses before another try when nothing arrived since the last one. After the last, the user decides. */
 const RETRY_WAITS_MS = [5_000, 15_000, 30_000];
 const CHECK_TIMEOUT_MS = 20_000;
+/** Left free when a file of unknown size grows: Android itself needs room to work. */
+export const KEEP_FREE_BYTES = 1e9;
 
 /**
  * Whether the server would continue this very file. Asked before every continuation, because
@@ -112,6 +116,11 @@ export interface DownloadParams {
   resumeToken?: string | null;
   /** Continue the partial file of an earlier attempt at this same file, if there is one. */
   continuePartial?: boolean;
+  /**
+   * For a server that is not Hugging Face: whether it would still continue this very file. With it a
+   * download can be continued without a digest; the exact size is checked in any case.
+   */
+  mayContinue?: () => Promise<"yes" | "no" | "unreachable">;
   onProgress?: (p: {
     bytesWritten: number;
     bytesTotal: number;
@@ -176,6 +185,7 @@ export async function downloadModel(
     resumeToken,
     onProgress,
     onResumeToken,
+    mayContinue,
   } = params;
 
   await ensureModelsDir();
@@ -217,6 +227,7 @@ export async function downloadModel(
     prevBytes = written;
     if (now - lastEmit >= PROGRESS_INTERVAL_MS) {
       lastEmit = now;
+      if (expectedBytes <= 0) void stopWhenFull();
       onProgress?.({
         bytesWritten: written,
         bytesTotal: total > 0 ? total : expectedBytes,
@@ -235,10 +246,17 @@ export async function downloadModel(
   );
 
   // Continuing needs the exact size and a digest: the digest is what proves the joined file.
-  const canContinue = verifySize && expectedBytes > 0 && !!normalizeSha256(expectedSha256);
+  // Without one the server's word for it does, which `mayContinue` asks for.
+  const canContinue = verifySize && expectedBytes > 0 && (!!mayContinue || !!normalizeSha256(expectedSha256));
   let token = resumeToken ?? null;
   const entry: ActiveTask = { task: newTask(token), canceled: false };
   active.set(modelId, entry);
+  // Nobody said how big the file is, so the space cannot be checked beforehand.
+  async function stopWhenFull(): Promise<void> {
+    if (entry.full || entry.canceled || (await getFreeBytes()) >= KEEP_FREE_BYTES) return;
+    entry.full = true;
+    await entry.task.pauseAsync().catch(() => {});
+  }
 
   try {
     let result: Awaited<ReturnType<FileSystem.DownloadResumable["downloadAsync"]>>;
@@ -250,7 +268,7 @@ export async function downloadModel(
       if (check) {
         // A complete partial only lacks its verification, which follows below.
         if (kept === expectedBytes) { result = { uri: tempPath, headers: {}, status: 206, mimeType: null }; break; }
-        const answer = kept < expectedBytes ? await serverContinues(url, headers, expectedBytes) : "no";
+        const answer = kept < expectedBytes ? await (mayContinue ?? (() => serverContinues(url, headers, expectedBytes)))() : "no";
         if (entry.canceled) { result = undefined; break; }
         if (answer === "unreachable") {
           failure = new Error("The server could not be reached.");
@@ -296,6 +314,10 @@ export async function downloadModel(
       return { ok: false, error: `The server answered with HTTP ${status}. Try again.` };
     }
 
+    if (entry.full && !entry.canceled) {
+      await safeDelete(tempPath);
+      return { ok: false, error: "The phone's storage is full. What had arrived was removed." };
+    }
     // undefined => the task was paused or canceled.
     if (!result) {
       // Cancel takes priority: drop the partial entirely.
@@ -336,6 +358,16 @@ export async function downloadModel(
         ok: false,
         error: `Download incomplete (${actualSize} of ${expectedBytes} bytes). Try again.`,
       };
+    }
+
+    // Joined without a digest to prove it, a file of another size is not the file.
+    if (mayContinue && expectedBytes > 0 && actualSize !== expectedBytes) {
+      if (actualSize < expectedBytes) {
+        return { ok: false, interrupted: true, sizeBytes: actualSize,
+          error: `Download incomplete (${actualSize} of ${expectedBytes} bytes).` };
+      }
+      await safeDelete(tempPath);
+      return { ok: false, error: "The file is larger than the server said. It was discarded." };
     }
 
     // Content verification, before anything is promoted. Runs on the temp path

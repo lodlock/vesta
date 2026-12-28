@@ -75,10 +75,10 @@ const NOT_INDEPENDENT = "Not independently verified";
 
 export function describeProvenance(
   model: Pick<InstalledModel, "trust" | "sha256" | "hfRepo"> &
-    Partial<Pick<InstalledModel, "bundleFiles">>,
+    Partial<Pick<InstalledModel, "bundleFiles" | "hfFile">>,
 ): Provenance {
   const repo = model.hfRepo?.trim() || null;
-  const source = repo ?? "Local file";
+  const source = repo ?? (model.hfFile ? "Your own file or address" : "Local file");
   const trust: ModelTrust = model.trust;
 
   if (trust === "verified_upstream") {

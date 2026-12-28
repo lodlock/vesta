@@ -281,6 +281,8 @@ Object.assign(module.exports, {
   SOURCE_DIR,
   PACKAGE_DIR,
   NETWORK_REFERENCE,
+  NETWORK_CONFIG,
+  NETWORK_CONFIG_DEBUG,
   requested,
   checkPackage,
   gradleBlock,

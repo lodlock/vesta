@@ -39,6 +39,7 @@
       "llama.rn",
       "./plugins/with-system-actions",
       "./plugins/with-needle-router",
+      "./plugins/with-local-network",
       "./plugins/with-bigmoe-engine",
       "./plugins/with-android-signing",
       "./plugins/with-permission-profile",

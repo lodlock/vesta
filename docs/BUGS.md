@@ -4926,6 +4926,25 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
   background. The exception was not caught. The service now ends itself; the next app start starts
   it again. The router service never enters the foreground and is not affected.
 
+### 154. The message box cut every text at 1,000 characters
+**Status:** Fixed in code, not tried on a phone.
+
+- The limit is gone, also for text from the widget (200,000 there, against abuse by other apps).
+- From 1,500 characters on, the box shows the tokens and the room that is left (`lib/context/room.ts`
+  is the one calculation). A message that does not fit is not sent: the text stays, and the app
+  offers to send it without older messages or to move it to a new chat.
+- Unsent text is kept per chat (`lib/chat/drafts.ts`), and the box opens on the whole screen.
+- **Open:** "Larger context" is shown once `ChatInput` gets `onLargerContext`, which needs the branch
+  with the context sizes (`offerLargerContext`).
+
+### 155. A model could only come from Hugging Face or from a file on the phone
+**Status:** Added in code, not tried on a phone.
+
+- Models → "Add from an address" (`lib/models/direct-address.ts`, `docs/models-over-usb.md`).
+- **Known limit:** the redirect rules are checked just before each start. Expo's downloader itself
+  follows redirects, so a server that changes its answer in that moment is not noticed. Android still
+  refuses unencrypted traffic to anything but 127.0.0.1.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

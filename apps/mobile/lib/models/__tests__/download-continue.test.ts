@@ -142,6 +142,8 @@ it("knows an unfinished download from a finished or a faulty model", () => {
   expect(row({ state: "error", resumeToken: "5" })).toBe(true);
   expect(row({ state: "error" })).toBe(false);
   expect(row({ state: "ready" })).toBe(false);
-  expect(row({ hfRepo: null })).toBe(false);
+  // From a direct address: no repository, but a file name.
+  expect(row({ hfRepo: null })).toBe(true);
+  expect(row({ hfRepo: null, hfFile: null })).toBe(false);
   expect(row({ backend: "qualcomm_npu", artifact: "qairt_context" })).toBe(false);
 });

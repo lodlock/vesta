@@ -55,6 +55,7 @@ import type {
   InstalledModel,
   RetryState,
 } from "../lib/models/types";
+import { AddFromAddress } from "../components/AddFromAddress";
 import { describeProvenance } from "../lib/models/integrity";
 import { describeRetry } from "../lib/models/download-retry";
 import {
@@ -90,6 +91,7 @@ export default function ModelsScreen() {
   const downloadFromCatalog = useModelStore((s) => s.downloadFromCatalog);
   const checkCatalogQuant = useModelStore((s) => s.checkCatalogQuant);
   const downloadFromRepo = useModelStore((s) => s.downloadFromRepo);
+  const downloadFromAddress = useModelStore((s) => s.downloadFromAddress);
   const activateNow = useModelStore((s) => s.activate);
   const activate = useCallback(
     async (id: string) => {
@@ -515,6 +517,9 @@ export default function ModelsScreen() {
       <Text style={styles.sectionTitle}>Add from HuggingFace</Text>
       <AddFromHuggingFace onDownload={downloadFromRepo} />
 
+      <Text style={styles.sectionTitle}>{t("models.address.title")}</Text>
+      <AddFromAddress onDownload={(file, choice) => void downloadFromAddress(file, choice)} />
+
       {/* Import local file */}
       <Text style={styles.sectionTitle}>Import local file</Text>
       <View style={styles.card}>
@@ -751,7 +756,7 @@ function ProgressBar({
         <View style={[styles.progressFill, { width: `${pct}%` }]} />
       </View>
       <Text style={styles.progressText}>
-        {formatBytes(written)} / {formatBytes(total)} · {Math.round(pct)}%
+        {total > 0 ? `${formatBytes(written)} / ${formatBytes(total)} · ${Math.round(pct)}%` : formatBytes(written)}
         {etaSeconds != null && etaSeconds > 0 ? ` · ${formatDuration(etaSeconds)} left` : ""}
       </Text>
     </View>
