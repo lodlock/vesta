@@ -2,6 +2,7 @@
 import { genieXUnitRefusal, isGenieXPathRegistration } from "./geniex-gguf-lane";
 import { canActivate } from "./activation";
 import { ramFit } from "./format";
+import { tooLargeForMemory } from "./memory-fit";
 import { checkNpuCompatibility } from "./npu-compat";
 import { plannerIdentity, type PlannerIdentity } from "./planner-identity";
 import type { DeviceCaps } from "./device-caps";
@@ -190,6 +191,9 @@ export function planModelExecution(input: PlannerInput): ExecutionPlan {
       if (!activation.ok) { exclude(activation.reason, activation.message); continue; }
       if (comparable && identity.paramsB! > preferred!.paramsB!) {
         exclude("stronger-model", "Larger member of the requested family, outside fallback scope."); continue;
+      }
+      if (tooLargeForMemory(model, input.installed, input.device.totalRamMb)) {
+        exclude("too-large", "Too large for this phone's memory on this engine."); continue;
       }
       if (model.backend === "bigmoe") {
         // The user picks this engine; nothing falls back to it or away from it by itself.

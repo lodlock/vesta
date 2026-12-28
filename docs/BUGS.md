@@ -4879,8 +4879,29 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
   **Continue**. Before anything is appended, the server must say that it continues files and that the
   size is unchanged; the repository must still list the same SHA-256. The finished file is checked
   against that SHA-256 as before. A file without a published SHA-256 starts again from zero.
-- **Known limits:** importing a file from the phone still copies it, needs its size twice, and does
-  not check the free space first.
+
+### 150. A new model loaded by itself on an engine it is too large for
+**Status:** Fixed in source on `trip-build` (2026-12-27); not tried on a phone.
+
+- **Cause:** the first installed model was always loaded with llama.cpp, whatever its size. A large
+  expert model had to be kept from that by selecting a small model first.
+- **Fix:** with no model selected, a new expert model gets its BigMoE entry and starts there, if the
+  phone's NPU can run it. Any other model starts only if its file, with all parts, takes at most 60 %
+  of the phone's memory (`lib/models/memory-fit.ts`; a choice, not a measurement). Otherwise nothing
+  loads, and the card says why and what to use instead. The same rule holds for the model that
+  replaces a deleted one and for automatic fallback. "Use this model" still works, after a question.
+
+### 151. Importing a model showed no progress and could not be cancelled
+**Status:** Fixed in source on `trip-build` (2026-12-27); not tried on a phone or with a USB stick.
+
+- **Before:** the file was already copied straight from the picker's source, once, but without a
+  check of the free space, progress, cancel or a clean-up after an abort.
+- **Fix:** `LodnarbModelImportModule` checks the space, copies in 1 MB blocks, hashes on the way and
+  reads the copy back. The copy has the ending `.importing` until it is complete; an abort removes
+  it, and the next start removes what a killed app left. If the original lies on the phone's own
+  storage and Android allows it, LODNARB offers to delete it. For a USB stick, an SD card or a cloud
+  file it never does.
+- **Note:** a FAT32 stick holds no file of 4 GB or more. exFAT does, if the phone can read it.
 
 ## Existing parked issues
 

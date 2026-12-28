@@ -70,6 +70,7 @@ import {
 } from "../lib/models/npu-pullability";
 import { formatBytes, formatDuration, percent, fitLabel, type FitLabel } from "../lib/models/format";
 import { t } from "../lib/strings";
+import { MemoryFit, useWithMemoryQuestion } from "../components/MemoryFit";
 import { canVerify } from "../lib/models/activation";
 import { isUnfinishedDownload } from "../lib/models/unfinished-download";
 import { canActivateHere, missingEngine } from "../lib/models/engine-in-build";
@@ -100,6 +101,9 @@ export default function ModelsScreen() {
   const remove = useModelStore((s) => s.remove);
   const cancel = useModelStore((s) => s.cancel);
   const importLocalModel = useModelStore((s) => s.importLocalModel);
+  const deleteOriginal = useModelStore((s) => s.deleteOriginal);
+  const importing = useModelStore((s) => s.importing);
+  const cancelImport = useModelStore((s) => s.cancelImport);
   const verifyIntegrity = useModelStore((s) => s.verifyIntegrity);
   const clearError = useModelStore((s) => s.clearError);
   const runtimeFault = useModelStore((s) => s.runtimeFault);
@@ -234,7 +238,13 @@ export default function ModelsScreen() {
       Alert.alert("Invalid file", "Please select a .gguf model file.");
       return;
     }
-    await importLocalModel(asset.uri, name, importChecksum.trim() || null);
+    await importLocalModel(asset.uri, name, importChecksum.trim() || null, (original) => {
+      Alert.alert(t("models.import.originalTitle"),
+        t("models.import.originalBody", { file: original.name, size: formatBytes(original.sizeBytes) }), [
+          { text: t("models.import.originalKeep"), style: "cancel" },
+          { text: t("models.import.originalDelete"), style: "destructive", onPress: () => void deleteOriginal(original) },
+        ]);
+    });
     setImportChecksum("");
   };
 
@@ -509,8 +519,7 @@ export default function ModelsScreen() {
       <Text style={styles.sectionTitle}>Import local file</Text>
       <View style={styles.card}>
         <Text style={styles.rowDesc}>
-          Already have a .gguf file on your device? Import it directly — any valid
-          GGUF works, including one you built or merged yourself.
+          {t("models.import.about")}
         </Text>
         <TextInput
           style={[styles.hfInput, { marginTop: spacing.md }]}
@@ -526,6 +535,20 @@ export default function ModelsScreen() {
           LODNARB hashes the file at import and remembers it, so a later change is
           detectable. A `.sha256` next to the file is picked up automatically.
         </Text>
+        {importing ? (
+          <View style={{ marginTop: spacing.md }}>
+            <Text style={styles.rowHint}>{t(`models.import.${importing.phase}`, { file: importing.name })}</Text>
+            {importing.phase !== "finishing" && (
+              <>
+                <ProgressBar written={importing.bytesWritten} total={importing.bytesTotal} etaSeconds={importing.etaSeconds} />
+                <TouchableOpacity style={[styles.btn, styles.btnOutline, { marginTop: spacing.sm, alignSelf: "flex-start" }]}
+                  accessibilityRole="button" onPress={cancelImport} activeOpacity={0.7}>
+                  <Text style={styles.btnOutlineText}>{t("models.import.cancel")}</Text>
+                </TouchableOpacity>
+              </>
+            )}
+          </View>
+        ) : (
         <TouchableOpacity
           style={[styles.btn, styles.btnOutline, { marginTop: spacing.md, alignSelf: "flex-start" }]}
           onPress={handleImport}
@@ -538,6 +561,7 @@ export default function ModelsScreen() {
             <Text style={styles.btnOutlineText}>Choose .gguf file</Text>
           )}
         </TouchableOpacity>
+        )}
       </View>
 
       {/* Import Qualcomm NPU bundle — independent of any catalog card, because
@@ -757,6 +781,7 @@ function ActivateControl({
   const activating = useModelStore((s) => s.activating);
   const unloading = useModelStore((s) => s.unloading);
   const runtimeFault = useModelStore((s) => s.runtimeFault);
+  const use = useWithMemoryQuestion(model, () => onActivate(model.id));
 
   // This model is loading. Its own state is the only thing worth saying, even
   // on a row that is already active.
@@ -807,7 +832,7 @@ function ActivateControl({
   return (
     <TouchableOpacity
       style={[styles.btn, styles.btnPrimary, blocked && styles.btnBlocked]}
-      onPress={() => onActivate(model.id)}
+      onPress={use}
       disabled={blocked}
       activeOpacity={0.7}
     >
@@ -890,6 +915,7 @@ function CatalogRow({
           card — not InstalledRow — is the only place it is drawn. Without this
           line the action existed only for imports and ad-hoc HF downloads. */}
       {installed && !downloading && <GenieXAlternateAction model={installed} />}
+      {installed && !downloading && <MemoryFit model={installed} />}
       {installed && !downloading && <BigMoeAction model={installed} />}
 
       {downloading && prog && (
@@ -1119,6 +1145,7 @@ function InstalledRow({
       {!downloading && <GenieXAlternateFacts model={model} />}
       {!downloading && !missingEngine(model) && <GenieXComputeSelector model={model} />}
       {!downloading && <GenieXAlternateAction model={model} />}
+      {!downloading && <MemoryFit model={model} />}
       {!downloading && <BigMoeCard model={model} />}
       {!downloading && <BigMoeAction model={model} />}
       {!downloading && <GgufReplacement model={model} onRemove={onRemove} />}

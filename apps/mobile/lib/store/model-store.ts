@@ -135,6 +135,12 @@ import { genieXLlamaCppBackend } from "../llm/backends/geniex-llamacpp-instance"
 import { parseSha256File, readAdjacentChecksum } from "../models/integrity";
 import { sha256File, normalizeSha256 } from "../native/file-hash";
 import { isUnfinishedDownload } from "../models/unfinished-download";
+import { computeRate, etaSeconds, formatBytes } from "../models/format";
+import { mayStartByItself } from "../models/memory-fit";
+import { registerNewExpert } from "../bigmoe/first-start";
+import { startLodnarbService } from "../native/lodnarb-service";
+import { cancelModelImport, deleteImportedOriginal, importModelFile, removeUnfinishedImports, unfinishedImportPath,
+  type ImportPhase } from "../native/model-import";
 import { getDeviceCaps, type DeviceCaps } from "../models/device-caps";
 import {
   loadModel,
@@ -155,6 +161,8 @@ import { t } from "../strings";
 // Serializes the "first model auto-activates" decision so two near-simultaneous
 // downloads can't both fire a (multi-GB) load (H1 TOCTOU).
 let autoActivateInFlight = false;
+// What a killed app left of an import is removed once per process.
+let leftovers: Promise<void> | null = null;
 // G22-M2: rows whose GGUF metadata quantization this process already tried to
 // read for catalog ownership (`checkCatalogQuant`). One attempt per row: an
 // unreadable file must not be re-read on every render.
@@ -300,6 +308,22 @@ function baseName(path: string): string {
  * decides, so the Models screen and the loader can never disagree.
  */
 export type NpuStatus = NpuReadiness;
+
+export interface ModelImport {
+  name: string;
+  phase: ImportPhase | "finishing";
+  bytesWritten: number;
+  /** 0 when the source does not say. */
+  bytesTotal: number;
+  etaSeconds: number | null;
+}
+export interface ImportedOriginal {
+  uri: string;
+  name: string;
+  /** LODNARB's own copy. */
+  keptPath: string;
+  sizeBytes: number;
+}
 
 interface ModelState {
   installed: InstalledModel[];
@@ -505,10 +529,17 @@ interface ModelState {
   ) => Promise<void>;
   /** Go on with a download that stopped, also after the app was closed. */
   continueDownload: (id: string) => Promise<void>;
+  /** The import that is running, or null. Finishing: the copy is done and can no longer be cancelled. */
+  importing: ModelImport | null;
+  cancelImport: () => void;
+  /** Deletes the picked file after its import, when the user has agreed. */
+  deleteOriginal: (original: ImportedOriginal) => Promise<void>;
   importLocalModel: (
     uri: string,
     name: string,
     expectedSha256?: string | null,
+    /** Called after the import when the picked file lies on the phone and can be deleted. */
+    onOriginal?: (original: ImportedOriginal) => void,
   ) => Promise<void>;
   verifyIntegrity: (id: string) => Promise<void>;
   activate: (id: string) => Promise<void>;
@@ -1255,6 +1286,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
   installed: [],
   thinkingObservations: {},
   progress: {},
+  importing: null,
   freeBytes: null,
   caps: null,
   busy: false,
@@ -1374,6 +1406,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
   },
 
   refresh: async () => {
+    if (!get().importing) leftovers ??= removeUnfinishedImports();
     const [installed, caps] = await Promise.all([listInstalled(), getDeviceCaps()]);
     // Tells the NPU backend what chipset it is on and whether its runtime
     // works. Until this has run the backend knows neither, and therefore
@@ -2251,25 +2284,41 @@ export const useModelStore = create<ModelState>((set, get) => ({
     uri: string,
     name: string,
     expectedSha256?: string | null,
+    onOriginal?: (original: ImportedOriginal) => void,
   ) => {
-    set({ busy: true, error: null });
+    if (get().importing) return;
+    const fileName = name.endsWith(".gguf") ? name : `${name}.gguf`;
+    const startedAt = Date.now();
+    set({ importing: { name: fileName, phase: "copy", bytesWritten: 0, bytesTotal: 0, etaSeconds: null }, error: null });
+    // Android may otherwise stop the app when the user leaves it during a long copy.
+    startLodnarbService().catch(() => {});
     try {
       await ensureModelsDir();
-      const fileName = name.endsWith(".gguf") ? name : `${name}.gguf`;
+      // The one from the app's start first: it must not see the file of this import.
+      await leftovers;
+      await removeUnfinishedImports();
       // Never import onto an existing file. Two different models can easily
       // share a name ("model.gguf"), and adopting the bytes already there would
       // silently import the WRONG file — worse, a checksum mismatch would then
       // delete a model the user still has installed. Take a free name instead.
       const finalPath = await freeModelPath(fileName);
-      // Single copy straight to the final path (no temp-then-load double write).
-      await FileSystem.copyAsync({ from: uri, to: finalPath });
+      const copyPath = unfinishedImportPath(finalPath);
+      let phaseAt = startedAt;
+      const copied = await importModelFile(uri, copyPath, (phase, done, total) => {
+        if (get().importing?.phase !== phase) phaseAt = Date.now();
+        const rate = computeRate(0, phaseAt, done, Date.now());
+        set({ importing: { name: fileName, phase, bytesWritten: done, bytesTotal: Math.max(0, total),
+          etaSeconds: etaSeconds(done, total, rate) } });
+      });
+      set({ busy: true, importing: { name: fileName, phase: "finishing", bytesWritten: copied.sizeBytes,
+        bytesTotal: copied.sizeBytes, etaSeconds: null } });
 
       // Cheap structural check before the native parser sees the path: catches a
-      // truncated copy or a mis-picked file with a clear message. Not a safety
+      // damaged or mis-picked file with a clear message. Not a safety
       // boundary — see gguf-header.ts.
-      const header = await checkGgufFile(finalPath);
+      const header = await checkGgufFile(copyPath);
       if (!header.ok) {
-        await deleteModelFile(finalPath);
+        await deleteModelFile(copyPath);
         set({ error: header.error ?? "Not a valid GGUF file." });
         return;
       }
@@ -2279,43 +2328,17 @@ export const useModelStore = create<ModelState>((set, get) => ({
         normalizeSha256(expectedSha256) ??
         parseSha256File(expectedSha256) ??
         (await readAdjacentChecksum(uri));
-
-      let digest: string | null = null;
-      try {
-        digest = await sha256File(finalPath);
-      } catch (err) {
-        if (expected) {
-          await deleteModelFile(finalPath);
-          set({
-            error: `Could not verify the file: ${
-              err instanceof Error ? err.message : String(err)
-            }. Nothing was imported.`,
-          });
-          return;
-        }
-        digest = null; // no digest to check against — carry on without one
+      const digest = normalizeSha256(copied.sha256);
+      if (expected && digest !== expected) {
+        await deleteModelFile(copyPath);
+        set({
+          error:
+            "That file does not match the SHA-256 you provided. Nothing was " +
+            "imported.",
+        });
+        return;
       }
-
-      if (expected) {
-        if (digest === null) {
-          await deleteModelFile(finalPath);
-          set({
-            error:
-              "Could not verify the file: hashing is unavailable on this build. " +
-              "Nothing was imported.",
-          });
-          return;
-        }
-        if (digest !== expected) {
-          await deleteModelFile(finalPath);
-          set({
-            error:
-              "That file does not match the SHA-256 you provided. Nothing was " +
-              "imported.",
-          });
-          return;
-        }
-      }
+      await FileSystem.moveAsync({ from: copyPath, to: finalPath });
 
       const trust: ModelTrust = expected
         ? "verified_user_checksum"
@@ -2330,13 +2353,11 @@ export const useModelStore = create<ModelState>((set, get) => ({
         return;
       }
 
-      const info = await FileSystem.getInfoAsync(finalPath);
-      const sizeBytes = info.exists ? (info.size ?? 0) : 0;
       const model = await insertModel({
         displayName: fileName.replace(/\.gguf$/i, ""),
         filePath: finalPath,
         hfFile: finalPath.split("/").pop() ?? fileName,
-        sizeBytes,
+        sizeBytes: copied.sizeBytes,
         contextSize: 4096,
         role: "primary",
         state: "ready",
@@ -2365,12 +2386,23 @@ export const useModelStore = create<ModelState>((set, get) => ({
       }
 
       await get().refresh();
-      const active = await getActiveModel();
-      if (!active) await get().activate(model.id);
+      set({ importing: null });
+      if (copied.originalDeletable) onOriginal?.({ uri, name: fileName, keptPath: finalPath, sizeBytes: copied.sizeBytes });
+      await startIfFirst(get, model.id);
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : String(err) });
+      set({ error: importErrorText(err) });
     } finally {
-      set({ busy: false });
+      set({ busy: false, importing: null });
+    }
+  },
+
+  cancelImport: () => cancelModelImport(),
+
+  deleteOriginal: async (original) => {
+    try {
+      await deleteImportedOriginal(original.uri, original.keptPath);
+    } catch (err) {
+      set({ error: t("models.import.originalKept", { file: original.name, reason: err instanceof Error ? err.message : String(err) }) });
     }
   },
 
@@ -2830,7 +2862,8 @@ export const useModelStore = create<ModelState>((set, get) => ({
     // left with no model loaded while others are installed (M1).
     if (wasActive) {
       const replacement = (await listInstalled()).find(
-        (m) => m.id !== id && m.state === "ready" && !missingEngine(m),
+        (m, _i, rows) => m.id !== id && m.state === "ready" && !missingEngine(m) &&
+          mayStartByItself(m, rows, get().caps?.totalRamMb),
       );
       if (replacement) await get().activate(replacement.id);
     }
@@ -2873,6 +2906,39 @@ export const useModelStore = create<ModelState>((set, get) => ({
 // The first unused path for this filename: `model.gguf`, then `model-2.gguf`,
 // `model-3.gguf`... Bounded, so a filesystem that reports every path as
 // existing can't spin here.
+/**
+ * Loads a new model when none is selected: an expert model on BigMoE where the phone can run it,
+ * another one only when it fits into memory. Otherwise nothing loads, and its card says why.
+ */
+async function startIfFirst(get: Getter, id: string): Promise<void> {
+  if (autoActivateInFlight) return;
+  autoActivateInFlight = true;
+  try {
+    if (await getActiveModel()) return;
+    const model = get().installed.find((m) => m.id === id) ?? (await getModelById(id));
+    if (!model) return;
+    const expertId = await registerNewExpert(model);
+    if (expertId) {
+      await get().refresh();
+      await get().activate(expertId);
+    } else if (mayStartByItself(model, get().installed, get().caps?.totalRamMb)) {
+      await get().activate(id);
+    }
+  } finally {
+    autoActivateInFlight = false;
+  }
+}
+
+function importErrorText(err: unknown): string | null {
+  const { code, message, userInfo } = err as { code?: string; message?: string; userInfo?: { needed?: number; free?: number } };
+  if (code === "CANCELLED") return null;
+  if (code === "NO_SPACE") {
+    return t("models.import.noSpace", { needed: formatBytes(userInfo?.needed ?? 0), free: formatBytes(userInfo?.free ?? 0) });
+  }
+  if (code === "NOT_GGUF") return t("models.import.notGguf");
+  return t("models.import.failed", { reason: message ?? String(err) });
+}
+
 async function freeModelPath(fileName: string): Promise<string> {
   const base = fileName.replace(/\.gguf$/i, "");
   for (let n = 1; n <= 50; n++) {
@@ -3118,14 +3184,6 @@ async function runDownload(
 
   // Auto-activate the first model the user installs. Guarded so concurrent
   // downloads don't both pass the no-active-model check and double-load (H1).
-  if (args.autoActivate !== false && !quantMismatch && !autoActivateInFlight) {
-    autoActivateInFlight = true;
-    try {
-      const active = await getActiveModel();
-      if (!active) await get().activate(id);
-    } finally {
-      autoActivateInFlight = false;
-    }
-  }
+  if (args.autoActivate !== false && !quantMismatch) await startIfFirst(get, id);
   return { id, quantMismatch };
 }

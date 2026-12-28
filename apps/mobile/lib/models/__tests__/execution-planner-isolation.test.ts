@@ -185,7 +185,13 @@ describe("planner stays advisory", () => {
     // "./geniex-gguf-lane" (G22-M1): the quantization → compute-unit rule for path
     // registrations. Pure; its own imports are types only (asserted below).
     const allowed = new Set(["./activation", "./format", "./npu-compat", "./planner-identity", "./catalog",
-      "./geniex-gguf-lane"]);
+      "./geniex-gguf-lane", "./memory-fit"]);
+    // "./memory-fit": arithmetic on sizes. Its one import splits a file name and imports nothing.
+    const fit = fs.readFileSync(path.join(root, "lib/models/memory-fit.ts"), "utf8");
+    expect([...fit.matchAll(/^import (?!type\b).*?from "([^"]+)";/gm)].map((x) => x[1])).toEqual(["../bigmoe/parts"]);
+    const parts = fs.readFileSync(path.join(root, "lib/bigmoe/parts.ts"), "utf8");
+    expect(parts).not.toMatch(/^import /m);
+    for (const pure of [fit, parts]) expect(pure).not.toMatch(CLOCK_OR_IO);
     const lane = fs.readFileSync(path.join(root, "lib/models/geniex-gguf-lane.ts"), "utf8");
     expect([...lane.matchAll(/^import (?!type\b).*?from "([^"]+)";/gm)]).toEqual([]);
     expect(lane).not.toMatch(/\b(?:fetch|setTimeout|setInterval|require)\s*\(|Date\.now\(|Math\.random\(/);

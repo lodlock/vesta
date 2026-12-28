@@ -15,6 +15,7 @@
 // The registry is an in-memory table, so what is asserted is the rows that
 // result, not the calls that were made.
 
+import { registerNewExpert } from "../../bigmoe/first-start";
 import { resetCatalogQuantChecksForTests, useModelStore } from "../model-store";
 import { finalizeModel, insertModel } from "../../models/model-registry";
 import { downloadModel } from "../../models/download-manager";
@@ -112,7 +113,7 @@ jest.mock("../../models/geniex-compute", () => ({
 }));
 jest.mock("../../llm/llm-engine", () => ({
   loadModel: jest.fn(async () => {}),
-  unloadModel: jest.fn(async () => {}),
+  unloadModel: jest.fn(async () => ({ receipts: [] })),
   validateGguf: jest.fn(async () => ({ ok: true, info: {} })),
   getModelInfo: jest.fn(() => ({ loaded: false })),
   isLoaded: jest.fn(() => false),
@@ -123,6 +124,7 @@ jest.mock("../../llm/llm-engine", () => ({
 jest.mock("../../models/device-caps", () => ({
   getDeviceCaps: jest.fn(async () => ({ freeBytes: 500e9, totalRamMb: 16384 })),
 }));
+jest.mock("../../bigmoe/first-start", () => ({ registerNewExpert: jest.fn(async () => null) }));
 jest.mock("../../orchestrator/session-warmer", () => ({ warmSessionCache: jest.fn() }));
 jest.mock("../../llm/perf-config", () => ({
   getPerfSettings: jest.fn(async () => ({})),
@@ -146,7 +148,7 @@ const LISTING = [
   { path: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", sizeBytes: 2_497_281_120, sha256: "3".repeat(64) },
 ];
 const meta = (fileType: number) => ({ ok: true, version: 3, architecture: "qwen3", fileType });
-const activate = jest.fn(async () => {});
+const activate = jest.fn(async (_id: string) => {});
 const genieXRows = () => mockRows.filter((r) => r.backend === "geniex_llama_cpp");
 const llamaRows = () => mockRows.filter((r) => r.backend === "llama_cpp");
 
@@ -385,5 +387,41 @@ describe("a download that stopped", () => {
     m(downloadModel).mockResolvedValue({ ok: false, error: "SHA-256 mismatch" } as never);
     await useModelStore.getState().continueDownload(stopped().id);
     expect(stopped()).toMatchObject({ state: "error", resumeToken: null });
+  });
+});
+
+describe("what starts by itself", () => {
+  const big = { path: "Expert-Q4.gguf", sizeBytes: 21_200_000_000, sha256: "5".repeat(64) };
+  const expert = m(registerNewExpert);
+  beforeEach(() => {
+    expert.mockResolvedValue(null);
+    downloads(big.path, big.sha256);
+  });
+  const get = () => useModelStore.getState().downloadFromRepo(REPO, big, "Expert");
+
+  it("loads nothing when the model is too large and no engine suits it", async () => {
+    await get();
+    expect(mockRows[0]).toMatchObject({ state: "ready" });
+    expect(activate).not.toHaveBeenCalled();
+  });
+
+  it("starts an expert model on its BigMoE entry", async () => {
+    expert.mockResolvedValue("expert-row");
+    await get();
+    expect(activate.mock.calls).toEqual([["expert-row"]]);
+  });
+
+  it("changes nothing while another model is selected", async () => {
+    mockRows.push({ id: "mine", isActive: true, state: "ready", filePath: `${DIR}mine.gguf` } as InstalledModel);
+    await get();
+    expect(expert).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+  });
+
+  it("does not take a model that is too large when the selected one is deleted", async () => {
+    await get();
+    mockRows.push({ ...mockRows[0], id: "mine", isActive: true, filePath: `${DIR}mine.gguf`, sizeBytes: 1e9 });
+    await useModelStore.getState().remove("mine");
+    expect(activate).not.toHaveBeenCalled();
   });
 });

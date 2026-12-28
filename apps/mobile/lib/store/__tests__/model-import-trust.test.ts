@@ -15,7 +15,7 @@ import * as FileSystem from "expo-file-system/legacy";
 import { insertModel } from "../../models/model-registry";
 import { validateGguf } from "../../llm/llm-engine";
 import { checkGgufFile } from "../../models/gguf-header";
-import { sha256File } from "../../native/file-hash";
+import { cancelModelImport, deleteImportedOriginal, importModelFile } from "../../native/model-import";
 import { deleteModelFile } from "../../models/download-manager";
 import { readAdjacentChecksum } from "../../models/integrity";
 
@@ -64,9 +64,12 @@ jest.mock("../../models/integrity", () => ({
   ...jest.requireActual("../../models/integrity"),
   readAdjacentChecksum: jest.fn(async () => null),
 }));
-jest.mock("../../native/file-hash", () => ({
-  ...jest.requireActual("../../native/file-hash"),
-  sha256File: jest.fn(async () => null),
+jest.mock("../../native/model-import", () => ({
+  unfinishedImportPath: (p: string) => `${p}.importing`,
+  removeUnfinishedImports: jest.fn(async () => {}),
+  importModelFile: jest.fn(),
+  cancelModelImport: jest.fn(),
+  deleteImportedOriginal: jest.fn(async () => {}),
 }));
 jest.mock("../../llm/llm-engine", () => ({
   loadModel: jest.fn(async () => {}),
@@ -87,7 +90,7 @@ jest.mock("../chat-store", () => ({
 }));
 
 const mockInsert = insertModel as jest.MockedFunction<typeof insertModel>;
-const mockSha = sha256File as jest.MockedFunction<typeof sha256File>;
+const mockImport = importModelFile as jest.MockedFunction<typeof importModelFile>;
 const mockHeader = checkGgufFile as jest.MockedFunction<typeof checkGgufFile>;
 const mockDelete = deleteModelFile as jest.MockedFunction<typeof deleteModelFile>;
 const mockAdjacent = readAdjacentChecksum as jest.MockedFunction<typeof readAdjacentChecksum>;
@@ -101,7 +104,7 @@ const URI = "content://downloads/my-merge.gguf";
 beforeEach(() => {
   jest.clearAllMocks();
   useModelStore.setState({ error: null, busy: false, installed: [] });
-  mockSha.mockResolvedValue(SHA);
+  mockImport.mockResolvedValue({ sizeBytes: 123, sha256: SHA, originalDeletable: false });
   mockHeader.mockResolvedValue({ ok: true, version: 3 });
   mockValidate.mockResolvedValue({ ok: true });
   mockAdjacent.mockResolvedValue(null);
@@ -156,35 +159,6 @@ describe("importLocalModel — user-supplied GGUF", () => {
     expect(useModelStore.getState().error).toMatch(/does not match/i);
   });
 
-  it("rejects when a checksum was given but hashing is unavailable", async () => {
-    mockSha.mockResolvedValue(null);
-
-    await importIt(SHA);
-
-    expect(mockInsert).not.toHaveBeenCalled();
-    expect(mockDelete).toHaveBeenCalled();
-    expect(useModelStore.getState().error).toMatch(/hashing is unavailable/i);
-  });
-
-  it("rejects when a checksum was given and hashing throws", async () => {
-    mockSha.mockRejectedValue(new Error("EIO"));
-
-    await importIt(SHA);
-
-    expect(mockInsert).not.toHaveBeenCalled();
-    expect(useModelStore.getState().error).toMatch(/could not verify/i);
-  });
-
-  it("still imports with no checksum when hashing is unavailable, as unverified", async () => {
-    mockSha.mockResolvedValue(null);
-
-    await importIt();
-
-    expect(mockInsert).toHaveBeenCalledWith(
-      expect.objectContaining({ trust: "unverified", sha256: null }),
-    );
-  });
-
   it("requires no HuggingFace repo or catalog filename", async () => {
     await importIt();
 
@@ -196,14 +170,13 @@ describe("importLocalModel — user-supplied GGUF", () => {
   it("copies into app-private storage and imports from THAT copy", async () => {
     await importIt();
 
-    // The SAF URI is a copy source and nothing else: the header check, the
-    // hash and the registry row all point at the app-private copy.
-    expect(mockFS.copyAsync).toHaveBeenCalledWith({
-      from: URI,
-      to: "file:///docs/models/my-merge.gguf",
+    // The SAF URI is a copy source and nothing else: the header check and the
+    // registry row point at the app-private copy.
+    expect(mockImport).toHaveBeenCalledWith(URI, "file:///docs/models/my-merge.gguf.importing", expect.anything());
+    expect(mockHeader).toHaveBeenCalledWith("file:///docs/models/my-merge.gguf.importing");
+    expect(mockFS.moveAsync).toHaveBeenCalledWith({
+      from: "file:///docs/models/my-merge.gguf.importing", to: "file:///docs/models/my-merge.gguf",
     });
-    expect(mockHeader).toHaveBeenCalledWith("file:///docs/models/my-merge.gguf");
-    expect(mockSha).toHaveBeenCalledWith("file:///docs/models/my-merge.gguf");
     expect(mockInsert).toHaveBeenCalledWith(
       expect.objectContaining({ filePath: "file:///docs/models/my-merge.gguf" }),
     );
@@ -221,10 +194,7 @@ describe("importLocalModel — user-supplied GGUF", () => {
 
     await importIt();
 
-    expect(mockFS.copyAsync).toHaveBeenCalledWith({
-      from: URI,
-      to: "file:///docs/models/my-merge-2.gguf",
-    });
+    expect(mockImport).toHaveBeenCalledWith(URI, "file:///docs/models/my-merge-2.gguf.importing", expect.anything());
     expect(mockInsert).toHaveBeenCalledWith(
       expect.objectContaining({ filePath: "file:///docs/models/my-merge-2.gguf" }),
     );
@@ -239,5 +209,56 @@ describe("importLocalModel — user-supplied GGUF", () => {
     expect(mockInsert).not.toHaveBeenCalled();
     expect(mockDelete).toHaveBeenCalled();
     expect(useModelStore.getState().error).toMatch(/bad magic/i);
+  });
+});
+
+describe("the copy itself", () => {
+  const state = () => useModelStore.getState();
+
+  it("shows how far it is, allows one at a time, and ends clean", async () => {
+    mockImport.mockImplementation(async (_uri, _path, onProgress) => {
+      onProgress("copy", 50, 200);
+      expect(state().importing).toMatchObject({ name: "my-merge.gguf", phase: "copy", bytesWritten: 50, bytesTotal: 200 });
+      expect(state().busy).toBe(false); // the app stays usable during a copy of minutes
+      await importIt();
+      state().cancelImport();
+      onProgress("check", 10, 200);
+      expect(state().importing).toMatchObject({ phase: "check" });
+      return { sizeBytes: 200, sha256: SHA, originalDeletable: false };
+    });
+    await importIt();
+    expect(mockImport).toHaveBeenCalledTimes(1);
+    expect(cancelModelImport).toHaveBeenCalledTimes(1);
+    expect(mockInsert).toHaveBeenCalledWith(expect.objectContaining({ sizeBytes: 200 }));
+    expect(state()).toMatchObject({ importing: null, busy: false, error: null });
+  });
+
+  it.each([
+    [{ code: "CANCELLED" }, null],
+    [{ code: "NO_SPACE", userInfo: { needed: 22.2e9, free: 15e9 } }, /needs 20\.7 GB free, and there is 14\.0 GB/],
+    [{ code: "NOT_GGUF" }, /not a GGUF/],
+    [{ code: "IMPORT_ERROR", message: "the stick is gone." }, /stopped: the stick is gone\. Nothing was imported/],
+  ])("says what happened: %j", async (failure, text) => {
+    mockImport.mockRejectedValue(failure);
+    await importIt();
+    expect(mockInsert).not.toHaveBeenCalled();
+    expect(state().importing).toBeNull();
+    if (text) expect(state().error).toMatch(text);
+    else expect(state().error).toBeNull();
+  });
+
+  it("offers the original only after a finished import of a file on the phone", async () => {
+    const offered = jest.fn();
+    const go = (checksum?: string) => state().importLocalModel(URI, "my-merge.gguf", checksum, offered);
+    await go();
+    mockImport.mockResolvedValue({ sizeBytes: 123, sha256: SHA, originalDeletable: true });
+    await go(OTHER_SHA);
+    expect(offered).not.toHaveBeenCalled();
+    await go();
+    const original = { uri: URI, name: "my-merge.gguf", keptPath: "file:///docs/models/my-merge.gguf", sizeBytes: 123 };
+    expect(offered).toHaveBeenCalledWith(original);
+    expect(deleteImportedOriginal).not.toHaveBeenCalled();
+    await state().deleteOriginal(original);
+    expect(deleteImportedOriginal).toHaveBeenCalledWith(original.uri, original.keptPath);
   });
 });

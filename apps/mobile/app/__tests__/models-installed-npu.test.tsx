@@ -88,7 +88,7 @@ beforeEach(() => {
   mockState = {
     installed: [], caps: null, freeBytes: null, busy: false, error: null,
     thinkingObservations: {},
-    progress: {}, activating: null, unloading: false, runtimeFault: null,
+    progress: {}, importing: null, cancelImport: jest.fn(), activating: null, unloading: false, runtimeFault: null,
     activationErrors: {}, npuInstallErrors: {}, npuCanceling: {},
     npuCatalog: [], npuPullability: null,
     npu: {
@@ -108,6 +108,28 @@ beforeEach(() => {
     remove: jest.fn(async () => {}), verifyIntegrity: jest.fn(),
     verifyNpuBundle: jest.fn(), clearError: jest.fn(),
   } as unknown as typeof mockState;
+});
+
+it("says why a model that is too large did not load, and asks before loading it", async () => {
+  const row = model("Big", { backend: "llama_cpp", artifact: "gguf", runtimeModelName: null, bundleFiles: [], sizeBytes: 21.2e9 });
+  mockState.caps = { totalRamMb: 15_300 } as never;
+  await renderScreen([row]);
+  const [card] = installedRow(row);
+  expect(textLines(card).join(" ")).toMatch(/At 19\.7 GB, this model is too large .* A smaller version/);
+  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+  await act(async () => { button(card, "Use this model").props.onPress(); });
+  expect(mockState.activate).not.toHaveBeenCalled();
+  await act(async () => { alert.mock.calls[0][2]![1].onPress!(); });
+  expect(mockState.activate).toHaveBeenCalledWith("Big");
+  alert.mockRestore();
+});
+
+it("shows a running import with Cancel", async () => {
+  mockState.importing = { name: "big.gguf", phase: "copy", bytesWritten: 5e9, bytesTotal: 20e9, etaSeconds: 60 };
+  await renderScreen([]);
+  expect(textLines(tree.root)).toContain("Copying big.gguf");
+  await act(async () => { button(tree.root, "Cancel").props.onPress(); });
+  expect(mockState.cancelImport).toHaveBeenCalled();
 });
 
 it("offers Continue for a download that stopped, and no Verify", async () => {
