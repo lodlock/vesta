@@ -8,6 +8,7 @@
 import {
   ChatClientError,
   requestJson,
+  readEvents,
   streamChat,
   streamText,
   type ChatCompletion,
@@ -132,6 +133,17 @@ export interface EngineRunFigures {
   firstTokenMs?: number;
   writtenTokens?: number;
   writtenPerSecond?: number;
+}
+
+/** Null: the engine does not measure it here. */
+export interface TokenFigures {
+  wallMs: number;
+  cpuMs: number;
+  readMib: number;
+  memoryMib: number | null;
+  cacheMib: number | null;
+  cacheHitPct: number | null;
+  cpuTempC: number | null;
 }
 
 type AnswerOptions = Pick<StreamOptions, "onDelta" | "signal">;
@@ -387,6 +399,21 @@ export class BigMoeEngine {
       const status = await native.status().catch(() => null);
       this.phase({ phase: status?.running ? "ready" : "idle" });
     }
+  }
+
+  /** The engine's own figures for every token, as long as it runs or until `signal`. */
+  async watch(onToken: (token: TokenFigures) => void, signal: AbortSignal): Promise<void> {
+    if (!this.access) return;
+    await readEvents(this.ports.fetch, `${this.access.root}/api/events`, this.access.headers, (e) => {
+      // Other events have no `wall_ms`. The engine says -1 for what it does not measure.
+      if (num(e.wall_ms) === undefined) return;
+      const measured = (v: unknown) => { const n = num(v); return n === undefined || n < 0 ? null : n; };
+      onToken({
+        wallMs: num(e.wall_ms)!, cpuMs: num(e.cpu_ms) ?? 0, readMib: num(e.read_mib) ?? 0,
+        memoryMib: measured(e.rss_mib), cacheMib: measured(e.cache_budget_mib),
+        cacheHitPct: measured(e.cache_hit_pct), cpuTempC: measured(e.cpu_temp_c),
+      });
+    }, signal);
   }
 
   /** Ends the answer being written, or the prompt being read. The stream then ends by itself. */

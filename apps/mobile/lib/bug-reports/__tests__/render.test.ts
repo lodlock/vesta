@@ -18,6 +18,7 @@ const PRIVATE: Record<Category, string> = {
   files: "My private novel",
   device: "Invented Phone 9",
   logs: "an older line",
+  figures: "2026-12-28T09:59:59.000Z,41.5",
 };
 
 describe.each(OUTPUT_FORMATS)("as %s", (format) => {

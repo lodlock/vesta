@@ -31,6 +31,7 @@ jest.mock("../../build/provenance", () => ({
 jest.mock("../../llm/llm-engine", () => ({ loadedSession: () => { throw new Error("engine is broken"); } }));
 jest.mock("../../diagnostics/event-log", () => ({
   flushEventLog: async () => undefined,
+  currentEventLogSettings: () => ({ enabled: mockLogOn, contentUntil: 0 }),
   loadEventLogSettings: async () => ({ enabled: mockLogOn, contentUntil: 0 }),
   readEvents: async () => Array.from({ length: 300 }, (_, i) => ({ at: i, n: i, content: "said something private" })),
   formatEvent: (e: { n: number; content: string | null }) => `event ${e.n} ${e.content ?? ""}`.trim(),
@@ -41,7 +42,9 @@ jest.mock("../../storage/database", () => ({
   getAllMemories: async () => [{ content: "a memory" }],
 }));
 
-import { addCaptured, captureFault, notePhone, readChat, reportError, reportMessage, reportNow } from "../capture";
+import { addCaptured, captureFault, notePhone, phoneAt, readChat, readLiveFigures, reportError, reportMessage, reportNow } from "../capture";
+import { sampleOf } from "../../live/figures";
+import { recordFigures } from "../../live/record";
 import { __forgetRecorderForTests, checkLastRun, installCrashRecorder } from "../crash";
 import {
   __forgetForTests, countRepeat, createReport, DEFAULT_SETTINGS, deleteReports, getMeta, getReport, getSettings, listReports,
@@ -270,4 +273,18 @@ it("has no way to send anything", () => {
 it("asks for no new permission", () => {
   const { expo } = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "..", "app.json"), "utf8"));
   expect(expo.android.permissions.filter((p: string) => /STORAGE|MEDIA|INTERNET|READ_LOGS|DUMP/.test(p))).toEqual([]);
+});
+
+it("takes heat and memory at a fault from the user's own record", async () => {
+  const at = Date.UTC(2026, 11, 1);
+  const phone = { heat: "severe", headroom: 1.1, batteryC: 46, batteryPercent: 1, batteryMa: 1, freeMemoryMb: 123, appMemoryMb: 1, appCpuMs: 1, cores: 8, gpuPct: null, freeStorageMb: 9 };
+  recordFigures(sampleOf({ at, phone, session: null, loading: false, progress: null, promptTokens: null, activity: null, run: null, tokens: null }, []));
+  const near = phoneAt(at + 5_000);
+  expect(fact("phone.heat", near)!.value).toBe("severe");
+  expect(fact("phone.batteryC", near)!.value).toBe(46);
+  expect(fact("phone.memoryFreeMb", near)!.value).toBe(123);
+  expect(fact("phone.cpuC", near)!.missing).toBe("unavailable");
+  expect(fact("phone.heat", phoneAt(at + 60_000))!.missing).toBe("notCollected");
+  expect(readLiveFigures(incident({ at }))).toHaveLength(2);
+  expect(readLiveFigures(incident({ at: at - 3_600_000 }))).toBeNull();
 });

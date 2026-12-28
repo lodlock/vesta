@@ -35,7 +35,7 @@ import type {
   ModelBackend,
 } from "./types";
 import type { FallbackFailureClass } from "../../models/fallback-execution-contract";
-import { BigMoeEngine, BigMoeError, type EngineRunFigures, type LoadedEngine } from "../../bigmoe/engine";
+import { BigMoeEngine, BigMoeError, type EngineRunFigures, type LoadedEngine, type TokenFigures } from "../../bigmoe/engine";
 import { setBigMoeActivity } from "../../bigmoe/activity";
 import { placesLayers, type BigMoeCompute, type ComputeOffer, type DenseShape } from "../../bigmoe/compute";
 import type { CurrentCompute } from "../../bigmoe/settings";
@@ -222,6 +222,11 @@ export class BigMoeBackend implements ModelBackend {
 
   loadedCompute(): BigMoeCompute | null {
     return this.session?.compute ?? null;
+  }
+
+  /** Tells every token's figures until the engine ends or `signal`. Ends at once without an engine. */
+  async watch(onToken: (token: TokenFigures) => void, signal: AbortSignal): Promise<void> {
+    await this.session?.engine.watch(onToken, signal);
   }
 
   /** The speed options of the loaded engine, for Diagnostics and bug reports. */

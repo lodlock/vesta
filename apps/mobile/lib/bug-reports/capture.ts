@@ -11,6 +11,7 @@
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 
+import { csvLines, type LiveSample } from "../live/figures";
 import type { PromptEdits } from "../orchestrator/prompt-edits";
 import { t, type StringId } from "../strings";
 import type { Message } from "../orchestrator/types";
@@ -172,10 +173,41 @@ export async function notePhone(): Promise<void> {
   phoneThen = [...phoneThen, { at, facts: facts.list }].slice(-30);
 }
 
-/** Facts that change by the minute: as they were when this answer ended, if they were measured then. */
+/** The user's own record of the live figures, at most 10 s from `at`. A broken one costs nothing. */
+function recordedAt(at: number): LiveSample | null {
+  try {
+    const { figuresBetween } = require("../live/record") as typeof import("../live/record");
+    return figuresBetween(at - 10_000, at + 1_000).at(-1) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The recorded figures from ten minutes before the fault to one after it. */
+export function readLiveFigures(incident: Incident): string[] | null {
+  const { figuresBetween } = require("../live/record") as typeof import("../live/record");
+  const samples = figuresBetween(incident.at - 600_000, incident.at + 60_000);
+  return samples.length > 0 ? csvLines(samples) : null;
+}
+
+/** Facts that change by the minute: as they were at that time, if they were measured then. */
 export function phoneAt(at: number): Fact[] {
+  const recorded = recordedAt(at);
+  const heat = new Facts("incident");
+  if (recorded) {
+    heat.add("phone", "batteryC", recorded.batteryC);
+    heat.add("phone", "cpuC", recorded.cpuC);
+  }
   const known = phoneThen.find((p) => Math.abs(p.at - at) < 2_000);
-  return known ? known.facts : BY_THE_MINUTE.map((id) => ({
+  if (known) return [...known.facts, ...heat.list];
+  if (recorded) {
+    const facts = new Facts("incident");
+    facts.add("phone", "memoryFreeMb", recorded.freeMemoryMb && Math.round(recorded.freeMemoryMb));
+    facts.add("phone", "heat", recorded.heat);
+    facts.add("phone", "storageFreeMb", recorded.freeStorageMb && Math.round(recorded.freeStorageMb));
+    return [...facts.list, ...heat.list];
+  }
+  return BY_THE_MINUTE.map((id) => ({
     id: `phone.${id}`, label: t(`bug.fact.${id}`), section: "phone", when: "incident", missing: "notCollected",
   }));
 }

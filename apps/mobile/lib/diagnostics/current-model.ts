@@ -53,7 +53,7 @@ import {
 import type { ThreadRoutingChange } from "../store/thread-routing-store";
 
 /** How each runtime is named in this card. */
-const RUNTIME_LABELS: Record<ModelBackendId, string> = {
+export const RUNTIME_LABELS: Record<ModelBackendId, string> = {
   llama_cpp: "llama.cpp (CPU)",
   geniex_llama_cpp: "Qualcomm GenieX / llama.cpp",
   qualcomm_npu: "Qualcomm NPU (QAIRT)",
@@ -61,7 +61,7 @@ const RUNTIME_LABELS: Record<ModelBackendId, string> = {
 };
 
 /** What a compute unit is called where a reader will see it. */
-const COMPUTE_LABELS: Record<LoadedSessionIdentity["computeUnit"], string> = {
+export const COMPUTE_LABELS: Record<LoadedSessionIdentity["computeUnit"], string> = {
   cpu: "CPU",
   gpu: "GPU",
   npu: "Hexagon HTP / NPU",

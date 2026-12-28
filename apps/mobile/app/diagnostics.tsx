@@ -82,6 +82,7 @@ import {
   gatherEventLog,
   type EventLogSnapshot,
 } from "../lib/diagnostics/event-log";
+import { LiveSwitch } from "../components/LiveSwitch";
 import { DiagnosticEventLogControls } from "../components/DiagnosticEventLogControls";
 import {
   formatChatGptPlanSection,
@@ -1205,6 +1206,8 @@ export default function DiagnosticsScreen() {
           </View>
         </>
       )}
+
+      <View style={styles.card}><LiveSwitch /></View>
 
       {/* The persisted event log's own controls (G24). Changing them refreshes the report so
           the header it carries states the setting the export was made under. */}

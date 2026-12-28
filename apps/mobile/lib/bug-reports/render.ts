@@ -41,11 +41,13 @@ export interface ApprovedReport {
   incident: { utc: string; kind: string; code: string | null; message: string | null; stack: string | null; repeats: number };
   facts: ApprovedFact[];
   log: string[];
-  /** null: excluded by the user. The same for the next two. */
+  /** null: excluded by the user. The same for the next four. */
   olderLog: string[] | null;
   conversation: { utc: string; role: string; text: string }[] | null;
   memories: string[] | null;
   ownPrompts: string[] | null;
+  /** CSV lines, the first with the names. */
+  liveFigures: string[] | null;
   included: Category[];
   excluded: Category[];
 }
@@ -99,6 +101,7 @@ export function approve(report: BugReport): ApprovedReport {
       : null,
     memories: include.memories && report.attached.memories ? report.attached.memories.map(chosen) : null,
     ownPrompts: include.prompts && report.attached.prompts ? report.attached.prompts.map(chosen) : null,
+    liveFigures: include.figures && report.attached.figures ? report.attached.figures.map(chosen) : null,
     included: CATEGORIES.filter((c) => include[c]),
     excluded: CATEGORIES.filter((c) => !include[c]),
   };
@@ -173,6 +176,10 @@ function oneReport(r: ApprovedReport, markdown: boolean): string {
   if (r.ownPrompts) {
     head(t("bug.category.prompts"));
     block(r.ownPrompts);
+  }
+  if (r.liveFigures) {
+    head(t("bug.category.figures"));
+    block(r.liveFigures);
   }
   head(t("bug.out.privacy"));
   list([

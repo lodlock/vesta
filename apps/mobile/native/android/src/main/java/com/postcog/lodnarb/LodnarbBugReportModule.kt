@@ -8,11 +8,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PersistableBundle
 import android.os.PowerManager
+import android.os.Process
 import android.os.StatFs
 import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
@@ -21,6 +23,8 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.WritableMap
+import java.io.File
 
 /** What a bug report needs from Android (lib/native/bug-reports.ts). It has no network code. */
 class LodnarbBugReportModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
@@ -71,6 +75,51 @@ class LodnarbBugReportModule(private val context: ReactApplicationContext) : Rea
             if (power == null) putNull("powerSave") else putBoolean("powerSave", power.isPowerSaveMode)
         })
     }
+
+    /** The figures of the overlay, about once per second. Runs on the module thread and only reads. */
+    @ReactMethod
+    fun liveState(promise: Promise) {
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val manager = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        // Android keeps the last battery message; no receiver stays registered.
+        val battery = runCatching { context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
+        val memory = runCatching {
+            ActivityManager.MemoryInfo().also { (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it) }
+        }.getOrNull()
+        val heat = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power?.currentThermalStatus else null
+        // NaN when asked too often or not supported.
+        val headroom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) power?.getThermalHeadroom(0) else null
+        val tenths = battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)?.takeIf { it != Int.MIN_VALUE }
+        val microamps = manager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)?.takeIf { it != Int.MIN_VALUE }
+        val percent = manager?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+        promise.resolve(Arguments.createMap().apply {
+            putString("heat", heat?.let { HEAT.getOrNull(it) ?: "status $it" })
+            putNumber("headroom", headroom?.takeIf { it.isFinite() }?.toDouble())
+            putNumber("batteryC", tenths?.let { it / 10.0 })
+            putNumber("batteryPercent", percent?.toDouble())
+            putNumber("batteryMa", microamps?.let { it / 1000.0 })
+            putNumber("freeMemoryMb", memory?.let { it.availMem / MB })
+            putNumber("appMemoryMb", ownMemoryMb())
+            putDouble("appCpuMs", Process.getElapsedCpuTime().toDouble())
+            putInt("cores", Runtime.getRuntime().availableProcessors())
+            putNumber("gpuPct", gpuPercent())
+            putNumber("freeStorageMb", runCatching { StatFs(context.filesDir.path).availableBytes / MB }.getOrNull())
+        })
+    }
+
+    private fun WritableMap.putNumber(key: String, value: Double?) {
+        if (value == null) putNull(key) else putDouble(key, value)
+    }
+
+    private fun ownMemoryMb(): Double? = runCatching {
+        File("/proc/self/status").useLines { lines -> lines.first { it.startsWith("VmRSS:") } }
+            .filter(Char::isDigit).toDouble() / 1024
+    }.getOrNull()
+
+    /** Adreno only, and most phones do not let an app read it. */
+    private fun gpuPercent(): Double? = runCatching {
+        File("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage").readText().filter(Char::isDigit).toDouble()
+    }.getOrNull()
 
     @ReactMethod
     fun appExits(max: Double, promise: Promise) {

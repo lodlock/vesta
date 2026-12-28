@@ -72,7 +72,8 @@ go through `approve()` like everything else. Reading foreign reports is not impl
 - Android's record gives a reason and a signal, not a native stack trace, and drops old entries.
 - An end for lack of memory is reported only when the app was on screen; in the background it is
   normal. The importance Android recorded decides that.
-- Heat, free memory and storage at the crash are unknown and marked `not collected`.
+- Heat, free memory and storage at the crash are known only when the user records the live figures
+  (`docs/LIVE-FIGURES.md`). Otherwise they are marked `not collected`.
 - A crash before the JavaScript part starts is seen only through Android's record.
 
 ## Not in this version

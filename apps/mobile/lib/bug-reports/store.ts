@@ -45,6 +45,8 @@ export const REPORT_MIGRATIONS: readonly string[] = [
    );
    CREATE INDEX reports_by_time ON reports (incident_at DESC);
    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
+  // The record of the live figures (lib/live/record.ts).
+  "CREATE TABLE figures (at INTEGER PRIMARY KEY, sample TEXT NOT NULL);",
 ];
 
 /** Untouched automatic reports. At the limit nothing is deleted; no new ones are made. */
@@ -137,7 +139,7 @@ export function createReport(incident: Incident, status: "captured" | "draft", t
     modifiedAt: now,
     text: { title, description: "", steps: "", expected: "", actual: "" },
     include: nothingIncluded(),
-    attached: { chat: null, memories: null, prompts: null, error: null },
+    attached: { chat: null, memories: null, prompts: null, figures: null, error: null },
     incident: clean(incident),
     repeats: 0,
     copiedAt: null,
@@ -246,6 +248,30 @@ export function getSettings(): BugReportSettings {
 
 export function setSettings(settings: BugReportSettings): void {
   setMeta("settings", settings);
+}
+
+/** About five and a half hours at one per second. The oldest make room. */
+export const MAX_FIGURES = 20_000;
+
+export function addFigures(samples: readonly { at: number }[]): void {
+  const database = open();
+  database.withTransactionSync(() => {
+    for (const s of samples) database.runSync("INSERT OR REPLACE INTO figures (at, sample) VALUES (?, ?)", s.at, JSON.stringify(s));
+    database.runSync("DELETE FROM figures WHERE at <= (SELECT at FROM figures ORDER BY at DESC LIMIT 1 OFFSET ?)", MAX_FIGURES);
+  });
+}
+
+export function readFigures<T>(from: number, to: number): T[] {
+  return open().getAllSync<{ sample: string }>("SELECT sample FROM figures WHERE at BETWEEN ? AND ? ORDER BY at", from, to)
+    .map((r) => JSON.parse(r.sample) as T);
+}
+
+export function countFigures(): number {
+  return open().getFirstSync<{ n: number }>("SELECT COUNT(*) AS n FROM figures")?.n ?? 0;
+}
+
+export function deleteFigures(): void {
+  open().runSync("DELETE FROM figures");
 }
 
 /** Tests only: what a new process starts with. */

@@ -77,6 +77,8 @@ export interface GenerationProgress {
   backend: ModelBackendId | null;
   /** Tokens forwarded to the caller's observer so far. */
   tokens: number;
+  /** Between the marks of thinking. False as well for a model whose thinking begins without one. */
+  thinking: boolean;
   /**
    * The test-seam case, when this call is the synthetic zero-output lane
    * (`./synthetic-lane-stall`) rather than a native one. Null for every real
@@ -106,6 +108,7 @@ export function beginGenerationProgress(purpose: RunPurpose): number {
     purpose,
     backend: null,
     tokens: 0,
+    thinking: false,
     synthetic: null,
   };
   return sequence;
@@ -134,9 +137,11 @@ export function noteGenerationPhase(
  * The first one moves the phase to `streaming`; the rest only count. Cheap on
  * purpose — it runs per token.
  */
-export function noteGenerationToken(sequence: number): void {
+export function noteGenerationToken(sequence: number, token = ""): void {
   if (!current || current.sequence !== sequence) return;
   current.tokens++;
+  if (token.includes("</think>")) current.thinking = false;
+  else if (token.includes("<think>")) current.thinking = true;
   if (current.phase !== "streaming") {
     current.phase = "streaming";
     current.since = Date.now();
