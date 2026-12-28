@@ -18,6 +18,11 @@ import {
 
 // Only the store boundary is replaced: render the real Models screen, its
 // compatibility breakdown, InstalledRow and all existing action controls.
+// This suite describes a build that has GenieX.
+jest.mock("../../lib/native/npu", () => ({
+  ...jest.requireActual("../../lib/native/npu"),
+  isNpuBuild: () => true,
+}));
 jest.mock("../../lib/models/npu-fit-prompt", () => ({
   confirmNpuUse: jest.fn(async () => true),
   confirmNpuTarget: jest.fn(async () => true),

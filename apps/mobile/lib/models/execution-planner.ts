@@ -118,7 +118,7 @@ function qualcommReadinessRefusal(
 ): { code: string; reason: string } | null {
   if (!npu.inBuild) {
     return { code: "runtime-missing",
-      reason: npu.reason ?? "This build has no Qualcomm runtime - see docs/NPU-BACKEND.md for how to build one in." };
+      reason: npu.reason ?? "It needs GenieX, which is not included in this version of the app." };
   }
   if (!npu.probed) {
     return { code: "runtime-unprobed",

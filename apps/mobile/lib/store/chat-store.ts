@@ -50,6 +50,7 @@ import { getPerfSettings, perfToLlmOptions } from "../llm/perf-config";
 import { runMemoryDecay } from "../orchestrator/memory-manager";
 import { warmSessionCache } from "../orchestrator/session-warmer";
 import { clearPrefixSessionCache } from "../llm/session-cache";
+import { missingEngineChatText } from "../models/engine-in-build";
 import { persistFailureNotice, modelLoadFailureNotice } from "./notices";
 import {
   DEFAULT_METADATA_VISIBILITY,
@@ -196,6 +197,8 @@ interface ChatState {
   modelLoaded: boolean;
   /** A selected model is being loaded right now (#131): neither "loaded" nor "no model". */
   modelLoading: boolean;
+  /** Why the selected model can never load in this app: its engine is not part of it. */
+  modelBlocked: string | null;
   modelPath: string | null;
   /**
    * How much per-message generation metadata the chat shows.
@@ -384,6 +387,8 @@ export const useChatStore = create<ChatState>((set, get) => {
     try {
       await ensureLegacyMigration();
       active = await getActiveModel();
+      const blocked = active ? missingEngineChatText(active) : null;
+      set({ modelBlocked: blocked });
       // The engine answers "what is loaded" and the registry answers "what is
       // selected"; the claim answers "and is there a reason they differ". All
       // three are read here, together, and the decision is taken once.
@@ -430,6 +435,8 @@ export const useChatStore = create<ChatState>((set, get) => {
           // fallbacks under its own engine claim.
           console.warn(`[chat-store] thread routing: ${outcome.primaryUnavailable.error}`);
         }
+      } else if (active && blocked) {
+        // Not a failure of the model: nothing is tried, and its row stays as it is.
       } else if (active && route.load) {
         // Before the load, not after, and awaited. The NPU backend refuses on
         // every unknown — no chipset, no probe — so a cold start straight into
@@ -965,6 +972,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   streamingText: "",
   modelLoaded: false,
   modelLoading: false,
+  modelBlocked: null,
   modelPath: null,
   metadataVisibility: DEFAULT_METADATA_VISIBILITY,
   error: null,

@@ -4857,6 +4857,18 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
   that moment got "not available", without a reason.
 - **Fix:** callers during the probe share it.
 
+### 148. An app without GenieX called NPU bundles "gone" and left deleted models' files behind
+**Status:** Fixed in source on `trip-build` (2026-12-27); not tried on a phone.
+
+- **Found** by reading the code of the first public build (10918), before anybody installed it.
+- **Cause:** without the bridge, `npuBundleInfo` answers "nothing" and `npuRemoveBundle` does
+  nothing. The app took the first for a missing bundle and marked the model faulty, and the second
+  for a finished deletion.
+- **Fix:** `lib/models/engine-in-build.ts` asks first whether the model's engine is in the app. If
+  not, the card and the chat say so and the saved state stays. `lib/models/geniex-files.ts` deletes
+  the files the entry recorded, only inside GenieX's model folder, and never one that another entry
+  uses. What it cannot vouch for stays, and the app says so.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

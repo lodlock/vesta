@@ -102,6 +102,7 @@ export default function ChatScreen() {
   // ends — the first press latches; a load in progress cannot be interrupted.
   const stopRequested = useChatStore((s) => s.stopRequested);
   const modelLoaded = useChatStore((s) => s.modelLoaded);
+  const modelBlocked = useChatStore((s) => s.modelBlocked);
   const modelLoading = useChatStore((s) => s.modelLoading);
   const error = useChatStore((s) => s.error);
   const notice = useChatStore((s) => s.notice);
@@ -324,7 +325,7 @@ export default function ChatScreen() {
           activeOpacity={0.8}
         >
           <Text style={styles.bannerText}>
-            No model yet — tap to download one
+            {modelBlocked ?? "No model yet — tap to download one"}
           </Text>
         </TouchableOpacity>
       )}

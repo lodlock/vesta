@@ -17,7 +17,9 @@ import type { InstalledModel, ModelRole } from "./types";
 export type ActivationRefusal =
   | "downloading"
   | "not-ready"
-  | "wrong-role";
+  | "wrong-role"
+  /** Its engine is not in this app variant (`engine-in-build.ts`). */
+  | "engine-missing";
 
 export type ActivationCheck =
   | { ok: true }

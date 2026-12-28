@@ -51,7 +51,8 @@ import {
   fetchExpectedSha256,
   type HfFile,
 } from "../models/hf-client";
-import { canActivate } from "../models/activation";
+import { canActivateHere, missingEngine, missingEngineText } from "../models/engine-in-build";
+import { deleteGenieXFiles, genieXFolder } from "../models/geniex-files";
 import { backendModelRef, npuRefusalFor } from "../llm/backends/registry";
 import {
   npuCatalogFor,
@@ -148,6 +149,7 @@ import type { BackendCleanupReceipt } from "../llm/cleanup-receipt";
 import { warmSessionCache } from "../orchestrator/session-warmer";
 import { getPerfSettings, perfToLlmOptions } from "../llm/perf-config";
 import { useChatStore } from "./chat-store";
+import { t } from "../strings";
 
 // Serializes the "first model auto-activates" decision so two near-simultaneous
 // downloads can't both fire a (multi-GB) load (H1 TOCTOU).
@@ -1093,7 +1095,9 @@ async function runActivation(
   // it does not consider: trust. An unverified model is labelled, not
   // blocked — blocking here while the UI didn't would be a second, invisible
   // policy.
-  const check = canActivate(model);
+  // A model whose engine is not in this app is refused here, before any check that would
+  // mark it faulty.
+  const check = canActivateHere(model);
   if (!check.ok) {
     failActivation(set, id, check.message);
     return;
@@ -1777,6 +1781,11 @@ export const useModelStore = create<ModelState>((set, get) => ({
       // process that was killed mid-pull. There is nothing to unwind, so the
       // teardown happens here, as it always did.
       const model = await getModelById(id);
+      if (model && missingEngine(model) === "GenieX") {
+        // Only GenieX knows where an unfinished download lies.
+        set({ error: t("models.delete.place", { model: model.displayName }) });
+        return;
+      }
       if (model?.runtimeModelName) {
         await npuRemoveBundle(model.runtimeModelName).catch(() => {});
       }
@@ -1814,6 +1823,11 @@ export const useModelStore = create<ModelState>((set, get) => ({
     try {
       const model = await getModelById(id);
       if (!model?.runtimeModelName) return;
+      const missing = missingEngineText(model);
+      if (missing) {
+        set({ error: missing });
+        return;
+      }
 
       const bundle = await npuBundleInfo(model.runtimeModelName);
       if (!bundle) {
@@ -2347,6 +2361,11 @@ export const useModelStore = create<ModelState>((set, get) => ({
     try {
       const model = await getModelById(id);
       if (!model) return;
+      const missing = missingEngineText(model);
+      if (missing) {
+        set({ error: missing });
+        return;
+      }
 
       const info = await FileSystem.getInfoAsync(model.filePath);
       if (!info.exists) {
@@ -2668,6 +2687,14 @@ export const useModelStore = create<ModelState>((set, get) => ({
     if (!model) return;
     const wasActive = model.isActive;
 
+    // Without GenieX in the app, its files are deleted here (lib/models/geniex-files.ts).
+    // Asked before anything is unloaded: a refusal changes nothing.
+    const withoutManager = !!model.runtimeModelName && missingEngine(model) === "GenieX";
+    if (withoutManager && !genieXFolder(model, FileSystem.documentDirectory ?? "")) {
+      set({ error: t("models.delete.place", { model: model.displayName }) });
+      return;
+    }
+
     // Is the live session holding THIS model's files? The registry's own flag,
     // or the engine's loaded path pointing at this row — all three lanes
     // (llama.rn, QAIRT, GenieX llama.cpp) set currentModelPath, so the path
@@ -2741,7 +2768,24 @@ export const useModelStore = create<ModelState>((set, get) => ({
     // Shared bytes (G22-M1): a file another row still names is not unlinked,
     // whichever of the two rows is deleted first. Only the row goes; the last
     // row to name the file takes the file with it.
-    if (model.runtimeModelName) {
+    let leftNote: string | null = null;
+    if (withoutManager) {
+      const result = await deleteGenieXFiles(model, await listInstalled())
+        .catch(() => ({ ok: false as const, reason: "failed" as const, left: [] as string[] }));
+      if (!result.ok) {
+        // The entry stays, so that Delete can be tried again.
+        await get().refresh();
+        set({ error: result.reason === "place"
+          ? t("models.delete.place", { model: model.displayName })
+          : t("models.delete.failed", { model: model.displayName, count: result.left.length || "some" }) });
+        return;
+      }
+      if (result.unknown.length > 0) {
+        leftNote = t("models.delete.leftUnknown", { model: model.displayName, count: result.unknown.length });
+      } else if (result.shared.length > 0) {
+        leftNote = t("models.delete.leftShared", { model: model.displayName, count: result.shared.length });
+      }
+    } else if (model.runtimeModelName) {
       await npuRemoveBundle(model.runtimeModelName).catch(() => {});
     } else if (sharers.length === 0) {
       await deleteModelFile(model.filePath);
@@ -2752,11 +2796,12 @@ export const useModelStore = create<ModelState>((set, get) => ({
     // left with no model loaded while others are installed (M1).
     if (wasActive) {
       const replacement = (await listInstalled()).find(
-        (m) => m.id !== id && m.state === "ready",
+        (m) => m.id !== id && m.state === "ready" && !missingEngine(m),
       );
       if (replacement) await get().activate(replacement.id);
     }
     await get().refresh();
+    if (leftNote) set({ error: leftNote });
   },
 
   cancel: async (id: string) => {

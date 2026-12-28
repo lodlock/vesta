@@ -115,6 +115,8 @@ jest.mock("../../models/model-registry", () => ({
 
 jest.mock("../../native/npu", () => ({
   ...jest.requireActual("../../native/npu"),
+  // These suites describe a build that has GenieX.
+  isNpuBuild: () => true,
   npuBundleInfo: jest.fn(async () => ({ modelName: "qualcomm/Qwen3-4B" })),
   npuRemoveBundle: jest.fn(async () => {}),
   onNpuPullProgress: jest.fn(() => () => {}),

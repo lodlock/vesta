@@ -23,6 +23,11 @@ import {
 } from "../../llm/fallback-session";
 import type { LoadedSessionIdentity } from "../../llm/cleanup-receipt";
 
+// This suite describes a build that has GenieX.
+jest.mock("../../native/npu", () => ({
+  ...jest.requireActual("../../native/npu"),
+  isNpuBuild: () => true,
+}));
 jest.mock("uuid", () => ({ v4: () => "test-uuid" }));
 jest.mock("../../llm/llm-engine", () => ({
   loadModel: jest.fn(async () => {}),

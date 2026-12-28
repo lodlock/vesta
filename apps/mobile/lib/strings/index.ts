@@ -24,6 +24,18 @@ export const EN = {
   // Chat composer
   "chat.input.placeholder": "Message...",
 
+  // Installed models whose engine this app variant does not have
+  "models.engineMissing.card": "Needs {engine}, which is not included in this version of the app. The model is fine and stays installed.",
+  "models.engineMissing.chat": "{model} needs {engine}, which is not included in this version of the app. Tap to choose another model.",
+  "models.delete.frees": "Remove \"{model}\" and free {size}?",
+  "models.delete.shared": "Remove \"{model}\"? Its file ({size}) stays, because {other} uses it.",
+  "models.delete.sizeUnknown": "an unknown amount of space",
+  "models.delete.place":
+    "{model} was not deleted. This version of the app cannot tell for certain where its files are, so it left them alone. A version with GenieX can delete it.",
+  "models.delete.failed": "{model} was not deleted completely: {count} of its files could not be removed. Try Delete again.",
+  "models.delete.leftUnknown": "{model} was deleted. {count} files in its folder were left, because it is not certain that they belong to it.",
+  "models.delete.leftShared": "{model} was deleted. {count} of its files were left, because another model uses them.",
+
   // BigMoE engine (brief 011): expert models larger than memory
   "bigmoe.compute.npuReads": "NPU reads, CPU writes",
   "bigmoe.compute.cpuOnly": "CPU only",

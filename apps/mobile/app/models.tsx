@@ -68,7 +68,9 @@ import {
   CHECK_AVAILABILITY_EXPLANATION,
 } from "../lib/models/npu-pullability";
 import { formatBytes, formatDuration, percent, fitLabel, type FitLabel } from "../lib/models/format";
-import { canActivate, canVerify } from "../lib/models/activation";
+import { canVerify } from "../lib/models/activation";
+import { canActivateHere, missingEngine } from "../lib/models/engine-in-build";
+import { deleteConfirmText } from "../lib/models/delete-confirm";
 import { KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
 import { colors, spacing, radii, typography } from "../lib/theme";
 
@@ -205,7 +207,7 @@ export default function ModelsScreen() {
   }, [unload]);
 
   const confirmRemove = (m: InstalledModel) => {
-    Alert.alert("Delete model", `Remove "${m.displayName}" and free ${formatBytes(m.sizeBytes)}?`, [
+    Alert.alert("Delete model", deleteConfirmText(m, installed), [
       { text: "Cancel", style: "cancel" },
       {
         text: "Delete",
@@ -766,6 +768,8 @@ function ActivateControl({
       </View>
     );
   }
+  // Selected, but this app has no engine for it: nothing is loaded, and nothing can be.
+  if (missingEngine(model)) return null;
   if (model.isActive) {
     if (unloading) {
       return (
@@ -793,7 +797,7 @@ function ActivateControl({
       </>
     );
   }
-  if (!canActivate(model).ok) return null;
+  if (!canActivateHere(model).ok) return null;
   // Another model is loading, an unload is running, or the runtime is in a fault state:
   // the store would refuse this tap anyway, so the button says so before it is pressed instead of after.
   const blocked = activating !== null || unloading || Boolean(runtimeFault);
@@ -841,7 +845,7 @@ function CatalogRow({
 }) {
   const prog = installed ? progress[installed.id] : undefined;
   const downloading = prog?.status === "downloading";
-  const activation = installed ? canActivate(installed) : null;
+  const activation = installed ? canActivateHere(installed) : null;
   // Verify and Delete both move or re-read the file a load is using. They go
   // away for as long as that load is running rather than failing underneath it.
   const loading = useModelStore((s) => s.activating) === installed?.id;
@@ -1039,7 +1043,7 @@ function InstalledActions({
     <View style={styles.btnRow}>
       {downloading && <CancelControl id={model.id} onCancel={onCancel} />}
       <ActivateControl model={model} onActivate={onActivate} onUnload={onUnload} />
-      {!downloading && !loading && !unloading && canVerify(model) && (
+      {!downloading && !loading && !unloading && !missingEngine(model) && canVerify(model) && (
         <TouchableOpacity style={[styles.btn, styles.btnOutline]} onPress={() => onVerify(model)} activeOpacity={0.7}>
           <Text style={styles.btnOutlineText}>Verify</Text>
         </TouchableOpacity>
@@ -1071,7 +1075,7 @@ function InstalledRow({
   onVerify: (m: InstalledModel) => void;
 }) {
   const downloading = progress?.status === "downloading";
-  const activation = canActivate(model);
+  const activation = canActivateHere(model);
   return (
     <View style={[styles.card, model.isActive && styles.cardActive]}>
       <View style={styles.rowHeader}>
@@ -1098,7 +1102,7 @@ function InstalledRow({
       {!downloading && <Provenance model={model} />}
       {!downloading && <Thinking model={model} />}
       {!downloading && <GenieXAlternateFacts model={model} />}
-      {!downloading && <GenieXComputeSelector model={model} />}
+      {!downloading && !missingEngine(model) && <GenieXComputeSelector model={model} />}
       {!downloading && <GenieXAlternateAction model={model} />}
       {!downloading && <BigMoeCard model={model} />}
       {!downloading && <BigMoeAction model={model} />}
@@ -1208,7 +1212,7 @@ function NpuSection({
           const row = installedFor(m);
           const prog = row ? progress[row.id] : undefined;
           const downloading = prog?.status === "downloading" || row?.state === "downloading";
-          const activation = row ? canActivate(row) : null;
+          const activation = row ? canActivateHere(row) : null;
           return (
             <View key={m.id} style={[styles.card, row?.isActive && styles.cardActive]}>
               <View style={styles.rowHeader}>
@@ -1502,7 +1506,7 @@ function HubCatalogSection({
         const prog = row ? progress[row.id] : undefined;
         const downloading =
           prog?.status === "downloading" || row?.state === "downloading";
-        const activation = row ? canActivate(row) : null;
+        const activation = row ? canActivateHere(row) : null;
         const error = errors[m.entry.name];
         // Derived once, rendered by name. See hubRowAction for why this is not
         // three inline comparisons.
