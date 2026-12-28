@@ -79,7 +79,7 @@ export default function BugReportsScreen() {
         {selected && selected.length > 0 && (
           <>
             <BugButton label={t("bug.previewSelected", { count: selected.length })} testID="bug-preview-selected"
-              onPress={() => router.push({ pathname: "/bug-report-preview", params: { ids: selected.join(",") } })} />
+              onPress={() => router.navigate({ pathname: "/bug-report-preview", params: { ids: selected.join(",") } })} />
             <BugButton danger label={t("bug.deleteSelected", { count: selected.length })} onPress={() => remove(selected)} testID="bug-delete-selected" />
           </>
         )}
@@ -132,7 +132,7 @@ export default function BugReportsScreen() {
         return (
           <TouchableOpacity
             style={[bug.card, { marginBottom: 8 }, on && bug.selectedCard]}
-            onPress={() => (selected ? toggle(item.id) : router.push({ pathname: "/bug-report", params: { id: item.id } }))}
+            onPress={() => (selected ? toggle(item.id) : router.navigate({ pathname: "/bug-report", params: { id: item.id } }))}
             onLongPress={() => toggle(item.id)}
             activeOpacity={0.7}
             accessibilityRole={selected ? "checkbox" : "button"}

@@ -134,7 +134,7 @@ export default function DocumentsScreen() {
       if (err instanceof EmbeddingModelMissingError) {
         Alert.alert(t.embedTitle, t.embedBody, [
           { text: t.cancel, style: "cancel" },
-          { text: t.getModel, onPress: () => router.push("/models") },
+          { text: t.getModel, onPress: () => router.navigate("/models") },
         ]);
       } else if (err instanceof UnsupportedDocumentError) {
         Alert.alert(t.unsupportedTitle, t.unsupportedBody);

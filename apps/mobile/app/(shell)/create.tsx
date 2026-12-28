@@ -22,7 +22,7 @@ export default function CreateScreen() {
       ) : (
         <ShellSection title={destinationTitle("core.create", layout, language)}>
           {workspaces.map((w) => (
-            <ShellRow key={w.id} title={w.title} onPress={() => router.push(w.href)} />
+            <ShellRow key={w.id} title={w.title} onPress={() => router.navigate(w.href)} />
           ))}
         </ShellSection>
       )}

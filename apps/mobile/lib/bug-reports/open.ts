@@ -6,12 +6,12 @@ import { t } from "../strings";
 
 let busy = false;
 
-export async function openReport(router: Pick<ReturnType<typeof useRouter>, "push">, make: () => Promise<string>): Promise<void> {
+export async function openReport(router: Pick<ReturnType<typeof useRouter>, "navigate">, make: () => Promise<string>): Promise<void> {
   if (busy) return;
   busy = true;
   try {
     const id = await make();
-    router.push({ pathname: "/bug-report", params: { id } });
+    router.navigate({ pathname: "/bug-report", params: { id } });
   } catch (err) {
     Alert.alert(t("bug.title"), t("bug.failed", { reason: err instanceof Error ? err.message : String(err) }));
   } finally {

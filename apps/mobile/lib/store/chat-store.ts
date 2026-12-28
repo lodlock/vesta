@@ -64,6 +64,7 @@ import { beginModelLoad, endModelLoad } from "../llm/load-progress";
 import { needsQualcommRuntime } from "../models/npu-compat";
 import { backendModelRef } from "../llm/backends/registry";
 import { timePhase, markSkippedModel } from "../dev/startup-trace";
+import { afterFirstScreen } from "../navigation/first-screen";
 import * as FileSystem from "expo-file-system/legacy";
 import {
   ensureLegacyMigration,
@@ -195,7 +196,10 @@ interface ChatState {
   stopRequested: StopRequest | null;
   streamingText: string;
   modelLoaded: boolean;
-  /** A selected model is being loaded right now (#131): neither "loaded" nor "no model". */
+  /**
+   * A selected model is being loaded right now, or it is not known yet whether there is one
+   * (#131, #152): neither "loaded" nor "no model".
+   */
   modelLoading: boolean;
   /** Why the selected model can never load in this app: its engine is not part of it. */
   modelBlocked: string | null;
@@ -971,7 +975,9 @@ export const useChatStore = create<ChatState>((set, get) => {
   stopRequested: null,
   streamingText: "",
   modelLoaded: false,
-  modelLoading: false,
+  // Until the first look at the selection has settled nobody knows whether there is a model. The
+  // composer must work meanwhile, and "no model" would be a claim (#152).
+  modelLoading: true,
   modelBlocked: null,
   modelPath: null,
   metadataVisibility: DEFAULT_METADATA_VISIBILITY,
@@ -1043,7 +1049,10 @@ export const useChatStore = create<ChatState>((set, get) => {
       });
       // Not awaited (#131): the chat, the history and everything LODNARB answers without a model
       // are usable while the weights load. A turn that needs the model waits for this same load.
-      void timePhase("model", () => get().ensureModelLoaded()).catch(() => {});
+      // It starts only once the first screen reacts (#152).
+      void afterFirstScreen()
+        .then(() => timePhase("model", () => get().ensureModelLoaded()))
+        .catch(() => {});
     }
 
     // Ask once whether a Qualcomm runtime exists in this build, so the

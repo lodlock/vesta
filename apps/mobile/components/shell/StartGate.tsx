@@ -9,6 +9,7 @@ import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { router, usePathname } from "expo-router";
 import { showChat, startScreen } from "../../lib/navigation/launch";
+import { firstScreenMounted } from "../../lib/navigation/first-screen";
 import { useShellStore } from "../../lib/navigation/shell-store";
 import { colors } from "../../lib/theme";
 
@@ -32,6 +33,8 @@ export function StartGate({ children }: { children: ReactNode }) {
     // Mount only: this is the launch decision, not something to repeat.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => { if (open) firstScreenMounted(); }, [open]);
 
   // A request for the chat while the app is already showing something.
   useEffect(() => {

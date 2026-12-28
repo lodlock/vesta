@@ -57,7 +57,7 @@ export default function HomeScreen() {
 
       <ShellSection title={s.homeGoTo}>
         {workspaceDestinations().map((w) => (
-          <ShellRow key={w.id} title={w.title} onPress={() => router.push(w.href)} />
+          <ShellRow key={w.id} title={w.title} onPress={() => router.navigate(w.href)} />
         ))}
         <DestinationRow id="core.library" />
         <DestinationRow id="core.models" />

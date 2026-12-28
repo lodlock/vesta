@@ -7,7 +7,7 @@ import { incident, memoryDatabase, SECRETS } from "../../lib/bug-reports/__tests
 
 const mockDb = memoryDatabase();
 const mockParams: Record<string, string> = {};
-const mockRouter = { push: jest.fn(), back: jest.fn() };
+const mockRouter = { navigate: jest.fn(), back: jest.fn() };
 const mockCopy = jest.fn(async (_label: string, _text: string) => undefined);
 const mockSave = jest.fn(async (_name: string, _mime: string, _text: string) => true);
 let mockId = 0;
@@ -113,7 +113,7 @@ it("lists reports, takes several to the preview, and deletes only after a questi
   await press("bug-select");
   await press("bug-select-all");
   await press("bug-preview-selected");
-  expect(mockRouter.push).toHaveBeenCalledWith({ pathname: "/bug-report-preview", params: { ids: ids.join(",") } });
+  expect(mockRouter.navigate).toHaveBeenCalledWith({ pathname: "/bug-report-preview", params: { ids: ids.join(",") } });
   await press("bug-delete-selected");
   expect(listReports()).toHaveLength(2);
   await act(async () => alert.mock.calls[0][2]![1].onPress!());
@@ -121,5 +121,5 @@ it("lists reports, takes several to the preview, and deletes only after a questi
   await press("bug-option-json");
   await press("bug-options-reset");
   await press("bug-new");
-  expect(mockRouter.push).toHaveBeenLastCalledWith({ pathname: "/bug-report", params: { id: "new-id" } });
+  expect(mockRouter.navigate).toHaveBeenLastCalledWith({ pathname: "/bug-report", params: { id: "new-id" } });
 });

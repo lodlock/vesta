@@ -4904,15 +4904,20 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
 - **Note:** a FAT32 stick holds no file of 4 GB or more. exFAT does, if the phone can read it.
 
 ### 152. After a cold start the app ignored taps for seconds, then carried them all out
-**Status:** Cause fixed, not measured on a phone; the rest is open.
+**Status:** Fixed in code, not measured on a phone.
 
 - **Cause (from the code):** `initLlama` in llama.rn lists the processors before it hands the load to
   a worker. The first listing compiles every OpenCL program, on the JS thread that also handles taps.
 - **Fix:** `lib/llm/llama-devices.ts` asks for the device list first, which does the same work on a
   worker. Both `initLlama` calls wait for it; a test refuses a call that does not.
-- **Open:** start the load only after the first screen reacts; typing before the active model is
-  known; `router.push` opens a screen once per tap (the same target must open once); a start-up time
-  line in Diagnostics.
+- The load at a start waits until the first screen is drawn and the JS thread is free, at most four
+  seconds (`lib/navigation/first-screen.ts`). The composer works from the first moment; a message
+  sent early waits for the load, with the usual loading line.
+- Screens are opened with `router.navigate`, which does nothing when that very screen is already in
+  front. A test refuses `router.push`.
+- Diagnostics → Startup has a time line: first screen, reacts to taps, first touch, model load begin
+  and end, longest pause. The event log keeps one line of these numbers (`start_timeline`), so a bug
+  report has them too.
 
 ### 153. The keep-alive service could take the app down in the background
 **Status:** Fixed in code, not tried on a phone.

@@ -304,6 +304,21 @@ describe("moving around", () => {
     expect(mockSettingsLife).toEqual({ mounts: 2, unmounts: 1 });
   });
 
+  it("five taps on the same target open it once, and one Back returns (#152)", async () => {
+    await launch();
+    // All in one go, as the queued taps of a frozen start arrive.
+    await run(() => { for (let i = 0; i < 5; i++) router.navigate("/history"); });
+    expect(shown).toBe("/history");
+    await back();
+    expect(shown).toBe("/");
+    // With a parameter as well, and spread over time.
+    for (let i = 0; i < 3; i++) await run(() => router.navigate({ pathname: "/models", params: { id: "a" } }));
+    expect(shown).toBe("/models");
+    await back();
+    expect(shown).toBe("/");
+    expect(await back()).toBe(false);
+  });
+
   it("marks the tab in front as selected", async () => {
     await launch();
     await press("shell-tab-library");

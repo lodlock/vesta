@@ -10,13 +10,13 @@ export function DestinationRow({ id }: { id: CoreDestinationId }) {
   const router = useRouter();
   const layout = useShellStore((s) => s.layout);
   const language = useChatStore((s) => s.language);
-  const { href, route } = DESTINATIONS[id];
+  const { href } = DESTINATIONS[id];
   return (
     <ShellRow
       title={destinationTitle(id, layout, language)}
       detail={shellStrings(language).detail[id]}
-      // A shell route is a tab to switch to; anything else is pushed above the shell.
-      onPress={() => (route ? router.navigate(href) : router.push(href))}
+      // Switches to a tab, or opens the screen above the shell. Never twice, see open-once.test.ts.
+      onPress={() => router.navigate(href)}
       testID={`go-${id}`}
     />
   );

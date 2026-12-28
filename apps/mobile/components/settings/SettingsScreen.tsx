@@ -426,7 +426,7 @@ export default function SettingsScreen() {
         <View style={styles.btnRow}>
           <TouchableOpacity
             style={[styles.btn, styles.btnPrimary]}
-            onPress={() => router.push("/models")}
+            onPress={() => router.navigate("/models")}
             activeOpacity={0.7}
           >
             <Text style={styles.btnPrimaryText}>
@@ -446,7 +446,7 @@ export default function SettingsScreen() {
       <Text style={styles.sectionTitle}>Fallback profile</Text>
       <View style={styles.card}>
         <Text style={styles.knowledgeDesc}>Choose an advisory profile for installed models in each compute lane. Automatic fallback is not enabled.</Text>
-        <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={() => router.push("/fallback-profile")} activeOpacity={0.7}>
+        <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={() => router.navigate("/fallback-profile")} activeOpacity={0.7}>
           <Text style={styles.btnPrimaryText}>Configure Fallback Profile</Text>
         </TouchableOpacity>
       </View>
@@ -454,7 +454,7 @@ export default function SettingsScreen() {
       <Text style={styles.sectionTitle}>Frontier providers (advanced)</Text>
       <View style={styles.card}>
         <Text style={styles.knowledgeDesc}>View the provider catalog, override defaults, and add custom providers. Automatic routing to these providers is not enabled.</Text>
-        <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={() => router.push("/frontier-providers")} activeOpacity={0.7}>
+        <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={() => router.navigate("/frontier-providers")} activeOpacity={0.7}>
           <Text style={styles.btnPrimaryText}>Configure Frontier Providers</Text>
         </TouchableOpacity>
       </View>
@@ -504,7 +504,7 @@ export default function SettingsScreen() {
         </Text>
         <TouchableOpacity
           style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
-          onPress={() => router.push("/memories")}
+          onPress={() => router.navigate("/memories")}
           activeOpacity={0.7}
         >
           <Text style={styles.btnPrimaryText}>Review Memories</Text>
@@ -520,7 +520,7 @@ export default function SettingsScreen() {
         </Text>
         <TouchableOpacity
           style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
-          onPress={() => router.push("/documents")}
+          onPress={() => router.navigate("/documents")}
           activeOpacity={0.7}
         >
           <Text style={styles.btnPrimaryText}>Manage Documents</Text>
@@ -568,7 +568,7 @@ export default function SettingsScreen() {
         <Text style={styles.knowledgeDesc}>{t("sampling.settingsHint")}</Text>
         <TouchableOpacity
           style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
-          onPress={() => router.push("/sampling")}
+          onPress={() => router.navigate("/sampling")}
           activeOpacity={0.8}
           accessibilityRole="button"
           testID="open-sampling"
@@ -804,7 +804,7 @@ export default function SettingsScreen() {
         </Text>
         <TouchableOpacity
           style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
-          onPress={() => router.push("/diagnostics")}
+          onPress={() => router.navigate("/diagnostics")}
           activeOpacity={0.8}
         >
           <Text style={styles.btnPrimaryText}>Open Diagnostics</Text>
@@ -816,7 +816,7 @@ export default function SettingsScreen() {
         <Text style={styles.knowledgeDesc}>{t("bug.settings.hint")}</Text>
         <TouchableOpacity
           style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
-          onPress={() => router.push("/bug-reports")}
+          onPress={() => router.navigate("/bug-reports")}
           activeOpacity={0.8}
           accessibilityRole="button"
           testID="open-bug-reports"
@@ -877,7 +877,7 @@ export default function SettingsScreen() {
             </Text>
             <TouchableOpacity
               style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
-              onPress={() => router.push("/router-spike")}
+              onPress={() => router.navigate("/router-spike")}
               activeOpacity={0.8}
             >
               <Text style={styles.btnPrimaryText}>Open Router Developer Screen</Text>
@@ -907,7 +907,7 @@ export default function SettingsScreen() {
         </Text>
         <TouchableOpacity
           style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
-          onPress={() => router.push("/mcp")}
+          onPress={() => router.navigate("/mcp")}
           activeOpacity={0.8}
         >
           <Text style={styles.btnPrimaryText}>Configure MCP</Text>

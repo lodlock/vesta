@@ -116,7 +116,7 @@ export default function BugReportScreen() {
 
       <View style={bug.row}>
         <BugButton primary label={t("bug.preview")} testID="bug-preview"
-          onPress={() => router.push({ pathname: "/bug-report-preview", params: { ids: id } })} />
+          onPress={() => router.navigate({ pathname: "/bug-report-preview", params: { ids: id } })} />
         <BugButton label={t(report.status === "ready" ? "bug.markDraft" : "bug.markReady")} testID="bug-ready"
           onPress={() => save({ status: report.status === "ready" ? "draft" : "ready" })} />
         <BugButton danger label={t("bug.delete.confirm")} onPress={remove} testID="bug-delete" />

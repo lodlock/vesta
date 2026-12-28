@@ -135,9 +135,9 @@ describe("headlines keep the verdict and lose only the detail", () => {
   });
 
   it("summarizes the remaining detail sections without inventing a measurement", () => {
-    expect(startupHeadline({ phases: {}, skippedModel: false, at: null }).summary)
+    expect(startupHeadline({ phases: {}, skippedModel: false, at: null, moments: {}, longestPause: null }).summary)
       .toBe("total to ready not reported");
-    expect(startupHeadline({ phases: { total: 912 }, skippedModel: true, at: 1 }).summary)
+    expect(startupHeadline({ phases: { total: 912 }, skippedModel: true, at: 1, moments: {}, longestPause: null }).summary)
       .toBe("total to ready: 912 ms · model load skipped (assistant launch)");
 
     expect(assistHeadline(null, 0).summary).toBe("no model-backed assistant turn yet");

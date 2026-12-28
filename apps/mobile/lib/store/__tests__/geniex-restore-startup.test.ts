@@ -22,6 +22,8 @@ import { prepareNpuBackend } from "../../models/npu-ready";
 import type { InstalledModel } from "../../models/types";
 
 // This suite describes a build that has GenieX.
+let mockFirstScreen: Promise<void> = Promise.resolve();
+jest.mock("../../navigation/first-screen", () => ({ afterFirstScreen: () => mockFirstScreen }));
 jest.mock("../../native/npu", () => ({
   ...jest.requireActual("../../native/npu"),
   isNpuBuild: () => true,
@@ -261,6 +263,22 @@ describe("startup does not wait for the model", () => {
     release();
     await useChatStore.getState().ensureModelLoaded();
     expect(useChatStore.getState()).toMatchObject({ modelLoaded: true, modelLoading: false });
+  });
+
+  it("at a start the load waits for the first screen, and nobody is told there is no model (#152)", async () => {
+    mockActive.mockResolvedValue(row({}));
+    held()();
+    let shown!: () => void;
+    mockFirstScreen = new Promise<void>((r) => { shown = r; });
+    useChatStore.setState({ modelLoading: useChatStore.getInitialState().modelLoading });
+    await useChatStore.getState().init();
+    await settle();
+    expect(calls).not.toContain("load");
+    expect(useChatStore.getState()).toMatchObject({ modelLoaded: false, modelLoading: true });
+    shown();
+    for (let i = 0; i < 4; i++) await settle();
+    expect(calls).toContain("load");
+    mockFirstScreen = Promise.resolve();
   });
 
   it("everyone who asks meanwhile shares the one load", async () => {

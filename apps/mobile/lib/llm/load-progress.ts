@@ -2,6 +2,7 @@
 // for the GenieX lanes there is none, and the display shows the seconds so far instead.
 
 import { create } from "zustand";
+import { markStartup } from "../dev/startup-trace";
 import { t } from "../strings";
 
 interface LoadProgress {
@@ -15,11 +16,14 @@ const NONE: LoadProgress = { startedAt: null, percent: null };
 export const useLoadProgress = create<LoadProgress>(() => NONE);
 
 export function beginModelLoad(now = Date.now()): void {
+  markStartup("modelLoadBegin");
   useLoadProgress.setState({ startedAt: now, percent: null });
 }
 
 export function endModelLoad(): void {
-  if (useLoadProgress.getState().startedAt !== null) useLoadProgress.setState(NONE);
+  if (useLoadProgress.getState().startedAt === null) return;
+  markStartup("modelLoadEnd");
+  useLoadProgress.setState(NONE);
 }
 
 /** 0 and 100 say nothing useful: llama.rn sends both by itself, also without a real figure. */

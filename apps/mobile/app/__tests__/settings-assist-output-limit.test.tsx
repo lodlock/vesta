@@ -39,7 +39,7 @@ jest.mock("../../lib/store/chat-store", () => ({
       setMetadataVisibility: jest.fn(),
     }),
 }));
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: mockPush }) }));
+jest.mock("expo-router", () => ({ useRouter: () => ({ navigate: mockPush }) }));
 jest.mock("expo-document-picker", () => ({
   getDocumentAsync: jest.fn(async () => ({ canceled: true })),
 }));

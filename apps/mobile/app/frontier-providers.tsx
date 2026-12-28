@@ -184,7 +184,7 @@ function TransportBlock({ provider, t, run }: { provider: EffectiveProvider; t: 
 
 function PlanAccountLink() {
   const router = useRouter();
-  return <Button label="ChatGPT plan account" testID="open-chatgpt-plan" onPress={() => router.push("/chatgpt-plan")} />;
+  return <Button label="ChatGPT plan account" testID="open-chatgpt-plan" onPress={() => router.navigate("/chatgpt-plan")} />;
 }
 
 function ProviderCard({ provider: p, open, onToggleOpen, run, account }: {

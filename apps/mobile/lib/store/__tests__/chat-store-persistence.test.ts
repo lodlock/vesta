@@ -23,6 +23,8 @@ import { loadModel, isLoaded, getModelInfo } from "../../llm/llm-engine";
 import { getActiveModel } from "../../models/model-registry";
 import * as FileSystem from "expo-file-system/legacy";
 
+const mockFirstScreen: Promise<void> = Promise.resolve();
+jest.mock("../../navigation/first-screen", () => ({ afterFirstScreen: () => mockFirstScreen }));
 jest.mock("uuid", () => {
   let n = 0;
   return { v4: () => `id-${++n}` };

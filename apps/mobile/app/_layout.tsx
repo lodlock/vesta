@@ -22,7 +22,7 @@ import {
   getAssistLaunch,
   getProcessStartMillis,
 } from "../lib/native/assist";
-import { finishTrace, recordNativeToJs } from "../lib/dev/startup-trace";
+import { finishTrace, markStartup, recordNativeToJs } from "../lib/dev/startup-trace";
 import { unloadEmbeddingModel, isEmbeddingLoaded } from "../lib/llm/embed-engine";
 import { colors } from "../lib/theme";
 import { openRequestedConversation, type ChatSurfaceNavigation } from "../lib/lockscreen/continuation";
@@ -59,7 +59,7 @@ function openContinuedConversation(navMounted: boolean): void {
 function offerCrashReport(id: string): void {
   Alert.alert(t("bug.crash.title"), t("bug.crash.body"), [
     { text: t("bug.crash.later"), style: "cancel" },
-    { text: t("bug.crash.open"), onPress: () => router.push({ pathname: "/bug-report", params: { id } }) },
+    { text: t("bug.crash.open"), onPress: () => router.navigate({ pathname: "/bug-report", params: { id } }) },
   ]);
 }
 
@@ -270,47 +270,50 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <StatusBar style="dark" />
       <StartGate>
-        <Stack
-          screenOptions={{
-            headerStyle: { backgroundColor: colors.surface },
-            headerTintColor: colors.textPrimary,
-            headerTitleStyle: { fontWeight: "600", fontSize: 17 },
-            headerShadowVisible: false,
-            contentStyle: { backgroundColor: colors.bg },
-          }}
-        >
-          <Stack.Screen name="(shell)" options={{ headerShown: false }} />
-          <Stack.Screen name="discover" options={{ title: destinationTitle("core.discover", "assistant", language) }} />
-          <Stack.Screen
-            name="history"
-            options={{ title: "Conversations" }}
-          />
-          <Stack.Screen name="fallback-profile" options={{ title: "Fallback Profile" }} />
-          <Stack.Screen name="frontier-providers" options={{ title: "Frontier Providers" }} />
-          <Stack.Screen name="chatgpt-plan" options={{ title: "ChatGPT Plan" }} />
-          <Stack.Screen
-            name="models"
-            options={{ title: "Models" }}
-          />
-          <Stack.Screen
-            name="documents"
-            options={{ title: "Documents" }}
-          />
-          <Stack.Screen
-            name="memories"
-            options={{ title: "Memory" }}
-          />
-          <Stack.Screen
-            name="diagnostics"
-            options={{ title: "Diagnostics" }}
-          />
-          <Stack.Screen name="sampling" options={{ title: t("sampling.title") }} />
-          <Stack.Screen name="bug-reports" options={{ title: t("bug.title") }} />
-          <Stack.Screen name="bug-report" options={{ title: t("bug.report") }} />
-          <Stack.Screen name="bug-report-preview" options={{ title: t("bug.preview.title") }} />
-          <Stack.Screen name="mcp" options={{ title: "MCP Server" }} />
-          <Stack.Screen name="router-spike" options={{ title: "Router Spike" }} />
-        </Stack>
+        {/* Only notes that the first touch was handled; it never takes one. */}
+        <View style={{ flex: 1 }} onStartShouldSetResponderCapture={() => { markStartup("firstTouch"); return false; }}>
+          <Stack
+            screenOptions={{
+              headerStyle: { backgroundColor: colors.surface },
+              headerTintColor: colors.textPrimary,
+              headerTitleStyle: { fontWeight: "600", fontSize: 17 },
+              headerShadowVisible: false,
+              contentStyle: { backgroundColor: colors.bg },
+            }}
+          >
+            <Stack.Screen name="(shell)" options={{ headerShown: false }} />
+            <Stack.Screen name="discover" options={{ title: destinationTitle("core.discover", "assistant", language) }} />
+            <Stack.Screen
+              name="history"
+              options={{ title: "Conversations" }}
+            />
+            <Stack.Screen name="fallback-profile" options={{ title: "Fallback Profile" }} />
+            <Stack.Screen name="frontier-providers" options={{ title: "Frontier Providers" }} />
+            <Stack.Screen name="chatgpt-plan" options={{ title: "ChatGPT Plan" }} />
+            <Stack.Screen
+              name="models"
+              options={{ title: "Models" }}
+            />
+            <Stack.Screen
+              name="documents"
+              options={{ title: "Documents" }}
+            />
+            <Stack.Screen
+              name="memories"
+              options={{ title: "Memory" }}
+            />
+            <Stack.Screen
+              name="diagnostics"
+              options={{ title: "Diagnostics" }}
+            />
+            <Stack.Screen name="sampling" options={{ title: t("sampling.title") }} />
+            <Stack.Screen name="bug-reports" options={{ title: t("bug.title") }} />
+            <Stack.Screen name="bug-report" options={{ title: t("bug.report") }} />
+            <Stack.Screen name="bug-report-preview" options={{ title: t("bug.preview.title") }} />
+            <Stack.Screen name="mcp" options={{ title: "MCP Server" }} />
+            <Stack.Screen name="router-spike" options={{ title: "Router Spike" }} />
+          </Stack>
+        </View>
       </StartGate>
     </SafeAreaProvider>
   );

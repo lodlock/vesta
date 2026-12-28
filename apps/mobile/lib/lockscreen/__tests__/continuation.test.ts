@@ -614,7 +614,7 @@ describe("the app wires Open chat to its navigator", () => {
     expect(src).toMatch(/openRequestedConversation\(useChatStore\.getState\(\), navMounted \? chatSurface : null\)/);
     expect(src).toMatch(/dismissTo: \(\) => useShellStore\.getState\(\)\.requestChat\(\)/);
     expect(src).toMatch(/if \(opened && !navMounted\) useShellStore\.getState\(\)\.requestChat\(\)/);
-    expect(src).toMatch(/<StartGate>\s*<Stack/);
+    expect(src).toMatch(/<StartGate>[\s\S]{0,300}<Stack\b/);
     expect(src).toMatch(/state === "active" && initDone\.current\) openContinuedConversation\(true\)/);
     expect(src).not.toMatch(/takeConversationOpenRequest/);
   });

@@ -17,6 +17,8 @@
 // written anywhere. The point is to answer "is this us or is this Android",
 // which no amount of reasoning about the code can settle.
 
+import { AppState } from "react-native";
+
 export type StartupPhase =
   | "nativeToJs"
   | "database"
@@ -30,9 +32,68 @@ export interface StartupTrace {
   /** True when this launch deliberately skipped the model (an assist launch). */
   skippedModel: boolean;
   at: number | null;
+  /** When things happened, in ms after JavaScript started. Only the first time each. */
+  moments: Partial<Record<StartupMoment, number>>;
+  /** The longest time the app could not react to a tap during the start, and when that began. */
+  longestPause: { ms: number; at: number } | null;
 }
 
-const trace: StartupTrace = { phases: {}, skippedModel: false, at: null };
+export type StartupMoment =
+  | "firstScreen" // the first screen is drawn
+  | "responsive" // the JS thread is free again: a tap would be answered
+  | "firstTouch" // the user's first touch was handled
+  | "modelLoadBegin"
+  | "modelLoadEnd";
+
+const JS_STARTED_AT = Date.now();
+const trace: StartupTrace = { phases: {}, skippedModel: false, at: null, moments: {}, longestPause: null };
+
+export function markStartup(moment: StartupMoment, now = Date.now()): void {
+  trace.moments[moment] ??= now - JS_STARTED_AT;
+}
+
+const BEAT_MS = 100;
+const WATCH_MS = 30_000;
+/** A model load may go on for longer; after this the watch ends in any case. */
+const WATCH_LIMIT_MS = 180_000;
+
+let watching = false;
+
+/**
+ * Measures how long the JS thread stands still during the start: a timer that should fire every
+ * 100 ms fires late by exactly that. Ends when the start is over or the app leaves the screen
+ * (Android stops timers there, which is not a pause), and then writes one line of numbers to the
+ * event log, so that a bug report has it too.
+ */
+export function watchStartup(): void {
+  if (watching) return;
+  watching = true;
+  const begun = Date.now();
+  let last = begun;
+  const end = () => {
+    clearInterval(timer);
+    sub.remove();
+    const { emit } = require("../diagnostics/event-log") as typeof import("../diagnostics/event-log");
+    emit({
+      category: "lifecycle",
+      event: "start_timeline",
+      fields: {
+        ...trace.moments,
+        ...(trace.phases.nativeToJs === undefined ? {} : { beforeJs: trace.phases.nativeToJs }),
+        ...(trace.longestPause ? { longestPause: trace.longestPause.ms, longestPauseAt: trace.longestPause.at } : {}),
+      },
+    });
+  };
+  const timer = setInterval(() => {
+    const now = Date.now();
+    const pause = now - last - BEAT_MS;
+    if (pause > (trace.longestPause?.ms ?? 0)) trace.longestPause = { ms: pause, at: last - JS_STARTED_AT };
+    last = now;
+    const loading = trace.moments.modelLoadBegin !== undefined && trace.moments.modelLoadEnd === undefined;
+    if (now - begun >= (loading ? WATCH_LIMIT_MS : WATCH_MS)) end();
+  }, BEAT_MS);
+  const sub = AppState.addEventListener("change", (state) => { if (state !== "active") end(); });
+}
 
 /** Times `work`, records it under `phase`, and returns its result. */
 export async function timePhase<T>(

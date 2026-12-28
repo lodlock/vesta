@@ -45,7 +45,7 @@ jest.mock("../../lib/store/chat-store", () => ({
     metadataVisibility: "compact", setMetadataVisibility: jest.fn(),
   }),
 }));
-jest.mock("expo-router", () => ({ useRouter: () => ({ push: jest.fn() }) }));
+jest.mock("expo-router", () => ({ useRouter: () => ({ navigate: jest.fn() }) }));
 jest.mock("expo-document-picker", () => ({ getDocumentAsync: jest.fn() }));
 jest.mock("../../lib/orchestrator/knowledge-manager", () => ({
   importKnowledgeFile: jest.fn(), removeKnowledgeFile: jest.fn(), listKnowledgeFiles: jest.fn(async () => []),

@@ -15,7 +15,7 @@ jest.mock("expo-router", () => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { useEffect } = require("react") as typeof import("react");
   return {
-    useRouter: () => ({ push: mockPush }),
+    useRouter: () => ({ navigate: mockPush }),
     // Focus = mount, for a screen rendered on its own.
     useFocusEffect: (cb: () => void) => useEffect(cb, [cb]),
   };

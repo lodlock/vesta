@@ -22,6 +22,7 @@ import { FallbackConsentDialog } from "../../components/FallbackConsentDialog";
 import { StallRecoveryDialog } from "../../components/StallRecoveryDialog";
 import { ThreadModelBar, ThreadModelPicker } from "../../components/ThreadModelPicker";
 import { ModelLoadingText } from "../../components/ModelLoadingText";
+import { afterFirstScreen } from "../../lib/navigation/first-screen";
 import { SpeechBar } from "../../components/SpeechControls";
 import { WritingModeBar, WritingModePicker } from "../../components/WritingModePicker";
 import { loadSampling, useSamplingStore } from "../../lib/store/sampling-store";
@@ -178,14 +179,14 @@ export default function ChatScreen() {
         <ChatTitle
           title={children}
           color={tintColor}
-          onStyle={remoteThread ? undefined : () => router.push({ pathname: "/sampling", params: { conversationId: useChatStore.getState().conversationId } })}
+          onStyle={remoteThread ? undefined : () => router.navigate({ pathname: "/sampling", params: { conversationId: useChatStore.getState().conversationId } })}
           onReport={() => openReport(router, () => reportNow({ kind: "chat", conversationId: useChatStore.getState().conversationId }))}
         />
       ),
       ...CHAT_TITLE_HEADER_OPTIONS,
       headerLeft: () => (
         <TouchableOpacity
-          onPress={() => router.push("/history")}
+          onPress={() => router.navigate("/history")}
           style={styles.headerBtn}
           activeOpacity={0.7}
         >
@@ -225,7 +226,7 @@ export default function ChatScreen() {
             <Text style={styles.headerBtnText}>+</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            onPress={() => router.push("/settings")}
+            onPress={() => router.navigate("/settings")}
             style={styles.headerBtn}
             activeOpacity={0.7}
           >
@@ -304,7 +305,8 @@ export default function ChatScreen() {
     useCallback(() => {
       const chat = useChatStore.getState();
       chat.updateModelStatus();
-      chat.ensureModelLoaded().catch(() => {});
+      // At a start only once this screen reacts (#152); later at once.
+      void afterFirstScreen().then(() => chat.ensureModelLoaded()).catch(() => {});
     }, []),
   );
 
@@ -321,7 +323,7 @@ export default function ChatScreen() {
       {!modelLoaded && !modelLoading && !remoteThread && (
         <TouchableOpacity
           style={styles.banner}
-          onPress={() => router.push("/models")}
+          onPress={() => router.navigate("/models")}
           activeOpacity={0.8}
         >
           <Text style={styles.bannerText}>
@@ -393,7 +395,7 @@ export default function ChatScreen() {
                     void retryPlanTurn(message.id);
                     return;
                   case "reconnect":
-                    router.push("/chatgpt-plan");
+                    router.navigate("/chatgpt-plan");
                     return;
                   case "choose_model":
                     setPickerOpen(true);

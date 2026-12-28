@@ -1939,6 +1939,20 @@ export default function DiagnosticsScreen() {
             }
           />
           <Row label="Total to ready" value={reportedOr(diag.startup.phases.total, "ms")} />
+          <Text style={styles.hint}>Time line, counted from the start of JavaScript:</Text>
+          <Row label="First screen" value={reportedOr(diag.startup.moments.firstScreen, "ms")} />
+          <Row label="Reacts to taps" value={reportedOr(diag.startup.moments.responsive, "ms")} />
+          <Row label="First touch" value={reportedOr(diag.startup.moments.firstTouch, "ms")} />
+          <Row label="Model load begins" value={reportedOr(diag.startup.moments.modelLoadBegin, "ms")} />
+          <Row label="Model load ends" value={reportedOr(diag.startup.moments.modelLoadEnd, "ms")} />
+          <Row
+            label="Longest pause"
+            value={
+              diag.startup.longestPause
+                ? `${diag.startup.longestPause.ms} ms, at ${diag.startup.longestPause.at} ms`
+                : "not reported"
+            }
+          />
           <Text style={styles.hint}>
             &ldquo;Process age at boot&rdquo; is measured from PROCESS start
             (Process.getStartElapsedRealtime), so it only means &ldquo;Zygote, native
