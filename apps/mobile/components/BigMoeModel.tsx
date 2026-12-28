@@ -10,6 +10,8 @@ import { computeHint, computeLabel, computeOffers, defaultCompute, untested,
   type BigMoeCompute, type ComputeOffer, type DenseShape } from "../lib/bigmoe/compute";
 import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, loadNpuCheck, loadNpuWaitSeconds, settleNpuCheck, parseNpuWaitSeconds, saveCompute, wholeOnNpu,
   saveNpuWaitSeconds } from "../lib/bigmoe/settings";
+import { npuMemoryOf } from "../lib/bigmoe/npu-memory-device";
+import type { NpuMemory } from "../lib/bigmoe/npu-memory";
 import { FormField } from "./KeyboardAwareForm";
 import { completeFacts, registrationOffer, type RegistrationPlan } from "../lib/bigmoe/registration";
 import { previewTakeover, recoverTakeover, takeOver } from "../lib/bigmoe/takeover";
@@ -19,7 +21,7 @@ import { canChangeEngine, runOnLlama } from "../lib/bigmoe/one-entry";
 import { fileFacts, gpuState } from "../lib/compute/device";
 import { llamaCompute } from "../lib/compute/llama-compute";
 import { loadedSession, noteLlamaCompute } from "../lib/llm/llm-engine";
-import { bigMoeCompute, bigMoeMode, bigMoeOffers, ggufOffers, isLayerSplit, llamaOffers, resolveMode, type ComputeMode, type FileFacts, type ModeOffer } from "../lib/compute/modes";
+import { bigMoeCompute, bigMoeMode, bigMoeOffers, ggufOffers, isLayerSplit, llamaOffers, resolveMode, withFreeMemory, type ComputeMode, type FileFacts, type ModeOffer } from "../lib/compute/modes";
 import { loadDefaultMode } from "../lib/compute/store";
 import { askRisk, withCheck, type RiskAnswer } from "../lib/compute/risk";
 import { acceptLlamaCheck, forgetLlamaCheck, loadChecks } from "../lib/compute/store";
@@ -81,8 +83,9 @@ export function BigMoeAction({ model }: { model: InstalledModel }) {
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState<RegistrationPlan | null>(null);
   const [picked, setPicked] = useState<BigMoeCompute | null>(null);
+  const [memory, setMemory] = useState<NpuMemory | null>(null);
   const probed = useProbe(plan !== null);
-  const offers = probed && plan ? computeOffers(probed.probe, plan.dense) : null;
+  const offers = probed && plan ? computeOffers(probed.probe, plan.dense, memory) : null;
   const offer = registrationOffer(model, installed, isBigMoeBuild());
   const takeover = offer.show === "takeover";
   useEffect(() => {
@@ -109,7 +112,10 @@ export function BigMoeAction({ model }: { model: InstalledModel }) {
   };
   const start = () => run(async () => {
     const verdict = await previewTakeover(model.id);
-    if (verdict.ok) setPlan(verdict);
+    if (verdict.ok) {
+      setMemory(await npuMemoryOf(model, verdict.dense?.layers ?? null));
+      setPlan(verdict);
+    }
     else refuse(verdict.reason);
   });
   const confirm = () => run(async () => {
@@ -189,12 +195,12 @@ export function BigMoeCard({ model }: { model: InstalledModel }) {
 function Card({ model }: { model: InstalledModel }) {
   const probed = useProbe(true);
   const [check, setCheck] = useState<CheckResult | null>(null);
-  const [shape, setShape] = useState<{ dense: DenseShape | null; whole: boolean } | null>(null);
+  const [shape, setShape] = useState<{ dense: DenseShape | null; whole: boolean; memory: NpuMemory | null } | null>(null);
   const [preset, setPreset] = useState<ComputeMode | null>(null);
   const [llama, setLlama] = useState<{ offers: ModeOffer[]; facts: FileFacts | null } | null>(null);
   // An ordinary model of its own can also run on llama.cpp, which has the GPU modes and the usual CPU mode.
   const free = canChangeEngine(model);
-  const own = probed && shape ? withCheck(bigMoeOffers(probed.probe, shape.dense), "npu", check) : null;
+  const own = probed && shape ? withCheck(bigMoeOffers(probed.probe, shape.dense, shape.memory), "npu", check) : null;
   const offers = !own || (free && !llama) ? null : !llama ? own : ggufOffers(llama.offers, own)
     .map((o) => (o.mode === "cpu" && !shape?.dense ? own.find((n) => n.mode === "cpu")! : o));
   const layered = probed && shape ? computeOffers(probed.probe, shape.dense).find((o) => isLayerSplit(o.compute)) : null;
@@ -220,11 +226,14 @@ function Card({ model }: { model: InstalledModel }) {
   useEffect(() => {
     let alive = true;
     Promise.all([loadCompute(model.id), loadDenseShape(model.id), loadDefaultMode(), wholeOnNpu(model.id), loadNpuCheck(model.id, "npu_only")])
-      .then(([c, dense, forAll, whole, compared]) => { if (alive) { setCheck(compared); setSaved(c); setShape({ dense, whole }); setPreset(forAll); } })
+      .then(async ([c, dense, forAll, whole, compared]) => {
+        const memory = await npuMemoryOf({ id: model.id, filePath: model.filePath }, dense?.layers ?? null);
+        if (alive) { setCheck(compared); setSaved(c); setShape({ dense, whole, memory }); setPreset(forAll); }
+      })
       .catch((err) => { if (alive) setError(String(err)); });
     return () => { alive = false; };
     // Read again after a load: the question about the NPU may have changed the choice.
-  }, [model.id, activating]);
+  }, [model.id, model.filePath, activating]);
   useEffect(() => {
     completeFacts(model.id).then((changed) => (changed ? refresh() : undefined))
       .catch((err) => console.warn("[bigmoe] model file not read:", err));
@@ -263,7 +272,7 @@ function Card({ model }: { model: InstalledModel }) {
       <Text style={styles.title}>{t("compute.title")}</Text>
       {shape && <Text style={styles.hint}>{t(shape.dense ? "compute.engine.npu" : "compute.engine.expert")}</Text>}
       {offers && resolved && (
-        <ModeList id={model.id} offers={offers} selected={saved && bigMoeMode(saved)} automatic={automaticNote(resolved)}
+        <ModeList id={model.id} offers={withFreeMemory(offers, shape?.memory ?? null)} selected={saved && bigMoeMode(saved)} automatic={automaticNote(resolved)}
           hints={{ npu_cpu: t("compute.hint.npuCpu"), npu: computeHint("npu_only", shape?.dense ?? null), cpu: free && shape?.dense ? null : computeHint("cpu_only", null),
             gpu: t("compute.hint.gpu"), gpu_cpu: t("compute.hint.gpuCpu") }}
           disabled={busy} onChoose={chooseMode} />

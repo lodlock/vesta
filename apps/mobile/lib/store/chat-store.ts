@@ -70,6 +70,8 @@ import {
 import { startLodnarbService } from "../native/lodnarb-service";
 import { prepareNpuBackend } from "../models/npu-ready";
 import { beginModelLoad, endModelLoad } from "../llm/load-progress";
+import { askAboutStop, unansweredStop } from "../llm/load-mark";
+import { modeLabel } from "../compute/modes";
 import { timedLoad } from "../llm/load-times";
 import { needsQualcommRuntime } from "../models/npu-compat";
 import { backendModelRef } from "../llm/backends/registry";
@@ -453,7 +455,12 @@ export const useChatStore = create<ChatState>((set, get) => {
       // never replaced here; the next TURN does that, under its engine claim.
       await moveSavedTargets();
       const routing = cachedThreadRouting(get().conversationId);
-      if (routing?.kind === "chatgpt_plan") {
+      const stop = isLoaded() ? null : await unansweredStop();
+      if (stop) {
+        // The last load took LODNARB or the phone down. Nothing is loaded until the user has answered.
+        set({ notice: t("load.stopped.notice", { model: stop.modelName, mode: modeLabel(stop.mode) }) });
+        void askAboutStop(stop);
+      } else if (routing?.kind === "chatgpt_plan") {
         // A remote ChatGPT-plan thread: its turns never use the local engine, so opening it
         // loads nothing. A local conversation loads its model on its own next turn.
       } else if (routing && routing.kind !== "default" && !isLoaded()) {

@@ -12,7 +12,7 @@ import { loadNpuCheck, settleNpuCheck } from "../lib/bigmoe/settings";
 import { fileFacts, gpuState } from "../lib/compute/device";
 import { gpuLayersOf, llamaCompute, llamaMode, type LlamaCompute } from "../lib/compute/llama-compute";
 import { defaultOffers } from "../lib/compute/default-offers";
-import { bigMoeCompute, bundleOffers, COMPUTE_MODES, ggufOffers, llamaOffers, modeLabel, resolveMode,
+import { bigMoeCompute, bundleOffers, COMPUTE_MODES, ggufOffers, llamaOffers, modeLabel, resolveMode, withFreeMemory,
   type ComputeMode, type FileFacts, type ModeOffer, type Resolved } from "../lib/compute/modes";
 import { acceptLlamaCheck, forgetLlamaCheck, loadChecks, loadDefaultMode, loadLlamaCompute, saveDefaultMode, saveLlamaCompute } from "../lib/compute/store";
 import { loadedLlamaCompute, loadedSession, noteLlamaCompute } from "../lib/llm/llm-engine";
@@ -88,6 +88,8 @@ interface Known {
   own: LlamaCompute | null;
   preset: ComputeMode | null;
   agreed: string | null;
+  /** The offers with what is free now; Automatic is worked out without it. */
+  shown: ModeOffer[];
   npu: NpuPlan | null;
 }
 
@@ -110,7 +112,8 @@ function LlamaCard({ model }: { model: InstalledModel }) {
       const split = own && llamaMode(own) === "gpu_cpu" ? own : llamaCompute("gpu_cpu", facts);
       const llama = withCheck(withCheck(llamaOffers(gpu, facts), "gpu", checks.gpu), "gpu_cpu", split && checks[split]);
       const npuCheck = npu && await loadNpuCheck(model.id, "npu_only");
-      if (alive) setKnown({ offers: ggufOffers(llama, npu ? withCheck(npu.offers, "npu", npuCheck) : null), facts, own, preset, npu,
+      const offers = ggufOffers(llama, npu ? withCheck(npu.offers, "npu", npuCheck) : null);
+      if (alive) setKnown({ offers, shown: withFreeMemory(offers, npu?.memory ?? null), facts, own, preset, npu,
         agreed: check?.verdict === "passed" ? t("compute.check.passed", { agreed: check.agreed, places: check.places }) : null });
     })().catch((err) => { if (alive) fail(err); });
     return () => { alive = false; };
@@ -161,7 +164,7 @@ function LlamaCard({ model }: { model: InstalledModel }) {
     <View style={styles.card}>
       <Text style={styles.title}>{t("compute.title")}</Text>
       <Text style={styles.hint}>{t("compute.engine.llama")}</Text>
-      <ModeList id={model.id} offers={known.offers} selected={own && llamaMode(own)} automatic={[automaticNote(resolved), npu?.ask && t("compute.automatic.ask")].filter(Boolean).join(" ")}
+      <ModeList id={model.id} offers={known.shown} selected={own && llamaMode(own)} automatic={[automaticNote(resolved), npu?.ask && t("compute.automatic.ask")].filter(Boolean).join(" ")}
         hints={{ npu_cpu: t("compute.hint.npuCpu"), npu: computeHint("npu_only", npu?.dense ?? null), gpu: t("compute.hint.gpu"), gpu_cpu: t("compute.hint.gpuCpu") }} disabled={busy} onChoose={choose} />
       {layers !== null && (
         <FormField label={t("compute.layers.title")} helper={t("compute.layers.hint", { max })} error={error}

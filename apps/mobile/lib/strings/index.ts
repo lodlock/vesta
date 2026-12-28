@@ -182,6 +182,8 @@ export const EN = {
   "bigmoe.phase.stopping": "Stopping the engine...",
   "bigmoe.phase.ready": "Loaded",
   "bigmoe.exit.unknown": "The NPU engine is no longer running.",
+  "bigmoe.exit.shortage":
+    "LODNARB ended the NPU engine, because only {free} MB of memory were left (its limit is {floor} MB). Without that, the whole phone could have stopped answering.",
   "bigmoe.exit.killed":
     "Android ended the NPU engine, most likely because memory ran out. Close other apps and try again.",
   "bigmoe.exit.cpu": "The NPU engine cannot run on this phone's processor.",
@@ -216,6 +218,9 @@ export const EN = {
   "bigmoe.memory.title": "Little memory is free",
   "bigmoe.memory.body":
     "Only {free} GB of memory is free. LODNARB wants {wanted} GB before it loads {model}, because with less it answers more slowly until it is loaded again. Closing other apps frees memory.",
+  "bigmoe.memory.bodyNpu":
+    "Only {free} GB of memory is free. {model} needs {wanted} GB in this mode, with a reserve for the phone, because the NPU's part cannot be moved out of memory. If memory runs out, the whole phone can freeze until you restart it. LODNARB ends the engine before that if it can. Closing other apps frees memory.",
+  "bigmoe.memory.tooLarge": "{model} was not loaded. {reason}",
   "bigmoe.memory.refused": "{model} was not loaded: only {free} GB of memory is free, and LODNARB wants {wanted} GB.",
   "bigmoe.memory.leave": "Not now",
   "bigmoe.memory.continue": "Load anyway",
@@ -278,6 +283,19 @@ export const EN = {
   "compute.no.npuEngine": "This app has no engine that runs this model on the NPU.",
   "compute.no.npuGpu": "No engine in this app can share a model between the NPU and the GPU yet.",
   "compute.warn.npuOnlyExpert": "Nobody has seen an expert (MoE) model run on the NPU alone. It has to fit into the NPU as a whole, so the engine may refuse it or stop.",
+  "compute.no.npuMemory":
+    "Too large for this phone: this mode needs {needed} GB of memory for the NPU. The phone has {total} GB, and at most {most} GB of it can go to a model.",
+  "compute.warn.npuMemory":
+    "This mode needs {needed} GB of memory for the NPU, and {free} GB is free now. If memory runs out, the whole phone can freeze until you restart it.",
+  "load.stopped.title": "The last load did not finish",
+  "load.stopped.body":
+    "LODNARB or the phone stopped while {model} was being loaded with \"{mode}\". So nothing was loaded this time.",
+  "load.stopped.notice": "No model was loaded: LODNARB or the phone stopped during the last load ({model}, {mode}).",
+  "load.stopped.refused":
+    "{model} was not loaded: LODNARB or the phone stopped the last time it was loaded with \"{mode}\". Tap the model on the Models screen to try it again, or choose another mode.",
+  "load.other.again": "Try again",
+  "load.other.body": "{model} was not loaded. {reason}",
+  "load.other.elsewhere": "This mode was chosen for a chat or as a fallback. You can change it there.",
   "compute.no.bigmoeGpu": "The NPU engine has no graphics part.",
   "compute.no.genieXSplit": "GenieX cannot share a model between the GPU and the CPU.",
   "compute.no.bundle": "This model was made for the NPU only.",

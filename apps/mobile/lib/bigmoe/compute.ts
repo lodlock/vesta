@@ -7,6 +7,7 @@
 import type { BigMoeProbe } from "../native/bigmoe";
 import { t } from "../strings";
 import { isTestedDense } from "./engine-models";
+import { npuTooLarge, type NpuMemory } from "./npu-memory";
 
 /** `npu_layers:16` is "the last 16 layers on the NPU". Also the saved form and the native one. */
 export type BigMoeCompute = "npu_reads" | "npu_only" | "cpu_only" | `npu_layers:${number}`;
@@ -80,8 +81,11 @@ export interface ComputeOffer {
 /** The packaged NPU library is for Hexagon v81, which is this chipset. */
 const NPU_CHIPSET = /^SM8850/i;
 
-/** Every choice for this model, the default first. `dense` is null for an expert model. */
-export function computeOffers(probe: BigMoeProbe | null, dense: DenseShape | null = null): ComputeOffer[] {
+/**
+ * Every choice for this model, the default first. `dense` is null for an expert model. `memory` null
+ * is "not known here"; what is free now is no part of this, because it differs from minute to minute.
+ */
+export function computeOffers(probe: BigMoeProbe | null, dense: DenseShape | null = null, memory: NpuMemory | null = null): ComputeOffer[] {
   const engine = !probe || !probe.engineFile ? t("bigmoe.offer.noEngine")
     : !probe.cpuSupported ? t("bigmoe.offer.cpuTooOld") : null;
   const npu = engine ?? (!probe!.npuFile ? t("bigmoe.offer.noNpuFile")
@@ -90,7 +94,10 @@ export function computeOffers(probe: BigMoeProbe | null, dense: DenseShape | nul
   const onNpu: BigMoeCompute[] = ["npu_reads", "npu_only"];
   if (dense && isLarge(dense)) onNpu.push(`npu_layers:${layersThatFit(dense)}`);
   const warning = (compute: BigMoeCompute) => chip ?? (!dense && compute === "npu_only" ? t("compute.warn.npuOnlyExpert") : null);
-  return [...onNpu.map((compute) => ({ compute, reason: npu, ...(npu === null && warning(compute) ? { warning: warning(compute)! } : {}) })), { compute: "cpu_only", reason: engine }];
+  return [...onNpu.map((compute) => {
+    const reason = npu ?? npuTooLarge(compute, memory);
+    return { compute, reason, ...(reason === null && warning(compute) ? { warning: warning(compute)! } : {}) };
+  }), { compute: "cpu_only", reason: engine }];
 }
 
 /** An ordinary model the NPU can hold is much faster there. Qwen3 4B read 1,240 instead of 130 tokens a second. */

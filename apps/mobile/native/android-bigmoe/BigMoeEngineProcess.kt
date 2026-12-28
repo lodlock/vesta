@@ -21,7 +21,35 @@ internal data class BigMoeLaunch(
     val tuning: BigMoeOptions,
     /** Seconds one wait on the NPU may take before the engine ends itself. 0: no limit. */
     val npuWaitSeconds: Int = 120,
+    val guard: BigMoeGuard? = null,
 )
+
+/**
+ * Ends the engine when the phone's memory runs short. Memory of the NPU cannot be swapped out and is
+ * not counted as the engine's own, so Android closes everything else first and the phone may stop
+ * answering. This runs on a thread of its own and never waits for JavaScript.
+ */
+internal data class BigMoeGuard(
+    /** What the phone can still hand out, or null when it cannot be read. */
+    val availableMb: () -> Long?,
+    /** Where Android itself calls memory low. */
+    val thresholdMb: Long,
+    /** What must stay free above it while the model loads. 0 for modes without layers on the NPU. */
+    val spareMb: Long,
+) {
+    companion object {
+        /** `MemAvailable`, read without asking another process, which may not answer in time. */
+        fun availableIn(meminfo: File): Long? = try {
+            meminfo.useLines { lines -> lines.firstOrNull { it.startsWith("MemAvailable:") } }
+                ?.filter(Char::isDigit)?.toLongOrNull()?.div(1024)
+        } catch (_: java.io.IOException) {
+            null
+        }
+    }
+}
+
+/** What the guard saw when it ended the engine. */
+internal data class BigMoeShortage(val availableMb: Long, val floorMb: Long)
 
 /** The values lib/bigmoe/tuning.ts worked out for this phone, this model and the memory free now. */
 internal data class BigMoeOptions(
@@ -185,6 +213,8 @@ internal class BigMoeEngineProcess(
         @Volatile var stopRequested = false
         @Volatile var exit: BigMoeExit? = null
         @Volatile var port: Int? = null
+        @Volatile var loaded = false
+        @Volatile var shortage: BigMoeShortage? = null
     }
 
     private val transition = Any()
@@ -193,6 +223,12 @@ internal class BigMoeEngineProcess(
     fun isRunning(): Boolean = current?.let { it.exit == null && it.process.isAlive } == true
     fun port(): Int? = current?.port
     fun lastExit(): BigMoeExit? = current?.exit
+    fun lastShortage(): BigMoeShortage? = current?.shortage
+
+    /** The model is in memory. The large pieces are taken, so the guard needs no more room for one. */
+    fun markLoaded() {
+        current?.loaded = true
+    }
     fun logLines(): List<String> = clean(current) { it.log.lines() }
     fun npuLines(): List<String> = clean(current) { it.log.npuLines() }
 
@@ -208,6 +244,12 @@ internal class BigMoeEngineProcess(
         if (launch.portFile.exists() && !launch.portFile.delete()) {
             throw BigMoeException(ERR_START_FAILED, "The old port file could not be removed.")
         }
+        launch.guard?.let { guard ->
+            // Without the figure nobody would stop a mode that can freeze the phone.
+            if (guard.spareMb > 0 && guard.availableMb() == null) {
+                throw BigMoeException(ERR_START_FAILED, "The free memory of this phone cannot be read.")
+            }
+        }
         val key = newKey()
         writePrivate(launch.keyFile, key)
 
@@ -218,6 +260,9 @@ internal class BigMoeEngineProcess(
         }
         val running = Running(process, BigMoeLog(), key)
         current = running
+        launch.guard?.let { guard ->
+            daemon("bigmoe-guard") { watchMemory(running, guard) }.priority = Thread.MAX_PRIORITY
+        }
         val reader = daemon("bigmoe-log") { readLines(process.inputStream, running.log) }
         daemon("bigmoe-exit") {
             val code = process.waitFor()
@@ -233,6 +278,9 @@ internal class BigMoeEngineProcess(
                 running.port = port
                 return Started(port, key, now() - began)
             }
+            running.exit?.let {
+                running.shortage?.let { s -> throw BigMoeException(ERR_LOW_MEMORY, "Only ${s.availableMb} MB of memory were left.") }
+            }
             running.exit?.let { throw startFailure(it, clean(running) { r -> r.log.lines() }) }
             if (now() >= deadline) {
                 end(running)
@@ -242,6 +290,23 @@ internal class BigMoeEngineProcess(
         }
         @Suppress("UNREACHABLE_CODE")
         error("unreachable")
+    }
+
+    private fun watchMemory(running: Running, guard: BigMoeGuard) {
+        var low = 0
+        while (running.process.isAlive) {
+            // One piece of NPU memory is up to 1 GiB, so a load gets no second look.
+            val urgent = !running.loaded && guard.spareMb > 0
+            val floor = guard.thresholdMb + if (urgent) guard.spareMb else 0
+            val available = guard.availableMb()
+            low = if (available != null && available < floor) low + 1 else 0
+            if (available != null && low >= (if (urgent) 1 else STEADY_LOOKS)) {
+                running.shortage = BigMoeShortage(available, floor)
+                running.process.destroyForcibly()
+                return
+            }
+            pause(if (urgent) LOAD_LOOK_MS else LOOK_MS)
+        }
     }
 
     /** Asks the engine to end, then forces it. `gone` is only true for a process that has ended. */
@@ -277,10 +342,14 @@ internal class BigMoeEngineProcess(
         const val ERR_START_FAILED = "BIGMOE_START_FAILED"
         const val ERR_START_TIMEOUT = "BIGMOE_START_TIMEOUT"
         const val ERR_PORT_IN_USE = "BIGMOE_PORT_IN_USE"
+        const val ERR_LOW_MEMORY = "BIGMOE_LOW_MEMORY"
         const val START_TIMEOUT_MS = 30_000L
         const val STOP_WAIT_MS = 3_000L
         private const val POLL_MS = 50L
         private const val LOG_DRAIN_MS = 500L
+        private const val LOAD_LOOK_MS = 50L
+        private const val LOOK_MS = 500L
+        private const val STEADY_LOOKS = 3
 
         private fun spawnProcess(command: List<String>, environment: Map<String, String>): Process =
             ProcessBuilder(command).redirectErrorStream(true).apply { environment().putAll(environment) }.start()

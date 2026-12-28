@@ -27,7 +27,8 @@ jest.mock("../backends/bigmoe-instance", () => {
       savedCompute: async () => ({ compute: mockSaved, automatic: false }), npuCheck: { load: async () => null, save: async () => {} }, savedShape: async () => null, npuWaitSeconds: async () => 120, ask: (q: unknown) => mockAsk(q),
       releaseOthers: async () => { mockOrder.push("others"); }, freeBytes: async () => mockFree(), modelBytes: async () => 20e9,
       askMemory: (q: unknown) => mockAsk(q),
-      prepareContext: async () => {},
+      prepareContext: async () => {}, totalBytes: async () => null, chatBytes: async () => 0, askOther: () => {},
+      marked: (_m: unknown, _c: unknown, run: () => Promise<void>) => run(),
       contextExtra: async () => 0, contextSize: async (m: { contextSize: number }) => m.contextSize,
     }),
   };

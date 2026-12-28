@@ -3,12 +3,15 @@
 
 import { Alert } from "react-native";
 import { t } from "../strings";
+import { placesLayers, type BigMoeCompute } from "./compute";
 
 export interface MemoryQuestion {
   modelId: string;
   modelName: string;
   freeBytes: number;
   wantedBytes: number;
+  /** The mode that is asked about. */
+  compute: BigMoeCompute;
   /** Loads the model with the memory there is. */
   loadAnyway: () => Promise<void>;
 }
@@ -25,7 +28,7 @@ export function askAboutMemory(question: MemoryQuestion): void {
   const title = t("bigmoe.memory.title");
   Alert.alert(
     title,
-    t("bigmoe.memory.body", {
+    t(placesLayers(question.compute) ? "bigmoe.memory.bodyNpu" : "bigmoe.memory.body", {
       model: question.modelName, free: gigabytes(question.freeBytes), wanted: gigabytes(question.wantedBytes),
     }),
     [

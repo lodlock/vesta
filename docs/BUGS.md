@@ -5034,6 +5034,20 @@ row; it now asks the engine.
 - **To look at on a phone:** whether 700 and 300 MB are the right levels, with the NPU engine loaded and
   other apps open.
 
+### 167. "NPU only" with a model larger than the phone's memory froze the whole phone
+**Status:** Changed in code, not tried on a phone. The cause is not proven. Do not repeat it on a phone.
+
+- A 21 GB expert model on "NPU only" asked for NPU memory for all of it on a phone with 15.5 GB. The engine
+  sets no upper limit, and that memory can neither be swapped out nor taken back. LODNARB only compared
+  free memory with a value that did not count it.
+- Now the need is worked out before every start (`lib/bigmoe/npu-memory.ts`): grey if it exceeds the phone's
+  memory less 3 GB, a warning with figures if it does not fit now. A thread in Kotlin ends the engine when
+  memory runs short (`BigMoeGuard`), without waiting for JavaScript.
+- A load leaves a mark (`lib/llm/load-mark.ts`). Found at the next start, nothing is loaded by itself and
+  LODNARB offers another mode.
+- **To check on a phone,** with a small model only: that the guard's limit does not end a load that fits.
+- Later idea, not built: expert models on the NPU with the experts on the CPU (`exps=CPU`).
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

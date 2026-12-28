@@ -35,6 +35,7 @@ import {
   type BackendCleanupReceipt,
   type LoadedSessionIdentity,
 } from "./cleanup-receipt";
+import { markedLoad } from "./load-mark";
 import { noteModelLoadPercent } from "./load-progress";
 import {
   beginGenerationProgress,
@@ -43,7 +44,7 @@ import {
   noteGenerationToken,
 } from "./generation-progress";
 import { refuseIfRuntimeBlocked } from "./runtime-block";
-import { gpuLayerArgument, llamaComputeLabel, type LlamaCompute } from "../compute/llama-compute";
+import { gpuLayerArgument, llamaComputeLabel, llamaMode, type LlamaCompute } from "../compute/llama-compute";
 import { redactSecrets } from "../diagnostics/secret-redaction";
 import {
   runSyntheticLaneStall,
@@ -603,7 +604,7 @@ export function loadModel(
       await releaseForLoad("qualcomm_npu");
       // No fallback: if the NPU cannot take it, the caller hears why. Quietly
       // loading it on the CPU instead would make every later "NPU" label a lie.
-      await npuBackend.load(backendModel);
+      await markedLoad(backendModel, "npu", "npu", () => npuBackend.load(backendModel));
       npuModel = backendModel;
       npuFingerprint = fingerprint;
       currentModelPath = modelPath;
@@ -638,8 +639,8 @@ export function loadModel(
       // choice for this model is neither consulted for a lane they did not
       // pick nor overwritten by one.
       await contextStore().prepareContext(backendModel);
+      let unit = options?.computeUnit ?? null;
       if (backendModel.id) {
-        let unit = options?.computeUnit ?? null;
         if (unit === null) {
           const { chosenGenieXUnit } = require("../models/geniex-compute") as
             typeof import("../models/geniex-compute");
@@ -667,7 +668,8 @@ export function loadModel(
       }
       await releaseForLoad("geniex_llama_cpp");
       const sized = { ...backendModel, contextSize: await contextFor(backendModel) };
-      await genieXLlamaCppBackend.load(sized);
+      const { genieXMode } = require("../compute/modes") as typeof import("../compute/modes");
+      await markedLoad(sized, unit ?? "npu", genieXMode(unit ?? "npu"), () => genieXLlamaCppBackend.load(sized));
       genieXLlamaModel = sized;
       genieXLlamaFingerprint = fingerprint;
       currentModelPath = modelPath;
@@ -784,9 +786,11 @@ export function loadModel(
       };
       return context;
     };
-    if (compute === "cpu" || !entry) {
-      await open("cpu", null);
-    } else {
+    const start = async () => {
+      if (compute === "cpu" || !entry) {
+        await open("cpu", null);
+        return;
+      }
       const { startOnGpu, GpuStartError } = require("../compute/start-llama") as typeof import("../compute/start-llama");
       const { withLlamaLog } = require("../compute/llama-log") as typeof import("../compute/llama-log");
       try {
@@ -812,7 +816,9 @@ export function loadModel(
         throw adapterAttemptFailure(new Error(reason), { backend: "llama_cpp", operation: "load" },
           "policy-guard-refused", "A GPU mode did not start; see docs/COMPUTE-MODES.md.");
       }
-    }
+    };
+    if (entry) await markedLoad(entry, compute, llamaMode(compute), start);
+    else await start();
     llamaCppLoadMs = Date.now() - loadStartedAt;
     // A prefix saved on one processor is not read back on another.
     currentKvCacheType = compute === "cpu" ? options?.kvCacheType ?? "f16" : `f16+${compute}`;

@@ -1,5 +1,6 @@
 package com.postcog.lodnarb
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
@@ -84,6 +85,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
                             )
                         },
                         npuWaitSeconds = options.getInt("npuWaitSeconds"),
+                        guard = BigMoeGuard({ BigMoeGuard.availableIn(MEMINFO) }, lowMemoryMb(), options.getInt("spareMb").toLong()),
                     ),
                 )
                 promise.resolve(Arguments.createMap().apply {
@@ -128,6 +130,11 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
                     if (exit.signal != null) putInt("signal", exit.signal) else putNull("signal")
                     putBoolean("requested", exit.requested)
                     putDouble("atMs", exit.atMs.toDouble())
+                    val shortage = engine.lastShortage()
+                    if (shortage == null) putNull("shortage") else putMap("shortage", Arguments.createMap().apply {
+                        putDouble("availableMb", shortage.availableMb.toDouble())
+                        putDouble("floorMb", shortage.floorMb.toDouble())
+                    })
                 })
             } else {
                 putNull("exit")
@@ -135,6 +142,18 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
             putArray("log", strings(engine.logLines()))
             putArray("npuLog", strings(engine.npuLines()))
         })
+    }
+
+    @ReactMethod
+    fun markLoaded(promise: Promise) {
+        engine.markLoaded()
+        promise.resolve(null)
+    }
+
+    private fun lowMemoryMb(): Long {
+        val memory = ActivityManager.MemoryInfo()
+        (reactApplicationContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
+        return memory.threshold / (1024 * 1024)
     }
 
     /** Keeps the CPU awake while an answer is written with the screen off. */
@@ -198,6 +217,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
     private companion object {
         const val SERVER_LIBRARY = "libbestagon-bigmoe-server.so"
         const val NPU_LIBRARY = "libbestagon-bigmoe-htp-v81.so"
+        val MEMINFO = File("/proc/meminfo")
         const val ERR_MODEL = "BIGMOE_MODEL_REFUSED"
         const val WAKE_LOCK_LIMIT_MS = 60L * 60 * 1000
         val CPU_FEATURES = listOf("asimddp", "i8mm", "asimdhp")

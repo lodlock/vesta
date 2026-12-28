@@ -21,6 +21,17 @@ All six are always listed. One that cannot be used is grey and gives one reason:
 engine or the file. One that can work but is not recommended stays choosable: LODNARB asks once, then
 "Use anyway" (`docs/LIMITS.md`). Automatic and the default for all models never take such a mode.
 
+**Memory of the NPU.** "NPU only", and layers on the NPU, hold that part of the model in memory that
+cannot be swapped out. The need is the model, its context and 0.3 GB for work (an estimate). More than the
+phone's memory less 3 GB is grey, with the figures, also in chats and the list of fallbacks. What fits but
+not with what is free now, less 2 GB, asks first. While it loads, a native thread looks every 50 ms and ends
+the engine when less than 1 GB above Android's own limit is left (400 MB after "Load anyway"); afterwards at
+that limit itself. After such an end the careful options are not tried: they need as much.
+
+**A load that did not end.** Every load of every engine is marked before and unmarked after it. A mark found
+at the start of the app means that LODNARB or the phone stopped. Then nothing is loaded, and LODNARB offers
+another mode or the same again. That model in that mode is refused until the user says yes.
+
 "The first reads, the second writes" holds only for BigMoE. On llama.rn, "GPU + CPU" shares the
 layers, and both processors take part in reading and writing. The screen says so.
 

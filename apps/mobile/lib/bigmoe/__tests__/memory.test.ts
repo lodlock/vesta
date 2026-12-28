@@ -32,7 +32,7 @@ it("wants no more than the model's own size", () => {
 it("names the figures, asks once, and loads only after a yes", () => {
   const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
   const loadAnyway = jest.fn(async () => {});
-  const question = { modelId: "m", modelName: "Expert", freeBytes: 3.97e9, wantedBytes: 4e9, loadAnyway };
+  const question = { modelId: "m", modelName: "Expert", freeBytes: 3.97e9, wantedBytes: 4e9, compute: "npu_reads" as const, loadAnyway };
   askAboutMemory(question);
   askAboutMemory(question);
   expect(alert).toHaveBeenCalledTimes(1);

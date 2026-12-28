@@ -108,9 +108,18 @@ export async function currentCompute(modelId: string, probe: BigMoeProbe | null)
   if (pin) return { compute: pin, automatic: false };
   const own = await loadCompute(modelId);
   if (own) return { compute: own, automatic: false };
-  const offers = bigMoeOffers(probe, await loadDenseShape(modelId));
-  const { mode, from } = resolveMode(null, await loadDefaultMode(), offers, "bigmoe", await wholeOnNpu(modelId));
+  const [dense, preset] = await Promise.all([loadDenseShape(modelId), loadDefaultMode()]);
+  // The size only matters for a default of "NPU only"; Automatic takes it for small models alone.
+  const offers = bigMoeOffers(probe, dense, preset === "npu" ? await memoryOf(modelId, dense) : null);
+  const { mode, from } = resolveMode(null, preset, offers, "bigmoe", await wholeOnNpu(modelId));
   return { compute: mode && bigMoeCompute(mode), automatic: from === "automatic" };
+}
+
+async function memoryOf(modelId: string, dense: DenseShape | null) {
+  const { getModelById } = require("../models/model-registry") as typeof import("../models/model-registry");
+  const { npuMemoryOf } = require("./npu-memory-device") as typeof import("./npu-memory-device");
+  const model = await getModelById(modelId).catch(() => null);
+  return model && npuMemoryOf(model, dense?.layers ?? null);
 }
 
 export interface CurrentCompute {

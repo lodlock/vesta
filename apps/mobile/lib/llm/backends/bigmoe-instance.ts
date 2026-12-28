@@ -52,13 +52,37 @@ export const bigMoeBackend = new BigMoeBackend({
   contextSize: (model, free, size) => (require("../../context/store") as typeof import("../../context/store"))
     .contextForLoad(model, { free: async () => free, modelBytes: async () => size }),
   contextExtra: (model, tokens) => (require("../../context/store") as typeof import("../../context/store")).contextExtra(model, tokens),
+  totalBytes: () => (require("../../bigmoe/npu-memory-device") as typeof import("../../bigmoe/npu-memory-device")).phoneMemory(),
+  chatBytes: (model, tokens) => (require("../../context/store") as typeof import("../../context/store")).chatBytes(model, tokens),
+  marked: (model, compute, load) => {
+    const { bigMoeMode } = require("../../compute/modes") as typeof import("../../compute/modes");
+    return (require("../load-mark") as typeof import("../load-mark")).markedLoad(model, compute, bigMoeMode(compute), load);
+  },
+  askOther: ({ modelId, modelName, compute, reason }) => {
+    const { turnIsRunning } = require("../engine-owner") as typeof import("../engine-owner");
+    if (turnIsRunning()) return;
+    const { offerOtherMode } = require("../../compute/other-mode") as typeof import("../../compute/other-mode");
+    const { bigMoeMode, modeLabel } = require("../../compute/modes") as typeof import("../../compute/modes");
+    const { t } = require("../../strings") as typeof import("../../strings");
+    const mode = bigMoeMode(compute);
+    void offerOtherMode({ modelId, modelName, backend: "bigmoe", setup: compute, mode,
+      title: t("compute.ask.title", { mode: modeLabel(mode) }), body: t("load.other.body", { model: modelName, reason }) });
+  },
   askMemory: (question) => {
     const { askAboutMemory } = require("../../bigmoe/memory-question") as typeof import("../../bigmoe/memory-question");
     askAboutMemory({
       ...question,
       loadAnyway: async () => {
+        bigMoeBackend.loadDespiteMemory(question.modelId, question.compute);
+        const { currentCompute } = require("../../bigmoe/settings") as typeof import("../../bigmoe/settings");
+        const own = (await currentCompute(question.modelId, await bigMoeBackend.probe())).compute ?? "npu_reads";
+        if (own !== question.compute) {
+          // The mode of a chat: the chat loads it, and the model's own choice stays.
+          const { useChatStore } = require("../../store/chat-store") as typeof import("../../store/chat-store");
+          await useChatStore.getState().ensureModelLoaded();
+          return;
+        }
         const { useModelStore } = require("../../store/model-store") as typeof import("../../store/model-store");
-        bigMoeBackend.loadDespiteMemory(question.modelId);
         await useModelStore.getState().activate(question.modelId);
       },
     });

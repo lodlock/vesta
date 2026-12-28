@@ -53,6 +53,11 @@ export async function contextForLoad(
   return automaticContext({ backend: model.backend, shape, freeBytes, modelBytes });
 }
 
+/** What a chat of this length takes in memory. 0 where the file does not say. */
+export async function chatBytes(model: BackendModelRef, tokens: number): Promise<number> {
+  return contextBytes(await contextShape(model.filePath), tokens) ?? 0;
+}
+
 /** What a context needs beyond the smallest one, in bytes. 0 where the file does not say. */
 export async function contextExtra(model: BackendModelRef, tokens: number): Promise<number> {
   const shape = await contextShape(model.filePath);

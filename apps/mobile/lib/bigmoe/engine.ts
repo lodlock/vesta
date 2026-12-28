@@ -94,6 +94,7 @@ export function describeExit(exit: BigMoeExit | null, log: readonly string[] = [
   const silent = log.map((l) => /no answer from the NPU for (\d+) s/i.exec(l)).find((m) => m);
   if (silent) return t("bigmoe.exit.npuSilent", { seconds: silent[1] });
   if (!exit) return t("bigmoe.exit.unknown");
+  if (exit.shortage) return t("bigmoe.exit.shortage", { free: Math.round(exit.shortage.availableMb), floor: Math.round(exit.shortage.floorMb) });
   if (exit.signal === 9) return t("bigmoe.exit.killed");
   if (exit.signal === 4) return t("bigmoe.exit.cpu");
   if (exit.signal !== null) return t("bigmoe.exit.signal", { signal: exit.signal });
@@ -225,6 +226,7 @@ export class BigMoeEngine {
     compute: BigMoeCompute;
     tuning: EngineTuning;
     npuWaitSeconds: number;
+    spareMb: number;
   }): Promise<LoadedEngine> {
     const { native } = this.ports;
     const usesNpu = options.compute !== "cpu_only";
@@ -234,6 +236,10 @@ export class BigMoeEngine {
       started = await native.start(options);
     } catch (err) {
       this.phase({ phase: "idle" });
+      if ((err as { code?: unknown })?.code === "BIGMOE_LOW_MEMORY") {
+        const status = await native.status().catch(() => null);
+        throw new BigMoeError("engine-ended", describeExit(status?.exit ?? null), "memory");
+      }
       const code = START_ERRORS[String((err as { code?: unknown })?.code)] ?? "start-failed";
       const reason = err instanceof Error ? err.message : String(err);
       throw new BigMoeError(code, t("bigmoe.error.start", { reason }));
@@ -252,6 +258,7 @@ export class BigMoeEngine {
       if (placesLayers(options.compute) && !placement?.npuMib) {
         throw new BigMoeError("npu-unavailable", t("bigmoe.error.npu", { reason: t("bigmoe.error.notPlaced") }));
       }
+      await native.markLoaded();
       this.phase({ phase: "ready" });
       return {
         port: started.port,

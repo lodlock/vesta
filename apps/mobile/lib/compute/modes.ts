@@ -6,6 +6,7 @@
 
 import type { ModelBackendId } from "../models/types";
 import { computeOffers, layersOnNpu, type BigMoeCompute, type DenseShape } from "../bigmoe/compute";
+import { npuTight, type NpuMemory } from "../bigmoe/npu-memory";
 import type { BigMoeProbe } from "../native/bigmoe";
 import { genieXComputeOffers, ggufFileTypeLabel, type LaneRef } from "../models/geniex-gguf-lane";
 import type { GenieXComputeUnit } from "../native/npu";
@@ -76,8 +77,18 @@ export function llamaOffers(gpu: GpuState, facts: FileFacts | null): ModeOffer[]
   }, { gpu: warning, gpu_cpu: warning });
 }
 
-export function bigMoeOffers(probe: BigMoeProbe | null, dense: DenseShape | null): ModeOffer[] {
-  const found = computeOffers(probe, dense);
+/**
+ * For the screens and the list of fallbacks: names the figures where too little is free now. Not for
+ * Automatic, which would otherwise change with what other apps hold.
+ */
+export function withFreeMemory(offers: readonly ModeOffer[], memory: NpuMemory | null): ModeOffer[] {
+  const warning = npuTight("npu_only", memory);
+  return offers.map((o) => (warning && o.mode === "npu" && o.reason === null
+    ? { ...o, warning: [o.warning, warning].filter(Boolean).join(" ") } : o));
+}
+
+export function bigMoeOffers(probe: BigMoeProbe | null, dense: DenseShape | null, memory: NpuMemory | null = null): ModeOffer[] {
+  const found = computeOffers(probe, dense, memory);
   const reason = (compute: BigMoeCompute, missing: string) => {
     const offer = found.find((o) => o.compute === compute);
     return offer ? offer.reason : missing;

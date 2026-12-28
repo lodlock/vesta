@@ -38,6 +38,8 @@ let free: number | null;
 let size: number | null;
 let askMemory: jest.Mock;
 let sayCareful: jest.Mock;
+let askOther: jest.Mock;
+let marks: string[];
 let backend: BigMoeBackend;
 
 function make(ports: Partial<BigMoeBackendPorts> = {}) {
@@ -58,6 +60,10 @@ function make(ports: Partial<BigMoeBackendPorts> = {}) {
     prepareContext: async () => {},
     contextSize: async (m) => m.contextSize,
     contextExtra: async () => 0,
+    totalBytes: async () => 15.5e9,
+    chatBytes: async () => 0.5e9,
+    marked: async (_m, compute, run) => { marks.push(compute); await run().finally(() => marks.push("over")); },
+    askOther,
     ...ports,
   });
 }
@@ -79,6 +85,8 @@ beforeEach(() => {
   size = 20e9;
   askMemory = jest.fn();
   sayCareful = jest.fn();
+  askOther = jest.fn();
+  marks = [];
   backend = make();
 });
 afterEach(async () => { await engine.stop(); });
@@ -90,7 +98,7 @@ describe("load", () => {
     const off = subscribeBigMoeActivity(() => phases.add(bigMoeActivity().phase));
     await load();
     off();
-    expect(engine.starts).toEqual([{ modelPaths: ["/data/models/expert one.gguf"], contextSize: 2048, compute: "npu_reads", npuWaitSeconds: 120,
+    expect(engine.starts).toEqual([{ modelPaths: ["/data/models/expert one.gguf"], contextSize: 2048, compute: "npu_reads", npuWaitSeconds: 120, spareMb: 0,
       tuning: { fast: true, threads: 4, cacheMib: 4319, microBatch: 2048 } }]);
     expect([...phases]).toEqual(["starting", "loading", "ready"]);
     expect(backend.contextSize()).toBe(1536);
@@ -104,9 +112,9 @@ describe("load", () => {
     expect(error.message).toContain("only 1.7 GB of memory is free");
     // No other model may start behind the open question.
     expect(classifyAttemptFailure(error).kind).toBe("policy-guard-refused");
-    expect(askMemory).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", freeBytes: 1.74e9, wantedBytes: 4e9 });
+    expect(askMemory).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", freeBytes: 1.74e9, wantedBytes: 4e9, compute: "npu_reads" });
     expect(engine.starts).toHaveLength(0);
-    backend.loadDespiteMemory("m1");
+    backend.loadDespiteMemory("m1", "npu_reads");
     await load();
     expect(engine.starts).toHaveLength(1);
     await backend.unload();
@@ -208,6 +216,57 @@ describe("load", () => {
   });
 });
 
+describe("model layers on the NPU and the phone's memory (#167)", () => {
+  beforeEach(() => { saved = "npu_only"; engine.npuLog = ["HTP0 model buffer size = 6000.00 MiB"]; });
+
+  it("a model larger than the phone's memory is never started, and an earlier yes does not change that", async () => {
+    size = 21.2e9;
+    free = 9e9;
+    backend.loadDespiteMemory("m1", "npu_only");
+    const error = await caught(load());
+    expect(error.message).toContain("22.0 GB");
+    expect(error.message).toContain("15.5 GB");
+    expect(engine.starts).toHaveLength(0);
+    expect(askMemory).not.toHaveBeenCalled();
+    expect(askOther).toHaveBeenCalledWith(expect.objectContaining({ modelId: "m1", compute: "npu_only" }));
+    // A chat's own mode or a step of the fallbacks: the next one may be tried.
+    expect(classifyAttemptFailure(error).kind).toBe("compute-unavailable");
+  });
+
+  it("one that fits the phone but not the free memory is asked about, for this mode alone", async () => {
+    size = 6e9;
+    free = 7e9;
+    await caught(load());
+    expect(askMemory).toHaveBeenCalledWith(expect.objectContaining({ freeBytes: 7e9, wantedBytes: 8.8e9, compute: "npu_only" }));
+    backend.loadDespiteMemory("m1", "npu_reads");
+    await caught(load());
+    expect(engine.starts).toHaveLength(0);
+    backend.loadDespiteMemory("m1", "npu_only");
+    await load();
+    // The guard stays on, with less room.
+    expect(engine.starts.map((s) => s.spareMb)).toEqual([400]);
+    expect(engine.markedLoaded).toBe(1);
+  });
+
+  it("no second try with the careful options when memory ran out, and no verdict on the mode", async () => {
+    size = 6e9;
+    free = 12e9;
+    check = null;
+    const start = engine.start.bind(engine);
+    engine.start = async (o) => {
+      engine.dieWhileLoading = o.compute === "npu_only" ? 9 : null;
+      engine.shortage = { availableMb: 1100, floorMb: 1524 };
+      return start(o);
+    };
+    const error = await caught(load());
+    expect(error.message).toContain("1100 MB");
+    expect(engine.starts.map((s) => [s.compute, s.spareMb])).toEqual([["cpu_only", 0], ["npu_only", 1024]]);
+    expect(check).toBeNull();
+    expect(askOther).toHaveBeenCalledTimes(1);
+    expect(marks).toEqual(["npu_only", "over"]);
+  });
+});
+
 describe("the NPU is never replaced in silence", () => {
   it.each([
     "prefill device 'HTP0' is not available here (devices found: CPU); prefill stays on the CPU",
@@ -280,7 +339,7 @@ describe("the NPU is never replaced in silence", () => {
 });
 
 describe("ordinary models with layers on the NPU", () => {
-  beforeEach(() => { shape = { layers: 40, sizeBytes: 6.9e9 }; });
+  beforeEach(() => { shape = { layers: 40, sizeBytes: 6.9e9 }; size = 6.9e9; free = 12e9; });
   const buffers = ["load_tensors:   CPU_Mapped model buffer size =  3900.00 MiB", "load_tensors:        HTP0 model buffer size =  2640.50 MiB"];
 
   it("shows where the weights are, by the engine's buffers", async () => {
@@ -347,7 +406,7 @@ describe("the engine vanishes under a visible answer", () => {
 describe("model layers on the NPU are compared with the CPU once", () => {
   const onNpu = () => { engine.npuLog = ["load_tensors:         HTP0 model buffer size =  2300.00 MiB"]; };
   const ran = () => engine.starts.map((s) => s.compute);
-  beforeEach(() => { saved = "npu_only"; check = null; onNpu(); });
+  beforeEach(() => { saved = "npu_only"; check = null; size = 2.4e9; onNpu(); });
 
   it("keeps the mode when both agree, and does not ask again", async () => {
     await load();

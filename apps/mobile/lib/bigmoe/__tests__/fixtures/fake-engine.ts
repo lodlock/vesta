@@ -59,6 +59,8 @@ export class FakeEngine implements BigMoeNative {
   infoBeforeReady: object[] = [{ state: "loading" }];
   loadError: string | null = null;
   dieWhileLoading: number | null = null;
+  /** The guard's figures, when it is the guard that ends the engine. */
+  shortage: BigMoeExit["shortage"] = null;
   contextSize: number | null = null;
   architecture = "gemma4";
   countTokens: (messages: { content: string }[]) => number = (m) => m.reduce((n, x) => n + x.content.split(" ").length, 0);
@@ -92,6 +94,8 @@ export class FakeEngine implements BigMoeNative {
   }
 
   async probe() { return this.probeResult; }
+  markedLoaded = 0;
+  async markLoaded() { this.markedLoaded++; }
   async setBusy(busy: boolean) { this.busy.push(busy); }
   delay(ms: number) { return new Promise<void>((r) => setTimeout(r, Math.min(ms, 5))); }
   async status() {
@@ -120,8 +124,8 @@ export class FakeEngine implements BigMoeNative {
   }
 
   /** The process ends by itself, in the middle of whatever it was doing. */
-  die(signal: number) {
-    this.end({ code: 128 + signal, signal, requested: false, atMs: 1 });
+  die(signal: number, shortage: BigMoeExit["shortage"] = this.shortage) {
+    this.end({ code: 128 + signal, signal, requested: false, atMs: 1, shortage });
   }
 
   private end(exit: BigMoeExit) {

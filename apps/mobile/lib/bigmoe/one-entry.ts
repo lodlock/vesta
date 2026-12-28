@@ -16,6 +16,8 @@ import { getConfig, setConfig } from "../storage/database";
 import { t } from "../strings";
 import { computeLabel, computeOffers, defaultCompute, fitsWhole, untested, type BigMoeCompute, type DenseShape } from "./compute";
 import { previewRegistration } from "./registration";
+import { npuMemoryOf } from "./npu-memory-device";
+import type { NpuMemory } from "./npu-memory";
 import { saveCompute, saveDenseShape } from "./settings";
 
 const registry = () => require("../models/model-registry") as typeof import("../models/model-registry");
@@ -27,6 +29,7 @@ export interface NpuPlan {
   offers: ModeOffer[];
   /** Null for an expert model, or when `offers` are all refused. */
   dense: DenseShape | null;
+  memory: NpuMemory | null;
   /** What Automatic takes by itself. */
   move: BigMoeCompute | null;
   /** What it takes only after a yes: nobody has tested this ordinary model on the NPU. */
@@ -44,13 +47,14 @@ export async function npuPlan(model: Row): Promise<NpuPlan | null> {
     getConfig(askedKey(model.id)),
   ]);
   if (!verdict.ok) {
-    return { offers: bigMoeOffers(probe, null).map((o) => ({ ...o, reason: verdict.reason })), dense: null, move: null, ask: null };
+    return { offers: bigMoeOffers(probe, null).map((o) => ({ ...o, reason: verdict.reason })), dense: null, memory: null, move: null, ask: null };
   }
   const { dense } = verdict;
-  const best = defaultCompute(computeOffers(probe, dense), dense);
+  const memory = await npuMemoryOf({ id: model.id, filePath: verdict.parts[0] }, dense?.layers ?? null);
+  const best = defaultCompute(computeOffers(probe, dense, memory), dense);
   const tested = !dense || (fitsWhole(dense) && !untested(dense));
   return {
-    offers: bigMoeOffers(probe, dense), dense,
+    offers: bigMoeOffers(probe, dense, memory), dense, memory,
     move: tested ? best : null,
     ask: tested || asked ? null : best,
   };

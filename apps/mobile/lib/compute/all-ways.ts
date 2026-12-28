@@ -8,7 +8,7 @@ import type { InstalledModel } from "../models/types";
 import { fileFacts, gpuState } from "./device";
 import type { LlamaCompute } from "./llama-compute";
 import { checkWarning } from "./risk";
-import { bigMoeOffers, llamaOffers, type ComputeMode, type ModeOffer } from "./modes";
+import { bigMoeOffers, llamaOffers, withFreeMemory, type ComputeMode, type ModeOffer } from "./modes";
 
 export const llamaUnit = (c: LlamaCompute): PlanComputeUnit => (c === "cpu" || c === "gpu" ? c : "hybrid");
 export const bigMoeUnit = (c: BigMoeCompute): PlanComputeUnit => (c === "cpu_only" ? "cpu" : c === "npu_only" ? "npu" : "hybrid");
@@ -55,10 +55,12 @@ async function waysOf(model: InstalledModel): Promise<GgufWays> {
   if (onNpuEngine) {
     const dense = await loadDenseShape(model.id);
     expert = dense === null;
-    npu = bigMoeOffers(probe, dense);
+    const { npuMemoryOf } = require("../bigmoe/npu-memory-device") as typeof import("../bigmoe/npu-memory-device");
+    const memory = await npuMemoryOf(model, dense?.layers ?? null);
+    npu = withFreeMemory(bigMoeOffers(probe, dense, memory), memory);
   } else {
     const plan = await npuPlan(model);
-    npu = plan?.offers ?? null;
+    npu = plan && withFreeMemory(plan.offers, plan.memory);
     isUntested = !!plan && untested(plan.dense);
   }
 

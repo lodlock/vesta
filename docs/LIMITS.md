@@ -48,7 +48,8 @@ In code: `reason` means kind 1, `warning` or `risk` kind 2 (`lib/compute/modes.t
 
 | Limit | What the user can do |
 |---|---|
-| Too large model when loading; little free memory for the NPU engine | "Load anyway" |
+| Too large model when loading; little free memory for the NPU engine | "Load anyway". The native guard stays, with a lower limit |
+| A load during which LODNARB or the phone stopped | "Try again" |
 | Large model on the GenieX NPU; Qualcomm bundle for another chipset | "Use anyway"; its override |
 | Message longer than the room in the chat | send it anyway, or enlarge the context |
 | Mode that the app ended in | choose it again |
@@ -65,6 +66,7 @@ In code: `reason` means kind 1, `warning` or `risk` kind 2 (`lib/compute/modes.t
 | GPU without a supported Adreno chip or without i8mm; nothing of the model on the GPU | the library does not start, or the CPU would do all the work |
 | GPU + CPU when the file does not say its number of layers | nothing to divide |
 | Broken or incomplete file, unknown type of model, missing part, engine not in the build | nothing can load it |
+| "NPU only" or layers on the NPU that need more than the phone's memory less 3 GB | the memory cannot be swapped out, and the whole phone can freeze |
 | Context of a Qualcomm bundle | built into it |
 | Temperature, top-k and others at 0 | an engine reads 0 as "not set". Top-p and min-p end at 1 by definition |
 | NPU engine's cache below 1,500 MB | the engine refuses the figure |
