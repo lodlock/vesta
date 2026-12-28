@@ -41,6 +41,7 @@ import {
 import * as FileSystem from "expo-file-system/legacy";
 import { getDatabaseSizeBytes } from "../lib/storage/database";
 import { gatherModelExecutionSnapshot, type ModelExecutionSnapshot } from "../lib/diagnostics/execution-plan-snapshot";
+import { engineLine, engineName, enginesText, readEngines, type EngineState } from "../lib/diagnostics/engines";
 import { executionPlanSection } from "../lib/diagnostics/execution-plan-report";
 import { ModelExecutionPlan } from "../components/ModelExecutionPlan";
 import { CollapsibleSection } from "../components/CollapsibleSection";
@@ -205,6 +206,7 @@ import { formatBytes } from "../lib/models/format";
 import { colors, spacing, typography, radii } from "../lib/theme";
 
 interface Diag {
+  engines: EngineState[];
   executionPlan: ModelExecutionSnapshot;
   modelLoaded: boolean;
   modelName: string | null;
@@ -354,7 +356,9 @@ async function gather(): Promise<Diag> {
   const chatgptPlan = await loadChatGptPlanDiagnostics(chatGptAuthAvailable()).catch(() => null);
   // Local SQLite only. Survives restarts, unlike every trace above.
   const eventLog = await gatherEventLog();
+  const engines = await readEngines();
   return {
+    engines,
     chatgptPlan,
     eventLog,
     executionPlan,
@@ -721,6 +725,7 @@ function reportSections(
       summary: formatBuildProvenance(build),
       essential: true,
     },
+    ...(diag ? [{ name: "engines", summary: enginesText(diag.engines), essential: true }] : []),
     {
       name: "device",
       summary: formatDeviceState(diag, at, "summary"),
@@ -1154,6 +1159,12 @@ export default function DiagnosticsScreen() {
             <Row key={row.label} label={row.label} value={row.value} />
           ))}
           {buildNote && <Text style={styles.hint}>{buildNote}</Text>}
+          {diag?.engines.map((e) => (
+            <View key={e.id}>
+              <Row label={engineName(e)} value={engineLine(e)} />
+              {e.why && <Text style={styles.hint}>{e.why}</Text>}
+            </View>
+          ))}
         </View>
       </CollapsibleSection>
 

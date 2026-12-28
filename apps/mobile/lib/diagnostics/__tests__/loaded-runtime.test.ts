@@ -21,7 +21,7 @@ describe("nothing loaded", () => {
 describe("the runtime that owns the session is named", () => {
   it("names llama.cpp", () => {
     expect(describeLoadedRuntime("llama_cpp", "llama_cpp")).toBe(
-      "yes — on llama.cpp (CPU)",
+      "yes — on llama.cpp",
     );
   });
 
@@ -39,7 +39,7 @@ describe("the runtime that owns the session is named", () => {
 
   it("makes no claim about a row that declares nothing", () => {
     expect(describeLoadedRuntime("llama_cpp", null)).toBe(
-      "yes — on llama.cpp (CPU)",
+      "yes — on llama.cpp",
     );
   });
 });
@@ -50,7 +50,7 @@ describe("a session on the wrong runtime is called that", () => {
     // the session. This line is where that has to be visible.
     const line = describeLoadedRuntime("llama_cpp", "geniex_llama_cpp");
 
-    expect(line).toContain("llama.cpp (CPU)");
+    expect(line).toContain("llama.cpp");
     expect(line).toContain("Qualcomm GenieX / llama.cpp");
     expect(line).toContain("BACKEND MISMATCH");
   });

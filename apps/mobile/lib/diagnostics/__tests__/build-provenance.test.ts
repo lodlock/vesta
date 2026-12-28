@@ -47,7 +47,7 @@ describe("buildProvenanceRows", () => {
       "Commit",
       "Dirty",
       "Built",
-      "Built with NPU",
+      "Built with GenieX",
       "Built with Router",
       "Scheduling-only",
       "Signing",
@@ -221,8 +221,8 @@ describe("generated features on the Build card", () => {
     const full = rowMap(withFeatures("on", "on", "off"));
     const crippled = rowMap(withFeatures("off", "off", "off"));
     expect(full.Commit).toBe(crippled.Commit);
-    expect(full["Built with NPU"]).toBe("on");
-    expect(crippled["Built with NPU"]).toBe("off");
+    expect(full["Built with GenieX"]).toBe("on");
+    expect(crippled["Built with GenieX"]).toBe("off");
     expect(full["Built with Router"]).toBe("on");
     expect(crippled["Built with Router"]).toBe("off");
   });
@@ -230,7 +230,7 @@ describe("generated features on the Build card", () => {
   it("renders a legacy build as not recorded, never off, and explains why", () => {
     const legacy = withFeatures("not-recorded", "not-recorded", "not-recorded", false);
     const rows = rowMap(legacy);
-    expect(rows["Built with NPU"]).toBe("not recorded");
+    expect(rows["Built with GenieX"]).toBe("not recorded");
     expect(rows["Built with Router"]).toBe("not recorded");
     expect(rows["Scheduling-only"]).toBe("not recorded");
     expect(buildProvenanceNote(legacy)).toContain("predates feature stamping");
@@ -255,7 +255,7 @@ describe("generated features on the Build card", () => {
 
   it("carries the feature rows into the text report", () => {
     const text = formatBuildProvenance(withFeatures("on", "off", "not-recorded"));
-    expect(text).toContain("built with npu: on");
+    expect(text).toContain("built with geniex: on");
     expect(text).toContain("built with router: off");
     expect(text).toContain("scheduling-only: not recorded");
   });

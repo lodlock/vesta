@@ -54,7 +54,7 @@ import type { ThreadRoutingChange } from "../store/thread-routing-store";
 
 /** How each runtime is named in this card. */
 const RUNTIME_LABELS: Record<ModelBackendId, string> = {
-  llama_cpp: "llama.cpp (CPU)",
+  llama_cpp: "llama.cpp",
   geniex_llama_cpp: "Qualcomm GenieX / llama.cpp",
   qualcomm_npu: "Qualcomm NPU (QAIRT)",
   bigmoe: "NPU engine (Bestagon)",
@@ -154,11 +154,11 @@ export function currentModelRelation(state: CurrentModelState): CurrentModelRela
   if (live.modelId !== selected.modelId) {
     return fallback ? "fallback" : state.threadSession ? "thread-session" : "unexplained";
   }
-  // The selected ROW, but opened by thread routing — another lane of it that a
-  // conversation chose, or a fallback the user picked for a thread. A target
+  // The selected ROW, but opened by a fallback to another way of it, or by thread
+  // routing — another lane of it that a conversation chose. A target
   // is a row on a backend and a compute unit, so that is not "selected" even
   // though the ids agree; reported as what opened it.
-  if (fallback && claimFromThreadRouting(fallback)) return "fallback";
+  if (fallback) return "fallback";
   if (state.threadSession) return "thread-session";
   return live.backend === selected.backend ? "selected" : "different-lane";
 }

@@ -125,7 +125,7 @@ describe("headlines keep the verdict and lose only the detail", () => {
 
   it("says which APK this is, and says so loudly when it cannot", () => {
     expect(buildHeadline(build)).toEqual({
-      summary: "0.4.0.1042 · build 1042 · aaaaaaa · clean · NPU on, Router on",
+      summary: "0.4.0.1042 · build 1042 · aaaaaaa · clean · GenieX on, Router on",
       attention: false,
     });
     expect(buildHeadline({ ...build, dirty: true }).summary).toContain("DIRTY");
@@ -164,8 +164,8 @@ describe("buildHeadline — generated features", () => {
   });
 
   it("tells a full build from an NPU-less one of the same commit", () => {
-    expect(buildHeadline(f("on", "on", "off")).summary).toContain("NPU on, Router on");
-    expect(buildHeadline(f("off", "off", "off")).summary).toContain("NPU off, Router off");
+    expect(buildHeadline(f("on", "on", "off")).summary).toContain("GenieX on, Router on");
+    expect(buildHeadline(f("off", "off", "off")).summary).toContain("GenieX off, Router off");
   });
 
   it("names scheduling-only only when it is not plainly off", () => {
@@ -176,7 +176,7 @@ describe("buildHeadline — generated features", () => {
   it("says features not recorded for a legacy build, never off", () => {
     const s = buildHeadline(f("not-recorded", "not-recorded", "not-recorded", false)).summary;
     expect(s).toContain("features not recorded");
-    expect(s).not.toContain("NPU off");
+    expect(s).not.toContain("GenieX off");
   });
 
   it("spells a single unrecorded feature out", () => {

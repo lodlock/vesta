@@ -4956,15 +4956,15 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
   takeover goes on with a note, and the GPU modes stay off.
 - Entries made before are completed when their card is shown or their model is loaded.
 
-### 157. The NPU needed a second entry, and the engine had a misleading name
+### 160. The NPU needed a second entry, and the engine had a misleading name
 **Status:** Changed in code, not tried on a phone.
 
 - Every suitable GGUF now has the NPU modes on its own card, and Automatic uses the NPU for tested and
   expert models (`docs/COMPUTE-MODES.md`, "One entry, two engines"). The texts say "NPU engine
   (Bestagon)"; the code and the saved forms keep `bigmoe`.
-- A model on the NPU engine for one conversation or as a fallback: #158.
+- A model on the NPU engine for one conversation or as a fallback: #161.
 
-### 158. The NPU engine could not be used for one chat or as a fallback
+### 161. The NPU engine could not be used for one chat or as a fallback
 **Status:** Changed in code, not tried on a phone.
 
 - The rule came from the first version with one very large model. With GenieX gone, neither chats nor
@@ -4974,6 +4974,16 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
 - A smaller model was recommended only within one family, so an expert model had nothing to fall back
   to. Then the largest model with a smaller file is taken.
 - **To look at on a phone:** the change of engine inside an answer, its memory, and the load times.
+
+### 162. Diagnostics said "Built with NPU off" while the NPU engine ran
+**Status:** Fixed in code, not tried on a phone.
+
+- That switch is GenieX's, and is now called so. Diagnostics, its report and a bug report list the NPU
+  engine (Bestagon), GenieX, GPU and CPU each by itself: built in, usable here, running now
+  (`lib/diagnostics/engines.ts`).
+- Also: llama.cpp was always called "CPU", also on the GPU; a model that a chat or a fallback ran on
+  the app's other engine was reported as "BACKEND MISMATCH"; a fallback to the same model another way
+  was not shown as a fallback.
 
 ## Existing parked issues
 

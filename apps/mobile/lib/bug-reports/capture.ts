@@ -76,7 +76,9 @@ export async function collectFacts(when: Fact["when"]): Promise<Fact[]> {
   facts.add("app", "version", running?.version);
   facts.add("app", "commit", running?.commit);
   facts.add("app", "uncommitted", build?.dirty);
-  facts.add("app", "buildParts", build && `NPU ${build.features.npu}, router ${build.features.router}`);
+  facts.add("app", "buildParts", build && `GenieX ${build.features.npu}, router ${build.features.router}`);
+  const { enginesText, readEngines } = require("../diagnostics/engines") as typeof import("../diagnostics/engines");
+  facts.add("app", "engines", await attempt(async () => enginesText(await readEngines()).replace(/\n/g, "; ")));
   facts.add("app", "signing", build?.signing.mode);
 
   const none = t("bug.fact.none");

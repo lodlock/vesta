@@ -131,7 +131,7 @@ export function npuCapabilityState(cap: NpuCapability): NpuCapabilityState {
 export function describeNpuCapability(cap: NpuCapability): string {
   switch (npuCapabilityState(cap)) {
     case "absent":
-      return "not in this build — models run on llama.cpp (CPU)";
+      return "not in this build";
     case "unprobed":
       return "compiled in, not probed yet";
     case "failed":
@@ -307,7 +307,7 @@ export function probeSections(input: ProbeSectionInput): DiagnosticsSection[] {
 
 /** How each runtime is named on the device-state line. */
 const RUNTIME_LABELS: Record<ModelBackendId, string> = {
-  llama_cpp: "llama.cpp (CPU)",
+  llama_cpp: "llama.cpp",
   geniex_llama_cpp: "Qualcomm GenieX / llama.cpp",
   qualcomm_npu: "Qualcomm NPU (QAIRT)",
   bigmoe: "NPU engine (Bestagon)",
@@ -334,7 +334,9 @@ export function describeLoadedRuntime(
 ): string {
   if (!owner) return "no";
   const running = RUNTIME_LABELS[owner];
-  if (!declared || declared === owner) return `yes — on ${running}`;
+  // A GGUF runs on llama.cpp or the NPU engine: a chat or a fallback may name either.
+  const gguf = (b: ModelBackendId) => b === "llama_cpp" || b === "bigmoe";
+  if (!declared || declared === owner || (gguf(declared) && gguf(owner))) return `yes — on ${running}`;
   return (
     `yes — on ${running}, but the active model is registered for ` +
     `${RUNTIME_LABELS[declared]} (BACKEND MISMATCH)`
@@ -382,9 +384,9 @@ export function buildProvenanceRows(
       value: p.builtAtMs !== null ? at(p.builtAtMs) : (p.builtAt ?? NOT_RECORDED),
     },
     // What the Android tree was GENERATED with — not what the runtime can do.
-    // "Built with" says which: a build can carry the NPU bridge on a device
-    // whose Qualcomm runtime then declines, and the runtime section says that.
-    { label: "Built with NPU", value: describeGeneratedFeature(p.features.npu) },
+    // The recorded switch is GenieX's. The app's engines, with the NPU engine of
+    // its own, are in ./engines.ts, read from the app that runs.
+    { label: "Built with GenieX", value: describeGeneratedFeature(p.features.npu) },
     { label: "Built with Router", value: describeGeneratedFeature(p.features.router) },
     { label: "Scheduling-only", value: describeGeneratedFeature(p.features.schedulingOnly) },
     // The mode the build was packaged under, as the build recorded it — a
@@ -465,12 +467,12 @@ function generatedFeatureNote(p: BuildProvenance): string | null {
   if (!f.recorded) {
     return (
       "Generated features were not recorded: this build predates feature stamping, so " +
-      "whether NPU, Router or scheduling-only support was generated in cannot be read from it. " +
+      "whether GenieX, Router or scheduling-only support was generated in cannot be read from it. " +
       "The runtime sections describe what is available now, which is a different question."
     );
   }
   const missing = [
-    f.npu === "not-recorded" ? "NPU" : null,
+    f.npu === "not-recorded" ? "GenieX" : null,
     f.router === "not-recorded" ? "Router" : null,
     f.schedulingOnly === "not-recorded" ? "scheduling-only" : null,
   ].filter((n): n is string => n !== null);
