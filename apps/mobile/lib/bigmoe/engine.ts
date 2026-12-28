@@ -27,6 +27,7 @@ export type BigMoeErrorCode =
   | "model-refused"
   | "load-failed"
   | "npu-unavailable"
+  | "low-memory"
   | "engine-ended"
   | "context-full"
   | "request-failed";

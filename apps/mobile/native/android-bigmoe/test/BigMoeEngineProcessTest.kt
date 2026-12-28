@@ -78,6 +78,9 @@ class BigMoeEngineProcessTest {
         for (mode in listOf("npu_reads", "npu_only", "npu_layers:16", "cpu_only")) {
             assertEquals("0", BigMoeCommand.environment(launch(mode))["GGML_HEXAGON_HOSTBUF"])
             assertEquals("2", BigMoeCommand.environment(launch(mode))["GGML_HEXAGON_MM_SELECT"])
+            assertEquals("2", BigMoeCommand.environment(launch(mode))["GGML_HEXAGON_FA_SELECT"])
+            val args = BigMoeCommand.arguments(launch(mode))
+            assertEquals("auto", args[args.indexOf("--cache-mb") + 1])
         }
         assertEquals(launch().nativeDir.path, env["ADSP_LIBRARY_PATH"])
         assertEquals("/system/lib64:/vendor/lib64", env["LD_LIBRARY_PATH"])

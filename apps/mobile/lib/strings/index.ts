@@ -141,6 +141,12 @@ export const EN = {
     "The CPU read your last message to {model}, not the NPU. That is slower. Keep the NPU and see if the next message works, or change to \"CPU only\"?",
   "bigmoe.ask.leave": "Keep the NPU",
   "bigmoe.ask.cpuOnly": "Use CPU only",
+  "bigmoe.memory.title": "Little memory is free",
+  "bigmoe.memory.body":
+    "Only {free} GB of memory is free. LODNARB wants {wanted} GB before it loads {model}, because with less it answers more slowly until it is loaded again. Closing other apps frees memory.",
+  "bigmoe.memory.refused": "{model} was not loaded: only {free} GB of memory is free, and LODNARB wants {wanted} GB.",
+  "bigmoe.memory.leave": "Not now",
+  "bigmoe.memory.continue": "Load anyway",
 
   // Assistant speech (#141)
   "settings.assist.openChatStopsSpeech.title": "Stop speaking on Open chat",

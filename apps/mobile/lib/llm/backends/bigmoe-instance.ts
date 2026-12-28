@@ -27,4 +27,33 @@ export const bigMoeBackend = new BigMoeBackend({
       },
     });
   },
+  // The only other model this process can hold. Speech belongs to Android, and nothing prepares the
+  // router's own process in ordinary use.
+  releaseOthers: () => (require("../embed-engine") as typeof import("../embed-engine")).unloadEmbeddingModel(),
+  freeBytes: async () => {
+    const { getDeviceInfo } = require("../../native/system-actions") as typeof import("../../native/system-actions");
+    const info = await getDeviceInfo();
+    return info ? info.availMemMb * 1024 * 1024 : null;
+  },
+  modelBytes: async (files) => {
+    const { getInfoAsync } = require("expo-file-system/legacy") as typeof import("expo-file-system/legacy");
+    let total = 0;
+    for (const file of files) {
+      const info = await getInfoAsync(file);
+      if (!info.exists) return null;
+      total += info.size;
+    }
+    return total;
+  },
+  askMemory: (question) => {
+    const { askAboutMemory } = require("../../bigmoe/memory-question") as typeof import("../../bigmoe/memory-question");
+    askAboutMemory({
+      ...question,
+      loadAnyway: async () => {
+        const { useModelStore } = require("../../store/model-store") as typeof import("../../store/model-store");
+        bigMoeBackend.loadDespiteMemory(question.modelId);
+        await useModelStore.getState().activate(question.modelId);
+      },
+    });
+  },
 });

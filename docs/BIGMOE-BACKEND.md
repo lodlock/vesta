@@ -47,6 +47,24 @@ phone's memory. LODNARB runs it as a process of its own; the lane's id is `bigmo
    `plugins/bigmoe-engine-hashes.json`, the one place for them, checked at prebuild and
    again after Gradle's last step on them. Never replace one alone.
 
+## Memory before a start
+
+The engine sizes its cache of experts once, from the memory that is free when it starts. So a load
+first releases the chat model (engine, under its lock) and the embedding model, then reads Android's
+free memory every 250 ms until four readings in a row show no growth, for at most 10 seconds
+(`lib/bigmoe/memory.ts`). After the engine has ended, the next model waits in the same way.
+
+With less than 4 GB free, or less than the model's own size if that is smaller, nothing starts:
+LODNARB names both figures and offers "Load anyway", which counts for one load. The 4 GB
+(`WANTED_FREE_BYTES`) are a choice and not measured. No fallback model starts behind the question.
+
+Nothing else holds a model here: speech is Android's, there is no image model, and nothing prepares
+the router's process in ordinary use. A question about documents loads the embedding model again
+beside the engine (about 0.3 GB) until the app goes to the background or a model is loaded.
+
+Options for speed and results are in `BigMoeTuning` (`BigMoeEngineProcess.kt`), each with its
+measurement; new ones belong there.
+
 ## Who does what
 
 | Choice | Saved as | Prefill device / devices / layers | Offered for |

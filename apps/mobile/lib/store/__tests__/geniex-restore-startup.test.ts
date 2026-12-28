@@ -26,6 +26,11 @@ jest.mock("../../native/npu", () => ({
   ...jest.requireActual("../../native/npu"),
   isNpuBuild: () => true,
 }));
+let mockBigMoe = false;
+jest.mock("../../native/bigmoe", () => ({
+  ...jest.requireActual("../../native/bigmoe"),
+  isBigMoeBuild: () => mockBigMoe,
+}));
 jest.mock("uuid", () => ({ v4: () => "test-uuid" }));
 jest.mock("../../llm/llm-engine", () => ({
   loadModel: jest.fn(async () => {}),
@@ -302,4 +307,14 @@ describe("startup does not wait for the model", () => {
     expect(order).toEqual(["loaded", "prepared"]);
     expect(mockLoad).toHaveBeenCalledTimes(1);
   });
+});
+
+it("with a BigMoE model selected, a start loads that model and no other", async () => {
+  mockBigMoe = true;
+  mockActive.mockResolvedValue(row({ id: "expert", backend: "bigmoe", filePath: "file:///docs/models/expert.gguf" }));
+  await useChatStore.getState().ensureModelLoaded();
+  mockBigMoe = false;
+  expect(mockLoad).toHaveBeenCalledTimes(1);
+  expect(mockLoad).toHaveBeenCalledWith("file:///docs/models/expert.gguf",
+    expect.objectContaining({ backendModel: expect.objectContaining({ id: "expert", backend: "bigmoe" }) }));
 });

@@ -29,6 +29,9 @@ let ask: jest.Mock;
 let saved: BigMoeCompute | null;
 let shape: DenseShape | null;
 let waitSeconds: number;
+let free: number | null;
+let size: number | null;
+let askMemory: jest.Mock;
 let backend: BigMoeBackend;
 
 function make(ports: Partial<BigMoeBackendPorts> = {}) {
@@ -40,6 +43,10 @@ function make(ports: Partial<BigMoeBackendPorts> = {}) {
     npuWaitSeconds: async () => waitSeconds,
     offers: computeOffers,
     ask,
+    releaseOthers: async () => {},
+    freeBytes: async () => free,
+    modelBytes: async () => size,
+    askMemory,
     ...ports,
   });
 }
@@ -55,6 +62,9 @@ beforeEach(() => {
   saved = null;
   shape = null;
   waitSeconds = 120;
+  free = 7e9;
+  size = 20e9;
+  askMemory = jest.fn();
   backend = make();
 });
 afterEach(async () => { await engine.stop(); });
@@ -71,6 +81,35 @@ describe("load", () => {
     expect(backend.contextSize()).toBe(1536);
     expect(backend.loadedSession()).toMatchObject({ backend: "bigmoe", modelId: "m1", computeUnit: "hybrid" });
     expect(engine.unauthorized).toBe(0);
+  });
+
+  it("with little memory it names the figure, asks and starts nothing; a yes counts for one load", async () => {
+    free = 1.74e9;
+    const error = await caught(load());
+    expect(error.message).toContain("only 1.7 GB of memory is free");
+    // No other model may start behind the open question.
+    expect(classifyAttemptFailure(error).kind).toBe("policy-guard-refused");
+    expect(askMemory).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", freeBytes: 1.74e9, wantedBytes: 4e9 });
+    expect(engine.starts).toHaveLength(0);
+    backend.loadDespiteMemory("m1");
+    await load();
+    expect(engine.starts).toHaveLength(1);
+    await backend.unload();
+    await caught(load());
+    expect(engine.starts).toHaveLength(1);
+    expect(askMemory).toHaveBeenCalledTimes(2);
+  });
+
+  it("a small model needs only its own size, and an unreadable figure stops nothing", async () => {
+    free = 3e9;
+    size = 2.6e9;
+    await load();
+    await backend.unload();
+    size = 20e9;
+    free = null;
+    await load();
+    expect(engine.starts).toHaveLength(2);
+    expect(askMemory).not.toHaveBeenCalled();
   });
 
   it("passes every part of a split model", async () => {
