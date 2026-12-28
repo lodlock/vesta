@@ -17,6 +17,7 @@ const mockLlamaContext = {
 };
 
 // These are about the CPU; the choice itself is in gpu-start.test.ts.
+jest.mock("../../storage/database", () => ({ getConfig: async () => null, setConfig: async () => {} }));
 jest.mock("../../compute/current", () => ({ currentLlamaCompute: async () => "cpu" }));
 jest.mock("llama.rn", () => ({
   initLlama: (...args: unknown[]) => mockInitLlama(...(args as [])),

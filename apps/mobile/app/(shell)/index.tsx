@@ -11,6 +11,8 @@ import {
   Linking,
 } from "react-native";
 import { useRouter, useNavigation, useFocusEffect } from "expo-router";
+import { offerLargerContext } from "../../lib/context/offer";
+import type { LengthAction } from "../../lib/llm/length-stop";
 import { useChatStore } from "../../lib/store/chat-store";
 import { ChatBubble, StreamingBubble } from "../../components/ChatBubble";
 import { ChatInput } from "../../components/ChatInput";
@@ -111,6 +113,7 @@ export default function ChatScreen() {
   // whose text a person just typed, and the only one that recognizes a slash
   // command. See chat-store.submitUserInput.
   const submitUserInput = useChatStore((s) => s.submitUserInput);
+  const answerWithoutThinking = useChatStore((s) => s.answerWithoutThinking);
   const stopGenerating = useChatStore((s) => s.stopGenerating);
   const conversationTitle = useChatStore((s) => s.conversationTitle);
   const clearConversation = useChatStore((s) => s.clearConversation);
@@ -308,6 +311,12 @@ export default function ChatScreen() {
     }, []),
   );
 
+  const afterLength = (action: LengthAction, message: Message) => {
+    if (action === "continue") void submitUserInput(CONTINUE_PROMPT[language]);
+    else if (action === "without-thinking") void answerWithoutThinking(message.id);
+    else void offerLargerContext();
+  };
+
   const chatContent = (
     <>
       {/* Loading is not "no model": the chat is usable, and a message that needs the model waits
@@ -375,11 +384,7 @@ export default function ChatScreen() {
               onAlwaysAllow={awaitingHandoff ? () => resolveHandoffConfirmation("always") : undefined}
               metadataVisibility={metadataVisibility}
               language={language}
-              onContinue={
-                !isGenerating && item.id === messages[messages.length - 1]?.id
-                  ? () => void submitUserInput(CONTINUE_PROMPT[language])
-                  : undefined
-              }
+              onLength={!isGenerating && item.id === messages[messages.length - 1]?.id ? afterLength : undefined}
               onReport={(message) => openReport(router, () => reportMessage(message))}
               onPlanAction={(action, message) => {
                 switch (action) {

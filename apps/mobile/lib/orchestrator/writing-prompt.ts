@@ -74,14 +74,15 @@ export function parseWritingMode(raw: string | null | undefined): WritingMode | 
 
 // Which prompt a conversation's last generation used, for the lanes that keep the conversation in
 // a native session and render only what is new: after a switch the whole array must be rendered
-// again, or the old system prompt stays in force. Unset = nothing generated in this process.
+// again, or the old system prompt stays in force. The same holds when an action is added to the
+// prompt, or a memory was deleted. Unset = nothing generated in this process.
 // `null` = a generation started and did not finish.
-const lastPrompt = new Map<string, boolean | null>();
+const lastPrompt = new Map<string, string | null>();
 
-export function promptModeChanged(conversationId: string | null, writing: boolean): boolean {
-  return conversationId !== null && lastPrompt.has(conversationId) && lastPrompt.get(conversationId) !== writing;
+export function promptChangedFor(conversationId: string | null, prompt: string): boolean {
+  return conversationId !== null && lastPrompt.has(conversationId) && lastPrompt.get(conversationId) !== prompt;
 }
 
-export function notePromptMode(conversationId: string | null, writing: boolean | null): void {
-  if (conversationId !== null) lastPrompt.set(conversationId, writing);
+export function notePrompt(conversationId: string | null, prompt: string | null): void {
+  if (conversationId !== null) lastPrompt.set(conversationId, prompt);
 }

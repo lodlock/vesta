@@ -7,7 +7,8 @@ behind a chat's title (this chat). All paths are under `apps/mobile`.
 
 ## Levels
 
-LODNARB's value or the engine's own < the user's default for all chats < the chat. In a writing
+LODNARB's value or the engine's own < the advice of the model's maker, in chats without actions
+(`docs/CONTEXT-AND-THINKING.md`) < the user's default for all chats < the chat. In a writing
 chat its creativity is the chat's temperature: it wins over the user's default and loses to a
 temperature set in the chat's answer style. Existing writing chats write as before. The screen
 names the value in use and its source. A preset at the chat level leaves what it does not name to

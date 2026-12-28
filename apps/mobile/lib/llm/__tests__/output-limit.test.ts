@@ -316,7 +316,7 @@ describe("the limit reaches the lane", () => {
     expect(getLastRun("foreground")?.outputLimit).toMatchObject({ requested: 8192, effective: 4087 });
 
     const cpu = cpuGguf();
-    await loadModel(cpu.filePath, { backendModel: cpu, contextSize: 2048 });
+    await loadModel(cpu.filePath, { backendModel: { ...cpu, contextSize: 2048 }, contextSize: 2048 });
     await generate([{ role: "user", content: "hi" }], { purpose: "foreground", maxTokens: 8192 });
     expect(lastCompletionParams().n_predict).toBe(2018);
   });

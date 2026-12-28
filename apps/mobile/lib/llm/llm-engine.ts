@@ -1,6 +1,7 @@
 // LLM Engine — TypeScript adapter wrapping llama.rn into LODNARB's interface.
 // Handles model lifecycle (load/unload) and completion with streaming support.
 
+import { contextLabel } from "../context/wanted";
 import { refineOutputLimit, resolveOutputLimit, type OutputLimit, type PromptMeasure } from "./output-limit";
 import {
   initLlama,
@@ -214,6 +215,16 @@ let llamaCppSession: LoadedSessionIdentity | null = null;
 /** What the loaded context runs on, and the last known choice per entry for the next load. */
 let llamaCppCompute: LlamaCompute = "cpu";
 const llamaCppWanted = new Map<string, LlamaCompute>();
+/** The choice of context the llama.rn session was loaded with. */
+let llamaCppContext: string | null = null;
+
+const contextStore = () => require("../context/store") as typeof import("../context/store");
+
+/** The context for a load that starts now, with the memory of the model before it released. */
+function contextFor(model: BackendModelRef): Promise<number> {
+  const { freeMemory, fileBytes } = require("../context/device") as typeof import("../context/device");
+  return contextStore().contextForLoad(model, { free: freeMemory, modelBytes: () => fileBytes([model.filePath]) });
+}
 
 /** Told by the screens when the choice changed, so that "already loaded" is not said wrongly. */
 export function noteLlamaCompute(modelId: string | null, compute: LlamaCompute | null): void {
@@ -392,7 +403,7 @@ export function sessionMatches(model: BackendModelRef): boolean {
   }
   // Options that change the context are already folded into the path-keyed reload by its callers.
   // The processor is not. A choice not read yet is no reason to load again: `loadModel` reads it.
-  return context !== null && currentModelPath === model.filePath &&
+  return context !== null && currentModelPath === model.filePath && contextLabel(model) === llamaCppContext &&
     (llamaCppWanted.get(model.id ?? "") ?? llamaCppCompute) === llamaCppCompute;
 }
 
@@ -603,6 +614,7 @@ export function loadModel(
       // persisted preference is not read and not written, so the user's own
       // choice for this model is neither consulted for a lane they did not
       // pick nor overwritten by one.
+      await contextStore().prepareContext(backendModel);
       if (backendModel.id) {
         let unit = options?.computeUnit ?? null;
         if (unit === null) {
@@ -631,11 +643,12 @@ export function loadModel(
         return;
       }
       await releaseForLoad("geniex_llama_cpp");
-      await genieXLlamaCppBackend.load(backendModel);
-      genieXLlamaModel = backendModel;
+      const sized = { ...backendModel, contextSize: await contextFor(backendModel) };
+      await genieXLlamaCppBackend.load(sized);
+      genieXLlamaModel = sized;
       genieXLlamaFingerprint = fingerprint;
       currentModelPath = modelPath;
-      currentContextSize = backendModel.contextSize;
+      currentContextSize = sized.contextSize;
       // GenieX exposes no KV state save/load from Kotlin at 0.4.0, so there is
       // no session cache on this path either — see supportsKvSessionCache.
       currentKvCacheType = "n/a";
@@ -661,13 +674,18 @@ export function loadModel(
     const entry = backendModel?.id && options?.computeUnit === undefined ? { ...backendModel, id: backendModel.id } : null;
     const compute = entry ? await computeChoice().currentLlamaCompute(entry) : "cpu";
     if (entry) llamaCppWanted.set(entry.id, compute);
-    if (context && currentModelPath === modelPath && llamaCppCompute === compute) return; // already loaded
+    if (backendModel) await contextStore().prepareContext(backendModel);
+    const wantedContext = backendModel ? contextLabel(backendModel) : null;
+    if (context && currentModelPath === modelPath && llamaCppCompute === compute &&
+        (wantedContext === null || wantedContext === llamaCppContext)) return; // already loaded
 
     // Release whatever was loaded — including an NPU session, which a GGUF
     // load must not leave sitting in memory beside it.
     await releaseForLoad("llama_cpp");
 
     const opts = { ...DEFAULT_OPTIONS, ...options };
+    if (backendModel) opts.contextSize = await contextFor(backendModel);
+    llamaCppContext = wantedContext;
     currentContextSize = opts.contextSize;
     const loadStartedAt = Date.now();
     // Wrapped so the llama.rn lane declares its own failure class, like the
@@ -1087,6 +1105,8 @@ export function generate(
           ...(typeof options.enableThinking === "boolean"
             ? { enableThinking: options.enableThinking }
             : {}),
+          ...(options.thinkingLimit === undefined ? {} : { thinkingLimit: options.thinkingLimit }),
+          ...(options.makerSampling ? { makerSampling: options.makerSampling } : {}),
         },
         observed,
       );

@@ -134,6 +134,9 @@ export interface BackendGenerateOptions {
   minP?: number;
   seed?: number;
   enableThinking?: boolean;
+  /** See `GenerateOptions` in ../types. */
+  thinkingLimit?: number | null;
+  makerSampling?: { except: readonly string[] };
 }
 
 export interface BackendMessage {

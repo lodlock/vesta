@@ -23,6 +23,10 @@ import { loadModel, isLoaded, getModelInfo } from "../../llm/llm-engine";
 import { getActiveModel } from "../../models/model-registry";
 import * as FileSystem from "expo-file-system/legacy";
 
+jest.mock("../../orchestrator/background-work", () => ({
+  scheduleBackgroundWork: jest.fn(),
+  stopBackgroundWork: jest.fn(),
+}));
 jest.mock("uuid", () => {
   let n = 0;
   return { v4: () => `id-${++n}` };

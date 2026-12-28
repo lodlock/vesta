@@ -192,6 +192,29 @@ export interface GgufShape {
   valueLength: number | null;
   /** 0 when the file declares no experts: a dense model. */
   expertCount: number;
+  /** For how many tokens the model was made. */
+  contextLength?: number | null;
+  /** Layers that keep one state of a fixed size instead of a history that grows. */
+  recurrent?: { layers: number; bytesPerLayer: number };
+}
+
+/**
+ * Qwen3-Next, Qwen3.5 and Qwen3.6: every fourth layer keeps a history, the others a state. The sizes
+ * are llama.cpp's (`n_embd_r`, `n_embd_s` in llama-hparams.cpp, both kept as 32-bit floats). For a
+ * family not named here every layer is counted as one with a history, which is the upper bound.
+ */
+const STATE_FAMILIES = /^qwen(3next|35|35moe)$/;
+
+function recurrentLayers(
+  architecture: string, layers: number | null, num: (name: string) => number | null,
+): GgufShape["recurrent"] {
+  if (!STATE_FAMILIES.test(architecture) || !layers) return undefined;
+  const inner = num("ssm.inner_size");
+  const state = num("ssm.state_size");
+  if (!inner || !state) return undefined;
+  const every = num("full_attention_interval") ?? 4;
+  const conv = ((num("ssm.conv_kernel") ?? 1) - 1) * (inner + 2 * (num("ssm.group_count") ?? 0) * state);
+  return { layers: layers - Math.floor(layers / every), bytesPerLayer: 4 * (state * inner + conv) };
 }
 
 const WANTED = new Set([
@@ -398,15 +421,21 @@ export async function readGgufShape(src: ByteSource, window = 256 * 1024): Promi
       const v = found[`${architecture}.${name}`];
       return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
     };
+    // The extra layers for drafting several tokens at once are not part of the chat memory.
+    const blocks = num("block_count");
+    const layers = blocks && blocks - (num("nextn_predict_layers") ?? 0);
+    const recurrent = recurrentLayers(architecture, layers, num);
     return {
       architecture,
-      blockCount: num("block_count"),
+      blockCount: layers,
       headCount: num("attention.head_count"),
       headCountKv: num("attention.head_count_kv"),
       embeddingLength: num("embedding_length"),
       keyLength: num("attention.key_length"),
       valueLength: num("attention.value_length"),
       expertCount: num("expert_count") ?? 0,
+      contextLength: num("context_length"),
+      ...(recurrent ? { recurrent } : {}),
     };
   } catch {
     return null;

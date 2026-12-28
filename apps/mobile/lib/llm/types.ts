@@ -87,6 +87,16 @@ export interface GenerateOptions {
   // When false, suppresses Qwen3-style chain-of-thought for this turn (faster).
   // Leave undefined to use the model's default (thinking on).
   enableThinking?: boolean;
+  /**
+   * The most tokens for thinking; null for no limit of the user's. An engine that can end the thinking
+   * keeps a share of the room for the answer in both cases (./thinking-budget). The others ignore it.
+   */
+  thinkingLimit?: number | null;
+  /**
+   * The model maker's sampling may replace LODNARB's own, except for the values named here, which
+   * the user chose (./maker-sampling). Absent: LODNARB's values stand.
+   */
+  makerSampling?: { except: readonly string[] };
 }
 
 export interface ModelInfo {

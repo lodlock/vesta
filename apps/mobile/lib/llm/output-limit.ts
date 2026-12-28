@@ -90,6 +90,8 @@ export interface OutputLimit {
   /** The prompt size it was resolved against, when measured, and how. */
   promptTokens?: number;
   promptTokensSource?: PromptTokenSource;
+  /** Of `effective`, the most that thinking could take. Present where the engine keeps to it. */
+  thinking?: number;
 }
 
 /**

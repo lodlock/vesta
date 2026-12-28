@@ -4,6 +4,8 @@
 import { BigMoeBackend, type BigMoeBackendPorts } from "../bigmoe-backend";
 import { computeOffers, type BigMoeCompute, type DenseShape } from "../../../bigmoe/compute";
 import { bigMoeActivity, subscribeBigMoeActivity } from "../../../bigmoe/activity";
+import { noteContextChoice } from "../../../context/wanted";
+import { resolveOutputLimit } from "../../output-limit";
 import { generationMetadataFromRun, lengthLimitNotice } from "../../generation-metadata";
 import { STALL_RECOVERY_INTERVAL_MS } from "../../stall-recovery";
 import { DEFAULT_NPU_WAIT_SECONDS } from "../../../bigmoe/settings";
@@ -47,6 +49,8 @@ function make(ports: Partial<BigMoeBackendPorts> = {}) {
     freeBytes: async () => free,
     modelBytes: async () => size,
     askMemory,
+    prepareContext: async () => {},
+    contextSize: async (m) => m.contextSize,
     ...ports,
   });
 }
@@ -311,6 +315,44 @@ describe("generate", () => {
     });
     expect(engine.bodies[0]).toMatchObject({ stream: true, temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0.1, seed: 7, repeat_last_n: 90, chat_template_kwargs: { enable_thinking: false } });
     expect((await backend.generate(hello, options)).run?.reusedSession).toBe(true);
+  });
+
+  it("ends the thinking in time: half of the limit at first, on top of the answer once the model was seen thinking", async () => {
+    const limited = { purpose: "chat", maxTokens: 1000, thinkingLimit: 600, outputLimit: resolveOutputLimit(1000, 4096) } as never;
+    engine.turn = (turn) => { turn.text("", "Hm."); turn.text("42"); turn.finish(); };
+    const first = await backend.generate(hello, limited);
+    expect(engine.bodies[0]).toMatchObject({ max_tokens: 1000, reasoning_budget_tokens: 500 });
+    expect(first.run?.outputLimit).toMatchObject({ thinking: 500 });
+    await backend.generate(hello, limited);
+    expect(engine.bodies[1]).toMatchObject({ max_tokens: 1600, reasoning_budget_tokens: 600 });
+    await backend.generate(hello, { purpose: "chat", maxTokens: 1000, enableThinking: false, outputLimit: resolveOutputLimit(1000, 4096) } as never);
+    expect(engine.bodies[2].max_tokens).toBe(1000);
+    expect(engine.bodies[2]).not.toHaveProperty("reasoning_budget_tokens");
+  });
+
+  it("uses the maker's sampling where it is known, never over a value of the user", async () => {
+    const asked = { purpose: "chat", temperature: 0.3, topK: 7, penaltyRepeat: 1.1, makerSampling: { except: ["topK"] } } as never;
+    await backend.generate(hello, asked);
+    expect(engine.bodies[0]).toMatchObject({ temperature: 0.3, top_k: 7 });
+    engine.architecture = "qwen35moe";
+    await backend.unload();
+    await load();
+    await backend.generate(hello, asked);
+    expect(engine.bodies[1]).toMatchObject({ temperature: 1, top_p: 0.95, top_k: 7, repeat_penalty: 1 });
+  });
+
+  it("starts with the context that fits, and is another session only when the choice changed", async () => {
+    await backend.unload();
+    const other = make({ contextSize: async () => 16_384 });
+    await load(other);
+    expect(engine.starts.at(-1)).toMatchObject({ contextSize: 16_384 });
+    // The engine module loads again when this changes.
+    const before = other.loadFingerprint(model);
+    noteContextChoice(model.id!, 8192);
+    expect(other.loadFingerprint(model)).not.toBe(before);
+    noteContextChoice(model.id!, null);
+    expect(other.loadFingerprint(model)).toBe(before);
+    await other.unload();
   });
 
   it("puts reasoning into a think block, in the stream and in the result", async () => {

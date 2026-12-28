@@ -25,6 +25,7 @@ const mockLlamaContext = {
   stopCompletion: jest.fn(async () => {}),
 };
 const mockInitLlama = jest.fn(async () => mockLlamaContext);
+jest.mock("../../storage/database", () => ({ getConfig: async () => null, setConfig: async () => {} }));
 jest.mock("llama.rn", () => ({
   initLlama: (...args: unknown[]) => mockInitLlama(...(args as [])),
   loadLlamaModelInfo: jest.fn(),

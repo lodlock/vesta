@@ -32,6 +32,10 @@ import { Alert, Switch, Text, TouchableOpacity, View } from "react-native";
 import SettingsScreen from "../../components/settings/SettingsScreen";
 import { getPerfSettings, DEFAULT_PERF } from "../../lib/llm/perf-config";
 import { loadedBackendId } from "../../lib/llm/llm-engine";
+jest.mock("../../lib/orchestrator/background-work", () => ({
+  backgroundMemoriesOn: jest.fn(async () => true),
+  setBackgroundMemories: jest.fn(async () => {}),
+}));
 jest.mock("../../lib/models/model-registry", () => ({ getActiveModel: jest.fn(async () => null) }));
 
 // An in-memory config table, so perf-config really round-trips through the

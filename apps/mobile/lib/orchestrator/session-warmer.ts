@@ -61,9 +61,10 @@ export async function warmSessionCache(): Promise<void> {
       getMemoriesForPrompt(),
       getKnowledgeForPrompt(),
     ]);
+    // As a new chat starts: with no actions, and with the memories that rank highest.
     // Same rule as the chat store, or the warmed prefix is for the other language.
     const language = languageFromConfig(lang);
-    const stablePrefix = buildStablePrefix(language, memoriesBlock, knowledgeBlock);
+    const stablePrefix = buildStablePrefix(language, memoriesBlock, knowledgeBlock, []);
     await restorePrefixSession(stablePrefix);
   } catch (err) {
     console.warn("[SessionWarmer] warm failed (starting cold):", err);

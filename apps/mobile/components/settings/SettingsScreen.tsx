@@ -20,6 +20,7 @@ import {
   KnowledgeTooLargeError,
 } from "../../lib/orchestrator/knowledge-manager";
 import { ComputeDefault } from "../ComputeModes";
+import { BackgroundMemories } from "./BackgroundMemories";
 import { isRouterAvailable } from "../../lib/native/router-spike";
 import {
   ROUTER_BACKENDS,
@@ -510,6 +511,7 @@ export default function SettingsScreen() {
         >
           <Text style={styles.btnPrimaryText}>Review Memories</Text>
         </TouchableOpacity>
+        <BackgroundMemories />
       </View>
 
       {/* Documents section */}

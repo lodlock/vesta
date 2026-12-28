@@ -18,7 +18,9 @@ import { useFallbackConsentStore } from "./fallback-consent-store";
 import { useStallRecoveryStore } from "./stall-recovery-store";
 import { runFallbackInjectCommand } from "../llm/fallback-inject-command";
 import type { Grounding } from "../scheduling/grounding";
-import { runSessionBoundary } from "../orchestrator/session-boundary";
+import { notePrompt } from "../orchestrator/writing-prompt";
+import type { ThinkingChoice } from "../llm/thinking-budget";
+import { scheduleBackgroundWork, stopBackgroundWork } from "../orchestrator/background-work";
 import {
   saveMessage,
   getMessages,
@@ -295,6 +297,8 @@ interface ChatState {
    * usage limit: it lifts the recorded pause first. Never automatic.
    */
   retryPlanTurn: (failureMessageId: string, opts?: { clearUsageLimit?: boolean }) => Promise<void>;
+  /** Answer the same message again, this time without thinking: the first try left no answer. */
+  answerWithoutThinking: (messageId: string) => Promise<void>;
 }
 
 /** The one model load in flight, shared by everyone who asks for the model (#131). */
@@ -522,7 +526,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     // conversation has claimed the session yet, and the pass will be followed
     // by a reset. Not awaited: the chat must open at once, and the first user
     // turn resets the session anyway when it claims it.
-    if (info.loaded) void runSessionBoundary();
+    if (info.loaded) scheduleBackgroundWork();
   };
 
   const completeTurn = async ({
@@ -533,6 +537,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     history: currentMsgs,
     stillLive,
     retry = false,
+    thinking,
   }: {
     conversationId: string;
     language: Language;
@@ -541,6 +546,8 @@ export const useChatStore = create<ChatState>((set, get) => {
     history: Message[];
     stillLive: () => boolean;
     retry?: boolean;
+    /** For this answer only, over the settings of the chat. */
+    thinking?: ThinkingChoice;
   }): Promise<void> => {
     // The diagnostic event log's record of this turn (#125). Emitting is synchronous, writes
     // later in a batch, and is a no-op with logging off; nothing below depends on it.
@@ -616,7 +623,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           conversationId,
           messageId: userMsg.id,
           writing,
-          sampling,
+          sampling: thinking === undefined ? sampling : { ...sampling, thinking },
           // The conversation's requested model, made resident under the turn's
           // own engine claim: its thread override if it has one, otherwise the
           // global primary — replacing a session another conversation's
@@ -1239,6 +1246,7 @@ export const useChatStore = create<ChatState>((set, get) => {
 
   sendMessage: async (text: string) => {
     if (get().isGenerating) return; // prevent concurrent sends
+    stopBackgroundWork();
 
     // Moving on with a new message implicitly declines any unconfirmed action.
     if (get().pendingConfirmation) {
@@ -1485,7 +1493,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     // not wait on a background pass, and correctness does not depend on this
     // completing: the backend resets anyway the moment a generation arrives for
     // a different conversation.
-    void runSessionBoundary();
+    scheduleBackgroundWork();
     // Re-entering the SAME conversation is not leaving it: its open question stays open (the
     // lock screen's Open chat loads the conversation init has just restored).
     if (get().conversationId !== id) abandonHandoffPrompt();
@@ -1522,7 +1530,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   clearConversation: () => {
     // Same boundary as loadConversation: a new chat abandons the old one, so
     // its queued extractions run now, against a session about to be reset.
-    void runSessionBoundary();
+    scheduleBackgroundWork();
     abandonHandoffPrompt();
 
     // Lazy creation: don't persist to DB until first message is sent. A new
@@ -1676,6 +1684,30 @@ export const useChatStore = create<ChatState>((set, get) => {
       };
     }
     return { ok: true };
+  },
+
+  answerWithoutThinking: async (messageId) => {
+    if (get().isGenerating) return;
+    const { conversationId, language, messages } = get();
+    const end = messages.findIndex((m) => m.id === messageId);
+    const at = messages.slice(0, Math.max(0, end)).map((m) => m.role).lastIndexOf("user");
+    if (at < 0) return;
+    stopBackgroundWork();
+    // An engine that keeps the conversation still holds the failed try.
+    notePrompt(conversationId, null);
+    set({
+      isGenerating: true, generatingConversationId: conversationId, stopRequested: null, streamingText: "", error: null,
+    });
+    await completeTurn({
+      conversationId,
+      language,
+      text: messages[at].content,
+      userMsg: messages[at],
+      history: messages.slice(0, at),
+      stillLive: () => get().conversationId === conversationId,
+      retry: true,
+      thinking: "off",
+    });
   },
 
   retryPlanTurn: async (failureMessageId, opts) => {

@@ -7,7 +7,8 @@ import { splitReasoning } from "../lib/orchestrator/output-channels";
 import { GenerationMetadataLine } from "./GenerationMetadataLine";
 import { TurnFailureNotice } from "./TurnFailureNotice";
 import { PlanFailureNotice } from "./PlanFailureNotice";
-import { lengthLimitNotice, remoteTerminalNotice, type MetadataVisibility } from "../lib/llm/generation-metadata";
+import { lengthStop, type LengthAction } from "../lib/llm/length-stop";
+import { remoteTerminalNotice, type MetadataVisibility } from "../lib/llm/generation-metadata";
 import type { PlanFailureAction } from "../lib/chatgpt-plan/plan-failure";
 import {
   actionLifecycle,
@@ -41,13 +42,19 @@ interface Props {
    * Defaults to "en"; the chat screen passes the store's language.
    */
   language?: Language;
-  /** Set on the newest answer only: ask the model to go on after a length limit. */
-  onContinue?: () => void;
+  /** Set on the newest answer only: what can be done after it was cut off. */
+  onLength?: (action: LengthAction, message: Message) => void;
   /** A ChatGPT-plan failure's recovery action was pressed on this message. */
   onPlanAction?: (action: Exclude<PlanFailureAction, null>, message: Message) => void;
   /** Offered on a failed or cut-off answer. */
   onReport?: (message: Message) => void;
 }
+
+const LENGTH_BUTTON = {
+  continue: { label: "chat.continue", testID: "continue-answer" },
+  "without-thinking": { label: "chat.withoutThinking", testID: "answer-without-thinking" },
+  "larger-context": { label: "chat.largerContext", testID: "larger-context" },
+} as const;
 
 /**
  * LODNARB's own words in this component. Two phrases, both about a channel
@@ -91,7 +98,7 @@ export const ChatBubble = React.memo(function ChatBubble({
   onAlwaysAllow,
   metadataVisibility = "off",
   language = "en",
-  onContinue,
+  onLength,
   onPlanAction,
   onReport,
 }: Props) {
@@ -148,6 +155,8 @@ export const ChatBubble = React.memo(function ChatBubble({
       ? split
       : { ...split, thinking: message.reasoning ?? null };
   }, [message.content, message.reasoning, isUser]);
+  const cut = isUser || !message.generation ? null
+    : lengthStop(message.generation, language, !!content?.trim() || !!message.toolCall);
 
   return (
     <View style={[styles.row, isUser ? styles.rowUser : styles.rowAssistant]}>
@@ -218,16 +227,17 @@ export const ChatBubble = React.memo(function ChatBubble({
 
         {/* A local answer that ended on a length limit says so whatever the metadata setting is:
             it was cut off, not finished. From the message's own stored run record. */}
-        {!isUser && message.generation && lengthLimitNotice(message.generation, language) && (
+        {cut && (
           <Text style={styles.incomplete} testID="length-limit-notice">
-            {lengthLimitNotice(message.generation, language)}
+            {cut.notice}
           </Text>
         )}
-        {onContinue && !isUser && message.generation && lengthLimitNotice(message.generation, language) && (
-          <TouchableOpacity onPress={onContinue} style={styles.continueBtn} activeOpacity={0.7} accessibilityRole="button" testID="continue-answer">
-            <Text style={styles.alwaysText}>{t("chat.continue")}</Text>
+        {onLength && cut?.actions.map((action) => (
+          <TouchableOpacity key={action} onPress={() => onLength(action, message)} style={styles.continueBtn} activeOpacity={0.7}
+            accessibilityRole="button" testID={LENGTH_BUTTON[action].testID}>
+            <Text style={styles.alwaysText}>{t(LENGTH_BUTTON[action].label)}</Text>
           </TouchableOpacity>
-        )}
+        ))}
 
         {/* A ChatGPT-plan turn that did not complete, with its recovery action. In memory only. */}
         {message.planFailure && message.planFailure.kind !== "stopped" && (
@@ -244,7 +254,7 @@ export const ChatBubble = React.memo(function ChatBubble({
         )}
 
         {onReport && !isUser && (message.failure || (message.planFailure && message.planFailure.kind !== "stopped") ||
-          (message.generation && (lengthLimitNotice(message.generation, language) || remoteTerminalNotice(message.generation, language)))) && (
+          cut || (message.generation && remoteTerminalNotice(message.generation, language))) && (
           <TouchableOpacity onPress={() => onReport(message)} style={styles.continueBtn} activeOpacity={0.7} accessibilityRole="button" testID="report-answer">
             <Text style={styles.alwaysText}>{t("bug.report")}</Text>
           </TouchableOpacity>

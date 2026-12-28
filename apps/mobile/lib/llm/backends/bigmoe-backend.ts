@@ -18,7 +18,10 @@ import {
 } from "../cleanup-receipt";
 import { adapterAttemptFailure } from "../attempt-failure";
 import { estimateTokens, trimHistoryToFit } from "../context-budget";
-import { refineOutputLimit, MIN_OUTPUT_TOKENS } from "../output-limit";
+import { refineOutputLimit, resolveOutputLimit, MIN_OUTPUT_TOKENS, type PromptMeasure } from "../output-limit";
+import { planThinking } from "../thinking-budget";
+import { makerSampling } from "../maker-sampling";
+import { contextLabel } from "../../context/wanted";
 import { ENGINE_ENDED, recordRun } from "../run-record";
 import { chosenControls, requestedSampling } from "../sampling";
 import type {
@@ -70,6 +73,10 @@ export interface BigMoeBackendPorts {
   /** The size of all parts together, or null when it cannot be read. */
   modelBytes: (files: string[]) => Promise<number | null>;
   askMemory: (question: Omit<MemoryQuestion, "loadAnyway">) => void;
+  /** Reads the user's choice of context, so that a loaded session can be compared with it. */
+  prepareContext: (model: BackendModelRef) => Promise<unknown>;
+  /** The user's choice of context, or the size that fits the model and what is free. */
+  contextSize: (model: BackendModelRef, freeBytes: number | null, modelBytes: number | null) => Promise<number>;
 }
 
 interface Session {
@@ -79,6 +86,8 @@ interface Session {
   compute: BigMoeCompute;
   identity: LoadedSessionIdentity;
   turns: number;
+  /** This model has been seen thinking since it was loaded. */
+  reasons: boolean;
 }
 
 const FAILURE_CLASS: Record<BigMoeError["code"], FallbackFailureClass> = {
@@ -128,6 +137,7 @@ export class BigMoeBackend implements ModelBackend {
    * on a phone that lacks it: the load then says so and asks.
    */
   async prepare(model: BackendModelRef): Promise<void> {
+    await this.ports.prepareContext(model);
     if (!model.id) return;
     this.computes.set(model.id, (await this.ports.savedCompute(model.id, await this.probe())) ?? "npu_reads");
     if (await this.ports.savedShape(model.id)) this.dense.add(model.id);
@@ -148,22 +158,24 @@ export class BigMoeBackend implements ModelBackend {
   }
 
   /** The engine takes its cache from what is free when it starts, so that is measured first. */
-  private async makeRoom(model: BackendModelRef, native: BigMoeNative): Promise<void> {
+  private async makeRoom(model: BackendModelRef, native: BigMoeNative): Promise<{ free: number | null; size: number | null }> {
     await this.ports.releaseOthers().catch(() => undefined);
-    const wanted = wantedBytes(await this.ports.modelBytes(modelParts(model.filePath)).catch(() => null));
+    const size = await this.ports.modelBytes(modelParts(model.filePath)).catch(() => null);
+    const wanted = wantedBytes(size);
     const free = await settledFreeBytes({ free: this.ports.freeBytes, delay: (ms) => native.delay(ms) });
     const agreed = this.despiteMemory.delete(model.id ?? "");
-    if (free === null || free >= wanted || agreed) return;
+    if (free === null || free >= wanted || agreed) return { free, size };
     if (model.id) {
       this.ports.askMemory({ modelId: model.id, modelName: model.displayName, freeBytes: free, wantedBytes: wanted });
     }
     this.fail(new BigMoeError("low-memory", t("bigmoe.memory.refused", {
       model: model.displayName, free: gigabytes(free), wanted: gigabytes(wanted),
     })), "load");
+    return { free, size };
   }
 
   loadFingerprint(model: BackendModelRef): string {
-    return `compute=${this.compute(model)};contextSize=${model.contextSize}`;
+    return `compute=${this.compute(model)};contextSize=${contextLabel(model)}`;
   }
 
   loadedModel(): BackendModelRef | null {
@@ -176,6 +188,11 @@ export class BigMoeBackend implements ModelBackend {
 
   loadedCompute(): BigMoeCompute | null {
     return this.session?.compute ?? null;
+  }
+
+  /** What the engine read from the model file. */
+  loadedArchitecture(): string | null {
+    return this.session?.loaded.architecture ?? null;
   }
 
   contextSize(): number | null {
@@ -202,13 +219,14 @@ export class BigMoeBackend implements ModelBackend {
       this.fail(new BigMoeError("npu-unavailable", offer.reason), "load");
     }
 
-    await this.makeRoom(model, native);
+    const { free, size } = await this.makeRoom(model, native);
+    const contextSize = await this.ports.contextSize(model, free, size);
 
     const engine = new BigMoeEngine({ native, fetch: this.ports.fetch, onPhase: setBigMoeActivity });
     try {
       const loaded = await engine.load({
         modelPaths: modelParts(model.filePath).map(plainPath),
-        contextSize: model.contextSize,
+        contextSize,
         compute,
         npuWaitSeconds: await this.ports.npuWaitSeconds(),
         ...(model.id && this.dense.has(model.id) ? { microBatch: DENSE_MICRO_BATCH } : {}),
@@ -222,6 +240,7 @@ export class BigMoeBackend implements ModelBackend {
         loaded,
         compute,
         turns: 0,
+        reasons: false,
         identity: {
           serial: issueSessionSerial(),
           backend: ID,
@@ -297,11 +316,14 @@ export class BigMoeBackend implements ModelBackend {
       const thinking = typeof options.enableThinking === "boolean"
         ? { chat_template_kwargs: { enable_thinking: options.enableThinking } } : {};
       const fitted = await this.fit(session, messages, options, thinking);
-      const outputLimit = refineOutputLimit(options.outputLimit, loaded.contextSize, fitted.measure);
+      const { outputLimit, budget } = limits(options, loaded.contextSize, fitted.measure, session.reasons);
+      const maker = options.makerSampling ? makerSampling(loaded.architecture, options.enableThinking !== false) : null;
+      const kept = options.makerSampling?.except ?? [];
       const sampling = requestedSampling(ID, {
         temperature: options.temperature,
         penaltyRepeat: options.penaltyRepeat,
         ...chosenControls(options),
+        ...(maker && Object.fromEntries(Object.entries(maker).filter(([control]) => !kept.includes(control)))),
       });
 
       let figures: EngineRunFigures = {};
@@ -315,6 +337,7 @@ export class BigMoeBackend implements ModelBackend {
             ...thinking,
             ...definedOnly({
               max_tokens: outputLimit?.effective ?? options.maxTokens,
+              reasoning_budget_tokens: budget,
               temperature: sampling.temperature,
               repeat_penalty: sampling.penaltyRepeat,
               repeat_last_n: sampling.penaltyLastN,
@@ -327,6 +350,7 @@ export class BigMoeBackend implements ModelBackend {
           figures = answer.figures;
           finishReason = answer.completion.finishReason;
           written.finish(answer.completion.reasoning, answer.completion.content);
+          if (answer.completion.reasoning.trim()) session.reasons = true;
         } catch (err) {
           // After a stop, a broken stream is the stop. The text so far is the answer.
           if (stopped && err instanceof ChatClientError) {
@@ -519,6 +543,21 @@ export class BigMoeBackend implements ModelBackend {
       },
     };
   }
+}
+
+/** What this answer may take, and of that the thinking, so that the answer always has its share. */
+function limits(options: BackendGenerateOptions, contextSize: number, prompt: PromptMeasure, reasons: boolean) {
+  const outputLimit = refineOutputLimit(options.outputLimit, contextSize, prompt);
+  const room = contextSize - prompt.tokens;
+  if (!outputLimit || options.enableThinking === false || options.thinkingLimit === undefined || room < MIN_OUTPUT_TOKENS) {
+    return { outputLimit };
+  }
+  const plan = planThinking({ answer: outputLimit.requested, room, limit: options.thinkingLimit, reasons });
+  const wanted = Math.max(outputLimit.requested, reasons ? outputLimit.requested + plan.thinking : 0);
+  return {
+    outputLimit: { ...resolveOutputLimit(wanted, contextSize, prompt), effective: plan.maxTokens, thinking: plan.thinking },
+    budget: plan.thinking,
+  };
 }
 
 function definedOnly<T extends object>(value: T): Partial<T> {

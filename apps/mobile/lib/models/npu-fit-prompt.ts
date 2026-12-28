@@ -3,6 +3,7 @@
 
 import { Alert } from "react-native";
 
+import { loadContextChoice } from "../context/store";
 import { getConfig, setConfig } from "../storage/database";
 import { t } from "../strings";
 import { readGgufFileShape, type GgufShape } from "./gguf-header";
@@ -66,9 +67,10 @@ export async function confirmNpuUse(
   if (accepted.has(model.id)) return true;
   if ((await getConfig(dismissedKey(model.id)).catch(() => null)) === "1") return true;
   const shape = await readShape(model.filePath);
+  const contextSize = (await loadContextChoice(model.id).catch(() => null)) ?? model.contextSize;
   const message = npuFitMessage(
     model,
-    estimateNpuFit({ sizeBytes: model.sizeBytes, contextSize: model.contextSize, shape }),
+    estimateNpuFit({ sizeBytes: model.sizeBytes, contextSize, shape }),
   );
   if (!message) return true;
   return new Promise((resolve) => {

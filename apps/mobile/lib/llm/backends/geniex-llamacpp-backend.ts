@@ -43,6 +43,7 @@
 // import that feeds this lane. Claiming every GGUF instead would take the
 // portable ones away from the backend that can always run them.
 
+import { contextLabel } from "../../context/wanted";
 import { estimateTokens } from "../context-budget";
 import { genieXUnitRefusal, isGenieXPathRegistration } from "../../models/geniex-gguf-lane";
 import { refineOutputLimit } from "../output-limit";
@@ -219,7 +220,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
    * stop meaning "same session". See ModelBackend.loadFingerprint.
    */
   loadFingerprint(model: BackendModelRef): string {
-    return `computeUnit=${this.getComputeUnit(model.id)};contextSize=${model.contextSize}`;
+    return `computeUnit=${this.getComputeUnit(model.id)};contextSize=${contextLabel(model)}`;
   }
 
   isAvailable(): boolean {

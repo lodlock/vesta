@@ -10,6 +10,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SlashCommandPicker } from "./SlashCommandPicker";
 import { slashPickerState } from "../lib/chat/slash-commands";
 import { colors, radii, spacing } from "../lib/theme";
+import { pauseBackgroundWork } from "../lib/orchestrator/background-work";
 import { t } from "../lib/strings";
 
 interface Props {
@@ -111,7 +112,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
             placeholder={t("chat.input.placeholder")}
             placeholderTextColor={colors.textPlaceholder}
             value={text}
-            onChangeText={setText}
+            onChangeText={(next) => {
+              setText(next);
+              pauseBackgroundWork();
+            }}
             onSubmitEditing={handleSend}
             editable={!disabled}
             multiline

@@ -16,6 +16,10 @@ import { confirmNpuUse } from "../../lib/models/npu-fit-prompt";
 import { model as installedModel } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
 
 const mockConfig: Record<string, string> = {};
+jest.mock("../../lib/orchestrator/background-work", () => ({
+  backgroundMemoriesOn: jest.fn(async () => true),
+  setBackgroundMemories: jest.fn(async () => {}),
+}));
 jest.mock("../../lib/models/npu-fit-prompt", () => ({
   confirmNpuUse: jest.fn(async () => true),
   confirmNpuTarget: jest.fn(async () => true),

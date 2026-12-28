@@ -21,7 +21,8 @@
 //      a sibling of `content`, not part of it. See the prompt-isolation tests.
 
 import { isLengthStop } from "./output-limit";
-import { ENGINE_ENDED, type RunBackendId, type RunRecord } from "./run-record";
+import type { RunBackendId, RunRecord } from "./run-record";
+import { lengthStop } from "./length-stop";
 import type { FallbackTurnSummary } from "./fallback-attempt-log";
 import type { FallbackSessionSummary } from "./fallback-session";
 import { FALLBACK_LANE_LABELS } from "../models/fallback-profile";
@@ -630,24 +631,12 @@ export function remoteTerminalNotice(meta: GenerationMetadata, language: "en" | 
  * to guess.
  */
 export function lengthLimitNotice(meta: GenerationMetadata, language: "en" | "it" = "en"): string | null {
-  if (meta.remote) return null;
-  const it = language === "it";
-  // The runtime's process vanished: not a length, but an unfinished answer all the same.
-  if (meta.stopReason?.startsWith(ENGINE_ENDED)) {
-    return `${it ? "Troncata" : "Cut off"} · ${meta.stopReason.slice(ENGINE_ENDED.length)}`;
-  }
-  if (!isLengthStop(meta.stopReason)) return null;
-  const l = meta.outputLimit;
-  if (l && meta.generatedTokens !== undefined && meta.generatedTokens >= l.effective) {
-    return it
-      ? `Troncata · raggiunto il limite di ${l.effective} token di output`
-      : `Cut off · reached the ${l.effective}-token output limit`;
-  }
-  return it ? "Troncata · raggiunto un limite di lunghezza della generazione" : "Cut off · reached a generation length limit";
+  return lengthStop(meta, language, true)?.notice ?? null;
 }
 
 /** The "Output limit" diagnostics value: effective, and why it differs from what was asked. */
 export function outputLimitLine(l: import("./output-limit").OutputLimit): string {
+  if (l.thinking !== undefined) return `${outputLimitLine({ ...l, thinking: undefined })}; at most ${l.thinking} of them for thinking`;
   if (l.effective === l.requested) return `${l.effective} tokens`;
   const of = l.contextCapacity !== undefined ? ` of ${l.contextCapacity}` : "";
   if (l.clampedBy === "remaining_context") {

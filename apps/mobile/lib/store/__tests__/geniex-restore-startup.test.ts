@@ -22,6 +22,10 @@ import { prepareNpuBackend } from "../../models/npu-ready";
 import type { InstalledModel } from "../../models/types";
 
 // This suite describes a build that has GenieX.
+jest.mock("../../orchestrator/background-work", () => ({
+  scheduleBackgroundWork: jest.fn(),
+  stopBackgroundWork: jest.fn(),
+}));
 jest.mock("../../native/npu", () => ({
   ...jest.requireActual("../../native/npu"),
   isNpuBuild: () => true,

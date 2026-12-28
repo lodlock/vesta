@@ -88,7 +88,7 @@ it("reads no memories, saves none, and leaves the assistant's prompt cache alone
 it("without the mode a turn is what it was", async () => {
   await send("tell me a story", "n1");
   const [messages, options] = mockGenerate.mock.calls[0];
-  expect(messages[0].content).toBe(buildStablePrefix("en", "- likes tea", null));
+  expect(messages[0].content).toBe(buildStablePrefix("en", "- likes tea", null, []));
   expect(options).toMatchObject({ temperature: 0.3 });
   expect(options).not.toHaveProperty("renderFullHistory");
   await send("set a timer for 30 seconds", "n1");

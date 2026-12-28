@@ -8,6 +8,10 @@ import { AppState, Text, TouchableOpacity } from "react-native";
 import SettingsScreen from "../../components/settings/SettingsScreen";
 import { isDefaultAssistant, openAssistantSettings } from "../../lib/native/assist";
 import { ASSISTANT_SETUP_STEPS, assistantRequestNote, assistantReturnNote } from "../../lib/assist/role-flow";
+jest.mock("../../lib/orchestrator/background-work", () => ({
+  backgroundMemoriesOn: jest.fn(async () => true),
+  setBackgroundMemories: jest.fn(async () => {}),
+}));
 jest.mock("../../lib/models/model-registry", () => ({ getActiveModel: jest.fn(async () => null) }));
 
 const mockPush = jest.fn();

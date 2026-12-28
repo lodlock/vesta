@@ -60,6 +60,7 @@ export class FakeEngine implements BigMoeNative {
   loadError: string | null = null;
   dieWhileLoading: number | null = null;
   contextSize: number | null = null;
+  architecture = "gemma4";
   countTokens: (messages: { content: string }[]) => number = (m) => m.reduce((n, x) => n + x.content.split(" ").length, 0);
   turn: (turn: Turn) => void | Promise<void> = (turn) => { turn.text("Hello"); turn.finish(); };
 
@@ -148,7 +149,7 @@ export class FakeEngine implements BigMoeNative {
         if (this.loadError) return json(200, { state: "error", error: this.loadError });
         return json(200, {
           state: "ready",
-          model: { path: this.loaded, arch: "gemma4", n_ctx: this.contextSize ?? this.starts.at(-1)!.contextSize },
+          model: { path: this.loaded, arch: this.architecture, n_ctx: this.contextSize ?? this.starts.at(-1)!.contextSize },
         });
       }
       case "/v1/chat/completions/input_tokens":

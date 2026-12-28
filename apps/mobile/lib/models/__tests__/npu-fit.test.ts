@@ -135,6 +135,7 @@ describe("reading the shape", () => {
     expect(await readGgufShape(src)).toEqual({
       architecture: "gemma4", blockCount: 30, headCount: 8, headCountKv: null,
       embeddingLength: 2816, keyLength: null, valueLength: null, expertCount: 128,
+      contextLength: null,
     });
   });
   it("is null without an architecture or for something that is not a GGUF", async () => {
