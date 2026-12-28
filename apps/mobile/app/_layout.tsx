@@ -1,8 +1,9 @@
-import { Stack } from "expo-router";
+import { router, Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useState, useEffect, useRef } from "react";
 import {
   View,
+  Alert,
   AppState,
   Linking,
   NativeEventEmitter,
@@ -32,11 +33,15 @@ import { takeInitialWidgetLink, takeWidgetLink } from "../lib/navigation/widget-
 import { openAssistChat } from "../lib/assist/open-chat";
 import type { SelectConversation } from "../lib/store/assist-store";
 import { resolveAssistLaunch } from "../lib/assist/launch-gate";
+import { checkLastRun, installCrashRecorder, offersAfterCrash } from "../lib/bug-reports/crash";
+import { t } from "../lib/strings";
 import { installDeviceRouterSessionGate } from "../lib/router-lifecycle/session-device";
 
 // Once per JS runtime: routed chat turns are answered only by a prepared router session.
 // Registering loads nothing (see lib/router-lifecycle/session-device.ts).
 installDeviceRouterSessionGate();
+// As early as possible, so that a crash during the start is noted as well.
+installCrashRecorder();
 
 // Open chat on the lock-screen surface wrote a conversation for that turn (after the user's
 // unlock); show it, on top. Taken once, so an ordinary later launch is unaffected. `navMounted`
@@ -49,6 +54,13 @@ const chatSurface: ChatSurfaceNavigation = {
 function openContinuedConversation(navMounted: boolean): void {
   const opened = openRequestedConversation(useChatStore.getState(), navMounted ? chatSurface : null);
   if (opened && !navMounted) useShellStore.getState().requestChat();
+}
+
+function offerCrashReport(id: string): void {
+  Alert.alert(t("bug.crash.title"), t("bug.crash.body"), [
+    { text: t("bug.crash.later"), style: "cancel" },
+    { text: t("bug.crash.open"), onPress: () => router.push({ pathname: "/bug-report", params: { id } }) },
+  ]);
 }
 
 /** How long a launch waits to learn whether a URL opened it. */
@@ -133,6 +145,10 @@ export default function RootLayout() {
       useShellStore.setState({ openedByUrl: (await within(LAUNCH_URL_WAIT_MS, launchUrl)) !== null });
       if (appLaunch) openContinuedConversation(false);
       setReady(true);
+      void checkLastRun().then((ids) => {
+        // Asked only where the user opened the app itself, never over the assistant or the lock screen.
+        if (appLaunch && ids.length > 0 && offersAfterCrash()) offerCrashReport(ids[0]);
+      });
       if (assist) {
         useAssistStore.getState().handle(assist.text, assist.invocationId, {
           foreground: AppState.currentState === "active",
@@ -288,6 +304,9 @@ export default function RootLayout() {
             name="diagnostics"
             options={{ title: "Diagnostics" }}
           />
+          <Stack.Screen name="bug-reports" options={{ title: t("bug.title") }} />
+          <Stack.Screen name="bug-report" options={{ title: t("bug.report") }} />
+          <Stack.Screen name="bug-report-preview" options={{ title: t("bug.preview.title") }} />
           <Stack.Screen name="mcp" options={{ title: "MCP Server" }} />
           <Stack.Screen name="router-spike" options={{ title: "Router Spike" }} />
         </Stack>

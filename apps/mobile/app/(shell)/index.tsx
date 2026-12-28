@@ -36,6 +36,8 @@ import {
 } from "../../lib/navigation/widget-link";
 import { useShellStore } from "../../lib/navigation/shell-store";
 import { useKeyboardHeight } from "../../lib/ui/keyboard";
+import { reportError, reportMessage, reportNow } from "../../lib/bug-reports/capture";
+import { openReport } from "../../lib/bug-reports/open";
 import { colors, spacing, typography, radii } from "../../lib/theme";
 import { PLATFORM } from "../../lib/brand";
 import { nextBackronym } from "../../lib/backronyms";
@@ -169,7 +171,11 @@ export default function ChatScreen() {
       title: conversationTitle || "LODNARB",
       // #138: one line with an ellipsis beside the buttons; a tap shows the whole title.
       headerTitle: ({ children, tintColor }: { children: string; tintColor?: string }) => (
-        <ChatTitle title={children} color={tintColor} />
+        <ChatTitle
+          title={children}
+          color={tintColor}
+          onReport={() => openReport(router, () => reportNow({ kind: "chat", conversationId: useChatStore.getState().conversationId }))}
+        />
       ),
       ...CHAT_TITLE_HEADER_OPTIONS,
       headerLeft: () => (
@@ -322,6 +328,14 @@ export default function ChatScreen() {
       {error && (
         <View style={styles.errorBanner}>
           <Text style={styles.errorText}>{error}</Text>
+          <TouchableOpacity
+            onPress={() => openReport(router, () => reportError(error, conversationId))}
+            accessibilityRole="button"
+            style={styles.errorReport}
+            testID="report-error"
+          >
+            <Text style={styles.errorText}>{t("bug.report")}</Text>
+          </TouchableOpacity>
         </View>
       )}
 
@@ -361,6 +375,7 @@ export default function ChatScreen() {
                   ? () => void submitUserInput(CONTINUE_PROMPT[language])
                   : undefined
               }
+              onReport={(message) => openReport(router, () => reportMessage(message))}
               onPlanAction={(action, message) => {
                 switch (action) {
                   case "manage_usage":
@@ -554,6 +569,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: colors.error,
   },
+  errorReport: { minHeight: 48, justifyContent: "center", paddingHorizontal: spacing.md },
   errorText: {
     color: colors.error,
     fontSize: 13,

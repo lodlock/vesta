@@ -20,7 +20,7 @@ export const CHAT_TITLE_HEADER_OPTIONS = {
   headerRightContainerStyle: { flexGrow: 0, flexShrink: 0, flexBasis: "auto" as const },
 };
 
-export function ChatTitle({ title, color }: { title: string; color?: string }) {
+export function ChatTitle({ title, color, onReport }: { title: string; color?: string; onReport?: () => void }) {
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -62,6 +62,16 @@ export function ChatTitle({ title, color }: { title: string; color?: string }) {
               </Text>
             </ScrollView>
             <View style={styles.actions}>
+              {onReport && (
+                <TouchableOpacity
+                  onPress={() => { setOpen(false); onReport(); }}
+                  style={styles.close}
+                  accessibilityRole="button"
+                  testID="chat-title-report"
+                >
+                  <Text style={styles.closeText}>{t("bug.reportChat")}</Text>
+                </TouchableOpacity>
+              )}
               <TouchableOpacity
                 onPress={() => setOpen(false)}
                 style={styles.close}
@@ -91,7 +101,7 @@ const styles = StyleSheet.create({
   label: { ...typography.caption, color: colors.textSecondary, marginBottom: spacing.sm },
   body: { flexGrow: 0 },
   full: { ...typography.body, color: colors.textPrimary },
-  actions: { flexDirection: "row", justifyContent: "flex-end", marginTop: spacing.md },
+  actions: { flexDirection: "row", justifyContent: "flex-end", flexWrap: "wrap", marginTop: spacing.md },
   close: { minHeight: 48, minWidth: 64, alignItems: "center", justifyContent: "center", paddingHorizontal: spacing.md },
   closeText: { ...typography.body, color: colors.accent, fontWeight: "600" },
 });

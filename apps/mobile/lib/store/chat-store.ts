@@ -4,6 +4,7 @@
 
 import { create } from "zustand";
 import { v4 as uuid } from "uuid";
+import { captureFault } from "../bug-reports/capture";
 import type {
   Message,
   Language,
@@ -659,6 +660,10 @@ export const useChatStore = create<ChatState>((set, get) => {
         streamingText: "",
         error: err instanceof Error ? err.message : String(err),
       });
+      void captureFault({
+        kind: "error", code: err instanceof Error ? err.name : null, conversationId,
+        message: err instanceof Error ? err.message : String(err), stack: err instanceof Error ? err.stack : null,
+      });
       return;
     }
 
@@ -844,6 +849,14 @@ export const useChatStore = create<ChatState>((set, get) => {
             createdAt: Date.now(),
           };
           if (stillLive()) set((s) => ({ messages: [...s.messages, failureMsg] }));
+          const { failureClass, terminal, reason, detail } = response.failure;
+          // The user's own stop is no fault.
+          if (failureClass !== "user-cancelled" && terminal !== "cancelled") {
+            void captureFault({
+              kind: "failedAnswer", code: failureClass ?? terminal, conversationId, messageId: failureMsg.id,
+              message: [reason, detail].filter(Boolean).join("\n"), shown: response.error,
+            });
+          }
         }
         return;
       }

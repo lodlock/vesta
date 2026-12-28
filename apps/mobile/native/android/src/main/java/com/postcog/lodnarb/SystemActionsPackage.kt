@@ -20,6 +20,7 @@ class SystemActionsPackage : ReactPackage {
             LodnarbServiceModule(reactContext),
             McpServerModule(reactContext),
             LodnarbChatGptAuthModule(reactContext),
+            LodnarbBugReportModule(reactContext),
         )
         npuModule(reactContext)?.let { modules.add(it) }
         optionalModule(reactContext, "com.postcog.lodnarb.LodnarbRouterModule", "LodnarbRouter")
