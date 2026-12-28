@@ -141,6 +141,17 @@ export const EN = {
     "The CPU read your last message to {model}, not the NPU. That is slower. Keep the NPU and see if the next message works, or change to \"CPU only\"?",
   "bigmoe.ask.leave": "Keep the NPU",
   "bigmoe.ask.cpuOnly": "Use CPU only",
+  "bigmoe.tuning.saidTitle": "Loaded with careful settings",
+  "bigmoe.tuning.said.options":
+    "The fast settings do not work with {model} on this phone, so it runs with careful ones and is slower. The processor choice is unchanged.",
+  "bigmoe.tuning.said.memory":
+    "There was not enough memory for the fast settings, so {model} runs with careful ones and is slower. The processor choice is unchanged. To try the fast settings again, close other apps and load the model again.",
+  "bigmoe.tuning.line": "{kind}; {threads} threads; {batch} tokens at once; cache {cache}",
+  "bigmoe.tuning.fast": "fast",
+  "bigmoe.tuning.careful": "careful",
+  "bigmoe.tuning.fellBack.options": "careful, after the fast settings did not work",
+  "bigmoe.tuning.fellBack.memory": "careful, after the fast settings found too little memory",
+  "bigmoe.tuning.fitted": "{cache}, made smaller by the engine to {fitted} MiB",
   "bigmoe.memory.title": "Little memory is free",
   "bigmoe.memory.body":
     "Only {free} GB of memory is free. LODNARB wants {wanted} GB before it loads {model}, because with less it answers more slowly until it is loaded again. Closing other apps frees memory.",
@@ -419,6 +430,7 @@ export const EN = {
   "bug.fact.lastCompute": "last finished answer, ran on",
   "bug.fact.lastArtifact": "last finished answer, model format",
   "bug.fact.runtimeVersion": "engine version",
+  "bug.fact.engineOptions": "engine speed settings",
   "bug.fact.loadMs": "load time (ms)",
   "bug.fact.firstTokenMs": "time to the first token (ms)",
   "bug.fact.promptTokens": "prompt tokens",

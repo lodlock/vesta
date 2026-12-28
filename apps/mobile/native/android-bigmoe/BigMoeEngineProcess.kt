@@ -18,10 +18,20 @@ internal data class BigMoeLaunch(
     val parentPid: Int,
     val contextSize: Int,
     val compute: BigMoeCompute,
-    /** Tokens computed at once, or null for the engine's own size. */
-    val microBatch: Int? = null,
+    val tuning: BigMoeOptions,
     /** Seconds one wait on the NPU may take before the engine ends itself. 0: no limit. */
     val npuWaitSeconds: Int = 120,
+)
+
+/** The values lib/bigmoe/tuning.ts worked out for this phone, this model and the memory free now. */
+internal data class BigMoeOptions(
+    /** Adds [BigMoeTuning.FAST], which only an expert model can run with. */
+    val fast: Boolean,
+    val threads: Int,
+    /** MiB, or null for the engine's own choice. */
+    val cacheMib: Int?,
+    /** Tokens computed at once. */
+    val microBatch: Int,
 )
 
 /** Who does what. The names are the ones lib/bigmoe/compute.ts saves. */
@@ -53,10 +63,28 @@ internal object BigMoeTuning {
         // were the same as the CPU's text. Tested with Qwen3.6 only.
         "GGML_HEXAGON_FA_SELECT" to "2",
     )
-    val ARGUMENTS = listOf(
-        // The engine sizes the cache from the free memory; lib/bigmoe/memory.ts sees to that first.
-        "--cache-mb", "auto",
+
+    /**
+     * On the phone (SM8850, Qwen3.6-35B-A3B), together with 4 or 5 threads, --ubatch 2048 and a cache
+     * of 7000 MiB: reading 61 -> 130 to 190 tokens/s, writing about 4 -> about 6.
+     */
+    private val FAST = listOf(
+        "--moe-stream",
+        "--overlap",
+        "--predict-prefetch",
+        "--dense-weights", "pinned",
     )
+    /** The NPU's memory for experts serves the cache while no prompt is read. */
+    private const val SHARE_SLOTS = "--prefill-slots-on-demand"
+    /** For a cache the engine sizes itself: no larger than what was tried. */
+    private val CEILING = listOf("--cache-ceil-mb", "7000")
+
+    fun arguments(launch: BigMoeLaunch): List<String> = launch.tuning.let { o ->
+        listOf("-t", o.threads.toString(), "--ubatch", o.microBatch.toString(), "--cache-mb", o.cacheMib?.toString() ?: "auto") +
+            (if (o.fast) FAST else emptyList()) +
+            (if (o.fast && o.cacheMib == null) CEILING else emptyList()) +
+            (if (o.fast && launch.compute.prefillDevice != "cpu") listOf(SHARE_SLOTS) else emptyList())
+    }
 }
 
 /** Command line and environment of the engine. Pure, so the JVM tests can read them. */
@@ -83,7 +111,7 @@ internal object BigMoeCommand {
         "--prefill-device", launch.compute.prefillDevice,
         "--devices", launch.compute.devices,
         "--gpu-layers", launch.compute.layersOnNpu.toString(),
-    ) + BigMoeTuning.ARGUMENTS + (launch.microBatch?.let { listOf("--ubatch", it.toString()) } ?: emptyList())
+    ) + BigMoeTuning.arguments(launch)
 
     fun environment(launch: BigMoeLaunch): Map<String, String> = mapOf(
         // Without it ggml asks the DSP for a kind of buffer the packaged NPU library refuses.
@@ -132,7 +160,7 @@ internal class BigMoeLog(private val maxChars: Int = 4000, private val maxNotes:
 
     private companion object {
         const val MAX_LINE = 600
-        val NPU_WORDS = listOf("prefill device", "prefill-device", "prefill stays", "hexagon", "HTP0", "model buffer size", "from the NPU")
+        val NPU_WORDS = listOf("prefill device", "prefill-device", "prefill stays", "hexagon", "HTP0", "model buffer size", "from the NPU", "cache fit:")
     }
 }
 

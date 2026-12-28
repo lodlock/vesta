@@ -45,6 +45,11 @@ export const bigMoeBackend = new BigMoeBackend({
     }
     return total;
   },
+  sayCareful: (model, why) => {
+    const { Alert } = require("react-native") as typeof import("react-native");
+    const { t } = require("../../strings") as typeof import("../../strings");
+    Alert.alert(t("bigmoe.tuning.saidTitle"), t(`bigmoe.tuning.said.${why}`, { model }));
+  },
   askMemory: (question) => {
     const { askAboutMemory } = require("../../bigmoe/memory-question") as typeof import("../../bigmoe/memory-question");
     askAboutMemory({

@@ -46,6 +46,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
             putBoolean("npuFile", File(nativeDir, NPU_LIBRARY).isFile)
             putBoolean("cpuSupported", cpuSupported())
             putString("soc", soc)
+            putArray("coreKhz", Arguments.createArray().apply { coreKhz().forEach(::pushDouble) })
         })
     }
 
@@ -74,7 +75,14 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
                         parentPid = android.os.Process.myPid(),
                         contextSize = options.getInt("contextSize"),
                         compute = compute,
-                        microBatch = if (options.hasKey("microBatch") && !options.isNull("microBatch")) options.getInt("microBatch") else null,
+                        tuning = options.getMap("tuning")!!.let {
+                            BigMoeOptions(
+                                fast = it.getBoolean("fast"),
+                                threads = it.getInt("threads"),
+                                cacheMib = if (it.isNull("cacheMib")) null else it.getInt("cacheMib"),
+                                microBatch = it.getInt("microBatch"),
+                            )
+                        },
                         npuWaitSeconds = options.getInt("npuWaitSeconds"),
                     ),
                 )
@@ -165,6 +173,18 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
 
     private fun strings(lines: List<String>): WritableArray =
         Arguments.createArray().apply { lines.forEach(::pushString) }
+
+    /** The highest clock of every core, 0 where Android does not say. Offline cores count as well. */
+    private fun coreKhz(): List<Double> {
+        val cores = File("/sys/devices/system/cpu").list { _, name -> name.matches(Regex("cpu\\d+")) }.orEmpty()
+        return cores.map { core ->
+            try {
+                File("/sys/devices/system/cpu/$core/cpufreq/cpuinfo_max_freq").readText().trim().toDoubleOrNull() ?: 0.0
+            } catch (_: java.io.IOException) {
+                0.0
+            }
+        }
+    }
 
     /** The CPU part is built for one level. On an older CPU it would end with an illegal instruction. */
     private fun cpuSupported(): Boolean = try {

@@ -35,10 +35,13 @@ class BigMoeEngineProcessTest {
         override fun destroyForcibly(): Process { end(137); return this }
     }
 
-    private fun launch(compute: String = "npu_reads", microBatch: Int? = null): BigMoeLaunch {
+    private val careful = BigMoeOptions(fast = false, threads = 4, cacheMib = null, microBatch = 512)
+    private val fast = BigMoeOptions(fast = true, threads = 4, cacheMib = 6200, microBatch = 2048)
+
+    private fun launch(compute: String = "npu_reads", options: BigMoeOptions = careful): BigMoeLaunch {
         val root = folder.root
         return BigMoeLaunch(File(root, "lib/server.so"), File(root, "lib"), File(root, "data"), File(root, "models"),
-            File(root, "port"), File(root, "key"), 4242, 4096, BigMoeCompute.parse(compute)!!, microBatch)
+            File(root, "port"), File(root, "key"), 4242, 4096, BigMoeCompute.parse(compute)!!, options)
     }
 
     private fun portOf(command: List<String>) = File(command[command.indexOf("--port-file") + 1])
@@ -52,9 +55,17 @@ class BigMoeEngineProcessTest {
         assertEquals(listOf("cpu", "HTP0", "16"), placement("npu_layers:16"))
         assertEquals(listOf("cpu", "cpu", "0"), placement("cpu_only"))
         for (bad in listOf("", "gpu", "npu_layers:", "npu_layers:0", "npu_layers:x", "16")) assertEquals(null, BigMoeCompute.parse(bad))
-        assertFalse(BigMoeCommand.arguments(launch()).contains("--ubatch"))
-        val small = BigMoeCommand.arguments(launch("npu_only", 512))
-        assertEquals("512", small[small.indexOf("--ubatch") + 1])
+    }
+
+    @Test fun `the fast options are for the fast start only, and the shared slots for the NPU`() {
+        fun tuned(mode: String, options: BigMoeOptions) = BigMoeTuning.arguments(launch(mode, options))
+        val base = listOf("-t", "4", "--ubatch", "2048", "--cache-mb", "6200",
+            "--moe-stream", "--overlap", "--predict-prefetch", "--dense-weights", "pinned")
+        assertEquals(base + "--prefill-slots-on-demand", tuned("npu_reads", fast))
+        assertEquals(base, tuned("cpu_only", fast))
+        assertEquals(listOf("-t", "4", "--ubatch", "512", "--cache-mb", "auto"), tuned("npu_reads", careful))
+        assertTrue(tuned("npu_reads", fast.copy(cacheMib = null)).containsAll(listOf("auto", "--cache-ceil-mb", "7000")))
+        assertTrue(BigMoeCommand.arguments(launch("npu_reads", fast)).containsAll(base))
     }
 
     @Test fun `the command names the device in both modes and never the planner`() {

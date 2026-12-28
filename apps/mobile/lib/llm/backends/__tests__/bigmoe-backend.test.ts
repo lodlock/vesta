@@ -32,6 +32,7 @@ let waitSeconds: number;
 let free: number | null;
 let size: number | null;
 let askMemory: jest.Mock;
+let sayCareful: jest.Mock;
 let backend: BigMoeBackend;
 
 function make(ports: Partial<BigMoeBackendPorts> = {}) {
@@ -47,6 +48,7 @@ function make(ports: Partial<BigMoeBackendPorts> = {}) {
     freeBytes: async () => free,
     modelBytes: async () => size,
     askMemory,
+    sayCareful,
     ...ports,
   });
 }
@@ -65,6 +67,7 @@ beforeEach(() => {
   free = 7e9;
   size = 20e9;
   askMemory = jest.fn();
+  sayCareful = jest.fn();
   backend = make();
 });
 afterEach(async () => { await engine.stop(); });
@@ -76,7 +79,8 @@ describe("load", () => {
     const off = subscribeBigMoeActivity(() => phases.add(bigMoeActivity().phase));
     await load();
     off();
-    expect(engine.starts).toEqual([{ modelPaths: ["/data/models/expert one.gguf"], contextSize: 2048, compute: "npu_reads", npuWaitSeconds: 120 }]);
+    expect(engine.starts).toEqual([{ modelPaths: ["/data/models/expert one.gguf"], contextSize: 2048, compute: "npu_reads", npuWaitSeconds: 120,
+      tuning: { fast: true, threads: 4, cacheMib: 4319, microBatch: 2048 } }]);
     expect([...phases]).toEqual(["starting", "loading", "ready"]);
     expect(backend.contextSize()).toBe(1536);
     expect(backend.loadedSession()).toMatchObject({ backend: "bigmoe", modelId: "m1", computeUnit: "hybrid" });
@@ -110,6 +114,39 @@ describe("load", () => {
     await load();
     expect(engine.starts).toHaveLength(2);
     expect(askMemory).not.toHaveBeenCalled();
+  });
+
+  it("too little memory for the fast options: once more with the careful ones, and it says so", async () => {
+    const start = engine.start.bind(engine);
+    engine.start = async (o) => { engine.dieWhileLoading = o.tuning.fast ? 9 : null; return start(o); };
+    await load();
+    expect(engine.starts.map((s) => [s.tuning.fast, s.tuning.microBatch, s.compute])).toEqual([[true, 2048, "npu_reads"], [false, 512, "npu_reads"]]);
+    expect(engine.maxAlive).toBe(1);
+    expect(sayCareful).toHaveBeenCalledWith("Expert 26B", "memory");
+    expect(backend.getDiagnostics().details.options).toBe(
+      "careful, after the fast settings found too little memory; 4 threads; 512 tokens at once; cache auto");
+    // Both fail: one error, no third try.
+    await backend.unload();
+    engine.start = async (o) => { engine.dieWhileLoading = 9; return start(o); };
+    await caught(load());
+    expect(engine.starts).toHaveLength(4);
+    expect(sayCareful).toHaveBeenCalledTimes(1);
+    expect(backend.tuningLine()).toBeNull();
+  });
+
+  it("any other failure is no reason to try again", async () => {
+    engine.loadError = "unknown architecture";
+    await caught(load());
+    expect(engine.starts).toHaveLength(1);
+    engine.loadError = "failed to allocate the cache";
+    await caught(load());
+    expect(engine.starts).toHaveLength(3);
+  });
+
+  it("names the values used, also a cache the engine made smaller", async () => {
+    engine.npuLog.push("cache fit: 900 MiB of the cache would not fit in what is free now; cache 4319 -> 3419 MiB");
+    await load();
+    expect(backend.tuningLine()).toBe("fast; 4 threads; 2048 tokens at once; cache 4319 MiB, made smaller by the engine to 3419 MiB");
   });
 
   it("passes every part of a split model", async () => {
@@ -239,7 +276,7 @@ describe("ordinary models with layers on the NPU", () => {
     saved = "npu_layers:16";
     engine.npuLog = buffers;
     await load();
-    expect(engine.starts[0]).toMatchObject({ compute: "npu_layers:16", microBatch: 512 });
+    expect(engine.starts[0]).toMatchObject({ compute: "npu_layers:16", tuning: { fast: false, microBatch: 512 } });
     expect(backend.loadedSession()?.computeUnit).toBe("hybrid");
     expect((await backend.generate(hello, options)).run?.computeLabel).toBe("NPU 2.8 GB, CPU 4.1 GB");
     expect(ask).not.toHaveBeenCalled();

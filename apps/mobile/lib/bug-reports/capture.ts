@@ -87,6 +87,10 @@ export async function collectFacts(when: Fact["when"]): Promise<Fact[]> {
     facts.add("engine", "loadedEngine", loaded.backend);
     facts.add("engine", "loadedCompute", loaded.computeUnit);
     facts.add("engine", "contextSize", model?.contextSize);
+    if (loaded.backend === "bigmoe") {
+      facts.add("engine", "engineOptions", await attempt(() =>
+        (require("../llm/backends/bigmoe-instance") as typeof import("../llm/backends/bigmoe-instance")).bigMoeBackend.tuningLine()));
+    }
   }
   // The last answer that was finished: after a failure that is the one before it.
   const last = run === "none" ? null : run;
