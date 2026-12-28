@@ -33,6 +33,8 @@ Have an idea? [Open a feature request](../../issues/new?template=feature_request
 
 ## Development Setup
 
+No Android tools or phone at hand? See [docs/REMOTE-DEVELOPMENT.md](docs/REMOTE-DEVELOPMENT.md).
+
 ### Prerequisites
 
 | Tool | Version | Notes |

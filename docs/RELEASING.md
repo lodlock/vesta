@@ -1,5 +1,7 @@
 # Releasing and signing LODNARB
 
+Working and building without a development PC: [REMOTE-DEVELOPMENT.md](REMOTE-DEVELOPMENT.md).
+
 LODNARB (`com.postcog.lodnarb`, publisher PostCog) ships as a signed Android
 APK. It is open source, so three kinds of signed build exist, and the build
 tooling keeps them strictly apart:
@@ -344,27 +346,165 @@ verified before packaging; certificate SHA-256 CB:75:2B:…` (or `JKS`). The
 script's last two lines must read `Signed with the pinned official PostCog
 LODNARB certificate.` and `OK: … signed with the official PostCog key.`
 
-### CI releases (optional)
+### GitHub secrets
 
-The `Release` workflow (`.github/workflows/release.yml`, on a `v*` tag) builds
-an official APK from four repository secrets:
+Two workflows sign with the official key: `Public APK`
+(`.github/workflows/public-apk.yml`, test builds) and `Release`
+(`.github/workflows/release.yml`, on a `v*` tag). Only the owner does the steps
+below, once, on the PC that has the keystore. Nothing here goes through a chat
+with a coding agent.
 
-```bash
-base64 -i <official keystore> | gh secret set ANDROID_KEYSTORE_BASE64
-gh secret set ANDROID_KEYSTORE_PASSWORD   # paste when prompted
-gh secret set ANDROID_KEY_ALIAS           # the official alias
-gh secret set ANDROID_KEY_PASSWORD        # paste when prompted
+1. **Turn Actions on.** On GitHub, open the repository's *Actions* tab and
+   confirm. GitHub leaves it off in a fork until someone does this.
+2. **Make the environment.** *Settings → Environments → New environment*, name
+   it exactly `official-signing`. Tick *Required reviewers*, add yourself, leave
+   *Prevent self-review* off, and save. From then on no job can read the key
+   until you approve that run, which also works in a phone browser. Without
+   this, any change pushed to the repository could use the key.
+3. **Add the four secrets** to that environment, in PowerShell. The first line
+   needs the path of your keystore; the others ask for the value without showing
+   it. Keep `--repo`: in a fork, `gh` may otherwise choose the original project.
+
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("<path to the official keystore>")) | gh secret set ANDROID_KEYSTORE_BASE64 --repo lodlock/vesta --env official-signing
+   ```
+   ```powershell
+   gh secret set ANDROID_KEYSTORE_PASSWORD --repo lodlock/vesta --env official-signing
+   ```
+   ```powershell
+   gh secret set ANDROID_KEY_ALIAS --repo lodlock/vesta --env official-signing
+   ```
+   ```powershell
+   gh secret set ANDROID_KEY_PASSWORD --repo lodlock/vesta --env official-signing
+   ```
+
+   For a PKCS12 keystore the key password is the same as the keystore password.
+4. **Check** that the four names are there (values are never shown):
+
+   ```powershell
+   gh secret list --repo lodlock/vesta --env official-signing
+   ```
+5. **Make the branch with the workflow the default branch**
+   (*Settings → General → Default branch*). GitHub shows the "Run workflow"
+   button only for workflows on the default branch, and new branches
+   start from it. Publishing a prerelease from a branch whose workflow files differ from the
+   default branch may also be refused.
+6. **Try it before you depend on it:** run `Public APK` once and install the
+   result.
+
+If a secret is missing, the workflow names it and stops before building. The
+keystore is decoded into the runner's temporary folder, outside the checkout,
+and deleted afterwards. Gradle gets the values only as
+`ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_*` environment variables, compares the
+certificate with the pin before packaging, and the APK's signer is checked again
+afterwards. Putting the key on GitHub is a choice: whoever controls the GitHub
+account and approves a run can sign as LODNARB. Use two-factor sign-in, and
+remove the secrets when they are no longer needed. The key itself does not change.
+
+## Public builds
+
+An APK that is published must contain no Qualcomm binary and nothing built with
+the Hexagon SDK (owner decision, 2026-12-25). The profile `public` makes one:
+
+```powershell
+.\scripts\build-release.ps1 -Profile public -Signing development
 ```
 
-(On Windows PowerShell, base64-encode with
-`[Convert]::ToBase64String([IO.File]::ReadAllBytes("<official keystore>")) | gh secret set ANDROID_KEYSTORE_BASE64`.)
+| | `public` | `full` |
+|---|---|---|
+| GenieX, QNN, the NPU bridge | no | yes |
+| llama.rn | compiled from its npm sources, without its Hexagon part | the package's prebuilt libraries |
+| llama.rn's SDK-built DSP files in the assets | no | yes |
+| llama.cpp on the CPU | yes | yes |
+| llama.cpp's OpenCL (GPU) backend in the APK | yes | yes |
+| Router (Needle, LiteRT-LM) | yes | yes |
 
-The workflow fails fast if a secret is missing, decodes the keystore to the
-runner's temporary directory (outside the checkout), passes the values to
-Gradle only as `ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_*` environment variables
-with `-PlodnarbSigningMode=official`, verifies the APK's signer against the pin,
-and deletes the keystore. A fork without these secrets cannot produce an
-official build — by design.
+`default` is **not** a public build: llama.rn puts its Hexagon files into every
+other profile.
+
+The OpenCL backend is in the APK, but the app loads every llama.rn model with
+`gpuLayers: 0`, so today such models run on the CPU in all profiles. Using the
+GPU without GenieX needs a change in `lib/llm`.
+
+A model installed for the Qualcomm runtime stays in the list, with the reason it
+cannot run. Nothing is deleted, and it works again in a `full` build.
+
+**The gate.** `plugins/public-apk-gate.js` reads the finished APK and refuses it
+if it finds such a file by name, by processor type, by marks inside libraries, or
+by classes in the code, or if the CPU or GPU libraries are missing. It opens
+nested archives. `build-release.ps1 -Profile public` and both workflows run it;
+by hand:
+
+```bash
+node apps/mobile/plugins/public-apk-gate.js <apk>
+```
+
+One exception is recorded in it: Google's LiteRT-LM library mentions Qualcomm's
+`libcdsprpc`, because it looks for that library on the phone at run time. It
+contains no Qualcomm code.
+
+The router's Needle engine is downloaded at build time from a fixed revision and
+compared with recorded hashes; its publisher has since removed the file from the
+current revision. If the old revision disappears too, public builds stop
+until the file is hosted elsewhere.
+
+### Bestagon engine
+
+Not active yet. The Bestagon engine runs chat models on the phone's NPU without
+any Qualcomm file. It is two files that only work together,
+`libbestagon-bigmoe-server.so` and `libbestagon-bigmoe-htp-v81.so`. A binary
+copied from a PC is not used: `public-apk.yml` compiles both from public
+sources, in a job of its own that has no secrets.
+
+**Switch it on:** *Settings → Secrets and variables → Actions → Variables*, new
+variable `BESTAGON_TAG` with a tag of `lodlock/Bestagon`, for example `v0.2.0`.
+Delete the variable to switch it off. The compiler takes an hour or more the
+first time; afterwards the finished engine is cached. GitHub drops a cache that
+nobody used for seven days, and a branch reads only its own caches and those of
+the default branch. So the workflow also runs its engine job twice a week on the default
+branch. In a fork, GitHub may leave scheduled runs off until someone enables the
+workflow on its page in *Actions*.
+
+**The app never waits for a working engine.** It is built without the engine, and
+its release notes say so, when the variable is not set, when the engine does not
+compile, when this branch has no `plugins/with-bigmoe-engine.js`, or when a file
+is not byte for byte the one that plugin pins.
+
+**The checks.** `with-bigmoe-engine.js` keeps Gradle from stripping the two files.
+The gate accepts them only by these exact names, only both together, and only when
+the hash inside the finished APK is the one of the files compiled in that run.
+Marks of the SDK, QNN or GenieX in them are still refused.
+
+By hand:
+
+```powershell
+node apps\mobile\scripts\prepare-engine.js <built folder> <Bestagon commit> <manifest>
+.\scripts\build-release.ps1 -Profile public -Signing development -EngineManifest <manifest>
+```
+
+#### What the Bestagon repository must contain
+
+At one new tag (proposed: `v0.2.0`; `v0.1.2` has none of this):
+
+| In the repository | Content |
+|---|---|
+| `bigmoe/build.sh <tools> <output>` | the one script this workflow calls. It fetches the pinned sources, applies the patches, builds both files, and fails if they are not the recorded ones |
+| `bigmoe/build-runtime.sh` | the DSP helper functions (compiler-rt), compiled from LLVM's sources instead of taken from a finished download |
+| `bigmoe/sources.env`, `bigmoe/SHA256SUMS` | the pinned sources and tools; the expected hashes |
+| `bigmoe/patches/`, for the server's ggml, in this order | `ggml-hexagon-host-open`, then the existing `patches/ggml-hexagon-shutdown`, then `-host-weights`, `-host-name`, `-host-wait-limit`, `-host-read-wait`, `-host-mm-defaults` |
+| the same folder, others | `ggml-hexagon-open-peek` (DSP library only), `bigmoe-linked-backends-only` (the engine) |
+| changed `build-dsp.sh`, `verify-builds.sh`, `host-test/` | options for the library's name, the late patch and the runtime |
+| changed `NOTICE`, `PROVENANCE.md`, `README.md` | the new parts, their licences, and that the engine was changed |
+
+The output folder has the two libraries, `manifest.json`, `SHA256SUMS` and
+`licenses/`: the texts of BigMoeOnEdge with its third parties, llama.cpp,
+Bestagon with its `NOTICE`, and `Bestagon-third-party/`. All of them, and a note
+that BigMoeOnEdge was changed (Apache-2.0), must be in the app;
+`with-bigmoe-engine.js` puts them there and stops the build if one is missing.
+
+The hashes are recorded in two places that must agree: `bigmoe/SHA256SUMS` in
+Bestagon, and the list `with-bigmoe-engine.js` reads. After a change to the
+engine, set a new Bestagon tag, the list here, and `BESTAGON_TAG`.
 
 ---
 
@@ -561,7 +701,8 @@ node apps/mobile/plugins/release-signing.js verify-apk <apk> --mode community --
    `## [x.y.z] — <date>` heading.
 3. Build locally with `.\scripts\build-release.ps1 -Profile <profile> -Signing official -PromptForCredentials`,
    or tag and push to let the `Release` workflow build `lodnarb-<tag>.apk` and
-   attach it to a GitHub Release.
+   attach it to a GitHub Release. An APK that is published must be a
+   [public build](#public-builds).
 
 ---
 

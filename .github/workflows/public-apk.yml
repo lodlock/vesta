@@ -1,0 +1,292 @@
+name: Public APK
+
+# Builds the public LODNARB app: no Qualcomm binary, nothing built with the
+# Hexagon SDK, signed with the official key so that it installs over the app
+# already on the phone and keeps its data. Guide: docs/REMOTE-DEVELOPMENT.md.
+#
+# When it runs
+#   push to any branch  type check and tests. The app too, but only when the
+#                       message of the last commit contains [apk].
+#   by hand             tests and app: Actions -> Public APK -> Run workflow, then
+#                       a branch, or the tag apk-<number> of an earlier app to
+#                       build that one again with a new number. GitHub shows
+#                       this button only when the file is also on the
+#                       repository's default branch.
+#   twice a week        only the engine job, so that GitHub does not drop its
+#                       caches. On the default branch, where every other
+#                       branch can read them.
+#
+# The app is published as a prerelease, which a phone browser can download
+# without unpacking anything, and kept as a workflow artifact.
+#
+# Only GitHub's own actions are used, because this job holds the signing key.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the app as a prerelease
+        type: boolean
+        default: true
+  push:
+    branches: ["**"]
+  schedule:
+    - cron: "17 5 * * 1,4"
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Type check and tests
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - run: npm ci --legacy-peer-deps
+      - run: npm run typecheck
+      # 5 seconds per test, the default, is too short on a machine without a cache.
+      - run: npm test -- --testTimeout=60000
+      # Shown, not required: the app code had 25 lint errors when this was
+      # written (2026-12-25), so a required lint would stop every app.
+      - run: npm run lint
+        if: always()
+        continue-on-error: true
+
+  # The Bestagon engine (NPU without any Qualcomm file), compiled here from
+  # public sources. It runs only when the repository variable BESTAGON_TAG names
+  # a tag of lodlock/Bestagon, and it never stops the app: without a usable
+  # engine the app is built without it and its notes say so.
+  # This job has no secret. docs/RELEASING.md, "Bestagon engine".
+  engine:
+    name: Bestagon engine
+    if: >-
+      vars.BESTAGON_TAG != '' && (
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.head_commit.message, '[apk]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: lodlock/Bestagon
+          ref: refs/tags/${{ vars.BESTAGON_TAG }}
+      - id: source
+        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # The compiler takes an hour or more, so it is kept as soon as it is
+      # ready, also when the engine then fails. The finished engine is kept too.
+      # Both are read on every scheduled run, which restarts GitHub's seven days.
+      # An app never waits for the compiler when the finished engine is there.
+      - uses: actions/cache@v6
+        id: built
+        with:
+          path: ~/engine-out
+          key: engine-${{ steps.source.outputs.commit }}
+      - uses: actions/cache/restore@v6
+        id: tools
+        with:
+          path: |
+            ~/tools/llvm-install
+            ~/tools/llvm-release
+          key: tools-${{ hashFiles('toolchain.env', 'build-llvm.sh', 'patches/llvm-hexagon-qfp-restore.patch') }}
+      - if: steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build zstd
+      - if: steps.tools.outputs.cache-hit != 'true' && (steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule')
+        run: sh build-llvm.sh ~/tools
+      - uses: actions/cache/save@v6
+        if: steps.tools.outputs.cache-hit != 'true' && (steps.built.outputs.cache-hit != 'true' || github.event_name == 'schedule')
+        with:
+          path: |
+            ~/tools/llvm-install
+            ~/tools/llvm-release
+          key: ${{ steps.tools.outputs.cache-primary-key }}
+      # Ends with an error when the files are not the recorded ones.
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: bash bigmoe/build.sh ~/tools ~/engine-out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: engine
+          path: ~/engine-out
+          if-no-files-found: error
+          retention-days: 7
+
+  apk:
+    name: Signed public APK
+    needs: [checks, engine]
+    # The engine may have been skipped or have failed; the checks may not.
+    if: >-
+      !cancelled() && needs.checks.result == 'success' && (
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.head_commit.message, '[apk]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    # The secrets live in this environment. With yourself as required reviewer,
+    # GitHub asks for a tap on the phone before a job can read them.
+    environment: official-signing
+    permissions:
+      contents: write # create the prerelease
+    # No concurrency group: GitHub drops the older of two waiting jobs, and an
+    # app that waits for approval must not push out another. Two builds started
+    # in the same minute would get the same number; the second then cannot be
+    # published (docs/build-numbers.md).
+
+    steps:
+      - name: Are the signing secrets there?
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PW: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=
+          [ -n "$KS" ] || missing="$missing ANDROID_KEYSTORE_BASE64"
+          [ -n "$KS_PW" ] || missing="$missing ANDROID_KEYSTORE_PASSWORD"
+          [ -n "$KEY_ALIAS" ] || missing="$missing ANDROID_KEY_ALIAS"
+          [ -n "$KEY_PW" ] || missing="$missing ANDROID_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::No app was built. Missing signing secrets:$missing. An app signed with another key cannot be installed over yours. See docs/RELEASING.md, 'GitHub secrets'."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - run: npm ci --legacy-peer-deps
+        working-directory: apps/mobile
+
+      # SDK packages the build declares, and the Needle router engine (pinned
+      # and compared with recorded hashes).
+      - name: Android SDK packages and router engine
+        run: node scripts/setup-android.js --profile public --skip-npm --accept-licenses
+
+      - uses: actions/download-artifact@v8
+        if: needs.engine.result == 'success'
+        with:
+          name: engine
+          path: ${{ runner.temp }}/engine
+      - name: Is there a usable engine?
+        id: engine
+        env:
+          RESULT: ${{ needs.engine.result }}
+          COMMIT: ${{ needs.engine.outputs.commit }}
+        run: |
+          note="Without the Bestagon engine: no model runs on the NPU."
+          if [ "$RESULT" = success ]; then
+            code=0
+            node apps/mobile/scripts/prepare-engine.js "$RUNNER_TEMP/engine" "$COMMIT" "$RUNNER_TEMP/engine.json" || code=$?
+            if [ "$code" = 0 ]; then
+              note="With the Bestagon engine, built here from public sources at commit $COMMIT."
+              echo "manifest=$RUNNER_TEMP/engine.json" >> "$GITHUB_OUTPUT"
+            elif [ "$code" = 3 ]; then
+              echo "::warning::The Bestagon engine was built but cannot be used; see the lines above. The app is built without it."
+            else
+              exit "$code"
+            fi
+          elif [ "$RESULT" != skipped ]; then
+            echo "::warning::The Bestagon engine could not be built. The app is built without it."
+          fi
+          echo "note=$note" >> "$GITHUB_OUTPUT"
+
+      # Expo's default of 2 GB is too little to package a release.
+      - name: Raise Gradle heap
+        run: |
+          mkdir -p "$HOME/.gradle"
+          echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m" >> "$HOME/.gradle/gradle.properties"
+
+      # Outside the checkout; the signing script refuses a keystore inside it.
+      - name: Decode official keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          umask 077
+          echo "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/lodnarb-official.keystore"
+
+      # Clean prebuild, build, then checks on the finished APK: profile, build
+      # number, commit, version, signing certificate, and the public gate.
+      # Any failure ends the job before anything is published.
+      - name: Build, sign and check the app
+        shell: pwsh
+        env:
+          LODNARB_BUILD_NUMBERS: github
+          ENGINE_MANIFEST: ${{ steps.engine.outputs.manifest }}
+          ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_FILE: ${{ runner.temp }}/lodnarb-official.keystore
+          ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          $engine = @{}
+          if ($env:ENGINE_MANIFEST) { $engine.EngineManifest = $env:ENGINE_MANIFEST }
+          ./scripts/build-release.ps1 -Profile public -Signing official -StoredCredentials @engine
+          exit $LASTEXITCODE
+
+      - name: Remove decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/lodnarb-official.keystore"
+
+      - name: Name the app
+        id: app
+        env:
+          BRANCH: ${{ github.ref_name }}
+          ENGINE_NOTE: ${{ steps.engine.outputs.note }}
+        run: |
+          out=apps/mobile/android/app/build/outputs/apk/release
+          version=$(jq -er '.elements[0].versionName' "$out/output-metadata.json")
+          build=$(jq -er '.elements[0].versionCode' "$out/output-metadata.json")
+          size=$(( $(stat -c %s "$out/app-release.apk") / 1000000 ))
+          data=$(grep -oE '^    version: [0-9]+' apps/mobile/lib/storage/database.ts | tail -1 | grep -oE '[0-9]+')
+          mkdir -p dist
+          cp "$out/app-release.apk" "dist/lodnarb-$version.apk"
+          sum=$(sha256sum "dist/lodnarb-$version.apk" | cut -d' ' -f1)
+          {
+            echo "LODNARB $version, public build."
+            echo
+            echo "- Commit $GITHUB_SHA, branch \`$BRANCH\`"
+            echo "- $size MB; data version $data"
+            echo "- SHA-256 \`$sum\`"
+            echo "- $ENGINE_NOTE"
+            echo "- Contains no Qualcomm binary and nothing built with the Hexagon SDK. Models installed for the Qualcomm runtime stay listed but cannot run in this build."
+          } > dist/notes.md
+          cat dist/notes.md >> "$GITHUB_STEP_SUMMARY"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lodnarb-${{ steps.app.outputs.version }}
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 60
+
+      # The tag apk-<build> is not a version tag and starts no other workflow.
+      - name: Publish the prerelease
+        if: github.event_name != 'workflow_dispatch' || inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.app.outputs.version }}
+          BUILD: ${{ steps.app.outputs.build }}
+        run: >-
+          gh release create "apk-$BUILD" "dist/lodnarb-$VERSION.apk"
+          --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease
+          --title "LODNARB $VERSION (public test build)" --notes-file dist/notes.md

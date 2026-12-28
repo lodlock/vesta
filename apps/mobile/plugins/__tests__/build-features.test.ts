@@ -247,6 +247,7 @@ describe("E. stamp reading is three-valued", () => {
       npu: "on",
       router: "off",
       schedulingOnly: "off",
+      publicBuild: "not-recorded",
     });
   });
 
@@ -257,6 +258,7 @@ describe("E. stamp reading is three-valued", () => {
       npu: "not-recorded",
       router: "not-recorded",
       schedulingOnly: "not-recorded",
+      publicBuild: "not-recorded",
     });
   });
 
@@ -343,7 +345,20 @@ describe("F/G. provenance reads the generated tree, never the shell", () => {
 
 describe("profiles", () => {
   it("defines full as NPU on, Router on, Scheduling-only off", () => {
-    expect(features.PROFILES.full).toEqual({ npu: true, router: true, schedulingOnly: false });
+    expect(features.PROFILES.full).toEqual({ npu: true, router: true, schedulingOnly: false, publicBuild: false });
+  });
+
+  it("defines public as no NPU, and it is the only profile that is public", () => {
+    expect(features.PROFILES.public).toEqual({ npu: false, router: true, schedulingOnly: false, publicBuild: true });
+    const others = Object.keys(features.PROFILES).filter((n) => features.PROFILES[n].publicBuild);
+    expect(others).toEqual(["public"]);
+  });
+
+  it("accepts a missing public stamp only where the profile wants it off", () => {
+    const old = { treeFound: true, npu: "off", router: "on", schedulingOnly: "off", publicBuild: "not-recorded" };
+    expect(features.compareToProfile({ ...old, npu: "on" }, "full")).toEqual([]);
+    expect(features.compareToProfile(old, "public").join()).toContain("Expected Public=on");
+    expect(features.compareToProfile({ ...old, npu: "on", publicBuild: "on" }, "full").join()).toContain("Expected Public=off");
   });
 
   it("builds an environment that sets or CLEARS every flag", () => {
@@ -351,11 +366,13 @@ describe("profiles", () => {
       LODNARB_ENABLE_NPU: "1",
       LODNARB_ENABLE_ROUTER: "1",
       LODNARB_SCHEDULING_ONLY: null,
+      LODNARB_PUBLIC_BUILD: null,
     });
     expect(features.profileEnv("default")).toEqual({
       LODNARB_ENABLE_NPU: null,
       LODNARB_ENABLE_ROUTER: null,
       LODNARB_SCHEDULING_ONLY: null,
+      LODNARB_PUBLIC_BUILD: null,
     });
   });
 
@@ -658,6 +675,7 @@ describe("the CLI", () => {
       LODNARB_ENABLE_NPU: "1",
       LODNARB_ENABLE_ROUTER: "1",
       LODNARB_SCHEDULING_ONLY: null,
+      LODNARB_PUBLIC_BUILD: null,
     });
   });
 

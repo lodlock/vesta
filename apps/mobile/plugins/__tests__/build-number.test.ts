@@ -657,7 +657,46 @@ describe("the repository's own seed", () => {
 
   it("is tracked, parses, and is the documented floor", () => {
     const text = fs.readFileSync(counter.seedPath(MOBILE_ROOT), "utf8");
-    // 1201-1205 were consumed by the SDK 58 branch; see the seed's comment.
-    expect(counter.parseBuildNumber(text, counter.SEED_FILENAME)).toBe(1205);
+    // The start of the rule shared by the PC and GitHub; see the seed's comment.
+    expect(counter.parseBuildNumber(text, counter.SEED_FILENAME)).toBe(counter.LANE_BASE);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("numbers from two places that cannot see each other", () => {
+  const at = (minutes: number) => new Date(counter.LANE_EPOCH + minutes * 60000);
+  const GITHUB = { GITHUB_ACTIONS: "true", LODNARB_BUILD_NUMBERS: "github" };
+
+  it("the later build has the higher number, wherever it was made", () => {
+    const pc = makeRepo(2000).mobile;
+    let last = 1223; // the app on the phone when the rule began
+    for (const [minutes, where] of [[600, "pc"], [640, "github"], [641, "pc"], [700, "github"], [9000, "github"], [9001, "pc"]] as const) {
+      // Every GitHub run is a fresh checkout that knows only the seed.
+      const mobile = where === "pc" ? pc : makeRepo(2000).mobile;
+      const r = allocate(mobile, { env: where === "pc" ? NO_ENV : GITHUB, now: () => at(minutes) });
+      expect(r.next).toBeGreaterThan(last);
+      expect(r.next % 2).toBe(where === "pc" ? 0 : 1);
+      last = r.next;
+    }
+  });
+
+  it("never repeats a number within a minute, or when the clock runs back", () => {
+    const { mobile } = makeRepo(2000);
+    const issued = [600, 600, 600, 10].map((m) => allocate(mobile, { now: () => at(m) }).next);
+    expect(issued).toEqual([3200, 3202, 3204, 3206]);
+  });
+
+  it("the PC keeps counting by one below the base", () => {
+    expect(counter.nextLaneNumber(1223, at(600), false)).toBe(1224);
+    expect(counter.nextLaneNumber(1223, at(600), true)).toBe(3201);
+  });
+
+  it("GitHub mode is refused elsewhere, and leaves a clone's shared numbering alone", () => {
+    const { root, mobile } = makeRepo(2000);
+    expect(() => allocate(mobile, { env: { LODNARB_BUILD_NUMBERS: "github" } })).toThrow(/GitHub Actions only/);
+    allocate(mobile, { env: GITHUB, now: () => at(600) });
+    expect(fs.existsSync(sharedDir(root))).toBe(false);
+    expect(ledgerLines(path.join(mobile, counter.STANDALONE_DIRNAME)).map((l) => l.n)).toEqual([3201]);
   });
 });

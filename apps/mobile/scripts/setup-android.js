@@ -23,7 +23,7 @@
 //   6. Licences  — the normal `sdkmanager --licenses` prompt, unless
 //                  --accept-licenses (for CI, where the licences are accepted
 //                  by whoever configured the job).
-//   7. Needle    — for profiles with the router (full), the Apache-2.0 Needle
+//   7. Needle    — for profiles with the router (full, public), the Apache-2.0 Needle
 //                  engine is fetched by scripts/needle/fetch-needle-android.py.
 //   8. Windows   — LongPathsEnabled=1, which Ninja 1.12 needs for the deep
 //                  object paths of a worktree build. Checked; changing it
@@ -54,7 +54,7 @@ const REPO_ROOT = path.resolve(MOBILE_ROOT, "..", "..");
 // ---------------------------------------------------------------------------
 
 const USAGE = [
-  "usage: node scripts/setup-android.js [--profile <default|full|npu-scheduling-only|all>]",
+  "usage: node scripts/setup-android.js [--profile <default|full|npu-scheduling-only|public|all>]",
   "                                      [--check] [--accept-licenses] [--skip-npm] [--skip-needle]",
 ].join("\n");
 
@@ -456,12 +456,12 @@ function main(argv) {
     else {
       const pythons = process.platform === "win32" ? [["py", "-3"], ["python"], ["python3"]] : [["python3"], ["python"]];
       const py = pythons.find(([cmd, ...pre]) => capture(cmd, [...pre, "--version"]) !== null);
-      if (!py) bad("Python 3 was not found; it is needed to fetch the Needle engine.", "Install Python 3, then `pip install huggingface_hub`, then re-run.");
+      if (!py) bad("Python 3 was not found; it is needed to fetch the Needle engine.", "Install Python 3, then re-run.");
       else {
         const [cmd, ...pre] = py;
-        const r = run(cmd, [...pre, path.join(REPO_ROOT, "scripts", "needle", "fetch-needle-android.py")]);
+        const r = run(cmd, [...pre, path.join(REPO_ROOT, "scripts", "needle", "fetch-needle-android.py"), "--engine-only"]);
         if (r.status === 0 && missingNeedleFiles(MOBILE_ROOT, io.exists).length === 0) did("Needle fetched");
-        else bad("Fetching Needle failed (see above).", "If huggingface_hub is missing: `" + cmd + " " + [...pre, "-m", "pip", "install", "huggingface_hub"].join(" ") + "`, then re-run.");
+        else bad("Fetching Needle failed (see above).", "Check the connection to huggingface.co, then re-run.");
       }
     }
   }

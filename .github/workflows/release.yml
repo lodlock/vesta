@@ -7,6 +7,10 @@ name: Release
 # which verifies the key against the pinned certificate before packaging.
 # A fork without the secrets fails here, by design: community builds are made
 # locally with lodnarbSigningMode=community.
+#
+# What is published is the `public` profile: no Qualcomm binary and nothing
+# built with the Hexagon SDK, checked in the finished APK by
+# plugins/public-apk-gate.js. Test builds come from public-apk.yml.
 
 on:
   push:
@@ -20,6 +24,11 @@ jobs:
   release-apk:
     name: Signed release APK
     runs-on: ubuntu-latest
+    environment: official-signing
+    # Shared with public-apk.yml: one signed build at a time.
+    concurrency:
+      group: lodnarb-signed-build
+      cancel-in-progress: false
     defaults:
       run:
         working-directory: apps/mobile
@@ -68,18 +77,13 @@ jobs:
       # (expo-build-properties). Installs only what the runner image lacks;
       # setup-android has provided sdkmanager and accepted the licences.
       - name: Android SDK packages
-        run: node scripts/setup-android.js --profile default --skip-npm --accept-licenses
+        run: node scripts/setup-android.js --profile public --skip-npm --accept-licenses
 
-      # Regenerates android/ and runs the config plugins, including
-      # with-android-signing (which wires plugins/lodnarb-signing.gradle into the
-      # release build type: no mode or no valid key, no release artifact).
-      - name: Expo prebuild (Android)
-        run: npx expo prebuild --platform android --no-install
-
-      # Same heap bump as CI — packageRelease needs it too.
+      # Expo's default of 2 GB is too little to package a release.
       - name: Raise Gradle heap
-        working-directory: apps/mobile/android
-        run: echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m" >> gradle.properties
+        run: |
+          mkdir -p "$HOME/.gradle"
+          echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m" >> "$HOME/.gradle/gradle.properties"
 
       # Outside the checkout: the signing script refuses a keystore inside it,
       # and nothing under the workspace can be archived by accident.
@@ -90,9 +94,14 @@ jobs:
           umask 077
           echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/lodnarb-official.keystore"
 
-      - name: Assemble signed release APK
-        working-directory: apps/mobile/android
+      # Clean prebuild, build, then checks on the finished APK: profile, build
+      # number, commit, version, signer (against the PUBLIC fingerprint pinned in
+      # apps/mobile/signing/release-cert.sha256) and the public gate.
+      - name: Build, sign and check the APK
+        shell: pwsh
+        working-directory: .
         env:
+          LODNARB_BUILD_NUMBERS: github
           # Gradle reads ORG_GRADLE_PROJECT_x as project property x — no
           # passwords on the command line, no writing them to a file.
           # The keystore format (PKCS12 or JKS) is read from the file itself.
@@ -100,14 +109,7 @@ jobs:
           ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./gradlew assembleRelease -PlodnarbSigningMode=official --no-daemon --stacktrace
-
-      # Gradle already refused to package unless the key's certificate equals the
-      # pin; this checks the certificate that actually signed the APK, and the
-      # APK's embedded signing provenance, against the PUBLIC fingerprint pinned
-      # in apps/mobile/signing/release-cert.sha256 (docs/RELEASING.md).
-      - name: Verify the APK is signed with the pinned official certificate
-        run: node plugins/release-signing.js verify-apk android/app/build/outputs/apk/release/app-release.apk --mode official
+        run: ./scripts/build-release.ps1 -Profile public -Signing official -StoredCredentials
 
       - name: Name the APK after the tag
         working-directory: apps/mobile/android

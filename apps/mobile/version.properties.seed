@@ -33,4 +33,9 @@
 # Since 2026-12-02 the live allocator is shared by every worktree of a clone
 # (plugins/build-number.js, docs/build-numbers.md); this floor still bounds
 # fresh clones and other machines.
-VERSION_CODE=1205
+#
+# RAISED 2026-12-25 to 2000, the start of the shared rule for the PC and GitHub
+# (LANE_BASE in plugins/build-number.js): from here on numbers follow the
+# clock, even on a PC and odd on GitHub, so the later build is always the
+# higher one. Do not set it below 2000 again.
+VERSION_CODE=2000

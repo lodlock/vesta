@@ -26,11 +26,15 @@ WHAT IT WRITES  (all gitignored)
 USAGE
 
     python scripts/needle/fetch-needle-android.py
+    python scripts/needle/fetch-needle-android.py --engine-only    # no weights
     python scripts/needle/fetch-needle-android.py --print-adb
 
-REQUIRES
+PINNED
 
-    pip install huggingface_hub
+    The upstream repository deleted its android-arm64 folder in October 2026, so
+    `main` no longer has the engine. This fetches the revision LODNARB has always
+    used and compares SHA-256 with docs/router-device-testing.md section 1. Those
+    hashes are our own record of what we built with, not a statement by the vendor.
 """
 
 from __future__ import annotations
@@ -38,24 +42,28 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
-import shutil
 import sys
+import urllib.request
 
 REPO = "Cactus-Compute/needle3"
+REVISION = "b274efcb211a9eef48c9a88da4b43bd569696a39"
 ABI = "android-arm64"
 
 # Every file this spike needs, as (repo path, destination relative to
-# apps/mobile/native/needle).
+# apps/mobile/native/needle, SHA-256 or None where no hash was recorded).
 #
 # The armv7 and riscv64 folders are published too and are deliberately NOT
 # fetched: the spike targets the arm64 test device, the repo's own
 # reactNativeArchitectures is already arm64-v8a, and a second ABI here would be
 # an untested artifact rather than wider support.
 FILES = [
-    (f"{ABI}/libneedle.a", f"{ABI}/libneedle.a"),
-    (f"{ABI}/needle.h", f"{ABI}/needle.h"),
-    ("LICENSE", "LICENSE"),
-    ("needle3.cact", "models/needle3.cact"),
+    (f"{ABI}/libneedle.a", f"{ABI}/libneedle.a",
+     "5e0a5daaadca1fbe1c518110bee6bbb1cc97a5e53a16a1e964d0af0186eac60a"),
+    (f"{ABI}/needle.h", f"{ABI}/needle.h",
+     "3aa713942528d944598458cecb4a262f2cc49349bec63355f91df0b159964e55"),
+    ("LICENSE", "LICENSE",
+     "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"),
+    ("needle3.cact", "models/needle3.cact", None),
 ]
 
 # Where the device expects the model. External app-specific storage, so adb can
@@ -79,42 +87,44 @@ def sha256(path: str) -> str:
     return digest.hexdigest()
 
 
-def fetch() -> int:
-    try:
-        from huggingface_hub import hf_hub_download
-    except ImportError:
-        print("huggingface_hub is not installed. Run: pip install huggingface_hub",
-              file=sys.stderr)
-        return 1
-
+def fetch(engine_only: bool = False) -> int:
     dest_root = vendor_dir()
-    print(f"Needle 3 ({REPO}) -> {dest_root}\n")
+    print(f"Needle 3 ({REPO} at {REVISION[:8]}) -> {dest_root}\n")
 
-    for remote, relative in FILES:
+    for remote, relative, expected in FILES:
+        if engine_only and expected is None:
+            continue
         target = os.path.join(dest_root, relative.replace("/", os.sep))
         os.makedirs(os.path.dirname(target), exist_ok=True)
+        partial = target + ".part"
 
         print(f"  {remote} ...", end=" ", flush=True)
         try:
-            cached = hf_hub_download(repo_id=REPO, filename=remote, repo_type="model")
+            url = f"https://huggingface.co/{REPO}/resolve/{REVISION}/{remote}"
+            with urllib.request.urlopen(url, timeout=120) as response, open(partial, "wb") as out:
+                while chunk := response.read(1024 * 1024):
+                    out.write(chunk)
         except Exception as exc:  # noqa: BLE001 - the message is what matters here
             print("FAILED")
             print(f"    {exc}", file=sys.stderr)
             return 1
 
-        shutil.copyfile(cached, target)
+        digest = sha256(partial)
+        if expected is not None and digest != expected:
+            os.remove(partial)
+            print("REFUSED")
+            print(f"    sha256 {digest}, expected {expected}", file=sys.stderr)
+            return 1
+        os.replace(partial, target)
         size = os.path.getsize(target)
-        # The digest is printed, not checked against a pinned value. Cactus
-        # publishes no digest for these files, so a hard-coded one here would
-        # be a baseline of our own invention masquerading as verification --
-        # the same distinction LODNARB draws for NPU bundles, which are labelled
-        # user_supplied_baseline rather than verified.
-        print(f"ok  {size / (1024 * 1024):.2f} MB  sha256:{sha256(target)[:16]}")
+        checked = "matches the record" if expected is not None else "no record to compare with"
+        print(f"ok  {size / (1024 * 1024):.2f} MB  sha256:{digest[:16]}  ({checked})")
 
     print("\nDone. The static library and header are in place; the next")
     print("`LODNARB_ENABLE_ROUTER=1 npx expo prebuild --platform android --clean`")
     print("will pick them up.")
-    print_adb()
+    if not engine_only:
+        print_adb()
     return 0
 
 
@@ -132,12 +142,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--print-adb", action="store_true",
                         help="print the adb push commands and exit")
+    parser.add_argument("--engine-only", action="store_true",
+                        help="fetch what a build needs, without the 34 MB weights")
     args = parser.parse_args()
 
     if args.print_adb:
         print_adb()
         return 0
-    return fetch()
+    return fetch(args.engine_only)
 
 
 if __name__ == "__main__":

@@ -171,7 +171,7 @@ versa) without uninstalling first, which deletes the app's data. Details:
   installs exactly these.
 - **Windows only:** long paths enabled (`LongPathsEnabled=1`; the setup command
   checks it and prints the administrator command if it is off).
-- **Python 3 + `huggingface_hub`** — only for the `full` profile (the router's
+- **Python 3** — only for the `full` and `public` profiles (the router's
   Needle engine is fetched, not committed).
 - An **Android device** (with USB debugging) **or** an emulator
 

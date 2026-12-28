@@ -29,14 +29,15 @@ const { AndroidConfig, XML } = require("expo/config-plugins");
 export const MOBILE_ROOT = path.resolve(__dirname, "..", "..", "..");
 
 export type FeatureEnv = Partial<
-  Record<"LODNARB_ENABLE_NPU" | "LODNARB_ENABLE_ROUTER" | "LODNARB_SCHEDULING_ONLY" | "LODNARB_PREBUILD_RUN", string>
+  Record<"LODNARB_ENABLE_NPU" | "LODNARB_ENABLE_ROUTER" | "LODNARB_SCHEDULING_ONLY" | "LODNARB_PUBLIC_BUILD" | "LODNARB_PREBUILD_RUN", string>
 >;
 
-const ENV_KEYS = ["LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PREBUILD_RUN"] as const;
+const ENV_KEYS = ["LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PUBLIC_BUILD", "LODNARB_PREBUILD_RUN"] as const;
 
 export const FULL_ENV: FeatureEnv = { LODNARB_ENABLE_NPU: "1", LODNARB_ENABLE_ROUTER: "1" };
 export const DEFAULT_ENV: FeatureEnv = {};
 export const NPU_SCHEDULING_ENV: FeatureEnv = { LODNARB_ENABLE_NPU: "1", LODNARB_SCHEDULING_ONLY: "1" };
+export const PUBLIC_ENV: FeatureEnv = { LODNARB_ENABLE_ROUTER: "1", LODNARB_PUBLIC_BUILD: "1" };
 
 // The Expo template's gradle.properties, trimmed to the lines that matter and
 // with its comment style kept, because the plugins edit it in place.
