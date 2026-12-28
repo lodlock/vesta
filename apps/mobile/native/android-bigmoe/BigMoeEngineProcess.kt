@@ -74,6 +74,8 @@ internal object BigMoeCommand {
         // Never 1: host buffers are a path the engine is not used or tested with. Named, so that
         // nothing the app inherited can switch them on.
         "GGML_HEXAGON_HOSTBUF" to "0",
+        // On the phone, Qwen3.6-35B-A3B agreed 97 % with this value and 87 % without it.
+        "GGML_HEXAGON_MM_SELECT" to "2",
         "GGML_HEXAGON_WAIT_LIMIT" to launch.npuWaitSeconds.toString(),
         "ADSP_LIBRARY_PATH" to launch.nativeDir.path,
         "GGML_HEXAGON_LIBHTP_DIR" to launch.nativeDir.path,
