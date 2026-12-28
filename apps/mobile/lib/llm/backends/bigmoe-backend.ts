@@ -35,7 +35,9 @@ import type {
 import type { FallbackFailureClass } from "../../models/fallback-execution-contract";
 import { BigMoeEngine, BigMoeError, type EngineRunFigures, type LoadedEngine } from "../../bigmoe/engine";
 import { setBigMoeActivity } from "../../bigmoe/activity";
-import type { BigMoeCompute, ComputeOffer, DenseShape } from "../../bigmoe/compute";
+import { placesLayers, type BigMoeCompute, type ComputeOffer, type DenseShape } from "../../bigmoe/compute";
+import type { CurrentCompute } from "../../bigmoe/settings";
+import { agreement, CHECK_NEEDED, CHECK_PLACES, nextWords, type CheckResult } from "../../compute/check";
 import { modelParts } from "../../bigmoe/parts";
 import { ChatClientError, type ChatDelta, type HttpFetch } from "../../openai-chat/client";
 import { plainPath, type BigMoeNative, type BigMoeProbe } from "../../native/bigmoe";
@@ -59,7 +61,12 @@ export interface BigMoeBackendPorts {
   native: () => BigMoeNative | null;
   fetch: HttpFetch;
   /** The choice for this model or the default for all, or null when there is neither. */
-  savedCompute: (modelId: string, probe: BigMoeProbe | null) => Promise<BigMoeCompute | null>;
+  savedCompute: (modelId: string, probe: BigMoeProbe | null) => Promise<CurrentCompute>;
+  /** The comparison of a mode with model layers on the NPU, kept per phone and app version. */
+  npuCheck: {
+    load: (modelId: string, compute: BigMoeCompute) => Promise<CheckResult | null>;
+    save: (modelId: string, compute: BigMoeCompute, result: Pick<CheckResult, "verdict" | "agreed" | "places">) => Promise<void>;
+  };
   /** Null for an expert model. */
   savedShape: (modelId: string) => Promise<DenseShape | null>;
   /** Read at every engine start, so a change applies from the next one. */
@@ -110,6 +117,8 @@ export class BigMoeBackend implements ModelBackend {
 
   private session: Session | null = null;
   private readonly computes = new Map<string, BigMoeCompute>();
+  /** Rows whose mode nobody chose. */
+  private readonly automatic = new Set<string>();
   private readonly dense = new Set<string>();
   /** Rows the user wants loaded with little memory. Each entry counts for one load. */
   private readonly despiteMemory = new Set<string>();
@@ -139,7 +148,10 @@ export class BigMoeBackend implements ModelBackend {
   async prepare(model: BackendModelRef): Promise<void> {
     await this.ports.prepareContext(model);
     if (!model.id) return;
-    this.computes.set(model.id, (await this.ports.savedCompute(model.id, await this.probe())) ?? "npu_reads");
+    const { compute, automatic } = await this.ports.savedCompute(model.id, await this.probe());
+    this.computes.set(model.id, compute ?? "npu_reads");
+    if (automatic) this.automatic.add(model.id);
+    else this.automatic.delete(model.id);
     if (await this.ports.savedShape(model.id)) this.dense.add(model.id);
   }
 
@@ -210,9 +222,9 @@ export class BigMoeBackend implements ModelBackend {
     if (!native) this.fail(new BigMoeError("not-in-build", t("bigmoe.offer.noEngine")), "load");
     // One engine at a time. The caller releases first; this is the check that it did.
     if (this.session) this.fail(new BigMoeError("start-failed", t("bigmoe.error.stillRunning")), "load");
-    const compute = this.compute(model);
+    const wanted = this.compute(model);
     const offers = this.ports.offers(await this.probe());
-    const offer = offers.find((o) => (o.compute === "cpu_only") === (compute === "cpu_only"));
+    const offer = offers.find((o) => (o.compute === "cpu_only") === (wanted === "cpu_only"));
     if (offer?.reason) {
       const cpuCould = offers.some((o) => o.compute === "cpu_only" && o.reason === null);
       if (cpuCould && model.id) this.ports.ask({ modelId: model.id, modelName: model.displayName, loadFailed: true });
@@ -224,13 +236,15 @@ export class BigMoeBackend implements ModelBackend {
 
     const engine = new BigMoeEngine({ native, fetch: this.ports.fetch, onPhase: setBigMoeActivity });
     try {
-      const loaded = await engine.load({
+      const npuWaitSeconds = await this.ports.npuWaitSeconds();
+      const open = (on: BigMoeCompute) => engine.load({
         modelPaths: modelParts(model.filePath).map(plainPath),
         contextSize,
-        compute,
-        npuWaitSeconds: await this.ports.npuWaitSeconds(),
+        compute: on,
+        npuWaitSeconds,
         ...(model.id && this.dense.has(model.id) ? { microBatch: DENSE_MICRO_BATCH } : {}),
       });
+      const { loaded, compute } = await this.compared(engine, model, wanted, open);
       this.lastError = null;
       this.lastExit = null;
       this.lastNpu = loaded.npu ? `${loaded.npu.state}${loaded.npu.line ? `: ${loaded.npu.line}` : ""}` : "not asked for";
@@ -261,6 +275,48 @@ export class BigMoeBackend implements ModelBackend {
         this.ports.ask({ modelId: model.id, modelName: model.displayName, loadFailed: true });
       }
       this.fail(error, "load");
+    }
+  }
+
+  /**
+   * With model layers on the NPU the engine compares nothing itself. So LODNARB does, once: both
+   * processors name the next word at the same places of a fixed text. Where nobody chose the mode, a
+   * failure leads to "NPU reads, CPU writes", which the engine checks at every load.
+   */
+  private async compared(
+    engine: BigMoeEngine, model: BackendModelRef, wanted: BigMoeCompute, open: (on: BigMoeCompute) => Promise<LoadedEngine>,
+  ): Promise<{ loaded: LoadedEngine; compute: BigMoeCompute }> {
+    const { id } = model;
+    if (!id || !placesLayers(wanted)) return { loaded: await open(wanted), compute: wanted };
+    const refuse = (agreed: number, places: number): never => {
+      throw new BigMoeError("npu-unavailable", t("bigmoe.error.npu", { reason: t("compute.failed.check", { agreed, places }) }));
+    };
+    const words = () => nextWords({
+      completion: async ({ prompt }) => ({ text: await engine.nextWord(prompt) }),
+      clearCache: async () => undefined, // No chat begins with this text.
+    });
+    const known = await this.ports.npuCheck.load(id, wanted);
+    if (known && known.verdict !== "passed") refuse(known.agreed, known.places);
+    if (known) return { loaded: await open(wanted), compute: wanted };
+
+    await open("cpu_only");
+    const expected = await words();
+    await engine.stop();
+    try {
+      const loaded = await open(wanted);
+      const agreed = agreement(expected, await words());
+      const verdict = agreed >= CHECK_NEEDED ? "passed" as const : "failed" as const;
+      await this.ports.npuCheck.save(id, wanted, { verdict, agreed, places: CHECK_PLACES });
+      if (verdict === "failed") refuse(agreed, CHECK_PLACES);
+      return { loaded, compute: wanted };
+    } catch (err) {
+      await engine.stop().catch(() => undefined);
+      if (err instanceof BigMoeError && err.code === "engine-ended") {
+        await this.ports.npuCheck.save(id, wanted, { verdict: "ended", agreed: 0, places: CHECK_PLACES });
+      }
+      if (!this.automatic.has(id)) throw err;
+      this.computes.set(id, "npu_reads");
+      return { loaded: await open("npu_reads"), compute: "npu_reads" };
     }
   }
 

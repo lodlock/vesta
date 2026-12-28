@@ -4,6 +4,7 @@
 import { BigMoeBackend, type BigMoeBackendPorts } from "../bigmoe-backend";
 import { computeOffers, type BigMoeCompute, type DenseShape } from "../../../bigmoe/compute";
 import { bigMoeActivity, subscribeBigMoeActivity } from "../../../bigmoe/activity";
+import type { CheckResult } from "../../../compute/check";
 import { noteContextChoice } from "../../../context/wanted";
 import { resolveOutputLimit } from "../../output-limit";
 import { generationMetadataFromRun, lengthLimitNotice } from "../../generation-metadata";
@@ -29,6 +30,8 @@ const options = { purpose: "chat" } as never;
 let engine: FakeEngine;
 let ask: jest.Mock;
 let saved: BigMoeCompute | null;
+let automatic: boolean;
+let check: CheckResult | null;
 let shape: DenseShape | null;
 let waitSeconds: number;
 let free: number | null;
@@ -40,7 +43,8 @@ function make(ports: Partial<BigMoeBackendPorts> = {}) {
   return new BigMoeBackend({
     native: () => engine,
     fetch: nodeFetch,
-    savedCompute: async () => saved,
+    savedCompute: async () => ({ compute: saved, automatic }),
+    npuCheck: { load: async () => check, save: async (_id, _compute, result) => { check = { ...result, scope: "s", at: 1 }; } },
     savedShape: async () => shape,
     npuWaitSeconds: async () => waitSeconds,
     offers: computeOffers,
@@ -64,6 +68,8 @@ beforeEach(() => {
   engine = new FakeEngine();
   ask = jest.fn();
   saved = null;
+  automatic = false;
+  check = { verdict: "passed", agreed: 40, places: 40, scope: "s", at: 1 };
   shape = null;
   waitSeconds = 120;
   free = 7e9;
@@ -297,6 +303,42 @@ describe("the engine vanishes under a visible answer", () => {
   it("is an error when there is no text yet", async () => {
     engine.turn = (turn) => { turn.text("", "Hmm"); setTimeout(() => turn.die(9), 10); };
     expect((await caught(backend.generate(hello, visible))).message).toMatch(/Android ended/);
+  });
+});
+
+describe("model layers on the NPU are compared with the CPU once", () => {
+  const onNpu = () => { engine.npuLog = ["load_tensors:         HTP0 model buffer size =  2300.00 MiB"]; };
+  const ran = () => engine.starts.map((s) => s.compute);
+  beforeEach(() => { saved = "npu_only"; check = null; onNpu(); });
+
+  it("keeps the mode when both agree, and does not ask again", async () => {
+    await load();
+    expect(ran()).toEqual(["cpu_only", "npu_only"]);
+    expect(check).toMatchObject({ verdict: "passed", agreed: 40 });
+    await backend.unload();
+    await load();
+    expect(ran()).toEqual(["cpu_only", "npu_only", "npu_only"]);
+  });
+
+  it("refuses a mode the user chose when they differ, and leaves nothing running", async () => {
+    engine.nextWord = (prompt, compute) => (compute === "cpu_only" ? prompt.slice(-3) : "?");
+    expect((await caught(load())).message).toContain("0 of 40");
+    expect(engine.running).toBe(false);
+    expect(ask).toHaveBeenCalled();
+    engine.starts = [];
+    await caught(load());
+    expect(ran()).toEqual([]); // known already
+  });
+
+  it("where nobody chose, the CPU writes instead", async () => {
+    automatic = true;
+    engine.nextWord = (_, compute) => compute;
+    const start = engine.start.bind(engine);
+    engine.start = async (o) => { if (o.compute === "npu_reads") engine.npuLog = ["prefill-device HTP0 confirmation: 64 tokens, same result as the CPU"]; return start(o); };
+    await load();
+    expect(ran()).toEqual(["cpu_only", "npu_only", "npu_reads"]);
+    expect(backend.loadedCompute()).toBe("npu_reads");
+    expect(ask).not.toHaveBeenCalled();
   });
 });
 

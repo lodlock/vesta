@@ -8,7 +8,7 @@ import { bigMoeNative, isBigMoeBuild, type BigMoeProbe } from "../lib/native/big
 import { bigMoeBackend } from "../lib/llm/backends/bigmoe-instance";
 import { computeHint, computeLabel, computeOffers, defaultCompute, untested,
   type BigMoeCompute, type ComputeOffer, type DenseShape } from "../lib/bigmoe/compute";
-import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, loadNpuWaitSeconds, parseNpuWaitSeconds, saveCompute,
+import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, loadNpuWaitSeconds, parseNpuWaitSeconds, saveCompute, wholeOnNpu,
   saveNpuWaitSeconds } from "../lib/bigmoe/settings";
 import { FormField } from "./KeyboardAwareForm";
 import { previewRegistration, registerModel, registrationOffer, type RegistrationPlan } from "../lib/bigmoe/registration";
@@ -89,7 +89,7 @@ export function BigMoeAction({ model }: { model: InstalledModel }) {
   if (offer.show === "already") {
     return <Text style={styles.hint}>{t("bigmoe.register.already", { model: offer.name })}</Text>;
   }
-  const choice = picked ?? (offers ? defaultCompute(offers) : null);
+  const choice = picked ?? (offers ? defaultCompute(offers, plan?.dense ?? null) : null);
   const close = () => { setPlan(null); setPicked(null); };
   const refuse = (reason: string) => Alert.alert(t(takeover ? "bigmoe.takeover.refused" : "bigmoe.register.refused"), reason);
   const run = async (work: () => Promise<void>) => {
@@ -110,7 +110,7 @@ export function BigMoeAction({ model }: { model: InstalledModel }) {
   });
   const confirm = () => run(async () => {
     if (!choice) return;
-    const result = await (takeover ? takeOver : registerModel)(model.id, choice);
+    const result = await (takeover ? takeOver : registerModel)(model.id, picked);
     close();
     if (!result.ok) refuse(result.reason);
     await refresh();
@@ -184,7 +184,7 @@ export function BigMoeCard({ model }: { model: InstalledModel }) {
 
 function Card({ model }: { model: InstalledModel }) {
   const probed = useProbe(true);
-  const [shape, setShape] = useState<{ dense: DenseShape | null } | null>(null);
+  const [shape, setShape] = useState<{ dense: DenseShape | null; whole: boolean } | null>(null);
   const [preset, setPreset] = useState<ComputeMode | null>(null);
   const offers = probed && shape ? bigMoeOffers(probed.probe, shape.dense) : null;
   const layered = probed && shape ? computeOffers(probed.probe, shape.dense).find((o) => isLayerSplit(o.compute)) : null;
@@ -196,14 +196,14 @@ function Card({ model }: { model: InstalledModel }) {
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
-    Promise.all([loadCompute(model.id), loadDenseShape(model.id), loadDefaultMode()])
-      .then(([c, dense, forAll]) => { if (alive) { setSaved(c); setShape({ dense }); setPreset(forAll); } })
+    Promise.all([loadCompute(model.id), loadDenseShape(model.id), loadDefaultMode(), wholeOnNpu(model.id)])
+      .then(([c, dense, forAll, whole]) => { if (alive) { setSaved(c); setShape({ dense, whole }); setPreset(forAll); } })
       .catch((err) => { if (alive) setError(String(err)); });
     return () => { alive = false; };
     // Read again after a load: the question about the NPU may have changed the choice.
   }, [model.id, activating]);
 
-  const resolved = offers ? resolveMode(null, preset, offers, "bigmoe") : null;
+  const resolved = offers ? resolveMode(null, preset, offers, "bigmoe", shape?.whole) : null;
   const automatic = resolved?.mode ? bigMoeCompute(resolved.mode) : null;
   const selected = saved ?? automatic;
   const mine = bigMoeBackend.loadedSession()?.modelId === model.id;

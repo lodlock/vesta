@@ -35,11 +35,11 @@ export async function fileFacts(path: string): Promise<FileFacts | null> {
   return read.ok ? { layers: read.facts.layers, fileType: read.facts.fileType, expert: read.facts.expertCount > 1 } : null;
 }
 
-export async function checkScope(filePath: string): Promise<CheckScope> {
+export async function checkScope(filePath: string | null): Promise<CheckScope> {
   const { getDeviceInfo } = require("../native/system-actions") as typeof import("../native/system-actions");
   const { BuildInfo } = require("llama.rn") as typeof import("llama.rn");
   const { getInfoAsync } = require("expo-file-system/legacy") as typeof import("expo-file-system/legacy");
-  const [info, file] = await Promise.all([getDeviceInfo(), getInfoAsync(filePath)]);
+  const [info, file] = await Promise.all([getDeviceInfo(), filePath === null ? null : getInfoAsync(filePath)]);
   return { phone: info?.soc ?? info?.model ?? null, system: info?.systemBuild ?? null, app: `${LODNARB_APP_VERSION}/${BuildInfo.number}`,
-    file: `${filePath.split("/").pop()}/${file.exists ? file.size : 0}` };
+    file: file ? `${filePath!.split("/").pop()}/${file.exists ? file.size : 0}` : "" };
 }

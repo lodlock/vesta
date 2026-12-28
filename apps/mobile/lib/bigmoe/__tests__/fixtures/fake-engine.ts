@@ -64,6 +64,8 @@ export class FakeEngine implements BigMoeNative {
   countTokens: (messages: { content: string }[]) => number = (m) => m.reduce((n, x) => n + x.content.split(" ").length, 0);
   turn: (turn: Turn) => void | Promise<void> = (turn) => { turn.text("Hello"); turn.finish(); };
 
+  nextWord: (prompt: string, compute: string) => string = (prompt) => prompt.slice(-3);
+
   starts: BigMoeStartOptions[] = [];
   requests: string[] = [];
   bodies: Turn["body"][] = [];
@@ -154,6 +156,8 @@ export class FakeEngine implements BigMoeNative {
       }
       case "/v1/chat/completions/input_tokens":
         return json(200, { input_tokens: this.countTokens(body.messages) });
+      case "/v1/completions":
+        return json(200, { choices: [{ text: this.nextWord(body.prompt, this.starts.at(-1)!.compute) }] });
       case "/api/cancel":
         this.cancel();
         return json(200, {});

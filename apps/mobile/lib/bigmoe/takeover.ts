@@ -80,13 +80,13 @@ interface Journal {
   from: string;
   to: string;
   size: number;
-  compute: BigMoeCompute;
+  compute: BigMoeCompute | null;
   plan: Pick<TakeoverPlan, "facts" | "dense">;
 }
 const journalKey = (id: string) => `bigmoe_takeover:${id}`;
 const running = new Set<string>();
 
-export async function takeOver(modelId: string, compute: BigMoeCompute): Promise<{ ok: true } | { ok: false; reason: string }> {
+export async function takeOver(modelId: string, compute: BigMoeCompute | null): Promise<{ ok: true } | { ok: false; reason: string }> {
   if (running.has(modelId)) return { ok: false, reason: t("bigmoe.takeover.running") };
   running.add(modelId);
   try {
@@ -124,7 +124,7 @@ export async function takeOver(modelId: string, compute: BigMoeCompute): Promise
 
 /** The entry last: until it is written, the model is what it was. */
 async function changeHands(
-  model: InstalledModel, filePath: string, plan: Pick<TakeoverPlan, "facts" | "dense">, compute: BigMoeCompute,
+  model: InstalledModel, filePath: string, plan: Pick<TakeoverPlan, "facts" | "dense">, compute: BigMoeCompute | null,
 ): Promise<void> {
   if (plan.dense) await saveDenseShape(model.id, plan.dense);
   await saveCompute(model.id, compute);

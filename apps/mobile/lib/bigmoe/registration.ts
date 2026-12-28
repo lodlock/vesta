@@ -167,8 +167,8 @@ export async function previewRegistration(modelId: string): Promise<Registration
   return planRegistration(installed.find((m) => m.id === modelId), installed, registrationPorts());
 }
 
-/** Adds the row with the user's choice. Decided anew here: files may have changed meanwhile. */
-export async function registerModel(modelId: string, compute: BigMoeCompute): Promise<
+/** Adds the row with the user's choice, or null for Automatic. Decided anew here: files may have changed meanwhile. */
+export async function registerModel(modelId: string, compute: BigMoeCompute | null): Promise<
   { ok: true; id: string } | { ok: false; reason: string }
 > {
   const verdict = await previewRegistration(modelId);

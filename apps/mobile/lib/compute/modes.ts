@@ -131,19 +131,20 @@ export interface Resolved {
  * says so.
  */
 export function resolveMode(own: ComputeMode | null, preset: ComputeMode | null, list: readonly ModeOffer[],
-  backend: ModelBackendId): Resolved {
+  backend: ModelBackendId, whole = false): Resolved {
   if (own) return { mode: own, from: "model", skipped: null };
   const wish = preset ? list.find((o) => o.mode === preset) ?? null : null;
   if (wish && wish.reason === null) return { mode: wish.mode, from: "default", skipped: null };
-  return { mode: automaticMode(list, backend), from: "automatic", skipped: wish };
+  return { mode: automaticMode(list, backend, whole), from: "automatic", skipped: wish };
 }
 
 /**
  * What "Automatic" is. On llama.cpp the CPU: the GPU part is experimental, and nothing has shown yet
- * that it is faster. On BigMoE the NPU reads; without an NPU nothing, because the CPU alone is only
+ * that it is faster. On BigMoE the NPU reads, or does all of it when the model is an ordinary one that
+ * it can hold (`whole`); without an NPU nothing, because the CPU alone is only
  * ever the user's own choice there.
  */
-export function automaticMode(list: readonly ModeOffer[], backend: ModelBackendId): ComputeMode | null {
-  const mode: ComputeMode = backend === "bigmoe" ? "npu_cpu" : backend === "qualcomm_npu" ? "npu" : "cpu";
+export function automaticMode(list: readonly ModeOffer[], backend: ModelBackendId, whole = false): ComputeMode | null {
+  const mode: ComputeMode = backend === "bigmoe" ? (whole ? "npu" : "npu_cpu") : backend === "qualcomm_npu" ? "npu" : "cpu";
   return list.find((o) => o.mode === mode)?.reason === null ? mode : null;
 }

@@ -41,7 +41,7 @@ export const EN = {
   "bigmoe.compute.cpuOnly": "CPU only",
   "bigmoe.compute.npuOnly": "NPU only",
   "bigmoe.compute.npuLayers": "{layers} layers on the NPU, the rest on the CPU",
-  "bigmoe.compute.unchecked": "The engine does not compare the NPU's results with the CPU here. Odd text would be the only sign.",
+  "bigmoe.compute.unchecked": "The first load takes longer: LODNARB compares the NPU's results with the CPU's.",
   "bigmoe.compute.npuOnlyLarge": "This model is larger than the NPU can hold at once, so it may be very slow.",
   "bigmoe.dense.title": "Ordinary models on BigMoE",
   "bigmoe.dense.hint": "Not proven on a phone yet. Expert models do not need this.",

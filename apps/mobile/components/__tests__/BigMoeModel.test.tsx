@@ -6,10 +6,14 @@ import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { Alert, Text } from "react-native";
 import { BigMoeAction, BigMoeCard, BigMoeDenseSwitch, BigMoeWaitLimit } from "../BigMoeModel";
 import { GgufReplacement } from "../GgufReplacement";
-import { currentCompute, loadCompute, loadNpuWaitSeconds } from "../../lib/bigmoe/settings";
+import { currentCompute, loadCompute, loadNpuCheck, loadNpuWaitSeconds, saveCompute, saveDenseShape, saveNpuCheck } from "../../lib/bigmoe/settings";
 import { askAboutNpu } from "../../lib/bigmoe/npu-question";
 import { model } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
 
+jest.mock("../../lib/compute/device", () => ({
+  ...jest.requireActual("../../lib/compute/device"),
+  checkScope: async () => ({ phone: "p", system: "s", app: "a", file: "" }),
+}));
 const mockConfig: Record<string, string> = {};
 jest.mock("../../lib/storage/database", () => ({
   getConfig: jest.fn(async (key: string) => mockConfig[key] ?? null),
@@ -77,7 +81,7 @@ it("adds a model with the NPU as the default", async () => {
   expect(texts()).toContain("The model has 2 files, 17.0 GB together.");
   expect([checked("npu_reads"), checked("cpu_only")]).toEqual([true, false]);
   await press("bigmoe-register-confirm");
-  expect(mockRegister).toHaveBeenCalledWith("orig", "npu_reads");
+  expect(mockRegister).toHaveBeenCalledWith("orig", null);
 });
 
 it("without the right chip nothing is picked, and CPU only needs the user", async () => {
@@ -153,16 +157,29 @@ it("the card saves the choice", async () => {
   expect(await loadCompute("moe")).toBeNull();
 });
 
+it("Automatic puts an ordinary model wholly on the NPU where it fits, unless the comparison failed", async () => {
+  const probe = { engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850" };
+  await saveDenseShape("moe", { layers: 36, sizeBytes: 2.5e9 });
+  expect(await currentCompute("moe", probe)).toEqual({ compute: "npu_only", automatic: true });
+  await saveNpuCheck("moe", "npu_only", { verdict: "failed", agreed: 3, places: 40 });
+  expect((await currentCompute("moe", probe)).compute).toBe("npu_reads");
+  await saveCompute("moe", "npu_only"); // another try
+  expect(await loadNpuCheck("moe", "npu_only")).toBeNull();
+  await saveDenseShape("moe", { layers: 40, sizeBytes: 6.9e9 });
+  await saveCompute("moe", null);
+  expect((await currentCompute("moe", probe)).compute).toBe("npu_reads");
+});
+
 it("a model without its own choice follows the default, if it can, and says so", async () => {
   mockConfig.compute_default = "cpu";
   await mount(<BigMoeCard model={row} />);
   expect(texts()).toContain("Now: CPU only, the default from the settings.");
-  expect(await currentCompute("moe", null)).toBeNull();
+  expect(await currentCompute("moe", null)).toEqual({ compute: null, automatic: true });
   const probe = { engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850" };
-  expect(await currentCompute("moe", probe)).toBe("cpu_only");
+  expect(await currentCompute("moe", probe)).toEqual({ compute: "cpu_only", automatic: false });
   // Not possible on this engine: Automatic.
   mockConfig.compute_default = "gpu";
-  expect(await currentCompute("moe", probe)).toBe("npu_reads");
+  expect(await currentCompute("moe", probe)).toEqual({ compute: "npu_reads", automatic: true });
   await act(async () => tree.unmount());
   await mount(<BigMoeCard model={row} />);
   expect(texts().join()).toContain("The default from the settings, GPU only, is not possible for this model");
@@ -201,7 +218,7 @@ describe("in the app without GenieX", () => {
     await press("bigmoe-register-gx");
     expect(texts().join()).toContain("has not been tested on the NPU");
     await press("bigmoe-register-confirm");
-    expect(mockTakeOver).toHaveBeenCalledWith("gx", "npu_reads");
+    expect(mockTakeOver).toHaveBeenCalledWith("gx", null);
     expect(mockRegister).not.toHaveBeenCalled();
     expect(mockState.activate).not.toHaveBeenCalled();
     await act(async () => tree.unmount());

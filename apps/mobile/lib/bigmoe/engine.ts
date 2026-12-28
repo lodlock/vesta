@@ -295,6 +295,19 @@ export class BigMoeEngine {
     }
   }
 
+  /** The next word of a text as written, without a chat around it, for the comparison with the CPU. */
+  async nextWord(prompt: string): Promise<string> {
+    this.phase({ phase: "loading" });
+    try {
+      const answer = await this.api("POST", "/v1/completions", { prompt, max_tokens: 1, temperature: 0, top_k: 1, repeat_penalty: 1 });
+      return text(object((answer.choices as unknown[] | undefined)?.[0]).text) ?? "";
+    } catch (err) {
+      throw await this.explain(err, "request-failed");
+    } finally {
+      this.phase({ phase: "ready" });
+    }
+  }
+
   /** One answer, streamed, with the engine's own figures. */
   async chat(
     request: ChatRequest,
