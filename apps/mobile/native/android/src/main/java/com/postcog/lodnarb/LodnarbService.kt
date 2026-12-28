@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 
 class LodnarbService : Service() {
 
@@ -37,7 +38,17 @@ class LodnarbService : Service() {
         if (!isForeground) {
             // Always go foreground on the first start, using the status as the
             // initial text if one was provided.
-            startForegroundCompat(status ?: "LODNARB is ready")
+            // Android restarts a sticky service by itself, often while the app is in the
+            // background, and then refuses this call (ForegroundServiceStartNotAllowedException,
+            // an IllegalStateException). There is no model to keep then: end quietly instead of
+            // taking the app down (BUGS #153). The next app start starts the service again.
+            try {
+                startForegroundCompat(status ?: "LODNARB is ready")
+            } catch (e: IllegalStateException) {
+                Log.w("LodnarbService", "not allowed to run in the foreground now")
+                stopSelf()
+                return START_NOT_STICKY
+            }
         } else if (status != null) {
             // Already foreground — just refresh the notification text.
             updateNotification(status)

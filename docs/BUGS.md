@@ -4903,6 +4903,24 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
   file it never does.
 - **Note:** a FAT32 stick holds no file of 4 GB or more. exFAT does, if the phone can read it.
 
+### 152. After a cold start the app ignored taps for seconds, then carried them all out
+**Status:** Cause fixed, not measured on a phone; the rest is open.
+
+- **Cause (from the code):** `initLlama` in llama.rn lists the processors before it hands the load to
+  a worker. The first listing compiles every OpenCL program, on the JS thread that also handles taps.
+- **Fix:** `lib/llm/llama-devices.ts` asks for the device list first, which does the same work on a
+  worker. Both `initLlama` calls wait for it; a test refuses a call that does not.
+- **Open:** start the load only after the first screen reacts; typing before the active model is
+  known; `router.push` opens a screen once per tap (the same target must open once); a start-up time
+  line in Diagnostics.
+
+### 153. The keep-alive service could take the app down in the background
+**Status:** Fixed in code, not tried on a phone.
+
+- Android restarts the sticky `LodnarbService` by itself and may refuse `startForeground` in the
+  background. The exception was not caught. The service now ends itself; the next app start starts
+  it again. The router service never enters the foreground and is not affected.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

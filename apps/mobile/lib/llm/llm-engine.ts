@@ -10,6 +10,7 @@ import {
   type NativeCompletionResult,
   type TokenData,
 } from "llama.rn";
+import { prepareLlamaDevices } from "./llama-devices";
 import type { LlmOptions, GenerateOptions, ModelInfo } from "./types";
 import { npuBackend } from "./backends/npu-instance";
 import { genieXLlamaCppBackend } from "./backends/geniex-llamacpp-instance";
@@ -73,6 +74,7 @@ async function initLlamaClassified(
   params: Parameters<InitLlama>[0],
   onProgress?: (progress: number) => void,
 ): Promise<Awaited<ReturnType<InitLlama>>> {
+  await prepareLlamaDevices();
   try {
     return await initLlama(params, (progress) => {
       noteModelLoadPercent(progress);

@@ -4,6 +4,7 @@
 // ~0.3 GB resident), so both models coexist comfortably in RAM.
 
 import { initLlama, LlamaContext } from "llama.rn";
+import { prepareLlamaDevices } from "./llama-devices";
 import { listInstalled } from "../models/model-registry";
 
 // nomic-embed-text-v1.5 is instruction-tuned: prepend the matching task prefix
@@ -57,6 +58,7 @@ export async function ensureEmbeddingModel(): Promise<void> {
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
     const modelPath = await resolveEmbedModelPath();
+    await prepareLlamaDevices();
     embedContext = await initLlama({
       model: modelPath,
       embedding: true, // put the context in embedding mode
