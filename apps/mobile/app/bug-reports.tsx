@@ -5,6 +5,8 @@ import { Alert, FlatList, Switch, Text, TouchableOpacity, View } from "react-nat
 import { useFocusEffect, useRouter } from "expo-router";
 import { BugButton, bug, reasonOf } from "../components/BugReportParts";
 import { reportNow } from "../lib/bug-reports/capture";
+import { collectHardwareReport } from "../lib/compute/hardware-report";
+import { copySensitive } from "../lib/native/bug-reports";
 import { openReport } from "../lib/bug-reports/open";
 import {
   DEFAULT_SETTINGS, deleteReports, getSettings, listReports, MAX_CAPTURED, setSettings,
@@ -22,6 +24,7 @@ export default function BugReportsScreen() {
   const [selected, setSelected] = useState<string[] | null>(null);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [hardware, setHardware] = useState<{ text: string; note: string | null } | null>(null);
 
   const refresh = useCallback(() => {
     try {
@@ -47,6 +50,11 @@ export default function BugReportsScreen() {
     await openReport(router, () => reportNow({ kind: "manual" }));
     setWorking(false);
   };
+  const showHardware = () =>
+    collectHardwareReport().then((text) => setHardware({ text, note: null })).catch((err) => setError(reasonOf(err)));
+  const copyHardware = (text: string) =>
+    copySensitive(t("hardware.heading"), text).then(() => setHardware({ text, note: t("hardware.copied") }))
+      .catch((err) => setHardware({ text, note: reasonOf(err) }));
   const remove = (ids: string[]) =>
     Alert.alert(t("bug.delete.title", { count: ids.length }), t("bug.delete.body"), [
       { text: t("bug.cancel"), style: "cancel" },
@@ -83,6 +91,17 @@ export default function BugReportsScreen() {
             <BugButton danger label={t("bug.deleteSelected", { count: selected.length })} onPress={() => remove(selected)} testID="bug-delete-selected" />
           </>
         )}
+      </View>
+      <View style={bug.card}>
+        <Text style={bug.heading}>{t("hardware.heading")}</Text>
+        <Text style={bug.hint}>{t("hardware.hint")}</Text>
+        {hardware && <Text style={bug.mono} selectable testID="hardware-text">{hardware.text}</Text>}
+        <View style={bug.row}>
+          {hardware
+            ? <BugButton label={t("hardware.copy")} onPress={() => void copyHardware(hardware.text)} testID="hardware-copy" />
+            : <BugButton label={t("hardware.show")} onPress={() => void showHardware()} testID="hardware-show" />}
+        </View>
+        {hardware?.note && <Text style={bug.text} accessibilityLiveRegion="polite" testID="hardware-note">{hardware.note}</Text>}
       </View>
     </View>
   );

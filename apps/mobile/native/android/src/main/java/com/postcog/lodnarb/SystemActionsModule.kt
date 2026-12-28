@@ -223,6 +223,28 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /** GPU, driver and CPU features; each null when the phone does not say. */
+    @ReactMethod
+    fun getComputeHardware(promise: Promise) {
+        try {
+            val graphics = ComputeHardware.graphics()
+            val features = ComputeHardware.cpuFeatures()
+            promise.resolve(Arguments.createMap().apply {
+                putString("gpu", graphics?.first)
+                putString("driver", graphics?.second)
+                if (features == null) {
+                    putNull("dotprod")
+                    putNull("i8mm")
+                } else {
+                    putBoolean("dotprod", "asimddp" in features)
+                    putBoolean("i8mm", "i8mm" in features)
+                }
+            })
+        } catch (e: RuntimeException) {
+            promise.reject("COMPUTE_HARDWARE_ERROR", e.message, e)
+        }
+    }
+
     /**
      * When this process started, as a wall-clock millisecond, or null below
      * API 24. Lets JS measure the part of launch that happened before any of

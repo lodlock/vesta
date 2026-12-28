@@ -28,8 +28,9 @@ export class GpuStartError extends Error {}
 export async function startOnGpu(compute: LlamaCompute, ports: StartPorts): Promise<{ gpuMib: number; cpuMib: number } | null> {
   const no = (reason: string): never => { throw new GpuStartError(reason); };
   if (await ports.unfinished()) no(t("compute.failed.ended"));
-  const { device } = await ports.gpu();
-  if (device === null) return no(t("compute.no.gpu"));
+  const gpu = await ports.gpu();
+  if (gpu.device === null) return no(gpu.why ?? t("compute.no.gpu"));
+  const { device } = gpu;
   const refusal = gpuFileRefusal(await ports.facts());
   if (refusal) no(refusal);
   const scope = scopeKey(await ports.scope());

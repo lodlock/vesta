@@ -61,9 +61,10 @@ export function runningVersion(): { version: string | null; commit: string | nul
 
 export async function collectFacts(when: Fact["when"]): Promise<Fact[]> {
   const facts = new Facts(when);
-  const [phone, device, running, build, session, run, config] = await Promise.all([
+  const [phone, device, hardware, running, build, session, run, config] = await Promise.all([
     attempt(() => (require("../native/bug-reports") as typeof import("../native/bug-reports")).phoneState()),
     attempt(() => (require("../native/system-actions") as typeof import("../native/system-actions")).getDeviceInfo()),
+    attempt(() => (require("../native/system-actions") as typeof import("../native/system-actions")).getComputeHardware()),
     attempt(runningVersion),
     attempt(() => (require("../build/provenance") as typeof import("../build/provenance")).getBuildProvenance()),
     attempt(() => (require("../llm/llm-engine") as typeof import("../llm/llm-engine")).loadedSession() ?? "none"),
@@ -118,6 +119,9 @@ export async function collectFacts(when: Fact["when"]): Promise<Fact[]> {
   facts.add("phone", "android", phone && `${phone.androidVersion} (API ${phone.sdk})`);
   facts.add("phone", "chip", device?.soc);
   facts.add("phone", "abi", phone?.abi);
+  facts.add("phone", "gpu", hardware?.gpu);
+  facts.add("phone", "gpuDriver", hardware?.driver);
+  facts.add("phone", "i8mm", hardware?.i8mm);
   facts.add("phone", "maker", device?.manufacturer, "device");
   facts.add("phone", "model", device?.model, "device");
   facts.add("phone", "memoryTotalMb", device && Math.round(device.totalMemMb));

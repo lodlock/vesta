@@ -44,6 +44,10 @@ Conditions, all from llama.rn 0.11.4:
 
 - The phone: a Snapdragon that llama.rn has its library with OpenCL for (SM8450, SM8550, SM8635,
   SM8650, SM8750, SM8845, SM8850), and OpenCL finds its GPU.
+- The CPU: that library needs the dotprod and i8mm instructions. A chip without i8mm, such as SM8350,
+  gets a library for the CPU only. Nothing crashes; the GPU modes are grey and name the reason
+  (`lib/compute/hardware.ts`): another maker's GPU, a CPU without i8mm, an unknown chip, or a driver
+  that offers nothing usable.
 - The file: F16, Q4_0, Q4_1, Q8_0, Q4_K or Q6_K; expert models only Q4_0 or Q8_0. For other
   quantizations there is no GPU code, and the CPU would do the work under a wrong name.
 
@@ -70,7 +74,17 @@ check.
 Diagnostics and bug reports name the processor that ran the last answer, the number of layers, and
 the reading and writing speed.
 
+## Hardware report
+
+The bug report screen shows a block that can be copied: chip, dotprod and i8mm, GPU name and driver,
+Android version, memory, the last answer's engine, mode, model format and speeds, and every check
+with its result (`lib/compute/hardware-report.ts`). It has no model names, serial numbers or chat
+text. LODNARB does not send it. Bug reports also hold the GPU, its driver and i8mm.
+
 ## What was tested on which chip
+
+Hardware that is not in this table is tested by users, with the report above.
+
 
 | Chip | Tested |
 |---|---|

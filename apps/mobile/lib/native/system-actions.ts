@@ -185,6 +185,26 @@ export async function getDeviceInfo(): Promise<NativeDeviceInfo | null> {
   }
 }
 
+/** Each value is null when the phone does not say. */
+export interface NativeComputeHardware {
+  /** As the graphics driver names it, for example "Adreno (TM) 750". */
+  gpu: string | null;
+  driver: string | null;
+  dotprod: boolean | null;
+  i8mm: boolean | null;
+}
+
+/** Null without the native module, and when the question failed. */
+export async function getComputeHardware(): Promise<NativeComputeHardware | null> {
+  if (!isAvailable || typeof SystemActionsModule.getComputeHardware !== "function") return null;
+  try {
+    return (await SystemActionsModule.getComputeHardware()) as NativeComputeHardware;
+  } catch (err) {
+    console.warn("[compute] graphics hardware not read:", err);
+    return null;
+  }
+}
+
 // NOTE: reminders are now scheduled as real local notifications via
 // lib/native/reminders.ts (offline, reliably alerting). The old native
 // calendar-insert path was removed because ACTION_INSERT did not honor the

@@ -38,8 +38,8 @@ export interface FileFacts {
   expert: boolean;
 }
 
-/** The graphics part of llama.rn: its device, or that there is none on this phone. */
-export type GpuState = { device: string } | { device: null };
+/** The graphics part of llama.rn: its device, or why there is none on this phone. */
+export type GpuState = { device: string } | { device: null; why?: string };
 
 /**
  * Quantizations llama.rn 0.11.4 has GPU code for (`lm_ggml_opencl_supports_op`), by GGUF file type.
@@ -58,7 +58,7 @@ export function gpuFileRefusal(facts: FileFacts | null): string | null {
 
 export function llamaOffers(gpu: GpuState, facts: FileFacts | null, bigMoeInApp: boolean): ModeOffer[] {
   const npu = t(bigMoeInApp ? "compute.no.npuHere" : "compute.no.npuEngine");
-  const onGpu = gpu.device === null ? t("compute.no.gpu") : gpuFileRefusal(facts);
+  const onGpu = gpu.device === null ? gpu.why ?? t("compute.no.gpu") : gpuFileRefusal(facts);
   return offers({
     npu, npu_cpu: npu, npu_gpu: t("compute.no.npuGpu"), gpu: onGpu, cpu: null,
     gpu_cpu: onGpu ?? (facts?.layers && facts.layers > 1 ? null : t("compute.no.layers")),

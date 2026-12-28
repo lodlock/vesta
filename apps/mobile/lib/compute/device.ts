@@ -3,15 +3,19 @@
 import { LODNARB_APP_VERSION } from "../build/app-version";
 import type { FileFacts, GpuState } from "./modes";
 import type { CheckScope } from "./check";
+import { whyNoGpu } from "./hardware";
 
 let gpu: Promise<GpuState> | null = null;
 
 /** llama.rn lists the GPU only when its own code can use it. Asked once: it cannot change. */
 export function gpuState(): Promise<GpuState> {
-  gpu ??= (async () => {
+  gpu ??= (async (): Promise<GpuState> => {
     const { getBackendDevicesInfo } = require("llama.rn") as typeof import("llama.rn");
     const found = (await getBackendDevicesInfo()).find((d) => d.backend === "OpenCL" && (d.type === "gpu" || d.type === "igpu"));
-    return { device: found?.deviceName ?? null } as GpuState;
+    if (found) return { device: found.deviceName };
+    const { getComputeHardware, getDeviceInfo } = require("../native/system-actions") as typeof import("../native/system-actions");
+    const [hardware, info] = await Promise.all([getComputeHardware(), getDeviceInfo()]);
+    return { device: null, why: whyNoGpu(hardware, info?.soc ?? null) };
   })().catch((err) => {
     gpu = null;
     console.warn("[compute] graphics devices not read:", err);

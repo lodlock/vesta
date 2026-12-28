@@ -30,6 +30,8 @@ jest.mock("../../lib/bug-reports/capture", () => ({
   readMemories: async () => ["one memory"],
 }));
 
+jest.mock("../../lib/compute/hardware-report", () => ({ collectHardwareReport: async () => "Chip: SM8550" }));
+
 import BugReportScreen from "../bug-report";
 import BugReportPreviewScreen from "../bug-report-preview";
 import BugReportsScreen from "../bug-reports";
@@ -51,6 +53,16 @@ beforeEach(() => {
   for (const k of Object.keys(mockParams)) delete mockParams[k];
 });
 afterEach(() => act(async () => tree.unmount()));
+
+it("shows the hardware report before it is copied, and copies what it shows", async () => {
+  await mount(<BugReportsScreen />);
+  await press("hardware-show");
+  expect(mockCopy).not.toHaveBeenCalled();
+  expect(node("hardware-text", "children").props.children).toBe("Chip: SM8550");
+  await press("hardware-copy");
+  expect(mockCopy).toHaveBeenCalledWith("Hardware report", "Chip: SM8550");
+  expect(node("hardware-note", "children").props.children).toBe("Copied.");
+});
 
 it.each(["markdown", "text", "json"])("copies and saves exactly the shown %s", async (format) => {
   const { id } = createReport(incident(), "draft", "A title");
