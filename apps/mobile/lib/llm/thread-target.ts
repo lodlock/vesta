@@ -433,6 +433,8 @@ export function deviceThreadTargetPorts(): ThreadTargetPorts {
     selectedComputeUnit: async (row) => {
       if (row.backend === "qualcomm_npu") return "npu";
       if (row.backend === "llama_cpp") return "cpu";
+      // Not a fallback lane, so there is no unit to name.
+      if (row.backend === "bigmoe") return null;
       const { loadGenieXModelComputeUnit } =
         require("../models/geniex-compute") as typeof import("../models/geniex-compute");
       const unit = await loadGenieXModelComputeUnit(row.id);

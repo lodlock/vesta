@@ -56,7 +56,7 @@ export function perfToLlmOptions(s: PerfSettings): Partial<LlmOptions> {
 // So reloading a QAIRT or GenieX session because the user moved "CPU threads"
 // costs a full model load and cannot change a single thing about the session
 // it rebuilds. The table is what stops that.
-export type PerfBackend = "llama_cpp" | "geniex_llama_cpp" | "qualcomm_npu";
+export type PerfBackend = "llama_cpp" | "geniex_llama_cpp" | "qualcomm_npu" | "bigmoe";
 
 export type PerfKey = keyof PerfSettings;
 

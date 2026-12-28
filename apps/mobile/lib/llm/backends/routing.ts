@@ -30,8 +30,8 @@ import { genieXLlamaCppBackend } from "./geniex-llamacpp-instance";
 import { isNpuModel } from "../../models/npu-compat";
 import type { BackendModelRef } from "./types";
 
-/** The three runtimes a load can reach. */
-export type LaneId = "qualcomm_npu" | "geniex_llama_cpp" | "llama_cpp";
+/** The runtimes a load can reach. */
+export type LaneId = "qualcomm_npu" | "geniex_llama_cpp" | "llama_cpp" | "bigmoe";
 
 export interface Routing {
   lane: LaneId;
@@ -54,6 +54,9 @@ export function routeModel(model: BackendModelRef): Routing {
       return { lane: "qualcomm_npu", declared: true };
     case "geniex_llama_cpp":
       return { lane: "geniex_llama_cpp", declared: true };
+    // Only ever by declaration: nothing below may choose this lane for a file.
+    case "bigmoe":
+      return { lane: "bigmoe", declared: true };
     default:
       break;
   }

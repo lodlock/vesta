@@ -1,0 +1,515 @@
+// The BigMoE lane: expert (MoE) models larger than memory, run by an engine of its own.
+//
+// Unlike the other lanes the runtime is a separate process that LODNARB talks to over loopback
+// HTTP. Two things follow:
+//   - the process can end without a word from us. This backend then holds nothing, says so, and
+//     the next turn loads the model again.
+//   - every request carries the whole conversation. There is no conversation state to reset; the
+//     engine recognizes the part of the prompt it has already read.
+//
+// The NPU reads the prompt and the CPU writes the answer, or the CPU does both. Which of the two
+// is the user's choice; see lib/bigmoe/compute.ts.
+
+import {
+  cleanupReceipt,
+  issueSessionSerial,
+  type BackendCleanupReceipt,
+  type LoadedSessionIdentity,
+} from "../cleanup-receipt";
+import { adapterAttemptFailure } from "../attempt-failure";
+import { estimateTokens, trimHistoryToFit } from "../context-budget";
+import { refineOutputLimit, MIN_OUTPUT_TOKENS } from "../output-limit";
+import { ENGINE_ENDED, recordRun } from "../run-record";
+import { requestedSampling } from "../sampling";
+import type {
+  BackendDiagnostics,
+  BackendGenerateOptions,
+  BackendGenerateResult,
+  BackendMessage,
+  BackendModelRef,
+  ModelBackend,
+} from "./types";
+import type { FallbackFailureClass } from "../../models/fallback-execution-contract";
+import { BigMoeEngine, BigMoeError, type EngineRunFigures, type LoadedEngine } from "../../bigmoe/engine";
+import { setBigMoeActivity } from "../../bigmoe/activity";
+import type { BigMoeCompute, ComputeOffer, DenseShape } from "../../bigmoe/compute";
+import { modelParts } from "../../bigmoe/parts";
+import { ChatClientError, type ChatDelta, type HttpFetch } from "../../openai-chat/client";
+import { plainPath, type BigMoeNative, type BigMoeProbe } from "../../native/bigmoe";
+import type { NpuQuestion } from "../../bigmoe/npu-question";
+import { t } from "../../strings";
+
+const ID = "bigmoe" as const;
+
+/** The engine hands the NPU nothing narrower than this, so a shorter prompt proves nothing. */
+export const NPU_MIN_TOKENS = 32;
+
+/** Without it the work buffer of a dense model grows tenfold and can push it off the NPU. */
+const DENSE_MICRO_BATCH = 512;
+
+/** After trimming, this part of the room is used, so that not every turn has to trim again. */
+const TRIM_TO = 0.75;
+
+export interface BigMoeBackendPorts {
+  native: () => BigMoeNative | null;
+  fetch: HttpFetch;
+  savedCompute: (modelId: string) => Promise<BigMoeCompute | null>;
+  /** Null for an expert model. */
+  savedShape: (modelId: string) => Promise<DenseShape | null>;
+  /** Read at every engine start, so a change applies from the next one. */
+  npuWaitSeconds: () => Promise<number>;
+  offers: (probe: BigMoeProbe | null) => ComputeOffer[];
+  ask: (question: Omit<NpuQuestion, "reload">) => void;
+}
+
+interface Session {
+  model: BackendModelRef;
+  engine: BigMoeEngine;
+  loaded: LoadedEngine;
+  compute: BigMoeCompute;
+  identity: LoadedSessionIdentity;
+  turns: number;
+}
+
+const FAILURE_CLASS: Record<BigMoeError["code"], FallbackFailureClass> = {
+  "not-in-build": "backend-unavailable",
+  "start-failed": "backend-unavailable",
+  "port-in-use": "backend-unavailable",
+  "model-refused": "compatibility-refused",
+  "load-failed": "native-load-failed",
+  "npu-unavailable": "compute-unavailable",
+  "engine-ended": "resource-exhausted",
+  "context-full": "request-invalid",
+  "request-failed": "unknown",
+};
+
+export class BigMoeBackend implements ModelBackend {
+  readonly id = ID;
+  readonly displayName = "BigMoE";
+
+  private session: Session | null = null;
+  private readonly computes = new Map<string, BigMoeCompute>();
+  private readonly dense = new Set<string>();
+  private probeResult: BigMoeProbe | null = null;
+  private lastError: string | null = null;
+  private lastNpu: string | null = null;
+  private lastLog: string[] = [];
+  private lastExit: string | null = null;
+  private running: { stop: () => void } | null = null;
+
+  constructor(private readonly ports: BigMoeBackendPorts) {}
+
+  /** Only rows registered for this engine. A GGUF never comes here because it could. */
+  supports(model: BackendModelRef): boolean {
+    return model.backend === ID && model.artifact === "gguf" && this.ports.native() !== null;
+  }
+
+  async probe(): Promise<BigMoeProbe | null> {
+    this.probeResult ??= (await this.ports.native()?.probe().catch(() => null)) ?? null;
+    return this.probeResult;
+  }
+
+  /**
+   * Reads this model's saved choice before a load compares it. Without a choice the default is
+   * the NPU where the phone has it.
+   */
+  async prepare(model: BackendModelRef): Promise<void> {
+    if (!model.id) return;
+    const saved = await this.ports.savedCompute(model.id);
+    const compute = saved ?? this.ports.offers(await this.probe()).find((o) => o.reason === null)?.compute;
+    if (compute) this.computes.set(model.id, compute);
+    if (await this.ports.savedShape(model.id)) this.dense.add(model.id);
+  }
+
+  private compute(model: BackendModelRef): BigMoeCompute {
+    return (model.id ? this.computes.get(model.id) : undefined) ?? "npu_reads";
+  }
+
+  /** The choice the next load of this row will use. */
+  setCompute(modelId: string, compute: BigMoeCompute): void {
+    this.computes.set(modelId, compute);
+  }
+
+  loadFingerprint(model: BackendModelRef): string {
+    return `compute=${this.compute(model)};contextSize=${model.contextSize}`;
+  }
+
+  loadedModel(): BackendModelRef | null {
+    return this.session?.model ?? null;
+  }
+
+  loadedSession(): LoadedSessionIdentity | null {
+    return this.session?.identity ?? null;
+  }
+
+  loadedCompute(): BigMoeCompute | null {
+    return this.session?.compute ?? null;
+  }
+
+  contextSize(): number | null {
+    return this.session?.loaded.contextSize ?? null;
+  }
+
+  private fail(error: BigMoeError, operation: "load" | "generate"): never {
+    this.lastError = error.message;
+    throw adapterAttemptFailure(error, { backend: ID, operation }, FAILURE_CLASS[error.code],
+      `The BigMoE engine reported "${error.code}".`);
+  }
+
+  async load(model: BackendModelRef): Promise<void> {
+    const native = this.ports.native();
+    if (!native) this.fail(new BigMoeError("not-in-build", t("bigmoe.offer.noEngine")), "load");
+    // One engine at a time. The caller releases first; this is the check that it did.
+    if (this.session) this.fail(new BigMoeError("start-failed", t("bigmoe.error.stillRunning")), "load");
+    const compute = this.compute(model);
+    const offer = this.ports.offers(await this.probe())
+      .find((o) => (o.compute === "cpu_only") === (compute === "cpu_only"));
+    if (offer?.reason) this.fail(new BigMoeError("npu-unavailable", offer.reason), "load");
+
+    const engine = new BigMoeEngine({ native, fetch: this.ports.fetch, onPhase: setBigMoeActivity });
+    try {
+      const loaded = await engine.load({
+        modelPaths: modelParts(model.filePath).map(plainPath),
+        contextSize: model.contextSize,
+        compute,
+        npuWaitSeconds: await this.ports.npuWaitSeconds(),
+        ...(model.id && this.dense.has(model.id) ? { microBatch: DENSE_MICRO_BATCH } : {}),
+      });
+      this.lastError = null;
+      this.lastExit = null;
+      this.lastNpu = loaded.npu ? `${loaded.npu.state}${loaded.npu.line ? `: ${loaded.npu.line}` : ""}` : "not asked for";
+      this.session = {
+        model,
+        engine,
+        loaded,
+        compute,
+        turns: 0,
+        identity: {
+          serial: issueSessionSerial(),
+          backend: ID,
+          modelId: model.id ?? null,
+          installationKey: model.installationKey ?? null,
+          filePath: model.filePath,
+          computeUnit: compute === "cpu_only" ? "cpu" : compute === "npu_only" ? "npu" : "hybrid",
+          loadFingerprint: this.loadFingerprint(model),
+          loadedAt: Date.now(),
+        },
+      };
+      await this.readLog(native);
+    } catch (err) {
+      await this.readLog(native);
+      const error = err instanceof BigMoeError ? err
+        : new BigMoeError("load-failed", err instanceof Error ? err.message : String(err));
+      if (error.code === "npu-unavailable" && model.id) {
+        this.ports.ask({ modelId: model.id, modelName: model.displayName, loadFailed: true });
+      }
+      this.fail(error, "load");
+    }
+  }
+
+  private async readLog(native: BigMoeNative): Promise<void> {
+    const status = await native.status().catch(() => null);
+    if (!status) return;
+    this.lastLog = status.log;
+    if (status.exit) {
+      const { code, signal, requested } = status.exit;
+      this.lastExit = `${requested ? "stopped" : "ended by itself"}, code ${code}${signal === null ? "" : `, signal ${signal}`}`;
+    }
+  }
+
+  /**
+   * The session, with a process behind it. Android may end the engine while nothing is asked of
+   * it, most of all in the background. Then the same model is loaded again with the same choice.
+   */
+  private async livingSession(): Promise<Session> {
+    const session = this.session;
+    if (!session) return this.fail(new BigMoeError("engine-ended", t("bigmoe.error.notRunning")), "generate");
+    const native = this.ports.native();
+    const status = await native?.status().catch(() => null);
+    if (!native || !status || status.running) return session;
+    await this.readLog(native);
+    this.session = null;
+    this.computes.set(session.model.id ?? "", session.compute);
+    await this.load(session.model);
+    return this.session ?? this.fail(new BigMoeError("engine-ended", t("bigmoe.error.notRunning")), "generate");
+  }
+
+  async generate(
+    messages: BackendMessage[],
+    options: BackendGenerateOptions,
+    onToken?: (token: string) => void,
+  ): Promise<BackendGenerateResult> {
+    const session = await this.livingSession();
+    const { engine, model, loaded } = session;
+    const started = Date.now();
+    const abort = new AbortController();
+    let stopped = false;
+    this.running = {
+      stop: () => {
+        stopped = true;
+        // Cancelling lets the engine end its own turn and send what it has. Only if it cannot
+        // be asked is the connection cut, which ends the turn as well.
+        engine.cancel().catch(() => abort.abort());
+      },
+    };
+
+    const written = answerText(onToken);
+    try {
+      const name = model.displayName;
+      const thinking = typeof options.enableThinking === "boolean"
+        ? { chat_template_kwargs: { enable_thinking: options.enableThinking } } : {};
+      const fitted = await this.fit(session, messages, options, thinking);
+      const outputLimit = refineOutputLimit(options.outputLimit, loaded.contextSize, fitted.measure);
+      const sampling = requestedSampling(ID, {
+        temperature: options.temperature,
+        penaltyRepeat: options.penaltyRepeat,
+      });
+
+      let figures: EngineRunFigures = {};
+      let finishReason: string | null = "cancelled";
+      let cutOff: string | null = null;
+      if (!stopped) {
+        try {
+          const answer = await engine.chat({
+            model: name,
+            messages: fitted.messages,
+            ...thinking,
+            ...definedOnly({
+              max_tokens: outputLimit?.effective ?? options.maxTokens,
+              temperature: sampling.temperature,
+              repeat_penalty: sampling.penaltyRepeat,
+            }),
+          }, { onDelta: written.add, signal: abort.signal });
+          figures = answer.figures;
+          finishReason = answer.completion.finishReason;
+          written.finish(answer.completion.reasoning, answer.completion.content);
+        } catch (err) {
+          // After a stop, a broken stream is the stop. The text so far is the answer.
+          if (stopped && err instanceof ChatClientError) {
+            written.finish();
+          } else if (err instanceof BigMoeError && err.code === "engine-ended" &&
+              options.purpose === "foreground" && written.hasAnswer()) {
+            // The process vanished under a visible answer. What was written stays, marked as cut
+            // off, and nothing is started again before the next message.
+            written.finish();
+            cutOff = err.message;
+            this.session = null;
+            const native = this.ports.native();
+            if (native) await this.readLog(native);
+          } else {
+            throw err;
+          }
+        }
+      }
+      if (cutOff !== null) finishReason = `${ENGINE_ENDED}${cutOff}`;
+      stopped ||= finishReason === "cancelled";
+
+      const cold = session.turns === 0;
+      session.turns++;
+      this.lastError = cutOff;
+      const npuMissed = session.compute === "npu_reads" && !stopped &&
+        figures.npuTokens === 0 && (figures.readTokens ?? 0) >= NPU_MIN_TOKENS;
+      const result = written.text();
+      const run = recordRun({
+        purpose: options.purpose,
+        backend: ID,
+        backendLabel: "BigMoE",
+        computeLabel: this.computeRan(session, figures, npuMissed),
+        modelName: name,
+        modelId: model.id,
+        artifactLabel: model.quant ? `GGUF ${model.quant}` : "GGUF",
+        soc: this.probeResult?.soc ?? undefined,
+        coldLoadMs: cold ? loaded.startMs + loaded.loadMs : undefined,
+        reusedSession: !cold,
+        promptTokens: figures.promptTokens,
+        prefillMs: figures.readMs,
+        cachedPromptTokens: figures.cachedTokens,
+        ttftMs: figures.firstTokenMs,
+        prefillTokensPerSecond: figures.readPerSecond,
+        generatedTokens: figures.writtenTokens,
+        generatedChars: result.length,
+        decodeTokensPerSecond: figures.writtenPerSecond,
+        totalMs: Date.now() - started,
+        stopReason: finishReason ?? undefined,
+        ...(outputLimit ? { outputLimit } : {}),
+        contextSize: loaded.contextSize,
+        historyTrimmed: fitted.trimmed,
+        requestedSampling: sampling,
+      });
+      if (npuMissed) {
+        this.lastNpu = `did not read a prompt of ${figures.readTokens} tokens`;
+        if (model.id) this.ports.ask({ modelId: model.id, modelName: name, loadFailed: false });
+      }
+      return {
+        run,
+        text: result,
+        content: result,
+        tokensPredicted: figures.writtenTokens ?? 0,
+        tokensPerSecond: figures.writtenPerSecond ?? 0,
+        tokensEvaluated: figures.promptTokens,
+        stoppedByUser: stopped,
+      };
+    } catch (err) {
+      const native = this.ports.native();
+      if (native) await this.readLog(native);
+      const error = err instanceof BigMoeError ? err
+        : new BigMoeError("request-failed", err instanceof Error ? err.message : String(err));
+      // The process is gone, and the session with it. The next turn loads the model again.
+      if (error.code === "engine-ended") this.session = null;
+      return this.fail(error, "generate");
+    } finally {
+      this.running = null;
+    }
+  }
+
+  /** The oldest messages go when the prompt leaves no room. The engine itself would refuse it. */
+  private async fit(session: Session, messages: BackendMessage[], options: BackendGenerateOptions, extra: object) {
+    const { engine, loaded, model } = session;
+    const counted = await engine.countTokens({ model: model.displayName, messages, ...extra });
+    const estimate = estimateTokens(messages);
+    const tokens = counted ?? estimate;
+    const measure = { tokens, source: counted === null ? ("estimate" as const) : ("tokenizer" as const) };
+    const reserve = Math.max(MIN_OUTPUT_TOKENS, Math.min(options.maxTokens ?? 512, Math.floor(loaded.contextSize / 4)));
+    const room = loaded.contextSize - reserve;
+    if (tokens <= room) return { messages, measure, trimmed: false };
+    // The trim works with the estimate; the count says how far that is off for this text.
+    const scale = estimate / Math.max(1, tokens);
+    const trim = trimHistoryToFit(messages, Math.floor(room * TRIM_TO * scale), 0);
+    // Many templates refuse a conversation that opens with an answer.
+    const open = trim.messages.findIndex((m) => m.role !== "system");
+    if (trim.trimmed && trim.messages[open]?.role === "assistant") trim.messages.splice(open, 1);
+    const recount = await engine.countTokens({ model: model.displayName, messages: trim.messages, ...extra });
+    return {
+      messages: trim.messages as BackendMessage[],
+      measure: {
+        tokens: recount ?? Math.ceil(estimateTokens(trim.messages) / scale),
+        source: recount === null ? ("estimate" as const) : ("tokenizer" as const),
+      },
+      trimmed: trim.trimmed,
+    };
+  }
+
+  /** What ran, from this answer's own figures and not from the setting. */
+  private computeRan({ compute, loaded }: Session, figures: EngineRunFigures, npuMissed: boolean): string {
+    if (compute === "cpu_only") return "CPU";
+    if (compute !== "npu_reads") {
+      const gb = (mib: number) => `${((mib * 1024 * 1024) / 1e9).toFixed(1)} GB`;
+      const { npuMib = 0, cpuMib = 0 } = loaded.placement ?? {};
+      return `NPU ${gb(npuMib)}${cpuMib > 0 ? `, CPU ${gb(cpuMib)}` : ""}`;
+    }
+    if ((figures.npuTokens ?? 0) > 0) return "NPU read, CPU wrote";
+    if (npuMissed) return "CPU (the NPU did not read this prompt)";
+    if (figures.npuTokens === 0) return "CPU (too few new words for the NPU)";
+    return "CPU wrote (not reported who read)";
+  }
+
+  stop(): void {
+    this.running?.stop();
+  }
+
+  async unload(): Promise<BackendCleanupReceipt> {
+    const requestedAt = Date.now();
+    const session = this.session;
+    if (!session) {
+      return cleanupReceipt({ backend: ID, session: null, requestedAt, completedAt: requestedAt,
+        jsStateCleared: true, native: null, details: { lane: ID } });
+    }
+    let gone = false;
+    let forced = false;
+    let message: string | null = null;
+    try {
+      const stopped = await session.engine.stop();
+      ({ gone, forced } = stopped);
+      if (!gone) message = "The engine process is still there after a forced stop.";
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    if (gone) this.session = null;
+    const native = this.ports.native();
+    if (native) await this.readLog(native);
+    return cleanupReceipt({
+      backend: ID,
+      session: session.identity,
+      requestedAt,
+      completedAt: Date.now(),
+      jsStateCleared: gone,
+      native: {
+        attempted: true,
+        // An ended process owns nothing: no memory, no NPU session.
+        proof: gone ? "native-ownership" : "none",
+        ownershipEmpty: gone,
+        steps: [{ step: forced ? "engine process: forced stop" : "engine process: stop", ok: gone, detail: message }],
+        errorCode: gone ? null : "BIGMOE_STOP_FAILED",
+        errorMessage: message,
+        details: { forced },
+      },
+      details: { lane: ID, compute: session.compute },
+    });
+  }
+
+  getDiagnostics(): BackendDiagnostics {
+    const inBuild = this.ports.native() !== null;
+    const session = this.session;
+    return {
+      id: ID,
+      displayName: this.displayName,
+      available: inBuild,
+      loaded: session !== null,
+      unavailableReason: inBuild ? null : t("bigmoe.offer.noEngine"),
+      details: {
+        compute: session?.compute ?? "n/a",
+        chipset: this.probeResult?.soc ?? "not read yet",
+        npuCheck: this.lastNpu ?? "no load yet",
+        weights: session?.loaded.placement
+          ? `NPU ${session.loaded.placement.npuMib.toFixed(0)} MiB, CPU ${session.loaded.placement.cpuMib.toFixed(0)} MiB` : "n/a",
+        contextSize: session?.loaded.contextSize ?? "n/a",
+        architecture: session?.loaded.architecture ?? "n/a",
+        loadMs: session?.loaded.loadMs ?? "n/a",
+        turnsSinceLoad: session?.turns ?? 0,
+        lastExit: this.lastExit ?? "none",
+        lastError: this.lastError ?? "none",
+        // Paths name the user's model files, so only the file name is kept.
+        lastLog: this.lastLog.slice(-20).map((l) => l.replace(/\/[^\s'"]*\//g, "")).join("\n") || "none",
+      },
+    };
+  }
+}
+
+function definedOnly<T extends object>(value: T): Partial<T> {
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
+/**
+ * The answer as LODNARB's other lanes give it: reasoning inside `<think>`, then the text.
+ *
+ * The engine may take back what it sent and send the whole text again. A stream of tokens cannot
+ * do that, so only what continues the shown text is passed on; the final text is always right.
+ */
+function answerText(onToken?: (token: string) => void) {
+  let reasoning = "";
+  let content = "";
+  let shown = "";
+  const compose = (closed: boolean) =>
+    reasoning ? `<think>${reasoning}${content || closed ? "</think>\n" : ""}${content}` : content;
+  const show = () => {
+    const full = compose(false);
+    if (!full.startsWith(shown) || full.length === shown.length) return;
+    const token = full.slice(shown.length);
+    shown = full;
+    onToken?.(token);
+  };
+  return {
+    add(delta: ChatDelta) {
+      reasoning = delta.replace ? delta.reasoning : reasoning + delta.reasoning;
+      content = delta.replace ? delta.content : content + delta.content;
+      show();
+    },
+    finish(finalReasoning = reasoning, finalContent = content) {
+      reasoning = finalReasoning;
+      content = finalContent;
+    },
+    /** Something the user can read, beyond reasoning. */
+    hasAnswer: () => content.trim().length > 0,
+    text: () => compose(true),
+  };
+}

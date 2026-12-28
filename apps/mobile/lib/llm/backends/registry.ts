@@ -13,6 +13,7 @@
 import { LlamaCppBackend } from "./llamacpp-backend";
 import { npuBackend } from "./npu-instance";
 import { genieXLlamaCppBackend } from "./geniex-llamacpp-instance";
+import { bigMoeBackend } from "./bigmoe-instance";
 import type { BackendDiagnostics, BackendModelRef, ModelBackend } from "./types";
 import type { InstalledModel, ModelBackendId } from "../../models/types";
 import { installationIdentity } from "../../models/installation-identity";
@@ -30,6 +31,8 @@ import type { RuntimeChipset } from "../../models/chipset-identity";
 const backends: ModelBackend[] = [
   npuBackend,
   genieXLlamaCppBackend,
+  // Claims only rows registered for it, so its place in the order decides nothing.
+  bigMoeBackend,
   new LlamaCppBackend(),
 ];
 

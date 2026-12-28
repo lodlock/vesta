@@ -1,0 +1,185 @@
+package com.postcog.lodnarb
+
+import android.content.Context
+import android.os.Build
+import android.os.PowerManager
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableMap
+import com.facebook.react.bridge.WritableArray
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * The BigMoE engine for JavaScript: start and stop its process, say how it is doing.
+ *
+ * Only in a build made with LODNARB_ENABLE_BIGMOE (plugins/with-bigmoe-engine.js). Everything
+ * else (loading a model, chat, cancel) is HTTP to 127.0.0.1 and lives in TypeScript.
+ */
+class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
+
+    private val engine = BigMoeEngineProcess()
+
+    /** Start and stop wait for a process, so they never run on a React Native thread. */
+    private val worker = Executors.newSingleThreadExecutor { Thread(it, "bigmoe-engine") }
+
+    /** JavaScript timers stand still while the app is in the background. These do not. */
+    private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "bigmoe-timer") }
+
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    override fun getName(): String = "LodnarbBigMoe"
+
+    private val nativeDir get() = File(reactApplicationContext.applicationInfo.nativeLibraryDir)
+    private val modelsDir get() = File(reactApplicationContext.filesDir, "models")
+
+    /** What this device and this build offer. Nothing is started. */
+    @ReactMethod
+    fun probe(promise: Promise) {
+        val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else null
+        promise.resolve(Arguments.createMap().apply {
+            putBoolean("engineFile", File(nativeDir, SERVER_LIBRARY).canExecute())
+            putBoolean("npuFile", File(nativeDir, NPU_LIBRARY).isFile)
+            putBoolean("cpuSupported", cpuSupported())
+            putString("soc", soc)
+        })
+    }
+
+    @ReactMethod
+    fun start(options: ReadableMap, promise: Promise) {
+        worker.execute {
+            try {
+                val paths = options.getArray("modelPaths")
+                if (paths == null || paths.size() == 0) throw BigMoeException(ERR_MODEL, "No model file was named.")
+                // Every part is checked: the engine opens the others by the first one's name.
+                for (i in 0 until paths.size()) {
+                    val verdict = GgufModelPathGuard(modelsDir).check(paths.getString(i) ?: "")
+                    if (verdict is GgufModelPathGuard.Verdict.Refused) throw BigMoeException(ERR_MODEL, verdict.reason)
+                }
+                val compute = BigMoeCompute.parse(options.getString("compute") ?: "")
+                    ?: throw BigMoeException(BigMoeEngineProcess.ERR_START_FAILED, "Unknown compute choice.")
+                val home = File(reactApplicationContext.noBackupFilesDir, "bigmoe")
+                val started = engine.start(
+                    BigMoeLaunch(
+                        executable = File(nativeDir, SERVER_LIBRARY),
+                        nativeDir = nativeDir,
+                        dataDir = File(home, "data"),
+                        modelsDir = modelsDir,
+                        portFile = File(home, "port"),
+                        keyFile = File(home, "key"),
+                        parentPid = android.os.Process.myPid(),
+                        contextSize = options.getInt("contextSize"),
+                        compute = compute,
+                        microBatch = if (options.hasKey("microBatch") && !options.isNull("microBatch")) options.getInt("microBatch") else null,
+                        npuWaitSeconds = options.getInt("npuWaitSeconds"),
+                    ),
+                )
+                promise.resolve(Arguments.createMap().apply {
+                    putInt("port", started.port)
+                    putString("key", started.key)
+                    putDouble("startMs", started.startMs.toDouble())
+                })
+            } catch (e: BigMoeException) {
+                promise.reject(e.code, e.message, e)
+            } catch (e: Throwable) {
+                promise.reject(BigMoeEngineProcess.ERR_START_FAILED, e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun stop(promise: Promise) {
+        worker.execute {
+            try {
+                val stopped = engine.stop()
+                holdWakeLock(false)
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("wasRunning", stopped.wasRunning)
+                    putBoolean("gone", stopped.gone)
+                    putBoolean("forced", stopped.forced)
+                    putDouble("tookMs", stopped.tookMs.toDouble())
+                })
+            } catch (e: Throwable) {
+                promise.reject("BIGMOE_STOP_FAILED", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun status(promise: Promise) {
+        val exit = engine.lastExit()
+        promise.resolve(Arguments.createMap().apply {
+            putBoolean("running", engine.isRunning())
+            if (exit != null) {
+                putMap("exit", Arguments.createMap().apply {
+                    putInt("code", exit.code)
+                    if (exit.signal != null) putInt("signal", exit.signal) else putNull("signal")
+                    putBoolean("requested", exit.requested)
+                    putDouble("atMs", exit.atMs.toDouble())
+                })
+            } else {
+                putNull("exit")
+            }
+            putArray("log", strings(engine.logLines()))
+            putArray("npuLog", strings(engine.npuLines()))
+        })
+    }
+
+    /** Keeps the CPU awake while an answer is written with the screen off. */
+    @ReactMethod
+    fun setBusy(busy: Boolean, promise: Promise) {
+        holdWakeLock(busy)
+        promise.resolve(null)
+    }
+
+    @ReactMethod
+    fun delay(ms: Double, promise: Promise) {
+        timer.schedule({ promise.resolve(null) }, ms.toLong().coerceIn(0, 60_000), TimeUnit.MILLISECONDS)
+    }
+
+    override fun invalidate() {
+        engine.abandon()
+        holdWakeLock(false)
+        worker.shutdown()
+        timer.shutdown()
+        super.invalidate()
+    }
+
+    @Synchronized
+    private fun holdWakeLock(hold: Boolean) {
+        if (!hold) {
+            wakeLock?.takeIf { it.isHeld }?.release()
+            return
+        }
+        val lock = wakeLock ?: (reactApplicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lodnarb:bigmoe")
+            .apply { setReferenceCounted(false) }
+            .also { wakeLock = it }
+        // Bounded: a lost release must not drain the battery for good.
+        lock.acquire(WAKE_LOCK_LIMIT_MS)
+    }
+
+    private fun strings(lines: List<String>): WritableArray =
+        Arguments.createArray().apply { lines.forEach(::pushString) }
+
+    /** The CPU part is built for one level. On an older CPU it would end with an illegal instruction. */
+    private fun cpuSupported(): Boolean = try {
+        val features = File("/proc/cpuinfo").readLines()
+            .firstOrNull { it.startsWith("Features") }?.substringAfter(':')?.trim()?.split(' ')?.toSet().orEmpty()
+        features.containsAll(CPU_FEATURES)
+    } catch (_: java.io.IOException) {
+        false
+    }
+
+    private companion object {
+        const val SERVER_LIBRARY = "libbestagon-bigmoe-server.so"
+        const val NPU_LIBRARY = "libbestagon-bigmoe-htp-v81.so"
+        const val ERR_MODEL = "BIGMOE_MODEL_REFUSED"
+        const val WAKE_LOCK_LIMIT_MS = 60L * 60 * 1000
+        val CPU_FEATURES = listOf("asimddp", "i8mm", "asimdhp")
+    }
+}

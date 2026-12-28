@@ -50,3 +50,6 @@ version.properties
 # Standalone (no-git) build-number state; see docs/build-numbers.md.
 .build-numbers/
 version.properties.tmp
+
+# The BigMoE engine package (plugins/with-bigmoe-engine.js): binaries, never in the repository.
+/native/bigmoe-package/

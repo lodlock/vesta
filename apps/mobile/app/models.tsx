@@ -23,6 +23,7 @@ import { CATALOG } from "../lib/models/catalog";
 import { upstreamVariantEvidence } from "../lib/models/upstream-variants";
 import { ThinkingBadge } from "../components/ThinkingBadge";
 import { ThinkingSwitch } from "../components/ThinkingSwitch";
+import { BigMoeAction, BigMoeCard, BigMoeDenseSwitch, BigMoeWaitLimit } from "../components/BigMoeModel";
 import {
   describeThinkingCapability,
   thinkingCapabilityFor,
@@ -494,6 +495,8 @@ export default function ModelsScreen() {
       )}
 
       {/* Add from HuggingFace */}
+      <BigMoeDenseSwitch />
+      <BigMoeWaitLimit />
       <Text style={styles.sectionTitle}>Add from HuggingFace</Text>
       <AddFromHuggingFace onDownload={downloadFromRepo} />
 
@@ -879,6 +882,7 @@ function CatalogRow({
           card — not InstalledRow — is the only place it is drawn. Without this
           line the action existed only for imports and ad-hoc HF downloads. */}
       {installed && !downloading && <GenieXAlternateAction model={installed} />}
+      {installed && !downloading && <BigMoeAction model={installed} />}
 
       {downloading && prog && (
         <ProgressBar
@@ -1096,6 +1100,8 @@ function InstalledRow({
       {!downloading && <GenieXAlternateFacts model={model} />}
       {!downloading && <GenieXComputeSelector model={model} />}
       {!downloading && <GenieXAlternateAction model={model} />}
+      {!downloading && <BigMoeCard model={model} />}
+      {!downloading && <BigMoeAction model={model} />}
       {!downloading && !activation.ok && (
         <Text style={styles.rowError}>{activation.message}</Text>
       )}
