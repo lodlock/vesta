@@ -9,6 +9,10 @@ import React from "react";
 import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { Text, TouchableOpacity } from "react-native";
 import SettingsScreen from "../../components/settings/SettingsScreen";
+jest.mock("../../lib/orchestrator/background-work", () => ({
+  backgroundMemoriesOn: jest.fn(async () => true),
+  setBackgroundMemories: jest.fn(async () => {}),
+}));
 jest.mock("../../lib/models/model-registry", () => ({ getActiveModel: jest.fn(async () => null) }));
 
 const mockPush = jest.fn();

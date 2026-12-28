@@ -10,31 +10,19 @@ import {
 import { genieXLlamaCppBackend } from "../lib/llm/backends/geniex-llamacpp-instance";
 import { getModelInfo, loadedBackendId, loadedSession } from "../lib/llm/llm-engine";
 import { confirmNpuUse } from "../lib/models/npu-fit-prompt";
-import { GENIEX_UNIT_LABELS, genieXComputeOffers, isGenieXPathRegistration } from "../lib/models/geniex-gguf-lane";
+import { GENIEX_UNIT_LABELS, isGenieXPathRegistration } from "../lib/models/geniex-gguf-lane";
+import { genieXMode, genieXOffers, genieXUnit, resolveMode, type ComputeMode, type Resolved } from "../lib/compute/modes";
+import { loadDefaultMode } from "../lib/compute/store";
+import { t } from "../lib/strings";
+import { automaticNote, ModeList } from "./ComputeModes";
 import { useModelStore } from "../lib/store/model-store";
 import { colors, spacing, typography } from "../lib/theme";
 
 const LABELS = GENIEX_UNIT_LABELS;
 
-/**
- * Every compute unit the EXISTING GenieX llama.cpp lane can actually be asked
- * for, in the order they are offered.
- *
- * All four are aliases the native side already accepts and validates against
- * the SDK's own `ComputeUnitValue` before building `LlmCreateInput` - no new
- * runtime path, no invented mode, and nothing that bypasses the per-model load
- * lifecycle. Two of them were simply not reachable from here: `gpu` and `cpu`
- * were listed in LABELS and understood by the parser and the stored
- * preference, while this radio group hard-coded `npu` and `hybrid`. GPU was
- * therefore impossible to select as a model's PRIMARY execution mode, so no
- * GPU run could ever produce evidence for it.
- *
- * Selecting one still only records the choice for this model's NEXT load (see
- * `loadFingerprint`); it changes no fallback-profile slot and confirms nothing.
- * A mode becomes Confirmed when it has generated successfully under its own
- * exact scope, and never because it was selectable.
- */
-const PRIMARY_COMPUTE_MODES = ["npu", "hybrid", "gpu", "cpu"] as const;
+// Selecting a mode only records the choice for this model's NEXT load (see `loadFingerprint`); it
+// changes no fallback-profile slot and confirms nothing. A mode becomes Confirmed when it has
+// generated successfully under its own exact scope, never because it was selectable.
 
 export function GenieXComputeSelector({ model }: { model: InstalledModel }) {
   if (model.backend !== "geniex_llama_cpp" || model.artifact !== "gguf") return null;
@@ -45,8 +33,10 @@ export function GenieXComputeSelector({ model }: { model: InstalledModel }) {
 
 function ModelComputeSelector({ model }: { model: InstalledModel }) {
   const byPath = isGenieXPathRegistration(model);
-  const offers = new Map(genieXComputeOffers(model).map((o) => [o.unit, o]));
+  const offers = genieXOffers(model);
   const [selected, setSelected] = useState<GenieXComputeUnit | null>(null);
+  /** What applies without a choice of its own, and why. */
+  const [automatic, setAutomatic] = useState<Resolved>({ mode: null, from: "automatic", skipped: null });
   const [read, setRead] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -61,25 +51,30 @@ function ModelComputeSelector({ model }: { model: InstalledModel }) {
       const scoped = await loadGenieXModelComputeUnit(model.id);
       // A path registration never inherits the global default: no choice
       // recorded means none made, and the lane refuses to load it until one is.
-      const unit = scoped ?? (byPath ? null : await loadGenieXComputeUnit());
+      const preset = byPath ? null : await loadDefaultMode();
+      const laneDefault = byPath ? null : genieXMode(await loadGenieXComputeUnit());
+      const found = resolveMode(null, preset, genieXOffers(model), "geniex_llama_cpp");
       if (alive) {
-        genieXLlamaCppBackend.setModelComputeUnit(model.id, scoped);
-        setSelected(unit);
+        setAutomatic(found.from === "default" ? found : { ...found, mode: laneDefault });
+        genieXLlamaCppBackend.setModelComputeUnit(model.id, scoped ?? (found.from === "default" ? genieXUnit(found.mode!) : null));
+        setSelected(scoped);
         setRead(true);
       }
     })().catch((e) => { if (alive) setError(`Could not read compute mode: ${String(e)}`); });
     return () => { alive = false; };
   }, [model.id]);
 
-  const choose = async (unit: GenieXComputeUnit) => {
-    if (operation.current || !read || offers.get(unit)?.offered === false) return;
+  const choose = async (mode: ComputeMode | null) => {
+    const unit = mode && genieXUnit(mode);
+    const next = unit ?? (automatic.mode && genieXUnit(automatic.mode));
+    if (operation.current || !read) return;
     operation.current = true;
     setBusy(true);
     setError(null);
     try {
-      if (!(await confirmNpuUse(model, unit))) return;
+      if (next && !(await confirmNpuUse(model, next))) return;
       await saveGenieXModelComputeUnit(model.id, unit);
-      genieXLlamaCppBackend.setModelComputeUnit(model.id, unit);
+      genieXLlamaCppBackend.setModelComputeUnit(model.id, unit ?? (automatic.from === "default" ? next : null));
       setSelected(unit);
     } catch (e) {
       setError(`Could not save compute mode: ${String(e)}`);
@@ -113,29 +108,10 @@ function ModelComputeSelector({ model }: { model: InstalledModel }) {
   const disabled = busy || !!activating || !!unloading || !read;
   return (
     <View style={styles.container} testID={`primary-compute-${model.id}`}>
-      <Text style={styles.title}>Primary compute mode</Text>
-      <Text style={styles.hint}>Selected: {selected ? LABELS[selected] : read ? "None chosen yet: choose one before loading" : "Reading saved mode..."}</Text>
-      <View accessibilityRole="radiogroup" style={styles.choices}>
-        {PRIMARY_COMPUTE_MODES.map((unit) => {
-          const offer = offers.get(unit);
-          const unavailable = offer?.offered === false;
-          const off = disabled || unavailable;
-          return (
-            <TouchableOpacity
-              key={unit}
-              accessibilityRole="radio"
-              accessibilityLabel={byPath ? `${LABELS[unit]} (experimental)` : LABELS[unit]}
-              accessibilityState={{ checked: selected === unit, disabled: off }}
-              disabled={off}
-              onPress={() => choose(unit)}
-              style={[styles.choice, selected === unit && styles.selected, off && styles.disabled]}
-            >
-              <Text style={styles.choiceText}>{LABELS[unit]}{byPath ? " · experimental" : ""}</Text>
-              {unavailable && offer?.reason && <Text style={styles.hint}>Not offered: {offer.reason}</Text>}
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+      <Text style={styles.title}>{t("compute.title")}</Text>
+      <ModeList id={model.id} offers={offers} selected={selected && genieXMode(selected)} automatic={read ? automaticNote(automatic) : ""}
+        hints={{ npu_cpu: t("compute.hint.genieXNpuCpu") }} disabled={disabled} onChoose={choose} />
+      {byPath && <Text style={styles.hint}>{t("compute.genieXExperimental")}</Text>}
       {loaded && <Text style={styles.hint}>Loaded: {LABELS[loaded]}</Text>}
       <Text style={styles.hint}>Saved for this model's next load. Selecting a mode is not a claim that it works;
         a mode is confirmed only after it has generated successfully on this device.</Text>
@@ -154,9 +130,7 @@ const styles = StyleSheet.create({
   container: { marginTop: spacing.md, gap: spacing.sm },
   title: { ...typography.bodySmall, color: colors.textPrimary, fontWeight: "600" },
   hint: { ...typography.caption, color: colors.textSecondary },
-  choices: { gap: spacing.sm },
   choice: { minHeight: 48, justifyContent: "center", padding: spacing.md, borderWidth: 1, borderColor: colors.border, borderRadius: 8 },
-  selected: { backgroundColor: colors.accentMuted, borderColor: colors.accent },
   choiceText: { ...typography.bodySmall, color: colors.textPrimary, flexShrink: 1 },
   disabled: { opacity: 0.5 },
   error: { ...typography.caption, color: colors.error },

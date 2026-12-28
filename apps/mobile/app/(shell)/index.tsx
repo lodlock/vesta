@@ -11,6 +11,8 @@ import {
   Linking,
 } from "react-native";
 import { useRouter, useNavigation, useFocusEffect } from "expo-router";
+import { offerLargerContext } from "../../lib/context/offer";
+import type { LengthAction } from "../../lib/llm/length-stop";
 import { useChatStore } from "../../lib/store/chat-store";
 import { ChatBubble, StreamingBubble } from "../../components/ChatBubble";
 import { ChatInput } from "../../components/ChatInput";
@@ -27,6 +29,7 @@ import { measureRoom } from "../../lib/context/room-device";
 import { afterFirstScreen } from "../../lib/navigation/first-screen";
 import { SpeechBar } from "../../components/SpeechControls";
 import { WritingModeBar, WritingModePicker } from "../../components/WritingModePicker";
+import { loadPrompts, usePromptStore } from "../../lib/store/prompt-store";
 import { loadSampling, useSamplingStore } from "../../lib/store/sampling-store";
 import { useWritingModeStore, writingModeFor } from "../../lib/store/writing-mode-store";
 import { useThreadRoutingStore } from "../../lib/store/thread-routing-store";
@@ -114,6 +117,7 @@ export default function ChatScreen() {
   // whose text a person just typed, and the only one that recognizes a slash
   // command. See chat-store.submitUserInput.
   const submitUserInput = useChatStore((s) => s.submitUserInput);
+  const answerWithoutThinking = useChatStore((s) => s.answerWithoutThinking);
   const stopGenerating = useChatStore((s) => s.stopGenerating);
   const conversationTitle = useChatStore((s) => s.conversationTitle);
   const clearConversation = useChatStore((s) => s.clearConversation);
@@ -165,11 +169,14 @@ export default function ChatScreen() {
   const storedWriting = useWritingModeStore((s) => s.byConversation[conversationId]) ?? null;
   const writing = remoteThread ? null : storedWriting;
   const [writingOpen, setWritingOpen] = useState(false);
+  const writingKind = writing?.kind ?? "mixed";
+  const chatPrompt = usePromptStore((s) => s.byConversation[conversationId]?.[writingKind] ?? s.all?.[writingKind]) ?? null;
   const chatSampling = useSamplingStore((s) => s.byConversation[conversationId]);
   useEffect(() => {
     // A failed read is not shown here; sending a message reports it.
     writingModeFor(conversationId).catch(() => {});
     loadSampling(conversationId).catch(() => {});
+    loadPrompts(conversationId).catch(() => {});
   }, [conversationId]);
 
   // Dynamic header with history + new chat buttons
@@ -182,6 +189,7 @@ export default function ChatScreen() {
           title={children}
           color={tintColor}
           onStyle={remoteThread ? undefined : () => router.navigate({ pathname: "/sampling", params: { conversationId: useChatStore.getState().conversationId } })}
+          onPrompt={remoteThread ? undefined : () => router.navigate({ pathname: "/prompt", params: { conversationId: useChatStore.getState().conversationId } })}
           onReport={() => openReport(router, () => reportNow({ kind: "chat", conversationId: useChatStore.getState().conversationId }))}
         />
       ),
@@ -312,6 +320,12 @@ export default function ChatScreen() {
     }, []),
   );
 
+  const afterLength = (action: LengthAction, message: Message) => {
+    if (action === "continue") void submitUserInput(CONTINUE_PROMPT[language]);
+    else if (action === "without-thinking") void answerWithoutThinking(message.id);
+    else void offerLargerContext();
+  };
+
   const chatContent = (
     <>
       {/* Loading is not "no model": the chat is usable, and a message that needs the model waits
@@ -379,11 +393,7 @@ export default function ChatScreen() {
               onAlwaysAllow={awaitingHandoff ? () => resolveHandoffConfirmation("always") : undefined}
               metadataVisibility={metadataVisibility}
               language={language}
-              onContinue={
-                !isGenerating && item.id === messages[messages.length - 1]?.id
-                  ? () => void submitUserInput(CONTINUE_PROMPT[language])
-                  : undefined
-              }
+              onLength={!isGenerating && item.id === messages[messages.length - 1]?.id ? afterLength : undefined}
               onReport={(message) => openReport(router, () => reportMessage(message))}
               onPlanAction={(action, message) => {
                 switch (action) {
@@ -451,6 +461,7 @@ export default function ChatScreen() {
         ref={chatInputRef}
         draftId={isEmpty ? NEW_CHAT_DRAFT : conversationId}
         measure={measureRoom}
+        onLargerContext={() => void offerLargerContext()}
         onNewChat={isEmpty ? undefined : clearConversation}
         onSend={(text, options) => {
           // Kept in the box when a turn got in first.
@@ -497,14 +508,19 @@ export default function ChatScreen() {
         mode={writing}
         chatTemperature={chatSampling?.temperature}
         language={language}
-        onChange={(mode) => {
+        prompt={chatPrompt}
+        onEditPrompt={() => {
+          setWritingOpen(false);
+          router.navigate({ pathname: "/prompt", params: { conversationId } });
+        }}
+        onChange={(mode, newCreativity) => {
           useWritingModeStore
             .getState()
             .setMode(conversationId, mode)
             .then(() => {
               // The creativity just chosen is this chat's temperature now.
               const { temperature, ...rest } = useSamplingStore.getState().byConversation[conversationId] ?? {};
-              return mode && temperature !== undefined ? useSamplingStore.getState().setChat(conversationId, rest) : undefined;
+              return newCreativity && temperature !== undefined ? useSamplingStore.getState().setChat(conversationId, rest) : undefined;
             })
             .catch(() => useChatStore.setState({ notice: t("writing.notSaved") }));
         }}

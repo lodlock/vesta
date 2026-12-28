@@ -195,20 +195,21 @@ describe("the selector on a path registration", () => {
   it("labels every mode experimental, disables HTP and hybrid for Q4_K_M with the reason, and inherits no default", async () => {
     const t = await mount(<GenieXComputeSelector model={alt()} />);
     const all = texts(t);
-    expect(all).toContain("Selected: None chosen yet: choose one before loading");
-    expect(all.filter((x) => x.endsWith(" · experimental"))).toHaveLength(4);
-    expect(all.filter((x) => /^Not offered: Q4_K_M has no Hexagon/.test(x))).toHaveLength(2);
-    expect(radio(t, "HTP / NPU only (experimental)").props.disabled).toBe(true);
-    expect(radio(t, "HTP + CPU hybrid (experimental)").props.disabled).toBe(true);
-    expect(radio(t, "Adreno GPU (OpenCL) (experimental)").props.disabled).toBe(false);
-    await act(async () => { await radio(t, "Adreno GPU (OpenCL) (experimental)").props.onPress(); });
+    expect(radio(t, "Automatic").props.accessibilityState.checked).toBe(true);
+    expect(all).toContain("Nothing suitable here. Choose a mode yourself.");
+    expect(all.some((x) => x.startsWith("Experimental: "))).toBe(true);
+    expect(all.filter((x) => /^Q4_K_M has no Hexagon/.test(x))).toHaveLength(2);
+    expect(radio(t, "NPU only").props.disabled).toBe(true);
+    expect(radio(t, "NPU + CPU").props.disabled).toBe(true);
+    expect(radio(t, "GPU only").props.disabled).toBe(false);
+    await act(async () => { await radio(t, "GPU only").props.onPress(); });
     expect(mockConfig["geniex_compute_unit:alt"]).toBe("gpu");
   });
 
   it("offers HTP and hybrid for a Q4_0 path registration", async () => {
     const t = await mount(<GenieXComputeSelector model={alt({ quant: "Q4_0", ggufFileType: 2 })} />);
-    expect(radio(t, "HTP / NPU only (experimental)").props.disabled).toBe(false);
-    expect(radio(t, "HTP + CPU hybrid (experimental)").props.disabled).toBe(false);
+    expect(radio(t, "NPU only").props.disabled).toBe(false);
+    expect(radio(t, "NPU + CPU").props.disabled).toBe(false);
   });
 
   it("is still not shown for an ordinary llama.cpp GGUF", async () => {

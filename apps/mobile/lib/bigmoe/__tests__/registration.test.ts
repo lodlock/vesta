@@ -128,9 +128,9 @@ it("knows part names only in the split tool's form", () => {
 
 it("offers the NPU where the phone has it, and never picks CPU only by itself", () => {
   const probe = { engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850" };
-  expect(defaultCompute(computeOffers(probe))).toBe("npu_reads");
+  expect(defaultCompute(computeOffers(probe), null)).toBe("npu_reads");
   expect(computeOffers(probe).every((o) => o.reason === null)).toBe(true);
-  expect(defaultCompute(computeOffers({ ...probe, npuFile: false }))).toBeNull();
-  expect(defaultCompute(computeOffers({ ...probe, cpuSupported: false }))).toBeNull();
-  expect(defaultCompute(computeOffers(null))).toBeNull();
+  expect(defaultCompute(computeOffers({ ...probe, npuFile: false }), null)).toBeNull();
+  expect(defaultCompute(computeOffers({ ...probe, cpuSupported: false }), null)).toBeNull();
+  expect(defaultCompute(computeOffers(null), null)).toBeNull();
 });

@@ -8,6 +8,9 @@ import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { TouchableOpacity } from "react-native";
 import { ChatInput } from "../ChatInput";
 
+jest.mock("../../lib/orchestrator/background-work", () => ({
+  pauseBackgroundWork: jest.fn(),
+}));
 jest.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));

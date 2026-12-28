@@ -170,7 +170,7 @@ describe("the session a pass generated against", () => {
     const block = turnTraceReportBlock(
       snapshot({ turns: [turnTrace({ passes: [pass({ sessionScope: undefined })] })] }),
     );
-    expect(block).toMatch(/Session: the loaded lane retains no conversation state/);
+    expect(block).toMatch(/Session: every turn sends the whole conversation; the engine reuses what it still holds/);
   });
 
   it("marks a pass whose session was reset first", () => {

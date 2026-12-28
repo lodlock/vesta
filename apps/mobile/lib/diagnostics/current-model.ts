@@ -292,7 +292,8 @@ export function currentModelRows(
             }`,
     },
     { label: "Backend", value: live ? RUNTIME_LABELS[live.backend] : "—" },
-    { label: "Compute", value: live ? COMPUTE_LABELS[live.computeUnit] : "—" },
+    { label: "Compute", value: !live ? "—" : live.backend === "llama_cpp" && live.computeUnit === "hybrid"
+      ? "GPU + CPU (layers shared)" : COMPUTE_LABELS[live.computeUnit] },
     {
       label: "File / artifact",
       value: live ? (live.filePath.split("/").pop() || live.filePath) : "—",

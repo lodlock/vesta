@@ -432,12 +432,16 @@ export function deviceThreadTargetPorts(): ThreadTargetPorts {
     loadSelected: (row) => loadRow(row),
     selectedComputeUnit: async (row) => {
       if (row.backend === "qualcomm_npu") return "npu";
-      if (row.backend === "llama_cpp") return "cpu";
+      if (row.backend === "llama_cpp") {
+        const { currentLlamaCompute } = require("../compute/current") as typeof import("../compute/current");
+        // Only the CPU is one of the fallback lanes. A GPU mode has no unit to name, like BigMoE.
+        return (await currentLlamaCompute(row)) === "cpu" ? "cpu" : null;
+      }
       // Not a fallback lane, so there is no unit to name.
       if (row.backend === "bigmoe") return null;
-      const { loadGenieXModelComputeUnit } =
+      const { chosenGenieXUnit } =
         require("../models/geniex-compute") as typeof import("../models/geniex-compute");
-      const unit = await loadGenieXModelComputeUnit(row.id);
+      const unit = await chosenGenieXUnit(row);
       // Hybrid is not a profile lane, so it names none.
       return unit === "hybrid" ? null : unit;
     },

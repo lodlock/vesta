@@ -6,6 +6,9 @@ const mockLlamaContext = {
   stopCompletion: jest.fn(async () => {}),
 };
 const mockInitLlama = jest.fn(async () => mockLlamaContext);
+// These are about the CPU; the choice itself is in gpu-start.test.ts.
+jest.mock("../../storage/database", () => ({ getConfig: async () => null, setConfig: async () => {} }));
+jest.mock("../../compute/current", () => ({ currentLlamaCompute: async () => "cpu" }));
 jest.mock("llama.rn", () => ({ initLlama: () => mockInitLlama(), loadLlamaModelInfo: jest.fn() }));
 
 const mockAsk = jest.fn();
@@ -21,9 +24,11 @@ jest.mock("../backends/bigmoe-instance", () => {
     mockEngine,
     bigMoeBackend: new BigMoeBackend({
       native: () => mockEngine, fetch: nodeFetch, offers: computeOffers,
-      savedCompute: async () => mockSaved, savedShape: async () => null, npuWaitSeconds: async () => 120, ask: (q: unknown) => mockAsk(q),
+      savedCompute: async () => ({ compute: mockSaved, automatic: false }), npuCheck: { load: async () => null, save: async () => {} }, savedShape: async () => null, npuWaitSeconds: async () => 120, ask: (q: unknown) => mockAsk(q),
       releaseOthers: async () => { mockOrder.push("others"); }, freeBytes: async () => mockFree(), modelBytes: async () => 20e9,
       askMemory: (q: unknown) => mockAsk(q),
+      prepareContext: async () => {},
+      contextExtra: async () => 0, contextSize: async (m: { contextSize: number }) => m.contextSize,
     }),
   };
 });

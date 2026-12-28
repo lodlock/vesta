@@ -643,6 +643,9 @@ silently make every switchable model LODNARB's choice on first render.
 
 ### Precedence at generation time
 
+Since 2026-12-28 a choice for the chat or for all chats stands between steps 1 and 2 below, and a limit
+can be set (`docs/CONTEXT-AND-THINKING.md`).
+
 `enableThinkingForTurn({ preference, suppressed })`:
 
 1. `suppressed` → `false`. **LODNARB's own policy wins.** The spoken assist

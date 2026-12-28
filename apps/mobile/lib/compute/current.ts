@@ -1,0 +1,52 @@
+// Which mode applies to a model on llama.rn, and what happens when it does not start. Between the
+// saved choices and the engine; loaded by the engine only for a model with an entry.
+
+import type { BackendModelRef } from "../llm/backends/types";
+import { isBigMoeBuild } from "../native/bigmoe";
+import { checkScope, fileFacts, gpuState } from "./device";
+import { llamaCompute, llamaMode, type LlamaCompute } from "./llama-compute";
+import { llamaOffers, resolveMode } from "./modes";
+import { askForOtherMode } from "./question";
+import type { StartPorts } from "./start-llama";
+import * as store from "./store";
+
+/** The model's own choice, then the default from the settings where it is possible, then the CPU. */
+export async function currentLlamaCompute(model: { id: string; filePath: string }): Promise<LlamaCompute> {
+  const own = await store.loadLlamaCompute(model.id);
+  if (own) return own;
+  const preset = await store.loadDefaultMode();
+  // The phone and the file are asked only when the answer can depend on them.
+  if (preset !== "gpu" && preset !== "gpu_cpu") return "cpu";
+  const facts = await fileFacts(model.filePath);
+  const { mode } = resolveMode(null, preset, llamaOffers(await gpuState(), facts, isBigMoeBuild()), "llama_cpp");
+  return (mode && llamaCompute(mode, facts)) ?? "cpu";
+}
+
+export function devicePorts(model: { id: string; filePath: string }): Omit<StartPorts, "open" | "close"> {
+  return {
+    gpu: gpuState,
+    facts: () => fileFacts(model.filePath),
+    scope: () => checkScope(model.filePath),
+    checks: () => store.loadChecks(model.id),
+    saveCheck: (compute, result) => store.saveCheck(model.id, compute, result),
+    unfinished: () => store.unfinishedStart(model.id),
+    mark: (compute) => store.markStarting(model.id, compute),
+  };
+}
+
+export async function askAfterFailure(model: BackendModelRef & { id: string }, compute: LlamaCompute, reason: string): Promise<void> {
+  const facts = await fileFacts(model.filePath);
+  const mode = llamaMode(compute);
+  const others = llamaOffers(await gpuState(), facts, isBigMoeBuild())
+    .filter((o) => o.reason === null && o.mode !== mode).map((o) => o.mode).reverse();
+  askForOtherMode({
+    modelName: model.displayName, mode, reason, others,
+    use: async (next) => {
+      const chosen = llamaCompute(next, facts);
+      if (!chosen) return;
+      await store.saveLlamaCompute(model.id, chosen);
+      const { useModelStore } = require("../store/model-store") as typeof import("../store/model-store");
+      await useModelStore.getState().activate(model.id);
+    },
+  });
+}

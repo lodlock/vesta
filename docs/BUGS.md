@@ -4934,8 +4934,8 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
   is the one calculation). A message that does not fit is not sent: the text stays, and the app
   offers to send it without older messages or to move it to a new chat.
 - Unsent text is kept per chat (`lib/chat/drafts.ts`), and the box opens on the whole screen.
-- **Open:** "Larger context" is shown once `ChatInput` gets `onLargerContext`, which needs the branch
-  with the context sizes (`offerLargerContext`).
+- A model that can take more context gets "Larger context" there as well. On BigMoE that memory is
+  taken off the cache of experts before the engine starts (`contextExtraBytes` in `lib/bigmoe/tuning.ts`).
 
 ### 155. A model could only come from Hugging Face or from a file on the phone
 **Status:** Added in code, not tried on a phone.

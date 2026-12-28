@@ -168,6 +168,8 @@ export interface NativeDeviceInfo {
   // Chipset id ("SM8850"), or null below API 31. An NPU artifact is compiled
   // for a specific one of these.
   soc?: string | null;
+  /** Android's own build number. A system update changes it, and brings new graphics drivers. */
+  systemBuild?: string | null;
 }
 
 // Returns device RAM + model, or null when the native module isn't available
@@ -179,6 +181,26 @@ export async function getDeviceInfo(): Promise<NativeDeviceInfo | null> {
   try {
     return (await SystemActionsModule.getDeviceInfo()) as NativeDeviceInfo;
   } catch {
+    return null;
+  }
+}
+
+/** Each value is null when the phone does not say. */
+export interface NativeComputeHardware {
+  /** As the graphics driver names it, for example "Adreno (TM) 750". */
+  gpu: string | null;
+  driver: string | null;
+  dotprod: boolean | null;
+  i8mm: boolean | null;
+}
+
+/** Null without the native module, and when the question failed. */
+export async function getComputeHardware(): Promise<NativeComputeHardware | null> {
+  if (!isAvailable || typeof SystemActionsModule.getComputeHardware !== "function") return null;
+  try {
+    return (await SystemActionsModule.getComputeHardware()) as NativeComputeHardware;
+  } catch (err) {
+    console.warn("[compute] graphics hardware not read:", err);
     return null;
   }
 }

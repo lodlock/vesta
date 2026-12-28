@@ -45,6 +45,7 @@ export interface ApprovedReport {
   olderLog: string[] | null;
   conversation: { utc: string; role: string; text: string }[] | null;
   memories: string[] | null;
+  ownPrompts: string[] | null;
   included: Category[];
   excluded: Category[];
 }
@@ -97,6 +98,7 @@ export function approve(report: BugReport): ApprovedReport {
       ? report.attached.chat.map((m) => ({ utc: utc(m.at), role: m.role, text: chosen(m.text) }))
       : null,
     memories: include.memories && report.attached.memories ? report.attached.memories.map(chosen) : null,
+    ownPrompts: include.prompts && report.attached.prompts ? report.attached.prompts.map(chosen) : null,
     included: CATEGORIES.filter((c) => include[c]),
     excluded: CATEGORIES.filter((c) => !include[c]),
   };
@@ -167,6 +169,10 @@ function oneReport(r: ApprovedReport, markdown: boolean): string {
   if (r.memories) {
     head(t("bug.category.memories"));
     block(r.memories);
+  }
+  if (r.ownPrompts) {
+    head(t("bug.category.prompts"));
+    block(r.ownPrompts);
   }
   head(t("bug.out.privacy"));
   list([

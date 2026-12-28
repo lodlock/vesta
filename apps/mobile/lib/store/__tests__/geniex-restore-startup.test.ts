@@ -24,6 +24,10 @@ import type { InstalledModel } from "../../models/types";
 // This suite describes a build that has GenieX.
 let mockFirstScreen: Promise<void> = Promise.resolve();
 jest.mock("../../navigation/first-screen", () => ({ afterFirstScreen: () => mockFirstScreen }));
+jest.mock("../../orchestrator/background-work", () => ({
+  scheduleBackgroundWork: jest.fn(),
+  stopBackgroundWork: jest.fn(),
+}));
 jest.mock("../../native/npu", () => ({
   ...jest.requireActual("../../native/npu"),
   isNpuBuild: () => true,

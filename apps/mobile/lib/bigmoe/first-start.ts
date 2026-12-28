@@ -12,7 +12,7 @@ export async function registerNewExpert(model: InstalledModel): Promise<string |
   try {
     const plan = await previewRegistration(model.id);
     if (!plan.ok || plan.dense) return null;
-    const compute = defaultCompute(computeOffers((await bigMoeNative()?.probe()) ?? null));
+    const compute = defaultCompute(computeOffers((await bigMoeNative()?.probe()) ?? null), null);
     if (!compute) return null;
     const added = await registerModel(model.id, compute);
     return added.ok ? added.id : null;

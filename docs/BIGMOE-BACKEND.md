@@ -87,7 +87,7 @@ processors, and LODNARB says so. Diagnostics and bug reports name the values in 
 
 | Choice | Saved as | Prefill device / devices / layers | Offered for |
 |---|---|---|---|
-| NPU reads, CPU writes (default) | `npu_reads` | HTP0 / auto / 0 | every model |
+| NPU reads, CPU writes | `npu_reads` | HTP0 / auto / 0 | every model |
 | NPU only | `npu_only` | cpu / HTP0 / 99 | ordinary models |
 | N layers on the NPU | `npu_layers:N` | cpu / HTP0 / N | ordinary models above 3 GB |
 | CPU only | `cpu_only` | cpu / cpu / 0 | every model |
@@ -97,8 +97,15 @@ engine then still prints "offloaded N/N layers". So LODNARB reads where the weig
 lines `… model buffer size`, shows that under the answer and in Diagnostics, and refuses a load
 that shows nothing on the NPU. N is chosen so that about 2,650 MiB of weights go to the NPU.
 
-Only the first choice has a check for right results: the engine compares the NPU with the CPU
-while loading. With layers on the NPU, odd text would be the only sign of an error.
+The engine compares the NPU with the CPU itself only in the first choice. For layers on the NPU LODNARB
+does it, once per model, phone, Android build and app version: it loads the model on the CPU, asks for
+the next word at 40 places of a fixed text, loads it on the NPU and asks again; 34 must agree
+(`lib/compute/check.ts`). The first load therefore takes longer.
+
+Automatic is "NPU only" for an ordinary model that fits whole into the NPU's window (2,650 MiB of
+weights), otherwise "NPU reads, CPU writes". If the comparison fails and nobody chose the mode, the model
+runs with "NPU reads, CPU writes". A mode the user chose is refused with the reason instead. Measured
+with Qwen3 4B Q4_K_M on SM8850: NPU only reads 1,240 and writes 14 tokens a second, NPU + CPU 130 and 11.
 
 **Ordinary (dense) models** are behind a switch on the Models screen, off by default, in an app that
 also has GenieX. In the app without GenieX there is no switch: every ordinary model can be used.
@@ -127,6 +134,8 @@ and quantization from its file, so a fine-tune of the same shape counts as the s
 "Run with BigMoE" on a downloaded or imported GGUF reads `<architecture>.expert_count` from the
 file; the name decides nothing. The file gets a second registry row and is not copied. For a model
 in parts (`…-00001-of-0000N.gguf`) the row is that of part 1, and every part must be present.
+
+The choice of processor uses the names that all engines share: `docs/COMPUTE-MODES.md`.
 
 ## Build
 

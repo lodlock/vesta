@@ -51,6 +51,8 @@ export interface TuningInput {
   freeBytes: number | null;
   modelBytes: number | null;
   contextSize: number;
+  /** Memory of the context beyond the smallest one, with which the reserve was measured. */
+  contextExtraBytes: number;
   compute: BigMoeCompute;
   /** An ordinary model: it has no experts to stream. */
   dense: boolean;
@@ -68,7 +70,7 @@ export function engineTuning(input: TuningInput): EngineTuning {
   const careful = carefulTuning(input);
   if (input.dense) return careful;
   if (input.freeBytes === null) return { ...careful, fast: true };
-  const room = Math.floor(input.freeBytes / MIB) - RESERVE_MIB;
+  const room = Math.floor((input.freeBytes - input.contextExtraBytes) / MIB) - RESERVE_MIB;
   if (room < MIN_CACHE_MIB) return careful;
   // The CPU gains nothing from the wide batch, and a batch wider than the context is refused. It
   // must also leave twice the smallest cache, or writing pays for faster reading.

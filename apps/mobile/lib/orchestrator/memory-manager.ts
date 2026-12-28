@@ -32,6 +32,7 @@ import {
 } from "../storage/database";
 import type { Memory, MemoryWithSource } from "../storage/database";
 import { stripThinkTags } from "./response-parser";
+import { memoriesOfChat } from "./memory-selection";
 import type { Language } from "./types";
 
 type MemoryCategory = Memory["category"];
@@ -105,6 +106,8 @@ let extractionAbort = false;
  * instead. See `lib/llm/engine-owner.ts`.
  */
 let extractionOwner: EngineClaim | null = null;
+/** The user came first. Unlike the time limit, this says nothing about the queued messages. */
+let interrupted = false;
 const EXTRACTION_TIMEOUT_MS = 30_000;
 const EXTRACTION_MAX_TOKENS = 256;
 const CONTEXT_SAFETY_MARGIN = 128;
@@ -121,6 +124,7 @@ const CONTEXT_SAFETY_MARGIN = 128;
 export function cancelExtraction(): void {
   if (!extractionRunning) return;
   extractionAbort = true;
+  interrupted = true;
   if (extractionOwner) stopGeneration({ claim: extractionOwner }).catch(() => {});
 }
 
@@ -280,6 +284,7 @@ export async function drainPendingExtractions(): Promise<number> {
   const owner = acquisition.claim;
 
   extractionRunning = true;
+  interrupted = false;
   extractionAbort = false;
   extractionOwner = owner;
   let generationDone = false;
@@ -340,6 +345,7 @@ export async function drainPendingExtractions(): Promise<number> {
     //
     // Any item that WAS valid has already been saved above; re-extracting it on
     // the retry is harmless because saving deduplicates by content.
+    if (interrupted) return outcome.items.length; // Not a failed try: it is made again in full.
     if (outcome.parsed && outcome.rejected === 0) {
       await clearPendingExtractions(ids);
     } else {
@@ -355,7 +361,7 @@ export async function drainPendingExtractions(): Promise<number> {
       console.warn("[MemoryManager] Extraction failed:", err);
     }
     // Count the failure so one unparseable turn cannot block the queue forever.
-    await bumpPendingExtractionAttempts(ids).catch(() => {});
+    if (!interrupted) await bumpPendingExtractionAttempts(ids).catch(() => {});
     return 0;
   } finally {
     clearTimeout(timeoutId);
@@ -512,13 +518,16 @@ function findDuplicate(
   return null;
 }
 
+/** How many are looked at for a chat. How many it gets is in ./memory-selection. */
+const RANKED_MEMORIES = 200;
+
 /**
- * Get formatted memories for injection into the system prompt.
+ * Get formatted memories for injection into the system prompt: the ones chosen for this chat.
  */
 export async function getMemoriesForPrompt(
-  limit = 15,
+  chat: { conversationId: string | null; firstMessage: string } = { conversationId: null, firstMessage: "" },
 ): Promise<string | null> {
-  const memories = await getTopMemories(limit);
+  const memories = memoriesOfChat(chat.conversationId, await getTopMemories(RANKED_MEMORIES), chat.firstMessage);
   if (memories.length === 0) return null;
 
   // NOTE: do NOT bump access_count/last_accessed here. Bumping on every prompt

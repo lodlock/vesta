@@ -1,6 +1,8 @@
 // How much more a message may hold, in tokens. The one calculation for it (brief 021): the context
 // of the model, less the app's own prompt, the older messages and a share kept for the answer.
 
+import { ANSWER_SHARE } from "../llm/thinking-budget";
+
 /** A message shorter than this is never measured: no text of that length is a problem by itself. */
 export const LONG_MESSAGE_CHARS = 1_500;
 
@@ -9,7 +11,7 @@ export const estimateTextTokens = (text: string): number => Math.ceil(text.lengt
 
 /** Kept for the answer, thinking included. */
 export function answerShare(capacity: number): number {
-  return Math.min(2_048, Math.floor(capacity / 4));
+  return Math.min(ANSWER_SHARE, Math.floor(capacity / 4));
 }
 
 /** Below this an answer is not worth starting. */

@@ -2,21 +2,68 @@
 // Apart from compute.ts, so that the backend can be loaded without the database.
 
 import { getConfig, setConfig } from "../storage/database";
-import { isCompute, type BigMoeCompute, type DenseShape } from "./compute";
+import { checkScope } from "../compute/device";
+import { parseChecks, scopeKey, type CheckResult } from "../compute/check";
+import { fitsWhole, isCompute, type BigMoeCompute, type DenseShape } from "./compute";
 import { replacesGenieX } from "./variant";
+import type { BigMoeProbe } from "../native/bigmoe";
+import { bigMoeCompute, bigMoeOffers, resolveMode } from "../compute/modes";
+import { loadDefaultMode } from "../compute/store";
 
 const key = (modelId: string) => `bigmoe_compute:${modelId}`;
 
 /** The user's choice for this model, or null when none was made. An unknown value is an error. */
 export async function loadCompute(modelId: string): Promise<BigMoeCompute | null> {
   const raw = await getConfig(key(modelId));
-  if (raw === null || raw === undefined) return null;
+  if (!raw) return null;
   if (!isCompute(raw)) throw new Error("Unsupported saved compute choice.");
   return raw;
 }
 
-export async function saveCompute(modelId: string, compute: BigMoeCompute): Promise<void> {
-  await setConfig(key(modelId), compute);
+/** Null goes back to Automatic. */
+export async function saveCompute(modelId: string, compute: BigMoeCompute | null): Promise<void> {
+  // Choosing it again is asking for another try.
+  if (compute && (await loadNpuCheck(modelId, compute))?.verdict !== "passed") await setConfig(checkKey(modelId, compute), "");
+  await setConfig(key(modelId), compute ?? "");
+}
+
+const checkKey = (modelId: string, compute: BigMoeCompute) => `bigmoe_npu_check:${modelId}:${compute}`;
+
+/**
+ * The comparison of this mode with the CPU (../compute/check), or null when there is none for this
+ * phone, Android build and app version. The entry stands for its file.
+ */
+export async function loadNpuCheck(modelId: string, compute: BigMoeCompute): Promise<CheckResult | null> {
+  const { result } = parseChecks(await getConfig(checkKey(modelId, compute))) as { result?: CheckResult };
+  return result?.scope && result.scope === scopeKey(await checkScope(null)) ? result : null;
+}
+
+export async function saveNpuCheck(modelId: string, compute: BigMoeCompute, result: Omit<CheckResult, "scope" | "at">): Promise<void> {
+  const scope = scopeKey(await checkScope(null));
+  await setConfig(checkKey(modelId, compute), JSON.stringify({ result: { ...result, scope, at: Date.now() } }));
+}
+
+/** Whether Automatic puts this model wholly on the NPU: it fits, and no comparison spoke against it. */
+export async function wholeOnNpu(modelId: string): Promise<boolean> {
+  if (!fitsWhole(await loadDenseShape(modelId))) return false;
+  const check = await loadNpuCheck(modelId, "npu_only");
+  return !check || check.verdict === "passed";
+}
+
+/** The model's own choice, then the default from the settings where this model can use it, or Automatic. */
+export async function currentCompute(modelId: string, probe: BigMoeProbe | null): Promise<CurrentCompute> {
+  const own = await loadCompute(modelId);
+  if (own) return { compute: own, automatic: false };
+  const offers = bigMoeOffers(probe, await loadDenseShape(modelId));
+  const { mode, from } = resolveMode(null, await loadDefaultMode(), offers, "bigmoe", await wholeOnNpu(modelId));
+  return { compute: mode && bigMoeCompute(mode), automatic: from === "automatic" };
+}
+
+export interface CurrentCompute {
+  /** Null: nothing is possible here without the user. */
+  compute: BigMoeCompute | null;
+  /** Nobody chose it, so another way with the NPU may replace it. */
+  automatic: boolean;
 }
 
 const shapeKey = (modelId: string) => `bigmoe_dense_shape:${modelId}`;

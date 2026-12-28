@@ -8,7 +8,9 @@
 // nothing again and does not touch the prompt the engine has already read.
 
 import { MAX_OUTPUT_TOKENS, MIN_OUTPUT_TOKENS } from "./output-limit";
+import { makerSampling } from "./maker-sampling";
 import type { RunBackendId } from "./run-record";
+import { isThinkingChoice, type ThinkingChoice } from "./thinking-budget";
 import { DEFAULT_PENALTY_LAST_N, DEFAULT_PENALTY_REPEAT, DEFAULT_TOP_P, samplerControlSupported } from "./sampling";
 
 export const CHAT_CONTROLS = [
@@ -16,7 +18,7 @@ export const CHAT_CONTROLS = [
 ] as const;
 export type ChatControl = (typeof CHAT_CONTROLS)[number];
 /** An absent key means "not set at this level". */
-export type ChatSampling = Partial<Record<ChatControl, number>>;
+export type ChatSampling = Partial<Record<ChatControl, number>> & { thinking?: ThinkingChoice };
 
 /** LODNARB's own values for a chat answer. */
 export const CHAT_TEMPERATURE = 0.3;
@@ -67,6 +69,8 @@ export function cleanSampling(raw: unknown): ChatSampling {
       const value = (raw as Record<string, unknown>)[control];
       if (valid(control, value)) out[control] = value;
     }
+    const { thinking } = raw as { thinking?: unknown };
+    if (isThinkingChoice(thinking)) out.thinking = thinking;
   }
   return out;
 }
@@ -95,9 +99,11 @@ export interface SamplingLevels {
   chat: ChatSampling;
   /** The creativity of a writing chat. It belongs to the chat, so it wins over the user's default. */
   writingTemperature?: number | null;
+  /** The loaded model's architecture, for its maker's advice. */
+  architecture?: string | null;
 }
 
-export type SamplingSource = "chat" | "writing" | "user" | "lodnarb" | "engine";
+export type SamplingSource = "chat" | "writing" | "user" | "maker" | "lodnarb" | "engine";
 
 /** The value that applies and where it comes from. No value: the engine's own default stands. */
 export function applied(
@@ -108,6 +114,9 @@ export function applied(
     return { value: levels.writingTemperature, source: "writing" };
   }
   if (levels.user[control] !== undefined) return { value: levels.user[control]!, source: "user" };
+  const thinks = (levels.chat.thinking ?? levels.user.thinking) !== "off";
+  const maker = makerSampling(levels.architecture, thinks)?.[control as "temperature"];
+  if (maker !== undefined) return { value: maker, source: "maker" };
   const own = {
     temperature: CHAT_TEMPERATURE,
     maxTokens: CHAT_MAX_TOKENS,
@@ -127,6 +136,8 @@ export function chosenSampling(levels: SamplingLevels): ChatSampling | undefined
     // The writing mode carries its own temperature.
     if (value !== null && (source === "chat" || source === "user")) out[control] = value;
   }
+  const thinking = levels.chat.thinking ?? levels.user.thinking;
+  if (thinking !== undefined) out.thinking = thinking;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -159,10 +170,10 @@ export function parsePresets(json: string | null | undefined): OwnPreset[] {
   }
 }
 
-/** Seed and longest answer are no matter of style: a preset that does not name them leaves them. */
+/** Seed, longest answer and thinking are no matter of style: a preset that does not name them leaves them. */
 export function withPreset(current: ChatSampling, preset: ChatSampling): ChatSampling {
-  const { seed, maxTokens } = current;
-  return cleanSampling({ seed, maxTokens, ...preset });
+  const { seed, maxTokens, thinking } = current;
+  return cleanSampling({ seed, maxTokens, thinking, ...preset });
 }
 
 export function matchesPreset(current: ChatSampling, preset: ChatSampling): boolean {

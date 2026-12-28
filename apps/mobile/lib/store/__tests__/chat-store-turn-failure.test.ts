@@ -69,8 +69,9 @@ jest.mock("../../orchestrator/memory-manager", () => ({
 jest.mock("../../orchestrator/session-warmer", () => ({
   warmSessionCache: jest.fn(async () => {}),
 }));
-jest.mock("../../orchestrator/session-boundary", () => ({
-  runSessionBoundary: jest.fn(async () => {}),
+jest.mock("../../orchestrator/background-work", () => ({
+  scheduleBackgroundWork: jest.fn(),
+  stopBackgroundWork: jest.fn(),
 }));
 jest.mock("../../llm/session-cache", () => ({
   clearPrefixSessionCache: jest.fn(async () => {}),

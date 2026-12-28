@@ -1,6 +1,7 @@
 // LLM Engine — TypeScript adapter wrapping llama.rn into LODNARB's interface.
 // Handles model lifecycle (load/unload) and completion with streaming support.
 
+import { contextLabel } from "../context/wanted";
 import { refineOutputLimit, resolveOutputLimit, type OutputLimit, type PromptMeasure } from "./output-limit";
 import {
   initLlama,
@@ -41,6 +42,8 @@ import {
   noteGenerationToken,
 } from "./generation-progress";
 import { refuseIfRuntimeBlocked } from "./runtime-block";
+import { gpuLayerArgument, llamaComputeLabel, type LlamaCompute } from "../compute/llama-compute";
+import { redactSecrets } from "../diagnostics/secret-redaction";
 import {
   runSyntheticLaneStall,
   signalSyntheticLaneStop,
@@ -211,6 +214,32 @@ let llamaCppTurnsSinceLoad = 0;
 // identity lives beside the context it describes, for the same reason its run
 // record fields do.
 let llamaCppSession: LoadedSessionIdentity | null = null;
+/** What the loaded context runs on, and the last known choice per entry for the next load. */
+let llamaCppCompute: LlamaCompute = "cpu";
+const llamaCppWanted = new Map<string, LlamaCompute>();
+/** The choice of context the llama.rn session was loaded with. */
+let llamaCppContext: string | null = null;
+
+const contextStore = () => require("../context/store") as typeof import("../context/store");
+
+/** The context for a load that starts now, with the memory of the model before it released. */
+function contextFor(model: BackendModelRef): Promise<number> {
+  const { freeMemory, fileBytes } = require("../context/device") as typeof import("../context/device");
+  return contextStore().contextForLoad(model, { free: freeMemory, modelBytes: () => fileBytes([model.filePath]) });
+}
+
+/** Told by the screens when the choice changed, so that "already loaded" is not said wrongly. */
+export function noteLlamaCompute(modelId: string | null, compute: LlamaCompute | null): void {
+  if (modelId === null) llamaCppWanted.clear();
+  else if (compute === null) llamaCppWanted.delete(modelId);
+  else llamaCppWanted.set(modelId, compute);
+}
+
+export function loadedLlamaCompute(): LlamaCompute | null {
+  return context !== null ? llamaCppCompute : null;
+}
+
+const computeChoice = () => require("../compute/current") as typeof import("../compute/current");
 /**
  * The receipts from the most recent release, newest first, and nothing older.
  *
@@ -388,9 +417,10 @@ export function sessionMatches(model: BackendModelRef): boolean {
     return bigMoe.id === model.id && bigMoe.filePath === model.filePath &&
       bigMoeBackend.loadFingerprint(model) === bigMoeBackend.loadedSession()?.loadFingerprint;
   }
-  // llama.rn holds no configuration this can vary: options that change the
-  // context are already folded into the path-keyed reload by its callers.
-  return context !== null && currentModelPath === model.filePath;
+  // Options that change the context are already folded into the path-keyed reload by its callers.
+  // The processor is not. A choice not read yet is no reason to load again: `loadModel` reads it.
+  return context !== null && currentModelPath === model.filePath && contextLabel(model) === llamaCppContext &&
+    (llamaCppWanted.get(model.id ?? "") ?? llamaCppCompute) === llamaCppCompute;
 }
 
 export function getModelInfo(): ModelInfo {
@@ -600,12 +630,13 @@ export function loadModel(
       // persisted preference is not read and not written, so the user's own
       // choice for this model is neither consulted for a lane they did not
       // pick nor overwritten by one.
+      await contextStore().prepareContext(backendModel);
       if (backendModel.id) {
         let unit = options?.computeUnit ?? null;
         if (unit === null) {
-          const { loadGenieXModelComputeUnit } = require("../models/geniex-compute") as
+          const { chosenGenieXUnit } = require("../models/geniex-compute") as
             typeof import("../models/geniex-compute");
-          unit = await loadGenieXModelComputeUnit(backendModel.id);
+          unit = await chosenGenieXUnit({ ...backendModel, id: backendModel.id });
         }
         genieXLlamaCppBackend.setModelComputeUnit(backendModel.id, unit);
       }
@@ -628,11 +659,12 @@ export function loadModel(
         return;
       }
       await releaseForLoad("geniex_llama_cpp");
-      await genieXLlamaCppBackend.load(backendModel);
-      genieXLlamaModel = backendModel;
+      const sized = { ...backendModel, contextSize: await contextFor(backendModel) };
+      await genieXLlamaCppBackend.load(sized);
+      genieXLlamaModel = sized;
       genieXLlamaFingerprint = fingerprint;
       currentModelPath = modelPath;
-      currentContextSize = backendModel.contextSize;
+      currentContextSize = sized.contextSize;
       // GenieX exposes no KV state save/load from Kotlin at 0.4.0, so there is
       // no session cache on this path either — see supportsKvSessionCache.
       currentKvCacheType = "n/a";
@@ -653,13 +685,23 @@ export function loadModel(
       return;
     }
 
-    if (context && currentModelPath === modelPath) return; // already loaded
+    // The saved choice of processor belongs to an entry. A pinned load (a fallback, or a
+    // conversation's own model) names the CPU, which is this lane's only unit there.
+    const entry = backendModel?.id && options?.computeUnit === undefined ? { ...backendModel, id: backendModel.id } : null;
+    const compute = entry ? await computeChoice().currentLlamaCompute(entry) : "cpu";
+    if (entry) llamaCppWanted.set(entry.id, compute);
+    if (backendModel) await contextStore().prepareContext(backendModel);
+    const wantedContext = backendModel ? contextLabel(backendModel) : null;
+    if (context && currentModelPath === modelPath && llamaCppCompute === compute &&
+        (wantedContext === null || wantedContext === llamaCppContext)) return; // already loaded
 
     // Release whatever was loaded — including an NPU session, which a GGUF
     // load must not leave sitting in memory beside it.
     await releaseForLoad("llama_cpp");
 
     const opts = { ...DEFAULT_OPTIONS, ...options };
+    if (backendModel) opts.contextSize = await contextFor(backendModel);
+    llamaCppContext = wantedContext;
     currentContextSize = opts.contextSize;
     const loadStartedAt = Date.now();
     // Wrapped so the llama.rn lane declares its own failure class, like the
@@ -668,54 +710,83 @@ export function loadModel(
     // `e.what()`, so there is no code to read and the classification rests on
     // exact equality against that runtime's own literals. See
     // ./backend-failure-classification.
-    context = await initLlamaClassified(
-      {
-        model: modelPath,
-        n_ctx: opts.contextSize,
-        n_gpu_layers: opts.gpuLayers,
-        n_threads: opts.threads,
-        use_mlock: opts.useMlock,
-        // Roll the oldest tokens out of the KV cache instead of hard-failing
-        // when a long chat exceeds n_ctx (LLM-6).
-        ctx_shift: true,
-        // Quantize the KV cache when requested (halves KV RAM). V-cache quant
-        // needs flash attention, so enable it alongside.
-        ...(options?.kvCacheType
-          ? {
-              cache_type_k: options.kvCacheType,
-              cache_type_v: options.kvCacheType,
-              flash_attn_type: "on" as const,
-            }
-          : {}),
-        // Only override the embedded template when one is explicitly provided.
-        ...(options?.chatTemplate ? { chat_template: options.chatTemplate } : {}),
-      },
-      onProgress,
-    );
-    currentModelPath = modelPath;
-    // What this session is, for the run record every generation on it files.
-    // `backendModel` is absent only for callers that have a path and nothing
-    // else (the legacy migration, the dev prefill benchmark), so the filename
-    // is the fallback — a name taken from the file is still a fact about the
-    // file, unlike a display name guessed from it.
-    llamaCppModel = backendModel ?? null;
-    llamaCppLoadMs = Date.now() - loadStartedAt;
-    llamaCppTurnsSinceLoad = 0;
-    llamaCppSession = {
-      serial: issueSessionSerial(),
-      backend: "llama_cpp",
-      modelId: backendModel?.id ?? null,
-      installationKey: backendModel?.installationKey ?? null,
-      filePath: modelPath,
-      // llama.rn runs on the CPU here: `gpuLayers` defaults to 0 and no caller
-      // sets it otherwise. The lane's own label says CPU, and so does this.
-      computeUnit: "cpu",
-      // This lane declares no fingerprint either; context-changing options are
-      // already folded into the path-keyed reload by its callers.
-      loadFingerprint: null,
-      loadedAt: Date.now(),
+    const open = async (on: LlamaCompute, device: string | null): Promise<LlamaContext> => {
+      context = await initLlamaClassified(
+        {
+          model: modelPath,
+          n_ctx: opts.contextSize,
+          n_gpu_layers: device === null ? opts.gpuLayers : gpuLayerArgument(on),
+          ...(device === null ? {} : { devices: [device] }),
+          n_threads: opts.threads,
+          use_mlock: opts.useMlock,
+          // Roll the oldest tokens out of the KV cache instead of hard-failing
+          // when a long chat exceeds n_ctx (LLM-6).
+          ctx_shift: true,
+          // Quantize the KV cache when requested (halves KV RAM). V-cache quant
+          // needs flash attention, so enable it alongside. The GPU has no code for
+          // either, so the CPU would take that work back; there it stays at f16.
+          ...(options?.kvCacheType && device === null
+            ? {
+                cache_type_k: options.kvCacheType,
+                cache_type_v: options.kvCacheType,
+                flash_attn_type: "on" as const,
+              }
+            : {}),
+          // Only override the embedded template when one is explicitly provided.
+          ...(options?.chatTemplate ? { chat_template: options.chatTemplate } : {}),
+        },
+        onProgress,
+      );
+      currentModelPath = modelPath;
+      // What this session is, for the run record every generation on it files.
+      // `backendModel` is absent only for callers that have a path and nothing
+      // else (the legacy migration, the dev prefill benchmark), so the filename
+      // is the fallback — a name taken from the file is still a fact about the
+      // file, unlike a display name guessed from it.
+      llamaCppModel = backendModel ?? null;
+      llamaCppTurnsSinceLoad = 0;
+      llamaCppCompute = on;
+      llamaCppSession = {
+        serial: issueSessionSerial(),
+        backend: "llama_cpp",
+        modelId: backendModel?.id ?? null,
+        installationKey: backendModel?.installationKey ?? null,
+        filePath: modelPath,
+        computeUnit: on === "cpu" ? "cpu" : on === "gpu" ? "gpu" : "hybrid",
+        // Null on the CPU: context-changing options are already folded into the
+        // path-keyed reload by its callers.
+        loadFingerprint: on === "cpu" ? null : `compute=${on}`,
+        loadedAt: Date.now(),
+      };
+      return context;
     };
-    currentKvCacheType = options?.kvCacheType ?? "f16";
+    if (compute === "cpu" || !entry) {
+      await open("cpu", null);
+    } else {
+      const { startOnGpu, GpuStartError } = require("../compute/start-llama") as typeof import("../compute/start-llama");
+      const { withLlamaLog } = require("../compute/llama-log") as typeof import("../compute/llama-log");
+      try {
+        await startOnGpu(compute, {
+          ...computeChoice().devicePorts(entry),
+          open: async (on, device) => {
+            const { result, log } = await withLlamaLog(() => open(on, device));
+            return { context: result, log };
+          },
+          close: () => releaseForLoad("llama_cpp"),
+        });
+      } catch (err) {
+        // Whatever is still open is not what was asked for.
+        await releaseForLoad("llama_cpp");
+        const reason = err instanceof GpuStartError ? err.message : redactSecrets(err instanceof Error ? err.message : String(err));
+        await computeChoice().askAfterFailure(entry, compute, reason).catch(() => undefined);
+        // The question to the user is open. No other model or processor may start behind it.
+        throw adapterAttemptFailure(new Error(reason), { backend: "llama_cpp", operation: "load" },
+          "policy-guard-refused", "A GPU mode did not start; see docs/COMPUTE-MODES.md.");
+      }
+    }
+    llamaCppLoadMs = Date.now() - loadStartedAt;
+    // A prefix saved on one processor is not read back on another.
+    currentKvCacheType = compute === "cpu" ? options?.kvCacheType ?? "f16" : `f16+${compute}`;
     kvStateDirty = false;
   });
 }
@@ -1050,6 +1121,8 @@ export function generate(
           ...(typeof options.enableThinking === "boolean"
             ? { enableThinking: options.enableThinking }
             : {}),
+          ...(options.thinkingLimit === undefined ? {} : { thinkingLimit: options.thinkingLimit }),
+          ...(options.makerSampling ? { makerSampling: options.makerSampling } : {}),
         },
         observed,
       );
@@ -1186,7 +1259,7 @@ export function generate(
       purpose: options.purpose,
       backend: "llama_cpp",
       backendLabel: "llama.cpp",
-      computeLabel: "CPU",
+      computeLabel: llamaComputeLabel(llamaCppCompute),
       modelName:
         llamaCppModel?.displayName ??
         currentModelPath?.split("/").pop() ??
@@ -1283,7 +1356,8 @@ export function loadSessionFile(
   path: string,
 ): Promise<{ tokensLoaded: number; prompt: string } | null> {
   return withLock(async () => {
-    if (!context || kvStateDirty) return null;
+    // llama.rn does not fully support saved states with OpenCL.
+    if (!context || kvStateDirty || llamaCppCompute !== "cpu") return null;
     const result = await context.loadSession(path);
     return { tokensLoaded: result.tokens_loaded, prompt: result.prompt };
   });
@@ -1334,6 +1408,7 @@ export function snapshotPrefixSession(opts: {
 }): Promise<number> {
   return withLock(async () => {
     if (!context) throw new Error("No model loaded");
+    if (llamaCppCompute !== "cpu") throw new Error("A prefix is saved only on the CPU");
     if (!kvStateDirty) throw new Error("No completion has populated the KV cache");
 
     // Sequential on purpose: two concurrent JSI calls on one context are not

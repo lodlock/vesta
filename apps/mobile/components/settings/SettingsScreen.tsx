@@ -19,6 +19,8 @@ import {
   listKnowledgeFiles,
   KnowledgeTooLargeError,
 } from "../../lib/orchestrator/knowledge-manager";
+import { ComputeDefault } from "../ComputeModes";
+import { BackgroundMemories } from "./BackgroundMemories";
 import { isRouterAvailable } from "../../lib/native/router-spike";
 import {
   ROUTER_BACKENDS,
@@ -509,6 +511,7 @@ export default function SettingsScreen() {
         >
           <Text style={styles.btnPrimaryText}>Review Memories</Text>
         </TouchableOpacity>
+        <BackgroundMemories />
       </View>
 
       {/* Documents section */}
@@ -575,6 +578,25 @@ export default function SettingsScreen() {
         >
           <Text style={styles.btnPrimaryText}>{t("sampling.openAll")}</Text>
         </TouchableOpacity>
+      </View>
+
+      <Text style={styles.sectionTitle}>{t("prompts.title")}</Text>
+      <View style={styles.card}>
+        <Text style={styles.knowledgeDesc}>{t("prompts.settingsHint")}</Text>
+        <TouchableOpacity
+          style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
+          onPress={() => router.navigate("/prompt")}
+          activeOpacity={0.8}
+          accessibilityRole="button"
+          testID="open-prompts"
+        >
+          <Text style={styles.btnPrimaryText}>{t("prompts.openAll")}</Text>
+        </TouchableOpacity>
+      </View>
+
+      <Text style={styles.sectionTitle}>{t("compute.default.title")}</Text>
+      <View style={styles.card}>
+        <ComputeDefault />
       </View>
 
       {/* Performance section. The controls edit a DRAFT; nothing is written

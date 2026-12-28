@@ -6,11 +6,11 @@ export const REPORT_FORMAT = "postcog.bug-report";
 export const REPORT_FORMAT_VERSION = 1;
 
 /** Information that is private, each chosen per report. All off for every new one. */
-export const CATEGORIES = ["chat", "memories", "files", "device", "logs"] as const;
+export const CATEGORIES = ["chat", "memories", "prompts", "files", "device", "logs"] as const;
 export type Category = (typeof CATEGORIES)[number];
 export type Included = Record<Category, boolean>;
 export const nothingIncluded = (): Included =>
-  ({ chat: false, memories: false, files: false, device: false, logs: false });
+  ({ chat: false, memories: false, prompts: false, files: false, device: false, logs: false });
 
 export type IncidentKind =
   | "manual"
@@ -74,6 +74,8 @@ export interface ChatLine {
 export interface Attached {
   chat: ChatLine[] | null;
   memories: string[] | null;
+  /** Missing in reports from before it existed. */
+  prompts?: string[] | null;
   /** The wording of the error, which an automatic report does not keep (see capture.ts). */
   error: string | null;
 }

@@ -25,6 +25,10 @@ import * as FileSystem from "expo-file-system/legacy";
 
 const mockFirstScreen: Promise<void> = Promise.resolve();
 jest.mock("../../navigation/first-screen", () => ({ afterFirstScreen: () => mockFirstScreen }));
+jest.mock("../../orchestrator/background-work", () => ({
+  scheduleBackgroundWork: jest.fn(),
+  stopBackgroundWork: jest.fn(),
+}));
 jest.mock("uuid", () => {
   let n = 0;
   return { v4: () => `id-${++n}` };

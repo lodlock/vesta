@@ -203,6 +203,7 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
             map.putBoolean("lowRam", am.isLowRamDevice)
             map.putString("model", Build.MODEL)
             map.putString("manufacturer", Build.MANUFACTURER)
+            map.putString("systemBuild", Build.VERSION.INCREMENTAL)
             // App/signing-key/user-scoped ID, used only to scope local compute evidence.
             map.putString("evidenceDeviceId", try {
                 Settings.Secure.getString(reactApplicationContext.contentResolver, Settings.Secure.ANDROID_ID)
@@ -219,6 +220,28 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
             promise.resolve(map)
         } catch (e: Exception) {
             promise.reject("DEVICE_INFO_ERROR", e.message, e)
+        }
+    }
+
+    /** GPU, driver and CPU features; each null when the phone does not say. */
+    @ReactMethod
+    fun getComputeHardware(promise: Promise) {
+        try {
+            val graphics = ComputeHardware.graphics()
+            val features = ComputeHardware.cpuFeatures()
+            promise.resolve(Arguments.createMap().apply {
+                putString("gpu", graphics?.first)
+                putString("driver", graphics?.second)
+                if (features == null) {
+                    putNull("dotprod")
+                    putNull("i8mm")
+                } else {
+                    putBoolean("dotprod", "asimddp" in features)
+                    putBoolean("i8mm", "i8mm" in features)
+                }
+            })
+        } catch (e: RuntimeException) {
+            promise.reject("COMPUTE_HARDWARE_ERROR", e.message, e)
         }
     }
 

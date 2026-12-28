@@ -567,6 +567,7 @@ There is no active Mac Hub implementation. The Mac Hub and iOS port are parked.
 | Current scope / planned work | `docs/ROADMAP.md`, `docs/BUGS.md` |
 | Execution planning, fallback, stickiness, engine ownership | `docs/model-execution-planner.md` |
 | Qualcomm / GenieX / QAIRT | `docs/NPU-BACKEND.md` |
+| Processor per model (CPU/GPU/NPU, splits) | `docs/COMPUTE-MODES.md` |
 | Thinking/reasoning capability | `docs/thinking-capability.md` |
 | Output channels / tool loops | `docs/structured-output.md` |
 | Router backend behavior | `docs/router-backends.md` |

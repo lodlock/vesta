@@ -18,7 +18,7 @@ it.each([
 });
 
 describe("cache and batch", () => {
-  const input: TuningInput = { coreKhz: null, freeBytes: 12 * GIB, modelBytes: 20e9, contextSize: 4096, compute: "npu_reads", dense: false };
+  const input: TuningInput = { coreKhz: null, freeBytes: 12 * GIB, modelBytes: 20e9, contextSize: 4096, contextExtraBytes: 0, compute: "npu_reads", dense: false };
   const values = (over: Partial<TuningInput>) => {
     const { fast, cacheMib, microBatch } = engineTuning({ ...input, ...over });
     return [fast, cacheMib, microBatch];
@@ -30,6 +30,11 @@ describe("cache and batch", () => {
     expect(values({ freeBytes: 5 * GIB })).toEqual([true, 5120 - 1536, 512]);
     expect(values({ freeBytes: 2.5 * GIB })).toEqual([false, null, 512]);
     expect(values({ freeBytes: null })).toEqual([true, null, 512]);
+  });
+
+  it("leaves the memory of a larger context to the context", () => {
+    expect(values({ freeBytes: 8 * GIB, contextSize: 16_384, contextExtraBytes: GIB })).toEqual([true, 7168 - 1536 - 820, 2048]);
+    expect(values({ freeBytes: 4 * GIB, contextSize: 65_536, contextExtraBytes: 3 * GIB })).toEqual([false, null, 512]);
   });
 
   it("never gives a cache the engine refuses, or one larger than the model", () => {

@@ -12,12 +12,16 @@ import { turnFailureFromExecution } from "../llm/turn-failure";
 import { currentFallbackSessionSummary } from "../llm/fallback-session";
 import type { CompletionMessage } from "../llm/llm-engine";
 import {
-  buildStablePrefix,
+  promptSections,
   annotateUserMessage,
   needsTimeContext,
 } from "./prompt-builder";
 import { schedulePrefixPersist } from "./session-warmer";
-import { buildWritingPrompt, notePromptMode, promptModeChanged, type WritingMode } from "./writing-prompt";
+import { actionGroupsFor } from "./prompt-actions";
+import { isOwn, joinSections, withEdit, type PromptEdit } from "./prompt-edits";
+import { notePromptParts } from "../diagnostics/prompt-parts";
+import { DEFAULT_THINKING_LIMIT, thinkingRequest } from "../llm/thinking-budget";
+import { notePrompt, promptChangedFor, writingSections, type WritingMode } from "./writing-prompt";
 import { parseResponse, stripThinkTags } from "./response-parser";
 import { classifyOutput, type OutputChannels } from "./output-channels";
 import {
@@ -136,6 +140,8 @@ export interface ProcessOptions {
    * tool call is shown, never run. "Wake me at seven, she whispered" is a line of the story.
    */
   writing?: WritingMode | null;
+  /** The user's own version of the instructions for this chat. Not used on the lock screen. */
+  prompt?: PromptEdit | null;
   /**
    * The user's sampling for this chat (lib/llm/chat-sampling.ts), only what they set. It reaches the
    * answer and nothing else: a pass that comes out as an action is asked for again without it, and
@@ -248,6 +254,12 @@ const MAX_HISTORY_MESSAGES = 20;
 // (~once per stride messages instead of every turn). Cost: the window can hold
 // up to MAX + STRIDE - 1 messages — still far under the context size.
 const HISTORY_SLIDE_STRIDE = 8;
+
+/** A stored answer as it is sent again. */
+export function withoutThinking(content: string): string {
+  const spoken = classifyOutput(content);
+  return spoken.reasoning === null && !spoken.reasoningOpen ? content : spoken.visible.trim();
+}
 
 // The index of the first history message to include. Rounds the "last MAX"
 // start DOWN to a stride boundary so it advances every STRIDE messages, not
@@ -1264,11 +1276,12 @@ async function runTurn(
   // Fetch relevant memories and knowledge files for context injection.
   // Never on a lock-screen turn: private context is kept out of the prompt, not filtered out
   // of the answer.
+  const userTexts = lock ? [] : history.filter((m) => m.role === "user").map((m) => m.content);
   let memoriesBlock: string | null = null;
   let knowledgeBlock: string | null = null;
   if (!lock && !writing) try {
     const [m, k] = await Promise.all([
-      getMemoriesForPrompt(),
+      getMemoriesForPrompt({ conversationId: options.conversationId ?? null, firstMessage: userTexts[0] ?? userText }),
       getKnowledgeForPrompt(),
     ]);
     memoriesBlock = m;
@@ -1285,14 +1298,17 @@ async function runTurn(
   // turns and the whole conversation stays a growing KV-cache prefix. (An OS
   // timezone change re-renders local date fields and costs one re-prefill on
   // the next launch: accepted, rare, bounded — see prompt-builder's header.)
-  const stablePrefix = writing
-    ? buildWritingPrompt(lang)
-    : buildStablePrefix(lang, memoriesBlock, knowledgeBlock);
+  // It names only the kinds of action that this chat has asked for so far (./prompt-actions).
+  const actions = writing ? [] : actionGroupsFor([...userTexts, userText], lang);
+  const sections = withEdit(
+    writing ? writingSections(lang, writing.kind) : promptSections(lang, memoriesBlock, knowledgeBlock, actions),
+    // It may hold private words, like the memories.
+    lock ? null : options.prompt, lang);
+  const stablePrefix = joinSections(writing ? writing.kind ?? "mixed" : "assistant", sections);
 
   // Build conversation messages for the LLM
-  const messages: CompletionMessage[] = [
-    { role: "system", content: stablePrefix },
-  ];
+  // "Free" writing can have no instructions at all.
+  const messages: CompletionMessage[] = stablePrefix ? [{ role: "system", content: stablePrefix }] : [];
 
   // Add recent history (anchored sliding window — see historyWindowStart).
   // A lock-screen turn is one-shot whatever the caller passed.
@@ -1317,7 +1333,9 @@ async function runTurn(
       // The same for a ChatGPT-plan failure bubble. A plan answer that streamed partial text
       // keeps that text and is replayed like any other assistant message.
       if (msg.planFailure && !msg.content.trim()) continue;
-      let content = msg.content;
+      // Earlier thinking is not sent again. It filled the context, and a template that wants it
+      // is only there for the tool calls of one turn, which these stored messages are not.
+      let content = withoutThinking(msg.content);
       // Append tool result so the LLM can see what happened in follow-up turns
       if (msg.toolCall && msg.toolResult) {
         try {
@@ -1329,7 +1347,7 @@ async function runTurn(
           // corrupted JSON — skip annotation
         }
       }
-      messages.push({ role: "assistant", content });
+      if (content) messages.push({ role: "assistant", content });
     }
   }
 
@@ -1467,9 +1485,20 @@ async function runTurn(
     // generates twice (a read/query tool, a malformed-JSON retry) must render
     // both passes the same way, and re-reading between them could pick up a
     // change made mid-turn and re-prefill in the middle of an answer.
-    const thinkingMode = await turnThinkingMode({ suppressed: !!options.assistMode });
+    const { thinking: thinkingChoice, ...values } = (options.assistMode ? undefined : options.sampling) ?? {};
+    const thinkingMode = await turnThinkingMode({
+      suppressed: !!options.assistMode, ...(thinkingChoice === undefined ? {} : { choice: thinkingChoice }),
+    });
+    const thinkingOptions = {
+      ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
+      ...(thinkingMode === false ? {}
+        : { thinkingLimit: thinkingChoice === undefined ? DEFAULT_THINKING_LIMIT : thinkingRequest(thinkingChoice).limit }),
+    };
     // The assistant surface's output limit, on the same terms: once per turn.
-    const chosen = options.assistMode ? undefined : options.sampling;
+    const chosen = Object.keys(values).length > 0 ? values : undefined;
+    // A chat without actions needs no strict JSON, so the model maker's sampling can apply.
+    const makerSampling = options.assistMode || actions.length > 0 ? undefined
+      : { except: [...Object.keys(values), ...(writing ? ["temperature"] : [])] };
     const firstPassMaxTokens = options.assistMode ? await assistOutputLimit() : CHAT_MAX_TOKENS;
     // Three values, and the third is not a missing one: `null` on the trace
     // means LODNARB sent NOTHING and the model's own template default stood,
@@ -1496,7 +1525,7 @@ async function runTurn(
     // retained conversation state. A pass that CONTINUED a session it should
     // have reset is how a previous pass's answer reappears, and it is
     // unreadable after the fact.
-    const promptChanged = promptModeChanged(conversationId, writing !== null);
+    const promptChanged = promptChangedFor(conversationId, stablePrefix);
     const fullRender = promptChanged ? { requireFullRender: true } : undefined;
     const primaryScope = sessionScopeForTrace(conversationId, fullRender);
     // One entry per generation the executor actually ran, in order, each read
@@ -1507,7 +1536,7 @@ async function runTurn(
     // fallback on another lane had generated.
     const attemptScopes: (TurnPassSessionScope | undefined)[] = [];
     // Only a finished pass says which prompt the session holds.
-    notePromptMode(conversationId, null);
+    notePrompt(conversationId, null);
     const attempt = await generateWithFallback(
       {
         messages,
@@ -1522,6 +1551,7 @@ async function runTurn(
         // and applies this flag to that, rather than carrying the primary's
         // resolved value across.
         suppressThinking: !!options.assistMode,
+        ...(thinkingChoice === undefined ? {} : { thinkingChoice }),
         // Whose choice the primary is: the global selection, or this
         // conversation's thread override. Provenance on any fallback claim.
         ...(turnRouting ? { routing: { requestedBy: turnRouting.requestedBy } } : {}),
@@ -1547,7 +1577,8 @@ async function runTurn(
           // over any preference; otherwise the loaded model's own stored
           // preference; otherwise UNDEFINED, which leaves the model's template
           // default standing exactly as it did before the preference existed.
-          ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
+          ...thinkingOptions,
+          ...(makerSampling ? { makerSampling } : {}),
         },
       },
       // Only the chat surface can draw a confirmation dialog. The spoken
@@ -1562,8 +1593,13 @@ async function runTurn(
     );
     let result = attempt.result;
     turnFallback = attempt.fallback;
-    notePromptMode(conversationId, writing !== null);
+    notePrompt(conversationId, stablePrefix);
     noteRun(result);
+    notePromptParts([
+      ...sections.map((s) => ({ id: isOwn(s.id) ? "own" : writing ? "writing" : s.id, text: s.text })),
+      ...messages.slice(stablePrefix ? 1 : 0, -1).map((m) => ({ id: "history", text: m.content })),
+      { id: "message", text: messages[messages.length - 1].content },
+    ], result.run?.promptTokens);
     let raw = result.text;
     // The three channels, separated ONCE for this pass and reused by the
     // parse decision, the rendered text and the trace. Reading them in three
@@ -1645,7 +1681,7 @@ async function runTurn(
         renderFullHistory: true,
         maxTokens: CHAT_MAX_TOKENS,
         temperature: CHAT_TEMPERATURE,
-        ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
+        ...thinkingOptions,
       }, onToken);
       noteRun(result);
       raw = result.text;
@@ -1833,7 +1869,7 @@ async function runTurn(
             // different reasoning setting is a different prompt prefix, which
             // re-prefills mid-answer — and on the assist surface it was how a
             // suppressed first pass could still be followed by a thinking one.
-            ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
+            ...thinkingOptions,
           },
           onToken,
         );
@@ -2062,7 +2098,7 @@ async function runTurn(
           ...(rawWasCapped ? { renderFullHistory: true } : {}),
           maxTokens: 512,
           temperature: 0.2,
-          ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
+          ...thinkingOptions,
         });
         noteRun(retry);
         const retryChannels = classifyOutput(retry.text);
@@ -2142,7 +2178,7 @@ async function runTurn(
     // the stable prefix EXACTLY as it found it: the prefix is the session
     // cache's key, and an assistant turn that changed it would invalidate the
     // restored KV state and make the next invocation pay a full cold prefill.
-    if (!result.stoppedByUser && !extraGenerationRan && !options.assistMode && !writing) {
+    if (!result.stoppedByUser && !extraGenerationRan && !options.assistMode && !writing && stablePrefix) {
       schedulePrefixPersist(stablePrefix, messages, result.tokensPredicted);
     }
 

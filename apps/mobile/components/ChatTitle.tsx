@@ -20,11 +20,13 @@ export const CHAT_TITLE_HEADER_OPTIONS = {
   headerRightContainerStyle: { flexGrow: 0, flexShrink: 0, flexBasis: "auto" as const },
 };
 
-export function ChatTitle({ title, color, onStyle, onReport }: {
+export function ChatTitle({ title, color, onStyle, onPrompt, onReport }: {
   title: string;
   color?: string;
   /** Opens the answer style of this chat. */
   onStyle?: () => void;
+  /** Opens the instructions of this chat. */
+  onPrompt?: () => void;
   onReport?: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -76,6 +78,16 @@ export function ChatTitle({ title, color, onStyle, onReport }: {
                   testID="chat-title-style"
                 >
                   <Text style={styles.closeText}>{t("sampling.openChat")}</Text>
+                </TouchableOpacity>
+              )}
+              {onPrompt && (
+                <TouchableOpacity
+                  onPress={() => { setOpen(false); onPrompt(); }}
+                  style={styles.close}
+                  accessibilityRole="button"
+                  testID="chat-title-prompt"
+                >
+                  <Text style={styles.closeText}>{t("prompts.openChat")}</Text>
                 </TouchableOpacity>
               )}
               {onReport && (

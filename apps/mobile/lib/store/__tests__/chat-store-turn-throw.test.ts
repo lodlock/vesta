@@ -64,8 +64,9 @@ jest.mock("../../orchestrator/memory-manager", () => ({
 jest.mock("../../orchestrator/session-warmer", () => ({
   warmSessionCache: jest.fn(async () => {}),
 }));
-jest.mock("../../orchestrator/session-boundary", () => ({
-  runSessionBoundary: jest.fn(async () => {}),
+jest.mock("../../orchestrator/background-work", () => ({
+  scheduleBackgroundWork: jest.fn(),
+  stopBackgroundWork: jest.fn(),
 }));
 jest.mock("../../llm/session-cache", () => ({
   clearPrefixSessionCache: jest.fn(async () => {}),
@@ -171,6 +172,23 @@ describe("a throw out of processMessage ends the turn", () => {
     expect(mockProcess).toHaveBeenCalledTimes(2);
     const msgs = store().messages;
     expect(msgs.map((m) => m.content)).toEqual(["hello", "again", "second answer"]);
+    expect(store().isGenerating).toBe(false);
+  });
+});
+
+describe("Without thinking", () => {
+  it("answers the same message again with thinking off, and adds no user message", async () => {
+    const said = (role: "user" | "assistant", content: string, id: string) =>
+      ({ id, conversationId: "conv-1", role, content, createdAt: 1 });
+    useChatStore.setState({
+      messages: [said("user", "first", "1"), said("assistant", "one", "2"), said("user", "why?", "3"), said("assistant", "<think>hm", "4")],
+    });
+    await store().answerWithoutThinking("4");
+    const [text, history, , , , , options] = mockProcess.mock.calls[0];
+    expect(text).toBe("why?");
+    expect(history.map((m) => m.id)).toEqual(["1", "2"]);
+    expect(options?.sampling).toMatchObject({ thinking: "off" });
+    expect(store().messages.filter((m) => m.role === "user")).toHaveLength(2);
     expect(store().isGenerating).toBe(false);
   });
 });

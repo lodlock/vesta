@@ -4,6 +4,9 @@
 import { BigMoeBackend, type BigMoeBackendPorts } from "../bigmoe-backend";
 import { computeOffers, type BigMoeCompute, type DenseShape } from "../../../bigmoe/compute";
 import { bigMoeActivity, subscribeBigMoeActivity } from "../../../bigmoe/activity";
+import type { CheckResult } from "../../../compute/check";
+import { noteContextChoice } from "../../../context/wanted";
+import { resolveOutputLimit } from "../../output-limit";
 import { generationMetadataFromRun, lengthLimitNotice } from "../../generation-metadata";
 import { STALL_RECOVERY_INTERVAL_MS } from "../../stall-recovery";
 import { DEFAULT_NPU_WAIT_SECONDS } from "../../../bigmoe/settings";
@@ -27,6 +30,8 @@ const options = { purpose: "chat" } as never;
 let engine: FakeEngine;
 let ask: jest.Mock;
 let saved: BigMoeCompute | null;
+let automatic: boolean;
+let check: CheckResult | null;
 let shape: DenseShape | null;
 let waitSeconds: number;
 let free: number | null;
@@ -39,7 +44,8 @@ function make(ports: Partial<BigMoeBackendPorts> = {}) {
   return new BigMoeBackend({
     native: () => engine,
     fetch: nodeFetch,
-    savedCompute: async () => saved,
+    savedCompute: async () => ({ compute: saved, automatic }),
+    npuCheck: { load: async () => check, save: async (_id, _compute, result) => { check = { ...result, scope: "s", at: 1 }; } },
     savedShape: async () => shape,
     npuWaitSeconds: async () => waitSeconds,
     offers: computeOffers,
@@ -49,6 +55,9 @@ function make(ports: Partial<BigMoeBackendPorts> = {}) {
     modelBytes: async () => size,
     askMemory,
     sayCareful,
+    prepareContext: async () => {},
+    contextSize: async (m) => m.contextSize,
+    contextExtra: async () => 0,
     ...ports,
   });
 }
@@ -62,6 +71,8 @@ beforeEach(() => {
   engine = new FakeEngine();
   ask = jest.fn();
   saved = null;
+  automatic = false;
+  check = { verdict: "passed", agreed: 40, places: 40, scope: "s", at: 1 };
   shape = null;
   waitSeconds = 120;
   free = 7e9;
@@ -333,6 +344,42 @@ describe("the engine vanishes under a visible answer", () => {
   });
 });
 
+describe("model layers on the NPU are compared with the CPU once", () => {
+  const onNpu = () => { engine.npuLog = ["load_tensors:         HTP0 model buffer size =  2300.00 MiB"]; };
+  const ran = () => engine.starts.map((s) => s.compute);
+  beforeEach(() => { saved = "npu_only"; check = null; onNpu(); });
+
+  it("keeps the mode when both agree, and does not ask again", async () => {
+    await load();
+    expect(ran()).toEqual(["cpu_only", "npu_only"]);
+    expect(check).toMatchObject({ verdict: "passed", agreed: 40 });
+    await backend.unload();
+    await load();
+    expect(ran()).toEqual(["cpu_only", "npu_only", "npu_only"]);
+  });
+
+  it("refuses a mode the user chose when they differ, and leaves nothing running", async () => {
+    engine.nextWord = (prompt, compute) => (compute === "cpu_only" ? prompt.slice(-3) : "?");
+    expect((await caught(load())).message).toContain("0 of 40");
+    expect(engine.running).toBe(false);
+    expect(ask).toHaveBeenCalled();
+    engine.starts = [];
+    await caught(load());
+    expect(ran()).toEqual([]); // known already
+  });
+
+  it("where nobody chose, the CPU writes instead", async () => {
+    automatic = true;
+    engine.nextWord = (_, compute) => compute;
+    const start = engine.start.bind(engine);
+    engine.start = async (o) => { if (o.compute === "npu_reads") engine.npuLog = ["prefill-device HTP0 confirmation: 64 tokens, same result as the CPU"]; return start(o); };
+    await load();
+    expect(ran()).toEqual(["cpu_only", "npu_only", "npu_reads"]);
+    expect(backend.loadedCompute()).toBe("npu_reads");
+    expect(ask).not.toHaveBeenCalled();
+  });
+});
+
 describe("generate", () => {
   beforeEach(() => load());
 
@@ -348,6 +395,50 @@ describe("generate", () => {
     });
     expect(engine.bodies[0]).toMatchObject({ stream: true, temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0.1, seed: 7, repeat_last_n: 90, chat_template_kwargs: { enable_thinking: false } });
     expect((await backend.generate(hello, options)).run?.reusedSession).toBe(true);
+  });
+
+  it("ends the thinking in time: half of the limit at first, on top of the answer once the model was seen thinking", async () => {
+    const limited = { purpose: "chat", maxTokens: 1000, thinkingLimit: 600, outputLimit: resolveOutputLimit(1000, 4096) } as never;
+    engine.turn = (turn) => { turn.text("", "Hm."); turn.text("42"); turn.finish(); };
+    const first = await backend.generate(hello, limited);
+    expect(engine.bodies[0]).toMatchObject({ max_tokens: 1000, reasoning_budget_tokens: 500 });
+    expect(first.run?.outputLimit).toMatchObject({ thinking: 500 });
+    await backend.generate(hello, limited);
+    expect(engine.bodies[1]).toMatchObject({ max_tokens: 1600, reasoning_budget_tokens: 600 });
+    await backend.generate(hello, { purpose: "chat", maxTokens: 1000, enableThinking: false, outputLimit: resolveOutputLimit(1000, 4096) } as never);
+    expect(engine.bodies[2].max_tokens).toBe(1000);
+    expect(engine.bodies[2]).not.toHaveProperty("reasoning_budget_tokens");
+  });
+
+  it("uses the maker's sampling where it is known, never over a value of the user", async () => {
+    const asked = { purpose: "chat", temperature: 0.3, topK: 7, penaltyRepeat: 1.1, makerSampling: { except: ["topK"] } } as never;
+    await backend.generate(hello, asked);
+    expect(engine.bodies[0]).toMatchObject({ temperature: 0.3, top_k: 7 });
+    engine.architecture = "qwen35moe";
+    await backend.unload();
+    await load();
+    await backend.generate(hello, asked);
+    expect(engine.bodies[1]).toMatchObject({ temperature: 1, top_p: 0.95, top_k: 7, repeat_penalty: 1 });
+  });
+
+  it("starts with the context that fits, and is another session only when the choice changed", async () => {
+    await backend.unload();
+    const other = make({ contextSize: async () => 16_384 });
+    await load(other);
+    expect(engine.starts.at(-1)).toMatchObject({ contextSize: 16_384, tuning: { cacheMib: 4319 } });
+    await other.unload();
+    const larger = make({ contextSize: async () => 16_384, contextExtra: async () => 1024 ** 3 });
+    await load(larger);
+    expect(engine.starts.at(-1)).toMatchObject({ tuning: { cacheMib: 4319 - 1024 } });
+    await larger.unload();
+    await load(other);
+    // The engine module loads again when this changes.
+    const before = other.loadFingerprint(model);
+    noteContextChoice(model.id!, 8192);
+    expect(other.loadFingerprint(model)).not.toBe(before);
+    noteContextChoice(model.id!, null);
+    expect(other.loadFingerprint(model)).toBe(before);
+    await other.unload();
   });
 
   it("puts reasoning into a think block, in the stream and in the result", async () => {

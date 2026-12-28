@@ -11,6 +11,7 @@ jest.mock("../../lib/storage/database", () => ({
   setConfig: async (k: string, v: string) => { mockRows.set(k, v); },
   deleteConfig: async (k: string) => { mockRows.delete(k); },
 }));
+jest.mock("../../lib/orchestrator/background-work", () => ({ pauseBackgroundWork: jest.fn() }));
 jest.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
 
 const LONG = "word ".repeat(1_000).trim();

@@ -21,6 +21,7 @@
 // preference at all.
 
 import { loadedSession } from "./llm-engine";
+import { thinkingRequest, type ThinkingChoice } from "./thinking-budget";
 import { readThinkingPreference } from "../storage/thinking-preference-store";
 import {
   enableThinkingForTurn,
@@ -54,8 +55,11 @@ export async function loadedModelThinkingPreference(): Promise<ThinkingPreferenc
  */
 export async function turnThinkingMode(args: {
   suppressed: boolean;
+  /** Set for this chat or for all chats. It is newer and nearer than the model's own setting. */
+  choice?: ThinkingChoice;
 }): Promise<boolean | undefined> {
   if (args.suppressed) return false;
+  if (args.choice !== undefined) return thinkingRequest(args.choice).enable;
   return enableThinkingForTurn({
     preference: await loadedModelThinkingPreference(),
     suppressed: false,

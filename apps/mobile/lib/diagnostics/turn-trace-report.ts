@@ -268,7 +268,7 @@ function passLines(turn: TurnTrace, pass: TurnPassTrace, index: number): string[
             ? [`      Dirty because: ${pass.sessionScope.dirtyReason}`]
             : []),
         ]
-      : ["    Session: the loaded lane retains no conversation state"]),
+      : ["    Session: every turn sends the whole conversation; the engine reuses what it still holds"]),
   ];
 }
 

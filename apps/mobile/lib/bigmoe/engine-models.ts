@@ -13,6 +13,12 @@ export const TESTED_DENSE_MODELS: readonly (DenseFacts & { name: string; evidenc
     architecture: "qwen35", layers: 32, width: 2560, fileType: 2,
     evidence: "2026-12-27, SM8850: 94% of the compared tokens agreed",
   },
+  {
+    name: "Qwen3 4B, Q4_K_M",
+    architecture: "qwen3", layers: 36, width: 2560, fileType: 15,
+    evidence: "2026-12-27, SM8850: 97% of the compared tokens agreed and five equal readings with NPU + CPU, " +
+      "three equal readings with NPU only",
+  },
 ];
 
 export interface DenseFacts {

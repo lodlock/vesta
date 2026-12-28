@@ -675,6 +675,14 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE conversations ADD COLUMN sampling TEXT;
     `,
   },
+  {
+    // A conversation's own instructions as JSON (`lib/orchestrator/prompt-edits.ts`). NULL: none,
+    // the user's version for all chats applies, or the default.
+    version: 24,
+    sql: `
+      ALTER TABLE conversations ADD COLUMN prompt TEXT;
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's
@@ -931,8 +939,8 @@ export async function createConversation(id: string, title?: string): Promise<vo
   );
 }
 
-// A conversation row exists to hold durable state, and only three things count:
-// messages, the user's own thread model choice, and the conversation's writing mode. History lists the first;
+// A conversation row exists to hold durable state, and only these count:
+// messages, the user's own thread model choice, and their other choices for it. History lists the first;
 // boot restore and delete-and-switch accept either, because a fresh chat
 // pinned to a model before its first message is a draft worth reopening.
 // A row with neither — an empty string override reads as none, exactly as
@@ -941,8 +949,11 @@ export async function createConversation(id: string, title?: string): Promise<vo
 // `unreadable`, and Return to default then removes the row.
 const HAS_MESSAGES_SQL = "message_count > 0";
 const HAS_THREAD_OVERRIDE_SQL = "(routing_override IS NOT NULL AND routing_override <> '')";
-const HAS_WRITING_MODE_SQL = "(writing_mode IS NOT NULL AND writing_mode <> '')";
-const HAS_SAMPLING_SQL = "(sampling IS NOT NULL AND sampling <> '')";
+/** What the user chose for one conversation, each a JSON column. */
+const CHOICE_COLUMNS = ["writing_mode", "sampling", "prompt"] as const;
+type ChoiceColumn = (typeof CHOICE_COLUMNS)[number];
+const hasChoiceSql = (except?: ChoiceColumn) =>
+  `(${CHOICE_COLUMNS.filter((c) => c !== except).map((c) => `(${c} IS NOT NULL AND ${c} <> '')`).join(" OR ")})`;
 
 /**
  * Persist a conversation's FIRST message, creating its row if needed.
@@ -978,7 +989,7 @@ export async function getLatestConversation(): Promise<Conversation | null> {
   }>(
     `SELECT id, title, message_count, created_at, updated_at
      FROM conversations
-     WHERE ${HAS_MESSAGES_SQL} OR ${HAS_THREAD_OVERRIDE_SQL} OR ${HAS_WRITING_MODE_SQL} OR ${HAS_SAMPLING_SQL}
+     WHERE ${HAS_MESSAGES_SQL} OR ${HAS_THREAD_OVERRIDE_SQL} OR ${hasChoiceSql()}
      ORDER BY updated_at DESC
      LIMIT 1`,
   );
@@ -1105,7 +1116,7 @@ export async function setConversationRoutingOverride(
   if (json === null) {
     await d.runAsync(
       `DELETE FROM conversations
-       WHERE id = ? AND message_count = 0 AND NOT ${HAS_WRITING_MODE_SQL} AND NOT ${HAS_SAMPLING_SQL}
+       WHERE id = ? AND message_count = 0 AND NOT ${hasChoiceSql()}
          AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id = ?)`,
       id,
       id,
@@ -1143,13 +1154,13 @@ export async function getConversationWritingMode(id: string): Promise<string | n
 
 /** Store or remove one choice of a conversation, under the same row rules as the routing override above. */
 async function setConversationChoice(
-  column: "writing_mode" | "sampling", otherChoiceSql: string, id: string, json: string | null,
+  column: ChoiceColumn, id: string, json: string | null,
 ): Promise<void> {
   const d = await getDatabase();
   if (json === null) {
     await d.runAsync(
       `DELETE FROM conversations
-       WHERE id = ? AND message_count = 0 AND NOT ${HAS_THREAD_OVERRIDE_SQL} AND NOT ${otherChoiceSql}
+       WHERE id = ? AND message_count = 0 AND NOT ${HAS_THREAD_OVERRIDE_SQL} AND NOT ${hasChoiceSql(column)}
          AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id = ?)`,
       id,
       id,
@@ -1168,10 +1179,20 @@ async function setConversationChoice(
 }
 
 export const setConversationWritingMode = (id: string, json: string | null): Promise<void> =>
-  setConversationChoice("writing_mode", HAS_SAMPLING_SQL, id, json);
+  setConversationChoice("writing_mode", id, json);
 
 export const setConversationSampling = (id: string, json: string | null): Promise<void> =>
-  setConversationChoice("sampling", HAS_WRITING_MODE_SQL, id, json);
+  setConversationChoice("sampling", id, json);
+
+export const setConversationPrompt = (id: string, json: string | null): Promise<void> =>
+  setConversationChoice("prompt", id, json);
+
+/** The conversation's own instructions, raw, or null for none. */
+export async function getConversationPrompt(id: string): Promise<string | null> {
+  const d = await getDatabase();
+  const row = await d.getFirstAsync<{ prompt: string | null }>("SELECT prompt FROM conversations WHERE id = ?", id);
+  return row?.prompt ?? null;
+}
 
 /** The conversation's own sampling values, raw, or null for none. */
 export async function getConversationSampling(id: string): Promise<string | null> {

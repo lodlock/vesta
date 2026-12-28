@@ -13,7 +13,11 @@ export const bigMoeBackend = new BigMoeBackend({
     const { fetch } = require("expo/fetch") as typeof import("expo/fetch");
     return fetch(url, init);
   }) as HttpFetch,
-  savedCompute: (id) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadCompute(id),
+  savedCompute: (id, probe) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).currentCompute(id, probe),
+  npuCheck: {
+    load: (id, compute) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadNpuCheck(id, compute),
+    save: (id, compute, result) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).saveNpuCheck(id, compute, result),
+  },
   savedShape: (id) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadDenseShape(id),
   npuWaitSeconds: () => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadNpuWaitSeconds(),
   offers: (probe) => (require("../../bigmoe/compute") as typeof import("../../bigmoe/compute")).computeOffers(probe),
@@ -30,26 +34,17 @@ export const bigMoeBackend = new BigMoeBackend({
   // The only other model this process can hold. Speech belongs to Android, and nothing prepares the
   // router's own process in ordinary use.
   releaseOthers: () => (require("../embed-engine") as typeof import("../embed-engine")).unloadEmbeddingModel(),
-  freeBytes: async () => {
-    const { getDeviceInfo } = require("../../native/system-actions") as typeof import("../../native/system-actions");
-    const info = await getDeviceInfo();
-    return info ? info.availMemMb * 1024 * 1024 : null;
-  },
-  modelBytes: async (files) => {
-    const { getInfoAsync } = require("expo-file-system/legacy") as typeof import("expo-file-system/legacy");
-    let total = 0;
-    for (const file of files) {
-      const info = await getInfoAsync(file);
-      if (!info.exists) return null;
-      total += info.size;
-    }
-    return total;
-  },
   sayCareful: (model, why) => {
     const { Alert } = require("react-native") as typeof import("react-native");
     const { t } = require("../../strings") as typeof import("../../strings");
     Alert.alert(t("bigmoe.tuning.saidTitle"), t(`bigmoe.tuning.said.${why}`, { model }));
   },
+  freeBytes: () => (require("../../context/device") as typeof import("../../context/device")).freeMemory(),
+  modelBytes: (files) => (require("../../context/device") as typeof import("../../context/device")).fileBytes(files),
+  prepareContext: (model) => (require("../../context/store") as typeof import("../../context/store")).prepareContext(model),
+  contextSize: (model, free, size) => (require("../../context/store") as typeof import("../../context/store"))
+    .contextForLoad(model, { free: async () => free, modelBytes: async () => size }),
+  contextExtra: (model, tokens) => (require("../../context/store") as typeof import("../../context/store")).contextExtra(model, tokens),
   askMemory: (question) => {
     const { askAboutMemory } = require("../../bigmoe/memory-question") as typeof import("../../bigmoe/memory-question");
     askAboutMemory({

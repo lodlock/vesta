@@ -4,6 +4,8 @@
 // footprint (database + prefix session cache). Everything is read locally; the
 // screen sends nothing anywhere.
 
+import { PromptPartsList } from "../components/PromptPartsList";
+import { lastPromptParts } from "../lib/diagnostics/prompt-parts";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ScrollView,
@@ -616,6 +618,8 @@ function formatDeviceState(
   // reached the lane is among the first things a loop report needs, and it is
   // one short line.
   if (run) lines.push(...samplingReportLines(run.backend, run.requestedSampling));
+  const prompt = run && lastPromptParts();
+  if (prompt) lines.push(`prompt parts (estimated): ${prompt.parts.map((p) => `${p.id} ${p.tokens}`).join(", ")}`);
   const extraction = diag.extractionRun;
   lines.push(
     extraction
@@ -1341,6 +1345,7 @@ export default function DiagnosticsScreen() {
                     : ""}
                 </Text>
               )}
+              <PromptPartsList />
               {diag.run.cachedPromptTokens !== undefined && (
                 <Text style={styles.hint}>
                   Fewer prompt tokens than the conversation is long means the KV

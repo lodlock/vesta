@@ -218,7 +218,7 @@ describe("a new invocation inherits no conversational context", () => {
       // Assist mode: reasoning off, and — see the orchestrator — no memory
       // extraction and no prefix re-persist, so a spoken answer cannot end up
       // in the NEXT invocation's system prompt either.
-      expect(call[6]).toEqual({ assistMode: true });
+      expect(call[6]).toEqual({ assistMode: true, prompt: null });
     }
   });
 

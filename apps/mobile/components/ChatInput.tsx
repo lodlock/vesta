@@ -11,6 +11,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SlashCommandPicker } from "./SlashCommandPicker";
 import { slashPickerState } from "../lib/chat/slash-commands";
 import { colors, radii, spacing } from "../lib/theme";
+import { pauseBackgroundWork } from "../lib/orchestrator/background-work";
 import { t } from "../lib/strings";
 import { NEW_CHAT_DRAFT, keepDraft, knownDraft, loadDraft, saveDrafts } from "../lib/chat/drafts";
 import { LONG_MESSAGE_CHARS, estimateTextTokens, type Room } from "../lib/context/room";
@@ -87,6 +88,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
     const setText = (next: string) => {
       setShown(next);
       setTooLong(null);
+      pauseBackgroundWork();
       if (draftId) keepDraft(draftId, next);
     };
     useEffect(() => {

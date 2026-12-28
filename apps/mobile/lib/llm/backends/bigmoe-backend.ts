@@ -18,7 +18,10 @@ import {
 } from "../cleanup-receipt";
 import { adapterAttemptFailure } from "../attempt-failure";
 import { estimateTokens, trimHistoryToFit } from "../context-budget";
-import { refineOutputLimit, MIN_OUTPUT_TOKENS } from "../output-limit";
+import { refineOutputLimit, resolveOutputLimit, MIN_OUTPUT_TOKENS, type PromptMeasure } from "../output-limit";
+import { planThinking } from "../thinking-budget";
+import { makerSampling } from "../maker-sampling";
+import { contextLabel } from "../../context/wanted";
 import { ENGINE_ENDED, recordRun } from "../run-record";
 import { chosenControls, requestedSampling } from "../sampling";
 import type {
@@ -32,7 +35,9 @@ import type {
 import type { FallbackFailureClass } from "../../models/fallback-execution-contract";
 import { BigMoeEngine, BigMoeError, type EngineRunFigures, type LoadedEngine } from "../../bigmoe/engine";
 import { setBigMoeActivity } from "../../bigmoe/activity";
-import type { BigMoeCompute, ComputeOffer, DenseShape } from "../../bigmoe/compute";
+import { placesLayers, type BigMoeCompute, type ComputeOffer, type DenseShape } from "../../bigmoe/compute";
+import type { CurrentCompute } from "../../bigmoe/settings";
+import { agreement, CHECK_NEEDED, CHECK_PLACES, nextWords, type CheckResult } from "../../compute/check";
 import { modelParts } from "../../bigmoe/parts";
 import { ChatClientError, type ChatDelta, type HttpFetch } from "../../openai-chat/client";
 import { plainPath, type BigMoeNative, type BigMoeProbe } from "../../native/bigmoe";
@@ -53,7 +58,13 @@ const TRIM_TO = 0.75;
 export interface BigMoeBackendPorts {
   native: () => BigMoeNative | null;
   fetch: HttpFetch;
-  savedCompute: (modelId: string) => Promise<BigMoeCompute | null>;
+  /** The choice for this model or the default for all, or null when there is neither. */
+  savedCompute: (modelId: string, probe: BigMoeProbe | null) => Promise<CurrentCompute>;
+  /** The comparison of a mode with model layers on the NPU, kept per phone and app version. */
+  npuCheck: {
+    load: (modelId: string, compute: BigMoeCompute) => Promise<CheckResult | null>;
+    save: (modelId: string, compute: BigMoeCompute, result: Pick<CheckResult, "verdict" | "agreed" | "places">) => Promise<void>;
+  };
   /** Null for an expert model. */
   savedShape: (modelId: string) => Promise<DenseShape | null>;
   /** Read at every engine start, so a change applies from the next one. */
@@ -69,6 +80,12 @@ export interface BigMoeBackendPorts {
   askMemory: (question: Omit<MemoryQuestion, "loadAnyway">) => void;
   /** The model runs, but with the careful options, because the fast ones failed. */
   sayCareful: (modelName: string, why: FastFailure) => void;
+  /** Reads the user's choice of context, so that a loaded session can be compared with it. */
+  prepareContext: (model: BackendModelRef) => Promise<unknown>;
+  /** The user's choice of context, or the size that fits the model and what is free. */
+  contextSize: (model: BackendModelRef, freeBytes: number | null, modelBytes: number | null) => Promise<number>;
+  /** What this context needs beyond the smallest one, in bytes. */
+  contextExtra: (model: BackendModelRef, tokens: number) => Promise<number>;
 }
 
 interface Session {
@@ -80,6 +97,8 @@ interface Session {
   fellBack: FastFailure | null;
   identity: LoadedSessionIdentity;
   turns: number;
+  /** This model has been seen thinking since it was loaded. */
+  reasons: boolean;
 }
 
 const FAILURE_CLASS: Record<BigMoeError["code"], FallbackFailureClass> = {
@@ -102,6 +121,8 @@ export class BigMoeBackend implements ModelBackend {
 
   private session: Session | null = null;
   private readonly computes = new Map<string, BigMoeCompute>();
+  /** Rows whose mode nobody chose. */
+  private readonly automatic = new Set<string>();
   private readonly dense = new Set<string>();
   /** Rows the user wants loaded with little memory. Each entry counts for one load. */
   private readonly despiteMemory = new Set<string>();
@@ -129,8 +150,12 @@ export class BigMoeBackend implements ModelBackend {
    * on a phone that lacks it: the load then says so and asks.
    */
   async prepare(model: BackendModelRef): Promise<void> {
+    await this.ports.prepareContext(model);
     if (!model.id) return;
-    this.computes.set(model.id, (await this.ports.savedCompute(model.id)) ?? "npu_reads");
+    const { compute, automatic } = await this.ports.savedCompute(model.id, await this.probe());
+    this.computes.set(model.id, compute ?? "npu_reads");
+    if (automatic) this.automatic.add(model.id);
+    else this.automatic.delete(model.id);
     if (await this.ports.savedShape(model.id)) this.dense.add(model.id);
   }
 
@@ -139,8 +164,9 @@ export class BigMoeBackend implements ModelBackend {
   }
 
   /** The choice the next load of this row will use. */
-  setCompute(modelId: string, compute: BigMoeCompute): void {
-    this.computes.set(modelId, compute);
+  setCompute(modelId: string, compute: BigMoeCompute | null): void {
+    if (compute) this.computes.set(modelId, compute);
+    else this.computes.delete(modelId);
   }
 
   loadDespiteMemory(modelId: string): void {
@@ -161,10 +187,11 @@ export class BigMoeBackend implements ModelBackend {
     return this.fail(new BigMoeError("low-memory", t("bigmoe.memory.refused", {
       model: model.displayName, free: gigabytes(free), wanted: gigabytes(wanted),
     })), "load");
+    return { free, size };
   }
 
   loadFingerprint(model: BackendModelRef): string {
-    return `compute=${this.compute(model)};contextSize=${model.contextSize}`;
+    return `compute=${this.compute(model)};contextSize=${contextLabel(model)}`;
   }
 
   loadedModel(): BackendModelRef | null {
@@ -185,6 +212,11 @@ export class BigMoeBackend implements ModelBackend {
     return s && describeTuning(s.tuning, s.loaded.fittedCacheMib, s.fellBack);
   }
 
+  /** What the engine read from the model file. */
+  loadedArchitecture(): string | null {
+    return this.session?.loaded.architecture ?? null;
+  }
+
   contextSize(): number | null {
     return this.session?.loaded.contextSize ?? null;
   }
@@ -200,9 +232,9 @@ export class BigMoeBackend implements ModelBackend {
     if (!native) this.fail(new BigMoeError("not-in-build", t("bigmoe.offer.noEngine")), "load");
     // One engine at a time. The caller releases first; this is the check that it did.
     if (this.session) this.fail(new BigMoeError("start-failed", t("bigmoe.error.stillRunning")), "load");
-    const compute = this.compute(model);
+    const wanted = this.compute(model);
     const offers = this.ports.offers(await this.probe());
-    const offer = offers.find((o) => (o.compute === "cpu_only") === (compute === "cpu_only"));
+    const offer = offers.find((o) => (o.compute === "cpu_only") === (wanted === "cpu_only"));
     if (offer?.reason) {
       const cpuCould = offers.some((o) => o.compute === "cpu_only" && o.reason === null);
       if (cpuCould && model.id) this.ports.ask({ modelId: model.id, modelName: model.displayName, loadFailed: true });
@@ -210,30 +242,35 @@ export class BigMoeBackend implements ModelBackend {
     }
 
     const { free, size } = await this.makeRoom(model, native);
+    const contextSize = await this.ports.contextSize(model, free, size);
 
     const engine = new BigMoeEngine({ native, fetch: this.ports.fetch, onPhase: setBigMoeActivity });
     const coreKhz = this.probeResult?.coreKhz;
-    let tuning = engineTuning({
-      coreKhz, freeBytes: free, modelBytes: size, contextSize: model.contextSize, compute,
-      dense: !!model.id && this.dense.has(model.id),
-    });
+    const contextExtraBytes = await this.ports.contextExtra(model, contextSize).catch(() => 0);
+    let tuning = carefulTuning({ coreKhz, contextSize });
     let fellBack: FastFailure | null = null;
     try {
-      const request = {
-        modelPaths: modelParts(model.filePath).map(plainPath),
-        contextSize: model.contextSize,
-        compute,
-        npuWaitSeconds: await this.ports.npuWaitSeconds(),
+      const npuWaitSeconds = await this.ports.npuWaitSeconds();
+      const open = async (compute: BigMoeCompute): Promise<LoadedEngine> => {
+        const request = { modelPaths: modelParts(model.filePath).map(plainPath), contextSize, compute, npuWaitSeconds };
+        fellBack = null;
+        tuning = engineTuning({
+          coreKhz, freeBytes: free, modelBytes: size, contextSize, contextExtraBytes, compute,
+          dense: !!model.id && this.dense.has(model.id),
+        });
+        try {
+          return await engine.load({ ...request, tuning });
+        } catch (err) {
+          if (!tuning.fast || !(err instanceof BigMoeError && err.fastFailure)) throw err;
+          // Once more, with the same processors and less memory.
+          await this.readLog(native);
+          await settledFreeBytes({ free: this.ports.freeBytes, delay: (ms) => native.delay(ms) }).catch(() => null);
+          tuning = carefulTuning({ coreKhz, contextSize });
+          fellBack = err.fastFailure;
+          return engine.load({ ...request, tuning });
+        }
       };
-      const loaded = await engine.load({ ...request, tuning }).catch(async (err) => {
-        if (!tuning.fast || !(err instanceof BigMoeError && err.fastFailure)) throw err;
-        // Once more, with the same processors and less memory.
-        await this.readLog(native);
-        await settledFreeBytes({ free: this.ports.freeBytes, delay: (ms) => native.delay(ms) }).catch(() => null);
-        tuning = carefulTuning({ coreKhz, contextSize: model.contextSize });
-        fellBack = err.fastFailure;
-        return engine.load({ ...request, tuning });
-      });
+      const { loaded, compute } = await this.compared(engine, model, wanted, open);
       this.lastError = null;
       this.lastExit = null;
       this.lastNpu = loaded.npu ? `${loaded.npu.state}${loaded.npu.line ? `: ${loaded.npu.line}` : ""}` : "not asked for";
@@ -245,6 +282,7 @@ export class BigMoeBackend implements ModelBackend {
         tuning,
         fellBack,
         turns: 0,
+        reasons: false,
         identity: {
           serial: issueSessionSerial(),
           backend: ID,
@@ -266,6 +304,48 @@ export class BigMoeBackend implements ModelBackend {
         this.ports.ask({ modelId: model.id, modelName: model.displayName, loadFailed: true });
       }
       this.fail(error, "load");
+    }
+  }
+
+  /**
+   * With model layers on the NPU the engine compares nothing itself. So LODNARB does, once: both
+   * processors name the next word at the same places of a fixed text. Where nobody chose the mode, a
+   * failure leads to "NPU reads, CPU writes", which the engine checks at every load.
+   */
+  private async compared(
+    engine: BigMoeEngine, model: BackendModelRef, wanted: BigMoeCompute, open: (on: BigMoeCompute) => Promise<LoadedEngine>,
+  ): Promise<{ loaded: LoadedEngine; compute: BigMoeCompute }> {
+    const { id } = model;
+    if (!id || !placesLayers(wanted)) return { loaded: await open(wanted), compute: wanted };
+    const refuse = (agreed: number, places: number): never => {
+      throw new BigMoeError("npu-unavailable", t("bigmoe.error.npu", { reason: t("compute.failed.check", { agreed, places }) }));
+    };
+    const words = () => nextWords({
+      completion: async ({ prompt }) => ({ text: await engine.nextWord(prompt) }),
+      clearCache: async () => undefined, // No chat begins with this text.
+    });
+    const known = await this.ports.npuCheck.load(id, wanted);
+    if (known && known.verdict !== "passed") refuse(known.agreed, known.places);
+    if (known) return { loaded: await open(wanted), compute: wanted };
+
+    await open("cpu_only");
+    const expected = await words();
+    await engine.stop();
+    try {
+      const loaded = await open(wanted);
+      const agreed = agreement(expected, await words());
+      const verdict = agreed >= CHECK_NEEDED ? "passed" as const : "failed" as const;
+      await this.ports.npuCheck.save(id, wanted, { verdict, agreed, places: CHECK_PLACES });
+      if (verdict === "failed") refuse(agreed, CHECK_PLACES);
+      return { loaded, compute: wanted };
+    } catch (err) {
+      await engine.stop().catch(() => undefined);
+      if (err instanceof BigMoeError && err.code === "engine-ended") {
+        await this.ports.npuCheck.save(id, wanted, { verdict: "ended", agreed: 0, places: CHECK_PLACES });
+      }
+      if (!this.automatic.has(id)) throw err;
+      this.computes.set(id, "npu_reads");
+      return { loaded: await open("npu_reads"), compute: "npu_reads" };
     }
   }
 
@@ -321,11 +401,14 @@ export class BigMoeBackend implements ModelBackend {
       const thinking = typeof options.enableThinking === "boolean"
         ? { chat_template_kwargs: { enable_thinking: options.enableThinking } } : {};
       const fitted = await this.fit(session, messages, options, thinking);
-      const outputLimit = refineOutputLimit(options.outputLimit, loaded.contextSize, fitted.measure);
+      const { outputLimit, budget } = limits(options, loaded.contextSize, fitted.measure, session.reasons);
+      const maker = options.makerSampling ? makerSampling(loaded.architecture, options.enableThinking !== false) : null;
+      const kept = options.makerSampling?.except ?? [];
       const sampling = requestedSampling(ID, {
         temperature: options.temperature,
         penaltyRepeat: options.penaltyRepeat,
         ...chosenControls(options),
+        ...(maker && Object.fromEntries(Object.entries(maker).filter(([control]) => !kept.includes(control)))),
       });
 
       let figures: EngineRunFigures = {};
@@ -339,6 +422,7 @@ export class BigMoeBackend implements ModelBackend {
             ...thinking,
             ...definedOnly({
               max_tokens: outputLimit?.effective ?? options.maxTokens,
+              reasoning_budget_tokens: budget,
               temperature: sampling.temperature,
               repeat_penalty: sampling.penaltyRepeat,
               repeat_last_n: sampling.penaltyLastN,
@@ -351,6 +435,7 @@ export class BigMoeBackend implements ModelBackend {
           figures = answer.figures;
           finishReason = answer.completion.finishReason;
           written.finish(answer.completion.reasoning, answer.completion.content);
+          if (answer.completion.reasoning.trim()) session.reasons = true;
         } catch (err) {
           // After a stop, a broken stream is the stop. The text so far is the answer.
           if (stopped && err instanceof ChatClientError) {
@@ -551,6 +636,21 @@ export class BigMoeBackend implements ModelBackend {
       },
     };
   }
+}
+
+/** What this answer may take, and of that the thinking, so that the answer always has its share. */
+function limits(options: BackendGenerateOptions, contextSize: number, prompt: PromptMeasure, reasons: boolean) {
+  const outputLimit = refineOutputLimit(options.outputLimit, contextSize, prompt);
+  const room = contextSize - prompt.tokens;
+  if (!outputLimit || options.enableThinking === false || options.thinkingLimit === undefined || room < MIN_OUTPUT_TOKENS) {
+    return { outputLimit };
+  }
+  const plan = planThinking({ answer: outputLimit.requested, room, limit: options.thinkingLimit, reasons });
+  const wanted = Math.max(outputLimit.requested, reasons ? outputLimit.requested + plan.thinking : 0);
+  return {
+    outputLimit: { ...resolveOutputLimit(wanted, contextSize, prompt), effective: plan.maxTokens, thinking: plan.thinking },
+    budget: plan.thinking,
+  };
 }
 
 function definedOnly<T extends object>(value: T): Partial<T> {

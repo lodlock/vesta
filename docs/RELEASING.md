@@ -715,15 +715,15 @@ the app.
 - **Preferred: the current code with profile `full`.** It brings GenieX back and keeps everything
   added since 1223.
 - **The old code (1223, commit `708f213`) with a higher number.** Its database is at version 21 and
-  it opens one at version 23: it skips migrations it does not know and ignores the two added
-  columns (`conversations.writing_mode`, `conversations.sampling`). Checked on real SQLite
-  (2026-12-27): reading, writing, renaming and deleting chats work, and the added values survive.
+  it opens one at version 24: it skips migrations it does not know and ignores the added
+  columns (`conversations.writing_mode`, `conversations.sampling`, `conversations.prompt`). Checked on real SQLite
+  (2026-12-27, before the third column): reading, writing, renaming and deleting chats work, and the added values survive.
   - The old allocator counts from the shared ledger, so its next number is above the last build
     from the same PC. It knows nothing of builds made on GitHub: compare the number with the
     installed one first.
   - **Before going back, choose a model that is not on BigMoE.** 1223 does not know that engine and
     would load such a file with llama.cpp, whole, into memory.
-  - Chats that hold no message, only a writing mode or sampling values, may disappear.
+  - Chats that hold no message, only a writing mode, sampling values or own instructions, may disappear.
 
 **There is no backup of chats.** The app has no export. Android's own backup is allowed but stops at
 25 MB for the whole app, which the models alone exceed. Installing over the app keeps the data.

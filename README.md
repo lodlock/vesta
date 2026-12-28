@@ -245,7 +245,7 @@ LODNARB ships with **no model bundled** — you choose what to download and keep
 | Nomic Embed v1.5 | On-device document search (RAG) — pair with a chat model | ~90 MB |
 
 All Apache-2.0. On Adreno (Snapdragon) devices, llama.cpp's GPU backend only
-accepts `Q4_0`/`Q6_K` quants; on CPU-bound SoCs (e.g. Pixel's Tensor G5),
+works with some quants (`Q4_0` is the best choice); on CPU-bound SoCs (e.g. Pixel's Tensor G5),
 `Q4_K_M` is ideal.
 
 ---
@@ -398,6 +398,11 @@ community and development builds all differ); see
   and does not run anywhere else, so NPU support depends on Qualcomm publishing
   an asset for your exact SoC. Devices other than the validated target are
   refused rather than degraded.
+- **GPU modes are experimental.** Each model can be set to run on the CPU, GPU, NPU
+  or a split of two, where the phone, engine and file allow it. With llama.cpp the GPU
+  works only on Adreno in newer Snapdragon 8 chips, and it has not been tested on any
+  phone yet; LODNARB compares its results with the CPU before the first use. Mali and
+  other GPUs are not supported. See [docs/COMPUTE-MODES.md](docs/COMPUTE-MODES.md).
 - **Model families beyond the validated ones are not guaranteed.** Some hub
   models load and generate; others fail at the runtime boundary with the
   runtime's own error. Diagnostics reports which.
@@ -497,6 +502,7 @@ vesta/
 | Document | Description |
 |----------|-------------|
 | [Qualcomm NPU backend](docs/NPU-BACKEND.md) | **Build requirements, licensing, model bundles, error codes** |
+| [Processor per model](docs/COMPUTE-MODES.md) | CPU, GPU, NPU and split modes, their limits, what was tested |
 | [Releasing](docs/RELEASING.md) | Installing official APKs, signing modes, key setup, verification |
 | [Architecture](docs/ARCHITECTURE.md) | System design, principles, data flows |
 | [Specification](docs/SPEC.md) | Database schemas, tool schemas, API contracts |

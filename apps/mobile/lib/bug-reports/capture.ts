@@ -11,6 +11,7 @@
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 
+import type { PromptEdits } from "../orchestrator/prompt-edits";
 import { t, type StringId } from "../strings";
 import type { Message } from "../orchestrator/types";
 import { countRepeat, createReport, capturedCount, getReport, getSettings, MAX_CAPTURED, reportForMessage, updateReport } from "./store";
@@ -61,9 +62,10 @@ export function runningVersion(): { version: string | null; commit: string | nul
 
 export async function collectFacts(when: Fact["when"]): Promise<Fact[]> {
   const facts = new Facts(when);
-  const [phone, device, running, build, session, run, config] = await Promise.all([
+  const [phone, device, hardware, running, build, session, run, config] = await Promise.all([
     attempt(() => (require("../native/bug-reports") as typeof import("../native/bug-reports")).phoneState()),
     attempt(() => (require("../native/system-actions") as typeof import("../native/system-actions")).getDeviceInfo()),
+    attempt(() => (require("../native/system-actions") as typeof import("../native/system-actions")).getComputeHardware()),
     attempt(runningVersion),
     attempt(() => (require("../build/provenance") as typeof import("../build/provenance")).getBuildProvenance()),
     attempt(() => (require("../llm/llm-engine") as typeof import("../llm/llm-engine")).loadedSession() ?? "none"),
@@ -105,6 +107,7 @@ export async function collectFacts(when: Fact["when"]): Promise<Fact[]> {
     facts.add("engine", "firstTokenMs", last.ttftMs);
     facts.add("engine", "promptTokens", last.promptTokens);
     facts.add("engine", "answerTokens", last.generatedTokens);
+    facts.add("engine", "readPerSecond", last.prefillTokensPerSecond);
     facts.add("engine", "tokensPerSecond", last.decodeTokensPerSecond);
     facts.add("engine", "stopReason", last.stopReason);
     facts.add("engine", "sampling", last.requestedSampling && await attempt(() =>
@@ -116,11 +119,15 @@ export async function collectFacts(when: Fact["when"]): Promise<Fact[]> {
   facts.add("settings", "threads", config?.perf.threads);
   facts.add("settings", "keepInMemory", config?.perf.useMlock);
   facts.add("settings", "smallCache", config?.perf.kvQuant);
+  facts.add("settings", "ownPrompts", config?.ownPrompts);
   facts.add("settings", "confirmActions", config && config.confirm !== "false");
 
   facts.add("phone", "android", phone && `${phone.androidVersion} (API ${phone.sdk})`);
   facts.add("phone", "chip", device?.soc);
   facts.add("phone", "abi", phone?.abi);
+  facts.add("phone", "gpu", hardware?.gpu);
+  facts.add("phone", "gpuDriver", hardware?.driver);
+  facts.add("phone", "i8mm", hardware?.i8mm);
   facts.add("phone", "maker", device?.manufacturer, "device");
   facts.add("phone", "model", device?.model, "device");
   facts.add("phone", "memoryTotalMb", device && Math.round(device.totalMemMb));
@@ -140,6 +147,8 @@ async function readConfig() {
   return {
     language: await getConfig("language"),
     confirm: await getConfig("confirm_destructive_actions"),
+    // Whether, never what.
+    ownPrompts: !!(await getConfig("prompt_edits")),
     perf: await getPerfSettings(),
   };
 }
@@ -289,6 +298,20 @@ export async function readChat(incident: Incident, count: number): Promise<NonNu
 export async function readMemories(): Promise<string[]> {
   const { getAllMemories } = require("../storage/database") as typeof import("../storage/database");
   return (await getAllMemories()).map((m) => m.content);
+}
+
+/** The user's own wording, for all chats and for the chat of the report. */
+export async function readPrompts(incident: Incident): Promise<string[]> {
+  const { loadPrompts, usePromptStore } = require("../store/prompt-store") as typeof import("../store/prompt-store");
+  await loadPrompts(incident.conversationId);
+  const { all, byConversation } = usePromptStore.getState();
+  const lines = (edits: PromptEdits | null | undefined, where: string) =>
+    Object.entries(edits ?? {}).flatMap(([kind, edit]) => [
+      ...Object.entries(edit.texts).map(([id, { text }]) => `[${where}, ${kind}, ${id}] ${text}`),
+      ...edit.own.map((s) => `[${where}, ${kind}, ${s.id}] ${s.text}`),
+      ...edit.off.map((id) => `[${where}, ${kind}, ${id}] off`),
+    ]);
+  return [...lines(all, "all chats"), ...lines(incident.conversationId ? byConversation[incident.conversationId] : null, "this chat")];
 }
 
 /** The error on screen: the report made when it appeared, or a new one. */

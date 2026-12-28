@@ -335,8 +335,9 @@ export function toolDescription(
   return lang === "it" ? def.description_it : def.description_en;
 }
 
-export function formatToolsForPrompt(lang: "it" | "en"): string {
-  return MVP_TOOLS.map((t) => {
+/** All tools, or only the named ones, in the order of the registry. */
+export function formatToolsForPrompt(lang: "it" | "en", names?: readonly string[]): string {
+  return MVP_TOOLS.filter((t) => !names || names.includes(t.name)).map((t) => {
     const desc = lang === "it" ? t.description_it : t.description_en;
     const props = Object.entries(t.parameters.properties);
     const paramsBlock =

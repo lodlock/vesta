@@ -103,10 +103,10 @@ describe("warmSessionCache", () => {
     await warmSessionCache();
     expect(mockRestore).toHaveBeenCalledTimes(1);
     const prefix = mockRestore.mock.calls[0][0];
-    // Italian persona (language config mocked to "it"), tools included, and
+    // Italian persona (language config mocked to "it"), as a new chat starts: without actions, and
     // strictly time-free — the same invariants prompt-builder.test.ts locks.
     expect(prefix).toContain("Sei LODNARB");
-    expect(prefix).toContain("Strumenti disponibili:");
+    expect(prefix).not.toContain("Strumenti disponibili:");
     expect(prefix).not.toContain("Contesto temporale corrente:");
   });
 

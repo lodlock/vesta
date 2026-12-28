@@ -9,7 +9,9 @@ import {
   applied, CHAT_CONTROLS, isUnusual, matchesPreset, MAX_OWN_PRESETS, MAX_PRESET_NAME, parseControl, PRESETS, RANGES,
   takesControl, withPreset, type ChatControl, type ChatSampling, type SamplingLevels,
 } from "../lib/llm/chat-sampling";
+import { bigMoeBackend } from "../lib/llm/backends/bigmoe-instance";
 import { loadedBackendId } from "../lib/llm/llm-engine";
+import { DEFAULT_THINKING_LIMIT, endsThinking, THINKING_LIMITS, type ThinkingChoice } from "../lib/llm/thinking-budget";
 import type { RunBackendId } from "../lib/llm/run-record";
 import { loadSampling, useSamplingStore } from "../lib/store/sampling-store";
 import { useWritingModeStore, writingModeFor } from "../lib/store/writing-mode-store";
@@ -125,7 +127,7 @@ export default function SamplingScreen() {
 
   const lane = loadedBackendId();
   const values = chatId === null ? user : chat;
-  const levels: SamplingLevels = { user, chat, writingTemperature: writing?.temperature };
+  const levels: SamplingLevels = { user, chat, writingTemperature: writing?.temperature, architecture: bigMoeBackend.loadedArchitecture() };
   const saved = (write: Promise<void>) => void write.then(() => setError(null), () => setError(t("sampling.notSaved")));
   const change = (next: ChatSampling) => {
     const store = useSamplingStore.getState();
@@ -137,6 +139,10 @@ export default function SamplingScreen() {
     else next[control] = value;
     change(next);
   };
+  const setThinking = (thinking: ThinkingChoice | undefined) => change({ ...values, thinking });
+  const tokens = (n: number) => n.toLocaleString("en-US");
+  // A value from an older or newer version of the app is shown as well.
+  const limits = [...new Set<number>([...THINKING_LIMITS, ...(typeof values.thinking === "number" ? [values.thinking] : [])])].sort((a, b) => a - b);
   const savePreset = () => {
     const name = presetName.trim();
     saved(useSamplingStore.getState().setPresets([...presets.filter((p) => p.name !== name), { name, values }]));
@@ -150,7 +156,8 @@ export default function SamplingScreen() {
         onPress: () => saved(useSamplingStore.getState().setPresets(presets.filter((p) => p.name !== name))),
       },
     ]);
-  const isSet = Object.keys(values).length > 0;
+  const isSet = Object.values(values).some((v) => v !== undefined);
+  const styled = Object.entries(values).some(([k, v]) => k !== "thinking" && v !== undefined);
   const canSave = isSet && presetName.trim() !== "" && (presets.length < MAX_OWN_PRESETS || presets.some((p) => p.name === presetName.trim()));
 
   return (
@@ -162,21 +169,40 @@ export default function SamplingScreen() {
       <View style={styles.row}>
         <Choice
           label={t(chatId === null ? "sampling.preset.none" : "sampling.preset.followAll")}
-          selected={!isSet}
-          onPress={() => change({})}
+          selected={!styled}
+          onPress={() => change(values.thinking === undefined ? {} : { thinking: values.thinking })}
           testID="sampling-preset-none"
         />
         {(["precise", "balanced", "creative"] as const).map((id) => (
-          <Choice key={id} label={t(`sampling.preset.${id}`)} selected={isSet && matchesPreset(values, PRESETS[id])}
+          <Choice key={id} label={t(`sampling.preset.${id}`)} selected={styled && matchesPreset(values, PRESETS[id])}
             onPress={() => change(withPreset(values, PRESETS[id]))} testID={`sampling-preset-${id}`} />
         ))}
         {presets.map((p) => (
-          <Choice key={p.name} label={p.name} selected={isSet && matchesPreset(values, p.values)}
+          <Choice key={p.name} label={p.name} selected={styled && matchesPreset(values, p.values)}
             onPress={() => change(withPreset(values, p.values))} testID={`sampling-own-${p.name}`} />
         ))}
       </View>
       {writing && values.temperature === undefined && <Text style={styles.hint}>{t("sampling.writingNote")}</Text>}
       <Text style={styles.hint}>{t("sampling.actionsNote")}</Text>
+
+      <Text style={styles.heading}>{t("thinking.title")}</Text>
+      <Text style={styles.hint}>{t("thinking.hint")}</Text>
+      <View style={styles.row}>
+        <Choice label={t(chatId === null ? "thinking.automatic" : "thinking.followAll")} selected={values.thinking === undefined}
+          onPress={() => setThinking(undefined)} testID="thinking-automatic" />
+        <Choice label={t("thinking.off")} selected={values.thinking === "off"} onPress={() => setThinking("off")} testID="thinking-off" />
+        {limits.map((n) => (
+          <Choice key={n} label={t("thinking.limit", { tokens: tokens(n) })} selected={values.thinking === n}
+            onPress={() => setThinking(n)} testID={`thinking-${n}`} />
+        ))}
+        <Choice label={t("thinking.on")} selected={values.thinking === "on"} onPress={() => setThinking("on")} testID="thinking-on" />
+      </View>
+      {values.thinking === undefined && (chatId === null || user.thinking === undefined) && (
+        <Text style={styles.hint}>{t("thinking.note.automatic", { tokens: tokens(DEFAULT_THINKING_LIMIT) })}</Text>
+      )}
+      {lane !== null && !endsThinking(lane) && (
+        <Text style={styles.hint} testID="thinking-cannot-end">{t("thinking.note.cannotEnd")}</Text>
+      )}
 
       <TouchableOpacity onPress={() => setAdvanced(!advanced)} style={styles.reset} accessibilityRole="button"
         accessibilityState={{ expanded: advanced }} testID="sampling-advanced">

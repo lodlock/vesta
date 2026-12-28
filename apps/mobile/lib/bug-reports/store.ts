@@ -137,7 +137,7 @@ export function createReport(incident: Incident, status: "captured" | "draft", t
     modifiedAt: now,
     text: { title, description: "", steps: "", expected: "", actual: "" },
     include: nothingIncluded(),
-    attached: { chat: null, memories: null, error: null },
+    attached: { chat: null, memories: null, prompts: null, error: null },
     incident: clean(incident),
     repeats: 0,
     copiedAt: null,

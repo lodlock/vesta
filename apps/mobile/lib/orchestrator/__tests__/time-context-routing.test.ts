@@ -102,7 +102,7 @@ describe("temporal requests are answered without the model", () => {
   test("get_time stays authoritative: the model may not compute an offset", async () => {
     // The deterministic layer answers the common phrasings; for the rest the
     // model has the tool, and the prompt forbids it from guessing instead.
-    await send("This is a new message.");
+    await send("How far ahead of us are the clocks in Tokyo?");
     const system: string = mockGenerate.mock.calls[0][0][0].content;
     expect(system).toContain("get_time");
     expect(system).toContain("never work out a UTC offset yourself");

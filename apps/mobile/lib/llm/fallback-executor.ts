@@ -95,6 +95,7 @@
  *   caller sees exactly the error it would have seen with no executor present.
  */
 
+import type { ThinkingChoice } from "./thinking-budget";
 import type { CompletionMessage, CompletionResult } from "./llm-engine";
 import type { GenerateOptions } from "./types";
 import type { BackendCleanupReceipt, LoadedSessionIdentity } from "./cleanup-receipt";
@@ -358,7 +359,7 @@ export interface FallbackExecutorPorts {
   /** Load the exact target with its pinned compute. Throws the lane's words. */
   load(target: ExecutionTarget, row: InstalledModel): Promise<void>;
   /** The LOADED model's own thinking preference, read after the load. */
-  thinkingMode(args: { suppressed: boolean }): Promise<boolean | undefined>;
+  thinkingMode(args: { suppressed: boolean; choice?: ThinkingChoice }): Promise<boolean | undefined>;
   /**
    * The sticky-fallback claim on the session this run would fall back FROM.
    *
@@ -584,6 +585,8 @@ export interface FallbackGenerationRequest {
   userMessageId: string | null;
   /** LODNARB's own reasoning suppression for this surface. Wins over a preference. */
   suppressThinking: boolean;
+  /** The user's choice for this chat or all chats. It holds for a fallback model too. */
+  thinkingChoice?: ThinkingChoice;
   /**
    * Whose choice the loaded primary is: the global selection, or the
    * conversation's thread routing override. Provenance, recorded on the run
@@ -2730,7 +2733,10 @@ export async function runGenerationWithFallback(
         // is deliberately dropped rather than reused.
         let enableThinking: boolean | undefined;
         try {
-          enableThinking = await ports.thinkingMode({ suppressed: request.suppressThinking });
+          enableThinking = await ports.thinkingMode({
+            suppressed: request.suppressThinking,
+            ...(request.thinkingChoice === undefined ? {} : { choice: request.thinkingChoice }),
+          });
         } catch {
           // Unreadable means "say nothing and let the model's template default
           // stand" — the same answer `turnThinkingMode` gives on failure.

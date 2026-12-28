@@ -25,7 +25,7 @@ made and the list says so; nothing is ever deleted by the app.
 ## What is fixed at the fault
 
 Version and build, commit, optional parts, loaded model and engine, the last finished answer's
-figures, settings, Android and chip, memory, storage, heat, battery, and the last 40 lines of the
+figures, settings, Android, chip and graphics driver, memory, storage, heat, battery, and the last 40 lines of the
 event log. The incident is written once; no function changes it. Every value is marked as measured
 at the fault or later, when the report was made. A missing one is `not available` (asked for, not
 given), `not collected` (never asked for) or `excluded by the user`.

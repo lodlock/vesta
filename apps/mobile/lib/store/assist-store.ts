@@ -77,6 +77,7 @@ import {
   type AssistTurnEvidence,
 } from "./assist-session";
 import { useChatStore } from "./chat-store";
+import { promptEditFor } from "./prompt-store";
 import {
   cancelHandoff,
   confirmHandoff,
@@ -868,6 +869,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
       const generateStartedAt = Date.now();
       const res = await processMessage(text, [], language(), undefined, undefined, undefined, {
         assistMode: true,
+        prompt: await promptEditFor(null, "assistant").catch(() => null),
       });
       const lastCompletion = getLastCompletion();
       recordAssistTurn({
