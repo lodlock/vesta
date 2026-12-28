@@ -137,6 +137,9 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Code of others is compiled here; it needs no GitHub token, not even the read-only one.
+          persist-credentials: false
       # Everything that decides what the finished engine is.
       - uses: actions/cache@v6
         id: built
