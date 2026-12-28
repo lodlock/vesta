@@ -150,6 +150,8 @@ export interface GenerationMetadata {
   stopReason?: string;
   /** Requested vs effective output limit of the run (../llm/output-limit). Absent: none set. */
   outputLimit?: import("./output-limit").OutputLimit;
+  /** The sampling values the run was sent. Absent on messages from before it was kept. */
+  sampling?: import("./sampling").RequestedSampling;
   historyTrimmed?: boolean;
   /**
    * Whether the runtime continued an existing session instead of building one.
@@ -308,6 +310,7 @@ export function generationMetadataFromRun(
   if (run.contextSize !== undefined) meta.contextSize = run.contextSize;
   if (run.stopReason !== undefined) meta.stopReason = run.stopReason;
   if (run.outputLimit !== undefined) meta.outputLimit = { ...run.outputLimit };
+  if (run.requestedSampling !== undefined) meta.sampling = { ...run.requestedSampling };
   if (run.historyTrimmed !== undefined) meta.historyTrimmed = run.historyTrimmed;
   if (run.reusedSession !== undefined) meta.reusedSession = run.reusedSession;
   if (extra.generations !== undefined) meta.generations = extra.generations;
@@ -692,6 +695,11 @@ export interface MetadataRow {
   value: string;
 }
 
+const SAMPLING_ROWS = [
+  ["temperature", "Temperature"], ["topP", "Top-p"], ["topK", "Top-k"], ["minP", "Min-p"],
+  ["penaltyRepeat", "Repeat penalty"], ["penaltyLastN", "Repeat window"], ["seed", "Seed"],
+] as const;
+
 /**
  * The expanded view: every fact this record actually holds, in reading order.
  *
@@ -740,6 +748,12 @@ export function generationMetadataRows(meta: GenerationMetadata): MetadataRow[] 
   if (meta.outputLimit) {
     const l = meta.outputLimit;
     push("Output limit", outputLimitLine(l));
+  }
+  const sampled = meta.sampling;
+  if (sampled) {
+    for (const [control, name] of SAMPLING_ROWS) {
+      if (sampled[control] !== undefined) push(name, String(sampled[control]));
+    }
   }
   // Booleans go through their own branch: `push` drops falsy values, and "no"
   // is an answer here, not an absence.

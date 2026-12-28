@@ -1,6 +1,7 @@
 import React from "react";
 import { Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
-import { buildWritingPrompt, WRITING_TEMPERATURES, type WritingMode } from "../lib/orchestrator/writing-prompt";
+import { WRITING_PRESETS } from "../lib/llm/chat-sampling";
+import { buildWritingPrompt, type WritingMode } from "../lib/orchestrator/writing-prompt";
 import type { Language } from "../lib/orchestrator/types";
 import { t } from "../lib/strings";
 import { colors, radii, spacing, typography } from "../lib/theme";
@@ -9,12 +10,15 @@ import { colors, radii, spacing, typography } from "../lib/theme";
 export function WritingModePicker({
   visible,
   mode,
+  chatTemperature,
   language,
   onChange,
   onClose,
 }: {
   visible: boolean;
   mode: WritingMode | null;
+  /** Set in this chat's answer style; it then replaces the creativity. */
+  chatTemperature?: number;
   language: Language;
   onChange: (mode: WritingMode | null) => void;
   onClose: () => void;
@@ -28,8 +32,8 @@ export function WritingModePicker({
             <Text style={styles.text}>{t("writing.explain")}</Text>
             <Text style={styles.heading}>{t("writing.creativity")}</Text>
             <View style={styles.row}>
-              {WRITING_TEMPERATURES.map((value) => {
-                const selected = mode?.temperature === value;
+              {WRITING_PRESETS.map(({ temperature: value }) => {
+                const selected = chatTemperature === undefined && mode?.temperature === value;
                 return (
                   <TouchableOpacity
                     key={value}
@@ -45,6 +49,9 @@ export function WritingModePicker({
               })}
             </View>
             <Text style={styles.caption}>{t("writing.creativityHint")}</Text>
+            {mode && chatTemperature !== undefined && (
+              <Text style={styles.caption} testID="writing-own-temperature">{t("writing.ownTemperature", { value: chatTemperature })}</Text>
+            )}
             <Text style={styles.heading}>{t("writing.instruction")}</Text>
             <Text style={styles.caption} selectable>{buildWritingPrompt(language)}</Text>
           </ScrollView>

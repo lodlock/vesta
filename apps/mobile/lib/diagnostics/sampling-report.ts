@@ -73,6 +73,10 @@ export function samplingLines(
   if (sampling.topP !== undefined) {
     lines.push({ label: label("topP", lane, "Top-p"), value: String(sampling.topP) });
   }
+  for (const [control, name] of [["topK", "Top-k"], ["minP", "Min-p"], ["seed", "Seed"]] as const) {
+    const value = sampling[control];
+    if (value !== undefined) lines.push({ label: label(control, lane, name), value: String(value) });
+  }
   // The row this section was built for. Rendered even on a lane where the value
   // is approximate, and labelled as approximate there — the alternative is a
   // reader who cannot tell a lane with the control off from a lane that has it.
@@ -120,7 +124,7 @@ export function samplingLimitNote(lane: RunBackendId): string | null {
     .map(([control]) => control);
   if (unsupported.length === 0) return null;
   const names = unsupported
-    .map((c) => (c === "penaltyLastN" ? "a repeat window" : "stop sequences"))
+    .map((c) => (c === "penaltyLastN" ? "a repeat window" : c === "minP" ? "min-p" : "stop sequences"))
     .join(" and ");
   return `This runtime has no parameter for ${names}, so none is sent.`;
 }

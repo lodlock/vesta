@@ -79,7 +79,9 @@ export type TurnPassKind =
   /** The second pass that answers from a read/query tool's data. */
   | "query-followup"
   /** The retry after unparseable tool-call JSON. */
-  | "malformed-retry";
+  | "malformed-retry"
+  /** The user has sampling values of their own and the first pass was an action. */
+  | "action-recheck";
 
 /** The session state a pass generated against, as the backend decided it. */
 export interface TurnPassSessionScope {

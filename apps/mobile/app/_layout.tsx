@@ -304,6 +304,7 @@ export default function RootLayout() {
             name="diagnostics"
             options={{ title: "Diagnostics" }}
           />
+          <Stack.Screen name="sampling" options={{ title: t("sampling.title") }} />
           <Stack.Screen name="bug-reports" options={{ title: t("bug.title") }} />
           <Stack.Screen name="bug-report" options={{ title: t("bug.report") }} />
           <Stack.Screen name="bug-report-preview" options={{ title: t("bug.preview.title") }} />

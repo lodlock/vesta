@@ -20,7 +20,7 @@ import { adapterAttemptFailure } from "../attempt-failure";
 import { estimateTokens, trimHistoryToFit } from "../context-budget";
 import { refineOutputLimit, MIN_OUTPUT_TOKENS } from "../output-limit";
 import { ENGINE_ENDED, recordRun } from "../run-record";
-import { requestedSampling } from "../sampling";
+import { chosenControls, requestedSampling } from "../sampling";
 import type {
   BackendDiagnostics,
   BackendGenerateOptions,
@@ -263,6 +263,7 @@ export class BigMoeBackend implements ModelBackend {
       const sampling = requestedSampling(ID, {
         temperature: options.temperature,
         penaltyRepeat: options.penaltyRepeat,
+        ...chosenControls(options),
       });
 
       let figures: EngineRunFigures = {};
@@ -278,6 +279,11 @@ export class BigMoeBackend implements ModelBackend {
               max_tokens: outputLimit?.effective ?? options.maxTokens,
               temperature: sampling.temperature,
               repeat_penalty: sampling.penaltyRepeat,
+              repeat_last_n: sampling.penaltyLastN,
+              top_p: sampling.topP,
+              top_k: sampling.topK,
+              min_p: sampling.minP,
+              seed: sampling.seed,
             }),
           }, { onDelta: written.add, signal: abort.signal });
           figures = answer.figures;

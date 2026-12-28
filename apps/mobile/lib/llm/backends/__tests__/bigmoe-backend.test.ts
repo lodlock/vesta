@@ -256,14 +256,14 @@ describe("generate", () => {
   it("streams, and records the engine's own figures", async () => {
     engine.turn = (turn) => { turn.text("One "); turn.text("twö"); turn.finish(); };
     const tokens: string[] = [];
-    const result = await backend.generate(hello, { purpose: "chat", temperature: 0.7, maxTokens: 100, enableThinking: false } as never, (x) => tokens.push(x));
+    const result = await backend.generate(hello, { purpose: "chat", temperature: 0.7, topP: 0.8, topK: 20, minP: 0.1, seed: 7, penaltyLastN: 90, maxTokens: 100, enableThinking: false } as never, (x) => tokens.push(x));
     expect(tokens.join("")).toBe("One twö");
     expect(result).toMatchObject({ text: "One twö", tokensPredicted: 5, tokensPerSecond: 7.5, stoppedByUser: false });
     expect(result.run).toMatchObject({
       backend: "bigmoe", computeLabel: "NPU read, CPU wrote", promptTokens: 120, cachedPromptTokens: 20,
       ttftMs: 1500, prefillTokensPerSecond: 100, reusedSession: false, stopReason: "stop",
     });
-    expect(engine.bodies[0]).toMatchObject({ stream: true, temperature: 0.7, chat_template_kwargs: { enable_thinking: false } });
+    expect(engine.bodies[0]).toMatchObject({ stream: true, temperature: 0.7, top_p: 0.8, top_k: 20, min_p: 0.1, seed: 7, repeat_last_n: 90, chat_template_kwargs: { enable_thinking: false } });
     expect((await backend.generate(hello, options)).run?.reusedSession).toBe(true);
   });
 

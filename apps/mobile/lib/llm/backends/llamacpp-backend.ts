@@ -10,6 +10,7 @@
 // the fallback: a .gguf carries no target, so if the file loads at all, it runs
 // — on this phone, on a different SoC, on a device with no NPU whatsoever.
 
+import { chosenControls } from "../sampling";
 import {
   loadModel,
   unloadModel,
@@ -79,6 +80,7 @@ export class LlamaCppBackend implements ModelBackend {
       ...(options.penaltyRepeat !== undefined
         ? { penaltyRepeat: options.penaltyRepeat }
         : {}),
+      ...chosenControls(options),
       ...(typeof options.enableThinking === "boolean"
         ? { enableThinking: options.enableThinking }
         : {}),

@@ -667,6 +667,14 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE conversations ADD COLUMN writing_mode TEXT;
     `,
   },
+  {
+    // A conversation's own sampling values as JSON (`lib/llm/chat-sampling.ts`). NULL: none, the
+    // user's defaults apply.
+    version: 23,
+    sql: `
+      ALTER TABLE conversations ADD COLUMN sampling TEXT;
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's
@@ -929,6 +937,7 @@ export async function createConversation(id: string, title?: string): Promise<vo
 const HAS_MESSAGES_SQL = "message_count > 0";
 const HAS_THREAD_OVERRIDE_SQL = "(routing_override IS NOT NULL AND routing_override <> '')";
 const HAS_WRITING_MODE_SQL = "(writing_mode IS NOT NULL AND writing_mode <> '')";
+const HAS_SAMPLING_SQL = "(sampling IS NOT NULL AND sampling <> '')";
 
 /**
  * Persist a conversation's FIRST message, creating its row if needed.
@@ -964,7 +973,7 @@ export async function getLatestConversation(): Promise<Conversation | null> {
   }>(
     `SELECT id, title, message_count, created_at, updated_at
      FROM conversations
-     WHERE ${HAS_MESSAGES_SQL} OR ${HAS_THREAD_OVERRIDE_SQL} OR ${HAS_WRITING_MODE_SQL}
+     WHERE ${HAS_MESSAGES_SQL} OR ${HAS_THREAD_OVERRIDE_SQL} OR ${HAS_WRITING_MODE_SQL} OR ${HAS_SAMPLING_SQL}
      ORDER BY updated_at DESC
      LIMIT 1`,
   );
@@ -1091,7 +1100,7 @@ export async function setConversationRoutingOverride(
   if (json === null) {
     await d.runAsync(
       `DELETE FROM conversations
-       WHERE id = ? AND message_count = 0 AND NOT ${HAS_WRITING_MODE_SQL}
+       WHERE id = ? AND message_count = 0 AND NOT ${HAS_WRITING_MODE_SQL} AND NOT ${HAS_SAMPLING_SQL}
          AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id = ?)`,
       id,
       id,
@@ -1127,13 +1136,15 @@ export async function getConversationWritingMode(id: string): Promise<string | n
   return row?.writing_mode ?? null;
 }
 
-/** Store or remove the writing mode, under the same row rules as the routing override above. */
-export async function setConversationWritingMode(id: string, json: string | null): Promise<void> {
+/** Store or remove one choice of a conversation, under the same row rules as the routing override above. */
+async function setConversationChoice(
+  column: "writing_mode" | "sampling", otherChoiceSql: string, id: string, json: string | null,
+): Promise<void> {
   const d = await getDatabase();
   if (json === null) {
     await d.runAsync(
       `DELETE FROM conversations
-       WHERE id = ? AND message_count = 0 AND NOT ${HAS_THREAD_OVERRIDE_SQL}
+       WHERE id = ? AND message_count = 0 AND NOT ${HAS_THREAD_OVERRIDE_SQL} AND NOT ${otherChoiceSql}
          AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id = ?)`,
       id,
       id,
@@ -1148,7 +1159,20 @@ export async function setConversationWritingMode(id: string, json: string | null
       now,
     );
   }
-  await d.runAsync("UPDATE conversations SET writing_mode = ? WHERE id = ?", json, id);
+  await d.runAsync(`UPDATE conversations SET ${column} = ? WHERE id = ?`, json, id);
+}
+
+export const setConversationWritingMode = (id: string, json: string | null): Promise<void> =>
+  setConversationChoice("writing_mode", HAS_SAMPLING_SQL, id, json);
+
+export const setConversationSampling = (id: string, json: string | null): Promise<void> =>
+  setConversationChoice("sampling", HAS_WRITING_MODE_SQL, id, json);
+
+/** The conversation's own sampling values, raw, or null for none. */
+export async function getConversationSampling(id: string): Promise<string | null> {
+  const d = await getDatabase();
+  const row = await d.getFirstAsync<{ sampling: string | null }>("SELECT sampling FROM conversations WHERE id = ?", id);
+  return row?.sampling ?? null;
 }
 
 export async function touchConversation(id: string): Promise<void> {

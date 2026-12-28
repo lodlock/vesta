@@ -780,7 +780,11 @@ function withoutNulls<T extends object>(config: T): T {
 export interface NpuGenerateOptions {
   maxTokens?: number;
   temperature?: number;
+  /** Sent only when the user chose them; the SDK then keeps its own defaults, as for a 0. */
   topP?: number;
+  topK?: number;
+  minP?: number;
+  seed?: number;
   /**
    * `SamplerConfig.repetitionPenalty`, named as the SDK names it.
    *

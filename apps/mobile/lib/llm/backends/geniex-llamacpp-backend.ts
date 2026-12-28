@@ -72,7 +72,7 @@ import {
   GENIEX_DIRTY_REASONS,
 } from "./geniex-session-scope";
 import { recordRun } from "../run-record";
-import { requestedSampling } from "../sampling";
+import { chosenControls, requestedSampling } from "../sampling";
 import {
   adapterAttemptFailure,
   backendAttemptFailure,
@@ -472,6 +472,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
     const sampling = requestedSampling("geniex_llama_cpp", {
       temperature: options.temperature,
       penaltyRepeat: options.penaltyRepeat,
+      ...chosenControls(options),
     });
 
     // The output limit against the context this runtime reports it built (the declared size
@@ -493,6 +494,7 @@ export class GenieXLlamaCppBackend implements ModelBackend {
         // field llama.rn sets, through the same `common_sampler_init`. This is
         // the one control that is genuinely identical across the two runtimes.
         repetitionPenalty: sampling.penaltyRepeat,
+        ...chosenControls(sampling),
         enableThinking: options.enableThinking,
         streamTokens: !!onToken,
       });
