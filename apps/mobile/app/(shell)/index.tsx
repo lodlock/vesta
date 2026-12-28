@@ -21,6 +21,7 @@ import { NoticeBanner } from "../../components/NoticeBanner";
 import { FallbackConsentDialog } from "../../components/FallbackConsentDialog";
 import { StallRecoveryDialog } from "../../components/StallRecoveryDialog";
 import { ThreadModelBar, ThreadModelPicker } from "../../components/ThreadModelPicker";
+import { SpeechBar } from "../../components/SpeechControls";
 import { WritingModeBar, WritingModePicker } from "../../components/WritingModePicker";
 import { useWritingModeStore, writingModeFor } from "../../lib/store/writing-mode-store";
 import { useThreadRoutingStore } from "../../lib/store/thread-routing-store";
@@ -329,6 +330,7 @@ export default function ChatScreen() {
         onChange={() => setPickerOpen(true)}
         onReturnToDefault={() => void clearThreadModel()}
       />
+      <SpeechBar />
       <WritingModeBar mode={writing} onPress={() => setWritingOpen(true)} />
 
       <FlatList

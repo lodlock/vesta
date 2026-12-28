@@ -39,7 +39,7 @@ jest.mock("../../native/assist", () => ({
   transferAssistInvocation: jest.fn(async () => "transferred"),
 }));
 jest.mock("../../native/speech", () => ({
-  speak: jest.fn(async () => "done"),
+  canSpeak: () => false, speak: jest.fn(async () => "done"),
   stopSpeaking: jest.fn(),
   setSpeechPowerButtonSilences: jest.fn(),
 }));

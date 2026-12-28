@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
 import type { Language, Message, ToolCallResult } from "../lib/orchestrator/types";
 import { Markdown } from "./Markdown";
+import { PlayAnswerButton } from "./SpeechControls";
 import { splitReasoning } from "../lib/orchestrator/output-channels";
 import { GenerationMetadataLine } from "./GenerationMetadataLine";
 import { TurnFailureNotice } from "./TurnFailureNotice";
@@ -194,6 +195,10 @@ export const ChatBubble = React.memo(function ChatBubble({
           ) : (
             <Markdown content={content} color={colors.assistantText} />
           )
+        ) : null}
+
+        {!isUser && !actionText && !awaitingConfirmation && content ? (
+          <PlayAnswerButton content={content} language={language} />
         ) : null}
 
         {/* A remote answer that did not complete says so whatever the metadata setting is:

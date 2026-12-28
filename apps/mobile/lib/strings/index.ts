@@ -32,6 +32,14 @@ export const EN = {
   "settings.assist.powerButtonSilences.hint":
     "Pressing the sleep/wake button while an answer is spoken stops it, without opening the app. The screen stays on while the answer is read, so it never stops on its own.",
 
+  // Play and pause for spoken answers
+  "speech.play": "Play",
+  "speech.pause": "Pause",
+  "speech.continue": "Continue",
+  "speech.stop": "Stop",
+  "speech.playing": "Reading aloud",
+  "speech.paused": "Paused",
+
   // Writing mode of one conversation
   "writing.title": "Writing mode",
   "writing.explain":
