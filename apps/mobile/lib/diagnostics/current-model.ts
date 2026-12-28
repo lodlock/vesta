@@ -53,7 +53,7 @@ import {
 import type { ThreadRoutingChange } from "../store/thread-routing-store";
 
 /** How each runtime is named in this card. */
-const RUNTIME_LABELS: Record<ModelBackendId, string> = {
+export const RUNTIME_LABELS: Record<ModelBackendId, string> = {
   llama_cpp: "llama.cpp",
   geniex_llama_cpp: "Qualcomm GenieX / llama.cpp",
   qualcomm_npu: "Qualcomm NPU (QAIRT)",
@@ -61,12 +61,16 @@ const RUNTIME_LABELS: Record<ModelBackendId, string> = {
 };
 
 /** What a compute unit is called where a reader will see it. */
-const COMPUTE_LABELS: Record<LoadedSessionIdentity["computeUnit"], string> = {
+export const COMPUTE_LABELS: Record<LoadedSessionIdentity["computeUnit"], string> = {
   cpu: "CPU",
   gpu: "GPU",
   npu: "Hexagon HTP / NPU",
   hybrid: "Hexagon HTP + CPU (hybrid)",
 };
+
+/** llama.rn shares a model between GPU and CPU, the other engines between NPU and CPU. */
+export const processorName = (live: Pick<LoadedSessionIdentity, "backend" | "computeUnit">): string =>
+  live.backend === "llama_cpp" && live.computeUnit === "hybrid" ? "GPU + CPU (layers shared)" : COMPUTE_LABELS[live.computeUnit];
 
 const NOT_RECORDED = "not recorded";
 
@@ -292,8 +296,7 @@ export function currentModelRows(
             }`,
     },
     { label: "Backend", value: live ? RUNTIME_LABELS[live.backend] : "—" },
-    { label: "Compute", value: !live ? "—" : live.backend === "llama_cpp" && live.computeUnit === "hybrid"
-      ? "GPU + CPU (layers shared)" : COMPUTE_LABELS[live.computeUnit] },
+    { label: "Compute", value: live ? processorName(live) : "—" },
     {
       label: "File / artifact",
       value: live ? (live.filePath.split("/").pop() || live.filePath) : "—",

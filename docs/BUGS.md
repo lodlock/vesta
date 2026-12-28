@@ -4956,6 +4956,22 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
   takeover goes on with a note, and the GPU modes stay off.
 - Entries made before are completed when their card is shown or their model is loaded.
 
+### 157. A thinking limit cut the thought, and the model went on thinking in its answer
+**Status:** Fixed in code, not tried on a phone.
+
+- The engine ends the thinking at an exact token, in the middle of a word. A model that was not finished
+  went on checking itself in the answer until the answer limit.
+- LODNARB now ends it after a sentence with a closing one, and has the answer written on from there
+  (`docs/CONTEXT-AND-THINKING.md`, "The end at the limit").
+- An answer that still contains thinking says so and offers "Write only the final version".
+
+### 158. An answer without an error could not be reported from the chat
+**Status:** Fixed in code, not tried on a phone. "Report a problem" is under every answer of a local model.
+
+### 159. A bug report named a context of 4,096 while the engine used 16,384
+**Status:** Fixed in code, not tried on a phone. The report took the figure from the model's registry
+row; it now asks the engine.
+
 ### 160. The NPU needed a second entry, and the engine had a misleading name
 **Status:** Changed in code, not tried on a phone.
 

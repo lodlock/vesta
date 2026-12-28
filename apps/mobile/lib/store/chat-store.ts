@@ -4,7 +4,8 @@
 
 import { create } from "zustand";
 import { v4 as uuid } from "uuid";
-import { captureFault } from "../bug-reports/capture";
+import { FINAL_VERSION_PROMPT } from "../assist/long-answer";
+import { captureFault, notePhone } from "../bug-reports/capture";
 import type {
   Message,
   Language,
@@ -171,6 +172,8 @@ interface PendingHandoffPrompt {
 export interface SendOptions {
   /** From this message on the model gets the chat without what came before. */
   withoutOlder?: boolean;
+  /** For this answer only, over the settings of the chat. */
+  thinking?: ThinkingChoice;
 }
 
 interface ChatState {
@@ -314,6 +317,10 @@ interface ChatState {
   retryPlanTurn: (failureMessageId: string, opts?: { clearUsageLimit?: boolean }) => Promise<void>;
   /** Answer the same message again, this time without thinking: the first try left no answer. */
   answerWithoutThinking: (messageId: string) => Promise<void>;
+  /** Answers the same message again, with this much thinking. */
+  answerAgain: (messageId: string, thinking: ThinkingChoice) => Promise<void>;
+  /** Ends an answer still being written, and asks for the finished text alone, without thinking. */
+  writeFinalVersion: () => Promise<void>;
 }
 
 /** The one model load in flight, shared by everyone who asks for the model (#131). */
@@ -725,6 +732,9 @@ export const useChatStore = create<ChatState>((set, get) => {
       },
       Date.now() - turnStartedAt,
     );
+
+    // So that a report about this answer, made later, can say how the phone was.
+    if (response.type !== "error" && response.generation && !response.generation.remote) void notePhone();
 
     // Create assistant message based on response type
     let assistantMsg: Message;
@@ -1352,7 +1362,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       // An engine that keeps the conversation must forget it and read the new prompt whole.
       notePrompt(conversationId, null);
     }
-    await completeTurn({ conversationId, language, text, userMsg, history: currentMsgs, stillLive });
+    await completeTurn({ conversationId, language, text, userMsg, history: currentMsgs, stillLive, thinking: opts?.thinking });
   },
 
   stopGenerating: () => {
@@ -1723,7 +1733,24 @@ export const useChatStore = create<ChatState>((set, get) => {
     return { ok: true };
   },
 
-  answerWithoutThinking: async (messageId) => {
+  answerWithoutThinking: (messageId) => get().answerAgain(messageId, "off"),
+
+  writeFinalVersion: async () => {
+    const { conversationId, language, generatingConversationId } = get();
+    if (get().isGenerating) {
+      if (generatingConversationId !== conversationId) return;
+      get().stopGenerating();
+      await new Promise<void>((done) => {
+        const off = useChatStore.subscribe((s) => { if (!s.isGenerating) { off(); done(); } });
+        if (!get().isGenerating) { off(); done(); }
+      });
+      // Another chat was opened meanwhile: nothing is written into that one.
+      if (get().conversationId !== conversationId) return;
+    }
+    await get().sendMessage(FINAL_VERSION_PROMPT[language], { thinking: "off" });
+  },
+
+  answerAgain: async (messageId, thinking) => {
     if (get().isGenerating) return;
     const { conversationId, language, messages } = get();
     const end = messages.findIndex((m) => m.id === messageId);
@@ -1743,7 +1770,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       history: messages.slice(0, at),
       stillLive: () => get().conversationId === conversationId,
       retry: true,
-      thinking: "off",
+      thinking,
     });
   },
 

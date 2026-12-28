@@ -19,7 +19,7 @@ import {
 import { schedulePrefixPersist } from "./session-warmer";
 import { actionGroupsFor } from "./prompt-actions";
 import { isOwn, joinSections, withEdit, type PromptEdit } from "./prompt-edits";
-import { notePromptParts } from "../diagnostics/prompt-parts";
+import { notePromptParts, type PromptParts } from "../diagnostics/prompt-parts";
 import { DEFAULT_THINKING_LIMIT, thinkingRequest } from "../llm/thinking-budget";
 import { notePrompt, promptChangedFor, writingSections, type WritingMode } from "./writing-prompt";
 import { parseResponse, stripThinkTags } from "./response-parser";
@@ -1376,6 +1376,7 @@ async function runTurn(
   // Passing the record by value removes the window rather than narrowing it.
   let turnRun: RunRecord | null = null;
   let turnGenerations = 0;
+  let promptParts: PromptParts | undefined;
   const noteRun = (result: { run?: RunRecord }) => {
     turnGenerations++;
     if (result.run) turnRun = result.run;
@@ -1401,6 +1402,7 @@ async function runTurn(
     const inherited = turnFallback ? undefined : currentFallbackSessionSummary();
     return generationMetadataFromRun(turnRun, {
       generations: turnGenerations,
+      ...(promptParts ? { promptParts: promptParts.parts } : {}),
       ...(turnFallback ? { fallback: turnFallback } : {}),
       ...(inherited ? { fallbackSession: inherited } : {}),
       // The conversation's own model choice, on every turn it applied to —
@@ -1595,7 +1597,7 @@ async function runTurn(
     turnFallback = attempt.fallback;
     notePrompt(conversationId, stablePrefix);
     noteRun(result);
-    notePromptParts([
+    promptParts = notePromptParts([
       ...sections.map((s) => ({ id: isOwn(s.id) ? "own" : writing ? "writing" : s.id, text: s.text })),
       ...messages.slice(stablePrefix ? 1 : 0, -1).map((m) => ({ id: "history", text: m.content })),
       { id: "message", text: messages[messages.length - 1].content },

@@ -68,6 +68,7 @@ import { getLastRun } from "../../lib/llm/run-record";
 import { useModelStore } from "../../lib/store/model-store";
 import { GenieXComputeSelector } from "../GenieXComputeSelector";
 import { StartScreenCard } from "./StartScreenCard";
+import { LiveSwitch } from "../LiveSwitch";
 import { getActiveModel } from "../../lib/models/model-registry";
 import type { InstalledModel } from "../../lib/models/types";
 import {
@@ -848,6 +849,21 @@ export default function SettingsScreen() {
           activeOpacity={0.8}
         >
           <Text style={styles.btnPrimaryText}>Open Diagnostics</Text>
+        </TouchableOpacity>
+      </View>
+
+      <Text style={styles.sectionTitle}>{t("live.title")}</Text>
+      <View style={styles.card}>
+        <Text style={styles.knowledgeDesc}>{t("live.hint")}</Text>
+        <LiveSwitch />
+        <TouchableOpacity
+          style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
+          onPress={() => router.navigate("/live-figures")}
+          activeOpacity={0.8}
+          accessibilityRole="button"
+          testID="open-live-figures"
+        >
+          <Text style={styles.btnPrimaryText}>{t("live.open")}</Text>
         </TouchableOpacity>
       </View>
 

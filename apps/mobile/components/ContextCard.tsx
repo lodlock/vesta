@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
-import { contextBytes, contextIsFixed, contextSteps } from "../lib/context/size";
+import { contextBytes, contextIsFixed, contextSteps, contextWarnings, LEAST_CONTEXT, parseContext } from "../lib/context/size";
 import { contextShape, loadContextChoice, saveContextChoice } from "../lib/context/store";
+import { freeMemory } from "../lib/context/device";
+import { FormField } from "./KeyboardAwareForm";
 import { getContextSize, loadedSession } from "../lib/llm/llm-engine";
 import { missingEngine } from "../lib/models/engine-in-build";
 import type { GgufShape } from "../lib/models/gguf-header";
@@ -33,6 +35,8 @@ function Chooser({ model }: { model: InstalledModel }) {
   const reloadActive = useModelStore((s) => s.reloadActive);
   const [known, setKnown] = useState<{ shape: GgufShape | null; choice: number | null } | null>(null);
   const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [free, setFree] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fail = (err: unknown) => setError(err instanceof Error ? err.message : String(err));
   useEffect(() => {
@@ -68,10 +72,13 @@ function Chooser({ model }: { model: InstalledModel }) {
       <Text style={styles.hint}>{note}</Text>
     </TouchableOpacity>
   );
+  const steps = contextSteps(known.shape);
+  const own = parseContext(typed.replace(/[.,\s]/g, ""));
+  const warnings = own === null ? [] : contextWarnings(known.shape, own, free);
   const now = known.choice === null ? t("compute.automatic") : t("context.tokens", { tokens: count(known.choice) });
   return (
     <View style={styles.card}>
-      <TouchableOpacity onPress={() => setOpen(!open)} accessibilityRole="button" accessibilityState={{ expanded: open }}
+      <TouchableOpacity onPress={() => { setOpen(!open); freeMemory().then(setFree, () => setFree(null)); }} accessibilityRole="button" accessibilityState={{ expanded: open }}
         style={styles.header} testID={`context-open-${model.id}`}>
         <Text style={styles.title}>{t("context.title")}</Text>
         <Text style={styles.hint}>
@@ -83,8 +90,21 @@ function Chooser({ model }: { model: InstalledModel }) {
           <Text style={styles.hint}>{t(loaded !== null && model.isActive ? "context.hint.reload" : "context.hint")}</Text>
           <View accessibilityRole="radiogroup" style={styles.choices}>
             {row(null, t("compute.automatic"), t(model.backend === "geniex_llama_cpp" ? "context.automatic.npu" : "context.automatic"))}
-            {contextSteps(known.shape).map((s) => row(s, t("context.tokens", { tokens: count(s) }), memory(s)))}
+            {[...steps, ...(known.choice !== null && !steps.includes(known.choice) ? [known.choice] : [])].map((s) => row(s, t("context.tokens", { tokens: count(s) }), memory(s)))}
           </View>
+          <FormField label={t("context.own")} value={typed} onChangeText={setTyped} keyboardType="number-pad" editable={!busy}
+            helper={own === null ? t("context.ownHelp") : memory(own)} testID={`context-own-${model.id}`} />
+          {warnings.map((w) => (
+            <Text key={w} style={styles.warning} testID={`context-warn-${w}`}>
+              {t(`context.warn.${w}`, { tokens: count(known.shape?.contextLength ?? LEAST_CONTEXT) })}
+            </Text>
+          ))}
+          {own !== null && (
+            <TouchableOpacity onPress={() => { choose(own); setTyped(""); }} disabled={busy} accessibilityRole="button"
+              style={[styles.choice, busy && styles.disabled]} testID={`context-own-use-${model.id}`}>
+              <Text style={styles.text}>{t(warnings.length > 0 ? "context.ownAnyway" : "context.ownUse", { tokens: count(own) })}</Text>
+            </TouchableOpacity>
+          )}
         </>
       )}
       {error && <Text style={styles.error}>{error}</Text>}
@@ -99,6 +119,7 @@ const styles = StyleSheet.create({
   text: { ...typography.body, color: colors.textPrimary },
   hint: { ...typography.caption, color: colors.textSecondary },
   error: { ...typography.caption, color: colors.error },
+  warning: { ...typography.caption, color: colors.warning },
   choices: { gap: spacing.sm },
   choice: { minHeight: 48, justifyContent: "center", padding: spacing.md, borderRadius: radii.sm, borderWidth: 1, borderColor: colors.border },
   selected: { borderColor: colors.accent, backgroundColor: colors.accentSoft },

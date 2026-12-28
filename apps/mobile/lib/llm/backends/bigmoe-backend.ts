@@ -18,8 +18,10 @@ import {
 } from "../cleanup-receipt";
 import { adapterAttemptFailure } from "../attempt-failure";
 import { estimateTokens, trimHistoryToFit } from "../context-budget";
-import { refineOutputLimit, resolveOutputLimit, MIN_OUTPUT_TOKENS, type PromptMeasure } from "../output-limit";
-import { planThinking } from "../thinking-budget";
+import {
+  refineOutputLimit, resolveOutputLimit, MIN_OUTPUT_TOKENS, type PromptMeasure, type ThinkingOutcome,
+} from "../output-limit";
+import { CLOSING_THOUGHT, planThinking, promptAfterThinking, SENTENCE_ROOM, thoughtEnd } from "../thinking-budget";
 import { makerSampling } from "../maker-sampling";
 import { contextLabel } from "../../context/wanted";
 import { ENGINE_ENDED, recordRun } from "../run-record";
@@ -33,7 +35,7 @@ import type {
   ModelBackend,
 } from "./types";
 import type { FallbackFailureClass } from "../../models/fallback-execution-contract";
-import { BigMoeEngine, BigMoeError, type EngineRunFigures, type LoadedEngine } from "../../bigmoe/engine";
+import { BigMoeEngine, BigMoeError, type EngineRunFigures, type LoadedEngine, type TokenFigures } from "../../bigmoe/engine";
 import { setBigMoeActivity } from "../../bigmoe/activity";
 import { placesLayers, type BigMoeCompute, type ComputeOffer, type DenseShape } from "../../bigmoe/compute";
 import type { CurrentCompute } from "../../bigmoe/settings";
@@ -114,6 +116,22 @@ const FAILURE_CLASS: Record<BigMoeError["code"], FallbackFailureClass> = {
   "context-full": "request-invalid",
   "request-failed": "unknown",
 };
+
+interface AnswerRequest {
+  messages: BackendMessage[];
+  promptTokens: number;
+  /** What the template is told about thinking. */
+  thinking: object;
+  budget?: number;
+  maxTokens?: number;
+  sampling: object;
+}
+
+/**
+ * The engine forgets what it read for an answer that is cancelled. So a longer prompt is read by a
+ * request of its own first, which ends with its first token and is kept; it costs about a second.
+ */
+const READ_FIRST_TOKENS = 1024;
 
 export class BigMoeBackend implements ModelBackend {
   readonly id = ID;
@@ -204,6 +222,11 @@ export class BigMoeBackend implements ModelBackend {
 
   loadedCompute(): BigMoeCompute | null {
     return this.session?.compute ?? null;
+  }
+
+  /** Tells every token's figures until the engine ends or `signal`. Ends at once without an engine. */
+  async watch(onToken: (token: TokenFigures) => void, signal: AbortSignal): Promise<void> {
+    await this.session?.engine.watch(onToken, signal);
   }
 
   /** The speed options of the loaded engine, for Diagnostics and bug reports. */
@@ -414,15 +437,16 @@ export class BigMoeBackend implements ModelBackend {
       let figures: EngineRunFigures = {};
       let finishReason: string | null = "cancelled";
       let cutOff: string | null = null;
+      let thought: Omit<ThinkingOutcome, "asked"> | undefined;
       if (!stopped) {
         try {
-          const answer = await engine.chat({
-            model: name,
+          const answer = await this.answer(session, {
             messages: fitted.messages,
-            ...thinking,
-            ...definedOnly({
-              max_tokens: outputLimit?.effective ?? options.maxTokens,
-              reasoning_budget_tokens: budget,
+            promptTokens: fitted.measure.tokens,
+            thinking,
+            budget,
+            maxTokens: outputLimit?.effective ?? options.maxTokens,
+            sampling: definedOnly({
               temperature: sampling.temperature,
               repeat_penalty: sampling.penaltyRepeat,
               repeat_last_n: sampling.penaltyLastN,
@@ -431,11 +455,9 @@ export class BigMoeBackend implements ModelBackend {
               min_p: sampling.minP,
               seed: sampling.seed,
             }),
-          }, { onDelta: written.add, signal: abort.signal });
-          figures = answer.figures;
-          finishReason = answer.completion.finishReason;
-          written.finish(answer.completion.reasoning, answer.completion.content);
-          if (answer.completion.reasoning.trim()) session.reasons = true;
+          }, written, { signal: abort.signal, stopped: () => stopped });
+          ({ figures, finishReason, thought } = answer);
+          if (written.hasThoughts()) session.reasons = true;
         } catch (err) {
           // After a stop, a broken stream is the stop. The text so far is the answer.
           if (stopped && err instanceof ChatClientError) {
@@ -484,7 +506,7 @@ export class BigMoeBackend implements ModelBackend {
         decodeTokensPerSecond: figures.writtenPerSecond,
         totalMs: Date.now() - started,
         stopReason: finishReason ?? undefined,
-        ...(outputLimit ? { outputLimit } : {}),
+        ...(outputLimit ? { outputLimit: thought ? { ...outputLimit, thought: { ...thought, asked: options.thinkingLimit ?? null } } : outputLimit } : {}),
         contextSize: loaded.contextSize,
         historyTrimmed: fitted.trimmed,
         requestedSampling: sampling,
@@ -513,6 +535,88 @@ export class BigMoeBackend implements ModelBackend {
     } finally {
       this.running = null;
     }
+  }
+
+  /**
+   * One answer. The engine can only cut the thinking at an exact token, in the middle of a word, and
+   * a model that was not finished then goes on thinking in its answer. So LODNARB ends it: after the
+   * next sentence, with a closing one, and the answer is written on from there. The engine's own
+   * limit stands a little higher, for a template that this does not know and for a failed cancel.
+   */
+  private async answer(
+    { engine, model }: Session, ask: AnswerRequest, written: ReturnType<typeof answerText>,
+    { signal, stopped }: { signal: AbortSignal; stopped: () => boolean },
+  ): Promise<{ figures: EngineRunFigures; finishReason: string | null; thought?: Omit<ThinkingOutcome, "asked"> }> {
+    const { budget, sampling } = ask;
+    const chat = { model: model.displayName, messages: ask.messages, ...ask.thinking };
+    const rendered = budget ? await engine.renderPrompt(chat) : null;
+    const canGoOn = promptAfterThinking(rendered, "") !== null;
+    const request = {
+      ...chat, ...sampling,
+      ...definedOnly({ max_tokens: ask.maxTokens, reasoning_budget_tokens: canGoOn ? budget! + SENTENCE_ROOM : budget }),
+    };
+
+    let read: EngineRunFigures | null = null;
+    if (canGoOn && ask.promptTokens > READ_FIRST_TOKENS) {
+      if (!stopped()) read = (await engine.chat({ ...request, max_tokens: 1 }, { signal })).figures;
+      if (stopped()) return { figures: read ?? {}, finishReason: "cancelled" };
+    }
+
+    let tokens = 0;
+    let thoughts = "";
+    let answering = false;
+    let limitAt: number | null = null;
+    let ended: string | null = null;
+    const first = await engine.chat(request, {
+      signal,
+      onDelta: (delta) => {
+        if (ended !== null) return;
+        const before = delta.replace ? "" : thoughts;
+        thoughts = before + delta.reasoning;
+        if (delta.reasoning && !delta.replace) tokens++;
+        if (delta.content) answering = true;
+        if (canGoOn && !answering && !delta.replace && tokens >= budget! && !stopped()) {
+          limitAt ??= before.length;
+          const end = thoughtEnd(thoughts, limitAt)
+            // A sentence without an end: then at least between two words.
+            ?? (tokens >= budget! + SENTENCE_ROOM - 16 && /^\s/.test(delta.reasoning) ? before.length : null);
+          if (end !== null) {
+            ended = thoughts.slice(0, end);
+            written.add({ reasoning: `${ended.slice(before.length).trimEnd()}\n\n${CLOSING_THOUGHT}`, content: "", replace: false });
+            // If this fails, the engine ends the thinking a moment later and finishes the answer itself.
+            engine.cancel().catch(() => undefined);
+            return;
+          }
+        }
+        written.add(delta);
+      },
+    });
+    const figures = { ...first.figures, ...read };
+    // The request before it wrote one word: that says nothing about the speed.
+    figures.writtenTokens = first.figures.writtenTokens;
+    figures.writtenPerSecond = first.figures.writtenPerSecond;
+
+    if (ended === null || first.completion.finishReason !== "cancelled") {
+      const { reasoning, content, finishReason } = first.completion;
+      written.finish(reasoning, content);
+      const engineLimit = budget === undefined ? Infinity : canGoOn ? budget + SENTENCE_ROOM : budget;
+      const end = !content.trim() ? "unfinished" as const : ended !== null || tokens >= engineLimit ? "engine" as const : "model" as const;
+      return { figures, finishReason, ...(tokens > 0 ? { thought: { tokens, end } } : {}) };
+    }
+
+    const thought = { tokens, end: "limit" as const };
+    figures.promptTokens ??= ask.promptTokens;
+    figures.writtenTokens = tokens;
+    written.finish();
+    if (stopped()) return { figures, finishReason: "cancelled", thought };
+    const rest = await engine.continueText({
+      model: model.displayName, prompt: promptAfterThinking(rendered, ended)!, ...sampling,
+      ...(ask.maxTokens === undefined ? {} : { max_tokens: Math.max(1, ask.maxTokens - tokens) }),
+    }, { signal, onDelta: written.add });
+    written.finish();
+    figures.writtenTokens = tokens + (rest.figures.writtenTokens ?? 0);
+    figures.writtenPerSecond = rest.figures.writtenPerSecond ?? figures.writtenPerSecond;
+    return { figures, finishReason: rest.completion.finishReason, thought };
   }
 
   /** Null: nothing is loaded, or the engine does not tell. */
@@ -645,6 +749,10 @@ function limits(options: BackendGenerateOptions, contextSize: number, prompt: Pr
   if (!outputLimit || options.enableThinking === false || options.thinkingLimit === undefined || room < MIN_OUTPUT_TOKENS) {
     return { outputLimit };
   }
+  // No limit was the user's choice: then nothing is kept for the answer either.
+  if (options.thinkingLimit === null) {
+    return { outputLimit: { ...resolveOutputLimit(room, contextSize, prompt), thinking: undefined } };
+  }
   const plan = planThinking({ answer: outputLimit.requested, room, limit: options.thinkingLimit, reasons });
   const wanted = Math.max(outputLimit.requested, reasons ? outputLimit.requested + plan.thinking : 0);
   return {
@@ -656,6 +764,8 @@ function limits(options: BackendGenerateOptions, contextSize: number, prompt: Pr
 function definedOnly<T extends object>(value: T): Partial<T> {
   return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
+
+const THINK_END = "</think>";
 
 /**
  * The answer as LODNARB's other lanes give it: reasoning inside `<think>`, then the text.
@@ -683,9 +793,12 @@ function answerText(onToken?: (token: string) => void) {
       show();
     },
     finish(finalReasoning = reasoning, finalContent = content) {
-      reasoning = finalReasoning;
-      content = finalContent;
+      // A second end mark: the model went on thinking after the first one.
+      const again = finalContent.lastIndexOf(THINK_END);
+      reasoning = again < 0 ? finalReasoning : `${finalReasoning}\n\n${finalContent.slice(0, again).trim()}`;
+      content = again < 0 ? finalContent : finalContent.slice(again + THINK_END.length).trimStart();
     },
+    hasThoughts: () => reasoning.trim().length > 0,
     /** Something the user can read, beyond reasoning. */
     hasAnswer: () => content.trim().length > 0,
     text: () => compose(true),

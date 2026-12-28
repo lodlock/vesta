@@ -1073,7 +1073,7 @@ export function generate(
   // nothing in between can throw.
   const observed = onToken
     ? (token: string) => {
-        noteGenerationToken(progress);
+        noteGenerationToken(progress, token);
         onToken(token);
       }
     : undefined;

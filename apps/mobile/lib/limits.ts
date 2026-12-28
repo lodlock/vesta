@@ -23,6 +23,7 @@ export const LIMITS = {
   npuThreads: { standard: 0, min: 0, max: 64, usual: 4 },
   /** Below 1500 the engine refuses the figure. */
   npuCacheMib: { standard: 7000, min: 1500, max: MANY, usual: 7000 },
+  liveFigures: { standard: 20_000, min: 1, max: MANY, usual: 100_000 },
   bugReports: { standard: 50, min: 1, max: MANY, usual: 200 },
 } as const satisfies Record<string, Limit>;
 

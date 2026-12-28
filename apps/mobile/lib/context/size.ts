@@ -81,7 +81,20 @@ export function largerContext(shape: GgufShape | null, now: number): number | nu
   return contextSteps(shape).find((s) => s > now) ?? null;
 }
 
+/** The engines round a smaller size up to this one. */
+export const LEAST_CONTEXT = 256;
+
+/** What may go wrong with a size the user typed. It is offered all the same. */
+export function contextWarnings(shape: GgufShape | null, tokens: number, freeBytes: number | null): ("made" | "memory" | "small")[] {
+  const bytes = contextBytes(shape, tokens);
+  return [
+    ...(shape?.contextLength && tokens > shape.contextLength ? ["made" as const] : []),
+    ...(bytes !== null && freeBytes !== null && bytes > freeBytes - LEFT_FOR_THE_PHONE ? ["memory" as const] : []),
+    ...(tokens < SMALLEST_CONTEXT ? ["small" as const] : []),
+  ];
+}
+
 export function parseContext(raw: string | null | undefined): number | null {
-  const value = /^\d{3,7}$/.test(raw ?? "") ? Number(raw) : NaN;
-  return value >= 512 && value <= 1_048_576 ? value : null;
+  const value = /^\d{3,8}$/.test(raw ?? "") ? Number(raw) : NaN;
+  return value >= LEAST_CONTEXT ? value : null;
 }

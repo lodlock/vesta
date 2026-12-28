@@ -29,6 +29,7 @@ import { NEW_CHAT_DRAFT } from "../../lib/chat/drafts";
 import { measureRoom } from "../../lib/context/room-device";
 import { afterFirstScreen } from "../../lib/navigation/first-screen";
 import { SpeechBar } from "../../components/SpeechControls";
+import { OwnInstructionsBar } from "../../components/OwnInstructionsBar";
 import { WritingModeBar, WritingModePicker } from "../../components/WritingModePicker";
 import { loadPrompts, usePromptStore } from "../../lib/store/prompt-store";
 import { loadSampling, useSamplingStore } from "../../lib/store/sampling-store";
@@ -37,6 +38,7 @@ import { useThreadRoutingStore } from "../../lib/store/thread-routing-store";
 import { DEFAULT_THREAD_ROUTING } from "../../lib/models/thread-routing";
 import { confirmNpuTarget } from "../../lib/models/npu-fit-prompt";
 import { t } from "../../lib/strings";
+import { moreThinking } from "../../lib/llm/thinking-budget";
 import { CONTINUE_PROMPT } from "../../lib/assist/long-answer";
 import {
   widgetPromptNeedsFreshConversation,
@@ -71,10 +73,12 @@ const StreamingFooter = React.memo(function StreamingFooter({
   responding,
   streamingText,
   language,
+  onFinalVersion,
 }: {
   responding: boolean;
   streamingText: string;
   language: Language;
+  onFinalVersion?: () => void;
 }) {
   if (!responding) return null;
 
@@ -82,7 +86,7 @@ const StreamingFooter = React.memo(function StreamingFooter({
   if (!streamingText) return <FlameIndicator />;
   // The language is LODNARB's own, for the two channel labels the bubble draws
   // ("Thinking...", "Preparing an action…") — never for model output.
-  return <StreamingBubble text={streamingText} language={language} />;
+  return <StreamingBubble text={streamingText} language={language} onFinalVersion={onFinalVersion} />;
 });
 
 export default function ChatScreen() {
@@ -121,6 +125,8 @@ export default function ChatScreen() {
   // command. See chat-store.submitUserInput.
   const submitUserInput = useChatStore((s) => s.submitUserInput);
   const answerWithoutThinking = useChatStore((s) => s.answerWithoutThinking);
+  const answerAgain = useChatStore((s) => s.answerAgain);
+  const writeFinalVersion = useChatStore((s) => s.writeFinalVersion);
   const stopGenerating = useChatStore((s) => s.stopGenerating);
   const conversationTitle = useChatStore((s) => s.conversationTitle);
   const clearConversation = useChatStore((s) => s.clearConversation);
@@ -326,6 +332,8 @@ export default function ChatScreen() {
   const afterLength = (action: LengthAction, message: Message) => {
     if (action === "continue") void submitUserInput(CONTINUE_PROMPT[language]);
     else if (action === "without-thinking") void answerWithoutThinking(message.id);
+    else if (action === "final-version") void writeFinalVersion();
+    else if (action === "more-thinking") void answerAgain(message.id, moreThinking(message.generation?.outputLimit?.thought?.asked ?? null) ?? "on");
     else void offerLargerContext();
   };
 
@@ -374,6 +382,8 @@ export default function ChatScreen() {
       />
       <SpeechBar />
       <WritingModeBar mode={writing} onPress={() => setWritingOpen(true)} />
+      <OwnInstructionsBar edit={remoteThread ? null : chatPrompt}
+        onPress={() => router.navigate({ pathname: "/prompt", params: { conversationId, sent: "1" } })} />
 
       <FlatList
         ref={flatListRef}
@@ -451,6 +461,7 @@ export default function ChatScreen() {
             responding={responding}
             streamingText={streamingText}
             language={language}
+            onFinalVersion={remoteThread ? undefined : () => void writeFinalVersion()}
           />
         }
       />

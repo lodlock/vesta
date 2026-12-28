@@ -12,7 +12,7 @@ import { STALL_RECOVERY_INTERVAL_MS } from "../../stall-recovery";
 import { DEFAULT_NPU_WAIT_SECONDS } from "../../../bigmoe/settings";
 import { classifyAttemptFailure } from "../../attempt-failure";
 import type { BackendModelRef } from "../types";
-import { FakeEngine, nodeFetch } from "../../../bigmoe/__tests__/fixtures/fake-engine";
+import { FakeEngine, nodeFetch, type Turn } from "../../../bigmoe/__tests__/fixtures/fake-engine";
 
 const model: BackendModelRef = {
   id: "m1",
@@ -408,6 +408,98 @@ describe("generate", () => {
     await backend.generate(hello, { purpose: "chat", maxTokens: 1000, enableThinking: false, outputLimit: resolveOutputLimit(1000, 4096) } as never);
     expect(engine.bodies[2].max_tokens).toBe(1000);
     expect(engine.bodies[2]).not.toHaveProperty("reasoning_budget_tokens");
+  });
+
+  it("no limit means none: the whole room, and nothing told to the engine", async () => {
+    await backend.generate(hello, { purpose: "chat", maxTokens: 1000, enableThinking: true, thinkingLimit: null, outputLimit: resolveOutputLimit(1000, 4096) } as never);
+    expect(engine.bodies[0].max_tokens).toBeGreaterThan(2000);
+    expect(engine.bodies[0]).not.toHaveProperty("reasoning_budget_tokens");
+  });
+
+  describe("thinking that reaches its limit", () => {
+    const CLOSED = "The limit for thinking is reached. I write the final answer now, without further checks.";
+    const limited = { purpose: "chat", maxTokens: 400, temperature: 0.6, thinkingLimit: 100, outputLimit: resolveOutputLimit(400, 2048) } as never;
+    /** Words until the client cancels, with a full stop after every `sentence` words. */
+    const think = (sentence: number) => async (turn: Turn) => {
+      let over = false;
+      void turn.cancelled.then(() => { over = true; });
+      for (let i = 1; !over && i < 400; i++) {
+        turn.text("", `${i > 1 ? " " : ""}word${i}${i % sentence === 0 ? "." : ""}`);
+        await new Promise((r) => setTimeout(r, 1));
+      }
+      turn.finish({ reason: "cancelled", usage: { prompt_tokens: 120, completion_tokens: 0 } });
+    };
+    beforeEach(() => { engine.template = "<|im_start|>user\nHello there<|im_end|>\n<|im_start|>assistant\n<think>\n"; });
+
+    it("ends after the next sentence with a closing one, and the answer goes on from there", async () => {
+      engine.turn = think(30);
+      const tokens: string[] = [];
+      const result = await backend.generate(hello, limited, (x) => tokens.push(x));
+      expect(engine.bodies).toHaveLength(1);
+      expect(engine.bodies[0].reasoning_budget_tokens).toBe(164);
+      const { prompt, max_tokens, temperature } = engine.prompts[0] as { prompt: string; max_tokens: number; temperature: number };
+      expect(prompt.startsWith(`${engine.template}word1 word2`)).toBe(true);
+      expect(prompt.endsWith(`word119 word120.\n\n${CLOSED}\n</think>\n\n`)).toBe(true);
+      expect({ max_tokens, temperature }).toEqual({ max_tokens: 400 - 121, temperature: 0.6 });
+      expect(result.text.endsWith(`word120.\n\n${CLOSED}</think>\nThe answer.`)).toBe(true);
+      // What was shown while it was written is what is kept.
+      expect(tokens.join("")).toBe(result.text);
+      expect(result).toMatchObject({ stoppedByUser: false, tokensPredicted: 124, tokensPerSecond: 4 });
+      expect(result.run).toMatchObject({ stopReason: "stop", promptTokens: 120, outputLimit: { thinking: 100, thought: { asked: 100, tokens: 121, end: "limit" } } });
+    });
+
+    it("a sentence that does not end is cut between two words", async () => {
+      engine.turn = think(1000);
+      await backend.generate(hello, limited);
+      expect(engine.prompts[0].prompt).toContain(`word147\n\n${CLOSED}`);
+    });
+
+    it("a stop by the user stays a stop", async () => {
+      engine.turn = async (turn) => {
+        turn.text("", "Hm");
+        setTimeout(() => backend.stop(), 5);
+        await turn.cancelled;
+        turn.finish({ reason: "cancelled" });
+      };
+      expect(await backend.generate(hello, limited)).toMatchObject({ stoppedByUser: true });
+      expect(engine.prompts).toHaveLength(0);
+    });
+
+    it("thinking that ends in time is left alone", async () => {
+      engine.turn = (turn) => { turn.text("", "Hm."); turn.text("42"); turn.finish(); };
+      const result = await backend.generate(hello, limited);
+      expect(result.text).toBe("<think>Hm.</think>\n42");
+      expect(result.run?.outputLimit?.thought).toEqual({ asked: 100, tokens: 1, end: "model" });
+      expect(engine.prompts).toHaveLength(0);
+    });
+
+    it("a template it does not know is left to the engine's own limit", async () => {
+      engine.template = "<start_of_turn>model\n";
+      engine.turn = (turn) => { for (let i = 0; i < 100; i++) turn.text("", "a. "); turn.text("42"); turn.finish(); };
+      const result = await backend.generate(hello, limited);
+      expect(engine.bodies[0].reasoning_budget_tokens).toBe(100);
+      expect(result.run?.outputLimit?.thought?.end).toBe("engine");
+      expect(engine.prompts).toHaveLength(0);
+    });
+
+    it("a long prompt is read by a request of its own first, and its figures are kept", async () => {
+      engine.countTokens = () => 1500;
+      const big = { ...(limited as object), outputLimit: resolveOutputLimit(400, 2048) } as never;
+      engine.turn = async (turn) => {
+        if (turn.body.max_tokens !== 1) return think(30)(turn);
+        turn.text("", "word1");
+        turn.finish({ reason: "length", summary: { n_prompt: 1400, prefill_dev_tokens: 1400 }, usage: { prompt_tokens: 1500, completion_tokens: 1 } });
+      };
+      const { run } = await backend.generate(hello, big);
+      expect(engine.bodies.map((b) => b.max_tokens)).toEqual([1, 400]);
+      expect(run).toMatchObject({ promptTokens: 1500, computeLabel: "NPU read, CPU wrote" });
+    });
+
+    it("a second end mark in the answer: what stands before it was thinking", async () => {
+      engine.turn = think(30);
+      engine.rest = "Wait, line 3.\n</think>\n\nThe song.";
+      expect((await backend.generate(hello, limited)).text).toMatch(/Wait, line 3\.<\/think>\nThe song\.$/);
+    });
   });
 
   it("uses the maker's sampling where it is known, never over a value of the user", async () => {

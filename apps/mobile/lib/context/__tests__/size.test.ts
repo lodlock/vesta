@@ -1,4 +1,4 @@
-import { automaticContext, contextIsFixed, contextMemory, contextSteps, largerContext, parseContext } from "../size";
+import { automaticContext, contextIsFixed, contextMemory, contextSteps, contextWarnings, largerContext, parseContext } from "../size";
 import { contextLabel, noteContextChoice } from "../wanted";
 import type { GgufShape } from "../../models/gguf-header";
 
@@ -47,9 +47,17 @@ it("offers no size the model was not made for", () => {
   expect(largerContext(small, 8192)).toBeNull();
 });
 
+it("warns about a size of the user's own, and takes it", () => {
+  expect(contextWarnings(small, 12_345, 12e9)).toEqual(["made"]);
+  expect(contextWarnings(small, 131_072, 2e9)).toEqual(["made", "memory"]);
+  expect(contextWarnings(qwen, 1000, 12e9)).toEqual(["small"]);
+  expect(contextWarnings(null, 65_536, null)).toEqual([]);
+  expect(parseContext("12345")).toBe(12_345);
+});
+
 it("reads only sensible stored values", () => {
   expect(parseContext("16384")).toBe(16_384);
-  for (const raw of [null, "", "12", "abc", "9999999"]) expect(parseContext(raw)).toBeNull();
+  for (const raw of [null, "", "12", "abc", "100", "999999999"]) expect(parseContext(raw)).toBeNull();
 });
 
 it("a session is compared by the choice, and the old 4,096 of a row is none", () => {

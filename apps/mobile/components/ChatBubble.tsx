@@ -7,7 +7,8 @@ import { splitReasoning } from "../lib/orchestrator/output-channels";
 import { GenerationMetadataLine } from "./GenerationMetadataLine";
 import { TurnFailureNotice } from "./TurnFailureNotice";
 import { PlanFailureNotice } from "./PlanFailureNotice";
-import { lengthStop, type LengthAction } from "../lib/llm/length-stop";
+import { thinksAloud } from "../lib/llm/answer-check";
+import { afterThinkingAloud, lengthStop, type LengthAction } from "../lib/llm/length-stop";
 import { remoteTerminalNotice, type MetadataVisibility } from "../lib/llm/generation-metadata";
 import type { PlanFailureAction } from "../lib/chatgpt-plan/plan-failure";
 import {
@@ -46,7 +47,7 @@ interface Props {
   onLength?: (action: LengthAction, message: Message) => void;
   /** A ChatGPT-plan failure's recovery action was pressed on this message. */
   onPlanAction?: (action: Exclude<PlanFailureAction, null>, message: Message) => void;
-  /** Offered on a failed or cut-off answer. */
+  /** Offered on every answer of a model, and on a failed one. */
   onReport?: (message: Message) => void;
 }
 
@@ -54,6 +55,8 @@ const LENGTH_BUTTON = {
   continue: { label: "chat.continue", testID: "continue-answer" },
   "without-thinking": { label: "chat.withoutThinking", testID: "answer-without-thinking" },
   "larger-context": { label: "chat.largerContext", testID: "larger-context" },
+  "final-version": { label: "chat.finalVersion", testID: "final-version" },
+  "more-thinking": { label: "chat.moreThinking", testID: "more-thinking" },
 } as const;
 
 /**
@@ -157,6 +160,15 @@ export const ChatBubble = React.memo(function ChatBubble({
   }, [message.content, message.reasoning, isUser]);
   const cut = isUser || !message.generation ? null
     : lengthStop(message.generation, language, !!content?.trim() || !!message.toolCall);
+  const aloud = useMemo(
+    () => !isUser && !message.toolCall && !!message.generation && !message.generation.remote && thinksAloud(content ?? ""),
+    [content, isUser, message.toolCall, message.generation],
+  );
+  // To go on from such an answer would be more of the same.
+  const actions = [
+    ...(aloud ? afterThinkingAloud(message.generation!) : []),
+    ...(cut?.actions.filter((a) => !aloud || a !== "continue") ?? []),
+  ];
 
   return (
     <View style={[styles.row, isUser ? styles.rowUser : styles.rowAssistant]}>
@@ -232,7 +244,8 @@ export const ChatBubble = React.memo(function ChatBubble({
             {cut.notice}
           </Text>
         )}
-        {onLength && cut?.actions.map((action) => (
+        {aloud && <Text style={styles.incomplete} testID="thinks-aloud">{t("chat.thinksAloud")}</Text>}
+        {onLength && actions.map((action) => (
           <TouchableOpacity key={action} onPress={() => onLength(action, message)} style={styles.continueBtn} activeOpacity={0.7}
             accessibilityRole="button" testID={LENGTH_BUTTON[action].testID}>
             <Text style={styles.alwaysText}>{t(LENGTH_BUTTON[action].label)}</Text>
@@ -253,8 +266,8 @@ export const ChatBubble = React.memo(function ChatBubble({
           </Text>
         )}
 
-        {onReport && !isUser && (message.failure || (message.planFailure && message.planFailure.kind !== "stopped") ||
-          cut || (message.generation && remoteTerminalNotice(message.generation, language))) && (
+        {onReport && !isUser && !awaitingConfirmation && !dispatching && (message.failure || message.generation ||
+          (message.planFailure && message.planFailure.kind !== "stopped")) && (
           <TouchableOpacity onPress={() => onReport(message)} style={styles.continueBtn} activeOpacity={0.7} accessibilityRole="button" testID="report-answer">
             <Text style={styles.alwaysText}>{t("bug.report")}</Text>
           </TouchableOpacity>
@@ -348,9 +361,12 @@ export const ChatBubble = React.memo(function ChatBubble({
 export function StreamingBubble({
   text,
   language = "en",
+  onFinalVersion,
 }: {
   text: string;
   language?: Language;
+  /** Ends this answer and asks for the finished text alone. */
+  onFinalVersion?: () => void;
 }) {
   const { thinking, content, open, protocolWithheld } = parseThinking(text);
   const labels = LABELS[language];
@@ -373,6 +389,15 @@ export function StreamingBubble({
         ) : (
           <Text style={[styles.text, styles.textAssistant]}>{content || "..."}</Text>
         )}
+        {onFinalVersion && !protocolWithheld && content && thinksAloud(content) ? (
+          <>
+            <Text style={styles.incomplete}>{t("chat.thinksAloud")}</Text>
+            <TouchableOpacity onPress={onFinalVersion} style={styles.continueBtn} activeOpacity={0.7}
+              accessibilityRole="button" testID="final-version-now">
+              <Text style={styles.alwaysText}>{t("chat.finalVersion")}</Text>
+            </TouchableOpacity>
+          </>
+        ) : null}
       </View>
     </View>
   );

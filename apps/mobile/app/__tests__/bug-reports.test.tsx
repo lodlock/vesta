@@ -11,6 +11,7 @@ const mockRouter = { navigate: jest.fn(), back: jest.fn() };
 const mockCopy = jest.fn(async (_label: string, _text: string) => undefined);
 const mockSave = jest.fn(async (_name: string, _mime: string, _text: string) => true);
 let mockId = 0;
+let mockFigures: string[] | null = null;
 jest.mock("uuid", () => ({ v4: () => `id-${++mockId}` }));
 jest.mock("expo-sqlite", () => ({ openDatabaseSync: (...a: [string, unknown, string]) => mockDb.open(...a) }));
 jest.mock("expo-router", () => ({
@@ -28,6 +29,7 @@ jest.mock("../../lib/bug-reports/capture", () => ({
   reportNow: async () => "new-id",
   readChat: async (_i: unknown, count: number) => Array.from({ length: Math.min(count, 12) }, (_, n) => ({ at: 1, role: "user", text: `chat line ${n}` })),
   readMemories: async () => ["one memory"],
+  readLiveFigures: () => mockFigures,
 }));
 
 jest.mock("../../lib/compute/hardware-report", () => ({ collectHardwareReport: async () => "Chip: SM8550" }));
@@ -134,4 +136,18 @@ it("lists reports, takes several to the preview, and deletes only after a questi
   await press("bug-options-reset");
   await press("bug-new");
   expect(mockRouter.navigate).toHaveBeenLastCalledWith({ pathname: "/bug-report", params: { id: "new-id" } });
+});
+
+it("offers the live figures around the fault, and says so when there are none", async () => {
+  const { id } = createReport(incident(), "draft", "x");
+  mockParams.id = id;
+  await mount(<BugReportScreen />);
+  const add = () => act(async () => { await node("bug-include-figures", "onValueChange").props.onValueChange(true); });
+  mockFigures = null;
+  await add();
+  expect(getReport(id)!.include.figures).toBe(false);
+  expect(JSON.stringify(tree.toJSON())).toContain("no live figures were recorded");
+  mockFigures = ["utc,batteryC", "x,41"];
+  await add();
+  expect(getReport(id)).toMatchObject({ include: { figures: true }, attached: { figures: ["utc,batteryC", "x,41"] } });
 });

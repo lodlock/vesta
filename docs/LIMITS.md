@@ -33,6 +33,9 @@ In code: `reason` means kind 1, `warning` or `risk` kind 2 (`lib/compute/modes.t
 | Earlier messages: about 20 | fixed | own number |
 | Passages from documents: 5, and a match of 28 % | fixed | own numbers |
 | NPU engine: 4 threads, 7,000 MB cache | fixed | own numbers |
+| Context: fixed sizes, up to what the model was made for | fixed | any size from 256 tokens, with a warning beyond what the model was made for or the free memory |
+| Thinking: fixed limits | fixed | any limit, or none |
+| Record of live figures: 20,000 entries | fixed | own number |
 | Automatic error reports: 50 | fixed | own number |
 | Temperature 5, top-k 1,000, repetition penalty 0.5 to 3, looking back 8,192 tokens | highest values | 100, 1,000,000, 0.01 to 100, 1,048,576 |
 | Longest answer: 131,072 tokens | highest value | 1,048,576; the model's context still ends it |
@@ -74,8 +77,6 @@ screen rules, redaction in reports.
 
 | Limit | Kind | Why it is not changed yet |
 |---|---|---|
-| Context: only fixed sizes, up to what the model was made for | 2 | an own size is finished on the branch `thinking-end` |
-| Thinking: only fixed limits | 2 | the same |
 | Two actions per question | 2 | it stops a model that calls actions in circles. Raising it is a decision about safety |
 | A model that a fallback opened gets no further fallback in the next question | 2 | the protection against endless chains counts per loaded model; the user can choose a model or try the first one again |
 | After a failure for want of memory, the next fallback starts only when enough memory is free for certain | 2 | Android would close the app in the middle of an answer. The user can load that model by hand |

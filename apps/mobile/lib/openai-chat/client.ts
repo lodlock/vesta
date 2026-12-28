@@ -49,6 +49,13 @@ export interface ChatRequest {
   [extension: string]: unknown;
 }
 
+export interface TextRequest {
+  model: string;
+  prompt: string;
+  max_tokens?: number;
+  [extension: string]: unknown;
+}
+
 export interface ChatUsage {
   promptTokens?: number;
   completionTokens?: number;
@@ -190,10 +197,48 @@ export async function requestJson(
  * One streamed answer. Resolves with the whole text once the server says it is complete; a
  * stream that just ends is an error, because a cut answer must not pass for a finished one.
  */
-export async function streamChat(
+export function streamChat(
+  fetch: HttpFetch, endpoint: ChatEndpoint, request: ChatRequest, options?: StreamOptions,
+): Promise<ChatCompletion> {
+  return streamAnswer(fetch, endpoint, "/chat/completions", request, options);
+}
+
+/** Reads a stream of events until it ends or is aborted. */
+export async function readEvents(
+  fetch: HttpFetch, url: string, headers: Record<string, string> | undefined, onEvent: (value: Record<string, unknown>) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const res = await fetch(url, { method: "GET", headers: { Accept: "text/event-stream", ...headers }, signal });
+  const reader = res.status === 200 ? res.body?.getReader() : null;
+  if (!reader) return;
+  const parser = sseParser((data) => {
+    const value: unknown = JSON.parse(data);
+    if (isObject(value)) onEvent(value);
+  });
+  const utf8 = new TextDecoder();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done || signal.aborted) return;
+      if (value) parser.push(utf8.decode(value, { stream: true }));
+    }
+  } finally {
+    reader.cancel?.().catch(() => undefined);
+  }
+}
+
+/** The same for a text that the model goes on writing, without a chat around it. */
+export function streamText(
+  fetch: HttpFetch, endpoint: ChatEndpoint, request: TextRequest, options?: StreamOptions,
+): Promise<ChatCompletion> {
+  return streamAnswer(fetch, endpoint, "/completions", request, options);
+}
+
+async function streamAnswer(
   fetch: HttpFetch,
   endpoint: ChatEndpoint,
-  request: ChatRequest,
+  path: string,
+  request: object,
   options: StreamOptions = {},
 ): Promise<ChatCompletion> {
   const { signal } = options;
@@ -218,7 +263,7 @@ export async function streamChat(
     const delta = isObject(choice.delta) ? choice.delta : {};
     // Some servers say `reasoning`, most say `reasoning_content`.
     const part: ChatDelta = {
-      content: str(delta.content),
+      content: str(delta.content) || str(choice.text),
       reasoning: str(delta.reasoning_content) || str(delta.reasoning),
       replace: options.replaces?.(value) === true,
     };
@@ -234,7 +279,7 @@ export async function streamChat(
   };
 
   try {
-    const res = await fetch(`${endpoint.baseUrl}/chat/completions`, {
+    const res = await fetch(`${endpoint.baseUrl}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...endpoint.headers },
       body: JSON.stringify({ ...request, stream: true, stream_options: { include_usage: true } }),
