@@ -9,6 +9,7 @@ import {
 } from "../lib/models/geniex-compute";
 import { genieXLlamaCppBackend } from "../lib/llm/backends/geniex-llamacpp-instance";
 import { getModelInfo, loadedBackendId, loadedSession } from "../lib/llm/llm-engine";
+import { confirmNpuUse } from "../lib/models/npu-fit-prompt";
 import { GENIEX_UNIT_LABELS, genieXComputeOffers, isGenieXPathRegistration } from "../lib/models/geniex-gguf-lane";
 import { useModelStore } from "../lib/store/model-store";
 import { colors, spacing, typography } from "../lib/theme";
@@ -76,6 +77,7 @@ function ModelComputeSelector({ model }: { model: InstalledModel }) {
     setBusy(true);
     setError(null);
     try {
+      if (!(await confirmNpuUse(model, unit))) return;
       await saveGenieXModelComputeUnit(model.id, unit);
       genieXLlamaCppBackend.setModelComputeUnit(model.id, unit);
       setSelected(unit);

@@ -180,6 +180,20 @@ export interface GgufMetadata {
   error?: string;
 }
 
+/** What a memory estimate needs, from the `<architecture>.*` keys. Null = not declared. */
+export interface GgufShape {
+  architecture: string;
+  blockCount: number | null;
+  headCount: number | null;
+  /** Null also when the file declares one value per layer (an array). */
+  headCountKv: number | null;
+  embeddingLength: number | null;
+  keyLength: number | null;
+  valueLength: number | null;
+  /** 0 when the file declares no experts: a dense model. */
+  expertCount: number;
+}
+
 const WANTED = new Set([
   "general.architecture",
   "general.name",
@@ -355,6 +369,56 @@ export async function readGgufMetadata(
       return { ok: false, error: "File is truncated inside the GGUF metadata." };
     }
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * The model's shape, for an estimate of the memory it needs. Never throws; null
+ * when the metadata cannot be read or names no architecture.
+ *
+ * The walk ends at the first `tokenizer.` key: GGUF writers put every
+ * architecture key before the vocabulary, which is megabytes of strings.
+ */
+export async function readGgufShape(src: ByteSource, window = 256 * 1024): Promise<GgufShape | null> {
+  try {
+    const header = inspectGgufHeader(await src.read(0, GGUF_HEADER_BYTES), src.size);
+    if (!header.ok || (header.version ?? 0) < 2) return null;
+    const c = new Cursor(src, GGUF_HEADER_BYTES, window);
+    const found: Record<string, number | string | boolean | null> = {};
+    for (let i = 0; i < (header.kvCount ?? 0); i++) {
+      const key = await c.str(MAX_KEY_BYTES);
+      if (key.startsWith("tokenizer.")) break;
+      const type = await c.u32();
+      if (type === GGUF_TYPE.ARRAY) await skipValue(c, type);
+      else found[key] = await readScalar(c, type);
+    }
+    const architecture = found["general.architecture"];
+    if (typeof architecture !== "string") return null;
+    const num = (name: string): number | null => {
+      const v = found[`${architecture}.${name}`];
+      return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+    };
+    return {
+      architecture,
+      blockCount: num("block_count"),
+      headCount: num("attention.head_count"),
+      headCountKv: num("attention.head_count_kv"),
+      embeddingLength: num("embedding_length"),
+      keyLength: num("attention.key_length"),
+      valueLength: num("attention.value_length"),
+      expertCount: num("expert_count") ?? 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function readGgufFileShape(path: string): Promise<GgufShape | null> {
+  try {
+    const src = await fileByteSource(path);
+    return src ? await readGgufShape(src) : null;
+  } catch {
+    return null;
   }
 }
 

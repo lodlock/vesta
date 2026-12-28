@@ -17,6 +17,7 @@
 const mockInitLlama = jest.fn(async () => mockLlamaContext);
 const mockConfig: Record<string, string> = {};
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async (key: string) => mockConfig[key] ?? null),
   setConfig: jest.fn(async (key: string, value: string) => { mockConfig[key] = value; }),
 }));

@@ -29,7 +29,9 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAssistStore, type SelectConversation } from "../lib/store/assist-store";
+import { t } from "../lib/strings";
 import { useChatStore } from "../lib/store/chat-store";
+import { ModelLoadingText } from "./ModelLoadingText";
 import { Markdown } from "./Markdown";
 import { msUntilNextTick, secondsUntil } from "../lib/assist/result-dismiss";
 import { lengthLimitNotice } from "../lib/llm/generation-metadata";
@@ -165,13 +167,11 @@ export function AssistOverlay({
           {busy && (
             <View style={styles.busyRow}>
               <ActivityIndicator color={colors.accent} />
-              <Text style={styles.busyText}>
-                {phase === "listening"
-                  ? "Listening…"
-                  : phase === "thinking"
-                    ? "Asking the model…"
-                    : "Working…"}
-              </Text>
+              {phase === "thinking" ? (
+                <ModelLoadingText style={styles.busyText} idle="Asking the model…" />
+              ) : (
+                <Text style={styles.busyText}>{phase === "listening" ? "Listening…" : "Working…"}</Text>
+              )}
             </View>
           )}
 
@@ -314,8 +314,21 @@ function ResultCountdown({ sessionId }: { sessionId: number }) {
       if (timer !== null) clearTimeout(timer);
     };
   }, [armed]);
+  const cancelMove = useAssistStore((s) => s.cancelMoveToChat);
   if (!armed) return null;
   const left = secondsUntil(armed.deadline, Date.now());
+  if (armed.kind === "move_to_chat") {
+    return (
+      <View>
+        <Text style={styles.countdown} testID="assist-move-countdown" accessibilityLiveRegion="none">
+          {t("assist.longAnswer.countdown", { seconds: left })}
+        </Text>
+        <TouchableOpacity onPress={cancelMove} style={styles.stay} activeOpacity={0.7} accessibilityRole="button" testID="assist-move-cancel">
+          <Text style={styles.link}>{t("assist.longAnswer.cancel")}</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
   return (
     <Text
       style={styles.countdown}
@@ -398,5 +411,6 @@ const styles = StyleSheet.create({
   },
   link: { ...typography.body, color: colors.accent, fontWeight: "600" },
   cutOff: { ...typography.caption, color: colors.textMuted },
+  stay: { minHeight: 48, justifyContent: "center", alignItems: "center" },
   countdown: { ...typography.caption, color: colors.textMuted, marginTop: spacing.md, textAlign: "center" },
 });

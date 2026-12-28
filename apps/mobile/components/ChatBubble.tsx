@@ -2,6 +2,7 @@ import React, { useMemo, useState } from "react";
 import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
 import type { Language, Message, ToolCallResult } from "../lib/orchestrator/types";
 import { Markdown } from "./Markdown";
+import { PlayAnswerButton } from "./SpeechControls";
 import { splitReasoning } from "../lib/orchestrator/output-channels";
 import { GenerationMetadataLine } from "./GenerationMetadataLine";
 import { TurnFailureNotice } from "./TurnFailureNotice";
@@ -15,6 +16,7 @@ import {
   type ActionLifecycle,
   type StoredActionWording,
 } from "../lib/orchestrator/action-wording";
+import { t } from "../lib/strings";
 import { colors, radii, typography } from "../lib/theme";
 
 interface Props {
@@ -39,6 +41,8 @@ interface Props {
    * Defaults to "en"; the chat screen passes the store's language.
    */
   language?: Language;
+  /** Set on the newest answer only: ask the model to go on after a length limit. */
+  onContinue?: () => void;
   /** A ChatGPT-plan failure's recovery action was pressed on this message. */
   onPlanAction?: (action: Exclude<PlanFailureAction, null>, message: Message) => void;
 }
@@ -85,6 +89,7 @@ export const ChatBubble = React.memo(function ChatBubble({
   onAlwaysAllow,
   metadataVisibility = "off",
   language = "en",
+  onContinue,
   onPlanAction,
 }: Props) {
   const isUser = message.role === "user";
@@ -196,6 +201,10 @@ export const ChatBubble = React.memo(function ChatBubble({
           )
         ) : null}
 
+        {!isUser && !actionText && !awaitingConfirmation && content ? (
+          <PlayAnswerButton content={content} language={language} />
+        ) : null}
+
         {/* A remote answer that did not complete says so whatever the metadata setting is:
             partial text must never read as a finished answer, before or after a restart. */}
         {!isUser && message.generation && remoteTerminalNotice(message.generation, language) && (
@@ -210,6 +219,11 @@ export const ChatBubble = React.memo(function ChatBubble({
           <Text style={styles.incomplete} testID="length-limit-notice">
             {lengthLimitNotice(message.generation, language)}
           </Text>
+        )}
+        {onContinue && !isUser && message.generation && lengthLimitNotice(message.generation, language) && (
+          <TouchableOpacity onPress={onContinue} style={styles.continueBtn} activeOpacity={0.7} accessibilityRole="button" testID="continue-answer">
+            <Text style={styles.alwaysText}>{t("chat.continue")}</Text>
+          </TouchableOpacity>
         )}
 
         {/* A ChatGPT-plan turn that did not complete, with its recovery action. In memory only. */}
@@ -379,6 +393,12 @@ const styles = StyleSheet.create({
     ...typography.caption,
     color: colors.warning,
     marginTop: 6,
+  },
+  continueBtn: {
+    minHeight: 48,
+    justifyContent: "center",
+    alignSelf: "flex-start",
+    paddingRight: 16,
   },
   bubbleFailure: {
     maxWidth: "96%",

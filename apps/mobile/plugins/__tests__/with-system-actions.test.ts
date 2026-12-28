@@ -199,3 +199,44 @@ describe("the diagnostics FileProvider", () => {
     expect(runPlugin(stale).application[0].provider).toHaveLength(1);
   });
 });
+
+// #146: a reminder that came due before the first unlock after a restart was dropped silently.
+describe("restoring reminders after a restart", () => {
+  const LIBRARY = "expo.modules.notifications.service.NotificationsService";
+  const EVENT = "expo.modules.notifications.NOTIFICATION_EVENT";
+  const actionsOf = (manifest: Manifest, name: string) =>
+    (manifest.application[0].receiver ?? [])
+      .filter((r) => r.$["android:name"] === name)
+      .flatMap((r) => r["intent-filter"]?.[0].action?.map((a) => a.$["android:name"]) ?? []);
+
+  it("LODNARB's receiver takes exactly the library's restore broadcasts, and the library keeps its events", () => {
+    const fs = require("fs") as typeof import("fs");
+    const library = fs.readFileSync(
+      require.resolve("expo-notifications/android/src/main/AndroidManifest.xml"), "utf8");
+    const receiver = library.slice(library.indexOf("<receiver"), library.indexOf("</receiver>"));
+    const shipped = [...receiver.matchAll(/<action android:name="([^"]+)"/g)].map((m) => m[1]);
+
+    const manifest = runPlugin({ application: [{}] });
+    expect(actionsOf(manifest, LIBRARY)).toEqual([EVENT]);
+    expect(actionsOf(manifest, ".ReminderRestoreReceiver").sort()).toEqual(
+      shipped.filter((a) => a !== EVENT).sort());
+    const entry = manifest.application[0].receiver!.find((r) => r.$["android:name"] === LIBRARY)!;
+    expect(entry.$).toMatchObject({ "tools:node": "replace", "android:exported": "false" });
+    expect(manifest.$?.["xmlns:tools"]).toBe("http://schemas.android.com/tools");
+  });
+
+  it("a second prebuild adds nothing twice", () => {
+    const manifest = runPlugin(runPlugin({ application: [{}] }));
+    expect(actionsOf(manifest, LIBRARY)).toEqual([EVENT]);
+    expect(actionsOf(manifest, ".ReminderRestoreReceiver")).toHaveLength(5);
+  });
+
+  it("the channel is the one reminders are scheduled on", () => {
+    const fs = require("fs") as typeof import("fs");
+    const path = require("path") as typeof import("path");
+    const read = (p: string) => fs.readFileSync(path.join(__dirname, "../..", p), "utf8");
+    const kotlin = read("native/android/src/main/java/com/postcog/lodnarb/MissedReminders.kt");
+    expect(read("lib/native/reminders.ts")).toContain(
+      `const CHANNEL_ID = "${/CHANNEL_ID = "([^"]+)"/.exec(kotlin)![1]}"`);
+  });
+});

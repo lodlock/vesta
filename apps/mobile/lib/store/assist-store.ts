@@ -52,11 +52,14 @@ import {
 } from "../native/assist";
 import { setSpeechPowerButtonSilences, speak, stopSpeaking } from "../native/speech";
 import { openChatStopsSpeech, powerButtonSilences } from "../assist/speech-policy";
+import { CONTINUE_PROMPT, endAtSentence, loadMoveToChatSeconds, wasCutOff } from "../assist/long-answer";
+import { t } from "../strings";
 import { visibleAnswer, spokenAnswer } from "../assist/response-text";
 import { isAbandoned } from "../scheduling/cancellation";
 import { parserGrounding, type Grounding } from "../scheduling/grounding";
 import { recordAssistTurn } from "../assist/assist-trace";
 import { isLoaded, getLastCompletion, stopGeneration } from "../llm/llm-engine";
+import { getActiveModel } from "../models/model-registry";
 import { getLastWarmMs } from "../orchestrator/session-warmer";
 import { getConfig } from "../storage/database";
 import {
@@ -146,7 +149,8 @@ export interface ResultDeadline {
    * Which window: a completed result / short answer (`result-dismiss` result window), or a long
    * answer's scroll-restarted inactivity window. The same timer and the same countdown either way.
    */
-  kind: "result" | "long_answer";
+  /** `move_to_chat`: a cut-off answer goes on in the chat when it fires (brief 015). */
+  kind: "result" | "long_answer" | "move_to_chat";
 }
 
 /**
@@ -328,6 +332,8 @@ interface AssistState {
    * same bug as having no scroll region at all.
    */
   keepAlive: () => void;
+  /** Keep a cut-off answer on this card instead of moving it to the chat. */
+  cancelMoveToChat: () => void;
   /**
    * The overlay has committed the completed result card of `sessionId` to the screen. One of
    * the two premises of the result countdown (the other is speech having ended); called from an
@@ -765,12 +771,24 @@ export const useAssistStore = create<AssistState>((set, get) => {
     autoFinish = setTimeout(() => {
       autoFinish = null;
       set({ autoFinishPending: false, resultDeadline: null });
-      if (completionMayLeave(id)) leave("timeout");
+      if (completionMayLeave(id) && kind === "move_to_chat") void moveToChat(id);
+      else if (completionMayLeave(id)) leave("timeout");
       else if (dismissing === id) dismissing = 0;
     }, ms);
     // The deadline this very timer fires at: what the card's countdown shows.
     set({ autoFinishPending: true, resultDeadline: { sessionId: id, deadline: Date.now() + ms, ms, kind } });
   };
+
+  // The cut-off answer is already written; the chat opens it and the model goes on there.
+  const moveToChat = async (id: number): Promise<void> => {
+    const chatId = await get().openChat(undefined, id);
+    const chat = useChatStore.getState();
+    if (!chatId || chat.conversationId !== chatId) return;
+    await chat.sendMessage(CONTINUE_PROMPT[language()]);
+  };
+
+  // Speech of the cut-off answer on screen: a cancelled move waits for it like any long answer.
+  let cutOffSpeech: Promise<void> = Promise.resolve();
 
   const armCompletion = (id: number) => {
     if (completion?.sessionId !== id || !isCurrent(id)) return;
@@ -873,7 +891,9 @@ export const useAssistStore = create<AssistState>((set, get) => {
       if (res.type === "text") {
         // Belt and braces over the runtime's own reasoning suppression: never
         // show, and never speak, a thinking block.
-        const answer = visibleAnswer(res.content);
+        const cutOff = wasCutOff(res.generation);
+        const full = visibleAnswer(res.content);
+        const answer = cutOff && full ? endAtSentence(full) : full;
         assistModel(ids(id), answer ? "answer" : "error", { length: answer.length }, Date.now() - startedAt);
         if (!answer) {
           recordFailure(id, text, "No answer.");
@@ -890,6 +910,17 @@ export const useAssistStore = create<AssistState>((set, get) => {
           ...(res.generation ? { generation: res.generation } : {}),
           ...(res.producer ? { producer: res.producer } : {}),
         });
+        const moveSeconds = cutOff ? await loadMoveToChatSeconds() : 0;
+        if (!isCurrent(id)) return;
+        if (moveSeconds > 0) {
+          // Counted from the card being drawn, not from the end of speech: the voice carries on
+          // into the chat (unless the user chose otherwise) while the rest is written.
+          cutOffSpeech = say(id, `${t("assist.longAnswer.spoken")} ${answer}`);
+          completion = { sessionId: id, ms: moveSeconds * 1000, kind: "move_to_chat" };
+          armCompletion(id);
+          await cutOffSpeech;
+          return;
+        }
         // Read alongside speech, so the window is known the moment speech ends.
         const long = isLongAnswer(answer);
         const window = long ? loadLongAnswerDismissSeconds() : loadResultDismissSeconds();
@@ -910,8 +941,11 @@ export const useAssistStore = create<AssistState>((set, get) => {
         armCompletion(id);
       } else if (res.type === "error") {
         assistModel(ids(id), "error", {}, Date.now() - startedAt);
-        recordFailure(id, text, res.error);
-        set({ phase: "answer", failed: true, message: res.error });
+        // A model is chosen but did not load: the chat's own notice names it.
+        const error = isLoaded() || !(await getActiveModel().catch(() => null)) ? res.error : t("model.loadFailed");
+        if (!isCurrent(id)) return;
+        recordFailure(id, text, error);
+        set({ phase: "answer", failed: true, message: error });
       } else if (res.type === "pending_tool_call") {
         assistModel(ids(id), "proposal", {}, Date.now() - startedAt);
         assistConfirm(ids(id), "proposed", { kind: "tool", tool: res.tool, source: "model" });
@@ -1750,6 +1784,18 @@ export const useAssistStore = create<AssistState>((set, get) => {
       }
     },
 
+    cancelMoveToChat: () => {
+      const { sessionId, resultDeadline } = get();
+      if (resultDeadline?.sessionId !== sessionId || resultDeadline.kind !== "move_to_chat") return;
+      cancelAutoFinish();
+      armedWindow = null;
+      void Promise.all([loadLongAnswerDismissSeconds(), cutOffSpeech]).then(([seconds]) => {
+        if (!isCurrent(sessionId)) return;
+        completion = { sessionId, ms: seconds * 1000, kind: "long_answer" };
+        armCompletion(sessionId);
+      });
+    },
+
     endSession: () => {
       // ── Invalidate, synchronously, before anything else ────────────────
       //
@@ -1763,6 +1809,9 @@ export const useAssistStore = create<AssistState>((set, get) => {
       // Everything below is cleanup. It runs after the user has already got
       // their answer.
       const wasGenerating = get().phase === "thinking";
+      // An ordinary launch calls this with no session left. An answer still playing then is one
+      // Open chat carried into the chat on purpose (#141), and is not this call's to silence.
+      const hadSession = get().sessionId !== 0;
       dropHandoffPending();
       set({
         active: false,
@@ -1799,7 +1848,7 @@ export const useAssistStore = create<AssistState>((set, get) => {
 
       // ── Cleanup ────────────────────────────────────────────────────────
       cancelAutoFinish();
-      stopSpeaking();
+      if (hadSession) stopSpeaking();
       // A write started by this session must not be handed to the next one.
       // The write itself still completes — clearing the surface never unwrites
       // a conversation — this only drops our claim on its promise.

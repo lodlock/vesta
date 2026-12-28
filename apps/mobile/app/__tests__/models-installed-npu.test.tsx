@@ -18,6 +18,11 @@ import {
 
 // Only the store boundary is replaced: render the real Models screen, its
 // compatibility breakdown, InstalledRow and all existing action controls.
+jest.mock("../../lib/models/npu-fit-prompt", () => ({
+  confirmNpuUse: jest.fn(async () => true),
+  confirmNpuTarget: jest.fn(async () => true),
+  confirmNpuActivation: jest.fn(async () => true),
+}));
 jest.mock("../../lib/store/model-store", () => ({
   useModelStore: (selector: (state: typeof mockState) => unknown) => selector(mockState),
 }));

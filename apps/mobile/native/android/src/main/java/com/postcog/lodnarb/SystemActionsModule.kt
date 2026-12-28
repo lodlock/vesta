@@ -83,7 +83,7 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
     // ── Speech ───────────────────────────────────────────────────────────
     // The assistant reads its answers back through the SYSTEM engine. Created
     // lazily: a device that never uses the assistant never starts a TTS engine,
-    // and the chat screen doesn't speak at all.
+    // and the chat screen only speaks when the user presses Play.
 
     private var speaker: LodnarbSpeaker? = null
 
@@ -144,6 +144,12 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun stopSpeaking() {
         speaker?.stop()
+    }
+
+    /** Stops speech and resolves with the character it had reached, to continue from later. */
+    @ReactMethod
+    fun pauseSpeaking(promise: Promise) {
+        promise.resolve(speaker?.pause() ?: 0)
     }
 
     override fun onTrimMemory(level: Int) {

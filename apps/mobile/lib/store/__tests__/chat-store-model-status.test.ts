@@ -47,6 +47,7 @@ jest.mock("../../llm/perf-config", () => ({
 }));
 jest.mock("../../native/lodnarb-service", () => ({ startLodnarbService: jest.fn(async () => {}) }));
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   saveMessage: jest.fn(async () => {}),
   getMessages: jest.fn(async () => []),
   getConfig: jest.fn(async () => null),

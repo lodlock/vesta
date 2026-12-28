@@ -43,6 +43,7 @@ jest.mock("../../native/speech", () => ({
   stopSpeaking: jest.fn(), setSpeechPowerButtonSilences: jest.fn(),
 }));
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => null),
   createConversation: jest.fn(async () => {}),
   saveMessage: jest.fn(async () => {}),
@@ -288,6 +289,18 @@ describe("speech belongs to one invocation", () => {
 
     expect(mockStop).not.toHaveBeenCalled();
     expect(state().sessionId).toBe(0);
+  });
+
+  // The app's window starting after Open chat ends any leftover session; there is none.
+  it("an ordinary launch after Open chat does not silence the answer", async () => {
+    modelAnswers("an answer");
+    await state().handle("a question", 1);
+    await state().openChat();
+    mockStop.mockClear();
+
+    expect(state().adoptLaunch(null)).toBe("app");
+
+    expect(mockStop).not.toHaveBeenCalled();
   });
 
   it("stops speech when the user opens the chat, if the user chose that", async () => {

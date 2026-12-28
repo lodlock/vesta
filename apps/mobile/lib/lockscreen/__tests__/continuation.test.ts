@@ -65,6 +65,7 @@ jest.mock("../../orchestrator/session-warmer", () => ({ schedulePrefixPersist: j
 const mockSaved: Message[] = [];
 const mockConversations: string[] = [];
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => "false"),
   getMessages: jest.fn(async (id: string) => mockSaved.filter((m) => m.conversationId === id)),
   createConversation: jest.fn(async (id: string) => {
@@ -111,7 +112,8 @@ function surface(over: Partial<LockedTurnPorts> & { overrides?: () => Promise<Lo
     speak: async (t) => {
       spoken.push(t);
     },
-    stopSpeaking: () => {},
+    stopSpeaking: jest.fn(),
+    openChatStopsSpeech: async () => false,
     autoModel: async () => true,
     ensureModelLoaded: jest.fn(async () => {}),
     now: () => state.clock,
@@ -186,6 +188,21 @@ describe("Open chat on a completed question", () => {
     expect(user().map((m) => m.content)).toEqual(["What's 5 times 10 minus 3?"]);
     expect(assistant().map((m) => m.content)).toEqual(["53 minus 6 is 47."]);
     expect(s.ports.openConversation).toHaveBeenCalledWith(conv);
+  });
+
+  // #141: the lock-screen path has its own Open chat, which the first fix missed.
+  it.each([[false, 0], [true, 1]])("with 'stop speaking on Open chat' = %s, speech is stopped %i times", async (on, times) => {
+    modelSays("53 minus 6 is 47.");
+    const s = surface({
+      overrides: async () => ({ general_questions: "allow_locked" }),
+      openChatStopsSpeech: async () => on,
+    });
+    await runLockedTurn("What's 5 times 10 minus 3?", 1, s.ports);
+    s.state.kg = "unlocked";
+    (s.ports.stopSpeaking as jest.Mock).mockClear();
+    await runLockedAction(1, "open_chat", s.ports);
+    expect(s.last()).toEqual({ kind: "opened" });
+    expect(s.ports.stopSpeaking).toHaveBeenCalledTimes(times);
   });
 
   it("the conversation records when and how the turn really ran, not when the chat was opened", async () => {
@@ -628,6 +645,28 @@ describe("Open chat keeps the run's own diagnostics", () => {
     expect(a.turnOrigin).toMatchObject({ producer: { kind: "model", backendLabel: a.generation!.backendLabel } });
     // Exactly one generation: the metadata is the original run's, not a second one.
     expect(mockGenerate).toHaveBeenCalledTimes(1);
+  });
+
+  it("a cut-off answer ends at a sentence, says how to go on, and is kept when the surface closes", async () => {
+    modelRuns("The door opened. Nobody was there. Then the li");
+    const s = surface({ overrides: async () => ({ general_questions: "allow_locked" }) });
+    await runLockedTurn("tell me a story about a door", 41, s.ports);
+    const shown = s.last() as { text: string };
+    expect(shown.text).toBe("The door opened. Nobody was there.\n\nThis answer is longer. To continue it, unlock the phone and tap Open chat.");
+    expect(assistant()).toHaveLength(0);
+    await runLockedAction(41, "dismiss", s.ports);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(assistant().map((m) => m.content)).toEqual(["The door opened. Nobody was there."]);
+  });
+
+  it("a cut-off answer opened in the chat is written once", async () => {
+    modelRuns("The door opened. Nobody was there. Then the li");
+    const s = surface({ overrides: async () => ({ general_questions: "allow_locked" }) });
+    await runLockedTurn("tell me a story about a door", 42, s.ports);
+    s.state.kg = "unlocked";
+    await runLockedAction(42, "open_chat", s.ports);
+    await runLockedAction(42, "dismiss", s.ports);
+    expect(assistant()).toHaveLength(1);
   });
 
   it("matches what the unlocked path returns for the same request (same producer kind, same generation fields)", async () => {

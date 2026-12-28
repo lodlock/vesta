@@ -11,6 +11,7 @@ import { useState } from "react";
 import { Alert, Text, TouchableOpacity, StyleSheet, View } from "react-native";
 import type { InstalledModel } from "../lib/models/types";
 import { isNpuBuild } from "../lib/native/npu";
+import { confirmNpuUse } from "../lib/models/npu-fit-prompt";
 import {
   HEXAGON_QUANTS, genieXOffersForQuant, isGenieXPathRegistration, type AlternateEligibility,
 } from "../lib/models/geniex-gguf-lane";
@@ -119,7 +120,11 @@ export function GenieXAlternateAction({ model }: { model: InstalledModel }) {
         onConfirm={(key) => {
           setVerdict(null);
           const lane = laneForKey(key);
-          if (lane?.runtime === "geniex_llama_cpp") register(model.id, lane.unit).catch(() => {});
+          if (lane?.runtime !== "geniex_llama_cpp") return;
+          // Asked as the GenieX entry this registration would create.
+          void confirmNpuUse({ ...model, backend: "geniex_llama_cpp" }, lane.unit)
+            .then((ok) => (ok ? register(model.id, lane.unit) : undefined))
+            .catch(() => {});
         }}
         testID={`geniex-alternate-chooser-${model.id}`}
       />

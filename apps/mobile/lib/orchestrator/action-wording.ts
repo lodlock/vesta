@@ -351,7 +351,7 @@ export function outcomeText(
   const state = actionLifecycle(result, { successState: wording.successState });
   switch (state) {
     case "completed":
-      return wording.completed;
+      return result?.notice ? `${wording.completed}. ${result.notice}` : wording.completed;
     case "dispatched":
       return result?.message?.trim() ? result.message : wording.completed;
     case "failed":

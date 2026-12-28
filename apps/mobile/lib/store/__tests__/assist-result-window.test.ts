@@ -45,6 +45,7 @@ jest.mock("../../native/speech", () => ({
   stopSpeaking: jest.fn(), setSpeechPowerButtonSilences: jest.fn(),
 }));
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => null),
   createConversation: jest.fn(async () => {}),
   saveMessage: jest.fn(async () => {}),
@@ -56,9 +57,16 @@ jest.mock("uuid", () => {
   return { v4: () => `id-${++n}` };
 });
 const PREVIOUS_CHAT = "chat-open-before-the-assistant-was-invoked";
+let mockOpened: string | null = null;
+const mockSend = jest.fn(async (_text: string) => {});
 jest.mock("../chat-store", () => ({
   useChatStore: {
-    getState: () => ({ language: "en", conversationId: PREVIOUS_CHAT, ensureModelLoaded: jest.fn(async () => {}) }),
+    getState: () => ({
+      language: "en",
+      conversationId: mockOpened ?? PREVIOUS_CHAT,
+      ensureModelLoaded: jest.fn(async () => {}),
+      sendMessage: mockSend,
+    }),
   },
 }));
 
@@ -662,5 +670,60 @@ describe("one setting for every ordinary completed result card", () => {
     await advance(120_000);
     expect(state()).toMatchObject({ active: true, phase: "answer", failed: true, autoFinishPending: false });
     expect(mockFinish).not.toHaveBeenCalled();
+  });
+});
+
+describe("an answer that reached its length limit (brief 015)", () => {
+  const CUT = "The door opened slowly. Nobody was there. Then the li";
+  const move = async (seconds?: string) => {
+    mockConfig.mockImplementation(async (key: string) => (key === "assist_long_answer_move_seconds" ? (seconds ?? null) : null));
+    mockScheduling.mockResolvedValueOnce(null);
+    mockProcess.mockResolvedValueOnce({ type: "text", content: CUT, generation: { stopReason: "length" } } as never);
+    return invoke("tell me a story");
+  };
+  beforeEach(() => {
+    mockOpened = null;
+    state().setOpenChatSelector(async (id) => { mockOpened = id; });
+  });
+  afterEach(() => {
+    mockOpened = null;
+    state().setOpenChatSelector(null as never);
+  });
+
+  it("ends at a sentence, says so, counts down while speaking, and goes on in the chat once", async () => {
+    await move();
+    expect(state().message).toBe("The door opened slowly. Nobody was there.");
+    expect(mockSpeak.mock.calls[0][0]).toBe(
+      "This is a long answer. It continues in the chat. The door opened slowly. Nobody was there.",
+    );
+    expect(state().resultDeadline).toMatchObject({ kind: "move_to_chat", ms: 10_000 });
+    mockStopSpeaking.mockClear(); // the invocation itself silences an earlier answer
+    await advance(9_900);
+    expect(mockSend).not.toHaveBeenCalled();
+    await advance(200);
+    expect(state().active).toBe(false);
+    expect(mockOpened).not.toBeNull();
+    expect(mockSend.mock.calls).toEqual([["Continue exactly where you stopped."]]);
+    expect(mockStopSpeaking).not.toHaveBeenCalled(); // the voice carries on into the chat
+    expect(mockSave).toHaveBeenCalledTimes(2); // the request and the answer, once
+  });
+
+  it("cancelled: it stays, and closes only after speech and the long-answer window", async () => {
+    await move("5");
+    state().cancelMoveToChat();
+    await advance(20_000);
+    expect(state()).toMatchObject({ active: true, phase: "answer", resultDeadline: null });
+    await endSpeech();
+    expect(state().resultDeadline).toMatchObject({ kind: "long_answer" });
+    await advance(LONG_ANSWER_IDLE_WINDOW_MS + 100);
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it("switched off: nothing moves by itself", async () => {
+    await move("0");
+    await endSpeech();
+    expect(state().resultDeadline?.kind).not.toBe("move_to_chat");
+    await advance(LONG_ANSWER_IDLE_WINDOW_MS + 100);
+    expect(mockSend).not.toHaveBeenCalled();
   });
 });

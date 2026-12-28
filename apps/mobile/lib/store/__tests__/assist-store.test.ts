@@ -33,6 +33,7 @@ jest.mock("../../native/speech", () => ({
   stopSpeaking: jest.fn(), setSpeechPowerButtonSilences: jest.fn(),
 }));
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => null), // unset → both assistant settings ON
   createConversation: jest.fn(async () => {}),
   saveMessage: jest.fn(async () => {}),

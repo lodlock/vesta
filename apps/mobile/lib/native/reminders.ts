@@ -130,12 +130,12 @@ export async function scheduleReminder(
         delivery: "alarmClock",
       },
     });
-    return {
-      success: true,
-      message: exact
-        ? `Reminder set: "${text}"`
-        : t("reminders.set.notExact", { text }),
-    };
+    if (exact) return { success: true, message: `Reminder set: "${text}"` };
+    // In `message` for surfaces that show it as it is (the lock screen), and as a
+    // `notice` for the chat, which words a reminder from its own arguments and so
+    // never showed the warning (found on build 1223).
+    const notice = t("reminders.notExact");
+    return { success: true, message: `Reminder set: "${text}". ${notice}`, notice };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { success: false, message: "Failed to set reminder", error: message, errorCode: "action_failed" };

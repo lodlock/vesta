@@ -21,8 +21,15 @@ import { NoticeBanner } from "../../components/NoticeBanner";
 import { FallbackConsentDialog } from "../../components/FallbackConsentDialog";
 import { StallRecoveryDialog } from "../../components/StallRecoveryDialog";
 import { ThreadModelBar, ThreadModelPicker } from "../../components/ThreadModelPicker";
+import { ModelLoadingText } from "../../components/ModelLoadingText";
+import { SpeechBar } from "../../components/SpeechControls";
+import { WritingModeBar, WritingModePicker } from "../../components/WritingModePicker";
+import { useWritingModeStore, writingModeFor } from "../../lib/store/writing-mode-store";
 import { useThreadRoutingStore } from "../../lib/store/thread-routing-store";
 import { DEFAULT_THREAD_ROUTING } from "../../lib/models/thread-routing";
+import { confirmNpuTarget } from "../../lib/models/npu-fit-prompt";
+import { t } from "../../lib/strings";
+import { CONTINUE_PROMPT } from "../../lib/assist/long-answer";
 import {
   widgetPromptNeedsFreshConversation,
   type WidgetLink,
@@ -92,6 +99,7 @@ export default function ChatScreen() {
   // ends — the first press latches; a load in progress cannot be interrupted.
   const stopRequested = useChatStore((s) => s.stopRequested);
   const modelLoaded = useChatStore((s) => s.modelLoaded);
+  const modelLoading = useChatStore((s) => s.modelLoading);
   const error = useChatStore((s) => s.error);
   const notice = useChatStore((s) => s.notice);
   const dismissNotice = useChatStore((s) => s.dismissNotice);
@@ -146,6 +154,14 @@ export default function ChatScreen() {
   // "no model" banner is not this conversation's problem.
   const remoteThread = threadRouting.kind === "chatgpt_plan";
   const [pickerOpen, setPickerOpen] = useState(false);
+  // This conversation's writing mode. A remote thread sends its own prompt, so it has none.
+  const storedWriting = useWritingModeStore((s) => s.byConversation[conversationId]) ?? null;
+  const writing = remoteThread ? null : storedWriting;
+  const [writingOpen, setWritingOpen] = useState(false);
+  useEffect(() => {
+    // A failed read is not shown here; sending a message reports it.
+    writingModeFor(conversationId).catch(() => {});
+  }, [conversationId]);
 
   // Dynamic header with history + new chat buttons
   useLayoutEffect(() => {
@@ -178,6 +194,18 @@ export default function ChatScreen() {
           >
             <Text style={styles.headerBtnText}>&#8644;</Text>
           </TouchableOpacity>
+          {!remoteThread && (
+            <TouchableOpacity
+              onPress={() => setWritingOpen(true)}
+              style={styles.headerBtn}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel={t("writing.open")}
+              testID="writing-mode-header"
+            >
+              <Text style={styles.headerBtnText}>&#9998;</Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
             onPress={clearConversation}
             style={styles.headerBtn}
@@ -195,7 +223,7 @@ export default function ChatScreen() {
         </View>
       ),
     });
-  }, [navigation, conversationTitle, clearConversation]);
+  }, [navigation, conversationTitle, clearConversation, remoteThread]);
 
   // The home-screen widget's links (lib/navigation/widget-link.ts). The root layout receives them,
   // because this screen may not be mounted when one arrives, and brings this screen to the front. A voice prompt is PRE-FILLED, never sent: the scheme is BROWSABLE, so any app or web
@@ -206,7 +234,7 @@ export default function ChatScreen() {
     if (link.kind === "voice") {
       const chat = useChatStore.getState();
       const routing = useThreadRoutingStore.getState().byConversation[chat.conversationId] ?? DEFAULT_THREAD_ROUTING;
-      if (widgetPromptNeedsFreshConversation({ messageCount: chat.messages.length, routingKind: routing.kind })) {
+      if (widgetPromptNeedsFreshConversation({ messageCount: chat.messages.length, routingKind: routing.kind, writing: !!useWritingModeStore.getState().byConversation[chat.conversationId] })) {
         chat.clearConversation();
       }
       setTimeout(() => {
@@ -271,7 +299,15 @@ export default function ChatScreen() {
 
   const chatContent = (
     <>
-      {!modelLoaded && !remoteThread && (
+      {/* Loading is not "no model": the chat is usable, and a message that needs the model waits
+          for it (#131). */}
+      {!modelLoaded && modelLoading && !remoteThread && (
+        <View style={styles.banner} testID="model-loading">
+          <ModelLoadingText style={styles.bannerText} suffix={t("chat.model.loading.hint")} />
+        </View>
+      )}
+
+      {!modelLoaded && !modelLoading && !remoteThread && (
         <TouchableOpacity
           style={styles.banner}
           onPress={() => router.push("/models")}
@@ -296,6 +332,8 @@ export default function ChatScreen() {
         onChange={() => setPickerOpen(true)}
         onReturnToDefault={() => void clearThreadModel()}
       />
+      <SpeechBar />
+      <WritingModeBar mode={writing} onPress={() => setWritingOpen(true)} />
 
       <FlatList
         ref={flatListRef}
@@ -303,7 +341,7 @@ export default function ChatScreen() {
         // ChatBubble is memoized on its props, so the visibility setting has to
         // be part of extraData or flipping it in Settings would leave an open
         // chat rendering the previous choice until something else re-rendered.
-        extraData={`${pendingConfirmation?.messageId}|${dispatchingMessageId}|${pendingHandoff?.messageId}|${metadataVisibility}|${language}`}
+        extraData={`${pendingConfirmation?.messageId}|${dispatchingMessageId}|${pendingHandoff?.messageId}|${metadataVisibility}|${language}|${isGenerating}|${messages.length}`}
         keyExtractor={(item) => item.id}
         renderItem={({ item }) => {
           const awaitingTool = pendingConfirmation?.messageId === item.id;
@@ -318,6 +356,11 @@ export default function ChatScreen() {
               onAlwaysAllow={awaitingHandoff ? () => resolveHandoffConfirmation("always") : undefined}
               metadataVisibility={metadataVisibility}
               language={language}
+              onContinue={
+                !isGenerating && item.id === messages[messages.length - 1]?.id
+                  ? () => void submitUserInput(CONTINUE_PROMPT[language])
+                  : undefined
+              }
               onPlanAction={(action, message) => {
                 switch (action) {
                   case "manage_usage":
@@ -394,7 +437,7 @@ export default function ChatScreen() {
         // stall-recovery prompt (`docs/BUGS.md` #71).
         canStop={responding}
         stopping={stopLine !== null}
-        disabled={!modelLoaded && !remoteThread}
+        disabled={!modelLoaded && !modelLoading && !remoteThread}
         // The shell's bar is below the composer and clears the system inset itself. It is gone
         // while the keyboard is open, when the padding below spans to the window's edge.
         bottomInset={keyboardHeight > 0 ? undefined : 0}
@@ -417,12 +460,28 @@ export default function ChatScreen() {
           re-renders the same still-pending prompt. */}
       <StallRecoveryDialog conversationId={conversationId} />
 
+      <WritingModePicker
+        visible={writingOpen}
+        mode={writing}
+        language={language}
+        onChange={(mode) => {
+          useWritingModeStore
+            .getState()
+            .setMode(conversationId, mode)
+            .catch(() => useChatStore.setState({ notice: t("writing.notSaved") }));
+        }}
+        onClose={() => setWritingOpen(false)}
+      />
+
       <ThreadModelPicker
         visible={pickerOpen}
         routing={threadRouting}
         onChoose={async (target) => {
           // Saved only if it is not already known to be unusable; a refusal
           // keeps the picker open with the reason.
+          if (!(await confirmNpuTarget(target.selection.model.id, target.selection.computeUnit))) {
+            return { ok: false, reason: t("npuFit.notChosen") };
+          }
           const result = await setThreadModel(target);
           if (result.ok) setPickerOpen(false);
           return result;

@@ -31,6 +31,7 @@ import {
   type BackendCleanupReceipt,
   type LoadedSessionIdentity,
 } from "./cleanup-receipt";
+import { noteModelLoadPercent } from "./load-progress";
 import {
   beginGenerationProgress,
   noteGenerationPhase,
@@ -68,10 +69,14 @@ type InitLlama = typeof initLlama;
 
 /** `initLlama`, with the lane's load failures classified. */
 async function initLlamaClassified(
-  ...args: Parameters<InitLlama>
+  params: Parameters<InitLlama>[0],
+  onProgress?: (progress: number) => void,
 ): Promise<Awaited<ReturnType<InitLlama>>> {
   try {
-    return await initLlama(...args);
+    return await initLlama(params, (progress) => {
+      noteModelLoadPercent(progress);
+      onProgress?.(progress);
+    });
   } catch (err) {
     throw backendAttemptFailure(err, { backend: "llama_cpp", operation: "load" });
   }

@@ -12,6 +12,7 @@ process.env.EXPO_ROUTER_IMPORT_MODE = "sync";
 
 const mockConfig: Record<string, string> = {};
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async (k: string) => mockConfig[k] ?? null),
   setConfig: jest.fn(async (k: string, v: string) => { mockConfig[k] = v; }),
 }));

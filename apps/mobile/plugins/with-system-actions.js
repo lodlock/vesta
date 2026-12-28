@@ -104,6 +104,18 @@ function withNanoHttpd(config) {
 // a default build has no router block, and its tests must still compile.
 const JUNIT_DEPENDENCY = "junit:junit:4.13.2";
 
+// Which broadcasts restore stored reminders. The same list as in the manifest of the installed
+// expo-notifications; `plugins/__tests__/with-system-actions.test.ts` compares them.
+const EXPO_NOTIFICATIONS_RECEIVER = "expo.modules.notifications.service.NotificationsService";
+const EXPO_NOTIFICATION_EVENT = "expo.modules.notifications.NOTIFICATION_EVENT";
+const REMINDER_RESTORE_ACTIONS = [
+  "android.intent.action.BOOT_COMPLETED",
+  "android.intent.action.REBOOT",
+  "android.intent.action.QUICKBOOT_POWERON",
+  "com.htc.intent.action.QUICKBOOT_POWERON",
+  "android.intent.action.MY_PACKAGE_REPLACED",
+];
+
 function withNativeUnitTestDependencies(config) {
   return withAppBuildGradle(config, (cfg) => {
     const dep = `    testImplementation("${JUNIT_DEPENDENCY}")`;
@@ -650,6 +662,31 @@ function withSystemActions(config) {
         ],
       });
     }
+
+    // Reminders after a restart or an app update: LODNARB's receiver takes the restore broadcasts
+    // from expo-notifications, shows what came due meanwhile and then runs the library's own
+    // restore (ReminderRestoreReceiver.kt). The library's receiver keeps every other event;
+    // `tools:node="replace"` is what removes the restore actions from it, so that exactly one
+    // receiver handles them.
+    const manifest = config.modResults.manifest;
+    manifest.$ = { ...manifest.$, "xmlns:tools": "http://schemas.android.com/tools" };
+    const setReceiver = (name, extra, actions) => {
+      const entry = {
+        $: { "android:name": name, "android:enabled": "true", "android:exported": "false", ...extra },
+        "intent-filter": [
+          {
+            $: { "android:priority": "-1" },
+            action: actions.map((action) => ({ $: { "android:name": action } })),
+          },
+        ],
+      };
+      mainApplication.receiver = [
+        ...mainApplication.receiver.filter((r) => r.$?.["android:name"] !== name),
+        entry,
+      ];
+    };
+    setReceiver(EXPO_NOTIFICATIONS_RECEIVER, { "tools:node": "replace" }, [EXPO_NOTIFICATION_EVENT]);
+    setReceiver(".ReminderRestoreReceiver", {}, REMINDER_RESTORE_ACTIONS);
 
     // LODNARB's own FileProvider, for the diagnostics report.
     //

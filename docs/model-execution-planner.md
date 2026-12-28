@@ -2239,7 +2239,8 @@ and that path honours exactly what it can:
 
 The mark is a bound, not a diagnosis, and is deliberately not a reason to
 unload. A token cancels it, so a marked session that is merely slow answers
-normally; an unmarked session arms no timer at all.
+normally. Since 2026-12-25 every primary attempt that streams its answer has this
+prompt, marked or not; only a pass without streaming (the JSON correction) has none.
 
 **A later stall is a NEW stall event, and C is legal for it.** The resident
 session here is always a claimed fallback session — that is where

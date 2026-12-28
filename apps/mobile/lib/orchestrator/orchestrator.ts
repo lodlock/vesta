@@ -17,6 +17,7 @@ import {
   needsTimeContext,
 } from "./prompt-builder";
 import { schedulePrefixPersist } from "./session-warmer";
+import { buildWritingPrompt, notePromptMode, promptModeChanged, type WritingMode } from "./writing-prompt";
 import { parseResponse, stripThinkTags } from "./response-parser";
 import { classifyOutput, type OutputChannels } from "./output-channels";
 import {
@@ -128,6 +129,12 @@ import { actionWording, isWordedAction, outcomeText } from "./action-wording";
 
 export interface ProcessOptions {
   assistMode?: boolean;
+  /**
+   * This conversation's writing mode (thread chat only). The turn is text for the model and
+   * nothing else: no deterministic layer, no router, no tool list, and output that looks like a
+   * tool call is shown, never run. "Wake me at seven, she whispered" is a line of the story.
+   */
+  writing?: WritingMode | null;
   /**
    * Which conversation this turn belongs to, and the id of the user message
    * that started it.
@@ -1189,15 +1196,21 @@ async function runTurn(
   // A lock-screen turn. See ProcessOptions.lockScreen.
   const lock = options.lockScreen ?? null;
 
-  const deterministic = await tryDeterministicAnswer(
-    userText,
-    lang,
-    sentAt,
-    confirmEnabled,
-    pending,
-    { surface, conversationId, messageId: options.messageId ?? null },
-    lock,
-  );
+  // Local thread chat only: a remote plan thread sends its own prompt and keeps LODNARB's layers.
+  const writing =
+    surface === "chat" && !lock && !options.remotePlan ? (options.writing ?? null) : null;
+
+  const deterministic = writing
+    ? null
+    : await tryDeterministicAnswer(
+        userText,
+        lang,
+        sentAt,
+        confirmEnabled,
+        pending,
+        { surface, conversationId, messageId: options.messageId ?? null },
+        lock,
+      );
   if (deterministic) {
     // A question the user may answer is remembered for THIS conversation, as
     // the parser's own record of their request — never as transcript.
@@ -1229,7 +1242,9 @@ async function runTurn(
   // Tool routing, before the model and before the model-loaded check — a routed
   // action must work while a chat model is downloading, failed to load, or was
   // never installed. Null means the model route, unchanged; see the header.
-  const routed = await tryRoutedToolCall(userText, lang, sentAt, confirmEnabled, lock, notes);
+  const routed = writing
+    ? null
+    : await tryRoutedToolCall(userText, lang, sentAt, confirmEnabled, lock, notes);
   if (routed) return out(routed, "router-lane");
 
   // With a `prepareEngine` the model may legitimately not be resident yet —
@@ -1244,7 +1259,7 @@ async function runTurn(
   // of the answer.
   let memoriesBlock: string | null = null;
   let knowledgeBlock: string | null = null;
-  if (!lock) try {
+  if (!lock && !writing) try {
     const [m, k] = await Promise.all([
       getMemoriesForPrompt(),
       getKnowledgeForPrompt(),
@@ -1263,7 +1278,9 @@ async function runTurn(
   // turns and the whole conversation stays a growing KV-cache prefix. (An OS
   // timezone change re-renders local date fields and costs one re-prefill on
   // the next launch: accepted, rare, bounded — see prompt-builder's header.)
-  const stablePrefix = buildStablePrefix(lang, memoriesBlock, knowledgeBlock);
+  const stablePrefix = writing
+    ? buildWritingPrompt(lang)
+    : buildStablePrefix(lang, memoriesBlock, knowledgeBlock);
 
   // Build conversation messages for the LLM
   const messages: CompletionMessage[] = [
@@ -1277,7 +1294,8 @@ async function runTurn(
     if (msg.role === "user") {
       messages.push({
         role: "user",
-        content: annotateUserMessage(lang, new Date(msg.createdAt), msg.content),
+        // The writing prompt does not explain the time note, so it is not added there.
+        content: writing ? msg.content : annotateUserMessage(lang, new Date(msg.createdAt), msg.content),
       });
     } else if (msg.role === "assistant") {
       // A deterministic failure bubble is LODNARB's own record that the turn
@@ -1314,7 +1332,7 @@ async function runTurn(
   const turnIsTemporal = needsTimeContext(userText, lang);
   messages.push({
     role: "user",
-    content: annotateUserMessage(lang, sentAt, userText),
+    content: writing ? userText : annotateUserMessage(lang, sentAt, userText),
   });
 
   // The provenance of THIS turn, accumulated as it runs.
@@ -1470,7 +1488,9 @@ async function runTurn(
     // retained conversation state. A pass that CONTINUED a session it should
     // have reset is how a previous pass's answer reappears, and it is
     // unreadable after the fact.
-    const primaryScope = sessionScopeForTrace(options.conversationId ?? null);
+    const promptChanged = promptModeChanged(conversationId, writing !== null);
+    const fullRender = promptChanged ? { requireFullRender: true } : undefined;
+    const primaryScope = sessionScopeForTrace(conversationId, fullRender);
     // One entry per generation the executor actually ran, in order, each read
     // immediately before that generation on whichever lane was loaded at the
     // time. The LAST one is the pass that produced the text below, which is
@@ -1478,6 +1498,8 @@ async function runTurn(
     // before the executor started — the PRIMARY lane's — above output a
     // fallback on another lane had generated.
     const attemptScopes: (TurnPassSessionScope | undefined)[] = [];
+    // Only a finished pass says which prompt the session holds.
+    notePromptMode(conversationId, null);
     const attempt = await generateWithFallback(
       {
         messages,
@@ -1504,7 +1526,8 @@ async function runTurn(
           purpose: "foreground",
           conversationId: options.conversationId ?? null,
           maxTokens: firstPassMaxTokens,
-          temperature: 0.3,
+          temperature: writing ? writing.temperature : 0.3,
+          ...(promptChanged ? { renderFullHistory: true } : {}),
           // The runtime's own switch (llama.rn `enable_thinking`, GenieX's
           // `applyChatTemplate(..., enableThinking, ...)`), which stops a
           // reasoning model producing the block at all rather than hiding it
@@ -1524,12 +1547,13 @@ async function runTurn(
       { interactive: !options.assistMode, owner },
       {
         beforeGenerate: () => {
-          attemptScopes.push(sessionScopeForTrace(options.conversationId ?? null));
+          attemptScopes.push(sessionScopeForTrace(conversationId, fullRender));
         },
       },
     );
     const result = attempt.result;
     turnFallback = attempt.fallback;
+    notePromptMode(conversationId, writing !== null);
     noteRun(result);
     const raw = result.text;
     // The three channels, separated ONCE for this pass and reused by the
@@ -1899,7 +1923,7 @@ async function runTurn(
 
     // The protocol channel's own verdict, which `parseResponse` is asserted to
     // agree with over the same bytes (see __tests__/output-channels.test.ts).
-    const toolCall = channels.protocol?.call ?? null;
+    const toolCall = writing ? null : (channels.protocol?.call ?? null);
     // Attached to the primary pass recorded above. A pass with raw text and a
     // null parse is prose, or JSON the parser rejected — both real states, and
     // both different from "nobody parsed this".
@@ -1912,7 +1936,7 @@ async function runTurn(
     // from "the correction changed nothing".
     loop.notePass(rawOutputFingerprint(raw));
 
-    const protocolDefect = channels.protocol?.defect ?? null;
+    const protocolDefect = writing ? null : (channels.protocol?.defect ?? null);
     // A payload that never closed and never named a tool is NOT evidence that
     // a tool call was attempted, so it earns no correction retry — but it is
     // still withheld, which is the EOS-during-partial-JSON leak closed. The
@@ -2064,7 +2088,8 @@ async function runTurn(
       // detected payload took one of the branches above. Using it rather than
       // `raw` makes that a property of the code instead of a coincidence.
       renderSource = "model-prose";
-      response = { type: "text", content: channels.display };
+      // Writing mode shows the text as written: braces in a story are not a tool call.
+      response = { type: "text", content: writing ? raw : channels.display };
     }
 
     // Fire-and-forget: persist the stable prefix's KV state for the next cold
@@ -2079,7 +2104,7 @@ async function runTurn(
     // the stable prefix EXACTLY as it found it: the prefix is the session
     // cache's key, and an assistant turn that changed it would invalidate the
     // restored KV state and make the next invocation pay a full cold prefill.
-    if (!result.stoppedByUser && !extraGenerationRan && !options.assistMode) {
+    if (!result.stoppedByUser && !extraGenerationRan && !options.assistMode && !writing) {
       schedulePrefixPersist(stablePrefix, messages, result.tokensPredicted);
     }
 
@@ -2106,6 +2131,8 @@ async function runTurn(
       response.type === "tool_call" || response.type === "pending_tool_call";
     if (
       !options.assistMode &&
+      // A character's age is not a fact about the user.
+      !writing &&
       options.conversationId &&
       options.messageId &&
       shouldExtractMemory(userText, isToolTurn)

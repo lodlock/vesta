@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, View, Text, TouchableOpacity, StyleSheet } from "react-native";
 import { gatherModelExecutionSnapshot, type ModelExecutionSnapshot } from "../lib/diagnostics/execution-plan-snapshot";
 import { prepareNpuBackend } from "../lib/models/npu-ready";
+import { confirmNpuTarget } from "../lib/models/npu-fit-prompt";
 import { getFallbackProfile, setFallbackProfile } from "../lib/models/fallback-profile-settings";
 import { FALLBACK_LANES, FALLBACK_LANE_LABELS, buildFallbackChoices, defaultFallbackProfile,
   fallbackSelectionLabel, fallbackProvenance, fallbackThinkingSummary, fallbackLane,
@@ -246,7 +247,8 @@ export default function FallbackProfileScreen() {
               checked: !!current && sameFallbackSelection(current, option.selection), disabled: disabled || refreshing || draft.mode !== "custom" }}
             testID={`fallback-${lane}-${option.selection.model.id}`} style={[styles.option,
               current && sameFallbackSelection(current, option.selection) && styles.selected]}
-            onPress={() => choose(lane, option.selection)}>
+            onPress={() => void confirmNpuTarget(option.selection.model.id, option.selection.computeUnit)
+              .then((ok) => { if (ok) choose(lane, option.selection); })}>
             <Text style={styles.body}>{option.selection.model.displayName}{option.recommended ? " — Recommended" : ""}</Text>
             <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[option.capability]}</Text>
             <ThinkingBadge

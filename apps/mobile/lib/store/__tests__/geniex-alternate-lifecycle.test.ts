@@ -28,6 +28,7 @@ const DIR = "file:///docs/models/";
 const PATH = `${DIR}Qwen3-4B-Instruct-2507-Q4_K_M.gguf`;
 
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => null),
   setConfig: jest.fn(async () => {}),
 }));

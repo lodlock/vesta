@@ -43,9 +43,11 @@ import type { Language, OrchestratorResponse, ToolCallResult } from "../orchestr
 import { parserGrounding, type Grounding } from "../scheduling/grounding";
 import { isAbandoned, abandonmentAcknowledgement } from "../scheduling/cancellation";
 import { visibleAnswer, spokenAnswer } from "../assist/response-text";
+import { t as message } from "../strings";
+import { endAtSentence, wasCutOff } from "../assist/long-answer";
 import { cancelHandoff, confirmHandoff, transferHandoffToChat } from "../frontier-handoff/service";
 import type { HandoffActor } from "../frontier-handoff/executor";
-import { stopGeneration } from "../llm/llm-engine";
+import { isLoaded, stopGeneration } from "../llm/llm-engine";
 import type { GenerationMetadata } from "../llm/generation-metadata";
 import type { MessageProducer } from "../orchestrator/message-producer";
 import type { LockedTurnRecord, WrittenContinuation } from "./continuation";
@@ -67,7 +69,7 @@ import {
  */
 export type LockedOutcome =
   /** The request is in hand (sent at once, so the surface knows JS is alive). */
-  | { kind: "working" }
+  | { kind: "working"; text?: string }
   /** A finished result, shown (and spoken) on the lock screen. */
   | { kind: "result"; text: string; failed: boolean; continuable?: true }
   /** Redacted: a fixed status line. The result itself waits for `reveal` after unlock. */
@@ -101,6 +103,8 @@ export interface LockedTurnPorts {
   speechEnabled(): Promise<boolean>;
   speak(text: string, lang: Language): Promise<void>;
   stopSpeaking(): void;
+  /** The "Stop speaking on Open chat" setting. */
+  openChatStopsSpeech(): Promise<boolean>;
   /** The assistant's "ask the model when the parser declines" setting. */
   autoModel(): Promise<boolean>;
   ensureModelLoaded(): Promise<void>;
@@ -150,6 +154,8 @@ interface LiveTurn {
   record: LockedTurnRecord | null;
   /** The outcome on screen, re-sent when Open chat finds the keyguard still showing. */
   last: LockedOutcome | null;
+  /** Writes a cut-off answer to the history when the surface closes without Open chat. */
+  keep: (() => void) | null;
 }
 
 // One lock-screen turn at a time: the surface is one activity, and a new invocation replaces it.
@@ -169,6 +175,10 @@ const T = {
   cancelled: { en: "Cancelled.", it: "Annullato." },
   noAnswer: { en: "No answer.", it: "Nessuna risposta." },
   continueAfterUnlock: { en: "I'll continue after you unlock.", it: "Continuerò dopo lo sblocco." },
+  moreInChat: {
+    en: "This answer is longer. To continue it, unlock the phone and tap Open chat.",
+    it: "Questa risposta è più lunga. Per continuarla, sblocca il telefono e tocca Open chat.",
+  },
   chatFailed: { en: "Couldn't open the chat.", it: "Non è stato possibile aprire la chat." },
 } as const;
 const t = (k: keyof typeof T, lang: Language) => T[k][lang];
@@ -307,7 +317,9 @@ async function respond(turn: LiveTurn, ports: LockedTurnPorts, text: string, res
       if (!runsWhileLocked(policy)) {
         return escalate(turn, ports, { capability: "general_questions", policy, tool: null });
       }
-      const answer = source === "model" ? visibleAnswer(res.content) : res.content;
+      const full = source === "model" ? visibleAnswer(res.content) : res.content;
+      const cutOff = source === "model" && wasCutOff(res.generation);
+      const answer = cutOff && full ? endAtSentence(full) : full;
       if (!answer) return show(turn, ports, { kind: "result", text: t("noAnswer", turn.lang), failed: true }, null);
       // The answer exactly as produced — the one Open chat writes; the model is never asked again.
       const evidence = runEvidence(res, source === "model");
@@ -318,6 +330,11 @@ async function respond(turn: LiveTurn, ports: LockedTurnPorts, text: string, res
               ...(gen ? { backendLabel: gen.backendLabel } : {}) }
           : { kind: "deterministic" },
         evidence);
+      if (cutOff) {
+        const record = turn.record;
+        turn.keep = () => { if (record) void ports.writeTurn(record, ports.now()).catch(() => null); };
+        return finished(turn, ports, policy, `${answer}\n\n${t("moreInChat", turn.lang)}`, false, t("answerReady", turn.lang));
+      }
       return finished(turn, ports, policy, answer, false, t("answerReady", turn.lang));
     }
   }
@@ -328,6 +345,7 @@ function endLive(): void {
   const prev = live;
   if (!prev) return;
   live = null;
+  prev.keep?.();
   if (prev.confirm?.kind === "handoff") cancelHandoff(prev.confirm.pendingId, lockHandoffOwner(prev.id), prev.lang);
   if (prev.generating) stopGeneration({ surface: "assist" }).catch(() => {});
 }
@@ -361,7 +379,7 @@ export async function runLockedTurn(text: string, id: number, ports: LockedTurnP
     keyguardAtStart = "unknown";
   }
   const turn: LiveTurn = { id, lang, gate: { overrides }, text, invokedAt, keyguardAtStart, confirm: null,
-    deferred: null, withheld: null, generating: false, record: null, last: null };
+    deferred: null, withheld: null, generating: false, record: null, last: null, keep: null };
   live = turn;
   ports.present(id, { kind: "working" });
 
@@ -383,8 +401,11 @@ export async function runLockedTurn(text: string, id: number, ports: LockedTurnP
     }
     if (!(await ports.autoModel())) return await escalate(turn, ports, null);
     turn.generating = true;
+    const wasLoaded = isLoaded();
+    if (!wasLoaded) ports.present(id, { kind: "working", text: message("model.loading") });
     await ports.ensureModelLoaded();
     if (!isLive(turn)) return;
+    if (!wasLoaded) ports.present(id, { kind: "working" });
     const res = await processMessage(text, [], lang, undefined, undefined, undefined, {
       assistMode: true,
       lockScreen: turn.gate,
@@ -488,7 +509,9 @@ async function openChat(turn: LiveTurn, ports: LockedTurnPorts): Promise<void> {
   // Detached before the first write: a Done/Back racing it is then stale, and cannot cancel the
   // request that is about to move.
   live = null;
-  ports.stopSpeaking();
+  // #141: the answer keeps playing into the chat unless the user chose otherwise, as on the
+  // unlocked surface.
+  if (await ports.openChatStopsSpeech()) ports.stopSpeaking();
   const owner = lockHandoffOwner(turn.id);
   const question = turn.confirm?.kind === "handoff" ? turn.confirm.pendingId : null;
   const producer = record.origin.producer;

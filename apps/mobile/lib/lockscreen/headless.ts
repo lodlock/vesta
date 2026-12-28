@@ -13,6 +13,7 @@ import { getConfig } from "../storage/database";
 import { useChatStore } from "../store/chat-store";
 import { installHandoffDeviceObservers } from "../frontier-handoff/service";
 import { readHandoffDeviceState } from "../native/provider-handoff";
+import { openChatStopsSpeech } from "../assist/speech-policy";
 import { speak, stopSpeaking } from "../native/speech";
 import { claimLockedTurn, presentLockedOutcome } from "../native/lock-assist";
 import { LOCK_OVERRIDES_KEY, parseLockOverrides } from "./policy";
@@ -41,6 +42,7 @@ export function deviceLockedTurnPorts(): LockedTurnPorts {
       await speak(text, lang);
     },
     stopSpeaking,
+    openChatStopsSpeech,
     autoModel: () => settingOn("assist_auto_model"),
     ensureModelLoaded: () => useChatStore.getState().ensureModelLoaded(),
     now: () => Date.now(),

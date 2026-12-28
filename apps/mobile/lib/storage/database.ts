@@ -659,6 +659,14 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE models ADD COLUMN gguf_file_type INTEGER;
     `,
   },
+  {
+    // A conversation's writing mode as JSON (`lib/orchestrator/writing-prompt.ts`). NULL is the
+    // normal assistant, which every existing conversation keeps.
+    version: 22,
+    sql: `
+      ALTER TABLE conversations ADD COLUMN writing_mode TEXT;
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's
@@ -910,8 +918,8 @@ export async function createConversation(id: string, title?: string): Promise<vo
   );
 }
 
-// A conversation row exists to hold durable state, and only two things count:
-// messages, and the user's own thread model choice. History lists the first;
+// A conversation row exists to hold durable state, and only three things count:
+// messages, the user's own thread model choice, and the conversation's writing mode. History lists the first;
 // boot restore and delete-and-switch accept either, because a fresh chat
 // pinned to a model before its first message is a draft worth reopening.
 // A row with neither — an empty string override reads as none, exactly as
@@ -920,6 +928,7 @@ export async function createConversation(id: string, title?: string): Promise<vo
 // `unreadable`, and Return to default then removes the row.
 const HAS_MESSAGES_SQL = "message_count > 0";
 const HAS_THREAD_OVERRIDE_SQL = "(routing_override IS NOT NULL AND routing_override <> '')";
+const HAS_WRITING_MODE_SQL = "(writing_mode IS NOT NULL AND writing_mode <> '')";
 
 /**
  * Persist a conversation's FIRST message, creating its row if needed.
@@ -955,7 +964,7 @@ export async function getLatestConversation(): Promise<Conversation | null> {
   }>(
     `SELECT id, title, message_count, created_at, updated_at
      FROM conversations
-     WHERE ${HAS_MESSAGES_SQL} OR ${HAS_THREAD_OVERRIDE_SQL}
+     WHERE ${HAS_MESSAGES_SQL} OR ${HAS_THREAD_OVERRIDE_SQL} OR ${HAS_WRITING_MODE_SQL}
      ORDER BY updated_at DESC
      LIMIT 1`,
   );
@@ -1035,6 +1044,16 @@ export async function updateConversationTitle(
   );
 }
 
+/** A conversation's saved title, or null when it has none (or does not exist). */
+export async function getConversationTitle(id: string): Promise<string | null> {
+  const d = await getDatabase();
+  const row = await d.getFirstAsync<{ title: string | null }>(
+    "SELECT title FROM conversations WHERE id = ?",
+    id,
+  );
+  return row?.title ?? null;
+}
+
 /**
  * The conversation's stored routing override, raw — or null for default
  * routing (no row, or a NULL column). Parsing and validation belong to
@@ -1072,7 +1091,7 @@ export async function setConversationRoutingOverride(
   if (json === null) {
     await d.runAsync(
       `DELETE FROM conversations
-       WHERE id = ? AND message_count = 0
+       WHERE id = ? AND message_count = 0 AND NOT ${HAS_WRITING_MODE_SQL}
          AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id = ?)`,
       id,
       id,
@@ -1096,6 +1115,40 @@ export async function setConversationRoutingOverride(
     json,
     id,
   );
+}
+
+/** The conversation's stored writing mode, raw, or null for the normal assistant. */
+export async function getConversationWritingMode(id: string): Promise<string | null> {
+  const d = await getDatabase();
+  const row = await d.getFirstAsync<{ writing_mode: string | null }>(
+    "SELECT writing_mode FROM conversations WHERE id = ?",
+    id,
+  );
+  return row?.writing_mode ?? null;
+}
+
+/** Store or remove the writing mode, under the same row rules as the routing override above. */
+export async function setConversationWritingMode(id: string, json: string | null): Promise<void> {
+  const d = await getDatabase();
+  if (json === null) {
+    await d.runAsync(
+      `DELETE FROM conversations
+       WHERE id = ? AND message_count = 0 AND NOT ${HAS_THREAD_OVERRIDE_SQL}
+         AND NOT EXISTS (SELECT 1 FROM messages WHERE conversation_id = ?)`,
+      id,
+      id,
+    );
+  } else {
+    const now = Date.now();
+    await d.runAsync(
+      `INSERT OR IGNORE INTO conversations (id, title, message_count, created_at, updated_at)
+       VALUES (?, NULL, 0, ?, ?)`,
+      id,
+      now,
+      now,
+    );
+  }
+  await d.runAsync("UPDATE conversations SET writing_mode = ? WHERE id = ?", json, id);
 }
 
 export async function touchConversation(id: string): Promise<void> {

@@ -15,6 +15,7 @@ interface ShellStrings {
   untitledChat: string;
   modelLoaded: string;
   modelNotLoaded: string;
+  modelLoading: string;
   reply: { device: string; chatgpt_plan: string; unknown: string };
   mcp: { device: string; network: string };
   createEmptyTitle: string;
@@ -57,6 +58,7 @@ const EN: ShellStrings = {
   untitledChat: "New conversation",
   modelLoaded: "A local model is loaded",
   modelNotLoaded: "No local model is loaded",
+  modelLoading: "The local model is loading",
   reply: {
     device: "This conversation is set to a model on this device",
     chatgpt_plan: "This conversation uses ChatGPT over the internet",
@@ -108,6 +110,7 @@ const IT: ShellStrings = {
   untitledChat: "Nuova conversazione",
   modelLoaded: "Un modello locale è caricato",
   modelNotLoaded: "Nessun modello locale è caricato",
+  modelLoading: "Il modello locale si sta caricando",
   reply: {
     device: "Questa conversazione è impostata su un modello del dispositivo",
     chatgpt_plan: "Questa conversazione usa ChatGPT tramite internet",

@@ -49,6 +49,7 @@ jest.mock("../../llm/llm-engine", () => ({
 }));
 jest.mock("../../orchestrator/session-warmer", () => ({ getLastWarmMs: () => 0 }));
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => null),
   createConversation: jest.fn(async () => {}),
   saveMessage: jest.fn(async () => {}),

@@ -49,7 +49,7 @@ jest.mock("../../orchestrator/orchestrator", () => ({
   processMessage: jest.fn(),
   executeToolCall: jest.fn(),
 }));
-jest.mock("../../orchestrator/memory-manager", () => ({ runMemoryDecay: jest.fn() }));
+jest.mock("../../orchestrator/memory-manager", () => ({ runMemoryDecay: jest.fn(async () => {}) }));
 jest.mock("../../orchestrator/session-warmer", () => ({ warmSessionCache: jest.fn() }));
 jest.mock("../../llm/session-cache", () => ({ clearPrefixSessionCache: jest.fn() }));
 jest.mock("../../llm/perf-config", () => ({
@@ -58,6 +58,7 @@ jest.mock("../../llm/perf-config", () => ({
 }));
 jest.mock("../../native/lodnarb-service", () => ({ startLodnarbService: jest.fn(async () => {}) }));
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   saveMessage: jest.fn(async () => {}),
   getMessages: jest.fn(async () => []),
   getConfig: jest.fn(async () => null),
@@ -221,5 +222,79 @@ describe("a restore that fails says so", () => {
 
     expect(useChatStore.getState().notice).toBeTruthy();
     expect(useChatStore.getState().modelLoaded).toBe(false);
+  });
+});
+
+// #131: the splash used to stay until the weights were loaded.
+describe("startup does not wait for the model", () => {
+  const held = () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    mockLoad.mockImplementation(async () => {
+      calls.push("load");
+      await gate;
+      mockIsLoaded.mockReturnValue(true);
+      mockInfo.mockReturnValue({ loaded: true, path: "/m.gguf" });
+    });
+    return release;
+  };
+  const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+
+  it("init returns while the load is still running, and the chat says it is loading", async () => {
+    mockActive.mockResolvedValue(row({}));
+    const release = held();
+    await useChatStore.getState().init();
+    await settle();
+    expect(calls).toContain("load");
+    expect(useChatStore.getState()).toMatchObject({ modelLoaded: false, modelLoading: true });
+
+    release();
+    await useChatStore.getState().ensureModelLoaded();
+    expect(useChatStore.getState()).toMatchObject({ modelLoaded: true, modelLoading: false });
+  });
+
+  it("everyone who asks meanwhile shares the one load", async () => {
+    mockActive.mockResolvedValue(row({}));
+    const release = held();
+    const all = [1, 2, 3].map(() => useChatStore.getState().ensureModelLoaded());
+    await settle();
+    release();
+    await Promise.all(all);
+    expect(mockLoad).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failed load ends the loading state, and the next request tries again", async () => {
+    mockActive.mockResolvedValue(row({}));
+    mockLoad.mockRejectedValueOnce(new Error("no memory"));
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    await useChatStore.getState().ensureModelLoaded();
+    expect(useChatStore.getState()).toMatchObject({ modelLoaded: false, modelLoading: false });
+    await useChatStore.getState().ensureModelLoaded();
+    expect(mockLoad).toHaveBeenCalledTimes(2);
+    warn.mockRestore();
+  });
+
+  it("a turn that prepares the engine waits for the running load", async () => {
+    mockActive.mockResolvedValue(row({}));
+    const release = held();
+    const orchestrator = jest.requireMock("../../orchestrator/orchestrator") as { processMessage: jest.Mock };
+    const order: string[] = [];
+    orchestrator.processMessage.mockImplementation(async (...args: unknown[]) => {
+      const options = args.find((a) => !!a && typeof a === "object" && "prepareEngine" in (a as object)) as {
+        prepareEngine: (o: unknown) => Promise<unknown>;
+      };
+      await options.prepareEngine({ surface: "chat", turnId: 1, conversationId: null }).catch(() => {});
+      order.push("prepared");
+      return { type: "text", content: "ok" };
+    });
+    const load = useChatStore.getState().ensureModelLoaded().then(() => order.push("loaded"));
+    await settle();
+    const turn = useChatStore.getState().sendMessage("hello");
+    await settle();
+    expect(order).toEqual([]);
+    release();
+    await Promise.all([load, turn]);
+    expect(order).toEqual(["loaded", "prepared"]);
+    expect(mockLoad).toHaveBeenCalledTimes(1);
   });
 });

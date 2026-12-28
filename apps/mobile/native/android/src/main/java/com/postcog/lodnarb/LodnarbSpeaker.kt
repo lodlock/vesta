@@ -103,6 +103,12 @@ class LodnarbSpeaker(context: Context) {
     @Volatile
     private var finalChunkId: String? = null
 
+    // Where reading has got to in the text given to speak(), for pause(). Written by the
+    // engine's callbacks. An engine that reports no ranges leaves it at the chunk's start.
+    @Volatile
+    private var position = 0
+    private val chunkOffsets = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
     private fun baseOf(utteranceId: String): String = utteranceId.substringBefore(CHUNK_SEP)
 
     /** True when this callback belongs to the utterance currently in flight. */
@@ -150,7 +156,14 @@ class LodnarbSpeaker(context: Context) {
                         // so a long answer is read to the end.
                         val id = utteranceId ?: return
                         if (!isCurrent(id)) return
+                        position = chunkOffsets[id] ?: 0
                         armWatchdog(id, chunkCeiling(id))
+                    }
+
+                    override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                        val id = utteranceId ?: return
+                        if (!isCurrent(id)) return
+                        position = (chunkOffsets[id] ?: 0) + start
                     }
 
                     override fun onDone(utteranceId: String?) {
@@ -248,11 +261,17 @@ class LodnarbSpeaker(context: Context) {
             return
         }
         chunkLengths.clear()
+        chunkOffsets.clear()
+        var searchFrom = 0
         finalChunkId = "$base$CHUNK_SEP${chunks.size - 1}"
 
         chunks.forEachIndexed { index, chunk ->
             val chunkId = "$base$CHUNK_SEP$index"
             chunkLengths[chunkId] = chunk.length
+            // chunkText only drops whitespace between chunks, so each is found in order.
+            val offset = text.indexOf(chunk, searchFrom).coerceAtLeast(searchFrom)
+            chunkOffsets[chunkId] = offset
+            searchFrom = offset + chunk.length
             val params = Bundle()
             params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, chunkId)
             // The first chunk flushes whatever was playing; the rest queue
@@ -304,6 +323,7 @@ class LodnarbSpeaker(context: Context) {
 
         val id = "lodnarb-${ids.incrementAndGet()}"
         currentId = id
+        position = 0
         finalChunkId = null
         onDone = onComplete
         // Stage 1. Covers the engine failing to start at all, and the wait for
@@ -324,6 +344,16 @@ class LodnarbSpeaker(context: Context) {
             Log.w("LodnarbSpeaker", "stop failed", e)
         }
         finish(currentId ?: "", "stopped")
+    }
+
+    /**
+     * Stops, and returns the character of the spoken text reading had reached. Android's engine
+     * has no pause of its own; the caller continues by speaking the rest.
+     */
+    fun pause(): Int {
+        val reached = if (currentId == null) 0 else position
+        stop()
+        return reached
     }
 
     /** Releases the engine. Call from the module's teardown. */

@@ -11,6 +11,11 @@ import { setConfig } from "../../lib/storage/database";
 import { prepareNpuBackend } from "../../lib/models/npu-ready";
 import { thinkingScopeKey } from "../../lib/models/thinking-capability";
 
+jest.mock("../../lib/models/npu-fit-prompt", () => ({
+  confirmNpuUse: jest.fn(async () => true),
+  confirmNpuTarget: jest.fn(async () => true),
+  confirmNpuActivation: jest.fn(async () => true),
+}));
 jest.mock("../../lib/diagnostics/execution-plan-snapshot", () => ({ gatherModelExecutionSnapshot: jest.fn() }));
 jest.mock("../../lib/models/npu-ready", () => ({ prepareNpuBackend: jest.fn(async () => undefined) }));
 const mockConfig: Record<string, string> = {};

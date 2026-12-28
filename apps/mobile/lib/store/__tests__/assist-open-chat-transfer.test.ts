@@ -22,6 +22,7 @@ jest.mock("../../native/assist", () => ({
 }));
 jest.mock("../../native/speech", () => ({ speak: jest.fn(async () => "done"), stopSpeaking: jest.fn(), setSpeechPowerButtonSilences: jest.fn() }));
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => null),
   createConversation: jest.fn(async () => {}),
   saveMessage: jest.fn(async () => {}),

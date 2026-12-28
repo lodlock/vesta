@@ -47,6 +47,7 @@ jest.mock("../knowledge-manager", () => ({
   getKnowledgeForPrompt: jest.fn(async () => null),
 }));
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => "true"),
 }));
 jest.mock("../session-warmer", () => ({

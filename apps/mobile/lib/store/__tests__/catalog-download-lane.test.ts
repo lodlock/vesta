@@ -37,6 +37,7 @@ const mockRows: InstalledModel[] = [];
 let mockNextId = 1;
 
 jest.mock("../../storage/database", () => ({
+  getConversationWritingMode: jest.fn(async () => null),
   getConfig: jest.fn(async () => null),
   setConfig: jest.fn(async () => {}),
 }));
