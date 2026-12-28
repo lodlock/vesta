@@ -125,6 +125,7 @@ import {
 } from "../lockscreen/policy";
 import type { HandoffOrigin } from "../frontier-handoff/pending";
 import { intentToToolCalls, clarificationFor } from "../scheduling/intent-to-tool";
+import { CHAT_MAX_TOKENS, CHAT_TEMPERATURE, type ChatSampling } from "../llm/chat-sampling";
 import { actionWording, isWordedAction, outcomeText } from "./action-wording";
 
 export interface ProcessOptions {
@@ -135,6 +136,12 @@ export interface ProcessOptions {
    * tool call is shown, never run. "Wake me at seven, she whispered" is a line of the story.
    */
   writing?: WritingMode | null;
+  /**
+   * The user's sampling for this chat (lib/llm/chat-sampling.ts), only what they set. It reaches the
+   * answer and nothing else: a pass that comes out as an action is asked for again without it, and
+   * every other pass has its own values. The assistant surface ignores it.
+   */
+  sampling?: ChatSampling;
   /**
    * Which conversation this turn belongs to, and the id of the user message
    * that started it.
@@ -1462,7 +1469,8 @@ async function runTurn(
     // change made mid-turn and re-prefill in the middle of an answer.
     const thinkingMode = await turnThinkingMode({ suppressed: !!options.assistMode });
     // The assistant surface's output limit, on the same terms: once per turn.
-    const firstPassMaxTokens = options.assistMode ? await assistOutputLimit() : 4096;
+    const chosen = options.assistMode ? undefined : options.sampling;
+    const firstPassMaxTokens = options.assistMode ? await assistOutputLimit() : CHAT_MAX_TOKENS;
     // Three values, and the third is not a missing one: `null` on the trace
     // means LODNARB sent NOTHING and the model's own template default stood,
     // which is a different fact from having sent `false`.
@@ -1526,7 +1534,8 @@ async function runTurn(
           purpose: "foreground",
           conversationId: options.conversationId ?? null,
           maxTokens: firstPassMaxTokens,
-          temperature: writing ? writing.temperature : 0.3,
+          temperature: writing ? writing.temperature : CHAT_TEMPERATURE,
+          ...chosen,
           ...(promptChanged ? { renderFullHistory: true } : {}),
           // The runtime's own switch (llama.rn `enable_thinking`, GenieX's
           // `applyChatTemplate(..., enableThinking, ...)`), which stops a
@@ -1551,16 +1560,16 @@ async function runTurn(
         },
       },
     );
-    const result = attempt.result;
+    let result = attempt.result;
     turnFallback = attempt.fallback;
     notePromptMode(conversationId, writing !== null);
     noteRun(result);
-    const raw = result.text;
+    let raw = result.text;
     // The three channels, separated ONCE for this pass and reused by the
     // parse decision, the rendered text and the trace. Reading them in three
     // places with three predicates is how the same bytes came to be prose in
     // one of them and protocol in another.
-    const channels = classifyOutput(raw);
+    let channels = classifyOutput(raw);
     // The scope belonging to the generation that produced `raw`. The observer
     // fires once per generation the executor ran, so the last entry is this
     // text's own lane; `primaryScope` is the fallback only when the executor
@@ -1621,6 +1630,35 @@ async function runTurn(
     // KV state, so the session-cache persist guard's token estimate (built
     // from `messages` alone) would undercount — skip persisting those turns.
     let extraGenerationRan = false;
+
+    // An action is never drawn with the user's values. The answer is only known to be one after it
+    // was written, so it is dropped here, before anything is read out of it, and the same question is
+    // asked again with LODNARB's own values. That second answer alone decides, also when it is prose.
+    // The whole array is rendered: an engine that keeps the conversation holds the dropped answer.
+    if (chosen && !writing && channels.protocol && !result.stoppedByUser) {
+      onStreamReset?.();
+      extraGenerationRan = true;
+      const scope = sessionScopeForTrace(conversationId, { requireFullRender: true });
+      result = await generate(messages, {
+        purpose: "foreground",
+        conversationId: options.conversationId ?? null,
+        renderFullHistory: true,
+        maxTokens: CHAT_MAX_TOKENS,
+        temperature: CHAT_TEMPERATURE,
+        ...(thinkingMode === undefined ? {} : { enableThinking: thinkingMode }),
+      }, onToken);
+      noteRun(result);
+      raw = result.text;
+      channels = classifyOutput(raw);
+      noteTurnPass(surface, {
+        kind: "action-recheck",
+        raw,
+        channels: channelsForTrace(channels),
+        ...(scope ? { sessionScope: scope } : {}),
+        ...(result.run?.promptTokens === undefined ? {} : { promptTokens: result.run.promptTokens }),
+        ...(result.run?.generatedTokens === undefined ? {} : { generatedTokens: result.run.generatedTokens }),
+      });
+    }
 
     // Handles a successfully-parsed tool call. Extracted so both the first-pass
     // parse and the malformed-JSON retry below reuse the same dispatch logic:

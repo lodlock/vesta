@@ -61,7 +61,7 @@ import {
   GENIEX_DIRTY_REASONS,
 } from "./geniex-session-scope";
 import { recordRun } from "../run-record";
-import { requestedSampling } from "../sampling";
+import { chosenControls, requestedSampling } from "../sampling";
 import {
   adapterAttemptFailure,
   backendAttemptFailure,
@@ -435,6 +435,7 @@ export class QualcommNpuBackend implements ModelBackend {
     const sampling = requestedSampling("qualcomm_npu", {
       temperature: options.temperature,
       penaltyRepeat: options.penaltyRepeat,
+      ...chosenControls(options),
     });
 
     // The output limit against the number QAIRT actually enforces — the bundle's compiled
@@ -459,6 +460,7 @@ export class QualcommNpuBackend implements ModelBackend {
           // lane has. Genie's sampler, not llama.cpp's, so the convention is
           // shared and the implementation is not — see SAMPLER_SUPPORT.
           repetitionPenalty: sampling.penaltyRepeat,
+          ...chosenControls(sampling),
           // Forwarded verbatim, including `undefined`: the bridge reads it
           // with `optBoolean("enableThinking", true)`, so an absent value is
           // the SDK's own default rather than a LODNARB decision. Assist mode
@@ -510,6 +512,7 @@ export class QualcommNpuBackend implements ModelBackend {
           // dropped the penalty would be the one generation most likely to
           // loop running with the control off.
           repetitionPenalty: sampling.penaltyRepeat,
+          ...chosenControls(sampling),
           enableThinking: options.enableThinking,
           streamTokens: !!onToken,
         });

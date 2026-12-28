@@ -103,6 +103,9 @@ export async function collectFacts(when: Fact["when"]): Promise<Fact[]> {
     facts.add("engine", "answerTokens", last.generatedTokens);
     facts.add("engine", "tokensPerSecond", last.decodeTokensPerSecond);
     facts.add("engine", "stopReason", last.stopReason);
+    facts.add("engine", "sampling", last.requestedSampling && await attempt(() =>
+      (require("../diagnostics/sampling-report") as typeof import("../diagnostics/sampling-report"))
+        .samplingLines(last.backend, last.requestedSampling).map((l) => `${l.label} ${l.value}`).join(", ")));
   }
 
   facts.add("settings", "language", config?.language);

@@ -120,14 +120,19 @@ export interface BackendGenerateOptions {
    * was absent, and that absence was the whole of `docs/BUGS.md` #53: the
    * engine's own anti-loop default could only ever reach llama.rn.
    *
-   * The companion WINDOW (`penaltyLastN`) is deliberately not here. No GenieX
-   * argument exists for it, so there is nothing a lane could do with the value
-   * but ignore it, and an ignored option is indistinguishable from a supported
-   * one at this boundary. The asymmetry lives in `lib/llm/sampling.ts`.
-   *
    * Absent means LODNARB sent nothing, and the runtime's own default stands.
    */
   penaltyRepeat?: number;
+  /**
+   * Present only when the user chose them. Which of them a lane can take is in
+   * `SAMPLER_SUPPORT` (../sampling); a lane passes them through `requestedSampling`
+   * and never sends or records one that its runtime has no argument for.
+   */
+  penaltyLastN?: number;
+  topP?: number;
+  topK?: number;
+  minP?: number;
+  seed?: number;
   enableThinking?: boolean;
 }
 

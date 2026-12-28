@@ -563,6 +563,20 @@ export default function SettingsScreen() {
         </TouchableOpacity>
       </View>
 
+      <Text style={styles.sectionTitle}>{t("sampling.title")}</Text>
+      <View style={styles.card}>
+        <Text style={styles.knowledgeDesc}>{t("sampling.settingsHint")}</Text>
+        <TouchableOpacity
+          style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
+          onPress={() => router.push("/sampling")}
+          activeOpacity={0.8}
+          accessibilityRole="button"
+          testID="open-sampling"
+        >
+          <Text style={styles.btnPrimaryText}>{t("sampling.openAll")}</Text>
+        </TouchableOpacity>
+      </View>
+
       {/* Performance section. The controls edit a DRAFT; nothing is written
           and nothing is reloaded until Save. */}
       <Text style={styles.sectionTitle}>Performance</Text>

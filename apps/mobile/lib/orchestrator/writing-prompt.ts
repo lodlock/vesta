@@ -54,7 +54,6 @@ export interface WritingMode {
 }
 
 export const DEFAULT_WRITING_TEMPERATURE = 0.8;
-export const WRITING_TEMPERATURES = [0.5, 0.8, 1, 1.2] as const;
 
 export function serializeWritingMode(mode: WritingMode): string {
   return JSON.stringify({ v: 1, temperature: mode.temperature });

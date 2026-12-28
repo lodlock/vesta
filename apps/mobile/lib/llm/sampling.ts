@@ -49,10 +49,45 @@
 
 import type { RunBackendId } from "./run-record";
 
+/**
+ * The repeat penalty every lane that can carry one is sent.
+ *
+ * Named and exported rather than left inside `DEFAULT_GENERATE` (./llm-engine) because it is
+ * now applied in two places: the llama.rn path below folds the whole default
+ * bag in, and the backend-routed path above it applies THIS ONE value only.
+ * Hoisting the whole bag onto that branch would also push `maxTokens: 4096` and
+ * `temperature: 0.7` onto the GenieX lanes, where callers that say nothing
+ * currently get the bridge's own 320 / 0.3 — a behaviour change nobody asked
+ * for, in a change about repetition.
+ *
+ * 1.1 is the conventional llama.cpp value and is parity, not tuning: on the
+ * GenieX llama.cpp lane it lands on the identical `penalty_repeat` field, and
+ * on QAIRT the convention and the 1.0-is-off default are the same. See
+ * lib/llm/sampling.ts for what each lane does with it.
+ */
+export const DEFAULT_PENALTY_REPEAT = 1.1;
+
+/**
+ * The window llama.rn applies that penalty over, in tokens.
+ *
+ * llama.rn ONLY. Neither GenieX lane has an argument for a penalty window —
+ * `geniex_SamplerConfig` has no such field — so this value is deliberately not
+ * forwarded and not reported anywhere else. The asymmetry is recorded in
+ * `SAMPLER_SUPPORT` and in docs/NPU-BACKEND.md rather than being papered over
+ * with a different knob.
+ */
+export const DEFAULT_PENALTY_LAST_N = 256;
+
+/** What llama.rn is sent when no caller names a top-p. */
+export const DEFAULT_TOP_P = 0.95;
+
 /** The sampler knobs LODNARB has a value for. Not everything either runtime has. */
 export type SamplerControl =
   | "temperature"
   | "topP"
+  | "topK"
+  | "minP"
+  | "seed"
   | "penaltyRepeat"
   | "penaltyLastN"
   | "stopSequences";
@@ -92,6 +127,9 @@ export const SAMPLER_SUPPORT: Record<
   llama_cpp: {
     temperature: "exact",
     topP: "exact",
+    topK: "exact",
+    minP: "exact",
+    seed: "exact",
     penaltyRepeat: "exact",
     penaltyLastN: "exact",
     stopSequences: "exact",
@@ -99,6 +137,9 @@ export const SAMPLER_SUPPORT: Record<
   geniex_llama_cpp: {
     temperature: "exact",
     topP: "exact",
+    topK: "exact",
+    minP: "exact",
+    seed: "exact",
     // The same `common_params_sampling.penalty_repeat`, set by the same
     // llama.cpp `common_sampler_init`. Identical semantics.
     penaltyRepeat: "exact",
@@ -108,6 +149,11 @@ export const SAMPLER_SUPPORT: Record<
   qualcomm_npu: {
     temperature: "exact",
     topP: "exact",
+    topK: "exact",
+    // "genie has no min_p" (sampler_config_utils.h).
+    minP: "unsupported",
+    // Handed to Genie; how it draws with it is not in the open source.
+    seed: "approximate",
     // Genie's own sampler, not llama.cpp's. The scale is the same convention
     // (>1.0 discourages) and the plugin default is 1.0 = off, but the
     // implementation and the window it applies over are the bundle's.
@@ -115,10 +161,14 @@ export const SAMPLER_SUPPORT: Record<
     penaltyLastN: "unsupported",
     stopSequences: "unsupported",
   },
-  // llama.cpp's own sampler, by the same names (`repeat_penalty`, `repeat_last_n`).
+  // llama.cpp's own sampler, by the same names (`repeat_penalty`, `repeat_last_n`). All of them are
+  // fields of a request: docs/server-api.md of the engine at v0.59.0.
   bigmoe: {
     temperature: "exact",
     topP: "exact",
+    topK: "exact",
+    minP: "exact",
+    seed: "exact",
     penaltyRepeat: "exact",
     penaltyLastN: "exact",
     stopSequences: "exact",
@@ -145,6 +195,9 @@ export function samplerControlSupported(
 export interface RequestedSampling {
   temperature?: number;
   topP?: number;
+  topK?: number;
+  minP?: number;
+  seed?: number;
   penaltyRepeat?: number;
   penaltyLastN?: number;
   /**
@@ -161,9 +214,23 @@ export interface RequestedSampling {
 export interface SamplingRequest {
   temperature?: number;
   topP?: number;
+  topK?: number;
+  minP?: number;
+  seed?: number;
   penaltyRepeat?: number;
   penaltyLastN?: number;
   stopSequences?: string[];
+}
+
+const NUMERIC_CONTROLS = ["temperature", "topP", "topK", "minP", "seed", "penaltyRepeat", "penaltyLastN"] as const;
+
+/** The controls that callers set only when the user chose a value, without the absent ones. */
+export function chosenControls(request: SamplingRequest): Pick<SamplingRequest, "topP" | "topK" | "minP" | "seed" | "penaltyLastN"> {
+  const out: ReturnType<typeof chosenControls> = {};
+  for (const control of ["topP", "topK", "minP", "seed", "penaltyLastN"] as const) {
+    if (request[control] !== undefined) out[control] = request[control];
+  }
+  return out;
 }
 
 /**
@@ -179,14 +246,6 @@ export function requestedSampling(
   lane: RunBackendId,
   request: SamplingRequest,
 ): RequestedSampling {
-  const keep = (
-    control: SamplerControl,
-    value: number | undefined,
-  ): number | undefined =>
-    samplerControlSupported(lane, control) && value !== undefined
-      ? value
-      : undefined;
-
   const stops = samplerControlSupported(lane, "stopSequences")
     ? (request.stopSequences?.length ?? 0)
     : 0;
@@ -196,13 +255,9 @@ export function requestedSampling(
   // key at all for a control that was not requested. An explicit `undefined`
   // and an absent key serialize alike, but an `in` check does not — and a
   // reader of this shape is asking exactly "was one sent?".
-  const temperature = keep("temperature", request.temperature);
-  if (temperature !== undefined) out.temperature = temperature;
-  const topP = keep("topP", request.topP);
-  if (topP !== undefined) out.topP = topP;
-  const penaltyRepeat = keep("penaltyRepeat", request.penaltyRepeat);
-  if (penaltyRepeat !== undefined) out.penaltyRepeat = penaltyRepeat;
-  const penaltyLastN = keep("penaltyLastN", request.penaltyLastN);
-  if (penaltyLastN !== undefined) out.penaltyLastN = penaltyLastN;
+  for (const control of NUMERIC_CONTROLS) {
+    const value = request[control];
+    if (value !== undefined && samplerControlSupported(lane, control)) out[control] = value;
+  }
   return out;
 }

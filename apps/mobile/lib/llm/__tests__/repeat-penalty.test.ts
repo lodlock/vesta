@@ -103,6 +103,7 @@ import {
   unloadModel,
   DEFAULT_PENALTY_REPEAT,
   DEFAULT_PENALTY_LAST_N,
+  loadedSession,
 } from "../llm-engine";
 import { backendModelRef, setDeviceSoc, genieXLlamaCpp } from "../backends/registry";
 import { getLastRun, clearLastRun } from "../run-record";
@@ -399,5 +400,51 @@ describe("what the run record reports", () => {
       { purpose: "foreground", conversationId: "c1", penaltyRepeat: 1.2 },
     );
     expect(getLastRun("foreground")!.requestedSampling!.penaltyRepeat).toBe(1.2);
+  });
+});
+
+// What the user can set for a chat (lib/llm/chat-sampling.ts), as each runtime is handed it.
+describe("the user's sampling on the wire", () => {
+  const chosen = { topP: 0.8, topK: 20, minP: 0.1, seed: 7, penaltyLastN: 64 };
+  const run = async (ref: ReturnType<typeof cpuGguf>, sampling = {}) => {
+    await loadModel(ref.filePath, { backendModel: ref, contextSize: 4096 });
+    await generate([{ role: "user", content: "hi" }], { purpose: "foreground", conversationId: "c1", ...sampling });
+    return getLastRun("foreground")?.requestedSampling;
+  };
+
+  it("llama.rn gets all of it", async () => {
+    expect(await run(cpuGguf(), chosen)).toMatchObject(chosen);
+    expect(lastCompletionParams()).toMatchObject({ top_p: 0.8, top_k: 20, min_p: 0.1, seed: 7, penalty_last_n: 64 });
+  });
+
+  it("GenieX llama.cpp gets all but the window", async () => {
+    const { penaltyLastN: _, ...taken } = chosen;
+    expect(await run(genieXGguf(), chosen)).not.toHaveProperty("penaltyLastN");
+    expect(lastBridgeOptions()).toMatchObject(taken);
+    expect(lastBridgeOptions()).not.toHaveProperty("penaltyLastN");
+  });
+
+  it("QAIRT gets neither the window nor min-p, and the record does not claim it", async () => {
+    const sent = await run(bundle(), chosen);
+    expect(lastBridgeOptions()).toMatchObject({ topP: 0.8, topK: 20, seed: 7 });
+    for (const missing of ["minP", "penaltyLastN"]) {
+      expect(lastBridgeOptions()).not.toHaveProperty(missing);
+      expect(sent).not.toHaveProperty(missing);
+    }
+  });
+
+  it("nothing is sent when nothing is set", async () => {
+    await run(cpuGguf());
+    for (const key of ["top_k", "min_p", "seed"]) expect(lastCompletionParams()).not.toHaveProperty(key);
+    await run(genieXGguf());
+    for (const key of Object.keys(chosen)) expect(lastBridgeOptions()).not.toHaveProperty(key);
+  });
+
+  it("changing it loads nothing again", async () => {
+    const ref = cpuGguf();
+    await run(ref, chosen);
+    const before = loadedSession()?.serial;
+    await generate([{ role: "user", content: "hi" }], { purpose: "foreground", conversationId: "c1", topK: 90 });
+    expect(loadedSession()?.serial).toBe(before);
   });
 });

@@ -203,7 +203,7 @@ describe("D. the lazy first-message create after an early override", () => {
       message_count: 0,
       created_at: 1_000,
       updated_at: 1_000,
-      routing_override: json(), writing_mode: null });
+      routing_override: json(), writing_mode: null, sampling: null });
   });
 });
 
@@ -318,7 +318,7 @@ describe("I. migration 15 on a database that predates it", () => {
   it("adds routing_override; old conversations read as default and old empty rows are not restored", async () => {
     await db.getDatabase();
     // Roll the file back to schema 14 as a device would hold it.
-    file.raw.exec("ALTER TABLE conversations DROP COLUMN routing_override; ALTER TABLE conversations DROP COLUMN writing_mode; ALTER TABLE messages DROP COLUMN turn_origin; ALTER TABLE messages DROP COLUMN producer_meta; ALTER TABLE models DROP COLUMN shared_artifact_of; ALTER TABLE models DROP COLUMN gguf_file_type; PRAGMA user_version = 14;");
+    file.raw.exec("ALTER TABLE conversations DROP COLUMN routing_override; ALTER TABLE conversations DROP COLUMN writing_mode; ALTER TABLE conversations DROP COLUMN sampling; ALTER TABLE messages DROP COLUMN turn_origin; ALTER TABLE messages DROP COLUMN producer_meta; ALTER TABLE models DROP COLUMN shared_artifact_of; ALTER TABLE models DROP COLUMN gguf_file_type; PRAGMA user_version = 14;");
     file.raw
       .prepare("INSERT INTO conversations (id, title, message_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
       .run("old", "Old chat", 3, 100, 100);
@@ -355,7 +355,7 @@ describe("idempotence", () => {
     clock = 2_000;
     await db.setConversationRoutingOverride("X", json());
     expect(rows()).toEqual([
-      { id: "X", title: null, message_count: 0, created_at: 1_000, updated_at: 1_000, routing_override: json(), writing_mode: null },
+      { id: "X", title: null, message_count: 0, created_at: 1_000, updated_at: 1_000, routing_override: json(), writing_mode: null, sampling: null },
     ]);
   });
 
@@ -465,7 +465,7 @@ describe("Return to default during the first send", () => {
       message_count: 1,
       created_at: 3_000,
       updated_at: 3_000,
-      routing_override: null, writing_mode: null });
+      routing_override: null, writing_mode: null, sampling: null });
   });
 
   it("Default after the send: only the override goes", async () => {
@@ -519,5 +519,29 @@ describe("K. writing mode is durable state too", () => {
   it("turning it off never creates a row", async () => {
     await db.setConversationWritingMode("X", null);
     expect(rows()).toEqual([]);
+  });
+});
+
+describe("the sampling values of a conversation", () => {
+  const values = '{"temperature":0.9}';
+
+  it("keep a draft, and the draft goes with its last choice", async () => {
+    await db.setConversationSampling("X", values);
+    expect(await db.getConversationSampling("X")).toBe(values);
+    expect((await surfaces()).restore).toBe("X");
+    await db.setConversationWritingMode("X", "{}");
+    await db.setConversationRoutingOverride("X", json());
+    await db.setConversationWritingMode("X", null);
+    await db.setConversationRoutingOverride("X", null);
+    expect(row("X")).toMatchObject({ sampling: values, writing_mode: null, routing_override: null });
+    await db.setConversationSampling("X", null);
+    expect(rows()).toEqual([]);
+  });
+
+  it("are removed without the conversation when it has messages", async () => {
+    await db.setConversationSampling("X", values);
+    await sendFirst("X");
+    await db.setConversationSampling("X", null);
+    expect(row("X")).toMatchObject({ sampling: null, message_count: 1 });
   });
 });

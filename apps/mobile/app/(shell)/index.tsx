@@ -24,6 +24,7 @@ import { ThreadModelBar, ThreadModelPicker } from "../../components/ThreadModelP
 import { ModelLoadingText } from "../../components/ModelLoadingText";
 import { SpeechBar } from "../../components/SpeechControls";
 import { WritingModeBar, WritingModePicker } from "../../components/WritingModePicker";
+import { loadSampling, useSamplingStore } from "../../lib/store/sampling-store";
 import { useWritingModeStore, writingModeFor } from "../../lib/store/writing-mode-store";
 import { useThreadRoutingStore } from "../../lib/store/thread-routing-store";
 import { DEFAULT_THREAD_ROUTING } from "../../lib/models/thread-routing";
@@ -160,9 +161,11 @@ export default function ChatScreen() {
   const storedWriting = useWritingModeStore((s) => s.byConversation[conversationId]) ?? null;
   const writing = remoteThread ? null : storedWriting;
   const [writingOpen, setWritingOpen] = useState(false);
+  const chatSampling = useSamplingStore((s) => s.byConversation[conversationId]);
   useEffect(() => {
     // A failed read is not shown here; sending a message reports it.
     writingModeFor(conversationId).catch(() => {});
+    loadSampling(conversationId).catch(() => {});
   }, [conversationId]);
 
   // Dynamic header with history + new chat buttons
@@ -174,6 +177,7 @@ export default function ChatScreen() {
         <ChatTitle
           title={children}
           color={tintColor}
+          onStyle={remoteThread ? undefined : () => router.push({ pathname: "/sampling", params: { conversationId: useChatStore.getState().conversationId } })}
           onReport={() => openReport(router, () => reportNow({ kind: "chat", conversationId: useChatStore.getState().conversationId }))}
         />
       ),
@@ -478,11 +482,17 @@ export default function ChatScreen() {
       <WritingModePicker
         visible={writingOpen}
         mode={writing}
+        chatTemperature={chatSampling?.temperature}
         language={language}
         onChange={(mode) => {
           useWritingModeStore
             .getState()
             .setMode(conversationId, mode)
+            .then(() => {
+              // The creativity just chosen is this chat's temperature now.
+              const { temperature, ...rest } = useSamplingStore.getState().byConversation[conversationId] ?? {};
+              return mode && temperature !== undefined ? useSamplingStore.getState().setChat(conversationId, rest) : undefined;
+            })
             .catch(() => useChatStore.setState({ notice: t("writing.notSaved") }));
         }}
         onClose={() => setWritingOpen(false)}

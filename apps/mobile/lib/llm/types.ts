@@ -74,6 +74,10 @@ export interface GenerateOptions {
   maxTokens?: number;
   temperature?: number;
   topP?: number;
+  topK?: number;
+  minP?: number;
+  /** Fixes the draw. Absent: a new one each time. */
+  seed?: number;
   stopSequences?: string[];
   // Repetition control. Without a penalty, low-temperature decoding on long
   // free-text answers can fall into an endless loop (the model repeats the same

@@ -76,6 +76,7 @@ import {
   threadRoutingFor,
   useThreadRoutingStore,
 } from "./thread-routing-store";
+import { samplingFor } from "./sampling-store";
 import { markWritingModeFresh, writingModeFor } from "./writing-mode-store";
 import { t } from "../strings";
 import {
@@ -580,6 +581,12 @@ export const useChatStore = create<ChatState>((set, get) => {
       const writing = await writingModeFor(conversationId).catch(() => {
         throw new Error(t("writing.notRead"));
       });
+      // Never silently: without the values the answer is written with the defaults, and says so.
+      const sampling = await samplingFor(conversationId, writing).catch(() => {
+        // A lost message is the more important notice.
+        set((s) => (s.notice ? {} : { notice: t("sampling.notRead") }));
+        return undefined;
+      });
       response = await processMessage(
         text,
         currentMsgs,
@@ -602,6 +609,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           conversationId,
           messageId: userMsg.id,
           writing,
+          sampling,
           // The conversation's requested model, made resident under the turn's
           // own engine claim: its thread override if it has one, otherwise the
           // global primary — replacing a session another conversation's

@@ -20,6 +20,9 @@ import {
 const CONTROLS: SamplerControl[] = [
   "temperature",
   "topP",
+  "topK",
+  "minP",
+  "seed",
   "penaltyRepeat",
   "penaltyLastN",
   "stopSequences",
@@ -29,6 +32,9 @@ const CONTROLS: SamplerControl[] = [
 const everything = {
   temperature: 0.5,
   topP: 0.9,
+  topK: 40,
+  minP: 0.05,
+  seed: 7,
   penaltyRepeat: 1.1,
   penaltyLastN: 256,
   stopSequences: ["</tool_call>", "<|im_end|>"],
@@ -36,7 +42,7 @@ const everything = {
 
 describe("the support table", () => {
   it("has an answer for every lane and every control", () => {
-    for (const lane of ["llama_cpp", "qualcomm_npu", "geniex_llama_cpp"] as const) {
+    for (const lane of ["llama_cpp", "qualcomm_npu", "geniex_llama_cpp", "bigmoe"] as const) {
       for (const control of CONTROLS) {
         expect(SAMPLER_SUPPORT[lane][control]).toMatch(
           /^(exact|approximate|unsupported)$/,
@@ -100,6 +106,9 @@ describe("requestedSampling drops what a lane cannot carry", () => {
     expect(requestedSampling("llama_cpp", everything)).toEqual({
       temperature: 0.5,
       topP: 0.9,
+      topK: 40,
+      minP: 0.05,
+      seed: 7,
       penaltyRepeat: 1.1,
       penaltyLastN: 256,
       stopSequenceCount: 2,
@@ -110,7 +119,7 @@ describe("requestedSampling drops what a lane cannot carry", () => {
   // caller value is absent from the report. Written as a sweep rather than
   // per-case so a new control or a new lane cannot be added without it.
   it("omits every unsupported control on every lane, even when supplied", () => {
-    for (const lane of ["llama_cpp", "qualcomm_npu", "geniex_llama_cpp"] as const) {
+    for (const lane of ["llama_cpp", "qualcomm_npu", "geniex_llama_cpp", "bigmoe"] as const) {
       const out = requestedSampling(lane, everything) as unknown as Record<string, unknown>;
       for (const control of CONTROLS) {
         if (SAMPLER_SUPPORT[lane][control] !== "unsupported") continue;
@@ -129,6 +138,8 @@ describe("requestedSampling drops what a lane cannot carry", () => {
     expect(requestedSampling("qualcomm_npu", everything)).toEqual({
       temperature: 0.5,
       topP: 0.9,
+      topK: 40,
+      seed: 7,
       penaltyRepeat: 1.1,
       stopSequenceCount: 0,
     });
@@ -138,6 +149,9 @@ describe("requestedSampling drops what a lane cannot carry", () => {
     expect(requestedSampling("geniex_llama_cpp", everything)).toEqual({
       temperature: 0.5,
       topP: 0.9,
+      topK: 40,
+      minP: 0.05,
+      seed: 7,
       penaltyRepeat: 1.1,
       stopSequenceCount: 2,
     });

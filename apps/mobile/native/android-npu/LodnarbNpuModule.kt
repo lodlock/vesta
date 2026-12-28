@@ -2535,6 +2535,9 @@ class LodnarbNpuModule(reactContext: ReactApplicationContext) :
                                 SamplerConfig().apply {
                                     temperature = options.optDouble("temperature", 0.3).toFloat()
                                     if (options.has("topP")) topP = options.optDouble("topP").toFloat()
+                                    if (options.has("topK")) topK = options.optInt("topK")
+                                    if (options.has("minP")) minP = options.optDouble("minP").toFloat()
+                                    if (options.has("seed")) seed = options.optInt("seed")
                                     // The only intra-generation loop control
                                     // either GenieX plugin exposes. Both read
                                     // it off this one field:
