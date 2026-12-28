@@ -4,12 +4,13 @@
 import { useEffect, useState } from "react";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import type { InstalledModel } from "../lib/models/types";
+import { computeHint } from "../lib/bigmoe/compute";
 import { missingEngine } from "../lib/models/engine-in-build";
-import { isBigMoeBuild } from "../lib/native/bigmoe";
+import { automaticNpuMode, npuPlan, runOnNpu, type NpuPlan } from "../lib/bigmoe/one-entry";
 import { fileFacts, gpuState } from "../lib/compute/device";
 import { gpuLayersOf, llamaCompute, llamaMode, type LlamaCompute } from "../lib/compute/llama-compute";
 import { defaultOffers } from "../lib/compute/default-offers";
-import { bundleOffers, COMPUTE_MODES, llamaOffers, modeLabel, resolveMode,
+import { bigMoeCompute, bundleOffers, COMPUTE_MODES, ggufOffers, llamaOffers, modeLabel, resolveMode,
   type ComputeMode, type FileFacts, type ModeOffer, type Resolved } from "../lib/compute/modes";
 import { loadChecks, loadDefaultMode, loadLlamaCompute, saveDefaultMode, saveLlamaCompute } from "../lib/compute/store";
 import { loadedLlamaCompute, loadedSession, noteLlamaCompute } from "../lib/llm/llm-engine";
@@ -80,12 +81,14 @@ interface Known {
   own: LlamaCompute | null;
   preset: ComputeMode | null;
   agreed: string | null;
+  npu: NpuPlan | null;
 }
 
 function LlamaCard({ model }: { model: InstalledModel }) {
   const activating = useModelStore((s) => s.activating);
   const unloading = useModelStore((s) => s.unloading);
   const reloadActive = useModelStore((s) => s.reloadActive);
+  const refresh = useModelStore((s) => s.refresh);
   const [known, setKnown] = useState<Known | null>(null);
   const [layersText, setLayersText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -94,22 +97,24 @@ function LlamaCard({ model }: { model: InstalledModel }) {
   useEffect(() => {
     let alive = true;
     (async () => {
-      const [gpu, facts, own, preset, checks] = await Promise.all([
-        gpuState(), fileFacts(model.filePath), loadLlamaCompute(model.id), loadDefaultMode(), loadChecks(model.id)]);
+      const [gpu, facts, own, preset, checks, npu] = await Promise.all([
+        gpuState(), fileFacts(model.filePath), loadLlamaCompute(model.id), loadDefaultMode(), loadChecks(model.id), npuPlan(model)]);
       const check = own ? checks[own] : undefined;
-      if (alive) setKnown({ offers: llamaOffers(gpu, facts, isBigMoeBuild()), facts, own, preset,
+      if (alive) setKnown({ offers: ggufOffers(llamaOffers(gpu, facts), npu?.offers ?? null), facts, own, preset, npu,
         agreed: check?.verdict === "passed" ? t("compute.check.passed", { agreed: check.agreed, places: check.places }) : null });
     })().catch((err) => { if (alive) fail(err); });
     return () => { alive = false; };
     // Read again after a load: a question may have changed the choice, and the check has a result.
-  }, [model.id, model.filePath, activating, reading]);
+  }, [model, activating, reading]);
   if (!known) return error ? <Text style={styles.error}>{error}</Text> : null;
 
-  const { own, facts } = known;
+  const { own, facts, npu } = known;
   const busy = !!activating || !!unloading;
-  const resolved = resolveMode(null, known.preset, known.offers, model.backend);
+  const found = resolveMode(null, known.preset, known.offers, model.backend);
+  const resolved: Resolved = found.from === "automatic" ? { ...found, mode: automaticNpuMode(npu) ?? found.mode } : found;
   const wanted = own ?? (resolved.mode && llamaCompute(resolved.mode, facts));
-  const loaded = loadedSession()?.modelId === model.id ? loadedLlamaCompute() : null;
+  // Another engine may still hold it: then the change also applies at the next load.
+  const loaded = loadedSession()?.modelId === model.id ? loadedLlamaCompute() ?? "other" : null;
   const max = facts?.layers ? facts.layers - 1 : 0;
   const save = (compute: LlamaCompute | null) => {
     setError(null);
@@ -120,6 +125,13 @@ function LlamaCard({ model }: { model: InstalledModel }) {
   };
   const choose = (mode: ComputeMode | null) => {
     setLayersText(null);
+    const onNpu = mode && bigMoeCompute(mode);
+    const automatic = mode === null && resolved.mode ? bigMoeCompute(resolved.mode) : null;
+    if ((onNpu && mode !== "cpu") || (automatic && resolved.mode !== "cpu")) {
+      setError(null);
+      runOnNpu(model.id, onNpu).then((done) => (done.ok ? refresh() : setError(done.reason))).catch(fail);
+      return;
+    }
     // The same mode again keeps the number of layers and only asks for another try.
     save(mode === null ? null : own && llamaMode(own) === mode ? own : llamaCompute(mode, facts));
   };
@@ -133,13 +145,15 @@ function LlamaCard({ model }: { model: InstalledModel }) {
   return (
     <View style={styles.card}>
       <Text style={styles.title}>{t("compute.title")}</Text>
-      <ModeList id={model.id} offers={known.offers} selected={own && llamaMode(own)} automatic={automaticNote(resolved)}
-        hints={{ gpu: t("compute.hint.gpu"), gpu_cpu: t("compute.hint.gpuCpu") }} disabled={busy} onChoose={choose} />
+      <Text style={styles.hint}>{t("compute.engine.llama")}</Text>
+      <ModeList id={model.id} offers={known.offers} selected={own && llamaMode(own)} automatic={[automaticNote(resolved), npu?.ask && t("compute.automatic.ask")].filter(Boolean).join(" ")}
+        hints={{ npu_cpu: t("compute.hint.npuCpu"), npu: computeHint("npu_only", npu?.dense ?? null), gpu: t("compute.hint.gpu"), gpu_cpu: t("compute.hint.gpuCpu") }} disabled={busy} onChoose={choose} />
       {layers !== null && (
         <FormField label={t("compute.layers.title")} helper={t("compute.layers.hint", { max })} error={error}
           value={layersText ?? String(layers)} editable={!busy} onChangeText={typeLayers} keyboardType="number-pad"
           maxLength={3} testID={`compute-layers-${model.id}`} />
       )}
+      {npu?.pinned && <Text style={styles.hint}>{t("compute.pinned")}</Text>}
       {known.agreed && <Text style={styles.hint}>{known.agreed}</Text>}
       {loaded && wanted && loaded !== wanted && (
         <>

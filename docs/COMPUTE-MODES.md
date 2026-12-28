@@ -8,7 +8,7 @@ LODNARB yet.**
 
 ## The modes
 
-| Mode | llama.rn | BigMoE | GenieX (private build) | Qualcomm bundle |
+| Mode | llama.rn | NPU engine (Bestagon) | GenieX (private build) | Qualcomm bundle |
 |---|---|---|---|---|
 | CPU only | yes | yes | yes | no |
 | GPU only | Adreno, see below | no | yes | no |
@@ -23,8 +23,32 @@ engine or the file.
 "The first reads, the second writes" holds only for BigMoE. On llama.rn, "GPU + CPU" shares the
 layers, and both processors take part in reading and writing. The screen says so.
 
-**Automatic** is the CPU on llama.rn, NPU + CPU on BigMoE and GenieX's own default there. The card
-says which it is.
+## One entry, two engines
+
+A GGUF has one entry, and its card has all modes. The NPU modes run on the app's NPU engine, the GPU
+modes on llama.rn, and the CPU stays with llama.rn for an ordinary model and with the NPU engine for
+an expert model that is there. Choosing a mode changes the entry's `backend` in place
+(`lib/bigmoe/one-entry.ts`); the id, the file and the chats stay. The card names the engine. "BigMoE"
+is only the reading of a large expert model from storage.
+
+- Entries "(BigMoE)" beside their original are from before this. They go on working and keep their
+  engine; the original then points to them for the NPU.
+- A chat's own model and the fallback list name a model together with its engine. So Automatic never
+  moves such an entry, and after a change by hand they need a new choice. The card says so.
+- **Known limit:** a model on the NPU engine cannot be picked for one conversation or as a fallback.
+
+**Automatic**, before a load:
+
+| Model | Automatic |
+|---|---|
+| ordinary, on the list of tested models, fits the NPU | NPU only |
+| ordinary, not tested | one question when the user loads it; "no" is kept, and it stays on the CPU |
+| expert | NPU + CPU |
+| no usable NPU, or the default in the settings is CPU or GPU | llama.rn, as before |
+
+Nothing is asked at the start of the app or after a download in the background. The first load of an
+ordinary model on the NPU compares it with the CPU. If that fails under Automatic, NPU + CPU is used.
+GenieX and Qualcomm bundles keep their own default.
 
 ## Which choice applies
 

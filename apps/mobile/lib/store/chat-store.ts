@@ -68,6 +68,7 @@ import { beginModelLoad, endModelLoad } from "../llm/load-progress";
 import { needsQualcommRuntime } from "../models/npu-compat";
 import { backendModelRef } from "../llm/backends/registry";
 import { timePhase, markSkippedModel } from "../dev/startup-trace";
+import { settleEngine } from "../bigmoe/one-entry";
 import { afterFirstScreen } from "../navigation/first-screen";
 import * as FileSystem from "expo-file-system/legacy";
 import {
@@ -464,6 +465,8 @@ export const useChatStore = create<ChatState>((set, get) => {
         // model is a GGUF, so the artifact test skipped the probe for exactly
         // the model that most needed it — see needsQualcommRuntime.
         if (needsQualcommRuntime(active)) await prepareNpuBackend();
+        // A model without a choice of its own may belong on the NPU engine. Nothing is asked here.
+        active = (await settleEngine(active, false)) ?? active;
         // An NPU bundle is a directory the GenieX model manager owns and
         // resolves by name; `file_path` points inside it, so a plain
         // file-exists check is the wrong question — the backend's own load

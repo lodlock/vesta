@@ -85,7 +85,7 @@ describe("a model whose engine is not in this app", () => {
   it("names the engine, whatever the saved state is", () => {
     expect(missingEngine(bundle())).toBe("GenieX");
     expect(missingEngine(bundle({ backend: "geniex_llama_cpp", artifact: "gguf" }))).toBe("GenieX");
-    expect(missingEngine(bundle({ backend: "bigmoe", artifact: "gguf" }))).toBe("BigMoE");
+    expect(missingEngine(bundle({ backend: "bigmoe", artifact: "gguf" }))).toBe("NPU engine (Bestagon)");
     expect(missingEngine(bundle({ backend: "llama_cpp", artifact: "gguf" }))).toBeNull();
     expect(canActivateHere(bundle({ state: "error" }))).toMatchObject({ ok: false, reason: "engine-missing" });
   });

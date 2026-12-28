@@ -15,8 +15,8 @@ import type { InstalledModel } from "./types";
 type Row = Pick<InstalledModel, "artifact" | "backend">;
 
 /** The missing engine's name, or null when this app has what the model needs. */
-export function missingEngine(model: Row): "GenieX" | "BigMoE" | null {
-  if (model.backend === "bigmoe") return isBigMoeBuild() ? null : "BigMoE";
+export function missingEngine(model: Row): "GenieX" | "NPU engine (Bestagon)" | null {
+  if (model.backend === "bigmoe") return isBigMoeBuild() ? null : "NPU engine (Bestagon)";
   const genieX = model.backend === "qualcomm_npu" || model.backend === "geniex_llama_cpp" || isNpuModel(model);
   return genieX && !isNpuBuild() ? "GenieX" : null;
 }

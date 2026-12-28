@@ -15,7 +15,7 @@
 // The registry is an in-memory table, so what is asserted is the rows that
 // result, not the calls that were made.
 
-import { registerNewExpert } from "../../bigmoe/first-start";
+import { settleEngine } from "../../bigmoe/one-entry";
 import { resetCatalogQuantChecksForTests, useModelStore } from "../model-store";
 import { finalizeModel, insertModel } from "../../models/model-registry";
 import { deleteModelFile, downloadModel } from "../../models/download-manager";
@@ -128,7 +128,7 @@ jest.mock("../../llm/llm-engine", () => ({
 jest.mock("../../models/device-caps", () => ({
   getDeviceCaps: jest.fn(async () => ({ freeBytes: 500e9, totalRamMb: 16384 })),
 }));
-jest.mock("../../bigmoe/first-start", () => ({ registerNewExpert: jest.fn(async () => null) }));
+jest.mock("../../bigmoe/one-entry", () => ({ settleEngine: jest.fn(async () => null) }));
 jest.mock("../../orchestrator/session-warmer", () => ({ warmSessionCache: jest.fn() }));
 jest.mock("../../llm/perf-config", () => ({
   getPerfSettings: jest.fn(async () => ({})),
@@ -445,7 +445,7 @@ describe("a direct address", () => {
 
 describe("what starts by itself", () => {
   const big = { path: "Expert-Q4.gguf", sizeBytes: 21_200_000_000, sha256: "5".repeat(64) };
-  const expert = m(registerNewExpert);
+  const expert = m(settleEngine);
   beforeEach(() => {
     expert.mockResolvedValue(null);
     downloads(big.path, big.sha256);
@@ -458,10 +458,12 @@ describe("what starts by itself", () => {
     expect(activate).not.toHaveBeenCalled();
   });
 
-  it("starts an expert model on its BigMoE entry", async () => {
-    expert.mockResolvedValue("expert-row");
+  it("starts a model that is too large for memory when the NPU engine takes it", async () => {
+    expert.mockImplementation(async (model) => ({ ...model, backend: "bigmoe" }));
     await get();
-    expect(activate.mock.calls).toEqual([["expert-row"]]);
+    expect(activate.mock.calls).toEqual([[mockRows[0].id]]);
+    // Nobody is in front of a finished download, so nothing is asked.
+    expect(expert).toHaveBeenCalledWith(expect.anything(), false);
   });
 
   it("changes nothing while another model is selected", async () => {

@@ -8,7 +8,7 @@ import { bigMoeOffers, COMPUTE_MODES, llamaOffers, type ModeOffer } from "./mode
 export async function defaultOffers(): Promise<ModeOffer[]> {
   const native = bigMoeNative();
   // A file that every engine takes, so that only the phone and the app decide.
-  const llama = llamaOffers(await gpuState(), { layers: 32, fileType: 2, expert: false }, false);
+  const llama = llamaOffers(await gpuState(), { layers: 32, fileType: 2, expert: false });
   const bigMoe = native ? bigMoeOffers(await native.probe().catch(() => null), { layers: 32, sizeBytes: 1 }) : [];
   return COMPUTE_MODES.map((mode) => {
     const reasons = [bigMoe, llama].map((list) => list.find((o) => o.mode === mode)?.reason);

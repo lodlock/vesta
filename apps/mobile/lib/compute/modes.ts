@@ -56,8 +56,8 @@ export function gpuFileRefusal(facts: FileFacts | null): string | null {
   return t(facts.expert ? "compute.no.fileTypeExpert" : "compute.no.fileType", { type });
 }
 
-export function llamaOffers(gpu: GpuState, facts: FileFacts | null, bigMoeInApp: boolean): ModeOffer[] {
-  const npu = t(bigMoeInApp ? "compute.no.npuHere" : "compute.no.npuEngine");
+export function llamaOffers(gpu: GpuState, facts: FileFacts | null): ModeOffer[] {
+  const npu = t("compute.no.npuEngine");
   const onGpu = gpu.device === null ? gpu.why ?? t("compute.no.gpu") : gpuFileRefusal(facts);
   return offers({
     npu, npu_cpu: npu, npu_gpu: t("compute.no.npuGpu"), gpu: onGpu, cpu: null,
@@ -76,6 +76,16 @@ export function bigMoeOffers(probe: BigMoeProbe | null, dense: DenseShape | null
     npu: reason("npu_only", t("compute.no.npuOnlyExpert")),
     npu_gpu: t("compute.no.npuGpu"), gpu: t("compute.no.bigmoeGpu"), gpu_cpu: t("compute.no.bigmoeGpu"),
   });
+}
+
+const NPU_MODES: readonly ComputeMode[] = ["npu_cpu", "npu"];
+
+/**
+ * All modes of one GGUF entry: the NPU modes are the NPU engine's, the GPU modes are llama.cpp's.
+ * The CPU stays with the engine that has the entry; the caller decides that.
+ */
+export function ggufOffers(llama: readonly ModeOffer[], npu: readonly ModeOffer[] | null): ModeOffer[] {
+  return llama.map((o) => (NPU_MODES.includes(o.mode) ? npu?.find((n) => n.mode === o.mode) ?? o : o));
 }
 
 export function genieXOffers(model: LaneRef): ModeOffer[] {

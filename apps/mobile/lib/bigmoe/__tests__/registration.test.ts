@@ -2,7 +2,7 @@
 
 import { readExperts } from "../experts";
 import { modelParts } from "../parts";
-import { planRegistration, registrationOffer, registrationRow, type RegistrationPorts } from "../registration";
+import { planRegistration, registrationOffer, type RegistrationPorts } from "../registration";
 import { computeOffers, defaultCompute, untested } from "../compute";
 import type { InstalledModel } from "../../models/types";
 import type { ByteSource } from "../../models/gguf-header";
@@ -30,13 +30,10 @@ function ports(source: ByteSource, sizes: Record<string, number> = { "expert.ggu
 }
 const plan = (m: InstalledModel, p: RegistrationPorts, all = [m]) => planRegistration(m, all, p);
 
-it("accepts a model with experts and copies the row without copying the file", async () => {
+it("accepts a model with experts", async () => {
   const verdict = await plan(row(), ports(gguf(expert)));
   if (!verdict.ok) throw new Error(verdict.reason);
   expect(verdict.facts).toEqual({ architecture: "gemma4", expertCount: 64, expertUsedCount: 4, layers: 40, width: null, splitCount: null, fileType: 15 });
-  expect(registrationRow(row(), verdict)).toMatchObject({
-    backend: "bigmoe", artifact: "gguf", filePath: `${dir}expert.gguf`, sizeBytes: 100, sharedArtifactOf: "a",
-  });
 });
 
 it.each([
@@ -45,7 +42,7 @@ it.each([
   ["another architecture's key", [["general.architecture", "llama"], ["gemma4.expert_count", 8]] as [string, Value][]],
 ])("refuses an ordinary model: %s", async (_name, kv) => {
   const verdict = await plan(row(), ports(gguf(kv)));
-  expect(verdict).toMatchObject({ ok: false, reason: expect.stringContaining("not an expert") });
+  expect(verdict).toMatchObject({ ok: false, reason: expect.stringContaining("switched on") });
 });
 
 describe("ordinary models", () => {

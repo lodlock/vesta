@@ -8,7 +8,7 @@ const probe = { engineFile: true, npuFile: true, cpuSupported: true, soc: "SM885
 const gpu = { device: "GPUOpenCL" };
 
 it("every engine lists all six, and gives a reason for what it cannot do", () => {
-  const lists = [llamaOffers(gpu, file, true), llamaOffers({ device: null }, null, false), bigMoeOffers(probe, null), bigMoeOffers(null, null), bundleOffers()];
+  const lists = [llamaOffers(gpu, file), llamaOffers({ device: null }, null), bigMoeOffers(probe, null), bigMoeOffers(null, null), bundleOffers()];
   for (const list of lists) {
     expect(list.map((o) => o.mode)).toEqual([...COMPUTE_MODES]);
     for (const o of list) expect(o.reason === null || o.reason.length > 10).toBe(true);
@@ -18,18 +18,18 @@ it("every engine lists all six, and gives a reason for what it cannot do", () =>
 });
 
 it("the GPU is offered only for quantizations it has code for", () => {
-  const ok = (fileType: number | null, expert = false) => can(llamaOffers(gpu, { layers: 36, fileType, expert }, false)).includes("gpu");
+  const ok = (fileType: number | null, expert = false) => can(llamaOffers(gpu, { layers: 36, fileType, expert })).includes("gpu");
   expect([1, 2, 3, 7, 14, 15, 18].every((f) => ok(f))).toBe(true);
   expect([0, 10, 16, 17, 30, null].some((f) => ok(f))).toBe(false);
   expect([ok(2, true), ok(7, true), ok(15, true)]).toEqual([true, true, false]);
-  expect(can(llamaOffers(gpu, { ...file, layers: null }, false))).toEqual(["gpu", "cpu"]);
+  expect(can(llamaOffers(gpu, { ...file, layers: null }))).toEqual(["gpu", "cpu"]);
 });
 
 it("the own choice comes first, then a possible default, then Automatic", () => {
-  const list = llamaOffers(gpu, { ...file, fileType: 17 }, false);
+  const list = llamaOffers(gpu, { ...file, fileType: 17 });
   expect(resolveMode("gpu", "cpu", list, "llama_cpp")).toEqual({ mode: "gpu", from: "model", skipped: null });
   expect(resolveMode(null, "gpu", list, "llama_cpp")).toMatchObject({ mode: "cpu", from: "automatic", skipped: { mode: "gpu" } });
-  expect(resolveMode(null, "gpu", llamaOffers(gpu, file, false), "llama_cpp")).toMatchObject({ mode: "gpu", from: "default" });
+  expect(resolveMode(null, "gpu", llamaOffers(gpu, file), "llama_cpp")).toMatchObject({ mode: "gpu", from: "default" });
   // BigMoE without an NPU: the CPU alone is never picked for the user.
   expect(automaticMode(bigMoeOffers({ ...probe, npuFile: false }, null), "bigmoe")).toBeNull();
 });

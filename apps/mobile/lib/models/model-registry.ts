@@ -321,6 +321,26 @@ export async function moveToBigMoe(
   );
 }
 
+/** The engine that runs a GGUF entry of its own. An entry that shares another's file keeps its engine. */
+export async function setGgufEngine(id: string, to: "llama_cpp" | "bigmoe"): Promise<void> {
+  const d = await getDatabase();
+  await d.runAsync(
+    `UPDATE models SET backend = ? WHERE id = ? AND backend IN ('llama_cpp', 'bigmoe') AND artifact = 'gguf' AND shared_artifact_of IS NULL`,
+    to, id,
+  );
+}
+
+/** A chat, or the list of fallbacks, names this entry together with its engine. */
+export async function isPinnedModel(id: string): Promise<boolean> {
+  const d = await getDatabase();
+  const row = await d.getFirstAsync<{ n: number }>(
+    `SELECT (SELECT COUNT(*) FROM conversations WHERE instr(routing_override, ?) > 0) +
+            (SELECT COUNT(*) FROM config WHERE key = 'fallback_profile_v1' AND instr(value, ?) > 0) AS n`,
+    `"${id}"`, `"${id}"`,
+  );
+  return (row?.n ?? 0) > 0;
+}
+
 /**
  * Commits a downloaded NPU bundle: the paths the runtime resolved, the measured
  * total size, and the per-file manifest.

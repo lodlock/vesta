@@ -16,8 +16,15 @@ jest.mock("../../lib/llm/llm-engine", () => ({
   loadedLlamaCompute: () => mockLoaded, loadedSession: () => (mockLoaded ? { modelId: "m" } : null),
   noteLlamaCompute: (...a: unknown[]) => mockNote(...a),
 }));
-const mockState = { activating: null, unloading: false, reloadActive: jest.fn(async () => {}) };
+const mockState = { activating: null, unloading: false, reloadActive: jest.fn(async () => {}), refresh: jest.fn(async () => {}) };
 jest.mock("../../lib/store/model-store", () => ({ useModelStore: (pick: (s: typeof mockState) => unknown) => pick(mockState) }));
+
+let mockPlan: unknown = null;
+const mockRunOnNpu = jest.fn(async (..._a: unknown[]): Promise<unknown> => ({ ok: true }));
+jest.mock("../../lib/bigmoe/one-entry", () => ({
+  npuPlan: async () => mockPlan, runOnNpu: (...a: unknown[]) => mockRunOnNpu(...a),
+  automaticNpuMode: (p: { move: string | null } | null) => (p?.move === "npu_only" ? "npu" : null),
+}));
 
 import type { InstalledModel } from "../../lib/models/types";
 import { ComputeCard, ComputeDefault } from "../ComputeModes";
@@ -34,6 +41,7 @@ beforeEach(() => {
   for (const k of Object.keys(mockConfig)) delete mockConfig[k];
   mockDevice = "GPUOpenCL";
   mockLoaded = null;
+  mockPlan = null;
   jest.clearAllMocks();
 });
 afterEach(() => act(async () => tree.unmount()));
@@ -50,6 +58,45 @@ it("lists all modes, says what Automatic is, and saves and resets the choice", a
   await press("compute-m-automatic");
   expect(mockConfig["llama_compute:m"]).toBe("");
   expect(mockNote).toHaveBeenLastCalledWith("m", "cpu");
+});
+
+describe("the NPU modes of the same entry", () => {
+  const offers = (reason: string | null) => ["npu_cpu", "npu_gpu", "gpu_cpu", "npu", "gpu", "cpu"].map((mode) => ({ mode, reason }));
+  const dense = { layers: 36, sizeBytes: 2.4e9 };
+
+  it("can be chosen directly", async () => {
+    mockPlan = { offers: offers(null), dense, move: null, ask: "npu_only", pinned: false };
+    await mount(<ComputeCard model={model} />);
+    expect(texts()).toContain("Engine: llama.cpp");
+    expect(texts()).toContain("LODNARB asks about it");
+    await press("compute-m-npu");
+    expect(mockRunOnNpu).toHaveBeenCalledWith("m", "npu_only");
+    expect(mockState.refresh).toHaveBeenCalled();
+    expect(mockConfig["llama_compute:m"]).toBeUndefined();
+  });
+
+  it("are what Automatic means for a tested model, also when it is chosen again", async () => {
+    mockPlan = { offers: offers(null), dense, move: "npu_only", ask: null, pinned: false };
+    mockConfig["llama_compute:m"] = "cpu";
+    await mount(<ComputeCard model={model} />);
+    expect(texts()).toContain("Now: NPU only.");
+    await press("compute-m-automatic");
+    expect(mockRunOnNpu).toHaveBeenCalledWith("m", null);
+  });
+
+  it("say why not, and a failed change says so too", async () => {
+    mockPlan = { offers: offers("another chip"), dense: null, move: null, ask: null, pinned: true };
+    await mount(<ComputeCard model={model} />);
+    expect([state("npu").disabled, state("gpu").disabled]).toEqual([true, false]);
+    expect(texts()).toContain("another chip");
+    expect(texts()).toContain("pick a model there again");
+    await act(async () => tree.unmount());
+    mockPlan = { offers: offers(null), dense, move: null, ask: null, pinned: false };
+    mockRunOnNpu.mockResolvedValueOnce({ ok: false, reason: "file gone" });
+    await mount(<ComputeCard model={model} />);
+    await press("compute-m-npu_cpu");
+    expect(texts()).toContain("file gone");
+  });
 });
 
 it("GPU + CPU starts with half of the layers and takes another number", async () => {

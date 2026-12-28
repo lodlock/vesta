@@ -1,18 +1,14 @@
-// Adding an expert model that is already on the phone to the BigMoE engine.
-//
-// As for GenieX (lib/models/geniex-gguf-lane.ts) the file gets a second registry row and is
-// neither copied nor moved. The first row stays as it is.
+// Whether the NPU engine can run a model that is on the phone, by what its file says.
 
 import * as FileSystem from "expo-file-system/legacy";
 import { ggufFileTypeLabel } from "../models/geniex-gguf-lane";
 import type { InstalledModel } from "../models/types";
-import type { NewModel } from "../models/model-registry";
 import { t } from "../strings";
 import { readExpertsOfFile, type ExpertFacts, type ExpertRead } from "./experts";
 import { modelParts, partName } from "./parts";
-import type { BigMoeCompute, DenseShape } from "./compute";
+import type { DenseShape } from "./compute";
 import { engineKnows } from "./engine-models";
-import { denseModelsAllowed, saveCompute, saveDenseShape, savedDenseShape } from "./settings";
+import { denseModelsAllowed, saveDenseShape, savedDenseShape } from "./settings";
 import { replacesGenieX } from "./variant";
 
 type Row = Pick<InstalledModel, "id" | "displayName" | "backend" | "artifact" | "role" | "runtimeModelName" |
@@ -136,36 +132,6 @@ export async function completeFacts(modelId: string): Promise<boolean> {
   return true;
 }
 
-/** The new row: the same bytes, facts and trust as the first one, on this engine. */
-export function registrationRow(original: InstalledModel, plan: RegistrationPlan): NewModel {
-  return {
-    displayName: t("bigmoe.register.name", { model: original.displayName }),
-    hfRepo: original.hfRepo,
-    hfFile: original.hfFile,
-    filePath: original.filePath,
-    quant: ggufFileTypeLabel(plan.facts.fileType) ?? original.quant,
-    // Of the file the row names, the first part: activation compares it with that file.
-    sizeBytes: original.sizeBytes,
-    minRamMb: original.minRamMb,
-    chatTemplate: original.chatTemplate,
-    contextSize: original.contextSize,
-    role: original.role,
-    state: "ready",
-    sha256: original.sha256,
-    trust: original.trust,
-    backend: "bigmoe",
-    artifact: "gguf",
-    targetSoc: null,
-    runtimeVersion: null,
-    runtimeModelName: null,
-    tokenizerPath: null,
-    bundleFiles: [],
-    chipsetOverride: false,
-    sharedArtifactOf: original.id,
-    ggufFileType: plan.facts.fileType,
-  };
-}
-
 export function registrationPorts(): RegistrationPorts {
   const { MODELS_DIR } = require("../models/download-manager") as typeof import("../models/download-manager");
   return {
@@ -184,23 +150,4 @@ const registry = () => require("../models/model-registry") as typeof import("../
 export async function previewRegistration(modelId: string): Promise<RegistrationVerdict> {
   const installed = await registry().listInstalled();
   return planRegistration(installed.find((m) => m.id === modelId), installed, registrationPorts());
-}
-
-/** Adds the row with the user's choice, or null for Automatic. Decided anew here: files may have changed meanwhile. */
-export async function registerModel(modelId: string, compute: BigMoeCompute | null): Promise<
-  { ok: true; id: string } | { ok: false; reason: string }
-> {
-  const verdict = await previewRegistration(modelId);
-  if (!verdict.ok) return verdict;
-  const { getModelById, insertModel, removeModel } = registry();
-  const row = await insertModel(registrationRow((await getModelById(modelId))!, verdict));
-  try {
-    if (verdict.dense) await saveDenseShape(row.id, verdict.dense);
-    await saveCompute(row.id, compute);
-  } catch (err) {
-    // A row whose choice was lost would load with the default. Only the new row goes.
-    await removeModel(row.id);
-    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
-  }
-  return { ok: true, id: row.id };
 }

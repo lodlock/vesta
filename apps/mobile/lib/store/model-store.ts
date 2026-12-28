@@ -140,7 +140,7 @@ import { mayStartByItself } from "../models/memory-fit";
 import {
   PLAIN, forgetAddress, hideAddress, locate, mayContinue, sameFile, saveAddress, savedAddress, type AddressFile,
 } from "../models/direct-address";
-import { registerNewExpert } from "../bigmoe/first-start";
+import { settleEngine } from "../bigmoe/one-entry";
 import { startLodnarbService } from "../native/lodnarb-service";
 import { cancelModelImport, deleteImportedOriginal, importModelFile, removeUnfinishedImports, unfinishedImportPath,
   type ImportPhase } from "../native/model-import";
@@ -1126,7 +1126,7 @@ async function runActivation(
     delete errors[id];
     return { activating: id, error: null, activationErrors: errors };
   });
-  const model = await getModelById(id);
+  let model = await getModelById(id);
   if (!model) {
     failActivation(set, id, "Model is not ready.");
     return;
@@ -1143,6 +1143,7 @@ async function runActivation(
     failActivation(set, id, check.message);
     return;
   }
+  model = (await settleEngine(model, true)) ?? model;
   const npuModel = isNpuModel(model);
 
   // A bundle is a DIRECTORY the GenieX model manager owns, so the single-file
@@ -2938,8 +2939,8 @@ export const useModelStore = create<ModelState>((set, get) => ({
 // `model-3.gguf`... Bounded, so a filesystem that reports every path as
 // existing can't spin here.
 /**
- * Loads a new model when none is selected: an expert model on BigMoE where the phone can run it,
- * another one only when it fits into memory. Otherwise nothing loads, and its card says why.
+ * Loads a new model when none is selected: on the NPU engine where Automatic means that, and
+ * otherwise only when it fits into memory. Otherwise nothing loads, and its card says why.
  */
 async function startIfFirst(get: Getter, id: string): Promise<void> {
   if (autoActivateInFlight) return;
@@ -2948,11 +2949,9 @@ async function startIfFirst(get: Getter, id: string): Promise<void> {
     if (await getActiveModel()) return;
     const model = get().installed.find((m) => m.id === id) ?? (await getModelById(id));
     if (!model) return;
-    const expertId = await registerNewExpert(model);
-    if (expertId) {
-      await get().refresh();
-      await get().activate(expertId);
-    } else if (mayStartByItself(model, get().installed, get().caps?.totalRamMb)) {
+    const moved = await settleEngine(model, false);
+    if (moved) await get().refresh();
+    if (moved || mayStartByItself(model, get().installed, get().caps?.totalRamMb)) {
       await get().activate(id);
     }
   } finally {

@@ -11,11 +11,15 @@ import { computeHint, computeLabel, computeOffers, defaultCompute, untested,
 import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, loadNpuWaitSeconds, parseNpuWaitSeconds, saveCompute, wholeOnNpu,
   saveNpuWaitSeconds } from "../lib/bigmoe/settings";
 import { FormField } from "./KeyboardAwareForm";
-import { completeFacts, previewRegistration, registerModel, registrationOffer, type RegistrationPlan } from "../lib/bigmoe/registration";
+import { completeFacts, registrationOffer, type RegistrationPlan } from "../lib/bigmoe/registration";
 import { previewTakeover, recoverTakeover, takeOver } from "../lib/bigmoe/takeover";
 import { replacesGenieX } from "../lib/bigmoe/variant";
 import { useBigMoeActivity } from "../lib/bigmoe/activity";
-import { bigMoeCompute, bigMoeMode, bigMoeOffers, isLayerSplit, resolveMode, type ComputeMode } from "../lib/compute/modes";
+import { canChangeEngine, runOnLlama } from "../lib/bigmoe/one-entry";
+import { fileFacts, gpuState } from "../lib/compute/device";
+import { llamaCompute } from "../lib/compute/llama-compute";
+import { loadedSession, noteLlamaCompute } from "../lib/llm/llm-engine";
+import { bigMoeCompute, bigMoeMode, bigMoeOffers, ggufOffers, isLayerSplit, llamaOffers, resolveMode, type ComputeMode, type FileFacts, type ModeOffer } from "../lib/compute/modes";
 import { loadDefaultMode } from "../lib/compute/store";
 import { automaticNote, ModeList } from "./ComputeModes";
 import type { EnginePhase } from "../lib/bigmoe/engine";
@@ -64,8 +68,8 @@ function Choices({ offers, dense, selected, disabled, onChoose }: {
 }
 
 /**
- * On a downloaded or imported GGUF: "Run with BigMoE". On one that GenieX ran, in the app without
- * GenieX: "Use with the new NPU engine". Nothing in a build without the engine.
+ * On a GGUF that GenieX ran, in the app without GenieX: "Use with the NPU engine". Every other GGUF
+ * has the NPU modes on its card (./ComputeModes).
  */
 export function BigMoeAction({ model }: { model: InstalledModel }) {
   const installed = useModelStore((s) => s.installed);
@@ -85,13 +89,10 @@ export function BigMoeAction({ model }: { model: InstalledModel }) {
     // Once per entry: it finishes what a killed app left.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [takeover, model.id]);
-  if (offer.show === "none") return null;
-  if (offer.show === "already") {
-    return <Text style={styles.hint}>{t("bigmoe.register.already", { model: offer.name })}</Text>;
-  }
+  if (!takeover) return null;
   const choice = picked ?? (offers ? defaultCompute(offers, plan?.dense ?? null) : null);
   const close = () => { setPlan(null); setPicked(null); };
-  const refuse = (reason: string) => Alert.alert(t(takeover ? "bigmoe.takeover.refused" : "bigmoe.register.refused"), reason);
+  const refuse = (reason: string) => Alert.alert(t("bigmoe.takeover.refused"), reason);
   const run = async (work: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -104,39 +105,38 @@ export function BigMoeAction({ model }: { model: InstalledModel }) {
     }
   };
   const start = () => run(async () => {
-    const verdict = await (takeover ? previewTakeover : previewRegistration)(model.id);
+    const verdict = await previewTakeover(model.id);
     if (verdict.ok) setPlan(verdict);
     else refuse(verdict.reason);
   });
   const confirm = () => run(async () => {
     if (!choice) return;
-    const result = await (takeover ? takeOver : registerModel)(model.id, picked);
+    const result = await takeOver(model.id, picked);
     close();
     if (!result.ok) refuse(result.reason);
     await refresh();
     // It was selected and could not run until now.
-    if (takeover && result.ok && model.isActive) await activate(model.id);
+    if (result.ok && model.isActive) await activate(model.id);
   });
-  const word = takeover ? "takeover" : "register";
   return (
     <>
-      <TouchableOpacity accessibilityRole="button" accessibilityLabel={t(`bigmoe.${word}.button`)}
+      <TouchableOpacity accessibilityRole="button" accessibilityLabel={t("bigmoe.takeover.button")}
         accessibilityState={{ disabled: busy }} disabled={busy} onPress={start}
         style={[styles.button, busy && styles.disabled]} testID={`bigmoe-register-${model.id}`}>
-        <Text style={styles.text}>{t(busy ? "bigmoe.register.reading" : `bigmoe.${word}.button`)}</Text>
+        <Text style={styles.text}>{t(busy ? "bigmoe.register.reading" : "bigmoe.takeover.button")}</Text>
       </TouchableOpacity>
       <Modal visible={plan !== null} transparent animationType="fade" onRequestClose={close}>
         <View style={styles.backdrop}>
           <View style={styles.sheet}>
-            <Text style={styles.title}>{t(`bigmoe.${word}.title`)}</Text>
-            <Text style={styles.text}>{t(takeover ? "bigmoe.takeover.body" : plan?.dense ? "bigmoe.dense.body" : "bigmoe.register.body", { model: model.displayName })}</Text>
+            <Text style={styles.title}>{t("bigmoe.takeover.title")}</Text>
+            <Text style={styles.text}>{t("bigmoe.takeover.body", { model: model.displayName })}</Text>
             {plan && !plan.dense && <Text style={styles.hint}>{expertLine(plan)}</Text>}
             {plan && plan.parts.length > 1 && (
               <Text style={styles.hint}>
                 {t("bigmoe.register.parts", { count: plan.parts.length, size: (plan.totalBytes / 1e9).toFixed(1) })}
               </Text>
             )}
-            <Text style={styles.hint}>{t(takeover ? "bigmoe.takeover.file" : "bigmoe.register.shared")}</Text>
+            <Text style={styles.hint}>{t("bigmoe.takeover.file")}</Text>
             {plan && plan.facts.fileType === null && <Text style={styles.hint}>{t("bigmoe.takeover.quant")}</Text>}
             {plan && untested(plan.dense) && <Text style={styles.hint}>{t("bigmoe.dense.untested")}</Text>}
             {offers && !choice && <Text style={styles.hint}>{t("bigmoe.compute.pickCpu")}</Text>}
@@ -148,7 +148,7 @@ export function BigMoeAction({ model }: { model: InstalledModel }) {
               <TouchableOpacity accessibilityRole="button" onPress={confirm} disabled={busy || !choice}
                 accessibilityState={{ disabled: busy || !choice }} testID="bigmoe-register-confirm"
                 style={[styles.button, (busy || !choice) && styles.disabled]}>
-                <Text style={styles.text}>{t(`bigmoe.${word}.confirm`)}</Text>
+                <Text style={styles.text}>{t("bigmoe.takeover.confirm")}</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -187,7 +187,12 @@ function Card({ model }: { model: InstalledModel }) {
   const probed = useProbe(true);
   const [shape, setShape] = useState<{ dense: DenseShape | null; whole: boolean } | null>(null);
   const [preset, setPreset] = useState<ComputeMode | null>(null);
-  const offers = probed && shape ? bigMoeOffers(probed.probe, shape.dense) : null;
+  const [llama, setLlama] = useState<{ offers: ModeOffer[]; facts: FileFacts | null } | null>(null);
+  // An ordinary model of its own can also run on llama.cpp, which has the GPU modes and the usual CPU mode.
+  const free = canChangeEngine(model);
+  const own = probed && shape ? bigMoeOffers(probed.probe, shape.dense) : null;
+  const offers = !own || (free && !llama) ? null : !llama ? own : ggufOffers(llama.offers, own)
+    .map((o) => (o.mode === "cpu" && !shape?.dense ? own.find((n) => n.mode === "cpu")! : o));
   const layered = probed && shape ? computeOffers(probed.probe, shape.dense).find((o) => isLayerSplit(o.compute)) : null;
   const activity = useBigMoeActivity();
   const activating = useModelStore((s) => s.activating);
@@ -196,6 +201,14 @@ function Card({ model }: { model: InstalledModel }) {
   const refresh = useModelStore((s) => s.refresh);
   const [saved, setSaved] = useState<BigMoeCompute | null>(null);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    if (!free) return;
+    Promise.all([gpuState(), fileFacts(model.filePath)])
+      .then(([gpu, facts]) => { if (alive) setLlama({ offers: llamaOffers(gpu, facts), facts }); })
+      .catch((err) => { if (alive) setError(String(err)); });
+    return () => { alive = false; };
+  }, [free, model.filePath]);
   useEffect(() => {
     let alive = true;
     Promise.all([loadCompute(model.id), loadDenseShape(model.id), loadDefaultMode(), wholeOnNpu(model.id)])
@@ -209,9 +222,10 @@ function Card({ model }: { model: InstalledModel }) {
       .catch((err) => console.warn("[bigmoe] model file not read:", err));
   }, [model.id, refresh]);
 
-  const resolved = offers ? resolveMode(null, preset, offers, "bigmoe", shape?.whole) : null;
+  const resolved = offers ? resolveMode(null, preset, own ?? offers, "bigmoe", shape?.whole) : null;
   const automatic = resolved?.mode ? bigMoeCompute(resolved.mode) : null;
   const selected = saved ?? automatic;
+  const elsewhere = loadedSession()?.modelId === model.id && loadedSession()?.backend !== "bigmoe";
   const mine = bigMoeBackend.loadedSession()?.modelId === model.id;
   const loaded = mine ? bigMoeBackend.loadedCompute() : null;
   const busy = !!activating || !!unloading;
@@ -224,13 +238,24 @@ function Card({ model }: { model: InstalledModel }) {
       setSaved(compute);
     }).catch(fail);
   };
+  const chooseMode = (mode: ComputeMode | null) => {
+    // The CPU alone: an expert model stays here, where it may be larger than memory.
+    const there = free && (mode === "gpu" || mode === "gpu_cpu" || (mode === "cpu" && shape?.dense));
+    const compute = there ? llamaCompute(mode, llama?.facts ?? null) : null;
+    if (!there) return choose(mode && bigMoeCompute(mode));
+    if (!compute) return;
+    setError(null);
+    runOnLlama(model.id, compute).then(() => { noteLlamaCompute(model.id, compute); return refresh(); }).catch(fail);
+  };
   return (
     <View style={styles.card} testID={`bigmoe-card-${model.id}`}>
       <Text style={styles.title}>{t("compute.title")}</Text>
+      {shape && <Text style={styles.hint}>{t(shape.dense ? "compute.engine.npu" : "compute.engine.expert")}</Text>}
       {offers && resolved && (
         <ModeList id={model.id} offers={offers} selected={saved && bigMoeMode(saved)} automatic={automaticNote(resolved)}
-          hints={{ npu_cpu: t("compute.hint.npuCpu"), npu: computeHint("npu_only", shape?.dense ?? null), cpu: computeHint("cpu_only", null) }}
-          disabled={busy} onChoose={(mode) => choose(mode && bigMoeCompute(mode))} />
+          hints={{ npu_cpu: t("compute.hint.npuCpu"), npu: computeHint("npu_only", shape?.dense ?? null), cpu: free && shape?.dense ? null : computeHint("cpu_only", null),
+            gpu: t("compute.hint.gpu"), gpu_cpu: t("compute.hint.gpuCpu") }}
+          disabled={busy} onChoose={chooseMode} />
       )}
       {/* A large ordinary model has two ways to share the work between the NPU and the CPU. */}
       {saved && bigMoeMode(saved) === "npu_cpu" && layered && (
@@ -239,7 +264,7 @@ function Card({ model }: { model: InstalledModel }) {
       )}
       {shape && untested(shape.dense) && <Text style={styles.hint}>{t("bigmoe.dense.untested")}</Text>}
       {phase && <Text style={styles.hint} accessibilityLiveRegion="polite">{phase}</Text>}
-      {loaded && selected && loaded !== selected && (
+      {(elsewhere || (loaded && selected && loaded !== selected)) && (
         <>
           <Text style={styles.hint}>{t("bigmoe.compute.nextLoad")}</Text>
           <TouchableOpacity accessibilityRole="button" disabled={busy} accessibilityState={{ disabled: busy }}

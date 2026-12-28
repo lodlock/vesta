@@ -12,6 +12,8 @@ import { model } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
 
 jest.mock("../../lib/compute/device", () => ({
   ...jest.requireActual("../../lib/compute/device"),
+  gpuState: async () => ({ device: "GPUOpenCL" }),
+  fileFacts: async () => ({ layers: 36, fileType: 2, expert: false }),
   checkScope: async () => ({ phone: "p", system: "s", app: "a", file: "" }),
 }));
 const mockConfig: Record<string, string> = {};
@@ -40,15 +42,18 @@ jest.mock("../../lib/bigmoe/takeover", () => ({
   recoverTakeover: (...a: unknown[]) => mockRecover(...a),
 }));
 const mockPreview = jest.fn();
-const mockRegister = jest.fn();
 jest.mock("../../lib/bigmoe/registration", () => ({
   ...jest.requireActual("../../lib/bigmoe/registration"),
-  previewRegistration: (...a: unknown[]) => mockPreview(...a),
-  registerModel: (...a: unknown[]) => mockRegister(...a),
+  completeFacts: async () => false,
+}));
+const mockRunOnLlama = jest.fn(async () => undefined);
+jest.mock("../../lib/bigmoe/one-entry", () => ({
+  canChangeEngine: (m: { sharedArtifactOf?: string | null }) => !m.sharedArtifactOf,
+  runOnLlama: (...a: unknown[]) => (mockRunOnLlama as jest.Mock)(...a),
 }));
 
 const file = model("orig", { filePath: "file:///m/expert.gguf", backend: "llama_cpp", state: "ready" });
-const row = model("moe", { filePath: "file:///m/expert.gguf", backend: "bigmoe" });
+const row = model("moe", { filePath: "file:///m/expert.gguf", backend: "bigmoe", sharedArtifactOf: "orig" });
 let tree: ReactTestRenderer;
 const mount = (node: React.ReactElement) => act(async () => { tree = renderer.create(node); });
 const byId = (testID: string) => tree.root.findAll((n) => n.props.testID === testID && !!n.props.onPress)[0];
@@ -70,41 +75,32 @@ beforeEach(() => {
     ok: true, parts: ["a", "b"], totalBytes: 17e9, dense: null,
     facts: { architecture: "gemma4", expertCount: 64, expertUsedCount: 4, layers: 40, splitCount: 2, fileType: 15 },
   });
-  mockRegister.mockResolvedValue({ ok: true, id: "moe" });
   jest.spyOn(Alert, "alert").mockImplementation(() => undefined);
 });
 afterEach(() => act(async () => tree?.unmount()));
 
-it("adds a model with the NPU as the default", async () => {
-  await mount(<BigMoeAction model={file} />);
-  await press("bigmoe-register-orig");
-  expect(texts()).toContain("The model has 2 files, 17.0 GB together.");
-  expect([checked("npu_reads"), checked("cpu_only")]).toEqual([true, false]);
-  await press("bigmoe-register-confirm");
-  expect(mockRegister).toHaveBeenCalledWith("orig", null);
+const free = { ...row, sharedArtifactOf: null };
+
+it("an ordinary model of its own has the GPU modes as well, and goes to llama.cpp for them and for the CPU", async () => {
+  mockConfig["bigmoe_dense_shape:moe"] = JSON.stringify({ layers: 36, sizeBytes: 2.4e9 });
+  await mount(<BigMoeCard model={free} />);
+  expect(texts()).toContain("Engine: the app's NPU engine (Bestagon).");
+  expect(["npu_cpu", "npu", "gpu", "gpu_cpu", "cpu"].map((m) => mode(m).disabled)).toEqual([false, false, false, false, false]);
+  await press("compute-moe-gpu");
+  expect(mockRunOnLlama).toHaveBeenLastCalledWith("moe", "gpu");
+  await press("compute-moe-cpu");
+  expect(mockRunOnLlama).toHaveBeenLastCalledWith("moe", "cpu");
+  expect(mockState.refresh).toHaveBeenCalledTimes(2);
+  await press("compute-moe-npu");
+  expect(mockRunOnLlama).toHaveBeenCalledTimes(2);
+  expect(mockConfig["bigmoe_compute:moe"]).toBe("npu_only");
 });
 
-it("without the right chip nothing is picked, and CPU only needs the user", async () => {
-  mockProbe = { ...mockProbe, soc: "SM8650" };
-  await mount(<BigMoeAction model={file} />);
-  await press("bigmoe-register-orig");
-  expect(checked("cpu_only")).toBe(false);
-  expect(byId("bigmoe-compute-npu_reads").props.disabled).toBe(true);
-  expect(byId("bigmoe-register-confirm").props.disabled).toBe(true);
-  await press("bigmoe-compute-cpu_only");
-  await press("bigmoe-register-confirm");
-  expect(mockRegister).toHaveBeenCalledWith("orig", "cpu_only");
-});
-
-it("tells why a model is refused, and shows nothing in a build without the engine", async () => {
-  mockPreview.mockResolvedValue({ ok: false, reason: "not an expert model" });
-  await mount(<BigMoeAction model={file} />);
-  await press("bigmoe-register-orig");
-  expect(Alert.alert).toHaveBeenCalledWith("Cannot run with BigMoE", "not an expert model");
-  await act(async () => tree.unmount());
-  mockBuild = false;
-  await mount(<BigMoeAction model={file} />);
-  expect(tree.toJSON()).toBeNull();
+it("an expert model keeps the CPU on the NPU engine, where it may be larger than memory", async () => {
+  await mount(<BigMoeCard model={free} />);
+  await press("compute-moe-cpu");
+  expect(mockRunOnLlama).not.toHaveBeenCalled();
+  expect(mockConfig["bigmoe_compute:moe"]).toBe("cpu_only");
 });
 
 it("an ordinary model has more choices, and its card keeps them", async () => {
@@ -148,7 +144,7 @@ it("the card saves the choice", async () => {
   expect(texts()).toContain("Now: NPU + CPU.");
   // All six are there; what an expert model or this engine cannot do says why.
   for (const m of ["npu_gpu", "gpu_cpu", "gpu", "npu"]) expect(mode(m).disabled).toBe(true);
-  expect(texts()).toContain("The BigMoE engine in this app has no graphics part.");
+  expect(texts()).toContain("The NPU engine has no graphics part.");
   await press("compute-moe-cpu");
   expect(mockConfig["bigmoe_compute:moe"]).toBe("cpu_only");
   expect(mode("cpu").checked).toBe(true);
@@ -214,12 +210,11 @@ describe("in the app without GenieX", () => {
     mockPreview.mockResolvedValue({ ok: true, parts: ["a"], totalBytes: 2.4e9, dense, facts: {} });
     await mount(<BigMoeAction model={geniex} />);
     expect(mockTakeOver).not.toHaveBeenCalled();
-    expect(texts()).toContain("Use with the new NPU engine");
+    expect(texts()).toContain("Use with the NPU engine");
     await press("bigmoe-register-gx");
     expect(texts().join()).toContain("has not been tested on the NPU");
     await press("bigmoe-register-confirm");
     expect(mockTakeOver).toHaveBeenCalledWith("gx", null);
-    expect(mockRegister).not.toHaveBeenCalled();
     expect(mockState.activate).not.toHaveBeenCalled();
     await act(async () => tree.unmount());
     await mount(<BigMoeAction model={{ ...geniex, isActive: true }} />);

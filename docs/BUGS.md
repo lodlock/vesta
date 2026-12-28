@@ -4956,6 +4956,14 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
   takeover goes on with a note, and the GPU modes stay off.
 - Entries made before are completed when their card is shown or their model is loaded.
 
+### 157. The NPU needed a second entry, and the engine had a misleading name
+**Status:** Changed in code, not tried on a phone.
+
+- Every suitable GGUF now has the NPU modes on its own card, and Automatic uses the NPU for tested and
+  expert models (`docs/COMPUTE-MODES.md`, "One entry, two engines"). The texts say "NPU engine
+  (Bestagon)"; the code and the saved forms keep `bigmoe`.
+- **Open:** a model on the NPU engine cannot be chosen for one conversation or as a fallback.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

@@ -190,7 +190,7 @@ describe("load", () => {
 
   it("an engine that dies while loading is told as such, not as a network error", async () => {
     engine.dieWhileLoading = 9;
-    expect((await caught(load())).message).toMatch(/Android ended the BigMoE engine/);
+    expect((await caught(load())).message).toMatch(/Android ended the NPU engine/);
     expect(backend.loadedModel()).toBeNull();
   });
 
@@ -478,7 +478,7 @@ describe("generate", () => {
     const seen: string[] = [];
     const err = await caught(backend.generate(hello, options, (x) => seen.push(x)));
     expect(seen.join("")).toBe("Once upon");
-    expect(err.message).toMatch(/Android ended the BigMoE engine/);
+    expect(err.message).toMatch(/Android ended the NPU engine/);
     expect(backend.loadedModel()).toBeNull();
     expect(backend.getDiagnostics().details.lastExit).toContain("signal 9");
     engine.turn = (turn) => { turn.text("Back"); turn.finish(); };

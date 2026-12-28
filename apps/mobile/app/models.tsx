@@ -923,6 +923,8 @@ function CatalogRow({
           line the action existed only for imports and ad-hoc HF downloads. */}
       {installed && !downloading && <GenieXAlternateAction model={installed} />}
       {installed && !downloading && <MemoryFit model={installed} />}
+      {installed && !downloading && <ComputeCard model={installed} />}
+      {installed && !downloading && <BigMoeCard model={installed} />}
       {installed && !downloading && <BigMoeAction model={installed} />}
 
       {downloading && prog && (

@@ -2,7 +2,6 @@
 // saved choices and the engine; loaded by the engine only for a model with an entry.
 
 import type { BackendModelRef } from "../llm/backends/types";
-import { isBigMoeBuild } from "../native/bigmoe";
 import { checkScope, fileFacts, gpuState } from "./device";
 import { llamaCompute, llamaMode, type LlamaCompute } from "./llama-compute";
 import { llamaOffers, resolveMode } from "./modes";
@@ -18,7 +17,7 @@ export async function currentLlamaCompute(model: { id: string; filePath: string 
   // The phone and the file are asked only when the answer can depend on them.
   if (preset !== "gpu" && preset !== "gpu_cpu") return "cpu";
   const facts = await fileFacts(model.filePath);
-  const { mode } = resolveMode(null, preset, llamaOffers(await gpuState(), facts, isBigMoeBuild()), "llama_cpp");
+  const { mode } = resolveMode(null, preset, llamaOffers(await gpuState(), facts), "llama_cpp");
   return (mode && llamaCompute(mode, facts)) ?? "cpu";
 }
 
@@ -37,7 +36,7 @@ export function devicePorts(model: { id: string; filePath: string }): Omit<Start
 export async function askAfterFailure(model: BackendModelRef & { id: string }, compute: LlamaCompute, reason: string): Promise<void> {
   const facts = await fileFacts(model.filePath);
   const mode = llamaMode(compute);
-  const others = llamaOffers(await gpuState(), facts, isBigMoeBuild())
+  const others = llamaOffers(await gpuState(), facts)
     .filter((o) => o.reason === null && o.mode !== mode).map((o) => o.mode).reverse();
   askForOtherMode({
     modelName: model.displayName, mode, reason, others,
