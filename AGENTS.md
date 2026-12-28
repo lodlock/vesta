@@ -1,6 +1,9 @@
 ## Project context
 LODNARB is a local-first Android/mobile assistant application. It uses pre-existing, pre-trained model artifacts from sources such as Hugging Face and Qualcomm; this project does not train, distill, reproduce, or create foundation models. This task is ordinary application engineering around model execution, routing, device backends, fallback behavior, tools, persistence, diagnostics, and UI.
 
+Working from the repository alone, without the maintainer's PC? Read
+`docs/REMOTE-DEVELOPMENT.md` first: it has the rules on privacy and commit messages.
+
 ## Agent handoff protocol
 
 `.local/AGENT_HANDOFF.md` is the authoritative transient handoff document for
