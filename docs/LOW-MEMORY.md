@@ -22,9 +22,13 @@ every few seconds and three times as often during an answer. All numbers are und
 
 | When | What happens |
 |---|---|
-| Less than 700 MB above the threshold | the search model is given back; in the background the idle chat model too |
-| Less than 300 MB above it | the answer so far is saved. Then, by the user's choice: finish the answer and unload (default), stop it and unload, or only warn |
+| Less than 700 MB above the threshold | the search model is given back |
+| Less than 300 MB above it, on screen | the answer so far is saved, and LODNARB warns. The model stays. By the user's choice instead: finish the answer and unload, or stop it and unload |
+| Either level, in the background | a running answer is finished, then the model is unloaded at once |
 | 10 minutes in the background without an answer | the model is unloaded; it loads again when the app is opened |
+
+With 0 minutes the model also stays in the background. The NPU engine has a guard of its own that may end it
+on screen too, before the phone stops answering (`docs/COMPUTE-MODES.md`, "Memory of the NPU").
 
 - 700 and 300 are choices, not measurements. They lie below what the NPU engine leaves free (1536 MB), so
   that normal use does not reach them. To be checked on a phone.

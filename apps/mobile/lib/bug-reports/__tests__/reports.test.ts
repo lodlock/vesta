@@ -282,7 +282,7 @@ it("asks for no new permission", () => {
 it("takes heat and memory at a fault from the user's own record", async () => {
   const at = Date.UTC(2026, 11, 1);
   const phone = { heat: "severe", headroom: 1.1, batteryC: 46, batteryPercent: 1, batteryMa: 1, freeMemoryMb: 123, appMemoryMb: 1, appCpuMs: 1, cores: 8, gpuPct: null, freeStorageMb: 9 };
-  recordFigures(sampleOf({ at, phone, session: null, loading: false, progress: null, promptTokens: null, activity: null, run: null, tokens: null }, []));
+  recordFigures(sampleOf({ at, phone, session: null, loading: false, progress: null, promptTokens: null, activity: null, run: null, tokens: null, processor: null, batterySince: null }, []));
   const near = phoneAt(at + 5_000);
   expect(fact("phone.heat", near)!.value).toBe("severe");
   expect(fact("phone.batteryC", near)!.value).toBe(46);

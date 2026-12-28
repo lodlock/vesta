@@ -242,6 +242,16 @@ it("defaults to recommended, previews the real primary, and never writes or exec
   expect(setConfig).not.toHaveBeenCalled();
 });
 
+it("hides the groups of GenieX where it is not in the app, but keeps a saved choice", async () => {
+  const snap = snapshot();
+  snap.input!.npu = { ...snap.input!.npu, inBuild: false, available: false };
+  (gatherModelExecutionSnapshot as jest.Mock).mockResolvedValue(snap);
+  const tree = await mount();
+  expect(tree.root.findAllByProps({ testID: "fallback-lane-qairt" })).toHaveLength(0);
+  expect(tree.root.findAllByProps({ testID: "fallback-lane-htp" })).toHaveLength(0);
+  expect(tree.root.findAllByProps({ testID: "fallback-lane-cpu" }).length).toBeGreaterThan(0);
+});
+
 it("shows choices independently of recommendations, with Experimental warnings and explicit None", async () => {
   const tree = await mount(); await press(tree, "Custom");
   expect(labels(tree)).toContain("Qwen3-1.7B — Recommended");

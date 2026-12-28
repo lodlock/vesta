@@ -3,7 +3,7 @@
 import { utf8ByteLength } from "../../diagnostics/clipboard-safe";
 import { approve, serialize, splitForClipboard } from "../render";
 import { removeCredentials, removePaths } from "../sanitize";
-import { CATEGORIES, nothingIncluded, OUTPUT_FORMATS, type Category } from "../types";
+import { categoriesOf, nothingIncluded, OUTPUT_FORMATS, type Category } from "../types";
 import { PATH, report, SECRETS, SECRET_TEXT } from "./fixtures";
 
 const only = (...on: Category[]) => {
@@ -11,7 +11,8 @@ const only = (...on: Category[]) => {
   for (const c of on) include[c] = true;
   return include;
 };
-const PRIVATE: Record<Category, string> = {
+const CATEGORIES = categoriesOf("manual");
+const PRIVATE: Partial<Record<Category, string>> = {
   chat: "the private question",
   memories: "likes invented tea",
   prompts: "call me Captain",
@@ -26,7 +27,7 @@ describe.each(OUTPUT_FORMATS)("as %s", (format) => {
 
   it("leaves out everything private by default, and says so", () => {
     const text = write();
-    for (const c of CATEGORIES) expect(text).not.toContain(PRIVATE[c]);
+    for (const c of CATEGORIES) expect(text).not.toContain(PRIVATE[c]!);
     expect(text).not.toContain("someone@example.org");
     expect(text).toContain(format === "json" ? "excludedByUser" : "excluded by the user");
     expect(text).toContain(format === "json" ? "unavailable" : "not available");
@@ -37,8 +38,8 @@ describe.each(OUTPUT_FORMATS)("as %s", (format) => {
   it.each(CATEGORIES)("adds %s and nothing else when it is chosen", (chosen) => {
     const text = write(only(chosen));
     for (const c of CATEGORIES) {
-      if (c === chosen) expect(text).toContain(PRIVATE[c]);
-      else expect(text).not.toContain(PRIVATE[c]);
+      if (c === chosen) expect(text).toContain(PRIVATE[c]!);
+      else expect(text).not.toContain(PRIVATE[c]!);
     }
   });
 
@@ -46,6 +47,22 @@ describe.each(OUTPUT_FORMATS)("as %s", (format) => {
     const text = write(only(...CATEGORIES));
     for (const secret of SECRETS) expect(text).not.toContain(secret);
   });
+});
+
+it("a wish has the user's words and the app's version, and the rest only when it is chosen", () => {
+  const base = report();
+  const wish = (...on: Category[]) => serialize([approve({
+    ...base, incident: { ...base.incident, kind: "wish", code: null, message: null, stack: null }, attached: { ...base.attached, error: null }, include: only(...on),
+  })], "markdown");
+  const text = wish("device", "logs");
+  expect(text).toContain("## What I want");
+  expect(text).toContain("## Why or when I need it");
+  expect(text).toContain("0.4.1.1223");
+  for (const no of ["Qwen3 4B", "## Event log", "What happened instead", ...Object.values(PRIVATE)]) expect(text).not.toContain(no);
+  expect(text).toContain("Included by the user: none");
+  expect(wish("technical")).toContain("Qwen3 4B");
+  expect(wish("technical")).not.toContain(PRIVATE.device);
+  expect(wish("technical", "device")).toContain(PRIVATE.device);
 });
 
 it("writes versioned JSON, and several reports with their borders", () => {

@@ -96,8 +96,11 @@ export default function FallbackProfileScreen() {
   const slots = draft.mode === "custom" ? draft.custom : choices.recommended;
   const steps = fallbackSteps(draft, choices);
   // A way this phone or app does not have is shown only where something is saved or installed for it.
+  // Models left from GenieX do not count where that engine is not in the app: nothing can be chosen there.
+  const withoutGenieX = snapshot?.input?.npu.inBuild === false;
   const lanes = FALLBACK_LANES.filter((lane) => lane === "gpu" || lane === "cpu" || slots[lane] ||
-    draft.customThen?.[lane] || choices.options[lane].length || choices.unavailable[lane].length);
+    draft.customThen?.[lane] || choices.options[lane].length ||
+    (choices.unavailable[lane].length && !(withoutGenieX && (lane === "qairt" || lane === "htp"))));
   const chooseThen = (lane: FallbackLane, value: FallbackSelection | null) => {
     setDraft((p) => ({ ...p, customThen: { ...(p.customThen ?? emptyFallbackSlots()), [lane]: value } }));
     setSaveError(null);

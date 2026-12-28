@@ -36,6 +36,8 @@ function sessionNow(): Raw["session"] {
 export function startLooking(seconds: number, record: boolean): () => void {
   let before: Raw[] = [];
   let tokens: EngineTokens | null = null;
+  let processor: Raw["processor"] = null;
+  let battery: { value: number; since: number } | null = null;
   let prompt: { sequence: number; total: number } | null = null;
   let watch: AbortController | null = null;
   let watchAgainAt = 0;
@@ -45,10 +47,10 @@ export function startLooking(seconds: number, record: boolean): () => void {
   let stopped = false;
 
   const count = (f: TokenFigures) => {
+    if (f.cpuTempC !== null) processor = { celsius: f.cpuTempC, at: Date.now() };
     tokens = {
       wallMs: (tokens?.wallMs ?? 0) + f.wallMs, cpuMs: (tokens?.cpuMs ?? 0) + f.cpuMs, readMib: (tokens?.readMib ?? 0) + f.readMib,
-      lastAt: Date.now(), memoryMib: f.memoryMib, cacheMib: f.cacheMib, cacheHitPct: f.cacheHitPct,
-      cpuTempC: f.cpuTempC ?? tokens?.cpuTempC ?? null,
+      memoryMib: f.memoryMib, cacheMib: f.cacheMib, cacheHitPct: f.cacheHitPct,
     };
   };
   const watchEngine = (at: number) => {
@@ -68,6 +70,8 @@ export function startLooking(seconds: number, record: boolean): () => void {
     const phone = await liveState().catch(() => null);
     if (stopped) return;
     const at = Date.now();
+    if (phone?.batteryC == null) battery = null;
+    else if (battery?.value !== phone.batteryC) battery = { value: phone.batteryC, since: at };
     const session = sessionNow();
     if (session && session.loadedAt !== loadedAt) {
       // A fallback or another model: its engine is a new one, so it is asked at once.
@@ -81,7 +85,7 @@ export function startLooking(seconds: number, record: boolean): () => void {
     const activity = session?.bigMoe || loading ? bigMoeActivity() : null;
     if (current && activity?.promptTokens) prompt = { sequence: current.sequence, total: activity.promptTokens.total };
     const raw: Raw = {
-      at, phone, session, activity, tokens, run: getLastRun(),
+      at, phone, session, activity, tokens, processor, batterySince: battery?.since ?? null, run: getLastRun(),
       loading,
       // A copy: the engine goes on counting in the original.
       progress: current && { ...current },

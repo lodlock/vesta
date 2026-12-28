@@ -110,6 +110,22 @@ it("is dragged by its handle, and a tap folds it", async () => {
   expect(useLiveStore.getState().settings).toMatchObject({ x: 40, y: 150, folded: true });
 });
 
+it("is dragged also when the finger moves before the screen is drawn again", async () => {
+  await open({ shown: true, x: 10, y: 100 });
+  const props = () => tree!.root.findAll((n) => n.props.testID === "live-handle" && n.props.onResponderGrant)[0].props;
+  const at = (pageX: number, pageY: number) => ({ nativeEvent: { pageX, pageY } });
+  await act(async () => {
+    const p = props();
+    p.onResponderGrant(at(15, 110));
+    p.onResponderMove(at(25, 130));
+    p.onResponderMove(at(45, 160));
+  });
+  expect(StyleSheet.flatten(find("live-panel").props.style)).toMatchObject({ left: 40, top: 150 });
+  expect(props().onResponderTerminationRequest()).toBe(false);
+  await act(async () => { props().onResponderRelease(at(45, 160)); });
+  expect(useLiveStore.getState().settings).toMatchObject({ x: 40, y: 150, folded: false });
+});
+
 it("folds to one line", async () => {
   await open({ shown: true });
   await act(async () => { await useLiveStore.getState().change({ folded: true }); });

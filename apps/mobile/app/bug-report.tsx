@@ -8,10 +8,9 @@ import { BugButton, bug, reasonOf } from "../components/BugReportParts";
 import { FormField, KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
 import { readChat, readLiveFigures, readMemories, readPrompts } from "../lib/bug-reports/capture";
 import { deleteReports, getReport, updateReport } from "../lib/bug-reports/store";
-import { CATEGORIES, type BugReport, type Category, type UserText } from "../lib/bug-reports/types";
+import { categoriesOf, fieldName, fieldsOf, type BugReport, type Category } from "../lib/bug-reports/types";
 import { t } from "../lib/strings";
 
-const FIELDS: readonly (keyof UserText)[] = ["title", "description", "steps", "expected", "actual"];
 const CHAT_CHOICES = [2, 10, Number.MAX_SAFE_INTEGER];
 
 function read(id: string): { report: BugReport | null; error: string | null } {
@@ -70,6 +69,7 @@ export default function BugReportScreen() {
       } },
     ]);
 
+  const { kind } = report.incident;
   const hasChat = report.incident.conversationId !== null;
   return (
     <KeyboardAwareScrollView contentContainerStyle={bug.content}>
@@ -77,10 +77,10 @@ export default function BugReportScreen() {
         {t(`bug.kind.${report.incident.kind}`)} · {new Date(report.incident.at).toLocaleString()} · {t(`bug.status.${report.status}`)}
       </Text>
       {error && <Text style={bug.error} testID="bug-error">{error}</Text>}
-      {FIELDS.map((field) => (
+      {fieldsOf(kind).map((field) => (
         <FormField
           key={field}
-          label={t(`bug.field.${field}`)}
+          label={t(fieldName(kind, field))}
           value={report.text[field]}
           onChangeText={(value) => save({ text: { ...report.text, [field]: value } })}
           multiline={field !== "title"}
@@ -89,22 +89,24 @@ export default function BugReportScreen() {
       ))}
 
       <View style={bug.card}>
-        <Text style={bug.heading}>{t("bug.include.title")}</Text>
-        <Text style={bug.hint}>{t("bug.include.hint")}</Text>
-        {CATEGORIES.map((category) => {
+        <Text style={bug.heading}>{t(kind === "wish" ? "wish.include.title" : "bug.include.title")}</Text>
+        <Text style={bug.hint}>{t(kind === "wish" ? "wish.include.hint" : "bug.include.hint")}</Text>
+        {categoriesOf(kind).map((category) => {
           const on = report.include[category];
-          const off = category === "chat" && !hasChat;
+          // Maker and more log lines belong to the technical part.
+          const waits = kind === "wish" && category !== "technical" && !report.include.technical;
+          const off = waits || (category === "chat" && !hasChat);
           return (
             <View key={category}>
               <View style={bug.switchRow}>
                 <View style={bug.grow}>
                   <Text style={bug.text}>{t(`bug.category.${category}`)}</Text>
-                  {off && <Text style={bug.hint}>{t("bug.include.noChat")}</Text>}
+                  {off && !waits && <Text style={bug.hint}>{t("bug.include.noChat")}</Text>}
                   {on && category === "chat" && <Text style={bug.hint}>{t("bug.chat.copied", { count: report.attached.chat?.length ?? 0 })}</Text>}
                   {on && category === "memories" && <Text style={bug.hint}>{t("bug.memories.copied", { count: report.attached.memories?.length ?? 0 })}</Text>}
                   {category === "figures" && <Text style={bug.hint}>{t("bug.figures.hint")}</Text>}
                 </View>
-                <Switch value={on} disabled={off || busy} onValueChange={(next) => void include(category, next)}
+                <Switch value={on && !waits} disabled={off || busy} onValueChange={(next) => void include(category, next)}
                   accessibilityLabel={t(`bug.category.${category}`)} testID={`bug-include-${category}`} />
               </View>
               {on && category === "chat" && (

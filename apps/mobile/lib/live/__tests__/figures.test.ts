@@ -10,7 +10,7 @@ const phone = {
   appCpuMs: 1000, cores: 8, gpuPct: null, freeStorageMb: 50_000,
 };
 const raw = (change: Partial<Raw> = {}): Raw => ({
-  at: 100_000, phone, loading: false, progress: null, promptTokens: null, activity: null, run: null, tokens: null,
+  at: 100_000, phone, loading: false, progress: null, promptTokens: null, activity: null, run: null, tokens: null, processor: null, batterySince: null,
   session: { model: "Qwen3 4B", modelId: "a", engine: "BigMoE engine", processor: "CPU", backend: "bigmoe", bigMoe: true, contextSize: 4096, loadedAt: 50_000 },
   ...change,
 });
@@ -18,7 +18,7 @@ const progress = (tokens: number, change: Partial<NonNullable<Raw["progress"]>> 
   sequence: 1, phase: "streaming", since: 92_000, startedAt: 90_000, tokens, thinking: false, purpose: "foreground", ...change,
 });
 const tokens = (change: Partial<EngineTokens> = {}): EngineTokens => ({
-  wallMs: 0, cpuMs: 0, readMib: 0, lastAt: 100_000, memoryMib: 6000, cacheMib: 2048, cacheHitPct: 75, cpuTempC: 70, ...change,
+  wallMs: 0, cpuMs: 0, readMib: 0, memoryMib: 6000, cacheMib: 2048, cacheHitPct: 75, ...change,
 });
 const words = (s: ReturnType<typeof sampleOf>) => LINES.map((id) => line(id, s, SUGGESTED_LIMITS).text).join("\n");
 
@@ -64,11 +64,23 @@ it("shows the last answer only for the model that wrote it", () => {
 
 it("takes load and storage speed from the engine over the same time as the speeds", () => {
   const before = [raw({ at: 96_000, tokens: tokens({ wallMs: 500, cpuMs: 2000, readMib: 999 }) }), raw({ at: 99_000, tokens: tokens({ wallMs: 500, cpuMs: 2000, readMib: 300 }) })];
-  const s = sampleOf(raw({ phone: { ...phone, appCpuMs: 1800 }, tokens: tokens({ readMib: 100 }) }), before);
+  const s = sampleOf(raw({ phone: { ...phone, appCpuMs: 1800 }, tokens: tokens({ readMib: 100 }), processor: { celsius: 70, at: 100_000 } }), before);
   expect(s).toMatchObject({ engineCpuPct: 50, storageReadMbPerSecond: 100, appCpuPct: 10, engineMemoryMb: 6000, cacheHitPct: 75, cpuC: 70 });
-  // Another engine's session never shows them, and an old temperature is none.
-  expect(sampleOf(raw({ session: { ...raw().session!, bigMoe: false }, tokens: tokens() }), before)).toMatchObject({ cacheHitPct: null, cpuC: null, engineMemoryMb: null });
-  expect(sampleOf(raw({ tokens: tokens({ lastAt: 80_000 }) }), [])).toMatchObject({ cpuC: null, cacheHitPct: 75 });
+  // Another engine's session never shows them.
+  expect(sampleOf(raw({ session: { ...raw().session!, bigMoe: false }, tokens: tokens() }), before)).toMatchObject({ cacheHitPct: null, engineMemoryMb: null });
+});
+
+it("keeps the last temperature of the processor with its age, without a colour and out of the record", () => {
+  const s = sampleOf(raw({ processor: { celsius: 97, at: 100_000 - 150_000 } }), []);
+  expect(line("temperature", s, SUGGESTED_LIMITS)).toEqual({ text: "Battery 36.5 °C, processor 97 °C (2 min ago)", level: "normal" });
+  expect(s.cpuC).toBeNull();
+  expect(csvLines([s])[1]).not.toContain(",97,");
+});
+
+it("says how long the battery's temperature has been the same", () => {
+  const text = (ms: number) => line("temperature", sampleOf(raw({ batterySince: 100_000 - ms }), []), SUGGESTED_LIMITS).text;
+  expect(text(59_000)).toBe("Battery 36.5 °C, processor not available");
+  expect(text(190_000)).toBe("Battery 36.5 °C (same for 3 min), processor not available");
 });
 
 it("keeps a headroom that Android refused to repeat, but not for long", () => {
@@ -82,6 +94,15 @@ it("colours by the user's limits and by Android's own steps", () => {
   expect([39.9, 40, 45].map((c) => line("temperature", at(c), SUGGESTED_LIMITS).level)).toEqual(["normal", "warm", "hot"]);
   expect(line("temperature", at(45), { ...SUGGESTED_LIMITS, batteryWarm: 50, batteryHot: 60 }).level).toBe("normal");
   expect(shortLine(at(30, "severe"), SUGGESTED_LIMITS).level).toBe("hot");
+  expect(["none", "light", "moderate", "severe", "shutdown", "status 9"].map((h) => line("heat", at(30, h), SUGGESTED_LIMITS).level))
+    .toEqual(["normal", "warm", "warm", "hot", "hot", "normal"]);
+  expect(line("heat", at(30, "moderate"), SUGGESTED_LIMITS).text).toContain("moderate (2/6)");
+  const memory = (freeMemoryMb: number) => line("memory", sampleOf(raw({ phone: { ...phone, freeMemoryMb } }), []), SUGGESTED_LIMITS).level;
+  expect([2000, 1999, 999].map(memory)).toEqual(["normal", "warm", "hot"]);
+  const context = (promptTokens: number) => line("context", sampleOf(raw({ progress: progress(0), promptTokens }), []), SUGGESTED_LIMITS).level;
+  expect([3000, 3300, 3900].map(context)).toEqual(["normal", "warm", "hot"]);
+  const load = (appCpuMs: number) => line("cpu", sampleOf(raw({ phone: { ...phone, appCpuMs } }), [raw({ at: 99_000 })]), SUGGESTED_LIMITS).level;
+  expect([1000 + 7_900 * 0.5, 1000 + 8_000 * 0.8, 1000 + 8_000].map(load)).toEqual(["normal", "warm", "hot"]);
 });
 
 it("writes a table that a model's name cannot break", () => {

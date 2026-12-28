@@ -1,4 +1,4 @@
-# Offline bug reports
+# Offline bug reports and wishes
 
 Status: implemented in source for the trip (2026-12-27); not yet on a phone. Code:
 `apps/mobile/lib/bug-reports/`, screens `apps/mobile/app/bug-report*.tsx`, native part
@@ -10,7 +10,7 @@ A report is collected, edited and read on the phone. The user copies it or saves
 
 ## Ways in
 
-- Settings → Bug reports → New report.
+- Settings → Reports and wishes → New report.
 - "Report a problem" on the error banner, on a failed answer and under every answer of a local model. An answer
   that ended normally makes a report of the kind "The answer is not what I asked for", with the parts
   of its prompt as sizes, the thinking limit asked for, the tokens used and why the thinking ended.
@@ -23,6 +23,14 @@ busy engine, a missing model and failures of a ChatGPT-plan chat are not recorde
 button is there for them where they show an error. The same fault
 within ten minutes counts up in one report. With 50 untouched automatic reports no new ones are
 made and the list says so; nothing is ever deleted by the app.
+
+## Wishes
+
+The same screen, storage, preview, copy and file for something LODNARB should do ("New wish", also in the
+menu behind the chat's title). It is a report of the kind `wish` with the fields title, what I want, why or
+when I need it, and how it could look. In JSON they are `title`, `description`, `stepsToReproduce` and
+`expected`. Of the technical part only the app's version goes out, unless the user adds the rest. No
+pictures, because bug reports have none.
 
 ## What is fixed at the fault
 

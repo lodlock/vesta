@@ -5048,6 +5048,23 @@ row; it now asks the engine.
 - **To check on a phone,** with a small model only: that the guard's limit does not end a load that fits.
 - Later idea, not built: expert models on the NPU with the experts on the CPU (`exps=CPU`).
 
+### 168. A changed mode was not used while the model stayed loaded
+**Status:** Changed in code, not tried on a phone.
+
+- A turn compared the loaded model with the selected one, but not the mode, so an answer still said
+  "NPU + CPU" after "NPU only" was chosen. Now the next message loads the model again.
+- **Not cleared up:** why Automatic took NPU + CPU for a 4B model that fits the NPU. It does so after a failed
+  comparison with the CPU, or when "NPU + CPU" is the default for all models. The model's card names both.
+
+### 169. Findings on the trip build
+**Status:** Changed in code, not tried on a phone.
+
+- The panel with live figures could not be dragged when the finger moved before the first redraw. Values
+  that stood still or came and went now show their age. More colours, with own limits.
+- The list of fallbacks showed empty groups of GenieX in an app without it. A saved choice stays visible.
+- The chat jumped to the end during an answer although the user had scrolled up.
+- On screen LODNARB unloaded the model when memory got scarce. Now it warns.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

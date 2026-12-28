@@ -58,7 +58,8 @@ it("gives back the search model first and leaves the chat model alone", async ()
   expect(mockRests).toEqual([]);
 });
 
-it("finishes the answer, then unloads, and says both", async () => {
+it("finishes the answer, then unloads, and says both, when the user chose that", async () => {
+  useLowMemory.setState({ action: "finish" });
   mockNow.owner = chat;
   await look(200);
   await look(200);
@@ -76,6 +77,7 @@ it("finishes the answer, then unloads, and says both", async () => {
 });
 
 it("keeps the model when memory has recovered before the answer is finished", async () => {
+  useLowMemory.setState({ action: "finish" });
   mockNow.owner = chat;
   await look(200);
   await look(2000);
@@ -103,8 +105,7 @@ it("lets a spoken answer finish even then", async () => {
   expect(mockStop).not.toHaveBeenCalled();
 });
 
-it("only warns, once, when the user chose to keep going", async () => {
-  useLowMemory.setState({ action: "warn" });
+it("on screen only warns, once, and keeps the model", async () => {
   await look(200);
   await look(100);
   expect(mockNotices).toEqual([t("lowMemory.warn")]);
@@ -112,6 +113,7 @@ it("only warns, once, when the user chose to keep going", async () => {
 });
 
 it("does nothing while a model loads, and nothing at a level set to 0", async () => {
+  useLowMemory.setState({ action: "finish" });
   mockNow.loading = true;
   await look(50);
   expect(mockRests).toEqual([]);
@@ -138,12 +140,16 @@ describe("in the background", () => {
     expect(mockNotices).toEqual([]);
   });
 
-  it("unloads earlier when memory gets scarce, but not for a glance at another app", async () => {
+  it("unloads at once when memory gets scarce, but finishes an answer first, whatever was chosen", async () => {
+    useLowMemory.setState({ action: "stop" });
     noteAppState("background", now);
-    await look(600);
+    await look(5000);
     expect(mockRests).toEqual([]);
-    now += 10_000;
-    await look(600);
+    mockNow.owner = chat;
+    await look(200);
+    expect([mockStop.mock.calls.length, mockSave.mock.calls.length, mockRests.length, mockNotices.length]).toEqual([0, 1, 0, 0]);
+    mockNow.owner = null;
+    expect(await look(200)).toBe(false);
     expect(mockRests).toEqual(["background"]);
   });
 

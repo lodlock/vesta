@@ -254,7 +254,7 @@ async function incidentNow(fault: Fault): Promise<Incident> {
 }
 
 const titleOf = (kind: IncidentKind, code?: string | null) =>
-  kind === "manual" || kind === "chat" ? "" : `${t(`bug.kind.${kind}` as StringId)}${code ? ` (${code})` : ""}`;
+  kind === "manual" || kind === "wish" || kind === "chat" ? "" : `${t(`bug.kind.${kind}` as StringId)}${code ? ` (${code})` : ""}`;
 
 /** The user asked for a report. */
 export async function reportNow(fault: Fault): Promise<string> {

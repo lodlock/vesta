@@ -60,6 +60,17 @@ function route(over: Partial<ConversationRouteInput>) {
   });
 }
 
+describe("a mode changed while the model is loaded", () => {
+  it("loads the selected model again, also in place of its fallback", () => {
+    expect(route({ modeChanged: true })).toMatchObject({ requested: "selected", load: "selected", basis: "mode-changed" });
+    expect(route({ modeChanged: true, live: live("hifi", "geniex_llama_cpp", "npu"), claim: claim() }).load).toBe("selected");
+    expect(route({ modeChanged: true, resident: false, live: null }).basis).toBe("default:nothing-loaded");
+  });
+  it("does not touch a chat with a model of its own", () => {
+    expect(route({ modeChanged: true, routing: { kind: "unreadable", reason: "x" } as never }).load).toBe("none");
+  });
+});
+
 describe("a conversation with NO override", () => {
   it("keeps normal primary behaviour exactly", () => {
     expect(route({ resident: false, live: null })).toMatchObject({

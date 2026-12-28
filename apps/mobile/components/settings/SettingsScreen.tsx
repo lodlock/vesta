@@ -68,6 +68,7 @@ import { getLastRun } from "../../lib/llm/run-record";
 import { useModelStore } from "../../lib/store/model-store";
 import { GenieXComputeSelector } from "../GenieXComputeSelector";
 import { StartScreenCard } from "./StartScreenCard";
+import { FollowChoice } from "../FollowChoice";
 import { LiveSwitch } from "../LiveSwitch";
 import { getActiveModel } from "../../lib/models/model-registry";
 import type { InstalledModel } from "../../lib/models/types";
@@ -598,6 +599,9 @@ export default function SettingsScreen() {
           <Text style={styles.btnPrimaryText}>{t("prompts.openAll")}</Text>
         </TouchableOpacity>
       </View>
+
+      <Text style={styles.sectionTitle}>{t("follow.title")}</Text>
+      <View style={styles.card}><FollowChoice /></View>
 
       <Text style={styles.sectionTitle}>{t("limits.title")}</Text>
       <View style={styles.card}>

@@ -6,14 +6,16 @@ export const REPORT_FORMAT = "postcog.bug-report";
 export const REPORT_FORMAT_VERSION = 1;
 
 /** Information that is private, each chosen per report. All off for every new one. */
-export const CATEGORIES = ["chat", "memories", "prompts", "files", "device", "logs", "figures"] as const;
+export const CATEGORIES = ["chat", "memories", "prompts", "files", "device", "logs", "figures", "technical"] as const;
 export type Category = (typeof CATEGORIES)[number];
 export type Included = Record<Category, boolean>;
 export const nothingIncluded = (): Included =>
-  ({ chat: false, memories: false, prompts: false, files: false, device: false, logs: false, figures: false });
+  ({ chat: false, memories: false, prompts: false, files: false, device: false, logs: false, figures: false, technical: false });
 
 export type IncidentKind =
   | "manual"
+  /** Not a fault: something LODNARB should do. */
+  | "wish"
   | "chat"
   | "answer"
   /** An answer without an error that is not what was asked for. */
@@ -22,6 +24,15 @@ export type IncidentKind =
   | "error"
   | "jsCrash"
   | "appExit";
+
+/** A bug report always has its technical part. A wish has only the app's version unless it is chosen. */
+export const categoriesOf = (kind: IncidentKind): readonly Category[] =>
+  kind === "wish" ? CATEGORIES.filter((c) => c === "technical" || c === "device" || c === "logs") : CATEGORIES.filter((c) => c !== "technical");
+/** The fields of a report; a wish uses the same ones under other names (see `fieldName`). */
+export const fieldsOf = (kind: IncidentKind): readonly (keyof UserText)[] =>
+  kind === "wish" ? ["title", "description", "steps", "expected"] : ["title", "description", "steps", "expected", "actual"];
+export const fieldName = (kind: IncidentKind, field: keyof UserText) =>
+  (kind === "wish" && field !== "title" && field !== "actual" ? `wish.field.${field}` as const : `bug.field.${field}` as const);
 
 /** "captured" was made by LODNARB and not touched yet. None of them means "sent". */
 export type ReportStatus = "captured" | "draft" | "ready";

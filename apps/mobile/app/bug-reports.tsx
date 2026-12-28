@@ -46,9 +46,9 @@ export default function BugReportsScreen() {
       setError(t("bug.unreadable", { reason: reasonOf(err) }));
     }
   };
-  const create = async () => {
+  const create = async (kind: "manual" | "wish") => {
     setWorking(true);
-    await openReport(router, () => reportNow({ kind: "manual" }));
+    await openReport(router, () => reportNow({ kind }));
     setWorking(false);
   };
   const showHardware = () =>
@@ -80,7 +80,8 @@ export default function BugReportsScreen() {
         <Text style={bug.error} testID="bug-full">{t("bug.full", { max: limit("bugReports") })}</Text>
       )}
       <View style={bug.row}>
-        <BugButton primary label={working ? t("bug.working") : t("bug.new")} disabled={working} onPress={() => void create()} testID="bug-new" />
+        <BugButton primary label={working ? t("bug.working") : t("bug.new")} disabled={working} onPress={() => void create("manual")} testID="bug-new" />
+        <BugButton primary label={t("wish.new")} disabled={working} onPress={() => void create("wish")} testID="wish-new" />
         {reports.length > 0 && (
           <BugButton label={t(selected ? "bug.selectDone" : "bug.select")} onPress={() => setSelected(selected ? null : [])} testID="bug-select" />
         )}

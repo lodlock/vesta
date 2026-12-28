@@ -78,6 +78,10 @@ layers if it has one.
 Saved forms: `compute_default`, `llama_compute:<id>` (`cpu`, `gpu`, `gpu_layers:N`),
 `bigmoe_compute:<id>`, `geniex_compute_unit:<id>`. The last two are as before. Empty is Automatic.
 
+A mode changed while the model is loaded applies from the next message: the turn asks the loader again
+(`lib/llm/mode-change.ts`), which does nothing if the engine already runs that way. A chat with a model of
+its own is not affected. "Load again now" does it at once.
+
 ## The GPU on llama.rn
 
 Conditions, all from llama.rn 0.11.4:

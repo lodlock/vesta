@@ -7,14 +7,14 @@ import { FormField, KeyboardAwareScrollView } from "../components/KeyboardAwareF
 import { LiveSwitch } from "../components/LiveSwitch";
 import { countFigures } from "../lib/bug-reports/store";
 import { diagnosticRecordingEnabled } from "../lib/diagnostics/privacy-policy";
-import { csvLines, LINES, type HeatLimits, type LineId } from "../lib/live/figures";
+import { csvLines, LINES, type LiveLimits, type LineId } from "../lib/live/figures";
 import { limit } from "../lib/limits";
 import { figuresBetween, forgetFigures } from "../lib/live/record";
 import { DEFAULTS, LEAST_SECONDS, loadLiveSettings, SIZES, SUGGESTED_LIMITS, useLiveStore, type LiveSettings } from "../lib/live/store";
 import { saveText } from "../lib/native/bug-reports";
 import { t } from "../lib/strings";
 
-const LIMITS = Object.keys(SUGGESTED_LIMITS) as (keyof HeatLimits)[];
+const LIMITS = Object.keys(SUGGESTED_LIMITS) as (keyof LiveLimits)[];
 const WHY: Partial<Record<LineId, string>> = {
   temperature: t("live.why.temperature"), heat: t("live.why.heat"), cache: t("live.why.cache"),
   gpu: t("live.why.gpu"), npu: t("live.why.npu"), storage: t("live.why.storage"),

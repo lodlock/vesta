@@ -4,8 +4,8 @@ import { create } from "zustand";
 import { getConfig, setConfig } from "../storage/database";
 
 const KEY = "low_memory_action";
-/** What happens at the second level. */
-export const ACTIONS = ["finish", "stop", "warn"] as const;
+/** What happens at the second level while LODNARB is on screen. The first is the default. */
+export const ACTIONS = ["warn", "finish", "stop"] as const;
 export type LowMemoryAction = (typeof ACTIONS)[number];
 
 export const useLowMemory = create<{
@@ -15,11 +15,11 @@ export const useLowMemory = create<{
   /** Since the app started. */
   givenBack: number;
   unloaded: number;
-}>(() => ({ action: "finish", freeMb: null, givenBack: 0, unloaded: 0 }));
+}>(() => ({ action: ACTIONS[0], freeMb: null, givenBack: 0, unloaded: 0 }));
 
 export async function loadLowMemoryAction(): Promise<void> {
   const saved = await getConfig(KEY);
-  useLowMemory.setState({ action: ACTIONS.find((a) => a === saved) ?? "finish" });
+  useLowMemory.setState({ action: ACTIONS.find((a) => a === saved) ?? ACTIONS[0] });
 }
 export async function saveLowMemoryAction(action: LowMemoryAction): Promise<void> {
   await setConfig(KEY, action);

@@ -9,6 +9,7 @@ import { replacesGenieX } from "./variant";
 import type { BigMoeProbe } from "../native/bigmoe";
 import { bigMoeCompute, bigMoeOffers, resolveMode } from "../compute/modes";
 import type { RiskAnswer } from "../compute/risk";
+import { noteModeChange } from "../llm/mode-change";
 import { noteUnchecked } from "../compute/unchecked";
 import { loadDefaultMode } from "../compute/store";
 
@@ -28,6 +29,7 @@ export async function saveCompute(modelId: string, compute: BigMoeCompute | null
   const check = compute && (await loadNpuCheck(modelId, compute));
   if (compute && check?.verdict !== "passed" && !check?.accepted) await forgetNpuCheck(modelId, compute);
   await setConfig(key(modelId), compute ?? "");
+  noteModeChange(modelId);
 }
 
 const checkKey = (modelId: string, compute: BigMoeCompute) => `bigmoe_npu_check:${modelId}:${compute}`;

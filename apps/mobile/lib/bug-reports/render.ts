@@ -6,12 +6,16 @@ import { t, type StringId } from "../strings";
 import { utf8ByteLength } from "../diagnostics/clipboard-safe";
 import { removeContacts, removeCredentials, removePaths } from "./sanitize";
 import {
-  CATEGORIES,
+  categoriesOf,
+  fieldName,
+  fieldsOf,
   REPORT_FORMAT,
   REPORT_FORMAT_VERSION,
+  nothingIncluded,
   type BugReport,
   type Category,
   type FactSection,
+  type IncidentKind,
   type OutputFormat,
 } from "./types";
 
@@ -55,11 +59,15 @@ export interface ApprovedReport {
 const utc = (at: number) => new Date(at).toISOString();
 
 export function approve(report: BugReport): ApprovedReport {
-  const { include, incident, text } = report;
+  const { incident, text } = report;
+  // A wish without its technical part: only the app's version stays, whatever else was switched on.
+  const plain = incident.kind === "wish" && !report.include.technical;
+  const include = plain ? nothingIncluded() : report.include;
   const paths = (s: string) => (include.files ? s : removePaths(s));
   // Credentials first: a removed one cannot be part of a path any more.
   const recorded = (s: string) => removeContacts(paths(removeCredentials(s)));
   const chosen = (s: string) => paths(removeCredentials(s));
+  const facts = plain ? incident.facts.filter((f) => f.id === "app.version") : incident.facts;
   const optional = (s: string | null) => (s === null ? null : recorded(s));
 
   return {
@@ -83,7 +91,7 @@ export function approve(report: BugReport): ApprovedReport {
       stack: optional(incident.stack),
       repeats: report.repeats,
     },
-    facts: incident.facts.map((f) => {
+    facts: facts.map((f) => {
       const base = {
         id: f.id,
         label: f.label,
@@ -94,7 +102,7 @@ export function approve(report: BugReport): ApprovedReport {
       if ("missing" in f) return { ...base, value: null, missing: f.missing };
       return { ...base, value: typeof f.value === "string" ? recorded(f.value) : f.value };
     }),
-    log: incident.log.map(recorded),
+    log: plain ? [] : incident.log.map(recorded),
     olderLog: include.logs ? incident.olderLog.map(recorded) : null,
     conversation: include.chat && report.attached.chat
       ? report.attached.chat.map((m) => ({ utc: utc(m.at), role: m.role, text: chosen(m.text) }))
@@ -102,8 +110,8 @@ export function approve(report: BugReport): ApprovedReport {
     memories: include.memories && report.attached.memories ? report.attached.memories.map(chosen) : null,
     ownPrompts: include.prompts && report.attached.prompts ? report.attached.prompts.map(chosen) : null,
     liveFigures: include.figures && report.attached.figures ? report.attached.figures.map(chosen) : null,
-    included: CATEGORIES.filter((c) => include[c]),
-    excluded: CATEGORIES.filter((c) => !include[c]),
+    included: categoriesOf(incident.kind).filter((c) => include[c]),
+    excluded: categoriesOf(incident.kind).filter((c) => !include[c]),
   };
 }
 
@@ -136,10 +144,11 @@ function oneReport(r: ApprovedReport, markdown: boolean): string {
     ...(r.incident.code ? [`${t("bug.out.code")}: ${r.incident.code}`] : []),
     ...(r.incident.repeats > 0 ? [`${t("bug.out.repeats")}: ${r.incident.repeats}`] : []),
   ]);
-  for (const [id, text] of [
-    ["description", r.description], ["steps", r.stepsToReproduce], ["expected", r.expected], ["actual", r.actual],
-  ] as const) {
-    head(t(`bug.field.${id}` as StringId));
+  const kind = r.incident.kind as IncidentKind;
+  const written = { title: r.title, description: r.description, steps: r.stepsToReproduce, expected: r.expected, actual: r.actual };
+  for (const id of fieldsOf(kind).slice(1)) {
+    const text = written[id];
+    head(t(fieldName(kind, id)));
     out.push(text.trim() || t("bug.out.empty"));
   }
   if (r.incident.message) {
@@ -159,8 +168,10 @@ function oneReport(r: ApprovedReport, markdown: boolean): string {
       return `${t(`bug.section.${f.section}` as StringId)}, ${f.label}: ${value.replace(/\s*\n\s*/g, " ")}`;
     }));
   }
-  head(t("bug.out.log"));
-  block(r.log);
+  if (kind !== "wish" || r.included.includes("technical")) {
+    head(t("bug.out.log"));
+    block(r.log);
+  }
   if (r.olderLog) {
     head(t("bug.category.logs"));
     block(r.olderLog);
@@ -234,7 +245,7 @@ export function splitForClipboard(text: string, maxBytes: number): string[] {
   return parts;
 }
 
-export function fileNameFor(ids: readonly string[], format: OutputFormat): string {
+export function fileNameFor(ids: readonly string[], format: OutputFormat, wishes = false): string {
   const name = ids.length === 1 ? ids[0].slice(0, 8) : `${ids.length}-reports-${ids[0].slice(0, 8)}`;
-  return `lodnarb-bug-${name}.${{ markdown: "md", text: "txt", json: "json" }[format]}`;
+  return `lodnarb-${wishes ? "wish" : "bug"}-${name}.${{ markdown: "md", text: "txt", json: "json" }[format]}`;
 }

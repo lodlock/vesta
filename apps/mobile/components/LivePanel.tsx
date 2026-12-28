@@ -1,6 +1,6 @@
 // The small panel with live figures, over the whole app. Only its handle takes touches.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppState, StyleSheet, Text, useWindowDimensions, View, type GestureResponderEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { line, shortLine, type Level } from "../lib/live/figures";
@@ -43,15 +43,23 @@ function Panel({ settings }: { settings: LiveSettings }) {
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardHeight();
   const [box, setBox] = useState({ width: 0, height: 0 });
-  const [drag, setDrag] = useState<{ fromX: number; fromY: number; dx: number; dy: number } | null>(null);
+  const [drag, setDrag] = useState<{ x: number; y: number } | null>(null);
+  // Where the finger and the panel were. Not state: the first movement can come before the next render.
+  const start = useRef<{ pageX: number; pageY: number; x: number; y: number } | null>(null);
 
-  const x = clamp(settings.x + (drag?.dx ?? 0), 0, window.width - box.width);
+  const place = drag ?? settings;
+  const x = clamp(place.x, 0, window.width - box.width);
   const bottom = keyboard > 0 ? keyboard + FIELD : insets.bottom;
-  const y = clamp(settings.y + (drag?.dy ?? 0), insets.top, window.height - bottom - box.height);
+  const y = clamp(place.y, insets.top, window.height - bottom - box.height);
 
   const save = (part: Partial<LiveSettings>) => void useLiveStore.getState().change(part).catch(() => undefined);
-  const moved = (e: GestureResponderEvent) =>
-    drag && { ...drag, dx: e.nativeEvent.pageX - drag.fromX, dy: e.nativeEvent.pageY - drag.fromY };
+  const moved = ({ nativeEvent: at }: GestureResponderEvent) => {
+    const from = start.current;
+    if (!from) return null;
+    const [dx, dy] = [at.pageX - from.pageX, at.pageY - from.pageY];
+    return { x: from.x + dx, y: from.y + dy, far: Math.hypot(dx, dy) >= TAP };
+  };
+  const end = () => { start.current = null; setDrag(null); };
 
   const fontSize = FONT[settings.size];
   const rows = !sample ? [] : settings.folded || settings.lines.length === 0
@@ -69,15 +77,17 @@ function Panel({ settings }: { settings: LiveSettings }) {
       <View
         style={styles.handle}
         onStartShouldSetResponder={() => true}
-        onResponderGrant={({ nativeEvent: at }) => setDrag({ fromX: at.pageX, fromY: at.pageY, dx: 0, dy: 0 })}
+        onResponderGrant={({ nativeEvent: at }) => { start.current = { pageX: at.pageX, pageY: at.pageY, x, y }; }}
         onResponderMove={(e) => setDrag(moved(e))}
+        onResponderTerminationRequest={() => false}
         onResponderRelease={(e) => {
-          const end = moved(e);
-          if (end && Math.hypot(end.dx, end.dy) < TAP) save({ folded: !settings.folded });
-          else save({ x, y });
-          setDrag(null);
+          const to = moved(e);
+          if (to?.far) {
+            save({ x: clamp(to.x, 0, window.width - box.width), y: clamp(to.y, insets.top, window.height - bottom - box.height) });
+          } else if (to) save({ folded: !settings.folded });
+          end();
         }}
-        onResponderTerminate={() => setDrag(null)}
+        onResponderTerminate={end}
         testID="live-handle"
       >
         <Text style={styles.grip}>{settings.folded ? "▸" : "▾"}</Text>

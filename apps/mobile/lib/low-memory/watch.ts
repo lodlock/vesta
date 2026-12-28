@@ -50,6 +50,8 @@ export async function lookAtMemory(memory: MemoryState, now: number): Promise<bo
     busyAt = now;
     return true;
   }
+  const minutes = limit("backgroundUnloadMinutes");
+  const inBackground = leftAt !== null && minutes > 0;
   const first = limit("memoryFirstMb");
   const second = limit("memorySecondMb");
   const loadedAt = loadedSession()?.loadedAt ?? null;
@@ -69,11 +71,12 @@ export async function lookAtMemory(memory: MemoryState, now: number): Promise<bo
     level = 2;
     await saveRunningAnswerNow();
     const { action } = useLowMemory.getState();
-    if (isLoaded()) {
+    // In the background the model goes below, and an answer is always finished first.
+    if (isLoaded() && !inBackground) {
       unloadNext = action !== "warn";
       if (action === "warn") useChatStore.getState().showNotice(t("lowMemory.warn"));
       // A spoken answer is short, and its card has no "Continue".
-      else if (owner?.surface === "chat" && action === "stop") {
+      else if (owner?.surface === "chat" && action === "stop" && leftAt === null) {
         noteStoppedForMemory(owner.turnId);
         await stopGeneration({ surface: "chat", conversationId: owner.conversationId }).catch(() => undefined);
       } else if (owner?.surface === "chat") useChatStore.getState().showNotice(t("lowMemory.afterAnswer"));
@@ -83,6 +86,11 @@ export async function lookAtMemory(memory: MemoryState, now: number): Promise<bo
   if (unloadNext) await rest("memory");
 
   if (leftAt === null) return true;
+  // An idle model is the first thing to spare while nobody looks at the app. 0 minutes: it always stays.
+  if (inBackground && level >= 1) {
+    await rest("background");
+    return isLoaded();
+  }
   const idle = now - Math.max(leftAt, busyAt);
   if (idle < limit("backgroundWaitSeconds") * 1000) return true;
   const run = getLastRun()?.at ?? null;
@@ -90,9 +98,7 @@ export async function lookAtMemory(memory: MemoryState, now: number): Promise<bo
     seenRun = run;
     await appWentToBackground();
   }
-  const minutes = limit("backgroundUnloadMinutes");
-  // An idle model is the first thing to spare while nobody looks at the app. 0: it always stays.
-  if (minutes > 0 && (idle >= minutes * 60_000 || level >= 1)) await rest("background");
+  if (inBackground && idle >= minutes * 60_000) await rest("background");
   return isLoaded();
 }
 
@@ -137,5 +143,5 @@ export function lowMemoryLines(): [string, string][] {
 
 export function resetMemoryWatchForTests(): void {
   running = false; level = 0; unloadNext = false; session = null; leftAt = null; busyAt = 0; seenRun = null;
-  useLowMemory.setState({ action: "finish", freeMb: null, givenBack: 0, unloaded: 0 });
+  useLowMemory.setState({ action: "warn", freeMb: null, givenBack: 0, unloaded: 0 });
 }

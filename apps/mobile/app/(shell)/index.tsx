@@ -51,6 +51,7 @@ import { useShellStore } from "../../lib/navigation/shell-store";
 import { useKeyboardHeight } from "../../lib/ui/keyboard";
 import { reportError, reportMessage, reportNow } from "../../lib/bug-reports/capture";
 import { openReport } from "../../lib/bug-reports/open";
+import { atEndAfter, loadFollow, movesWith, useFollow } from "../../lib/chat/follow";
 import { colors, spacing, typography, radii } from "../../lib/theme";
 import { PLATFORM } from "../../lib/brand";
 import { nextBackronym } from "../../lib/backronyms";
@@ -92,8 +93,11 @@ const StreamingFooter = React.memo(function StreamingFooter({
   return <StreamingBubble text={streamingText} language={language} onFinalVersion={onFinalVersion} />;
 });
 
-/** So close to the end counts as at the end. */
-const AT_END = 80;
+/** An answer is being written in the chat on screen. */
+function writingHere(): boolean {
+  const s = useChatStore.getState();
+  return s.isGenerating && s.generatingConversationId === s.conversationId;
+}
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -207,6 +211,7 @@ export default function ChatScreen() {
           onStyle={remoteThread ? undefined : () => router.navigate({ pathname: "/sampling", params: { conversationId: useChatStore.getState().conversationId } })}
           onPrompt={remoteThread ? undefined : () => router.navigate({ pathname: "/prompt", params: { conversationId: useChatStore.getState().conversationId } })}
           onReport={() => openReport(router, () => reportNow({ kind: "chat", conversationId: useChatStore.getState().conversationId }))}
+          onWish={() => openReport(router, () => reportNow({ kind: "wish" }))}
         />
       ),
       ...CHAT_TITLE_HEADER_OPTIONS,
@@ -294,6 +299,17 @@ export default function ChatScreen() {
   // Where the user is in the chat. At its end the list stays at the end, however long it takes to
   // lay out; elsewhere it stays where it is.
   const atEnd = useRef(true);
+  const away = useFollow((s) => s.away);
+  const setAtEnd = useCallback((is: boolean) => { atEnd.current = is; useFollow.setState({ away: !is }); }, []);
+  const follow = useFollow((s) => s.follow);
+  useEffect(() => { loadFollow().catch(() => {}); }, []);
+  /** Where a finger took hold of the list, until the app itself scrolls. */
+  const heldAt = useRef<number | null>(null);
+  const holding = useRef(false);
+  const toEnd = useCallback((animated: boolean) => {
+    heldAt.current = null;
+    flatListRef.current?.scrollToEnd({ animated });
+  }, []);
   const firstShown = useRef<string | null>(null);
   const wanted = useRef<string | null>(null);
   const place = useCallback(() => {
@@ -302,10 +318,12 @@ export default function ChatScreen() {
   }, []);
   const noteScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    atEnd.current = contentSize.height - layoutMeasurement.height - contentOffset.y < AT_END;
+    holding.current = false;
+    setAtEnd(atEndAfter({ offset: contentOffset.y, height: layoutMeasurement.height, content: contentSize.height,
+      from: heldAt.current, writing: writingHere() }));
     wanted.current = null;
     place();
-  }, [place]);
+  }, [place, setAtEnd]);
   const noteShown = useCallback(({ viewableItems }: { viewableItems: { item: Message }[] }) => {
     firstShown.current = viewableItems[0]?.item.id ?? null;
   }, []);
@@ -318,39 +336,41 @@ export default function ChatScreen() {
     const restored = useChatStore.getState().restoredPlace;
     useChatStore.setState({ restoredPlace: null });
     if (restored?.messageId && restored.conversationId === conversationId) {
-      atEnd.current = false;
+      setAtEnd(false);
       wanted.current = restored.messageId;
       setTimeout(toWanted, 100);
       return;
     }
-    atEnd.current = true;
+    setAtEnd(true);
     wanted.current = null;
     place();
-  }, [conversationId, place, toWanted]);
+  }, [conversationId, place, toWanted, setAtEnd]);
 
-  // Scroll on new complete messages
+  // A new message: the user's own is always shown, an answer only where the list follows.
   useEffect(() => {
-    if (messages.length > 0 && !wanted.current) {
-      atEnd.current = true;
-      setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
-    }
+    if (messages.length === 0 || wanted.current) return;
+    if (messages[messages.length - 1].role !== "user" && follow !== "always" && !atEnd.current) return;
+    setAtEnd(true);
+    setTimeout(() => toEnd(true), 100);
   }, [messages.length]);
 
   // Throttled scroll during streaming (max once per 500ms)
   useEffect(() => {
     if (responding && streamingText) {
+      if (follow === "never") setAtEnd(false);
+      if (holding.current || !movesWith(follow, atEnd.current)) return;
       const now = Date.now();
       if (now - lastScrollRef.current > 500) {
         lastScrollRef.current = now;
-        flatListRef.current?.scrollToEnd({ animated: false });
+        toEnd(false);
       }
     }
   }, [responding, streamingText]);
 
   // Scroll when keyboard opens
   useEffect(() => {
-    if (keyboardHeight > 0 && messages.length > 0) {
-      setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 100);
+    if (keyboardHeight > 0 && messages.length > 0 && atEnd.current) {
+      setTimeout(() => toEnd(true), 100);
     }
   }, [keyboardHeight]);
 
@@ -437,10 +457,11 @@ export default function ChatScreen() {
       <FlatList
         ref={flatListRef}
         data={messages}
+        onScrollBeginDrag={(e) => { holding.current = true; heldAt.current = e.nativeEvent.contentOffset.y; }}
         onScrollEndDrag={noteScroll}
         onMomentumScrollEnd={noteScroll}
         onViewableItemsChanged={noteShown}
-        onContentSizeChange={() => { if (atEnd.current && !responding) flatListRef.current?.scrollToEnd({ animated: false }); }}
+        onContentSizeChange={() => { if (atEnd.current && !responding && !holding.current) toEnd(false); }}
         // Not laid out yet: go near it, and again once it is.
         onScrollToIndexFailed={({ averageItemLength, index }) => {
           flatListRef.current?.scrollToOffset({ offset: averageItemLength * index, animated: false });
@@ -524,6 +545,14 @@ export default function ChatScreen() {
         }
       />
 
+      {away && messages.length > 0 && (
+        <View pointerEvents="box-none">
+          <TouchableOpacity style={styles.toEnd} accessibilityRole="button" accessibilityLabel={t("follow.toEnd")} testID="chat-to-end"
+            onPress={() => { wanted.current = null; setAtEnd(true); place(); toEnd(true); }}>
+            <Text style={styles.toEndText}>↓</Text>
+          </TouchableOpacity>
+        </View>
+      )}
       {stopLine && (
         <Text style={styles.stopAck} testID="stop-acknowledgement" accessibilityLiveRegion="polite">
           {stopLine}
@@ -648,6 +677,9 @@ export default function ChatScreen() {
 }
 
 const styles = StyleSheet.create({
+  toEnd: { position: "absolute", right: spacing.lg, bottom: spacing.sm, width: 48, height: 48, borderRadius: 24, alignItems: "center",
+    justifyContent: "center", backgroundColor: colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border, elevation: 4 },
+  toEndText: { fontSize: 22, color: colors.accent },
   stopAck: {
     ...typography.caption,
     color: colors.textSecondary,

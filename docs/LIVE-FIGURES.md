@@ -37,8 +37,15 @@ What nobody tells is "not available" and an empty field in the record. Nothing i
 | Battery temperature, level, current | Android. Makers differ in the sign and sometimes in the unit of the current |
 | Heat state, headroom | `PowerManager`. 100 % is where Android slows the phone down strongly |
 
-The limits for the colours are suggestions (battery 40 and 45 °C, processor 80 and 95 °C), changed
-and restored on the screen. They stop nothing.
+Every limit for the colours is a suggestion, not a measurement, and can be changed and restored on the
+screen: battery 40 and 45 °C, processor 80 and 95 °C, Android's heat state from "light" and "severe", 85 and
+100 % of its heat limit, less than 2,000 and 1,000 MB of free memory, 80 and 95 % of the context, 80 and 95 %
+processor load. They stop nothing.
+
+**Age of a value.** Android sends the battery's temperature only now and then and gives no time with it. When
+it has not changed for a minute, the panel says for how long. The heat limit in percent is the quicker
+figure; Android offers apps no other. The processor's temperature comes with the tokens of the NPU engine.
+Afterwards the last one stays, with its age and without a colour; the record leaves it empty.
 
 ## Cost
 

@@ -83,6 +83,8 @@ jobs:
         with:
           repository: lodlock/Bestagon
           ref: refs/tags/${{ vars.BESTAGON_TAG }}
+          # As below: this job compiles code of others and needs no token.
+          persist-credentials: false
       - id: source
         run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       # The compiler takes an hour or more, so it is kept as soon as it is

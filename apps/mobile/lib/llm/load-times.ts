@@ -3,6 +3,7 @@
 import { getConfig, setConfig } from "../storage/database";
 import type { LoadedSessionIdentity } from "./cleanup-receipt";
 import type { InstalledModel, ModelBackendId } from "../models/types";
+import { modeSettled } from "./mode-change";
 import { beginModelLoad, endModelLoad, expectModelLoad, useLoadProgress } from "./load-progress";
 
 const key = (id: string, backend: ModelBackendId, unit: string) => `load_ms:${id}:${backend}:${unit}`;
@@ -39,6 +40,8 @@ export async function timedLoad(
   const shownByCaller = useLoadProgress.getState().startedAt !== null;
   if (!shownByCaller) beginModelLoad();
   const started = Date.now();
+  // Before the load, so that a change during it counts for the next one.
+  if (!unit) modeSettled(model.id);
   try {
     const loading = load();
     void expected(model, unit).then(expectModelLoad, () => undefined);

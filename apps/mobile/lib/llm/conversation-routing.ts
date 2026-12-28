@@ -62,6 +62,8 @@ export interface ConversationRouteInput extends SessionRouteInput {
   threadSession: ThreadSessionClaim | null;
   /** The conversation this turn belongs to. Wording only; routes nothing. */
   conversationId?: string;
+  /** The user has changed how the selected model runs since it was loaded. */
+  modeChanged?: boolean;
 }
 
 export type ConversationRouteBasis =
@@ -79,6 +81,8 @@ export type ConversationRouteBasis =
   | "remote-plan"
   /** Default thread, the live session is another conversation's: load the primary. */
   | "other-thread-session"
+  /** Default thread, and the selected model is to run in another mode than it was loaded with. */
+  | "mode-changed"
   /** Default thread, everything else: the stickiness policy's own basis. */
   | `default:${SessionRoute["basis"]}`;
 
@@ -205,6 +209,16 @@ export function conversationTurnRoute(input: ConversationRouteInput): Conversati
   }
 
   const route = nextTurnRoute(input);
+  // Also in place of a fallback: a new mode is a wish to try the selected model again.
+  if (resident && selected && input.modeChanged && !route.load) {
+    return {
+      requested: "selected",
+      load: "selected",
+      basis: "mode-changed",
+      attention: false,
+      sentence: `The mode of the selected model (${selected.displayName}) was changed, so this turn loads it with the new one.`,
+    };
+  }
   return {
     requested: route.target === "none" ? "none" : "selected",
     load: route.load ? "selected" : "none",

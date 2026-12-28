@@ -95,6 +95,18 @@ it("a conversation with no override loads nothing here and requests the selectio
   expect(calls.loadSelected).toEqual([]);
 });
 
+it("loads the selection again after its mode was changed, and not for a chat with its own model", async () => {
+  const row = plannerInput().installed[0];
+  const own = fake({ live: session(row, "npu", 1) });
+  own.ports.modeChanged = (id) => id === row.id;
+  expect(await prepareConversationTurn(args({ kind: "default" }), own.ports)).toMatchObject({ ok: true, loaded: true });
+  expect(own.calls.loadSelected).toEqual([row.id]);
+  const pinned = fake({ live: session(plannerInput().installed[1], "gpu", 3) });
+  pinned.ports.modeChanged = () => true;
+  await prepareConversationTurn(args(override(GPU)), pinned.ports);
+  expect(pinned.calls.loadSelected).toEqual([]);
+});
+
 it("an overridden conversation loads its EXACT target with the compute unit pinned", async () => {
   const { ports, calls } = fake({ live: session(plannerInput().installed[0], "npu", 1) });
   const out = await prepareConversationTurn(args(override(GPU)), ports);

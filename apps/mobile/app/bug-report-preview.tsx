@@ -58,7 +58,7 @@ export default function BugReportPreviewScreen() {
   const save = async () => {
     setSaving(true);
     try {
-      if (await saveText(fileNameFor(shown, format), MIME[format], text)) {
+      if (await saveText(fileNameFor(shown, format, reports.every((r) => r.incident.kind === "wish")), MIME[format], text)) {
         noteHandedOut(shown, "exported");
         setNote({ text: t("bug.saved") });
       }

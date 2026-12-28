@@ -93,6 +93,8 @@ export interface ThreadTargetPorts {
   selectedComputeUnit?(row: InstalledModel): Promise<ExecutionTarget["selection"]["computeUnit"] | null>;
   /** Whether a load that failed left nothing behind. Without it the turn ends there. */
   holdsNothing?(backend: InstalledModel["backend"]): Promise<boolean>;
+  /** The user changed how this entry runs since it was last loaded by its own choice. */
+  modeChanged?(modelId: string): boolean;
   markThreadSession(claim: ThreadSessionClaim): void;
   now(): number;
 }
@@ -145,6 +147,7 @@ export async function prepareConversationTurn(
     claim: ports.fallbackClaim(),
     threadSession: ports.threadSession(),
     conversationId,
+    modeChanged: !!selectedRow && ports.modeChanged?.(selectedRow.id),
   });
   const threadTarget = routing.kind === "override" ? routing.override.target : null;
   // `chatgpt_plan` is refused below, before anything reads `requestedBy`.
@@ -464,6 +467,7 @@ export function deviceThreadTargetPorts(): ThreadTargetPorts {
       return unit === "hybrid" ? null : unit;
     },
     holdsNothing: (backend) => (require("./holds-nothing") as typeof import("./holds-nothing")).holdsNothing(backend),
+    modeChanged: (id) => (require("./mode-change") as typeof import("./mode-change")).modeChanged(id),
     markThreadSession: (claim) =>
       (require("./thread-session") as typeof import("./thread-session")).markThreadSession(claim),
     now: Date.now,

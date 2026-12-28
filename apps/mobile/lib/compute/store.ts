@@ -2,6 +2,7 @@
 // llama.rn, the results of the check, and the mark that a mode is being started.
 
 import { getConfig, setConfig } from "../storage/database";
+import { noteModeChange } from "../llm/mode-change";
 import { isLlamaCompute, type LlamaCompute } from "./llama-compute";
 import { parseChecks, type CheckResult, type Checks } from "./check";
 import { isComputeMode, type ComputeMode } from "./modes";
@@ -19,6 +20,7 @@ export async function loadDefaultMode(): Promise<ComputeMode | null> {
 
 export async function saveDefaultMode(mode: ComputeMode | null): Promise<void> {
   await setConfig(DEFAULT, mode ?? "");
+  noteModeChange(null);
 }
 
 export async function loadLlamaCompute(modelId: string): Promise<LlamaCompute | null> {
@@ -36,6 +38,7 @@ export async function saveLlamaCompute(modelId: string, compute: LlamaCompute | 
     if (gone && gone.verdict !== "passed" && !gone.accepted) await setConfig(checkKey(modelId), JSON.stringify(rest));
   }
   await setConfig(choiceKey(modelId), compute ?? "");
+  noteModeChange(modelId);
 }
 
 export async function loadChecks(modelId: string): Promise<Checks> {

@@ -12,12 +12,10 @@ export interface EngineTokens {
   wallMs: number;
   cpuMs: number;
   readMib: number;
-  /** The newest values. Memory and cache stay true after the answer, a temperature does not. */
-  lastAt: number;
+  /** The newest values. They stay true after the answer. */
   memoryMib: number | null;
   cacheMib: number | null;
   cacheHitPct: number | null;
-  cpuTempC: number | null;
 }
 
 export interface Raw {
@@ -31,6 +29,10 @@ export interface Raw {
   activity: EnginePhase | null;
   run: Pick<RunRecord, "at" | "backend" | "modelId" | "promptTokens" | "generatedTokens" | "prefillTokensPerSecond" | "decodeTokensPerSecond" | "ttftMs"> | null;
   tokens: EngineTokens | null;
+  /** The last temperature of the processor that any engine told, kept when its stream ends. */
+  processor: { celsius: number; at: number } | null;
+  /** Since when the battery's temperature has been the same. Android tells no time with it. */
+  batterySince: number | null;
 }
 
 export type LivePhase = "none" | "loading" | "ready" | "waiting" | "background" | "reading" | "thinking" | "writing";
@@ -57,7 +59,10 @@ export interface LiveSample {
   freeStorageMb: number | null;
   storageReadMbPerSecond: number | null;
   batteryC: number | null;
+  batterySameMs: number | null;
+  /** Null when it is older than a few seconds; it is then in `cpuBefore`, which the record leaves out. */
   cpuC: number | null;
+  cpuBefore: { celsius: number; ageMs: number } | null;
   heat: string | null;
   headroom: number | null;
   batteryPct: number | null;
@@ -120,7 +125,8 @@ export function sampleOf(now: Raw, before: readonly Raw[]): LiveSample {
   // Over the same time as the speeds: with slow models many looks see no new token.
   const looks = [...recent, now];
   const total = (key: "wallMs" | "cpuMs" | "readMib") => looks.reduce((sum, r) => sum + (r.tokens?.[key] ?? 0), 0);
-  const fresh = mine !== null && now.at - mine.lastAt <= MAX_AGE_MS;
+  const heard = now.processor && { celsius: now.processor.celsius, ageMs: now.at - now.processor.at };
+  const fresh = heard !== null && heard.ageMs <= MAX_AGE_MS;
   return {
     at: now.at,
     model: session?.model ?? null, engine: session?.engine ?? null, processor: session?.processor ?? null, phase,
@@ -132,7 +138,8 @@ export function sampleOf(now: Raw, before: readonly Raw[]): LiveSample {
     gpuPct: phone?.gpuPct ?? null,
     freeStorageMb: phone?.freeStorageMb ?? null,
     storageReadMbPerSecond: mine && recent.length > 0 && total("wallMs") > 0 ? perSecond(total("readMib") - (recent[0].tokens?.readMib ?? 0), now.at - recent[0].at) : null,
-    batteryC: phone?.batteryC ?? null, cpuC: fresh ? mine.cpuTempC : null, heat: phone?.heat ?? null,
+    batteryC: phone?.batteryC ?? null, cpuC: fresh ? heard.celsius : null, cpuBefore: fresh ? null : heard,
+    batterySameMs: now.batterySince === null ? null : now.at - now.batterySince, heat: phone?.heat ?? null,
     headroom: phone?.headroom ?? before.findLast((r) => r.phone?.headroom != null && now.at - r.at <= MAX_AGE_MS)?.phone!.headroom ?? null,
     batteryPct: phone?.batteryPercent ?? null, batteryMa: phone?.batteryMa ?? null,
   };
@@ -145,7 +152,16 @@ export const LINES = [
 export type LineId = (typeof LINES)[number];
 export type Level = "normal" | "warm" | "hot";
 
-export interface HeatLimits { batteryWarm: number; batteryHot: number; cpuWarm: number; cpuHot: number }
+/** From the first value on a line is yellow, from the second red. For free memory: below them. */
+export interface LiveLimits {
+  batteryWarm: number; batteryHot: number; cpuWarm: number; cpuHot: number;
+  /** Android's step, 0 (none) to 6 (shutdown), and how much of its limit is used. */
+  heatWarm: number; heatHot: number; headroomWarm: number; headroomHot: number;
+  /** MB. */
+  freeWarm: number; freeHot: number;
+  /** Percent. */
+  contextWarm: number; contextHot: number; loadWarm: number; loadHot: number;
+}
 
 const NO = () => t("live.notAvailable");
 const num = (v: number | null, unit: string, digits = 0) => (v === null ? NO() : `${v.toFixed(digits)}${unit}`);
@@ -153,30 +169,45 @@ const gb = (mb: number | null) => (mb === null ? NO() : mb >= 1000 ? `${(mb / 10
 const past = (v: number | null, warm: number, hot: number): Level => (v === null || v < warm ? "normal" : v < hot ? "warm" : "hot");
 const worse = (a: Level, b: Level): Level => (a === "hot" || b === "hot" ? "hot" : a === "warm" || b === "warm" ? "warm" : "normal");
 
-/** Android's own steps. From "severe" on it slows the phone down strongly. */
-const heatLevel = (heat: string | null): Level =>
-  heat === null || heat === "none" || heat === "light" ? "normal" : heat === "moderate" ? "warm" : "hot";
+const below = (v: number | null, warm: number, hot: number): Level => (v === null || v >= warm ? "normal" : v >= hot ? "warm" : "hot");
+/** Android's own steps, as LodnarbBugReportModule.kt names them. From "severe" on it slows the phone down strongly. */
+const STEPS = ["none", "light", "moderate", "severe", "critical", "emergency", "shutdown"];
+const stepOf = (heat: string | null) => { const i = STEPS.indexOf(heat ?? ""); return i < 0 ? null : i; };
 
-export function line(id: LineId, s: LiveSample, limits: HeatLimits): { text: string; level: Level } {
+const age = (ms: number) => (ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60_000)} min`);
+/** Android sends the battery's temperature seldom. A value that stood this long gets its age. */
+const SAME_MS = 60_000;
+function battery(s: LiveSample): string {
+  const value = num(s.batteryC, " °C", 1);
+  return s.batteryC !== null && (s.batterySameMs ?? 0) >= SAME_MS ? t("live.same", { value, time: age(s.batterySameMs!) }) : value;
+}
+const processor = (s: LiveSample) =>
+  s.cpuBefore ? t("live.before", { value: `${Math.round(s.cpuBefore.celsius)} °C`, time: age(s.cpuBefore.ageMs) }) : num(s.cpuC, " °C");
+
+export function line(id: LineId, s: LiveSample, limits: LiveLimits): { text: string; level: Level } {
   const say = (vars: Record<string, string>, level: Level = "normal") => ({ text: t(`live.line.${id}` as StringId, vars), level });
   switch (id) {
     case "temperature":
-      return say({ battery: num(s.batteryC, " °C", 1), cpu: num(s.cpuC, " °C") },
+      return say({ battery: battery(s), cpu: processor(s) },
         worse(past(s.batteryC, limits.batteryWarm, limits.batteryHot), past(s.cpuC, limits.cpuWarm, limits.cpuHot)));
-    case "heat":
+    case "heat": {
+      const step = stepOf(s.heat);
       // 1.0 is the point at which Android slows the phone down strongly.
-      return say({ state: s.heat ?? NO(), used: s.headroom === null ? NO() : `${Math.round(s.headroom * 100)} %` },
-        worse(heatLevel(s.heat), past(s.headroom, 0.85, 1)));
+      return say({ state: s.heat === null ? NO() : step === null ? s.heat : `${s.heat} (${step}/${STEPS.length - 1})`, used: s.headroom === null ? NO() : `${Math.round(s.headroom * 100)} %` },
+        worse(past(step, limits.heatWarm, limits.heatHot), past(s.headroom === null ? null : s.headroom * 100, limits.headroomWarm, limits.headroomHot)));
+    }
     case "phase": return say({ phase: t(`live.phase.${s.phase}` as StringId) });
     case "speed": return say({ write: num(s.writePerSecond, "", 1), read: num(s.readPerSecond, "") });
     case "firstToken": return say({ time: s.firstTokenMs === null ? NO() : num(s.firstTokenMs / 1000, " s", 1) });
     case "context": {
       const left = s.contextUsed === null || s.contextSize === null ? null : s.contextSize - s.contextUsed;
-      return say({ used: num(s.contextUsed, ""), size: num(s.contextSize, ""), left: num(left, "") });
+      return say({ used: num(s.contextUsed, ""), size: num(s.contextSize, ""), left: num(left, "") },
+        past(left === null || !s.contextSize ? null : (s.contextUsed! / s.contextSize) * 100, limits.contextWarm, limits.contextHot));
     }
-    case "memory": return say({ app: gb(s.appMemoryMb), engine: gb(s.engineMemoryMb), free: gb(s.freeMemoryMb) });
+    case "memory": return say({ app: gb(s.appMemoryMb), engine: gb(s.engineMemoryMb), free: gb(s.freeMemoryMb) }, below(s.freeMemoryMb, limits.freeWarm, limits.freeHot));
     case "cache": return say({ size: gb(s.cacheMb), hits: num(s.cacheHitPct, " %") });
-    case "cpu": return say({ app: num(s.appCpuPct, " %"), engine: num(s.engineCpuPct, " %") });
+    case "cpu": return say({ app: num(s.appCpuPct, " %"), engine: num(s.engineCpuPct, " %") },
+      past(s.appCpuPct === null && s.engineCpuPct === null ? null : (s.appCpuPct ?? 0) + (s.engineCpuPct ?? 0), limits.loadWarm, limits.loadHot));
     case "gpu": return say({ load: num(s.gpuPct, " %") });
     // Android and the NPU's driver tell no app how busy it is.
     case "npu": return say({ load: NO() });
@@ -188,7 +219,7 @@ export function line(id: LineId, s: LiveSample, limits: HeatLimits): { text: str
 }
 
 /** The line that stays when the panel is folded. */
-export function shortLine(s: LiveSample, limits: HeatLimits): { text: string; level: Level } {
+export function shortLine(s: LiveSample, limits: LiveLimits): { text: string; level: Level } {
   return {
     text: t("live.short", { battery: num(s.batteryC, " °C", 1), write: num(s.writePerSecond, "", 1) }),
     level: worse(line("temperature", s, limits).level, line("heat", s, limits).level),
