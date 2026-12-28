@@ -9,26 +9,21 @@ import {
   deleteKnowledgeFile as dbDeleteKnowledgeFile,
 } from "../storage/database";
 import type { KnowledgeFile } from "../storage/database";
+import { loadLimits } from "../limits";
 import { capInjectedKnowledge } from "./knowledge-format";
 
 export {
   capInjectedKnowledge,
-  MAX_KNOWLEDGE_INJECT_CHARS,
 } from "./knowledge-format";
 
 const KNOWLEDGE_DIR = FileSystem.documentDirectory + "knowledge/";
 
-// Reject oversized files at import (a huge .md can't usefully fit a 4096-token
-// context anyway). The total injected text is hard-capped separately at prompt
-// build time (capInjectedKnowledge), so the window can never overflow.
-export const MAX_KNOWLEDGE_FILE_BYTES = 64 * 1024;
+// From here on the user is asked: only a part of such a file goes into a chat (lib/limits.ts).
+export const LARGE_KNOWLEDGE_FILE_BYTES = 64 * 1024;
 
 export class KnowledgeTooLargeError extends Error {
-  constructor() {
-    super(
-      `File is too large (max ${Math.round(MAX_KNOWLEDGE_FILE_BYTES / 1024)} KB). ` +
-        `Knowledge files are injected into every prompt, so keep them short.`,
-    );
+  constructor(readonly bytes: number) {
+    super(`The file has ${Math.round(bytes / 1024)} KB.`);
     this.name = "KnowledgeTooLargeError";
   }
 }
@@ -47,6 +42,7 @@ async function ensureKnowledgeDir(): Promise<void> {
 export async function importKnowledgeFile(
   sourceUri: string,
   filename: string,
+  anyway = false,
 ): Promise<KnowledgeFile> {
   await ensureKnowledgeDir();
 
@@ -58,10 +54,10 @@ export async function importKnowledgeFile(
   const info = await FileSystem.getInfoAsync(destPath);
   const fileSize = info.exists && !info.isDirectory ? (info.size ?? 0) : 0;
 
-  // Reject oversized files (delete the copy first so we don't leave an orphan).
-  if (fileSize > MAX_KNOWLEDGE_FILE_BYTES) {
+  // Ask about large files (delete the copy first so we don't leave an orphan).
+  if (fileSize > LARGE_KNOWLEDGE_FILE_BYTES && !anyway) {
     await FileSystem.deleteAsync(destPath, { idempotent: true });
-    throw new KnowledgeTooLargeError();
+    throw new KnowledgeTooLargeError(fileSize);
   }
 
   await saveKnowledgeFile({ id, filename, fileSize });
@@ -93,6 +89,7 @@ export async function removeKnowledgeFile(id: string): Promise<void> {
 export async function getKnowledgeForPrompt(): Promise<string | null> {
   const files = await getKnowledgeFiles();
   if (files.length === 0) return null;
+  await loadLimits();
 
   const sections: string[] = [];
 

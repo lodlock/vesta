@@ -210,9 +210,24 @@ describe("editing", () => {
 
     expect(mockEdit).toHaveBeenCalledWith(
       "m1",
-      "the user is interested in beavers",
+      "the user is interested in beavers", false,
     );
     expect(mockForget).not.toHaveBeenCalled();
+  });
+
+  test("a very long memory is saved after a question", async () => {
+    mockMemories = [memory({})];
+    const { MemoryTooLongError } = jest.requireMock("../../lib/orchestrator/memory-manager");
+    mockEdit.mockRejectedValueOnce(new MemoryTooLongError());
+    const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
+    const tree = await render();
+    await press(tree.root.findByProps({ testID: "memory-edit-m1" }));
+    await press(tree.root.findByProps({ testID: "memory-save-m1" }));
+    const buttons = alert.mock.calls.at(-1)![2]!;
+    expect(buttons.map((b) => b.text)).toEqual(["Cancel", "Use anyway"]);
+    await act(async () => { buttons[1].onPress!(); });
+    expect(mockEdit).toHaveBeenLastCalledWith("m1", "the user is interested in badgers", true);
+    alert.mockRestore();
   });
 
   test("Save is disabled while the field is empty, so a memory cannot be blanked by accident", async () => {

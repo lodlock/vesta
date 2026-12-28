@@ -1,15 +1,13 @@
 // Pure knowledge-injection helpers, kept dependency-free so they're unit-testable
 // without pulling in expo-file-system / uuid.
 
-// ~4000 chars ≈ ~1200 tokens, leaving room for history + the response in a
-// 4096-token window.
-export const MAX_KNOWLEDGE_INJECT_CHARS = 4000;
+import { limit } from "../limits";
 
-// Hard-cap injected knowledge so a large store can never overflow the context.
+// Hard-cap injected knowledge so a large store does not overflow the context unless the user allows it.
 // Truncates on a line boundary near the limit and appends a visible notice.
 export function capInjectedKnowledge(
   block: string,
-  max = MAX_KNOWLEDGE_INJECT_CHARS,
+  max = limit("knowledgeChars"),
 ): string {
   if (block.length <= max) return block;
   const notice = "\n\n[...knowledge truncated to fit the context window]";

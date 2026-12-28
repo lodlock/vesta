@@ -4,6 +4,7 @@
 // Measured on one phone (SM8850, Qwen3.6-35B-A3B): reading 61 -> 130 to 190 tokens/s, writing about
 // 4 -> about 6. With 8 threads writing fell to 0.8.
 
+import { limit } from "../limits";
 import { t } from "../strings";
 import type { BigMoeCompute } from "./compute";
 
@@ -14,9 +15,10 @@ const FAST_CORE = 0.77;
 
 /**
  * As many threads as there are fast cores, at most {@link MAX_THREADS} and never every core: the
- * slowest thread holds up all others, and the app needs a core as well.
+ * slowest thread holds up all others, and the app needs a core as well. The user's own number wins.
  */
 export function threadCount(coreKhz: readonly number[] | null | undefined): number {
+  if (limit("npuThreads") > 0) return limit("npuThreads");
   if (!coreKhz?.length || coreKhz.some((khz) => !(khz > 0))) return MAX_THREADS;
   const top = Math.max(...coreKhz);
   const fast = coreKhz.filter((khz) => khz >= top * FAST_CORE).length;
@@ -24,8 +26,6 @@ export function threadCount(coreKhz: readonly number[] | null | undefined): numb
 }
 
 const MIB = 1024 * 1024;
-/** The largest cache that was tried. */
-export const MAX_CACHE_MIB = 7000;
 /** What stays for Android and the app; also the engine's own value for its "auto". */
 const RESERVE_MIB = 1536;
 /** With less the engine reads the same experts again and again, and refuses the figure. */
@@ -79,7 +79,7 @@ export function engineTuning(input: TuningInput): EngineTuning {
   const whole = input.modelBytes === null ? Infinity : Math.max(MIN_CACHE_MIB, Math.ceil(input.modelBytes / MIB));
   return {
     ...careful, fast: true, microBatch: wide ? WIDE_BATCH : careful.microBatch,
-    cacheMib: Math.min(MAX_CACHE_MIB, room - (wide ? WIDE_BATCH_MIB : 0), whole),
+    cacheMib: Math.min(limit("npuCacheMib"), room - (wide ? WIDE_BATCH_MIB : 0), whole),
   };
 }
 

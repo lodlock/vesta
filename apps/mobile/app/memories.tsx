@@ -102,8 +102,9 @@ function strings(lang: Language) {
       : "Write something, or delete the memory instead.",
     tooLongTitle: it ? "Troppo lungo" : "Too long",
     tooLongBody: it
-      ? `Un ricordo deve stare in meno di ${MEMORY_CONTENT_MAX} caratteri.`
-      : `A memory has to fit in under ${MEMORY_CONTENT_MAX} characters.`,
+      ? `Oltre ${MEMORY_CONTENT_MAX} caratteri un ricordo può togliere il posto agli altri, e i modelli piccoli lo seguono peggio.`
+      : `Above ${MEMORY_CONTENT_MAX} characters a memory can take the place of the others, and small models follow it less well.`,
+    anyway: it ? "Usa comunque" : "Use anyway",
     saveFailTitle: it ? "Salvataggio non riuscito" : "Couldn't save",
     placeholder: it ? "Cosa dovrebbe ricordare LODNARB?" : "What should LODNARB remember?",
     // Provenance, in three honest shapes — see sourceLine().
@@ -336,17 +337,20 @@ export default function MemoriesScreen() {
     setDraft("");
   };
 
-  const saveEdit = async (memory: MemoryWithSource) => {
+  const saveEdit = async (memory: MemoryWithSource, anyway = false) => {
     setBusy(true);
     try {
-      await editMemory(memory.id, draft);
+      await editMemory(memory.id, draft, anyway);
       cancelEdit();
       await refresh();
     } catch (err) {
       if (err instanceof EmptyMemoryError) {
         Alert.alert(t.emptyTitle, t.emptyBody);
       } else if (err instanceof MemoryTooLongError) {
-        Alert.alert(t.tooLongTitle, t.tooLongBody);
+        Alert.alert(t.tooLongTitle, t.tooLongBody, [
+          { text: t.cancel, style: "cancel" },
+          { text: t.anyway, onPress: () => void saveEdit(memory, true) },
+        ]);
       } else {
         const msg = err instanceof Error ? err.message : String(err);
         Alert.alert(t.saveFailTitle, msg);
@@ -465,7 +469,6 @@ export default function MemoriesScreen() {
                   onChangeText={setDraft}
                   multiline
                   autoFocus
-                  maxLength={MEMORY_CONTENT_MAX - 1}
                   placeholder={t.placeholder}
                   placeholderTextColor={colors.textPlaceholder}
                 />

@@ -1,4 +1,5 @@
 import { router, Stack } from "expo-router";
+import { loadLimits } from "../lib/limits";
 import { StatusBar } from "expo-status-bar";
 import { useState, useEffect, useRef } from "react";
 import {
@@ -158,6 +159,9 @@ export default function RootLayout() {
     })();
   }, []);
 
+  // The user's own numbers, for the readers that cannot wait for them.
+  useEffect(() => { void loadLimits(); }, []);
+
   // Warm launch / backgrounded app: every `url` event is its own delivery.
   useEffect(() => {
     const sub = Linking.addEventListener("url", ({ url }) => {
@@ -307,6 +311,7 @@ export default function RootLayout() {
               options={{ title: "Diagnostics" }}
             />
             <Stack.Screen name="sampling" options={{ title: t("sampling.title") }} />
+            <Stack.Screen name="limits" options={{ title: t("limits.title") }} />
             <Stack.Screen name="prompt" options={{ title: t("prompts.title") }} />
             <Stack.Screen name="bug-reports" options={{ title: t("bug.title") }} />
             <Stack.Screen name="bug-report" options={{ title: t("bug.report") }} />

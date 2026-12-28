@@ -44,7 +44,7 @@ export const ASSIST_OUTPUT_LIMIT_CHOICES: readonly number[] = [128, 192, 320, 51
  * the loaded model's context, which every lane applies at generation time.
  */
 export const MIN_OUTPUT_TOKENS = 16;
-export const MAX_OUTPUT_TOKENS = 131072;
+export const MAX_OUTPUT_TOKENS = 1_048_576;
 
 /** A custom value typed by the user, or null when it is not a whole number in range. */
 export function parseCustomOutputLimit(text: string): number | null {

@@ -1,5 +1,6 @@
 // The collected bug reports: list, several at once, and the settings for them.
 
+import { limit } from "../lib/limits";
 import { useCallback, useState } from "react";
 import { Alert, FlatList, Switch, Text, TouchableOpacity, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
@@ -9,7 +10,7 @@ import { collectHardwareReport } from "../lib/compute/hardware-report";
 import { copySensitive } from "../lib/native/bug-reports";
 import { openReport } from "../lib/bug-reports/open";
 import {
-  DEFAULT_SETTINGS, deleteReports, getSettings, listReports, MAX_CAPTURED, setSettings,
+  DEFAULT_SETTINGS, deleteReports, getSettings, listReports, setSettings,
   type BugReportSettings, type ReportListItem,
 } from "../lib/bug-reports/store";
 import { OUTPUT_FORMATS } from "../lib/bug-reports/types";
@@ -75,8 +76,8 @@ export default function BugReportsScreen() {
     <View style={{ gap: 12, marginBottom: 12 }}>
       <Text style={bug.hint}>{t("bug.intro")}</Text>
       {error && <Text style={bug.error} testID="bug-error">{error}</Text>}
-      {reports.filter((r) => r.status === "captured").length >= MAX_CAPTURED && (
-        <Text style={bug.error} testID="bug-full">{t("bug.full", { max: MAX_CAPTURED })}</Text>
+      {reports.filter((r) => r.status === "captured").length >= limit("bugReports") && (
+        <Text style={bug.error} testID="bug-full">{t("bug.full", { max: limit("bugReports") })}</Text>
       )}
       <View style={bug.row}>
         <BugButton primary label={working ? t("bug.working") : t("bug.new")} disabled={working} onPress={() => void create()} testID="bug-new" />

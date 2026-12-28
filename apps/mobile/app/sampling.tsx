@@ -6,7 +6,7 @@ import { Alert, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { useLocalSearchParams } from "expo-router";
 import { FormField, KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
 import {
-  applied, CHAT_CONTROLS, isUnusual, matchesPreset, MAX_OWN_PRESETS, MAX_PRESET_NAME, parseControl, PRESETS, RANGES,
+  applied, CHAT_CONTROLS, isUnusual, matchesPreset, MAX_PRESET_NAME, parseControl, PRESETS, RANGES,
   takesControl, withPreset, type ChatControl, type ChatSampling, type SamplingLevels,
 } from "../lib/llm/chat-sampling";
 import { bigMoeBackend } from "../lib/llm/backends/bigmoe-instance";
@@ -158,7 +158,7 @@ export default function SamplingScreen() {
     ]);
   const isSet = Object.values(values).some((v) => v !== undefined);
   const styled = Object.entries(values).some(([k, v]) => k !== "thinking" && v !== undefined);
-  const canSave = isSet && presetName.trim() !== "" && (presets.length < MAX_OWN_PRESETS || presets.some((p) => p.name === presetName.trim()));
+  const canSave = isSet && presetName.trim() !== "";
 
   return (
     <KeyboardAwareScrollView style={styles.screen} contentContainerStyle={styles.content}>

@@ -34,12 +34,12 @@ interface Range {
 }
 
 export const RANGES: Record<ChatControl, Range> = {
-  temperature: { min: 0.01, max: 5, usual: [0.1, 1.3] },
+  temperature: { min: 0.01, max: 100, usual: [0.1, 1.3] },
   topP: { min: 0.01, max: 1, usual: [0.5, 1] },
-  topK: { min: 1, max: 1000, usual: [10, 200], whole: true },
+  topK: { min: 1, max: 1_000_000, usual: [10, 200], whole: true },
   minP: { min: 0.001, max: 1, usual: [0.001, 0.3] },
-  penaltyRepeat: { min: 0.5, max: 3, usual: [1, 1.3] },
-  penaltyLastN: { min: 1, max: 8192, usual: [32, 2048], whole: true },
+  penaltyRepeat: { min: 0.01, max: 100, usual: [1, 1.3] },
+  penaltyLastN: { min: 1, max: 1_048_576, usual: [32, 2048], whole: true },
   seed: { min: 1, max: 2_147_483_647, usual: [1, 2_147_483_647], whole: true },
   maxTokens: { min: MIN_OUTPUT_TOKENS, max: MAX_OUTPUT_TOKENS, usual: [128, 8192], whole: true },
 };
@@ -154,7 +154,6 @@ export interface OwnPreset {
   name: string;
   values: ChatSampling;
 }
-export const MAX_OWN_PRESETS = 20;
 export const MAX_PRESET_NAME = 40;
 
 export function parsePresets(json: string | null | undefined): OwnPreset[] {
@@ -163,8 +162,7 @@ export function parsePresets(json: string | null | undefined): OwnPreset[] {
     if (!Array.isArray(raw)) return [];
     return raw
       .filter((p): p is OwnPreset => typeof p?.name === "string" && p.name.trim() !== "")
-      .map((p) => ({ name: p.name.slice(0, MAX_PRESET_NAME), values: cleanSampling(p.values) }))
-      .slice(0, MAX_OWN_PRESETS);
+      .map((p) => ({ name: p.name.slice(0, MAX_PRESET_NAME), values: cleanSampling(p.values) }));
   } catch {
     return [];
   }

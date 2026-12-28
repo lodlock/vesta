@@ -45,8 +45,9 @@ import { addCaptured, captureFault, readChat, reportError, reportMessage, report
 import { __forgetRecorderForTests, checkLastRun, installCrashRecorder } from "../crash";
 import {
   __forgetForTests, countRepeat, createReport, DEFAULT_SETTINGS, deleteReports, getMeta, getReport, getSettings, listReports,
-  MAX_CAPTURED, noteHandedOut, REPORT_MIGRATIONS, setMeta, setSettings, updateReport,
+  noteHandedOut, REPORT_MIGRATIONS, setMeta, setSettings, updateReport,
 } from "../store";
+import { LIMITS } from "../../limits";
 import { nothingIncluded, type Fact } from "../types";
 
 const fact = (id: string, facts: Fact[]) => facts.find((f) => f.id === id) as (Fact & { value?: unknown; missing?: string }) | undefined;
@@ -97,9 +98,9 @@ describe("the store", () => {
     expect(addCaptured(incident())).toBe(addCaptured(incident({ at: incident().at + 1000 })));
     expect(all()[0].repeats).toBe(1);
     expect(countRepeat(incident({ message: "another fault" }))).toBeNull();
-    for (let i = 1; i < MAX_CAPTURED; i++) expect(addCaptured(incident({ code: `c${i}` }))).not.toBeNull();
+    for (let i = 1; i < LIMITS.bugReports.standard; i++) expect(addCaptured(incident({ code: `c${i}` }))).not.toBeNull();
     expect(addCaptured(incident({ code: "one too many" }))).toBeNull();
-    expect(listReports()).toHaveLength(MAX_CAPTURED);
+    expect(listReports()).toHaveLength(LIMITS.bugReports.standard);
     expect(createReport(incident(), "draft", "by hand")).toBeTruthy();
   });
 

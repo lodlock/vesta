@@ -4985,6 +4985,14 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
   the app's other engine was reported as "BACKEND MISMATCH"; a fallback to the same model another way
   was not shown as a fallback.
 
+### 163. LODNARB forbade what it only did not recommend
+**Status:** Changed in code, not tried on a phone. Table and open rows: `docs/LIMITS.md`.
+
+- Modes, large models, failed comparisons, untested fallbacks and many numbers were walls. Now they are
+  offered with a warning, and numbers have an own value under Settings → Limits.
+- **To look at on a phone:** an expert model with "NPU only"; the GPU with a quantization it has no code
+  for; "not checked" under an answer after "Use anyway".
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

@@ -3,9 +3,7 @@
 // would change the first part of the prompt, and the engine would read the whole chat again.
 
 import type { Memory } from "../storage/database";
-
-export const MAX_MEMORIES = 8;
-export const MAX_MEMORY_CHARS = 900;
+import { limit } from "../limits";
 
 /** Short words carry no topic. Endings are cut, so that "dogs" finds "dog". */
 function topics(text: string): Set<string> {
@@ -22,8 +20,8 @@ export function selectMemories<T extends Pick<Memory, "content">>(ranked: readon
   const out: T[] = [];
   let chars = 0;
   for (const { memory } of order) {
-    if (out.length === MAX_MEMORIES) break;
-    if (chars + memory.content.length > MAX_MEMORY_CHARS && out.length > 0) continue;
+    if (out.length >= limit("memories")) break;
+    if (chars + memory.content.length > limit("memoryChars") && out.length > 0) continue;
     out.push(memory);
     chars += memory.content.length;
   }

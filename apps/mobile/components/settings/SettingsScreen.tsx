@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { askRisk } from "../../lib/compute/risk";
+import { limit } from "../../lib/limits";
 import {
   AppState,
   View,
@@ -356,19 +358,21 @@ export default function SettingsScreen() {
       const name = asset.name ?? "unknown.md";
 
       if (!name.endsWith(".md") && !name.endsWith(".txt")) {
-        Alert.alert("Invalid file", "Please select a .md or .txt file.");
-        return;
+        if (!(await askRisk(t("knowledge.type.title"), t("knowledge.type", { file: name })))) return;
       }
 
-      await importKnowledgeFile(asset.uri, name);
+      try {
+        await importKnowledgeFile(asset.uri, name);
+      } catch (err) {
+        if (!(err instanceof KnowledgeTooLargeError)) throw err;
+        const size = Math.round(err.bytes / 1024);
+        if (!(await askRisk(t("knowledge.big.title"), t("knowledge.big", { size, used: limit("knowledgeChars").toLocaleString("en-US") })))) return;
+        await importKnowledgeFile(asset.uri, name, true);
+      }
       await refreshKnowledgeFiles();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (err instanceof KnowledgeTooLargeError) {
-        Alert.alert("File too large", msg);
-      } else {
-        Alert.alert("Error", `Failed to import file: ${msg}`);
-      }
+      Alert.alert("Error", `Failed to import file: ${msg}`);
     }
   };
 
@@ -591,6 +595,20 @@ export default function SettingsScreen() {
           testID="open-prompts"
         >
           <Text style={styles.btnPrimaryText}>{t("prompts.openAll")}</Text>
+        </TouchableOpacity>
+      </View>
+
+      <Text style={styles.sectionTitle}>{t("limits.title")}</Text>
+      <View style={styles.card}>
+        <Text style={styles.knowledgeDesc}>{t("limits.settingsHint")}</Text>
+        <TouchableOpacity
+          style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
+          onPress={() => router.navigate("/limits")}
+          activeOpacity={0.8}
+          accessibilityRole="button"
+          testID="open-limits"
+        >
+          <Text style={styles.btnPrimaryText}>{t("limits.open")}</Text>
         </TouchableOpacity>
       </View>
 

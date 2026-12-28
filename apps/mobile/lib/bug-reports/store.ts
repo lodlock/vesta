@@ -47,8 +47,6 @@ export const REPORT_MIGRATIONS: readonly string[] = [
    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);`,
 ];
 
-/** Untouched automatic reports. At the limit nothing is deleted; no new ones are made. */
-export const MAX_CAPTURED = 50;
 /** The same fault again within this time counts up instead of filling the list. */
 const REPEAT_MS = 10 * 60 * 1000;
 
@@ -167,6 +165,7 @@ export function countRepeat(incident: Incident): string | null {
   return row.id;
 }
 
+/** Untouched automatic reports. At the user\'s limit nothing is deleted; no new ones are made. */
 export function capturedCount(): number {
   return open().getFirstSync<{ n: number }>("SELECT COUNT(*) AS n FROM reports WHERE status = 'captured'")?.n ?? 0;
 }

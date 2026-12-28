@@ -383,7 +383,7 @@ describe("keeping the edited card above the keyboard", () => {
 
     expect(mockEdit).toHaveBeenCalledWith(
       "m5",
-      "corrected at the bottom of the list",
+      "corrected at the bottom of the list", false,
     );
   });
 

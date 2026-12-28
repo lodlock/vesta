@@ -1,0 +1,73 @@
+// Numbers that LODNARB sets and the user may change (docs/LIMITS.md). Each has a default, a range
+// that is known to work, and hard ends only where another value has no meaning.
+
+export interface Limit {
+  standard: number;
+  min: number;
+  max: number;
+  /** Up to here nothing speaks against it. Beyond, the screen says what may happen. */
+  usual: number;
+}
+
+const MANY = 10_000_000;
+
+export const LIMITS = {
+  memories: { standard: 8, min: 0, max: MANY, usual: 20 },
+  memoryChars: { standard: 900, min: 0, max: MANY, usual: 2500 },
+  knowledgeChars: { standard: 4000, min: 0, max: MANY, usual: 12_000 },
+  history: { standard: 20, min: 1, max: MANY, usual: 60 },
+  documentParts: { standard: 5, min: 1, max: MANY, usual: 10 },
+  /** Percent. */
+  documentMatch: { standard: 28, min: 0, max: 100, usual: 60 },
+  /** 0 is Automatic. */
+  npuThreads: { standard: 0, min: 0, max: 64, usual: 4 },
+  /** Below 1500 the engine refuses the figure. */
+  npuCacheMib: { standard: 7000, min: 1500, max: MANY, usual: 7000 },
+  bugReports: { standard: 50, min: 1, max: MANY, usual: 200 },
+} as const satisfies Record<string, Limit>;
+
+export type LimitName = keyof typeof LIMITS;
+export const LIMIT_NAMES = Object.keys(LIMITS) as LimitName[];
+
+const KEY = "limits";
+let own: Partial<Record<LimitName, number>> = {};
+let reading: Promise<void> | null = null;
+
+const database = () => require("./storage/database") as typeof import("./storage/database");
+
+/** A typed whole number, or null when it cannot be used. */
+export function parseLimit(name: LimitName, text: string): number | null {
+  const digits = text.replace(/[.,\s]/g, "");
+  const value = /^\d{1,8}$/.test(digits) ? Number(digits) : NaN;
+  return value >= LIMITS[name].min && value <= LIMITS[name].max ? value : null;
+}
+
+/** The value in force. Before {@link loadLimits} it is LODNARB's own. */
+export const limit = (name: LimitName): number => own[name] ?? LIMITS[name].standard;
+export const ownLimit = (name: LimitName): number | undefined => own[name];
+
+/** Reads once. What cannot be read leaves LODNARB's own values, and the next call tries again. */
+export function loadLimits(): Promise<void> {
+  reading ??= (async () => {
+    try {
+      const raw: unknown = JSON.parse((await database().getConfig(KEY)) || "{}");
+      own = {};
+      for (const name of LIMIT_NAMES) {
+        const value = parseLimit(name, String((raw as Record<string, unknown> | null)?.[name] ?? ""));
+        if (value !== null) own[name] = value;
+      }
+    } catch (err) {
+      reading = null;
+      console.warn("[Limits] could not be read:", err);
+    }
+  })();
+  return reading;
+}
+
+export async function saveLimit(name: LimitName, value: number | undefined): Promise<void> {
+  await loadLimits();
+  const { [name]: _before, ...rest } = own;
+  const next = value === undefined ? rest : { ...rest, [name]: value };
+  await database().setConfig(KEY, JSON.stringify(next));
+  own = next;
+}

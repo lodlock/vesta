@@ -10,7 +10,7 @@ import { getKnowledgeForPrompt } from "../lib/orchestrator/knowledge-manager";
 import { getMemoriesForPrompt } from "../lib/orchestrator/memory-manager";
 import { actionGroupsFor, type ActionGroup } from "../lib/orchestrator/prompt-actions";
 import {
-  aboutTokens, addSection, defaultText, isActionPart, isDataPart, isEdited, isOwn, joinSections, keepText, MAX_PROMPT_PRESETS,
+  aboutTokens, addSection, defaultText, isActionPart, isDataPart, isEdited, isOwn, joinSections, keepText,
   NO_EDIT, PROMPT_KINDS, restore, sameEdit, setText, shownSections, switchSection,
   type PromptEdit, type PromptKind, type PromptPreset, type ShownSection,
 } from "../lib/orchestrator/prompt-edits";
@@ -183,7 +183,7 @@ export default function PromptScreen() {
   const setPresets = (next: PromptPreset[]) => saved(usePromptStore.getState().setPresets(next));
   const others = (name: string) => presets.filter((p) => p.kind !== kind || p.name !== name);
   const name = presetName.trim();
-  const canSave = isEdited(edit) && name !== "" && others(name).length < MAX_PROMPT_PRESETS;
+  const canSave = isEdited(edit) && name !== "";
   const removePreset = (gone: string) =>
     Alert.alert(t("prompts.preset.deleteTitle", { name: gone }), undefined, [
       { text: t("sampling.cancel"), style: "cancel" },

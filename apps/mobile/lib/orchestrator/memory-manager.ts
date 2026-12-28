@@ -32,6 +32,7 @@ import {
 } from "../storage/database";
 import type { Memory, MemoryWithSource } from "../storage/database";
 import { stripThinkTags } from "./response-parser";
+import { limit, loadLimits } from "../limits";
 import { memoriesOfChat } from "./memory-selection";
 import type { Language } from "./types";
 
@@ -527,7 +528,8 @@ const RANKED_MEMORIES = 200;
 export async function getMemoriesForPrompt(
   chat: { conversationId: string | null; firstMessage: string } = { conversationId: null, firstMessage: "" },
 ): Promise<string | null> {
-  const memories = memoriesOfChat(chat.conversationId, await getTopMemories(RANKED_MEMORIES), chat.firstMessage);
+  await loadLimits();
+  const memories = memoriesOfChat(chat.conversationId, await getTopMemories(Math.max(RANKED_MEMORIES, limit("memories"))), chat.firstMessage);
   if (memories.length === 0) return null;
 
   // NOTE: do NOT bump access_count/last_accessed here. Bumping on every prompt
@@ -561,10 +563,7 @@ export async function getMemoriesForPrompt(
 // user takes it back.
 
 /**
- * The same ceiling extraction enforces on a memory it writes.
- *
- * Shared on purpose: a bound the user may not cross by typing but the model
- * may cross by generating would be the wrong way round.
+ * The ceiling for a memory that extraction writes. The user is asked before one of theirs crosses it.
  */
 export const MEMORY_CONTENT_MAX = 500;
 
@@ -640,10 +639,10 @@ async function dropRetainedPrompt(): Promise<void> {
  * Returns the text as stored, which is the trimmed input, so a caller can show
  * exactly what it wrote rather than what was typed.
  */
-export async function editMemory(id: string, content: string): Promise<string> {
+export async function editMemory(id: string, content: string, anyway = false): Promise<string> {
   const trimmed = content.trim();
   if (trimmed.length === 0) throw new EmptyMemoryError();
-  if (trimmed.length >= MEMORY_CONTENT_MAX) throw new MemoryTooLongError();
+  if (trimmed.length >= MEMORY_CONTENT_MAX && !anyway) throw new MemoryTooLongError();
   await updateMemoryContent(id, trimmed);
   await dropRetainedPrompt();
   return trimmed;

@@ -187,7 +187,7 @@ describe("the stored preference", () => {
   it("accepts shorter and longer values, and refuses corrupt or out-of-range ones", () => {
     expect(parseAssistOutputLimit("128")).toBe(128);
     expect(parseAssistOutputLimit("2048")).toBe(2048);
-    for (const bad of ["false", "-5", "0", "3.5", "1e3", "999999", "abc", "15"]) {
+    for (const bad of ["false", "-5", "0", "3.5", "1e3", "9999999", "abc", "15"]) {
       expect(parseAssistOutputLimit(bad)).toBe(320);
     }
   });
@@ -198,7 +198,7 @@ describe("the stored preference", () => {
     expect(parseAssistOutputLimit("32768")).toBe(32768);
     expect(parseCustomOutputLimit(" 6000 ")).toBe(6000);
     expect(parseCustomOutputLimit("16")).toBe(16);
-    for (const bad of ["", "15", "abc", "1e4", "4096.5", "-100", "200000"]) {
+    for (const bad of ["", "15", "abc", "1e4", "4096.5", "-100", "2000000"]) {
       expect(parseCustomOutputLimit(bad)).toBeNull();
     }
   });

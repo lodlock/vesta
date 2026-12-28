@@ -1,0 +1,57 @@
+// The Limits screen: own numbers, a warning beyond the known range, and the way back.
+
+import React from "react";
+import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
+import { ScrollView, Text, TextInput, TouchableOpacity } from "react-native";
+
+const mockStored: Record<string, string> = {};
+jest.mock("../../lib/storage/database", () => ({
+  getConfig: async (key: string) => mockStored[key] ?? null,
+  setConfig: async (key: string, value: string) => { mockStored[key] = value; },
+}));
+
+import LimitsScreen from "../limits";
+import { limit, LIMIT_NAMES, saveLimit } from "../../lib/limits";
+import { engineTuning, threadCount } from "../../lib/bigmoe/tuning";
+import { capInjectedKnowledge } from "../../lib/orchestrator/knowledge-format";
+import { selectMemories } from "../../lib/orchestrator/memory-selection";
+
+void [ScrollView, Text, TextInput, TouchableOpacity];
+let tree: ReactTestRenderer;
+const find = (id: string) => tree.root.findAll((n) => n.props.testID === id);
+const type = (id: string, text: string) => act(async () => { find(id).find((n) => n.props.onChangeText)!.props.onChangeText(text); });
+
+it("takes any number that has a meaning, warns, and restores", async () => {
+  mockStored.limits = '{"history":40,"documentMatch":900,"unknown":1}';
+  await act(async () => { tree = renderer.create(<LimitsScreen />); });
+  for (const name of LIMIT_NAMES) expect(find(`limit-${name}`).length).toBeGreaterThan(0);
+  expect([limit("history"), limit("documentMatch")]).toEqual([40, 28]);
+
+  await type("limit-memories", "12");
+  expect(find("limit-warning-memories")).toEqual([]);
+  await type("limit-memories", "5,000");
+  expect(limit("memories")).toBe(5000);
+  expect(find("limit-warning-memories").length).toBeGreaterThan(0);
+  await type("limit-npuCacheMib", "3");
+  expect(limit("npuCacheMib")).toBe(7000);
+  expect(JSON.parse(mockStored.limits)).toEqual({ history: 40, memories: 5000 });
+  await act(async () => { find("limit-reset-memories").find((n) => n.props.onPress)!.props.onPress(); });
+  expect(limit("memories")).toBe(8);
+  await act(async () => tree.unmount());
+});
+
+it("the numbers are used", async () => {
+  const many = Array.from({ length: 30 }, (_, i) => ({ content: `fact number ${i}` }));
+  expect(selectMemories(many, "")).toHaveLength(8);
+  await saveLimit("memories", 25);
+  expect(selectMemories(many, "")).toHaveLength(25);
+  await saveLimit("memories", 0);
+  expect(selectMemories(many, "")).toEqual([]);
+  await saveLimit("knowledgeChars", 9000);
+  expect(capInjectedKnowledge("x".repeat(8000))).toHaveLength(8000);
+  await saveLimit("npuThreads", 6);
+  expect(threadCount([1000, 1000])).toBe(6);
+  await saveLimit("npuCacheMib", 9000);
+  expect(engineTuning({ coreKhz: null, freeBytes: 20 * 2 ** 30, modelBytes: 20e9, contextSize: 4096, contextExtraBytes: 0,
+    compute: "npu_reads", dense: false }).cacheMib).toBe(9000);
+});

@@ -11,10 +11,11 @@
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 
+import { limit as userLimit } from "../limits";
 import type { PromptEdits } from "../orchestrator/prompt-edits";
 import { t, type StringId } from "../strings";
 import type { Message } from "../orchestrator/types";
-import { countRepeat, createReport, capturedCount, getReport, getSettings, MAX_CAPTURED, reportForMessage, updateReport } from "./store";
+import { countRepeat, createReport, capturedCount, getReport, getSettings, reportForMessage, updateReport } from "./store";
 import type { Attached, Category, Fact, FactSection, Incident, IncidentKind } from "./types";
 
 const LOG_LINES = 40;
@@ -230,7 +231,7 @@ function withWords(id: string, words: string | null): string {
 export function addCaptured(incident: Incident): string | null {
   const repeated = countRepeat(incident);
   if (repeated) return repeated;
-  if (capturedCount() >= MAX_CAPTURED) return null;
+  if (capturedCount() >= userLimit("bugReports")) return null;
   return createReport(incident, "captured", titleOf(incident.kind, incident.code)).id;
 }
 
