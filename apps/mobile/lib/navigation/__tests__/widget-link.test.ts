@@ -60,7 +60,7 @@ describe("the payload", () => {
   });
 
   it("caps long text and ignores blank text", () => {
-    const long = "x".repeat(5000);
+    const long = "x".repeat(WIDGET_PREFILL_MAX_CHARS + 5);
     expect(parseWidgetLink(`lodnarb://chat?voice_text=${long}`)).toEqual({ kind: "voice", text: "x".repeat(WIDGET_PREFILL_MAX_CHARS) });
     expect(parseWidgetLink("lodnarb://chat?voice_text=%20%20")).toBeNull();
   });

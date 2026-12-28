@@ -115,7 +115,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
             onSubmitEditing={handleSend}
             editable={!disabled}
             multiline
-            maxLength={1000}
           />
           {stoppable ? (
             <TouchableOpacity

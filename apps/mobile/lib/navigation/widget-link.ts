@@ -18,8 +18,11 @@
  * ever PRE-FILLS the composer; nothing is sent, run or dispatched without the user pressing send.
  */
 
-/** Longest prefill accepted. Longer text is cut, as before. */
-export const WIDGET_PREFILL_MAX_CHARS = 1000;
+/**
+ * Longest prefill accepted. Far above anything typed or spoken; it only keeps a foreign link from
+ * filling the memory.
+ */
+export const WIDGET_PREFILL_MAX_CHARS = 200_000;
 
 export type WidgetLink =
   | { kind: "voice"; text: string; requestId?: string }
