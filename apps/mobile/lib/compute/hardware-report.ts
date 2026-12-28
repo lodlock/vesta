@@ -48,7 +48,7 @@ export function hardwareReport(f: HardwareFacts): string {
     line("hardware.driver", f.hardware?.driver),
     line("hardware.android", f.android),
     line("hardware.memory", f.memoryMb === null ? null : `${Math.round(f.memoryMb)} MB`),
-    line("hardware.gpuPart", f.gpu && (f.gpu.device ?? f.gpu.why ?? t("compute.no.gpu"))),
+    line("hardware.gpuPart", f.gpu && (f.gpu.device === null ? f.gpu.why ?? t("compute.no.gpu") : f.gpu.vulkan ? `Vulkan (${f.gpu.vulkan})` : f.gpu.device)),
   ];
   if (f.last) {
     out.push(line("hardware.last", `${f.last.backendLabel}, ${f.last.computeLabel}, ${f.last.artifactLabel}`),

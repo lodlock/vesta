@@ -42,6 +42,23 @@ jest.mock("llama.rn", () => ({
     };
   },
 }));
+let mockVulkan: string[] | null = null;
+let mockVulkanEnds = false;
+const mockVulkanOpened = jest.fn();
+jest.mock("../../native/vulkan", () => ({
+  vulkanNative: () => mockVulkan && ({ devices: async () => ({ engineFile: true, cpuSupported: true, lines: mockVulkan }) }),
+}));
+jest.mock("../../vulkan/context", () => ({
+  openVulkan: async (options: unknown) => {
+    mockVulkanOpened(options);
+    if (mockVulkanEnds) throw Object.assign(new Error("The engine stopped."), { engineEnded: true });
+    return {
+      gpu: true, log: ["load_tensors: Vulkan0 model buffer size = 900.00 MiB", "load_tensors: Vulkan_Host model buffer size = 5.00 MiB"],
+      completion: async () => ({ text: "word", content: "word", tokens_predicted: 1, tokens_evaluated: 4, timings: {}, historyTrimmed: true }),
+      clearCache: async () => {}, release: async () => {},
+    };
+  },
+}));
 const mockActivate = jest.fn(async () => {});
 jest.mock("../../store/model-store", () => ({ useModelStore: { getState: () => ({ activate: mockActivate }) } }));
 let mockFacts: { layers: number; fileType: number; expert: boolean } | null;
@@ -71,6 +88,7 @@ beforeEach(async () => {
   noteLlamaCompute(null, null);
   resetGpuStateForTest();
   for (const k of Object.keys(mockConfig)) delete mockConfig[k];
+  mockVulkan = null; mockVulkanEnds = false;
   mockGpu = true; mockWrong = 0; mockGpuMib = "2300.00"; mockInitError = null; mockSystem = "A1";
   mockFacts = { layers: 36, fileType: 2, expert: false };
   mockOpened.length = 0; mockAlive = 0; mockMost = 0;
@@ -150,8 +168,8 @@ it("wrong results: nothing stays loaded, the user is asked, and it is not tried 
 it("after a start that ended the app, the next start does not try it again", async () => {
   await saveLlamaCompute("m", "gpu");
   mockConfig["llama_compute_starting:m"] = "gpu";
-  expect((await caught(load())).message).toContain("The app ended while this mode was starting");
-  expect((await caught(load())).message).toContain("The app ended");
+  expect((await caught(load())).message).toContain("ended while this mode was starting");
+  expect((await caught(load())).message).toContain("The app or its engine ended");
   expect(mockOpened).toEqual([]);
   await saveLlamaCompute("m", "gpu");
   await load();
@@ -249,4 +267,38 @@ it("the default from the settings applies where it can, and the own choice comes
   await load();
   expect(layers()).toEqual([0]);
   expect(Alert.alert).not.toHaveBeenCalled();
+});
+
+describe("a phone whose graphics chip only the Vulkan engine can use", () => {
+  beforeEach(async () => {
+    mockGpu = false;
+    mockVulkan = ["  Vulkan0: Mali-G715 (7500 MiB, 7000 MiB free)"];
+    await saveLlamaCompute("m", "gpu_layers:12");
+  });
+
+  it("compares with llama.rn's CPU, runs there and names the engine", async () => {
+    await load();
+    expect(layers()).toEqual([0]);
+    expect(mockVulkanOpened).toHaveBeenCalledWith(expect.objectContaining({ device: "Vulkan0", gpuLayers: 12, contextSize: 2048 }));
+    expect((await loadChecks("m"))["gpu_layers:12"]).toMatchObject({ verdict: "passed" });
+    const run = (await generate([{ role: "user", content: "Hi" }], { purpose: "foreground" })).run!;
+    expect(run).toMatchObject({ backendLabel: "llama.cpp (Vulkan)", historyTrimmed: true });
+    await unloadModel();
+    await loadModel(PATH, { backendModel: model, contextSize: 2048, computeUnit: "cpu" });
+    expect((await generate([{ role: "user", content: "Hi" }], { purpose: "foreground" })).run!.backendLabel).toBe("llama.cpp");
+  });
+
+  it("does not start a mode again that ended the engine, until the user chooses it anew", async () => {
+    mockVulkanEnds = true;
+    await caught(load());
+    buttons()[0].onPress();
+    expect((await loadChecks("m"))["gpu_layers:12"]).toMatchObject({ verdict: "ended" });
+    expect((await caught(load())).message).toContain("not tried again");
+    buttons()[0].onPress();
+    expect(mockVulkanOpened).toHaveBeenCalledTimes(1);
+    mockVulkanEnds = false;
+    await saveLlamaCompute("m", "gpu_layers:12");
+    await load();
+    expect(isLoaded()).toBe(true);
+  });
 });

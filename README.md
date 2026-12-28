@@ -402,7 +402,8 @@ community and development builds all differ); see
   or a split of two, where the phone, engine and file allow it. With llama.cpp the GPU
   works only on Adreno in newer Snapdragon 8 chips, and it has not been tested on any
   phone yet; LODNARB compares its results with the CPU before the first use. Mali and
-  other GPUs are not supported. See [docs/COMPUTE-MODES.md](docs/COMPUTE-MODES.md).
+  other GPUs need an app built with the Vulkan engine, which has run on a PC and on no
+  phone yet. See [docs/COMPUTE-MODES.md](docs/COMPUTE-MODES.md).
 - **Model families beyond the validated ones are not guaranteed.** Some hub
   models load and generate; others fail at the runtime boundary with the
   runtime's own error. Diagnostics reports which.

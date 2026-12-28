@@ -124,10 +124,10 @@ param(
 
   [switch]$StoredCredentials,
 
-  # public only: build with the Bestagon engine, whose two files a CI step made
-  # from public sources. The manifest is for the gate (format:
-  # plugins/public-apk-gate.js). Without it a public build has no engine, even
-  # when the shell asks for one.
+  # public only: build with the engines this file names (Bestagon's two files,
+  # the Vulkan engine), made from public sources. The gate compares the app with
+  # it (format: plugins/public-apk-gate.js). Without it a public build has no
+  # engine, even when the shell asks for one.
   [string]$EngineManifest,
 
   # Test seams (scripts/__tests__ via apps/mobile/plugins/__tests__): a fixture
@@ -163,7 +163,7 @@ $apkPath = Join-Path $android "app/build/outputs/apk/release/app-release.apk"
 $outputMetadataPath = Join-Path $android "app/build/outputs/apk/release/output-metadata.json"
 
 # Every variable this script may change. Restored exactly in `finally`.
-$managedEnv = @("LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PUBLIC_BUILD", "LODNARB_ENABLE_BIGMOE", "LODNARB_PREBUILD_RUN") + $credentialEnv
+$managedEnv = @("LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PUBLIC_BUILD", "LODNARB_ENABLE_BIGMOE", "LODNARB_ENABLE_VULKAN", "LODNARB_PREBUILD_RUN") + $credentialEnv
 
 function Save-EnvState([string[]]$names) {
   $state = @{}
@@ -365,13 +365,19 @@ try {
   }
   [Environment]::SetEnvironmentVariable("LODNARB_PREBUILD_RUN", $RunToken, "Process")
   if ($BuildProfile -eq "public") {
-    if ($EngineManifest) {
-      if (-not (Test-Path -LiteralPath (Join-Path $MobileRoot "plugins/with-bigmoe-engine.js"))) {
-        Stop-Build "-EngineManifest was given, but this source has no plugins/with-bigmoe-engine.js to put the engine into the app."
+    # The manifest says which engines this app gets. Each is put in by its own plugin.
+    $engineFiles = if ($EngineManifest) { @((Get-Content -Raw -LiteralPath $EngineManifest | ConvertFrom-Json) | ForEach-Object { Split-Path -Leaf $_.path }) } else { @() }
+    foreach ($engine in @(
+        @{ Env = "LODNARB_ENABLE_BIGMOE"; Plugin = "plugins/with-bigmoe-engine.js"; File = "libbestagon-bigmoe-server.so" },
+        @{ Env = "LODNARB_ENABLE_VULKAN"; Plugin = "plugins/with-vulkan-engine.js"; File = "libllama-vulkan-server.so" })) {
+      if ($engineFiles -contains $engine.File) {
+        if (-not (Test-Path -LiteralPath (Join-Path $MobileRoot $engine.Plugin))) {
+          Stop-Build "-EngineManifest names $($engine.File), but this source has no $($engine.Plugin) to put it into the app."
+        }
+        [Environment]::SetEnvironmentVariable($engine.Env, "1", "Process")
+      } else {
+        Remove-Item -LiteralPath "Env:$($engine.Env)" -ErrorAction SilentlyContinue
       }
-      [Environment]::SetEnvironmentVariable("LODNARB_ENABLE_BIGMOE", "1", "Process")
-    } else {
-      Remove-Item -LiteralPath "Env:LODNARB_ENABLE_BIGMOE" -ErrorAction SilentlyContinue
     }
   }
 
