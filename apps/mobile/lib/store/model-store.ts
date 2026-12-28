@@ -159,6 +159,8 @@ import {
 import type { BackendCleanupReceipt } from "../llm/cleanup-receipt";
 import { warmSessionCache } from "../orchestrator/session-warmer";
 import { getPerfSettings, perfToLlmOptions } from "../llm/perf-config";
+import { currentEngineOwner } from "../llm/engine-owner";
+import { isResting, noteResting, restSettled, type RestReason } from "../low-memory/state";
 import { useChatStore } from "./chat-store";
 import { t } from "../strings";
 
@@ -553,6 +555,11 @@ interface ModelState {
   activate: (id: string) => Promise<void>;
   reloadActive: (expectedModelId?: string) => Promise<void>;
   unload: () => Promise<void>;
+  /**
+   * LODNARB's own unload, to free memory: the model stays selected and the next message loads it
+   * again. False: nothing was unloaded, because nothing is loaded or something is at work.
+   */
+  rest: (why: RestReason) => Promise<boolean>;
   remove: (id: string) => Promise<void>;
   cancel: (id: string) => Promise<void>;
   clearError: () => void;
@@ -2688,7 +2695,34 @@ export const useModelStore = create<ModelState>((set, get) => ({
 
   // Explicitly release the loaded model session without deleting model files
   // or installation metadata.
+  rest: async (why) => {
+    if (inFlightUnload || inFlightActivation || get().runtimeFault || currentEngineOwner() || !isLoaded()) return false;
+    const work = (async () => {
+      const released = await releaseNativeSession();
+      if (!released.ok) {
+        set({
+          ...(released.stillLoaded ? { runtimeFault: released.message } : {}),
+          error: `Failed to unload model: ${released.message}`,
+        });
+      }
+      useChatStore.getState().updateModelStatus();
+      if (released.ok) useChatStore.setState({ modelResting: why });
+      return released.ok;
+    })().finally(() => {
+      inFlightUnload = null;
+      set({ unloading: false });
+    });
+    inFlightUnload = work.then(() => undefined);
+    set({ unloading: true });
+    noteResting(work);
+    return work;
+  },
+
   unload: async () => {
+    // A rest keeps the model selected, so it is no substitute for what the user asks here.
+    // Awaited only then: what follows must be registered before anything else can start.
+    if (isResting()) await restSettled();
+    useChatStore.setState({ modelResting: null });
     // If an unload is already running, join it (idempotent, double-tap safe).
     if (inFlightUnload) return inFlightUnload;
 
@@ -2783,6 +2817,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
     const model = await getModelById(id);
     if (!model) return;
     const wasActive = model.isActive;
+    if (wasActive) useChatStore.setState({ modelResting: null });
 
     // Without GenieX in the app, its files are deleted here (lib/models/geniex-files.ts).
     // Asked before anything is unloaded: a refusal changes nothing.

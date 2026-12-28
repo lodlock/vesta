@@ -4,6 +4,7 @@
 // footprint (database + prefix session cache). Everything is read locally; the
 // screen sends nothing anywhere.
 
+import { lowMemoryLines } from "../lib/low-memory/watch";
 import { appEnds, appEndsLines, type AppEnds } from "../lib/diagnostics/app-ends";
 import { PromptPartsList } from "../components/PromptPartsList";
 import { lastPromptParts } from "../lib/diagnostics/prompt-parts";
@@ -608,7 +609,7 @@ function formatDeviceState(
   // single "loaded:" line above cannot say which model is resident when a
   // fallback has moved the session off the selected one.
   lines.push(...currentModelReportLines(diag.currentModel));
-  lines.push(...appEndsLines(diag.appEnds).map(([label, value]) => `${label}: ${value}`));
+  lines.push(...[...appEndsLines(diag.appEnds), ...lowMemoryLines()].map(([label, value]) => `${label}: ${value}`));
   lines.push(`context: ${diag.contextSize} tokens, KV ${diag.kvType}`);
 
   // The GLOBAL newest foreground turn, whichever lane produced it — named as
@@ -2032,7 +2033,7 @@ export default function DiagnosticsScreen() {
         onToggle={toggleScreen}
       >
         <View style={styles.card}>
-          {appEndsLines(diag?.appEnds ?? null).map(([label, value]) => <Row key={label} label={label} value={value} wrap />)}
+          {[...appEndsLines(diag?.appEnds ?? null), ...lowMemoryLines()].map(([label, value]) => <Row key={label} label={label} value={value} wrap />)}
         </View>
       </CollapsibleSection>
 

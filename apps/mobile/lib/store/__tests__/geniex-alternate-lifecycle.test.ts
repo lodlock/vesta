@@ -106,7 +106,7 @@ jest.mock("../../models/hf-client", () => ({
   fetchExpectedSha256: jest.fn(async () => null),
 }));
 jest.mock("../chat-store", () => ({
-  useChatStore: { getState: () => ({ updateModelStatus: jest.fn() }) },
+  useChatStore: { getState: () => ({ updateModelStatus: jest.fn() }), setState: jest.fn() },
 }));
 
 const m = <T extends (...a: never[]) => unknown>(f: T) => f as unknown as jest.MockedFunction<T>;

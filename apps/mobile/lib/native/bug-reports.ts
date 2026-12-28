@@ -46,10 +46,18 @@ export interface LiveState {
   freeStorageMb: number | null;
 }
 
+export interface MemoryState {
+  /** What Android can still hand out, without closing anything. */
+  availableMb: number;
+  /** Below this Android itself calls memory low. */
+  thresholdMb: number;
+}
+
 interface Native {
   noBackupDir?: string;
   phoneState(): Promise<PhoneState>;
   liveState?(): Promise<LiveState>;
+  memoryState?(delayMs: number): Promise<MemoryState | null>;
   /** Null below Android 11, which keeps no record. */
   appExits(max: number): Promise<AppExit[] | null>;
   copySensitive(label: string, text: string): Promise<void>;
@@ -79,6 +87,8 @@ export function noBackupDirectory(): string {
 export const phoneState = () => required().phoneState();
 /** Null in a build without it. */
 export const liveState = async (): Promise<LiveState | null> => (await native()?.liveState?.()) ?? null;
+/** Looks after this time, also while the app is in the background. Null: a build or phone without it. */
+export const memoryState = async (delayMs: number): Promise<MemoryState | null> => (await native()?.memoryState?.(delayMs)) ?? null;
 export const appExits = async (max: number) => (await native()?.appExits(max)) ?? null;
 export const copySensitive = (label: string, text: string) => required().copySensitive(label, text);
 export const saveText = (name: string, mime: string, text: string) => required().saveText(name, mime, text);

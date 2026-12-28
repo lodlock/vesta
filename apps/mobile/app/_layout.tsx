@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { saveRunningAnswerNow } from "../lib/chat/running-answer";
+import { noteAppState, startMemoryWatch } from "../lib/low-memory/watch";
 import { useChatStore } from "../lib/store/chat-store";
 import { useAssistStore } from "../lib/store/assist-store";
 import { AssistOverlay } from "../components/AssistOverlay";
@@ -162,7 +163,7 @@ export default function RootLayout() {
   }, []);
 
   // The user's own numbers, for the readers that cannot wait for them.
-  useEffect(() => { void loadLimits(); }, []);
+  useEffect(() => { void loadLimits(); void startMemoryWatch(); }, []);
 
   // Warm launch / backgrounded app: every `url` event is its own delivery.
   useEffect(() => {
@@ -203,6 +204,11 @@ export default function RootLayout() {
     // lazy-reloads on the next document import/query.
     const sub = AppState.addEventListener("change", (state) => {
       if (state !== "active") void saveRunningAnswerNow();
+      noteAppState(state);
+      // Unloaded while nobody looked: back as at a start. After a shortage only a message loads it.
+      if (state === "active" && useChatStore.getState().modelResting === "background" && !useAssistStore.getState().active) {
+        useChatStore.getState().ensureModelLoaded().catch(() => {});
+      }
       if (state === "background") {
         unloadEmbeddingModel().catch(() => {});
       }
@@ -223,10 +229,8 @@ export default function RootLayout() {
   useEffect(() => {
     // Android low-memory pressure. RN's AppState `memoryWarning` never fires on
     // Android, so SystemActionsModule hooks native onTrimMemory and forwards it
-    // here (already filtered to real pressure). We drop only the cheap-to-rebuild
-    // embedding context (~1s to reload); the chat model stays resident by design
-    // (ADR-016) — if the OS still kills us, the foreground service restarts and
-    // the prefix session cache makes the cold start cheap.
+    // here (already filtered to real pressure). Since Android 14 it hardly ever comes; the chat
+    // model is the business of LODNARB's own watch (lib/low-memory/watch.ts).
     const mod = NativeModules.SystemActionsModule;
     if (!mod) return;
     const emitter = new NativeEventEmitter<{ memoryWarning: [level: number] }>(mod);

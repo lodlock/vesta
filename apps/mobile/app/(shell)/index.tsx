@@ -121,6 +121,7 @@ export default function ChatScreen() {
   const modelLoaded = useChatStore((s) => s.modelLoaded);
   const modelBlocked = useChatStore((s) => s.modelBlocked);
   const modelLoading = useChatStore((s) => s.modelLoading);
+  const modelResting = useChatStore((s) => s.modelResting);
   // Also a load inside an answer: this chat's own model, or a step of the list of fallbacks.
   const loadRunning = useLoadProgress((s) => s.startedAt !== null);
   const error = useChatStore((s) => s.error);
@@ -368,6 +369,8 @@ export default function ChatScreen() {
     useCallback(() => {
       const chat = useChatStore.getState();
       chat.updateModelStatus();
+      // Unloaded for lack of memory: only a message, or a tap, brings it back.
+      if (useChatStore.getState().modelResting === "memory") return;
       // At a start only once this screen reacts (#152); later at once.
       void afterFirstScreen().then(() => chat.ensureModelLoaded()).catch(() => {});
     }, []),
@@ -395,11 +398,12 @@ export default function ChatScreen() {
       {!modelLoaded && !modelLoading && !remoteThread && (
         <TouchableOpacity
           style={styles.banner}
-          onPress={() => router.navigate("/models")}
+          onPress={() => modelResting ? void useChatStore.getState().ensureModelLoaded().catch(() => {}) : router.navigate("/models")}
           activeOpacity={0.8}
+          testID="model-banner"
         >
           <Text style={styles.bannerText}>
-            {modelBlocked ?? "No model yet — tap to download one"}
+            {modelResting ? t("chat.model.resting") : modelBlocked ?? "No model yet — tap to download one"}
           </Text>
         </TouchableOpacity>
       )}
@@ -548,7 +552,7 @@ export default function ChatScreen() {
         // stall-recovery prompt (`docs/BUGS.md` #71).
         canStop={responding}
         stopping={stopLine !== null}
-        disabled={!modelLoaded && !modelLoading && !remoteThread}
+        disabled={!modelLoaded && !modelLoading && !modelResting && !remoteThread}
         // The shell's bar is below the composer and clears the system inset itself. It is gone
         // while the keyboard is open, when the padding below spans to the window's edge.
         bottomInset={keyboardHeight > 0 ? undefined : 0}

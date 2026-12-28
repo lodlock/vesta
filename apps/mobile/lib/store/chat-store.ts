@@ -19,6 +19,7 @@ import { useFallbackConsentStore } from "./fallback-consent-store";
 import { useStallRecoveryStore } from "./stall-recovery-store";
 import { runFallbackInjectCommand } from "../llm/fallback-inject-command";
 import type { Grounding } from "../scheduling/grounding";
+import { restSettled, wasStoppedForMemory, type RestReason } from "../low-memory/state";
 import { forgetDraft, loadDraft, NEW_CHAT_DRAFT } from "../chat/drafts";
 import { lastPlace, type ChatPlace } from "../chat/place";
 import { keepAnswer, recoverRunningAnswers } from "../chat/running-answer";
@@ -224,6 +225,8 @@ interface ChatState {
   modelLoading: boolean;
   /** Why the selected model can never load in this app: its engine is not part of it. */
   modelBlocked: string | null;
+  /** LODNARB unloaded the selected model to free memory. Null once a model is loaded. */
+  modelResting: RestReason | null;
   modelPath: string | null;
   /**
    * How much per-message generation metadata the chat shows.
@@ -416,6 +419,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   const loadSelectedModel = async (): Promise<void> => {
     let active: InstalledModel | null = null;
     try {
+      await restSettled();
       await ensureLegacyMigration();
       active = await getActiveModel();
       const blocked = active ? missingEngineChatText(active) : null;
@@ -549,6 +553,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     set({
       modelLoaded: info.loaded,
       modelPath: info.path ?? null,
+      ...(info.loaded ? { modelResting: null } : {}),
     });
 
     // A queue left over from a previous run means the process died between a
@@ -623,6 +628,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     let response: OrchestratorResponse;
     // The finished message takes this id, so that an end between the two writes leaves one, not both.
     const answerId = uuid();
+    let turnId: string | null = null;
     const running = keepAnswer(answerId, conversationId, (err) => notePersistFailure("running answer", err));
     try {
       // Unreadable is not "off": a line of a story must not reach the action layers by accident.
@@ -673,6 +679,8 @@ export const useChatStore = create<ChatState>((set, get) => {
           // routing left behind. See lib/llm/thread-target.ts.
           prepareEngine: async (owner) => {
             running.begin();
+            turnId = owner.turnId;
+            await restSettled();
             // A load already under way (boot) is waited for, never raced: what is resident is
             // only known once it has settled. It reports its own failure.
             if (modelLoad) {
@@ -871,6 +879,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           // A partial plan answer: the text is kept (and persisted, with its terminal state in
           // `generation.remote`); this in-memory record adds the recovery action.
           ...(response.planFailure ? { planFailure: response.planFailure } : {}),
+          ...(wasStoppedForMemory(turnId) ? { unfinished: "stopped_for_memory" } : {}),
           createdAt: Date.now(),
         };
         // An explicit provider handoff asking for the user's yes/no. Armed
@@ -1037,6 +1046,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   // composer must work meanwhile, and "no model" would be a claim (#152).
   modelLoading: true,
   modelBlocked: null,
+  modelResting: null,
   modelPath: null,
   metadataVisibility: DEFAULT_METADATA_VISIBILITY,
   error: null,
@@ -1690,7 +1700,7 @@ export const useChatStore = create<ChatState>((set, get) => {
 
   updateModelStatus: () => {
     const info = getModelInfo();
-    set({ modelLoaded: info.loaded, modelPath: info.path ?? null });
+    set({ modelLoaded: info.loaded, modelPath: info.path ?? null, ...(info.loaded ? { modelResting: null } : {}) });
   },
 
   dismissNotice: () => set({ notice: null }),

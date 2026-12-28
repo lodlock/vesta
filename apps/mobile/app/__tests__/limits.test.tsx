@@ -27,6 +27,8 @@ it("takes any number that has a meaning, warns, and restores", async () => {
   for (const name of LIMIT_NAMES) expect(find(`limit-${name}`).length).toBeGreaterThan(0);
   expect([limit("history"), limit("documentMatch")]).toEqual([40, 28]);
 
+  await act(async () => { find("low-memory-stop").find((n) => n.props.onPress)!.props.onPress(); });
+  expect(mockStored.low_memory_action).toBe("stop");
   await type("limit-memories", "12");
   expect(find("limit-warning-memories")).toEqual([]);
   await type("limit-memories", "5,000");

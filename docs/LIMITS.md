@@ -36,6 +36,7 @@ In code: `reason` means kind 1, `warning` or `risk` kind 2 (`lib/compute/modes.t
 | Context: fixed sizes, up to what the model was made for | fixed | any size from 256 tokens, with a warning beyond what the model was made for or the free memory |
 | Thinking: fixed limits | fixed | any limit, or none |
 | A running answer is saved every 3 seconds | new | own number of seconds, 1 to 3600 |
+| Watch on free memory: every 6 seconds, levels at 700 and 300 MB, unload after 10 minutes in the background | new | own numbers, 0 switches a level or the unload off; the user chooses what the second level does (`docs/LOW-MEMORY.md`) |
 | Messages shown when a chat is opened: the oldest 50 | fixed | all |
 | Record of live figures: 20,000 entries | fixed | own number |
 | Automatic error reports: 50 | fixed | own number |

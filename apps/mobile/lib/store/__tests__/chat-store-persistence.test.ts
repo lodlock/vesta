@@ -11,6 +11,7 @@
 // control flow is what's under test. `./notices` runs for real so we assert the
 // actual localized strings.
 
+import { noteStoppedForMemory } from "../../low-memory/state";
 import { useChatStore } from "../chat-store";
 import { persistFailureNotice, modelLoadFailureNotice } from "../notices";
 import {
@@ -294,4 +295,18 @@ it("keeps a running answer under the id of the finished message, and forgets it 
   await useChatStore.getState().sendMessage("hi");
   const id = useChatStore.getState().messages.at(-1)!.id;
   expect(order).toEqual(["message user ", `running ${id} Hello`, `message assistant ${id}`, `forget ${id}`]);
+});
+
+it("files an answer that LODNARB stopped for lack of memory as not finished", async () => {
+  resetStore();
+  mockProcess.mockImplementation((async (...args: unknown[]) => {
+    const options = args.find((a) => typeof (a as { prepareEngine?: unknown })?.prepareEngine === "function") as {
+      prepareEngine: (owner: object) => Promise<unknown>;
+    };
+    await options.prepareEngine({ surface: "chat", turnId: "turn-9", generation: 1 }).catch(() => undefined);
+    noteStoppedForMemory("turn-9");
+    return { type: "text", content: "Half" };
+  }) as never);
+  await useChatStore.getState().sendMessage("hi");
+  expect(mockSaveMessage.mock.calls.at(-1)![0]).toMatchObject({ content: "Half", unfinished: "stopped_for_memory" });
 });

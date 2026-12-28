@@ -813,8 +813,8 @@ export async function getDatabaseSizeBytes(): Promise<number> {
 export async function saveMessage(message: Message): Promise<void> {
   const d = await getDatabase();
   await d.runAsync(
-    `INSERT INTO messages (id, conversation_id, role, content, tool_call, tool_result, model_used, latency_ms, generation_meta, reasoning, created_at, turn_origin, producer_meta)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO messages (id, conversation_id, role, content, tool_call, tool_result, model_used, latency_ms, generation_meta, reasoning, created_at, turn_origin, producer_meta, unfinished)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     message.id,
     message.conversationId,
     message.role,
@@ -836,6 +836,7 @@ export async function saveMessage(message: Message): Promise<void> {
     message.turnOrigin ? serializeTurnOrigin(message.turnOrigin) : null,
     // NULL for a user message and for every message written before migration 19.
     message.producer ? serializeMessageProducer(message.producer) : null,
+    message.unfinished ?? null,
   );
 }
 

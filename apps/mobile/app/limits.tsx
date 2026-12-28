@@ -1,9 +1,10 @@
 // The numbers LODNARB sets, with a field for the user's own.
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { FormField, KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
 import { LIMIT_NAMES, LIMITS, loadLimits, ownLimit, parseLimit, saveLimit, type LimitName } from "../lib/limits";
+import { ACTIONS, loadLowMemoryAction, saveLowMemoryAction, useLowMemory } from "../lib/low-memory/choice";
 import { t } from "../lib/strings";
 import { colors, spacing, typography } from "../lib/theme";
 
@@ -38,14 +39,37 @@ function Row({ name }: { name: LimitName }) {
   );
 }
 
+function LowMemoryChoice() {
+  const action = useLowMemory((s) => s.action);
+  const [failed, setFailed] = useState(false);
+  return (
+    <View style={styles.row} accessibilityRole="radiogroup">
+      <Text style={styles.text}>{t("lowMemory.action")}</Text>
+      {ACTIONS.map((a) => (
+        <TouchableOpacity key={a} style={[styles.choice, a === action && styles.chosen]} accessibilityRole="radio"
+          accessibilityState={{ selected: a === action }} testID={`low-memory-${a}`}
+          onPress={() => { saveLowMemoryAction(a).then(() => setFailed(false), () => setFailed(true)); }}>
+          <Text style={styles.text}>{t(`lowMemory.action.${a}`)}</Text>
+        </TouchableOpacity>
+      ))}
+      {failed && <Text style={styles.warning}>{t("limits.notSaved")}</Text>}
+    </View>
+  );
+}
+
 export default function LimitsScreen() {
   const [ready, setReady] = useState(false);
-  useEffect(() => { void loadLimits().then(() => setReady(true)); }, []);
+  useEffect(() => { void Promise.all([loadLimits(), loadLowMemoryAction().catch(() => undefined)]).then(() => setReady(true)); }, []);
   if (!ready) return <View style={styles.screen} />;
   return (
     <KeyboardAwareScrollView style={styles.screen} contentContainerStyle={styles.content}>
       <Text style={styles.text}>{t("limits.intro")}</Text>
-      {LIMIT_NAMES.map((name) => <Row key={name} name={name} />)}
+      {LIMIT_NAMES.map((name) => (
+        <Fragment key={name}>
+          <Row name={name} />
+          {name === "memorySecondMb" && <LowMemoryChoice />}
+        </Fragment>
+      ))}
     </KeyboardAwareScrollView>
   );
 }
@@ -57,5 +81,7 @@ const styles = StyleSheet.create({
   text: { ...typography.body, color: colors.textPrimary },
   warning: { ...typography.caption, color: colors.warning },
   link: { ...typography.button, color: colors.accent },
+  choice: { minHeight: 48, justifyContent: "center", paddingHorizontal: spacing.md, borderWidth: 1, borderRadius: 8, borderColor: colors.border },
+  chosen: { borderColor: colors.accent, borderWidth: 2 },
   reset: { minHeight: 48, justifyContent: "center", alignSelf: "flex-start" },
 });

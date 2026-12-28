@@ -12,6 +12,8 @@ import android.content.IntentFilter
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import android.os.PowerManager
 import android.os.Process
@@ -31,6 +33,7 @@ class LodnarbBugReportModule(private val context: ReactApplicationContext) : Rea
     private class Save(val text: String, val promise: Promise)
 
     private var saving: Save? = null
+    private val clock = Handler(Looper.getMainLooper())
 
     private val picked: ActivityEventListener = object : BaseActivityEventListener() {
         override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
@@ -49,6 +52,7 @@ class LodnarbBugReportModule(private val context: ReactApplicationContext) : Rea
 
     override fun invalidate() {
         context.removeActivityEventListener(picked)
+        clock.removeCallbacksAndMessages(null)
         super.invalidate()
     }
 
@@ -105,6 +109,22 @@ class LodnarbBugReportModule(private val context: ReactApplicationContext) : Rea
             putNumber("gpuPct", gpuPercent())
             putNumber("freeStorageMb", runCatching { StatFs(context.filesDir.path).availableBytes / MB }.getOrNull())
         })
+    }
+
+    /** Free memory, after a wait. The wait is here because JavaScript timers stand still in the background. */
+    @ReactMethod
+    fun memoryState(delayMs: Double, promise: Promise) {
+        clock.postDelayed({
+            val memory = runCatching {
+                ActivityManager.MemoryInfo().also { (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it) }
+            }.getOrNull()
+            promise.resolve(memory?.let {
+                Arguments.createMap().apply {
+                    putDouble("availableMb", it.availMem / MB)
+                    putDouble("thresholdMb", it.threshold / MB)
+                }
+            })
+        }, delayMs.toLong().coerceIn(0, 3_600_000))
     }
 
     private fun WritableMap.putNumber(key: String, value: Double?) {

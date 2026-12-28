@@ -220,7 +220,7 @@ export interface Message {
   planFailure?: import("../chatgpt-plan/plan-failure").PlanTurnFailure;
   /**
    * The app ended while this answer was being written: "low_memory" (by Android's record) or
-   * "unknown". `content` is what had been saved until then, possibly nothing. Persisted.
+   * "unknown"; or "stopped_for_memory": LODNARB stopped it itself. `content` is what had been saved until then, possibly nothing. Persisted.
    */
   unfinished?: string;
   /**

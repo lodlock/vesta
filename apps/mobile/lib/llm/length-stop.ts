@@ -26,6 +26,8 @@ export function unfinishedStop(reason: string, language: "en" | "it", hasAnswer:
   const say = (en: string, it: string) => (language === "it" ? it : en);
   const why = reason === "low_memory"
     ? say("Android closed LODNARB because memory was low", "Android ha chiuso LODNARB perché la memoria era scarsa")
+    : reason === "stopped_for_memory"
+      ? say("LODNARB stopped because memory was low", "LODNARB si è fermato perché la memoria era scarsa")
     : say("LODNARB was closed while it was being written", "LODNARB è stato chiuso mentre veniva scritta");
   return {
     cause: "app-ended",

@@ -539,6 +539,8 @@ Il test fisico ha mostrato che su modelli piccoli la *presenza* dell'annotazione
 
 **Motivazione**: l'embedding è l'unica risorsa davvero cheap-to-rebuild. Il modello chat vale il costo di tenerlo; se la pressione è tale che l'OS ci uccide comunque, il Foreground Service è START_STICKY e la prefix session cache (ADR-012) rende la ripartenza ~3s. La session cache su disco NON va toccata sotto pressione: non ha lavoro pendente cancellabile (il debounce è un gate su `Date.now()`, non un timer) e cancellarla eliminerebbe proprio ciò che rende economico il restart.
 
+**Aggiornamento (2026-12-28)**: superato in parte. Da Android 14 l'avviso di sistema non arriva quasi più. LODNARB controlla da sé la memoria libera e scarica anche il modello chat, con soglie regolabili (`docs/LOW-MEMORY.md`). Il modello resta selezionato.
+
 ### ADR-017: Il server MCP ascolta su loopback; la LAN è un opt-in a parte
 
 **Contesto (Fase 6, slice 1)**: il trasporto nativo NanoHTTPD apriva `0.0.0.0`. Il server è spento di default e ogni richiesta passa da un bearer token, ma il trasporto è HTTP in chiaro e i tre tool esposti restituiscono calendario, numeri di telefono e passaggi dei documenti: su una Wi-Fi qualsiasi (hotel, ufficio, coinquilini) significa token e dati privati in chiaro, raggiungibili da qualunque host della rete.

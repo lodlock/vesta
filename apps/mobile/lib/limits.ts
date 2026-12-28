@@ -24,6 +24,13 @@ export const LIMITS = {
   /** Below 1500 the engine refuses the figure. */
   npuCacheMib: { standard: 7000, min: 1500, max: MANY, usual: 7000 },
   answerSaveSeconds: { standard: 3, min: 1, max: 3600, usual: 30 },
+  memoryCheckSeconds: { standard: 6, min: 1, max: 3600, usual: 30 },
+  /** Megabytes above the point where Android itself calls memory low. 0 switches the level off. */
+  memoryFirstMb: { standard: 700, min: 0, max: MANY, usual: 1000 },
+  memorySecondMb: { standard: 300, min: 0, max: MANY, usual: 700 },
+  /** 0: never. */
+  backgroundUnloadMinutes: { standard: 10, min: 0, max: MANY, usual: 60 },
+  backgroundWaitSeconds: { standard: 10, min: 1, max: 3600, usual: 60 },
   liveFigures: { standard: 20_000, min: 1, max: MANY, usual: 100_000 },
   bugReports: { standard: 50, min: 1, max: MANY, usual: 200 },
 } as const satisfies Record<string, Limit>;

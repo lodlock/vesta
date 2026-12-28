@@ -129,7 +129,7 @@ jest.mock("../../lib/llm/perf-config", () => ({
   perfToLlmOptions: jest.fn(() => ({})),
 }));
 jest.mock("../../lib/store/chat-store", () => ({
-  useChatStore: { getState: () => ({ updateModelStatus: jest.fn() }) },
+  useChatStore: { getState: () => ({ updateModelStatus: jest.fn() }), setState: jest.fn() },
 }));
 
 const mockList = listInstalled as jest.MockedFunction<typeof listInstalled>;

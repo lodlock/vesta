@@ -5026,6 +5026,14 @@ row; it now asks the engine.
 - After a restart, or after another chat, the newer messages were missing on screen and in what the model
   was sent. They were always in the database.
 
+### 166. Android closed the app for low memory without any warning from LODNARB
+**Status:** Changed in code, not tried on a phone. `docs/LOW-MEMORY.md`.
+
+- LODNARB now watches free memory itself, gives back the search model, and unloads the chat model in good
+  time, also after 10 idle minutes in the background. The model stays selected.
+- **To look at on a phone:** whether 700 and 300 MB are the right levels, with the NPU engine loaded and
+  other apps open.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

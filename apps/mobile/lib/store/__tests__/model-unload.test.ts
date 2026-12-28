@@ -65,6 +65,7 @@ import {
   type EngineCleanupResult,
 } from "../../llm/llm-engine";
 import { cleanupReceipt, type LoadedSessionIdentity } from "../../llm/cleanup-receipt";
+import { acquireEngine, releaseEngine } from "../../llm/engine-owner";
 import { deleteModelFile } from "../../models/download-manager";
 import { describeLoadedRuntime } from "../../diagnostics/sections";
 import type { InstalledModel } from "../../models/types";
@@ -202,6 +203,7 @@ jest.mock("../../llm/perf-config", () => ({
 const mockUpdateModelStatus = jest.fn();
 jest.mock("../chat-store", () => ({
   useChatStore: {
+    setState: jest.fn(),
     getState: () => ({
       updateModelStatus: mockUpdateModelStatus,
       modelLoaded: false,
@@ -911,4 +913,37 @@ describe("Model Unload Operation", () => {
       expect(installedList.find((m) => m.id === "m1")?.isActive).toBe(true);
     });
   });
+
+  describe("LODNARB's own unload, to free memory", () => {
+    it("keeps the model selected, and says why it is not loaded", async () => {
+      expect(await useModelStore.getState().rest("memory")).toBe(true);
+      expect(isLoaded()).toBe(false);
+      expect(mockClearActive).not.toHaveBeenCalled();
+      expect(installedList.find((m) => m.id === "m1")?.isActive).toBe(true);
+      expect(unloadInFlight()).toBe(false);
+      expect(await useModelStore.getState().rest("memory")).toBe(false);
+    });
+
+    it("raises the same fault as any unload when the weights stay", async () => {
+      mockUnload.mockImplementationOnce(async () => { throw new Error("stuck"); });
+      expect(await useModelStore.getState().rest("background")).toBe(false);
+      expect(getRuntimeFault()).toBe("stuck");
+    });
+
+    it("does not stand in for the user's own unload", async () => {
+      const resting = useModelStore.getState().rest("memory");
+      await useModelStore.getState().unload();
+      await resting;
+      expect(mockClearActive).toHaveBeenCalled();
+    });
+
+    it("never takes the model from a running answer", async () => {
+      const taken = acquireEngine({ surface: "chat", conversationId: "c1" });
+      if (!taken.acquired) throw new Error("not taken");
+      expect(await useModelStore.getState().rest("memory")).toBe(false);
+      expect(isLoaded()).toBe(true);
+      releaseEngine(taken.claim);
+    });
+  });
+
 });
