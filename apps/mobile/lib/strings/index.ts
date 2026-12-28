@@ -39,7 +39,7 @@ export const EN = {
   "settings.assist.moveToChat.title": "Continue long answers in the chat",
   "settings.assist.moveToChat.hint":
     "When an answer reaches the length limit, the assistant counts down, opens the chat and writes the rest there. You can cancel while it counts. On the lock screen, unlock the phone and tap Open chat first.",
-  "settings.assist.moveToChat.off": "Off",
+  "settings.assist.moveToChat.off": "Never",
   "chat.continue": "Continue",
 
   // Play and pause for spoken answers
