@@ -47,6 +47,7 @@ export function ChatTitle({ title, color, onStyle, onPrompt, onReport }: {
         >
           {title}
         </Text>
+        <Text style={[styles.arrow, color ? { color } : null]} importantForAccessibility="no">▾</Text>
       </Pressable>
       <Modal
         visible={open}
@@ -117,8 +118,10 @@ export function ChatTitle({ title, color, onStyle, onPrompt, onReport }: {
 }
 
 const styles = StyleSheet.create({
-  pressable: { flexShrink: 1, minHeight: 48, justifyContent: "center" },
-  headerText: { fontWeight: "600", fontSize: 17, color: colors.textPrimary },
+  pressable: { flexShrink: 1, minHeight: 48, flexDirection: "row", alignItems: "center", gap: 6 },
+  // Shows that the title opens a menu; it stays when the title is cut short.
+  arrow: { fontSize: 13, color: colors.textSecondary },
+  headerText: { flexShrink: 1,  fontWeight: "600", fontSize: 17, color: colors.textPrimary },
   backdrop: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.6)",

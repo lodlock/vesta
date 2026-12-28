@@ -88,7 +88,8 @@ export async function collectFacts(when: Fact["when"]): Promise<Fact[]> {
   if (loaded) {
     facts.add("engine", "loadedEngine", loaded.backend);
     facts.add("engine", "loadedCompute", loaded.computeUnit);
-    facts.add("engine", "contextSize", model?.contextSize);
+    facts.add("engine", "contextSize", await attempt(() =>
+      (require("../llm/llm-engine") as typeof import("../llm/llm-engine")).getContextSize()));
     if (loaded.backend === "bigmoe") {
       facts.add("engine", "engineOptions", await attempt(() =>
         (require("../llm/backends/bigmoe-instance") as typeof import("../llm/backends/bigmoe-instance")).bigMoeBackend.tuningLine()));
@@ -153,9 +154,28 @@ async function readConfig() {
   };
 }
 
-/** Facts that change by the minute and were not measured when the fault happened. */
-export function notMeasuredThen(): Fact[] {
-  return (["memoryFreeMb", "heat", "storageFreeMb"] as const).map((id) => ({
+const BY_THE_MINUTE = ["memoryFreeMb", "heat", "storageFreeMb"] as const;
+/** How the phone was at the end of the last answers. In memory only. */
+let phoneThen: { at: number; facts: Fact[] }[] = [];
+
+/** Called when an answer has just been written. Never throws. */
+export async function notePhone(): Promise<void> {
+  const at = Date.now();
+  const facts = new Facts("incident");
+  const [phone, device] = await Promise.all([
+    attempt(() => (require("../native/bug-reports") as typeof import("../native/bug-reports")).phoneState()),
+    attempt(() => (require("../native/system-actions") as typeof import("../native/system-actions")).getDeviceInfo()),
+  ]);
+  facts.add("phone", "memoryFreeMb", device && Math.round(device.availMemMb));
+  facts.add("phone", "heat", phone?.heat);
+  facts.add("phone", "storageFreeMb", phone && phone.freeStorageMb !== null ? Math.round(phone.freeStorageMb) : null);
+  phoneThen = [...phoneThen, { at, facts: facts.list }].slice(-30);
+}
+
+/** Facts that change by the minute: as they were when this answer ended, if they were measured then. */
+export function phoneAt(at: number): Fact[] {
+  const known = phoneThen.find((p) => Math.abs(p.at - at) < 2_000);
+  return known ? known.facts : BY_THE_MINUTE.map((id) => ({
     id: `phone.${id}`, label: t(`bug.fact.${id}`), section: "phone", when: "incident", missing: "notCollected",
   }));
 }
@@ -264,21 +284,23 @@ export async function reportMessage(message: Message): Promise<string> {
   const words = (failure && [failure.reason, failure.detail].filter(Boolean).join("\n")) || null;
   const existing = reportForMessage(message.id);
   if (existing) return withWords(existing, words);
+  const { lengthStop } = require("../llm/length-stop") as typeof import("../llm/length-stop");
   const { generationMetadataRows } = require("../llm/generation-metadata") as typeof import("../llm/generation-metadata");
   const answer = new Facts("incident");
   if (message.generation) {
     generationMetadataRows(message.generation).forEach((row, i) => answer.addNamed("answer", `row${i}`, row.label, row.value));
   }
   const [now, log] = await Promise.all([collectFacts("report"), collectLog(message.createdAt)]);
-  const kind: IncidentKind = failure || message.planFailure ? "failedAnswer" : "answer";
-  const code = failure?.failureClass ?? failure?.terminal ?? message.planFailure?.kind ?? message.generation?.stopReason ?? null;
+  const kind: IncidentKind = failure || message.planFailure ? "failedAnswer"
+    : (message.generation && lengthStop(message.generation, "en", true)) || message.generation?.remote ? "answer" : "unwanted";
+  const code = kind === "unwanted" ? null : failure?.failureClass ?? failure?.terminal ?? message.planFailure?.kind ?? message.generation?.stopReason ?? null;
   return createReport({
     kind,
     at: message.createdAt,
     code: limit(code),
     message: limit(words),
     stack: null,
-    facts: [...answer.list, ...notMeasuredThen(), ...now],
+    facts: [...answer.list, ...phoneAt(message.createdAt), ...now],
     ...log,
     conversationId: message.conversationId,
     messageId: message.id,

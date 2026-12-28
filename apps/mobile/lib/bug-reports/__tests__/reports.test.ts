@@ -41,7 +41,7 @@ jest.mock("../../storage/database", () => ({
   getAllMemories: async () => [{ content: "a memory" }],
 }));
 
-import { addCaptured, captureFault, readChat, reportError, reportMessage, reportNow } from "../capture";
+import { addCaptured, captureFault, notePhone, readChat, reportError, reportMessage, reportNow } from "../capture";
 import { __forgetRecorderForTests, checkLastRun, installCrashRecorder } from "../crash";
 import {
   __forgetForTests, countRepeat, createReport, DEFAULT_SETTINGS, deleteReports, getMeta, getReport, getSettings, listReports,
@@ -138,6 +138,20 @@ describe("a snapshot", () => {
     expect(old.facts.filter((f) => f.id === "phone.heat").map((f) => [f.when, "missing" in f && f.missing])).toEqual([
       ["incident", "notCollected"], ["report", false],
     ]);
+  });
+
+  it("an answer without an error is reported as not wanted, with its thinking and the phone as it was", async () => {
+    await notePhone();
+    const generation = {
+      v: 1, generatedAt: 1, backend: "bigmoe", backendLabel: "x", computeLabel: "y", stopReason: "stop", promptParts: [{ id: "own", tokens: 12 }],
+      outputLimit: { requested: 4608, effective: 4608, thinking: 512, thought: { asked: 512, tokens: 530, end: "limit" } },
+    } as never;
+    const report = getReport(await reportMessage({ id: "m20", conversationId: "c", role: "assistant", content: "x", createdAt: Date.now(), generation }))!.incident;
+    expect(report).toMatchObject({ kind: "unwanted", code: null });
+    const told = JSON.stringify(report.facts);
+    expect(told).toContain("530 tokens; ended at the limit, after a sentence; limit asked for: 512");
+    expect(told).toContain("own 12");
+    expect(report.facts.filter((f) => f.id === "phone.heat" && f.when === "incident")).toMatchObject([{ value: "light" }]);
   });
 
   it("takes the last messages up to the fault", async () => {

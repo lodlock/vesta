@@ -8,7 +8,7 @@
 
 import { appExits, type AppExit } from "../native/bug-reports";
 import { t } from "../strings";
-import { addCaptured, collectFacts, collectLog, framesOf, mayCapture, notMeasuredThen, runningVersion, withheld } from "./capture";
+import { addCaptured, collectFacts, collectLog, framesOf, mayCapture, phoneAt, runningVersion, withheld } from "./capture";
 import { clearMeta, getMeta, getSettings, setMeta } from "./store";
 import type { Fact, Incident } from "./types";
 
@@ -124,7 +124,7 @@ export async function checkLastRun(now = Date.now()): Promise<string[]> {
     for (const fault of faults) {
       const id = addCaptured({
         ...fault,
-        facts: [...versionThen(fault.at, last), ...fault.facts, ...notMeasuredThen(), ...facts],
+        facts: [...versionThen(fault.at, last), ...fault.facts, ...phoneAt(fault.at), ...facts],
         ...(await collectLog(fault.at)),
         conversationId: null,
         messageId: null,

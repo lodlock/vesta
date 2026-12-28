@@ -43,6 +43,12 @@ export function endAtSentence(text: string): string {
   return end * 2 >= text.length ? text.slice(0, end) : `${text.trimEnd()}…`;
 }
 
+/** The same after an answer that was partly thinking. */
+export const FINAL_VERSION_PROMPT: Record<Language, string> = {
+  en: "Write only the final version now, complete, without notes, checks or explanations.",
+  it: "Scrivi ora solo la versione finale, completa, senza note, controlli o spiegazioni.",
+};
+
 /** What is sent to the model to go on. It is an ordinary, visible message of the user. */
 export const CONTINUE_PROMPT: Record<Language, string> = {
   en: "Continue exactly where you stopped.",

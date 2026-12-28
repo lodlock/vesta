@@ -9,6 +9,8 @@ export type ThinkingChoice = "on" | "off" | number;
 
 export const DEFAULT_THINKING_LIMIT = 2048;
 export const THINKING_LIMITS = [512, 1024, 2048, 4096, 8192] as const;
+/** Below this, thinking about a task with many rules is mostly ended early. */
+export const ROOMY_THINKING = 2048;
 const MIN_LIMIT = 64;
 const MAX_LIMIT = 131_072;
 
@@ -47,6 +49,45 @@ export function planThinking(input: { answer: number; room: number; limit: numbe
   const share = Math.min(ANSWER_SHARE, input.answer, Math.floor(total / 2));
   const thinking = Math.max(0, Math.min(input.limit ?? total, total - share));
   return { maxTokens: input.reasons ? Math.min(total, input.answer + thinking) : total, thinking };
+}
+
+/** Tokens beyond the limit for the sentence being written. After them the engine cuts. */
+export const SENTENCE_ROOM = 64;
+
+/**
+ * Said in the model's voice before the thinking is closed. Without it, a model that was cut off
+ * goes on thinking in its answer (docs/CONTEXT-AND-THINKING.md has the measurement).
+ */
+export const CLOSING_THOUGHT = "The limit for thinking is reached. I write the final answer now, without further checks.";
+
+const SENTENCE_END = /[.!?:]["')*\]]*\s|\n/g;
+
+/**
+ * Where thoughts that reached their limit are cut: at the end of the first sentence or line written
+ * after `from`. Null: none has ended yet.
+ */
+export function thoughtEnd(text: string, from: number): number | null {
+  // One character back: the end may show only with the space that the next word begins with.
+  for (const m of text.slice(Math.max(0, from - 1)).matchAll(SENTENCE_END)) {
+    const end = Math.max(0, from - 1) + m.index + m[0].length;
+    if (end > from) return end;
+  }
+  return null;
+}
+
+/**
+ * The prompt for the answer after thoughts that were ended early, or null for a template that
+ * writes thinking in another way. The engine then ends it alone.
+ */
+export function promptAfterThinking(rendered: string | null, thoughts: string): string | null {
+  const open = rendered && (/<think>\s*$/.test(rendered) ? rendered
+    : /<\|im_start\|>assistant\s*$/.test(rendered) ? `${rendered}<think>\n` : null);
+  return open && `${open}${thoughts.trimEnd()}\n\n${CLOSING_THOUGHT}\n</think>\n\n`;
+}
+
+/** The limit for another try after thinking that was ended early. Null: there is no larger one. */
+export function moreThinking(asked: number | null): number | null {
+  return asked === null ? null : THINKING_LIMITS.find((n) => n >= ROOMY_THINKING && n > asked) ?? null;
 }
 
 /** The engines that can end the thinking and go on to the answer. */

@@ -27,6 +27,11 @@ Memory for Qwen3.6 35B-A3B (40 layers: 10 keep the chat, 30 keep one state; f16)
 | 16,384 | 320 MiB | 63 MiB | 383 MiB |
 | 32,768 | 640 MiB | 63 MiB | 703 MiB |
 
+One phone gave the cache of experts 6,627 MiB at 4,096 tokens and 4,194 MiB at 16,384. The context explains
+240 of those 2,433 MiB, so most of the difference must come from what was free at the time or from other
+buffers. 8,192 tokens would give back about 160 MiB. Automatic is therefore unchanged; a comparison on a phone needs
+both sizes right after a restart of the app.
+
 The engine also keeps up to 8 checkpoints of the state (about 63 MiB each, up to about 500 MiB), at
 every context size.
 
@@ -36,12 +41,58 @@ every context size.
 the sampling values. Order: the assistant surface (always off) > the chat > all chats > the model's
 switch > the model's default. Without a choice the limit is 2,048 tokens.
 
-BigMoE is told the limit (`reasoning_budget_tokens`) and ends the thinking there. The answer always
+On BigMoE the thinking ends at the limit (see below). The answer always
 keeps 2,048 tokens, or half of the room where there is less. The thinking is added on top of the longest
 answer only after the model has been seen thinking since it was loaded; before that both share it.
 
 llama.rn and GenieX cannot end the thinking early. The screen says so. Off works there where the
 model's template knows the switch.
+
+### The end at the limit
+
+The engine's own limit (`reasoning_budget_tokens`) cuts at an exact token and cannot add a word. So
+`BigMoeBackend.answer`:
+
+1. asks the engine for the text its template makes of the chat (`/apply-template`);
+2. counts the thinking as it comes. After the limit it waits for the end of the sentence or line, at
+   most 48 tokens, then for a space, and cancels;
+3. has the answer written on (`/v1/completions`) from the same text, the thoughts so far, one closing
+   sentence in the model's voice and the end mark.
+
+The engine's own limit stays, 64 tokens higher. It applies when the cancel comes too late, and it is the
+only one for a template that is not written with `<think>`. Thinking that ends by itself is untouched.
+
+After a cancel the engine forgets what it read for that request. A prompt over 1,024 tokens is therefore
+read by a request for one token first. This follows from the engine's source and has not been timed
+on a phone. The thoughts themselves may have to be read again.
+
+Limits below 2,048 say in the answer style screen that they are little for tasks with many rules.
+`lib/llm/answer-check.ts` finds talk to oneself in an answer, four times or more; the chat then says so
+and offers "Write only the final version", and after an early end also another try with more thinking.
+
+Measured on a PC (2026-12-28) with Qwen3 4B Thinking 2507, Q4_K_M, temperature 0.6 to 1.0, invented
+prompts. Clean: finished, no end mark in the answer, at most one remark to itself. It does not say
+that every rule was kept. The thinking never ended by itself before the limit in these runs.
+
+| Prompt | Limit | Before | Sentence end only | Sentence end and closing sentence |
+|---|---|---|---|---|
+| 16 rules, 12 runs each | 256 | 8 of 12 | 11 of 12 | 12 of 12 |
+| | 512 | 9 of 12 | 12 of 12 | 12 of 12 |
+| | 2,048 | 8 of 12 | 11 of 12 | 12 of 12 |
+| 5 to 7 rules, 15 runs each | 256 | 14 of 15 | 15 of 15 | 15 of 15 |
+| | 512 | 15 of 15 | 15 of 15 | 15 of 15 |
+| | 2,048 | 15 of 15 | 15 of 15 | 15 of 15 |
+
+This tests the method, not LODNARB's code on BigMoE and not the owner's model. The check in
+`answer-check.ts` found all 11 unfinished answers among them, and none of the 229 clean ones.
+
+### Instructions of the user
+
+They are the first message with the role `system`. Chats with own instructions show them under the
+title, with "Show what is sent". On a PC the instruction "Answer only with the
+word OK." in that place was followed in 15 of 15 answers by Qwen3 4B Thinking, Qwen3 4B and Llama 3.2 3B, and in 10 of 15
+by Gemma 3 1B; without it in none. The template of Qwen3.5 keeps the message. Qwen3.6 35B-A3B was not
+tested.
 
 ## When an answer is cut off
 

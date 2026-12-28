@@ -92,6 +92,19 @@ export interface OutputLimit {
   promptTokensSource?: PromptTokenSource;
   /** Of `effective`, the most that thinking could take. Present where the engine keeps to it. */
   thinking?: number;
+  /** How the thinking went. Present where the engine keeps to the limit and the model thought. */
+  thought?: ThinkingOutcome;
+}
+
+export interface ThinkingOutcome {
+  /** The limit chosen for this answer; null for none. `thinking` may be less, for want of room. */
+  asked: number | null;
+  tokens: number;
+  /**
+   * `model`: it came to an end by itself. `limit`: LODNARB ended it, after a sentence. `engine`: the
+   * engine cut it at the limit, wherever that was. `unfinished`: the answer ended while thinking.
+   */
+  end: "model" | "limit" | "engine" | "unfinished";
 }
 
 /**

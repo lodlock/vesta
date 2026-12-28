@@ -11,8 +11,10 @@ A report is collected, edited and read on the phone. The user copies it or saves
 ## Ways in
 
 - Settings → Bug reports → New report.
-- "Report a problem" on the error banner and on a failed or cut-off answer.
-- "Report a problem with this chat" in the dialog behind the chat's title.
+- "Report a problem" on the error banner, on a failed answer and under every answer of a local model. An answer
+  that ended normally makes a report of the kind "The answer is not what I asked for", with the parts
+  of its prompt as sizes, the thinking limit asked for, the tokens used and why the thinking ended.
+- "Report a problem with this chat" in the menu behind the chat's title (marked with an arrow).
 - After a crash, an offer at the next ordinary start (not over the assistant).
 
 Failed answers and crashes are also recorded without being asked. That needs the setting "Record
@@ -28,7 +30,8 @@ Version and build, commit, optional parts, loaded model and engine, the last fin
 figures, settings, Android, chip and graphics driver, memory, storage, heat, battery, and the last 40 lines of the
 event log. The incident is written once; no function changes it. Every value is marked as measured
 at the fault or later, when the report was made. A missing one is `not available` (asked for, not
-given), `not collected` (never asked for) or `excluded by the user`.
+given), `not collected` (never asked for; memory, heat and storage are noted at the end of each of the
+last 30 local answers, in memory only, so this is an answer from before the app was started) or `excluded by the user`.
 
 An automatic report does not keep the *words* of an error, because they can quote the user
 (`lib/diagnostics/privacy-policy.ts`): it has the code, the error's type, the places in the code

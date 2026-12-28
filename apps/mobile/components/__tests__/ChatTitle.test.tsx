@@ -19,7 +19,7 @@ it("draws one ellipsized line labelled with the whole title", () => {
   const button = byTestId(tree, "chat-title");
   expect(button.props.accessibilityLabel).toBe(LONG);
   expect(button.props.accessibilityRole).toBe("button");
-  const line = button.findByType(Text);
+  const line = button.findAllByType(Text)[0];
   expect(line.props.numberOfLines).toBe(1);
   expect(line.props.ellipsizeMode).toBe("tail");
   expect(tree.root.findByType(Modal).props.visible).toBe(false);

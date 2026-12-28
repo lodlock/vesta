@@ -16,6 +16,8 @@ export type IncidentKind =
   | "manual"
   | "chat"
   | "answer"
+  /** An answer without an error that is not what was asked for. */
+  | "unwanted"
   | "failedAnswer"
   | "error"
   | "jsCrash"

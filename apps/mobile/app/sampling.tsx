@@ -11,8 +11,10 @@ import {
 } from "../lib/llm/chat-sampling";
 import { bigMoeBackend } from "../lib/llm/backends/bigmoe-instance";
 import { loadedBackendId } from "../lib/llm/llm-engine";
-import { DEFAULT_THINKING_LIMIT, endsThinking, THINKING_LIMITS, type ThinkingChoice } from "../lib/llm/thinking-budget";
+import { needsMuchThinking } from "../lib/llm/answer-check";
+import { DEFAULT_THINKING_LIMIT, endsThinking, ROOMY_THINKING, THINKING_LIMITS, type ThinkingChoice } from "../lib/llm/thinking-budget";
 import type { RunBackendId } from "../lib/llm/run-record";
+import { useChatStore } from "../lib/store/chat-store";
 import { loadSampling, useSamplingStore } from "../lib/store/sampling-store";
 import { useWritingModeStore, writingModeFor } from "../lib/store/writing-mode-store";
 import { t } from "../lib/strings";
@@ -141,6 +143,10 @@ export default function SamplingScreen() {
   };
   const setThinking = (thinking: ThinkingChoice | undefined) => change({ ...values, thinking });
   const tokens = (n: number) => n.toLocaleString("en-US");
+  const limitNow = values.thinking ?? (chatId === null ? undefined : user.thinking);
+  const small = typeof limitNow === "number" && limitNow < ROOMY_THINKING;
+  const { conversationId: openChat, messages } = useChatStore.getState();
+  const lastTask = chatId !== null && chatId === openChat ? messages.filter((m) => m.role === "user").pop()?.content : undefined;
   // A value from an older or newer version of the app is shown as well.
   const limits = [...new Set<number>([...THINKING_LIMITS, ...(typeof values.thinking === "number" ? [values.thinking] : [])])].sort((a, b) => a - b);
   const savePreset = () => {
@@ -199,6 +205,12 @@ export default function SamplingScreen() {
       </View>
       {values.thinking === undefined && (chatId === null || user.thinking === undefined) && (
         <Text style={styles.hint}>{t("thinking.note.automatic", { tokens: tokens(DEFAULT_THINKING_LIMIT) })}</Text>
+      )}
+      {small && (
+        <Text style={styles.warning} testID="thinking-small">
+          {lastTask && needsMuchThinking(lastTask) ? t("thinking.note.task", { better: tokens(ROOMY_THINKING) })
+            : t("thinking.note.small", { tokens: tokens(limitNow), better: tokens(ROOMY_THINKING) })}
+        </Text>
       )}
       {lane !== null && !endsThinking(lane) && (
         <Text style={styles.hint} testID="thinking-cannot-end">{t("thinking.note.cannotEnd")}</Text>

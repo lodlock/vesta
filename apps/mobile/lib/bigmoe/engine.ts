@@ -9,11 +9,13 @@ import {
   ChatClientError,
   requestJson,
   streamChat,
+  streamText,
   type ChatCompletion,
   type ChatEndpoint,
   type ChatRequest,
   type HttpFetch,
   type StreamOptions,
+  type TextRequest,
 } from "../openai-chat/client";
 import type { BigMoeExit, BigMoeNative, BigMoeStatus } from "../native/bigmoe";
 import { redactSecrets } from "../diagnostics/secret-redaction";
@@ -130,6 +132,12 @@ export interface EngineRunFigures {
   firstTokenMs?: number;
   writtenTokens?: number;
   writtenPerSecond?: number;
+}
+
+type AnswerOptions = Pick<StreamOptions, "onDelta" | "signal">;
+export interface EngineAnswer {
+  completion: ChatCompletion;
+  figures: EngineRunFigures;
 }
 
 type Json = Record<string, unknown>;
@@ -319,11 +327,28 @@ export class BigMoeEngine {
     }
   }
 
+  /** The text the model would read for this chat, by its own template. Null if not told. */
+  async renderPrompt(request: Pick<ChatRequest, "model" | "messages">): Promise<string | null> {
+    try {
+      return text((await this.api("POST", "/apply-template", request)).prompt);
+    } catch {
+      return null;
+    }
+  }
+
   /** One answer, streamed, with the engine's own figures. */
-  async chat(
-    request: ChatRequest,
-    options: Pick<StreamOptions, "onDelta" | "signal">,
-  ): Promise<{ completion: ChatCompletion; figures: EngineRunFigures }> {
+  chat(request: ChatRequest, options: AnswerOptions): Promise<EngineAnswer> {
+    return this.answer((o) => streamChat(this.ports.fetch, this.endpoint(), { ...request, return_progress: true }, o), options);
+  }
+
+  /** Goes on with a text exactly where it ends. What the engine has read of it is not read again. */
+  continueText(request: TextRequest, options: AnswerOptions): Promise<EngineAnswer> {
+    return this.answer((o) => streamText(this.ports.fetch, this.endpoint(), request, o), options);
+  }
+
+  private async answer(
+    stream: (options: StreamOptions) => Promise<ChatCompletion>, options: AnswerOptions,
+  ): Promise<EngineAnswer> {
     const figures: EngineRunFigures = {};
     const { native } = this.ports;
     // The processor would otherwise sleep with the screen off, in the middle of a sentence.
@@ -331,7 +356,7 @@ export class BigMoeEngine {
     this.phase({ phase: "reading" });
     let writing = false;
     try {
-      const completion = await streamChat(this.ports.fetch, this.endpoint(), { ...request, return_progress: true }, {
+      const completion = await stream({
         signal: options.signal,
         replaces: (chunk) => object(chunk.bmoe).reset === true,
         onChunk: (chunk) => {

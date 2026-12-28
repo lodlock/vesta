@@ -176,6 +176,24 @@ describe("a throw out of processMessage ends the turn", () => {
   });
 });
 
+describe("Write only the final version", () => {
+  it("ends the answer being written, then asks without thinking for that answer only", async () => {
+    let finish!: (r: never) => void;
+    mockProcess.mockReturnValueOnce(new Promise((r) => { finish = r as never; }));
+    const first = store().submitUserInput("a song");
+    while (mockProcess.mock.calls.length === 0) await new Promise((r) => setTimeout(r, 1));
+    mockProcess.mockResolvedValue({ type: "text", content: "the song" });
+    const second = store().writeFinalVersion();
+    expect(mockProcess).toHaveBeenCalledTimes(1);
+    finish({ type: "text", content: "Wait, line 3" } as never);
+    await Promise.all([first, second]);
+    expect(store().messages.map((m) => m.content)).toEqual(["a song", "Wait, line 3", expect.stringContaining("only the final version"), "the song"]);
+    expect(mockProcess.mock.calls[1][6]?.sampling).toMatchObject({ thinking: "off" });
+    await store().submitUserInput("next");
+    expect(mockProcess.mock.calls[2][6]?.sampling?.thinking).not.toBe("off");
+  });
+});
+
 describe("Without thinking", () => {
   it("answers the same message again with thinking off, and adds no user message", async () => {
     const said = (role: "user" | "assistant", content: string, id: string) =>
