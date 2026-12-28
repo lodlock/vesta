@@ -16,7 +16,7 @@ const { execFileSync } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const { LIBRARY, LICENSES, PACKAGE_DIR } = require("../plugins/with-vulkan-engine");
+const { LIBRARY, LICENSES, PACKAGE_DIR } = require("../plugins/vulkan-engine-package");
 
 const MOBILE = path.resolve(__dirname, "..");
 const ENGINE = path.join(MOBILE, "native", "vulkan-engine");
@@ -80,6 +80,8 @@ function main([workArg, sdkArg, ...rest]) {
   const build = `${work}/build`;
   const ndk = `${sdk}/ndk/${NDK}`;
   const cmake = `${sdk}/cmake/${CMAKE}/bin/cmake${EXE}`;
+  // llama.cpp builds a helper program for this computer in a build of its own, which looks for Ninja here.
+  process.env.PATH = `${path.dirname(cmake)}${path.delimiter}${process.env.PATH}`;
   fetchSource(source, sources["llama.cpp"]);
   fetchSource(headers, sources["Vulkan-Headers"]);
   fs.copyFileSync(path.join(ENGINE, "main.cpp"), `${source}/tools/server/main.cpp`);

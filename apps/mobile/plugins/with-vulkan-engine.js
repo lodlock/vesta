@@ -13,27 +13,13 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 
 const { withAndroidManifest, withAppBuildGradle, withDangerousMod } = require("expo/config-plugins");
-const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const bigMoe = require("./with-bigmoe-engine");
+const { LIBRARY, LICENSES, PACKAGE_DIR, checkPackage } = require("./vulkan-engine-package");
 
 const ENV = "LODNARB_ENABLE_VULKAN";
-const PACKAGE_DIR = "native/vulkan-package";
 const SOURCE_DIR = "native/android-vulkan";
-const LIBRARY = "libllama-vulkan-server.so";
-/** Name in the app → where the build finds it; the first part is a source (build-vulkan-engine.js). */
-const LICENSES = Object.freeze({
-  "llama.cpp.txt": "llama.cpp/LICENSE",
-  "nlohmann-json.txt": "llama.cpp/licenses/LICENSE-jsonhpp",
-  "cpp-httplib.txt": "llama.cpp/vendor/cpp-httplib/LICENSE",
-  "Vulkan-Headers.txt": "Vulkan-Headers/LICENSE.md",
-  "Vulkan-Headers-Apache-2.0.txt": "Vulkan-Headers/LICENSES/Apache-2.0.txt",
-  "shaderc.txt": "shaderc-src/LICENSE",
-  "glslang.txt": "glslang-src/LICENSE.txt",
-  "SPIRV-Tools.txt": "spirv-tools-src/LICENSE",
-  "SPIRV-Headers.txt": "spirv-headers-src/LICENSE",
-});
 const KOTLIN = Object.freeze(["VulkanEngineProcess.kt", "LodnarbVulkanModule.kt"]);
 const KOTLIN_TESTS = Object.freeze(["VulkanEngineProcessTest.kt"]);
 
@@ -47,18 +33,6 @@ const BLOCK_START = "// >>> lodnarb vulkan engine (plugins/with-vulkan-engine.js
 const BLOCK_END = "// <<< lodnarb vulkan engine <<<";
 
 const requested = (env = process.env) => env[ENV] === "1" || env[ENV] === "true";
-
-/** The SHA-256 the build recorded, or an error that says what is wrong with the package. */
-function checkPackage(packageDir) {
-  const fail = (text) => { throw new Error(`[with-vulkan-engine] ${text} Run scripts/build-vulkan-engine.js.`); };
-  for (const name of [LIBRARY, "engine.json", ...Object.keys(LICENSES).map((n) => `licenses/${n}`)]) {
-    if (!fs.existsSync(path.join(packageDir, name))) fail(`${PACKAGE_DIR}/${name} is missing.`);
-  }
-  const [entry] = JSON.parse(fs.readFileSync(path.join(packageDir, "engine.json"), "utf8"));
-  const actual = crypto.createHash("sha256").update(fs.readFileSync(path.join(packageDir, LIBRARY))).digest("hex");
-  if (entry?.path !== `lib/arm64-v8a/${LIBRARY}` || entry.sha256 !== actual) fail(`${LIBRARY} is not the file engine.json names.`);
-  return actual;
-}
 
 function gradleBlock(sha256) {
   return [

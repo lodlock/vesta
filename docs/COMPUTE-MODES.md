@@ -131,10 +131,29 @@ check): Gemma 3 1B Q4_0 agreed on 39 of 40 places with all layers on the GPU and
 Qwen3 1.7B Q6_K on 38 and 34. 34 is the least that passes. Stop, trimming, thinking and the restart after
 a killed process worked. This says nothing about a phone's driver.
 
-**To measure on a phone first:** this llama.cpp compiles its GPU programs while it runs and keeps none of
-them itself. On the PC the first message ever took 6.6 s for 13 tokens (another build was running), and
-0.03 s in a later run, because that graphics driver keeps the finished programs. Whether a phone's driver
-does so for this process is not known; if not, every load pays for it again.
+### The first message after a load
+
+This llama.cpp prepares its GPU programs while it runs, in two steps: from source to a form every driver
+understands, then the driver's own translation. It keeps neither. Some programs are prepared during the
+load, the others during the first message. Measured on the PC (2026-12-28, idle, NVIDIA graphics, Gemma 3
+1B Q4_0, all layers on the GPU, 13 tokens to read, 22 programs, 2 runs each):
+
+| Programs | Load | First message | Second message |
+|---|---|---|---|
+| new to the driver | 4.2 s | 6.7 to 6.9 s | under 0.1 s |
+| kept by the driver from an earlier start | 1.5 s | 0.14 s | under 0.1 s |
+| kept in files by the engine (an experiment) | 1.0 s | 0.07 s | under 0.1 s |
+
+Of 9.7 to 10 s of preparing, the driver took 9.1 to 9.4 s. The first step took 0.6 s, and it runs at every load.
+
+**They can be kept.** In the experiment the engine wrote both forms into a folder, 1.5 MB for this model;
+at the next start Vulkan reported all 22 as taken from it. It is **not in the engine**: it needs about 60
+lines in two of llama.cpp's own files, which are unchanged so far. Such files belong to one driver and one
+engine version, so both have to be part of the folder's name. Another file format needs other programs.
+
+**Not known:** how long a phone needs, and whether its driver keeps programs for a process that Android did
+not start as an app. If it does not, every load costs the whole time. Measure that on a phone before
+deciding on the cache.
 
 ## Hardware report
 

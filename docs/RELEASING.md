@@ -471,7 +471,16 @@ node apps/mobile/scripts/build-vulkan-engine.js <work folder> <Android SDK folde
   `-EngineManifest`; with Bestagon too, one file with all entries. The gate refuses the library when the
   manifest does not name it or its bytes differ, and gives it none of the exceptions for the NPU engine.
 
-**Not done:** `public-apk.yml` has no step for it yet, and it was only built on Windows so far.
+**On GitHub** (`public-apk.yml`, job "Vulkan engine", without any secret). **Not run there yet.** The same
+script was run on Linux on a PC, with the same NDK and a newer CMake (4.1.2).
+
+- **Switch it on:** *Settings → Secrets and variables → Actions → Variables*, new variable `VULKAN_ENGINE`
+  with the value `on`. Delete it to switch the engine off.
+- The finished package is cached. The key is made from the engine's folder, the build script and the package
+  list, so any change there builds a new one. The two scheduled runs a week keep it on the default branch.
+- `scripts/add-vulkan-engine.js` checks the package again, copies it and adds it to the manifest that may
+  already name the Bestagon engine. If the engine was not built or cannot be used, the app is built without
+  it and its notes say so.
 
 ### Bestagon engine
 
