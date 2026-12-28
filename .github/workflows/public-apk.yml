@@ -12,7 +12,7 @@ name: Public APK
 #                       build that one again with a new number. GitHub shows
 #                       this button only when the file is also on the
 #                       repository's default branch.
-#   twice a week        only the engine job, so that GitHub does not drop its
+#   twice a week        only the engine jobs, so that GitHub does not drop its
 #                       caches. On the default branch, where every other
 #                       branch can read them.
 #
@@ -122,10 +122,42 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The Vulkan engine (GPU modes on chips llama.rn has no code for), compiled
+  # from public sources at fixed commits and checksums. Only when the repository
+  # variable VULKAN_ENGINE is "on"; like the engine above it never stops the app.
+  # This job has no secret. docs/RELEASING.md, "Vulkan engine".
+  vulkan:
+    name: Vulkan engine
+    if: >-
+      vars.VULKAN_ENGINE == 'on' && (
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.head_commit.message, '[apk]'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      # Everything that decides what the finished engine is.
+      - uses: actions/cache@v6
+        id: built
+        with:
+          path: apps/mobile/native/vulkan-package
+          key: vulkan-${{ hashFiles('apps/mobile/native/vulkan-engine/**', 'apps/mobile/scripts/build-vulkan-engine.js', 'apps/mobile/plugins/vulkan-engine-package.js') }}
+      - if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.1.12297006" "cmake;3.31.6" > /dev/null
+          node apps/mobile/scripts/build-vulkan-engine.js "$RUNNER_TEMP/vulkan" "$ANDROID_HOME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vulkan-engine
+          path: apps/mobile/native/vulkan-package
+          if-no-files-found: error
+          retention-days: 7
+
   apk:
     name: Signed public APK
-    needs: [checks, engine]
-    # The engine may have been skipped or have failed; the checks may not.
+    needs: [checks, engine, vulkan]
+    # The engines may have been skipped or have failed; the checks may not.
     if: >-
       !cancelled() && needs.checks.result == 'success' && (
       github.event_name == 'workflow_dispatch' ||
@@ -209,6 +241,34 @@ jobs:
           fi
           echo "note=$note" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/download-artifact@v8
+        if: needs.vulkan.result == 'success'
+        with:
+          name: vulkan-engine
+          path: ${{ runner.temp }}/vulkan-engine
+      # After the step above: both engines go into one manifest.
+      - name: Is there a usable Vulkan engine?
+        id: vulkan
+        env:
+          RESULT: ${{ needs.vulkan.result }}
+        run: |
+          note="Without the Vulkan engine: GPU modes only on the Adreno chips llama.rn has code for."
+          if [ "$RESULT" = success ]; then
+            code=0
+            node apps/mobile/scripts/add-vulkan-engine.js "$RUNNER_TEMP/vulkan-engine" "$RUNNER_TEMP/engine.json" || code=$?
+            if [ "$code" = 0 ]; then
+              note="With the Vulkan engine (experimental), built from llama.cpp at commit $(jq -r '."llama.cpp".commit' apps/mobile/native/vulkan-engine/sources.json)."
+              echo "manifest=$RUNNER_TEMP/engine.json" >> "$GITHUB_OUTPUT"
+            elif [ "$code" = 3 ]; then
+              echo "::warning::The Vulkan engine was built but cannot be used; see the lines above. The app is built without it."
+            else
+              exit "$code"
+            fi
+          elif [ "$RESULT" != skipped ]; then
+            echo "::warning::The Vulkan engine could not be built. The app is built without it."
+          fi
+          echo "note=$note" >> "$GITHUB_OUTPUT"
+
       # Expo's default of 2 GB is too little to package a release.
       - name: Raise Gradle heap
         run: |
@@ -230,7 +290,7 @@ jobs:
         shell: pwsh
         env:
           LODNARB_BUILD_NUMBERS: github
-          ENGINE_MANIFEST: ${{ steps.engine.outputs.manifest }}
+          ENGINE_MANIFEST: ${{ steps.vulkan.outputs.manifest || steps.engine.outputs.manifest }}
           ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_FILE: ${{ runner.temp }}/lodnarb-official.keystore
           ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ORG_GRADLE_PROJECT_LODNARB_OFFICIAL_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -250,6 +310,7 @@ jobs:
         env:
           BRANCH: ${{ github.ref_name }}
           ENGINE_NOTE: ${{ steps.engine.outputs.note }}
+          VULKAN_NOTE: ${{ steps.vulkan.outputs.note }}
         run: |
           out=apps/mobile/android/app/build/outputs/apk/release
           version=$(jq -er '.elements[0].versionName' "$out/output-metadata.json")
@@ -266,6 +327,7 @@ jobs:
             echo "- $size MB; data version $data"
             echo "- SHA-256 \`$sum\`"
             echo "- $ENGINE_NOTE"
+            echo "- $VULKAN_NOTE"
             echo "- Contains no Qualcomm binary and nothing built with the Hexagon SDK. Models installed for the Qualcomm runtime stay listed but cannot run in this build."
           } > dist/notes.md
           cat dist/notes.md >> "$GITHUB_STEP_SUMMARY"

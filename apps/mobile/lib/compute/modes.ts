@@ -42,8 +42,11 @@ export interface FileFacts {
   expert: boolean;
 }
 
-/** The graphics part of llama.rn: its device, or why there is none on this phone. */
-export type GpuState = { device: string } | { device: null; why?: string };
+/**
+ * The graphics part for llama.cpp models: its device, or why there is none on this phone. `vulkan` is
+ * the chip's name where the Vulkan engine runs it and not llama.rn.
+ */
+export type GpuState = { device: string; vulkan?: string } | { device: null; why?: string };
 
 /**
  * Quantizations llama.rn 0.11.4 has GPU code for (`lm_ggml_opencl_supports_op`), by GGUF file type.
@@ -63,7 +66,10 @@ export function gpuFileWarning(facts: FileFacts | null): string | null {
 export function llamaOffers(gpu: GpuState, facts: FileFacts | null): ModeOffer[] {
   const npu = t("compute.no.npuEngine");
   const onGpu = gpu.device === null ? gpu.why ?? t("compute.no.gpu") : null;
-  const warning = onGpu === null ? gpuFileWarning(facts) : null;
+  // Vulkan has code for every common quantization, but nobody has tried it on these phones.
+  const vulkan = gpu.device === null ? undefined : gpu.vulkan;
+  const warning = vulkan ? t(/adreno/i.test(vulkan) ? "compute.warn.vulkanAdreno" : "compute.warn.vulkan", { gpu: vulkan })
+    : onGpu === null ? gpuFileWarning(facts) : null;
   return offers({
     npu, npu_cpu: npu, npu_gpu: t("compute.no.npuGpu"), gpu: onGpu, cpu: null,
     gpu_cpu: onGpu ?? (facts?.layers && facts.layers > 1 ? null : t("compute.no.layers")),

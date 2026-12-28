@@ -57,6 +57,25 @@ const engineFor = (htp: Buffer, over = {}) =>
   gate.parseEngineManifest([{ ...entry(ENGINE, htp), ...over }, entry(SERVER, SERVER_BYTES)]);
 
 describe("public APK gate", () => {
+  describe("the Vulkan engine", () => {
+    const file = `lib/arm64-v8a/${gate.VULKAN_ENGINE}`;
+    const built = elf(AARCH64, "ggml_vulkan libvulkan.so");
+    const named = (bytes: Buffer) => gate.parseEngineManifest([{ ...entry(file, bytes), source: "https://github.com/ggml-org/llama.cpp" }]);
+
+    it("is accepted alone with its manifest, and refused without one or when it was changed", async () => {
+      expect(await rules({ [file]: built }, named(built))).toEqual([]);
+      expect(await rules({ [file]: built })).toEqual([`ENGINE ${file}`]);
+      expect(await rules({ [file]: elf(AARCH64, "ggml_vulkan libvulkan.so x") }, named(built))).toEqual([`ENGINE ${file}`]);
+      expect(await rules({}, named(built))).toEqual([`MISSING ${file}`]);
+    });
+
+    it("gets none of the exceptions for the NPU engine", async () => {
+      const dsp = elf(AARCH64, "ggml_vulkan libvulkan.so remote_handle64_open");
+      expect(await rules({ [file]: dsp }, named(dsp))).toEqual([`CONTENT ${file}`]);
+      expect(await rules({ [file]: built, "AndroidManifest.xml": "libcdsprpc.so" }, named(built))).toEqual(["DECLARED AndroidManifest.xml"]);
+    });
+  });
+
   it("passes an APK with the CPU and GPU parts and nothing else", async () => {
     expect(await rules({})).toEqual([]);
   });
@@ -163,7 +182,7 @@ describe("public APK gate", () => {
 
     it("is only accepted as a pair", () => {
       expect(() => gate.parseEngineManifest([entry(ENGINE, built)])).toThrow("belong together");
-      expect(() => gate.parseEngineManifest([])).toThrow("belong together");
+      expect(() => gate.parseEngineManifest([])).toThrow("empty");
     });
 
     it.each([

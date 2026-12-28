@@ -28,8 +28,11 @@
 //   [{ "path": "lib/arm64-v8a/libbestagon-….so", "sha256": "<64 hex>",
 //      "source": "https://github.com/…", "commit": "<40 hex>" }, …]
 //
-// Exactly the two names in ENGINE_PAIR are possible, and only both together:
-// host and DSP library talk to each other without a version check.
+// The two names in ENGINE_PAIR are possible only both together: host and DSP
+// library talk to each other without a version check. The third possible name is
+// VULKAN_ENGINE (scripts/build-vulkan-engine.js writes its manifest). It never
+// touches the DSP, so none of the exceptions below is for it, and an APK that
+// contains it without naming it here is refused.
 //
 // For exactly these bytes the HEXAGON rule and the FastRPC marks do not apply,
 // and the manifest may declare the phone's DSP library.
@@ -54,6 +57,11 @@ const ENGINE_PAIR = {
   "libbestagon-bigmoe-server.so": { machine: 183, contains: ["htp_iface", "libbestagon-bigmoe-htp-"] },
   "libbestagon-bigmoe-htp-v81.so": { machine: EM_HEXAGON, contains: ["htp_iface", "libbestagon-bigmoe-htp-v81.so"] },
 };
+
+/** llama.cpp with Vulkan: a program for the phone's processor and nothing else. */
+const VULKAN_ENGINE = "libllama-vulkan-server.so";
+const ENGINES = { ...ENGINE_PAIR, [VULKAN_ENGINE]: { machine: 183, contains: ["ggml_vulkan", "libvulkan.so"] } };
+const hasPair = (engines) => [...engines.keys()].some((file) => Object.hasOwn(ENGINE_PAIR, path.posix.basename(file)));
 
 /** Matched against the file name (last path part), ignoring case. */
 const FORBIDDEN_NAMES = [
@@ -128,8 +136,8 @@ function parseEngineManifest(value) {
   const out = new Map();
   for (const e of value) {
     const name = e && typeof e.path === "string" ? path.posix.basename(e.path) : "";
-    if (!e || e.path !== `lib/arm64-v8a/${name}` || !Object.hasOwn(ENGINE_PAIR, name)) {
-      throw new Error(`engine manifest: '${e && e.path}' is not one of the two engine libraries`);
+    if (!e || e.path !== `lib/arm64-v8a/${name}` || !Object.hasOwn(ENGINES, name)) {
+      throw new Error(`engine manifest: '${e && e.path}' is not one of the engine libraries`);
     }
     if (!/^[0-9a-f]{64}$/.test(e.sha256)) throw new Error(`engine manifest: ${name} has no SHA-256`);
     if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/.test(e.source)) {
@@ -139,7 +147,8 @@ function parseEngineManifest(value) {
     if (out.has(e.path)) throw new Error(`engine manifest: ${name} is listed twice`);
     out.set(e.path, e);
   }
-  for (const name of Object.keys(ENGINE_PAIR)) {
+  if (out.size === 0) throw new Error("the engine manifest is empty");
+  for (const name of hasPair(out) ? Object.keys(ENGINE_PAIR) : []) {
     if (!out.has(`lib/arm64-v8a/${name}`)) throw new Error(`engine manifest: ${name} is missing; the two libraries belong together`);
   }
   return out;
@@ -161,15 +170,16 @@ function inspectFile(file, bytes, engines = new Map()) {
   if (isElf(bytes)) {
     const engine = engines.get(file);
     let publicEngine = false;
+    if (!engine && name === VULKAN_ENGINE) add("ENGINE", "is in the APK but not in an engine manifest");
     if (engine) {
       const actual = crypto.createHash("sha256").update(bytes).digest("hex");
-      const wanted = ENGINE_PAIR[name];
+      const wanted = ENGINES[name];
       if (actual !== engine.sha256) {
         add("ENGINE", `is not the file that was built (SHA-256 ${actual}, expected ${engine.sha256})`);
       } else if (elfMachine(bytes) !== wanted.machine || !wanted.contains.every((m) => bytes.includes(m))) {
         add("ENGINE", "is not the library its name says");
       } else {
-        publicEngine = true;
+        publicEngine = Object.hasOwn(ENGINE_PAIR, name);
       }
     }
     if (elfMachine(bytes) === EM_HEXAGON && !publicEngine) add("HEXAGON", "library for the Hexagon processor");
@@ -186,7 +196,7 @@ function inspectFile(file, bytes, engines = new Map()) {
 
   // An engine built from public sources reaches the DSP through the phone's own
   // library and may declare it.
-  if (file === "AndroidManifest.xml" && engines.size === 0) {
+  if (file === "AndroidManifest.xml" && !hasPair(engines)) {
     // Binary XML keeps its strings as UTF-8 or UTF-16.
     if (bytes.includes("libcdsprpc.so") || bytes.includes(Buffer.from("libcdsprpc.so", "utf16le"))) {
       add("DECLARED", "declares libcdsprpc.so");
@@ -257,7 +267,7 @@ async function main(argv, out = console) {
   return 0;
 }
 
-module.exports = { inspectFile, inspectApk, parseEngineManifest, main, REQUIRED, GPU_LIBRARY, EXCUSED, ENGINE_PAIR };
+module.exports = { inspectFile, inspectApk, parseEngineManifest, main, REQUIRED, GPU_LIBRARY, EXCUSED, ENGINE_PAIR, VULKAN_ENGINE };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then(

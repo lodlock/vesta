@@ -35,6 +35,7 @@ export async function startOnGpu(compute: LlamaCompute, ports: StartPorts): Prom
   const scope = scopeKey(await ports.scope());
   const saved = (await ports.checks())[compute];
   const known = saved?.scope === scope ? saved : null;
+  if (known?.verdict === "ended" && !known.accepted) no(t("compute.failed.ended"));
   if (known && known.verdict !== "passed" && !known.accepted) no(t("compute.failed.check", { agreed: known.agreed, places: known.places }));
 
   // A driver can end the whole app. Then this mark is what the next start finds.
@@ -62,6 +63,12 @@ export async function startOnGpu(compute: LlamaCompute, ports: StartPorts): Prom
     }
     ports.unchecked?.(known?.verdict === "failed");
     return weights;
+  } catch (err) {
+    // The Vulkan engine is a process of its own: its end leaves the app, and no mark, behind.
+    if ((err as { engineEnded?: boolean })?.engineEnded) {
+      await ports.saveCheck(compute, { verdict: "ended", agreed: 0, places: CHECK_PLACES, scope, at: (ports.now ?? Date.now)() });
+    }
+    throw err;
   } finally {
     await ports.mark(null);
   }

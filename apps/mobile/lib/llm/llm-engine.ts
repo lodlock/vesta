@@ -97,6 +97,10 @@ async function completionClassified(
   try {
     return await ctx.completion(...args);
   } catch (err) {
+    if ((err as { engineEnded?: boolean })?.engineEnded) {
+      throw adapterAttemptFailure(err, { backend: "llama_cpp", operation: "generate" },
+        "resource-exhausted", "The Vulkan engine's process ended during the answer.");
+    }
     throw backendAttemptFailure(err, { backend: "llama_cpp", operation: "generate" });
   }
 }
@@ -217,6 +221,8 @@ let llamaCppTurnsSinceLoad = 0;
 let llamaCppSession: LoadedSessionIdentity | null = null;
 /** What the loaded context runs on, and the last known choice per entry for the next load. */
 let llamaCppCompute: LlamaCompute = "cpu";
+/** `context` is the Vulkan engine's (lib/vulkan/context.ts) and not llama.rn's. */
+let llamaCppVulkan = false;
 const llamaCppWanted = new Map<string, LlamaCompute>();
 /** The choice of context the llama.rn session was loaded with. */
 let llamaCppContext: string | null = null;
@@ -720,7 +726,16 @@ export function loadModel(
     // exact equality against that runtime's own literals. See
     // ./backend-failure-classification.
     const open = async (on: LlamaCompute, device: string | null): Promise<LlamaContext> => {
-      context = await initLlamaClassified(
+      const { isVulkanDevice } = require("../vulkan/device") as typeof import("../vulkan/device");
+      llamaCppVulkan = isVulkanDevice(device);
+      if (isVulkanDevice(device)) {
+        const { openVulkan } = require("../vulkan/context") as typeof import("../vulkan/context");
+        // It has every call this file makes on a context, and not the others of llama.rn.
+        context = (await openVulkan({
+          model: modelPath, device, contextSize: opts.contextSize, gpuLayers: gpuLayerArgument(on), threads: opts.threads,
+          ...(options?.chatTemplate ? { chatTemplate: options.chatTemplate } : {}),
+        })) as unknown as LlamaContext;
+      } else context = await initLlamaClassified(
         {
           model: modelPath,
           n_ctx: opts.contextSize,
@@ -779,7 +794,7 @@ export function loadModel(
           ...computeChoice().devicePorts(entry),
           open: async (on, device) => {
             const { result, log } = await withLlamaLog(() => open(on, device));
-            return { context: result, log };
+            return { context: result, log: (result as { log?: string[] }).log ?? log };
           },
           close: () => releaseForLoad("llama_cpp"),
         });
@@ -1272,7 +1287,7 @@ export function generate(
     const run = recordRun({
       purpose: options.purpose,
       backend: "llama_cpp",
-      backendLabel: "llama.cpp",
+      backendLabel: llamaCppVulkan ? "llama.cpp (Vulkan)" : "llama.cpp",
       computeLabel: llamaComputeLabel(llamaCppCompute),
       modelName:
         llamaCppModel?.displayName ??
@@ -1317,7 +1332,8 @@ export function generate(
       // llama.rn is handed the whole message array and never drops turns here;
       // the sliding history window upstream is a different thing, and claiming
       // it as trimming would make every long chat look truncated.
-      historyTrimmed: false,
+      // The Vulkan engine refuses what does not fit, so its context drops the oldest and says so.
+      historyTrimmed: (result as { historyTrimmed?: boolean }).historyTrimmed === true,
     });
 
     return {

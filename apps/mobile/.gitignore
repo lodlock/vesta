@@ -53,3 +53,6 @@ version.properties.tmp
 
 # The BigMoE engine package (plugins/with-bigmoe-engine.js): binaries, never in the repository.
 /native/bigmoe-package/
+
+# The Vulkan engine package (scripts/build-vulkan-engine.js): binaries, never in the repository.
+/native/vulkan-package/

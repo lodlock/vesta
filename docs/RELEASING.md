@@ -448,6 +448,40 @@ compared with recorded hashes; its publisher has since removed the file from the
 current revision. If the old revision disappears too, public builds stop
 until the file is hosted elsewhere.
 
+### Vulkan engine
+
+llama.cpp's server with Vulkan, for graphics chips that llama.rn has no code for
+(`docs/COMPUTE-MODES.md`). One file, `libllama-vulkan-server.so`, about 22 MB, from public sources only:
+
+```
+node apps/mobile/scripts/build-vulkan-engine.js <work folder> <Android SDK folder>
+```
+
+- **Sources**: llama.cpp and Vulkan-Headers at the commits in `native/vulkan-engine/sources.json`.
+  llama.cpp's build itself fetches shaderc, glslang, SPIRV-Tools and SPIRV-Headers and compares them with
+  the SHA-256 values it contains. `native/vulkan-engine/main.cpp` replaces the server's entry file: the
+  engine ends itself when the app is gone.
+- **Needs** NDK 27.1.12297006, the SDK's CMake 3.31.6, git, and a C++ compiler for the computer itself
+  (on Windows from a Visual Studio x64 prompt). Some minutes.
+- **Result** in `apps/mobile/native/vulkan-package/`, which Git ignores: the library, the licences and
+  `engine.json` with source, commit and SHA-256. The bytes differ between computers, so the checksum
+  belongs to the build and is not in the repository. `plugins/with-vulkan-engine.js` and Gradle compare
+  the app's file with it.
+- **In an app**: `LODNARB_ENABLE_VULKAN=1` for a private profile. For `public`, name `engine.json` with
+  `-EngineManifest`; with Bestagon too, one file with all entries. The gate refuses the library when the
+  manifest does not name it or its bytes differ, and gives it none of the exceptions for the NPU engine.
+
+**On GitHub** (`public-apk.yml`, job "Vulkan engine", without any secret). **Not run there yet.** The same
+script was run on Linux on a PC, with the same NDK and a newer CMake (4.1.2).
+
+- **Switch it on:** *Settings → Secrets and variables → Actions → Variables*, new variable `VULKAN_ENGINE`
+  with the value `on`. Delete it to switch the engine off.
+- The finished package is cached. The key is made from the engine's folder, the build script and the package
+  list, so any change there builds a new one. The two scheduled runs a week keep it on the default branch.
+- `scripts/add-vulkan-engine.js` checks the package again, copies it and adds it to the manifest that may
+  already name the Bestagon engine. If the engine was not built or cannot be used, the app is built without
+  it and its notes say so.
+
 ### Bestagon engine
 
 Not active yet. The Bestagon engine runs chat models on the phone's NPU without

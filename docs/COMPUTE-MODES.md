@@ -3,15 +3,15 @@
 Every model has one choice with the same names on every engine, on its card on the Models screen.
 The settings hold a default for models without a choice of their own.
 
-**Status (2026-12-27): source and PC tests. No GPU mode has run on a phone through llama.rn in
-LODNARB yet.**
+**Status (2026-12-28): source and PC tests. No GPU mode has run on a phone in LODNARB yet, neither
+through llama.rn nor through the Vulkan engine.**
 
 ## The modes
 
 | Mode | llama.rn | NPU engine (Bestagon) | GenieX (private build) | Qualcomm bundle |
 |---|---|---|---|---|
 | CPU only | yes | yes | yes | no |
-| GPU only | Adreno, see below | no | yes | no |
+| GPU only | Adreno, or Vulkan, see below | no | yes | no |
 | NPU only | no | ordinary models that the NPU can hold; expert models with a warning, never seen working | yes | yes |
 | NPU + CPU | no | NPU reads, CPU writes; for large ordinary models also a number of layers | GenieX's own division | no |
 | GPU + CPU | a number of layers on the GPU | no | no | no |
@@ -103,6 +103,58 @@ check.
 Diagnostics and bug reports name the processor that ran the last answer, the number of layers, and
 the reading and writing speed.
 
+## Other GPUs: the Vulkan engine
+
+llama.rn has GPU code for some Adreno chips only. For every other chip (Mali, Xclipse, PowerVR, other
+Adreno) an app built with `LODNARB_ENABLE_VULKAN=1` contains llama.cpp's own server with Vulkan
+(`docs/RELEASING.md` "Vulkan engine"). It is not an engine to choose: it runs "GPU only" and "GPU + CPU"
+of the same entry where llama.rn finds no GPU. The CPU mode stays with llama.rn.
+
+- **Which phones**: the engine is asked for its devices once per app start, in a short run of its own
+  (`lib/vulkan/device.ts`). It needs a driver with Vulkan 1.2 and a CPU with dotprod, but no i8mm. If it
+  finds nothing, the GPU modes are grey with that reason.
+- **Always with a warning** ("Experimental, not tested on this phone"), so it is only ever the user's own
+  choice for a model and never comes from the default in the settings. On Adreno the warning is stronger.
+- **The start** is the one above: compared with the CPU once, weights on the GPU shown by the engine's own
+  log. The CPU's words come from llama.rn, so the check also compares two versions of llama.cpp.
+- **A crash** of the graphics driver ends the engine's process and not the app. While starting, that is
+  saved as the check's result, and the mode is not tried again until the user chooses it anew. During an
+  answer the turn fails, and the next message starts the engine again.
+- **A conversation larger than the context** loses its oldest messages, because this server refuses it.
+  The answer's details say so.
+- `lib/vulkan/context.ts` offers the calls LODNARB makes on a llama.rn context, over HTTP to 127.0.0.1
+  with a key per process. The rest of the llama.cpp lane does not see a difference. Diagnostics name it
+  "llama.cpp (Vulkan)".
+
+On a PC (2026-12-28, the same source built for Windows, NVIDIA graphics, the app's own `context.ts` and
+check): Gemma 3 1B Q4_0 agreed on 39 of 40 places with all layers on the GPU and on 40 with 8 layers;
+Qwen3 1.7B Q6_K on 38 and 34. 34 is the least that passes. Stop, trimming, thinking and the restart after
+a killed process worked. This says nothing about a phone's driver.
+
+### The first message after a load
+
+This llama.cpp prepares its GPU programs while it runs, in two steps: from source to a form every driver
+understands, then the driver's own translation. It keeps neither. Some programs are prepared during the
+load, the others during the first message. Measured on the PC (2026-12-28, idle, NVIDIA graphics, Gemma 3
+1B Q4_0, all layers on the GPU, 13 tokens to read, 22 programs, 2 runs each):
+
+| Programs | Load | First message | Second message |
+|---|---|---|---|
+| new to the driver | 4.2 s | 6.7 to 6.9 s | under 0.1 s |
+| kept by the driver from an earlier start | 1.5 s | 0.14 s | under 0.1 s |
+| kept in files by the engine (an experiment) | 1.0 s | 0.07 s | under 0.1 s |
+
+Of 9.7 to 10 s of preparing, the driver took 9.1 to 9.4 s. The first step took 0.6 s, and it runs at every load.
+
+**They can be kept.** In the experiment the engine wrote both forms into a folder, 1.5 MB for this model;
+at the next start Vulkan reported all 22 as taken from it. It is **not in the engine**: it needs about 60
+lines in two of llama.cpp's own files, which are unchanged so far. Such files belong to one driver and one
+engine version, so both have to be part of the folder's name. Another file format needs other programs.
+
+**Not known:** how long a phone needs, and whether its driver keeps programs for a process that Android did
+not start as an app. If it does not, every load costs the whole time. Measure that on a phone before
+deciding on the cache.
+
 ## Hardware report
 
 The bug report screen shows a block that can be copied: chip, dotprod and i8mm, GPU name and driver,
@@ -118,12 +170,11 @@ Hardware that is not in this table is tested by users, with the report above.
 | Chip | Tested |
 |---|---|
 | SM8850 | GenieX and Qualcomm bundles on the NPU; GenieX on GPU and CPU |
-| any other, and every GPU mode on llama.rn | nothing: experimental |
+| any other, and every GPU mode on llama.rn or the Vulkan engine | nothing: experimental |
 
 For BigMoE see `docs/BIGMOE-BACKEND.md`.
 
 ## Not there yet
 
-- **Other GPUs (Mali, Xclipse, PowerVR)**: need Vulkan, which llama.rn does not contain.
 - **NPU + GPU**: needs one engine with both parts that can give the reading to one and the writing to
   the other. llama.rn's library has both, but shares only layers, and the choice per step is missing.

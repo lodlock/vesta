@@ -1,0 +1,4 @@
+{
+  "llama.cpp": { "url": "https://github.com/ggml-org/llama.cpp", "commit": "7b923e60af99239b876f33c192b736623ab573cf" },
+  "Vulkan-Headers": { "url": "https://github.com/KhronosGroup/Vulkan-Headers", "commit": "6802bb4733b63ed5efd3adb308a6c885ef180ea1" }
+}

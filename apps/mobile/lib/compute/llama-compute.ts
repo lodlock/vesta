@@ -45,7 +45,8 @@ export function weightsIn(lines: readonly string[]): { gpuMib: number; cpuMib: n
   for (const line of lines) {
     for (const m of line.matchAll(/(\S+) model buffer size\s*=\s*([\d.]+) MiB/g)) {
       found = true;
-      out[/opencl/i.test(m[1]) ? "gpuMib" : "cpuMib"] += Number(m[2]);
+      // "Vulkan_Host" is ordinary memory for the CPU.
+      out[/opencl|^vulkan\d/i.test(m[1]) ? "gpuMib" : "cpuMib"] += Number(m[2]);
     }
   }
   return found ? out : null;
