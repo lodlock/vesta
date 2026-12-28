@@ -9,6 +9,8 @@ const mockInitLlama = jest.fn(async () => mockLlamaContext);
 jest.mock("llama.rn", () => ({ initLlama: () => mockInitLlama(), loadLlamaModelInfo: jest.fn() }));
 
 const mockAsk = jest.fn();
+const mockOrder: string[] = [];
+let mockFree = (): number | null => 7e9;
 let mockSaved: "npu_reads" | "cpu_only" | null = null;
 jest.mock("../backends/bigmoe-instance", () => {
   const { BigMoeBackend } = require("../backends/bigmoe-backend");
@@ -20,6 +22,8 @@ jest.mock("../backends/bigmoe-instance", () => {
     bigMoeBackend: new BigMoeBackend({
       native: () => mockEngine, fetch: nodeFetch, offers: computeOffers,
       savedCompute: async () => mockSaved, savedShape: async () => null, npuWaitSeconds: async () => 120, ask: (q: unknown) => mockAsk(q),
+      releaseOthers: async () => { mockOrder.push("others"); }, freeBytes: async () => mockFree(), modelBytes: async () => 20e9,
+      askMemory: (q: unknown) => mockAsk(q),
     }),
   };
 });
@@ -44,6 +48,8 @@ beforeEach(async () => {
   await unloadModel();
   setDeviceSoc("SM8850");
   mockSaved = null;
+  mockFree = () => 7e9;
+  mockOrder.length = 0;
   engine.starts = [];
   engine.npuLog = ["prefill-device HTP0 confirmation: 64 tokens"];
   engine.turn = (turn) => { turn.text("Hello"); turn.finish(); };
@@ -113,4 +119,33 @@ it("after a crash nothing counts as loaded, and the next load works", async () =
   engine.turn = (turn) => { turn.text("Back"); turn.finish(); };
   await loadModel(PATH, { backendModel: expert() });
   expect((await generate(say, { purpose: "chat" } as never)).text).toBe("Back");
+});
+
+it("starts only after the other model is gone and its memory has come back", async () => {
+  await loadModel(PATH, { backendModel: plain() });
+  let released = false;
+  mockLlamaContext.release.mockImplementationOnce(async () => { released = true; });
+  const readings = [1.7e9, 3e9, 5e9, 6.9e9, 6.9e9, 6.9e9, 6.9e9];
+  const left: number[] = [];
+  mockFree = () => {
+    expect(released).toBe(true);
+    expect(engine.starts).toHaveLength(0);
+    left.push(readings.length);
+    return readings.length > 1 ? readings.shift()! : readings[0];
+  };
+  await loadModel(PATH, { backendModel: expert() });
+  expect(left).toHaveLength(7);
+  expect(mockOrder).toEqual(["others"]);
+  expect(engine.starts).toHaveLength(1);
+  expect(mockAsk).not.toHaveBeenCalled();
+});
+
+it("the other way round, the next model waits for the engine's memory", async () => {
+  await loadModel(PATH, { backendModel: expert() });
+  const readings = [2e9, 6e9, 6e9, 6e9, 6e9];
+  let read = 0;
+  mockFree = () => { expect(engine.running).toBe(false); return readings[Math.min(read++, 4)]; };
+  mockInitLlama.mockImplementationOnce(async () => { expect(read).toBe(5); return mockLlamaContext; });
+  await loadModel(PATH, { backendModel: plain() });
+  expect(loadedBackendId()).toBe("llama_cpp");
 });

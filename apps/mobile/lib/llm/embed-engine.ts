@@ -72,20 +72,24 @@ export async function ensureEmbeddingModel(): Promise<void> {
   return loadPromise;
 }
 
-export async function unloadEmbeddingModel(): Promise<void> {
-  if (embedContext) {
+/** Waits for a load or a batch in progress: a context must not be released under its own call. */
+export function unloadEmbeddingModel(): Promise<void> {
+  return withEmbedLock(async () => {
+    await loadPromise?.catch(() => undefined);
+    if (!embedContext) return;
     await embedContext.release();
     embedContext = null;
     loadPromise = null;
-  }
+  });
 }
 
 // Embed a batch of already-prefixed texts, returning L2-normalized vectors so
 // cosine similarity reduces to a dot product. Callers prepend EMBED_DOC_PREFIX /
 // EMBED_QUERY_PREFIX as appropriate.
 export async function embed(texts: string[]): Promise<Float32Array[]> {
-  await ensureEmbeddingModel();
   return withEmbedLock(async () => {
+    // Inside the lock, so that no release comes between the load and its use.
+    await ensureEmbeddingModel();
     if (!embedContext) throw new EmbeddingModelMissingError();
     const out: Float32Array[] = [];
     for (const text of texts) {

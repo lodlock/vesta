@@ -41,6 +41,24 @@ internal data class BigMoeCompute(val prefillDevice: String, val devices: String
     }
 }
 
+/**
+ * Options that change only speed and results, each with its measurement. A new one belongs here and
+ * nowhere else; what the engine needs to run at all is in [BigMoeCommand].
+ */
+internal object BigMoeTuning {
+    val ENVIRONMENT = mapOf(
+        // On the phone, Qwen3.6-35B-A3B agreed 97 % with this value and 87 % without it.
+        "GGML_HEXAGON_MM_SELECT" to "2",
+        // On the phone, it ended the drift in wording between equal requests: six of six readings
+        // were the same as the CPU's text. Tested with Qwen3.6 only.
+        "GGML_HEXAGON_FA_SELECT" to "2",
+    )
+    val ARGUMENTS = listOf(
+        // The engine sizes the cache from the free memory; lib/bigmoe/memory.ts sees to that first.
+        "--cache-mb", "auto",
+    )
+}
+
 /** Command line and environment of the engine. Pure, so the JVM tests can read them. */
 internal object BigMoeCommand {
     fun arguments(launch: BigMoeLaunch): List<String> = listOf(
@@ -58,7 +76,6 @@ internal object BigMoeCommand {
         // The engine's planner may drop the NPU without saying so. Without the planner, the
         // device named below is used or the load fails.
         "--no-auto",
-        "--cache-mb", "auto",
         "-c", launch.contextSize.toString(),
         // All three named in every mode: a value saved in the engine's data folder must not
         // decide, and layers without a named device land on the CPU although the engine's log
@@ -66,7 +83,7 @@ internal object BigMoeCommand {
         "--prefill-device", launch.compute.prefillDevice,
         "--devices", launch.compute.devices,
         "--gpu-layers", launch.compute.layersOnNpu.toString(),
-    ) + (launch.microBatch?.let { listOf("--ubatch", it.toString()) } ?: emptyList())
+    ) + BigMoeTuning.ARGUMENTS + (launch.microBatch?.let { listOf("--ubatch", it.toString()) } ?: emptyList())
 
     fun environment(launch: BigMoeLaunch): Map<String, String> = mapOf(
         // Without it ggml asks the DSP for a kind of buffer the packaged NPU library refuses.
@@ -74,8 +91,6 @@ internal object BigMoeCommand {
         // Never 1: host buffers are a path the engine is not used or tested with. Named, so that
         // nothing the app inherited can switch them on.
         "GGML_HEXAGON_HOSTBUF" to "0",
-        // On the phone, Qwen3.6-35B-A3B agreed 97 % with this value and 87 % without it.
-        "GGML_HEXAGON_MM_SELECT" to "2",
         "GGML_HEXAGON_WAIT_LIMIT" to launch.npuWaitSeconds.toString(),
         "ADSP_LIBRARY_PATH" to launch.nativeDir.path,
         "GGML_HEXAGON_LIBHTP_DIR" to launch.nativeDir.path,
@@ -84,7 +99,7 @@ internal object BigMoeCommand {
         // with no more than a log line. The app's own folder is left out on purpose: it holds
         // GenieX's ggml, another version, and the engine needs nothing from it.
         "LD_LIBRARY_PATH" to "/system/lib64:/vendor/lib64",
-    )
+    ) + BigMoeTuning.ENVIRONMENT
 }
 
 /** A start or stop that did not work, with a code the TypeScript side classifies. */

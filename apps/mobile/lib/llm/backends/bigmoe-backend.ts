@@ -37,6 +37,8 @@ import { modelParts } from "../../bigmoe/parts";
 import { ChatClientError, type ChatDelta, type HttpFetch } from "../../openai-chat/client";
 import { plainPath, type BigMoeNative, type BigMoeProbe } from "../../native/bigmoe";
 import type { NpuQuestion } from "../../bigmoe/npu-question";
+import { gigabytes, type MemoryQuestion } from "../../bigmoe/memory-question";
+import { settledFreeBytes, wantedBytes } from "../../bigmoe/memory";
 import { t } from "../../strings";
 
 const ID = "bigmoe" as const;
@@ -60,6 +62,13 @@ export interface BigMoeBackendPorts {
   npuWaitSeconds: () => Promise<number>;
   offers: (probe: BigMoeProbe | null) => ComputeOffer[];
   ask: (question: Omit<NpuQuestion, "reload">) => void;
+  /** Lets go of what the app holds besides the chat model, which the caller has released. */
+  releaseOthers: () => Promise<void>;
+  /** What Android can give a new process, or null when it cannot be read. */
+  freeBytes: () => Promise<number | null>;
+  /** The size of all parts together, or null when it cannot be read. */
+  modelBytes: (files: string[]) => Promise<number | null>;
+  askMemory: (question: Omit<MemoryQuestion, "loadAnyway">) => void;
 }
 
 interface Session {
@@ -78,6 +87,8 @@ const FAILURE_CLASS: Record<BigMoeError["code"], FallbackFailureClass> = {
   "model-refused": "compatibility-refused",
   "load-failed": "native-load-failed",
   "npu-unavailable": "compute-unavailable",
+  // The question to the user is open. No other model may start behind it.
+  "low-memory": "policy-guard-refused",
   "engine-ended": "resource-exhausted",
   "context-full": "request-invalid",
   "request-failed": "unknown",
@@ -90,6 +101,8 @@ export class BigMoeBackend implements ModelBackend {
   private session: Session | null = null;
   private readonly computes = new Map<string, BigMoeCompute>();
   private readonly dense = new Set<string>();
+  /** Rows the user wants loaded with little memory. Each entry counts for one load. */
+  private readonly despiteMemory = new Set<string>();
   private probeResult: BigMoeProbe | null = null;
   private lastError: string | null = null;
   private lastNpu: string | null = null;
@@ -126,6 +139,25 @@ export class BigMoeBackend implements ModelBackend {
   /** The choice the next load of this row will use. */
   setCompute(modelId: string, compute: BigMoeCompute): void {
     this.computes.set(modelId, compute);
+  }
+
+  loadDespiteMemory(modelId: string): void {
+    this.despiteMemory.add(modelId);
+  }
+
+  /** The engine takes its cache from what is free when it starts, so that is measured first. */
+  private async makeRoom(model: BackendModelRef, native: BigMoeNative): Promise<void> {
+    await this.ports.releaseOthers().catch(() => undefined);
+    const wanted = wantedBytes(await this.ports.modelBytes(modelParts(model.filePath)).catch(() => null));
+    const free = await settledFreeBytes({ free: this.ports.freeBytes, delay: (ms) => native.delay(ms) });
+    const agreed = this.despiteMemory.delete(model.id ?? "");
+    if (free === null || free >= wanted || agreed) return;
+    if (model.id) {
+      this.ports.askMemory({ modelId: model.id, modelName: model.displayName, freeBytes: free, wantedBytes: wanted });
+    }
+    this.fail(new BigMoeError("low-memory", t("bigmoe.memory.refused", {
+      model: model.displayName, free: gigabytes(free), wanted: gigabytes(wanted),
+    })), "load");
   }
 
   loadFingerprint(model: BackendModelRef): string {
@@ -167,6 +199,8 @@ export class BigMoeBackend implements ModelBackend {
       if (cpuCould && model.id) this.ports.ask({ modelId: model.id, modelName: model.displayName, loadFailed: true });
       this.fail(new BigMoeError("npu-unavailable", offer.reason), "load");
     }
+
+    await this.makeRoom(model, native);
 
     const engine = new BigMoeEngine({ native, fetch: this.ports.fetch, onPhase: setBigMoeActivity });
     try {
@@ -435,6 +469,8 @@ export class BigMoeBackend implements ModelBackend {
     if (gone) this.session = null;
     const native = this.ports.native();
     if (native) await this.readLog(native);
+    // Whatever loads next finds the engine's memory free.
+    if (native && gone) await settledFreeBytes({ free: this.ports.freeBytes, delay: (ms) => native.delay(ms) }).catch(() => null);
     return cleanupReceipt({
       backend: ID,
       session: session.identity,
