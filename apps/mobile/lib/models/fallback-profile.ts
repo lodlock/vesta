@@ -1,6 +1,7 @@
 // Advisory preferences only. No execution, activation or backend selection.
 import { planModelExecution, type PlanCandidate, type PlannerInput } from "./execution-planner";
 import type { InstalledModel } from "./types";
+import { t } from "../strings";
 import { matchingComputeEvidence } from "./compute-evidence";
 import { upstreamVariantEvidence } from "./upstream-variants";
 import {
@@ -11,10 +12,12 @@ import {
   type ThinkingPreference,
 } from "./thinking-capability";
 
-export const FALLBACK_LANES = ["qairt", "htp", "gpu", "cpu"] as const;
+/** The order of a fallback. `qairt` and `htp` are GenieX's, `npu` and `npu_cpu` the app's own NPU engine. */
+export const FALLBACK_LANES = ["qairt", "htp", "npu", "npu_cpu", "gpu", "gpu_cpu", "cpu"] as const;
 export type FallbackLane = typeof FALLBACK_LANES[number];
 export const FALLBACK_LANE_LABELS: Record<FallbackLane, string> = {
-  qairt: "QAIRT / NPU", htp: "llama / HTP NPU", gpu: "GPU", cpu: "CPU",
+  qairt: "QAIRT / NPU", htp: "llama / HTP NPU", npu: "NPU only", npu_cpu: "NPU + CPU",
+  gpu: "GPU", gpu_cpu: "GPU + CPU", cpu: "CPU",
 };
 
 /** Exact installed representation, not a logical name or interchangeable artifact. */
@@ -29,13 +32,16 @@ export interface FallbackSelection {
 export type FallbackSlots = Record<FallbackLane, FallbackSelection | null>;
 export interface FallbackProfile {
   version: 1;
-  mode: "recommended" | "custom";
+  /** `off`: a model that fails is not replaced. */
+  mode: "recommended" | "custom" | "off";
   custom: FallbackSlots;
-  /** Reserved consent policy; no executor reads this field yet. */
+  /** A second round, for another model after the first one. Absent in lists from before it. */
+  customThen?: FallbackSlots;
+  /** Ask before each step. */
   askBeforeFallback: boolean;
 }
 export function emptyFallbackSlots(): FallbackSlots {
-  return { qairt: null, htp: null, gpu: null, cpu: null };
+  return { qairt: null, htp: null, npu: null, npu_cpu: null, gpu: null, gpu_cpu: null, cpu: null };
 }
 export function defaultFallbackProfile(): FallbackProfile {
   return { version: 1, mode: "recommended", custom: emptyFallbackSlots(), askBeforeFallback: true };
@@ -47,7 +53,13 @@ export function fallbackLane(candidate: Pick<PlanCandidate, "backend" | "compute
     return candidate.computeUnit === "npu" ? "htp" : candidate.computeUnit === "gpu" ? "gpu"
       : candidate.computeUnit === "cpu" ? "cpu" : null;
   }
-  return candidate.backend === "llama_cpp" && candidate.computeUnit === "cpu" ? "cpu" : null;
+  if (candidate.backend === "bigmoe") {
+    return candidate.computeUnit === "npu" ? "npu" : candidate.computeUnit === "hybrid" ? "npu_cpu"
+      : candidate.computeUnit === "cpu" ? "cpu" : null;
+  }
+  if (candidate.backend !== "llama_cpp") return null;
+  return candidate.computeUnit === "cpu" || candidate.computeUnit === "gpu" ? candidate.computeUnit
+    : candidate.computeUnit === "hybrid" ? "gpu_cpu" : null;
 }
 
 /**
@@ -60,8 +72,10 @@ export function fallbackLane(candidate: Pick<PlanCandidate, "backend" | "compute
  * the same function for every existing caller and removes the cast.
  */
 export function fallbackSelection(model: InstalledModel,
-  candidate: Pick<PlanCandidate, "computeUnit">): FallbackSelection {
-  const { id, displayName, backend, artifact, filePath, hfRepo, hfFile, sha256, quant,
+  candidate: Pick<PlanCandidate, "computeUnit"> & { backend?: InstalledModel["backend"] }): FallbackSelection {
+  // The engine of the target, which for a GGUF need not be the one its entry is on now.
+  const backend = candidate.backend ?? model.backend;
+  const { id, displayName, artifact, filePath, hfRepo, hfFile, sha256, quant,
     targetSoc, runtimeVersion, runtimeModelName, tokenizerPath, trust, chipsetOverride, createdAt } = model;
   return { computeUnit: candidate.computeUnit, model: { id, displayName, backend, artifact,
     filePath, hfRepo, hfFile, sha256, quant, targetSoc, runtimeVersion, runtimeModelName,
@@ -76,7 +90,8 @@ export function sameFallbackSelection(a: FallbackSelection, b: FallbackSelection
     ? a.model.bundleFiles.length === b.model.bundleFiles.length && a.model.bundleFiles.every((f, i) => {
       const other = b.model.bundleFiles[i];
       return f.path === other.path && f.sha256 === other.sha256 && f.sizeBytes === other.sizeBytes;
-    }) : a.model[key] === b.model[key]);
+    // The quantization is filled in later, when the file is first read. That is no other file.
+    }) : a.model[key] === b.model[key] || (key === "quant" && (a.model.quant === null || b.model.quant === null)));
 }
 export interface FallbackOption {
   selection: FallbackSelection;
@@ -138,10 +153,18 @@ export const FALLBACK_CAPABILITY_LABELS: Record<FallbackCapability, string> = {
   PENDING: "Not evaluated: Qualcomm runtime scope not established this launch",
   UNAVAILABLE: "Unavailable; cannot select",
 };
+/** One step of a list. Round 2 is another model, tried after everything in round 1. */
+export interface FallbackStep {
+  lane: FallbackLane;
+  selection: FallbackSelection;
+  round: 1 | 2;
+}
 export interface FallbackChoices {
   options: Record<FallbackLane, FallbackOption[]>;
   unavailable: Record<FallbackLane, FallbackOption[]>;
   recommended: FallbackSlots;
+  /** The recommended list in its order: the same model in every way, then a smaller one. */
+  recommendedSteps: FallbackStep[];
   primary: FallbackSelection | null;
   requestedName: string | null;
 }
@@ -156,8 +179,8 @@ export interface FallbackChoices {
  */
 export function buildFallbackChoices(input: PlannerInput | null): FallbackChoices {
   const choices: FallbackChoices = {
-    options: { qairt: [], htp: [], gpu: [], cpu: [] }, recommended: emptyFallbackSlots(),
-    unavailable: { qairt: [], htp: [], gpu: [], cpu: [] },
+    options: noOptions(), recommended: emptyFallbackSlots(), recommendedSteps: [],
+    unavailable: noOptions(),
     primary: null, requestedName: null,
   };
   if (!input) return choices;
@@ -171,6 +194,7 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
     const lane = fallbackLane(candidate);
     if (!lane) continue;
     const model = input.installed.find((m) => m.id === candidate.modelId)!;
+    const way = input.gguf?.[model.id]?.ways.find((w) => w.backend === candidate.backend && w.computeUnit === candidate.computeUnit);
     const evidence = (input.geniexCompute ?? []).filter((e) => e.modelId === model.id && e.computeUnit === candidate.computeUnit);
     const confirmed = evidence.length > 0 && evidence.every((e) => e.status === "available") &&
       evidence.some((e) => e.execution && matchingComputeEvidence(e.execution, model,
@@ -189,7 +213,7 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
     // Order matters: a current confirmation outranks a historical one, and a
     // genuine refusal outranks both.
     const capability: FallbackCapability = code && code !== "compute-unknown" && !unprobed ? "UNAVAILABLE"
-      : !code && confirmed ? "CONFIRMED"
+      : !code && (confirmed || way?.confirmed) ? "CONFIRMED"
       : recorded ? "CONFIRMED_PREVIOUSLY"
       : unprobed ? "PENDING"
       : code === "compute-unknown" ? "EXPERIMENTAL" : "SUPPORTED";
@@ -202,6 +226,9 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
       thinkingPreference: model.thinkingPreference,
       exclusionCode: code,
       capability, capabilityReason: reason ?? (confirmed ? evidence.map((e) => e.reason).join("; ")
+        : candidate.backend === "bigmoe" ? t(way?.confirmed ? "fallback.reason.npuChecked"
+          : way?.untested ? "fallback.reason.npuUntested" : "fallback.reason.npu")
+        : candidate.backend === "llama_cpp" && candidate.computeUnit !== "cpu" ? t("fallback.reason.gpu")
         : candidate.backend === "llama_cpp" ? "Bundled llama.cpp CPU backend accepts installed GGUF; load success is not guaranteed."
         : candidate.backend === "qualcomm_npu" ? "Existing strict QAIRT artifact/runtime admission passes; execution is not confirmed."
         : evidence.map((e) => e.reason).join("; ")) };
@@ -219,14 +246,31 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
     choices[capability === "UNAVAILABLE" ? "unavailable" : "options"][lane].push(option);
   }
   const preferred = planModelExecution(input);
+  const sizeOf = (id: string) => input.installed.find((m) => m.id === id)?.sizeBytes ?? Infinity;
   const recommendedCandidates: FallbackOption[] = [];
+  /** Smaller members of the family. An option's own candidate does not say it: it was planned without a request. */
+  const weaker = new Set(preferred.candidates.filter((c) => c.relation === "weaker").map((c) => c.modelId));
+  /** Models of another family with a smaller file. Used when the family has no smaller one. */
+  const smaller: FallbackOption[] = [];
   for (const candidate of preferred.candidates) {
     const lane = fallbackLane(candidate);
     if (!lane) continue;
     const option = choices.options[lane].find((o) => o.selection.model.id === candidate.modelId &&
       o.selection.model.backend === candidate.backend && o.selection.computeUnit === candidate.computeUnit);
     if (!option) continue;
-    if (candidate.modelId === requested?.id && !choices.primary) choices.primary = option.selection;
+    if (candidate.modelId === requested?.id) {
+      const now = input.gguf?.[candidate.modelId]?.now;
+      if (!choices.primary || (now?.backend === candidate.backend && now.computeUnit === candidate.computeUnit)) {
+        choices.primary = option.selection;
+      }
+    }
+    // Loading an expert model takes long and much memory, and an untested NPU model needs a yes.
+    // The user can add both. GPU + CPU is no better a chance than the GPU.
+    const gguf = input.gguf?.[candidate.modelId];
+    if (gguf?.expert || lane === "gpu_cpu" ||
+        gguf?.ways.some((w) => w.untested && w.backend === candidate.backend && w.computeUnit === candidate.computeUnit)) continue;
+    if (requested && gguf && candidate.relation === "unclassified" && candidate.practicality !== "impractical" &&
+        candidate.modelId !== requested.id && sizeOf(candidate.modelId) < (requested.sizeBytes ?? 0)) smaller.push(option);
     // Unknown relationships and known-impractical plans are not recommendations.
     if (!requested || candidate.relation === "unclassified" || candidate.practicality === "impractical" ||
         option.capability === "EXPERIMENTAL" || option.capability === "PENDING" ||
@@ -235,11 +279,21 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
   }
   // Confidence first, then unchanged planner order. Family/name is never proof.
   recommendedCandidates.sort((a, b) => Number(b.capability === "CONFIRMED") - Number(a.capability === "CONFIRMED"));
-  for (const option of recommendedCandidates) {
-    const lane = fallbackLane(option.candidate)!;
-    if (choices.recommended[lane]) continue;
-    option.recommended = true;
-    choices.recommended[lane] = option.selection;
+  const largest = Math.max(...smaller.map((o) => sizeOf(o.selection.model.id)));
+  const one = smaller.find((o) => sizeOf(o.selection.model.id) === largest)?.selection.model.id;
+  const rounds = {
+    1: recommendedCandidates.filter((o) => !weaker.has(o.selection.model.id)),
+    2: recommendedCandidates.filter((o) => weaker.has(o.selection.model.id)),
+  };
+  if (!rounds[2].length) rounds[2] = smaller.filter((o) => o.selection.model.id === one);
+  for (const round of [1, 2] as const) {
+    for (const lane of FALLBACK_LANES) {
+      const option = rounds[round].find((o) => fallbackLane(o.candidate) === lane);
+      if (!option) continue;
+      option.recommended = true;
+      choices.recommended[lane] ??= option.selection;
+      choices.recommendedSteps.push({ lane, selection: option.selection, round });
+    }
   }
   for (const lane of FALLBACK_LANES) {
     choices.options[lane].sort((a, b) => Number(b.recommended) - Number(a.recommended) ||
@@ -247,6 +301,37 @@ export function buildFallbackChoices(input: PlannerInput | null): FallbackChoice
       (a.selection.model.id < b.selection.model.id ? -1 : a.selection.model.id > b.selection.model.id ? 1 : 0));
   }
   return choices;
+}
+
+function noOptions(): Record<FallbackLane, FallbackOption[]> {
+  return { qairt: [], htp: [], npu: [], npu_cpu: [], gpu: [], gpu_cpu: [], cpu: [] };
+}
+
+/** The user's list, in its order. */
+export function fallbackSteps(profile: FallbackProfile, choices: FallbackChoices): FallbackStep[] {
+  if (profile.mode === "off") return [];
+  if (profile.mode === "recommended") return choices.recommendedSteps;
+  return ([[1, profile.custom], [2, profile.customThen]] as const).flatMap(([round, slots]) =>
+    FALLBACK_LANES.flatMap((lane) => (slots?.[lane] ? [{ lane, selection: slots[lane]!, round }] : [])));
+}
+
+export const selectionKey = (s: FallbackSelection) => `${s.model.id}/${s.model.backend}/${s.computeUnit}`;
+
+/**
+ * What is left of the list after a target failed: everything behind it. A target that is not on the
+ * list only goes down in the first round, and has the whole second round. After NPU + CPU, the NPU
+ * alone is still another way. `tried`: what has already failed in this run.
+ */
+export function stepsAfter(
+  failed: { lane: FallbackLane; selection?: FallbackSelection }, steps: readonly FallbackStep[], tried?: ReadonlySet<string>,
+): FallbackStep[] {
+  const key = failed.selection && selectionKey(failed.selection);
+  const at = steps.findIndex((s) => selectionKey(s.selection) === key);
+  const from = FALLBACK_LANES.indexOf(failed.lane);
+  const round = at >= 0 ? steps[at].round : 1;
+  return steps.filter((s, i) => !tried?.has(selectionKey(s.selection)) &&
+    ((at >= 0 ? i > at : s.round === 2 || FALLBACK_LANES.indexOf(s.lane) > from) ||
+      (failed.lane === "npu_cpu" && s.lane === "npu" && s.round === round)));
 }
 
 /**
@@ -282,8 +367,7 @@ export function plannerRelatedKeys(input: PlannerInput | null): Set<string> {
  */
 export function profileConfiguredKeys(profile: FallbackProfile, choices: FallbackChoices): string[] {
   const keys: string[] = [];
-  for (const lane of FALLBACK_LANES) {
-    const selection = profile.mode === "custom" ? profile.custom[lane] : choices.recommended[lane];
+  for (const { lane, selection } of fallbackSteps(profile, choices)) {
     const option = resolveFallbackSelection(lane, selection, choices);
     if (!option) continue;
     const s = option.selection;

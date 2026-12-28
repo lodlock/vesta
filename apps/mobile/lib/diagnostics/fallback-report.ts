@@ -177,9 +177,9 @@ export function fallbackHeadline(snapshot: FallbackReportSnapshot): {
     case "fallback-succeeded":
       return {
         summary:
-          `fallback succeeded${record.primary?.preparation ? " (primary skipped, not attempted)" : ""}: ` +
-          `${lane(record.primary)} → ${lane(record.fallback)}` +
-          ` (${record.fallback?.modelName ?? "unknown model"})${armed}`,
+          `fallback succeeded${record.primary?.preparation ? (record.primary.preparation.attempted ? " (primary did not load)" : " (primary skipped, not attempted)") : ""}: ` +
+          `${[record.primary, record.fallback, ...(record.further ?? [])].map(lane).join(" → ")}` +
+          ` (${(record.further?.at(-1) ?? record.fallback)?.modelName ?? "unknown model"})${armed}`,
         attention: false,
       };
     case "consent":
@@ -209,7 +209,7 @@ export function fallbackHeadline(snapshot: FallbackReportSnapshot): {
       return { summary: `fallback failed to load${armed}`, attention: true };
     case "fallback-generate":
       return {
-        summary: record.primary?.preparation
+        summary: record.primary?.preparation && !record.primary.preparation.attempted
           ? `fallback attempted and failed after the primary was skipped${armed}`
           : `fallback attempted and failed after primary failure${armed}`,
         attention: true,
@@ -280,12 +280,15 @@ function check(label: string, value: FreshCheck): string {
 function skippedPrimaryLines(label: string, attempt: FallbackAttemptProvenance): string[] {
   const prep = attempt.preparation!;
   return [
-    `${label}: ${attempt.modelName || attempt.modelId || "unknown"} — NOT ATTEMPTED (skipped before load)`,
+    `${label}: ${attempt.modelName || attempt.modelId || "unknown"} — ` +
+      (prep.attempted ? "ITS LOAD FAILED" : "NOT ATTEMPTED (skipped before load)"),
     `  Exact identity: ${attempt.modelId || "none"} · ${attempt.backend} · ` +
       `${attempt.computeUnit} · ${attempt.lane ? FALLBACK_LANE_LABELS[attempt.lane] : "lane not resolved"}`,
     `  Skipped at: ${prep.stage} (${prep.code})` +
       (attempt.failure ? ` — ${attempt.failure.reason}` : ""),
-    "  Nothing was loaded and no generation was dispatched; no real attempt was spent.",
+    prep.attempted
+      ? "  It is certain that nothing stayed loaded; no generation was dispatched."
+      : "  Nothing was loaded and no generation was dispatched; no real attempt was spent.",
     ...(attempt.eligibility
       ? [
           `  Fallback eligible: ${attempt.eligibility.allowed ? "yes" : "no"}` +
@@ -590,9 +593,9 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
     "LAST FALLBACK EXECUTION",
     "Read-only. Process-local: session serials are meaningful only inside the",
     "process that issued them, so this is never persisted.",
-    `Automatic attempt budget in force: ${record?.attemptLimit ?? 2} (primary + one`,
-    "fallback). A further attempt exists only where the user explicitly authorized",
-    "one at a stall-recovery prompt, and those are listed separately below.",
+    `Automatic attempt budget in force: ${record?.attemptLimit ?? "not recorded"} (the primary and each`,
+    "step of the list once). Attempts that the user explicitly authorized at a",
+    "stall-recovery prompt are listed separately below.",
     ...(consumedInjection === null
       ? []
       : notApplicable
@@ -723,9 +726,10 @@ export function fallbackReportBlock(snapshot: FallbackReportSnapshot): string {
       ? record.fresh.flatMap((fresh) => [...freshLines(fresh), ""])
       : ["Fresh checks: not reached", ""]),
     ...attemptLines("Fallback", record.fallback),
+    ...(record.further ?? []).flatMap((step) => attemptLines("Next step", step)),
     // The slot number above is the contract's. With a skipped primary it is
     // still "attempt 2", and it is the run's FIRST real execution.
-    ...(record.fallback && record.primary?.preparation
+    ...(record.fallback && record.primary?.preparation && !record.primary.preparation.attempted
       ? ["  The primary was skipped, so this was the run's first real execution."]
       : []),
     "",
@@ -812,7 +816,7 @@ export function fallbackReportSummary(snapshot: FallbackReportSnapshot): string 
       record.primary?.lane ? FALLBACK_LANE_LABELS[record.primary.lane] : "lane not resolved"
     } · ${
       record.primary?.preparation
-        ? `NOT ATTEMPTED (skipped: ${record.primary.preparation.stage}, ${record.primary.preparation.code})`
+        ? `${record.primary.preparation.attempted ? "LOAD FAILED (" : "NOT ATTEMPTED (skipped: "}${record.primary.preparation.stage}, ${record.primary.preparation.code})`
         : `output ${record.primary?.output ?? "unknown"} · ${record.primary?.failure?.kind ?? "no failure"}`
     }`,
     ...(record.skipped?.length
@@ -842,7 +846,8 @@ export function fallbackReportSummary(snapshot: FallbackReportSnapshot): string 
     }`,
     `Fallback: ${
       record.fallback
-        ? `${record.fallback.modelName} · ${record.fallback.lane ? FALLBACK_LANE_LABELS[record.fallback.lane] : "lane not resolved"} · ${record.fallback.result}`
+        ? [record.fallback, ...(record.further ?? [])].map((a) =>
+            `${a.modelName} · ${a.lane ? FALLBACK_LANE_LABELS[a.lane] : "lane not resolved"} · ${a.result}`).join("; ")
         : "none"
     }`,
     // Two fixed-width facts rather than a per-interval list: a summary section

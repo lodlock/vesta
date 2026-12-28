@@ -330,17 +330,6 @@ export async function setGgufEngine(id: string, to: "llama_cpp" | "bigmoe"): Pro
   );
 }
 
-/** A chat, or the list of fallbacks, names this entry together with its engine. */
-export async function isPinnedModel(id: string): Promise<boolean> {
-  const d = await getDatabase();
-  const row = await d.getFirstAsync<{ n: number }>(
-    `SELECT (SELECT COUNT(*) FROM conversations WHERE instr(routing_override, ?) > 0) +
-            (SELECT COUNT(*) FROM config WHERE key = 'fallback_profile_v1' AND instr(value, ?) > 0) AS n`,
-    `"${id}"`, `"${id}"`,
-  );
-  return (row?.n ?? 0) > 0;
-}
-
 /**
  * Commits a downloaded NPU bundle: the paths the runtime resolved, the measured
  * total size, and the per-file manifest.

@@ -6,7 +6,7 @@ import { confirmNpuTarget } from "../lib/models/npu-fit-prompt";
 import { getFallbackProfile, setFallbackProfile } from "../lib/models/fallback-profile-settings";
 import { FALLBACK_LANES, FALLBACK_LANE_LABELS, buildFallbackChoices, defaultFallbackProfile,
   fallbackSelectionLabel, fallbackProvenance, fallbackThinkingSummary, fallbackLane,
-  resolveFallbackSelection, sameFallbackSelection,
+  resolveFallbackSelection, sameFallbackSelection, emptyFallbackSlots, fallbackSteps, selectionKey,
   FALLBACK_CAPABILITY_LABELS,
   type FallbackProfile, type FallbackLane, type FallbackOption,
   type FallbackSelection } from "../lib/models/fallback-profile";
@@ -16,6 +16,7 @@ import {
   thinkingSwitchControl,
 } from "../lib/models/thinking-capability";
 import { ThinkingBadge } from "../components/ThinkingBadge";
+import { t } from "../lib/strings";
 import { colors, spacing, radii, typography } from "../lib/theme";
 
 /** Settings only: reads advisory snapshots and writes one preference, never activates. */
@@ -92,6 +93,14 @@ export default function FallbackProfileScreen() {
   const dirty = JSON.stringify(saved) !== JSON.stringify(draft);
   const disabled = !loaded || saving;
   const slots = draft.mode === "custom" ? draft.custom : choices.recommended;
+  const steps = fallbackSteps(draft, choices);
+  // A way this phone or app does not have is shown only where something is saved or installed for it.
+  const lanes = FALLBACK_LANES.filter((lane) => lane === "gpu" || lane === "cpu" || slots[lane] ||
+    draft.customThen?.[lane] || choices.options[lane].length || choices.unavailable[lane].length);
+  const chooseThen = (lane: FallbackLane, value: FallbackSelection | null) => {
+    setDraft((p) => ({ ...p, customThen: { ...(p.customThen ?? emptyFallbackSlots()), [lane]: value } }));
+    setSaveError(null);
+  };
   const choose = (lane: FallbackLane, value: FallbackSelection | null) => {
     setDraft((p) => ({ ...p, custom: { ...p.custom, [lane]: value } }));
     setSaveError(null);
@@ -142,23 +151,35 @@ export default function FallbackProfileScreen() {
 
   return <ScrollView style={styles.container} contentContainerStyle={styles.content}>
     <Text style={styles.title}>Fallback profile</Text>
-    <Text style={styles.body}>Plan which installed models you would use if the primary is unavailable.
-      Saving this profile does not switch models. Automatic fallback is not enabled.</Text>
-    <Text style={styles.details}>Saved consent policy (reserved): {draft.askBeforeFallback
-      ? "Ask before each fallback switch."
-      : "Allow automatic eligible fallback switches."} This policy is read only here and is not executed yet.</Text>
+    <Text style={styles.body}>{t("fallback.intro")}</Text>
+    <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: draft.askBeforeFallback, disabled }}
+      disabled={disabled} testID="fallback-ask" style={[styles.control, draft.askBeforeFallback && styles.selected]}
+      onPress={() => { setDraft((p) => ({ ...p, askBeforeFallback: !p.askBeforeFallback })); setSaveError(null); }}>
+      <Text style={styles.button}>{t("fallback.ask")}</Text>
+    </TouchableOpacity>
+    {!draft.askBeforeFallback && <Text style={styles.details}>{t("fallback.askOff")}</Text>}
     {profileError && <View><Text style={styles.error}>{profileError}</Text>
       <TouchableOpacity accessibilityRole="button" onPress={() => void readProfile()}><Text style={styles.button}>Retry profile read</Text></TouchableOpacity>
     </View>}
     {!loaded && !profileError && <Text style={styles.body}>Loading saved profile…</Text>}
     <View style={styles.row}>
-      {(["recommended", "custom"] as const).map((mode) => <TouchableOpacity key={mode}
+      {(["recommended", "custom", "off"] as const).map((mode) => <TouchableOpacity key={mode}
         accessibilityRole="radio" accessibilityState={{ checked: draft.mode === mode, disabled }}
         disabled={disabled} style={[styles.control, draft.mode === mode && styles.selected]}
         onPress={() => setDraft((p) => ({ ...p, mode }))}>
-        <Text style={styles.button}>{mode === "recommended" ? "LODNARB recommended" : "Custom"}</Text>
+        <Text style={styles.button}>{mode === "recommended" ? "LODNARB recommended" : mode === "custom" ? "Custom" : t("fallback.mode.off")}</Text>
       </TouchableOpacity>)}
     </View>
+    {draft.mode === "off" && <Text style={styles.body}>{t("fallback.off")}</Text>}
+    {draft.mode === "custom" && choices.recommendedSteps.length > 0 && <TouchableOpacity accessibilityRole="button"
+      disabled={disabled || refreshing} testID="fallback-copy" style={styles.control} onPress={() => {
+        const lists = { 1: emptyFallbackSlots(), 2: emptyFallbackSlots() };
+        for (const s of choices.recommendedSteps) lists[s.round][s.lane] = s.selection;
+        setDraft((p) => ({ ...p, custom: lists[1], customThen: lists[2] }));
+        setSaveError(null);
+      }}>
+      <Text style={styles.button}>{t("fallback.copy")}</Text>
+    </TouchableOpacity>}
     <TouchableOpacity accessibilityRole="button" disabled={refreshing} style={styles.control} onPress={() => void refresh()}>
       <Text style={styles.button}>{refreshing ? "Reading evidence…" : "Refresh model evidence"}</Text>
     </TouchableOpacity>
@@ -171,8 +192,9 @@ export default function FallbackProfileScreen() {
       <Text style={styles.details} selectable>Current confirmation pending: {snapshot.computeScope.unobservable.join("; ")}. Recorded successes for this exact model, device and runtime stay historical until these can be read; they are not treated as incompatible.</Text>}
     <Text style={styles.body}>Recommendations use confirmed or supported pairings. Custom also allows Experimental / YMMV choices with a risk of failure or poor performance.
       No recommendation does not mean no available models.
-      Models can differ in size between lanes. Hybrid is not offered. Selecting a lane choice edits this profile; it does not activate that model.</Text>
-    {FALLBACK_LANES.map((lane) => {
+      Models can differ in size between lanes. Selecting a lane choice edits this profile; it does not activate that model.</Text>
+    <Text style={styles.body}>{t("fallback.largeNote")}</Text>
+    {draft.mode !== "off" && lanes.map((lane) => {
       const current = slots[lane];
       const missing = unavailable(lane, current);
       const label = current ? current.model.displayName : "None";
@@ -190,6 +212,7 @@ export default function FallbackProfileScreen() {
       const recommendedOption = choices.options[lane].find((o) => o.recommended) ?? null;
       return <View key={lane} testID={`fallback-lane-${lane}`} style={styles.card}>
         <Text style={styles.heading}>{FALLBACK_LANE_LABELS[lane]}</Text>
+        {lane === "cpu" && <Text style={styles.details}>{t("fallback.cpuNote")}</Text>}
         <Text style={styles.heading}>Selected:</Text>
         <Text style={styles.body} selectable>{label}{missing ? " — Unavailable" : ""}</Text>
         {selectedOption && <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[selectedOption.capability]}</Text>}
@@ -274,6 +297,31 @@ export default function FallbackProfileScreen() {
         </View>}
       </View>;
     })}
+    {draft.mode === "custom" && !!snapshot?.input && <View style={styles.card} testID="fallback-then">
+      <Text style={styles.heading}>{t("fallback.then")}</Text>
+      <Text style={styles.details}>{t("fallback.thenBody")}</Text>
+      {lanes.map((lane) => {
+        const current = draft.customThen?.[lane] ?? null;
+        return <View key={lane}>
+          <Text style={styles.heading}>{FALLBACK_LANE_LABELS[lane]}</Text>
+          {unavailable(lane, current) && <Text style={styles.error}>{current!.model.displayName} — Unavailable. It has been kept; no replacement is selected.</Text>}
+          <TouchableOpacity accessibilityRole="radio" accessibilityState={{ checked: current === null, disabled }} disabled={disabled}
+            testID={`fallback-then-${lane}-none`} style={[styles.option, current === null && styles.selected]}
+            onPress={() => chooseThen(lane, null)}><Text style={styles.body}>None</Text></TouchableOpacity>
+          {choices.options[lane].map((option) => {
+            const checked = !!current && sameFallbackSelection(current, option.selection);
+            return <TouchableOpacity key={selectionKey(option.selection)} accessibilityRole="radio"
+              accessibilityState={{ checked, disabled }} disabled={disabled}
+              testID={`fallback-then-${lane}-${option.selection.model.id}`} style={[styles.option, checked && styles.selected]}
+              onPress={() => void confirmNpuTarget(option.selection.model.id, option.selection.computeUnit)
+                .then((ok) => { if (ok) chooseThen(lane, option.selection); })}>
+              <Text style={styles.body}>{option.selection.model.displayName}</Text>
+              <Text style={styles.details}>{FALLBACK_CAPABILITY_LABELS[option.capability]}</Text>
+            </TouchableOpacity>;
+          })}
+        </View>;
+      })}
+    </View>}
     <View style={styles.card}>
       <Text style={styles.heading}>Preview (read only){dirty ? " — unsaved changes" : ""}</Text>
       <Text style={styles.heading}>Primary:</Text>
@@ -291,17 +339,17 @@ export default function FallbackProfileScreen() {
         <Text style={styles.details} selectable>{primaryThinking}</Text>}
       <Text style={styles.details}>Primary lane is planner inferred from evidence, not a confirmation of the currently loaded compute setting. LODNARB recommended and Custom describe profile choices, not active models.</Text>
       <Text style={styles.heading}>If unavailable:</Text>
-      {FALLBACK_LANES.map((lane) => {
-        const s = slots[lane];
-        if (s && choices.primary && sameFallbackSelection(s, choices.primary)) return null;
+      {lanes.filter((lane) => draft.mode !== "off" && !slots[lane]).map((lane) => <Text key={lane} style={styles.body}>
+        {`${FALLBACK_LANE_LABELS[lane]}: ${draft.mode === "custom" ? "None" : "No recommendation"}`}</Text>)}
+      {draft.mode === "off" && <Text style={styles.body}>{t("fallback.off")}</Text>}
+      {steps.filter(({ selection: s }) => !choices.primary || !sameFallbackSelection(s, choices.primary)).map(({ lane, selection: s, round }) => {
         const thinking = fallbackThinkingSummary(lane, s, choices);
-        return <View key={lane}>
-          <Text style={styles.body} selectable>{s ? `${fallbackSelectionLabel(s)}${unavailable(lane, s) ? " — Unavailable; not eligible" : ""}`
-            : `${FALLBACK_LANE_LABELS[lane]}: ${draft.mode === "custom" ? "None" : "No recommendation"}`}</Text>
+        return <View key={`${round}/${lane}`} testID={`fallback-step-${round}-${lane}`}>
+          <Text style={styles.body} selectable>{`${fallbackSelectionLabel(s)}${unavailable(lane, s) ? " — Unavailable; not eligible" : ""}`}</Text>
           {thinking && <Text style={styles.details} selectable>{thinking}</Text>}
         </View>;
       })}
-      <Text style={styles.details}>Advisory lane order: QAIRT, HTP NPU, GPU, CPU. Load success is not guaranteed.</Text>
+      <Text style={styles.details}>{t("fallback.order")} Load success is not guaranteed.</Text>
       {snapshot?.runtime.runtimeFault && <Text style={styles.error}>Runtime fault: {snapshot.runtime.runtimeFault}</Text>}
       {(snapshot?.runtime.activating || snapshot?.runtime.unloading) && <Text style={styles.body}>Model activation or unloading is in progress; refresh when it finishes.</Text>}
     </View>

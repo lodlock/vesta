@@ -237,7 +237,7 @@ it("defaults to recommended, previews the real primary, and never writes or exec
   expect(labels(tree)).toContain("GPU: No recommendation");
   expect(labels(tree)).toContain("llama / HTP NPU: No recommendation");
   expect(labels(tree).filter((s) => s === "Qwen3-4B-Instruct-2507 / QAIRT / NPU")).toHaveLength(1);
-  expect(labels(tree).some((s) => s.includes("Automatic fallback is not enabled"))).toBe(true);
+  expect(labels(tree).some((s) => s.includes("What LODNARB tries when a model fails"))).toBe(true);
   expect(setConfig).not.toHaveBeenCalled();
 });
 
@@ -329,15 +329,35 @@ it("shows missing snapshot evidence without inventing primary or recommendations
   expect(setConfig).not.toHaveBeenCalled();
 });
 
-it.each([true, false])("shows reserved saved consent policy %s without an execution control", async (askBeforeFallback) => {
+it.each([true, false])("shows and changes whether it asks before each step: %s", async (askBeforeFallback) => {
   const profile = defaultFallbackProfile(); profile.askBeforeFallback = askBeforeFallback;
   mockConfig[FALLBACK_PROFILE_KEY] = JSON.stringify(profile);
   const tree = await mount();
-  expect(labels(tree).some((s) => s.includes(askBeforeFallback
-    ? "Ask before each fallback switch." : "Allow automatic eligible fallback switches."))).toBe(true);
-  expect(labels(tree).some((s) => s.includes("read only here and is not executed yet"))).toBe(true);
+  const ask = () => tree.root.findByProps({ testID: "fallback-ask" }).props;
+  expect(ask().accessibilityState.checked).toBe(askBeforeFallback);
   expect(labels(tree).some((s) => s.includes("not a confirmation of the currently loaded compute setting"))).toBe(true);
   expect(setConfig).not.toHaveBeenCalled();
+  await act(async () => { ask().onPress(); });
+  await press(tree, "Save profile");
+  expect((await getFallbackProfile()).askBeforeFallback).toBe(!askBeforeFallback);
+});
+
+it("switches the list off, and starts the user's own from LODNARB's", async () => {
+  const tree = await mount();
+  await press(tree, "Off");
+  expect(tree.root.findAllByProps({ testID: "fallback-lane-cpu" })).toHaveLength(0);
+  await press(tree, "Save profile");
+  expect((await getFallbackProfile()).mode).toBe("off");
+  await press(tree, "Custom");
+  await press(tree, "Start from LODNARB's list");
+  await act(async () => { tree.root.findByProps({ testID: "fallback-qairt-none" }).props.onPress(); });
+  await press(tree, "Save profile");
+  const saved = await getFallbackProfile();
+  // The smaller model is the second round, and the CPU of the first one can be left out.
+  expect([saved.mode, saved.custom.qairt, saved.custom.cpu, saved.customThen!.cpu!.model.id]).toEqual(["custom", null, null, "cpu"]);
+  await act(async () => { tree.root.findByProps({ testID: "fallback-then-cpu-none" }).props.onPress(); });
+  await press(tree, "Save profile");
+  expect((await getFallbackProfile()).customThen!.cpu).toBeNull();
 });
 
 it("keeps full long names/targets, marks radio selection and None, and exposes usable touch sizing", async () => {

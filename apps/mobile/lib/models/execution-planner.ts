@@ -12,8 +12,11 @@ import type { InstalledModel, ModelArtifact, ModelBackendId } from "./types";
 import type { ObservedComputeEnvironment, ComputeEvidence } from "./compute-evidence";
 import type { ThinkingObservation } from "./thinking-capability";
 
-/** Pinned targets only: hybrid cannot honestly be described as NPU execution. */
-export type PlanComputeUnit = Exclude<GenieXComputeUnit, "hybrid">;
+/**
+ * `hybrid` is two processors together, and which two depends on the engine: NPU + CPU on the NPU
+ * engine, GPU + CPU on llama.cpp. GenieX's own hybrid is not planned.
+ */
+export type PlanComputeUnit = GenieXComputeUnit;
 export type CandidateRelation = "requested" | "alternate-representation" | "equivalent-model" | "weaker" | "unclassified";
 export interface ComputeCapability {
   modelId: string;
@@ -34,6 +37,23 @@ export interface ComputeCapability {
    */
   historical?: { evidence: ComputeEvidence; pending: string[] };
 }
+/** One way to run a GGUF: an engine and a unit, and why not when it cannot be used. */
+export interface GgufWay {
+  backend: "bigmoe" | "llama_cpp";
+  computeUnit: PlanComputeUnit;
+  reason: string | null;
+  /** A comparison with the CPU passed on this phone. */
+  confirmed?: boolean;
+  /** Nobody has tested this model on the NPU, so it is offered but not recommended. */
+  untested?: boolean;
+}
+/** Every way for one GGUF, whichever engine its entry is on now (`lib/compute/all-ways.ts`). */
+export interface GgufWays {
+  expert: boolean;
+  ways: readonly GgufWay[];
+  /** What a load of the entry uses without a pin. */
+  now: Pick<GgufWay, "backend" | "computeUnit"> | null;
+}
 export interface BackendBudget {
   backend: ModelBackendId;
   computeUnit: PlanComputeUnit;
@@ -48,6 +68,8 @@ export interface PlannerInput {
   npu: Pick<NpuReadiness, "inBuild" | "probed" | "available" | "reason" | "soc" | "runtimeVersion" | "chipsets">;
   /** Existing probe has no per-model/per-unit support matrix. Absent = unknown. */
   geniexCompute?: readonly ComputeCapability[];
+  /** By entry id. Without it a GGUF has llama.cpp's CPU only. */
+  gguf?: Readonly<Record<string, GgufWays>>;
   /** Current GenieX plugin scope as observed; an unreadable field is null. */
   geniexEnvironment?: ObservedComputeEnvironment;
   /** llama.rn is bundled/CPU-only; may be refused by supplied runtime evidence. */
@@ -98,7 +120,8 @@ const RELATION_ORDER: Record<CandidateRelation, number> = {
 };
 function backendRank(backend: ModelBackendId, unit: PlanComputeUnit): number {
   if (backend === "qualcomm_npu") return 0;
-  return unit === "npu" ? 1 : unit === "gpu" ? 2 : 3;
+  if (backend === "bigmoe" && unit === "hybrid") return 1.5;
+  return unit === "npu" ? 1 : unit === "gpu" ? 2 : unit === "hybrid" ? 2.5 : 3;
 }
 /**
  * Why a Qualcomm lane cannot be evaluated — distinguishing "nobody has asked"
@@ -160,13 +183,17 @@ export function planModelExecution(input: PlannerInput): ExecutionPlan {
         ? "alternate-representation" : "equivalent-model"
       : comparable && identity.paramsB! < preferred!.paramsB! ? "weaker" : "unclassified";
     // Honor existing installed ownership. QAIRT never acquires a llama plan;
-    // a portable GGUF never acquires a GenieX name or registration here.
+    // a portable GGUF never acquires a GenieX name or registration here. It has every way of the
+    // app's own two engines that was read for it.
     const units: PlanComputeUnit[] = model.backend === "geniex_llama_cpp"
       ? ["npu", "gpu", "cpu"] : [model.backend === "qualcomm_npu" ? "npu" : "cpu"];
-    for (const computeUnit of units) {
+    const own = model.backend === "llama_cpp" || model.backend === "bigmoe" ? input.gguf?.[model.id] : undefined;
+    const ways: readonly (Omit<GgufWay, "backend"> & { backend: ModelBackendId })[] =
+      own?.ways ?? units.map((computeUnit) => ({ backend: model.backend, computeUnit, reason: null }));
+    for (const { backend, computeUnit, reason: refusal } of ways) {
       const fit = ramFit(model.minRamMb && model.minRamMb > 0 ? model.minRamMb : null,
         input.device.totalRamMb);
-      const applicableBudgets = (input.budgets ?? []).filter((b) => b.backend === model.backend &&
+      const applicableBudgets = (input.budgets ?? []).filter((b) => b.backend === backend &&
         b.computeUnit === computeUnit && Number.isFinite(b.maxParamsB) && b.maxParamsB > 0);
       const overBudget = applicableBudgets.filter((b) =>
         identity.paramsB !== null && identity.paramsB > b.maxParamsB);
@@ -174,14 +201,14 @@ export function planModelExecution(input: PlannerInput): ExecutionPlan {
         : fit === "unknown" || (applicableBudgets.length > 0 && identity.paramsB === null) ? "unknown" : "practical";
       const candidate: PlanCandidate = {
         modelId: model.id, displayName: model.displayName, identity, artifact: model.artifact,
-        backend: model.backend, computeUnit, relation,
+        backend, computeUnit, relation,
         relativeStrength: equivalent ? "same-logical-model" : relation === "weaker" ? "smaller-in-family" : "unknown",
         practicality,
         compatibilityOverride: { required: false, recorded: model.chipsetOverride, reason: null },
         // Practicality outranks requested/equivalent/strength. Size only orders
         // known smaller members of the requested family, never unknown families.
         ranking: [practicality === "impractical" ? 1 : 0, RELATION_ORDER[relation],
-          relation === "weaker" ? -identity.paramsB! : 0, backendRank(model.backend, computeUnit)],
+          relation === "weaker" ? -identity.paramsB! : 0, backendRank(backend, computeUnit)],
         reasons: [relation, `RAM fit: ${fit}`, ...overBudget.map((b) => b.reason).sort()],
       };
       if (identity.paramsB === null) candidate.reasons.push("Model strength unknown; no size inferred.");
@@ -192,14 +219,13 @@ export function planModelExecution(input: PlannerInput): ExecutionPlan {
       if (comparable && identity.paramsB! > preferred!.paramsB!) {
         exclude("stronger-model", "Larger member of the requested family, outside fallback scope."); continue;
       }
-      if (tooLargeForMemory(model, input.installed, input.device.totalRamMb)) {
+      if (tooLargeForMemory({ ...model, backend }, input.installed, input.device.totalRamMb)) {
         exclude("too-large", "Too large for this phone's memory on this engine."); continue;
       }
-      if (model.backend === "bigmoe") {
-        // The user picks this engine; nothing falls back to it or away from it by itself.
-        exclude("not-a-fallback-lane", "The BigMoE engine is used only when it is selected."); continue;
-      }
-      if (model.backend === "qualcomm_npu") {
+      if (refusal !== null) { exclude("mode-unavailable", refusal); continue; }
+      if (backend === "bigmoe") {
+        if (!own) { exclude("modes-unread", "What the NPU engine can do with this model was not read."); continue; }
+      } else if (model.backend === "qualcomm_npu") {
         // Before the compatibility check, which takes one boolean and therefore
         // cannot tell an unprobed runtime from an absent one: it answers
         // "runtime-missing" for both, and said so about an NPU build whose

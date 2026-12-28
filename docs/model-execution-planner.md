@@ -6,7 +6,33 @@ pure function over snapshots. Its production consumers are the read-only
 Diagnostics snapshot adapter and advisory profile composition described below. It writes no registry
 or setting, performs no probes or loads, and does not change `selectBackend`,
 `routeModel`, activation, chat execution or the local import's “Try anyway”.
-User-facing fallback profile controls are advisory settings only; execution remains unwired.
+
+## The list of fallbacks (current, 2026-12-28)
+
+This section replaces everything below that speaks of one hop, of four lanes, of a missing hybrid lane
+or of BigMoE as no lane.
+
+- **Steps** (`fallback-profile.ts`): GenieX's two lanes where they exist, then NPU only, NPU + CPU, GPU,
+  GPU + CPU and CPU. A target is a model, an engine and a unit. `hybrid` means NPU + CPU on `bigmoe`
+  and GPU + CPU on `llama_cpp`. What a GGUF can do here comes from `lib/compute/all-ways.ts`,
+  whichever engine its entry is on.
+- **Recommended order:** the same model in every way except GPU + CPU, then one smaller model in the
+  same order: a smaller member of the family, otherwise the largest model with a smaller file.
+  Expert models, and NPU modes of a model nobody has tested, are only offered.
+- **The user's list** (`mode: "custom"`) has the same two rounds (`custom`, `customThen`). `mode: "off"`
+  switches fallbacks off. Older saved lists are read as they are.
+- **Going on** (`fallback-executor.ts`, `goOn`): after a failure without any output, of an eligible
+  class, the next step behind the failed one runs. NPU only is also tried after NPU + CPU. No target
+  runs twice, every step passes `fallbackTransitionDecision`, and `askBeforeFallback` asks each time.
+  A stall is still the user's decision.
+- **Memory first:** a session must have a receipt. A load that failed must have left nothing
+  (`lib/llm/holds-nothing.ts`): the NPU engine's process has ended, or llama.cpp holds no model.
+  GenieX cannot prove that, so a failed load there ends the run.
+- **A primary that does not load** enters the list under the same proof (`preparation.attempted: true`).
+- **Records:** `fallback` is the first step, `further` the ones after it, `recoveryHops` the user's.
+- **Unchanged:** a session that a fallback opened is kept for the next messages and gets no automatic
+  fallback of its own. The assistant overlay has no fallback, because it shows no output as it comes.
+- **Not enough memory** counts as a reason to go on only when more is free than the next file is long.
 
 ## Inputs and result
 
@@ -862,6 +888,8 @@ Fresh-check readers are implemented; see *One-hop fallback executor* below.
 GGUF tuning remains blocked on its existing prerequisites.
 
 ## One-hop fallback executor — implemented, 2026-10-08
+
+> Superseded where it says "one hop": see "The list of fallbacks" at the top. The gates are the same.
 
 `lib/llm/fallback-executor.ts` is the first real executor and the contract's only
 consumer. It is **deliberately one hop**: a primary attempt and at most ONE

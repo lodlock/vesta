@@ -27,6 +27,7 @@ import {
   currentEngineOwner,
   type CancelAuthority,
   type EngineClaim,
+  turnIsRunning,
 } from "./engine-owner";
 import {
   cleanupReceipt,
@@ -673,7 +674,12 @@ export function loadModel(
     }
 
     if (backendModel && lane === "bigmoe") {
-      await bigMoeBackend.prepare(backendModel);
+      if (backendModel.id && options?.computeUnit !== undefined) {
+        const { withPinnedCompute } = require("../bigmoe/settings") as typeof import("../bigmoe/settings");
+        await withPinnedCompute(backendModel.id, options.computeUnit, () => bigMoeBackend.prepare(backendModel));
+      } else {
+        await bigMoeBackend.prepare(backendModel);
+      }
       if (sessionMatches(backendModel)) return;
       await releaseForLoad("bigmoe");
       // No fallback, as on the other declared lanes: the backend says what went wrong.
@@ -686,10 +692,13 @@ export function loadModel(
     }
 
     // The saved choice of processor belongs to an entry. A pinned load (a fallback, or a
-    // conversation's own model) names the CPU, which is this lane's only unit there.
-    const entry = backendModel?.id && options?.computeUnit === undefined ? { ...backendModel, id: backendModel.id } : null;
-    const compute = entry ? await computeChoice().currentLlamaCompute(entry) : "cpu";
-    if (entry) llamaCppWanted.set(entry.id, compute);
+    // conversation's own model) names its own, and leaves the saved one as it is.
+    const entry = backendModel?.id ? { ...backendModel, id: backendModel.id } : null;
+    const pinned = options?.computeUnit;
+    const compute = !entry || pinned === "cpu" || pinned === "npu" ? "cpu"
+      : pinned ? await computeChoice().pinnedLlamaCompute(entry, pinned) : await computeChoice().currentLlamaCompute(entry);
+    // After a pinned load, choosing the entry itself still means its own choice.
+    if (entry) llamaCppWanted.set(entry.id, pinned ? await computeChoice().currentLlamaCompute(entry) : compute);
     if (backendModel) await contextStore().prepareContext(backendModel);
     const wantedContext = backendModel ? contextLabel(backendModel) : null;
     if (context && currentModelPath === modelPath && llamaCppCompute === compute &&
@@ -778,6 +787,11 @@ export function loadModel(
         // Whatever is still open is not what was asked for.
         await releaseForLoad("llama_cpp");
         const reason = err instanceof GpuStartError ? err.message : redactSecrets(err instanceof Error ? err.message : String(err));
+        // In a turn the list of fallbacks goes on, or the turn says what failed.
+        if (pinned || turnIsRunning()) {
+          throw adapterAttemptFailure(new Error(reason), { backend: "llama_cpp", operation: "load" },
+            "compute-unavailable", "A GPU mode did not start; see docs/COMPUTE-MODES.md.");
+        }
         await computeChoice().askAfterFailure(entry, compute, reason).catch(() => undefined);
         // The question to the user is open. No other model or processor may start behind it.
         throw adapterAttemptFailure(new Error(reason), { backend: "llama_cpp", operation: "load" },

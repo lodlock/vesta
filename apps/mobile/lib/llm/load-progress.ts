@@ -10,14 +10,20 @@ interface LoadProgress {
   startedAt: number | null;
   /** The runtime's own figure, or null when it gives none. */
   percent: number | null;
+  /** What the same load took the last time, in milliseconds. */
+  expected: number | null;
 }
 
-const NONE: LoadProgress = { startedAt: null, percent: null };
+const NONE: LoadProgress = { startedAt: null, percent: null, expected: null };
 export const useLoadProgress = create<LoadProgress>(() => NONE);
 
 export function beginModelLoad(now = Date.now()): void {
   markStartup("modelLoadBegin");
-  useLoadProgress.setState({ startedAt: now, percent: null });
+  useLoadProgress.setState({ startedAt: now, percent: null, expected: null });
+}
+
+export function expectModelLoad(ms: number | null): void {
+  if (useLoadProgress.getState().startedAt !== null) useLoadProgress.setState({ expected: ms });
 }
 
 export function endModelLoad(): void {
@@ -37,5 +43,7 @@ export function noteModelLoadPercent(raw: number): void {
 export function modelLoadText(p: LoadProgress, now: number): string {
   if (p.percent !== null) return t("model.loading.percent", { percent: p.percent });
   const seconds = p.startedAt === null ? 0 : Math.max(0, Math.floor((now - p.startedAt) / 1000));
+  const expected = p.expected === null ? 0 : Math.round(p.expected / 1000);
+  if (expected > 1) return t("model.loading.expected", { seconds, expected });
   return seconds < 1 ? t("model.loading") : t("model.loading.seconds", { seconds });
 }

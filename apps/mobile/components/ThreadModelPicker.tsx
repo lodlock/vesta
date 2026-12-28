@@ -31,6 +31,8 @@ import {
   type ThreadRoutingState,
 } from "../lib/models/thread-routing";
 import { prepareNpuBackend } from "../lib/models/npu-ready";
+import { lastLoadMs } from "../lib/llm/load-times";
+import { t } from "../lib/strings";
 import { colors, radii, spacing, typography } from "../lib/theme";
 import type { ExecutionTarget } from "../lib/models/fallback-execution-contract";
 import type { ThreadChoiceAdmission } from "../lib/llm/thread-target";
@@ -102,6 +104,7 @@ export function ThreadModelPicker({
 }: Props) {
   const [planGroups, setPlanGroups] = useState<PlanModelGroup[] | null>(null);
   const [options, setOptions] = useState<FallbackOption[] | null>(null);
+  const [loadTimes, setLoadTimes] = useState<Record<string, number | null>>({});
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
   const [choosing, setChoosing] = useState<string | null>(null);
@@ -129,7 +132,11 @@ export function ThreadModelPicker({
         return;
       }
       const choices = buildFallbackChoices(snapshot.input);
-      setOptions(threadTargetOptions(choices));
+      const found = threadTargetOptions(choices);
+      const times = await Promise.all(found.map(({ selection: s }) => lastLoadMs(s.model.id, s.model.backend, s.computeUnit)));
+      if (!live) return;
+      setLoadTimes(Object.fromEntries(found.map((o, i) => [threadTargetKey(optionTarget(o)), times[i]])));
+      setOptions(found);
       setUnavailable(
         routing.kind === "override"
           ? (() => {
@@ -180,6 +187,7 @@ export function ThreadModelPicker({
               A choice here applies to this conversation only. The globally selected model and
               the fallback profile are not changed.
             </Text>
+            <Text style={styles.scope}>{t("thread.loadNote")}</Text>
             {readError && <Text style={styles.warning}>{readError}</Text>}
             {chooseError && (
               <Text style={styles.warning} testID="thread-model-choose-error">
@@ -216,6 +224,9 @@ export function ThreadModelPicker({
                     {FALLBACK_CAPABILITY_LABELS[option.capability]}
                     {key === currentKey ? " · current" : ""}
                     {key === choosing ? " · checking…" : ""}
+                  </Text>
+                  <Text style={styles.label}>
+                    {loadTimes[key] ? t("thread.loadTime", { seconds: Math.max(1, Math.round(loadTimes[key]! / 1000)) }) : t("thread.loadUnknown")}
                   </Text>
                 </TouchableOpacity>
               );

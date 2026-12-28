@@ -65,7 +65,7 @@ describe("the NPU modes of the same entry", () => {
   const dense = { layers: 36, sizeBytes: 2.4e9 };
 
   it("can be chosen directly", async () => {
-    mockPlan = { offers: offers(null), dense, move: null, ask: "npu_only", pinned: false };
+    mockPlan = { offers: offers(null), dense, move: null, ask: "npu_only" };
     await mount(<ComputeCard model={model} />);
     expect(texts()).toContain("Engine: llama.cpp");
     expect(texts()).toContain("LODNARB asks about it");
@@ -76,7 +76,7 @@ describe("the NPU modes of the same entry", () => {
   });
 
   it("are what Automatic means for a tested model, also when it is chosen again", async () => {
-    mockPlan = { offers: offers(null), dense, move: "npu_only", ask: null, pinned: false };
+    mockPlan = { offers: offers(null), dense, move: "npu_only", ask: null };
     mockConfig["llama_compute:m"] = "cpu";
     await mount(<ComputeCard model={model} />);
     expect(texts()).toContain("Now: NPU only.");
@@ -85,13 +85,12 @@ describe("the NPU modes of the same entry", () => {
   });
 
   it("say why not, and a failed change says so too", async () => {
-    mockPlan = { offers: offers("another chip"), dense: null, move: null, ask: null, pinned: true };
+    mockPlan = { offers: offers("another chip"), dense: null, move: null, ask: null };
     await mount(<ComputeCard model={model} />);
     expect([state("npu").disabled, state("gpu").disabled]).toEqual([true, false]);
     expect(texts()).toContain("another chip");
-    expect(texts()).toContain("pick a model there again");
     await act(async () => tree.unmount());
-    mockPlan = { offers: offers(null), dense, move: null, ask: null, pinned: false };
+    mockPlan = { offers: offers(null), dense, move: null, ask: null };
     mockRunOnNpu.mockResolvedValueOnce({ ok: false, reason: "file gone" });
     await mount(<ComputeCard model={model} />);
     await press("compute-m-npu_cpu");

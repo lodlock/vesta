@@ -189,6 +189,26 @@ it("a fallback or a conversation's own model stays on the CPU it names", async (
   expect(loadedSession()).toMatchObject({ computeUnit: "gpu" });
 });
 
+it("a fallback or a conversation's own model can name the GPU, and the saved choice stays", async () => {
+  await load({ computeUnit: "gpu" });
+  expect(loadedSession()).toMatchObject({ computeUnit: "gpu" });
+  expect(sessionMatches(model)).toBe(false);
+  await load({ computeUnit: "hybrid" });
+  expect(loadedSession()).toMatchObject({ computeUnit: "hybrid" });
+  expect(mockConfig["llama_compute:m"]).toBeUndefined();
+  await load();
+  expect(loadedSession()).toMatchObject({ computeUnit: "cpu" });
+  expect(mockMost).toBe(1);
+});
+
+it("a GPU that fails for a named load asks nothing: the list goes on", async () => {
+  mockWrong = 7;
+  const error = await caught(load({ computeUnit: "gpu" }));
+  expect(classifyAttemptFailure(error).kind).toBe("compute-unavailable");
+  expect([isLoaded(), mockAlive]).toEqual([false, 0]);
+  expect(Alert.alert).not.toHaveBeenCalled();
+});
+
 it("the default from the settings applies where it can, and the own choice comes first", async () => {
   mockConfig.compute_default = "gpu_cpu";
   await load();

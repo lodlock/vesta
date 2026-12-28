@@ -65,10 +65,12 @@ import {
 import { startLodnarbService } from "../native/lodnarb-service";
 import { prepareNpuBackend } from "../models/npu-ready";
 import { beginModelLoad, endModelLoad } from "../llm/load-progress";
+import { timedLoad } from "../llm/load-times";
 import { needsQualcommRuntime } from "../models/npu-compat";
 import { backendModelRef } from "../llm/backends/registry";
 import { timePhase, markSkippedModel } from "../dev/startup-trace";
 import { settleEngine } from "../bigmoe/one-entry";
+import { moveSavedTargets } from "../models/saved-targets";
 import { afterFirstScreen } from "../navigation/first-screen";
 import * as FileSystem from "expo-file-system/legacy";
 import {
@@ -433,6 +435,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       // Only from the cache: this is also a focus effect, and an unread
       // conversation is read before its first turn anyway. A live session is
       // never replaced here; the next TURN does that, under its engine claim.
+      await moveSavedTargets();
       const routing = cachedThreadRouting(get().conversationId);
       if (routing?.kind === "chatgpt_plan") {
         // A remote ChatGPT-plan thread: its turns never use the local engine, so opening it
@@ -480,37 +483,38 @@ export const useChatStore = create<ChatState>((set, get) => {
           set({ modelLoading: true });
           beginModelLoad();
           const perf = perfToLlmOptions(await getPerfSettings());
-          await loadModel(active.filePath, {
+          const chosen = active;
+          await timedLoad(chosen, null, () => loadModel(chosen.filePath, {
             ...perf,
-            contextSize: active.contextSize,
+            contextSize: chosen.contextSize,
             gpuLayers: 0,
-            chatTemplate: active.chatTemplate ?? undefined,
+            chatTemplate: chosen.chatTemplate ?? undefined,
             // Routes an NPU row to the Qualcomm backend. Absent for a GGUF,
             // which is what keeps every other caller on llama.cpp.
             backendModel: backendModelRef({
-              ...active,
+              ...chosen,
               // Carried so a run record can name the installed model, not just
               // whatever it was called at generation time.
-              id: active.id,
-              filePath: active.filePath,
-              artifact: active.artifact,
+              id: chosen.id,
+              filePath: chosen.filePath,
+              artifact: chosen.artifact,
               // The row's own runtime. Without it a restored GenieX model is
               // indistinguishable from a portable GGUF and lands on the CPU.
-              backend: active.backend,
-              contextSize: active.contextSize,
-              displayName: active.displayName,
-              chatTemplate: active.chatTemplate,
-              targetSoc: active.targetSoc,
-              runtimeVersion: active.runtimeVersion,
-              quant: active.quant,
-              tokenizerPath: active.tokenizerPath,
-              runtimeModelName: active.runtimeModelName,
-              sharedArtifactOf: active.sharedArtifactOf ?? null,
+              backend: chosen.backend,
+              contextSize: chosen.contextSize,
+              displayName: chosen.displayName,
+              chatTemplate: chosen.chatTemplate,
+              targetSoc: chosen.targetSoc,
+              runtimeVersion: chosen.runtimeVersion,
+              quant: chosen.quant,
+              tokenizerPath: chosen.tokenizerPath,
+              runtimeModelName: chosen.runtimeModelName,
+              sharedArtifactOf: chosen.sharedArtifactOf ?? null,
               // Carried for the same reason as `backend`: a restored row that
               // recorded an import-time chipset override must still load.
-              chipsetOverride: active.chipsetOverride,
+              chipsetOverride: chosen.chipsetOverride,
             }),
-          });
+          }));
           // Cold-start prefix cache: restore the stable prefix's KV state from
           // disk BEFORE any completion, so the first turn skips the ~30s cold
           // prefill. Awaited to guarantee the ordering; failures start cold.

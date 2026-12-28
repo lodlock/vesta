@@ -31,8 +31,6 @@ export interface NpuPlan {
   move: BigMoeCompute | null;
   /** What it takes only after a yes: nobody has tested this ordinary model on the NPU. */
   ask: BigMoeCompute | null;
-  /** A chat or the fallback list names this entry on its present engine. Automatic leaves it there. */
-  pinned: boolean;
 }
 
 const askedKey = (id: string) => `npu_offer:${id}`;
@@ -41,20 +39,20 @@ const askedKey = (id: string) => `npu_offer:${id}`;
 export async function npuPlan(model: Row): Promise<NpuPlan | null> {
   if (!isBigMoeBuild() || model.backend !== "llama_cpp" || model.artifact !== "gguf" || model.role !== "primary" ||
       model.state !== "ready") return null;
-  const [verdict, probe, pinned, asked] = await Promise.all([
+  const [verdict, probe, asked] = await Promise.all([
     previewRegistration(model.id), bigMoeNative()?.probe().catch(() => null) ?? null,
-    registry().isPinnedModel(model.id), getConfig(askedKey(model.id)),
+    getConfig(askedKey(model.id)),
   ]);
   if (!verdict.ok) {
-    return { offers: bigMoeOffers(probe, null).map((o) => ({ ...o, reason: verdict.reason })), dense: null, move: null, ask: null, pinned };
+    return { offers: bigMoeOffers(probe, null).map((o) => ({ ...o, reason: verdict.reason })), dense: null, move: null, ask: null };
   }
   const { dense } = verdict;
   const best = defaultCompute(computeOffers(probe, dense), dense);
   const tested = !dense || (fitsWhole(dense) && !untested(dense));
   return {
-    offers: bigMoeOffers(probe, dense), dense, pinned,
-    move: tested && !pinned ? best : null,
-    ask: tested || pinned || asked ? null : best,
+    offers: bigMoeOffers(probe, dense), dense,
+    move: tested ? best : null,
+    ask: tested || asked ? null : best,
   };
 }
 
@@ -99,7 +97,7 @@ export async function settleEngine(model: InstalledModel, ask: boolean): Promise
     if (preset === "cpu" || preset === "gpu" || preset === "gpu_cpu") return null;
     const plan = await npuPlan(model);
     if (!plan) return null;
-    const wished = preset && !plan.pinned && plan.offers.find((o) => o.mode === preset)?.reason === null ? bigMoeCompute(preset) : null;
+    const wished = preset && plan.offers.find((o) => o.mode === preset)?.reason === null ? bigMoeCompute(preset) : null;
     let go = !!(wished ?? plan.move);
     if (!go && plan.ask && ask && AppState.currentState === "active") {
       go = await askForNpu(model.displayName, plan.ask);

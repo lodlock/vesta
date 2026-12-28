@@ -1,6 +1,6 @@
 /**
- * The first real fallback executor: one primary attempt, and at most ONE
- * fallback — per run AND per session.
+ * The fallback executor: one primary attempt, then the steps of the user's list, one after another,
+ * until one answers.
  *
  * ## What this is
  *
@@ -20,23 +20,13 @@
  * the profile's; this module picks ONE lane from the profile's own order and
  * then asks the contract whether that exact target may run.
  *
- * ## The one-hop bound, and why it is still structural
+ * ## Why a run always ends
  *
- * AUTOMATIC fallback is primary plus one lane, and nothing else. The bound is
- * {@link FALLBACK_ATTEMPT_LIMIT}, asserted before the fallback attempt and
- * recorded in the provenance, and it is a bound on what LODNARB does BY ITSELF.
- *
- * There IS now a loop over attempts, and the thing that keeps the bound honest
- * is that there is exactly one way back to the top of it: the user choosing
- * `next-fallback` at a stall-recovery prompt (`lib/llm/stall-recovery.ts`).
- * Every other path out of the loop body returns or terminalizes. So a second
- * hop cannot happen because a counter drifted, because a retry was added, or
- * because a failure was reclassified — it happens because somebody tapped a
- * button that named the model it was about to try. The record keeps the two
- * apart by construction: {@link FallbackExecutionRecord.fallback} is the
- * automatic attempt, {@link FallbackExecutionRecord.recoveryHops} is every
- * attempt that needed a human, and {@link
- * FallbackExecutionRecord.explicitRecoveryHops} counts the authorizations.
+ * The list is finite and no target is tried twice ({@link FALLBACK_ATTEMPT_LIMIT}). A step is only
+ * taken after a failure without any output, of a kind that another way may not have, and after the
+ * engine before it has let go of its memory for certain. A stall is no such failure: there the user
+ * decides (`lib/llm/stall-recovery.ts`), and the record keeps those hops apart
+ * ({@link FallbackExecutionRecord.recoveryHops}).
  *
  * A user-authorized hop reuses the contract's cleanup proof
  * (`attemptCleanupFromReceipt` → `cleanupAuthorization`) and its fresh
@@ -52,19 +42,8 @@
  * must have been authoritatively released, and the next target must pass the
  * same fresh gate an automatic hop passes.
  *
- * The other loop in this module is in {@link oneHopFallbackTarget}, and it
- * walks PROFILE SLOTS, not attempts: it skips lanes the user left as None, and
- * it stops at the first lane that has a saved choice. It never tries a second
- * lane because the first one was refused — a refused target is terminal, not a
- * reason to go shopping.
- *
- * The bound is per run, and a run reads the LOADED session as its primary — so
- * on the turn after a successful fallback the primary is the fallback, and
- * descending one lane again would walk the session two lanes down with each
- * run honestly reporting one hop. {@link FallbackExecutorPorts.stickySession}
- * closes that: a session a fallback opened gets no AUTOMATIC fallback of its
- * own. The rule and its sentence live in `lib/llm/fallback-stickiness.ts`,
- * with the rest of the stickiness policy.
+ * A session that a fallback opened gets no AUTOMATIC fallback of its own in later turns
+ * ({@link FallbackExecutorPorts.stickySession}, `lib/llm/fallback-stickiness.ts`).
  *
  * What that bound is not is a ceiling on what the USER may authorize. A later
  * turn on such a session that stalls again is a new stall event, and
@@ -130,6 +109,7 @@ import {
   fallbackFailureDecision,
   fallbackTransitionDecision,
   freshAttemptDecision,
+  MAX_ATTEMPTS,
   type AttemptCleanup,
   type AttemptFailure,
   type ContractDecision,
@@ -145,7 +125,6 @@ import {
 } from "../models/fallback-execution-contract";
 import {
   FALLBACK_CAPABILITY_LABELS,
-  FALLBACK_LANES,
   FALLBACK_LANE_LABELS,
   buildFallbackChoices,
   fallbackLane,
@@ -153,17 +132,22 @@ import {
   fallbackThinkingSummary,
   plannerRelatedKeys,
   profileConfiguredKeys,
+  fallbackSteps,
   resolveFallbackSelection,
+  selectionKey,
+  stepsAfter,
   type FallbackChoices,
   type FallbackLane,
   type FallbackOption,
   type FallbackProfile,
+  type FallbackSelection,
 } from "../models/fallback-profile";
 import type { PlanComputeUnit, PlannerInput } from "../models/execution-planner";
 import type { InstalledModel } from "../models/types";
 import {
   configuredFallbackWalk,
   describeSkippedCandidate,
+  emptyLaneNotes,
   type PrimaryPreparationFailure,
   type SkippedCandidate,
 } from "./candidate-chain";
@@ -176,20 +160,12 @@ import {
 } from "../models/thread-routing";
 
 /**
- * Primary + at most one fallback. The whole of the AUTOMATIC budget.
+ * The primary and every step of the list, once each. The whole of the AUTOMATIC budget.
  *
- * The contract permits the original request plus four lanes; this executor
- * deliberately does not use that headroom on its own.
- *
- * It is not a bound on attempts in general, and that distinction is the whole
- * of the stall-recovery design: a user who chooses `next-fallback` at a stall
- * prompt authorizes one further hop each time they choose it, and those
- * attempts are counted in `recoveryHops` / `explicitRecoveryHops` rather than
- * against this number. Raising this constant would change what LODNARB does
- * unasked, which is a different decision entirely and is not what an explicit
- * recovery continuation needs.
+ * A user who chooses `next-fallback` at a stall prompt authorizes one further hop each time, and
+ * those attempts are counted in `recoveryHops` / `explicitRecoveryHops` and not against this number.
  */
-export const FALLBACK_ATTEMPT_LIMIT = 2;
+export const FALLBACK_ATTEMPT_LIMIT = MAX_ATTEMPTS;
 
 /**
  * The zero-output bound, which no longer lives here.
@@ -337,7 +313,9 @@ export interface FallbackExecutorPorts {
   /** Does this exact row's payload/manager registration still resolve? */
   payloadCheck(model: InstalledModel): Promise<FreshCheck>;
   /** Current backend pressure/budget. `unknown` where nothing reads one. */
-  resourceCheck(option: FallbackOption): FreshCheck;
+  resourceCheck(option: FallbackOption): FreshCheck | Promise<FreshCheck>;
+  /** Whether a load that failed left nothing behind. Without it the run ends there. */
+  holdsNothing?(backend: InstalledModel["backend"]): Promise<boolean>;
   /** Ask the user. Must resolve false on a surface that cannot ask. */
   consent(proposal: FallbackConsentProposal): Promise<boolean | FallbackConsentAnswer>;
   /**
@@ -627,38 +605,23 @@ export type FallbackGenerationResult =
 // ── Target selection ─────────────────────────────────────────────────────
 
 /**
- * The ONE fallback target, from the profile's own lane order.
- *
- * Fallback descends: the chain this project documents is QAIRT → HTP → GPU →
- * CPU, so the candidate is the first lane BELOW the primary's. A primary
- * already on CPU has nothing below it and gets no fallback — which is correct
- * and not an oversight: promoting a CPU turn to the NPU after a failure would
- * be an escalation rather than a fallback, and nothing has established that
- * the faster lane would do better with the thing that just failed.
+ * The next target of the user's list after one that failed (`stepsAfter`).
  *
  * A lane the user left as None is skipped, with its reason recorded. A lane
  * that HAS a saved choice which no longer resolves STOPS the search: that is
  * target identity drift, and the answer to it is a refusal, not the next lane.
  */
 export function oneHopFallbackTarget(
-  primaryLane: FallbackLane,
+  failed: { lane: FallbackLane; selection?: FallbackSelection },
   profile: FallbackProfile,
   choices: FallbackChoices,
+  tried?: ReadonlySet<string>,
 ):
   | { target: ExecutionTarget; option: FallbackOption; skipped: string[] }
   | { target: null; reason: string; skipped: string[] } {
-  const skipped: string[] = [];
-  const below = FALLBACK_LANES.slice(FALLBACK_LANES.indexOf(primaryLane) + 1);
-  for (const lane of below) {
-    const selection =
-      profile.mode === "custom" ? profile.custom[lane] : choices.recommended[lane];
-    if (!selection) {
-      skipped.push(
-        `${FALLBACK_LANE_LABELS[lane]}: no ` +
-          `${profile.mode === "custom" ? "saved choice" : "recommendation"} for this lane.`,
-      );
-      continue;
-    }
+  const skipped = emptyLaneNotes(failed.lane, profile, choices);
+  const steps = stepsAfter(failed, fallbackSteps(profile, choices), tried);
+  for (const { lane, selection } of steps) {
     const option = resolveFallbackSelection(lane, selection, choices);
     if (!option) {
       return {
@@ -676,9 +639,9 @@ export function oneHopFallbackTarget(
   return {
     target: null,
     skipped,
-    reason: below.length
-      ? `No lane below ${FALLBACK_LANE_LABELS[primaryLane]} has a selected fallback choice.`
-      : `${FALLBACK_LANE_LABELS[primaryLane]} is the last lane in the profile order; ` +
+    reason: failed.lane !== "cpu"
+      ? `No lane below ${FALLBACK_LANE_LABELS[failed.lane]} has a selected fallback choice.`
+      : `${FALLBACK_LANE_LABELS[failed.lane]} is the last lane in the profile order; ` +
         "there is nothing below it to fall back to.",
   };
 }
@@ -861,10 +824,8 @@ async function settleAbandonedCancel(
  * model that did not fail.
  *
  * Null — no fallback — when the session has no registry row (a bare-path
- * caller), when its row is gone from the fresh input, or when its compute unit
- * is `hybrid`, which is not a profile lane: hybrid is HTP *and* CPU with no
- * single processor to name, so there is no position in the lane order to fall
- * back from.
+ * caller), when its row is gone from the fresh input, or when it ran in GenieX's
+ * own hybrid mode, which has no place in the list.
  */
 export function primaryExecutionTarget(
   session: LoadedSessionIdentity,
@@ -885,30 +846,24 @@ export function primaryExecutionTarget(
       reason: `The loaded session's model row (${session.modelId}) is no longer installed.`,
     };
   }
-  if (session.computeUnit === "hybrid") {
-    return {
-      target: null,
-      reason:
-        "The primary session runs hybrid HTP+CPU, which is not one of the profile's lanes.",
-    };
-  }
-  const computeUnit = session.computeUnit as PlanComputeUnit;
-  const lane = fallbackLane({ backend: row.backend, computeUnit });
+  // The session's engine, which for a GGUF need not be the one its entry is on now.
+  const { backend, computeUnit } = session;
+  const lane = fallbackLane({ backend, computeUnit });
   if (!lane) {
     return {
       target: null,
       reason:
-        `The primary session's ${row.backend}/${computeUnit} pairing is not one of ` +
+        `The primary session's ${backend}/${computeUnit} pairing is not one of ` +
         "the profile's lanes.",
     };
   }
-  return { target: { lane, selection: fallbackSelection(row, { computeUnit }) }, row };
+  return { target: { lane, selection: fallbackSelection(row, { backend, computeUnit }) }, row };
 }
 
 // ── The executor ─────────────────────────────────────────────────────────
 
 /**
- * Run one generation, with at most one fallback attempt.
+ * Run one generation, and the steps of the list when it fails.
  *
  * Resolves with the primary's result when the primary succeeds, with the
  * fallback's result (and a `fallback` summary) when a fallback succeeds, and
@@ -1208,7 +1163,7 @@ export async function runGenerationWithFallback(
         // of that holds, C refuses and says which part failed.
         const advisory =
           profile && primaryStallChoices && primaryStallTarget
-            ? oneHopFallbackTarget(primaryStallTarget.lane, profile, primaryStallChoices)
+            ? oneHopFallbackTarget(primaryStallTarget, profile, primaryStallChoices)
             : null;
         const advisoryTarget = advisory && advisory.target !== null ? advisory.target : null;
         const advisoryRefusal =
@@ -1615,9 +1570,7 @@ export async function runGenerationWithFallback(
           modelId: primarySession.modelId ?? "",
           modelName: primaryStallRow?.displayName ?? "",
           backend: primarySession.backend,
-          computeUnit: (primarySession.computeUnit === "hybrid"
-            ? "cpu"
-            : primarySession.computeUnit) as PlanComputeUnit,
+          computeUnit: primarySession.computeUnit,
           // Filled in below once the fresh planner read has produced the row.
           // A lane cannot be derived from a session alone — it needs the row's
           // `backend` — so a run that stops before that read records null
@@ -1782,7 +1735,9 @@ export async function runGenerationWithFallback(
         }
         cleanup = {
           status: "confirmed-clean",
-          reason: "The primary was not loaded, and the engine reports no loaded session.",
+          reason: prep.attempted
+            ? "The primary's load failed, and it is certain that nothing is left of it."
+            : "The primary was not loaded, and the engine reports no loaded session.",
         };
         record.cleanup = {
           status: cleanup.status,
@@ -1935,7 +1890,7 @@ export async function runGenerationWithFallback(
           payload,
           session,
           cancelled: latch(),
-          resources: ports.resourceCheck(forOption),
+          resources: await ports.resourceCheck(forOption),
         };
         record.fresh.push({
           checkedAt: evidence.checkedAt,
@@ -1975,24 +1930,35 @@ export async function runGenerationWithFallback(
       // saved choice that no longer resolves still stops the walk, exactly as
       // here. The pre-consent screen is the walk's own check for its pick.
       let walkedFresh: FreshAttemptEvidence | null = null;
-      const walkConfigured = async (): Promise<
+      /** Every target of this run so far, so that none is loaded twice. */
+      const tried = new Set([selectionKey(requested.selection)]);
+      const walkConfigured = async (
+        failed: ExecutionTarget, walkInput: PlannerInput, walkChoices: FallbackChoices, attemptNumber: number,
+        allowed: (target: ExecutionTarget, fresh: FreshAttemptEvidence) => ContractDecision = () => ({ allowed: true }),
+      ): Promise<
         | { target: ExecutionTarget; option: FallbackOption; skipped: string[] }
         | { target: null; reason: string; skipped: string[] }
       > => {
-        const walk = configuredFallbackWalk(requested.lane, profile!, choices);
+        const walk = configuredFallbackWalk(failed, profile!, walkChoices, tried);
         const skipped: SkippedCandidate[] = [];
-        record.skipped = skipped;
+        const already = record.skipped ?? [];
+        const noteSkip = (skip: SkippedCandidate) => {
+          skipped.push(skip);
+          record.skipped = [...already, ...skipped];
+          ports.record(record);
+        };
+        walkedFresh = null;
         const lines = () => [...walk.notes, ...skipped.map(describeSkippedCandidate)];
         setStage("fresh-checks");
         for (const entry of walk.candidates) {
           if (entry.kind === "skip") {
-            skipped.push(entry.skipped);
-            ports.record(record);
+            noteSkip(entry.skipped);
             continue;
           }
-          const row = input!.installed.find((m) => m.id === entry.target.selection.model.id)!;
-          const fresh = await acquireFresh("pre-consent", input!, entry.target, row, entry.option, 2);
-          const decision = freshAttemptDecision(fallbackRequest, entry.target, 2, fresh);
+          const row = walkInput.installed.find((m) => m.id === entry.target.selection.model.id)!;
+          const fresh = await acquireFresh("pre-consent", walkInput, entry.target, row, entry.option, attemptNumber);
+          const admission = freshAttemptDecision(fallbackRequest, entry.target, attemptNumber, fresh);
+          const decision = admission.allowed ? allowed(entry.target, fresh) : admission;
           noteDecision(decision);
           if (decision.allowed) {
             walkedFresh = fresh;
@@ -2007,7 +1973,7 @@ export async function runGenerationWithFallback(
             terminal("fresh-check-refused", decision.reason, "fresh-checks");
           }
           const payloadFailed = fresh.payload.status !== "pass";
-          skipped.push({
+          noteSkip({
             role: "fallback",
             modelId: row.id,
             modelName: row.displayName,
@@ -2016,19 +1982,18 @@ export async function runGenerationWithFallback(
             code: payloadFailed ? `payload-${fresh.payload.status}` : "fresh-check-refused",
             reason: decision.reason,
           });
-          ports.record(record);
         }
         return {
           target: null,
           skipped: lines(),
           reason:
             walk.stop ??
-            `No configured fallback below ${FALLBACK_LANE_LABELS[requested.lane]} can run now.`,
+            `No configured fallback below ${FALLBACK_LANE_LABELS[failed.lane]} can run now.`,
         };
       };
-      const chosen = prep
-        ? await walkConfigured()
-        : oneHopFallbackTarget(requested.lane, profile!, choices);
+      const chosen = authorizedRecovery
+        ? oneHopFallbackTarget(requested, profile!, choices)
+        : await walkConfigured(requested, input!, choices, 2);
       if (chosen.target === null) {
         const exhausted = [chosen.reason, ...chosen.skipped].join(" ");
         noteRecovery(`No candidate remains, so no further lane was started: ${exhausted}`);
@@ -2203,7 +2168,7 @@ export async function runGenerationWithFallback(
                 ? { status: "refused", reason: `A session is loaded (serial ${live.serial}).` }
                 : { status: "pass", reason: "The engine reports no loaded session." },
               cancelled: latch(),
-              resources: ports.resourceCheck(candidateOption),
+              resources: await ports.resourceCheck(candidateOption),
             });
             if (!decision.allowed) continue;
             offers.set(key, {
@@ -2468,7 +2433,7 @@ export async function runGenerationWithFallback(
           // this number — see `recoveryHops`.
           terminal(
             "exhausted",
-            `This executor allows ${FALLBACK_ATTEMPT_LIMIT} attempts (primary + one fallback).`,
+            `This executor allows ${FALLBACK_ATTEMPT_LIMIT} attempts.`,
             "transition-gate",
           );
         }
@@ -2476,19 +2441,11 @@ export async function runGenerationWithFallback(
 
       // ── Attempt 2, and every hop the user authorizes after it ───────────
       //
-      // One loop with exactly ONE way back to its top: the user choosing
-      // `next-fallback` at a stall-recovery prompt. Attempt 2 is the automatic
-      // fallback the transition gate above admitted, and the only one LODNARB
-      // ever reaches by itself; attempts 3 and later are explicit recovery
-      // continuations, each authorized separately, each recorded in
-      // `recoveryHops` rather than against `FALLBACK_ATTEMPT_LIMIT`.
-      //
-      // There are two ways IN, and the second one spends no automatic budget:
-      // a bounded primary's own `next-fallback` enters here with attempt 2
-      // already authorized by the user, having released its stalled session
-      // and dropped that session's sticky claim. `isRecoveryHop` is true from
-      // the first iteration there, so the attempt is filed in `recoveryHops`
-      // and `record.fallback` stays null — nothing automatic happened.
+      // One loop with TWO ways back to its top. `goOn` takes the next step of the user's list after a
+      // step that failed without output. The other is the user choosing `next-fallback` at a
+      // stall-recovery prompt: such hops are recorded in `recoveryHops`, and nothing follows them by
+      // itself. A bounded primary's own `next-fallback` enters here as such a hop, having released
+      // its stalled session and dropped that session's sticky claim.
       //
       // Every other path out of the body returns, or terminalizes and throws.
       type AttemptOutcome =
@@ -2572,6 +2529,97 @@ export async function runGenerationWithFallback(
       let currentTarget: ExecutionTarget = target;
       let currentRow: InstalledModel = fallbackRow;
       let currentChoices: FallbackChoices = choices;
+      /** Whether the user asked for the running attempt at a stall prompt. */
+      let isRecoveryHop = authorizedRecovery !== null;
+      const failedAttempts: ExecutionAttempt[] = walkedFresh ? [attemptOne(walkedFresh)] : [];
+
+      /**
+       * After a step of the list that failed without any output: lets go of it and makes the next
+       * step that can run the current one. False: the run ends here, and the caller says why.
+       *
+       * Every step passes the contract's own transition with all attempts so far, so the rules are
+       * those of the first one: a failure of a kind another way may not have, nothing shown, the
+       * memory given back for certain, no target twice, and the user's yes where the list asks.
+       */
+      const goOn = async (attempt: FallbackAttemptProvenance, session: LoadedSessionIdentity | null, why: AttemptFailure): Promise<boolean> => {
+        if (isRecoveryHop || !failedAttempts.length || !fallbackFailureDecision(why, attempt.output).allowed || latch()) return false;
+        // The model stays loaded when nothing is left to try after it.
+        if (!stepsAfter(currentTarget, fallbackSteps(profile!, currentChoices), tried).length) return false;
+        setStage("cleanup");
+        ports.noteOwnerState("cleaning-up");
+        if (session) {
+          const released = await releaseSessionAuthoritatively(ports, session);
+          if (released.status !== "confirmed-clean" || !released.authorized) return false;
+          ports.releaseStickyClaim(session.serial);
+        } else if (ports.loadedSession() || !(await ports.holdsNothing?.(currentTarget.selection.model.backend).catch(() => false))) {
+          return false;
+        }
+        const failedTarget = currentTarget;
+        const failedFresh = walkedFresh ?? failedAttempts[0].fresh;
+        failedAttempts.push({
+          number: attemptNumber, target: failedTarget,
+          consent: { required: false, status: "not-required", reason: "automatic-policy" },
+          fresh: failedFresh, output: attempt.output, result: "failed", failure: why,
+          cleanup: { status: "confirmed-clean", reason: "Released, or its failed load left nothing." },
+        });
+        const nextNumber = attemptNumber + 1;
+        const read = () => ports.plannerInput(primaryModelId!).catch(() => null);
+        const nextInput = await read();
+        if (!nextInput) return false;
+        const nextChoices = buildFallbackChoices(nextInput);
+        /** Everything but the consent, which is asked about one target only. */
+        const mayRun = (next: ExecutionTarget, fresh: FreshAttemptEvidence) => fallbackTransitionDecision(
+          fallbackRequest, next, failedAttempts, fresh, { runId, target: next }, latch());
+        const next = await walkConfigured(failedTarget, nextInput, nextChoices, nextNumber, mayRun);
+        if (next.target === null) return false;
+        let approval: UserApproval | null = null;
+        if (fallbackConsent(fallbackRequest, next.target).required) {
+          const from = `${attempt.modelName} on ${FALLBACK_LANE_LABELS[failedTarget.lane]}`;
+          setStage("consent");
+          ports.noteOwnerState("awaiting-consent");
+          const answer = normalizeConsentAnswer(await ports.consent({
+            runId, conversationId: request.conversationId,
+            primary: { modelName: attempt.modelName, lane: failedTarget.lane, laneLabel: FALLBACK_LANE_LABELS[failedTarget.lane] },
+            fallback: {
+              modelName: next.target.selection.model.displayName, lane: next.target.lane,
+              laneLabel: FALLBACK_LANE_LABELS[next.target.lane], capability: next.option.capability,
+              capabilityLabel: FALLBACK_CAPABILITY_LABELS[next.option.capability], capabilityReason: next.option.capabilityReason,
+              thinking: fallbackThinkingSummary(next.target.lane, next.target.selection, nextChoices), warnings: [],
+            },
+            reason: `${from} failed before producing any output: ${why.reason}`,
+          }).catch(() => false as const));
+          if (!answer.granted) terminal("consent-declined", "The user declined this fallback target.", "consent");
+          if (latch()) terminal("cancelled", "The run was cancelled while confirmation was pending.", "consent");
+          if (!ports.ownerStillLive() || ports.loadedSession()) {
+            terminal("fresh-check-refused", "The turn ended, or another model was loaded, while the confirmation was open.", "consent");
+          }
+          approval = { runId, target: next.target };
+          ports.noteThreadChoice?.({
+            conversationId: request.conversationId!, target: next.target,
+            origin: {
+              kind: "fallback-consent", choice: "suggested", runId,
+              failed: { modelName: attempt.modelName, lane: failedTarget.lane, failureClass: why.kind },
+              proposed: { modelName: next.target.selection.model.displayName, lane: next.target.lane },
+            },
+          });
+          const again = await read();
+          if (!again) return false;
+          const row = again.installed.find((m) => m.id === next.target!.selection.model.id);
+          if (!row) return false;
+          walkedFresh = await acquireFresh("final", again, next.target, row, next.option, nextNumber);
+        }
+        setStage("transition-gate");
+        const gate = fallbackTransitionDecision(fallbackRequest, next.target, failedAttempts, walkedFresh!, approval, latch());
+        if (approval) noteDecision(gate);
+        if (!gate.allowed) terminal("fresh-check-refused", gate.reason, "transition-gate");
+        currentTarget = next.target;
+        currentRow = nextInput.installed.find((m) => m.id === next.target!.selection.model.id)!;
+        currentChoices = nextChoices;
+        attemptNumber = nextNumber;
+        // What the user picked at the first question was that one step.
+        userChose = null;
+        return true;
+      };
       // `intervalNumber` is the RUN's, declared before the primary attempt and
       // deliberately not redeclared here: a local copy restarted the count at
       // 1, so a prompt opened by the bounded primary and the first prompt of
@@ -2579,13 +2627,7 @@ export async function runGenerationWithFallback(
       // matched by.
 
       for (;;) {
-        // A hop is a RECOVERY hop when a human authorized it. That is every
-        // attempt after the automatic one — and attempt 2 itself when the
-        // automatic fallback never happened, because this run entered the loop
-        // through a bounded primary's `next-fallback`. Deriving it from the
-        // number alone would have filed that attempt as `record.fallback`:
-        // LODNARB descending a lane by itself, which is not what happened.
-        const isRecoveryHop = authorizedRecovery !== null || attemptNumber > 2;
+        tried.add(selectionKey(currentTarget.selection));
         const attempt: FallbackAttemptProvenance = {
           number: attemptNumber,
           modelId: currentTarget.selection.model.id,
@@ -2598,10 +2640,11 @@ export async function runGenerationWithFallback(
           output: "none",
           result: "failed",
         };
-        // Two slots, deliberately, so "did LODNARB descend a second lane on its
-        // own" is answerable without reading prose. See `recoveryHops`.
+        // Apart, so "did LODNARB go on by itself, or because the user said so" is
+        // answerable without reading prose. See `recoveryHops`.
         if (isRecoveryHop) record.recoveryHops.push(attempt);
-        else record.fallback = attempt;
+        else if (record.fallback === null) record.fallback = attempt;
+        else (record.further ??= []).push(attempt);
 
         setStage(isRecoveryHop ? "recovery-load" : "fallback-load");
         // Not `generating`: nothing decodes for the length of a multi-gigabyte
@@ -2613,15 +2656,12 @@ export async function runGenerationWithFallback(
           const loadFailure = classifyAttemptFailure(loadErr);
           attempt.endedAt = ports.now();
           attempt.failure = loadFailure;
-          // A fallback attempt's own failure is terminal in this executor, so
-          // this is provenance rather than a gate — but it is the contract's
-          // sentence either way, and a reader deciding whether a further hop
-          // would have been admissible needs to see it rather than infer it.
           attempt.eligibility = eligibilityOf(loadFailure, attempt.output);
+          if (await goOn(attempt, null, loadFailure)) continue;
           terminal(
             "exhausted",
             `The ${isRecoveryHop ? "user-authorized recovery" : "fallback"} target failed ` +
-              `to load: ${loadFailure.reason}. No further lane is attempted automatically.`,
+              `to load: ${loadFailure.reason}. No further step of the list can run.`,
             isRecoveryHop ? "recovery-load" : "fallback-load",
           );
         }
@@ -2890,7 +2930,7 @@ export async function runGenerationWithFallback(
           // authoritative selection happens only after the stalled session has
           // been proved released. The two agree in the ordinary case; when they
           // do not, the fresh one wins and both are recorded.
-          const advisory = oneHopFallbackTarget(currentTarget.lane, profile!, currentChoices);
+          const advisory = oneHopFallbackTarget(currentTarget, profile!, currentChoices, tried);
           const prompt: StallRecoveryPrompt = {
             promptId: `${runId}-stall-${intervalNumber}`,
             runId,
@@ -3281,7 +3321,7 @@ export async function runGenerationWithFallback(
             terminal("fresh-check-refused", interval.freshCheck.reason, "fresh-checks");
           }
           const hopChoices = buildFallbackChoices(hopInput!);
-          const hopChosen = oneHopFallbackTarget(currentTarget.lane, profile!, hopChoices);
+          const hopChosen = oneHopFallbackTarget(currentTarget, profile!, hopChoices, tried);
           if (hopChosen.target === null) {
             interval.outcome =
               `${chosenSentence} ${cancelSentence} The session was released, and no ` +
@@ -3354,6 +3394,7 @@ export async function runGenerationWithFallback(
           currentTarget = hopTarget;
           currentRow = hopRow;
           currentChoices = hopChoices;
+          isRecoveryHop = true;
           attemptNumber++;
           continue;
         }
@@ -3361,11 +3402,8 @@ export async function runGenerationWithFallback(
         // ── The attempt answered, one way or the other ────────────────────
         const outcome = settled!;
         if (outcome.kind === "rejected") {
-          // STOP. No second target, no next lane, no recursion: a further hop
-          // exists only as a user's explicit choice at a stall prompt, and this
-          // attempt did not stall — it failed. The PRIMARY failure is what the
-          // caller hears, because it is what started this; this attempt's own
-          // failure is recorded beside it rather than substituted for it.
+          // The next step of the list, when nothing was shown yet. If none can run, the PRIMARY
+          // failure is what the caller hears, because it is what started this.
           const attemptFailure = classifyAttemptFailure(outcome.err);
           attempt.endedAt = ports.now();
           attempt.output = !request.onToken
@@ -3375,11 +3413,12 @@ export async function runGenerationWithFallback(
               : "none";
           attempt.failure = attemptFailure;
           attempt.eligibility = eligibilityOf(attemptFailure, attempt.output);
+          if (await goOn(attempt, openedSession, attemptFailure)) continue;
           terminal(
             "exhausted",
             `The ${isRecoveryHop ? "user-authorized recovery" : "fallback"} attempt failed ` +
-              `(${attemptFailure.kind}: ${attemptFailure.reason}). This executor attempts no ` +
-              "further lane on its own.",
+              `(${attemptFailure.kind}: ${attemptFailure.reason}). No further step of ` +
+              "the list can run.",
             isRecoveryHop ? "recovery-generate" : "fallback-generate",
           );
         }

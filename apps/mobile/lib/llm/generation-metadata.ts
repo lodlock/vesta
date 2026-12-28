@@ -458,10 +458,10 @@ export const MAX_SHORT_COMPUTE_CHARS = 10;
  */
 export function shortComputeLabel(meta: GenerationMetadata): string {
   switch (meta.backend) {
-    // These two lanes have one compute unit each, fixed in the backend: llama.rn
-    // is the CPU, and QAIRT is pinned to the Hexagon NPU or it does not run.
+    // llama.cpp ran on the CPU, the GPU or both, and its label says which.
     case "llama_cpp":
-      return "CPU";
+      return !meta.computeLabel.includes("GPU") ? "CPU" : meta.computeLabel.includes("CPU") ? "GPU+CPU" : "GPU";
+    // QAIRT is pinned to the Hexagon NPU or it does not run.
     case "qualcomm_npu":
       return "NPU";
     // This one is chosen per load and genuinely varies, so it is read rather
@@ -553,7 +553,7 @@ export function fallbackNotice(meta: GenerationMetadata): string | null {
   if (!fb) return null;
   const base =
     `Fallback used · ${fb.requestedBy === "thread-override" ? "thread model" : "primary"} ` +
-    `${fb.primaryModelName} on ${FALLBACK_LANE_LABELS[fb.primaryLane]} failed (${fb.failureClass})`;
+    `${fb.primaryModelName} on ${FALLBACK_LANE_LABELS[fb.primaryLane]} failed (${fb.failureClass})${onlyCpu(meta)}`;
   // What the profile proposed is named only when the user chose something
   // ELSE — so the line can never read as though the profile proposed it.
   if (fb.profileProposed && fb.userChoice && fb.userChoice !== "suggested") {
@@ -675,8 +675,14 @@ export function fallbackSessionNotice(meta: GenerationMetadata): string | null {
   if (!fb || meta.fallback) return null;
   return (
     `Fallback session active · primary ${fb.primaryModelName} ` +
-    `(${FALLBACK_LANE_LABELS[fb.primaryLane]})`
+    `(${FALLBACK_LANE_LABELS[fb.primaryLane]})${onlyCpu(meta)}`
   );
+}
+
+/** The CPU is the last step and the slow one, so a fallback to it is always named. */
+function onlyCpu(meta: GenerationMetadata): string {
+  return (meta.backend === "llama_cpp" || meta.backend === "geniex_llama_cpp") && shortComputeLabel(meta).endsWith("CPU") &&
+    !shortComputeLabel(meta).includes("+") ? " · the CPU answered, which is slower" : "";
 }
 
 export interface MetadataRow {

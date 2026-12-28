@@ -26,9 +26,9 @@
  *   thread choice and the profile are unchanged. A saved thread target that no
  *   longer resolves at all is still refused, below.
  * - **Load a fallback over a failed load.** A primary whose load was actually
- *   issued and rejected ends the turn with its own sentence, as it always has:
- *   a rejected load promise is not proof that the native runtime is empty, and
- *   chaining into another load needs that proof first (a later milestone).
+ *   issued and rejected ends the turn with its own sentence, because a rejected
+ *   load promise is not proof that the native runtime is empty. Where there is
+ *   such proof (`./holds-nothing.ts`), the turn goes on to the fallbacks.
  * - **Touch the global selection or the profile.** Nothing here writes the
  *   registry or the profile; a GenieX target's compute unit is PINNED for this
  *   load, so the row's persisted compute preference is neither read for a lane
@@ -46,10 +46,12 @@ import type { LoadedSessionIdentity } from "./cleanup-receipt";
 import type { FallbackSessionClaim } from "./fallback-session";
 import type { ThreadSessionClaim } from "./thread-session";
 import type { ExecutionTarget, FreshCheck } from "../models/fallback-execution-contract";
+import { classifyAttemptFailure } from "./attempt-failure";
 import type { PlannerInput } from "../models/execution-planner";
 import {
   buildFallbackChoices,
   fallbackLane,
+  fallbackSelection,
   sameFallbackSelection,
 } from "../models/fallback-profile";
 import {
@@ -89,6 +91,8 @@ export interface ThreadTargetPorts {
    * Optional for the same reason: a port set without it names no lane.
    */
   selectedComputeUnit?(row: InstalledModel): Promise<ExecutionTarget["selection"]["computeUnit"] | null>;
+  /** Whether a load that failed left nothing behind. Without it the turn ends there. */
+  holdsNothing?(backend: InstalledModel["backend"]): Promise<boolean>;
   markThreadSession(claim: ThreadSessionClaim): void;
   now(): number;
 }
@@ -224,8 +228,12 @@ export async function prepareConversationTurn(
     } catch (err) {
       // A load that was issued and rejected is terminal: a rejected promise is
       // not proof the native runtime holds nothing, so no fallback is loaded
-      // over it.
-      return { ok: false, route, error: sentence(err instanceof Error ? err.message : String(err)) };
+      // over it — unless it is certain that it holds nothing.
+      const error = sentence(err instanceof Error ? err.message : String(err));
+      const primaryUnavailable = lane && computeUnit
+        ? await failedLoad(err, { lane, selection: fallbackSelection(row, { computeUnit }) }, error, ports) : null;
+      return primaryUnavailable ? { ok: true, route, requestedBy, threadTarget, loaded: false, primaryUnavailable }
+        : { ok: false, route, error };
     }
     return { ok: true, route, requestedBy, threadTarget, loaded: true };
   }
@@ -303,17 +311,17 @@ export async function prepareConversationTurn(
   }
   try {
     args.onLoading?.();
-    await ports.loadPinned(row, override.target.selection.computeUnit);
+    // On the engine the target names, which need not be the one the entry is on now.
+    await ports.loadPinned({ ...row, backend: override.target.selection.model.backend }, override.target.selection.computeUnit);
   } catch (err) {
-    // Terminal, as above: an issued load that rejected walks no fallbacks.
-    return {
-      ok: false,
-      route,
-      error:
-        `This conversation's model (${label}) failed to load: ` +
-        `${err instanceof Error ? err.message : String(err)}. The thread's choice is unchanged — ` +
-        "change it, or return this conversation to default routing.",
-    };
+    // Terminal, as above, unless it is certain that nothing is left of it.
+    const error =
+      `This conversation's model (${label}) failed to load: ` +
+      `${err instanceof Error ? err.message : String(err)}. The thread's choice is unchanged — ` +
+      "change it, or return this conversation to default routing.";
+    const primaryUnavailable = await failedLoad(err, override.target, error, ports);
+    return primaryUnavailable ? { ok: true, route, requestedBy, threadTarget, loaded: false, primaryUnavailable }
+      : { ok: false, route, error };
   }
   const live = ports.live();
   if (live && !sessionIsThreadTarget(live, override.target)) {
@@ -334,6 +342,19 @@ export async function prepareConversationTurn(
     });
   }
   return { ok: true, route, requestedBy, threadTarget, loaded: true };
+}
+
+/**
+ * What the list of fallbacks needs to go on after a load that failed, or null while something may be
+ * left of it. Whether a failure of this kind may go on is the executor's to say.
+ */
+async function failedLoad(
+  err: unknown, target: ExecutionTarget, error: string, ports: ThreadTargetPorts,
+): Promise<PrimaryPreparationFailure | null> {
+  const failure = classifyAttemptFailure(err);
+  const { model } = target.selection;
+  if (!(await ports.holdsNothing?.(model.backend).catch(() => false))) return null;
+  return { target, modelId: model.id, modelName: model.displayName, attempted: true, stage: "load", code: failure.kind, failure, error };
 }
 
 export type ThreadChoiceAdmission =
@@ -395,14 +416,15 @@ export function deviceThreadTargetPorts(): ThreadTargetPorts {
     const { getPerfSettings, perfToLlmOptions } = require("./perf-config") as typeof import("./perf-config");
     const { backendModelRef } = require("./backends/registry") as typeof import("./backends/registry");
     const perf = perfToLlmOptions(await getPerfSettings());
-    await engine().loadModel(row.filePath, {
+    const { timedLoad } = require("./load-times") as typeof import("./load-times");
+    await timedLoad(row, computeUnit ?? null, () => engine().loadModel(row.filePath, {
       ...perf,
       contextSize: row.contextSize,
       gpuLayers: 0,
       chatTemplate: row.chatTemplate ?? undefined,
       ...(computeUnit ? { computeUnit } : {}),
       backendModel: backendModelRef(row),
-    });
+    }));
   };
   return {
     selected: async () => {
@@ -432,19 +454,16 @@ export function deviceThreadTargetPorts(): ThreadTargetPorts {
     loadSelected: (row) => loadRow(row),
     selectedComputeUnit: async (row) => {
       if (row.backend === "qualcomm_npu") return "npu";
-      if (row.backend === "llama_cpp") {
-        const { currentLlamaCompute } = require("../compute/current") as typeof import("../compute/current");
-        // Only the CPU is one of the fallback lanes. A GPU mode has no unit to name, like BigMoE.
-        return (await currentLlamaCompute(row)) === "cpu" ? "cpu" : null;
+      if (row.backend === "llama_cpp" || row.backend === "bigmoe") {
+        return (require("../compute/all-ways") as typeof import("../compute/all-ways")).ownUnit(row);
       }
-      // Not a fallback lane, so there is no unit to name.
-      if (row.backend === "bigmoe") return null;
       const { chosenGenieXUnit } =
         require("../models/geniex-compute") as typeof import("../models/geniex-compute");
       const unit = await chosenGenieXUnit(row);
       // Hybrid is not a profile lane, so it names none.
       return unit === "hybrid" ? null : unit;
     },
+    holdsNothing: (backend) => (require("./holds-nothing") as typeof import("./holds-nothing")).holdsNothing(backend),
     markThreadSession: (claim) =>
       (require("./thread-session") as typeof import("./thread-session")).markThreadSession(claim),
     now: Date.now,

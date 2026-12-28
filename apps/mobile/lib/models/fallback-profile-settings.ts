@@ -1,6 +1,6 @@
 import { getConfig, setConfig } from "../storage/database";
-import { FALLBACK_LANES, defaultFallbackProfile, fallbackLane, type FallbackProfile,
-  type FallbackSelection } from "./fallback-profile";
+import { FALLBACK_LANES, defaultFallbackProfile, emptyFallbackSlots, fallbackLane, type FallbackProfile,
+  type FallbackSelection, type FallbackSlots } from "./fallback-profile";
 
 export const FALLBACK_PROFILE_KEY = "fallback_profile_v1";
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -11,8 +11,8 @@ function selection(v: unknown): FallbackSelection | null {
   if (v === null) return null;
   if (!object(v) || !object(v.model)) throw new Error("Invalid fallback model selection.");
   const m = v.model;
-  if (!oneOf(v.computeUnit, ["npu", "gpu", "cpu"]) ||
-      !oneOf(m.backend, ["llama_cpp", "qualcomm_npu", "geniex_llama_cpp"]) ||
+  if (!oneOf(v.computeUnit, ["npu", "gpu", "cpu", "hybrid"]) ||
+      !oneOf(m.backend, ["llama_cpp", "qualcomm_npu", "geniex_llama_cpp", "bigmoe"]) ||
       !oneOf(m.artifact, ["gguf", "qairt_context", "geniex_bundle"]) ||
       !oneOf(m.trust, ["verified_upstream", "verified_user_checksum", "user_supplied_baseline", "unverified"]) ||
       ["id", "displayName", "filePath"].some((k) => typeof m[k] !== "string" || !m[k]) ||
@@ -36,19 +36,32 @@ function selection(v: unknown): FallbackSelection | null {
 
 export function parseFallbackProfile(raw: string): FallbackProfile {
   const v: unknown = JSON.parse(raw);
-  if (!object(v) || v.version !== 1 || !oneOf(v.mode, ["recommended", "custom"]) ||
+  if (!object(v) || v.version !== 1 || !oneOf(v.mode, ["recommended", "custom", "off"]) ||
       typeof v.askBeforeFallback !== "boolean" || !object(v.custom)) throw new Error("Unsupported or invalid fallback profile.");
   const profile = defaultFallbackProfile();
   profile.mode = v.mode as FallbackProfile["mode"];
   profile.askBeforeFallback = v.askBeforeFallback;
+  profile.custom = slots(v.custom);
+  if (v.customThen !== undefined) {
+    if (!object(v.customThen)) throw new Error("Unsupported or invalid fallback profile.");
+    profile.customThen = slots(v.customThen);
+  }
+  return profile;
+}
+
+/** Lanes that came with the app's own NPU engine. A list from before has none of them. */
+const LATER: readonly string[] = ["npu", "npu_cpu", "gpu_cpu"];
+
+function slots(v: Record<string, unknown>): FallbackSlots {
+  const out = emptyFallbackSlots();
   for (const lane of FALLBACK_LANES) {
-    const s = selection(v.custom[lane]);
+    const s = v[lane] === undefined && LATER.includes(lane) ? null : selection(v[lane]);
     if (s && fallbackLane({ backend: s.model.backend, computeUnit: s.computeUnit }) !== lane) {
       throw new Error("Fallback selection belongs to a different lane.");
     }
-    profile.custom[lane] = s;
+    out[lane] = s;
   }
-  return profile;
+  return out;
 }
 
 /** Read failure/unknown versions surface to UI; never silently overwrite them. */

@@ -33,9 +33,12 @@ is only the reading of a large expert model from storage.
 
 - Entries "(BigMoE)" beside their original are from before this. They go on working and keep their
   engine; the original then points to them for the NPU.
-- A chat's own model and the fallback list name a model together with its engine. So Automatic never
-  moves such an entry, and after a change by hand they need a new choice. The card says so.
-- **Known limit:** a model on the NPU engine cannot be picked for one conversation or as a fallback.
+- A chat's own model and the list of fallbacks name a model together with its mode, on either engine.
+  Such a load leaves the entry and its saved choice as they are, so Automatic may move the entry too.
+- Choices saved for GenieX move to the matching mode when the app has taken over that model
+  (`lib/models/saved-targets.ts`). The others stay, and the screens say what is missing.
+- One model is loaded at a time. The picker and the loading line say how long the last load of that
+  model in that mode took here (`lib/llm/load-times.ts`).
 
 **Automatic**, before a load:
 
@@ -57,7 +60,8 @@ GenieX and Qualcomm bundles keep their own default.
 3. Automatic.
 
 A GenieX registration by path takes only a choice of its own. A fallback, or a model chosen for one
-conversation, names its processor itself; on llama.rn that is the CPU.
+conversation, names its processor itself. "NPU + CPU" and "GPU + CPU" then use the entry's own number of
+layers if it has one.
 
 Saved forms: `compute_default`, `llama_compute:<id>` (`cpu`, `gpu`, `gpu_layers:N`),
 `bigmoe_compute:<id>`, `geniex_compute_unit:<id>`. The last two are as before. Empty is Automatic.

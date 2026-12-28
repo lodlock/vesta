@@ -97,16 +97,15 @@ describe("Automatic", () => {
     ["the default is the GPU", () => saveDefaultMode("gpu")],
     ["another chip", async () => { mockProbe = { ...phone, soc: "SM8650" }; }],
     ["an app without the engine", async () => { mockBuild = false; }],
-    ["a chat that names the entry", async () => {
-      file.raw.exec(`INSERT INTO conversations (id, title, created_at, updated_at, routing_override) VALUES ('c', 't', 1, 1, '{"modelId":"${model.id}"}')`);
-    }],
-    ["the fallback list", async () => {
-      file.raw.exec(`INSERT INTO config (key, value) VALUES ('fallback_profile_v1', '[{"modelId":"${model.id}"}]')`);
-    }],
   ])("leaves it alone: %s", async (_name, arrange) => {
     await arrange();
     expect(await settled()).toBeNull();
     expect((await now()).backend).toBe("llama_cpp");
+  });
+
+  it("takes over a model that a chat names, whose own choice stays", async () => {
+    file.raw.exec(`INSERT INTO conversations (id, title, created_at, updated_at, routing_override) VALUES ('c', 't', 1, 1, '{"modelId":"${model.id}"}')`);
+    expect(await settled()).toBe("bigmoe");
   });
 
   it("follows a default of an NPU mode also for an untested model", async () => {

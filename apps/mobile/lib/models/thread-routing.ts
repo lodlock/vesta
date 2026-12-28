@@ -204,8 +204,8 @@ export function storedOverrideLabel(override: StoredThreadOverride): string {
   return override.version === 2 ? planTargetLabel(override.target) : threadTargetLabel(override.target);
 }
 
-const BACKENDS: readonly ModelBackendId[] = ["llama_cpp", "geniex_llama_cpp", "qualcomm_npu"];
-const COMPUTE = ["npu", "gpu", "cpu"] as const;
+const BACKENDS: readonly ModelBackendId[] = ["llama_cpp", "geniex_llama_cpp", "qualcomm_npu", "bigmoe"];
+const COMPUTE = ["npu", "gpu", "cpu", "hybrid"] as const;
 
 /**
  * Read a stored column back. NULL is `default`; anything malformed is

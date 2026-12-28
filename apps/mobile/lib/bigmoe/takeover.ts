@@ -121,7 +121,7 @@ export async function takeOver(modelId: string, compute: BigMoeCompute | null): 
   }
 }
 
-/** The entry last: until it is written, the model is what it was. */
+/** The entry last: until it is written, the model is what it was. Then chats and the list follow. */
 async function changeHands(
   model: InstalledModel, filePath: string, plan: Pick<TakeoverPlan, "facts" | "dense">, compute: BigMoeCompute | null,
 ): Promise<void> {
@@ -135,6 +135,8 @@ async function changeHands(
     quant: ggufFileTypeLabel(plan.facts.fileType) ?? model.quant,
     fileType: plan.facts.fileType,
   });
+  const { moveSavedTargets } = require("../models/saved-targets") as typeof import("../models/saved-targets");
+  await moveSavedTargets();
 }
 
 /** What GenieX's manager kept beside the model. Small files: leaving them is not a failure. */

@@ -1,4 +1,4 @@
-import { fallbackConsent, fallbackFailureDecision, fallbackTransitionDecision, freshAttemptDecision,
+import { MAX_ATTEMPTS, fallbackConsent, fallbackFailureDecision, fallbackTransitionDecision, freshAttemptDecision,
   userSelectedTransitionDecision,
   type FallbackFailureClass, type FallbackRequest, type ExecutionTarget, type FreshAttemptEvidence,
   type FailedExecutionAttempt, type FallbackRunRecord, type OutputState } from "../fallback-execution-contract";
@@ -159,14 +159,16 @@ it("requires positive resource recovery after OOM, even with consent", () => {
   expect(fallbackTransitionDecision(request, target, [failed], fresh, approval, false).allowed).toBe(true);
 });
 
-it("does not retry a profile lane when recommendations drift, and caps a run at request plus four lanes", () => {
+it("allows another model in the same lane, never the same target twice, and caps a run", () => {
   const { request, target, fresh, failed, approval } = fixture();
   const changed: FailedExecutionAttempt = { ...failed, number: 2,
     target: { ...target, selection: { ...target.selection, model: { ...target.selection.model, id: "old-recommendation" } } } };
-  expect(fallbackTransitionDecision(request, target, [failed, changed], { ...fresh, attemptNumber: 3 }, approval, false).allowed).toBe(false);
-  const attempts = [failed, ...(["qairt", "gpu", "cpu", "cpu"] as const).map((lane, i) => ({ ...failed, number: i + 2,
+  expect(fallbackTransitionDecision(request, target, [failed, changed], { ...fresh, attemptNumber: 3 }, approval, false).allowed).toBe(true);
+  const same: FailedExecutionAttempt = { ...failed, number: 2, target };
+  expect(fallbackTransitionDecision(request, target, [failed, same], { ...fresh, attemptNumber: 3 }, approval, false).allowed).toBe(false);
+  const attempts = [failed, ...Array.from({ length: MAX_ATTEMPTS - 1 }, () => "cpu" as const).map((lane, i) => ({ ...failed, number: i + 2,
     target: { ...target, lane, selection: { ...target.selection, model: { ...target.selection.model, id: `attempt-${i}` } } } }))];
-  expect(fallbackTransitionDecision(request, target, attempts, { ...fresh, attemptNumber: 6 }, approval, false).allowed).toBe(false);
+  expect(fallbackTransitionDecision(request, target, attempts, { ...fresh, attemptNumber: MAX_ATTEMPTS + 1 }, approval, false).allowed).toBe(false);
 });
 
 it("records original QAIRT request, load failure, approved HiFi/HTP success and terminal refusal provenance", () => {

@@ -287,6 +287,12 @@ export function claimIsLive(claim: EngineClaim): boolean {
 }
 
 /** The live owner, or null when the engine is idle. Read-only. */
+/** A question or a spoken request is being answered, so what fails belongs to that answer. */
+export function turnIsRunning(): boolean {
+  const surface = currentEngineOwner()?.surface;
+  return surface === "chat" || surface === "assist";
+}
+
 export function currentEngineOwner(): EngineOwner | null {
   return owner;
 }

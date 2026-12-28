@@ -24,6 +24,7 @@ import { FallbackConsentDialog } from "../../components/FallbackConsentDialog";
 import { StallRecoveryDialog } from "../../components/StallRecoveryDialog";
 import { ThreadModelBar, ThreadModelPicker } from "../../components/ThreadModelPicker";
 import { ModelLoadingText } from "../../components/ModelLoadingText";
+import { useLoadProgress } from "../../lib/llm/load-progress";
 import { NEW_CHAT_DRAFT } from "../../lib/chat/drafts";
 import { measureRoom } from "../../lib/context/room-device";
 import { afterFirstScreen } from "../../lib/navigation/first-screen";
@@ -110,6 +111,8 @@ export default function ChatScreen() {
   const modelLoaded = useChatStore((s) => s.modelLoaded);
   const modelBlocked = useChatStore((s) => s.modelBlocked);
   const modelLoading = useChatStore((s) => s.modelLoading);
+  // Also a load inside an answer: this chat's own model, or a step of the list of fallbacks.
+  const loadRunning = useLoadProgress((s) => s.startedAt !== null);
   const error = useChatStore((s) => s.error);
   const notice = useChatStore((s) => s.notice);
   const dismissNotice = useChatStore((s) => s.dismissNotice);
@@ -330,7 +333,7 @@ export default function ChatScreen() {
     <>
       {/* Loading is not "no model": the chat is usable, and a message that needs the model waits
           for it (#131). */}
-      {!modelLoaded && modelLoading && !remoteThread && (
+      {((!modelLoaded && modelLoading) || loadRunning) && !remoteThread && (
         <View style={styles.banner} testID="model-loading">
           <ModelLoadingText style={styles.bannerText} suffix={t("chat.model.loading.hint")} />
         </View>

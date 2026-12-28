@@ -21,6 +21,14 @@ export async function currentLlamaCompute(model: { id: string; filePath: string 
   return (mode && llamaCompute(mode, facts)) ?? "cpu";
 }
 
+/** Layers as the user split them for this model, otherwise half of them. */
+export async function pinnedLlamaCompute(model: { id: string; filePath: string }, unit: "gpu" | "hybrid"): Promise<LlamaCompute> {
+  if (unit === "gpu") return "gpu";
+  const own = await store.loadLlamaCompute(model.id);
+  if (own && llamaMode(own) === "gpu_cpu") return own;
+  return llamaCompute("gpu_cpu", await fileFacts(model.filePath)) ?? "gpu";
+}
+
 export function devicePorts(model: { id: string; filePath: string }): Omit<StartPorts, "open" | "close"> {
   return {
     gpu: gpuState,

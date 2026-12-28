@@ -1,5 +1,5 @@
 // Pure future-executor contract. No I/O, ranking, model activation or execution.
-import { FALLBACK_LANES, buildFallbackChoices, resolveFallbackSelection, sameFallbackSelection,
+import { FALLBACK_LANES, buildFallbackChoices, fallbackSteps, resolveFallbackSelection, sameFallbackSelection,
   fallbackLane, type FallbackLane, type FallbackProfile, type FallbackSelection } from "./fallback-profile";
 import type { PlannerInput } from "./execution-planner";
 import { cleanupAuthorization, type BackendCleanupReceipt,
@@ -25,6 +25,8 @@ export interface AttemptFailure {
   reason: string;
   nativeCode?: string;
 }
+/** The original request and a list of two rounds. No target is tried twice, so a run always ends. */
+export const MAX_ATTEMPTS = 1 + 2 * FALLBACK_LANES.length;
 /** Unknown output state fails closed. Includes tokens emitted even if not persisted. */
 export type OutputState = "none" | "partial" | "complete" | "unknown";
 export type ContractDecision = { allowed: true } | { allowed: false; reason: string };
@@ -213,9 +215,8 @@ export function fallbackTransitionDecision(request: FallbackRequest, target: Exe
   const core = transitionPreconditions(request, target, attempts, fresh, cancelled);
   if (core) return core;
   const choices = buildFallbackChoices(fresh.input);
-  const selected = request.profile.mode === "custom" ? request.profile.custom[target.lane]
-    : choices.recommended[target.lane];
-  if (!selected || !sameFallbackSelection(selected, target.selection)) {
+  if (!fallbackSteps(request.profile, choices).some((s) => s.lane === target.lane &&
+      sameFallbackSelection(s.selection, target.selection))) {
     return { allowed: false, reason: "Target is not the selected profile choice for this lane." };
   }
   const consent = fallbackConsent(request, target, approval);
@@ -258,8 +259,8 @@ function transitionPreconditions(request: FallbackRequest, target: ExecutionTarg
   if (cancelled) return { allowed: false, reason: "Run cancelled; consent/cleanup cannot restart it." };
   const last = attempts[attempts.length - 1];
   if (!last || last.result !== "failed") return { allowed: false, reason: "Fallback requires a preceding failed attempt." };
-  if (attempts.length >= 1 + FALLBACK_LANES.length || attempts.slice(1).some((a) => a.target.lane === target.lane)) {
-    return { allowed: false, reason: "Profile lane already attempted or finite attempt budget exhausted." };
+  if (attempts.length >= MAX_ATTEMPTS) {
+    return { allowed: false, reason: "Finite attempt budget exhausted." };
   }
   if (attempts.some((a, i) => a.number !== i + 1 || a.result === "success") ||
       !sameExecutionTarget(attempts[0].target, request.requested)) {

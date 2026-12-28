@@ -93,15 +93,12 @@ export interface FallbackAttemptProvenance {
    */
   eligibility?: { allowed: boolean; reason: string };
   /**
-   * Present only on a PRIMARY that was skipped before any load — its runtime
-   * is absent or its artifact is not ready. Nothing was loaded and nothing
-   * generated on it (`attempted: false`): it holds the contract's attempt-1
-   * slot as the original request without having executed anything, and spends
-   * no real attempt. A primary that actually ran and failed has no
-   * `preparation`; one whose load was issued and rejected never reaches this
-   * record. See `lib/llm/candidate-chain.ts`.
+   * Present only on a PRIMARY that never generated: it was skipped before any
+   * load, because its runtime is absent or its artifact is not ready
+   * (`attempted: false`), or its load failed and left nothing behind (`true`).
+   * It holds the contract's attempt-1 slot as the original request. See `lib/llm/candidate-chain.ts`.
    */
-  preparation?: { attempted: false; stage: SkipStage; code: string };
+  preparation?: { attempted: boolean; stage: SkipStage; code: string };
   /**
    * The stall that ENDED this attempt, when one did.
    *
@@ -423,6 +420,8 @@ export interface FallbackExecutionRecord {
    */
   skipped?: SkippedCandidate[];
   fallback: FallbackAttemptProvenance | null;
+  /** The steps after `fallback`, each taken because the one before failed without any output. */
+  further?: FallbackAttemptProvenance[];
   /**
    * Every zero-output threshold crossing in this run, in order.
    *
@@ -433,16 +432,9 @@ export interface FallbackExecutionRecord {
    */
   stallRecovery: StallRecoveryIntervalProvenance[];
   /**
-   * Attempts 3 and later: the hops that happened ONLY because the user chose
-   * `next-fallback` at a stall prompt.
-   *
-   * Kept apart from {@link fallback} deliberately, and the separation is the
-   * point rather than a convenience. {@link attemptLimit} is the AUTOMATIC
-   * budget and is still two — primary plus one fallback — and nothing in this
-   * executor can reach a third attempt without a user's explicit choice. A
-   * reader who needs "did LODNARB descend two lanes by itself" must be able to
-   * answer it without reading prose, and a single growing array of attempts
-   * would have made that unanswerable.
+   * The hops that happened ONLY because the user chose `next-fallback` at a
+   * stall prompt. Apart from {@link fallback} and {@link further}, so a reader
+   * can tell what LODNARB did by itself.
    */
   recoveryHops: FallbackAttemptProvenance[];
   /**
@@ -464,16 +456,8 @@ export interface FallbackExecutionRecord {
   finalModel: { modelId: string; modelName: string; backend: ModelBackendId;
     computeUnit: PlanComputeUnit; attemptNumber: number } | null;
   /**
-   * The AUTOMATIC budget: the primary attempt and the one fallback.
-   *
-   * Named as a CONSTANT in the record so a reader of a report can see the
-   * bound that was in force, rather than inferring it from the fact that only
-   * two attempts happen to be listed. It bounds what LODNARB does on its own and
-   * nothing else: {@link recoveryHops} can carry further attempts, and every
-   * one of them required a separate explicit choice by the user at a stall
-   * prompt. The two must never be added together into one "attempts" number —
-   * that would make a user's four deliberate hops read as a policy that
-   * descends four lanes.
+   * The AUTOMATIC budget: the primary attempt and every step of the list, once.
+   * {@link recoveryHops} are the user's and are not counted in it.
    */
   attemptLimit: number;
 }

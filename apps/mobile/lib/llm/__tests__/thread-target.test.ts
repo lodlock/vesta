@@ -5,6 +5,7 @@
  */
 
 import { admitThreadChoice, prepareConversationTurn, type ThreadTargetPorts } from "../thread-target";
+import { AttemptFailureError } from "../attempt-failure";
 import type { LoadedSessionIdentity } from "../cleanup-receipt";
 import type { ThreadSessionClaim } from "../thread-session";
 import { buildFallbackChoices } from "../../models/fallback-profile";
@@ -292,5 +293,49 @@ describe("admitting a picker choice before it is saved", () => {
 
   it("refuses when the installed models cannot be read", async () => {
     await expect(admitThreadChoice(GPU, ports({ input: null }))).resolves.toMatchObject({ ok: false });
+  });
+});
+
+describe("a chat with a model on the app's own engines", () => {
+  const input = (): PlannerInput => {
+    const ways = [
+      { backend: "bigmoe" as const, computeUnit: "npu" as const, reason: null }, { backend: "llama_cpp" as const, computeUnit: "gpu" as const, reason: null },
+    ];
+    return { ...plannerInput(), installed: [model("a", { isActive: true }), model("b", { displayName: "Qwen3-1.7B" })], requestedModelId: "a",
+      gguf: { a: { expert: false, ways, now: ways[1] }, b: { expert: false, ways, now: ways[1] } } };
+  };
+  const target = (id: string, lane: "npu" | "gpu") =>
+    optionTarget(buildFallbackChoices(input()).options[lane].find((o) => o.selection.model.id === id)!);
+  const failing = (over: Partial<ThreadTargetPorts>) => {
+    const f = fake({ input: input(), selected: input().installed[0] });
+    const fail = async () => { throw new AttemptFailureError("compute-unavailable", "the NPU refused"); };
+    return { ...f.ports, loadPinned: fail, loadSelected: fail, ...over };
+  };
+
+  it("loads the NPU engine for one chat and the other chat's own again", async () => {
+    const f = fake({ input: input(), selected: input().installed[0] });
+    const loaded: string[] = [];
+    const load = f.ports.loadPinned;
+    f.ports.loadPinned = async (row, unit) => { loaded.push(`${row.id} ${row.backend} ${unit}`); await load(row, unit); };
+    const chat = (id: string, t: ExecutionTarget) => prepareConversationTurn({ conversationId: id, routing: override(t) }, f.ports);
+    for (const [id, t] of [["one", target("b", "npu")], ["two", target("a", "gpu")], ["one", target("b", "npu")], ["one", target("b", "npu")]] as const) {
+      expect(await chat(id, t)).toMatchObject({ ok: true, requestedBy: "thread-override" });
+    }
+    // The entries are on llama.cpp; the chat names the engine. The same target again loads nothing.
+    expect(loaded).toEqual(["b bigmoe npu", "a llama_cpp gpu", "b bigmoe npu"]);
+  });
+
+  it("goes on to the fallbacks when its load failed and left nothing, and stops when that is not certain", async () => {
+    const chat = { conversationId: "one", routing: override(target("b", "npu")) };
+    const empty = await prepareConversationTurn(chat, failing({ holdsNothing: async (backend) => backend === "bigmoe" }));
+    expect(empty).toMatchObject({ ok: true, loaded: false, primaryUnavailable: { attempted: true, stage: "load", modelId: "b", target: { lane: "npu" } } });
+    expect((await prepareConversationTurn(chat, failing({ holdsNothing: async () => false }))).ok).toBe(false);
+    expect((await prepareConversationTurn(chat, failing({}))).ok).toBe(false);
+  });
+
+  it("does the same for the selected model", async () => {
+    const out = await prepareConversationTurn(args({ kind: "default" }),
+      failing({ holdsNothing: async () => true, selectedComputeUnit: async () => "gpu" }));
+    expect(out).toMatchObject({ ok: true, primaryUnavailable: { modelId: "a", target: { lane: "gpu" } } });
   });
 });

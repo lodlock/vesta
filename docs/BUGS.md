@@ -4962,7 +4962,18 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
 - Every suitable GGUF now has the NPU modes on its own card, and Automatic uses the NPU for tested and
   expert models (`docs/COMPUTE-MODES.md`, "One entry, two engines"). The texts say "NPU engine
   (Bestagon)"; the code and the saved forms keep `bigmoe`.
-- **Open:** a model on the NPU engine cannot be chosen for one conversation or as a fallback.
+- A model on the NPU engine for one conversation or as a fallback: #158.
+
+### 158. The NPU engine could not be used for one chat or as a fallback
+**Status:** Changed in code, not tried on a phone.
+
+- The rule came from the first version with one very large model. With GenieX gone, neither chats nor
+  fallbacks had an NPU, and a fallback stopped after one step on the CPU.
+- Now a chat and the list name any model in any mode, and the list runs to its end
+  (`docs/model-execution-planner.md`, "The list of fallbacks").
+- A smaller model was recommended only within one family, so an expert model had nothing to fall back
+  to. Then the largest model with a smaller file is taken.
+- **To look at on a phone:** the change of engine inside an answer, its memory, and the load times.
 
 ## Existing parked issues
 

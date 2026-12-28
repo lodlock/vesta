@@ -153,7 +153,6 @@ function LlamaCard({ model }: { model: InstalledModel }) {
           value={layersText ?? String(layers)} editable={!busy} onChangeText={typeLayers} keyboardType="number-pad"
           maxLength={3} testID={`compute-layers-${model.id}`} />
       )}
-      {npu?.pinned && <Text style={styles.hint}>{t("compute.pinned")}</Text>}
       {known.agreed && <Text style={styles.hint}>{known.agreed}</Text>}
       {loaded && wanted && loaded !== wanted && (
         <>

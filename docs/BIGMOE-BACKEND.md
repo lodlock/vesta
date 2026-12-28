@@ -29,8 +29,10 @@ phone's memory. LODNARB runs it as a process of its own; the lane's id is `bigmo
    chip: there the load is refused and the same question comes. After each answer the engine's own figures say who read the
    prompt; the label under the answer comes from them. Fewer than 32 new tokens are always read by
    the CPU, and that is not a fault.
-2. **No fallback in either direction.** The lane is not a fallback candidate, and a failure of it
-   does not start another model.
+2. **A step like every other.** A chat can name a model in an NPU mode, and the list of fallbacks
+   goes to these modes and away from them (`model-execution-planner.md`, "The list of fallbacks").
+   Inside an answer a refused NPU asks no question: it counts as a failure of that mode, and the list
+   goes on. The next engine starts only after this process has ended.
 3. **One engine at a time.** Every other model is released before it starts, and the other way
    round. A release is proven by the ended process.
 4. **The process may be gone.** The backend holds the only record of what is loaded. If Android
@@ -56,7 +58,7 @@ free memory every 250 ms until four readings in a row show no growth, for at mos
 
 With less than 4 GB free, or less than the model's own size if that is smaller, nothing starts:
 LODNARB names both figures and offers "Load anyway", which counts for one load. The 4 GB
-(`WANTED_FREE_BYTES`) are a choice and not measured. No fallback model starts behind the question.
+(`WANTED_FREE_BYTES`) are a choice and not measured. No other model starts behind the question, and the answer ends there.
 
 Nothing else holds a model here: speech is Android's, there is no image model, and nothing prepares
 the router's process in ordinary use. A question about documents loads the embedding model again
@@ -149,8 +151,6 @@ Git ignores. A default build contains neither the engine nor the network rule.
 
 ## Known limits
 
-- A conversation cannot be tied to this lane with its own model choice, and fallback profiles do
-  not list it.
 - The build profile and the build's provenance record do not name `LODNARB_ENABLE_BIGMOE` yet.
 - Work in the background with another prompt, such as memory extraction, replaces the prompt the
   engine remembers, so the next message is read again from the start.

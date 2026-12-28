@@ -469,8 +469,9 @@ describe("the fallback summary a turn carries when a fallback answered it", () =
     // The lane's own label, because a failed attempt filed no run record and so
     // has no backendLabel/computeLabel to copy.
     expect(fallbackNotice(meta)).toBe(
-      "Fallback used · primary Qwen3 4B (NPU) on QAIRT / NPU failed (generation-failed-before-output)",
+      "Fallback used · primary Qwen3 4B (NPU) on QAIRT / NPU failed (generation-failed-before-output) · the CPU answered, which is slower",
     );
+    expect(fallbackNotice({ ...meta, computeLabel: "GPU" })).not.toContain("CPU answered");
     const rows = Object.fromEntries(generationMetadataRows(meta).map((r) => [r.label, r.value]));
     expect(rows["Fallback"]).toMatch(/^yes/);
     expect(rows["Primary model"]).toBe("Qwen3 4B (NPU)");
@@ -525,8 +526,11 @@ describe("the quieter notice a turn carries when it RAN ON a fallback session", 
   it("names the primary, and does not repeat the switch's warning wording", () => {
     const meta = generationMetadataFromRun(cpuRun(), { fallbackSession: session });
     expect(fallbackSessionNotice(meta)).toBe(
-      "Fallback session active · primary Qwen3 4B (NPU) (QAIRT / NPU)",
+      "Fallback session active · primary Qwen3 4B (NPU) (QAIRT / NPU) · the CPU answered, which is slower",
     );
+    // llama.cpp also runs on the GPU, and the short line says which it was.
+    expect(["GPU", "12 layers on the GPU, the rest on the CPU", "CPU"].map((computeLabel) => shortComputeLabel({ ...meta, computeLabel })))
+      .toEqual(["GPU", "GPU+CPU", "CPU"]);
     // The loud line belongs to the turn where the switch happened.
     expect(fallbackNotice(meta)).toBeNull();
     const rows = Object.fromEntries(generationMetadataRows(meta).map((r) => [r.label, r.value]));

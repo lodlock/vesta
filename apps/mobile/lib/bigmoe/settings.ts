@@ -4,7 +4,7 @@
 import { getConfig, setConfig } from "../storage/database";
 import { checkScope } from "../compute/device";
 import { parseChecks, scopeKey, type CheckResult } from "../compute/check";
-import { fitsWhole, isCompute, type BigMoeCompute, type DenseShape } from "./compute";
+import { fitsWhole, isCompute, layersOnNpu, type BigMoeCompute, type DenseShape } from "./compute";
 import { replacesGenieX } from "./variant";
 import type { BigMoeProbe } from "../native/bigmoe";
 import { bigMoeCompute, bigMoeOffers, resolveMode } from "../compute/modes";
@@ -50,8 +50,33 @@ export async function wholeOnNpu(modelId: string): Promise<boolean> {
   return !check || check.verdict === "passed";
 }
 
+const pins = new Map<string, BigMoeCompute>();
+
+/**
+ * Lets `prepare` find the processor that a chat or the list of fallbacks names, in place of the
+ * saved choice, which is neither used nor changed. Nobody else is asked when it fails.
+ */
+export async function withPinnedCompute(modelId: string, unit: "npu" | "gpu" | "cpu" | "hybrid", prepare: () => Promise<void>): Promise<void> {
+  if (!(await savedDenseShape(modelId))) {
+    // An entry that has only run on llama.cpp so far.
+    const { previewRegistration } = require("./registration") as typeof import("./registration");
+    const found = await previewRegistration(modelId);
+    if (found.ok && found.dense) await saveDenseShape(modelId, found.dense);
+  }
+  const own = unit === "hybrid" ? await loadCompute(modelId) : null;
+  pins.set(modelId, unit === "npu" ? "npu_only" : unit === "cpu" ? "cpu_only"
+    : own && layersOnNpu(own) !== null ? own : "npu_reads");
+  try {
+    await prepare();
+  } finally {
+    pins.delete(modelId);
+  }
+}
+
 /** The model's own choice, then the default from the settings where this model can use it, or Automatic. */
 export async function currentCompute(modelId: string, probe: BigMoeProbe | null): Promise<CurrentCompute> {
+  const pin = pins.get(modelId);
+  if (pin) return { compute: pin, automatic: false };
   const own = await loadCompute(modelId);
   if (own) return { compute: own, automatic: false };
   const offers = bigMoeOffers(probe, await loadDenseShape(modelId));

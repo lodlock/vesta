@@ -1,4 +1,5 @@
-import { buildFallbackChoices, defaultFallbackProfile, fallbackSelectionLabel, fallbackProvenance,
+import { FALLBACK_LANES, buildFallbackChoices, defaultFallbackProfile, emptyFallbackSlots, fallbackSteps,
+  selectionKey, stepsAfter, fallbackSelectionLabel, fallbackProvenance,
   resolveFallbackSelection, sameFallbackSelection, type FallbackSelection } from "../fallback-profile";
 import { getFallbackProfile, setFallbackProfile, parseFallbackProfile, FALLBACK_PROFILE_KEY } from "../fallback-profile-settings";
 import { model, runtime, evidence, environment } from "../../diagnostics/__tests__/execution-plan-fixtures";
@@ -43,13 +44,13 @@ it("confirms the exact HiFi HTP execution, without transferring name/family evid
   }
 });
 
-it("recommends confirmed before supported, and never experimental", () => {
+it("recommends the same model first, a confirmed smaller one behind it, and never an experimental one", () => {
   const i = input();
   const smaller = i.installed[2];
   i.geniexEnvironment = environment;
   i.geniexCompute = [...i.geniexCompute!, { modelId: smaller.id, computeUnit: "npu", status: "available", reason: "Exact execution",
     execution: evidence(smaller) }];
-  expect(buildFallbackChoices(i).recommended.htp?.model.id).toBe(smaller.id);
+  expect(buildFallbackChoices(i).recommendedSteps.filter((s) => s.lane === "htp").map((s) => s.selection.model.id)).toEqual(["htp4", smaller.id]);
   const untested = buildFallbackChoices({ ...i, geniexCompute: [] });
   expect(untested.recommended.gpu).toBeNull();
   expect(untested.recommended.htp).toBeNull();
@@ -74,13 +75,13 @@ it("uses separate installed pairings and sizes for four independent lanes", () =
   expect(fallbackSelectionLabel(choices.recommended.qairt!)).toContain("QAIRT / NPU");
 });
 
-it("has no hybrid lane and labels untested GPU and other-model HTP experimental", () => {
+it("has every lane and labels untested GPU and other-model HTP experimental", () => {
   const choices = buildFallbackChoices(input({ geniexCompute: [{ modelId: "htp4", computeUnit: "npu", status: "available", reason: "pinned HTP0" }] }));
   expect(choices.options.gpu.map((o) => o.capability)).toEqual(["EXPERIMENTAL", "EXPERIMENTAL"]);
   expect(choices.recommended.gpu).toBeNull();
   expect(choices.options.htp.map((o) => [o.selection.model.id, o.capability])).toEqual([
     ["htp4", "SUPPORTED"], ["gpu1.7", "EXPERIMENTAL"]]);
-  expect(Object.keys(choices.options)).toEqual(["qairt", "htp", "gpu", "cpu"]);
+  expect(Object.keys(choices.options)).toEqual([...FALLBACK_LANES]);
 });
 
 it("allows bundled CPU GGUF without session proof and respects an explicit runtime refusal", () => {
@@ -111,7 +112,7 @@ it("allows custom models larger than the primary and from another family without
 
 it("does not guess recommendations without a primary, or for unclassified fine-tunes", () => {
   const i = input();
-  expect(Object.values(buildFallbackChoices({ ...i, requestedModelId: null }).recommended)).toEqual([null, null, null, null]);
+  expect(Object.values(buildFallbackChoices({ ...i, requestedModelId: null }).recommended).every((s) => s === null)).toBe(true);
   const htp = i.installed.find((m) => m.id === "htp4")!;
   htp.displayName = "Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0";
   htp.runtimeModelName = "local/Qwen3-4B-Instruct-2507-fraQtl-HiFi-Q4_0";
@@ -233,5 +234,71 @@ it("is deterministic under installed row order and does not mutate inputs", () =
   const i = input(); const before = JSON.stringify(i);
   expect(buildFallbackChoices(i)).toEqual(buildFallbackChoices({ ...i, installed: [...i.installed].reverse() }));
   expect(JSON.stringify(i)).toBe(before);
-  expect(buildFallbackChoices(null).recommended).toEqual({ qairt: null, htp: null, gpu: null, cpu: null });
+  expect(buildFallbackChoices(null).recommended).toEqual(emptyFallbackSlots());
+});
+
+describe("GGUF models on the app's own engines", () => {
+  const way = (backend: "bigmoe" | "llama_cpp", computeUnit: "npu" | "gpu" | "cpu" | "hybrid", over = {}) =>
+    ({ backend, computeUnit, reason: null, ...over });
+  const every = [way("bigmoe", "npu"), way("bigmoe", "hybrid"), way("llama_cpp", "gpu"), way("llama_cpp", "hybrid"), way("llama_cpp", "cpu")];
+  const own = (over: Partial<PlannerInput> = {}): PlannerInput => ({
+    installed: [model("big"), model("small", { displayName: "Qwen3-1.7B" })], requestedModelId: "big",
+    device: { totalRamMb: 16384 }, npu: runtime().npu, llamaCpp: { available: true, reason: null },
+    gguf: { big: { expert: false, ways: every, now: way("llama_cpp", "gpu") }, small: { expert: false, ways: every, now: null } }, ...over,
+  });
+  const list = (i: PlannerInput) => buildFallbackChoices(i).recommendedSteps.map((s) => `${s.round} ${s.selection.model.id} ${s.lane}`);
+
+  it("offers every way, whichever engine the entry is on, and recommends them in order", () => {
+    const c = buildFallbackChoices(own());
+    expect(FALLBACK_LANES.map((lane) => c.options[lane].length)).toEqual([0, 0, 2, 2, 2, 2, 2]);
+    expect([c.primary!.model.backend, c.primary!.computeUnit]).toEqual(["llama_cpp", "gpu"]);
+    expect(list(own())).toEqual(["1 big npu", "1 big npu_cpu", "1 big gpu", "1 big cpu",
+      "2 small npu", "2 small npu_cpu", "2 small gpu", "2 small cpu"]);
+  });
+
+  it("leaves large expert models and untested NPU models out, but offers them", () => {
+    const i = own();
+    i.gguf = { big: { expert: true, ways: every, now: null },
+      small: { expert: false, now: null, ways: every.map((w) => ({ ...w, untested: w.backend === "bigmoe" })) } };
+    expect(list(i)).toEqual(["2 small gpu", "2 small cpu"]);
+    expect(buildFallbackChoices(i).options.npu.map((o) => o.selection.model.id).sort()).toEqual(["big", "small"]);
+  });
+
+  it("takes one smaller model of another family when the family has none, the largest of them", () => {
+    const other = { expert: false, ways: every, now: null };
+    const i = own({ installed: [model("huge", { displayName: "gpt-oss-20b", sizeBytes: 12e9 }), model("four", { sizeBytes: 2.5e9 }),
+      model("two", { displayName: "LFM2-1.2B", sizeBytes: 0.8e9 }), model("larger", { displayName: "Llama-8B", sizeBytes: 13e9 })],
+    requestedModelId: "huge", gguf: { huge: { ...other, expert: true }, four: other, two: other, larger: other } });
+    expect(list(i)).toEqual(["2 four npu", "2 four npu_cpu", "2 four gpu", "2 four cpu"]);
+  });
+
+  it("says why a way is not possible, and keeps a saved choice when the entry changes its engine", () => {
+    const i = own();
+    const saved = buildFallbackChoices(i).options.npu.find((o) => o.selection.model.id === "big")!.selection;
+    const moved = own({ installed: [model("big", { backend: "bigmoe", quant: "Q4_K_M" }), i.installed[1]] });
+    expect(resolveFallbackSelection("npu", { ...saved, model: { ...saved.model, quant: null } }, buildFallbackChoices(moved))).not.toBeNull();
+    i.gguf = { ...i.gguf, big: { expert: false, now: null, ways: [way("bigmoe", "npu", { reason: "No NPU here." })] } };
+    expect(buildFallbackChoices(i).unavailable.npu.find((o) => o.selection.model.id === "big")!.capabilityReason).toContain("No NPU here.");
+  });
+
+  it("reads a list from before the new modes, and keeps a second round", () => {
+    const old = JSON.stringify({ version: 1, mode: "custom", askBeforeFallback: true, custom: { qairt: null, htp: null, gpu: null, cpu: null } });
+    expect(parseFallbackProfile(old).custom).toEqual(emptyFallbackSlots());
+    const c = buildFallbackChoices(own());
+    const profile = { ...defaultFallbackProfile(), mode: "custom" as const, customThen: { ...emptyFallbackSlots(), gpu_cpu: c.options.gpu_cpu[0].selection } };
+    const back = parseFallbackProfile(JSON.stringify(profile));
+    expect(back).toEqual(profile);
+    expect(fallbackSteps(back, c).map((s) => [s.round, s.lane])).toEqual([[2, "gpu_cpu"]]);
+  });
+
+  it("goes on behind the step that failed", () => {
+    const { recommendedSteps: all } = buildFallbackChoices(own());
+    const after = (n: number, tried?: Set<string>) => stepsAfter(all[n], all, tried).map((s) => `${s.round} ${s.lane}`);
+    expect(after(0)).toHaveLength(7);
+    expect(after(1)[0]).toBe("1 npu");
+    expect(after(1, new Set([selectionKey(all[0].selection)]))[0]).toBe("1 gpu");
+    expect(after(3)[0]).toBe("2 npu");
+    expect(after(7)).toEqual([]);
+    expect(stepsAfter({ lane: "gpu" }, all).map((s) => s.round)).toEqual([1, 2, 2, 2, 2]);
+  });
 });

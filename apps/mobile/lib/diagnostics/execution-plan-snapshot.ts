@@ -64,6 +64,8 @@ export interface ExecutionPlanReaders {
    */
   thinking?: () => Promise<ThinkingObservation[] | null>;
   installed: () => Promise<InstalledModel[] | null>;
+  /** Every engine and processor for the GGUF entries. Reads each file's header once. */
+  gguf?: (installed: readonly InstalledModel[]) => Promise<PlannerInput["gguf"]>;
   device: () => Promise<DeviceCaps>;
   runtime: () => ExecutionPlanRuntimeState;
 }
@@ -112,6 +114,7 @@ const defaults: ExecutionPlanReaders = {
   evidence: listComputeEvidenceForDiagnostics,
   thinking: listThinkingObservationsForDiagnostics,
   installed: listInstalledForDiagnostics,
+  gguf: (installed) => (require("../compute/all-ways") as typeof import("../compute/all-ways")).ggufWays(installed),
   device: getDeviceCaps,
   runtime: () => {
     const state = useModelStore.getState();
@@ -239,6 +242,7 @@ export async function gatherModelExecutionSnapshot(
     bundleFiles: m.bundleFiles.map((f) => ({ ...f })) })).sort((a, b) => codepoint(a.id, b.id));
   // Same ready predicate as getActiveModel. A selected errored row remains a
   // requested identity, with its existing canActivate refusal, rather than disappearing.
+  const gguf = await readers.gguf?.(installed).catch(() => undefined);
   const active = installed.find((m) => m.isActive && m.state === "ready");
   const selected = active ?? installed.find((m) => m.isActive);
   const requested = selected ? { modelId: selected.id, displayName: selected.displayName,
@@ -335,6 +339,7 @@ export async function gatherModelExecutionSnapshot(
     // evidence at all.
     geniexCompute: computeEvidence(installed, runtime.backends,
       history.filter((e) => e.status !== "mismatch").map((e) => e.evidence), env),
+    ...(gguf ? { gguf } : {}),
     ...(env ? { geniexEnvironment: env } : {}),
     // Preserve the planner's existing bundled-CPU default when no report exists.
     ...(llama ? { llamaCpp: { available: llama.available, reason: llama.unavailableReason } } : {}),

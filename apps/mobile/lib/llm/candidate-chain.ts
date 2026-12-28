@@ -36,14 +36,17 @@ import {
   FALLBACK_LANE_LABELS,
   resolveFallbackSelection,
   sameFallbackSelection,
+  fallbackSteps,
+  stepsAfter,
   type FallbackChoices,
   type FallbackLane,
   type FallbackOption,
   type FallbackProfile,
+  type FallbackSelection,
 } from "../models/fallback-profile";
 
 /** Where a skipped candidate was stopped. */
-export type SkipStage = "runtime" | "artifact" | "admission";
+export type SkipStage = "runtime" | "artifact" | "admission" | "load";
 
 /** A candidate that was considered and set aside without being attempted. */
 export interface SkippedCandidate {
@@ -112,13 +115,11 @@ export interface PrimaryPreparationFailure {
   modelId: string;
   modelName: string;
   /**
-   * Always false: it was skipped, nothing was loaded for it and no generation
-   * was dispatched. A primary whose load was actually issued and rejected is
-   * never handed on — preparation ends that turn, because a rejected load is
-   * not proof the native runtime is empty. Chaining past a real load failure
-   * needs authoritative cleanup/release proof first, and is a later milestone.
+   * False: it was skipped, and nothing was loaded for it. True: its load failed
+   * and it is certain that nothing is left of it (`./holds-nothing.ts`). A
+   * rejected load alone is no proof of that, and then the turn ends.
    */
-  attempted: false;
+  attempted: boolean;
   stage: SkipStage;
   /** The planner exclusion code it was skipped on. */
   code: string;
@@ -131,8 +132,19 @@ export type ConfiguredCandidate =
   | { kind: "candidate"; target: ExecutionTarget; option: FallbackOption }
   | { kind: "skip"; skipped: SkippedCandidate };
 
+/** Why lanes below the failed one are not tried. Only those this phone has something for. */
+export function emptyLaneNotes(from: FallbackLane, profile: FallbackProfile, choices: FallbackChoices): string[] {
+  if (profile.mode === "off") return ["The list of fallbacks is switched off."];
+  const named = new Set(fallbackSteps(profile, choices).map((s) => s.lane));
+  return FALLBACK_LANES.slice(FALLBACK_LANES.indexOf(from) + 1)
+    .filter((lane) => !named.has(lane) && (!OPTIONAL_LANES.has(lane) || choices.options[lane].length > 0))
+    .map((lane) => `${FALLBACK_LANE_LABELS[lane]}: no ` +
+      `${profile.mode === "custom" ? "saved choice" : "recommendation"} for this lane.`);
+}
+const OPTIONAL_LANES: ReadonlySet<FallbackLane> = new Set(["npu", "npu_cpu", "gpu_cpu"]);
+
 /**
- * The profile's configured targets below `primaryLane`, in lane order.
+ * The profile's configured targets after the one that failed, in the list's order.
  *
  * Empty lanes contribute a note and nothing else. A saved choice whose exact
  * identity is installed but currently excluded is a `skip`. A saved choice that
@@ -140,23 +152,15 @@ export type ConfiguredCandidate =
  * returned.
  */
 export function configuredFallbackWalk(
-  primaryLane: FallbackLane,
+  primary: { lane: FallbackLane; selection?: FallbackSelection },
   profile: FallbackProfile,
   choices: FallbackChoices,
+  tried?: ReadonlySet<string>,
 ): { candidates: ConfiguredCandidate[]; notes: string[]; stop: string | null } {
   const candidates: ConfiguredCandidate[] = [];
   const notes: string[] = [];
-  const below = FALLBACK_LANES.slice(FALLBACK_LANES.indexOf(primaryLane) + 1);
-  for (const lane of below) {
-    const selection =
-      profile.mode === "custom" ? profile.custom[lane] : choices.recommended[lane];
-    if (!selection) {
-      notes.push(
-        `${FALLBACK_LANE_LABELS[lane]}: no ` +
-          `${profile.mode === "custom" ? "saved choice" : "recommendation"} for this lane.`,
-      );
-      continue;
-    }
+  notes.push(...emptyLaneNotes(primary.lane, profile, choices));
+  for (const { lane, selection } of stepsAfter(primary, fallbackSteps(profile, choices), tried)) {
     const option = resolveFallbackSelection(lane, selection, choices);
     if (option) {
       candidates.push({ kind: "candidate", target: { lane, selection: option.selection }, option });
@@ -200,6 +204,8 @@ export function describeSkippedCandidate(s: SkippedCandidate): string {
       ? "runtime unavailable"
       : s.stage === "artifact"
         ? "artifact not available"
+        : s.stage === "load"
+          ? "load failed"
         : "not admitted";
   return `${s.modelName} · ${FALLBACK_LANE_LABELS[s.lane]} — skipped (${what}, ${s.code}): ${s.reason}`;
 }

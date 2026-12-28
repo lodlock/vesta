@@ -1,0 +1,87 @@
+// Every way in which the installed GGUF models can run here, for the planner: a chat's own model and
+// the list of fallbacks name a model together with its engine and processor.
+
+import { computeOffers, untested, type BigMoeCompute } from "../bigmoe/compute";
+import { bigMoeNative, isBigMoeBuild } from "../native/bigmoe";
+import type { GgufWay, GgufWays, PlanComputeUnit } from "../models/execution-planner";
+import type { InstalledModel } from "../models/types";
+import { t } from "../strings";
+import { fileFacts, gpuState } from "./device";
+import type { LlamaCompute } from "./llama-compute";
+import { bigMoeOffers, llamaOffers, type ComputeMode, type ModeOffer } from "./modes";
+
+export const llamaUnit = (c: LlamaCompute): PlanComputeUnit => (c === "cpu" || c === "gpu" ? c : "hybrid");
+export const bigMoeUnit = (c: BigMoeCompute): PlanComputeUnit => (c === "cpu_only" ? "cpu" : c === "npu_only" ? "npu" : "hybrid");
+
+/** What a load of the entry uses without a pin. Null for a GenieX or Qualcomm entry. */
+export async function ownUnit(model: Pick<InstalledModel, "id" | "backend" | "filePath">): Promise<PlanComputeUnit | null> {
+  if (model.backend === "llama_cpp") {
+    const { currentLlamaCompute } = require("./current") as typeof import("./current");
+    return llamaUnit(await currentLlamaCompute(model));
+  }
+  if (model.backend !== "bigmoe") return null;
+  const { currentCompute } = require("../bigmoe/settings") as typeof import("../bigmoe/settings");
+  const { compute } = await currentCompute(model.id, (await bigMoeNative()?.probe().catch(() => null)) ?? null);
+  // Without a usable NPU a load still tries it, and says why not.
+  return bigMoeUnit(compute ?? "npu_reads");
+}
+
+/** A model whose file cannot be read is left out; the planner then knows only llama.cpp's CPU. */
+export async function ggufWays(installed: readonly InstalledModel[]): Promise<Record<string, GgufWays>> {
+  const found = await Promise.all(installed
+    .filter((m) => m.artifact === "gguf" && m.role === "primary" && m.state === "ready" &&
+      (m.backend === "llama_cpp" || m.backend === "bigmoe"))
+    .map(async (m) => {
+      try {
+        return [[m.id, await waysOf(m)] as const];
+      } catch (err) {
+        console.warn("[compute] modes of a model not read:", err);
+        return [];
+      }
+    }));
+  return Object.fromEntries(found.flat());
+}
+
+async function waysOf(model: InstalledModel): Promise<GgufWays> {
+  const onNpuEngine = model.backend === "bigmoe";
+  const facts = await fileFacts(model.filePath);
+  const { loadDenseShape, loadNpuCheck } = require("../bigmoe/settings") as typeof import("../bigmoe/settings");
+  const { npuPlan } = require("../bigmoe/one-entry") as typeof import("../bigmoe/one-entry");
+
+  let npu: ModeOffer[] | null = null;
+  let isUntested = false;
+  const probe = isBigMoeBuild() ? (await bigMoeNative()?.probe().catch(() => null)) ?? null : null;
+  let expert = facts?.expert ?? false;
+  if (onNpuEngine) {
+    const dense = await loadDenseShape(model.id);
+    expert = dense === null;
+    npu = bigMoeOffers(probe, dense);
+  } else {
+    const plan = await npuPlan(model);
+    npu = plan?.offers ?? null;
+    isUntested = !!plan && untested(plan.dense);
+  }
+
+  const reasonIn = (offers: readonly ModeOffer[], mode: ComputeMode) => offers.find((o) => o.mode === mode)?.reason ?? null;
+  const ways: GgufWay[] = [];
+  if (npu) {
+    const check = await loadNpuCheck(model.id, "npu_only");
+    const failed = check && check.verdict !== "passed" ? t("compute.failed.check", { agreed: check.agreed, places: check.places }) : null;
+    ways.push(
+      { backend: "bigmoe", computeUnit: "npu", reason: reasonIn(npu, "npu") ?? failed, confirmed: check?.verdict === "passed", untested: isUntested },
+      { backend: "bigmoe", computeUnit: "hybrid", reason: reasonIn(npu, "npu_cpu"), untested: isUntested },
+    );
+  }
+  // An entry "(BigMoE)" beside its original stays on its engine; the original has the other ways.
+  if (!model.sharedArtifactOf) {
+    const llama = llamaOffers(await gpuState(), facts);
+    ways.push({ backend: "llama_cpp", computeUnit: "gpu", reason: reasonIn(llama, "gpu") },
+      { backend: "llama_cpp", computeUnit: "hybrid", reason: reasonIn(llama, "gpu_cpu") });
+  }
+  ways.push(model.sharedArtifactOf || (onNpuEngine && expert)
+    ? { backend: "bigmoe", computeUnit: "cpu", reason: computeOffers(probe).find((o) => o.compute === "cpu_only")!.reason }
+    : { backend: "llama_cpp", computeUnit: "cpu", reason: null });
+
+  const unit = await ownUnit(model);
+  return { expert, ways, now: unit && { backend: onNpuEngine ? "bigmoe" : "llama_cpp", computeUnit: unit } };
+}

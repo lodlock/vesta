@@ -58,6 +58,8 @@ describe("planner stays advisory", () => {
     // `buildFallbackChoices`, which is the profile layer's job, so no ranking or
     // admission rule exists outside the planner. Asserted below.
     expect(callers.map((file) => path.relative(root, file).replace(/\\/g, "/")).sort()).toEqual([
+      // Types: the ways of a GGUF that the planner is handed.
+      "lib/compute/all-ways.ts",
       "lib/diagnostics/execution-plan-report.ts", "lib/diagnostics/execution-plan-snapshot.ts",
       "lib/llm/fallback-attempt-log.ts", "lib/llm/fallback-executor.ts",
       // `PlannerInput` as a TYPE: the turn preparation is handed a fresh one
@@ -65,6 +67,8 @@ describe("planner stays advisory", () => {
       // layer, exactly as the executor does.
       "lib/llm/thread-target.ts",
       "lib/models/fallback-execution-contract.ts", "lib/models/fallback-profile.ts",
+      // A type: the ways that a moved choice is matched against.
+      "lib/models/saved-targets.ts",
     ]);
     for (const name of ["lib/llm/fallback-executor.ts", "lib/llm/fallback-attempt-log.ts",
       "lib/llm/thread-target.ts"]) {
@@ -121,6 +125,8 @@ describe("planner stays advisory", () => {
       // override is per-conversation routing intent, not fallback policy.
       "lib/llm/thread-target.ts",
       "lib/models/fallback-execution-contract.ts", "lib/models/fallback-profile-settings.ts",
+      // Moves choices saved for GenieX to the same model's new modes, through the settings module.
+      "lib/models/saved-targets.ts",
       "lib/models/thread-routing.ts",
     ]);
     for (const name of ["lib/llm/thread-target.ts", "lib/models/thread-routing.ts",
@@ -170,7 +176,7 @@ describe("planner stays advisory", () => {
     // and pure functions — asserted below and in thinking-capability.test.ts —
     // so composing a thinking conclusion here does not cost the profile layer
     // its purity.
-    expect(imports.map((m) => m[1])).toEqual(["./execution-planner", "./compute-evidence",
+    expect(imports.map((m) => m[1])).toEqual(["./execution-planner", "../strings", "./compute-evidence",
       "./upstream-variants", "./thinking-capability"]);
     expect(pure).not.toMatch(/\b(?:fetch|setTimeout|setInterval|require)\s*\(|Date\.now\(|Math\.random\(/);
     const settings = fs.readFileSync(path.join(root, "lib/models/fallback-profile-settings.ts"), "utf8");

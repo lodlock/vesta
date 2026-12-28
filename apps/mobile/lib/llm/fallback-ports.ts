@@ -73,8 +73,12 @@ import { requestFallbackConsent } from "../store/fallback-consent-store";
 import { closeStallRecovery, requestStallRecovery } from "../store/stall-recovery-store";
 import { clearRuntimeBlock, markRuntimeBlocked } from "./runtime-block";
 import type { FreshCheck } from "../models/fallback-execution-contract";
+import { modelParts } from "../bigmoe/parts";
 import { useThreadRoutingStore } from "../store/thread-routing-store";
 import type { InstalledModel } from "../models/types";
+import type { FallbackOption } from "../models/fallback-profile";
+import { endedReceipt, holdsNothing } from "./holds-nothing";
+import { timedLoad } from "./load-times";
 
 /**
  * Whether the fallback decision may ASK the user anything on this surface.
@@ -150,15 +154,22 @@ export async function devicePayloadCheck(model: InstalledModel): Promise<FreshCh
     // plugin opens by path. Both have to hold, so fall through to the file
     // check with the manager answer already in hand.
   }
-  const file = await FileSystem.getInfoAsync(model.filePath);
-  if (!file.exists) {
-    return { status: "refused", reason: `The model file is gone: ${model.filePath}` };
+  // A split model has several files. Its recorded size is that of all of them or of the first.
+  let size = 0;
+  let first: number | null = null;
+  for (const path of modelParts(model.filePath)) {
+    const file = await FileSystem.getInfoAsync(path);
+    if (!file.exists) {
+      return { status: "refused", reason: `The model file is gone: ${path}` };
+    }
+    size += file.size ?? 0;
+    first ??= size;
   }
-  if (model.sizeBytes > 0 && (file.size ?? 0) !== model.sizeBytes) {
+  if (model.sizeBytes > 0 && size !== model.sizeBytes && first !== model.sizeBytes) {
     return {
       status: "refused",
       reason:
-        `The model file changed on disk (${file.size ?? 0} bytes, expected ` +
+        `The model file changed on disk (${size} bytes, expected ` +
         `${model.sizeBytes}).`,
     };
   }
@@ -172,20 +183,21 @@ export async function devicePayloadCheck(model: InstalledModel): Promise<FreshCh
 }
 
 /**
- * Current backend pressure. `unknown`, honestly, because nothing measures it.
+ * Current backend pressure. `pass` when more memory is free than the model file is long, which is
+ * the one thing that is measured. Otherwise `unknown`.
  *
- * The planner's `practicality` — installed `minRamMb` against
- * `DeviceCaps.totalRamMb` — is read by `freshAttemptDecision` from the
- * candidate itself, and that is the whole of the resource evidence this build
- * has. There is no per-backend budget reader, no live memory-pressure signal
- * and no thermal reading in the loop, so this returns `unknown` with that
- * sentence rather than a `pass` nothing measured.
- *
- * The consequence is exactly what the contract asks for: `unknown` proceeds
- * for an ordinary eligible failure and REFUSES for `resource-exhausted`, where
- * recovery requires positive evidence.
+ * `unknown` proceeds for an ordinary eligible failure and REFUSES for
+ * `resource-exhausted`, where recovery requires positive evidence.
  */
-export function deviceResourceCheck(): FreshCheck {
+export async function deviceResourceCheck(option?: Pick<FallbackOption, "selection">): Promise<FreshCheck> {
+  const model = option?.selection.model;
+  if (model?.artifact === "gguf") {
+    const { fileBytes, freeMemory } = require("../context/device") as typeof import("../context/device");
+    const [free, size] = await Promise.all([freeMemory(), fileBytes(modelParts(model.filePath))]).catch(() => [null, null]);
+    if (free !== null && size !== null && free >= size) {
+      return { status: "pass", reason: `${(free / 1e9).toFixed(1)} GB are free for a model of ${(size / 1e9).toFixed(1)} GB.` };
+    }
+  }
   return {
     status: "unknown",
     reason:
@@ -242,7 +254,9 @@ export function deviceFallbackPorts(
         // newest receipt": a release can produce several, one per lane that
         // was holding something, and only the one about the failed session can
         // attest to it.
-        receipt: result.receipts.find((r) => r.session?.serial === required.serial) ?? null,
+        // An NPU engine that ended by itself is not there to be released any more.
+        receipt: result.receipts.find((r) => r.session?.serial === required.serial) ??
+          (result.live === null ? await endedReceipt(required) : null),
         live: result.live,
       };
     },
@@ -286,9 +300,10 @@ export function deviceFallbackPorts(
         .setOverride(conversationId, { version: 1, target, setAt: Date.now(), origin })
         .catch((err) => console.warn("[Fallback] Could not persist the thread choice:", err));
     },
+    holdsNothing,
     load: async (target, row) => {
       const perf = perfToLlmOptions(await getPerfSettings());
-      await loadModel(row.filePath, {
+      await timedLoad({ ...row, backend: target.selection.model.backend }, target.selection.computeUnit, () => loadModel(row.filePath, {
         ...perf,
         contextSize: row.contextSize,
         gpuLayers: 0,
@@ -302,7 +317,7 @@ export function deviceFallbackPorts(
           id: row.id,
           filePath: row.filePath,
           artifact: row.artifact,
-          backend: row.backend,
+          backend: target.selection.model.backend,
           contextSize: row.contextSize,
           displayName: row.displayName,
           chatTemplate: row.chatTemplate,
@@ -314,7 +329,7 @@ export function deviceFallbackPorts(
           sharedArtifactOf: row.sharedArtifactOf ?? null,
           chipsetOverride: row.chipsetOverride,
         }),
-      });
+      }));
       // Deliberately no `setActiveModel` and no `warmSessionCache`.
       //
       // The registry's selection is the user's choice and a fallback is not a
@@ -417,7 +432,7 @@ export function deviceFallbackPorts(
 }
 
 /**
- * Run one generation with at most one fallback attempt, on the real device.
+ * Run one generation with the list of fallbacks behind it, on the real device.
  *
  * The orchestrator's first-pass `generate` call goes through this. Every other
  * generation in a turn — the read/query follow-up, the malformed-JSON retry,

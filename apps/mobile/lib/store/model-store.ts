@@ -141,6 +141,7 @@ import {
   PLAIN, forgetAddress, hideAddress, locate, mayContinue, sameFile, saveAddress, savedAddress, type AddressFile,
 } from "../models/direct-address";
 import { settleEngine } from "../bigmoe/one-entry";
+import { timedLoad } from "../llm/load-times";
 import { startLodnarbService } from "../native/lodnarb-service";
 import { cancelModelImport, deleteImportedOriginal, importModelFile, removeUnfinishedImports, unfinishedImportPath,
   type ImportPhase } from "../native/model-import";
@@ -1190,7 +1191,7 @@ async function runActivation(
   }
   try {
     const perf = perfToLlmOptions(await getPerfSettings());
-    await loadModel(model.filePath, {
+    await timedLoad(model, null, () => loadModel(model.filePath, {
       ...perf,
       contextSize: model.contextSize,
       gpuLayers: 0,
@@ -1217,7 +1218,7 @@ async function runActivation(
         sharedArtifactOf: model.sharedArtifactOf ?? null,
         chipsetOverride: model.chipsetOverride,
       }),
-    });
+    }));
     // Same as the app-start path (chat-store.init): restore this model's
     // persisted prefix KV before any completion. Switching back to a model
     // whose session file is on disk skips the ~30s cold prefill. A no-op on

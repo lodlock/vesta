@@ -22,6 +22,9 @@ export const bigMoeBackend = new BigMoeBackend({
   npuWaitSeconds: () => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadNpuWaitSeconds(),
   offers: (probe) => (require("../../bigmoe/compute") as typeof import("../../bigmoe/compute")).computeOffers(probe),
   ask: (question) => {
+    // In a turn the list of fallbacks goes on, or the turn says what failed.
+    const { turnIsRunning } = require("../engine-owner") as typeof import("../engine-owner");
+    if (question.loadFailed && turnIsRunning()) return;
     const { askAboutNpu } = require("../../bigmoe/npu-question") as typeof import("../../bigmoe/npu-question");
     askAboutNpu({
       ...question,

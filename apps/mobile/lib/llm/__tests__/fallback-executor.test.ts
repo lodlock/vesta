@@ -394,7 +394,7 @@ function harness(options: HarnessOptions = {}): Harness {
       const row = input.installed.find((m) => m.id === target.selection.model.id)!;
       loadedFallback = {
         serial: nextSerial++,
-        backend: row.backend,
+        backend: target.selection.model.backend,
         modelId: row.id,
         installationKey: installationIdentity(row),
         filePath: row.filePath,
@@ -1083,7 +1083,8 @@ it("refuses when a fresh check turns negative, without asking the user first", a
   await expect(runGenerationWithFallback(h.request, ports)).rejects.toThrow();
   expect(h.calls.consent).toBe(0);
   expect(h.calls.load).toEqual([]);
-  expect(h.records[0].stage).toBe("fresh-checks");
+  expect(h.records[0].stage).toBe("no-target");
+  expect(h.records[0].skipped).toMatchObject([{ lane: "htp", code: "payload-refused" }]);
   expect(h.records[0].fresh[0].decision.reason).toMatch(/the bundle is gone/);
 });
 
@@ -1144,7 +1145,7 @@ it("passes the surface's own suppression through to the fallback model's reading
 
 // ── The attempt limit ────────────────────────────────────────────────────
 
-it("attempts NO second fallback when the first one fails", async () => {
+it("keeps the last step loaded and stops when nothing is left on the list", async () => {
   const h = harness({
     generate: [
       async () => { throw new AttemptFailureError("generation-failed-before-output", "primary died"); },
@@ -1162,7 +1163,7 @@ it("attempts NO second fallback when the first one fails", async () => {
   expect(h.records[0].fallback?.failure?.reason).toBe("fallback died too");
 });
 
-it("stops when the fallback target fails to LOAD, without trying another lane", async () => {
+it("stops when a step fails to LOAD and nothing proves that it left nothing", async () => {
   const h = harness({ load: async () => { throw new Error("GenieX refused the bundle"); } });
   await expect(runGenerationWithFallback(h.request, h.ports)).rejects.toThrow("the runtime produced no tokens");
   expect(h.calls.load).toHaveLength(1);
@@ -1170,8 +1171,8 @@ it("stops when the fallback target fails to LOAD, without trying another lane", 
   expect(h.records[0].stage).toBe("fallback-load");
 });
 
-it("bounds the budget at primary + one fallback", () => {
-  expect(FALLBACK_ATTEMPT_LIMIT).toBe(2);
+it("bounds the budget at the primary and two rounds of the list", () => {
+  expect(FALLBACK_ATTEMPT_LIMIT).toBe(15);
 });
 
 // ── Target selection is one hop down the profile's own order ─────────────
@@ -1184,11 +1185,11 @@ it("only ever proposes a lane BELOW the primary's, and never promotes", () => {
   profile.custom.qairt = choices.options.qairt[0].selection;
   profile.custom.htp = choices.options.htp[0].selection;
 
-  expect(oneHopFallbackTarget("qairt", profile, choices)).toMatchObject({ target: { lane: "htp" } });
+  expect(oneHopFallbackTarget({ lane: "qairt" }, profile, choices)).toMatchObject({ target: { lane: "htp" } });
   // From HTP the only configured lane above is skipped, not chosen.
-  expect(oneHopFallbackTarget("htp", profile, choices).target).toBeNull();
+  expect(oneHopFallbackTarget({ lane: "htp" }, profile, choices).target).toBeNull();
   // CPU is the floor: there is nothing below it.
-  const fromCpu = oneHopFallbackTarget("cpu", profile, choices);
+  const fromCpu = oneHopFallbackTarget({ lane: "cpu" }, profile, choices);
   expect(fromCpu.target).toBeNull();
   expect((fromCpu as { reason: string }).reason).toMatch(/last lane/);
 });
@@ -1200,7 +1201,7 @@ it("skips a lane left as None and stops at a saved choice that no longer resolve
   profile.mode = "custom";
   profile.custom.cpu = choices.options.cpu[0].selection;
   // htp and gpu are None, so the search reaches cpu.
-  expect(oneHopFallbackTarget("qairt", profile, choices)).toMatchObject({ target: { lane: "cpu" } });
+  expect(oneHopFallbackTarget({ lane: "qairt" }, profile, choices)).toMatchObject({ target: { lane: "cpu" } });
 
   // A saved HTP choice that has drifted stops the search; the CPU slot below it
   // is NOT silently used instead.
@@ -1208,7 +1209,7 @@ it("skips a lane left as None and stops at a saved choice that no longer resolve
     ...choices.options.htp[0].selection,
     model: { ...choices.options.htp[0].selection.model, filePath: "/gone.gguf" },
   };
-  const drifted = oneHopFallbackTarget("qairt", profile, choices);
+  const drifted = oneHopFallbackTarget({ lane: "qairt" }, profile, choices);
   expect(drifted.target).toBeNull();
   expect((drifted as { reason: string }).reason).toMatch(/no longer resolves/);
 });
@@ -2312,8 +2313,7 @@ describe("a fallback generation that produces nothing", () => {
     expect(record.recoveryHops.map((a) => a.number)).toEqual([3, 4]);
     expect(record.recoveryHops.map((a) => a.lane)).toEqual(["gpu", "cpu"]);
     expect(record.finalModel).toMatchObject({ attemptNumber: 4 });
-    // And the automatic bound never moved.
-    expect(record.attemptLimit).toBe(2);
+    expect(record.attemptLimit).toBe(FALLBACK_ATTEMPT_LIMIT);
   });
 
   // ── D. Wait another 180 seconds ───────────────────────────────────────
@@ -3349,7 +3349,6 @@ describe("the stall-recovery state machine, repaired", () => {
     expect(r.explicitRecoveryHops).toBe(1);
     // The automatic budget is untouched by any of this.
     expect(r.attemptLimit).toBe(FALLBACK_ATTEMPT_LIMIT);
-    expect(FALLBACK_ATTEMPT_LIMIT).toBe(2);
     expect(r.finalModel).toMatchObject({ modelId: "hifi", attemptNumber: 2 });
     // The stages name the recovery, not a fallback LODNARB chose.
     expect(h.calls.stages).toContain("recovery-load");
@@ -4076,5 +4075,131 @@ describe("the confirmation's thread choices", () => {
     await runGenerationWithFallback(h.request, h.ports);
     expect(h.records[0]).not.toHaveProperty("requestedBy");
     expect(h.calls.fallbackSessions.every((c) => !("routing" in c))).toBe(true);
+  });
+});
+
+// ── The whole list, one step after another ───────────────────────────────
+
+describe("the list of fallbacks on the app's own engines", () => {
+  const WAYS = [["bigmoe", "npu"], ["bigmoe", "hybrid"], ["llama_cpp", "gpu"], ["llama_cpp", "hybrid"], ["llama_cpp", "cpu"]] as const;
+  const ways = (refused: (backend: string, unit: string) => string | null = () => null) => ({
+    expert: false, now: { backend: "bigmoe" as const, computeUnit: "npu" as const },
+    ways: WAYS.map(([backend, computeUnit]) => ({ backend, computeUnit, reason: refused(backend, computeUnit) })),
+  });
+  const own = (refused?: (backend: string, unit: string) => string | null): PlannerInput => ({
+    installed: [model("big", { backend: "bigmoe", isActive: true }), model("small", { displayName: "Qwen3-1.7B" })],
+    requestedModelId: "big", device: { totalRamMb: 16384 }, npu: runtime().npu, llamaCpp: { available: true, reason: null },
+    gguf: { big: ways(refused), small: ways(refused) },
+  });
+  const onNpu = (input: PlannerInput, computeUnit: "npu" | "hybrid" = "npu"): LoadedSessionIdentity => ({
+    ...primarySession(plannerInput()), backend: "bigmoe", modelId: "big", computeUnit,
+    installationKey: installationIdentity(input.installed[0]), filePath: input.installed[0].filePath,
+  });
+  const noOutput = async () => { throw new AttemptFailureError("generation-failed-before-output", "nothing came"); };
+  const automatic = (over: Partial<FallbackProfile> = {}): FallbackProfile =>
+    ({ ...defaultFallbackProfile(), askBeforeFallback: false, ...over });
+  const steps = (h: Harness) => h.calls.load.map((l) => `${l.modelId} ${l.lane}`);
+  const ALL = ["big npu_cpu", "big gpu", "big cpu", "small npu", "small npu_cpu", "small gpu", "small cpu"];
+  const run = (over: HarnessOptions = {}, ports: Partial<FallbackExecutorPorts> = {}) => {
+    const input = over.input ?? own();
+    const h = harness({ input, session: onNpu(input), profile: automatic(), ...over });
+    return { h, done: runGenerationWithFallback(h.request, { ...h.ports, holdsNothing: async () => true, ...ports }) };
+  };
+
+  it("goes through every step in order when each one generates nothing", async () => {
+    const { h, done } = run({ generate: [...ALL.map(() => noOutput), async () => completion("the last one's answer")] });
+    expect((await done).result.text).toBe("the last one's answer");
+    expect(steps(h)).toEqual(ALL);
+    const record = h.records[0];
+    expect(record.further).toHaveLength(6);
+    expect(record.finalModel).toMatchObject({ modelId: "small", backend: "llama_cpp", computeUnit: "cpu", attemptNumber: 8 });
+    // Each engine is let go of before the next one is loaded.
+    const order = h.calls.order.filter((o) => o === "load" || o === "cleanup");
+    expect(order).toEqual(ALL.flatMap(() => ["cleanup", "load"]));
+    expect(h.calls.consent).toBe(0);
+  });
+
+  it("goes through every step when each one fails to load, and ends after the last", async () => {
+    const load = async () => { throw new AttemptFailureError("native-load-failed", "refused"); };
+    const { h, done } = run({ generate: [noOutput], load });
+    await expect(done).rejects.toThrow("nothing came");
+    expect(steps(h)).toEqual(ALL);
+    expect(h.records[0].terminal?.reason).toBe("exhausted");
+  });
+
+  it("a failed load that may have left something behind ends the run", async () => {
+    const load = async () => { throw new AttemptFailureError("native-load-failed", "refused"); };
+    const { h, done } = run({ generate: [noOutput], load }, { holdsNothing: async () => false });
+    await expect(done).rejects.toThrow("nothing came");
+    expect(steps(h)).toEqual(["big npu_cpu"]);
+  });
+
+  it("never goes on over text that is already there", async () => {
+    const { h, done } = run({ onToken: () => undefined, generate: [noOutput, async (_n, onToken) => {
+      onToken?.("Half an ans");
+      throw new AttemptFailureError("generation-failed-before-output", "ended");
+    }] });
+    await expect(done).rejects.toThrow();
+    expect(steps(h)).toEqual(["big npu_cpu"]);
+  });
+
+  it("does not go on after Stop", async () => {
+    let stopped = false;
+    const { h, done } = run({ cancelled: () => stopped, generate: [noOutput, async () => { stopped = true; return noOutput(); }] });
+    await expect(done).rejects.toThrow();
+    expect(steps(h)).toEqual(["big npu_cpu"]);
+  });
+
+  it("without an NPU, or without a graphics chip, uses what is left", async () => {
+    const answer = async () => completion("ok");
+    const noNpu = own((backend) => (backend === "bigmoe" ? "No NPU engine here." : null));
+    const gpu = { ...onNpu(noNpu), backend: "llama_cpp" as const, computeUnit: "gpu" as const };
+    const a = run({ input: noNpu, session: gpu, generate: [noOutput, noOutput, noOutput, answer] });
+    await a.done;
+    expect(steps(a.h)).toEqual(["big cpu", "small gpu", "small cpu"]);
+    const b = run({ input: own((_b, unit) => (unit === "gpu" ? "No GPU here." : null)), generate: [noOutput, noOutput, answer] });
+    await b.done;
+    expect(steps(b.h)).toEqual(["big npu_cpu", "big cpu"]);
+  });
+
+  it("tries the NPU alone after NPU + CPU, and no way twice", async () => {
+    const input = own();
+    const { h, done } = run({ session: onNpu(input, "hybrid"), input, generate: [noOutput, noOutput, async () => completion("ok")] });
+    await done;
+    expect(steps(h)).toEqual(["big npu", "big gpu"]);
+  });
+
+  it("follows a list the user shortened, and does nothing when it is off", async () => {
+    const options = buildFallbackChoices(own()).options;
+    const profile = automatic({ mode: "custom" });
+    profile.custom.gpu = options.gpu.find((o) => o.selection.model.id === "big")!.selection;
+    const a = run({ profile, generate: [noOutput, noOutput] });
+    await expect(a.done).rejects.toThrow();
+    expect(steps(a.h)).toEqual(["big gpu"]);
+    const b = run({ profile: automatic({ mode: "off" }), generate: [noOutput] });
+    await expect(b.done).rejects.toThrow();
+    expect(steps(b.h)).toEqual([]);
+  });
+
+  it("asks before every step where the list says so, and a no ends it", async () => {
+    let asked = 0;
+    const { h, done } = run({ profile: automatic({ askBeforeFallback: true }), generate: [noOutput, noOutput],
+      consent: async () => ++asked === 1 });
+    await expect(done).rejects.toThrow();
+    expect(steps(h)).toEqual(["big npu_cpu"]);
+    expect(h.calls.proposals.map((p) => p.fallback.lane)).toEqual(["npu_cpu", "gpu"]);
+    expect(h.calls.proposals[1].primary.lane).toBe("npu_cpu");
+  });
+
+  it("starts from a primary whose load failed and left nothing", async () => {
+    const input = own();
+    const selection = buildFallbackChoices(input).options.npu.find((o) => o.selection.model.id === "big")!.selection;
+    const h = harness({ input, session: null, live: undefined, profile: automatic(), generate: [async () => completion("ok")] });
+    const out = await runGenerationWithFallback({ ...h.request, primaryUnavailable: {
+      target: { lane: "npu", selection }, modelId: "big", modelName: "Big", attempted: true, stage: "load",
+      code: "compute-unavailable", failure: { kind: "compute-unavailable", reason: "the NPU refused" }, error: "no" } }, h.ports);
+    expect(out.result.text).toBe("ok");
+    expect(steps(h)).toEqual(["big npu_cpu"]);
+    expect(h.records[0].primary?.preparation).toEqual({ attempted: true, stage: "load", code: "compute-unavailable" });
   });
 });
