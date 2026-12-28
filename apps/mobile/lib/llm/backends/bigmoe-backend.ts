@@ -744,6 +744,10 @@ function limits(options: BackendGenerateOptions, contextSize: number, prompt: Pr
   if (!outputLimit || options.enableThinking === false || options.thinkingLimit === undefined || room < MIN_OUTPUT_TOKENS) {
     return { outputLimit };
   }
+  // No limit was the user's choice: then nothing is kept for the answer either.
+  if (options.thinkingLimit === null) {
+    return { outputLimit: { ...resolveOutputLimit(room, contextSize, prompt), thinking: undefined } };
+  }
   const plan = planThinking({ answer: outputLimit.requested, room, limit: options.thinkingLimit, reasons });
   const wanted = Math.max(outputLimit.requested, reasons ? outputLimit.requested + plan.thinking : 0);
   return {

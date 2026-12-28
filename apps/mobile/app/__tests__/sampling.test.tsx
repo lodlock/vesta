@@ -59,6 +59,11 @@ it("says at a small limit that it is little for a task with many rules", async (
   await press("thinking-1024");
   expect(textOf("thinking-small")).toContain("The last message in this chat");
   mockChat.messages = [];
+  await type("thinking-own", "77");
+  await press("thinking-own-use");
+  expect((await samplingFor("c1", null))?.thinking).toBe(77);
+  await press("thinking-on");
+  expect(textOf("thinking-none")).toContain("leave no room for an answer");
 });
 
 it("sets a default for all chats, a value for one chat, and resets each", async () => {

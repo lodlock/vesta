@@ -4,22 +4,22 @@
 // model's own default stands, but not without end: measured on a phone, a model thought for
 // 2,084 tokens in nine minutes, reached the limit and answered nothing.
 
-/** `on` has no limit of its own; the share of the answer is kept all the same. */
+/** `on` has no limit at all: the thinking may use the whole context and leave no answer. */
 export type ThinkingChoice = "on" | "off" | number;
 
 export const DEFAULT_THINKING_LIMIT = 2048;
 export const THINKING_LIMITS = [512, 1024, 2048, 4096, 8192] as const;
 /** Below this, thinking about a task with many rules is mostly ended early. */
 export const ROOMY_THINKING = 2048;
-const MIN_LIMIT = 64;
-const MAX_LIMIT = 131_072;
+/** Longer than any context there is. The user may choose every limit below it. */
+const MAX_LIMIT = 10_000_000;
 
 /** Kept free for the answer, or half of the room where there is less than twice as much. */
 export const ANSWER_SHARE = 2048;
 
 export function isThinkingChoice(value: unknown): value is ThinkingChoice {
   return value === "on" || value === "off" ||
-    (typeof value === "number" && Number.isInteger(value) && value >= MIN_LIMIT && value <= MAX_LIMIT);
+    (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_LIMIT);
 }
 
 /** What the engine is told about thinking being on, and the limit. */
@@ -43,12 +43,18 @@ export interface ThinkingPlan {
  * added on top: a model that does not think would use the addition for a longer answer than the
  * user allowed.
  */
-export function planThinking(input: { answer: number; room: number; limit: number | null; reasons: boolean }): ThinkingPlan {
+export function planThinking(input: { answer: number; room: number; limit: number; reasons: boolean }): ThinkingPlan {
   const room = Math.max(2, Math.floor(input.room));
-  const total = Math.min(room, input.reasons ? input.answer + (input.limit ?? room) : input.answer);
+  const total = Math.min(room, input.reasons ? input.answer + input.limit : input.answer);
   const share = Math.min(ANSWER_SHARE, input.answer, Math.floor(total / 2));
-  const thinking = Math.max(0, Math.min(input.limit ?? total, total - share));
+  const thinking = Math.max(0, Math.min(input.limit, total - share));
   return { maxTokens: input.reasons ? Math.min(total, input.answer + thinking) : total, thinking };
+}
+
+/** A limit typed by the user, or null for anything that is none. */
+export function parseThinkingLimit(text: string): number | null {
+  const value = /^[\d.,\s]+$/.test(text) ? Number(text.replace(/\D/g, "")) : NaN;
+  return isThinkingChoice(value) ? value : null;
 }
 
 /** Tokens beyond the limit for the sentence being written. After them the engine cuts. */

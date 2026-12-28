@@ -12,7 +12,7 @@ import {
 import { bigMoeBackend } from "../lib/llm/backends/bigmoe-instance";
 import { loadedBackendId } from "../lib/llm/llm-engine";
 import { needsMuchThinking } from "../lib/llm/answer-check";
-import { DEFAULT_THINKING_LIMIT, endsThinking, ROOMY_THINKING, THINKING_LIMITS, type ThinkingChoice } from "../lib/llm/thinking-budget";
+import { DEFAULT_THINKING_LIMIT, endsThinking, parseThinkingLimit, ROOMY_THINKING, THINKING_LIMITS, type ThinkingChoice } from "../lib/llm/thinking-budget";
 import type { RunBackendId } from "../lib/llm/run-record";
 import { useChatStore } from "../lib/store/chat-store";
 import { loadSampling, useSamplingStore } from "../lib/store/sampling-store";
@@ -117,6 +117,7 @@ export default function SamplingScreen() {
   const [error, setError] = useState<string | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [presetName, setPresetName] = useState("");
+  const [ownLimit, setOwnLimit] = useState("");
 
   useEffect(() => {
     Promise.all([loadSampling(chatId), chatId === null ? null : writingModeFor(chatId)])
@@ -206,6 +207,13 @@ export default function SamplingScreen() {
       {values.thinking === undefined && (chatId === null || user.thinking === undefined) && (
         <Text style={styles.hint}>{t("thinking.note.automatic", { tokens: tokens(DEFAULT_THINKING_LIMIT) })}</Text>
       )}
+      <FormField label={t("thinking.own")} value={ownLimit} onChangeText={setOwnLimit} keyboardType="number-pad" testID="thinking-own" />
+      {parseThinkingLimit(ownLimit) !== null && (
+        <View style={styles.row}>
+          <Choice label={t("thinking.ownUse")} onPress={() => { setThinking(parseThinkingLimit(ownLimit)!); setOwnLimit(""); }} testID="thinking-own-use" />
+        </View>
+      )}
+      {limitNow === "on" && <Text style={styles.warning} testID="thinking-none">{t("thinking.note.none")}</Text>}
       {small && (
         <Text style={styles.warning} testID="thinking-small">
           {lastTask && needsMuchThinking(lastTask) ? t("thinking.note.task", { better: tokens(ROOMY_THINKING) })

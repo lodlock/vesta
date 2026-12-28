@@ -15,6 +15,9 @@ whole also has its own size taken off first; an expert model on BigMoE reads its
 storage, so its size is not. GenieX stays at 4,096: the memory of the chat has to fit into the NPU's
 own window. A Qualcomm bundle is built for one size and has no choice.
 
+Any other size from 256 tokens on can be typed on the card, also one the model was not made for or the
+memory is probably too small for. The card then warns and offers "Use anyway".
+
 A change needs a new load. The card says so and loads the active model again. "Is this session still
 right" compares the choice, not the size automatic stood for, because the free memory changes from
 turn to turn.
@@ -39,10 +42,11 @@ every context size.
 
 `lib/llm/thinking-budget.ts`. Off, on, or a limit in tokens, for all chats and per chat, stored with
 the sampling values. Order: the assistant surface (always off) > the chat > all chats > the model's
-switch > the model's default. Without a choice the limit is 2,048 tokens.
+switch > the model's default. Without a choice the limit is 2,048 tokens. Any limit can
+be typed. "No limit" means none: the thinking may fill the context and leave no answer, and the screen says so.
 
-On BigMoE the thinking ends at the limit (see below). The answer always
-keeps 2,048 tokens, or half of the room where there is less. The thinking is added on top of the longest
+On BigMoE the thinking ends at the limit (see below). With a limit the answer
+always keeps 2,048 tokens, or half of the room where there is less. The thinking is added on top of the longest
 answer only after the model has been seen thinking since it was loaded; before that both share it.
 
 llama.rn and GenieX cannot end the thinking early. The screen says so. Off works there where the

@@ -1,13 +1,12 @@
 import { cleanSampling, chosenSampling, withPreset } from "../chat-sampling";
 import { lengthStop } from "../length-stop";
 import { makerSampling } from "../maker-sampling";
-import { isThinkingChoice, planThinking, thinkingRequest } from "../thinking-budget";
+import { isThinkingChoice, parseThinkingLimit, planThinking, thinkingRequest } from "../thinking-budget";
 import type { GenerationMetadata } from "../generation-metadata";
 
 describe("the room for thinking", () => {
   it.each([
     [{ answer: 2048, room: 14_000, limit: 2048, reasons: true }, { maxTokens: 4096, thinking: 2048 }],
-    [{ answer: 2048, room: 14_000, limit: null, reasons: true }, { maxTokens: 14_000, thinking: 11_952 }],
     // Near the end of the context both get half.
     [{ answer: 2048, room: 1000, limit: 2048, reasons: true }, { maxTokens: 1000, thinking: 500 }],
     // Not yet seen thinking: the limit of the user holds for both together.
@@ -16,7 +15,7 @@ describe("the room for thinking", () => {
 
   it("always leaves the answer a share", () => {
     for (const room of [2, 64, 333, 2048, 5000, 30_000]) {
-      for (const limit of [null, 64, 2048, 131_072]) {
+      for (const limit of [1, 64, 2048, 131_072]) {
         for (const reasons of [true, false]) {
           const { maxTokens, thinking } = planThinking({ answer: 2048, room, limit, reasons });
           expect(maxTokens).toBeLessThanOrEqual(room);
@@ -33,7 +32,8 @@ describe("the choice", () => {
     expect(thinkingRequest("on")).toEqual({ enable: true, limit: null });
     expect(thinkingRequest(512)).toEqual({ enable: true, limit: 512 });
     expect(thinkingRequest(undefined)).toEqual({ limit: 2048 });
-    for (const bad of ["yes", 3, 1.5, null, {}]) expect(isThinkingChoice(bad)).toBe(false);
+    for (const bad of ["yes", 0, 1.5, null, {}]) expect(isThinkingChoice(bad)).toBe(false);
+    expect(["3", "12,000", "12.000", "0", "", "a lot", "-5"].map(parseThinkingLimit)).toEqual([3, 12_000, 12_000, null, null, null, null]);
   });
   it("is stored with the sampling, the chat's before the one for all, and survives a preset", () => {
     expect(cleanSampling({ thinking: "off", temperature: 0.5 })).toEqual({ thinking: "off", temperature: 0.5 });

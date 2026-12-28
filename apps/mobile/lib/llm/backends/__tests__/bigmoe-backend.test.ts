@@ -410,6 +410,12 @@ describe("generate", () => {
     expect(engine.bodies[2]).not.toHaveProperty("reasoning_budget_tokens");
   });
 
+  it("no limit means none: the whole room, and nothing told to the engine", async () => {
+    await backend.generate(hello, { purpose: "chat", maxTokens: 1000, enableThinking: true, thinkingLimit: null, outputLimit: resolveOutputLimit(1000, 4096) } as never);
+    expect(engine.bodies[0].max_tokens).toBeGreaterThan(2000);
+    expect(engine.bodies[0]).not.toHaveProperty("reasoning_budget_tokens");
+  });
+
   describe("thinking that reaches its limit", () => {
     const CLOSED = "The limit for thinking is reached. I write the final answer now, without further checks.";
     const limited = { purpose: "chat", maxTokens: 400, temperature: 0.6, thinkingLimit: 100, outputLimit: resolveOutputLimit(400, 2048) } as never;
