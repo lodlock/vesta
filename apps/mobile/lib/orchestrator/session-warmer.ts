@@ -11,7 +11,9 @@ import {
   persistPrefixSession,
   restorePrefixSession,
 } from "../llm/session-cache";
-import { buildStablePrefix } from "./prompt-builder";
+import { promptSections } from "./prompt-builder";
+import { joinSections, withEdit } from "./prompt-edits";
+import { promptEditFor } from "../store/prompt-store";
 import { getMemoriesForPrompt } from "./memory-manager";
 import { getKnowledgeForPrompt } from "./knowledge-manager";
 import { getConfig } from "../storage/database";
@@ -64,8 +66,10 @@ export async function warmSessionCache(): Promise<void> {
     // As a new chat starts: with no actions, and with the memories that rank highest.
     // Same rule as the chat store, or the warmed prefix is for the other language.
     const language = languageFromConfig(lang);
-    const stablePrefix = buildStablePrefix(language, memoriesBlock, knowledgeBlock, []);
-    await restorePrefixSession(stablePrefix);
+    const sections = withEdit(
+      promptSections(language, memoriesBlock, knowledgeBlock, []), await promptEditFor(null, "assistant").catch(() => null), language);
+    const stablePrefix = joinSections("assistant", sections);
+    if (stablePrefix) await restorePrefixSession(stablePrefix);
   } catch (err) {
     console.warn("[SessionWarmer] warm failed (starting cold):", err);
   } finally {

@@ -580,6 +580,20 @@ export default function SettingsScreen() {
         </TouchableOpacity>
       </View>
 
+      <Text style={styles.sectionTitle}>{t("prompts.title")}</Text>
+      <View style={styles.card}>
+        <Text style={styles.knowledgeDesc}>{t("prompts.settingsHint")}</Text>
+        <TouchableOpacity
+          style={[styles.btn, styles.btnPrimary, styles.knowledgeAddBtn]}
+          onPress={() => router.push("/prompt")}
+          activeOpacity={0.8}
+          accessibilityRole="button"
+          testID="open-prompts"
+        >
+          <Text style={styles.btnPrimaryText}>{t("prompts.openAll")}</Text>
+        </TouchableOpacity>
+      </View>
+
       <Text style={styles.sectionTitle}>{t("compute.default.title")}</Text>
       <View style={styles.card}>
         <ComputeDefault />

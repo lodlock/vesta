@@ -18,6 +18,7 @@ import {
 } from "./prompt-builder";
 import { schedulePrefixPersist } from "./session-warmer";
 import { actionGroupsFor } from "./prompt-actions";
+import { isOwn, joinSections, withEdit, type PromptEdit } from "./prompt-edits";
 import { notePromptParts } from "../diagnostics/prompt-parts";
 import { DEFAULT_THINKING_LIMIT, thinkingRequest } from "../llm/thinking-budget";
 import { notePrompt, promptChangedFor, writingSections, type WritingMode } from "./writing-prompt";
@@ -139,6 +140,8 @@ export interface ProcessOptions {
    * tool call is shown, never run. "Wake me at seven, she whispered" is a line of the story.
    */
   writing?: WritingMode | null;
+  /** The user's own version of the instructions for this chat. Not used on the lock screen. */
+  prompt?: PromptEdit | null;
   /**
    * The user's sampling for this chat (lib/llm/chat-sampling.ts), only what they set. It reaches the
    * answer and nothing else: a pass that comes out as an action is asked for again without it, and
@@ -1291,13 +1294,15 @@ async function runTurn(
   // the next launch: accepted, rare, bounded — see prompt-builder's header.)
   // It names only the kinds of action that this chat has asked for so far (./prompt-actions).
   const actions = writing ? [] : actionGroupsFor([...userTexts, userText], lang);
-  const sections = writing ? writingSections(lang) : promptSections(lang, memoriesBlock, knowledgeBlock, actions);
-  const stablePrefix = sections.map((s) => s.text).join(writing ? "\n" : "\n\n");
+  const sections = withEdit(
+    writing ? writingSections(lang, writing.kind) : promptSections(lang, memoriesBlock, knowledgeBlock, actions),
+    // It may hold private words, like the memories.
+    lock ? null : options.prompt, lang);
+  const stablePrefix = joinSections(writing ? writing.kind ?? "mixed" : "assistant", sections);
 
   // Build conversation messages for the LLM
-  const messages: CompletionMessage[] = [
-    { role: "system", content: stablePrefix },
-  ];
+  // "Free" writing can have no instructions at all.
+  const messages: CompletionMessage[] = stablePrefix ? [{ role: "system", content: stablePrefix }] : [];
 
   // Add recent history (anchored sliding window — see historyWindowStart).
   // A lock-screen turn is one-shot whatever the caller passed.
@@ -1586,8 +1591,8 @@ async function runTurn(
     notePrompt(conversationId, stablePrefix);
     noteRun(result);
     notePromptParts([
-      ...sections.map((s) => ({ id: writing ? "writing" : s.id, text: s.text })),
-      ...messages.slice(1, -1).map((m) => ({ id: "history", text: m.content })),
+      ...sections.map((s) => ({ id: isOwn(s.id) ? "own" : writing ? "writing" : s.id, text: s.text })),
+      ...messages.slice(stablePrefix ? 1 : 0, -1).map((m) => ({ id: "history", text: m.content })),
       { id: "message", text: messages[messages.length - 1].content },
     ], result.run?.promptTokens);
     let raw = result.text;
@@ -2168,7 +2173,7 @@ async function runTurn(
     // the stable prefix EXACTLY as it found it: the prefix is the session
     // cache's key, and an assistant turn that changed it would invalidate the
     // restored KV state and make the next invocation pay a full cold prefill.
-    if (!result.stoppedByUser && !extraGenerationRan && !options.assistMode && !writing) {
+    if (!result.stoppedByUser && !extraGenerationRan && !options.assistMode && !writing && stablePrefix) {
       schedulePrefixPersist(stablePrefix, messages, result.tokensPredicted);
     }
 

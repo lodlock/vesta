@@ -3,6 +3,7 @@
 import { processMessage, type ProcessOptions } from "../orchestrator";
 import { buildStablePrefix } from "../prompt-builder";
 import { buildWritingPrompt, parseWritingMode, serializeWritingMode } from "../writing-prompt";
+import { addSection, NO_EDIT, setText, switchSection } from "../prompt-edits";
 import { generate } from "../../llm/llm-engine";
 import { dispatchToolCall } from "../tool-dispatcher";
 import { getMemoriesForPrompt, queueMemoryExtraction } from "../memory-manager";
@@ -118,4 +119,48 @@ it("stores the temperature, and unreadable values keep the mode on", () => {
   expect(parseWritingMode(null)).toBeNull();
   expect(parseWritingMode("{broken")).toEqual({ temperature: 0.8 });
   expect(parseWritingMode("null")).toEqual({ temperature: 0.8 });
+});
+
+it("each kind sends only its own instruction, and Free none", async () => {
+  await send("a song", "k1", { writing: { temperature: 1, kind: "lyrics" } });
+  const lyrics = mockGenerate.mock.calls[0][0][0];
+  expect(lyrics).toEqual({ role: "system", content: buildWritingPrompt("en", "lyrics") });
+  expect(lyrics.content).not.toMatch(/roleplay|character|tempo|stor(y|ies)/i);
+  expect(buildWritingPrompt("en", "story")).not.toMatch(/lyrics|verse|chorus|tempo|roleplay|in character/i);
+  expect(buildWritingPrompt("en", "music")).not.toMatch(/lyrics|verse|roleplay|stor(y|ies)/i);
+  expect(buildWritingPrompt("en", "roleplay")).not.toMatch(/lyrics|verse|tempo/i);
+  await send("anything", "k2", { writing: { temperature: 1, kind: "free" } });
+  expect(mockGenerate.mock.calls[1][0]).toEqual([{ role: "user", content: "anything" }]);
+});
+
+it("keeps the kind, and an older chat has none", () => {
+  expect(parseWritingMode(serializeWritingMode({ temperature: 0.5, kind: "music" }))).toEqual({ temperature: 0.5, kind: "music" });
+  expect(parseWritingMode('{"v":1,"temperature":0.5}')).toEqual({ temperature: 0.5 });
+  expect(parseWritingMode('{"temperature":0.5,"kind":"opera"}')).toEqual({ temperature: 0.5 });
+});
+
+describe("the user's own version", () => {
+  const edit = setText(addSection(NO_EDIT, "The town is called Veld."), "story", "en", "craft", "Write short scenes.");
+
+  it("is what the model reads, in order", async () => {
+    await send("go", "e1", { writing: { temperature: 1, kind: "story" }, prompt: edit });
+    expect(mockGenerate.mock.calls[0][0][0].content.split("\n").slice(1)).toEqual([
+      "Write short scenes.", "Keep names, events and mood consistent with what was written before.", "The town is called Veld.",
+    ]);
+  });
+
+  it("without the action part an action still needs LODNARB's own checks", async () => {
+    const off = ["format", "rules", "tools", "closing"].reduce((e, id) => switchSection(e, id, false), NO_EDIT);
+    answers('{"tool":"send_sms","parameters":{"contact":"Ann","message":"hi"},"message":"ok"}');
+    await send("tell me about texts", "e2", { prompt: off });
+    expect(mockGenerate.mock.calls[0][0][0].content).not.toContain("send_sms");
+    for (const call of (dispatchToolCall as jest.Mock).mock.calls) expect(call[1]).toMatchObject({ grounding: { source: "model" } });
+  });
+
+  it("is not used on the lock screen", async () => {
+    await send("what is a comet", "e3", {
+      assistMode: true, lockScreen: { isLocked: () => true, overrides: {} } as never, prompt: addSection(NO_EDIT, "My name is Sam."),
+    });
+    for (const [messages] of mockGenerate.mock.calls) expect(JSON.stringify(messages)).not.toContain("Sam");
+  });
 });

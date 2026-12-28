@@ -14,6 +14,7 @@ const only = (...on: Category[]) => {
 const PRIVATE: Record<Category, string> = {
   chat: "the private question",
   memories: "likes invented tea",
+  prompts: "call me Captain",
   files: "My private novel",
   device: "Invented Phone 9",
   logs: "an older line",

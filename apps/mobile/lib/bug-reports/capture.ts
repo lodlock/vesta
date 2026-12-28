@@ -11,6 +11,7 @@
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 
+import type { PromptEdits } from "../orchestrator/prompt-edits";
 import { t, type StringId } from "../strings";
 import type { Message } from "../orchestrator/types";
 import { countRepeat, createReport, capturedCount, getReport, getSettings, MAX_CAPTURED, reportForMessage, updateReport } from "./store";
@@ -114,6 +115,7 @@ export async function collectFacts(when: Fact["when"]): Promise<Fact[]> {
   facts.add("settings", "threads", config?.perf.threads);
   facts.add("settings", "keepInMemory", config?.perf.useMlock);
   facts.add("settings", "smallCache", config?.perf.kvQuant);
+  facts.add("settings", "ownPrompts", config?.ownPrompts);
   facts.add("settings", "confirmActions", config && config.confirm !== "false");
 
   facts.add("phone", "android", phone && `${phone.androidVersion} (API ${phone.sdk})`);
@@ -141,6 +143,8 @@ async function readConfig() {
   return {
     language: await getConfig("language"),
     confirm: await getConfig("confirm_destructive_actions"),
+    // Whether, never what.
+    ownPrompts: !!(await getConfig("prompt_edits")),
     perf: await getPerfSettings(),
   };
 }
@@ -290,6 +294,20 @@ export async function readChat(incident: Incident, count: number): Promise<NonNu
 export async function readMemories(): Promise<string[]> {
   const { getAllMemories } = require("../storage/database") as typeof import("../storage/database");
   return (await getAllMemories()).map((m) => m.content);
+}
+
+/** The user's own wording, for all chats and for the chat of the report. */
+export async function readPrompts(incident: Incident): Promise<string[]> {
+  const { loadPrompts, usePromptStore } = require("../store/prompt-store") as typeof import("../store/prompt-store");
+  await loadPrompts(incident.conversationId);
+  const { all, byConversation } = usePromptStore.getState();
+  const lines = (edits: PromptEdits | null | undefined, where: string) =>
+    Object.entries(edits ?? {}).flatMap(([kind, edit]) => [
+      ...Object.entries(edit.texts).map(([id, { text }]) => `[${where}, ${kind}, ${id}] ${text}`),
+      ...edit.own.map((s) => `[${where}, ${kind}, ${s.id}] ${s.text}`),
+      ...edit.off.map((id) => `[${where}, ${kind}, ${id}] off`),
+    ]);
+  return [...lines(all, "all chats"), ...lines(incident.conversationId ? byConversation[incident.conversationId] : null, "this chat")];
 }
 
 /** The error on screen: the report made when it appeared, or a new one. */

@@ -79,6 +79,7 @@ import {
   threadRoutingFor,
   useThreadRoutingStore,
 } from "./thread-routing-store";
+import { promptEditFor } from "./prompt-store";
 import { samplingFor } from "./sampling-store";
 import { markWritingModeFresh, writingModeFor } from "./writing-mode-store";
 import { t } from "../strings";
@@ -601,6 +602,10 @@ export const useChatStore = create<ChatState>((set, get) => {
         set((s) => (s.notice ? {} : { notice: t("sampling.notRead") }));
         return undefined;
       });
+      const prompt = await promptEditFor(conversationId, writing ? writing.kind ?? "mixed" : "assistant").catch(() => {
+        set((s) => (s.notice ? {} : { notice: t("prompts.notRead") }));
+        return null;
+      });
       response = await processMessage(
         text,
         currentMsgs,
@@ -623,6 +628,7 @@ export const useChatStore = create<ChatState>((set, get) => {
           conversationId,
           messageId: userMsg.id,
           writing,
+          prompt,
           sampling: thinking === undefined ? sampling : { ...sampling, thinking },
           // The conversation's requested model, made resident under the turn's
           // own engine claim: its thread override if it has one, otherwise the

@@ -251,7 +251,7 @@ describe("catch-all fallback", () => {
       undefined,
       undefined,
       undefined,
-      { assistMode: true },
+      { assistMode: true, prompt: null },
     );
     expect(state()).toMatchObject({ phase: "answer", message: "Providence." });
   });

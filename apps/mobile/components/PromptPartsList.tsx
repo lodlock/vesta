@@ -9,7 +9,7 @@ const NAMES = {
   identity: "prompt.part.identity", noActions: "prompt.part.noActions", format: "prompt.part.format",
   rules: "prompt.part.rules", tools: "prompt.part.tools", closing: "prompt.part.closing",
   memories: "prompt.part.memories", knowledge: "prompt.part.knowledge", writing: "prompt.part.writing",
-  history: "prompt.part.history", message: "prompt.part.message",
+  own: "prompt.part.own", history: "prompt.part.history", message: "prompt.part.message",
 } as const;
 
 export function PromptPartsList() {
