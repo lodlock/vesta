@@ -4,8 +4,10 @@ import { expoSqliteOver, tempSqliteFile } from "../../storage/__tests__/real-sql
 import { getConfig, setConfig } from "../../storage/database";
 import { getModelById, insertModel, listInstalled, type NewModel } from "../../models/model-registry";
 import type { InstalledModel } from "../../models/types";
-import { loadCompute, loadDenseShape } from "../settings";
-import { registrationOffer } from "../registration";
+import { untested } from "../compute";
+import { readExpertsOfFile } from "../experts";
+import { loadCompute, loadDenseShape, saveDenseShape } from "../settings";
+import { completeFacts, registrationOffer } from "../registration";
 import { previewTakeover, recoverTakeover, takeOver } from "../takeover";
 import { gguf, type Value } from "./fixtures/gguf";
 
@@ -150,7 +152,7 @@ it("finishes after the app was killed between the move and the entry", async () 
   expect(onDisk()).toEqual(["models/qwen.gguf"]);
 });
 
-it("refuses what is not complete, not known or not certain", async () => {
+it("refuses what is not complete or not certain", async () => {
   expect(await reason((await managed({ sizeBytes: 99 })).id)).toContain("incomplete");
   expect(await reason((await managed({ filePath: `${DOCS}${DIR}/gone.gguf` })).id)).toContain("not on this phone");
   expect(await reason((await managed({ filePath: "file:///sdcard/qwen.gguf" })).id)).toContain("not certain");
@@ -162,7 +164,33 @@ it("refuses what is not complete, not known or not certain", async () => {
   expect(await reason((await managed()).id)).toContain("unheard");
   file.raw.exec("DELETE FROM models");
   await put(`${DIR}/qwen.gguf`, qwen.filter(([k]) => k !== "general.file_type"));
-  expect(await reason((await managed()).id)).toContain("quantization");
+  // Nothing about the quantization, not even from the weights: the user may go on.
+  const silent = await managed();
+  expect(await reason(silent.id)).toBeNull();
+  expect(await takeOver(silent.id, "npu_only")).toEqual({ ok: true });
+});
+
+it("reads the quantization behind the vocabulary, once, and completes entries that lack it", async () => {
+  const behind: typeof qwen = [...qwen.filter(([k]) => k !== "general.file_type"),
+    ["tokenizer.ggml.tokens", Array.from({ length: 60_000 }, (_, i) => `token${i}`)], ["general.file_type", 2]];
+  await put(`${DIR}/qwen.gguf`, behind);
+  const row = await managed();
+  expect(await takeOver(row.id, null)).toEqual({ ok: true });
+  expect(await getModelById(row.id)).toMatchObject({ ggufFileType: 2, quant: "Q4_0" });
+  expect(untested(await loadDenseShape(row.id))).toBe(false);
+
+  // As the app before this version left it.
+  await saveDenseShape(row.id, { layers: 32, sizeBytes: bytes.length, architecture: "qwen35", width: 2560, fileType: null });
+  file.raw.exec("UPDATE models SET gguf_file_type = NULL, quant = NULL");
+  expect(await loadDenseShape(row.id)).toMatchObject({ fileType: 2, sizeBytes: bytes.length });
+  expect(await getModelById(row.id)).toMatchObject({ ggufFileType: 2, quant: "Q4_0" });
+  expect(await completeFacts(row.id)).toBe(false);
+
+  const path = (await getModelById(row.id))!.filePath;
+  const reads = jest.spyOn(jest.requireMock("expo-file-system/legacy"), "readAsStringAsync");
+  expect(await readExpertsOfFile(path, false)).toMatchObject({ ok: true, facts: { fileType: 2 } });
+  expect(reads).not.toHaveBeenCalled();
+  reads.mockRestore();
 });
 
 it("does nothing in an app with GenieX", async () => {

@@ -134,3 +134,35 @@ it("offers the NPU where the phone has it, and never picks CPU only by itself", 
   expect(defaultCompute(computeOffers({ ...probe, cpuSupported: false }), null)).toBeNull();
   expect(defaultCompute(computeOffers(null), null)).toBeNull();
 });
+
+describe("the quantization", () => {
+  const vocabulary: [string, Value] = ["tokenizer.ggml.tokens", Array.from({ length: 5000 }, (_, i) => "x".repeat(i % 40))];
+  const head: [string, Value][] = [["general.architecture", "qwen3"], ["qwen3.block_count", 36]];
+  const weights: [string, number, number][] = [["token_embd", 100, 14], ["blk.0.a", 900, 12], ["norm", 5, 0]];
+  const read = async (kv: [string, Value][], window?: number) => {
+    const found = await readExperts(gguf(kv, weights), false, window);
+    if (!found.ok) throw new Error(found.error);
+    return found.facts;
+  };
+
+  // Windows smaller than a token's length field, than a token, and larger than the file.
+  it.each([5, 64, 1000, 1 << 20])("is found before and behind the vocabulary (window %d)", async (window) => {
+    expect(await read([...head, ["general.file_type", 2], vocabulary], window)).toMatchObject({ fileType: 2 });
+    const behind = await read([...head, vocabulary, ["general.file_type", 2]], window);
+    expect(behind).toMatchObject({ fileType: 2, layers: 36 });
+    expect(behind.fileTypeFromWeights).toBeUndefined();
+  });
+
+  it("comes from the weights when the file does not state it, and then does not count as tested", async () => {
+    expect(await read([...head, vocabulary])).toMatchObject({ fileType: 15, fileTypeFromWeights: true });
+    const kv: [string, Value][] = [...head, ["qwen3.embedding_length", 2560], vocabulary];
+    const found = await plan(row(), ports(gguf(kv, weights), undefined, true));
+    expect(found).toMatchObject({ ok: true, facts: { fileType: 15 }, dense: { fileType: null } });
+    expect(untested(found.ok ? found.dense : null)).toBe(true);
+  });
+
+  it("stays unknown with weights of an unknown kind", async () => {
+    const found = await readExperts(gguf(head), false);
+    expect(found).toMatchObject({ ok: true, facts: { fileType: null } });
+  });
+});

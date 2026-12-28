@@ -72,8 +72,16 @@ export async function saveDenseShape(modelId: string, shape: DenseShape): Promis
   await setConfig(shapeKey(modelId), JSON.stringify(shape));
 }
 
-/** Null: an expert model. */
+/** Null: an expert model. What an older entry lacks is read from its file first. */
 export async function loadDenseShape(modelId: string): Promise<DenseShape | null> {
+  const shape = await savedDenseShape(modelId);
+  if (!shape || (shape.architecture && shape.fileType != null)) return shape;
+  const { completeFacts } = require("./registration") as typeof import("./registration");
+  await completeFacts(modelId).catch((err) => console.warn("[bigmoe] model file not read:", err));
+  return savedDenseShape(modelId);
+}
+
+export async function savedDenseShape(modelId: string): Promise<DenseShape | null> {
   const raw = await getConfig(shapeKey(modelId));
   return raw ? (JSON.parse(raw) as DenseShape) : null;
 }

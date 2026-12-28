@@ -154,7 +154,7 @@ export const EN = {
   "bigmoe.takeover.shared": "Another entry uses the file of {model}, so it cannot be moved.",
   "bigmoe.takeover.missing": "The file of {model} is not on this phone any more.",
   "bigmoe.takeover.incomplete": "The file of {model} does not have the size it was installed with. It is incomplete or was changed.",
-  "bigmoe.takeover.quant": "The quantization of {model} is not known.",
+  "bigmoe.takeover.quant": "The model file does not say how it is quantized. You can go on; the NPU is compared with the CPU when the model is loaded for the first time.",
   "bigmoe.replace.title": "Download as GGUF",
   "bigmoe.replace.unknown":
     "The new NPU engine cannot run this kind of file, and the list of recommended models has no other version of it.",

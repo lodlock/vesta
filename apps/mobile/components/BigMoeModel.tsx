@@ -11,7 +11,7 @@ import { computeHint, computeLabel, computeOffers, defaultCompute, untested,
 import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, loadNpuWaitSeconds, parseNpuWaitSeconds, saveCompute, wholeOnNpu,
   saveNpuWaitSeconds } from "../lib/bigmoe/settings";
 import { FormField } from "./KeyboardAwareForm";
-import { previewRegistration, registerModel, registrationOffer, type RegistrationPlan } from "../lib/bigmoe/registration";
+import { completeFacts, previewRegistration, registerModel, registrationOffer, type RegistrationPlan } from "../lib/bigmoe/registration";
 import { previewTakeover, recoverTakeover, takeOver } from "../lib/bigmoe/takeover";
 import { replacesGenieX } from "../lib/bigmoe/variant";
 import { useBigMoeActivity } from "../lib/bigmoe/activity";
@@ -137,6 +137,7 @@ export function BigMoeAction({ model }: { model: InstalledModel }) {
               </Text>
             )}
             <Text style={styles.hint}>{t(takeover ? "bigmoe.takeover.file" : "bigmoe.register.shared")}</Text>
+            {plan && plan.facts.fileType === null && <Text style={styles.hint}>{t("bigmoe.takeover.quant")}</Text>}
             {plan && untested(plan.dense) && <Text style={styles.hint}>{t("bigmoe.dense.untested")}</Text>}
             {offers && !choice && <Text style={styles.hint}>{t("bigmoe.compute.pickCpu")}</Text>}
             {offers && plan && <Choices offers={offers} dense={plan.dense} selected={choice} onChoose={setPicked} />}
@@ -192,6 +193,7 @@ function Card({ model }: { model: InstalledModel }) {
   const activating = useModelStore((s) => s.activating);
   const unloading = useModelStore((s) => s.unloading);
   const reloadActive = useModelStore((s) => s.reloadActive);
+  const refresh = useModelStore((s) => s.refresh);
   const [saved, setSaved] = useState<BigMoeCompute | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -202,6 +204,10 @@ function Card({ model }: { model: InstalledModel }) {
     return () => { alive = false; };
     // Read again after a load: the question about the NPU may have changed the choice.
   }, [model.id, activating]);
+  useEffect(() => {
+    completeFacts(model.id).then((changed) => (changed ? refresh() : undefined))
+      .catch((err) => console.warn("[bigmoe] model file not read:", err));
+  }, [model.id, refresh]);
 
   const resolved = offers ? resolveMode(null, preset, offers, "bigmoe", shape?.whole) : null;
   const automatic = resolved?.mode ? bigMoeCompute(resolved.mode) : null;

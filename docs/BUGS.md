@@ -4945,6 +4945,17 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
   follows redirects, so a server that changes its answer in that moment is not noticed. Android still
   refuses unencrypted traffic to anything but 127.0.0.1.
 
+### 156. The quantization of many model files was "not known"
+**Status:** Fixed in code, not tried on a phone.
+
+- `lib/bigmoe/experts.ts` stopped at the vocabulary, but `general.file_type` often stands behind it.
+  So GPU modes were grey, taking over a GenieX file was refused, and tested ordinary models were not
+  recognised. It now reads on, about 10 MB, and keeps the answer per file (`gguf_facts:…`).
+- A file that does not state it: the kind of most weights counts (`fileTypeFromWeights`). That is
+  enough for the GPU modes, but not for the list of tested models. If that is unknown too, the
+  takeover goes on with a note, and the GPU modes stay off.
+- Entries made before are completed when their card is shown or their model is loaded.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

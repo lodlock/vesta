@@ -53,7 +53,6 @@ export async function planTakeover(
   // Ordinary models are what GenieX ran, so the switch for them is not asked.
   const plan = await inspectModel(model, { ...ports, denseAllowed: async () => true });
   if (!plan.ok) return plan;
-  if (ggufFileTypeLabel(plan.facts.fileType) === null) return no(t("bigmoe.takeover.quant", { model: model.displayName }));
   return { ...plan, moveTo: managed ? await freeName(model.filePath, installed, ports) : null };
 }
 

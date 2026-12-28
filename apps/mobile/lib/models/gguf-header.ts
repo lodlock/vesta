@@ -262,6 +262,22 @@ class Cursor {
     this.pos += n;
   }
 
+  /**
+   * Past `count` strings. Everything already in the buffer is walked without waiting: a vocabulary
+   * has hundreds of thousands of them, and one promise for each would take seconds on a phone.
+   */
+  async skipStrings(count: number): Promise<void> {
+    for (let left = count; left > 0; left--) {
+      let at = this.pos - this.bufStart;
+      while (left > 1 && at >= 0 && at + 8 <= this.buf.length) {
+        this.skip(8 + readUint64LE(this.buf, at));
+        at = this.pos - this.bufStart;
+        left--;
+      }
+      this.skip(await this.u64());
+    }
+  }
+
   async u32(): Promise<number> {
     return readUint32LE(await this.bytes(4), 0);
   }
@@ -324,8 +340,7 @@ async function skipValue(c: Cursor, type: number): Promise<void> {
     const count = await c.u64();
     if (!Number.isFinite(count)) throw new Error("GGUF metadata holds an implausible array length.");
     if (elemType === GGUF_TYPE.STRING) {
-      for (let i = 0; i < count; i++) c.skip(await c.u64());
-      return;
+      return c.skipStrings(count);
     }
     if (elemType === GGUF_TYPE.ARRAY) {
       for (let i = 0; i < count; i++) await skipValue(c, GGUF_TYPE.ARRAY);

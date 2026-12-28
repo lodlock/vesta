@@ -12,7 +12,7 @@ import { readExpertsOfFile, type ExpertFacts, type ExpertRead } from "./experts"
 import { modelParts, partName } from "./parts";
 import type { BigMoeCompute, DenseShape } from "./compute";
 import { engineKnows } from "./engine-models";
-import { denseModelsAllowed, saveCompute, saveDenseShape } from "./settings";
+import { denseModelsAllowed, saveCompute, saveDenseShape, savedDenseShape } from "./settings";
 import { replacesGenieX } from "./variant";
 
 type Row = Pick<InstalledModel, "id" | "displayName" | "backend" | "artifact" | "role" | "runtimeModelName" |
@@ -111,10 +111,29 @@ export async function inspectModel(model: InstalledModel, ports: RegistrationPor
     if (!size) return no(t("bigmoe.refuse.partMissing", { index: i + 1, count: parts.length }));
     totalBytes += size;
   }
-  return { ok: true, facts, parts, totalBytes, dense: dense ? {
-    layers: facts.layers!, sizeBytes: totalBytes,
-    architecture: facts.architecture, width: facts.width, fileType: facts.fileType,
-  } : null };
+  return { ok: true, facts, parts, totalBytes, dense: dense ? denseShape(facts, totalBytes) : null };
+}
+
+/** The tested list needs the exact file type, so one worked out from the weights does not count. */
+function denseShape(facts: ExpertFacts, sizeBytes: number): DenseShape {
+  return { layers: facts.layers!, sizeBytes, architecture: facts.architecture, width: facts.width,
+    fileType: facts.fileTypeFromWeights ? null : facts.fileType };
+}
+
+/** Entries from before the whole metadata was read: what they lack is read from the file, once. True when the entry changed. */
+export async function completeFacts(modelId: string): Promise<boolean> {
+  const { getModelById, setModelGgufMetadata } = registry();
+  const model = await getModelById(modelId);
+  if (model?.backend !== "bigmoe") return false;
+  const shape = await savedDenseShape(modelId);
+  if (model.ggufFileType != null && (!shape || (shape.architecture && shape.fileType != null))) return false;
+  const read = await readExpertsOfFile(model.filePath, false);
+  if (!read.ok) return false;
+  const { facts } = read;
+  if (shape && facts.layers === shape.layers) await saveDenseShape(modelId, denseShape(facts, shape.sizeBytes));
+  if (model.ggufFileType != null || facts.fileType === null) return false;
+  await setModelGgufMetadata(modelId, facts.fileType, ggufFileTypeLabel(facts.fileType) ?? model.quant);
+  return true;
 }
 
 /** The new row: the same bytes, facts and trust as the first one, on this engine. */
