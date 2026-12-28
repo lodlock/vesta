@@ -67,7 +67,7 @@ jest.mock("../../models/model-registry", () => {
       return { ...row };
     }),
     setModelState: jest.fn(async (id: string, state: InstalledModel["state"]) => { find(id)!.state = state; }),
-    setResumeToken: jest.fn(async () => {}),
+    setResumeToken: jest.fn(async (id: string, resumeToken: string | null) => { Object.assign(find(id)!, { resumeToken }); }),
     finalizeModel: jest.fn(async (id: string, f: { sha256?: string | null; trust?: InstalledModel["trust"] }) => {
       Object.assign(find(id)!, { state: "ready", sha256: f.sha256 ?? null, trust: f.trust ?? "unverified" });
     }),
@@ -76,7 +76,7 @@ jest.mock("../../models/model-registry", () => {
     }),
     setModelThinkingCapability: jest.fn(async () => {}),
     finalizeBundle: jest.fn(async () => {}),
-    setModelIntegrity: jest.fn(async () => {}),
+    setModelIntegrity: jest.fn(async (id: string, f: Partial<InstalledModel>) => { Object.assign(find(id)!, f); }),
     setActiveModel: jest.fn(async () => {}),
     clearActiveModel: jest.fn(async () => {}),
     removeModel: jest.fn(async (id: string) => {
@@ -334,5 +334,56 @@ describe("a Q4_0 file already on this device", () => {
     expect(downloadModel).not.toHaveBeenCalled();
     expect(genieXRows()).toHaveLength(0);
     expect(useModelStore.getState().error).toMatch(/declares Q4_K_M, not Q4_0\. Nothing was downloaded or registered/);
+  });
+});
+
+describe("a download that stopped", () => {
+  const FILE = "Qwen3-4B-Instruct-2507-Q4_K_M.gguf";
+  const stopped = () => mockRows.find((r) => r.hfFile === FILE)!;
+  beforeEach(async () => {
+    m(downloadModel).mockResolvedValue({ ok: false, interrupted: true, sizeBytes: 700, error: "connection lost" } as never);
+    await useModelStore.getState().downloadFromRepo(REPO, LISTING[2], "Big");
+  });
+
+  it("keeps its row, and Continue finishes that same row", async () => {
+    expect(stopped()).toMatchObject({ state: "error", resumeToken: "700" });
+    downloads(FILE, LISTING[2].sha256);
+    await Promise.all([1, 2].map(() => useModelStore.getState().continueDownload(stopped().id)));
+    expect(downloadModel).toHaveBeenCalledTimes(2); // the first attempt and one continuation
+    expect(downloadModel).toHaveBeenLastCalledWith(expect.objectContaining({
+      modelId: stopped().id, continuePartial: true, expectedSha256: LISTING[2].sha256,
+    }));
+    expect(mockRows).toHaveLength(1);
+    expect(stopped()).toMatchObject({ state: "ready" });
+  });
+
+  it("also continues when the app was closed in the middle of it", async () => {
+    Object.assign(stopped(), { state: "downloading", resumeToken: null });
+    downloads(FILE, LISTING[2].sha256);
+    await useModelStore.getState().continueDownload(stopped().id);
+    expect(downloadModel).toHaveBeenLastCalledWith(expect.objectContaining({ continuePartial: true }));
+  });
+
+  it("does not join bytes of a file that has changed since", async () => {
+    m(listGgufFiles).mockResolvedValue([{ ...LISTING[2], sha256: "9".repeat(64) }]);
+    await useModelStore.getState().continueDownload(stopped().id);
+    expect(downloadModel).toHaveBeenLastCalledWith(expect.objectContaining({
+      continuePartial: false, expectedSha256: "9".repeat(64),
+    }));
+  });
+
+  it("changes nothing without a connection", async () => {
+    m(listGgufFiles).mockRejectedValue(new Error("offline"));
+    await useModelStore.getState().continueDownload(stopped().id);
+    expect(downloadModel).toHaveBeenCalledTimes(1);
+    expect(stopped()).toMatchObject({ state: "error", resumeToken: "700" });
+    expect(useModelStore.getState().progress).toEqual({});
+    expect(useModelStore.getState().error).toMatch(/could not continue: offline/);
+  });
+
+  it("offers no Continue after a failed integrity check", async () => {
+    m(downloadModel).mockResolvedValue({ ok: false, error: "SHA-256 mismatch" } as never);
+    await useModelStore.getState().continueDownload(stopped().id);
+    expect(stopped()).toMatchObject({ state: "error", resumeToken: null });
   });
 });

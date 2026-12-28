@@ -69,7 +69,9 @@ import {
   CHECK_AVAILABILITY_EXPLANATION,
 } from "../lib/models/npu-pullability";
 import { formatBytes, formatDuration, percent, fitLabel, type FitLabel } from "../lib/models/format";
+import { t } from "../lib/strings";
 import { canVerify } from "../lib/models/activation";
+import { isUnfinishedDownload } from "../lib/models/unfinished-download";
 import { canActivateHere, missingEngine } from "../lib/models/engine-in-build";
 import { deleteConfirmText } from "../lib/models/delete-confirm";
 import { KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
@@ -847,6 +849,7 @@ function CatalogRow({
   const prog = installed ? progress[installed.id] : undefined;
   const downloading = prog?.status === "downloading";
   const activation = installed ? canActivateHere(installed) : null;
+  const continueDownload = useModelStore((s) => s.continueDownload);
   // Verify and Delete both move or re-read the file a load is using. They go
   // away for as long as that load is running rather than failing underneath it.
   const loading = useModelStore((s) => s.activating) === installed?.id;
@@ -880,7 +883,7 @@ function CatalogRow({
           lost its button and the only visible difference was a trust label —
           which is not the reason, and looked like it was. */}
       {installed && !downloading && activation && !activation.ok && (
-        <Text style={styles.rowError}>{activation.message}</Text>
+        <Text style={styles.rowError}>{isUnfinishedDownload(installed) ? t("models.download.stopped") : activation.message}</Text>
       )}
       {installed && <ActivationError modelId={installed.id} />}
       {/* G22-M1: a catalog download is the commonest installed GGUF, and this
@@ -905,11 +908,16 @@ function CatalogRow({
             <Text style={styles.btnPrimaryText}>Download</Text>
           </TouchableOpacity>
         )}
+        {installed && !downloading && isUnfinishedDownload(installed) && (
+          <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={() => void continueDownload(installed.id)} activeOpacity={0.7}>
+            <Text style={styles.btnPrimaryText}>{t("models.download.continue")}</Text>
+          </TouchableOpacity>
+        )}
         {downloading && installed && (
           <CancelControl id={installed.id} onCancel={onCancel} />
         )}
         {installed && <ActivateControl model={installed} onActivate={onActivate} onUnload={onUnload} />}
-        {installed && !downloading && !loading && !unloading && canVerify(installed) && (
+        {installed && !downloading && !loading && !unloading && !isUnfinishedDownload(installed) && canVerify(installed) && (
           <TouchableOpacity style={[styles.btn, styles.btnOutline]} onPress={() => onVerify(installed)} activeOpacity={0.7}>
             <Text style={styles.btnOutlineText}>Verify</Text>
           </TouchableOpacity>
@@ -1039,12 +1047,18 @@ function InstalledActions({
   onVerify: (m: InstalledModel) => void;
 }) {
   const loading = useModelStore((s) => s.activating) === model.id;
+  const continueDownload = useModelStore((s) => s.continueDownload);
   const unloading = useModelStore((s) => s.unloading);
   return (
     <View style={styles.btnRow}>
+      {!downloading && isUnfinishedDownload(model) && (
+        <TouchableOpacity style={[styles.btn, styles.btnPrimary]} onPress={() => void continueDownload(model.id)} activeOpacity={0.7}>
+          <Text style={styles.btnPrimaryText}>{t("models.download.continue")}</Text>
+        </TouchableOpacity>
+      )}
       {downloading && <CancelControl id={model.id} onCancel={onCancel} />}
       <ActivateControl model={model} onActivate={onActivate} onUnload={onUnload} />
-      {!downloading && !loading && !unloading && !missingEngine(model) && canVerify(model) && (
+      {!downloading && !loading && !unloading && !missingEngine(model) && !isUnfinishedDownload(model) && canVerify(model) && (
         <TouchableOpacity style={[styles.btn, styles.btnOutline]} onPress={() => onVerify(model)} activeOpacity={0.7}>
           <Text style={styles.btnOutlineText}>Verify</Text>
         </TouchableOpacity>
@@ -1109,7 +1123,7 @@ function InstalledRow({
       {!downloading && <BigMoeAction model={model} />}
       {!downloading && <GgufReplacement model={model} onRemove={onRemove} />}
       {!downloading && !activation.ok && (
-        <Text style={styles.rowError}>{activation.message}</Text>
+        <Text style={styles.rowError}>{isUnfinishedDownload(model) ? t("models.download.stopped") : activation.message}</Text>
       )}
       <ActivationError modelId={model.id} />
 

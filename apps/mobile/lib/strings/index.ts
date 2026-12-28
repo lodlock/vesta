@@ -27,6 +27,11 @@ export const EN = {
   // Installed models whose engine this app variant does not have
   "models.engineMissing.card": "Needs {engine}, which is not included in this version of the app. The model is fine and stays installed.",
   "models.engineMissing.chat": "{model} needs {engine}, which is not included in this version of the app. Tap to choose another model.",
+  "models.download.stopped": "The download stopped before it was complete. What has arrived is kept.",
+  "models.download.continue": "Continue",
+  "models.download.notListed": "{repo} no longer lists this file.",
+  "models.download.notContinued": "The download could not continue: {reason} What has arrived is kept.",
+  "models.delete.unfinished": "Remove \"{model}\" and what has been downloaded so far?",
   "models.delete.frees": "Remove \"{model}\" and free {size}?",
   "models.delete.shared": "Remove \"{model}\"? Its file ({size}) stays, because {other} uses it.",
   "models.delete.sizeUnknown": "an unknown amount of space",

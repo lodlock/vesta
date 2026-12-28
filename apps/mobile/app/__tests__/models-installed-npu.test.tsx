@@ -104,9 +104,21 @@ beforeEach(() => {
     importLocalModel: jest.fn(), importNpuBundle: jest.fn(),
     installNpuModel: jest.fn(), installHubModel: jest.fn(),
     activate: jest.fn(), unload: jest.fn(), cancel: jest.fn(),
+    continueDownload: jest.fn(async () => {}),
     remove: jest.fn(async () => {}), verifyIntegrity: jest.fn(),
     verifyNpuBundle: jest.fn(), clearError: jest.fn(),
   } as unknown as typeof mockState;
+});
+
+it("offers Continue for a download that stopped, and no Verify", async () => {
+  const row = model("Big", { backend: "llama_cpp", artifact: "gguf", runtimeModelName: null, bundleFiles: [],
+    hfRepo: "org/repo", hfFile: "big.gguf", state: "error", resumeToken: "700", sha256: "a".repeat(64) });
+  await renderScreen([row]);
+  const [card] = installedRow(row);
+  expect(textLines(card)).toContain("The download stopped before it was complete. What has arrived is kept.");
+  expect(button(card, "Verify")).toBeUndefined();
+  await act(async () => { button(card, "Continue").props.onPress(); });
+  expect(mockState.continueDownload).toHaveBeenCalledWith("Big");
 });
 
 afterEach(async () => {

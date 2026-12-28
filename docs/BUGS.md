@@ -4869,6 +4869,19 @@ has a "Cut off" note for this. Smallest way out: raise the setting; no code chan
   the files the entry recorded, only inside GenieX's model folder, and never one that another entry
   uses. What it cannot vouch for stays, and the app says so.
 
+### 149. An interrupted model download started again from zero
+**Status:** Fixed in source on `trip-build` (2026-12-27); not tried on a phone.
+
+- **Cause:** the partial file stayed on disk, but no caller ever asked to continue it, and the entry
+  had to be deleted before another try.
+- **Fix:** while the app is open, `downloadModel` goes on by itself after a lost connection and stops
+  after three tries without a new byte. Then, or after the app was closed, the card offers
+  **Continue**. Before anything is appended, the server must say that it continues files and that the
+  size is unchanged; the repository must still list the same SHA-256. The finished file is checked
+  against that SHA-256 as before. A file without a published SHA-256 starts again from zero.
+- **Known limits:** importing a file from the phone still copies it, needs its size twice, and does
+  not check the free space first.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

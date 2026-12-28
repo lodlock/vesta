@@ -57,9 +57,41 @@ const SIZE_TOLERANCE_BYTES = 1024;
 interface ActiveTask {
   task: FileSystem.DownloadResumable;
   canceled: boolean;
+  /** Ends the pause between two tries at once. */
+  wake?: () => void;
 }
 
 const active = new Map<string, ActiveTask>();
+
+/** Pauses before another try when nothing arrived since the last one. After the last, the user decides. */
+const RETRY_WAITS_MS = [5_000, 15_000, 30_000];
+const CHECK_TIMEOUT_MS = 20_000;
+
+/**
+ * Whether the server would continue this very file. Asked before every continuation, because
+ * Expo appends whatever the server answers to the partial file, an error page included.
+ */
+async function serverContinues(
+  url: string, headers: Record<string, string> | undefined, expectedBytes: number,
+): Promise<"yes" | "no" | "unreachable"> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), CHECK_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, { method: "HEAD", headers, signal: abort.signal });
+    if (!res.ok) return "unreachable";
+    return res.headers.get("accept-ranges") === "bytes" &&
+      Number(res.headers.get("content-length")) === expectedBytes ? "yes" : "no";
+  } catch {
+    return "unreachable";
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fileBytes(path: string): Promise<number> {
+  const info = await FileSystem.getInfoAsync(path);
+  return info.exists ? (info.size ?? 0) : 0;
+}
 
 export interface DownloadParams {
   modelId: string;
@@ -78,6 +110,8 @@ export interface DownloadParams {
   expectedSha256?: string | null;
   headers?: Record<string, string>;
   resumeToken?: string | null;
+  /** Continue the partial file of an earlier attempt at this same file, if there is one. */
+  continuePartial?: boolean;
   onProgress?: (p: {
     bytesWritten: number;
     bytesTotal: number;
@@ -90,6 +124,8 @@ export interface DownloadParams {
 export interface DownloadOutcome {
   ok: boolean;
   canceled?: boolean; // user canceled — partial discarded, no row should survive
+  /** It stopped early and the partial file is kept: `continuePartial` goes on from there. */
+  interrupted?: boolean;
   paused?: boolean; // paused — partial kept, resume later via resumeToken
   resumeToken?: string;
   filePath?: string;
@@ -145,10 +181,11 @@ export async function downloadModel(
   await ensureModelsDir();
 
   if (expectedBytes > 0) {
-    const free = await getFreeBytes();
+    const free = (await getFreeBytes()) + (params.continuePartial ? await fileBytes(tempPathFor(modelPathFor(fileName))) : 0);
     if (!hasEnoughSpace(free, expectedBytes)) {
       return {
         ok: false,
+        interrupted: !!params.continuePartial, // the partial file stays
         error: `Not enough free space — need ~${Math.ceil(
           (expectedBytes * 1.1) / 1e9,
         )} GB.`,
@@ -189,21 +226,75 @@ export async function downloadModel(
     }
   };
 
-  const task = FileSystem.createDownloadResumable(
+  const newTask = (token: string | null | undefined) => FileSystem.createDownloadResumable(
     url,
     tempPath,
     headers ? { headers } : {},
     callback,
-    resumeToken ?? undefined,
+    token ?? undefined,
   );
 
-  const entry: ActiveTask = { task, canceled: false };
+  // Continuing needs the exact size and a digest: the digest is what proves the joined file.
+  const canContinue = verifySize && expectedBytes > 0 && !!normalizeSha256(expectedSha256);
+  let token = resumeToken ?? null;
+  const entry: ActiveTask = { task: newTask(token), canceled: false };
   active.set(modelId, entry);
 
   try {
-    const result = resumeToken
-      ? await task.resumeAsync()
-      : await task.downloadAsync();
+    let result: Awaited<ReturnType<FileSystem.DownloadResumable["downloadAsync"]>>;
+    let kept = canContinue && params.continuePartial ? await fileBytes(tempPath) : 0;
+    let check = kept > 0;
+    let quietTries = 0;
+    for (;;) {
+      let failure: unknown = null;
+      if (check) {
+        // A complete partial only lacks its verification, which follows below.
+        if (kept === expectedBytes) { result = { uri: tempPath, headers: {}, status: 206, mimeType: null }; break; }
+        const answer = kept < expectedBytes ? await serverContinues(url, headers, expectedBytes) : "no";
+        if (entry.canceled) { result = undefined; break; }
+        if (answer === "unreachable") {
+          failure = new Error("The server could not be reached.");
+        } else {
+          if (answer === "no") {
+            await safeDelete(tempPath);
+            kept = 0;
+          }
+          token = kept > 0 ? String(kept) : null;
+          entry.task = newTask(token);
+        }
+      }
+      if (!failure) {
+        try {
+          result = token ? await entry.task.resumeAsync() : await entry.task.downloadAsync();
+          break;
+        } catch (err) {
+          if (!canContinue || entry.canceled) throw err;
+          failure = err;
+        }
+      }
+      // The connection broke. Bytes that arrived since the last try count as progress.
+      const now = await fileBytes(tempPath);
+      quietTries = now > kept ? 0 : quietTries + 1;
+      kept = now;
+      check = true;
+      if (quietTries >= RETRY_WAITS_MS.length) {
+        return { ok: false, interrupted: true, sizeBytes: kept,
+          error: failure instanceof Error ? failure.message : String(failure) };
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, RETRY_WAITS_MS[quietTries]);
+        entry.wake = () => { clearTimeout(timer); resolve(); };
+        if (entry.canceled) entry.wake();
+      });
+      entry.wake = undefined;
+      if (entry.canceled) { result = undefined; break; }
+    }
+    // An error page is not the model, and one appended to a partial file has spoiled it.
+    const status = result?.status;
+    if (status !== undefined && (status >= 400 || (token !== null && status !== 206))) {
+      await safeDelete(tempPath);
+      return { ok: false, error: `The server answered with HTTP ${status}. Try again.` };
+    }
 
     // undefined => the task was paused or canceled.
     if (!result) {
@@ -215,7 +306,7 @@ export async function downloadModel(
       // Paused: keep the partial and persist the resume token to continue later.
       let resumeToken: string | undefined;
       try {
-        resumeToken = task.savable().resumeData;
+        resumeToken = entry.task.savable().resumeData;
         if (resumeToken) onResumeToken?.(resumeToken);
       } catch {
         /* best-effort */
@@ -236,6 +327,10 @@ export async function downloadModel(
       expectedBytes > 0 &&
       actualSize < expectedBytes - SIZE_TOLERANCE_BYTES
     ) {
+      if (canContinue) {
+        return { ok: false, interrupted: true, sizeBytes: actualSize,
+          error: `Download incomplete (${actualSize} of ${expectedBytes} bytes).` };
+      }
       await safeDelete(tempPath);
       return {
         ok: false,
@@ -336,6 +431,7 @@ export async function cancelDownload(modelId: string): Promise<void> {
   const entry = active.get(modelId);
   if (!entry) return;
   entry.canceled = true;
+  entry.wake?.();
   try {
     await entry.task.cancelAsync();
   } catch {

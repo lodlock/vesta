@@ -134,6 +134,7 @@ import { saveGenieXModelComputeUnit } from "../models/geniex-compute";
 import { genieXLlamaCppBackend } from "../llm/backends/geniex-llamacpp-instance";
 import { parseSha256File, readAdjacentChecksum } from "../models/integrity";
 import { sha256File, normalizeSha256 } from "../native/file-hash";
+import { isUnfinishedDownload } from "../models/unfinished-download";
 import { getDeviceCaps, type DeviceCaps } from "../models/device-caps";
 import {
   loadModel,
@@ -502,6 +503,8 @@ interface ModelState {
     file: HfFile,
     displayName: string,
   ) => Promise<void>;
+  /** Go on with a download that stopped, also after the app was closed. */
+  continueDownload: (id: string) => Promise<void>;
   importLocalModel: (
     uri: string,
     name: string,
@@ -2028,6 +2031,37 @@ export const useModelStore = create<ModelState>((set, get) => ({
     });
   },
 
+  continueDownload: async (id) => {
+    if (get().progress[id]?.status === "downloading") return;
+    const showStart = (on: boolean) => set((s) => {
+      const progress = { ...s.progress };
+      delete progress[id];
+      if (on) progress[id] = { modelId: id, status: "downloading", bytesWritten: 0, bytesTotal: 0, bytesPerSec: 0, etaSeconds: null };
+      return { progress };
+    });
+    showStart(true);
+    set({ error: null });
+    try {
+      const row = await getModelById(id);
+      if (!row || !isUnfinishedDownload(row)) { showStart(false); return; }
+      const named = (await listGgufFiles(row.hfRepo!)).filter((f) => baseName(f.path) === row.hfFile);
+      const same = named.find((f) => !!f.sha256 && f.sha256 === row.sha256);
+      const file = same ?? named[0];
+      if (!file) throw new Error(t("models.download.notListed", { repo: row.hfRepo! }));
+      const strict = CATALOG.find((c) => c.strictFile && c.hfRepo === row.hfRepo && baseName(c.preferredFile) === row.hfFile);
+      await runDownload(set, get, {
+        repo: row.hfRepo!, file, exactSize: true, displayName: row.displayName, quant: row.quant,
+        minRamMb: row.minRamMb, contextSize: row.contextSize, role: row.role,
+        expectQuant: strict?.quant ?? null,
+        // Bytes of another version of the file are not continued.
+        unfinished: { id, samePartial: !!same },
+      });
+    } catch (err) {
+      showStart(false);
+      set({ error: t("models.download.notContinued", { reason: err instanceof Error ? err.message : String(err) }) });
+    }
+  },
+
   // SPIKE: hand a side-loaded GGUF directory to the GenieX model manager.
   //
   // The user chose these bytes — pushed over adb into the spike directory — so
@@ -2870,6 +2904,8 @@ async function runDownload(
      * a mismatch keeps the row, labelled with what it really is.
      */
     expectQuant?: string | null;
+    /** The row of a download that stopped, instead of a new one. */
+    unfinished?: { id: string; samePartial: boolean };
     /** Auto-activate the first model installed (default true). */
     autoActivate?: boolean;
   },
@@ -2881,12 +2917,17 @@ async function runDownload(
   // would have its live bytes overwritten or removed. Refused, never renamed:
   // the existing entry is the one the user has to deal with first.
   const target = modelPathFor(fileName);
-  const holder = (await listInstalled()).find((m) => m.filePath === target);
+  const holder = (await listInstalled()).find((m) => m.filePath === target && m.id !== args.unfinished?.id);
   if (holder) {
     set({ error: `${fileName} is already on this device as "${holder.displayName}". Delete that entry first to download it again.` });
     return null;
   }
-  const model = await insertModel({
+  if (args.unfinished) {
+    // Canceled while the repository was being asked.
+    if (!(await getModelById(args.unfinished.id))) return null;
+    await setModelIntegrity(args.unfinished.id, { state: "downloading", sha256: args.file.sha256, sizeBytes: args.file.sizeBytes });
+  }
+  const id = args.unfinished?.id ?? (await insertModel({
     displayName: args.displayName,
     hfRepo: args.repo,
     hfFile: fileName,
@@ -2898,9 +2939,8 @@ async function runDownload(
     contextSize: args.contextSize,
     role: args.role,
     state: "downloading",
-  });
+  })).id;
 
-  const id = model.id;
   set((s) => ({
     progress: {
       ...s.progress,
@@ -2927,6 +2967,7 @@ async function runDownload(
     // the repo listing failed and we fell back to the catalog) the download is
     // committed unverified and the user is told so below.
     expectedSha256: args.file.sha256,
+    continuePartial: args.unfinished?.samePartial ?? false,
     onProgress: (p) =>
       set((s) => ({
         progress: {
@@ -2970,6 +3011,8 @@ async function runDownload(
 
   if (!outcome.ok) {
     await setModelState(id, "error");
+    // What "Continue" is offered by, once the app has been closed too.
+    await setResumeToken(id, outcome.interrupted ? String(outcome.sizeBytes ?? 0) : null);
     set((s) => ({
       progress: {
         ...s.progress,
