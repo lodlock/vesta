@@ -34,6 +34,10 @@ export const EN = {
   "bigmoe.dense.title": "Ordinary models on BigMoE",
   "bigmoe.dense.hint": "Not proven on a phone yet. Expert models do not need this.",
   "bigmoe.dense.body": "{model} is an ordinary model. BigMoE can run it on the NPU.",
+  "bigmoe.wait.title": "BigMoE: wait for the NPU (seconds)",
+  "bigmoe.wait.hint":
+    "If the NPU gives no answer for this long, the engine ends itself. 0 turns the limit off. Applies from the next engine start. LODNARB still asks every 3 minutes without any text whether to keep waiting.",
+  "bigmoe.wait.invalid": "Enter whole seconds from 0 to 86400.",
   "bigmoe.exit.npuSilent":
     "The NPU gave no answer for {seconds} seconds, so the BigMoE engine ended itself. The next message starts it again.",
   "bigmoe.error.notPlaced": "no part of the model was put on the NPU",

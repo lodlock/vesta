@@ -73,6 +73,11 @@ class BigMoeEngineProcessTest {
     @Test fun `the environment has what the package requires and not the app's library folder`() {
         val env = BigMoeCommand.environment(launch())
         assertEquals("0", env["GGML_HEXAGON_DMA64"])
+        assertEquals("120", env["GGML_HEXAGON_WAIT_LIMIT"])
+        assertEquals("0", BigMoeCommand.environment(launch().copy(npuWaitSeconds = 0))["GGML_HEXAGON_WAIT_LIMIT"])
+        for (mode in listOf("npu_reads", "npu_only", "npu_layers:16", "cpu_only")) {
+            assertEquals("0", BigMoeCommand.environment(launch(mode))["GGML_HEXAGON_HOSTBUF"])
+        }
         assertEquals(launch().nativeDir.path, env["ADSP_LIBRARY_PATH"])
         assertEquals("/system/lib64:/vendor/lib64", env["LD_LIBRARY_PATH"])
     }

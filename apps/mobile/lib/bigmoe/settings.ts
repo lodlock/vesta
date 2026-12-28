@@ -43,3 +43,20 @@ export async function denseModelsAllowed(): Promise<boolean> {
 export async function allowDenseModels(on: boolean): Promise<void> {
   await setConfig(DENSE_SWITCH, on ? "on" : "off");
 }
+
+const NPU_WAIT = "bigmoe_npu_wait_seconds";
+export const DEFAULT_NPU_WAIT_SECONDS = 120;
+
+/** Whole seconds up to a day; 0 is "no limit". Null for anything else. */
+export function parseNpuWaitSeconds(text: string): number | null {
+  const value = /^\d{1,5}$/.test(text.trim()) ? Number(text) : NaN;
+  return value <= 86_400 ? value : null;
+}
+
+export async function loadNpuWaitSeconds(): Promise<number> {
+  return parseNpuWaitSeconds((await getConfig(NPU_WAIT)) ?? "") ?? DEFAULT_NPU_WAIT_SECONDS;
+}
+
+export async function saveNpuWaitSeconds(seconds: number): Promise<void> {
+  await setConfig(NPU_WAIT, String(seconds));
+}

@@ -4,7 +4,8 @@
 import React from "react";
 import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { Alert, Text } from "react-native";
-import { BigMoeAction, BigMoeCard, BigMoeDenseSwitch } from "../BigMoeModel";
+import { BigMoeAction, BigMoeCard, BigMoeDenseSwitch, BigMoeWaitLimit } from "../BigMoeModel";
+import { loadNpuWaitSeconds } from "../../lib/bigmoe/settings";
 import { askAboutNpu } from "../../lib/bigmoe/npu-question";
 import { model } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
 
@@ -103,6 +104,20 @@ it("the switch for ordinary models is off until it is turned on", async () => {
   await act(async () => find().props.onValueChange(true));
   expect(mockConfig.bigmoe_dense_models).toBe("on");
   expect(find().props.value).toBe(true);
+});
+
+it("the NPU wait limit is 120 seconds until changed, and 0 turns it off", async () => {
+  await mount(<BigMoeWaitLimit />);
+  const field = () => tree.root.findAll((n) => n.props.testID === "bigmoe-npu-wait" && !!n.props.onChangeText)[0];
+  const type = (text: string) => act(async () => field().props.onChangeText(text));
+  expect(field().props.value).toBe("120");
+  await type("600");
+  expect(await loadNpuWaitSeconds()).toBe(600);
+  for (const bad of ["", "1.5", "-1", "99999"]) await type(bad);
+  expect(texts()).toContain("Enter whole seconds from 0 to 86400.");
+  expect(await loadNpuWaitSeconds()).toBe(600);
+  await type("0");
+  expect(await loadNpuWaitSeconds()).toBe(0);
 });
 
 it("the card saves the choice", async () => {

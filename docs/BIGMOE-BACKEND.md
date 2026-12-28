@@ -36,11 +36,14 @@ phone's memory. LODNARB runs it as a process of its own; the lane's id is `bigmo
    ended the engine while it was idle, the next message loads the same model with the same choice.
    If it ends in the middle of an answer, the text so far stays, with a stored "Cut off" caption
    that names the reason. Nothing is started again before the next message. Without any text the
-   turn fails with the reason. A newer engine build ends itself after 120 seconds without an
-   answer from the NPU; that is the same case.
+   turn fails with the reason. The engine ends itself after 120 seconds without an answer
+   from the NPU; that is the same case. The Models screen has a setting for it (0: no limit),
+   read at each engine start. LODNARB's own question after 180 seconds without text comes later
+   than the default, only asks, and ends nothing.
 5. **Loopback only.** The engine listens on 127.0.0.1 with a key that is new for each start. The
    network rule of the build allows unencrypted traffic to that address and to no other.
-6. **The two libraries are a pair.** Their hashes are pinned in the plugin, checked at prebuild and
+6. **The two libraries are a pair.** Their hashes are pinned in
+   `plugins/bigmoe-engine-hashes.json`, the one place for them, checked at prebuild and
    again after Gradle's last step on them. Never replace one alone.
 
 ## Who does what

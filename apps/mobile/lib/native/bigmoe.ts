@@ -19,6 +19,8 @@ export interface BigMoeStartOptions {
   compute: string;
   /** Tokens computed at once; left out for the engine's own size. */
   microBatch?: number;
+  /** Seconds without an answer from the NPU before the engine ends itself; 0 for no limit. */
+  npuWaitSeconds: number;
 }
 
 export interface BigMoeExit {

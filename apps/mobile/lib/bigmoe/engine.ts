@@ -198,6 +198,7 @@ export class BigMoeEngine {
     contextSize: number;
     compute: BigMoeCompute;
     microBatch?: number;
+    npuWaitSeconds: number;
   }): Promise<LoadedEngine> {
     const { native } = this.ports;
     const usesNpu = options.compute !== "cpu_only";

@@ -40,7 +40,10 @@ describe("the generated tree", () => {
       fs.writeFileSync(path.join(pack, name), `bytes of ${name}`);
       libraries[name] = createHash("sha256").update(`bytes of ${name}`).digest("hex");
     }
-    for (const name of plugin.LICENSES) fs.writeFileSync(path.join(pack, "licenses", name), "licence");
+    for (const name of plugin.LICENSES) {
+      fs.mkdirSync(path.dirname(path.join(pack, "licenses", name)), { recursive: true });
+      fs.writeFileSync(path.join(pack, "licenses", name), "licence");
+    }
   });
   afterEach(() => fs.rmSync(project, { recursive: true, force: true }));
 
@@ -49,9 +52,14 @@ describe("the generated tree", () => {
     const made = files(android);
     for (const name of Object.keys(libraries)) expect(made).toContain(`app/src/main/jniLibs/arm64-v8a/${name}`);
     expect(made).toContain("app/src/main/java/com/postcog/lodnarb/LodnarbBigMoeModule.kt");
-    expect(made.filter((f) => f.includes("assets/licenses/bigmoe/"))).toHaveLength(4);
+    expect(made.filter((f) => f.includes("assets/licenses/bigmoe/"))).toHaveLength(plugin.LICENSES.length + 1);
     plugin.syncFiles(project, android, false, libraries);
     expect(files(android)).toEqual([]);
+  });
+
+  it("stops the build for a licence text that the app would not carry", () => {
+    fs.writeFileSync(path.join(project, plugin.PACKAGE_DIR, "licenses", "New-LICENSE"), "licence");
+    expect(() => plugin.syncFiles(project, android, true, libraries)).toThrow(/New-LICENSE is new/);
   });
 
   it("allows unencrypted traffic to this phone only, in a release build", () => {
@@ -84,6 +92,13 @@ it("is off by default and does not need the GenieX build", () => {
   } finally {
     process.env = before;
   }
+});
+
+it("pins exactly the pair, in the one file for it", () => {
+  const pins = JSON.parse(fs.readFileSync(path.join(mobile, "plugins", "bigmoe-engine-hashes.json"), "utf8"));
+  expect(plugin.LIBRARIES).toEqual(pins);
+  expect(Object.keys(pins)).toEqual(["libbestagon-bigmoe-server.so", "libbestagon-bigmoe-htp-v81.so"]);
+  for (const hash of Object.values(pins)) expect(hash).toMatch(/^[0-9a-f]{64}$/);
 });
 
 it("puts the Gradle block in once and takes it out again", () => {

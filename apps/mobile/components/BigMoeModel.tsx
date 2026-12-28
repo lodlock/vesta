@@ -8,7 +8,9 @@ import { bigMoeNative, isBigMoeBuild, type BigMoeProbe } from "../lib/native/big
 import { bigMoeBackend } from "../lib/llm/backends/bigmoe-instance";
 import { computeHint, computeLabel, computeOffers, defaultCompute,
   type BigMoeCompute, type ComputeOffer, type DenseShape } from "../lib/bigmoe/compute";
-import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, saveCompute } from "../lib/bigmoe/settings";
+import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, loadNpuWaitSeconds, parseNpuWaitSeconds, saveCompute,
+  saveNpuWaitSeconds } from "../lib/bigmoe/settings";
+import { FormField } from "./KeyboardAwareForm";
 import { previewRegistration, registerModel, registrationOffer, type RegistrationPlan } from "../lib/bigmoe/registration";
 import { useBigMoeActivity } from "../lib/bigmoe/activity";
 import type { EnginePhase } from "../lib/bigmoe/engine";
@@ -232,6 +234,34 @@ export function BigMoeDenseSwitch() {
       </View>
       <Switch value={on} onValueChange={change} accessibilityLabel={t("bigmoe.dense.title")} testID="bigmoe-dense-switch" />
     </View>
+  );
+}
+
+/** How long the engine may wait on the NPU. Every valid value is saved as it is typed. */
+export function BigMoeWaitLimit() {
+  const inBuild = isBigMoeBuild();
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    if (inBuild) {
+      loadNpuWaitSeconds().then((v) => { if (alive) setText(String(v)); })
+        .catch((err) => { if (alive) setError(err instanceof Error ? err.message : String(err)); });
+    }
+    return () => { alive = false; };
+  }, [inBuild]);
+  if (!inBuild) return null;
+  const change = (next: string) => {
+    setText(next);
+    const seconds = parseNpuWaitSeconds(next);
+    setError(seconds === null ? t("bigmoe.wait.invalid") : null);
+    if (seconds !== null) {
+      saveNpuWaitSeconds(seconds).catch((err) => setError(err instanceof Error ? err.message : String(err)));
+    }
+  };
+  return (
+    <FormField label={t("bigmoe.wait.title")} helper={t("bigmoe.wait.hint")} error={error} value={text ?? ""}
+      editable={text !== null} onChangeText={change} keyboardType="number-pad" maxLength={5} testID="bigmoe-npu-wait" />
   );
 }
 

@@ -20,6 +20,8 @@ internal data class BigMoeLaunch(
     val compute: BigMoeCompute,
     /** Tokens computed at once, or null for the engine's own size. */
     val microBatch: Int? = null,
+    /** Seconds one wait on the NPU may take before the engine ends itself. 0: no limit. */
+    val npuWaitSeconds: Int = 120,
 )
 
 /** Who does what. The names are the ones lib/bigmoe/compute.ts saves. */
@@ -69,6 +71,10 @@ internal object BigMoeCommand {
     fun environment(launch: BigMoeLaunch): Map<String, String> = mapOf(
         // Without it ggml asks the DSP for a kind of buffer the packaged NPU library refuses.
         "GGML_HEXAGON_DMA64" to "0",
+        // Never 1: host buffers are a path the engine is not used or tested with. Named, so that
+        // nothing the app inherited can switch them on.
+        "GGML_HEXAGON_HOSTBUF" to "0",
+        "GGML_HEXAGON_WAIT_LIMIT" to launch.npuWaitSeconds.toString(),
         "ADSP_LIBRARY_PATH" to launch.nativeDir.path,
         "GGML_HEXAGON_LIBHTP_DIR" to launch.nativeDir.path,
         // An executable started by an app does not get the app's library search path. Without

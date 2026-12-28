@@ -4,7 +4,8 @@
 //
 // Off by default: a default build carries no engine file, no Kotlin class of it and no
 // permission for unencrypted traffic. The engine's two files are not in the repository; they
-// are read from native/bigmoe-package/ (ignored by Git) and their hashes are pinned below.
+// are read from native/bigmoe-package/ (ignored by Git) and compared with the hashes pinned in
+// bigmoe-engine-hashes.json, the one place for them.
 //
 // It needs nothing of the GenieX build (LODNARB_ENABLE_NPU) and works beside it: the engine's
 // files carry names of their own, and it runs as a process of its own. Android can only start it
@@ -33,11 +34,15 @@ const SOURCE_DIR = "native/android-bigmoe";
  * The host and the NPU library were built together and only work together: ggml changes how the
  * two talk without a version check that would notice. So the pair is pinned, never one of them.
  */
-const LIBRARIES = Object.freeze({
-  "libbestagon-bigmoe-server.so": "7c15a27848f37d731d8262c3d3208cd309ef0f6c8f6079cf03e1fd017838b5bd",
-  "libbestagon-bigmoe-htp-v81.so": "027825559d82f8920539638115c90692a725ef080bfa1e2819e811099cbadfc4",
-});
+const LIBRARIES = Object.freeze({ ...require("./bigmoe-engine-hashes.json") });
+/** Every file of the package's licenses/ folder. Another one there stops the build. */
 const LICENSES = Object.freeze([
+  "Bestagon-LICENSE",
+  "Bestagon-NOTICE",
+  "Bestagon-third-party/MIT-halide-tinygrad-lightforge.txt",
+  "Bestagon-third-party/QAIC-BSD-3-Clause-Clear.txt",
+  "Bestagon-third-party/fastrpc-BSD-3-Clause.txt",
+  "Bestagon-third-party/freesched-Apache-2.0.txt",
   "BigMoeOnEdge-LICENSE",
   "BigMoeOnEdge-THIRD_PARTY_LICENSES",
   "llama.cpp-LICENSE",
@@ -46,7 +51,8 @@ const LICENSES = Object.freeze([
 const CHANGE_NOTE =
   "LODNARB contains a changed build of BigMoeOnEdge (Apache-2.0) with llama.cpp and ggml (MIT).\n" +
   "Changed: it only uses the backends built into it, takes a separately built Hexagon library,\n" +
-  "and refreshes the NPU's view of model weights after each write.\n";
+  "refreshes the NPU's view of model weights after each write, and ends itself when the NPU gives\n" +
+  "no answer for a set time.\n";
 
 const KOTLIN = Object.freeze(["BigMoeEngineProcess.kt", "LodnarbBigMoeModule.kt"]);
 const KOTLIN_TESTS = Object.freeze(["BigMoeEngineProcessTest.kt"]);
@@ -109,6 +115,13 @@ function checkPackage(packageDir, libraries = LIBRARIES) {
   for (const name of LICENSES) {
     if (!fs.existsSync(path.join(packageDir, "licenses", name))) {
       throw new Error(`[with-bigmoe-engine] the licence text licenses/${name} is missing from ${PACKAGE_DIR}/.`);
+    }
+  }
+  const root = path.join(packageDir, "licenses");
+  for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
+    const name = path.relative(root, path.join(entry.parentPath, entry.name)).replace(/\\/g, "/");
+    if (entry.isFile() && !LICENSES.includes(name)) {
+      throw new Error(`[with-bigmoe-engine] licenses/${name} is new. Add it to LICENSES, so that the app shows it.`);
     }
   }
 }
@@ -213,7 +226,7 @@ function syncFiles(projectRoot, androidRoot, enabled, libraries = LIBRARIES) {
     ...KOTLIN.map((f) => [path.join(sourceDir, f), path.join(JAVA_DIR, f)]),
     ...KOTLIN_TESTS.map((f) => [path.join(sourceDir, "test", f), path.join(TEST_DIR, f)]),
     ...Object.keys(libraries).map((f) => [path.join(packageDir, f), path.join(JNI_DIR, f)]),
-    ...LICENSES.map((f) => [path.join(packageDir, "licenses", f), path.join(LICENSE_DIR, `${f}.txt`)]),
+    ...LICENSES.map((f) => [path.join(packageDir, "licenses", f), path.join(LICENSE_DIR, f.endsWith(".txt") ? f : `${f}.txt`)]),
   ];
   const texts = [
     [path.join("app/src/main", NETWORK_FILE), NETWORK_CONFIG],

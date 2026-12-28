@@ -19,7 +19,7 @@ jest.mock("../backends/bigmoe-instance", () => {
     mockEngine,
     bigMoeBackend: new BigMoeBackend({
       native: () => mockEngine, fetch: nodeFetch, offers: computeOffers,
-      savedCompute: async () => mockSaved, savedShape: async () => null, ask: (q: unknown) => mockAsk(q),
+      savedCompute: async () => mockSaved, savedShape: async () => null, npuWaitSeconds: async () => 120, ask: (q: unknown) => mockAsk(q),
     }),
   };
 });

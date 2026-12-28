@@ -75,6 +75,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
                         contextSize = options.getInt("contextSize"),
                         compute = compute,
                         microBatch = if (options.hasKey("microBatch") && !options.isNull("microBatch")) options.getInt("microBatch") else null,
+                        npuWaitSeconds = options.getInt("npuWaitSeconds"),
                     ),
                 )
                 promise.resolve(Arguments.createMap().apply {

@@ -5,6 +5,8 @@ import { BigMoeBackend, type BigMoeBackendPorts } from "../bigmoe-backend";
 import { computeOffers, type BigMoeCompute, type DenseShape } from "../../../bigmoe/compute";
 import { bigMoeActivity, subscribeBigMoeActivity } from "../../../bigmoe/activity";
 import { generationMetadataFromRun, lengthLimitNotice } from "../../generation-metadata";
+import { STALL_RECOVERY_INTERVAL_MS } from "../../stall-recovery";
+import { DEFAULT_NPU_WAIT_SECONDS } from "../../../bigmoe/settings";
 import { classifyAttemptFailure } from "../../attempt-failure";
 import type { BackendModelRef } from "../types";
 import { FakeEngine, nodeFetch } from "../../../bigmoe/__tests__/fixtures/fake-engine";
@@ -26,6 +28,7 @@ let engine: FakeEngine;
 let ask: jest.Mock;
 let saved: BigMoeCompute | null;
 let shape: DenseShape | null;
+let waitSeconds: number;
 let backend: BigMoeBackend;
 
 function make(ports: Partial<BigMoeBackendPorts> = {}) {
@@ -34,6 +37,7 @@ function make(ports: Partial<BigMoeBackendPorts> = {}) {
     fetch: nodeFetch,
     savedCompute: async () => saved,
     savedShape: async () => shape,
+    npuWaitSeconds: async () => waitSeconds,
     offers: computeOffers,
     ask,
     ...ports,
@@ -50,6 +54,7 @@ beforeEach(() => {
   ask = jest.fn();
   saved = null;
   shape = null;
+  waitSeconds = 120;
   backend = make();
 });
 afterEach(async () => { await engine.stop(); });
@@ -61,7 +66,7 @@ describe("load", () => {
     const off = subscribeBigMoeActivity(() => phases.add(bigMoeActivity().phase));
     await load();
     off();
-    expect(engine.starts).toEqual([{ modelPaths: ["/data/models/expert one.gguf"], contextSize: 2048, compute: "npu_reads" }]);
+    expect(engine.starts).toEqual([{ modelPaths: ["/data/models/expert one.gguf"], contextSize: 2048, compute: "npu_reads", npuWaitSeconds: 120 }]);
     expect([...phases]).toEqual(["starting", "loading", "ready"]);
     expect(backend.contextSize()).toBe(1536);
     expect(backend.loadedSession()).toMatchObject({ backend: "bigmoe", modelId: "m1", computeUnit: "hybrid" });
@@ -204,6 +209,15 @@ describe("ordinary models with layers on the NPU", () => {
     expect(engine.running).toBe(false);
     expect(ask).toHaveBeenCalledTimes(1);
   });
+});
+
+it("the NPU wait limit applies from the next start, and strikes before LODNARB asks", async () => {
+  expect(DEFAULT_NPU_WAIT_SECONDS * 1000).toBeLessThan(STALL_RECOVERY_INTERVAL_MS);
+  await load();
+  waitSeconds = 0;
+  await backend.unload();
+  await load();
+  expect(engine.starts.map((s) => s.npuWaitSeconds)).toEqual([120, 0]);
 });
 
 describe("the engine vanishes under a visible answer", () => {

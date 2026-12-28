@@ -56,6 +56,8 @@ export interface BigMoeBackendPorts {
   savedCompute: (modelId: string) => Promise<BigMoeCompute | null>;
   /** Null for an expert model. */
   savedShape: (modelId: string) => Promise<DenseShape | null>;
+  /** Read at every engine start, so a change applies from the next one. */
+  npuWaitSeconds: () => Promise<number>;
   offers: (probe: BigMoeProbe | null) => ComputeOffer[];
   ask: (question: Omit<NpuQuestion, "reload">) => void;
 }
@@ -170,6 +172,7 @@ export class BigMoeBackend implements ModelBackend {
         modelPaths: modelParts(model.filePath).map(plainPath),
         contextSize: model.contextSize,
         compute,
+        npuWaitSeconds: await this.ports.npuWaitSeconds(),
         ...(model.id && this.dense.has(model.id) ? { microBatch: DENSE_MICRO_BATCH } : {}),
       });
       this.lastError = null;
