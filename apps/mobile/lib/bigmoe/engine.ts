@@ -18,6 +18,7 @@ import {
 import type { BigMoeExit, BigMoeNative, BigMoeStatus } from "../native/bigmoe";
 import { redactSecrets } from "../diagnostics/secret-redaction";
 import { placesLayers, type BigMoeCompute } from "./compute";
+import { fastFailure, fittedCacheMib, type EngineTuning, type FastFailure } from "./tuning";
 import { t } from "../strings";
 
 export type BigMoeErrorCode =
@@ -36,6 +37,8 @@ export class BigMoeError extends Error {
   constructor(
     readonly code: BigMoeErrorCode,
     message: string,
+    /** Set when the careful options may work where the fast ones failed. */
+    readonly fastFailure: FastFailure | null = null,
   ) {
     super(redactSecrets(message));
     this.name = "BigMoeError";
@@ -102,6 +105,8 @@ export interface LoadedEngine {
   architecture: string | null;
   npu: NpuEvidence | null;
   placement: Placement | null;
+  /** The cache after the engine made it fit, or null when it left it as asked. */
+  fittedCacheMib: number | null;
 }
 
 export interface EnginePhase {
@@ -198,7 +203,7 @@ export class BigMoeEngine {
     modelPaths: string[];
     contextSize: number;
     compute: BigMoeCompute;
-    microBatch?: number;
+    tuning: EngineTuning;
     npuWaitSeconds: number;
   }): Promise<LoadedEngine> {
     const { native } = this.ports;
@@ -237,9 +242,15 @@ export class BigMoeEngine {
         architecture: text(model.arch),
         npu,
         placement,
+        fittedCacheMib: fittedCacheMib(lines),
       };
     } catch (err) {
       let error = await this.explain(err, "load-failed");
+      const status = await native.status().catch(() => null);
+      const reason = fastFailure({
+        signal: status?.exit?.requested === false ? status.exit.signal : null,
+        message: error.message, log: status?.log ?? [],
+      });
       if (error.code === "load-failed" && usesNpu) {
         // A failed test prompt on the NPU ends the load. Say that it was the NPU.
         const npu = npuEvidence((await native.status().catch(() => null))?.npuLog ?? []);
@@ -249,7 +260,7 @@ export class BigMoeEngine {
         }
       }
       await this.stop().catch(() => undefined);
-      throw error;
+      throw reason ? new BigMoeError(error.code, error.message, reason) : error;
     }
   }
 

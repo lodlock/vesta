@@ -62,8 +62,26 @@ Nothing else holds a model here: speech is Android's, there is no image model, a
 the router's process in ordinary use. A question about documents loads the embedding model again
 beside the engine (about 0.3 GB) until the app goes to the background or a model is loaded.
 
-Options for speed and results are in `BigMoeTuning` (`BigMoeEngineProcess.kt`), each with its
-measurement; new ones belong there.
+## Options for speed
+
+The options are in `BigMoeTuning` (`BigMoeEngineProcess.kt`) with their measurement; new ones belong
+there. Their values are worked out for each phone in `lib/bigmoe/tuning.ts`, before every start:
+
+| Value | Rule |
+|---|---|
+| Threads | the cores with at least 77 % of the fastest core's clock, at most 4 and never every core; 4 when Android does not give the clocks |
+| Cache of experts | the free memory less 1536 MB for Android and the app, and less 820 MB with the wide batch; from 1500 to 7000 MB and never more than the model. The engine's own "auto" (at most 7000 MB) when the free memory is unknown |
+| Tokens at once | 2048 when the NPU reads, the context is as large and at least 3000 MB of cache remain; else 512 |
+| Fast options | experts streamed, read ahead and overlapped, other weights pinned, NPU memory shared with the cache. For expert models with room for the smallest cache; ordinary models get none of them |
+
+The cache is a limit: the engine makes it smaller when less is free once the model is open
+("cache fit" in its log). The share of 77 %, the reserve and the 3000 MB are choices, not
+measurements. The rest was measured on one phone (SM8850, Qwen3.6-35B-A3B): reading 61 to 130-190
+tokens/s, writing about 4 to about 6; with 8 threads writing fell to 0.8.
+
+When a load fails because of the fast options, mostly for memory, the same load runs once more with
+the careful values (none of the fast options, 512 tokens at once) and the same choice of
+processors, and LODNARB says so. Diagnostics and bug reports name the values in use.
 
 ## Who does what
 

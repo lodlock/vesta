@@ -2,6 +2,7 @@
 // with LODNARB_ENABLE_BIGMOE (plugins/with-bigmoe-engine.js).
 
 import { NativeModules, Platform } from "react-native";
+import type { EngineTuning } from "../bigmoe/tuning";
 
 export interface BigMoeProbe {
   engineFile: boolean;
@@ -9,6 +10,8 @@ export interface BigMoeProbe {
   /** The processor has what the engine's CPU part was built for. */
   cpuSupported: boolean;
   soc: string | null;
+  /** The highest clock of every core; 0 where Android does not say. */
+  coreKhz?: number[];
 }
 
 export interface BigMoeStartOptions {
@@ -17,8 +20,7 @@ export interface BigMoeStartOptions {
   contextSize: number;
   /** A `BigMoeCompute` (lib/bigmoe/compute.ts). */
   compute: string;
-  /** Tokens computed at once; left out for the engine's own size. */
-  microBatch?: number;
+  tuning: EngineTuning;
   /** Seconds without an answer from the NPU before the engine ends itself; 0 for no limit. */
   npuWaitSeconds: number;
 }

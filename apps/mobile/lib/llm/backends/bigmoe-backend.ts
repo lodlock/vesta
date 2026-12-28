@@ -39,15 +39,13 @@ import { plainPath, type BigMoeNative, type BigMoeProbe } from "../../native/big
 import type { NpuQuestion } from "../../bigmoe/npu-question";
 import { gigabytes, type MemoryQuestion } from "../../bigmoe/memory-question";
 import { settledFreeBytes, wantedBytes } from "../../bigmoe/memory";
+import { carefulTuning, describeTuning, engineTuning, type EngineTuning, type FastFailure } from "../../bigmoe/tuning";
 import { t } from "../../strings";
 
 const ID = "bigmoe" as const;
 
 /** The engine hands the NPU nothing narrower than this, so a shorter prompt proves nothing. */
 export const NPU_MIN_TOKENS = 32;
-
-/** Without it the work buffer of a dense model grows tenfold and can push it off the NPU. */
-const DENSE_MICRO_BATCH = 512;
 
 /** After trimming, this part of the room is used, so that not every turn has to trim again. */
 const TRIM_TO = 0.75;
@@ -69,6 +67,8 @@ export interface BigMoeBackendPorts {
   /** The size of all parts together, or null when it cannot be read. */
   modelBytes: (files: string[]) => Promise<number | null>;
   askMemory: (question: Omit<MemoryQuestion, "loadAnyway">) => void;
+  /** The model runs, but with the careful options, because the fast ones failed. */
+  sayCareful: (modelName: string, why: FastFailure) => void;
 }
 
 interface Session {
@@ -76,6 +76,8 @@ interface Session {
   engine: BigMoeEngine;
   loaded: LoadedEngine;
   compute: BigMoeCompute;
+  tuning: EngineTuning;
+  fellBack: FastFailure | null;
   identity: LoadedSessionIdentity;
   turns: number;
 }
@@ -145,17 +147,18 @@ export class BigMoeBackend implements ModelBackend {
     this.despiteMemory.add(modelId);
   }
 
-  /** The engine takes its cache from what is free when it starts, so that is measured first. */
-  private async makeRoom(model: BackendModelRef, native: BigMoeNative): Promise<void> {
+  /** The cache is sized from what is free when the engine starts, so that is measured first. */
+  private async makeRoom(model: BackendModelRef, native: BigMoeNative): Promise<{ free: number | null; size: number | null }> {
     await this.ports.releaseOthers().catch(() => undefined);
-    const wanted = wantedBytes(await this.ports.modelBytes(modelParts(model.filePath)).catch(() => null));
+    const size = await this.ports.modelBytes(modelParts(model.filePath)).catch(() => null);
+    const wanted = wantedBytes(size);
     const free = await settledFreeBytes({ free: this.ports.freeBytes, delay: (ms) => native.delay(ms) });
     const agreed = this.despiteMemory.delete(model.id ?? "");
-    if (free === null || free >= wanted || agreed) return;
+    if (free === null || free >= wanted || agreed) return { free, size };
     if (model.id) {
       this.ports.askMemory({ modelId: model.id, modelName: model.displayName, freeBytes: free, wantedBytes: wanted });
     }
-    this.fail(new BigMoeError("low-memory", t("bigmoe.memory.refused", {
+    return this.fail(new BigMoeError("low-memory", t("bigmoe.memory.refused", {
       model: model.displayName, free: gigabytes(free), wanted: gigabytes(wanted),
     })), "load");
   }
@@ -174,6 +177,12 @@ export class BigMoeBackend implements ModelBackend {
 
   loadedCompute(): BigMoeCompute | null {
     return this.session?.compute ?? null;
+  }
+
+  /** The speed options of the loaded engine, for Diagnostics and bug reports. */
+  tuningLine(): string | null {
+    const s = this.session;
+    return s && describeTuning(s.tuning, s.loaded.fittedCacheMib, s.fellBack);
   }
 
   contextSize(): number | null {
@@ -200,16 +209,30 @@ export class BigMoeBackend implements ModelBackend {
       this.fail(new BigMoeError("npu-unavailable", offer.reason), "load");
     }
 
-    await this.makeRoom(model, native);
+    const { free, size } = await this.makeRoom(model, native);
 
     const engine = new BigMoeEngine({ native, fetch: this.ports.fetch, onPhase: setBigMoeActivity });
+    const coreKhz = this.probeResult?.coreKhz;
+    let tuning = engineTuning({
+      coreKhz, freeBytes: free, modelBytes: size, contextSize: model.contextSize, compute,
+      dense: !!model.id && this.dense.has(model.id),
+    });
+    let fellBack: FastFailure | null = null;
     try {
-      const loaded = await engine.load({
+      const request = {
         modelPaths: modelParts(model.filePath).map(plainPath),
         contextSize: model.contextSize,
         compute,
         npuWaitSeconds: await this.ports.npuWaitSeconds(),
-        ...(model.id && this.dense.has(model.id) ? { microBatch: DENSE_MICRO_BATCH } : {}),
+      };
+      const loaded = await engine.load({ ...request, tuning }).catch(async (err) => {
+        if (!tuning.fast || !(err instanceof BigMoeError && err.fastFailure)) throw err;
+        // Once more, with the same processors and less memory.
+        await this.readLog(native);
+        await settledFreeBytes({ free: this.ports.freeBytes, delay: (ms) => native.delay(ms) }).catch(() => null);
+        tuning = carefulTuning({ coreKhz, contextSize: model.contextSize });
+        fellBack = err.fastFailure;
+        return engine.load({ ...request, tuning });
       });
       this.lastError = null;
       this.lastExit = null;
@@ -219,6 +242,8 @@ export class BigMoeBackend implements ModelBackend {
         engine,
         loaded,
         compute,
+        tuning,
+        fellBack,
         turns: 0,
         identity: {
           serial: issueSessionSerial(),
@@ -231,6 +256,7 @@ export class BigMoeBackend implements ModelBackend {
           loadedAt: Date.now(),
         },
       };
+      if (fellBack) this.ports.sayCareful(model.displayName, fellBack);
       await this.readLog(native);
     } catch (err) {
       await this.readLog(native);
@@ -502,6 +528,7 @@ export class BigMoeBackend implements ModelBackend {
       unavailableReason: inBuild ? null : t("bigmoe.offer.noEngine"),
       details: {
         compute: session?.compute ?? "n/a",
+        options: this.tuningLine() ?? "n/a",
         chipset: this.probeResult?.soc ?? "not read yet",
         npuCheck: this.lastNpu ?? "no load yet",
         weights: session?.loaded.placement
