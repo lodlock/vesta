@@ -6,6 +6,8 @@ const mockLlamaContext = {
   stopCompletion: jest.fn(async () => {}),
 };
 const mockInitLlama = jest.fn(async () => mockLlamaContext);
+// These are about the CPU; the choice itself is in gpu-start.test.ts.
+jest.mock("../../compute/current", () => ({ currentLlamaCompute: async () => "cpu" }));
 jest.mock("llama.rn", () => ({ initLlama: () => mockInitLlama(), loadLlamaModelInfo: jest.fn() }));
 
 const mockAsk = jest.fn();

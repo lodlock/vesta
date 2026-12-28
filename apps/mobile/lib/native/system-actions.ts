@@ -168,6 +168,8 @@ export interface NativeDeviceInfo {
   // Chipset id ("SM8850"), or null below API 31. An NPU artifact is compiled
   // for a specific one of these.
   soc?: string | null;
+  /** Android's own build number. A system update changes it, and brings new graphics drivers. */
+  systemBuild?: string | null;
 }
 
 // Returns device RAM + model, or null when the native module isn't available

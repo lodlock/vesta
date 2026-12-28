@@ -6,7 +6,7 @@ import renderer, { act, type ReactTestRenderer } from "react-test-renderer";
 import { Alert, Text } from "react-native";
 import { BigMoeAction, BigMoeCard, BigMoeDenseSwitch, BigMoeWaitLimit } from "../BigMoeModel";
 import { GgufReplacement } from "../GgufReplacement";
-import { loadNpuWaitSeconds } from "../../lib/bigmoe/settings";
+import { currentCompute, loadCompute, loadNpuWaitSeconds } from "../../lib/bigmoe/settings";
 import { askAboutNpu } from "../../lib/bigmoe/npu-question";
 import { model } from "../../lib/diagnostics/__tests__/execution-plan-fixtures";
 
@@ -50,6 +50,7 @@ const mount = (node: React.ReactElement) => act(async () => { tree = renderer.cr
 const byId = (testID: string) => tree.root.findAll((n) => n.props.testID === testID && !!n.props.onPress)[0];
 const press = (testID: string) => act(async () => { await byId(testID).props.onPress(); });
 const checked = (c: string) => byId(`bigmoe-compute-${c}`).props.accessibilityState.checked;
+const mode = (m: string) => byId(`compute-moe-${m}`).props.accessibilityState;
 const texts = () => tree.root.findAllByType(Text).map((x) => String(x.props.children));
 
 beforeEach(() => {
@@ -105,9 +106,12 @@ it("tells why a model is refused, and shows nothing in a build without the engin
 it("an ordinary model has more choices, and its card keeps them", async () => {
   mockConfig["bigmoe_dense_shape:moe"] = JSON.stringify({ layers: 40, sizeBytes: 6.9e9 });
   await mount(<BigMoeCard model={row} />);
+  expect(mode("automatic")).toMatchObject({ checked: true });
+  expect(mode("npu")).toMatchObject({ checked: false, disabled: false });
+  await press("compute-moe-npu_cpu");
   expect(checked("npu_reads")).toBe(true);
-  expect(byId("bigmoe-compute-npu_only")).toBeTruthy();
   await press("bigmoe-compute-npu_layers:16");
+  expect(mode("npu_cpu").checked).toBe(true);
   expect(mockConfig["bigmoe_compute:moe"]).toBe("npu_layers:16");
   expect(checked("npu_layers:16")).toBe(true);
 });
@@ -137,10 +141,31 @@ it("the NPU wait limit is 120 seconds until changed, and 0 turns it off", async 
 
 it("the card saves the choice", async () => {
   await mount(<BigMoeCard model={row} />);
-  expect(checked("npu_reads")).toBe(true);
-  await press("bigmoe-compute-cpu_only");
+  expect(texts()).toContain("Now: NPU + CPU.");
+  // All six are there; what an expert model or this engine cannot do says why.
+  for (const m of ["npu_gpu", "gpu_cpu", "gpu", "npu"]) expect(mode(m).disabled).toBe(true);
+  expect(texts()).toContain("The BigMoE engine in this app has no graphics part.");
+  await press("compute-moe-cpu");
   expect(mockConfig["bigmoe_compute:moe"]).toBe("cpu_only");
-  expect(checked("cpu_only")).toBe(true);
+  expect(mode("cpu").checked).toBe(true);
+  await press("compute-moe-automatic");
+  expect(mode("automatic").checked).toBe(true);
+  expect(await loadCompute("moe")).toBeNull();
+});
+
+it("a model without its own choice follows the default, if it can, and says so", async () => {
+  mockConfig.compute_default = "cpu";
+  await mount(<BigMoeCard model={row} />);
+  expect(texts()).toContain("Now: CPU only, the default from the settings.");
+  expect(await currentCompute("moe", null)).toBeNull();
+  const probe = { engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850" };
+  expect(await currentCompute("moe", probe)).toBe("cpu_only");
+  // Not possible on this engine: Automatic.
+  mockConfig.compute_default = "gpu";
+  expect(await currentCompute("moe", probe)).toBe("npu_reads");
+  await act(async () => tree.unmount());
+  await mount(<BigMoeCard model={row} />);
+  expect(texts().join()).toContain("The default from the settings, GPU only, is not possible for this model");
 });
 
 it("a failed NPU changes nothing until the user says so", async () => {

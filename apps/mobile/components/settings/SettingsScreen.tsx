@@ -19,6 +19,7 @@ import {
   listKnowledgeFiles,
   KnowledgeTooLargeError,
 } from "../../lib/orchestrator/knowledge-manager";
+import { ComputeDefault } from "../ComputeModes";
 import { isRouterAvailable } from "../../lib/native/router-spike";
 import {
   ROUTER_BACKENDS,
@@ -575,6 +576,11 @@ export default function SettingsScreen() {
         >
           <Text style={styles.btnPrimaryText}>{t("sampling.openAll")}</Text>
         </TouchableOpacity>
+      </View>
+
+      <Text style={styles.sectionTitle}>{t("compute.default.title")}</Text>
+      <View style={styles.card}>
+        <ComputeDefault />
       </View>
 
       {/* Performance section. The controls edit a DRAFT; nothing is written

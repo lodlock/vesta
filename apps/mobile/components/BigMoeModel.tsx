@@ -15,6 +15,9 @@ import { previewRegistration, registerModel, registrationOffer, type Registratio
 import { previewTakeover, recoverTakeover, takeOver } from "../lib/bigmoe/takeover";
 import { replacesGenieX } from "../lib/bigmoe/variant";
 import { useBigMoeActivity } from "../lib/bigmoe/activity";
+import { bigMoeCompute, bigMoeMode, bigMoeOffers, isLayerSplit, resolveMode, type ComputeMode } from "../lib/compute/modes";
+import { loadDefaultMode } from "../lib/compute/store";
+import { automaticNote, ModeList } from "./ComputeModes";
 import type { EnginePhase } from "../lib/bigmoe/engine";
 import { useModelStore } from "../lib/store/model-store";
 import { t } from "../lib/strings";
@@ -182,7 +185,9 @@ export function BigMoeCard({ model }: { model: InstalledModel }) {
 function Card({ model }: { model: InstalledModel }) {
   const probed = useProbe(true);
   const [shape, setShape] = useState<{ dense: DenseShape | null } | null>(null);
-  const offers = probed && shape ? computeOffers(probed.probe, shape.dense) : null;
+  const [preset, setPreset] = useState<ComputeMode | null>(null);
+  const offers = probed && shape ? bigMoeOffers(probed.probe, shape.dense) : null;
+  const layered = probed && shape ? computeOffers(probed.probe, shape.dense).find((o) => isLayerSplit(o.compute)) : null;
   const activity = useBigMoeActivity();
   const activating = useModelStore((s) => s.activating);
   const unloading = useModelStore((s) => s.unloading);
@@ -191,30 +196,41 @@ function Card({ model }: { model: InstalledModel }) {
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
-    Promise.all([loadCompute(model.id), loadDenseShape(model.id)])
-      .then(([c, dense]) => { if (alive) { setSaved(c); setShape({ dense }); } })
+    Promise.all([loadCompute(model.id), loadDenseShape(model.id), loadDefaultMode()])
+      .then(([c, dense, forAll]) => { if (alive) { setSaved(c); setShape({ dense }); setPreset(forAll); } })
       .catch((err) => { if (alive) setError(String(err)); });
     return () => { alive = false; };
     // Read again after a load: the question about the NPU may have changed the choice.
   }, [model.id, activating]);
 
-  const selected = saved ?? (offers ? defaultCompute(offers) : null);
+  const resolved = offers ? resolveMode(null, preset, offers, "bigmoe") : null;
+  const automatic = resolved?.mode ? bigMoeCompute(resolved.mode) : null;
+  const selected = saved ?? automatic;
   const mine = bigMoeBackend.loadedSession()?.modelId === model.id;
   const loaded = mine ? bigMoeBackend.loadedCompute() : null;
   const busy = !!activating || !!unloading;
   const phase = mine || activating === model.id ? phaseText(activity) : null;
   const fail = (err: unknown) => setError(err instanceof Error ? err.message : String(err));
-  const choose = (compute: BigMoeCompute) => {
+  const choose = (compute: BigMoeCompute | null) => {
     setError(null);
     saveCompute(model.id, compute).then(() => {
-      bigMoeBackend.setCompute(model.id, compute);
+      bigMoeBackend.setCompute(model.id, compute ?? automatic);
       setSaved(compute);
     }).catch(fail);
   };
   return (
     <View style={styles.card} testID={`bigmoe-card-${model.id}`}>
-      <Text style={styles.title}>{t("bigmoe.compute.title")}</Text>
-      {offers && <Choices offers={offers} dense={shape?.dense ?? null} selected={selected} disabled={busy} onChoose={choose} />}
+      <Text style={styles.title}>{t("compute.title")}</Text>
+      {offers && resolved && (
+        <ModeList id={model.id} offers={offers} selected={saved && bigMoeMode(saved)} automatic={automaticNote(resolved)}
+          hints={{ npu_cpu: t("compute.hint.npuCpu"), npu: computeHint("npu_only", shape?.dense ?? null), cpu: computeHint("cpu_only", null) }}
+          disabled={busy} onChoose={(mode) => choose(mode && bigMoeCompute(mode))} />
+      )}
+      {/* A large ordinary model has two ways to share the work between the NPU and the CPU. */}
+      {saved && bigMoeMode(saved) === "npu_cpu" && layered && (
+        <Choices offers={[{ compute: "npu_reads", reason: layered.reason }, isLayerSplit(saved) ? { ...layered, compute: saved } : layered]}
+          dense={shape?.dense ?? null} selected={saved} disabled={busy} onChoose={choose} />
+      )}
       {shape && untested(shape.dense) && <Text style={styles.hint}>{t("bigmoe.dense.untested")}</Text>}
       {phase && <Text style={styles.hint} accessibilityLiveRegion="polite">{phase}</Text>}
       {loaded && selected && loaded !== selected && (

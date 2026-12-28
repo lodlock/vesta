@@ -6,7 +6,7 @@ import { Alert } from "react-native";
 import { getConfig, setConfig } from "../storage/database";
 import { t } from "../strings";
 import { readGgufFileShape, type GgufShape } from "./gguf-header";
-import { loadGenieXComputeUnit, loadGenieXModelComputeUnit } from "./geniex-compute";
+import { loadGenieXComputeUnit, chosenGenieXUnit } from "./geniex-compute";
 import { isGenieXPathRegistration } from "./geniex-gguf-lane";
 import { getModelById } from "./model-registry";
 import { estimateNpuFit, NPU_WINDOW_MIB, usesNpu, type NpuFit } from "./npu-fit";
@@ -113,7 +113,7 @@ export async function confirmNpuActivation(modelId: string): Promise<boolean> {
     const model = await getModelById(modelId);
     if (!model || model.backend !== "geniex_llama_cpp" || model.artifact !== "gguf") return true;
     const unit =
-      (await loadGenieXModelComputeUnit(modelId)) ??
+      (await chosenGenieXUnit({ ...model, id: modelId })) ??
       (isGenieXPathRegistration(model) ? null : await loadGenieXComputeUnit());
     return await confirmNpuUse(model, unit);
   } catch {

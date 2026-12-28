@@ -5,7 +5,7 @@ import SettingsScreen from "../../components/settings/SettingsScreen";
 import { GenieXComputeSelector } from "../../components/GenieXComputeSelector";
 import { genieXLlamaCppBackend } from "../../lib/llm/backends/geniex-llamacpp-instance";
 import {
-  GENIEX_COMPUTE_UNIT_KEY, genieXModelComputeKey, loadGenieXModelComputeUnit,
+  GENIEX_COMPUTE_UNIT_KEY, genieXModelComputeKey, loadGenieXModelComputeUnit, chosenGenieXUnit,
 } from "../../lib/models/geniex-compute";
 import { getConfig, setConfig } from "../../lib/storage/database";
 import { setFallbackProfile } from "../../lib/models/fallback-profile-settings";
@@ -51,6 +51,7 @@ jest.mock("../../lib/orchestrator/knowledge-manager", () => ({
   importKnowledgeFile: jest.fn(), removeKnowledgeFile: jest.fn(), listKnowledgeFiles: jest.fn(async () => []),
   KnowledgeTooLargeError: class extends Error {},
 }));
+jest.mock("../../lib/compute/device", () => ({ gpuState: async () => ({ device: null }) }));
 jest.mock("../../lib/native/assist", () => ({ isDefaultAssistant: jest.fn(async () => false), openAssistantSettings: jest.fn() }));
 
 const hifi = (): InstalledModel => installedModel("hifi", {
@@ -93,13 +94,17 @@ it("offers every compute mode the GenieX lane accepts, in order", async () => {
   // and no GPU run could ever produce evidence for one.
   const offered = tree.root.findAllByType(TouchableOpacity)
     .map((n) => n.props.accessibilityLabel).filter(Boolean)
-    .filter((l: string) => l !== "Reload selected model");
-  expect(offered).toEqual(["HTP / NPU only", "HTP + CPU hybrid", "Adreno GPU (OpenCL)", "CPU (GenieX llama.cpp)"]);
+    .filter((l: string) => l !== "Reload selected model")
+    // The default for the other engines is a list of its own.
+    .slice(0, 7);
+  expect(offered).toEqual(["Automatic", "NPU + CPU", "NPU + GPU", "GPU + CPU", "NPU only", "GPU only", "CPU only"]);
+  const off = ["NPU + GPU", "GPU + CPU"];
+  for (const l of offered) expect(button(tree, l).props.disabled).toBe(off.includes(l));
   expect(setConfig).not.toHaveBeenCalled();
   expect(mockReload).not.toHaveBeenCalled();
 });
 
-it.each([["Adreno GPU (OpenCL)", "gpu"], ["CPU (GenieX llama.cpp)", "cpu"]])(
+it.each([["GPU only", "gpu"], ["CPU only", "cpu"]])(
   "persists %s per model and reloads it through the existing lifecycle", async (label, unit) => {
   const tree = await mount();
   await press(tree, label);
@@ -110,7 +115,7 @@ it.each([["Adreno GPU (OpenCL)", "gpu"], ["CPU (GenieX llama.cpp)", "cpu"]])(
   expect(genieXLlamaCppBackend.getComputeUnit("hifi")).toBe(unit);
   // Saving alone never rebuilds the session; the existing reload does.
   expect(mockReload).not.toHaveBeenCalled();
-  expect(labels(tree)).toContain(`Selected: ${label}`);
+  expect(button(tree, label).props.accessibilityState.checked).toBe(true);
   await press(tree, "Reload selected model");
   expect(mockReload).toHaveBeenCalledTimes(1);
   expect(mockReload).toHaveBeenCalledWith("hifi");
@@ -123,21 +128,21 @@ it.each([["Adreno GPU (OpenCL)", "gpu"], ["CPU (GenieX llama.cpp)", "cpu"]])(
 
 it("a selected mode is a request for the next load, never a capability claim", async () => {
   const tree = await mount();
-  await press(tree, "Adreno GPU (OpenCL)");
+  await press(tree, "GPU only");
   expect(labels(tree).some((s) => s.includes("Selecting a mode is not a claim that it works"))).toBe(true);
   // The session keeps describing itself; the pending choice does not relabel it.
   jest.spyOn(genieXLlamaCppBackend, "getLoadedComputeUnit").mockReturnValue("hybrid");
   const relabelled = await mount();
   expect(labels(relabelled)).toContain("Loaded: HTP + CPU hybrid");
-  expect(labels(relabelled)).toContain("Selected: Adreno GPU (OpenCL)");
+  expect(button(relabelled, "GPU only").props.accessibilityState.checked).toBe(true);
 });
 
 it("shows the inherited hybrid selection in primary Settings with the exact model name", async () => {
   const tree = await mount();
   expect(labels(tree)).toContain(hifi().displayName);
-  expect(labels(tree)).toContain("Selected: HTP + CPU hybrid");
-  expect(button(tree, "HTP + CPU hybrid").props.accessibilityState.checked).toBe(true);
-  expect(button(tree, "HTP / NPU only").props.accessibilityState.checked).toBe(false);
+  expect(labels(tree)).toContain("Now: NPU + CPU.");
+  expect(button(tree, "Automatic").props.accessibilityState.checked).toBe(true);
+  expect(button(tree, "NPU only").props.accessibilityState.checked).toBe(false);
   expect(setConfig).not.toHaveBeenCalled();
   expect(mockReload).not.toHaveBeenCalled();
 });
@@ -146,32 +151,32 @@ it("shows the primary control on cold start before Models has populated its stor
   mockState.installed = [];
   jest.mocked(getActiveModel).mockResolvedValueOnce(hifi());
   const tree = await mount();
-  expect(button(tree, "HTP + CPU hybrid").props.accessibilityState.checked).toBe(true);
+  expect(button(tree, "Automatic").props.accessibilityState.checked).toBe(true);
   expect(setConfig).not.toHaveBeenCalled();
   expect(mockReload).not.toHaveBeenCalled();
 });
 
 it("selects and persists HTP-only per model, then restores it on remount", async () => {
   const tree = await mount();
-  await press(tree, "HTP / NPU only");
+  await press(tree, "NPU only");
   expect(await loadGenieXModelComputeUnit("hifi")).toBe("npu");
   expect(mockConfig[GENIEX_COMPUTE_UNIT_KEY]).toBe("hybrid");
-  expect(button(tree, "HTP / NPU only").props.accessibilityState.checked).toBe(true);
+  expect(button(tree, "NPU only").props.accessibilityState.checked).toBe(true);
   expect(genieXLlamaCppBackend.getComputeUnit("hifi")).toBe("npu");
   expect(mockState.installed[0].id).toBe("hifi");
   expect(mockReload).not.toHaveBeenCalled();
   genieXLlamaCppBackend.setModelComputeUnit("hifi", null);
   const restored = await mount();
-  expect(button(restored, "HTP / NPU only").props.accessibilityState.checked).toBe(true);
+  expect(button(restored, "NPU only").props.accessibilityState.checked).toBe(true);
   expect(genieXLlamaCppBackend.getComputeUnit("hifi")).toBe("npu");
 });
 
 it("keeps loaded hybrid distinct from saved HTP-only until an explicit scoped reload", async () => {
   jest.spyOn(genieXLlamaCppBackend, "getLoadedComputeUnit").mockReturnValue("hybrid");
   const tree = await mount();
-  await press(tree, "HTP / NPU only");
+  await press(tree, "NPU only");
   expect(labels(tree)).toContain("Loaded: HTP + CPU hybrid");
-  expect(labels(tree)).toContain("Selected: HTP / NPU only");
+  expect(button(tree, "NPU only").props.accessibilityState.checked).toBe(true);
   await press(tree, "Reload selected model");
   expect(mockReload).toHaveBeenCalledTimes(1);
   expect(mockReload).toHaveBeenCalledWith("hifi");
@@ -180,7 +185,7 @@ it("keeps loaded hybrid distinct from saved HTP-only until an explicit scoped re
 it("does not offer a reload or load anything when the model is unloaded", async () => {
   mockEngine.loaded = false;
   const tree = await mount();
-  await press(tree, "HTP / NPU only");
+  await press(tree, "NPU only");
   expect(button(tree, "Reload selected model")).toBeUndefined();
   expect(mockReload).not.toHaveBeenCalled();
   expect(mockState.installed[0].isActive).toBe(true);
@@ -188,12 +193,12 @@ it("does not offer a reload or load anything when the model is unloaded", async 
 
 it("fallback profile changes cannot alter the primary selection", async () => {
   const tree = await mount();
-  await press(tree, "HTP + CPU hybrid");
+  await press(tree, "NPU + CPU");
   const profile = defaultFallbackProfile(); profile.mode = "custom"; profile.askBeforeFallback = false;
   profile.custom.htp = { computeUnit: "npu", model: hifi() };
   await setFallbackProfile(profile);
   const restored = await mount();
-  expect(button(restored, "HTP + CPU hybrid").props.accessibilityState.checked).toBe(true);
+  expect(button(restored, "NPU + CPU").props.accessibilityState.checked).toBe(true);
   expect(await loadGenieXModelComputeUnit("hifi")).toBe("hybrid");
   expect(genieXLlamaCppBackend.getComputeUnit("hifi")).toBe("hybrid");
   expect(mockReload).not.toHaveBeenCalled();
@@ -206,13 +211,13 @@ it.each([
 ] as const)("does not show llama compute controls for $backend/$artifact", async (over) => {
   mockState.installed = [{ ...hifi(), ...over }];
   const tree = await mount();
-  expect(button(tree, "HTP / NPU only")).toBeUndefined();
+  expect(tree.root.findAll((n) => n.props.testID === "primary-compute-hifi")).toEqual([]);
   expect(setConfig).not.toHaveBeenCalled();
 });
 
 it("the installed-row control saves an inactive model without activating it", async () => {
   const tree = await mount(<GenieXComputeSelector model={{ ...hifi(), isActive: false }} />);
-  await press(tree, "HTP / NPU only");
+  await press(tree, "NPU only");
   expect(mockConfig[genieXModelComputeKey("hifi")]).toBe("npu");
   expect(button(tree, "Reload selected model")).toBeUndefined();
   expect(mockReload).not.toHaveBeenCalled();
@@ -222,16 +227,16 @@ it("declining the NPU size warning saves nothing", async () => {
   jest.mocked(confirmNpuUse).mockResolvedValueOnce(false);
   jest.mocked(getActiveModel).mockResolvedValueOnce(hifi());
   const tree = await mount();
-  await press(tree, "HTP / NPU only");
+  await press(tree, "NPU only");
   expect(setConfig).not.toHaveBeenCalled();
-  expect(button(tree, "HTP + CPU hybrid").props.accessibilityState.checked).toBe(true);
+  expect(button(tree, "Automatic").props.accessibilityState.checked).toBe(true);
 });
 
 it("a write failure retains the previous choice and pending mode", async () => {
   const tree = await mount();
   jest.mocked(setConfig).mockRejectedValueOnce(new Error("disk full"));
-  await press(tree, "HTP / NPU only");
-  expect(button(tree, "HTP + CPU hybrid").props.accessibilityState.checked).toBe(true);
+  await press(tree, "NPU only");
+  expect(button(tree, "Automatic").props.accessibilityState.checked).toBe(true);
   expect(genieXLlamaCppBackend.getComputeUnit("hifi")).toBe("hybrid");
   expect(await loadGenieXModelComputeUnit("hifi")).toBeNull();
   expect(labels(tree).some((s) => s.includes("Could not save compute mode") && s.includes("disk full"))).toBe(true);
@@ -239,7 +244,7 @@ it("a write failure retains the previous choice and pending mode", async () => {
 
 it("a reload failure retains the saved choice and reports it without a retry", async () => {
   const tree = await mount();
-  await press(tree, "HTP / NPU only");
+  await press(tree, "NPU only");
   mockReload.mockRejectedValueOnce(new Error("load failed"));
   await press(tree, "Reload selected model");
   expect(await loadGenieXModelComputeUnit("hifi")).toBe("npu");
@@ -253,7 +258,21 @@ it("a read failure disables choices instead of displaying a fabricated selection
     return mockConfig[key] ?? null;
   });
   const tree = await mount();
-  expect(button(tree, "HTP / NPU only").props.disabled).toBe(true);
+  expect(button(tree, "NPU only").props.disabled).toBe(true);
   expect(labels(tree).some((s) => s.includes("Could not read compute mode"))).toBe(true);
   expect(setConfig).not.toHaveBeenCalled();
+});
+
+it("Automatic resets the choice, and the default from the settings applies where GenieX can", async () => {
+  jest.mocked(getConfig).mockImplementation(async (key) => mockConfig[key] ?? null);
+  mockConfig[genieXModelComputeKey("hifi")] = "cpu";
+  mockConfig.compute_default = "gpu";
+  expect(await chosenGenieXUnit(hifi())).toBe("cpu");
+  const tree = await mount();
+  await press(tree, "Automatic");
+  expect(await loadGenieXModelComputeUnit("hifi")).toBeNull();
+  expect(genieXLlamaCppBackend.getComputeUnit("hifi")).toBe("gpu");
+  expect(await chosenGenieXUnit(hifi())).toBe("gpu");
+  mockConfig.compute_default = "gpu_cpu";
+  expect(await chosenGenieXUnit(hifi())).toBeNull();
 });

@@ -55,7 +55,8 @@ const TRIM_TO = 0.75;
 export interface BigMoeBackendPorts {
   native: () => BigMoeNative | null;
   fetch: HttpFetch;
-  savedCompute: (modelId: string) => Promise<BigMoeCompute | null>;
+  /** The choice for this model or the default for all, or null when there is neither. */
+  savedCompute: (modelId: string, probe: BigMoeProbe | null) => Promise<BigMoeCompute | null>;
   /** Null for an expert model. */
   savedShape: (modelId: string) => Promise<DenseShape | null>;
   /** Read at every engine start, so a change applies from the next one. */
@@ -128,7 +129,7 @@ export class BigMoeBackend implements ModelBackend {
    */
   async prepare(model: BackendModelRef): Promise<void> {
     if (!model.id) return;
-    this.computes.set(model.id, (await this.ports.savedCompute(model.id)) ?? "npu_reads");
+    this.computes.set(model.id, (await this.ports.savedCompute(model.id, await this.probe())) ?? "npu_reads");
     if (await this.ports.savedShape(model.id)) this.dense.add(model.id);
   }
 
@@ -137,8 +138,9 @@ export class BigMoeBackend implements ModelBackend {
   }
 
   /** The choice the next load of this row will use. */
-  setCompute(modelId: string, compute: BigMoeCompute): void {
-    this.computes.set(modelId, compute);
+  setCompute(modelId: string, compute: BigMoeCompute | null): void {
+    if (compute) this.computes.set(modelId, compute);
+    else this.computes.delete(modelId);
   }
 
   loadDespiteMemory(modelId: string): void {

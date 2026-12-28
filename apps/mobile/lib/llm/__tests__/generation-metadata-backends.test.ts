@@ -48,6 +48,8 @@ const mockLlamaContext = {
 };
 const mockInitLlama = jest.fn(async () => mockLlamaContext);
 
+// These are about the CPU; the choice itself is in gpu-start.test.ts.
+jest.mock("../../compute/current", () => ({ currentLlamaCompute: async () => "cpu" }));
 jest.mock("llama.rn", () => ({
   initLlama: (...args: unknown[]) => mockInitLlama(...(args as [])),
   loadLlamaModelInfo: jest.fn(),
@@ -114,7 +116,7 @@ jest.mock("../../native/npu", () => ({
 // preference, which leaves the backend's own pending unit (`hybrid`) standing —
 // the state `beforeEach` sets up and the case asserts.
 jest.mock("../../models/geniex-compute", () => ({
-  loadGenieXModelComputeUnit: jest.fn(async () => null),
+  chosenGenieXUnit: jest.fn(async () => null),
   saveGenieXModelComputeUnit: jest.fn(),
   genieXModelComputeKey: (id: string) => `geniex_compute_unit:${id}`,
 }));

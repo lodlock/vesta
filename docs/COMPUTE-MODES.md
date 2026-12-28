@@ -1,0 +1,86 @@
+# Which processor a model uses
+
+Every model has one choice with the same names on every engine, on its card on the Models screen.
+The settings hold a default for models without a choice of their own.
+
+**Status (2026-12-27): source and PC tests. No GPU mode has run on a phone through llama.rn in
+LODNARB yet.**
+
+## The modes
+
+| Mode | llama.rn | BigMoE | GenieX (private build) | Qualcomm bundle |
+|---|---|---|---|---|
+| CPU only | yes | yes | yes | no |
+| GPU only | Adreno, see below | no | yes | no |
+| NPU only | no | ordinary models that the NPU can hold | yes | yes |
+| NPU + CPU | no | NPU reads, CPU writes; for large ordinary models also a number of layers | GenieX's own division | no |
+| GPU + CPU | a number of layers on the GPU | no | no | no |
+| NPU + GPU | no | no | no | no |
+
+All six are always listed. One that cannot be used is grey and gives one reason: the phone, the
+engine or the file.
+
+"The first reads, the second writes" holds only for BigMoE. On llama.rn, "GPU + CPU" shares the
+layers, and both processors take part in reading and writing. The screen says so.
+
+**Automatic** is the CPU on llama.rn, NPU + CPU on BigMoE and GenieX's own default there. The card
+says which it is.
+
+## Which choice applies
+
+1. The model's own choice. It is never replaced, also when it cannot be used: the load says so.
+2. The default from the settings, if this model can use it here. If not, the card says why.
+3. Automatic.
+
+A GenieX registration by path takes only a choice of its own. A fallback, or a model chosen for one
+conversation, names its processor itself; on llama.rn that is the CPU.
+
+Saved forms: `compute_default`, `llama_compute:<id>` (`cpu`, `gpu`, `gpu_layers:N`),
+`bigmoe_compute:<id>`, `geniex_compute_unit:<id>`. The last two are as before. Empty is Automatic.
+
+## The GPU on llama.rn
+
+Conditions, all from llama.rn 0.11.4:
+
+- The phone: a Snapdragon that llama.rn has its library with OpenCL for (SM8450, SM8550, SM8635,
+  SM8650, SM8750, SM8845, SM8850), and OpenCL finds its GPU.
+- The file: F16, Q4_0, Q4_1, Q8_0, Q4_K or Q6_K; expert models only Q4_0 or Q8_0. For other
+  quantizations there is no GPU code, and the CPU would do the work under a wrong name.
+
+A start on the GPU (`lib/compute/start-llama.ts`):
+
+1. A mark is saved. If the driver ends the app, the next start finds the mark, does not try again
+   and says so. Choosing the mode again is the user's new try.
+2. The first time, the CPU names the next word at 40 places of a fixed text. Then the model is
+   loaded on the GPU and does the same. At least 34 must agree. The first place comes after 60 words
+   read as one block, because known driver faults appear only there.
+3. llama.cpp's own log must show weights on the GPU.
+
+The check's result is valid for this phone, Android build (a new driver comes with one), app version,
+llama.rn build, file and mode. The limit of 34 is an estimate, not a measurement.
+
+If any of this fails, nothing stays loaded, no other mode starts, and a question offers the modes that
+can be used. The conversation memory stays at 16 bit on the GPU, because it has no code for the
+smaller forms. The saved prompt prefix is not used there: llama.rn does not fully support that with
+OpenCL.
+
+GenieX loads have neither this mark nor this check. BigMoE runs in its own process and has its own
+check.
+
+Diagnostics and bug reports name the processor that ran the last answer, the number of layers, and
+the reading and writing speed.
+
+## What was tested on which chip
+
+| Chip | Tested |
+|---|---|
+| SM8850 | GenieX and Qualcomm bundles on the NPU; GenieX on GPU and CPU |
+| any other, and every GPU mode on llama.rn | nothing: experimental |
+
+For BigMoE see `docs/BIGMOE-BACKEND.md`.
+
+## Not there yet
+
+- **Other GPUs (Mali, Xclipse, PowerVR)**: need Vulkan, which llama.rn does not contain.
+- **NPU + GPU**: needs one engine with both parts that can give the reading to one and the writing to
+  the other. llama.rn's library has both, but shares only layers, and the choice per step is missing.

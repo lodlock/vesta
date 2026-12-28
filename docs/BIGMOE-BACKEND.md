@@ -110,6 +110,8 @@ and quantization from its file, so a fine-tune of the same shape counts as the s
 file; the name decides nothing. The file gets a second registry row and is not copied. For a model
 in parts (`…-00001-of-0000N.gguf`) the row is that of part 1, and every part must be present.
 
+The choice of processor uses the names that all engines share: `docs/COMPUTE-MODES.md`.
+
 ## Build
 
 ```

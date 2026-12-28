@@ -101,6 +101,7 @@ export async function collectFacts(when: Fact["when"]): Promise<Fact[]> {
     facts.add("engine", "firstTokenMs", last.ttftMs);
     facts.add("engine", "promptTokens", last.promptTokens);
     facts.add("engine", "answerTokens", last.generatedTokens);
+    facts.add("engine", "readPerSecond", last.prefillTokensPerSecond);
     facts.add("engine", "tokensPerSecond", last.decodeTokensPerSecond);
     facts.add("engine", "stopReason", last.stopReason);
     facts.add("engine", "sampling", last.requestedSampling && await attempt(() =>

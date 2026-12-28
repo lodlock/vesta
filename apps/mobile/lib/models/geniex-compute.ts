@@ -13,6 +13,9 @@
 // job and is set only by a load that succeeded.
 
 import { getConfig, setConfig } from "../storage/database";
+import { genieXOffers, genieXUnit, resolveMode } from "../compute/modes";
+import { loadDefaultMode } from "../compute/store";
+import { isGenieXPathRegistration, type LaneRef } from "./geniex-gguf-lane";
 import {
   DEFAULT_GENIEX_COMPUTE_UNIT,
   type GenieXComputeUnit,
@@ -30,7 +33,8 @@ export async function loadGenieXModelComputeUnit(
   modelId: string,
 ): Promise<GenieXComputeUnit | null> {
   const raw = await getConfig(genieXModelComputeKey(modelId));
-  if (raw == null) return null;
+  // Empty: the choice was reset.
+  if (!raw) return null;
   const unit = parseComputeUnit(raw);
   if (!unit) throw new Error("Unsupported saved GenieX compute mode.");
   return unit;
@@ -38,9 +42,21 @@ export async function loadGenieXModelComputeUnit(
 
 export async function saveGenieXModelComputeUnit(
   modelId: string,
-  unit: GenieXComputeUnit,
+  unit: GenieXComputeUnit | null,
 ): Promise<void> {
-  await setConfig(genieXModelComputeKey(modelId), unit);
+  await setConfig(genieXModelComputeKey(modelId), unit ?? "");
+}
+
+/**
+ * The unit for a load: the model's own choice, then the default from the settings where the lane can
+ * use it. Null: nothing chosen, so the lane's own default applies (or, for a path registration, none).
+ */
+export async function chosenGenieXUnit(model: LaneRef & { id: string }): Promise<GenieXComputeUnit | null> {
+  const own = await loadGenieXModelComputeUnit(model.id);
+  // A path registration takes only a choice made for it.
+  if (own || isGenieXPathRegistration(model)) return own;
+  const { mode, from } = resolveMode(null, await loadDefaultMode(), genieXOffers(model), "geniex_llama_cpp");
+  return from === "default" && mode ? genieXUnit(mode) : null;
 }
 
 const UNITS: readonly GenieXComputeUnit[] = ["cpu", "gpu", "npu", "hybrid"];

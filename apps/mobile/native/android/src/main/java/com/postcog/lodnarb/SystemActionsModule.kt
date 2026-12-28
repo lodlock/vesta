@@ -203,6 +203,7 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
             map.putBoolean("lowRam", am.isLowRamDevice)
             map.putString("model", Build.MODEL)
             map.putString("manufacturer", Build.MANUFACTURER)
+            map.putString("systemBuild", Build.VERSION.INCREMENTAL)
             // App/signing-key/user-scoped ID, used only to scope local compute evidence.
             map.putString("evidenceDeviceId", try {
                 Settings.Secure.getString(reactApplicationContext.contentResolver, Settings.Secure.ANDROID_ID)

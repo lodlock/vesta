@@ -4,19 +4,33 @@
 import { getConfig, setConfig } from "../storage/database";
 import { isCompute, type BigMoeCompute, type DenseShape } from "./compute";
 import { replacesGenieX } from "./variant";
+import type { BigMoeProbe } from "../native/bigmoe";
+import { bigMoeCompute, bigMoeOffers, resolveMode } from "../compute/modes";
+import { loadDefaultMode } from "../compute/store";
 
 const key = (modelId: string) => `bigmoe_compute:${modelId}`;
 
 /** The user's choice for this model, or null when none was made. An unknown value is an error. */
 export async function loadCompute(modelId: string): Promise<BigMoeCompute | null> {
   const raw = await getConfig(key(modelId));
-  if (raw === null || raw === undefined) return null;
+  if (!raw) return null;
   if (!isCompute(raw)) throw new Error("Unsupported saved compute choice.");
   return raw;
 }
 
-export async function saveCompute(modelId: string, compute: BigMoeCompute): Promise<void> {
-  await setConfig(key(modelId), compute);
+/** Null goes back to Automatic. */
+export async function saveCompute(modelId: string, compute: BigMoeCompute | null): Promise<void> {
+  await setConfig(key(modelId), compute ?? "");
+}
+
+/** The model's own choice, then the default from the settings where this model can use it, or null. */
+export async function currentCompute(modelId: string, probe: BigMoeProbe | null): Promise<BigMoeCompute | null> {
+  const own = await loadCompute(modelId);
+  if (own) return own;
+  const preset = await loadDefaultMode();
+  if (!preset) return null;
+  const { mode } = resolveMode(null, preset, bigMoeOffers(probe, await loadDenseShape(modelId)), "bigmoe");
+  return mode && bigMoeCompute(mode);
 }
 
 const shapeKey = (modelId: string) => `bigmoe_dense_shape:${modelId}`;

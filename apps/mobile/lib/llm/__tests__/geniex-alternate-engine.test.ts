@@ -16,6 +16,8 @@ const mockLlamaContext = {
   stopCompletion: jest.fn(async () => {}),
 };
 
+// These are about the CPU; the choice itself is in gpu-start.test.ts.
+jest.mock("../../compute/current", () => ({ currentLlamaCompute: async () => "cpu" }));
 jest.mock("llama.rn", () => ({
   initLlama: (...args: unknown[]) => mockInitLlama(...(args as [])),
   loadLlamaModelInfo: jest.fn(),
@@ -74,7 +76,7 @@ jest.mock("../../native/npu", () => ({
 }));
 
 jest.mock("../../models/geniex-compute", () => ({
-  loadGenieXModelComputeUnit: jest.fn(async () => "gpu"),
+  chosenGenieXUnit: jest.fn(async () => "gpu"),
 }));
 
 import { loadModel, unloadModel, loadedBackendId, loadedSession, sessionMatches } from "../llm-engine";

@@ -24,6 +24,7 @@ import { upstreamVariantEvidence } from "../lib/models/upstream-variants";
 import { ThinkingBadge } from "../components/ThinkingBadge";
 import { ThinkingSwitch } from "../components/ThinkingSwitch";
 import { GgufReplacement } from "../components/GgufReplacement";
+import { ComputeCard } from "../components/ComputeModes";
 import { BigMoeAction, BigMoeCard, BigMoeDenseSwitch, BigMoeWaitLimit } from "../components/BigMoeModel";
 import {
   describeThinkingCapability,
@@ -1105,6 +1106,7 @@ function InstalledRow({
       {!downloading && <GenieXAlternateFacts model={model} />}
       {!downloading && !missingEngine(model) && <GenieXComputeSelector model={model} />}
       {!downloading && <GenieXAlternateAction model={model} />}
+      {!downloading && <ComputeCard model={model} />}
       {!downloading && <BigMoeCard model={model} />}
       {!downloading && <BigMoeAction model={model} />}
       {!downloading && <GgufReplacement model={model} onRemove={onRemove} />}

@@ -13,7 +13,7 @@ export const bigMoeBackend = new BigMoeBackend({
     const { fetch } = require("expo/fetch") as typeof import("expo/fetch");
     return fetch(url, init);
   }) as HttpFetch,
-  savedCompute: (id) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadCompute(id),
+  savedCompute: (id, probe) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).currentCompute(id, probe),
   savedShape: (id) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadDenseShape(id),
   npuWaitSeconds: () => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadNpuWaitSeconds(),
   offers: (probe) => (require("../../bigmoe/compute") as typeof import("../../bigmoe/compute")).computeOffers(probe),

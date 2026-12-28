@@ -62,7 +62,7 @@ jest.mock("../../native/npu", () => ({
 // agree" would prove nothing.
 const mockStoredPreference = jest.fn(async () => "npu");
 jest.mock("../../models/geniex-compute", () => ({
-  loadGenieXModelComputeUnit: () => mockStoredPreference(),
+  chosenGenieXUnit: () => mockStoredPreference(),
   saveGenieXModelComputeUnit: jest.fn(),
   genieXModelComputeKey: (id: string) => `geniex_compute_unit:${id}`,
 }));

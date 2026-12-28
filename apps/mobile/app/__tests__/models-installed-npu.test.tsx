@@ -136,11 +136,11 @@ it("exposes primary compute choices on the installed HiFi GGUF row independently
   });
   await renderScreen([hifi, QWEN]);
   const row = installedRow(hifi)[0];
-  expect(button(row, "HTP + CPU hybrid").props.accessibilityState.checked).toBe(true);
-  await act(async () => { await button(row, "HTP / NPU only").props.onPress(); });
+  expect(button(row, "Automatic").props.accessibilityState.checked).toBe(true);
+  await act(async () => { await button(row, "NPU only").props.onPress(); });
   expect(setConfig).toHaveBeenCalledWith(genieXModelComputeKey(hifi.id), "npu");
-  expect(button(row, "HTP / NPU only").props.accessibilityState.checked).toBe(true);
-  expect(button(installedRow(QWEN)[0], "HTP / NPU only")).toBeUndefined();
+  expect(button(row, "NPU only").props.accessibilityState.checked).toBe(true);
+  expect(button(installedRow(QWEN)[0], "NPU only").props.disabled).toBe(true);
   expect(mockState.activate).not.toHaveBeenCalled();
 });
 
