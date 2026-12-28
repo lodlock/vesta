@@ -18,6 +18,9 @@ import { useFallbackConsentStore } from "./fallback-consent-store";
 import { useStallRecoveryStore } from "./stall-recovery-store";
 import { runFallbackInjectCommand } from "../llm/fallback-inject-command";
 import type { Grounding } from "../scheduling/grounding";
+import { forgetDraft } from "../chat/drafts";
+import { forgetHistoryStart, historyToSend, startHistoryAt } from "../chat/history-start";
+import { notePromptMode } from "../orchestrator/writing-prompt";
 import { runSessionBoundary } from "../orchestrator/session-boundary";
 import {
   saveMessage,
@@ -160,6 +163,11 @@ interface PendingHandoffPrompt {
   conversationId: string;
 }
 
+export interface SendOptions {
+  /** From this message on the model gets the chat without what came before. */
+  withoutOlder?: boolean;
+}
+
 interface ChatState {
   messages: Message[];
   conversationId: string;
@@ -234,13 +242,13 @@ interface ChatState {
    * The chat composer's submit handler: text a person typed, this session.
    * The only entry point that recognizes a slash command — see its definition.
    */
-  submitUserInput: (text: string) => Promise<void>;
+  submitUserInput: (text: string, opts?: SendOptions) => Promise<void>;
   /**
    * Send `text` as a message. Recognizes NO commands: any caller that forwards
    * stored, replayed or model-produced text uses this, and such text can never
    * arm a test seam.
    */
-  sendMessage: (text: string) => Promise<void>;
+  sendMessage: (text: string, opts?: SendOptions) => Promise<void>;
   stopGenerating: () => void;
   /**
    * Answer the pending action card. `reason` is for the diagnostic event log only: a card
@@ -600,7 +608,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       });
       response = await processMessage(
         text,
-        currentMsgs,
+        await historyToSend(conversationId, currentMsgs, userMsg.id),
         language,
         (token) => {
           set((s) => ({ streamingText: s.streamingText + token }));
@@ -1112,7 +1120,7 @@ export const useChatStore = create<ChatState>((set, get) => {
    * `currentMsgs.length === 0` lazy-creation sentinel and orphan every later
    * message of the chat.
    */
-  submitUserInput: async (text: string) => {
+  submitUserInput: async (text, opts) => {
     if (get().isGenerating) return; // prevent concurrent sends
 
     // Arms the fallback failure injection for the NEXT generation. Available in
@@ -1243,10 +1251,10 @@ export const useChatStore = create<ChatState>((set, get) => {
       return;
     }
 
-    await get().sendMessage(text);
+    await get().sendMessage(text, opts);
   },
 
-  sendMessage: async (text: string) => {
+  sendMessage: async (text, opts) => {
     if (get().isGenerating) return; // prevent concurrent sends
 
     // Moving on with a new message implicitly declines any unconfirmed action.
@@ -1319,6 +1327,11 @@ export const useChatStore = create<ChatState>((set, get) => {
       updateConversationTitle(conversationId, title).catch(() => {});
     }
 
+    if (opts?.withoutOlder) {
+      await startHistoryAt(conversationId, userMsg.id);
+      // An engine that keeps the conversation must forget it and read the new prompt whole.
+      notePromptMode(conversationId, null);
+    }
     await completeTurn({ conversationId, language, text, userMsg, history: currentMsgs, stillLive });
   },
 
@@ -1557,6 +1570,9 @@ export const useChatStore = create<ChatState>((set, get) => {
     await deleteConversation(id);
     // A deleted thread's scheduling question can never be answered.
     forgetClarification(id);
+    // What was typed in it and not sent goes with it.
+    void forgetDraft(id).catch(() => {});
+    void forgetHistoryStart(id).catch(() => {});
     // Nor its handoff question. A request it confirmed and that is only held
     // for unlock fails its origin check (the message row is gone) instead.
     cancelHandoffsAwaitingUser({ surface: "chat", conversationId: id });

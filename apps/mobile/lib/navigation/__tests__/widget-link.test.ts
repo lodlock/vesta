@@ -165,7 +165,7 @@ describe("the root layout's and the chat screen's wiring", () => {
   it("only pre-fills and focuses: it never sends", () => {
     const handler = src.slice(src.indexOf("const handleWidgetLink"), src.indexOf("// A link waiting"));
     expect(handler.length).toBeGreaterThan(100);
-    expect(handler).toMatch(/setText\(link\.text\)/);
+    expect(handler).toMatch(/addText\(link\.text\)/);
     expect(handler).not.toMatch(/sendMessage|\.send\(|onSend/);
   });
 });

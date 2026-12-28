@@ -210,6 +210,17 @@ describe("chat-store — persistence failures surface a notice", () => {
   });
 });
 
+describe("chat-store — sending without older messages", () => {
+  it("leaves them out for this message and the next ones, and keeps them on screen", async () => {
+    const seen = () => mockProcess.mock.calls.map((c) => c[1].map((m) => m.content));
+    await useChatStore.getState().sendMessage("one");
+    await useChatStore.getState().sendMessage("two", { withoutOlder: true });
+    await useChatStore.getState().sendMessage("three");
+    expect(seen()).toEqual([[], [], ["two", "ok"]]);
+    expect(useChatStore.getState().messages).toHaveLength(6);
+  });
+});
+
 describe("chat-store — startup model-load failure", () => {
   it("surfaces a model-load notice (not the misleading 'no model' state) when a selected model fails to load", async () => {
     mockGetLatest.mockResolvedValue(null);

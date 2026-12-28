@@ -22,6 +22,8 @@ import { FallbackConsentDialog } from "../../components/FallbackConsentDialog";
 import { StallRecoveryDialog } from "../../components/StallRecoveryDialog";
 import { ThreadModelBar, ThreadModelPicker } from "../../components/ThreadModelPicker";
 import { ModelLoadingText } from "../../components/ModelLoadingText";
+import { NEW_CHAT_DRAFT } from "../../lib/chat/drafts";
+import { measureRoom } from "../../lib/context/room-device";
 import { afterFirstScreen } from "../../lib/navigation/first-screen";
 import { SpeechBar } from "../../components/SpeechControls";
 import { WritingModeBar, WritingModePicker } from "../../components/WritingModePicker";
@@ -250,7 +252,7 @@ export default function ChatScreen() {
         chat.clearConversation();
       }
       setTimeout(() => {
-        chatInputRef.current?.setText(link.text);
+        chatInputRef.current?.addText(link.text);
         chatInputRef.current?.focus();
       }, 300);
     } else {
@@ -447,7 +449,15 @@ export default function ChatScreen() {
       )}
       <ChatInput
         ref={chatInputRef}
-        onSend={submitUserInput}
+        draftId={isEmpty ? NEW_CHAT_DRAFT : conversationId}
+        measure={measureRoom}
+        onNewChat={isEmpty ? undefined : clearConversation}
+        onSend={(text, options) => {
+          // Kept in the box when a turn got in first.
+          if (useChatStore.getState().isGenerating) return false;
+          void submitUserInput(text, options);
+          return true;
+        }}
         onStop={stopGenerating}
         isGenerating={isGenerating}
         // The two halves of #68, now used for the two different questions

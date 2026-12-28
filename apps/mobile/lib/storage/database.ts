@@ -908,6 +908,11 @@ export async function setConfig(key: string, value: string): Promise<void> {
   );
 }
 
+export async function deleteConfig(key: string): Promise<void> {
+  const d = await getDatabase();
+  await d.runAsync("DELETE FROM config WHERE key = ?", key);
+}
+
 // --- Conversations ---
 
 export async function createConversation(id: string, title?: string): Promise<void> {

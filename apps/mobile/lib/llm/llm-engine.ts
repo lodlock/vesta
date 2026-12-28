@@ -307,6 +307,20 @@ async function measureLlamaPrompt(
   }
 }
 
+/**
+ * Tokens of a text by the loaded model's own tokenizer, or null where that is not to be had cheaply:
+ * no model, one without such a call, or an engine that is busy with a turn.
+ */
+export async function countTextTokens(text: string): Promise<number | null> {
+  if (currentEngineOwner()) return null;
+  try {
+    if (bigMoeBackend.loadedModel()) return await bigMoeBackend.countText(text);
+    return context ? (await context.tokenize(text)).tokens.length : null;
+  } catch {
+    return null;
+  }
+}
+
 export function estimatePromptTokens(messages: CompletionMessage[]): number {
   return messages.reduce(
     (n, m) => n + Math.ceil(m.content.length / 3) + TEMPLATE_TOKENS_PER_MESSAGE,

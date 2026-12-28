@@ -430,6 +430,13 @@ export class BigMoeBackend implements ModelBackend {
     }
   }
 
+  /** Null: nothing is loaded, or the engine does not tell. */
+  async countText(text: string): Promise<number | null> {
+    if (!this.session) return null;
+    const { engine, model } = this.session;
+    return engine.countTokens({ model: model.displayName, messages: [{ role: "user", content: text }] });
+  }
+
   /** The oldest messages go when the prompt leaves no room. The engine itself would refuse it. */
   private async fit(session: Session, messages: BackendMessage[], options: BackendGenerateOptions, extra: object) {
     const { engine, loaded, model } = session;

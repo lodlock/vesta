@@ -23,6 +23,21 @@ export const EN = {
 
   // Chat composer
   "chat.input.placeholder": "Message...",
+  "chat.input.enlarge": "Write on the whole screen",
+  "chat.editor.done": "Done",
+  "chat.room.left": "{tokens} tokens, room for {left} more",
+  "chat.room.leftAbout": "About {tokens} tokens, room for about {left} more",
+  "chat.room.over": "{over} tokens too long for this chat",
+  "chat.room.overAbout": "About {over} tokens too long for this chat",
+  "chat.room.title": "This message is too long by {over} tokens",
+  "chat.room.titleAbout": "This message is too long by about {over} tokens",
+  "chat.room.withOlder": "It fits without the older messages of this chat. Nothing was sent, and your text is still here.",
+  "chat.room.alone": "It does not fit even without older messages. Nothing was sent, and your text is still here. Shorten it, or choose a model with a larger context.",
+  "chat.room.withoutOlder": "Send without older messages",
+  "chat.room.newChat": "Move to a new chat",
+  "chat.room.larger": "Larger context",
+  "chat.room.anyway": "Send anyway",
+  "chat.room.back": "Back to the text",
 
   // Installed models whose engine this app variant does not have
   "models.engineMissing.card": "Needs {engine}, which is not included in this version of the app. The model is fine and stays installed.",

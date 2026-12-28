@@ -1,5 +1,6 @@
-import { useState, useRef, useImperativeHandle, forwardRef, type ComponentRef } from "react";
+import { useEffect, useState, useRef, useImperativeHandle, forwardRef, type ComponentRef } from "react";
 import {
+  AppState,
   View,
   TextInput,
   TouchableOpacity,
@@ -11,9 +12,21 @@ import { SlashCommandPicker } from "./SlashCommandPicker";
 import { slashPickerState } from "../lib/chat/slash-commands";
 import { colors, radii, spacing } from "../lib/theme";
 import { t } from "../lib/strings";
+import { NEW_CHAT_DRAFT, keepDraft, knownDraft, loadDraft, saveDrafts } from "../lib/chat/drafts";
+import { LONG_MESSAGE_CHARS, estimateTextTokens, type Room } from "../lib/context/room";
+import { PromptEditor } from "./PromptEditor";
 
 interface Props {
-  onSend: (text: string) => void;
+  /** False: not taken, the text stays in the box. */
+  onSend: (text: string, options?: { withoutOlder?: boolean }) => boolean | void;
+  /** Which draft this box shows (lib/chat/drafts.ts). Without one the text lives only here. */
+  draftId?: string;
+  /** How much room a long message leaves. Null: no limit to name. */
+  measure?: (text: string) => Promise<Room | null>;
+  /** Opens a new chat; the text moves there. Absent where the chat is new already. */
+  onNewChat?: () => void;
+  /** Offers a larger context for the model. Absent: this version of the app has no such choice. */
+  onLargerContext?: () => void;
   onStop?: () => void;
   /**
    * A turn is in flight ANYWHERE. Refuses a second send, as it must: there is
@@ -52,25 +65,87 @@ interface Props {
 
 export interface ChatInputHandle {
   focus: () => void;
-  setText: (text: string) => void;
+  /** Puts text into the box, after what is there: a draft is never replaced. */
+  addText: (text: string) => void;
 }
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(
-  function ChatInput({ onSend, onStop, isGenerating = false, canStop, stopping = false, disabled, bottomInset }, ref) {
-    const [text, setText] = useState("");
+  function ChatInput({ onSend, onStop, isGenerating = false, canStop, stopping = false, disabled, bottomInset, draftId, measure, onNewChat, onLargerContext }, ref) {
+    const [text, setShown] = useState(() => (draftId && knownDraft(draftId)) || "");
+    const [shownDraft, setShownDraft] = useState(draftId);
+    const [editing, setEditing] = useState(false);
+    /** The last measurement, and the text it was made for. */
+    const [measured, setMeasured] = useState<{ room: Room; text: string } | null>(null);
+    const [tooLong, setTooLong] = useState<Room | null>(null);
+    const checking = useRef(false);
+    if (shownDraft !== draftId) {
+      setShownDraft(draftId);
+      setShown((draftId && knownDraft(draftId)) || "");
+      setMeasured(null);
+      setTooLong(null);
+    }
+    const setText = (next: string) => {
+      setShown(next);
+      setTooLong(null);
+      if (draftId) keepDraft(draftId, next);
+    };
+    useEffect(() => {
+      if (!draftId || knownDraft(draftId) !== undefined) return;
+      let live = true;
+      void loadDraft(draftId).then((stored) => { if (live) setShown(stored); });
+      return () => { live = false; };
+    }, [draftId]);
+    useEffect(() => {
+      const sub = AppState.addEventListener("change", (state) => { if (state !== "active") void saveDrafts(); });
+      return () => { sub.remove(); void saveDrafts(); };
+    }, []);
+
+    const long = text.length > LONG_MESSAGE_CHARS;
+    useEffect(() => {
+      if (!long || !measure) return;
+      let live = true;
+      // After a pause in typing: the count reads the whole text.
+      const timer = setTimeout(() => {
+        measure(text).then((room) => { if (live && room) setMeasured({ room, text }); }).catch(() => {});
+      }, 600);
+      return () => { live = false; clearTimeout(timer); };
+    }, [long, text, measure]);
+    // Between two measurements the difference is estimated from the length alone.
+    const since = measured ? estimateTextTokens(text) - estimateTextTokens(measured.text) : 0;
+    const left = measured ? measured.room.left - since : 0;
+    const about = !measured?.room.exact || since !== 0;
+    const note = !long || !measured ? null : left < 0
+      ? t(about ? "chat.room.overAbout" : "chat.room.over", { over: number(-left) })
+      : t(about ? "chat.room.leftAbout" : "chat.room.left", { tokens: number(measured.room.message + since), left: number(left) });
+
     const insets = useSafeAreaInsets();
     const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
 
     useImperativeHandle(ref, () => ({
       focus: () => inputRef.current?.focus(),
-      setText: (t: string) => setText(t),
+      addText: (added: string) => {
+        if (!draftId) return setText(joined(text, added));
+        void loadDraft(draftId).then((before) => setText(joined(before, added)));
+      },
     }));
 
-    const handleSend = () => {
+    const send = (options?: { withoutOlder?: boolean }) => {
+      const taken = options ? onSend(text.trim(), options) : onSend(text.trim());
+      if (taken !== false) setText("");
+    };
+    const handleSend = async () => {
       const trimmed = text.trim();
-      if (!trimmed || disabled || isGenerating) return;
-      onSend(trimmed);
-      setText("");
+      if (!trimmed || disabled || isGenerating || checking.current) return;
+      if (long && measure) {
+        checking.current = true;
+        try {
+          const room = await measure(trimmed).catch(() => null);
+          if (room && room.left < 0) return setTooLong(room);
+        } finally {
+          checking.current = false;
+        }
+      }
+      send();
     };
 
     const canSend = text.trim().length > 0 && !disabled && !isGenerating;
@@ -102,6 +177,35 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
             inputRef.current?.focus();
           }}
         />
+        {tooLong && (
+          <View style={styles.card} testID="message-too-long">
+            <Text style={styles.cardTitle}>
+              {t(tooLong.exact ? "chat.room.title" : "chat.room.titleAbout", { over: number(-tooLong.left) })}
+            </Text>
+            <Text style={styles.cardText}>{t(tooLong.leftAlone >= 0 ? "chat.room.withOlder" : "chat.room.alone")}</Text>
+            {tooLong.leftAlone >= 0 && (
+              <>
+                <CardButton id="without-older" label={t("chat.room.withoutOlder")} onPress={() => send({ withoutOlder: true })} />
+                {onNewChat && draftId && (
+                  <CardButton id="new-chat" label={t("chat.room.newChat")} onPress={() => {
+                    void loadDraft(NEW_CHAT_DRAFT).then((other) => {
+                      keepDraft(NEW_CHAT_DRAFT, joined(other, text));
+                      setText("");
+                      onNewChat();
+                    });
+                  }} />
+                )}
+              </>
+            )}
+            {onLargerContext && <CardButton id="larger" label={t("chat.room.larger")} onPress={onLargerContext} />}
+            {tooLong.leftAlone < 0 && tooLong.mayTry && (
+              <CardButton id="anyway" label={t("chat.room.anyway")} onPress={() => send({ withoutOlder: true })} />
+            )}
+            <CardButton id="back" label={t("chat.room.back")} onPress={() => setTooLong(null)} />
+          </View>
+        )}
+        {note && <Text style={[styles.note, left < 0 && styles.noteOver]} testID="message-room">{note}</Text>}
+        <PromptEditor visible={editing} text={text} note={note} onChange={setText} onClose={() => setEditing(false)} />
         <View style={styles.inputRow}>
           <TextInput
             ref={inputRef}
@@ -112,10 +216,21 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
             placeholderTextColor={colors.textPlaceholder}
             value={text}
             onChangeText={setText}
-            onSubmitEditing={handleSend}
+            onSubmitEditing={() => void handleSend()}
             editable={!disabled}
             multiline
           />
+          {text.length > 0 && !disabled && (
+            <TouchableOpacity
+              style={styles.enlarge}
+              onPress={() => setEditing(true)}
+              accessibilityRole="button"
+              accessibilityLabel={t("chat.input.enlarge")}
+              testID="message-enlarge"
+            >
+              <Text style={styles.enlargeText}>⤢</Text>
+            </TouchableOpacity>
+          )}
           {stoppable ? (
             <TouchableOpacity
               style={[styles.sendBtn, styles.stopBtn, stopping && styles.stopBtnPending]}
@@ -132,7 +247,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
           ) : (
             <TouchableOpacity
               style={[styles.sendBtn, !canSend && styles.sendBtnDisabled]}
-              onPress={handleSend}
+              onPress={() => void handleSend()}
               disabled={!canSend}
               activeOpacity={0.7}
               accessibilityRole="button"
@@ -147,7 +262,27 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(
   }
 );
 
+const joined = (before: string, added: string) => (before.trim() ? `${before}\n${added}` : added);
+const number = (n: number) => Math.max(0, Math.round(n)).toLocaleString("en-US");
+
+function CardButton({ id, label, onPress }: { id: string; label: string; onPress: () => void }) {
+  return (
+    <TouchableOpacity style={styles.cardButton} onPress={onPress} accessibilityRole="button" testID={`too-long-${id}`}>
+      <Text style={styles.cardButtonText}>{label}</Text>
+    </TouchableOpacity>
+  );
+}
+
 const styles = StyleSheet.create({
+  card: { backgroundColor: colors.warningBg, borderRadius: radii.md, padding: spacing.md, marginBottom: spacing.sm },
+  cardTitle: { fontSize: 15, fontWeight: "600", color: colors.textPrimary },
+  cardText: { fontSize: 14, color: colors.textPrimary, marginTop: spacing.xs },
+  cardButton: { minHeight: 44, justifyContent: "center" },
+  cardButtonText: { fontSize: 15, fontWeight: "600", color: colors.accent },
+  note: { fontSize: 12, color: colors.textMuted, marginBottom: spacing.xs },
+  noteOver: { color: colors.warning },
+  enlarge: { width: 36, height: 42, alignItems: "center", justifyContent: "center" },
+  enlargeText: { fontSize: 18, color: colors.textMuted },
   container: {
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.sm,
