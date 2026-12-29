@@ -592,4 +592,77 @@ describe("BigMoeBackend suspend/restore (brief 044 §A)", () => {
     expect(progressEvents.some((p) => p.bytesDone === 600 && p.bytesTotal === 1000)).toBe(true);
     expect(unsubscribed).toBe(true);
   });
+
+  it("B6 (053): syncs llm-engine currentModelPath and currentContextSize after restoreFromMusic", async () => {
+    let restoredArgs: { path: string; ctx: number } | null = null;
+    const { backend } = makeHarness();
+    // Recreate with onSessionRestored capturing what restoreFromMusicLocked reports under the lock.
+    const { ports } = {
+      ports: {
+        native: () => ({
+          probe: async () => ({ engineFile: true, npuFile: true, cpuSupported: true, supportsSuspend: true, soc: "SM8850", coreKhz: [3000000] }),
+          start: async () => ({ port: 9123, key: "k", startMs: 10 }),
+          measureWindow: async () => ({ code: 0, record: null }),
+          stop: async () => ({ wasRunning: true, gone: true, forced: false, tookMs: 5 }),
+          status: async () => ({ running: true, exit: null, log: [], npuLog: ["prefill-device HTP0 confirmation: ok"] }),
+          markLoaded: async () => {},
+          setBusy: async () => {},
+          delay: async () => {},
+          serverIdentity: async () => ({ serverSha256: SERVER_SHA, dspLibSha256: DSP_SHA }),
+          hashFile: async () => MODEL_SHA,
+        }),
+        fetch: (async (url: string) => {
+          if (url.endsWith("/api/npu-memory")) return jsonRes(200, { total_bytes: 16e9, budget_bytes: 12e9, available_bytes: 10e9 });
+          if (url.endsWith("/api/session/load")) return jsonRes(200, { ok: true });
+          if (url.endsWith("/api/info")) return jsonRes(200, { state: "ready", model: { n_ctx: 16384, arch: "qwen3" } });
+          if (url.endsWith("/api/session/resume")) return jsonRes(200, { ok: true, n_tokens: 120, file_removed: true });
+          return jsonRes(404, { error: "not found" });
+        }) as HttpFetch,
+        savedCompute: async () => ({ compute: "npu_reads" as const, automatic: false }),
+        npuCheck: { load: async () => null, save: async () => {} },
+        savedShape: async () => null,
+        npuWaitSeconds: async () => 120,
+        keepApps: async () => false,
+        offers: () => [{ compute: "npu_reads" as const, label: "NPU", reason: null }],
+        ask: () => {},
+        releaseOthers: async () => {},
+        freeBytes: async () => 10e9,
+        modelBytes: async () => 2e9,
+        totalBytes: async () => 16e9,
+        chatBytes: async () => 1e8,
+        marked: async (_m: BackendModelRef, _c: string, fn: () => Promise<unknown>) => fn(),
+        askOther: () => {},
+        worked: { start: async () => {}, speed: async () => {}, weights: async () => {} },
+        sayLittle: () => {},
+        sayCareful: () => {},
+        prepareContext: async () => {},
+        contextSize: async () => 16384,
+        contextExtra: async () => 0,
+        onSessionRestored: (modelPath: string, contextSize: number) => {
+          restoredArgs = { path: modelPath, ctx: contextSize };
+        },
+      } satisfies BigMoeBackendPorts,
+    };
+    const freshBackend = new BigMoeBackend(ports);
+    const saved = {
+      name: "music-b6.bckp",
+      model: { ...MODEL, contextSize: 16384 },
+      compute: "npu_reads" as const,
+      contextSize: 16384,
+      modelSha256: MODEL_SHA,
+      dspLibSha256: DSP_SHA,
+      llamaCommit: SERVER_SHA,
+      expectedTokens: 120,
+    };
+    expect(backend).toBeDefined();
+    const res = await freshBackend.restoreFromMusic(saved);
+    expect(res.ok).toBe(true);
+    expect(restoredArgs).toEqual({ path: MODEL.filePath, ctx: 16384 });
+
+    // Also verify the real llm-engine setter updates getContextSize() and getModelInfo().path.
+    const llmEngine = require("../../llm/llm-engine") as typeof import("../../llm/llm-engine");
+    llmEngine.noteRestoredBigMoeSession(MODEL.filePath, 16384);
+    expect(llmEngine.getContextSize()).toBe(16384);
+    expect(llmEngine.getModelInfo().path).toBe(MODEL.filePath);
+  });
 });

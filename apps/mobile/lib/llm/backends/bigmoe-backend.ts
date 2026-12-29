@@ -127,6 +127,8 @@ export interface BigMoeBackendPorts {
   modelHashCache?: ModelHashCacheStore;
   /** Optional mutex wrapper (llm-engine.withLock) to serialize restore with normal loads. */
   withEngineLock?: <T>(fn: () => Promise<T>) => Promise<T>;
+  /** Called under the engine lock after a successful music-recovery restore so `llm-engine` updates path/context. */
+  onSessionRestored?: (modelPath: string, contextSize: number) => void;
   /** Optional progress callback while hashing a multi-GB model. */
   onHashProgress?: (progress: ModelHashProgress) => void;
   /** Optional override for subscribing to native single-file hash progress events. */
@@ -669,6 +671,7 @@ export class BigMoeBackend implements ModelBackend {
     }
     session.lastTotalTokens = res.nTokens > 0 ? res.nTokens : saved.expectedTokens;
     session.lastAnswerStopped = false;
+    this.ports.onSessionRestored?.(saved.model.filePath, session.loaded.contextSize);
     return { ok: true, restored: true, nTokens: session.lastTotalTokens };
   }
 

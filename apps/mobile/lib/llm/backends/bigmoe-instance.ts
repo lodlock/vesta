@@ -87,6 +87,8 @@ export const bigMoeBackend = new BigMoeBackend({
     return { sha256: row.sha256, sizeBytes: Number.isFinite(row.sizeBytes) ? row.sizeBytes : null };
   },
   withEngineLock: (fn) => (require("../llm-engine") as typeof import("../llm-engine")).runWithEngineLock(fn),
+  onSessionRestored: (modelPath, contextSize) =>
+    (require("../llm-engine") as typeof import("../llm-engine")).noteRestoredBigMoeSession(modelPath, contextSize),
   modelHashCache: {
     load: async (key) => {
       const { getConfig } = require("../../storage/database") as typeof import("../../storage/database");
