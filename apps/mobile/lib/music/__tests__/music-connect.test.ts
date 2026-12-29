@@ -801,4 +801,58 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     emit({ models: makeRows("paused", 100), freeBytes: 1000, activeTransferId: null, lastTransfer: { finished: true, cancelled: true, modelId: "yue2-3b-q5_k_m", error: null } });
     expect(useMusicAddonStore.getState().modelsStatusText).toBe(t("music.models.transferCancelled"));
   });
+
+  it("051 §A: clears settled recovery/hydrate promises so no_room retries WITHOUT resetting module state", async () => {
+    // Realistic app lifetime: NO resetMusicDependenciesForTests() between boot, song, and next load!
+    const events: string[] = [];
+    let restoreAttempts = 0;
+    const { ports } = makePorts({
+      restoreBigMoe: async (saved) => {
+        restoreAttempts += 1;
+        events.push(`restore:${restoreAttempts}:${saved.name}`);
+        if (restoreAttempts === 1) {
+          return { ok: false, kind: "no_room", fileKept: true, reason: "NPU busy" };
+        }
+        return { ok: true, restored: true, nTokens: saved.expectedTokens };
+      },
+    });
+    configureMusicDependencies({
+      engine: new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 1 }),
+      suspender: new RealChatEngineSuspender(ports),
+      songStore: new InMemoryMusicSongStore(),
+    });
+
+    // 1. App boots with NO active-song marker.
+    await useMusicAddonStore.getState().hydrate();
+    await ensureMusicRecoveryBeforeModelLoad(() => useMusicAddonStore.getState().hydrate());
+    expect(restoreAttempts).toBe(0);
+
+    // 2. Later in the same process, a song runs and restore returns no_room.
+    useMusicAddonStore.getState().updateField("style", DRAFT.style);
+    useMusicAddonStore.getState().updateField("lyrics", DRAFT.lyrics);
+    const out = await useMusicAddonStore.getState().generate();
+    expect(out.kind).toBe("completed");
+    if (out.kind === "completed") expect(out.restoreErrorKind).toBe("no_room");
+    expect(await loadActiveSongMarker()).not.toBeNull();
+    expect(restoreAttempts).toBe(1);
+
+    // 3. Next chat model load (same process, NO reset!) MUST retry restore BEFORE normal start.
+    await ensureMusicRecoveryBeforeModelLoad(() => useMusicAddonStore.getState().hydrate()).then(() => {
+      events.push("normalStart");
+    });
+    expect(restoreAttempts).toBe(2);
+    expect(events[1]).toMatch(/^restore:2:music-/);
+    expect(events[2]).toBe("normalStart");
+    expect(await loadActiveSongMarker()).toBeNull();
+  });
+
+  it("051 §A: failed hydrate() clears hydratePromise so a second call succeeds", async () => {
+    const db = require("../../storage/database") as { getConfig: jest.Mock };
+    db.getConfig.mockRejectedValueOnce(new Error("transient DB error"));
+    await expect(useMusicAddonStore.getState().hydrate()).rejects.toThrow("transient DB error");
+
+    // Second call must run freshly and succeed (not return the rejected cached promise).
+    await useMusicAddonStore.getState().hydrate();
+    expect(useMusicAddonStore.getState().loaded).toBe(true);
+  });
 });

@@ -561,10 +561,12 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         ...(controller.currentJobId || get().isRunning ? {} : { statusText, statusTone }),
       });
     })();
-    hydratePromise = run.finally(() => {
-      if (hydratePromise === run) hydratePromise = null;
+    let tracked!: Promise<void>;
+    tracked = run.finally(() => {
+      if (hydratePromise === tracked) hydratePromise = null;
     });
-    return hydratePromise;
+    hydratePromise = tracked;
+    return tracked;
   },
 
   setEnabled: async (enabled) => {

@@ -42,9 +42,11 @@ let bootRecoveryPromise: Promise<void> | null = null;
 /** Registers an in-flight recovery task so the first chat model load waits for it. */
 export function trackMusicRecovery(promise: Promise<void>): void {
   bootRecoveryChecked = true;
-  bootRecoveryPromise = promise.finally(() => {
-    if (bootRecoveryPromise === promise) bootRecoveryPromise = null;
+  let tracked!: Promise<void>;
+  tracked = promise.finally(() => {
+    if (bootRecoveryPromise === tracked) bootRecoveryPromise = null;
   });
+  bootRecoveryPromise = tracked;
 }
 
 const currentBootRecoveryPromise = (): Promise<void> | null => bootRecoveryPromise;
@@ -73,11 +75,14 @@ export async function ensureMusicRecoveryBeforeModelLoad(
     return;
   }
   bootRecoveryChecked = true;
-  const work = runRecovery().catch(() => undefined);
-  bootRecoveryPromise = work.finally(() => {
-    if (bootRecoveryPromise === work) bootRecoveryPromise = null;
-  });
-  await bootRecoveryPromise;
+  let tracked!: Promise<void>;
+  tracked = runRecovery()
+    .catch(() => undefined)
+    .finally(() => {
+      if (bootRecoveryPromise === tracked) bootRecoveryPromise = null;
+    });
+  bootRecoveryPromise = tracked;
+  await tracked;
 }
 
 /** Allows the next chat model load to retry restoring a saved chat left on disk after `no_room`. */
