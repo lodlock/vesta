@@ -5065,6 +5065,14 @@ row; it now asks the engine.
 - The chat jumped to the end during an answer although the user had scrolled up.
 - On screen LODNARB unloaded the model when memory got scarce. Now it warns.
 
+### 170. Memory of the NPU: refusals by guess, and long waits without a word
+**Status:** Changed in code (brief 032), not tried on a phone.
+
+- LODNARB refused or asked because little memory was free at that moment, although Android frees more when it
+  is needed. Now the engine decides for each request, and its refusals are told in plain words.
+- The guard ended a load 1 GB above Android's limit, so a load that fits could be ended. Its limit is now the
+  engine's own critical level. **To check on a phone,** with a small model only.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

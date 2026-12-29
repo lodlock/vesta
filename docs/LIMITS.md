@@ -50,7 +50,8 @@ In code: `reason` means kind 1, `warning` or `risk` kind 2 (`lib/compute/modes.t
 
 | Limit | What the user can do |
 |---|---|
-| Too large model when loading; little free memory for the NPU engine | "Load anyway". The native guard stays, with a lower limit |
+| Too large model when loading | "Load anyway" |
+| Little free memory for the NPU engine | nothing to answer: it is loaded, Android closes other apps, and "Cancel loading" ends the wait. The native guard stays |
 | A load during which LODNARB or the phone stopped | "Try again" |
 | Large model on the GenieX NPU; Qualcomm bundle for another chipset | "Use anyway"; its override |
 | Message longer than the room in the chat | send it anyway, or enlarge the context |

@@ -183,72 +183,88 @@ class BigMoeEngineProcessTest {
         assertFalse(engine.isRunning())
     }
 
-    private fun guarded(free: java.util.concurrent.atomic.AtomicLong, spare: Long) =
-        launch("npu_only").copy(guard = BigMoeGuard({ free.get() }, thresholdMb = 500, spareMb = spare))
+    private fun guarded(free: java.util.concurrent.atomic.AtomicLong) =
+        launch("npu_only").copy(guard = BigMoeGuard({ free.get() }, floorMb = 800))
 
     private fun until(done: () -> Boolean) {
         val end = System.currentTimeMillis() + 5000
         while (!done() && System.currentTimeMillis() < end) Thread.sleep(5)
     }
 
-    @Test fun `the guard ends a load by force when memory runs short, and says with what`() {
+    @Test fun `the guard gives the engine a second to give up by itself, then ends it by force`() {
         val free = java.util.concurrent.atomic.AtomicLong(9000)
         // It does not react to the polite way, like an engine that is stuck in the driver.
         val process = FakeProcess(stubborn = true)
         val engine = BigMoeEngineProcess(spawn = { command, _ -> portOf(command).writeText("40123\n"); process })
-        engine.start(guarded(free, 1024))
-        free.set(1524)
-        Thread.sleep(200)
+        engine.start(guarded(free))
+        free.set(800)
+        Thread.sleep(1300)
         assertTrue("exactly at the limit nothing happens", process.isAlive)
-        free.set(1523)
+        free.set(799)
+        Thread.sleep(400)
+        assertTrue("the engine may still say why", process.isAlive)
         until { engine.lastExit() != null }
-        assertEquals(BigMoeShortage(1523, 1524), engine.lastShortage())
+        assertEquals(BigMoeShortage(799, 800), engine.lastShortage())
         assertEquals(9, engine.lastExit()!!.signal)
         assertFalse(engine.lastExit()!!.requested)
     }
 
-    @Test fun `once loaded only Android's own limit counts, and a short dip does not`() {
+    @Test fun `without the figure nothing that uses the NPU starts`() {
+        val blind = { mode: String -> launch(mode).copy(guard = BigMoeGuard({ null }, floorMb = 800)) }
+        val engine = BigMoeEngineProcess(spawn = { command, _ -> portOf(command).writeText("40123\n"); FakeProcess() })
+        expect(BigMoeEngineProcess.ERR_START_FAILED) { engine.start(blind("npu_reads")) }
+        engine.start(blind("cpu_only"))
+        assertTrue(engine.isRunning())
+        engine.stop()
+    }
+
+    @Test fun `half of the limit ends it at once, loading or loaded`() {
+        for (loaded in listOf(false, true)) {
+            val free = java.util.concurrent.atomic.AtomicLong(9000)
+            val process = FakeProcess()
+            val engine = BigMoeEngineProcess(spawn = { command, _ -> portOf(command).writeText("40123\n"); process })
+            engine.start(guarded(free))
+            if (loaded) engine.markLoaded()
+            free.set(399)
+            val began = System.currentTimeMillis()
+            until { engine.lastExit() != null }
+            assertTrue(System.currentTimeMillis() - began < 900)
+        }
+    }
+
+    @Test fun `once loaded a short dip does not end it`() {
         val free = java.util.concurrent.atomic.AtomicLong(9000)
         val process = FakeProcess()
         val engine = BigMoeEngineProcess(spawn = { command, _ -> portOf(command).writeText("40123\n"); process })
-        engine.start(guarded(free, 1024))
+        engine.start(guarded(free))
         engine.markLoaded()
         Thread.sleep(120)
-        free.set(600)
-        Thread.sleep(1200)
-        assertTrue(process.isAlive)
-        free.set(400)
+        free.set(700)
         Thread.sleep(600)
         assertTrue("one or two looks are a dip", process.isAlive)
         until { engine.lastExit() != null }
-        assertEquals(BigMoeShortage(400, 500), engine.lastShortage())
+        assertEquals(BigMoeShortage(700, 800), engine.lastShortage())
     }
 
     @Test fun `a shortage while the engine starts has its own code`() {
         val free = java.util.concurrent.atomic.AtomicLong(100)
         val engine = BigMoeEngineProcess(spawn = { _, _ -> FakeProcess() })
-        expect(BigMoeEngineProcess.ERR_LOW_MEMORY) { engine.start(guarded(free, 1024)) }
+        expect(BigMoeEngineProcess.ERR_LOW_MEMORY) { engine.start(guarded(free)) }
         assertFalse(engine.isRunning())
     }
 
-    @Test fun `layers on the NPU are not started when the free memory cannot be read`() {
-        var spawned = 0
-        val engine = BigMoeEngineProcess(spawn = { command, _ -> spawned++; portOf(command).writeText("40123\n"); FakeProcess() })
-        val blind = BigMoeGuard({ null }, 500, 1024)
-        expect(BigMoeEngineProcess.ERR_START_FAILED) { engine.start(launch("npu_only").copy(guard = blind)) }
-        assertEquals(0, spawned)
-        engine.start(launch("npu_reads").copy(guard = blind.copy(spareMb = 0)))
-        assertEquals(1, spawned)
-        engine.stop()
+    @Test fun `the limit is a twentieth of the phone's memory, and never under 512 MB`() {
+        assertEquals(listOf(512L, 512L, 792L), listOf(0L, 7000L, 15850L).map(BigMoeGuard::criticalMb))
+        assertEquals(listOf(true, true, true, false), listOf("npu_reads", "npu_only", "npu_layers:9", "cpu_only").map { BigMoeCompute.parse(it)!!.usesNpu })
     }
 
     @Test fun `the free memory is read from the kernel's own list`() {
         val file = folder.newFile()
         file.writeText("MemTotal:       16252928 kB\nMemFree:          512000 kB\nMemAvailable:    2097152 kB\n")
-        assertEquals(2048L, BigMoeGuard.availableIn(file))
+        assertEquals(2048L, BigMoeGuard.read(file, "MemAvailable"))
         file.writeText("MemTotal: 1 kB\n")
-        assertNull(BigMoeGuard.availableIn(file))
-        assertNull(BigMoeGuard.availableIn(File(folder.root, "none")))
+        assertNull(BigMoeGuard.read(file, "MemAvailable"))
+        assertNull(BigMoeGuard.read(File(folder.root, "none"), "MemAvailable"))
     }
 
     @Test fun `half a port file is not a port`() {

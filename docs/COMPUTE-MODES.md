@@ -22,11 +22,13 @@ engine or the file. One that can work but is not recommended stays choosable: LO
 "Use anyway" (`docs/LIMITS.md`). Automatic and the default for all models never take such a mode.
 
 **Memory of the NPU.** "NPU only", and layers on the NPU, hold that part of the model in memory that
-cannot be swapped out. The need is the model, its context and 0.3 GB for work (an estimate). More than the
-phone's memory less 3 GB is grey, with the figures, also in chats and the list of fallbacks. What fits but
-not with what is free now, less 2 GB, asks first. While it loads, a native thread looks every 50 ms and ends
-the engine when less than 1 GB above Android's own limit is left (400 MB after "Load anyway"); afterwards at
-that limit itself. After such an end the careful options are not tried: they need as much.
+cannot be swapped out. The need is the model, its context and 0.3 GB for work (an estimate). More than
+three quarters of the phone's memory (at least 2 GB stay for Android, the engine's own estimate) is grey, with
+the figures, also in chats and the list of fallbacks. What fits only after Android has closed other apps has a
+note and is loaded. The engine checks every request (`docs/BIGMOE-BACKEND.md`). The second look is a
+native thread that ends the engine at a twentieth of the phone's memory, at least 512 MB: while it loads
+after one second below that, so that the engine can first give up by itself and say why; once loaded after
+three looks in 1.5 seconds; below half of it at once. "CPU only" uses Android's own limit where that is lower.
 
 **A load that did not end.** Every load of every engine is marked before and unmarked after it. A mark found
 at the start of the app means that LODNARB or the phone stopped. Then nothing is loaded, and LODNARB offers

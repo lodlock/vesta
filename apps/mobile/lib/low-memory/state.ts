@@ -1,7 +1,7 @@
 // Small facts that the stores and the watch share. Nothing is imported here, so that anyone can read them.
 
-/** Why the selected model is not in memory: LODNARB unloaded it. */
-export type RestReason = "memory" | "background";
+/** Why the selected model is not in memory: LODNARB unloaded it, or the user cancelled its load. */
+export type RestReason = "memory" | "background" | "cancelled";
 
 let resting: Promise<unknown> | null = null;
 

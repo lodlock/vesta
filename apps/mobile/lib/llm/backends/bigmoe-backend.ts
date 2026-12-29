@@ -44,9 +44,8 @@ import { modelParts } from "../../bigmoe/parts";
 import { ChatClientError, type ChatDelta, type HttpFetch } from "../../openai-chat/client";
 import { plainPath, type BigMoeNative, type BigMoeProbe } from "../../native/bigmoe";
 import type { NpuQuestion } from "../../bigmoe/npu-question";
-import { gigabytes, type MemoryQuestion } from "../../bigmoe/memory-question";
-import { settledFreeBytes, wantedBytes } from "../../bigmoe/memory";
-import { npuBytes, npuTooLarge, SPARE_BYTES } from "../../bigmoe/npu-memory";
+import { gigabytes, settledFreeBytes, wantedBytes } from "../../bigmoe/memory";
+import { npuBytes, npuTooLarge } from "../../bigmoe/npu-memory";
 import { carefulTuning, describeTuning, engineTuning, type EngineTuning, type FastFailure } from "../../bigmoe/tuning";
 import { t } from "../../strings";
 
@@ -88,7 +87,8 @@ export interface BigMoeBackendPorts {
   marked: (model: BackendModelRef, compute: BigMoeCompute, load: () => Promise<void>) => Promise<void>;
   /** The mode cannot be used here, or memory ran out: offers another one. */
   askOther: (question: { modelId: string; modelName: string; compute: BigMoeCompute; reason: string }) => void;
-  askMemory: (question: Omit<MemoryQuestion, "loadAnyway">) => void;
+  /** The model runs, but its cache is small, because little memory was free. */
+  sayLittle: (modelName: string, free: string) => void;
   /** The model runs, but with the careful options, because the fast ones failed. */
   sayCareful: (modelName: string, why: FastFailure) => void;
   /** Reads the user's choice of context, so that a loaded session can be compared with it. */
@@ -119,8 +119,8 @@ const FAILURE_CLASS: Record<BigMoeError["code"], FallbackFailureClass> = {
   "model-refused": "compatibility-refused",
   "load-failed": "native-load-failed",
   "npu-unavailable": "compute-unavailable",
-  // The question to the user is open. No other model may start behind it.
-  "low-memory": "policy-guard-refused",
+  "npu-memory": "resource-exhausted",
+  cancelled: "user-cancelled",
   "engine-ended": "resource-exhausted",
   "context-full": "request-invalid",
   "request-failed": "unknown",
@@ -142,14 +142,6 @@ interface AnswerRequest {
  */
 const READ_FIRST_TOKENS = 1024;
 
-/**
- * What the native guard keeps free above Android's own limit while layers go to the NPU. The engine
- * takes that memory in pieces of up to 1 GiB, so the limit lies about one piece high. Lower after
- * "Load anyway", or a yes would be worth nothing.
- */
-const SPARE_MB = 1024;
-const SPARE_AGREED_MB = 400;
-
 export class BigMoeBackend implements ModelBackend {
   readonly id = ID;
   readonly displayName = "BigMoE";
@@ -159,8 +151,8 @@ export class BigMoeBackend implements ModelBackend {
   /** Rows whose mode nobody chose. */
   private readonly automatic = new Set<string>();
   private readonly dense = new Set<string>();
-  /** Rows the user wants loaded with little memory, and the mode that was asked about. For one load. */
-  private readonly despiteMemory = new Map<string, BigMoeCompute>();
+  /** The load that is running, and whether the user has ended it. */
+  private loading: { cancelled: boolean } | null = null;
   private probeResult: BigMoeProbe | null = null;
   private lastError: string | null = null;
   private lastNpu: string | null = null;
@@ -204,8 +196,16 @@ export class BigMoeBackend implements ModelBackend {
     else this.computes.delete(modelId);
   }
 
-  loadDespiteMemory(modelId: string, compute: BigMoeCompute): void {
-    this.despiteMemory.set(modelId, compute);
+  /** Ends a running load, also while the engine waits for memory. False: none is running. */
+  async cancelLoad(): Promise<boolean> {
+    if (!this.loading) return false;
+    this.loading.cancelled = true;
+    await this.ports.native()?.stop();
+    return true;
+  }
+
+  private notCancelled(): void {
+    if (this.loading?.cancelled) throw new BigMoeError("cancelled", t("bigmoe.cancelled"));
   }
 
   /** The cache is sized from what is free when the engine starts, so that is measured first. */
@@ -227,19 +227,9 @@ export class BigMoeBackend implements ModelBackend {
       this.fail(new BigMoeError("npu-unavailable", t("bigmoe.memory.tooLarge", { model: model.displayName, reason: tooLarge })), "load");
     }
     const onNpu = npuBytes(compute, needed);
-    // Never less than a model of the same size was asked for before.
-    const wanted = Math.max(wantedBytes(size), onNpu === null ? 0 : onNpu + SPARE_BYTES);
-    const agreed = this.despiteMemory.get(model.id ?? "") === compute;
-    this.despiteMemory.delete(model.id ?? "");
-    if (free !== null && free < wanted && !agreed) {
-      if (model.id) {
-        this.ports.askMemory({ modelId: model.id, modelName: model.displayName, freeBytes: free, wantedBytes: wanted, compute });
-      }
-      this.fail(new BigMoeError("low-memory", t("bigmoe.memory.refused", {
-        model: model.displayName, free: gigabytes(free), wanted: gigabytes(wanted),
-      })), "load");
-    }
-    return { free, size, contextSize, spareMb: onNpu === null ? 0 : agreed ? SPARE_AGREED_MB : SPARE_MB };
+    // Too little free now is no reason to refuse: Android closes other apps, and the engine waits for it.
+    const little = onNpu === null && !shape && free !== null && free < wantedBytes(size);
+    return { free, size, contextSize, npuNeeded: onNpu, little };
   }
 
   loadFingerprint(model: BackendModelRef): string {
@@ -285,7 +275,14 @@ export class BigMoeBackend implements ModelBackend {
   }
 
   load(model: BackendModelRef): Promise<void> {
-    return this.ports.marked(model, this.compute(model), () => this.start(model));
+    return this.ports.marked(model, this.compute(model), async () => {
+      this.loading = { cancelled: false };
+      try {
+        await this.start(model);
+      } finally {
+        this.loading = null;
+      }
+    });
   }
 
   private async start(model: BackendModelRef): Promise<void> {
@@ -302,7 +299,7 @@ export class BigMoeBackend implements ModelBackend {
       this.fail(new BigMoeError("npu-unavailable", offer.reason), "load");
     }
 
-    const { free, size, contextSize, spareMb } = await this.makeRoom(model, native, wanted);
+    const { free, size, contextSize, npuNeeded, little } = await this.makeRoom(model, native, wanted);
 
     const engine = new BigMoeEngine({ native, fetch: this.ports.fetch, onPhase: setBigMoeActivity });
     const coreKhz = this.probeResult?.coreKhz;
@@ -313,7 +310,8 @@ export class BigMoeBackend implements ModelBackend {
       const npuWaitSeconds = await this.ports.npuWaitSeconds();
       const open = async (compute: BigMoeCompute): Promise<LoadedEngine> => {
         const request = { modelPaths: modelParts(model.filePath).map(plainPath), contextSize, compute, npuWaitSeconds,
-          spareMb: placesLayers(compute) ? spareMb : 0 };
+          npuBytes: placesLayers(compute) ? npuNeeded : null };
+        this.notCancelled();
         fellBack = null;
         tuning = engineTuning({
           coreKhz, freeBytes: free, modelBytes: size, contextSize, contextExtraBytes, compute,
@@ -330,10 +328,12 @@ export class BigMoeBackend implements ModelBackend {
           await settledFreeBytes({ free: this.ports.freeBytes, delay: (ms) => native.delay(ms) }).catch(() => null);
           tuning = carefulTuning({ coreKhz, contextSize });
           fellBack = err.fastFailure;
+          this.notCancelled();
           return engine.load({ ...request, tuning });
         }
       };
       const { loaded, compute } = await this.compared(engine, model, wanted, open);
+      this.notCancelled();
       this.lastError = null;
       this.lastExit = null;
       this.lastNpu = loaded.npu ? `${loaded.npu.state}${loaded.npu.line ? `: ${loaded.npu.line}` : ""}` : "not asked for";
@@ -358,12 +358,17 @@ export class BigMoeBackend implements ModelBackend {
         },
       };
       if (fellBack) this.ports.sayCareful(model.displayName, fellBack);
+      else if (little) this.ports.sayLittle(model.displayName, gigabytes(free!));
       await this.readLog(native);
     } catch (err) {
       await this.readLog(native);
+      if (this.loading?.cancelled) {
+        await engine.stop().catch(() => undefined);
+        this.fail(new BigMoeError("cancelled", t("bigmoe.cancelled")), "load");
+      }
       const error = err instanceof BigMoeError ? err
         : new BigMoeError("load-failed", err instanceof Error ? err.message : String(err));
-      if (error.fastFailure === "memory" && placesLayers(wanted) && model.id) {
+      if ((error.refusal || (error.fastFailure === "memory" && placesLayers(wanted))) && model.id) {
         this.ports.askOther({ modelId: model.id, modelName: model.displayName, compute: wanted, reason: error.message });
       } else if (error.code === "npu-unavailable" && model.id) {
         this.ports.ask({ modelId: model.id, modelName: model.displayName, loadFailed: true });
@@ -408,11 +413,12 @@ export class BigMoeBackend implements ModelBackend {
       return { loaded, compute: wanted };
     } catch (err) {
       await engine.stop().catch(() => undefined);
+      this.notCancelled();
       // Too little memory says nothing about the mode's results.
       if (err instanceof BigMoeError && err.code === "engine-ended" && err.fastFailure !== "memory") {
         await this.ports.npuCheck.save(id, wanted, { verdict: "ended", agreed: 0, places: CHECK_PLACES });
       }
-      if (!this.automatic.has(id)) throw err;
+      if (!this.automatic.has(id) || (err instanceof BigMoeError && err.refusal)) throw err;
       this.computes.set(id, "npu_reads");
       return { loaded: await open("npu_reads"), compute: "npu_reads" };
     }

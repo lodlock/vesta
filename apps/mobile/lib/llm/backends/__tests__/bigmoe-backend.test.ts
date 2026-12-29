@@ -36,7 +36,7 @@ let shape: DenseShape | null;
 let waitSeconds: number;
 let free: number | null;
 let size: number | null;
-let askMemory: jest.Mock;
+let sayLittle: jest.Mock;
 let sayCareful: jest.Mock;
 let askOther: jest.Mock;
 let marks: string[];
@@ -55,7 +55,7 @@ function make(ports: Partial<BigMoeBackendPorts> = {}) {
     releaseOthers: async () => {},
     freeBytes: async () => free,
     modelBytes: async () => size,
-    askMemory,
+    sayLittle,
     sayCareful,
     prepareContext: async () => {},
     contextSize: async (m) => m.contextSize,
@@ -83,7 +83,7 @@ beforeEach(() => {
   waitSeconds = 120;
   free = 7e9;
   size = 20e9;
-  askMemory = jest.fn();
+  sayLittle = jest.fn();
   sayCareful = jest.fn();
   askOther = jest.fn();
   marks = [];
@@ -98,7 +98,7 @@ describe("load", () => {
     const off = subscribeBigMoeActivity(() => phases.add(bigMoeActivity().phase));
     await load();
     off();
-    expect(engine.starts).toEqual([{ modelPaths: ["/data/models/expert one.gguf"], contextSize: 2048, compute: "npu_reads", npuWaitSeconds: 120, spareMb: 0,
+    expect(engine.starts).toEqual([{ modelPaths: ["/data/models/expert one.gguf"], contextSize: 2048, compute: "npu_reads", npuWaitSeconds: 120,
       tuning: { fast: true, threads: 4, cacheMib: 4319, microBatch: 2048 } }]);
     expect([...phases]).toEqual(["starting", "loading", "ready"]);
     expect(backend.contextSize()).toBe(1536);
@@ -106,21 +106,12 @@ describe("load", () => {
     expect(engine.unauthorized).toBe(0);
   });
 
-  it("with little memory it names the figure, asks and starts nothing; a yes counts for one load", async () => {
+  it("little free memory is no reason to refuse: it loads, and says that the cache is small", async () => {
     free = 1.74e9;
-    const error = await caught(load());
-    expect(error.message).toContain("only 1.7 GB of memory is free");
-    // No other model may start behind the open question.
-    expect(classifyAttemptFailure(error).kind).toBe("policy-guard-refused");
-    expect(askMemory).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", freeBytes: 1.74e9, wantedBytes: 4e9, compute: "npu_reads" });
-    expect(engine.starts).toHaveLength(0);
-    backend.loadDespiteMemory("m1", "npu_reads");
     await load();
+    expect(sayLittle).toHaveBeenCalledWith("Expert 26B", "1.7");
+    expect(askOther).not.toHaveBeenCalled();
     expect(engine.starts).toHaveLength(1);
-    await backend.unload();
-    await caught(load());
-    expect(engine.starts).toHaveLength(1);
-    expect(askMemory).toHaveBeenCalledTimes(2);
   });
 
   it("a small model needs only its own size, and an unreadable figure stops nothing", async () => {
@@ -132,7 +123,7 @@ describe("load", () => {
     free = null;
     await load();
     expect(engine.starts).toHaveLength(2);
-    expect(askMemory).not.toHaveBeenCalled();
+    expect(sayLittle).not.toHaveBeenCalled();
   });
 
   it("too little memory for the fast options: once more with the careful ones, and it says so", async () => {
@@ -219,33 +210,76 @@ describe("load", () => {
 describe("model layers on the NPU and the phone's memory (#167)", () => {
   beforeEach(() => { saved = "npu_only"; engine.npuLog = ["HTP0 model buffer size = 6000.00 MiB"]; });
 
-  it("a model larger than the phone's memory is never started, and an earlier yes does not change that", async () => {
+  it("a model larger than the phone's memory is never started", async () => {
     size = 21.2e9;
     free = 9e9;
-    backend.loadDespiteMemory("m1", "npu_only");
     const error = await caught(load());
     expect(error.message).toContain("22.0 GB");
     expect(error.message).toContain("15.5 GB");
     expect(engine.starts).toHaveLength(0);
-    expect(askMemory).not.toHaveBeenCalled();
     expect(askOther).toHaveBeenCalledWith(expect.objectContaining({ modelId: "m1", compute: "npu_only" }));
     // A chat's own mode or a step of the fallbacks: the next one may be tried.
     expect(classifyAttemptFailure(error).kind).toBe("compute-unavailable");
   });
 
-  it("one that fits the phone but not the free memory is asked about, for this mode alone", async () => {
+  const memory = { available: true, used: 0, now: 5.1e9, most: 11.6e9, window: 3.3e9 };
+
+  it("one that fits only after other apps are closed is loaded, and shows that Android makes room", async () => {
     size = 6e9;
     free = 7e9;
-    await caught(load());
-    expect(askMemory).toHaveBeenCalledWith(expect.objectContaining({ freeBytes: 7e9, wantedBytes: 8.8e9, compute: "npu_only" }));
-    backend.loadDespiteMemory("m1", "npu_reads");
-    await caught(load());
-    expect(engine.starts).toHaveLength(0);
-    backend.loadDespiteMemory("m1", "npu_only");
+    const asked: (number | null)[] = [];
+    engine.npuMemory = (bytes) => { asked.push(bytes); return { ...memory, fits: "after_closing_apps" }; };
+    engine.log = ["ggml-hex: 9 bytes wanted, 5 free: waiting for Android to make room"];
+    const phases: boolean[] = [];
+    const off = subscribeBigMoeActivity(() => phases.push(!!bigMoeActivity().makingRoom));
     await load();
-    // The guard stays on, with less room.
-    expect(engine.starts.map((s) => s.spareMb)).toEqual([400]);
+    off();
+    expect(asked).toEqual([6.8e9]);
+    expect(phases).toContain(true);
     expect(engine.markedLoaded).toBe(1);
+    expect(sayLittle).not.toHaveBeenCalled();
+  });
+
+  it("asks the engine before the load, and loads nothing that can never fit", async () => {
+    size = 6e9;
+    engine.npuMemory = (bytes) => ({ ...memory, most: 4e9, ...(bytes ? { fits: "no" } : {}) });
+    const error = await caught(load());
+    expect(error.message).toContain("At most 4.0 GB");
+    expect(engine.requests).not.toContain("POST /api/session/load");
+    expect(engine.running).toBe(false);
+    expect(classifyAttemptFailure(error).kind).toBe("resource-exhausted");
+  });
+
+  it.each([
+    ["phone_too_small", "At most 11.6 GB"], ["not_freed_in_time", "5.1 GB would fit right now"], ["critical_level", "almost ran out"],
+    ["set_limit", "your own memory limit"], ["driver_refused", "driver"], ["memory_unknown", "does not say"], ["buffer_too_large", "at once (2 GB)"],
+  ])("a refusal during the load is told in words and not repeated: %s", async (reason, words) => {
+    saved = "npu_reads";
+    engine.loadError = "failed to allocate the buffer";
+    engine.npuMemory = () => ({ ...memory, last_refusal: { requested: 1e9, reason } });
+    expect((await caught(load())).message).toContain(words);
+    // Its text would otherwise be a reason for a second try.
+    expect(engine.starts).toHaveLength(1);
+    expect(askOther).toHaveBeenCalledTimes(1);
+  });
+
+  it("a load can be cancelled while it waits, and nothing else is tried", async () => {
+    size = 6e9;
+    engine.infoBeforeReady = Array.from({ length: 2000 }, () => ({ state: "loading" }));
+    expect(await backend.cancelLoad()).toBe(false);
+    const failed = caught(load());
+    while (!engine.requests.includes("GET /api/info")) await engine.delay(1);
+    expect(await backend.cancelLoad()).toBe(true);
+    const error = await failed;
+    expect(error.message).toBe("Loading was cancelled.");
+    expect(classifyAttemptFailure(error).kind).toBe("user-cancelled");
+    expect(engine.running).toBe(false);
+    expect(engine.starts).toHaveLength(1);
+    expect([askOther, ask].map((f) => f.mock.calls.length)).toEqual([0, 0]);
+    // The next load is not cancelled.
+    engine.infoBeforeReady = [];
+    await load();
+    expect(backend.loadedModel()).not.toBeNull();
   });
 
   it("no second try with the careful options when memory ran out, and no verdict on the mode", async () => {
@@ -260,7 +294,7 @@ describe("model layers on the NPU and the phone's memory (#167)", () => {
     };
     const error = await caught(load());
     expect(error.message).toContain("1100 MB");
-    expect(engine.starts.map((s) => [s.compute, s.spareMb])).toEqual([["cpu_only", 0], ["npu_only", 1024]]);
+    expect(engine.starts.map((s) => s.compute)).toEqual(["cpu_only", "npu_only"]);
     expect(check).toBeNull();
     expect(askOther).toHaveBeenCalledTimes(1);
     expect(marks).toEqual(["npu_only", "over"]);

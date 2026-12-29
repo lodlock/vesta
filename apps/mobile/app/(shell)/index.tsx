@@ -25,6 +25,7 @@ import { NoticeBanner } from "../../components/NoticeBanner";
 import { FallbackConsentDialog } from "../../components/FallbackConsentDialog";
 import { StallRecoveryDialog } from "../../components/StallRecoveryDialog";
 import { ThreadModelBar, ThreadModelPicker } from "../../components/ThreadModelPicker";
+import { CancelLoad } from "../../components/CancelLoad";
 import { ModelLoadingText } from "../../components/ModelLoadingText";
 import { useLoadProgress } from "../../lib/llm/load-progress";
 import { NEW_CHAT_DRAFT } from "../../lib/chat/drafts";
@@ -389,8 +390,9 @@ export default function ChatScreen() {
     useCallback(() => {
       const chat = useChatStore.getState();
       chat.updateModelStatus();
-      // Unloaded for lack of memory: only a message, or a tap, brings it back.
-      if (useChatStore.getState().modelResting === "memory") return;
+      // Unloaded for lack of memory, or cancelled: only a message, or a tap, brings it back.
+      const { modelResting } = useChatStore.getState();
+      if (modelResting === "memory" || modelResting === "cancelled") return;
       // At a start only once this screen reacts (#152); later at once.
       void afterFirstScreen().then(() => chat.ensureModelLoaded()).catch(() => {});
     }, []),
@@ -412,6 +414,7 @@ export default function ChatScreen() {
       {((!modelLoaded && modelLoading) || loadRunning) && !remoteThread && (
         <View style={styles.banner} testID="model-loading">
           <ModelLoadingText style={styles.bannerText} suffix={t("chat.model.loading.hint")} />
+          <CancelLoad />
         </View>
       )}
 
@@ -423,7 +426,7 @@ export default function ChatScreen() {
           testID="model-banner"
         >
           <Text style={styles.bannerText}>
-            {modelResting ? t("chat.model.resting") : modelBlocked ?? "No model yet — tap to download one"}
+            {modelResting ? t(modelResting === "cancelled" ? "chat.model.cancelled" : "chat.model.resting") : modelBlocked ?? "No model yet — tap to download one"}
           </Text>
         </TouchableOpacity>
       )}

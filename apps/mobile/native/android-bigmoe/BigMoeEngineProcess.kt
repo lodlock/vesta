@@ -27,20 +27,22 @@ internal data class BigMoeLaunch(
 /**
  * Ends the engine when the phone's memory runs short. Memory of the NPU cannot be swapped out and is
  * not counted as the engine's own, so Android closes everything else first and the phone may stop
- * answering. This runs on a thread of its own and never waits for JavaScript.
+ * answering. The engine checks its own requests; this is the second look, for all that it does not
+ * see. This runs on a thread of its own and never waits for JavaScript.
  */
 internal data class BigMoeGuard(
     /** What the phone can still hand out, or null when it cannot be read. */
     val availableMb: () -> Long?,
-    /** Where Android itself calls memory low. */
-    val thresholdMb: Long,
-    /** What must stay free above it while the model loads. 0 for modes without layers on the NPU. */
-    val spareMb: Long,
+    /** Less than this for [LOAD_LOOKS] or [STEADY_LOOKS] looks, or half of it at once, ends the engine. */
+    val floorMb: Long,
 ) {
     companion object {
-        /** `MemAvailable`, read without asking another process, which may not answer in time. */
-        fun availableIn(meminfo: File): Long? = try {
-            meminfo.useLines { lines -> lines.firstOrNull { it.startsWith("MemAvailable:") } }
+        /** The engine's own critical level: it gives up a request there by itself, so it comes first. */
+        fun criticalMb(totalMb: Long): Long = maxOf(512, totalMb / 20)
+
+        /** One figure of `/proc/meminfo`, read without asking another process, which may not answer in time. */
+        fun read(meminfo: File, name: String): Long? = try {
+            meminfo.useLines { lines -> lines.firstOrNull { it.startsWith("$name:") } }
                 ?.filter(Char::isDigit)?.toLongOrNull()?.div(1024)
         } catch (_: java.io.IOException) {
             null
@@ -64,6 +66,8 @@ internal data class BigMoeOptions(
 
 /** Who does what. The names are the ones lib/bigmoe/compute.ts saves. */
 internal data class BigMoeCompute(val prefillDevice: String, val devices: String, val layersOnNpu: Int) {
+    val usesNpu get() = prefillDevice == NPU || devices == NPU
+
     companion object {
         private const val NPU = "HTP0"
         private const val ALL_LAYERS = 99
@@ -188,7 +192,7 @@ internal class BigMoeLog(private val maxChars: Int = 4000, private val maxNotes:
 
     private companion object {
         const val MAX_LINE = 600
-        val NPU_WORDS = listOf("prefill device", "prefill-device", "prefill stays", "hexagon", "HTP0", "model buffer size", "from the NPU", "cache fit:")
+        val NPU_WORDS = listOf("prefill device", "prefill-device", "prefill stays", "hexagon", "HTP0", "model buffer size", "from the NPU", "cache fit:", "NPU memory limit", "make room")
     }
 }
 
@@ -225,7 +229,7 @@ internal class BigMoeEngineProcess(
     fun lastExit(): BigMoeExit? = current?.exit
     fun lastShortage(): BigMoeShortage? = current?.shortage
 
-    /** The model is in memory. The large pieces are taken, so the guard needs no more room for one. */
+    /** The model is in memory. The large pieces are taken, so the guard may look less often. */
     fun markLoaded() {
         current?.loaded = true
     }
@@ -246,7 +250,7 @@ internal class BigMoeEngineProcess(
         }
         launch.guard?.let { guard ->
             // Without the figure nobody would stop a mode that can freeze the phone.
-            if (guard.spareMb > 0 && guard.availableMb() == null) {
+            if (launch.compute.usesNpu && guard.availableMb() == null) {
                 throw BigMoeException(ERR_START_FAILED, "The free memory of this phone cannot be read.")
             }
         }
@@ -295,13 +299,12 @@ internal class BigMoeEngineProcess(
     private fun watchMemory(running: Running, guard: BigMoeGuard) {
         var low = 0
         while (running.process.isAlive) {
-            // One piece of NPU memory is up to 1 GiB, so a load gets no second look.
-            val urgent = !running.loaded && guard.spareMb > 0
-            val floor = guard.thresholdMb + if (urgent) guard.spareMb else 0
+            val urgent = !running.loaded
             val available = guard.availableMb()
-            low = if (available != null && available < floor) low + 1 else 0
-            if (available != null && low >= (if (urgent) 1 else STEADY_LOOKS)) {
-                running.shortage = BigMoeShortage(available, floor)
+            low = if (available != null && available < guard.floorMb) low + 1 else 0
+            // A load gets a second, in which the engine gives its request up and says why.
+            if (available != null && (available < guard.floorMb / 2 || low >= (if (urgent) LOAD_LOOKS else STEADY_LOOKS))) {
+                running.shortage = BigMoeShortage(available, guard.floorMb)
                 running.process.destroyForcibly()
                 return
             }
@@ -348,6 +351,7 @@ internal class BigMoeEngineProcess(
         private const val POLL_MS = 50L
         private const val LOG_DRAIN_MS = 500L
         private const val LOAD_LOOK_MS = 50L
+        private const val LOAD_LOOKS = 20
         private const val LOOK_MS = 500L
         private const val STEADY_LOOKS = 3
 

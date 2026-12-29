@@ -2,8 +2,11 @@
 // the memory that is free at that moment, so what the app still holds then costs speed until the
 // next load.
 
+/** Rounded down, so that a figure never reads as more than there is. */
+export const gigabytes = (bytes: number) => (Math.floor(bytes / 1e8) / 10).toFixed(1);
+
 /**
- * With less than this free, LODNARB asks before it starts the engine. A model that is smaller needs
+ * With less than this free, LODNARB says that the cache is small. A model that is smaller needs
  * only its own size. The value is a choice, not a limit of the engine: on the phone about 1.7 GB
  * free led to a cache of about 1.5 GB, against about 5 GB with the other model gone.
  */

@@ -28,6 +28,7 @@ import { acceptLlamaCheck, forgetLlamaCheck, loadChecks } from "../lib/compute/s
 import type { CheckResult } from "../lib/compute/check";
 import { automaticNote, ModeList } from "./ComputeModes";
 import type { EnginePhase } from "../lib/bigmoe/engine";
+import { CancelLoad } from "./CancelLoad";
 import { useModelStore } from "../lib/store/model-store";
 import { t } from "../lib/strings";
 import { colors, radii, spacing, typography } from "../lib/theme";
@@ -176,7 +177,7 @@ function expertLine({ facts }: RegistrationPlan): string {
 export function phaseText(phase: EnginePhase): string | null {
   switch (phase.phase) {
     case "idle": return null;
-    case "loading": return t("bigmoe.phase.loading", { seconds: phase.loadSeconds ?? 0 });
+    case "loading": return t(phase.makingRoom ? "bigmoe.phase.makingRoom" : "bigmoe.phase.loading", { seconds: phase.loadSeconds ?? 0 });
     case "reading": {
       const p = phase.promptTokens;
       return p && p.total > 0
@@ -284,6 +285,7 @@ function Card({ model }: { model: InstalledModel }) {
       )}
       {shape && untested(shape.dense) && <Text style={styles.hint}>{t("bigmoe.dense.untested")}</Text>}
       {phase && <Text style={styles.hint} accessibilityLiveRegion="polite">{phase}</Text>}
+      {activating === model.id && <CancelLoad />}
       {(elsewhere || (loaded && selected && loaded !== selected)) && (
         <>
           <Text style={styles.hint}>{t("bigmoe.compute.nextLoad")}</Text>

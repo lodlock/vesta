@@ -68,23 +68,9 @@ export const bigMoeBackend = new BigMoeBackend({
     void offerOtherMode({ modelId, modelName, backend: "bigmoe", setup: compute, mode,
       title: t("compute.ask.title", { mode: modeLabel(mode) }), body: t("load.other.body", { model: modelName, reason }) });
   },
-  askMemory: (question) => {
-    const { askAboutMemory } = require("../../bigmoe/memory-question") as typeof import("../../bigmoe/memory-question");
-    askAboutMemory({
-      ...question,
-      loadAnyway: async () => {
-        bigMoeBackend.loadDespiteMemory(question.modelId, question.compute);
-        const { currentCompute } = require("../../bigmoe/settings") as typeof import("../../bigmoe/settings");
-        const own = (await currentCompute(question.modelId, await bigMoeBackend.probe())).compute ?? "npu_reads";
-        if (own !== question.compute) {
-          // The mode of a chat: the chat loads it, and the model's own choice stays.
-          const { useChatStore } = require("../../store/chat-store") as typeof import("../../store/chat-store");
-          await useChatStore.getState().ensureModelLoaded();
-          return;
-        }
-        const { useModelStore } = require("../../store/model-store") as typeof import("../../store/model-store");
-        await useModelStore.getState().activate(question.modelId);
-      },
-    });
+  sayLittle: (model, free) => {
+    const { Alert } = require("react-native") as typeof import("react-native");
+    const { t } = require("../../strings") as typeof import("../../strings");
+    Alert.alert(t("bigmoe.memory.title"), t("bigmoe.memory.little", { model, free }));
   },
 });

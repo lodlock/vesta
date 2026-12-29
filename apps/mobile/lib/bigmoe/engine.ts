@@ -22,6 +22,7 @@ import type { BigMoeExit, BigMoeNative, BigMoeStatus } from "../native/bigmoe";
 import { redactSecrets } from "../diagnostics/secret-redaction";
 import { placesLayers, type BigMoeCompute } from "./compute";
 import { fastFailure, fittedCacheMib, type EngineTuning, type FastFailure } from "./tuning";
+import { readNpuLimits, refusalText, type NpuLimits, type NpuRefusal } from "./npu-refusal";
 import { t } from "../strings";
 
 export type BigMoeErrorCode =
@@ -31,7 +32,9 @@ export type BigMoeErrorCode =
   | "model-refused"
   | "load-failed"
   | "npu-unavailable"
-  | "low-memory"
+  /** The engine did not get the memory it wanted for the NPU. */
+  | "npu-memory"
+  | "cancelled"
   | "engine-ended"
   | "context-full"
   | "request-failed";
@@ -42,6 +45,7 @@ export class BigMoeError extends Error {
     message: string,
     /** Set when the careful options may work where the fast ones failed. */
     readonly fastFailure: FastFailure | null = null,
+    readonly refusal: NpuRefusal | null = null,
   ) {
     super(redactSecrets(message));
     this.name = "BigMoeError";
@@ -117,6 +121,8 @@ export interface EnginePhase {
   phase: "idle" | "starting" | "loading" | "ready" | "reading" | "writing" | "stopping";
   /** Seconds this load has taken so far. The engine names no percentage. */
   loadSeconds?: number;
+  /** The engine waits until Android has closed other apps. */
+  makingRoom?: boolean;
   /** While reading: how much of the prompt is done. */
   promptTokens?: { done: number; total: number };
 }
@@ -159,6 +165,11 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 const text = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 
 const POLL_MS = 400;
+
+/** The engine says this once and is then silent until it has the memory or gives up. */
+const makingRoom = (log: readonly string[]) => log.slice(-2).some((line) => /waiting for Android to make room/.test(line));
+
+const refused = (refusal: NpuRefusal) => new BigMoeError("npu-memory", refusalText(refusal), null, refusal);
 
 export interface EnginePorts {
   native: BigMoeNative;
@@ -226,14 +237,16 @@ export class BigMoeEngine {
     compute: BigMoeCompute;
     tuning: EngineTuning;
     npuWaitSeconds: number;
-    spareMb: number;
+    /** What the NPU will hold, by the model file. Null: not known, or nothing worth asking about. */
+    npuBytes: number | null;
   }): Promise<LoadedEngine> {
     const { native } = this.ports;
+    const { npuBytes, ...start } = options;
     const usesNpu = options.compute !== "cpu_only";
     this.phase({ phase: "starting" });
     let started: { port: number; key: string; startMs: number };
     try {
-      started = await native.start(options);
+      started = await native.start(start);
     } catch (err) {
       this.phase({ phase: "idle" });
       if ((err as { code?: unknown })?.code === "BIGMOE_LOW_MEMORY") {
@@ -250,6 +263,11 @@ export class BigMoeEngine {
     };
     const began = this.now();
     try {
+      const before = npuBytes === null ? null : await this.npuLimits(npuBytes);
+      if (before?.fits === "no") {
+        // The engine names its reason only for a request, and this one was not made.
+        throw refused({ reason: "phone_too_small", limits: before });
+      }
       const model = await this.openModel(options.modelPaths[0], began);
       const lines = (await native.status()).npuLog;
       const placement = placementIn(lines);
@@ -273,8 +291,10 @@ export class BigMoeEngine {
       };
     } catch (err) {
       let error = await this.explain(err, "load-failed");
+      const limits = usesNpu && !error.refusal && error.code !== "engine-ended" ? await this.npuLimits() : null;
+      if (limits?.refused) error = refused({ reason: limits.refused, limits });
       const status = await native.status().catch(() => null);
-      const reason = fastFailure({
+      const reason = error.refusal ? null : fastFailure({
         signal: status?.exit?.requested === false ? status.exit.signal : null,
         message: error.message, log: status?.log ?? [],
       });
@@ -297,7 +317,7 @@ export class BigMoeEngine {
     for (;;) {
       const status = await native.status();
       if (!status.running) throw new BigMoeError("engine-ended", describeExit(status.exit, [...status.npuLog, ...status.log]));
-      this.phase({ phase: "loading", loadSeconds: Math.round((this.now() - began) / 1000) });
+      this.phase({ phase: "loading", loadSeconds: Math.round((this.now() - began) / 1000), ...(makingRoom(status.log) ? { makingRoom: true } : {}) });
       try {
         if (!asked) {
           await this.api("POST", "/api/session/load", { model: path });
@@ -316,6 +336,20 @@ export class BigMoeEngine {
         if (!(err instanceof ChatClientError && err.status === 503)) throw err;
       }
       await native.delay(POLL_MS);
+    }
+  }
+
+  /** Null when the engine does not say. With `ask`, also whether that many bytes more would fit. */
+  async npuLimits(ask?: number): Promise<NpuLimits | null> {
+    const path = `/api/npu-memory${ask === undefined ? "" : `?bytes=${Math.ceil(ask)}`}`;
+    for (let i = 0; ; i++) {
+      try {
+        return readNpuLimits(await this.api("GET", path));
+      } catch (err) {
+        // 503 while the engine is still preparing itself.
+        if (!(err instanceof ChatClientError && err.status === 503) || i >= 50) return null;
+        await this.ports.native.delay(100);
+      }
     }
   }
 

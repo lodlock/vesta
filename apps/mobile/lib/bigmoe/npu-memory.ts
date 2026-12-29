@@ -2,7 +2,8 @@
 //
 // Memory given to the NPU can neither be swapped out nor be taken back by Android, and it is not
 // counted as the app's own. When it runs out, the whole phone can stop answering (docs/BUGS.md
-// #167). The engine asks for it without an upper limit, so it is worked out here before a start.
+// #167). The engine has the last word on every request (./npu-refusal); this is what can be said
+// before it runs, with the same estimate of what a phone can hold.
 //
 // Only modes with model layers on the NPU are counted. "NPU reads, CPU writes" copies weights through
 // buffers that its cache bounds, and the model itself stays in ordinary memory.
@@ -24,10 +25,11 @@ export interface NpuMemory {
 
 /** An estimate, for the narrow batch that these modes run with. */
 const WORK_BYTES = 0.3e9;
-/** What Android and LODNARB need at the least. A model may not count on it, however much is closed. */
-export const PHONE_RESERVE_BYTES = 3e9;
-/** What should stay free beside it: room for the guard to act, and Android's own limit. */
-export const SPARE_BYTES = 2e9;
+const GIB = 1024 ** 3;
+/** The engine's own estimate: Android needs a quarter of the memory, however much is closed. */
+export const mostForNpu = (totalBytes: number) => Math.max(0, totalBytes - Math.max(2 * GIB, totalBytes / 4));
+/** What the engine keeps free when it takes memory without waiting. */
+const keptFree = (totalBytes: number | null) => Math.max(GIB, (totalBytes ?? 0) / 10);
 
 /** Bytes that must be there for this mode, or null when it puts no model layers on the NPU. */
 export function npuBytes(compute: BigMoeCompute, memory: Pick<NpuMemory, "modelBytes" | "layers" | "contextBytes">): number | null {
@@ -44,15 +46,15 @@ const down = (bytes: number) => (Math.floor(bytes / 1e8) / 10).toFixed(1);
 /** Why the mode cannot work on this phone at all, or null. */
 export function npuTooLarge(compute: BigMoeCompute, memory: NpuMemory | null): string | null {
   const needed = memory && npuBytes(compute, memory);
-  if (!needed || !memory.totalBytes || needed <= memory.totalBytes - PHONE_RESERVE_BYTES) return null;
+  if (!needed || !memory.totalBytes || needed <= mostForNpu(memory.totalBytes)) return null;
   return t("compute.no.npuMemory", {
-    needed: up(needed), total: down(memory.totalBytes), most: down(Math.max(0, memory.totalBytes - PHONE_RESERVE_BYTES)),
+    needed: up(needed), total: down(memory.totalBytes), most: down(mostForNpu(memory.totalBytes)),
   });
 }
 
-/** It could work, but not with what is free now. */
+/** It could work, but Android has to close other apps for it. */
 export function npuTight(compute: BigMoeCompute, memory: NpuMemory | null): string | null {
   const needed = memory && npuBytes(compute, memory);
-  if (!needed || memory.freeBytes === null || needed + SPARE_BYTES <= memory.freeBytes) return null;
+  if (!needed || memory.freeBytes === null || needed + keptFree(memory.totalBytes) <= memory.freeBytes) return null;
   return t("compute.warn.npuMemory", { needed: up(needed), free: down(memory.freeBytes) });
 }

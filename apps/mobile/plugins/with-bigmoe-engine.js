@@ -51,8 +51,8 @@ const LICENSES = Object.freeze([
 const CHANGE_NOTE =
   "LODNARB contains a changed build of BigMoeOnEdge (Apache-2.0) with llama.cpp and ggml (MIT).\n" +
   "Changed: it only uses the backends built into it, takes a separately built Hexagon library,\n" +
-  "refreshes the NPU's view of model weights after each write, and ends itself when the NPU gives\n" +
-  "no answer for a set time.\n";
+  "refreshes the NPU's view of model weights after each write, ends itself when the NPU gives\n" +
+  "no answer for a set time, and takes memory for the NPU only while the phone can spare it.\n";
 
 const KOTLIN = Object.freeze(["BigMoeEngineProcess.kt", "LodnarbBigMoeModule.kt"]);
 const KOTLIN_TESTS = Object.freeze(["BigMoeEngineProcessTest.kt"]);

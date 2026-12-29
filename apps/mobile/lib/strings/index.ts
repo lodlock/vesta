@@ -215,15 +215,20 @@ export const EN = {
   "bigmoe.tuning.fellBack.options": "careful, after the fast settings did not work",
   "bigmoe.tuning.fellBack.memory": "careful, after the fast settings found too little memory",
   "bigmoe.tuning.fitted": "{cache}, made smaller by the engine to {fitted} MiB",
-  "bigmoe.memory.title": "Little memory is free",
-  "bigmoe.memory.body":
-    "Only {free} GB of memory is free. LODNARB wants {wanted} GB before it loads {model}, because with less it answers more slowly until it is loaded again. Closing other apps frees memory.",
-  "bigmoe.memory.bodyNpu":
-    "Only {free} GB of memory is free. {model} needs {wanted} GB in this mode, with a reserve for the phone, because the NPU's part cannot be moved out of memory. If memory runs out, the whole phone can freeze until you restart it. LODNARB ends the engine before that if it can. Closing other apps frees memory.",
+  "bigmoe.memory.title": "Little memory was free",
+  "bigmoe.memory.little":
+    "Only {free} GB of memory was free, so {model} got a small cache and answers more slowly until it is loaded again. Closing other apps first helps.",
   "bigmoe.memory.tooLarge": "{model} was not loaded. {reason}",
-  "bigmoe.memory.refused": "{model} was not loaded: only {free} GB of memory is free, and LODNARB wants {wanted} GB.",
-  "bigmoe.memory.leave": "Not now",
-  "bigmoe.memory.continue": "Load anyway",
+  "bigmoe.refused.phoneTooSmall": "This phone cannot hold that much for the NPU. At most {most} GB is possible, also when all other apps are closed.",
+  "bigmoe.refused.notFreed": "Not enough memory became free. {now} GB would fit right now. Close other apps and try again.",
+  "bigmoe.refused.critical": "The phone almost ran out of memory, so the engine stopped the load in time. {now} GB would fit right now. Close other apps and try again.",
+  "bigmoe.refused.ownLimit": "It needs more than your own memory limit, {most} GB, allows. You can change the limit in the settings.",
+  "bigmoe.refused.driver": "The phone's NPU driver did not give the memory. Restarting the phone may help.",
+  "bigmoe.refused.unknown": "The phone does not say how much memory is free, so the NPU was not used.",
+  "bigmoe.refused.buffer": "One piece of this model is larger than the NPU can take at once (2 GB).",
+  "bigmoe.phase.makingRoom": "Android is making room. Other apps may be closed. {seconds} s so far...",
+  "bigmoe.cancelled": "Loading was cancelled.",
+  "load.cancel": "Cancel loading",
 
   // Which processor a model uses
   "compute.title": "How this model runs",
@@ -286,7 +291,7 @@ export const EN = {
   "compute.no.npuMemory":
     "Too large for this phone: this mode needs {needed} GB of memory for the NPU. The phone has {total} GB, and at most {most} GB of it can go to a model.",
   "compute.warn.npuMemory":
-    "This mode needs {needed} GB of memory for the NPU, and {free} GB is free now. If memory runs out, the whole phone can freeze until you restart it.",
+    "This mode needs {needed} GB of memory for the NPU, and {free} GB is free now. Android then closes other apps to make room, and loading may still end without success.",
   "load.stopped.title": "The last load did not finish",
   "load.stopped.body":
     "LODNARB or the phone stopped while {model} was being loaded with \"{mode}\". So nothing was loaded this time.",
@@ -667,6 +672,7 @@ export const EN = {
   "lowMemory.afterAnswer": "Memory is low. The answer so far is saved, and the model is unloaded when the answer is finished.",
   "lowMemory.warn": "Memory is low. Android may close LODNARB. What is written so far is saved.",
   "lowMemory.unloaded": "Memory was low, so LODNARB unloaded the model. It loads again with your next message.",
+  "chat.model.cancelled": "Loading was cancelled. The model loads with your next message, or tap to load it now.",
   "chat.model.resting": "Model unloaded to free memory. It loads with your next message, or tap to load it now.",
   "limits.name.liveFigures": "Record of live figures (entries)",
   "limits.help.liveFigures": "About one entry per second. At the limit the oldest make room.",

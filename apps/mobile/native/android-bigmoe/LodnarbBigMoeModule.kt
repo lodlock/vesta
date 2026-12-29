@@ -85,7 +85,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
                             )
                         },
                         npuWaitSeconds = options.getInt("npuWaitSeconds"),
-                        guard = BigMoeGuard({ BigMoeGuard.availableIn(MEMINFO) }, lowMemoryMb(), options.getInt("spareMb").toLong()),
+                        guard = BigMoeGuard({ BigMoeGuard.read(MEMINFO, "MemAvailable") }, floorMb(compute)),
                     ),
                 )
                 promise.resolve(Arguments.createMap().apply {
@@ -148,6 +148,12 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
     fun markLoaded(promise: Promise) {
         engine.markLoaded()
         promise.resolve(null)
+    }
+
+    /** Without the NPU everything can be swapped out, and Android's own limit is enough where it is lower. */
+    private fun floorMb(compute: BigMoeCompute): Long {
+        val critical = BigMoeGuard.criticalMb(BigMoeGuard.read(MEMINFO, "MemTotal") ?: 0)
+        return if (compute.usesNpu) critical else minOf(critical, lowMemoryMb())
     }
 
     private fun lowMemoryMb(): Long {

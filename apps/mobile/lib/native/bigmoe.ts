@@ -23,8 +23,6 @@ export interface BigMoeStartOptions {
   tuning: EngineTuning;
   /** Seconds without an answer from the NPU before the engine ends itself; 0 for no limit. */
   npuWaitSeconds: number;
-  /** While it loads, the engine is ended at once when less than this stays free above Android's own limit. */
-  spareMb: number;
 }
 
 export interface BigMoeExit {
@@ -50,7 +48,7 @@ export interface BigMoeNative {
   start(options: BigMoeStartOptions): Promise<{ port: number; key: string; startMs: number }>;
   stop(): Promise<{ wasRunning: boolean; gone: boolean; forced: boolean; tookMs: number }>;
   status(): Promise<BigMoeStatus>;
-  /** The model is in memory: from now on the guard uses Android's own limit. */
+  /** The model is in memory: the guard may look less often. */
   markLoaded(): Promise<void>;
   setBusy(busy: boolean): Promise<void>;
   /** A pause that also ends while the app is in the background; JavaScript timers do not. */

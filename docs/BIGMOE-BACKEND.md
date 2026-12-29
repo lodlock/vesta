@@ -56,9 +56,16 @@ first releases the chat model (engine, under its lock) and the embedding model, 
 free memory every 250 ms until four readings in a row show no growth, for at most 10 seconds
 (`lib/bigmoe/memory.ts`). After the engine has ended, the next model waits in the same way.
 
-With less than 4 GB free, or less than the model's own size if that is smaller, nothing starts:
-LODNARB names both figures and offers "Load anyway", which counts for one load. The 4 GB
-(`WANTED_FREE_BYTES`) are a choice and not measured. No other model starts behind the question, and the answer ends there.
+Little free memory is no reason to refuse a load. With less than 4 GB free, or less than the model's own
+size if that is smaller, an expert model starts with a small cache, and LODNARB says afterwards that it is
+slower until it is loaded again. The 4 GB (`WANTED_FREE_BYTES`) are a choice and not measured.
+
+**NPU memory is the engine's decision.** For a mode with layers on the NPU, LODNARB first asks
+`GET /api/npu-memory?bytes=N` with its own estimate (`lib/bigmoe/npu-refusal.ts`). "no" ends the load before
+it begins. Otherwise the model is loaded, and the engine may wait up to a minute per piece while Android
+closes other apps; the screen says so, and "Cancel loading" ends it. A refusal during the load
+(`last_refusal`) is told in a plain sentence for each of its seven reasons, another mode is offered, and
+nothing is tried a second time with the careful options. An engine without the question is loaded as before.
 
 Nothing else holds a model here: speech is Android's, there is no image model, and nothing prepares
 the router's process in ordinary use. A question about documents loads the embedding model again

@@ -1,6 +1,4 @@
-import { Alert } from "react-native";
-import { SETTLE_LIMIT_MS, settledFreeBytes, wantedBytes } from "../memory";
-import { askAboutMemory } from "../memory-question";
+import { gigabytes, SETTLE_LIMIT_MS, settledFreeBytes, wantedBytes } from "../memory";
 
 const reader = (next: (n: number) => number | null) => {
   let n = 0;
@@ -29,20 +27,6 @@ it("wants no more than the model's own size", () => {
   expect([wantedBytes(20e9), wantedBytes(2.6e9), wantedBytes(null)]).toEqual([4e9, 2.6e9, 4e9]);
 });
 
-it("names the figures, asks once, and loads only after a yes", () => {
-  const alert = jest.spyOn(Alert, "alert").mockImplementation(() => {});
-  const loadAnyway = jest.fn(async () => {});
-  const question = { modelId: "m", modelName: "Expert", freeBytes: 3.97e9, wantedBytes: 4e9, compute: "npu_reads" as const, loadAnyway };
-  askAboutMemory(question);
-  askAboutMemory(question);
-  expect(alert).toHaveBeenCalledTimes(1);
-  const [, body, buttons] = alert.mock.calls[0];
-  expect(body).toContain("Only 3.9 GB");
-  expect(body).toContain("wants 4.0 GB before it loads Expert");
-  expect(loadAnyway).not.toHaveBeenCalled();
-  buttons![1].onPress!();
-  expect(loadAnyway).toHaveBeenCalledTimes(1);
-  askAboutMemory(question);
-  alert.mock.calls[1][2]![0].onPress!();
-  expect(loadAnyway).toHaveBeenCalledTimes(1);
+it("rounds down, so that too little never reads as enough", () => {
+  expect([gigabytes(3.97e9), gigabytes(4e9)]).toEqual(["3.9", "4.0"]);
 });

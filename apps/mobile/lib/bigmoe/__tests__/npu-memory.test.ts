@@ -17,10 +17,10 @@ it("counts the layers on the NPU with their part of the chat, and nothing where 
 });
 
 it("refuses what the phone cannot hold and only warns about what is not free now", () => {
-  expect(npuTooLarge("npu_only", qwen)).toMatch(/21\.7 GB.*15\.5 GB.*12\.5 GB/);
+  expect(npuTooLarge("npu_only", qwen)).toMatch(/21\.7 GB.*15\.5 GB.*11\.6 GB/);
   expect(npuTooLarge("npu_only", middle)).toBeNull();
   expect(npuTight("npu_only", middle)).toMatch(/7\.7 GB.*7\.0 GB/);
-  expect(npuTight("npu_only", { ...middle, freeBytes: 9.8e9 })).toBeNull();
+  expect(npuTight("npu_only", { ...middle, freeBytes: 9.3e9 })).toBeNull();
   // Not known is not refused here: the load and the guard have the last word.
   expect(npuTooLarge("npu_only", { ...qwen, totalBytes: null })).toBeNull();
 });
@@ -37,6 +37,6 @@ it("is grey in the list, also as the default for all models, and leaves the othe
 
 it("adds the figures of the free memory to the warnings, not to a mode that is refused", () => {
   const npu = (list: ReturnType<typeof bigMoeOffers>) => list.find((o) => o.mode === "npu")!;
-  expect(npu(withFreeMemory(bigMoeOffers(probe, { layers: 40, sizeBytes: 6.9e9 }, middle), middle)).warning).toContain("freeze");
+  expect(npu(withFreeMemory(bigMoeOffers(probe, { layers: 40, sizeBytes: 6.9e9 }, middle), middle)).warning).toContain("closes other apps");
   expect(npu(withFreeMemory(bigMoeOffers(probe, null, qwen), qwen)).warning).toBeUndefined();
 });

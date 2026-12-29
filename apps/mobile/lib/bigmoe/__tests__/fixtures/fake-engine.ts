@@ -58,6 +58,9 @@ export class FakeEngine implements BigMoeNative {
   /** Answers of /api/info before "ready". */
   infoBeforeReady: object[] = [{ state: "loading" }];
   loadError: string | null = null;
+  /** The answer to `/api/npu-memory`, or null for an engine without it. */
+  npuMemory: ((bytes: number | null) => object) | null = null;
+  log = ["a line of the engine"];
   dieWhileLoading: number | null = null;
   /** The guard's figures, when it is the guard that ends the engine. */
   shortage: BigMoeExit["shortage"] = null;
@@ -99,7 +102,7 @@ export class FakeEngine implements BigMoeNative {
   async setBusy(busy: boolean) { this.busy.push(busy); }
   delay(ms: number) { return new Promise<void>((r) => setTimeout(r, Math.min(ms, 5))); }
   async status() {
-    return { running: this.running, exit: this.exit, log: ["a line of the engine"], npuLog: this.npuLog };
+    return { running: this.running, exit: this.exit, log: this.log, npuLog: this.npuLog };
   }
 
   async start(options: BigMoeStartOptions) {
@@ -149,6 +152,10 @@ export class FakeEngine implements BigMoeNative {
     if (req.headers.authorization !== `Bearer ${KEY}`) {
       this.unauthorized++;
       return json(401, { error: "wrong key", code: "unauthorized" });
+    }
+    if (req.url?.startsWith("/api/npu-memory") && this.npuMemory) {
+      const asked = /bytes=(\d+)/.exec(req.url);
+      return json(200, this.npuMemory(asked && Number(asked[1])));
     }
     switch (req.url) {
       case "/api/session/load":
