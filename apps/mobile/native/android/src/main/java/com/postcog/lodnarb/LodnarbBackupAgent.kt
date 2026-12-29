@@ -12,20 +12,31 @@ import java.io.File
 import java.io.IOException
 
 /**
- * Opt-in `BackupAgent` for LODNARB (brief 046).
+ * Opt-in `BackupAgent` for LODNARB (briefs 046 & 048).
  *
  * - Reads the user's cloud-backup switch directly from `SharedPreferences` without starting
  *   React Native or opening `lodnarb.db`. If unreadable, treats the switch as OFF.
  * - Cloud backup with the switch OFF backs up NOTHING.
  * - Direct phone-to-phone transfer (`FLAG_DEVICE_TO_DEVICE_TRANSFER`) remains allowed even
- *   with the switch OFF, using the same strict allow-list (`lodnarb.db` only).
- * - Creates a consistent snapshot (WAL-safe via `VACUUM INTO` on API 30+, passive checkpoint +
- *   copy on older APIs) so the live database is never read mid-write.
- * - Enforces Android's 25 MB cloud backup limit and records status truthfully so the app can
- *   tell the user when there is no backup.
+ *   with the switch OFF, using the same scrubbing and strict allow-list.
+ * - Stages the snapshot under `filesDir/backup-stage/lodnarb.db` (NOT `cacheDir`, because
+ *   Android's `BackupAgent.fullBackupFile()` silently skips `cache`, `code_cache`, `no_backup`,
+ *   and `lib`!), removes it immediately after handoff, and cleans leftovers on startup.
+ * - Uses `VACUUM INTO` on Android 11+ (API 30+); refuses to make an unsafe partial copy on
+ *   older Android versions.
+ * - Scrubs all access tokens, resume tokens, account links, diagnostic events, and ephemeral
+ *   device state from the COPY (leaving the live DB untouched), then runs `VACUUM` so deleted
+ *   bytes are removed from free pages.
+ * - Records `"handed_to_android"` / `"transferred_handed_to_android"` honestly because
+ *   `fullBackupFile()` returns void and cannot prove upload completion.
  * - Refuses to overwrite or damage a local database with a restore from a newer schema version.
  */
 class LodnarbBackupAgent : BackupAgent() {
+
+    override fun onCreate() {
+        super.onCreate()
+        cleanupStageDir(this)
+    }
 
     override fun onBackup(
         oldState: ParcelFileDescriptor?,
@@ -51,35 +62,47 @@ class LodnarbBackupAgent : BackupAgent() {
             return
         }
 
+        if (Build.VERSION.SDK_INT < BackupPolicyCore.MIN_SUPPORTED_SNAPSHOT_API) {
+            recordStatus(this, BackupPolicyCore.STATUS_UNSUPPORTED_ANDROID, 0L)
+            return
+        }
+
         val liveDb = locateDatabase(this)
         if (liveDb == null || !liveDb.isFile) {
             recordStatus(this, "no_database", 0L)
             return
         }
 
-        val stageDir = File(cacheDir, STAGE_DIR_NAME).apply { mkdirs() }
-        val stagedDb = File(stageDir, BACKUP_DB_NAME)
+        val stageDir = File(filesDir, BackupPolicyCore.STAGE_DIR_NAME).apply { mkdirs() }
+        val stagedDb = File(stageDir, BackupPolicyCore.BACKUP_DB_NAME)
         try {
             stagedDb.delete()
-            val snapshotOk = createConsistentSnapshot(liveDb, stagedDb)
-            if (!snapshotOk || !stagedDb.isFile) {
+            if (!createConsistentSnapshot(liveDb, stagedDb)) {
                 recordStatus(this, "snapshot_failed", 0L)
                 return
             }
+            if (!scrubAndVacuumSnapshot(stagedDb)) {
+                recordStatus(this, "scrub_failed", 0L)
+                return
+            }
             val sizeBytes = stagedDb.length()
+            if (sizeBytes <= 0L) {
+                recordStatus(this, "snapshot_failed", 0L)
+                return
+            }
             if (BackupPolicyCore.exceedsSizeLimit(sizeBytes, decision.mode)) {
                 recordStatus(this, "too_large", sizeBytes)
                 return
             }
             fullBackupFile(stagedDb, data)
-            recordStatus(
-                this,
-                if (decision.mode == BackupPolicyCore.BackupMode.DEVICE_TO_DEVICE) "transferred" else "backed_up",
-                sizeBytes,
-            )
+            val status = if (decision.mode == BackupPolicyCore.BackupMode.DEVICE_TO_DEVICE) {
+                BackupPolicyCore.STATUS_TRANSFERRED_HANDED
+            } else {
+                BackupPolicyCore.STATUS_HANDED_TO_ANDROID
+            }
+            recordStatus(this, status, sizeBytes)
         } finally {
-            stagedDb.delete()
-            stageDir.delete()
+            cleanupStageDir(this)
         }
     }
 
@@ -91,15 +114,18 @@ class LodnarbBackupAgent : BackupAgent() {
         mode: Long,
         mtime: Long,
     ) {
-        val name = destination.name
-        if (name != BACKUP_DB_NAME) {
+        val isExpectedBackupFile = destination.name == BackupPolicyCore.BACKUP_DB_NAME &&
+            (destination.parentFile?.name == BackupPolicyCore.STAGE_DIR_NAME ||
+                destination.parentFile?.name == "SQLite")
+        if (!isExpectedBackupFile) {
             // Never restore unexpected files, models, secrets, bug reports, or song texts.
-            super.onRestoreFile(data, size, File(cacheDir, "backup-discarded"), type, mode, mtime)
-            File(cacheDir, "backup-discarded").delete()
+            val discard = File(cacheDir, "backup-discarded")
+            super.onRestoreFile(data, size, discard, type, mode, mtime)
+            discard.delete()
             return
         }
 
-        val stageDir = File(cacheDir, STAGE_DIR_NAME).apply { mkdirs() }
+        val stageDir = File(filesDir, BackupPolicyCore.STAGE_DIR_NAME).apply { mkdirs() }
         val tempRestored = File(stageDir, "restore-candidate.db")
         try {
             tempRestored.delete()
@@ -114,52 +140,100 @@ class LodnarbBackupAgent : BackupAgent() {
             }
 
             val targetDir = File(filesDir, "SQLite").apply { mkdirs() }
-            val targetDb = File(targetDir, BACKUP_DB_NAME)
+            val targetDb = File(targetDir, BackupPolicyCore.BACKUP_DB_NAME)
             // Remove stale WAL/SHM sidecars before replacing the main DB file.
-            File(targetDir, "$BACKUP_DB_NAME-wal").delete()
-            File(targetDir, "$BACKUP_DB_NAME-shm").delete()
+            File(targetDir, "${BackupPolicyCore.BACKUP_DB_NAME}-wal").delete()
+            File(targetDir, "${BackupPolicyCore.BACKUP_DB_NAME}-shm").delete()
             tempRestored.copyTo(targetDb, overwrite = true)
             recordStatus(this, "restored", targetDb.length())
         } finally {
             tempRestored.delete()
-            stageDir.delete()
+            cleanupStageDir(this)
         }
     }
 
+    /**
+     * Takes a consistent WAL-safe snapshot using `VACUUM INTO` (API 30+).
+     * Opens read-write so SQLite can coordinate WAL readers cleanly without modifying user data;
+     * any error returns `false` so a failure can never look like success.
+     */
     private fun createConsistentSnapshot(source: File, dest: File): Boolean {
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val escaped = dest.absolutePath.replace("'", "''")
-                SQLiteDatabase.openDatabase(
-                    source.absolutePath,
-                    null,
-                    SQLiteDatabase.OPEN_READONLY,
-                ).use { db ->
-                    db.execSQL("VACUUM INTO '$escaped'")
-                }
-                dest.isFile && dest.length() > 0L
-            } else {
-                // API 24-29: best-effort passive WAL checkpoint, then copy main file.
-                try {
-                    SQLiteDatabase.openDatabase(
-                        source.absolutePath,
-                        null,
-                        SQLiteDatabase.OPEN_READWRITE,
-                    ).use { db ->
-                        db.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null).close()
-                    }
-                } catch (_: Throwable) {
-                    // Proceed with read-only copy if checkpointing is unavailable.
-                }
-                source.copyTo(dest, overwrite = true)
-                dest.isFile && dest.length() > 0L
+            val escaped = dest.absolutePath.replace("'", "''")
+            SQLiteDatabase.openDatabase(
+                source.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READWRITE,
+            ).use { db ->
+                db.execSQL("VACUUM INTO '$escaped'")
             }
+            dest.isFile && dest.length() > 0L
         } catch (_: IOException) {
             false
         } catch (_: Throwable) {
             false
         }
     }
+
+    /**
+     * Removes secrets, access tokens, resume tokens, account links, diagnostic logs, and
+     * device-specific state from the COPY, then runs `VACUUM` so deleted data cannot linger
+     * in SQLite free pages. The live database is never touched.
+     */
+    private fun scrubAndVacuumSnapshot(copy: File): Boolean {
+        return try {
+            SQLiteDatabase.openDatabase(
+                copy.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READWRITE,
+            ).use { db ->
+                db.beginTransaction()
+                try {
+                    for (table in BackupPolicyCore.SCRUB_TABLES_DELETE_ALL) {
+                        if (tableExists(db, table)) {
+                            db.execSQL("DELETE FROM \"$table\"")
+                        }
+                    }
+                    for ((table, col) in BackupPolicyCore.SCRUB_COLUMN_NULLS) {
+                        if (tableExists(db, table) && columnExists(db, table, col)) {
+                            db.execSQL("UPDATE \"$table\" SET \"$col\" = NULL")
+                        }
+                    }
+                    if (tableExists(db, "config")) {
+                        db.execSQL(BackupPolicyCore.buildConfigScrubSql())
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+                // VACUUM must run outside a transaction to reclaim free pages completely.
+                db.execSQL("VACUUM")
+            }
+            // Remove any sidecars created while scrubbing so only the single DB file is backed up.
+            File(copy.parentFile, "${copy.name}-wal").delete()
+            File(copy.parentFile, "${copy.name}-shm").delete()
+            File(copy.parentFile, "${copy.name}-journal").delete()
+            copy.isFile && copy.length() > 0L
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun tableExists(db: SQLiteDatabase, table: String): Boolean =
+        db.rawQuery(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+            arrayOf(table),
+        ).use { it.moveToFirst() }
+
+    private fun columnExists(db: SQLiteDatabase, table: String, column: String): Boolean =
+        db.rawQuery("PRAGMA table_info(\"$table\")", null).use { c ->
+            val nameIdx = c.getColumnIndex("name")
+            if (nameIdx < 0) return false
+            while (c.moveToNext()) {
+                if (c.getString(nameIdx) == column) return true
+            }
+            false
+        }
 
     private fun readSchemaVersion(dbFile: File): Int? {
         return try {
@@ -176,8 +250,14 @@ class LodnarbBackupAgent : BackupAgent() {
     }
 
     companion object {
-        const val BACKUP_DB_NAME = "lodnarb.db"
-        private const val STAGE_DIR_NAME = "backup-stage"
+        fun cleanupStageDir(context: Context) {
+            try {
+                val stageDir = File(context.filesDir, BackupPolicyCore.STAGE_DIR_NAME)
+                if (stageDir.exists()) stageDir.deleteRecursively()
+            } catch (_: Throwable) {
+                // Best-effort cleanup.
+            }
+        }
 
         fun readCloudBackupOptIn(context: Context): Boolean? {
             return try {
@@ -206,9 +286,9 @@ class LodnarbBackupAgent : BackupAgent() {
         }
 
         fun locateDatabase(context: Context): File? {
-            val expoPath = File(context.filesDir, "SQLite/$BACKUP_DB_NAME")
+            val expoPath = File(context.filesDir, "SQLite/${BackupPolicyCore.BACKUP_DB_NAME}")
             if (expoPath.isFile) return expoPath
-            val defaultPath = context.getDatabasePath(BACKUP_DB_NAME)
+            val defaultPath = context.getDatabasePath(BackupPolicyCore.BACKUP_DB_NAME)
             if (defaultPath.isFile) return defaultPath
             return null
         }

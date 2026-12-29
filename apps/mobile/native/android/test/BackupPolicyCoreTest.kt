@@ -39,11 +39,12 @@ class BackupPolicyCoreTest {
     }
 
     @Test fun `never-list rejects markers for models, engines, secrets, bug reports, song texts, suspended chats, and caches`() {
-        assertTrue(BackupPolicyCore.isAllowedBackupPath("files/SQLite/lodnarb.db"))
-        assertTrue(BackupPolicyCore.isAllowedBackupPath("databases/lodnarb.db"))
+        assertTrue(BackupPolicyCore.isAllowedBackupPath("files/backup-stage/lodnarb.db"))
         assertTrue(BackupPolicyCore.isAllowedBackupPath("lodnarb.db"))
 
         val forbidden = listOf(
+            "files/SQLite/lodnarb.db",
+            "databases/lodnarb.db",
             "files/models/MARKER_MODEL.gguf",
             "lib/arm64-v8a/libbestagon-bigmoe-server.so",
             "no_backup/bigmoe/state/MARKER_CHAT.bckp",
@@ -61,6 +62,19 @@ class BackupPolicyCoreTest {
         for (path in forbidden) {
             assertFalse("Expected forbidden: $path", BackupPolicyCore.isAllowedBackupPath(path))
         }
+    }
+
+    @Test fun `scrub policy covers tokens, account links, diagnostics, and device-specific config keys`() {
+        assertTrue(BackupPolicyCore.SCRUB_TABLES_DELETE_ALL.contains("mcp_clients"))
+        assertTrue(BackupPolicyCore.SCRUB_TABLES_DELETE_ALL.contains("chatgpt_plan_profiles"))
+        assertTrue(BackupPolicyCore.SCRUB_COLUMN_NULLS.contains("models" to "resume_token"))
+        val sql = BackupPolicyCore.buildConfigScrubSql()
+        assertTrue(sql.contains("model_address:"))
+        assertTrue(sql.contains("%token%"))
+        assertTrue(sql.contains("%secret%"))
+        assertTrue(sql.contains("music_active_song"))
+        assertEquals("handed_to_android", BackupPolicyCore.STATUS_HANDED_TO_ANDROID)
+        assertEquals(30, BackupPolicyCore.MIN_SUPPORTED_SNAPSHOT_API)
     }
 
     @Test fun `size limit applies only to cloud backups above 25 MB`() {

@@ -80,9 +80,15 @@ export function CloudBackupSetting() {
         </Text>
       ) : null}
 
-      {enabled && !overLimit && status?.lastStatus === "backed_up" ? (
+      {enabled && !overLimit && status?.lastStatus === "handed_to_android" ? (
         <Text style={styles.status}>
-          {t("backup.lastBackedUp", { size: formatBytes(status.lastBytes) })}
+          {t("backup.lastHanded", { size: formatBytes(status.lastBytes) })}
+        </Text>
+      ) : null}
+
+      {status?.lastStatus === "unsupported_android_version" ? (
+        <Text style={styles.warning} testID="cloud-backup-unsupported-android">
+          {t("backup.unsupportedAndroid")}
         </Text>
       ) : null}
 

@@ -19,6 +19,12 @@ class LodnarbBackupModule(reactContext: ReactApplicationContext) :
 
     override fun getName(): String = "LodnarbBackup"
 
+    override fun initialize() {
+        super.initialize()
+        // Delete any leftover staged backup copy from a killed or interrupted backup pass.
+        LodnarbBackupAgent.cleanupStageDir(reactApplicationContext)
+    }
+
     @ReactMethod
     fun getStatus(promise: Promise) {
         try {

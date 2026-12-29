@@ -353,8 +353,7 @@ function removeIfPresent(target) {
  * is not ours to remove.
  */
 function removeEmptyUpTo(dir, stopAt) {
-  removeIfPresent(dir);
-  let current = path.dirname(dir);
+  let current = dir;
   while (current.startsWith(stopAt) && current !== stopAt) {
     if (!fs.existsSync(current)) {
       current = path.dirname(current);

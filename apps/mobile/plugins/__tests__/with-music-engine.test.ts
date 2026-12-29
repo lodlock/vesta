@@ -157,4 +157,36 @@ describe("with-music-engine plugin", () => {
     expect(sysSrc).toContain('item.key === "lodnarb.music" && item.value === "true"');
     expect(sysSrc).toContain("if (npu || musicEnabled)");
   });
+
+  it("with-needle-router removes only its own tests when off, leaving Music and BigMoE tests intact", () => {
+    const withRouter = require("../with-needle-router");
+    const testDir = path.join(android, "app/src/test/java/com/postcog/lodnarb");
+    fs.mkdirSync(testDir, { recursive: true });
+    fs.writeFileSync(path.join(testDir, "MusicBridgeCoreTest.kt"), "// music");
+    fs.writeFileSync(path.join(testDir, "BigMoeEngineProcessTest.kt"), "// bigmoe");
+    fs.writeFileSync(path.join(testDir, "RouterHostCoreTest.kt"), "// router");
+
+    const before = process.env.LODNARB_ENABLE_ROUTER;
+    delete process.env.LODNARB_ENABLE_ROUTER;
+    try {
+      const cfg = withRouter({ name: "test", slug: "test", mods: {} });
+      const mod = cfg.mods?.android?.dangerous;
+      if (typeof mod === "function") {
+        // Run the dangerous mod synchronously/async with our temp android root.
+        const maybe = mod({ modRequest: { projectRoot: root, platformProjectRoot: android }, modResults: {} });
+        if (maybe && typeof maybe.then === "function") {
+          return maybe.then(() => {
+            expect(fs.existsSync(path.join(testDir, "RouterHostCoreTest.kt"))).toBe(false);
+            expect(fs.existsSync(path.join(testDir, "MusicBridgeCoreTest.kt"))).toBe(true);
+            expect(fs.existsSync(path.join(testDir, "BigMoeEngineProcessTest.kt"))).toBe(true);
+          });
+        }
+      }
+    } finally {
+      if (before === undefined) delete process.env.LODNARB_ENABLE_ROUTER;
+      else process.env.LODNARB_ENABLE_ROUTER = before;
+    }
+    const routerSrc = fs.readFileSync(path.join(mobile, "plugins/with-needle-router.js"), "utf8");
+    expect(routerSrc).not.toMatch(/function removeEmptyUpTo\(dir, stopAt\)\s*\{\s*removeIfPresent\(dir\)/);
+  });
 });
