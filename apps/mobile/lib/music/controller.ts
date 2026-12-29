@@ -1,7 +1,14 @@
 // Coordinates a song generation around chat engine suspend/restore (brief 042 §5).
 // Order: validate -> suspend chat -> start engine -> wait for terminal state -> fetch result -> ALWAYS restore chat.
 
-import { ChatRestoreError, type ChatEngineSuspender, type ChatRestoreErrorKind, type ChatSuspendToken } from "./chat-suspender";
+import {
+  ChatRestoreError,
+  HashCancelledError,
+  type ChatEngineSuspender,
+  type ChatRestoreErrorKind,
+  type ChatSuspendToken,
+} from "./chat-suspender";
+import type { ModelHashProgress } from "../bigmoe/model-hash";
 import type { MusicEngine, MusicEngineError, MusicEngineState } from "./engine";
 import {
   noopMusicLogger,
@@ -50,6 +57,10 @@ export type MusicRunOutcome =
       error: string;
     }
   | {
+      kind: "suspend_cancelled";
+      jobId: string;
+    }
+  | {
       kind: "failed";
       jobId: string;
       error: MusicEngineError;
@@ -70,6 +81,7 @@ export interface MusicControllerDeps {
   /** Optional persistence hook so an OS kill during a song can restore the chat on next launch. */
   onSongStart?: (jobId: string, token: ChatSuspendToken, startedAt: number) => Promise<void>;
   onSongSettled?: (jobId: string) => Promise<void>;
+  onHashProgress?: (progress: ModelHashProgress) => void;
 }
 
 const TERMINAL: ReadonlySet<MusicEngineState["status"]> = new Set([
@@ -135,6 +147,7 @@ export class MusicController {
   private readonly pollIntervalMs: number;
   private readonly onSongStart?: MusicControllerDeps["onSongStart"];
   private readonly onSongSettled?: MusicControllerDeps["onSongSettled"];
+  private readonly onHashProgress?: MusicControllerDeps["onHashProgress"];
   private activeJobId: string | null = null;
   private seq = 1;
 
@@ -149,6 +162,7 @@ export class MusicController {
     this.pollIntervalMs = deps.pollIntervalMs ?? 50;
     this.onSongStart = deps.onSongStart;
     this.onSongSettled = deps.onSongSettled;
+    this.onHashProgress = deps.onHashProgress;
   }
 
   get currentJobId(): string | null {
@@ -187,7 +201,11 @@ export class MusicController {
 
     try {
       try {
-        token = await this.suspender.suspend({ jobId, device: settings.device });
+        token = await this.suspender.suspend({
+          jobId,
+          device: settings.device,
+          onHashProgress: this.onHashProgress,
+        });
         this.logger({
           level: "info",
           event: "music.chat_suspended",
@@ -195,6 +213,15 @@ export class MusicController {
         });
         await this.onSongStart?.(jobId, token, this.now()).catch(() => undefined);
       } catch (err) {
+        if (err instanceof HashCancelledError) {
+          this.logger({
+            level: "info",
+            event: "music.hash_cancelled",
+            fields: { jobId },
+          });
+          outcome = { kind: "suspend_cancelled", jobId };
+          return outcome;
+        }
         const message = sanitizeMusicMessage(err instanceof Error ? err.message : String(err), draft);
         this.logger({
           level: "error",
@@ -350,7 +377,7 @@ export class MusicController {
         await this.onSongSettled?.(jobId).catch(() => undefined);
       }
       this.activeJobId = null;
-      if (outcome && outcome.kind !== "suspend_failed") {
+      if (outcome && outcome.kind !== "suspend_failed" && outcome.kind !== "suspend_cancelled") {
         outcome.restoreError = restoreError;
         if (restoreErrorKind !== null) {
           outcome.restoreErrorKind = restoreErrorKind;

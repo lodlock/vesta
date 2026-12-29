@@ -89,6 +89,22 @@ function makeController(d: MusicDependencies): MusicController {
     logger: d.logger,
     onSongStart: (jobId, suspendToken, startedAt) => saveActiveSongMarker({ jobId, suspendToken, startedAt }),
     onSongSettled: () => clearActiveSongMarker(),
+    onHashProgress: (progress) => {
+      const pct = progress.bytesTotal > 0 ? Math.round((progress.bytesDone / progress.bytesTotal) * 100) : 0;
+      const text = progress.partCount > 1
+        ? t("music.status.hashingPart", {
+            part: progress.partIndex,
+            parts: progress.partCount,
+            percent: pct,
+          })
+        : t("music.status.hashing", { percent: pct });
+      useMusicAddonStore.setState({
+        isHashing: true,
+        statusText: text,
+        progressText: text,
+        statusTone: "running",
+      });
+    },
   });
 }
 let unsubEngine: (() => void) | null = null;
@@ -209,6 +225,7 @@ export interface MusicStoreState {
   isFakePlayer: boolean;
   engineAvailable: boolean;
   isRunning: boolean;
+  isHashing: boolean;
 
   hydrate: () => Promise<void>;
   setEnabled: (enabled: boolean) => Promise<void>;
@@ -348,6 +365,7 @@ export function resetMusicDependenciesForTests(): void {
     isFakePlayer: true,
     engineAvailable: true,
     isRunning: false,
+    isHashing: false,
   });
 }
 
@@ -369,6 +387,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   isFakePlayer: deps.player.isFake,
   engineAvailable: initialEngine.available,
   isRunning: false,
+  isHashing: false,
 
   hydrate: async () => {
     attachSubscriptions();
@@ -514,6 +533,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       const base = t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) });
       set({
         isRunning: false,
+        isHashing: false,
         songs,
         progressText: "",
         statusTone: outcome.restoreError ? "warning" : "success",
@@ -523,13 +543,23 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       const base = t("music.status.cancelled");
       set({
         isRunning: false,
+        isHashing: false,
         progressText: "",
         statusTone: outcome.restoreError ? "warning" : "idle",
         statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
       });
+    } else if (outcome.kind === "suspend_cancelled") {
+      set({
+        isRunning: false,
+        isHashing: false,
+        progressText: "",
+        statusTone: "idle",
+        statusText: t("music.status.hashCancelled"),
+      });
     } else if (outcome.kind === "suspend_failed") {
       set({
         isRunning: false,
+        isHashing: false,
         progressText: "",
         statusTone: "danger",
         statusText: t("music.status.suspendFailed", { reason: outcome.error }),
@@ -543,6 +573,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       const base = t("music.status.failed", { reason: formatEngineError(outcome.error, draft) });
       set({
         isRunning: false,
+        isHashing: false,
         progressText: "",
         statusTone: "danger",
         statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
@@ -554,6 +585,10 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
 
   cancel: async () => {
     set({ statusText: t("music.status.cancelling"), statusTone: "running" });
+    if (get().isHashing) {
+      deps.suspender.cancelHash?.();
+      return;
+    }
     await controller.cancel();
   },
 

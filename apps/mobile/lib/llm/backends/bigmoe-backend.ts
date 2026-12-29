@@ -202,6 +202,7 @@ export interface SavedBigMoeChat {
 export type BigMoeSuspendOutcome =
   | { mode: "none" }
   | { mode: "busy"; reason: string }
+  | { mode: "hash_cancelled"; reason: string }
   | { mode: "suspended"; saved: SavedBigMoeChat }
   | { mode: "unloaded"; reason: string };
 
@@ -394,7 +395,10 @@ export class BigMoeBackend implements ModelBackend {
    * - Pass the server executable's SHA-256 hash as `llama_commit`.
    * - Always end the server process after suspend.
    */
-  async suspendForMusic(checkpointName: string): Promise<BigMoeSuspendOutcome> {
+  async suspendForMusic(
+    checkpointName: string,
+    opts?: { onHashProgress?: (progress: ModelHashProgress) => void },
+  ): Promise<BigMoeSuspendOutcome> {
     const session = this.session;
     if (!session) return { mode: "none" };
     if (this.loading || this.running) return { mode: "busy", reason: "BigMoE is busy" };
@@ -437,8 +441,12 @@ export class BigMoeBackend implements ModelBackend {
     const dspLibSha256 = id?.dspLibSha256 ?? PINNED_BIGMOE_HASHES["libbestagon-bigmoe-htp-v81.so"];
     let modelSha256: string | null = null;
     try {
-      modelSha256 = await this.resolveModelSha256(native, session.model);
+      modelSha256 = await this.resolveModelSha256(native, session.model, opts?.onHashProgress);
     } catch (err) {
+      if (this.hashCancelled) {
+        // User cancelled hashing: do NOT unload the chat or make the song.
+        return { mode: "hash_cancelled", reason: "hash_cancelled" };
+      }
       await this.unload();
       return { mode: "unloaded", reason: err instanceof Error ? err.message : "model_hash_failed" };
     }
@@ -492,7 +500,11 @@ export class BigMoeBackend implements ModelBackend {
     void this.ports.native()?.cancelHash?.().catch(() => {});
   }
 
-  private async resolveModelSha256(native: BigMoeNative, model: BackendModelRef): Promise<string | null> {
+  private async resolveModelSha256(
+    native: BigMoeNative,
+    model: BackendModelRef,
+    onProgress?: (progress: ModelHashProgress) => void,
+  ): Promise<string | null> {
     if (!native.hashFile && !this.ports.verifiedModelHash) return null;
     this.hashCancelled = false;
     const partPaths = modelParts(plainPath(model.filePath)).map((p) => plainPath(p));
@@ -507,7 +519,7 @@ export class BigMoeBackend implements ModelBackend {
       },
       verified: this.ports.verifiedModelHash ? () => this.ports.verifiedModelHash!(model) : undefined,
       cache: this.ports.modelHashCache,
-      onProgress: this.ports.onHashProgress,
+      onProgress: onProgress ?? this.ports.onHashProgress,
       isCancelled: () => this.hashCancelled,
     });
   }

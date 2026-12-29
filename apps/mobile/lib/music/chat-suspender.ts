@@ -3,12 +3,21 @@
 // - FakeChatEngineSuspender stays for unit and UI tests.
 
 import type { BigMoeRestoreOutcome, BigMoeSuspendOutcome, SavedBigMoeChat } from "../llm/backends/bigmoe-backend";
+import type { ModelHashProgress } from "../bigmoe/model-hash";
 import { acquireEngine, currentEngineOwner, releaseEngine, type EngineClaim } from "../llm/engine-owner";
 import { t } from "../strings";
 
 export interface MusicSuspendReason {
   jobId: string;
   device: "npu" | "auto" | "cpu";
+  onHashProgress?: (progress: ModelHashProgress) => void;
+}
+
+export class HashCancelledError extends Error {
+  constructor(message = "Model hash cancelled.") {
+    super(message);
+    this.name = "HashCancelledError";
+  }
 }
 
 export type ChatSuspendMode = "fake" | "bigmoe_suspended" | "unloaded" | "none";
@@ -39,6 +48,7 @@ export interface ChatEngineSuspender {
   readonly isFake: boolean;
   suspend(reason: MusicSuspendReason): Promise<ChatSuspendToken>;
   restore(token: ChatSuspendToken): Promise<void>;
+  cancelHash?(): void;
 }
 
 export interface FakeSuspenderOptions {
@@ -92,7 +102,11 @@ export class FakeChatEngineSuspender implements ChatEngineSuspender {
 /** Ports for RealChatEngineSuspender so tests can exercise every branch without native devices. */
 export interface RealSuspenderPorts {
   hasBigMoeSession(): boolean;
-  suspendBigMoe(checkpointName: string): Promise<BigMoeSuspendOutcome>;
+  suspendBigMoe(
+    checkpointName: string,
+    opts?: { onHashProgress?: (progress: ModelHashProgress) => void },
+  ): Promise<BigMoeSuspendOutcome>;
+  cancelBigMoeHash?(): void;
   restoreBigMoe(saved: SavedBigMoeChat): Promise<BigMoeRestoreOutcome>;
   hasOtherLocalModel(): boolean;
   unloadOtherLocalModel(): Promise<boolean>;
@@ -115,9 +129,13 @@ export function createDefaultRealSuspenderPorts(): RealSuspenderPorts {
       const { bigMoeBackend } = require("../llm/backends/bigmoe-instance") as typeof import("../llm/backends/bigmoe-instance");
       return bigMoeBackend.hasLoadedSession();
     },
-    suspendBigMoe: (name) => {
+    suspendBigMoe: (name, opts) => {
       const { bigMoeBackend } = require("../llm/backends/bigmoe-instance") as typeof import("../llm/backends/bigmoe-instance");
-      return bigMoeBackend.suspendForMusic(name);
+      return bigMoeBackend.suspendForMusic(name, opts);
+    },
+    cancelBigMoeHash: () => {
+      const { bigMoeBackend } = require("../llm/backends/bigmoe-instance") as typeof import("../llm/backends/bigmoe-instance");
+      bigMoeBackend.cancelModelHash();
     },
     restoreBigMoe: (saved) => {
       const { bigMoeBackend } = require("../llm/backends/bigmoe-instance") as typeof import("../llm/backends/bigmoe-instance");
@@ -177,7 +195,13 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
 
       if (this.ports.hasBigMoeSession()) {
         const name = checkpointNameForJob(reason.jobId);
-        const outcome = await this.ports.suspendBigMoe(name);
+        const outcome = await this.ports.suspendBigMoe(name, {
+          onHashProgress: reason.onHashProgress,
+        });
+        if (outcome.mode === "hash_cancelled") {
+          this.releaseClaim();
+          throw new HashCancelledError();
+        }
         if (outcome.mode === "busy") {
           this.releaseClaim();
           throw new Error(outcome.reason || t("music.error.chatBusy"));
@@ -241,6 +265,10 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
     } finally {
       this.releaseClaim();
     }
+  }
+
+  cancelHash(): void {
+    this.ports.cancelBigMoeHash?.();
   }
 
   private releaseClaim(): void {

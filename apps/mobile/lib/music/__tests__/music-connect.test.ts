@@ -287,4 +287,44 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect(err.kind).toBe("no_room");
     expect(err.fileKept).toBe(true);
   });
+
+  it("shows model hash progress with Cancel; cancel skips song and keeps chat loaded (brief 046 §10)", async () => {
+    let cancelCalled = false;
+    let resolveSuspend!: (v: import("../../llm/backends/bigmoe-backend").BigMoeSuspendOutcome) => void;
+    const { ports } = makePorts({
+      suspendBigMoe: async (_name, opts) => {
+        opts?.onHashProgress?.({ partIndex: 1, partCount: 2, bytesDone: 500, bytesTotal: 1000 });
+        return new Promise((resolve) => {
+          resolveSuspend = resolve;
+        });
+      },
+      cancelBigMoeHash: () => {
+        cancelCalled = true;
+        resolveSuspend({ mode: "hash_cancelled", reason: "hash_cancelled" });
+      },
+    });
+    const suspender = new RealChatEngineSuspender(ports);
+    const engine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 1 });
+    configureMusicDependencies({ engine, suspender, songStore: new InMemoryMusicSongStore() });
+    useMusicAddonStore.getState().updateField("style", DRAFT.style);
+    useMusicAddonStore.getState().updateField("lyrics", DRAFT.lyrics);
+
+    const run = useMusicAddonStore.getState().generate();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(useMusicAddonStore.getState().isHashing).toBe(true);
+    expect(useMusicAddonStore.getState().progressText).toBe(
+      t("music.status.hashingPart", { part: 1, parts: 2, percent: 50 }),
+    );
+
+    await useMusicAddonStore.getState().cancel();
+    const outcome = await run;
+
+    expect(cancelCalled).toBe(true);
+    expect(outcome.kind).toBe("suspend_cancelled");
+    expect(useMusicAddonStore.getState().isHashing).toBe(false);
+    expect(useMusicAddonStore.getState().isRunning).toBe(false);
+    expect(useMusicAddonStore.getState().statusText).toBe(t("music.status.hashCancelled"));
+    expect(useMusicAddonStore.getState().songs).toHaveLength(0);
+    expect(currentEngineOwner()).toBeNull();
+  });
 });
