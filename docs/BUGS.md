@@ -5082,7 +5082,7 @@ row; it now asks the engine.
   that holds the signing key.
 
 ### 172. GitHub's machine is shut down while it compiles the app
-**Status:** Cause found, fix not proven on GitHub yet (2026-12-29, two runs lost).
+**Status:** Fixed; a test build passed on GitHub on 2026-12-29 (at least 4.2 GB stayed free, 0.7 GB of swap used).
 
 - **Cause:** memory. The public app compiles llama.rn from source, and llama.rn links with link-time optimisation.
   Linking one of its seven engines takes 2.9 GB (measured on a PC). Ninja starts six jobs at once on GitHub's

@@ -121,12 +121,12 @@ Write tests with invented words that show the same fault.
 
 ## How long it takes
 
-Not yet measured on GitHub; replace these with real times after the first runs.
+On GitHub:
 
 | Step | Expectation |
 |---|---|
 | Type check and tests | 2 to 3 minutes (measured) |
-| App, after approval | 30 to 60 minutes; it has no cache and needs none |
+| App, after approval | 30 minutes (measured without music); it has no cache and needs none |
 | Bestagon engine, not cached | 1 h 44 min (measured) |
 | Bestagon engine from the cache | a few minutes |
 | Music engine | not measured; it starts after the Bestagon engine |

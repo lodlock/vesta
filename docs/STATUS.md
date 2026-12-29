@@ -22,7 +22,7 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 - **NPU engine:** Bestagon at the commit in `apps/mobile/plugins/bestagon-source.json`, with suspending. The pair was
   tried on a phone outside LODNARB. The expert cache is a fixed 2500 MB (BIGMOE-BACKEND.md): "auto" left 0.6 GB free.
 - **GitHub:** the tests and the Bestagon engine (1 h 44 min, now stored) have passed there, and the signing key opens.
-  No app has been finished yet: the machine ran out of memory twice while linking (BUGS #172). The fix is in, not proven.
+  A test build without the key passed on 29 December, without music, in half an hour (`5e08bed`). No signed app yet.
 - **Off on purpose:** the Vulkan engine (variable `VULKAN_ENGINE`), GenieX and QNN (not in a public app).
 
 ## What the next app adds to 0.4.1.14054
@@ -42,9 +42,8 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
 
 ## Next steps, in this order
 
-1. YuE2's pinned commit must be on GitHub. Then a test build without the key, with music, and when it is green the
-   first signed app from *Public APK*. Put the real times into
-   the table in REMOTE-DEVELOPMENT.md.
+1. A test build without the key, with music, and when it is green the first signed app from *Public APK*. Put the
+   time of the music engine into the table in REMOTE-DEVELOPMENT.md.
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.
 4. Then new work: `DEVELOPMENT_INDEX.md`, and the "Open" table in [LIMITS.md](LIMITS.md).
