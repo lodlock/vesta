@@ -2,6 +2,7 @@
 // the next launch tells the user and restores the suspended chat model.
 
 import { getConfig, setConfig } from "../storage/database";
+import type { EngineClaim } from "../llm/engine-owner";
 import type { ChatSuspendToken } from "./chat-suspender";
 
 export const MUSIC_ACTIVE_SONG_KEY = "music_active_song";
@@ -88,6 +89,101 @@ export async function ensureMusicRecoveryBeforeModelLoad(
 /** Allows the next chat model load to retry restoring a saved chat left on disk after `no_room`. */
 export function allowMusicRecoveryRetry(): void {
   bootRecoveryChecked = false;
+}
+
+export interface RestoreBeforeLoadParams {
+  /** The model id about to be loaded (null when unknown). */
+  wantedModelId: string | null;
+  /** Optional lazy resolver for the compute mode that will be used for `wantedModelId`. */
+  resolveWantedCompute?: (modelId: string) => Promise<string | null>;
+  /** True when any local model is already resident in memory. */
+  isAlreadyLoaded: () => boolean;
+  /** Live claim already held by the caller (e.g. a chat turn's claim). */
+  claim?: EngineClaim;
+  /** Runs the actual restore with the saved token and optional caller claim. */
+  restore: (token: ChatSuspendToken, claim?: EngineClaim) => Promise<void>;
+}
+
+/**
+ * Unified recovery step before EVERY chat model load (`loadSelectedModel`, `prepareEngine`,
+ * `activate`):
+ * - Waits for any in-flight boot recovery first.
+ * - If no marker exists, returns `false`.
+ * - If a model is ALREADY loaded, drops the marker without touching the loaded model.
+ * - Restores ONLY when the wanted model (and compute choice, when known) matches the saved chat.
+ * - Otherwise drops the marker without starting BigMoE or touching any model.
+ * - Clears the marker after the attempt so a failed restore falls through to the normal load.
+ */
+export async function maybeRestoreSavedChatBeforeLoad(
+  params: RestoreBeforeLoadParams,
+): Promise<boolean> {
+  const existing = currentBootRecoveryPromise();
+  if (existing) {
+    await existing.catch(() => undefined);
+  }
+  if (bootRecoveryChecked && !existing) {
+    // Still check quickly only if a retry might be pending; `allowMusicRecoveryRetry` clears `bootRecoveryChecked`.
+    return false;
+  }
+
+  let restored = false;
+  let tracked!: Promise<void>;
+  const work = (async () => {
+    const marker = await loadActiveSongMarker().catch(() => null);
+    if (!marker) {
+      bootRecoveryChecked = true;
+      return;
+    }
+
+    // Never touch or unload an already-resident model.
+    if (params.isAlreadyLoaded()) {
+      await clearActiveSongMarker().catch(() => undefined);
+      bootRecoveryChecked = true;
+      return;
+    }
+
+    const token = marker.suspendToken;
+    const saved = token?.mode === "bigmoe_suspended" ? token.saved : undefined;
+    if (!token || !saved) {
+      await clearActiveSongMarker().catch(() => undefined);
+      bootRecoveryChecked = true;
+      return;
+    }
+
+    // Only restore if the model wanted NOW is the saved model (with the same compute mode when known).
+    if (!params.wantedModelId || params.wantedModelId !== saved.model.id) {
+      await clearActiveSongMarker().catch(() => undefined);
+      bootRecoveryChecked = true;
+      return;
+    }
+    if (params.resolveWantedCompute) {
+      const wantedCompute = await params.resolveWantedCompute(params.wantedModelId).catch(() => null);
+      if (wantedCompute !== null && wantedCompute !== saved.compute) {
+        await clearActiveSongMarker().catch(() => undefined);
+        bootRecoveryChecked = true;
+        return;
+      }
+    }
+
+    // Clear after the attempt regardless of outcome: if restore fails for any reason,
+    // the caller proceeds immediately to the normal load (which would overwrite/delete the file anyway).
+    try {
+      await params.restore(token, params.claim);
+      restored = true;
+    } catch {
+      restored = false;
+    } finally {
+      await clearActiveSongMarker().catch(() => undefined);
+      bootRecoveryChecked = true;
+    }
+  })();
+
+  tracked = work.finally(() => {
+    if (bootRecoveryPromise === tracked) bootRecoveryPromise = null;
+  });
+  bootRecoveryPromise = tracked;
+  await tracked;
+  return restored;
 }
 
 export function resetMusicRecoveryForTests(): void {

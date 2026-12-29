@@ -1197,6 +1197,18 @@ async function runActivation(
     }
   }
   try {
+    // Unified music-recovery step before EVERY activation: drops a mismatched/stale marker
+    // without touching any model, or restores if the chosen model matches the saved chat.
+    const musicStore = require("../music/store") as typeof import("../music/store");
+    const restored = await musicStore.runMusicRecoveryBeforeChatLoad({
+      wantedModelId: model.id,
+      isAlreadyLoaded: () => isLoaded(),
+    });
+    if (restored && isLoaded()) {
+      await setActiveModel(id);
+      await get().refresh();
+      return;
+    }
     const perf = perfToLlmOptions(await getPerfSettings());
     await timedLoad(model, null, () => loadModel(model.filePath, {
       ...perf,

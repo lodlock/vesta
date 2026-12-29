@@ -30,6 +30,7 @@ import {
 import {
   configureMusicDependencies,
   resetMusicDependenciesForTests,
+  runMusicRecoveryBeforeChatLoad,
   useMusicAddonStore,
 } from "../store";
 import { DEFAULT_MUSIC_SETTINGS } from "../types";
@@ -854,5 +855,125 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     // Second call must run freshly and succeed (not return the rejected cached promise).
     await useMusicAddonStore.getState().hydrate();
     expect(useMusicAddonStore.getState().loaded).toBe(true);
+  });
+
+  it("053 §B1: real restore + real engine owner across no_room -> message, other model, and already loaded (no reset)", async () => {
+    const starts: Array<{ kind: string; modelId: string; stateKeep: string | null }> = [];
+    let resident = false;
+    let unloads = 0;
+    let restoreAttempts = 0;
+
+    const { ports } = makePorts({
+      restoreBigMoe: async (saved) => {
+        restoreAttempts += 1;
+        if (restoreAttempts === 1) {
+          return { ok: false, kind: "no_room", fileKept: true, reason: "NPU busy" };
+        }
+        starts.push({ kind: "restore", modelId: saved.model.id ?? "", stateKeep: saved.name });
+        resident = true;
+        return { ok: true, restored: true, nTokens: saved.expectedTokens };
+      },
+      unloadOtherLocalModel: async () => {
+        unloads += 1;
+        return true;
+      },
+    });
+    const suspender = new RealChatEngineSuspender(ports);
+    configureMusicDependencies({
+      engine: new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 1 }),
+      suspender,
+      songStore: new InMemoryMusicSongStore(),
+    });
+
+    // --- Scenario 1: no_room -> user sends a message (turn holds live chat claim) -> 1 start with stateKeep ---
+    useMusicAddonStore.getState().updateField("style", DRAFT.style);
+    useMusicAddonStore.getState().updateField("lyrics", DRAFT.lyrics);
+    const out1 = await useMusicAddonStore.getState().generate();
+    expect(out1.kind).toBe("completed");
+    if (out1.kind === "completed") expect(out1.restoreErrorKind).toBe("no_room");
+    expect(await loadActiveSongMarker()).not.toBeNull();
+
+    const turn = acquireEngine({ surface: "chat", conversationId: "c1", state: "loading" });
+    if (!turn.acquired) throw new Error("expected chat claim");
+    const restored1 = await runMusicRecoveryBeforeChatLoad({
+      wantedModelId: SAVED_CHAT.model.id ?? null,
+      claim: turn.claim,
+      isAlreadyLoaded: () => resident,
+    });
+    expect(restored1).toBe(true);
+    expect(resident).toBe(true);
+    expect(starts).toHaveLength(1);
+    expect(starts[0].stateKeep).toMatch(/^music-/);
+    // Turn claim MUST still be held (not replaced or released by restore!).
+    expect(currentEngineOwner()?.turnId).toBe(turn.claim.turnId);
+    expect(await loadActiveSongMarker()).toBeNull();
+    releaseEngine(turn.claim);
+
+    // --- Scenario 2: no_room -> another model chosen (NO reset in between!) -> no BigMoE start, marker dropped ---
+    resident = false;
+    restoreAttempts = 0;
+    starts.length = 0;
+    const out2 = await useMusicAddonStore.getState().generate();
+    if (out2.kind === "completed") expect(out2.restoreErrorKind).toBe("no_room");
+    expect(await loadActiveSongMarker()).not.toBeNull();
+
+    const restoredOther = await runMusicRecoveryBeforeChatLoad({
+      wantedModelId: "other-llama-model",
+      isAlreadyLoaded: () => resident,
+    });
+    expect(restoredOther).toBe(false);
+    expect(starts).toHaveLength(0);
+    expect(await loadActiveSongMarker()).toBeNull();
+    // Simulate chosen other model loaded, then chat screen shown -> still no BigMoE start or unload.
+    resident = true;
+    await useMusicAddonStore.getState().hydrate();
+    expect(starts).toHaveLength(0);
+    expect(unloads).toBe(0);
+
+    // --- Scenario 3: no_room -> normal load happened -> chat screen shown -> no unload, marker dropped ---
+    resident = false;
+    restoreAttempts = 0;
+    starts.length = 0;
+    const out3 = await useMusicAddonStore.getState().generate();
+    if (out3.kind === "completed") expect(out3.restoreErrorKind).toBe("no_room");
+    expect(await loadActiveSongMarker()).not.toBeNull();
+
+    resident = true; // normal load finished elsewhere
+    const restoredWhileLoaded = await runMusicRecoveryBeforeChatLoad({
+      wantedModelId: SAVED_CHAT.model.id ?? null,
+      isAlreadyLoaded: () => resident,
+    });
+    expect(restoredWhileLoaded).toBe(false);
+    expect(starts).toHaveLength(0);
+    expect(unloads).toBe(0);
+    expect(await loadActiveSongMarker()).toBeNull();
+  });
+
+  it("053 §B1: saves marker even when cancelled during suspend and restore returns no_room", async () => {
+    let releaseSuspend!: () => void;
+    const { ports } = makePorts({
+      suspendBigMoe: async (name) => {
+        await new Promise<void>((r) => { releaseSuspend = r; });
+        return { mode: "suspended", saved: { ...SAVED_CHAT, name } };
+      },
+      restoreBigMoe: async () => ({ ok: false, kind: "no_room", fileKept: true, reason: "NPU busy" }),
+    });
+    const engine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 5 });
+    const ctrl = new MusicController({
+      engine,
+      suspender: new RealChatEngineSuspender(ports),
+      songStore: new InMemoryMusicSongStore(),
+      nextJobId: () => "b1-cancel-noroom",
+      onSongStart: (jobId, suspendToken, startedAt) => saveActiveSongMarker({ jobId, suspendToken, startedAt }),
+      onSongSettled: () => clearActiveSongMarker(),
+    });
+    const run = ctrl.run(DEFAULT_MUSIC_SETTINGS, DRAFT);
+    await new Promise((r) => setTimeout(r, 10));
+    await ctrl.cancel();
+    releaseSuspend();
+    const out = await run;
+    expect(out.kind).toBe("cancelled");
+    if (out.kind === "cancelled") expect(out.restoreErrorKind).toBe("no_room");
+    expect((await loadActiveSongMarker())?.jobId).toBe("b1-cancel-noroom");
   });
 });

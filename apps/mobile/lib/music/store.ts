@@ -32,10 +32,12 @@ import {
   allowMusicRecoveryRetry,
   clearActiveSongMarker,
   loadActiveSongMarker,
+  maybeRestoreSavedChatBeforeLoad,
   resetMusicRecoveryForTests,
   saveActiveSongMarker,
   trackMusicRecovery,
 } from "./recovery";
+import type { EngineClaim } from "../llm/engine-owner";
 import { noopMusicLogger, sanitizeMusicMessage, type MusicLogger } from "./privacy";
 import { extractSongLibraryId, sqliteMusicSongStore, type MusicSongStore } from "./songs";
 import {
@@ -430,6 +432,34 @@ export function configureMusicDependencies(overrides: Partial<MusicDependencies>
   attachSubscriptions();
 }
 
+/**
+ * Shared entry point called before EVERY chat model load (`loadSelectedModel`, `prepareEngine`,
+ * `activate`). Uses the currently configured suspender so tests can exercise the real restore path.
+ */
+export function runMusicRecoveryBeforeChatLoad(params: {
+  wantedModelId: string | null;
+  resolveWantedCompute?: (modelId: string) => Promise<string | null>;
+  isAlreadyLoaded?: () => boolean;
+  claim?: EngineClaim;
+}): Promise<boolean> {
+  const isAlreadyLoaded =
+    params.isAlreadyLoaded ??
+    (() => {
+      try {
+        return (require("../llm/llm-engine") as typeof import("../llm/llm-engine")).isLoaded();
+      } catch {
+        return false;
+      }
+    });
+  return maybeRestoreSavedChatBeforeLoad({
+    wantedModelId: params.wantedModelId,
+    resolveWantedCompute: params.resolveWantedCompute,
+    isAlreadyLoaded,
+    claim: params.claim,
+    restore: (token, claim) => deps.suspender.restore(token, claim ? { claim } : undefined),
+  });
+}
+
 export function resetMusicDependenciesForTests(): void {
   deps = {
     engine: new FakeMusicEngine({ installedModels: [] }),
@@ -521,6 +551,17 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         const recoveryWork = (async () => {
           const marker = await loadActiveSongMarker().catch(() => null);
           if (!marker) return;
+          // If a model is already resident, drop the stale marker without unloading/replacing it.
+          let alreadyLoaded = false;
+          try {
+            alreadyLoaded = (require("../llm/llm-engine") as typeof import("../llm/llm-engine")).isLoaded();
+          } catch {
+            alreadyLoaded = false;
+          }
+          if (alreadyLoaded) {
+            await clearActiveSongMarker().catch(() => undefined);
+            return;
+          }
           if (marker.suspendToken) {
             try {
               await deps.suspender.restore(marker.suspendToken);

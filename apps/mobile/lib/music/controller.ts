@@ -212,6 +212,8 @@ export class MusicController {
           onHashProgress: this.onHashProgress,
         });
         this.onHashDone?.();
+        // Save the marker immediately after suspend so even a cancel followed by no_room keeps it.
+        await this.onSongStart?.(jobId, token, this.now()).catch(() => undefined);
         if (this.cancelRequested) {
           this.logger({
             level: "info",
@@ -226,7 +228,6 @@ export class MusicController {
           event: "music.chat_suspended",
           fields: { jobId, hadLoadedModel: token.hadLoadedModel },
         });
-        await this.onSongStart?.(jobId, token, this.now()).catch(() => undefined);
       } catch (err) {
         this.onHashDone?.();
         if (err instanceof HashCancelledError) {

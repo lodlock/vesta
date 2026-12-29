@@ -4,7 +4,7 @@
 
 import type { BigMoeRestoreOutcome, BigMoeSuspendOutcome, SavedBigMoeChat } from "../llm/backends/bigmoe-backend";
 import type { ModelHashProgress } from "../bigmoe/model-hash";
-import { acquireEngine, currentEngineOwner, releaseEngine, type EngineClaim } from "../llm/engine-owner";
+import { acquireEngine, claimIsLive, currentEngineOwner, releaseEngine, type EngineClaim } from "../llm/engine-owner";
 import type { RestReason } from "../low-memory/state";
 import { t } from "../strings";
 
@@ -48,7 +48,7 @@ export class ChatRestoreError extends Error {
 export interface ChatEngineSuspender {
   readonly isFake: boolean;
   suspend(reason: MusicSuspendReason): Promise<ChatSuspendToken>;
-  restore(token: ChatSuspendToken): Promise<void>;
+  restore(token: ChatSuspendToken, opts?: { claim?: EngineClaim }): Promise<void>;
   cancelHash?(): void;
 }
 
@@ -301,10 +301,11 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
     }
   }
 
-  async restore(token: ChatSuspendToken): Promise<void> {
-    // Recovery after an OS kill calls restore() with no activeClaim; take the system claim so
-    // boot/chat loads wait until restore finishes.
-    if (!this.activeClaim) {
+  async restore(token: ChatSuspendToken, opts?: { claim?: EngineClaim }): Promise<void> {
+    // When called from a turn's `prepareEngine`, reuse the turn's own live claim rather than
+    // trying to take a `"system"` claim (which would fail against the turn itself).
+    const externalClaim = opts?.claim && claimIsLive(opts.claim) ? opts.claim : null;
+    if (!externalClaim && !this.activeClaim) {
       const acquireFn = this.ports.acquire ?? (() => acquireEngine({ surface: "system", state: "loading", reason: "music" }));
       const taken = acquireFn();
       if (!taken.acquired) {
@@ -331,7 +332,9 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
       this.ports.updateModelStatus?.();
       // For "unloaded": leave modelResting="memory" so the next chat message loads and reads history.
     } finally {
-      this.releaseClaim();
+      if (!externalClaim) {
+        this.releaseClaim();
+      }
     }
   }
 
