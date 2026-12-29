@@ -35,6 +35,7 @@ export type MusicRunOutcome =
       jobId: string;
       song: MusicSongRecord;
       deviceUsed: "npu" | "cpu";
+      saveError?: string | null;
       restoreError: string | null;
       restoreErrorKind?: ChatRestoreErrorKind | null;
     }
@@ -79,7 +80,14 @@ export interface MusicControllerDeps {
   now?: () => number;
   pollIntervalMs?: number;
   /** Optional persistence hook so an OS kill during a song can restore the chat on next launch. */
-  onSongStart?: (jobId: string, token: ChatSuspendToken, startedAt: number) => Promise<void>;
+  onSongStart?: (
+    jobId: string,
+    token: ChatSuspendToken,
+    startedAt: number,
+    outputDirsBeforeStart?: string[] | null,
+  ) => Promise<void>;
+  /** Updates the persisted marker to `"finished"` as soon as the engine reports success (before DB save). */
+  onSongFinished?: (jobId: string, token: ChatSuspendToken, startedAt: number) => Promise<void>;
   onSongSettled?: (jobId: string) => Promise<void>;
   onHashProgress?: (progress: ModelHashProgress) => void;
   onHashDone?: () => void;
@@ -200,9 +208,55 @@ export class MusicController {
     });
 
     let token: ChatSuspendToken | null = null;
+    let startedAt = this.now();
+    let beforeDirs: string[] | null = null;
+    let engineStartAccepted = false;
+    let engineConfirmedStopped = false;
+    let jobCompleted = false;
     let restoreError: string | null = null;
     let restoreErrorKind: ChatRestoreErrorKind | null = null;
     let outcome: MusicRunOutcome | null = null;
+
+    const listSavedAudioPaths = async (): Promise<string[]> => {
+      try {
+        return (await this.songStore.list()).map((s) => s.filePath);
+      } catch {
+        return [];
+      }
+    };
+
+    const cleanupThisJobIfSafe = async (): Promise<void> => {
+      if (!engineStartAccepted || jobCompleted || !engineConfirmedStopped) return;
+      const savedAudioPaths = await listSavedAudioPaths();
+      await this.engine
+        .cleanupCancelledJob?.(jobId, { beforeDirs, savedAudioPaths })
+        .catch(() => false);
+    };
+
+    const cancelAndConfirmStopped = async (): Promise<boolean> => {
+      if (!engineStartAccepted) return false;
+      await this.engine.cancel(jobId).catch(() => undefined);
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        try {
+          const st = await this.engine.state(jobId);
+          if (st.jobId === jobId && TERMINAL.has(st.status)) {
+            if (st.status === "completed") {
+              jobCompleted = true;
+              return false;
+            }
+            return true;
+          }
+          if (st.status === "idle") {
+            return true;
+          }
+        } catch {
+          return false;
+        }
+        await new Promise((r) => setTimeout(r, Math.max(10, Math.min(this.pollIntervalMs, 100))));
+      }
+      return false;
+    };
 
     try {
       try {
@@ -214,7 +268,8 @@ export class MusicController {
         });
         this.onHashDone?.();
         // Save the marker immediately after suspend so even a cancel followed by no_room keeps it.
-        await this.onSongStart?.(jobId, token, this.now()).catch(() => undefined);
+        startedAt = this.now();
+        await this.onSongStart?.(jobId, token, startedAt, null).catch(() => undefined);
         if (this.cancelRequested) {
           this.logger({
             level: "info",
@@ -260,6 +315,11 @@ export class MusicController {
         return outcome;
       }
 
+      beforeDirs = (await this.engine.snapshotOutputDirs?.().catch(() => null)) ?? null;
+      if (token && beforeDirs !== null) {
+        await this.onSongStart?.(jobId, token, startedAt, beforeDirs).catch(() => undefined);
+      }
+
       const start = await this.engine.start(request);
       if (!start.ok) {
         const safeErr: MusicEngineError = {
@@ -274,16 +334,18 @@ export class MusicController {
         outcome = { kind: "failed", jobId, error: safeErr, restoreError: null };
         return outcome;
       }
+      engineStartAccepted = true;
 
       if (this.cancelRequested) {
         await this.engine.cancel(jobId).catch(() => undefined);
       }
 
       const finalState = await waitForTerminalState(this.engine, jobId, this.pollIntervalMs);
+      engineConfirmedStopped = true;
 
       if (finalState.status === "cancelled") {
         // v1 does not offer unfinished songs: remove job files and checkpoints right away.
-        await this.engine.cleanupCancelledJob?.(jobId).catch(() => false);
+        await cleanupThisJobIfSafe();
         this.logger({
           level: "info",
           event: "music.job_cancelled",
@@ -295,7 +357,7 @@ export class MusicController {
 
       if (finalState.status === "failed") {
         // v1 does not offer unfinished/failed songs: remove job files and checkpoints right away.
-        await this.engine.cleanupCancelledJob?.(jobId).catch(() => false);
+        await cleanupThisJobIfSafe();
         const safeErr: MusicEngineError = {
           code: finalState.error?.code ?? "engine_failed",
           detail: finalState.error?.detail ? sanitizeMusicMessage(finalState.error.detail, draft) : undefined,
@@ -309,6 +371,12 @@ export class MusicController {
         return outcome;
       }
 
+      // Mark finished as soon as the engine reports success (BEFORE reading result or saving DB),
+      // so a later no_room restore or DB save failure can NEVER delete the finished song.
+      jobCompleted = true;
+      await this.onSongFinished?.(jobId, token!, startedAt).catch(() => undefined);
+      await this.engine.markJobFinished?.(jobId).catch(() => undefined);
+
       const result = await this.engine.result(jobId);
       if (!result) {
         outcome = { kind: "failed", jobId, error: { code: "engine_failed" }, restoreError: null };
@@ -317,7 +385,7 @@ export class MusicController {
 
       // Guard against silent NPU -> CPU fallback even if an engine implementation misbehaves.
       if (settings.device === "npu" && result.deviceUsed !== "npu") {
-        await this.engine.cleanupCancelledJob?.(result.libraryId ?? jobId).catch(() => false);
+        // Keep the audio safe (never delete a finished file); refuse to record it as an NPU song.
         const safeErr: MusicEngineError = { code: "unexpected_device_fallback" };
         this.logger({
           level: "error",
@@ -350,8 +418,19 @@ export class MusicController {
         lyricsBytes: content.lyricsBytes,
         abcBytes: content.abcBytes,
       };
-      await this.songStore.save(song);
-      if (settings.keepSongTexts && this.songTextStore) {
+      let saveError: string | null = null;
+      try {
+        await this.songStore.save(song);
+      } catch (saveErr) {
+        // Keep the finished audio file on disk and tell the user honestly.
+        saveError = sanitizeMusicMessage(saveErr instanceof Error ? saveErr.message : String(saveErr), draft);
+        this.logger({
+          level: "error",
+          event: "music.song_save_failed",
+          fields: sanitizeMusicLogFields({ jobId, detail: saveError }, draft),
+        });
+      }
+      if (!saveError && settings.keepSongTexts && this.songTextStore) {
         try {
           await this.songTextStore.save(jobId, {
             style: request.style,
@@ -368,7 +447,7 @@ export class MusicController {
             ),
           });
         }
-      } else {
+      } else if (!settings.keepSongTexts) {
         // User opted out of keeping song texts: remove replay/job/info files and embedded tags on disk.
         const libraryId = result.libraryId ?? extractSongLibraryId(song);
         await this.engine.scrubSongTexts?.(libraryId).catch(() => false);
@@ -386,10 +465,18 @@ export class MusicController {
           faultCount: result.faults.length,
         },
       });
-      outcome = { kind: "completed", jobId, song, deviceUsed: result.deviceUsed, restoreError: null };
+      outcome = { kind: "completed", jobId, song, deviceUsed: result.deviceUsed, saveError, restoreError: null };
       return outcome;
     } catch (err) {
-      await this.engine.cleanupCancelledJob?.(jobId).catch(() => false);
+      // Never delete if the job never started or already completed.
+      // For an unclear mid-run error, cancel and confirm stopped first; if unproven, delete nothing.
+      if (engineStartAccepted && !jobCompleted) {
+        const stopped = engineConfirmedStopped || (await cancelAndConfirmStopped());
+        if (stopped) {
+          engineConfirmedStopped = true;
+          await cleanupThisJobIfSafe();
+        }
+      }
       const detail = sanitizeMusicMessage(err instanceof Error ? err.message : String(err), draft);
       this.logger({
         level: "error",

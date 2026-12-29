@@ -7,10 +7,16 @@ import type { ChatSuspendToken } from "./chat-suspender";
 
 export const MUSIC_ACTIVE_SONG_KEY = "music_active_song";
 
+export type ActiveSongStage = "running" | "finished";
+
 export interface ActiveSongMarker {
   jobId: string;
   startedAt: number;
   suspendToken: ChatSuspendToken | null;
+  /** `"finished"` once the engine reports success (before DB save); never cleaned up as a killed job. */
+  stage?: ActiveSongStage;
+  /** Output folder names present BEFORE `engine.start()`, so a new process deletes only the interrupted job. */
+  outputDirsBeforeStart?: string[] | null;
 }
 
 export async function saveActiveSongMarker(marker: ActiveSongMarker): Promise<void> {
@@ -31,6 +37,10 @@ export async function loadActiveSongMarker(): Promise<ActiveSongMarker | null> {
       jobId: parsed.jobId,
       startedAt: typeof parsed.startedAt === "number" ? parsed.startedAt : Date.now(),
       suspendToken: parsed.suspendToken ?? null,
+      stage: parsed.stage === "finished" ? "finished" : "running",
+      outputDirsBeforeStart: Array.isArray(parsed.outputDirsBeforeStart)
+        ? parsed.outputDirsBeforeStart.filter((x): x is string => typeof x === "string")
+        : null,
     };
   } catch {
     return null;
@@ -103,7 +113,7 @@ export interface RestoreBeforeLoadParams {
   /** Runs the actual restore with the saved token and optional caller claim. */
   restore: (token: ChatSuspendToken, claim?: EngineClaim) => Promise<void>;
   /** Optional cleanup hook to remove the killed song's job/text files on recovery. */
-  cleanupKilledJob?: (jobId: string) => Promise<unknown>;
+  cleanupKilledJob?: (jobId: string, beforeDirs: string[] | null) => Promise<unknown>;
 }
 
 /**
@@ -137,8 +147,11 @@ export async function maybeRestoreSavedChatBeforeLoad(
       return;
     }
 
-    // Remove any leftover job folder/texts from the interrupted song.
-    await params.cleanupKilledJob?.(marker.jobId).catch(() => undefined);
+    // Remove leftover job folder/texts ONLY for an interrupted (`running`) song whose before-list exists.
+    // Never clean up a `finished` marker (e.g. a completed song whose chat restore returned `no_room`).
+    if (marker.stage !== "finished" && Array.isArray(marker.outputDirsBeforeStart)) {
+      await params.cleanupKilledJob?.(marker.jobId, marker.outputDirsBeforeStart).catch(() => undefined);
+    }
 
     // Never touch or unload an already-resident model.
     if (params.isAlreadyLoaded()) {

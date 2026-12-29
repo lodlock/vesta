@@ -1279,6 +1279,7 @@ export const EN = {
   "music.status.appEndedNoRoom": "Android ended the app while a song was being made. Not enough NPU memory to restore the chat right now; your saved chat state was kept and will be retried on the next load (your messages are safe in history).",
   "music.status.appEndedFallback": "Android ended the app while a song was being made. Your chat could not be restored and will reload from history next time.",
   "music.status.appEndedNoChat": "Android ended the app while a song was being made.",
+  "music.status.songSaveFailed": "{status} The audio file was kept on disk, but saving it to your song list failed: {reason}",
   "music.status.hashing": "Checking model file ({percent}%)...",
   "music.status.hashingPart": "Checking model part {part}/{parts} ({percent}%)...",
   "music.status.hashCancelled": "Model check cancelled. Your chat stayed loaded.",

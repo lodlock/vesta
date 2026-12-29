@@ -96,7 +96,22 @@ function makeController(d: MusicDependencies): MusicController {
     songStore: d.songStore,
     songTextStore: d.songTextStore,
     logger: d.logger,
-    onSongStart: (jobId, suspendToken, startedAt) => saveActiveSongMarker({ jobId, suspendToken, startedAt }),
+    onSongStart: (jobId, suspendToken, startedAt, outputDirsBeforeStart) =>
+      saveActiveSongMarker({
+        jobId,
+        suspendToken,
+        startedAt,
+        stage: "running",
+        outputDirsBeforeStart: outputDirsBeforeStart ?? null,
+      }),
+    onSongFinished: (jobId, suspendToken, startedAt) =>
+      saveActiveSongMarker({
+        jobId,
+        suspendToken,
+        startedAt,
+        stage: "finished",
+        outputDirsBeforeStart: null,
+      }),
     onSongSettled: () => clearActiveSongMarker(),
     onHashProgress: (progress) => {
       const pct = progress.bytesTotal > 0 ? Math.round((progress.bytesDone / progress.bytesTotal) * 100) : 0;
@@ -457,7 +472,14 @@ export function runMusicRecoveryBeforeChatLoad(params: {
     isAlreadyLoaded,
     claim: params.claim,
     restore: (token, claim) => deps.suspender.restore(token, claim ? { claim } : undefined),
-    cleanupKilledJob: (jobId) => deps.engine.cleanupCancelledJob?.(jobId) ?? Promise.resolve(false),
+    cleanupKilledJob: async (jobId, beforeDirs) => {
+      if (!Array.isArray(beforeDirs)) return false;
+      const savedAudioPaths = await deps.songStore
+        .list()
+        .then((list) => list.map((s) => s.filePath))
+        .catch(() => []);
+      return (await deps.engine.cleanupCancelledJob?.(jobId, { beforeDirs, savedAudioPaths })) ?? false;
+    },
   });
 }
 
@@ -552,8 +574,17 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         const recoveryWork = (async () => {
           const marker = await loadActiveSongMarker().catch(() => null);
           if (!marker) return;
-          // Clean up job files/checkpoints/texts left by the song Android ended.
-          await deps.engine.cleanupCancelledJob?.(marker.jobId).catch(() => false);
+          // Clean up job files/checkpoints/texts ONLY for an interrupted (`running`) song whose
+          // before-start folder list was recorded. NEVER delete for a `finished` marker!
+          if (marker.stage !== "finished" && Array.isArray(marker.outputDirsBeforeStart)) {
+            const savedAudioPaths = songs.map((s) => s.filePath);
+            await deps.engine
+              .cleanupCancelledJob?.(marker.jobId, {
+                beforeDirs: marker.outputDirsBeforeStart,
+                savedAudioPaths,
+              })
+              .catch(() => false);
+          }
           // If a model is already resident, drop the stale marker without unloading/replacing it.
           let alreadyLoaded = false;
           try {
@@ -733,13 +764,16 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
 
     if (outcome.kind === "completed") {
       const songs = await deps.songStore.list().catch(() => get().songs);
-      const base = t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) });
+      const completedBase = t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) });
+      const base = outcome.saveError
+        ? t("music.status.songSaveFailed", { status: completedBase, reason: outcome.saveError })
+        : completedBase;
       set({
         isRunning: false,
         isHashing: false,
         songs,
         progressText: "",
-        statusTone: outcome.restoreError ? "warning" : "success",
+        statusTone: outcome.restoreError || outcome.saveError ? "warning" : "success",
         statusText: formatRestoreStatus(base, outcome.restoreError, outcome.restoreErrorKind),
       });
     } else if (outcome.kind === "cancelled") {

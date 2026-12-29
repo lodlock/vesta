@@ -1042,10 +1042,12 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect(out.kind).toBe("failed");
     expect(cleaned).toContain("c3-failed-job");
 
-    // OS-killed song recovered on next start also cleans up its folder.
+    // OS-killed song recovered on next start also cleans up its folder ONLY when outputDirsBeforeStart is present.
     await saveActiveSongMarker({
       jobId: "c3-killed-job",
       startedAt: 1000,
+      stage: "running",
+      outputDirsBeforeStart: ["older-song-1"],
       suspendToken: {
         id: SAVED_CHAT.name,
         suspendedAt: 1000,
