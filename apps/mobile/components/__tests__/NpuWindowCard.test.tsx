@@ -59,7 +59,7 @@ it("shows what was measured, and that models do not use it yet", async () => {
   await mount(true);
   await press("npu-window-run");
   expect(texts()).toMatch(/Measured on .*: 3\.4 GB\..*still use the assumed 3\.3 GB/);
-  expect(texts()).not.toContain("SECRET");
+  expect(texts() + JSON.stringify(mockConfig)).not.toContain("SECRET");
   expect((await loadWindowState())).toMatchObject({ offer: false, outdated: false, last: { outcome: "measured", windowBytes: 3489660928 } });
   mockSystem = "s2";
   expect(await loadWindowState()).toMatchObject({ offer: true, outdated: true });
@@ -72,7 +72,6 @@ it.each([[1, "too little memory was free"], [2, "took too long"], [3, "driver re
     await mount(false);
     await press("npu-window-run");
     expect(texts()).toContain(words);
-    expect(mockConfig.npu_window_record).toBeUndefined();
   });
 
 it("a test that took the phone down is seen at the next start, and is not repeated by itself", async () => {

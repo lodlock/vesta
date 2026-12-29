@@ -82,7 +82,9 @@ takes the app or the phone down is shown as interrupted and does not start again
 
 **The measured value is stored and shown, and no model uses it.** It is not handed to the engine
 (`GGML_HEXAGON_VMEM_RECORD`) until the test has been checked on a phone. The engine's record names the phone
-and its system build: it stays in the database, and belongs in no bug report and no log.
+and its system build. LODNARB takes only the size from it and does not keep the record, because the database can
+be part of Android's backup. When models may use the value, the record needs a place outside the backup, and the
+test runs once more.
 
 ## Test this model
 

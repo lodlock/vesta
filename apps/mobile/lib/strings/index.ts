@@ -678,7 +678,7 @@ export const EN = {
   "modelTest.none": "No number of layers gave a usable result. Nothing was changed.",
   "modelTest.note": "Long chats and a warm phone are slower.",
   "npuWindow.title": "Test the NPU's memory",
-  "npuWindow.body": "Finds out how much memory this phone's NPU can use at once. About 6.5 GB must be free, and it takes up to a minute. Close other apps first. \"Not measured\" is an ordinary result. Everything stays on the phone.",
+  "npuWindow.body": "Finds out how much memory this phone's NPU can use at once. About 6.5 GB must be free, and it takes up to a minute. Close other apps first. \"Not measured\" is an ordinary result. LODNARB sends the result nowhere.",
   "npuWindow.run": "Test now",
   "npuWindow.again": "Test again",
   "npuWindow.running": "Testing... The phone may be slow for a moment.",

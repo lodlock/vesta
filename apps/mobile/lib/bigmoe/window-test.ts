@@ -3,8 +3,8 @@
 // The engine measures in a process of its own. A mark is written before, so that a test that took
 // the app or the phone down is seen at the next start and never repeats itself. What is measured is
 // only shown: models still use the engine's assumed value until the test itself has been proven on
-// a phone. The engine's record names the phone and its system, so it stays here: it belongs in no
-// report and no log.
+// a phone. The engine's record names the phone and its system. Only the size is taken from it: the
+// database can be part of Android's backup, so the record itself is not kept.
 
 import { checkScope } from "../compute/device";
 import { bigMoeNative } from "../native/bigmoe";
@@ -28,7 +28,6 @@ interface Kept extends Omit<WindowResult, "outcome"> {
 }
 
 const KEY = "npu_window";
-const RECORD = "npu_window_record";
 const SKIPPED = "npu_window_skipped";
 
 /** Valid for this phone, Android build and engine. */
@@ -93,7 +92,6 @@ async function test(): Promise<WindowResult> {
     const measured = code === 0 && form?.[2] === "measured";
     const outcome = measured ? "measured" : code === 0 ? "error" : OUTCOMES[code] ?? "error";
     const result: WindowResult = { outcome, ...(measured ? { windowBytes: Number(form![1]) } : {}), at: Date.now() };
-    if (measured) await setConfig(RECORD, record!);
     await setConfig(KEY, JSON.stringify({ ...result, scope } satisfies Kept));
     return result;
   });
