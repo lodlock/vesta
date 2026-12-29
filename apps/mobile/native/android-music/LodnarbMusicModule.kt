@@ -374,12 +374,12 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
     fun scrubAllSongTexts(promise: Promise) {
         worker.execute {
             try {
-                val activeIds = mutableSetOf<String>()
                 if (studio.generationRunning) {
-                    currentLibraryId?.let { activeIds.add(it) }
-                    currentJobId?.let { activeIds.add(it) }
+                    // Never touch output folders while YuE2 is actively generating a song.
+                    promise.resolve(0)
+                    return@execute
                 }
-                val res = MusicLibraryCleanup.scrubAllSongTexts(studio.outputs, skipIds = activeIds)
+                val res = MusicLibraryCleanup.scrubAllSongTexts(studio.outputs)
                 promise.resolve(res.scrubbedFolders)
             } catch (_: Throwable) {
                 promise.resolve(0)

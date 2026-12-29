@@ -583,6 +583,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
             {
               id: "music.compose.deleteTextsBtn",
               type: "button",
+              enabledWhen: { kind: "falsy", stateKey: "isRunning" },
               props: {
                 label: t("music.action.deleteSavedTexts"),
                 labelKey: "music.action.deleteSavedTexts",

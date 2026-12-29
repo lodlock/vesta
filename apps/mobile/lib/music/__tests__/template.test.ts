@@ -74,4 +74,9 @@ describe("Music PTE template and theme", () => {
     expect(light.theme.colors.textOnAccent).toBe(LODNARB_LIGHT.accent.onAccent);
     expect(light.theme.colors.danger).toBe(LODNARB_LIGHT.status.error);
   });
+
+  it("B5: disables Delete saved song texts while a song is running", () => {
+    const raw = JSON.stringify(MUSIC_UI_TEMPLATE);
+    expect(raw).toContain('"id":"music.compose.deleteTextsBtn","type":"button","enabledWhen":{"kind":"falsy","stateKey":"isRunning"}');
+  });
 });
