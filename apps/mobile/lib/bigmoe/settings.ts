@@ -4,7 +4,7 @@
 import { getConfig, setConfig } from "../storage/database";
 import { checkScope } from "../compute/device";
 import { parseChecks, scopeKey, type CheckResult } from "../compute/check";
-import { fitsWhole, isCompute, layersOnNpu, type BigMoeCompute, type DenseShape } from "./compute";
+import { fitsWhole, isCompute, layersOnNpu, needsSplit, sharedCompute, type BigMoeCompute, type DenseShape } from "./compute";
 import { replacesGenieX } from "./variant";
 import type { BigMoeProbe } from "../native/bigmoe";
 import { bigMoeCompute, bigMoeOffers, resolveMode } from "../compute/modes";
@@ -32,7 +32,9 @@ export async function saveCompute(modelId: string, compute: BigMoeCompute | null
   noteModeChange(modelId);
 }
 
-const checkKey = (modelId: string, compute: BigMoeCompute) => `bigmoe_npu_check:${modelId}:${compute}`;
+/** One comparison counts for every number of layers: the same NPU code runs them. */
+const checkKey = (modelId: string, compute: BigMoeCompute) =>
+  `bigmoe_npu_check:${modelId}:${layersOnNpu(compute) === null ? compute : "npu_layers"}`;
 
 /**
  * The comparison of this mode with the CPU (../compute/check), or null when there is none for this
@@ -95,7 +97,7 @@ export async function withPinnedCompute(modelId: string, unit: "npu" | "gpu" | "
   }
   const own = unit === "hybrid" ? await loadCompute(modelId) : null;
   pins.set(modelId, unit === "npu" ? "npu_only" : unit === "cpu" ? "cpu_only"
-    : own && layersOnNpu(own) !== null ? own : "npu_reads");
+    : own && layersOnNpu(own) !== null ? own : await sharedOf(modelId, await loadDenseShape(modelId)));
   try {
     await prepare();
   } finally {
@@ -111,17 +113,21 @@ export async function currentCompute(modelId: string, probe: BigMoeProbe | null)
   const own = await loadCompute(modelId);
   if (own) return { compute: own, automatic: false };
   const [dense, preset] = await Promise.all([loadDenseShape(modelId), loadDefaultMode()]);
-  // The size only matters for a default of "NPU only"; Automatic takes it for small models alone.
-  const offers = bigMoeOffers(probe, dense, preset === "npu" ? await memoryOf(modelId, dense) : null);
+  // For a small ordinary model the size only matters with a default of "NPU only".
+  const memory = preset === "npu" || needsSplit(dense) ? await memoryOf(modelId, dense) : null;
+  const offers = bigMoeOffers(probe, dense, memory);
   const { mode, from } = resolveMode(null, preset, offers, "bigmoe", await wholeOnNpu(modelId));
-  return { compute: mode && bigMoeCompute(mode), automatic: from === "automatic" };
+  return { compute: mode && bigMoeCompute(mode, sharedCompute(dense, memory)), automatic: from === "automatic" };
 }
+
+const sharedOf = async (modelId: string, dense: DenseShape | null) =>
+  sharedCompute(dense, needsSplit(dense) ? await memoryOf(modelId, dense) : null);
 
 async function memoryOf(modelId: string, dense: DenseShape | null) {
   const { getModelById } = require("../models/model-registry") as typeof import("../models/model-registry");
   const { npuMemoryOf } = require("./npu-memory-device") as typeof import("./npu-memory-device");
   const model = await getModelById(modelId).catch(() => null);
-  return model && npuMemoryOf(model, dense?.layers ?? null);
+  return model && npuMemoryOf(model, dense);
 }
 
 export interface CurrentCompute {
@@ -140,7 +146,7 @@ export async function saveDenseShape(modelId: string, shape: DenseShape): Promis
 /** Null: an expert model. What an older entry lacks is read from its file first. */
 export async function loadDenseShape(modelId: string): Promise<DenseShape | null> {
   const shape = await savedDenseShape(modelId);
-  if (!shape || (shape.architecture && shape.fileType != null)) return shape;
+  if (!shape || (shape.architecture && shape.fileType != null && shape.sizes !== undefined)) return shape;
   const { completeFacts } = require("./registration") as typeof import("./registration");
   await completeFacts(modelId).catch((err) => console.warn("[bigmoe] model file not read:", err));
   return savedDenseShape(modelId);

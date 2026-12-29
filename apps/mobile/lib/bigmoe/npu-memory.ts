@@ -9,13 +9,15 @@
 // buffers that its cache bounds, and the model itself stays in ordinary memory.
 
 import { t } from "../strings";
-import { layersOnNpu, type BigMoeCompute } from "./compute";
+import { layersOnNpu, type BigMoeCompute, type DenseShape } from "./compute";
+import type { LayerSizes } from "./layer-sizes";
 
 export interface NpuMemory {
   /** All parts of the model together. */
   modelBytes: number;
   /** Null where it is not known: the layers of an expert model. */
   layers: number | null;
+  sizes?: LayerSizes | null;
   /** The memory of the chat at the chosen context, or the smallest one for Automatic. */
   contextBytes: number;
   /** Null: the phone does not say. */
@@ -24,17 +26,32 @@ export interface NpuMemory {
 }
 
 /** An estimate, for the narrow batch that these modes run with. */
-const WORK_BYTES = 0.3e9;
+export const WORK_BYTES = 0.3e9;
 const GIB = 1024 ** 3;
+/** What one NPU session can have mapped at a time, by the engine's own assumption for this chip. */
+export const ASSUMED_WINDOW_BYTES = 3200 * 1024 * 1024;
+/** Weights take more room there than in the file: 1,405 MiB for 1,300 of a Q5_K_M (measured by Bestagon). */
+const NPU_FACTOR = 1.08;
+
+/** Weights and chat memory of the last `n` layers, the output layer among them. More than all: everything. */
+export function onNpuBytes({ layers, output }: LayerSizes, n: number, contextBytes: number): number {
+  const placed = n > 1 ? layers.slice(-(n - 1)) : [];
+  return (output + placed.reduce((a, b) => a + b, 0)) * NPU_FACTOR + contextBytes * (placed.length / layers.length);
+}
+
+/** GB that "NPU reads, CPU writes" needs for an ordinary model: it holds the weights for both. */
+export const readsTwiceBytes = (dense: DenseShape, memory: Pick<NpuMemory, "contextBytes"> | null): string =>
+  up(2 * dense.sizeBytes + (memory?.contextBytes ?? 0) + WORK_BYTES);
 /** The engine's own estimate: Android needs a quarter of the memory, however much is closed. */
 export const mostForNpu = (totalBytes: number) => Math.max(0, totalBytes - Math.max(2 * GIB, totalBytes / 4));
 /** What the engine keeps free when it takes memory without waiting. */
 const keptFree = (totalBytes: number | null) => Math.max(GIB, (totalBytes ?? 0) / 10);
 
 /** Bytes that must be there for this mode, or null when it puts no model layers on the NPU. */
-export function npuBytes(compute: BigMoeCompute, memory: Pick<NpuMemory, "modelBytes" | "layers" | "contextBytes">): number | null {
+export function npuBytes(compute: BigMoeCompute, memory: Pick<NpuMemory, "modelBytes" | "layers" | "contextBytes" | "sizes">): number | null {
   const layers = layersOnNpu(compute);
   if (compute !== "npu_only" && layers === null) return null;
+  if (memory.sizes) return onNpuBytes(memory.sizes, layers ?? memory.sizes.layers.length + 1, memory.contextBytes) + WORK_BYTES;
   const part = layers === null || !memory.layers ? 1 : Math.min(1, layers / memory.layers);
   return (memory.modelBytes + memory.contextBytes) * part + WORK_BYTES;
 }

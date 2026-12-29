@@ -7,9 +7,13 @@
 import type { BigMoeProbe } from "../native/bigmoe";
 import { t } from "../strings";
 import { isTestedDense } from "./engine-models";
-import { npuTooLarge, type NpuMemory } from "./npu-memory";
+import type { LayerSizes } from "./layer-sizes";
+import { ASSUMED_WINDOW_BYTES, npuTooLarge, onNpuBytes, readsTwiceBytes, WORK_BYTES, type NpuMemory } from "./npu-memory";
 
-/** `npu_layers:16` is "the last 16 layers on the NPU". Also the saved form and the native one. */
+/**
+ * `npu_layers:16` is "the last 16 layers on the NPU", of which the output layer is one, as llama.cpp
+ * counts. Also the saved form and the native one.
+ */
 export type BigMoeCompute = "npu_reads" | "npu_only" | "cpu_only" | `npu_layers:${number}`;
 
 /** What the choices depend on. Saved at registration for a dense model; none means expert. */
@@ -20,6 +24,8 @@ export interface DenseShape {
   architecture?: string;
   width?: number | null;
   fileType?: number | null;
+  /** Null: the file does not say it. Absent on entries from before it was read. */
+  sizes?: LayerSizes | null;
 }
 
 /** True when the facts are known and not on the list of tested models. */
@@ -53,21 +59,38 @@ export function computeLabel(compute: BigMoeCompute): string {
 /** What to know before choosing it, or null. */
 export function computeHint(compute: BigMoeCompute, dense: DenseShape | null): string | null {
   if (compute === "cpu_only") return t("bigmoe.compute.cpuHint");
-  if (compute === "npu_only") return t(dense && isLarge(dense) ? "bigmoe.compute.npuOnlyLarge" : "bigmoe.compute.unchecked");
+  if (compute === "npu_only") return t(needsSplit(dense) ? "bigmoe.compute.npuOnlyLarge" : "bigmoe.compute.unchecked");
   return layersOnNpu(compute) !== null ? t("bigmoe.compute.unchecked") : null;
 }
-
-const isLarge = (shape: DenseShape) => shape.sizeBytes > 3e9;
 
 /**
  * Weights the NPU can hold at once, with room left in its 3,200 MiB window for the attention
  * cache and the work buffer. From the engine package's PC runs: 16 of 40 layers of a 6.9 GB model
- * stayed mapped, 18 did not.
+ * stayed mapped, 18 did not. For a model whose file does not give the size of each layer.
  */
 const NPU_WEIGHT_BYTES = 2650 * 1024 * 1024;
 
-export function layersThatFit({ layers, sizeBytes }: DenseShape): number {
-  return Math.max(1, Math.min(layers, 98, Math.floor((NPU_WEIGHT_BYTES / sizeBytes) * layers)));
+/** The engine takes the number with two digits, and one more than all layers is "NPU only". */
+export const mostLayers = ({ layers }: Pick<DenseShape, "layers">) => Math.min(layers, 98);
+
+/** As many layers as one NPU session can have mapped, with the chat's memory (`contextBytes`) for them. */
+export function layersThatFit(dense: DenseShape, contextBytes = 0): number {
+  const { sizeBytes, layers, sizes } = dense;
+  const most = mostLayers(dense);
+  if (!sizes) return Math.max(1, Math.min(most, Math.floor((NPU_WEIGHT_BYTES / sizeBytes) * layers)));
+  let n = 1;
+  while (n < most && onNpuBytes(sizes, n + 1, contextBytes) + WORK_BYTES <= ASSUMED_WINDOW_BYTES) n++;
+  return n;
+}
+
+/** An ordinary model that is too large for the NPU alone. */
+export function needsSplit(dense: DenseShape | null): dense is DenseShape {
+  return dense !== null && !fitsWhole(dense);
+}
+
+/** What "NPU + CPU" is for this model, unless the user says otherwise. */
+export function sharedCompute(dense: DenseShape | null, memory: Pick<NpuMemory, "contextBytes"> | null): BigMoeCompute {
+  return needsSplit(dense) ? `npu_layers:${layersThatFit(dense, memory?.contextBytes)}` : "npu_reads";
 }
 
 export interface ComputeOffer {
@@ -92,8 +115,9 @@ export function computeOffers(probe: BigMoeProbe | null, dense: DenseShape | nul
     : probe!.soc && !NPU_CHIPSET.test(probe!.soc) ? t("bigmoe.offer.otherChip", { chip: probe!.soc }) : null);
   const chip = npu === null && !probe!.soc ? t("bigmoe.offer.chipNotNamed") : null;
   const onNpu: BigMoeCompute[] = ["npu_reads", "npu_only"];
-  if (dense && isLarge(dense)) onNpu.push(`npu_layers:${layersThatFit(dense)}`);
-  const warning = (compute: BigMoeCompute) => chip ?? (!dense && compute === "npu_only" ? t("compute.warn.npuOnlyExpert") : null);
+  if (needsSplit(dense)) onNpu.push(sharedCompute(dense, memory));
+  const warning = (compute: BigMoeCompute) => chip ?? (!dense && compute === "npu_only" ? t("compute.warn.npuOnlyExpert")
+    : needsSplit(dense) && compute === "npu_reads" ? t("bigmoe.warn.readsSlow", { needed: readsTwiceBytes(dense, memory) }) : null);
   return [...onNpu.map((compute) => {
     const reason = npu ?? npuTooLarge(compute, memory);
     return { compute, reason, ...(reason === null && warning(compute) ? { warning: warning(compute)! } : {}) };
@@ -102,11 +126,12 @@ export function computeOffers(probe: BigMoeProbe | null, dense: DenseShape | nul
 
 /** An ordinary model the NPU can hold is much faster there. Qwen3 4B read 1,240 instead of 130 tokens a second. */
 export function fitsWhole(dense: DenseShape | null): boolean {
-  return dense !== null && layersThatFit(dense) === dense.layers;
+  return dense !== null && dense.sizeBytes <= NPU_WEIGHT_BYTES;
 }
 
 /** The NPU where the phone has it, otherwise nothing: "CPU only" is picked by the user or not at all. */
 export function defaultCompute(offers: readonly ComputeOffer[], dense: DenseShape | null): BigMoeCompute | null {
   const possible = offers.filter((o) => o.reason === null && !o.warning && o.compute !== "cpu_only").map((o) => o.compute);
-  return fitsWhole(dense) && possible.includes("npu_only") ? "npu_only" : possible[0] ?? null;
+  if (needsSplit(dense)) return possible.find((c) => layersOnNpu(c) !== null) ?? null;
+  return dense && possible.includes("npu_only") ? "npu_only" : possible[0] ?? null;
 }

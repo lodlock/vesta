@@ -6,7 +6,7 @@ import { Alert, Modal, StyleSheet, Switch, Text, TouchableOpacity, View } from "
 import type { InstalledModel } from "../lib/models/types";
 import { bigMoeNative, isBigMoeBuild, type BigMoeProbe } from "../lib/native/bigmoe";
 import { bigMoeBackend } from "../lib/llm/backends/bigmoe-instance";
-import { computeHint, computeLabel, computeOffers, defaultCompute, untested,
+import { computeHint, computeLabel, computeOffers, defaultCompute, layersOnNpu, layersThatFit, mostLayers, sharedCompute, untested,
   type BigMoeCompute, type ComputeOffer, type DenseShape } from "../lib/bigmoe/compute";
 import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, loadNpuCheck, loadNpuWaitSeconds, settleNpuCheck, parseNpuWaitSeconds, saveCompute, wholeOnNpu,
   saveNpuWaitSeconds } from "../lib/bigmoe/settings";
@@ -114,7 +114,7 @@ export function BigMoeAction({ model }: { model: InstalledModel }) {
   const start = () => run(async () => {
     const verdict = await previewTakeover(model.id);
     if (verdict.ok) {
-      setMemory(await npuMemoryOf(model, verdict.dense?.layers ?? null));
+      setMemory(await npuMemoryOf(model, verdict.dense));
       setPlan(verdict);
     }
     else refuse(verdict.reason);
@@ -204,7 +204,10 @@ function Card({ model }: { model: InstalledModel }) {
   const own = probed && shape ? withCheck(bigMoeOffers(probed.probe, shape.dense, shape.memory), "npu", check) : null;
   const offers = !own || (free && !llama) ? null : !llama ? own : ggufOffers(llama.offers, own)
     .map((o) => (o.mode === "cpu" && !shape?.dense ? own.find((n) => n.mode === "cpu")! : o));
-  const layered = probed && shape ? computeOffers(probed.probe, shape.dense).find((o) => isLayerSplit(o.compute)) : null;
+  const layered = probed && shape ? computeOffers(probed.probe, shape.dense, shape.memory) : null;
+  const splitWay = layered?.find((o) => isLayerSplit(o.compute));
+  const shared = sharedCompute(shape?.dense ?? null, shape?.memory ?? null);
+  const [layersText, setLayersText] = useState<string | null>(null);
   const activity = useBigMoeActivity();
   const activating = useModelStore((s) => s.activating);
   const unloading = useModelStore((s) => s.unloading);
@@ -228,7 +231,7 @@ function Card({ model }: { model: InstalledModel }) {
     let alive = true;
     Promise.all([loadCompute(model.id), loadDenseShape(model.id), loadDefaultMode(), wholeOnNpu(model.id), loadNpuCheck(model.id, "npu_only")])
       .then(async ([c, dense, forAll, whole, compared]) => {
-        const memory = await npuMemoryOf({ id: model.id, filePath: model.filePath }, dense?.layers ?? null);
+        const memory = await npuMemoryOf({ id: model.id, filePath: model.filePath }, dense);
         if (alive) { setCheck(compared); setSaved(c); setShape({ dense, whole, memory }); setPreset(forAll); }
       })
       .catch((err) => { if (alive) setError(String(err)); });
@@ -241,7 +244,7 @@ function Card({ model }: { model: InstalledModel }) {
   }, [model.id, refresh]);
 
   const resolved = offers ? resolveMode(null, preset, own ?? offers, "bigmoe", shape?.whole) : null;
-  const automatic = resolved?.mode ? bigMoeCompute(resolved.mode) : null;
+  const automatic = resolved?.mode ? bigMoeCompute(resolved.mode, shared) : null;
   const selected = saved ?? automatic;
   const elsewhere = loadedSession()?.modelId === model.id && loadedSession()?.backend !== "bigmoe";
   const mine = bigMoeBackend.loadedSession()?.modelId === model.id;
@@ -261,27 +264,44 @@ function Card({ model }: { model: InstalledModel }) {
     // The CPU alone: an expert model stays here, where it may be larger than memory.
     const there = free && (mode === "gpu" || mode === "gpu_cpu" || (mode === "cpu" && shape?.dense));
     const compute = there ? llamaCompute(mode, llama?.facts ?? null) : null;
-    if (!there) return choose(mode && bigMoeCompute(mode), answer);
+    if (!there) {
+      setLayersText(null);
+      // The same mode again keeps the number of layers.
+      return choose(mode === "npu_cpu" && isLayerSplit(saved) ? saved : mode && bigMoeCompute(mode, shared), answer);
+    }
     if (!compute) return;
     setError(null);
     const settle = answer === "anyway" ? acceptLlamaCheck(model.id, compute)
       : answer === "again" ? forgetLlamaCheck(model.id, compute) : Promise.resolve();
     settle.then(() => runOnLlama(model.id, compute)).then(() => { noteLlamaCompute(model.id, compute); return refresh(); }).catch(fail);
   };
+  const most = shape?.dense ? mostLayers(shape.dense) : 0;
+  const typeLayers = (text: string) => {
+    setLayersText(text);
+    const layers = /^\d{1,2}$/.test(text) ? Number(text) : 0;
+    if (layers >= 1 && layers <= most) choose(`npu_layers:${layers}`);
+    else setError(t("compute.layers.invalid", { max: most }));
+  };
+  const ownLayers = saved && splitWay ? layersOnNpu(saved) : null;
   return (
     <View style={styles.card} testID={`bigmoe-card-${model.id}`}>
       <Text style={styles.title}>{t("compute.title")}</Text>
       {shape && <Text style={styles.hint}>{t(shape.dense ? "compute.engine.npu" : "compute.engine.expert")}</Text>}
       {offers && resolved && (
-        <ModeList id={model.id} offers={withFreeMemory(offers, shape?.memory ?? null)} selected={saved && bigMoeMode(saved)} automatic={automaticNote(resolved)}
-          hints={{ npu_cpu: t("compute.hint.npuCpu"), npu: computeHint("npu_only", shape?.dense ?? null), cpu: free && shape?.dense ? null : computeHint("cpu_only", null),
+        <ModeList id={model.id} offers={withFreeMemory(offers, shape?.memory ?? null)} selected={saved && bigMoeMode(saved)} automatic={[automaticNote(resolved), automatic && isLayerSplit(automatic) && computeLabel(automatic) + "."].filter(Boolean).join(" ")}
+          hints={{ npu_cpu: t(splitWay ? "compute.hint.npuLayers" : "compute.hint.npuCpu"), npu: computeHint("npu_only", shape?.dense ?? null), cpu: free && shape?.dense ? null : computeHint("cpu_only", null),
             gpu: t("compute.hint.gpu"), gpu_cpu: t("compute.hint.gpuCpu") }}
           disabled={busy} onChoose={chooseMode} />
       )}
       {/* A large ordinary model has two ways to share the work between the NPU and the CPU. */}
-      {saved && bigMoeMode(saved) === "npu_cpu" && layered && (
-        <Choices offers={[{ compute: "npu_reads", reason: layered.reason }, isLayerSplit(saved) ? { ...layered, compute: saved } : layered]}
+      {saved && bigMoeMode(saved) === "npu_cpu" && splitWay && (
+        <Choices offers={[isLayerSplit(saved) ? { ...splitWay, compute: saved } : splitWay, layered!.find((o) => o.compute === "npu_reads")!]}
           dense={shape?.dense ?? null} selected={saved} disabled={busy} onChoose={choose} />
+      )}
+      {ownLayers !== null && shape?.dense && (
+        <FormField label={t("bigmoe.layers.title")} error={error} value={layersText ?? String(ownLayers)} editable={!busy}
+          helper={t("bigmoe.layers.hint", { max: most, fits: layersThatFit(shape.dense, shape.memory?.contextBytes) })}
+          onChangeText={typeLayers} keyboardType="number-pad" maxLength={2} testID={`bigmoe-layers-${model.id}`} />
       )}
       {shape && untested(shape.dense) && <Text style={styles.hint}>{t("bigmoe.dense.untested")}</Text>}
       {phase && <Text style={styles.hint} accessibilityLiveRegion="polite">{phase}</Text>}
@@ -296,7 +316,7 @@ function Card({ model }: { model: InstalledModel }) {
           </TouchableOpacity>
         </>
       )}
-      {error && <Text style={styles.error}>{error}</Text>}
+      {error && ownLayers === null && <Text style={styles.error}>{error}</Text>}
     </View>
   );
 }

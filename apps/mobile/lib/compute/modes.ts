@@ -89,16 +89,18 @@ export function withFreeMemory(offers: readonly ModeOffer[], memory: NpuMemory |
 
 export function bigMoeOffers(probe: BigMoeProbe | null, dense: DenseShape | null, memory: NpuMemory | null = null): ModeOffer[] {
   const found = computeOffers(probe, dense, memory);
+  // A large ordinary model shares its layers; that the NPU only reads is its second way (./compute).
+  const shared = found.find((o) => isLayerSplit(o.compute))?.compute ?? "npu_reads";
   const reason = (compute: BigMoeCompute, missing: string) => {
     const offer = found.find((o) => o.compute === compute);
     return offer ? offer.reason : missing;
   };
   const warning = (compute: BigMoeCompute) => found.find((o) => o.compute === compute)?.warning ?? null;
   return offers({
-    npu_cpu: reason("npu_reads", ""), cpu: reason("cpu_only", ""),
+    npu_cpu: reason(shared, ""), cpu: reason("cpu_only", ""),
     npu: reason("npu_only", ""),
     npu_gpu: t("compute.no.npuGpu"), gpu: t("compute.no.bigmoeGpu"), gpu_cpu: t("compute.no.bigmoeGpu"),
-  }, { npu_cpu: warning("npu_reads"), npu: warning("npu_only") });
+  }, { npu_cpu: warning(shared), npu: warning("npu_only") });
 }
 
 const NPU_MODES: readonly ComputeMode[] = ["npu_cpu", "npu"];
@@ -146,9 +148,9 @@ export function bigMoeMode(compute: BigMoeCompute): ComputeMode {
 
 export const isLayerSplit = (compute: BigMoeCompute | null) => !!compute && layersOnNpu(compute) !== null;
 
-/** Null for a mode that BigMoE does not have. */
-export function bigMoeCompute(mode: ComputeMode): BigMoeCompute | null {
-  return mode === "npu_cpu" ? "npu_reads" : mode === "npu" ? "npu_only" : mode === "cpu" ? "cpu_only" : null;
+/** Null for a mode that BigMoE does not have. `shared`: what "NPU + CPU" is for the model (`sharedCompute`). */
+export function bigMoeCompute(mode: ComputeMode, shared: BigMoeCompute = "npu_reads"): BigMoeCompute | null {
+  return mode === "npu_cpu" ? shared : mode === "npu" ? "npu_only" : mode === "cpu" ? "cpu_only" : null;
 }
 
 export interface Resolved {
@@ -174,7 +176,7 @@ export function resolveMode(own: ComputeMode | null, preset: ComputeMode | null,
 
 /**
  * What "Automatic" is. On llama.cpp the CPU: the GPU part is experimental, and nothing has shown yet
- * that it is faster. On BigMoE the NPU reads, or does all of it when the model is an ordinary one that
+ * that it is faster. On BigMoE the NPU reads (or has a part of the layers), or does all of it when the model is an ordinary one that
  * it can hold (`whole`); without an NPU nothing, because the CPU alone is only
  * ever the user's own choice there.
  */

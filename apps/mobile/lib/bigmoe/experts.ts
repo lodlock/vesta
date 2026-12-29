@@ -1,7 +1,7 @@
 // What a GGUF says about its experts, read from its metadata and never from its name.
 
-import * as FileSystem from "expo-file-system/legacy";
 import { fileByteSource, GGUF_HEADER_BYTES, ggufWalk, inspectGgufHeader, type ByteSource } from "../models/gguf-header";
+import { keptOfFile } from "./kept-facts";
 
 export interface ExpertFacts {
   architecture: string;
@@ -94,33 +94,15 @@ export async function readExperts(src: ByteSource, readSplit: boolean, window = 
   }
 }
 
-const reading = new Map<string, Promise<ExpertRead>>();
-
-/** The answer is kept for this very file, because the vocabulary can take a second or two on a phone. */
 export async function readExpertsOfFile(path: string, readSplit: boolean): Promise<ExpertRead> {
   try {
-    const info = await FileSystem.getInfoAsync(path);
-    if (!info.exists || info.isDirectory) return { ok: false, error: "the file is not there" };
-    const key = `gguf_facts:1:${path.slice(path.lastIndexOf("/") + 1)}:${info.size ?? 0}:${info.modificationTime ?? 0}:${readSplit}`;
-    let work = reading.get(key);
-    if (!work) {
-      work = readOnce(path, readSplit, key).finally(() => reading.delete(key));
-      reading.set(key, work);
-    }
-    return await work;
+    return await keptOfFile(`gguf_facts:2:${readSplit}`, path, async (): Promise<ExpertRead> => {
+      const src = await fileByteSource(path);
+      const read: ExpertRead = src ? await readExperts(src, readSplit) : { ok: false, error: "the file is not there" };
+      if (!read.ok) throw new Error(read.error);
+      return read;
+    });
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
-}
-
-async function readOnce(path: string, readSplit: boolean, key: string): Promise<ExpertRead> {
-  const { getConfig, setConfig } = require("../storage/database") as typeof import("../storage/database");
-  const kept = await getConfig(key).catch(() => null);
-  if (kept) return { ok: true, facts: JSON.parse(kept) as ExpertFacts };
-  const src = await fileByteSource(path);
-  if (!src) return { ok: false, error: "the file is not there" };
-  const read = await readExperts(src, readSplit);
-  // Not kept: read again next time, which only costs time.
-  if (read.ok) await setConfig(key, JSON.stringify(read.facts)).catch(() => undefined);
-  return read;
 }

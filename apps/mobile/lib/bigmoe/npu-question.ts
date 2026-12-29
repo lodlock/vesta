@@ -11,6 +11,8 @@ export interface NpuQuestion {
   modelName: string;
   /** True: the model did not load. False: it did, but the CPU read a prompt. */
   loadFailed: boolean;
+  /** The mode that failed. */
+  compute?: BigMoeCompute;
   /** Loads the model again with the new choice. */
   reload: () => Promise<void>;
 }
@@ -39,10 +41,10 @@ export function askAboutNpu(question: NpuQuestion): void {
   );
   // Only a mode whose results differed can be used all the same. One that did not start cannot.
   if (!question.loadFailed) show(null);
-  else failedCheck(question.modelId).catch(() => null).then(show);
+  else failedCheck(question).catch(() => null).then(show);
 }
 
-async function failedCheck(modelId: string): Promise<BigMoeCompute | null> {
-  const compute = (await loadCompute(modelId)) ?? "npu_only";
+async function failedCheck({ modelId, compute: failed }: NpuQuestion): Promise<BigMoeCompute | null> {
+  const compute = failed ?? (await loadCompute(modelId)) ?? "npu_only";
   return (await loadNpuCheck(modelId, compute))?.verdict === "failed" ? compute : null;
 }

@@ -34,6 +34,8 @@ jest.mock("../../lib/native/bigmoe", () => ({
 }));
 let mockPublic = false;
 jest.mock("../../lib/bigmoe/variant", () => ({ replacesGenieX: () => mockPublic }));
+jest.mock("../../lib/bigmoe/npu-memory-device", () => ({ npuMemoryOf: async () => null }));
+jest.mock("../../lib/models/model-registry", () => ({ getModelById: async () => null }));
 const mockTakeOver = jest.fn();
 const mockRecover = jest.fn();
 jest.mock("../../lib/bigmoe/takeover", () => ({
@@ -108,12 +110,21 @@ it("an ordinary model has more choices, and its card keeps them", async () => {
   await mount(<BigMoeCard model={row} />);
   expect(mode("automatic")).toMatchObject({ checked: true });
   expect(mode("npu")).toMatchObject({ checked: false, disabled: false });
+  expect(texts().join()).toContain("16 layers on the NPU, the rest on the CPU.");
   await press("compute-moe-npu_cpu");
-  expect(checked("npu_reads")).toBe(true);
-  await press("bigmoe-compute-npu_layers:16");
   expect(mode("npu_cpu").checked).toBe(true);
   expect(mockConfig["bigmoe_compute:moe"]).toBe("npu_layers:16");
   expect(checked("npu_layers:16")).toBe(true);
+  // Another number, and one that is not possible.
+  const field = () => tree.root.findAll((n) => n.props.testID === "bigmoe-layers-moe" && !!n.props.onChangeText)[0];
+  await act(async () => field().props.onChangeText("12"));
+  expect(mockConfig["bigmoe_compute:moe"]).toBe("npu_layers:12");
+  await act(async () => field().props.onChangeText("41"));
+  expect(mockConfig["bigmoe_compute:moe"]).toBe("npu_layers:12");
+  // Slow for a large model: only after a question.
+  await press("bigmoe-compute-npu_reads");
+  expect(jest.mocked(Alert.alert).mock.lastCall![1]).toContain("0.24 tokens");
+  expect(mockConfig["bigmoe_compute:moe"]).toBe("npu_layers:12");
 });
 
 it("the switch for ordinary models is off until it is turned on", async () => {
@@ -172,7 +183,10 @@ it("Automatic puts an ordinary model wholly on the NPU where it fits, unless the
   expect(await loadNpuCheck("moe", "npu_only")).toBeNull();
   await saveDenseShape("moe", { layers: 40, sizeBytes: 6.9e9 });
   await saveCompute("moe", null);
-  expect((await currentCompute("moe", probe)).compute).toBe("npu_reads");
+  expect((await currentCompute("moe", probe)).compute).toBe("npu_layers:16");
+  // One comparison counts for every number of layers.
+  await saveNpuCheck("moe", "npu_layers:16", { verdict: "passed", agreed: 40, places: 40 });
+  expect(await loadNpuCheck("moe", "npu_layers:9")).toMatchObject({ verdict: "passed" });
 });
 
 it("a model without its own choice follows the default, if it can, and says so", async () => {

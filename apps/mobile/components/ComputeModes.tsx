@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import type { InstalledModel } from "../lib/models/types";
-import { computeHint } from "../lib/bigmoe/compute";
+import { computeHint, sharedCompute } from "../lib/bigmoe/compute";
 import { missingEngine } from "../lib/models/engine-in-build";
 import { automaticNpuMode, npuPlan, runOnNpu, type NpuPlan } from "../lib/bigmoe/one-entry";
 import { askRisk, withCheck, type RiskAnswer } from "../lib/compute/risk";
@@ -143,7 +143,7 @@ function LlamaCard({ model }: { model: InstalledModel }) {
   };
   const choose = (mode: ComputeMode | null, answer: RiskAnswer) => {
     setLayersText(null);
-    const onNpu = mode && bigMoeCompute(mode);
+    const onNpu = mode && bigMoeCompute(mode, npu ? sharedCompute(npu.dense, npu.memory) : undefined);
     const automatic = mode === null && resolved.mode ? bigMoeCompute(resolved.mode) : null;
     if ((onNpu && mode !== "cpu") || (automatic && resolved.mode !== "cpu")) {
       setError(null);

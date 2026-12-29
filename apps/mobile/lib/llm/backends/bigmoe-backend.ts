@@ -37,7 +37,7 @@ import type {
 import type { FallbackFailureClass } from "../../models/fallback-execution-contract";
 import { BigMoeEngine, BigMoeError, type EngineRunFigures, type LoadedEngine, type TokenFigures } from "../../bigmoe/engine";
 import { setBigMoeActivity } from "../../bigmoe/activity";
-import { placesLayers, type BigMoeCompute, type ComputeOffer, type DenseShape } from "../../bigmoe/compute";
+import { layersOnNpu, placesLayers, type BigMoeCompute, type ComputeOffer, type DenseShape } from "../../bigmoe/compute";
 import type { CurrentCompute } from "../../bigmoe/settings";
 import { agreement, CHECK_NEEDED, CHECK_PLACES, nextWords, type CheckResult } from "../../compute/check";
 import { modelParts } from "../../bigmoe/parts";
@@ -213,13 +213,14 @@ export class BigMoeBackend implements ModelBackend {
     const size = await this.ports.modelBytes(modelParts(model.filePath)).catch(() => null);
     const shape = model.id ? await this.ports.savedShape(model.id) : null;
     const memory = async (tokens: number) => ({
-      modelBytes: size ?? shape?.sizeBytes ?? 0, layers: shape?.layers ?? null, freeBytes: null,
+      modelBytes: size ?? shape?.sizeBytes ?? 0, layers: shape?.layers ?? null, sizes: shape?.sizes, freeBytes: null,
       contextBytes: await this.ports.chatBytes(model, tokens).catch(() => 0),
       totalBytes: await this.ports.totalBytes().catch(() => null),
     });
     await this.ports.releaseOthers().catch(() => undefined);
     const free = await settledFreeBytes({ free: this.ports.freeBytes, delay: (ms) => native.delay(ms) });
-    const contextSize = await this.ports.contextSize(model, free, size);
+    // The number of layers was worked out with the smallest context, so Automatic takes no larger one.
+    const contextSize = await this.ports.contextSize(model, layersOnNpu(compute) === null ? free : null, size);
     const needed = await memory(contextSize);
     const tooLarge = npuTooLarge(compute, needed);
     if (tooLarge) {
@@ -371,7 +372,7 @@ export class BigMoeBackend implements ModelBackend {
       if ((error.refusal || (error.fastFailure === "memory" && placesLayers(wanted))) && model.id) {
         this.ports.askOther({ modelId: model.id, modelName: model.displayName, compute: wanted, reason: error.message });
       } else if (error.code === "npu-unavailable" && model.id) {
-        this.ports.ask({ modelId: model.id, modelName: model.displayName, loadFailed: true });
+        this.ports.ask({ modelId: model.id, modelName: model.displayName, loadFailed: true, compute: wanted });
       }
       this.fail(error, "load");
     }
@@ -418,7 +419,8 @@ export class BigMoeBackend implements ModelBackend {
       if (err instanceof BigMoeError && err.code === "engine-ended" && err.fastFailure !== "memory") {
         await this.ports.npuCheck.save(id, wanted, { verdict: "ended", agreed: 0, places: CHECK_PLACES });
       }
-      if (!this.automatic.has(id) || (err instanceof BigMoeError && err.refusal)) throw err;
+      // A part of the layers is only taken where reading on the NPU is far too slow (../../bigmoe/compute).
+      if (!this.automatic.has(id) || layersOnNpu(wanted) !== null || (err instanceof BigMoeError && err.refusal)) throw err;
       this.computes.set(id, "npu_reads");
       return { loaded: await open("npu_reads"), compute: "npu_reads" };
     }

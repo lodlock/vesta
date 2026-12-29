@@ -13,7 +13,7 @@ through llama.rn nor through the Vulkan engine.**
 | CPU only | yes | yes | yes | no |
 | GPU only | Adreno, or Vulkan, see below | no | yes | no |
 | NPU only | no | ordinary models that the NPU can hold; expert models with a warning, never seen working | yes | yes |
-| NPU + CPU | no | NPU reads, CPU writes; for large ordinary models also a number of layers | GenieX's own division | no |
+| NPU + CPU | no | NPU reads, CPU writes; for large ordinary models a number of layers, see below | GenieX's own division | no |
 | GPU + CPU | a number of layers on the GPU | no | no | no |
 | NPU + GPU | no | no | no | no |
 
@@ -29,6 +29,15 @@ note and is loaded. The engine checks every request (`docs/BIGMOE-BACKEND.md`). 
 native thread that ends the engine at a twentieth of the phone's memory, at least 512 MB: while it loads
 after one second below that, so that the engine can first give up by itself and say why; once loaded after
 three looks in 1.5 seconds; below half of it at once. "CPU only" uses Android's own limit where that is lower.
+
+**Large ordinary models.** One that is too large for the NPU alone (over 2,650 MiB) gets a number of layers on
+the NPU as "NPU + CPU", also in Automatic. "NPU reads, CPU writes" stays selectable with a warning: a 12B model
+wrote 0.24 tokens a second that way and 5.47 with 15 layers on the NPU, and it holds the weights twice. The
+number comes from the file (`lib/bigmoe/layer-sizes.ts`): the output layer first, then layers from the last
+down, times 1.08 because the NPU's layout is larger, plus their part of the chat's memory and 0.3 GB for
+work, as long as it stays under the 3,200 MiB that one NPU session can have mapped (the engine's own
+assumption for this chip). The user can type another number. Automatic keeps the smallest context there.
+llama.cpp counts the output layer as one of the layers. This was read in its source, not seen in a log.
 
 **A load that did not end.** Every load of every engine is marked before and unmarked after it. A mark found
 at the start of the app means that LODNARB or the phone stopped. Then nothing is loaded, and LODNARB offers

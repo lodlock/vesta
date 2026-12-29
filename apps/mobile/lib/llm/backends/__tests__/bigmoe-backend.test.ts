@@ -311,7 +311,7 @@ describe("the NPU is never replaced in silence", () => {
     const err = await caught(load());
     expect(err.message).toContain(line);
     expect(classifyAttemptFailure(err).kind).toBe("compute-unavailable");
-    expect(ask).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", loadFailed: true });
+    expect(ask).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", loadFailed: true, compute: "npu_reads" });
     expect(engine.running).toBe(false);
     // Nothing was started again on the CPU.
     expect(engine.starts.map((s) => s.compute)).toEqual(["npu_reads"]);
@@ -345,7 +345,7 @@ describe("the NPU is never replaced in silence", () => {
   it("without a choice, a phone without that chip is asked, and nothing starts", async () => {
     engine.probeResult = { ...engine.probeResult, soc: "SM8650" };
     expect((await caught(load())).message).toContain("SM8650");
-    expect(ask).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", loadFailed: true });
+    expect(ask).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", loadFailed: true, compute: "npu_reads" });
     expect(engine.starts).toHaveLength(0);
   });
 

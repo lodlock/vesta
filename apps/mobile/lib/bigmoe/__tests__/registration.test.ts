@@ -24,6 +24,7 @@ function ports(source: ByteSource, sizes: Record<string, number> = { "expert.ggu
   return {
     modelsDir: dir,
     readExperts: (_path, split) => readExperts(source, split),
+    layerSizes: async () => null,
     fileSize: async (path) => sizes[path.slice(dir.length)] ?? null,
     denseAllowed: async () => dense,
   };
@@ -55,11 +56,15 @@ describe("ordinary models", () => {
 
   it("get NPU only, and part of the layers when they are large", () => {
     const probe = { engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850" };
+    const slow = (sizeBytes: number) => computeOffers(probe, { layers: 40, sizeBytes })[0].warning;
     const modes = (sizeBytes: number) => computeOffers(probe, { layers: 40, sizeBytes }).map((o) => o.compute);
     expect(modes(2.2e9)).toEqual(["npu_reads", "npu_only", "cpu_only"]);
     // The engine package's own runs: 16 of 40 layers stayed mapped, 18 did not.
     expect(modes(6.9e9)).toEqual(["npu_reads", "npu_only", "npu_layers:16", "cpu_only"]);
     expect(modes(5.9e9)[2]).toBe("npu_layers:18");
+    // Reading alone was more than twenty times slower with a large one.
+    expect([slow(2.2e9), slow(6.9e9)]).toEqual([undefined, expect.stringMatching(/0\.24 tokens.*14\.1 GB/)]);
+    expect(defaultCompute(computeOffers(probe, { layers: 40, sizeBytes: 6.9e9 }), { layers: 40, sizeBytes: 6.9e9 })).toBe("npu_layers:16");
     // An expert model on the NPU alone is offered, with a warning; so is a phone that does not name its chip.
     expect(computeOffers(probe).map((o) => [o.compute, !!o.warning])).toEqual([["npu_reads", false], ["npu_only", true], ["cpu_only", false]]);
     expect(computeOffers({ ...probe, soc: null })[0]).toMatchObject({ reason: null, warning: expect.stringContaining("which chip") });

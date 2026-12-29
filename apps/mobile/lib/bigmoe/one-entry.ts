@@ -50,7 +50,7 @@ export async function npuPlan(model: Row): Promise<NpuPlan | null> {
     return { offers: bigMoeOffers(probe, null).map((o) => ({ ...o, reason: verdict.reason })), dense: null, memory: null, move: null, ask: null };
   }
   const { dense } = verdict;
-  const memory = await npuMemoryOf({ id: model.id, filePath: verdict.parts[0] }, dense?.layers ?? null);
+  const memory = await npuMemoryOf({ id: model.id, filePath: verdict.parts[0] }, dense);
   const best = defaultCompute(computeOffers(probe, dense, memory), dense);
   const tested = !dense || (fitsWhole(dense) && !untested(dense));
   return {

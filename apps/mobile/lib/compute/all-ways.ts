@@ -56,7 +56,7 @@ async function waysOf(model: InstalledModel): Promise<GgufWays> {
     const dense = await loadDenseShape(model.id);
     expert = dense === null;
     const { npuMemoryOf } = require("../bigmoe/npu-memory-device") as typeof import("../bigmoe/npu-memory-device");
-    const memory = await npuMemoryOf(model, dense?.layers ?? null);
+    const memory = await npuMemoryOf(model, dense);
     npu = withFreeMemory(bigMoeOffers(probe, dense, memory), memory);
   } else {
     const plan = await npuPlan(model);

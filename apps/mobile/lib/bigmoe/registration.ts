@@ -5,6 +5,7 @@ import { ggufFileTypeLabel } from "../models/geniex-gguf-lane";
 import type { InstalledModel } from "../models/types";
 import { t } from "../strings";
 import { readExpertsOfFile, type ExpertFacts, type ExpertRead } from "./experts";
+import { layerSizesOfFiles, type LayerSizes } from "./layer-sizes";
 import { modelParts, partName } from "./parts";
 import type { DenseShape } from "./compute";
 import { engineKnows } from "./engine-models";
@@ -57,6 +58,8 @@ export type RegistrationVerdict = RegistrationPlan | { ok: false; reason: string
 export interface RegistrationPorts {
   modelsDir: string;
   readExperts: (path: string, readSplit: boolean) => Promise<ExpertRead>;
+  /** Of an ordinary model: what each layer takes. Null when the file does not say it. */
+  layerSizes: (parts: readonly string[], layers: number) => Promise<LayerSizes | null>;
   /** Null when there is no such file. */
   fileSize: (path: string) => Promise<number | null>;
   /** The switch for ordinary models. */
@@ -107,14 +110,20 @@ export async function inspectModel(model: InstalledModel, ports: RegistrationPor
     if (!size) return no(t("bigmoe.refuse.partMissing", { index: i + 1, count: parts.length }));
     totalBytes += size;
   }
-  return { ok: true, facts, parts, totalBytes, dense: dense ? denseShape(facts, totalBytes) : null };
+  return { ok: true, facts, parts, totalBytes, dense: dense ? denseShape(facts, totalBytes, await ports.layerSizes(parts, facts.layers!)) : null };
 }
 
 /** The tested list needs the exact file type, so one worked out from the weights does not count. */
-function denseShape(facts: ExpertFacts, sizeBytes: number): DenseShape {
+function denseShape(facts: ExpertFacts, sizeBytes: number, sizes: LayerSizes | null): DenseShape {
   return { layers: facts.layers!, sizeBytes, architecture: facts.architecture, width: facts.width,
-    fileType: facts.fileTypeFromWeights ? null : facts.fileType };
+    fileType: facts.fileTypeFromWeights ? null : facts.fileType, sizes };
 }
+
+/** What cannot be read is not known; then the average of all layers counts. */
+const sizesOf = (parts: readonly string[], layers: number) => layerSizesOfFiles(parts, layers).catch((err) => {
+  console.warn("[bigmoe] sizes of the layers not read:", err);
+  return null;
+});
 
 /** Entries from before the whole metadata was read: what they lack is read from the file, once. True when the entry changed. */
 export async function completeFacts(modelId: string): Promise<boolean> {
@@ -122,11 +131,13 @@ export async function completeFacts(modelId: string): Promise<boolean> {
   const model = await getModelById(modelId);
   if (model?.backend !== "bigmoe") return false;
   const shape = await savedDenseShape(modelId);
-  if (model.ggufFileType != null && (!shape || (shape.architecture && shape.fileType != null))) return false;
+  if (model.ggufFileType != null && (!shape || (shape.architecture && shape.fileType != null && shape.sizes !== undefined))) return false;
   const read = await readExpertsOfFile(model.filePath, false);
   if (!read.ok) return false;
   const { facts } = read;
-  if (shape && facts.layers === shape.layers) await saveDenseShape(modelId, denseShape(facts, shape.sizeBytes));
+  if (shape && facts.layers === shape.layers) {
+    await saveDenseShape(modelId, denseShape(facts, shape.sizeBytes, await sizesOf(modelParts(model.filePath), shape.layers)));
+  }
   if (model.ggufFileType != null || facts.fileType === null) return false;
   await setModelGgufMetadata(modelId, facts.fileType, ggufFileTypeLabel(facts.fileType) ?? model.quant);
   return true;
@@ -137,6 +148,7 @@ export function registrationPorts(): RegistrationPorts {
   return {
     modelsDir: MODELS_DIR,
     readExperts: readExpertsOfFile,
+    layerSizes: sizesOf,
     fileSize: async (path) => {
       const info = await FileSystem.getInfoAsync(path);
       return info.exists && !info.isDirectory ? (info.size ?? 0) : null;

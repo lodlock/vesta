@@ -41,7 +41,7 @@ jest.mock("../../context/device", () => ({ freeMemory: async () => 8e9, fileByte
 let mockSession: Partial<LoadedSessionIdentity> | null = null;
 jest.mock("../../llm/llm-engine", () => ({ loadedSession: () => mockSession, isLoaded: () => mockSession !== null }));
 
-const dense = { layers: 36, sizeBytes: 2.4e9, architecture: "qwen3", width: 2560, fileType: 2 };
+const dense = { layers: 36, sizeBytes: 2.4e9, architecture: "qwen3", width: 2560, fileType: 2, sizes: null };
 let file: ReturnType<typeof tempSqliteFile>;
 let model: InstalledModel;
 const add = (over = {}) => insertModel({ displayName: "Qwen", filePath: "file:///m/a.gguf", sizeBytes: 5, state: "ready",
