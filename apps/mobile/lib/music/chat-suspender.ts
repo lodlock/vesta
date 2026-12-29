@@ -119,6 +119,7 @@ export interface RealSuspenderPorts {
   acquire?(): { acquired: true; claim: EngineClaim } | { acquired: false; reason: string };
   release?(claim: EngineClaim): void;
   isBusy?(): boolean;
+  isModelLoading?(): boolean;
   now?: () => number;
 }
 
@@ -177,6 +178,12 @@ export function createDefaultRealSuspenderPorts(): RealSuspenderPorts {
     acquire: () => acquireEngine({ surface: "system", state: "loading", reason: "music" }),
     release: (claim) => releaseEngine(claim),
     isBusy: () => currentEngineOwner() !== null,
+    isModelLoading: () => {
+      const { activationInFlight } = require("../store/model-store") as typeof import("../store/model-store");
+      if (activationInFlight() !== null) return true;
+      const { modelLoadInFlight, useChatStore } = require("../store/chat-store") as typeof import("../store/chat-store");
+      return useChatStore.getState().modelLoading || modelLoadInFlight() !== null;
+    },
   };
 }
 
@@ -203,6 +210,9 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
   async suspend(reason: MusicSuspendReason): Promise<ChatSuspendToken> {
     if (this.ports.isBusy?.()) {
       throw new Error(t("music.error.chatBusy"));
+    }
+    if (this.ports.isModelLoading?.()) {
+      throw new Error(t("music.error.chatLoading"));
     }
     const acquireFn = this.ports.acquire ?? (() => acquireEngine({ surface: "system", state: "loading", reason: "music" }));
     const taken = acquireFn();

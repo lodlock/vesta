@@ -337,6 +337,11 @@ interface ChatState {
 /** The one model load in flight, shared by everyone who asks for the model (#131). */
 let modelLoad: Promise<void> | null = null;
 
+/** Non-null while `ensureModelLoaded()` is actively loading (even before `modelLoading` flips true). */
+export function modelLoadInFlight(): Promise<void> | null {
+  return modelLoad;
+}
+
 async function savedTitle(id: string): Promise<string | null> {
   try {
     return await getConversationTitle(id);
@@ -481,6 +486,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         // A remote ChatGPT-plan thread: its turns never use the local engine, so opening it
         // loads nothing. A local conversation loads its model on its own next turn.
       } else if (routing && routing.kind !== "default" && !isLoaded()) {
+        if (currentEngineOwner()?.surface === "system") return;
         set({ modelLoading: true });
         beginModelLoad();
         const outcome = await prepareConversationTurn(
@@ -520,6 +526,8 @@ export const useChatStore = create<ChatState>((set, get) => {
           ? { exists: true }
           : await FileSystem.getInfoAsync(active.filePath);
         if (fileInfo.exists) {
+          // Re-check directly before the native load: a system owner (e.g. music) may have taken over during awaits.
+          if (currentEngineOwner()?.surface === "system") return;
           set({ modelLoading: true });
           beginModelLoad();
           const perf = perfToLlmOptions(await getPerfSettings());

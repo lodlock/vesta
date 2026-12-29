@@ -1270,6 +1270,7 @@ export const EN = {
   "music.validation.abcNotAllowedWhenScoreOff": "Clear ABC or choose Melody/Full score.",
   "music.addons.engineMissing": "The music engine is not in this app.",
   "music.error.chatBusy": "Wait for the current chat answer to finish before making a song.",
+  "music.error.chatLoading": "A chat model is still loading. Wait for it to finish before making a song.",
   "music.error.suspendFailed": "Could not unload the chat model before making a song.",
   "music.error.modelSwitchBusy": "A song is being made. Wait for it to finish or cancel it before changing the model.",
   "music.status.restoreNoRoom": "{status} Not enough NPU memory to restore the chat right now. Your saved chat state was kept and will be retried on the next load (your messages are safe in history).",
