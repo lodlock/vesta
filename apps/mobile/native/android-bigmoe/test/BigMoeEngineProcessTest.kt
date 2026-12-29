@@ -73,6 +73,32 @@ class BigMoeEngineProcessTest {
         assertEquals(",,6000", BigMoeCommand.environment(launch().copy(limitMib = 6000))["GGML_HEXAGON_MBUF"])
     }
 
+    @Test fun `state-dir and state-keep flags follow validation rules`() {
+        val stateDir = File(folder.root, "state")
+        val noState = BigMoeCommand.arguments(launch())
+        assertFalse(noState.contains("--state-dir"))
+        assertFalse(noState.contains("--state-keep"))
+
+        val withDir = BigMoeCommand.arguments(launch().copy(stateDir = stateDir))
+        assertEquals(stateDir.path, withDir[withDir.indexOf("--state-dir") + 1])
+        assertFalse(withDir.contains("--state-keep"))
+
+        val withKeep = BigMoeCommand.arguments(launch().copy(stateDir = stateDir, stateKeep = "music-job1.bckp"))
+        assertEquals(stateDir.path, withKeep[withKeep.indexOf("--state-dir") + 1])
+        assertEquals("music-job1.bckp", withKeep[withKeep.indexOf("--state-keep") + 1])
+
+        val badKeep = BigMoeCommand.arguments(launch().copy(stateDir = stateDir, stateKeep = "../escape"))
+        assertFalse(badKeep.contains("--state-keep"))
+
+        assertTrue(BigMoeStateName.isValid("music-123_a.bckp"))
+        assertFalse(BigMoeStateName.isValid(""))
+        assertFalse(BigMoeStateName.isValid(".hidden"))
+        assertFalse(BigMoeStateName.isValid("a..b"))
+        assertFalse(BigMoeStateName.isValid("a.tmp.1"))
+        assertFalse(BigMoeStateName.isValid("dir/file"))
+        assertFalse(BigMoeStateName.isValid("a".repeat(129)))
+    }
+
     @Test fun `the command names the device in both modes and never the planner`() {
         val npu = BigMoeCommand.arguments(launch())
         val cpu = BigMoeCommand.arguments(launch("cpu_only"))

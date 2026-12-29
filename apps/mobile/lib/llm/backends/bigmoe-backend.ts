@@ -168,7 +168,39 @@ interface Session {
   turns: number;
   /** This model has been seen thinking since it was loaded. */
   reasons: boolean;
+  /** `total_tokens` of the last completed foreground answer, for `expect_tokens` on suspend. */
+  lastTotalTokens: number | null;
+  /** True when the last turn was stopped before completing (missing from checkpoint file). */
+  lastAnswerStopped: boolean;
+  /** Cached SHA-256 of the primary model file once computed. */
+  modelSha256: string | null;
 }
+
+export interface SavedBigMoeChat {
+  name: string;
+  model: BackendModelRef;
+  compute: BigMoeCompute;
+  contextSize: number;
+  modelSha256: string;
+  dspLibSha256: string;
+  llamaCommit: string;
+  expectedTokens: number;
+}
+
+export type BigMoeSuspendOutcome =
+  | { mode: "none" }
+  | { mode: "busy"; reason: string }
+  | { mode: "suspended"; saved: SavedBigMoeChat }
+  | { mode: "unloaded"; reason: string };
+
+export type BigMoeRestoreOutcome =
+  | { ok: true; restored: true; nTokens: number }
+  | { ok: false; kind: "no_room" | "restore_refused" | "load_failed"; fileKept: boolean; reason: string };
+
+const PINNED_BIGMOE_HASHES = require("../../../plugins/bigmoe-engine-hashes.json") as {
+  "libbestagon-bigmoe-server.so": string;
+  "libbestagon-bigmoe-htp-v81.so": string;
+};
 
 const FAILURE_CLASS: Record<BigMoeError["code"], FallbackFailureClass> = {
   "not-in-build": "backend-unavailable",
@@ -335,6 +367,185 @@ export class BigMoeBackend implements ModelBackend {
     return this.session?.loaded.contextSize ?? null;
   }
 
+  hasLoadedSession(): boolean {
+    return this.session !== null;
+  }
+
+  /**
+   * Saves the active BigMoE chat session to `--state-dir` and ends the server process so the NPU
+   * session and buffer are fully released for another engine (e.g. YuE2 music generation).
+   *
+   * Rules (brief 044):
+   * - Stopped answer is missing from the checkpoint: do not suspend, unload so chat is re-read.
+   * - Pass `expect_tokens` = `total_tokens` of the last answer; on `other_chat` 409, unload.
+   * - Handle `capabilities` returning only `{ busy: true }`.
+   * - Pass the server executable's SHA-256 hash as `llama_commit`.
+   * - Always end the server process after suspend.
+   */
+  async suspendForMusic(checkpointName: string): Promise<BigMoeSuspendOutcome> {
+    const session = this.session;
+    if (!session) return { mode: "none" };
+    if (this.loading || this.running) return { mode: "busy", reason: "BigMoE is busy" };
+    const native = this.ports.native();
+    if (!native) {
+      this.session = null;
+      return { mode: "none" };
+    }
+    const status = await native.status().catch(() => null);
+    if (status && !status.running) {
+      this.session = null;
+      return { mode: "none" };
+    }
+    if (session.lastAnswerStopped) {
+      await this.unload();
+      return { mode: "unloaded", reason: "stopped_answer" };
+    }
+    if (session.lastTotalTokens === null || session.lastTotalTokens <= 0) {
+      await this.unload();
+      return { mode: "unloaded", reason: "no_token_count" };
+    }
+    let caps;
+    try {
+      caps = await session.engine.suspendCapabilities();
+    } catch (err) {
+      await this.unload();
+      return { mode: "unloaded", reason: err instanceof Error ? err.message : "capabilities_failed" };
+    }
+    if (caps.busy) return { mode: "busy", reason: "server_busy" };
+    if (!caps.loaded) {
+      await this.unload();
+      return { mode: "none" };
+    }
+    if (!caps.canFileCheckpoint || caps.stateDirty) {
+      await this.unload();
+      return { mode: "unloaded", reason: caps.stateDirty ? "state_dirty" : "unsupported" };
+    }
+    const id = await native.serverIdentity?.().catch(() => null);
+    const llamaCommit = id?.serverSha256 ?? PINNED_BIGMOE_HASHES["libbestagon-bigmoe-server.so"];
+    const dspLibSha256 = id?.dspLibSha256 ?? PINNED_BIGMOE_HASHES["libbestagon-bigmoe-htp-v81.so"];
+    let modelSha256 = session.modelSha256;
+    if (!modelSha256) {
+      try {
+        const primary = plainPath(modelParts(session.model.filePath)[0]);
+        modelSha256 = native.hashFile ? await native.hashFile(primary) : null;
+      } catch (err) {
+        await this.unload();
+        return { mode: "unloaded", reason: err instanceof Error ? err.message : "model_hash_failed" };
+      }
+      if (!modelSha256) {
+        await this.unload();
+        return { mode: "unloaded", reason: "model_hash_unavailable" };
+      }
+      session.modelSha256 = modelSha256;
+    }
+    let res;
+    try {
+      res = await session.engine.suspendState({
+        name: checkpointName,
+        modelSha256,
+        dspLibSha256,
+        llamaCommit,
+        expectTokens: session.lastTotalTokens,
+        maxCtxCheckpoints: 2,
+      });
+    } catch (err) {
+      await this.unload();
+      return { mode: "unloaded", reason: err instanceof Error ? err.message : "suspend_failed" };
+    }
+    if (res.busy) return { mode: "busy", reason: res.error ?? "server_busy" };
+    if (!res.ok) {
+      await this.unload();
+      return { mode: "unloaded", reason: res.otherChat ? "other_chat" : (res.error ?? "suspend_refused") };
+    }
+    const saved: SavedBigMoeChat = {
+      name: checkpointName,
+      model: session.model,
+      compute: session.compute,
+      contextSize: session.loaded.contextSize,
+      modelSha256,
+      dspLibSha256,
+      llamaCommit,
+      expectedTokens: res.nTokens || session.lastTotalTokens,
+    };
+    // Rule: always end the server process after suspend so the buffer and NPU session close.
+    const receipt = await this.unload();
+    if (!receipt.jsStateCleared) {
+      return { mode: "unloaded", reason: "stop_failed" };
+    }
+    return { mode: "suspended", saved };
+  }
+
+  /**
+   * Restores a previously suspended chat after passing `--state-keep <name>` at server startup.
+   * Checks that the NPU is actually in use BEFORE calling `/api/session/resume`; if there is no
+   * room, stops without deleting the saved file and returns `{ kind: "no_room", fileKept: true }`.
+   * If resume is refused, unloads cleanly so the next turn loads normally and re-reads history.
+   */
+  async restoreFromMusic(saved: SavedBigMoeChat): Promise<BigMoeRestoreOutcome> {
+    if (this.loading || this.running) {
+      return { ok: false, kind: "load_failed", fileKept: true, reason: "BigMoE is busy" };
+    }
+    if (this.session) {
+      await this.unload();
+    }
+    if (saved.model.id) this.computes.set(saved.model.id, saved.compute);
+    this.loading = { cancelled: false };
+    try {
+      await this.start(saved.model, { stateKeep: saved.name });
+    } catch (err) {
+      const e = err as { kind?: string; code?: string; thrown?: { code?: string }; cause?: { code?: string } };
+      const failureKind = e?.kind;
+      const code = e?.thrown?.code ?? e?.cause?.code ?? e?.code;
+      const reason = err instanceof Error ? err.message : String(err);
+      const noRoom =
+        failureKind === "resource-exhausted" ||
+        failureKind === "compute-unavailable" ||
+        code === "npu-memory" ||
+        code === "npu-unavailable" ||
+        code === "BIGMOE_LOW_MEMORY";
+      return { ok: false, kind: noRoom ? "no_room" : "load_failed", fileKept: true, reason };
+    } finally {
+      this.loading = null;
+    }
+    const session = this.session;
+    if (!session) {
+      return { ok: false, kind: "load_failed", fileKept: true, reason: "No session after load" };
+    }
+    // Verify the NPU is really in use before restoring when the saved session used the NPU.
+    if (saved.compute !== "cpu_only") {
+      const npuOk = placesLayers(session.compute)
+        ? (session.loaded.placement?.npuMib ?? 0) > 0
+        : session.loaded.npu?.state !== "refused";
+      if (!npuOk) {
+        await this.unload();
+        return { ok: false, kind: "no_room", fileKept: true, reason: "NPU not active after load" };
+      }
+    }
+    session.modelSha256 = saved.modelSha256;
+    let res;
+    try {
+      res = await session.engine.resumeState({
+        name: saved.name,
+        modelSha256: saved.modelSha256,
+        dspLibSha256: saved.dspLibSha256,
+        llamaCommit: saved.llamaCommit,
+        maxCtxCheckpoints: 2,
+        keep: false,
+      });
+    } catch (err) {
+      await this.unload();
+      return { ok: false, kind: "restore_refused", fileKept: false, reason: err instanceof Error ? err.message : "resume_failed" };
+    }
+    if (!res.ok) {
+      // Unload cleanly so the next message loads the chat normally and re-reads everything.
+      await this.unload();
+      return { ok: false, kind: "restore_refused", fileKept: false, reason: res.error ?? "restore_refused" };
+    }
+    session.lastTotalTokens = res.nTokens > 0 ? res.nTokens : saved.expectedTokens;
+    session.lastAnswerStopped = false;
+    return { ok: true, restored: true, nTokens: session.lastTotalTokens };
+  }
+
   private fail(error: BigMoeError, operation: "load" | "generate"): never {
     this.lastError = error.message;
     throw adapterAttemptFailure(error, { backend: ID, operation }, FAILURE_CLASS[error.code],
@@ -394,7 +605,7 @@ export class BigMoeBackend implements ModelBackend {
     }
   }
 
-  private async start(model: BackendModelRef): Promise<void> {
+  private async start(model: BackendModelRef, opts?: { stateKeep?: string | null }): Promise<void> {
     const native = this.ports.native();
     if (!native) this.fail(new BigMoeError("not-in-build", t("bigmoe.offer.noEngine")), "load");
     // One engine at a time. The caller releases first; this is the check that it did.
@@ -422,7 +633,8 @@ export class BigMoeBackend implements ModelBackend {
       const limitMib = limit("modelMemoryMib");
       const open = async (compute: BigMoeCompute): Promise<LoadedEngine> => {
         const request = { modelPaths: modelParts(model.filePath).map(plainPath), contextSize, compute, npuWaitSeconds, limitMib, keepApps,
-          npuBytes: npuBytes(compute, needed) };
+          npuBytes: npuBytes(compute, needed),
+          ...(opts?.stateKeep ? { stateKeep: opts.stateKeep } : {}) };
         this.notCancelled();
         fellBack = null;
         tuning = engineTuning({
@@ -481,6 +693,9 @@ export class BigMoeBackend implements ModelBackend {
         fewer: got,
         turns: 0,
         reasons: false,
+        lastTotalTokens: null,
+        lastAnswerStopped: false,
+        modelSha256: null,
         identity: {
           serial: issueSessionSerial(),
           backend: ID,
@@ -679,6 +894,23 @@ export class BigMoeBackend implements ModelBackend {
       if (cutOff !== null) finishReason = `${ENGINE_ENDED}${cutOff}`;
       stopped ||= finishReason === "cancelled";
 
+      if (this.session === session) {
+        if (stopped || cutOff !== null) {
+          session.lastAnswerStopped = true;
+          session.lastTotalTokens = null;
+        } else if (options.purpose === "foreground") {
+          const total = figures.totalTokens
+            ?? (figures.promptTokens !== undefined && figures.writtenTokens !== undefined
+              ? figures.promptTokens + figures.writtenTokens
+              : null);
+          session.lastAnswerStopped = false;
+          session.lastTotalTokens = total;
+        } else {
+          // A non-foreground pass (e.g. title generation) overwrote the server's KV cache.
+          session.lastTotalTokens = null;
+        }
+      }
+
       const cold = session.turns === 0;
       session.turns++;
       this.lastError = cutOff;
@@ -819,6 +1051,7 @@ export class BigMoeBackend implements ModelBackend {
     }, { signal, onDelta: written.add });
     written.finish();
     figures.writtenTokens = tokens + (rest.figures.writtenTokens ?? 0);
+    figures.totalTokens = rest.figures.totalTokens ?? figures.totalTokens;
     figures.writtenPerSecond = rest.figures.writtenPerSecond ?? figures.writtenPerSecond;
     return { figures, finishReason: rest.completion.finishReason, thought };
   }

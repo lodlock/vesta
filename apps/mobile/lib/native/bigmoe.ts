@@ -25,6 +25,8 @@ export interface BigMoeStartOptions {
   npuWaitSeconds: number;
   /** The most the engine may hold for the NPU, in MiB; 0 for its own limit alone. */
   limitMib: number;
+  /** The one saved chat filename in `--state-dir` to keep on startup; null deletes all saved chats. */
+  stateKeep?: string | null;
 }
 
 export interface BigMoeExit {
@@ -60,6 +62,10 @@ export interface BigMoeNative {
   setBusy(busy: boolean): Promise<void>;
   /** A pause that also ends while the app is in the background; JavaScript timers do not. */
   delay(ms: number): Promise<void>;
+  /** Real SHA-256 hashes of the packaged server executable and NPU library. */
+  serverIdentity?(): Promise<{ serverSha256: string | null; dspLibSha256: string | null }>;
+  /** Real SHA-256 hash of a model file inside the app's models folder. */
+  hashFile?(path: string): Promise<string>;
 }
 
 /** Null in a build without the engine. */
