@@ -232,12 +232,80 @@ internal object BackupPolicyCore {
         }
     }
 
+    enum class PreRestoreRecovery {
+        NONE,
+        RESTORED_OLD_SET,
+        CLEANED_LEFTOVERS,
+        FAILED_KEPT_BACKUPS,
+    }
+
+    private val DB_SIDECARS = listOf("", "-wal", "-shm", "-journal")
+
+    /**
+     * Recovers an interrupted `installRestoredDatabase` before the database is opened (or in
+     * `BackupAgent.onCreate`).
+     * - If the main DB is missing and any `.pre-restore` file exists: moves the whole `.pre-restore`
+     *   set (`db`, `-wal`, `-shm`, `-journal`) back. Never deletes a `.pre-restore` file while the
+     *   main DB is missing.
+     * - If the main DB exists and passes `isMainDbSound`: deletes leftover `.pre-restore` and
+     *   `.restore-tmp` files.
+     * - Otherwise leaves all `.pre-restore` backups untouched.
+     */
+    fun recoverPreRestoreIfNeeded(
+        targetDir: File,
+        dbName: String = BACKUP_DB_NAME,
+        isMainDbSound: (File) -> Boolean,
+        renameAction: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
+    ): PreRestoreRecovery {
+        if (!targetDir.isDirectory) return PreRestoreRecovery.NONE
+        val targetDb = File(targetDir, dbName)
+        val tempNext = File(targetDir, "$dbName.restore-tmp")
+        val backups = DB_SIDECARS.mapNotNull { suffix ->
+            val backup = File(targetDir, "$dbName$suffix.pre-restore")
+            if (backup.exists()) File(targetDir, "$dbName$suffix") to backup else null
+        }
+
+        if (backups.isEmpty()) {
+            // Even with no .pre-restore files, a stray .restore-tmp can be safely removed if the main DB is present.
+            if (targetDb.exists() && tempNext.exists()) {
+                tempNext.delete()
+                return PreRestoreRecovery.CLEANED_LEFTOVERS
+            }
+            return PreRestoreRecovery.NONE
+        }
+
+        if (!targetDb.exists()) {
+            var allRestored = true
+            for ((orig, backup) in backups) {
+                if (!orig.exists() && !renameAction(backup, orig)) {
+                    allRestored = false
+                }
+            }
+            return if (allRestored) {
+                PreRestoreRecovery.RESTORED_OLD_SET
+            } else {
+                PreRestoreRecovery.FAILED_KEPT_BACKUPS
+            }
+        }
+
+        // Main DB exists: clean leftovers ONLY if it is verified sound.
+        if (isMainDbSound(targetDb)) {
+            tempNext.delete()
+            for ((_, backup) in backups) {
+                backup.delete()
+            }
+            return PreRestoreRecovery.CLEANED_LEFTOVERS
+        }
+        return PreRestoreRecovery.FAILED_KEPT_BACKUPS
+    }
+
     /**
      * Atomically replaces `<targetDir>/<dbName>` with a verified backup candidate:
-     * 1. Rejects empty or invalid candidates without touching existing files.
-     * 2. Copies beside the target (`<dbName>.restore-tmp`) and fsyncs.
-     * 3. Moves the existing file set (DB + `-wal`/`-shm`/`-journal`) to `.pre-restore`.
-     * 4. Renames the staged file into place; rolls back the entire old set on any failure.
+     * 1. Recovers any orphaned `.pre-restore` set first (never deletes backups if main DB is missing).
+     * 2. Rejects empty or invalid candidates without touching existing files.
+     * 3. Copies beside the target (`<dbName>.restore-tmp`) and fsyncs.
+     * 4. Moves the existing file set (DB + `-wal`/`-shm`/`-journal`) to `.pre-restore`.
+     * 5. Renames the staged file into place; rolls back the entire old set on any failure.
      */
     fun installRestoredDatabase(
         candidate: File,
@@ -247,13 +315,21 @@ internal object BackupPolicyCore {
         copyAction: (File, File) -> Unit = ::copyAndSync,
         renameAction: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
     ): Boolean {
+        // Protect any interrupted earlier restore BEFORE checking/deleting any .pre-restore file.
+        val pre = recoverPreRestoreIfNeeded(
+            targetDir = targetDir,
+            dbName = dbName,
+            isMainDbSound = validateCandidate,
+            renameAction = renameAction,
+        )
+        if (pre == PreRestoreRecovery.FAILED_KEPT_BACKUPS) return false
+
         if (!candidate.isFile || candidate.length() <= 0L) return false
         if (!validateCandidate(candidate)) return false
 
         targetDir.mkdirs()
         val tempNext = File(targetDir, "$dbName.restore-tmp")
         val targetDb = File(targetDir, dbName)
-        val sidecars = listOf("", "-wal", "-shm", "-journal")
 
         // Stage beside target and fsync before touching any existing file.
         try {
@@ -271,11 +347,13 @@ internal object BackupPolicyCore {
         // Move the full existing set aside so rollback preserves WAL/SHM messages too.
         val movedOld = mutableListOf<Pair<File, File>>()
         try {
-            for (suffix in sidecars) {
+            for (suffix in DB_SIDECARS) {
                 val orig = File(targetDir, "$dbName$suffix")
                 if (!orig.exists()) continue
                 val backup = File(targetDir, "$dbName$suffix.pre-restore")
-                backup.delete()
+                if (backup.exists()) {
+                    throw IOException("Refusing to overwrite existing backup ${backup.name}.")
+                }
                 if (!renameAction(orig, backup)) {
                     throw IOException("Could not move existing ${orig.name} aside.")
                 }

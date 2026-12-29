@@ -35,6 +35,7 @@ class LodnarbBackupAgent : BackupAgent() {
 
     override fun onCreate() {
         super.onCreate()
+        recoverOrphanedPreRestore(this)
         cleanupStageDir(this)
     }
 
@@ -258,6 +259,42 @@ class LodnarbBackupAgent : BackupAgent() {
     }
 
     companion object {
+        /** Shared DB integrity check used by both restore validation and `.pre-restore` recovery. */
+        fun isDatabaseSound(dbFile: File): Boolean {
+            return try {
+                SQLiteDatabase.openDatabase(
+                    dbFile.absolutePath,
+                    null,
+                    SQLiteDatabase.OPEN_READONLY,
+                ).use { db ->
+                    if (!BackupPolicyCore.isRestoreSchemaSafe(db.version)) return false
+                    val hasMessages = db.rawQuery(
+                        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'messages' LIMIT 1",
+                        null,
+                    ).use { it.moveToFirst() }
+                    if (!hasMessages) return false
+                    db.rawQuery("PRAGMA quick_check", null).use { c ->
+                        c.moveToFirst() && c.count == 1 && "ok".equals(c.getString(0), ignoreCase = true)
+                    }
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        /** Recovers any `.pre-restore` set left behind if Android killed the app mid-swap. */
+        fun recoverOrphanedPreRestore(context: Context): BackupPolicyCore.PreRestoreRecovery {
+            return try {
+                val targetDir = File(context.filesDir, "SQLite")
+                BackupPolicyCore.recoverPreRestoreIfNeeded(
+                    targetDir = targetDir,
+                    isMainDbSound = ::isDatabaseSound,
+                )
+            } catch (_: Throwable) {
+                BackupPolicyCore.PreRestoreRecovery.FAILED_KEPT_BACKUPS
+            }
+        }
+
         fun cleanupStageDir(context: Context) {
             try {
                 val stageDir = File(context.filesDir, BackupPolicyCore.STAGE_DIR_NAME)

@@ -21,7 +21,8 @@ class LodnarbBackupModule(reactContext: ReactApplicationContext) :
 
     override fun initialize() {
         super.initialize()
-        // Delete any leftover staged backup copy from a killed or interrupted backup pass.
+        // Recover any interrupted restore before SQLite is opened, then delete leftover staged copies.
+        LodnarbBackupAgent.recoverOrphanedPreRestore(reactApplicationContext)
         LodnarbBackupAgent.cleanupStageDir(reactApplicationContext)
     }
 

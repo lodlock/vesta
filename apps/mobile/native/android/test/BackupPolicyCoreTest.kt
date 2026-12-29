@@ -157,6 +157,52 @@ class BackupPolicyCoreTest {
             assertFalse(oldWal.exists())
             assertFalse(oldShm.exists())
             assertFalse(File(targetDir, "lodnarb.db.pre-restore").exists())
+
+            // 6. C1 (053): Simulate kill after EVERY single rename step during swap, then recover on next start.
+            for (stopAfterRenames in 1..3) {
+                val simDir = File(root, "sim-$stopAfterRenames").apply { mkdirs() }
+                val simDb = File(simDir, "lodnarb.db").apply { writeText("SIM_MAIN_$stopAfterRenames") }
+                val simWal = File(simDir, "lodnarb.db-wal").apply { writeText("SIM_WAL_$stopAfterRenames") }
+                val simShm = File(simDir, "lodnarb.db-shm").apply { writeText("SIM_SHM_$stopAfterRenames") }
+                val simTmp = File(simDir, "lodnarb.db.restore-tmp").apply { writeText("SIM_NEW") }
+                val steps = listOf(
+                    simDb to File(simDir, "lodnarb.db.pre-restore"),
+                    simWal to File(simDir, "lodnarb.db-wal.pre-restore"),
+                    simShm to File(simDir, "lodnarb.db-shm.pre-restore"),
+                )
+                for (i in 0 until stopAfterRenames) {
+                    assertTrue(steps[i].first.renameTo(steps[i].second))
+                }
+                // App killed here before final rename of simTmp -> simDb! Next start runs recoverPreRestoreIfNeeded:
+                val rec = BackupPolicyCore.recoverPreRestoreIfNeeded(simDir, isMainDbSound = { true })
+                assertEquals(BackupPolicyCore.PreRestoreRecovery.RESTORED_OLD_SET, rec)
+                assertEquals("SIM_MAIN_$stopAfterRenames", simDb.readText())
+                assertEquals("SIM_WAL_$stopAfterRenames", simWal.readText())
+                assertEquals("SIM_SHM_$stopAfterRenames", simShm.readText())
+                assertTrue(simTmp.exists()) // recovery does not delete restore-tmp while restoring old set
+            }
+
+            // 7. When main DB exists and is sound, leftover .pre-restore and .restore-tmp are deleted.
+            val cleanDir = File(root, "clean-leftovers").apply { mkdirs() }
+            File(cleanDir, "lodnarb.db").writeText("GOOD_NEW_DB")
+            File(cleanDir, "lodnarb.db.pre-restore").writeText("OLD_BACKUP")
+            File(cleanDir, "lodnarb.db.restore-tmp").writeText("TMP")
+            assertEquals(
+                BackupPolicyCore.PreRestoreRecovery.CLEANED_LEFTOVERS,
+                BackupPolicyCore.recoverPreRestoreIfNeeded(cleanDir, isMainDbSound = { true }),
+            )
+            assertFalse(File(cleanDir, "lodnarb.db.pre-restore").exists())
+            assertFalse(File(cleanDir, "lodnarb.db.restore-tmp").exists())
+
+            // 8. When main DB exists but is NOT sound, .pre-restore backups are NEVER deleted.
+            val badDir = File(root, "bad-main").apply { mkdirs() }
+            File(badDir, "lodnarb.db").writeText("BROKEN")
+            val keptBackup = File(badDir, "lodnarb.db.pre-restore").apply { writeText("OLD_BACKUP") }
+            assertEquals(
+                BackupPolicyCore.PreRestoreRecovery.FAILED_KEPT_BACKUPS,
+                BackupPolicyCore.recoverPreRestoreIfNeeded(badDir, isMainDbSound = { false }),
+            )
+            assertTrue(keptBackup.exists())
         } finally {
             root.deleteRecursively()
         }
