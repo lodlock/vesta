@@ -547,4 +547,35 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect(starts).toEqual([{ stateKeep: SAVED_CHAT.name }]);
     expect(currentEngineOwner()).toBeNull();
   });
+
+  it("B5: clears isHashing when hashing ends so Cancel calls engine.cancel during the song", async () => {
+    let cancelHashCalls = 0;
+    const { ports } = makePorts({
+      suspendBigMoe: async (name, opts) => {
+        opts?.onHashProgress?.({ partIndex: 1, partCount: 1, bytesDone: 100, bytesTotal: 100 });
+        return { mode: "suspended", saved: { ...SAVED_CHAT, name } };
+      },
+      cancelBigMoeHash: () => {
+        cancelHashCalls += 1;
+      },
+    });
+    const suspender = new RealChatEngineSuspender(ports);
+    const engine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 30 });
+    const cancelSpy = jest.spyOn(engine, "cancel");
+    configureMusicDependencies({ engine, suspender, songStore: new InMemoryMusicSongStore() });
+    useMusicAddonStore.getState().updateField("style", DRAFT.style);
+    useMusicAddonStore.getState().updateField("lyrics", DRAFT.lyrics);
+
+    const run = useMusicAddonStore.getState().generate();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(useMusicAddonStore.getState().isHashing).toBe(false);
+    expect(useMusicAddonStore.getState().isRunning).toBe(true);
+
+    await useMusicAddonStore.getState().cancel();
+    const outcome = await run;
+
+    expect(cancelHashCalls).toBe(0);
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(outcome.kind).toBe("cancelled");
+  });
 });

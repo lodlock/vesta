@@ -82,6 +82,7 @@ export interface MusicControllerDeps {
   onSongStart?: (jobId: string, token: ChatSuspendToken, startedAt: number) => Promise<void>;
   onSongSettled?: (jobId: string) => Promise<void>;
   onHashProgress?: (progress: ModelHashProgress) => void;
+  onHashDone?: () => void;
 }
 
 const TERMINAL: ReadonlySet<MusicEngineState["status"]> = new Set([
@@ -148,6 +149,7 @@ export class MusicController {
   private readonly onSongStart?: MusicControllerDeps["onSongStart"];
   private readonly onSongSettled?: MusicControllerDeps["onSongSettled"];
   private readonly onHashProgress?: MusicControllerDeps["onHashProgress"];
+  private readonly onHashDone?: MusicControllerDeps["onHashDone"];
   private activeJobId: string | null = null;
   private seq = 1;
 
@@ -163,6 +165,7 @@ export class MusicController {
     this.onSongStart = deps.onSongStart;
     this.onSongSettled = deps.onSongSettled;
     this.onHashProgress = deps.onHashProgress;
+    this.onHashDone = deps.onHashDone;
   }
 
   get currentJobId(): string | null {
@@ -206,6 +209,7 @@ export class MusicController {
           device: settings.device,
           onHashProgress: this.onHashProgress,
         });
+        this.onHashDone?.();
         this.logger({
           level: "info",
           event: "music.chat_suspended",
@@ -213,6 +217,7 @@ export class MusicController {
         });
         await this.onSongStart?.(jobId, token, this.now()).catch(() => undefined);
       } catch (err) {
+        this.onHashDone?.();
         if (err instanceof HashCancelledError) {
           this.logger({
             level: "info",

@@ -111,6 +111,11 @@ function makeController(d: MusicDependencies): MusicController {
         statusTone: "running",
       });
     },
+    onHashDone: () => {
+      if (useMusicAddonStore.getState().isHashing) {
+        useMusicAddonStore.setState({ isHashing: false });
+      }
+    },
   });
 }
 let unsubEngine: (() => void) | null = null;
