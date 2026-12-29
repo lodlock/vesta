@@ -9,7 +9,45 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
+
+/** Pure JVM handle so wake-lock lifecycle can be unit tested without Android. */
+internal interface WakeLockHandle {
+    val isHeld: Boolean
+    fun acquire(timeoutMs: Long)
+    fun release()
+}
+
+/**
+ * Holds a bounded partial wake lock while music keep-alive is active.
+ * Idempotent on repeated on/off calls and always safe to call on destroy.
+ */
+internal class MusicWakeLockController(
+    private val handle: WakeLockHandle,
+    val maxHoldMs: Long = DEFAULT_MAX_HOLD_MS,
+) {
+    companion object {
+        /** Upper bound (45 min) so a stuck generation cannot hold the CPU awake indefinitely. */
+        const val DEFAULT_MAX_HOLD_MS: Long = 45L * 60L * 1000L
+    }
+
+    fun setActive(active: Boolean) {
+        if (active) {
+            if (!handle.isHeld) {
+                handle.acquire(maxHoldMs)
+            }
+        } else {
+            release()
+        }
+    }
+
+    fun release() {
+        if (handle.isHeld) {
+            handle.release()
+        }
+    }
+}
 
 class LodnarbService : Service() {
 
@@ -33,6 +71,47 @@ class LodnarbService : Service() {
     private var musicActive = false
     private var chatStatus: String = "LODNARB is ready"
     private var musicStatus: String? = null
+    private var musicWakeLock: MusicWakeLockController? = null
+
+    private fun getMusicWakeLock(): MusicWakeLockController? {
+        musicWakeLock?.let { return it }
+        return try {
+            val pm = getSystemService(PowerManager::class.java) ?: return null
+            val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lodnarb:music-keepalive").apply {
+                setReferenceCounted(false)
+            }
+            val handle = object : WakeLockHandle {
+                override val isHeld: Boolean
+                    get() = wl.isHeld
+
+                override fun acquire(timeoutMs: Long) {
+                    wl.acquire(timeoutMs)
+                }
+
+                override fun release() {
+                    if (wl.isHeld) wl.release()
+                }
+            }
+            MusicWakeLockController(handle).also { musicWakeLock = it }
+        } catch (e: Throwable) {
+            Log.w("LodnarbService", "Could not create music wake lock: ${e.message}")
+            null
+        }
+    }
+
+    private fun setMusicWakeLockActive(active: Boolean) {
+        try {
+            if (active) {
+                getMusicWakeLock()?.setActive(true)
+            } else {
+                musicWakeLock?.release()
+            }
+        } catch (e: SecurityException) {
+            Log.w("LodnarbService", "WAKE_LOCK permission missing for music keep-alive")
+        } catch (e: Throwable) {
+            Log.w("LodnarbService", "Music wake lock update($active) failed: ${e.message}")
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -48,7 +127,9 @@ class LodnarbService : Service() {
                 val active = intent.getBooleanExtra(EXTRA_MUSIC_ACTIVE, false)
                 musicActive = active
                 musicStatus = if (active) (status ?: musicStatus ?: "Making music...") else null
+                setMusicWakeLockActive(active)
                 if (!musicActive && !chatActive) {
+                    setMusicWakeLockActive(false)
                     if (isForeground) stopForeground(STOP_FOREGROUND_REMOVE)
                     isForeground = false
                     stopSelf()
@@ -83,6 +164,7 @@ class LodnarbService : Service() {
                 startForegroundCompat(display)
             } catch (e: IllegalStateException) {
                 Log.w("LodnarbService", "not allowed to run in the foreground now")
+                setMusicWakeLockActive(false)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -109,6 +191,11 @@ class LodnarbService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        setMusicWakeLockActive(false)
+        super.onDestroy()
+    }
 
     private fun createNotificationChannel() {
         val channel = NotificationChannel(

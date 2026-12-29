@@ -16,6 +16,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 
 const {
+  withAndroidManifest,
   withAppBuildGradle,
   withDangerousMod,
   withGradleProperties,
@@ -41,6 +42,7 @@ const JAVA_DIR = "app/src/main/java/com/postcog/lodnarb";
 const TEST_DIR = "app/src/test/java/com/postcog/lodnarb";
 const LIBS_DIR = "app/libs";
 const AAR_DEST = `${LIBS_DIR}/yue2.aar`;
+const WAKE_LOCK = "android.permission.WAKE_LOCK";
 const LICENSE_DIR = "app/src/main/assets/licenses/music";
 
 const BLOCK_START = "// >>> lodnarb music engine (plugins/with-music-engine.js) >>>";
@@ -317,6 +319,15 @@ function checkMusicSdkInGradle(appBuildGradle, enabled) {
   }
 }
 
+function applyMusicManifest(manifest, enabled) {
+  if (!enabled) return manifest;
+  const permissions = manifest.manifest["uses-permission"] ?? [];
+  if (!permissions.some((p) => p.$?.["android:name"] === WAKE_LOCK)) {
+    manifest.manifest["uses-permission"] = [...permissions, { $: { "android:name": WAKE_LOCK } }];
+  }
+  return manifest;
+}
+
 function withMusicEngine(config) {
   const enabled = requested();
   config = withDangerousMod(config, [
@@ -333,6 +344,10 @@ function withMusicEngine(config) {
   });
   config = withGradleProperties(config, (cfg) => {
     cfg.modResults = applyMusicGradleProperties(cfg.modResults, enabled);
+    return cfg;
+  });
+  config = withAndroidManifest(config, (cfg) => {
+    applyMusicManifest(cfg.modResults, enabled);
     return cfg;
   });
   return withMainApplication(config, (cfg) => {
@@ -361,6 +376,7 @@ Object.assign(module.exports, {
   checkSharedBestagonLibrary,
   checkAarPackage,
   applyMusicGradleProperties,
+  applyMusicManifest,
   checkMusicSdkInGradle,
   gradleBlock,
   injectBlock,

@@ -99,4 +99,56 @@ class MusicBridgeCoreTest {
         assertEquals("steps out of range", MusicBridgeCore.validateRequest(validReq().copy(steps = 0)))
         assertEquals("invalid device", MusicBridgeCore.validateRequest(validReq().copy(device = "gpu")))
     }
+
+    @Test fun `B7 wake lock acquires with timeout, handles on-off-on-twice, and releases on destroy`() {
+        var held = false
+        var acquires = 0
+        var releases = 0
+        var lastTimeout = 0L
+        val fake = object : WakeLockHandle {
+            override val isHeld: Boolean get() = held
+            override fun acquire(timeoutMs: Long) {
+                held = true
+                acquires += 1
+                lastTimeout = timeoutMs
+            }
+            override fun release() {
+                held = false
+                releases += 1
+            }
+        }
+        val controller = MusicWakeLockController(fake)
+        assertFalse(fake.isHeld)
+
+        // on -> acquires once with positive upper bound
+        controller.setActive(true)
+        assertTrue(fake.isHeld)
+        assertEquals(1, acquires)
+        assertEquals(MusicWakeLockController.DEFAULT_MAX_HOLD_MS, lastTimeout)
+        assertTrue(lastTimeout > 0L)
+
+        // on twice -> still only 1 acquire
+        controller.setActive(true)
+        assertTrue(fake.isHeld)
+        assertEquals(1, acquires)
+
+        // off -> released
+        controller.setActive(false)
+        assertFalse(fake.isHeld)
+        assertEquals(1, releases)
+
+        // off again -> no extra release
+        controller.setActive(false)
+        assertFalse(fake.isHeld)
+        assertEquals(1, releases)
+
+        // on twice, then service destroyed -> never left held
+        controller.setActive(true)
+        controller.setActive(true)
+        assertTrue(fake.isHeld)
+        assertEquals(2, acquires)
+        controller.release()
+        assertFalse(fake.isHeld)
+        assertEquals(2, releases)
+    }
 }
