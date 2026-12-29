@@ -944,6 +944,44 @@ describe("Model Unload Operation", () => {
       expect(isLoaded()).toBe(true);
       releaseEngine(taken.claim);
     });
+
+    it("B2 (049): RealChatEngineSuspender unloads via real rest() using its own live claim, and fails if still loaded", async () => {
+      const { RealChatEngineSuspender } = require("../../music/chat-suspender") as typeof import("../../music/chat-suspender");
+      const suspender = new RealChatEngineSuspender({
+        hasBigMoeSession: () => false,
+        suspendBigMoe: async () => ({ mode: "none" }),
+        restoreBigMoe: async () => ({ ok: true, restored: true, nTokens: 0 }),
+        hasOtherLocalModel: () => isLoaded(),
+        unloadOtherLocalModel: (claim) => useModelStore.getState().rest("memory", claim),
+        setAdmitReason: async () => {},
+        setModelResting: () => {},
+        updateModelStatus: () => {},
+        unloadEmbeddingModel: async () => {},
+      });
+
+      // Stale/wrong claim must still be refused by rest().
+      const other = acquireEngine({ surface: "system", state: "loading" });
+      if (!other.acquired) throw new Error("expected acquire");
+      expect(await useModelStore.getState().rest("memory", { surface: "system", turnId: "stale-id", conversationId: null })).toBe(false);
+      expect(isLoaded()).toBe(true);
+      releaseEngine(other.claim);
+
+      // Own live claim via RealChatEngineSuspender actually unloads the local model.
+      const tok = await suspender.suspend({ jobId: "b2-ok", device: "npu" });
+      expect(tok.mode).toBe("unloaded");
+      expect(isLoaded()).toBe(false);
+      await suspender.restore(tok);
+
+      // Reload model and force rest() to fail while still loaded: suspend must throw (no song starts) and release claim.
+      await useModelStore.getState().activate("m1");
+      expect(isLoaded()).toBe(true);
+      mockUnload.mockImplementationOnce(async () => {
+        throw new Error("still-resident");
+      });
+      await expect(suspender.suspend({ jobId: "b2-fail", device: "npu" })).rejects.toThrow();
+      expect(isLoaded()).toBe(true);
+      expect(require("../../llm/engine-owner").currentEngineOwner()).toBeNull();
+    });
   });
 
 });

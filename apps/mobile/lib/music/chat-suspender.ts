@@ -110,7 +110,7 @@ export interface RealSuspenderPorts {
   cancelBigMoeHash?(): void;
   restoreBigMoe(saved: SavedBigMoeChat): Promise<BigMoeRestoreOutcome>;
   hasOtherLocalModel(): boolean;
-  unloadOtherLocalModel(): Promise<boolean>;
+  unloadOtherLocalModel(claim?: EngineClaim): Promise<boolean>;
   getModelResting?(): RestReason | null;
   setModelResting?(reason: RestReason | null): void;
   updateModelStatus?(): void;
@@ -150,9 +150,9 @@ export function createDefaultRealSuspenderPorts(): RealSuspenderPorts {
       const { isLoaded } = require("../llm/llm-engine") as typeof import("../llm/llm-engine");
       return isLoaded();
     },
-    unloadOtherLocalModel: async () => {
+    unloadOtherLocalModel: async (claim) => {
       const { useModelStore } = require("../store/model-store") as typeof import("../store/model-store");
-      return useModelStore.getState().rest("memory");
+      return useModelStore.getState().rest("memory", claim);
     },
     getModelResting: () => {
       const { useChatStore } = require("../store/chat-store") as typeof import("../store/chat-store");
@@ -267,7 +267,11 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
 
       if (this.ports.hasOtherLocalModel()) {
         applyResting();
-        await this.ports.unloadOtherLocalModel();
+        const unloaded = await this.ports.unloadOtherLocalModel(this.activeClaim ?? undefined);
+        if (!unloaded && this.ports.hasOtherLocalModel()) {
+          revertRestingIfSafe();
+          throw new Error(t("music.error.suspendFailed"));
+        }
         modelCleared = true;
         await this.ports.unloadEmbeddingModel?.().catch(() => undefined);
         await this.ports.setAdmitReason?.(null).catch(() => undefined);

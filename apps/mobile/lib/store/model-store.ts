@@ -159,7 +159,7 @@ import {
 import type { BackendCleanupReceipt } from "../llm/cleanup-receipt";
 import { warmSessionCache } from "../orchestrator/session-warmer";
 import { getPerfSettings, perfToLlmOptions } from "../llm/perf-config";
-import { currentEngineOwner } from "../llm/engine-owner";
+import { claimIsLive, currentEngineOwner, type EngineClaim } from "../llm/engine-owner";
 import { isResting, noteResting, restSettled, type RestReason } from "../low-memory/state";
 import { useChatStore } from "./chat-store";
 import { t } from "../strings";
@@ -559,7 +559,7 @@ interface ModelState {
    * LODNARB's own unload, to free memory: the model stays selected and the next message loads it
    * again. False: nothing was unloaded, because nothing is loaded or something is at work.
    */
-  rest: (why: RestReason) => Promise<boolean>;
+  rest: (why: RestReason, claim?: EngineClaim) => Promise<boolean>;
   remove: (id: string) => Promise<void>;
   cancel: (id: string) => Promise<void>;
   clearError: () => void;
@@ -2701,8 +2701,10 @@ export const useModelStore = create<ModelState>((set, get) => ({
 
   // Explicitly release the loaded model session without deleting model files
   // or installation metadata.
-  rest: async (why) => {
-    if (inFlightUnload || inFlightActivation || get().runtimeFault || currentEngineOwner() || !isLoaded()) return false;
+  rest: async (why, claim) => {
+    const owner = currentEngineOwner();
+    if (owner && !(claim && claimIsLive(claim) && owner.turnId === claim.turnId)) return false;
+    if (inFlightUnload || inFlightActivation || get().runtimeFault || !isLoaded()) return false;
     const work = (async () => {
       const released = await releaseNativeSession();
       if (!released.ok) {
