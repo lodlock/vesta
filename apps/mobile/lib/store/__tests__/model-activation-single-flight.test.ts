@@ -249,6 +249,15 @@ describe("one tap, one load", () => {
   });
 });
 
+it("loads nothing while a test of the phone has the engine", async () => {
+  const { acquireEngine, releaseEngine } = require("../../llm/engine-owner") as typeof import("../../llm/engine-owner");
+  const taken = acquireEngine({ surface: "system" });
+  await activate("npu1");
+  expect(mockLoad).not.toHaveBeenCalled();
+  expect(useModelStore.getState().activationErrors.npu1).toContain("A test is running");
+  if (taken.acquired) releaseEngine(taken.claim);
+});
+
 describe("what the card shows when it is over", () => {
   it("marks the model active and clears the loading state", async () => {
     await activate();

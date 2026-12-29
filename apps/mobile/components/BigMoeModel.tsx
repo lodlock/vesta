@@ -10,7 +10,7 @@ import { computeHint, computeLabel, computeOffers, defaultCompute, layersOnNpu, 
   type BigMoeCompute, type ComputeOffer, type DenseShape } from "../lib/bigmoe/compute";
 import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, loadNpuCheck, loadNpuWaitSeconds, settleNpuCheck, parseNpuWaitSeconds, saveCompute, wholeOnNpu,
   saveNpuWaitSeconds } from "../lib/bigmoe/settings";
-import { forgetFits, loadFits, type Fits, type Speed } from "../lib/bigmoe/fits";
+import { forgetFits, loadFits, type Fits } from "../lib/bigmoe/fits";
 import { npuMemoryOf } from "../lib/bigmoe/npu-memory-device";
 import type { NpuMemory } from "../lib/bigmoe/npu-memory";
 import { FormField } from "./KeyboardAwareForm";
@@ -30,7 +30,9 @@ import type { CheckResult } from "../lib/compute/check";
 import { automaticNote, ModeList } from "./ComputeModes";
 import type { EnginePhase } from "../lib/bigmoe/engine";
 import { CancelLoad } from "./CancelLoad";
+import { ModelTest } from "./ModelTest";
 import { useModelStore } from "../lib/store/model-store";
+import { speedLine } from "../lib/bigmoe/speed-line";
 import { t } from "../lib/strings";
 import { colors, radii, spacing, typography } from "../lib/theme";
 
@@ -189,20 +191,6 @@ export function phaseText(phase: EnginePhase): string | null {
   }
 }
 
-/** What this way did on this phone, or that nobody has seen it yet. */
-export function speedLine(compute: BigMoeCompute, speed: Speed | undefined): string {
-  const mode = computeLabel(compute);
-  if (!speed) return t("bigmoe.speed.none", { mode });
-  return [
-    `${mode}:`,
-    [speed.loadMs && t("bigmoe.speed.load", { seconds: Math.round(speed.loadMs / 1000) }),
-      speed.read && t("bigmoe.speed.read", { speed: speed.read.toFixed(speed.read < 10 ? 1 : 0) }),
-      speed.write && t("bigmoe.speed.write", { speed: speed.write.toFixed(1) }),
-      speed.contextSize && t("bigmoe.speed.context", { tokens: speed.contextSize })].filter(Boolean).join(", ") + ".",
-    t("bigmoe.speed.here", { date: new Date(speed.at).toLocaleDateString("en-GB") }),
-  ].join(" ");
-}
-
 /** On a model that belongs to the engine: how it runs, and what it is doing. */
 export function BigMoeCard({ model }: { model: InstalledModel }) {
   return model.backend === "bigmoe" ? <Card key={model.id} model={model} /> : null;
@@ -337,6 +325,10 @@ function Card({ model }: { model: InstalledModel }) {
           onPress={() => { forgetFits(model.id).then(() => setReading((n) => n + 1)).catch(fail); }}>
           <Text style={styles.link}>{t("bigmoe.speed.forget")}</Text>
         </TouchableOpacity>
+      )}
+      {shape?.dense && layered && (
+        <ModelTest model={model} fits={fits} disabled={busy} onDone={() => setReading((n) => n + 1)}
+          reason={(splitWay ?? layered.find((o) => o.compute === "npu_only"))?.reason ?? null} />
       )}
       {phase && <Text style={styles.hint} accessibilityLiveRegion="polite">{phase}</Text>}
       {activating === model.id && <CancelLoad />}

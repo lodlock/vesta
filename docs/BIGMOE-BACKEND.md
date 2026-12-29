@@ -84,6 +84,24 @@ takes the app or the phone down is shown as interrupted and does not start again
 (`GGML_HEXAGON_VMEM_RECORD`) until the test has been checked on a phone. The engine's record names the phone
 and its system build: it stays in the database, and belongs in no bug report and no log.
 
+## Test this model
+
+On the card of an ordinary (dense) model (`lib/bigmoe/model-test.ts`, `BigMoeBackend.trial`), only by the user's
+tap. Up to three runs, each a full load, a short fixed text and the end of the engine:
+
+- The first run takes the number of layers that should fit. A refusal leads to fewer layers in the same run.
+- After a clean run one more layer is tried, at most twice, and only while that is faster. A small model has one
+  way to test, "NPU only".
+- Each run ends after five minutes. "Stop the test" ends it within about a second.
+- The figures go to the same place as those of ordinary use (`lib/bigmoe/fits.ts`). Automatic then starts with the
+  fastest clean number, unless it was low only because memory was short at that moment. A number that the user
+  typed stays.
+- The mark of a load stands until the run is over, so a phone that dies during it is asked about at the next
+  start (`lib/llm/load-mark.ts`). Nothing of the test begins again by itself.
+- No other model loads while a test runs (`lib/bigmoe/exclusive.ts`). A loaded one is closed after a yes.
+
+"Fastest" compares the time for 500 tokens read and 200 written. That mix is a choice and not a measurement.
+
 ## Options for speed
 
 The options are in `BigMoeTuning` (`BigMoeEngineProcess.kt`) with their measurement; new ones belong

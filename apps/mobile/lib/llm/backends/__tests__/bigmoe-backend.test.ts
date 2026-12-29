@@ -322,6 +322,62 @@ describe("model layers on the NPU and the phone's memory (#167)", () => {
       expect(kept.some((k) => (k as string[])[0] === "start")).toBe(false);
     });
 
+    describe("the model test's run", () => {
+      const fast = { prompt_n: 300, prompt_per_second: 200, predicted_n: 64, predicted_per_second: 9 };
+      beforeEach(() => {
+        engine.turn = (turn) => {
+          turn.text("Words");
+          turn.finish({ summary: { n_prompt: 300, prefill_dev_tokens: 300 }, timings: fast, usage: { prompt_tokens: 300, completion_tokens: 64 } });
+        };
+      });
+
+      it("loads, measures and ends the engine under one mark, and leaves the start number alone", async () => {
+        refuseOver(3.5e9, "phone_too_small");
+        const seen = await backend.trial(model, "npu_layers:20", false);
+        expect(seen).toMatchObject({ compute: "npu_layers:11", read: 200, write: 9, lasting: true, careful: false, contextSize: 2048, fewer: { got: 11 } });
+        expect(engine.running).toBe(false);
+        expect(backend.loadedSession()).toBeNull();
+        expect(marks).toEqual(["npu_layers:20", "over"]);
+        expect(kept).toContainEqual(["speed", "npu_layers:11", { read: 200, write: 9 }]);
+        expect(kept.some((k) => (k as string[])[0] === "start")).toBe(false);
+      });
+
+      it("one step more is tried exactly, and a refusal asks nothing", async () => {
+        refuseOver(3.5e9, "phone_too_small");
+        expect((await caught(backend.trial(model, "npu_layers:20", true))).message).toContain("At most 3.5 GB");
+        expect(engine.starts).toHaveLength(1);
+        expect(askOther).not.toHaveBeenCalled();
+        expect(ask).not.toHaveBeenCalled();
+        engine.npuMemory = null;
+        engine.starts = [];
+        await load(); // afterwards everything is as before
+        expect(backend.loadedCompute()).toBe("npu_layers:20");
+      });
+
+      it("wrong results on the NPU end it, and no other way is taken instead", async () => {
+        check = null;
+        automatic = true;
+        engine.nextWord = (prompt, compute) => (compute === "cpu_only" ? "right" : "wrong");
+        expect((await caught(backend.trial(model, "npu_only", false))).message).toContain("0 of 40");
+        expect(engine.starts.map((s) => s.compute)).toEqual(["cpu_only", "npu_only"]);
+        expect(ask).not.toHaveBeenCalled();
+      });
+
+      it("can be stopped while it writes, and the engine's end in the middle leaves nothing behind", async () => {
+        engine.turn = async (turn) => { turn.text("Wo"); await new Promise(() => undefined); };
+        const failed = caught(backend.trial(model, "npu_layers:20", true));
+        while (engine.bodies.length === 0) await engine.delay(1);
+        expect(marks).toEqual(["npu_layers:20"]);
+        expect(await backend.cancelLoad()).toBe(true);
+        expect((await failed).message).toContain("cancelled");
+        engine.turn = (turn) => turn.die(9);
+        await caught(backend.trial(model, "npu_layers:20", true));
+        expect(backend.loadedSession()).toBeNull();
+        expect(engine.running).toBe(false);
+        expect(marks).toEqual(["npu_layers:20", "over", "npu_layers:20", "over"]);
+      });
+    });
+
     it("gives up after a few tries, or at once where fewer layers do not help", async () => {
       engine.loadError = "no memory";
       engine.npuMemory = (bytes) => ({ ...memory, ...(bytes === null ? { last_refusal: { reason: "phone_too_small" } } : { fits: "now" }) });

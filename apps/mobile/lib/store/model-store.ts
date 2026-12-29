@@ -2609,6 +2609,12 @@ export const useModelStore = create<ModelState>((set, get) => ({
       return;
     }
 
+    // A test of this phone needs its whole memory (lib/bigmoe/exclusive.ts).
+    if (currentEngineOwner()?.surface === "system") {
+      failActivation(set, id, t("phoneTest.running"));
+      return;
+    }
+
     // A DIFFERENT model while one is loading. Refused, not queued: the load in
     // flight owns the single runtime slot for the next ~14 s, and a queue would
     // only mean waiting 28 s for a model that was asked for once. Refusing says

@@ -125,6 +125,35 @@ const SPEED_WRITE_TOKENS = 30;
 /** So many numbers of layers are tried in one load. */
 const LAYER_TRIES = 4;
 
+/** What one run of the model test saw. */
+export interface Trial extends Omit<Speed, "at"> {
+  /** What ran, which may be fewer layers than asked for. */
+  compute: BigMoeCompute;
+  fewer: Fewer | null;
+  /** False: fewer layers only because memory was short at that moment. */
+  lasting: boolean;
+  /** The fast options failed, so this speed is not the usual one. */
+  careful: boolean;
+}
+
+/** Always the same words, so that the numbers can be compared. */
+const TEST_TEXT = `${[
+  "Water moves between the sea, the air and the land all the time. The sun warms the surface of the sea, and some of the water becomes vapour.",
+  "The vapour rises with the warm air. Higher up it is colder, and the vapour turns into very small drops. Many of these drops together are a cloud.",
+  "Wind carries the clouds over the land. When the drops grow large enough, they fall as rain, or as snow where it is cold.",
+  "Part of the rain runs over the ground into streams and rivers. Another part sinks into the soil, where plants take it up with their roots.",
+  "What sinks deeper collects between stones and sand. This ground water moves slowly, often for many years, until it comes out again at a spring.",
+  "Rivers bring the water back to the sea. On the way, lakes and wetlands hold it for a while, and some of it becomes vapour again.",
+  "Snow and ice keep water for a longer time. In spring they melt, and the rivers carry more water than in the rest of the year.",
+].join(" ")}\n\nExplain this in your own words, step by step, in at least ten sentences.`;
+const TEST_ANSWER_TOKENS = 64;
+
+/** Short texts say little about the speed. */
+const speedOf = (figures: EngineRunFigures) => definedOnly({
+  read: (figures.readTokens ?? 0) >= SPEED_READ_TOKENS ? figures.readPerSecond : undefined,
+  write: (figures.writtenTokens ?? 0) >= SPEED_WRITE_TOKENS ? figures.writtenPerSecond : undefined,
+});
+
 interface Session {
   model: BackendModelRef;
   engine: BigMoeEngine;
@@ -182,6 +211,8 @@ export class BigMoeBackend implements ModelBackend {
   private readonly dense = new Set<string>();
   /** The load that is running, and whether the user has ended it. */
   private loading: { cancelled: boolean } | null = null;
+  /** The model test is running: nothing is asked, and what Automatic starts with is the test's to say. */
+  private trying: { exact: boolean; lasting: boolean } | null = null;
   private probeResult: BigMoeProbe | null = null;
   private lastError: string | null = null;
   private lastNpu: string | null = null;
@@ -255,7 +286,7 @@ export class BigMoeBackend implements ModelBackend {
     const needed = await memory(contextSize);
     const tooLarge = npuTooLarge(compute, needed);
     if (tooLarge) {
-      if (model.id) this.ports.askOther({ modelId: model.id, modelName: model.displayName, compute, reason: tooLarge });
+      if (model.id && !this.trying) this.ports.askOther({ modelId: model.id, modelName: model.displayName, compute, reason: tooLarge });
       this.fail(new BigMoeError("npu-unavailable", t("bigmoe.memory.tooLarge", { model: model.displayName, reason: tooLarge })), "load");
     }
     const onNpu = npuBytes(compute, needed);
@@ -321,6 +352,48 @@ export class BigMoeBackend implements ModelBackend {
     });
   }
 
+  /**
+   * One run of the model test: a full load, a short fixed text, and the end of the engine. The mark
+   * of a load stands until all of it is over. `exact`: no fewer layers after a refusal.
+   */
+  async trial(model: BackendModelRef, compute: BigMoeCompute, exact: boolean): Promise<Trial> {
+    const id = model.id ?? "";
+    await this.prepare(model);
+    this.computes.set(id, compute);
+    const trying = this.trying = { exact, lasting: true };
+    let seen: Trial | null = null;
+    try {
+      await this.ports.marked(model, compute, async () => {
+        const loading = this.loading = { cancelled: false };
+        let left: string | null = null;
+        try {
+          await this.start(model);
+          const session = this.session!;
+          const { figures } = await session.engine.chat({
+            model: model.displayName, messages: [{ role: "user", content: TEST_TEXT }], max_tokens: TEST_ANSWER_TOKENS, temperature: 0,
+          }, {});
+          const speed = speedOf(figures);
+          if (Object.keys(speed).length > 0) {
+            await this.ports.worked.speed(id, session.compute, speed).catch((err) => console.warn("[bigmoe] speed not kept:", err));
+          }
+          seen = { ...speed, compute: session.compute, fewer: session.fewer, lasting: trying.lasting, careful: session.fellBack !== null,
+            loadMs: session.loaded.startMs + session.loaded.loadMs, contextSize: session.loaded.contextSize };
+        } catch (err) {
+          throw loading.cancelled ? new BigMoeError("cancelled", t("bigmoe.cancelled")) : err;
+        } finally {
+          const over = await this.unload();
+          if (!over.jsStateCleared) left = t("bigmoe.error.stillRunning");
+          this.loading = null;
+        }
+        if (left) throw new BigMoeError("start-failed", left);
+      });
+      return seen!;
+    } finally {
+      this.trying = null;
+      this.computes.delete(id);
+    }
+  }
+
   private async start(model: BackendModelRef): Promise<void> {
     const native = this.ports.native();
     if (!native) this.fail(new BigMoeError("not-in-build", t("bigmoe.offer.noEngine")), "load");
@@ -331,7 +404,7 @@ export class BigMoeBackend implements ModelBackend {
     const offer = offers.find((o) => (o.compute === "cpu_only") === (wanted === "cpu_only"));
     if (offer?.reason) {
       const cpuCould = offers.some((o) => o.compute === "cpu_only" && o.reason === null);
-      if (cpuCould && model.id) this.ports.ask({ modelId: model.id, modelName: model.displayName, loadFailed: true });
+      if (cpuCould && model.id && !this.trying) this.ports.ask({ modelId: model.id, modelName: model.displayName, loadFailed: true });
       this.fail(new BigMoeError("npu-unavailable", offer.reason), "load");
     }
 
@@ -378,7 +451,7 @@ export class BigMoeBackend implements ModelBackend {
             return await open(n === null ? on : `npu_layers:${n}`);
           } catch (err) {
             const refusal = err instanceof BigMoeError ? err.refusal : null;
-            const next = refusal && shape && n !== null && tries < LAYER_TRIES
+            const next = refusal && shape && n !== null && tries < (this.trying?.exact ? 1 : LAYER_TRIES)
               ? fewerLayers(shape, n, needed.contextBytes, refusal) : null;
             if (next === null) throw err;
             lastingly &&= !passing(refusal!.reason);
@@ -420,7 +493,8 @@ export class BigMoeBackend implements ModelBackend {
         },
       };
       if (model.id) this.noteLoaded(model.id, compute, loaded, lastingly);
-      if (fellBack) this.ports.sayCareful(model.displayName, fellBack);
+      if (this.trying) this.trying.lasting = lastingly;
+      else if (fellBack) this.ports.sayCareful(model.displayName, fellBack);
       else if (little) this.ports.sayLittle(model.displayName, gigabytes(free!));
       await this.readLog(native);
     } catch (err) {
@@ -431,6 +505,7 @@ export class BigMoeBackend implements ModelBackend {
       }
       const error = err instanceof BigMoeError ? err
         : new BigMoeError("load-failed", err instanceof Error ? err.message : String(err));
+      if (this.trying) this.fail(error, "load");
       if ((error.refusal || (error.fastFailure === "memory" && placesLayers(wanted))) && model.id) {
         this.ports.askOther({ modelId: model.id, modelName: model.displayName, compute: wanted, reason: error.message });
       } else if (error.code === "npu-unavailable" && model.id) {
@@ -445,7 +520,7 @@ export class BigMoeBackend implements ModelBackend {
     const failed = (err: unknown) => console.warn("[bigmoe] what worked was not kept:", err);
     worked.speed(id, compute, { loadMs: loaded.startMs + loaded.loadMs, contextSize: loaded.contextSize }).catch(failed);
     // A number that is low only because memory was short today is not the one to begin with.
-    if (this.automatic.has(id) && layersOnNpu(compute) !== null && lastingly) worked.start(id, compute).catch(failed);
+    if (!this.trying && this.automatic.has(id) && layersOnNpu(compute) !== null && lastingly) worked.start(id, compute).catch(failed);
     if (placesLayers(compute) && loaded.placement) worked.weights(id, compute, loaded.placement.npuMib * 1024 * 1024).catch(failed);
   }
 
@@ -491,7 +566,7 @@ export class BigMoeBackend implements ModelBackend {
         await this.ports.npuCheck.save(id, wanted, { verdict: "ended", agreed: 0, places: CHECK_PLACES });
       }
       // A part of the layers is only taken where reading on the NPU is far too slow (../../bigmoe/compute).
-      if (!this.automatic.has(id) || layersOnNpu(wanted) !== null || (err instanceof BigMoeError && err.refusal)) throw err;
+      if (this.trying || !this.automatic.has(id) || layersOnNpu(wanted) !== null || (err instanceof BigMoeError && err.refusal)) throw err;
       this.computes.set(id, "npu_reads");
       return { loaded: await open("npu_reads"), compute: "npu_reads" };
     }
@@ -607,11 +682,7 @@ export class BigMoeBackend implements ModelBackend {
       const cold = session.turns === 0;
       session.turns++;
       this.lastError = cutOff;
-      // Short ones say little about the speed.
-      const speed = definedOnly({
-        read: (figures.readTokens ?? 0) >= SPEED_READ_TOKENS ? figures.readPerSecond : undefined,
-        write: (figures.writtenTokens ?? 0) >= SPEED_WRITE_TOKENS ? figures.writtenPerSecond : undefined,
-      });
+      const speed = speedOf(figures);
       if (model.id && Object.keys(speed).length > 0) {
         this.ports.worked.speed(model.id, session.compute, speed).catch((err) => console.warn("[bigmoe] speed not kept:", err));
       }
