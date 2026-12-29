@@ -9,11 +9,16 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.WritableArray
+import com.facebook.react.modules.core.DeviceEventManagerModule
+import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * The BigMoE engine for JavaScript: start and stop its process, say how it is doing.
@@ -28,10 +33,29 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
     /** Start and stop wait for a process, so they never run on a React Native thread. */
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "bigmoe-engine") }
 
+    /** Large model SHA-256 reads run on their own thread so stop()/start() are never blocked. */
+    private val hashWorker = Executors.newSingleThreadExecutor { Thread(it, "bigmoe-hash") }
+
     /** JavaScript timers stand still while the app is in the background. These do not. */
     private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "bigmoe-timer") }
 
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var cachedIdentity: Pair<String?, String?>? = null
+    private data class HashCacheEntry(val size: Long, val mtime: Long, val sha256: String)
+    private val fileHashCache = HashMap<String, HashCacheEntry>()
+    @Volatile private var hashCacheLoaded = false
+    private val hashCancelled = AtomicBoolean(false)
+    @Volatile private var listenerCount = 0
+
+    @ReactMethod
+    fun addListener(eventName: String) {
+        listenerCount++
+    }
+
+    @ReactMethod
+    fun removeListeners(count: Int) {
+        listenerCount = (listenerCount - count).coerceAtLeast(0)
+    }
 
     override fun getName(): String = "LodnarbBigMoe"
 
@@ -46,6 +70,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
             putBoolean("engineFile", File(nativeDir, SERVER_LIBRARY).canExecute())
             putBoolean("npuFile", File(nativeDir, NPU_LIBRARY).isFile)
             putBoolean("cpuSupported", cpuSupported())
+            putBoolean("supportsSuspend", BigMoeCapabilities.SUPPORTS_SUSPEND)
             putString("soc", soc)
             putArray("coreKhz", Arguments.createArray().apply { coreKhz().forEach(::pushDouble) })
         })
@@ -65,6 +90,16 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
                 val compute = BigMoeCompute.parse(options.getString("compute") ?: "")
                     ?: throw BigMoeException(BigMoeEngineProcess.ERR_START_FAILED, "Unknown compute choice.")
                 val home = File(reactApplicationContext.noBackupFilesDir, "bigmoe")
+                val requestedKeep = if (options.hasKey("stateKeep") && !options.isNull("stateKeep")) options.getString("stateKeep") else null
+                if (BigMoeCapabilities.SUPPORTS_SUSPEND && requestedKeep != null && !BigMoeStateName.isValid(requestedKeep)) {
+                    throw BigMoeException(BigMoeEngineProcess.ERR_START_FAILED, "Invalid checkpoint name.")
+                }
+                val resolvedState = BigMoeStateSupport.resolve(
+                    supportsSuspend = BigMoeCapabilities.SUPPORTS_SUSPEND,
+                    homeDir = home,
+                    requestedKeep = requestedKeep,
+                )
+                val stateDir = resolvedState.stateDir?.let { ensurePrivateDir(it) }
                 val started = engine.start(
                     BigMoeLaunch(
                         executable = File(nativeDir, SERVER_LIBRARY),
@@ -86,6 +121,8 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
                         },
                         npuWaitSeconds = options.getInt("npuWaitSeconds"),
                         limitMib = options.getInt("limitMib"),
+                        stateDir = stateDir,
+                        stateKeep = resolvedState.stateKeep,
                         guard = BigMoeGuard({ BigMoeGuard.read(MEMINFO, "MemAvailable") }, floorMb(compute)),
                     ),
                 )
@@ -191,6 +228,194 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
         promise.resolve(null)
     }
 
+    /** Real SHA-256 hashes of the packaged server executable and NPU library, cached per process. */
+    @ReactMethod
+    fun serverIdentity(promise: Promise) {
+        worker.execute {
+            try {
+                val id = cachedIdentity ?: Pair(
+                    sha256IfExists(File(nativeDir, SERVER_LIBRARY)),
+                    sha256IfExists(File(nativeDir, NPU_LIBRARY)),
+                ).also { cachedIdentity = it }
+                promise.resolve(Arguments.createMap().apply {
+                    if (id.first != null) putString("serverSha256", id.first) else putNull("serverSha256")
+                    if (id.second != null) putString("dspLibSha256", id.second) else putNull("dspLibSha256")
+                })
+            } catch (e: Throwable) {
+                promise.reject("BIGMOE_HASH_FAILED", e.message, e)
+            }
+        }
+    }
+
+    /** Returns size and last-modified time for each model part inside the app's models folder. */
+    @ReactMethod
+    fun statFiles(paths: ReadableArray, promise: Promise) {
+        worker.execute {
+            try {
+                val out = Arguments.createArray()
+                for (i in 0 until paths.size()) {
+                    val path = paths.getString(i) ?: throw BigMoeException(ERR_MODEL, "Empty model path.")
+                    val verdict = GgufModelPathGuard(modelsDir).check(path)
+                    if (verdict is GgufModelPathGuard.Verdict.Refused) {
+                        throw BigMoeException(ERR_MODEL, verdict.reason)
+                    }
+                    val file = File(path)
+                    if (!file.isFile) throw BigMoeException(ERR_MODEL, "Model file not found.")
+                    out.pushMap(Arguments.createMap().apply {
+                        putString("path", path)
+                        putDouble("sizeBytes", file.length().toDouble())
+                        putDouble("mtimeMs", file.lastModified().toDouble())
+                    })
+                }
+                promise.resolve(out)
+            } catch (e: BigMoeException) {
+                promise.reject(e.code, e.message, e)
+            } catch (e: Throwable) {
+                promise.reject("BIGMOE_STAT_FAILED", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun cancelHash(promise: Promise) {
+        hashCancelled.set(true)
+        promise.resolve(null)
+    }
+
+    /** Real SHA-256 of a model file inside the app's models folder, persisted on disk by (path, size, mtime). */
+    @ReactMethod
+    fun hashFile(path: String, promise: Promise) {
+        hashCancelled.set(false)
+        hashWorker.execute {
+            try {
+                val verdict = GgufModelPathGuard(modelsDir).check(path)
+                if (verdict is GgufModelPathGuard.Verdict.Refused) {
+                    throw BigMoeException(ERR_MODEL, verdict.reason)
+                }
+                val file = File(path)
+                if (!file.isFile) throw BigMoeException(ERR_MODEL, "Model file not found.")
+                val size = file.length()
+                val mtime = file.lastModified()
+                loadHashCacheIfNeeded()
+                val cached = synchronized(fileHashCache) { fileHashCache[path] }
+                val digest = if (cached != null && cached.size == size && cached.mtime == mtime) {
+                    cached.sha256
+                } else {
+                    sha256File(file, emitProgress = true, totalBytes = size).also { hash ->
+                        synchronized(fileHashCache) {
+                            fileHashCache[path] = HashCacheEntry(size, mtime, hash)
+                            persistHashCache()
+                        }
+                    }
+                }
+                promise.resolve(digest)
+            } catch (e: HashCancelledException) {
+                promise.reject("BIGMOE_HASH_CANCELLED", "Model hash cancelled.", e)
+            } catch (e: BigMoeException) {
+                promise.reject(e.code, e.message, e)
+            } catch (e: Throwable) {
+                promise.reject("BIGMOE_HASH_FAILED", e.message, e)
+            }
+        }
+    }
+
+    private class HashCancelledException : RuntimeException()
+
+    private fun hashCacheFile(): File {
+        val home = ensurePrivateDir(File(reactApplicationContext.noBackupFilesDir, "bigmoe"))
+        return File(home, "model-hashes.json")
+    }
+
+    private fun loadHashCacheIfNeeded() {
+        if (hashCacheLoaded) return
+        synchronized(fileHashCache) {
+            if (hashCacheLoaded) return
+            hashCacheLoaded = true
+            try {
+                val f = hashCacheFile()
+                if (!f.isFile) return
+                val obj = JSONObject(f.readText())
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val entry = obj.optJSONObject(key) ?: continue
+                    val size = entry.optLong("size", -1L)
+                    val mtime = entry.optLong("mtime", -1L)
+                    val sha = entry.optString("sha256", "")
+                    if (size >= 0L && mtime >= 0L && sha.length == 64) {
+                        fileHashCache[key] = HashCacheEntry(size, mtime, sha)
+                    }
+                }
+            } catch (_: Throwable) {
+                // Corrupt cache is ignored and recomputed on demand.
+            }
+        }
+    }
+
+    private fun persistHashCache() {
+        try {
+            val obj = JSONObject()
+            for ((k, v) in fileHashCache) {
+                obj.put(k, JSONObject().apply {
+                    put("size", v.size)
+                    put("mtime", v.mtime)
+                    put("sha256", v.sha256)
+                })
+            }
+            hashCacheFile().writeText(obj.toString())
+        } catch (_: Throwable) {
+            // Best-effort persistence.
+        }
+    }
+
+    private fun emitHashProgress(path: String, done: Long, total: Long) {
+        if (listenerCount <= 0 || !reactApplicationContext.hasActiveReactInstance()) return
+        reactApplicationContext
+            .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+            .emit(EVENT_HASH_PROGRESS, Arguments.createMap().apply {
+                putString("path", path)
+                putDouble("bytesDone", done.toDouble())
+                putDouble("bytesTotal", total.toDouble())
+            })
+    }
+
+    private fun ensurePrivateDir(dir: File): File {
+        dir.mkdirs()
+        dir.setReadable(false, false)
+        dir.setWritable(false, false)
+        dir.setExecutable(false, false)
+        dir.setReadable(true, true)
+        dir.setWritable(true, true)
+        dir.setExecutable(true, true)
+        return dir
+    }
+
+    private fun sha256IfExists(file: File): String? = if (file.isFile) sha256File(file, emitProgress = false, totalBytes = file.length()) else null
+
+    private fun sha256File(file: File, emitProgress: Boolean, totalBytes: Long): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        var done = 0L
+        var lastEmitMs = 0L
+        file.inputStream().use { input ->
+            val buf = ByteArray(1 shl 20)
+            while (true) {
+                if (emitProgress && hashCancelled.get()) throw HashCancelledException()
+                val n = input.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+                done += n
+                if (emitProgress) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmitMs >= 250L || done >= totalBytes) {
+                        lastEmitMs = now
+                        emitHashProgress(file.path, done, totalBytes)
+                    }
+                }
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
     @ReactMethod
     fun delay(ms: Double, promise: Promise) {
         timer.schedule({ promise.resolve(null) }, ms.toLong().coerceIn(0, 60_000), TimeUnit.MILLISECONDS)
@@ -199,6 +424,8 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
     override fun invalidate() {
         engine.abandon()
         holdWakeLock(false)
+        hashCancelled.set(true)
+        hashWorker.shutdownNow()
         worker.shutdown()
         timer.shutdown()
         super.invalidate()
@@ -245,6 +472,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
     private companion object {
         const val SERVER_LIBRARY = "libbestagon-bigmoe-server.so"
         const val NPU_LIBRARY = "libbestagon-bigmoe-htp-v81.so"
+        const val EVENT_HASH_PROGRESS = "LodnarbBigMoeHashProgress"
         val MEMINFO = File("/proc/meminfo")
         const val ERR_MODEL = "BIGMOE_MODEL_REFUSED"
         const val WAKE_LOCK_LIMIT_MS = 60L * 60 * 1000

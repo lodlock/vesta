@@ -131,6 +131,8 @@ export interface EngineOwner {
   /** The chat conversation this turn belongs to, where it has one. */
   readonly conversationId: string | null;
   readonly state: EngineOwnerState;
+  /** Optional short owner label (e.g. `"music"`) so UI messages can name the right activity. */
+  readonly reason?: string | null;
   readonly acquiredAt: number;
   /** When `state` last changed. Equal to {@link acquiredAt} until it does. */
   readonly lastTransitionAt: number;
@@ -240,6 +242,7 @@ export function acquireEngine(request: {
   surface: EngineSurface;
   conversationId?: string | null;
   state?: EngineOwnerState;
+  reason?: string | null;
   now?: number;
 }): EngineAcquisition {
   if (owner && preemptible(owner.surface, request.surface)) {
@@ -272,6 +275,7 @@ export function acquireEngine(request: {
     turnId: `${request.surface}-${counter}-${now.toString(36)}`,
     conversationId,
     state: request.state ?? "generating",
+    reason: request.reason ?? null,
     acquiredAt: now,
     lastTransitionAt: now,
   };

@@ -58,10 +58,32 @@ const ENGINE_PAIR = {
   "libbestagon-bigmoe-htp-v81.so": { machine: EM_HEXAGON, contains: ["htp_iface", "libbestagon-bigmoe-htp-v81.so"] },
 };
 
+const MUSIC_PINS = Object.freeze(require("./music-engine-hashes.json"));
+const MUSIC_ENGINE_PAIR = {
+  "libyue2engine.so": {
+    machine: 183,
+    contains: ["htp_iface", "libbestagon-bigmoe-htp-"],
+    sha256: MUSIC_PINS.native["libyue2engine.so"],
+    excusedDsp: null, // all DSP_MARKS (host talks to Bestagon's DSP library)
+  },
+  "libyue2probe.so": {
+    machine: 183,
+    contains: ["libcdsprpc"],
+    sha256: MUSIC_PINS.native["libyue2probe.so"],
+    excusedDsp: ["libcdsprpc"],
+  },
+};
+
 /** llama.cpp with Vulkan: a program for the phone's processor and nothing else. */
 const VULKAN_ENGINE = "libllama-vulkan-server.so";
-const ENGINES = { ...ENGINE_PAIR, [VULKAN_ENGINE]: { machine: 183, contains: ["ggml_vulkan", "libvulkan.so"] } };
+const ENGINES = {
+  ...ENGINE_PAIR,
+  ...MUSIC_ENGINE_PAIR,
+  [VULKAN_ENGINE]: { machine: 183, contains: ["ggml_vulkan", "libvulkan.so"] },
+};
 const hasPair = (engines) => [...engines.keys()].some((file) => Object.hasOwn(ENGINE_PAIR, path.posix.basename(file)));
+const hasMusicPair = (engines) =>
+  [...engines.keys()].some((file) => Object.hasOwn(MUSIC_ENGINE_PAIR, path.posix.basename(file)));
 
 /** Matched against the file name (last path part), ignoring case. */
 const FORBIDDEN_NAMES = [
@@ -151,6 +173,24 @@ function parseEngineManifest(value) {
   for (const name of hasPair(out) ? Object.keys(ENGINE_PAIR) : []) {
     if (!out.has(`lib/arm64-v8a/${name}`)) throw new Error(`engine manifest: ${name} is missing; the two libraries belong together`);
   }
+  if (hasMusicPair(out)) {
+    for (const name of Object.keys(MUSIC_ENGINE_PAIR)) {
+      const entry = out.get(`lib/arm64-v8a/${name}`);
+      if (!entry) throw new Error(`engine manifest: ${name} is missing; the YuE2 libraries belong together`);
+      if (entry.sha256 !== MUSIC_ENGINE_PAIR[name].sha256) {
+        throw new Error(`engine manifest: ${name} hash ${entry.sha256} does not match pinned ${MUSIC_ENGINE_PAIR[name].sha256}`);
+      }
+    }
+    const htp = out.get(`lib/arm64-v8a/${MUSIC_PINS.needs.library}`);
+    if (!htp) {
+      throw new Error(`engine manifest: ${MUSIC_PINS.needs.library} is required with YuE2`);
+    }
+    if (htp.sha256 !== MUSIC_PINS.needs.sha256) {
+      throw new Error(
+        `engine manifest: ${MUSIC_PINS.needs.library} hash ${htp.sha256} does not match YuE2's required ${MUSIC_PINS.needs.sha256}`,
+      );
+    }
+  }
   return out;
 }
 
@@ -170,21 +210,30 @@ function inspectFile(file, bytes, engines = new Map()) {
   if (isElf(bytes)) {
     const engine = engines.get(file);
     let publicEngine = false;
-    if (!engine && name === VULKAN_ENGINE) add("ENGINE", "is in the APK but not in an engine manifest");
+    let musicEngine = null;
+    if (!engine && (name === VULKAN_ENGINE || Object.hasOwn(MUSIC_ENGINE_PAIR, name))) {
+      add("ENGINE", "is in the APK but not in an engine manifest");
+    }
     if (engine) {
       const actual = crypto.createHash("sha256").update(bytes).digest("hex");
       const wanted = ENGINES[name];
       if (actual !== engine.sha256) {
         add("ENGINE", `is not the file that was built (SHA-256 ${actual}, expected ${engine.sha256})`);
+      } else if (wanted.sha256 && actual !== wanted.sha256) {
+        add("ENGINE", `is not the pinned file (SHA-256 ${actual}, expected ${wanted.sha256})`);
       } else if (elfMachine(bytes) !== wanted.machine || !wanted.contains.every((m) => bytes.includes(m))) {
         add("ENGINE", "is not the library its name says");
       } else {
         publicEngine = Object.hasOwn(ENGINE_PAIR, name);
+        if (Object.hasOwn(MUSIC_ENGINE_PAIR, name)) musicEngine = wanted;
       }
     }
     if (elfMachine(bytes) === EM_HEXAGON && !publicEngine) add("HEXAGON", "library for the Hexagon processor");
-    const excused = EXCUSED[file] ? EXCUSED[file].marks : [];
-    const marks = publicEngine ? SDK_MARKS : [...SDK_MARKS, ...DSP_MARKS];
+    const excused = EXCUSED[file] ? EXCUSED[file].marks : musicEngine?.excusedDsp ?? [];
+    const marks =
+      publicEngine || (musicEngine && musicEngine.excusedDsp === null)
+        ? SDK_MARKS
+        : [...SDK_MARKS, ...DSP_MARKS];
     const found = marks.filter((m) => !excused.includes(m) && bytes.includes(m));
     if (found.length > 0) add("CONTENT", `contains ${found.join(", ")}`);
   }
@@ -267,7 +316,7 @@ async function main(argv, out = console) {
   return 0;
 }
 
-module.exports = { inspectFile, inspectApk, parseEngineManifest, main, REQUIRED, GPU_LIBRARY, EXCUSED, ENGINE_PAIR, VULKAN_ENGINE };
+module.exports = { inspectFile, inspectApk, parseEngineManifest, main, REQUIRED, GPU_LIBRARY, EXCUSED, ENGINE_PAIR, MUSIC_ENGINE_PAIR, MUSIC_PINS, VULKAN_ENGINE };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then(

@@ -1,0 +1,28 @@
+{
+  "aar": {
+    "file": "yue2.aar",
+    "sha256": "372365fd24ff9fce07c857b08b965582d876f30f700b9032c99938c2848a5c22",
+    "yue2_tree": "70357e9af2f593c2d519025cf93c28af4bcd2588",
+    "yue2_cpp_commit": "1c5453a75dc8a52176dcb4dba21e5398bdd5e142",
+    "llama_commit": "2cde9986583de78ac04b06b8652ccba31bc1b0eb"
+  },
+  "native": {
+    "libyue2engine.so": "913852247c74bbc8ea3d3bbdcb2de69fe1e4d8b373188bc9769f4e8d2a932bce",
+    "libyue2probe.so": "e2ba0ef02fb1349f950e70daa27b8a32b29eb5b413dc3a4e5f96239489dd80ab"
+  },
+  "needs": {
+    "library": "libbestagon-bigmoe-htp-v81.so",
+    "sha256": "0bcea1e64c871eea1bd4fd82d121ea702cae78db703e1ecfb85caaeba92e4bf2",
+    "interface_sha256": "d3f07e9ed64e29dd6c4fdfa737dd5de8d36ff0fb80288aed2381742daae1090b"
+  },
+  "licenses": {
+    "Bestagon-LICENSE": "c10dbf20372183b782bd8458cdc58c2870df1cc8bf43eecf26526a30a435652f",
+    "Bestagon-NOTICE": "51a3ec9d3d38138fb156393eac1c89afcc7507fab0d55f8b5c152aeb251e9f40",
+    "fastrpc-BSD-3-Clause.txt": "683e80f5436e6b0761139e626d2c764870ea0ed19b14916ef4c82772b99c4d44",
+    "llama.cpp-LICENSE": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+    "YuE2-Android-LICENSE": "c10dbf20372183b782bd8458cdc58c2870df1cc8bf43eecf26526a30a435652f",
+    "YuE2-Android-NOTICE": "ddbd9dc9087ce071b2cdca84e4634c12bd1052d793be92a434b6c34137f73251",
+    "YuE2-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "yue2.cpp-LICENSE": "5b4e98f09929af30ad47d7f119bbfb3920783d7c97b9597024380c149237f1d2"
+  }
+}

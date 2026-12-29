@@ -944,6 +944,126 @@ describe("Model Unload Operation", () => {
       expect(isLoaded()).toBe(true);
       releaseEngine(taken.claim);
     });
+
+    it("B2 (049): RealChatEngineSuspender unloads via real rest() using its own live claim, and fails if still loaded", async () => {
+      const { RealChatEngineSuspender } = require("../../music/chat-suspender") as typeof import("../../music/chat-suspender");
+      const suspender = new RealChatEngineSuspender({
+        hasBigMoeSession: () => false,
+        suspendBigMoe: async () => ({ mode: "none" }),
+        restoreBigMoe: async () => ({ ok: true, restored: true, nTokens: 0 }),
+        hasOtherLocalModel: () => isLoaded(),
+        unloadOtherLocalModel: (claim) => useModelStore.getState().rest("memory", claim),
+        setAdmitReason: async () => {},
+        setModelResting: () => {},
+        updateModelStatus: () => {},
+        unloadEmbeddingModel: async () => {},
+      });
+
+      // Stale/wrong claim must still be refused by rest().
+      const other = acquireEngine({ surface: "system", state: "loading" });
+      if (!other.acquired) throw new Error("expected acquire");
+      expect(await useModelStore.getState().rest("memory", { surface: "system", turnId: "stale-id", conversationId: null })).toBe(false);
+      expect(isLoaded()).toBe(true);
+      releaseEngine(other.claim);
+
+      // Own live claim via RealChatEngineSuspender actually unloads the local model.
+      const tok = await suspender.suspend({ jobId: "b2-ok", device: "npu" });
+      expect(tok.mode).toBe("unloaded");
+      expect(isLoaded()).toBe(false);
+      await suspender.restore(tok);
+
+      // Reload model and force rest() to fail while still loaded: suspend must throw (no song starts) and release claim.
+      await useModelStore.getState().activate("m1");
+      expect(isLoaded()).toBe(true);
+      mockUnload.mockImplementationOnce(async () => {
+        throw new Error("still-resident");
+      });
+      await expect(suspender.suspend({ jobId: "b2-fail", device: "npu" })).rejects.toThrow();
+      expect(isLoaded()).toBe(true);
+      expect(require("../../llm/engine-owner").currentEngineOwner()).toBeNull();
+    });
+
+    it("C5 (049): shows music-specific message when switching models during a song", async () => {
+      const { t } = require("../../strings") as typeof import("../../strings");
+      const musicClaim = acquireEngine({ surface: "system", state: "loading", reason: "music" });
+      if (!musicClaim.acquired) throw new Error("expected acquire");
+      try {
+        await useModelStore.getState().activate("m2");
+        expect(useModelStore.getState().error).toBe(t("music.error.modelSwitchBusy"));
+      } finally {
+        releaseEngine(musicClaim.claim);
+      }
+      const testClaim = acquireEngine({ surface: "system", state: "loading" });
+      if (!testClaim.acquired) throw new Error("expected acquire");
+      try {
+        await useModelStore.getState().activate("m2");
+        expect(useModelStore.getState().error).toBe(t("phoneTest.running"));
+      } finally {
+        releaseEngine(testClaim.claim);
+      }
+    });
+
+    it("B2 (053): refuses music suspend while real activate() load is in flight, then unloads cleanly after", async () => {
+      const { t } = require("../../strings") as typeof import("../../strings");
+      const { RealChatEngineSuspender } = require("../../music/chat-suspender") as typeof import("../../music/chat-suspender");
+      const { activationInFlight } = require("../model-store") as typeof import("../model-store");
+      const { FakeMusicEngine } = require("../../music/fake-engine") as typeof import("../../music/fake-engine");
+      const { MusicController } = require("../../music/controller") as typeof import("../../music/controller");
+      const { InMemoryMusicSongStore } = require("../../music/songs") as typeof import("../../music/songs");
+      const { DEFAULT_MUSIC_SETTINGS } = require("../../music/types") as typeof import("../../music/types");
+
+      // Unload first so isLoaded() is false while the new load is in flight (the exact race!).
+      await useModelStore.getState().unload();
+      expect(isLoaded()).toBe(false);
+
+      let releaseLoad!: () => void;
+      let markLoadStarted!: () => void;
+      const loadStarted = new Promise<void>((r) => { markLoadStarted = r; });
+      mockLoad.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            markLoadStarted();
+            releaseLoad = () => {
+              mockEngine.path = M1_PATH;
+              resolve();
+            };
+          }),
+      );
+
+      const loadPromise = useModelStore.getState().activate("m1");
+      expect(activationInFlight()).toBe("m1");
+      await loadStarted;
+
+      const musicEngine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 1 });
+      const startSpy = jest.spyOn(musicEngine, "start");
+      const suspender = new RealChatEngineSuspender({
+        hasBigMoeSession: () => false,
+        suspendBigMoe: async () => ({ mode: "none" }),
+        restoreBigMoe: async () => ({ ok: true, restored: true, nTokens: 0 }),
+        hasOtherLocalModel: () => isLoaded(),
+        unloadOtherLocalModel: (claim) => useModelStore.getState().rest("memory", claim),
+        isModelLoading: () => activationInFlight() !== null,
+        setAdmitReason: async () => {},
+        setModelResting: () => {},
+        updateModelStatus: () => {},
+        unloadEmbeddingModel: async () => {},
+      });
+      const ctrl = new MusicController({ engine: musicEngine, suspender, songStore: new InMemoryMusicSongStore() });
+
+      // While load is held open: suspend fails with chatLoading and music engine never starts.
+      const refused = await ctrl.run(DEFAULT_MUSIC_SETTINGS, { style: "Ambient", lyrics: "[Verse]\nTest", abc: "" });
+      expect(refused.kind).toBe("suspend_failed");
+      if (refused.kind === "suspend_failed") expect(refused.error).toBe(t("music.error.chatLoading"));
+      expect(startSpy).not.toHaveBeenCalled();
+
+      // Once load ends, Generate unloads the newly loaded model cleanly and then starts the song.
+      releaseLoad();
+      await loadPromise;
+      expect(isLoaded()).toBe(true);
+      const ok = await ctrl.run(DEFAULT_MUSIC_SETTINGS, { style: "Ambient", lyrics: "[Verse]\nTest", abc: "" });
+      expect(ok.kind).toBe("completed");
+      expect(startSpy).toHaveBeenCalledTimes(1);
+    });
   });
 
 });

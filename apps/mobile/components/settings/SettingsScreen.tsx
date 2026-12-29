@@ -23,6 +23,7 @@ import {
 } from "../../lib/orchestrator/knowledge-manager";
 import { ComputeDefault } from "../ComputeModes";
 import { BackgroundMemories } from "./BackgroundMemories";
+import { CloudBackupSetting } from "./CloudBackupSetting";
 import { isRouterAvailable } from "../../lib/native/router-spike";
 import {
   ROUTER_BACKENDS,
@@ -70,6 +71,7 @@ import { GenieXComputeSelector } from "../GenieXComputeSelector";
 import { StartScreenCard } from "./StartScreenCard";
 import { FollowChoice } from "../FollowChoice";
 import { LiveSwitch } from "../LiveSwitch";
+import { MusicAddonSwitch } from "../music/MusicAddonSwitch";
 import { getActiveModel } from "../../lib/models/model-registry";
 import type { InstalledModel } from "../../lib/models/types";
 import {
@@ -500,6 +502,7 @@ export default function SettingsScreen() {
             trackColor={{ false: colors.disabled, true: colors.accent }}
           />
         </View>
+        <CloudBackupSetting />
       </View>
 
       {/* Memory section — the user's own data, not debug output, so it sits
@@ -972,6 +975,11 @@ export default function SettingsScreen() {
         >
           <Text style={styles.btnPrimaryText}>Configure MCP</Text>
         </TouchableOpacity>
+      </View>
+
+      <Text style={styles.sectionTitle}>{t("music.addons.section")}</Text>
+      <View style={styles.card}>
+        <MusicAddonSwitch />
       </View>
 
       {/* About section */}

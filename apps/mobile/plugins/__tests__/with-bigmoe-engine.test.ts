@@ -101,6 +101,14 @@ it("pins exactly the pair, in the one file for it", () => {
   for (const hash of Object.values(pins)) expect(hash).toMatch(/^[0-9a-f]{64}$/);
 });
 
+it("defaults suspend support to false for today's pin and enables it only with suspend: true", () => {
+  expect(plugin.supportsSuspend()).toBe(false);
+  expect(plugin.supportsSuspend({ repository: "lodlock/Bestagon", commit: "x" })).toBe(false);
+  expect(plugin.supportsSuspend({ repository: "lodlock/Bestagon", commit: "x", suspend: true })).toBe(true);
+  expect(plugin.capabilitiesKotlin(false)).toContain("SUPPORTS_SUSPEND: Boolean = false");
+  expect(plugin.capabilitiesKotlin(true)).toContain("SUPPORTS_SUSPEND: Boolean = true");
+});
+
 it("puts the Gradle block in once and takes it out again", () => {
   const original = "apply plugin: 'com.android.application'\n";
   const once = plugin.injectBlock(original, plugin.gradleBlock());

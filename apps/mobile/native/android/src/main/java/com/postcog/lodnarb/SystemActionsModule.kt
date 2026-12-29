@@ -1,5 +1,6 @@
 package com.postcog.lodnarb
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.app.role.RoleManager
 import android.content.ActivityNotFoundException
@@ -10,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.provider.AlarmClock
 import android.provider.Settings
@@ -17,6 +19,8 @@ import android.provider.CalendarContract
 import androidx.core.content.FileProvider
 import com.facebook.react.bridge.*
 import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.time.LocalDateTime
@@ -62,10 +66,12 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
         // Provider handoff: whether LODNARB's UI is resumed (runs onHostResume at once if it
         // already is), and a hint when the keyguard goes away or comes back.
         reactApplicationContext.addLifecycleEventListener(this)
+        reactApplicationContext.addActivityEventListener(musicSaveListener)
         registerHandoffDeviceReceiver()
     }
 
     override fun invalidate() {
+        reactApplicationContext.removeActivityEventListener(musicSaveListener)
         reactApplicationContext.removeLifecycleEventListener(this)
         try {
             reactApplicationContext.applicationContext.unregisterReceiver(handoffDeviceReceiver)
@@ -831,5 +837,181 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
             // configuration bug worth seeing rather than swallowing.
             promise.reject("SHARE_FILE_ERROR", e.message, e)
         }
+    }
+
+    // ── Sharing & saving generated music (audio only) ───────────────────
+    // Strictly scoped to files inside `noBackupFilesDir/music/outputs/`.
+    // Streams bytes with a fixed buffer so large FLAC/WAV files never sit in RAM,
+    // and never reads or attaches style, lyrics, or ABC.
+
+    private data class PendingMusicSave(val file: File, val promise: Promise)
+    @Volatile private var pendingMusicSave: PendingMusicSave? = null
+
+    private val musicSaveListener = object : BaseActivityEventListener() {
+        override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+            if (requestCode != REQUEST_SAVE_MUSIC) return
+            val save = pendingMusicSave ?: return
+            pendingMusicSave = null
+            if (resultCode != Activity.RESULT_OK) {
+                save.promise.resolve(false)
+                return
+            }
+            val uri = data?.data
+            if (uri == null) {
+                save.promise.resolve(false)
+                return
+            }
+            Thread({
+                var tempStaged: File? = null
+                try {
+                    val shareDir = File(reactApplicationContext.cacheDir, "music-share").apply { mkdirs() }
+                    tempStaged = File(shareDir, "save-${System.nanoTime()}-${sanitizeShareFileName(save.file.name)}")
+                    // Fail closed: strip lyrics/style/score/recipe tags BEFORE opening or writing the user destination.
+                    AudioMetadataStripper.stripTo(save.file, tempStaged)
+                    val out = reactApplicationContext.contentResolver.openOutputStream(uri, "w")
+                        ?: throw IOException("The chosen place cannot be written to.")
+                    FileInputStream(tempStaged).use { input ->
+                        out.use { output ->
+                            val buf = ByteArray(STREAM_BUFFER_BYTES)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                            }
+                            output.flush()
+                        }
+                    }
+                    save.promise.resolve(true)
+                } catch (e: Exception) {
+                    save.promise.reject("SAVE_MUSIC_ERROR", e.message ?: "Could not save audio file.", e)
+                } finally {
+                    tempStaged?.delete()
+                }
+            }, "lodnarb-music-save").start()
+        }
+    }
+
+    private fun resolveMusicOutputFile(rawPath: String): File? {
+        val file = File(toFilePath(rawPath)).canonicalFile
+        if (!file.isFile) return null
+        val allowedRoot = File(reactApplicationContext.noBackupFilesDir, "music/outputs").canonicalFile
+        return if (file.path.startsWith(allowedRoot.path + File.separator)) file else null
+    }
+
+    private fun safeAudioMimeType(raw: String): String {
+        val norm = raw.trim().lowercase()
+        return if (norm.startsWith("audio/")) norm else "audio/mpeg"
+    }
+
+    private fun sanitizeShareFileName(name: String): String {
+        val cleaned = name.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_', '.')
+        return if (cleaned.isNotEmpty()) cleaned.take(120) else "song.mp3"
+    }
+
+    /**
+     * Stages the single chosen song inside `cacheDir/music-share/` (clearing any prior staged file)
+     * and opens Android's share sheet with a one-file `FileProvider` read grant.
+     * Shares audio only — never style, lyrics, or ABC.
+     */
+    @ReactMethod
+    fun shareMusicFile(path: String, mimeType: String, title: String, promise: Promise) {
+        Thread({
+            try {
+                val source = resolveMusicOutputFile(path)
+                if (source == null) {
+                    promise.reject("SHARE_MUSIC_ERROR", "Refusing to share file: not found in music outputs")
+                    return@Thread
+                }
+                val shareDir = File(reactApplicationContext.cacheDir, "music-share").apply { mkdirs() }
+                // Keep only the currently shared file so old copies never accumulate.
+                shareDir.listFiles()?.forEach { child ->
+                    if (child.isFile) child.delete()
+                }
+                val stagedName = sanitizeShareFileName(source.name)
+                val staged = File(shareDir, stagedName)
+                // Fail closed: strip lyrics/style/score/recipe tags from the shared copy; never share on error.
+                try {
+                    AudioMetadataStripper.stripTo(source, staged)
+                } catch (e: Exception) {
+                    staged.delete()
+                    promise.reject("SHARE_MUSIC_ERROR", e.message ?: "Could not strip metadata before sharing.", e)
+                    return@Thread
+                }
+                val uri = FileProvider.getUriForFile(
+                    reactApplicationContext,
+                    fileProviderAuthority(),
+                    staged,
+                )
+                val safeMime = safeAudioMimeType(mimeType)
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = safeMime
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_TITLE, title)
+                    putExtra(Intent.EXTRA_SUBJECT, title)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    clipData = ClipData.newUri(reactApplicationContext.contentResolver, title, uri)
+                }
+                val chooser = Intent.createChooser(send, title).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val result = Arguments.createMap().apply {
+                    putString("uri", uri.toString())
+                    putString("mimeType", safeMime)
+                    putString("fileName", stagedName)
+                    putBoolean("readPermissionGranted", true)
+                }
+                when (startFromForeground(chooser)) {
+                    Launch.STARTED -> result.putString("status", "shared")
+                    Launch.NO_ACTIVITY -> result.putString("status", "no-activity")
+                    Launch.NO_HANDLER -> result.putString("status", "no-handler")
+                }
+                promise.resolve(result)
+            } catch (e: Exception) {
+                promise.reject("SHARE_MUSIC_ERROR", e.message ?: "Could not share audio file.", e)
+            }
+        }, "lodnarb-music-share").start()
+    }
+
+    /**
+     * Opens Android's Save dialog (`ACTION_CREATE_DOCUMENT`) and streams the chosen song's audio
+     * bytes to the selected destination. Resolves `true` if saved, `false` if cancelled.
+     */
+    @ReactMethod
+    fun saveMusicFile(path: String, fileName: String, mimeType: String, promise: Promise) {
+        val source = try {
+            resolveMusicOutputFile(path)
+        } catch (e: Exception) {
+            null
+        }
+        if (source == null) {
+            promise.reject("SAVE_MUSIC_ERROR", "Refusing to save file: not found in music outputs")
+            return
+        }
+        val activity = reactApplicationContext.currentActivity
+            ?: return promise.reject("SAVE_MUSIC_ERROR", "LODNARB is not in the foreground.")
+        if (pendingMusicSave != null) {
+            promise.reject("SAVE_MUSIC_ERROR", "Another song is already being saved.")
+            return
+        }
+        pendingMusicSave = PendingMusicSave(source, promise)
+        try {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = safeAudioMimeType(mimeType)
+                putExtra(Intent.EXTRA_TITLE, sanitizeShareFileName(fileName))
+            }
+            activity.startActivityForResult(intent, REQUEST_SAVE_MUSIC)
+        } catch (e: ActivityNotFoundException) {
+            pendingMusicSave = null
+            promise.reject("SAVE_MUSIC_ERROR", "This phone has no file picker.")
+        } catch (e: Exception) {
+            pendingMusicSave = null
+            promise.reject("SAVE_MUSIC_ERROR", e.message ?: "Could not open save dialog.", e)
+        }
+    }
+
+    companion object {
+        private const val REQUEST_SAVE_MUSIC = 0x4C4D
+        private const val STREAM_BUFFER_BYTES = 64 * 1024
     }
 }

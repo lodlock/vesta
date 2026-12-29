@@ -1,7 +1,7 @@
 // Bridge to LodnarbBigMoeModule.kt: the BigMoE engine's process. Present only in a build made
 // with LODNARB_ENABLE_BIGMOE (plugins/with-bigmoe-engine.js).
 
-import { NativeModules, Platform } from "react-native";
+import { NativeEventEmitter, NativeModules, Platform } from "react-native";
 import type { EngineTuning } from "../bigmoe/tuning";
 
 export interface BigMoeProbe {
@@ -9,6 +9,8 @@ export interface BigMoeProbe {
   npuFile: boolean;
   /** The processor has what the engine's CPU part was built for. */
   cpuSupported: boolean;
+  /** True only when the packaged Bestagon engine was pinned with `"suspend": true`. */
+  supportsSuspend?: boolean;
   soc: string | null;
   /** The highest clock of every core; 0 where Android does not say. */
   coreKhz?: number[];
@@ -25,6 +27,8 @@ export interface BigMoeStartOptions {
   npuWaitSeconds: number;
   /** The most the engine may hold for the NPU, in MiB; 0 for its own limit alone. */
   limitMib: number;
+  /** The one saved chat filename in `--state-dir` to keep on startup; null deletes all saved chats. */
+  stateKeep?: string | null;
 }
 
 export interface BigMoeExit {
@@ -60,6 +64,41 @@ export interface BigMoeNative {
   setBusy(busy: boolean): Promise<void>;
   /** A pause that also ends while the app is in the background; JavaScript timers do not. */
   delay(ms: number): Promise<void>;
+  /** Real SHA-256 hashes of the packaged server executable and NPU library. */
+  serverIdentity?(): Promise<{ serverSha256: string | null; dspLibSha256: string | null }>;
+  /** Real SHA-256 hash of a model file inside the app's models folder. */
+  hashFile?(path: string): Promise<string>;
+  /** Cancels an in-flight `hashFile` call. */
+  cancelHash?(): Promise<void>;
+  /** Size and last-modified time for each model part inside the app's models folder. */
+  statFiles?(paths: string[]): Promise<Array<{ path: string; sizeBytes: number; mtimeMs: number }>>;
+}
+
+export const BIGMOE_HASH_PROGRESS_EVENT = "LodnarbBigMoeHashProgress";
+
+export interface BigMoeHashProgressEvent {
+  path: string;
+  bytesDone: number;
+  bytesTotal: number;
+}
+
+/** Subscribes to native single-file hash progress events from `LodnarbBigMoeModule`. */
+export function subscribeBigMoeHashProgress(
+  listener: (event: BigMoeHashProgressEvent) => void,
+): () => void {
+  const mod = bigMoeNative();
+  if (!mod) return () => {};
+  const emitter = new NativeEventEmitter(mod as unknown as ConstructorParameters<typeof NativeEventEmitter>[0]);
+  const sub = emitter.addListener(BIGMOE_HASH_PROGRESS_EVENT, (payload: unknown) => {
+    const ev = payload as Partial<BigMoeHashProgressEvent> | null;
+    if (!ev || typeof ev.bytesDone !== "number" || typeof ev.bytesTotal !== "number") return;
+    listener({
+      path: typeof ev.path === "string" ? ev.path : "",
+      bytesDone: ev.bytesDone,
+      bytesTotal: ev.bytesTotal,
+    });
+  });
+  return () => sub.remove();
 }
 
 /** Null in a build without the engine. */

@@ -50,7 +50,8 @@ describe("LODNARB platform identity", () => {
     );
     const reflective = [...pkg.matchAll(/"(com\.postcog\.lodnarb\.[A-Za-z]+)"/g)].map((m) => m[1]);
     expect(reflective.sort()).toEqual([
-      "com.postcog.lodnarb.LodnarbBigMoeModule", "com.postcog.lodnarb.LodnarbNpuModule", "com.postcog.lodnarb.LodnarbRouterModule",
+      "com.postcog.lodnarb.LodnarbBigMoeModule", "com.postcog.lodnarb.LodnarbMusicModule",
+      "com.postcog.lodnarb.LodnarbNpuModule", "com.postcog.lodnarb.LodnarbRouterModule",
       "com.postcog.lodnarb.LodnarbVulkanModule",
     ]);
     for (const cls of reflective) expect(rules).toContain(`-keep class ${cls} {`);

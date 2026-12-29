@@ -239,13 +239,18 @@ const LEGACY_PACKAGING_PROPERTY = "expo.useLegacyPackaging";
 function withNpuGradleProperties(config, npu, publicBuild) {
   return withGradleProperties(config, (cfg) => {
 
-    // minSdk is ADDED for an NPU build and REMOVED otherwise: it is not part of
+    // minSdk is ADDED for an NPU (or music) build and REMOVED otherwise: it is not part of
     // the template, and its absence is what makes ExpoRootProjectPlugin's own
-    // default of 24 stand.
+    // default of 24 stand. Check the `lodnarb.music` stamp because Expo runs
+    // withGradleProperties mods in reverse plugin order, so with-music-engine
+    // has already stamped `lodnarb.music=true` before this mod executes.
+    const musicEnabled = cfg.modResults.some(
+      (item) => item.type === "property" && item.key === "lodnarb.music" && item.value === "true",
+    );
     cfg.modResults = cfg.modResults.filter(
       (item) => !(item.type === "property" && item.key === MIN_SDK_PROPERTY),
     );
-    if (npu) {
+    if (npu || musicEnabled) {
       cfg.modResults.push({
         type: "property",
         key: MIN_SDK_PROPERTY,
@@ -558,6 +563,35 @@ function withSystemActions(config) {
   // Register the LODNARB Widget receiver in AndroidManifest.xml
   config = withAndroidManifest(config, (config) => {
     const mainApplication = config.modResults.manifest.application[0];
+    const manifestRoot = config.modResults.manifest;
+    manifestRoot.$ = { ...manifestRoot.$, "xmlns:tools": "http://schemas.android.com/tools" };
+
+    // Opt-in Android backup (brief 046): LodnarbBackupAgent checks the user's switch
+    // directly in SharedPreferences without starting React Native or opening lodnarb.db.
+    // Cloud backup is OFF by default; when off, onFullBackup() writes nothing.
+    const existingReplace = (mainApplication.$?.["tools:replace"] ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const backupAttrs = [
+      "android:allowBackup",
+      "android:backupAgent",
+      "android:fullBackupOnly",
+      "android:fullBackupContent",
+      "android:dataExtractionRules",
+    ];
+    for (const attr of backupAttrs) {
+      if (!existingReplace.includes(attr)) existingReplace.push(attr);
+    }
+    mainApplication.$ = {
+      ...mainApplication.$,
+      "android:allowBackup": "true",
+      "android:backupAgent": ".LodnarbBackupAgent",
+      "android:fullBackupOnly": "true",
+      "android:fullBackupContent": "@xml/lodnarb_backup_rules",
+      "android:dataExtractionRules": "@xml/lodnarb_data_extraction_rules",
+      "tools:replace": existingReplace.join(","),
+    };
 
     if (!mainApplication.receiver) {
       mainApplication.receiver = [];

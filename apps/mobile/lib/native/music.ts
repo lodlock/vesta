@@ -1,0 +1,81 @@
+// Bridge to LodnarbMusicModule.kt: the optional YuE2 music engine.
+// Present only in a build made with LODNARB_ENABLE_MUSIC=1 (plugins/with-music-engine.js).
+
+import { NativeEventEmitter, NativeModules, Platform } from "react-native";
+import type {
+  MusicEngineError,
+  MusicEngineState,
+  MusicJobResult,
+  MusicModelActionResult,
+  MusicModelTransferStatus,
+  MusicStartResult,
+} from "../music/engine";
+import type { MusicJobRequest, MusicModelId } from "../music/types";
+
+export interface NativeMusicModelRow {
+  modelId: MusicModelId;
+  status: MusicModelTransferStatus;
+  bytesDownloaded: number;
+  verified: boolean;
+  resumable: boolean;
+  filePath: string | null;
+  error: MusicEngineError | null;
+}
+
+export interface NativeMusicModelsSnapshot {
+  models: NativeMusicModelRow[];
+  freeBytes: number | null;
+  activeTransferId: MusicModelId | null;
+  lastTransfer?: {
+    finished: boolean;
+    cancelled: boolean;
+    modelId: MusicModelId | null;
+    error: MusicEngineError | null;
+  } | null;
+}
+
+export interface LodnarbMusicNative {
+  setAdmitReason(reason: string | null): Promise<void>;
+  start(request: MusicJobRequest): Promise<MusicStartResult>;
+  state(jobId?: string | null): Promise<MusicEngineState>;
+  cancel(jobId: string): Promise<void>;
+  result(jobId: string): Promise<MusicJobResult | null>;
+  modelsList(): Promise<NativeMusicModelRow[]>;
+  modelsFreeBytes(): Promise<number | null>;
+  modelDownload(modelId: MusicModelId, resume: boolean): Promise<MusicModelActionResult>;
+  modelImport(uri: string, expectedModelId: string | null): Promise<MusicModelActionResult>;
+  modelVerify(modelId: MusicModelId): Promise<MusicModelActionResult>;
+  modelCancelTransfer(): Promise<void>;
+  modelDelete(modelId: MusicModelId): Promise<MusicModelActionResult>;
+  deleteSong?(libraryId: string): Promise<boolean>;
+  scrubSongTexts?(libraryId: string): Promise<boolean>;
+  scrubAllSongTexts?(): Promise<number>;
+  snapshotOutputDirs?(): Promise<string[] | null>;
+  markJobFinished?(jobId: string): Promise<void>;
+  cleanupCancelledJob?(
+    jobId: string | null,
+    beforeDirs: string[] | null,
+    savedAudioPaths: string[],
+  ): Promise<boolean>;
+  addListener?(eventName: string): void;
+  removeListeners?(count: number): void;
+}
+
+export const MUSIC_STATE_EVENT = "LodnarbMusicState";
+export const MUSIC_MODELS_EVENT = "LodnarbMusicModels";
+
+/** Null in a build without the YuE2 music AAR. */
+export function lodnarbMusicNative(): LodnarbMusicNative | null {
+  if (Platform.OS !== "android") return null;
+  return (NativeModules.LodnarbMusic as LodnarbMusicNative | undefined) ?? null;
+}
+
+export function isMusicEngineInBuild(): boolean {
+  return lodnarbMusicNative() !== null;
+}
+
+export function musicEventEmitter(): NativeEventEmitter | null {
+  const mod = lodnarbMusicNative();
+  if (!mod) return null;
+  return new NativeEventEmitter(mod as unknown as ConstructorParameters<typeof NativeEventEmitter>[0]);
+}

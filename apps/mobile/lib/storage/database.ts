@@ -698,6 +698,34 @@ export const MIGRATIONS: { version: number; sql: string }[] = [
       ALTER TABLE messages ADD COLUMN unfinished TEXT;
     `,
   },
+  {
+    // Official Music add-on song library (`lib/music/songs.ts`).
+    // Stores metadata and byte counts only; raw style, lyrics, and ABC are never logged or reported.
+    version: 26,
+    sql: `
+      CREATE TABLE IF NOT EXISTS music_songs (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        format TEXT NOT NULL,
+        duration_seconds REAL NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        device_used TEXT,
+        model_id TEXT NOT NULL,
+        seed INTEGER NOT NULL,
+        steps INTEGER NOT NULL,
+        score TEXT NOT NULL,
+        guidance REAL,
+        fault_count INTEGER NOT NULL DEFAULT 0,
+        style_bytes INTEGER NOT NULL DEFAULT 0,
+        lyrics_bytes INTEGER NOT NULL DEFAULT 0,
+        abc_bytes INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS idx_music_songs_created ON music_songs(created_at DESC);
+    `,
+  },
 ];
 
 // Exported for testing. Applies every migration whose version exceeds the DB's
@@ -707,6 +735,12 @@ export async function runMigrations(database: SQLite.SQLiteDatabase): Promise<vo
     "PRAGMA user_version",
   );
   let current = row?.user_version ?? 0;
+  const maxKnown = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);
+  if (current > maxKnown) {
+    // Restored or downgraded from a newer app version: never alter or damage the database.
+    console.warn(`[db] Database schema v${current} is newer than this app supports (v${maxKnown}); leaving untouched.`);
+    return;
+  }
   for (const m of MIGRATIONS) {
     if (m.version <= current) continue;
     // Commit schema + version atomically so a crash can't leave a half-applied

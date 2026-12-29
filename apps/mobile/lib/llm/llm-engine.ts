@@ -189,6 +189,19 @@ function withLock<T>(fn: () => Promise<T>): Promise<T> {
   return prev.then(fn).finally(() => release!());
 }
 
+/** Runs an engine-level operation (such as crash recovery restore) under the engine mutex. */
+export function runWithEngineLock<T>(fn: () => Promise<T>): Promise<T> {
+  return withLock(fn);
+}
+
+/** Records a BigMoE session restored directly by recovery so `getContextSize()` and `getModelInfo()` match. */
+export function noteRestoredBigMoeSession(modelPath: string, contextSize: number): void {
+  currentModelPath = modelPath;
+  currentContextSize = contextSize;
+  currentKvCacheType = "n/a";
+  kvStateDirty = false;
+}
+
 let context: LlamaContext | null = null;
 let currentModelPath: string | null = null;
 // The NPU session, when one is loaded. Mutually exclusive with `context` —

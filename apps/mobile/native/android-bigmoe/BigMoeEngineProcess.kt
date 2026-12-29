@@ -23,8 +23,38 @@ internal data class BigMoeLaunch(
     val npuWaitSeconds: Int = 120,
     /** The user's own limit for the NPU's memory in MiB. 0: the engine's own limit alone. */
     val limitMib: Int = 0,
+    /** Private folder for saved chat states (`--state-dir`). Null keeps suspend/resume off. */
+    val stateDir: File? = null,
+    /** The one saved chat filename in [stateDir] to keep at startup (`--state-keep`). */
+    val stateKeep: String? = null,
     val guard: BigMoeGuard? = null,
 )
+
+/** Matches Bestagon's `resolve_state_name`: bare filename, [A-Za-z0-9._-], <=128 chars, no leading dot, no `..`, no `.tmp.`. */
+internal object BigMoeStateName {
+    private const val MAX_LEN = 128
+    private val ALLOWED = Regex("^[A-Za-z0-9._-]+$")
+
+    fun isValid(name: String?): Boolean {
+        if (name.isNullOrEmpty() || name.length > MAX_LEN) return false
+        if (name[0] == '.' || name.contains("..") || name.contains(".tmp.")) return false
+        return ALLOWED.matches(name)
+    }
+}
+
+/**
+ * Pure helper used by `LodnarbBigMoeModule.start()` to omit `--state-dir` and `--state-keep`
+ * whenever the packaged Bestagon engine was not pinned with `"suspend": true`.
+ */
+internal object BigMoeStateSupport {
+    data class Resolved(val stateDir: File?, val stateKeep: String?)
+
+    fun resolve(supportsSuspend: Boolean, homeDir: File, requestedKeep: String?): Resolved {
+        if (!supportsSuspend) return Resolved(stateDir = null, stateKeep = null)
+        val keep = requestedKeep?.takeIf { BigMoeStateName.isValid(it) }
+        return Resolved(stateDir = File(homeDir, "state"), stateKeep = keep)
+    }
+}
 
 /**
  * Ends the engine when the phone's memory runs short. Memory of the NPU cannot be swapped out and is
@@ -145,7 +175,10 @@ internal object BigMoeCommand {
         "--prefill-device", launch.compute.prefillDevice,
         "--devices", launch.compute.devices,
         "--gpu-layers", launch.compute.layersOnNpu.toString(),
-    ) + BigMoeTuning.arguments(launch)
+    ) +
+        (launch.stateDir?.let { listOf("--state-dir", it.path) } ?: emptyList()) +
+        (if (launch.stateDir != null && BigMoeStateName.isValid(launch.stateKeep)) listOf("--state-keep", launch.stateKeep!!) else emptyList()) +
+        BigMoeTuning.arguments(launch)
 
     /** What the engine needs to reach the NPU at all. */
     fun library(nativeDir: File): Map<String, String> = mapOf(

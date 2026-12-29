@@ -13,6 +13,10 @@
     "setup:android": "node scripts/setup-android.js"
   },
   "dependencies": {
+    "@postcog/components-react-native": "file:vendor/pte/postcog-components-react-native-0.1.0-7ef1411cecbc.tgz",
+    "@postcog/core": "file:vendor/pte/postcog-core-0.1.0-0f865da29e49.tgz",
+    "@postcog/renderer-react-native": "file:vendor/pte/postcog-renderer-react-native-0.1.0-aaa86d240ed1.tgz",
+    "@postcog/schemas": "file:vendor/pte/postcog-schemas-0.1.0-19912a75c370.tgz",
     "expo": "~58.1.0",
     "expo-build-properties": "~58.0.12",
     "expo-calendar": "~58.0.8",
@@ -52,6 +56,11 @@
     "jest-expo": "~58.0.16",
     "react-test-renderer": "19.3.0",
     "typescript": "~6.0.3"
+  },
+  "overrides": {
+    "@postcog/schemas": "$@postcog/schemas",
+    "@postcog/core": "$@postcog/core",
+    "@postcog/components-react-native": "$@postcog/components-react-native"
   },
   "private": true
 }

@@ -252,3 +252,37 @@ export async function shareFile(
     title,
   )) as ShareFileResult;
 }
+
+/**
+ * Shares a single generated song (audio only) from `noBackupFilesDir/music/outputs/`
+ * via a one-file FileProvider read grant.
+ */
+export async function shareMusicFile(
+  path: string,
+  mimeType: string,
+  title: string,
+): Promise<ShareFileResult> {
+  if (!isAvailable || typeof SystemActionsModule.shareMusicFile !== "function") {
+    throw new Error("Sharing is not available in this build");
+  }
+  return (await SystemActionsModule.shareMusicFile(
+    path,
+    mimeType,
+    title,
+  )) as ShareFileResult;
+}
+
+/**
+ * Opens Android's Save dialog and streams a generated song's audio bytes to the
+ * chosen location. Resolves `true` if saved, `false` if the user cancelled.
+ */
+export async function saveMusicFile(
+  path: string,
+  fileName: string,
+  mimeType: string,
+): Promise<boolean> {
+  if (!isAvailable || typeof SystemActionsModule.saveMusicFile !== "function") {
+    throw new Error("Saving is not available in this build");
+  }
+  return Boolean(await SystemActionsModule.saveMusicFile(path, fileName, mimeType));
+}

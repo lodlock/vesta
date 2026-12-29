@@ -141,6 +141,55 @@ export interface EngineRunFigures {
   firstTokenMs?: number;
   writtenTokens?: number;
   writtenPerSecond?: number;
+  /** Server-reported `usage.total_tokens` of the completed answer. */
+  totalTokens?: number;
+}
+
+export interface SuspendCapabilities {
+  busy: boolean;
+  loaded: boolean;
+  canFileCheckpoint: boolean;
+  cachedTokens: number;
+  stateDirty: boolean;
+}
+
+export interface SuspendRequestParams {
+  name: string;
+  modelSha256: string;
+  dspLibSha256: string;
+  llamaCommit: string;
+  expectTokens: number;
+  maxCtxCheckpoints?: number;
+}
+
+export interface SuspendResponse {
+  ok: boolean;
+  busy: boolean;
+  otherChat: boolean;
+  cancelled: boolean;
+  nTokens: number;
+  error: string | null;
+}
+
+export interface ResumeRequestParams {
+  name: string;
+  modelSha256: string;
+  dspLibSha256: string;
+  llamaCommit: string;
+  maxCtxCheckpoints?: number;
+  /** Default false: server deletes the restored file once read. */
+  keep?: boolean;
+}
+
+export interface ResumeResponse {
+  ok: boolean;
+  busy: boolean;
+  cancelled: boolean;
+  nTokens: number;
+  fileRemoved: boolean;
+  canFallbackPrefill: boolean;
+  sessionCleared: boolean;
+  error: string | null;
 }
 
 /** Null: the engine does not measure it here. */
@@ -244,6 +293,8 @@ export class BigMoeEngine {
     limitMib: number;
     /** Take only what is free, so that Android closes no other app for it. */
     keepApps: boolean;
+    /** Saved chat filename to preserve in `--state-dir` on startup. Null/omitted deletes all saved chats. */
+    stateKeep?: string | null;
   }): Promise<LoadedEngine> {
     const { native } = this.ports;
     const { npuBytes, keepApps, ...start } = options;
@@ -440,6 +491,10 @@ export class BigMoeEngine {
       figures.promptTokens = completion.usage.promptTokens ?? figures.promptTokens;
       figures.cachedTokens = completion.usage.cachedPromptTokens ?? figures.cachedTokens;
       figures.writtenTokens = completion.usage.completionTokens ?? figures.writtenTokens;
+      figures.totalTokens = completion.usage.totalTokens
+        ?? (figures.promptTokens !== undefined && figures.writtenTokens !== undefined
+          ? figures.promptTokens + figures.writtenTokens
+          : figures.totalTokens);
       return { completion, figures };
     } catch (err) {
       if (err instanceof ChatClientError && err.kind === "aborted") throw err;
@@ -464,6 +519,87 @@ export class BigMoeEngine {
         cacheHitPct: measured(e.cache_hit_pct), cpuTempC: measured(e.cpu_temp_c),
       });
     }, signal);
+  }
+
+  /** Reads whether the running server can suspend to a file. Handles `{ busy: true }` during a turn. */
+  async suspendCapabilities(): Promise<SuspendCapabilities> {
+    if (!this.access) throw new BigMoeError("engine-ended", t("bigmoe.error.notRunning"));
+    const data = await this.api("GET", "/api/session/capabilities");
+    if (data.busy === true) {
+      return { busy: true, loaded: false, canFileCheckpoint: false, cachedTokens: 0, stateDirty: false };
+    }
+    const caps = Array.isArray(data.capabilities) ? data.capabilities : [];
+    return {
+      busy: false,
+      loaded: data.loaded === true,
+      canFileCheckpoint: caps.includes("bckp_v1_file"),
+      cachedTokens: num(data.cached_tokens) ?? 0,
+      stateDirty: data.state_dirty === true,
+    };
+  }
+
+  /** Posts to a suspend/resume route and parses structured JSON even on HTTP 409/499/500. */
+  private async postJsonStatus(path: string, body: Record<string, unknown>): Promise<{ status: number; data: Json }> {
+    if (!this.access) throw new BigMoeError("engine-ended", t("bigmoe.error.notRunning"));
+    const res = await this.ports.fetch(`${this.access.root}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...this.access.headers },
+      body: JSON.stringify(body),
+    });
+    const raw = await res.text();
+    let parsed: unknown = {};
+    try {
+      parsed = raw ? JSON.parse(raw) : {};
+    } catch {
+      parsed = { error: raw.slice(0, 200) };
+    }
+    return { status: res.status, data: object(parsed) };
+  }
+
+  async suspendState(params: SuspendRequestParams): Promise<SuspendResponse> {
+    const { status, data } = await this.postJsonStatus("/api/session/suspend", {
+      name: params.name,
+      model_sha256: params.modelSha256,
+      dsp_lib_sha256: params.dspLibSha256,
+      llama_commit: params.llamaCommit,
+      expect_tokens: params.expectTokens,
+      max_ctx_checkpoints: params.maxCtxCheckpoints ?? 2,
+      fsync: true,
+      unload: true,
+    });
+    const ok = status >= 200 && status < 300 && data.ok === true;
+    const errObj = object(data.error);
+    return {
+      ok,
+      busy: data.busy === true,
+      otherChat: data.other_chat === true,
+      cancelled: data.cancelled === true,
+      nTokens: num(data.n_tokens) ?? 0,
+      error: ok ? null : (text(data.error) ?? text(errObj.message) ?? `HTTP ${status}`),
+    };
+  }
+
+  async resumeState(params: ResumeRequestParams): Promise<ResumeResponse> {
+    const { status, data } = await this.postJsonStatus("/api/session/resume", {
+      name: params.name,
+      model_sha256: params.modelSha256,
+      dsp_lib_sha256: params.dspLibSha256,
+      llama_commit: params.llamaCommit,
+      max_ctx_checkpoints: params.maxCtxCheckpoints ?? 2,
+      keep: params.keep ?? false,
+    });
+    const ok = status >= 200 && status < 300 && data.ok === true;
+    const errObj = object(data.error);
+    return {
+      ok,
+      busy: data.busy === true,
+      cancelled: data.cancelled === true,
+      nTokens: num(data.n_tokens) ?? 0,
+      fileRemoved: data.file_removed === true,
+      canFallbackPrefill: data.can_fallback_prefill === true,
+      sessionCleared: data.session_cleared === true,
+      error: ok ? null : (text(data.error) ?? text(errObj.message) ?? `HTTP ${status}`),
+    };
   }
 
   /** Ends the answer being written, or the prompt being read. The stream then ends by itself. */

@@ -59,6 +59,7 @@ export interface TextRequest {
 export interface ChatUsage {
   promptTokens?: number;
   completionTokens?: number;
+  totalTokens?: number;
   cachedPromptTokens?: number;
 }
 
@@ -255,6 +256,7 @@ async function streamAnswer(
       out.usage = {
         promptTokens: num(value.usage.prompt_tokens) ?? out.usage.promptTokens,
         completionTokens: num(value.usage.completion_tokens) ?? out.usage.completionTokens,
+        totalTokens: num(value.usage.total_tokens) ?? out.usage.totalTokens,
         cachedPromptTokens: num(cached) ?? out.usage.cachedPromptTokens,
       };
     }

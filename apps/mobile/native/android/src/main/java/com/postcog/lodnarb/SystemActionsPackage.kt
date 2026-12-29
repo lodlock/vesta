@@ -22,6 +22,8 @@ class SystemActionsPackage : ReactPackage {
             LodnarbChatGptAuthModule(reactContext),
             LodnarbBugReportModule(reactContext),
             LodnarbModelImportModule(reactContext),
+            LodnarbMusicPlayerModule(reactContext),
+            LodnarbBackupModule(reactContext),
         )
         npuModule(reactContext)?.let { modules.add(it) }
         optionalModule(reactContext, "com.postcog.lodnarb.LodnarbRouterModule", "LodnarbRouter")
@@ -29,6 +31,8 @@ class SystemActionsPackage : ReactPackage {
         optionalModule(reactContext, "com.postcog.lodnarb.LodnarbBigMoeModule", "LodnarbBigMoe")
             ?.let { modules.add(it) }
         optionalModule(reactContext, "com.postcog.lodnarb.LodnarbVulkanModule", "LodnarbVulkan")
+            ?.let { modules.add(it) }
+        optionalModule(reactContext, "com.postcog.lodnarb.LodnarbMusicModule", "LodnarbMusic")
             ?.let { modules.add(it) }
         return modules
     }

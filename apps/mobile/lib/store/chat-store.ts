@@ -49,6 +49,7 @@ import {
   stopGeneration as llmStopGeneration,
 } from "../llm/llm-engine";
 import { currentFallbackSession } from "../llm/fallback-session";
+import { currentEngineOwner } from "../llm/engine-owner";
 import { nextTurnRoute } from "../llm/fallback-stickiness";
 import {
   parseFallbackRetryPrimaryCommand,
@@ -336,6 +337,11 @@ interface ChatState {
 /** The one model load in flight, shared by everyone who asks for the model (#131). */
 let modelLoad: Promise<void> | null = null;
 
+/** Non-null while `ensureModelLoaded()` is actively loading (even before `modelLoading` flips true). */
+export function modelLoadInFlight(): Promise<void> | null {
+  return modelLoad;
+}
+
 async function savedTitle(id: string): Promise<string | null> {
   try {
     return await getConversationTitle(id);
@@ -419,11 +425,27 @@ export const useChatStore = create<ChatState>((set, get) => {
   // only without adding its user message a second time.
   /** The load behind `ensureModelLoaded`, which is its only caller. */
   const loadSelectedModel = async (): Promise<void> => {
+    // Never load a chat model while a system owner (e.g. phone test or music generation) holds the engine.
+    if (currentEngineOwner()?.surface === "system") return;
     let active: InstalledModel | null = null;
     try {
       await restSettled();
+      if (currentEngineOwner()?.surface === "system") return;
       await ensureLegacyMigration();
       active = await getActiveModel();
+      if (active && !isLoaded()) {
+        const musicStore = require("../music/store") as typeof import("../music/store");
+        await musicStore.runMusicRecoveryBeforeChatLoad({
+          wantedModelId: active.id,
+          isAlreadyLoaded: () => isLoaded(),
+        });
+      } else if (isLoaded()) {
+        const musicStore = require("../music/store") as typeof import("../music/store");
+        await musicStore.runMusicRecoveryBeforeChatLoad({
+          wantedModelId: null,
+          isAlreadyLoaded: () => true,
+        });
+      }
       const blocked = active ? missingEngineChatText(active) : null;
       set({ modelBlocked: blocked });
       // The engine answers "what is loaded" and the registry answers "what is
@@ -464,6 +486,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         // A remote ChatGPT-plan thread: its turns never use the local engine, so opening it
         // loads nothing. A local conversation loads its model on its own next turn.
       } else if (routing && routing.kind !== "default" && !isLoaded()) {
+        if (currentEngineOwner()?.surface === "system") return;
         set({ modelLoading: true });
         beginModelLoad();
         const outcome = await prepareConversationTurn(
@@ -503,6 +526,8 @@ export const useChatStore = create<ChatState>((set, get) => {
           ? { exists: true }
           : await FileSystem.getInfoAsync(active.filePath);
         if (fileInfo.exists) {
+          // Re-check directly before the native load: a system owner (e.g. music) may have taken over during awaits.
+          if (currentEngineOwner()?.surface === "system") return;
           set({ modelLoading: true });
           beginModelLoad();
           const perf = perfToLlmOptions(await getPerfSettings());
@@ -694,9 +719,23 @@ export const useChatStore = create<ChatState>((set, get) => {
               transitionEngineOwner(owner, "loading");
               await modelLoad.catch(() => {});
             }
-            // The routing this turn already read decides both the remote branch and this
-            // preparation, so the two can never disagree; re-read only if that read threw.
+            // Check/run any pending music recovery BEFORE prepareConversationTurn so a message sent
+            // after `no_room` restores with `--state-keep` under THIS turn's own claim.
             const turnRouting = routing ?? (await threadRoutingFor(conversationId));
+            const wantedModelId =
+              turnRouting.kind === "override"
+                ? turnRouting.override.target.selection.model.id
+                : turnRouting.kind === "default"
+                  ? (await getActiveModel())?.id ?? null
+                  : null;
+            if (turnRouting.kind === "override" || turnRouting.kind === "default") {
+              const musicStore = require("../music/store") as typeof import("../music/store");
+              await musicStore.runMusicRecoveryBeforeChatLoad({
+                wantedModelId,
+                claim: owner,
+                isAlreadyLoaded: () => isLoaded(),
+              });
+            }
             const outcome = await prepareConversationTurn(
               {
                 conversationId,

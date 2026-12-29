@@ -1,0 +1,409 @@
+// Registered host components for the Music PTE template:
+// - music:models  (model download, resume, SHA-256 verify, delete)
+// - music:player  (audio playback controls for the selected/current song)
+// - music:songs   (saved song list with play, rename, share, delete)
+// Colours come exclusively from the resolved PTE theme provided by LODNARB.
+
+import React from "react";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import type { PteComponentProps } from "@postcog/components-react-native";
+import { formatBytes, formatDuration } from "../../lib/models/format";
+import {
+  formatMusicModelStatus,
+  formatMusicSongMeta,
+  useMusicAddonStore,
+} from "../../lib/music/store";
+import type { MusicSongRecord } from "../../lib/music/types";
+import { t } from "../../lib/strings";
+
+function ActionButton(props: {
+  label: string;
+  onPress: () => void;
+  bg: string;
+  fg: string;
+  borderColor?: string;
+  testID?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      onPress={props.onPress}
+      disabled={props.disabled}
+      accessibilityRole="button"
+      testID={props.testID}
+      style={[
+        styles.btn,
+        {
+          backgroundColor: props.disabled ? "transparent" : props.bg,
+          borderColor: props.borderColor ?? props.bg,
+          opacity: props.disabled ? 0.5 : 1,
+        },
+      ]}
+    >
+      <Text style={[styles.btnText, { color: props.fg }]}>{props.label}</Text>
+    </Pressable>
+  );
+}
+
+export const MusicModelsComponent: React.FC<PteComponentProps> = ({ theme, callbacks }) => {
+  const models = useMusicAddonStore((s) => s.models.models);
+  const c = theme.colors;
+
+  if (models.length === 0) {
+    return <Text style={{ color: c.textSecondary }}>{t("music.models.empty")}</Text>;
+  }
+
+  return (
+    <View style={styles.list} testID="music-models-list">
+      {models.map((item) => {
+        const roleLabel =
+          item.asset.role === "vae" ? t("music.models.roleVae") : t("music.models.roleBackbone");
+        return (
+          <View
+            key={item.asset.id}
+            style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}
+            testID={`music-model-${item.asset.id}`}
+          >
+            <Text style={[styles.title, { color: c.textPrimary }]}>{item.asset.fileName}</Text>
+            <Text style={[styles.meta, { color: c.textSecondary }]}>
+              {roleLabel} · {formatBytes(item.asset.sizeBytes)}
+            </Text>
+            <Text style={[styles.meta, { color: item.status === "failed" ? c.danger : c.textMuted }]}>
+              {formatMusicModelStatus(item)}
+            </Text>
+            <View style={styles.actions}>
+              {item.status === "not_installed" || item.status === "failed" ? (
+                <ActionButton
+                  label={t("music.action.downloadModel")}
+                  bg={c.accent}
+                  fg={c.textOnAccent}
+                  testID={`music-model-download-${item.asset.id}`}
+                  onPress={() =>
+                    callbacks.onDispatchAction(
+                      { actionId: "music.models.download", staticParams: { modelId: item.asset.id } },
+                      `music.model.${item.asset.id}.download`,
+                    )
+                  }
+                />
+              ) : null}
+              {item.status === "paused" && item.resumable ? (
+                <ActionButton
+                  label={t("music.action.resumeModel")}
+                  bg={c.accent}
+                  fg={c.textOnAccent}
+                  testID={`music-model-resume-${item.asset.id}`}
+                  onPress={() =>
+                    callbacks.onDispatchAction(
+                      { actionId: "music.models.resume", staticParams: { modelId: item.asset.id } },
+                      `music.model.${item.asset.id}.resume`,
+                    )
+                  }
+                />
+              ) : null}
+              {item.status === "downloading" ? (
+                <ActionButton
+                  label={t("music.action.cancelTransfer")}
+                  bg={c.dangerSurface}
+                  fg={c.danger}
+                  borderColor={c.danger}
+                  testID={`music-model-cancel-${item.asset.id}`}
+                  onPress={() =>
+                    callbacks.onDispatchAction(
+                      { actionId: "music.models.cancelTransfer" },
+                      `music.model.${item.asset.id}.cancel`,
+                    )
+                  }
+                />
+              ) : null}
+              {item.filePath ? (
+                <>
+                  <ActionButton
+                    label={t("music.action.verifyModel")}
+                    bg={c.surfaceMuted}
+                    fg={c.textPrimary}
+                    borderColor={c.border}
+                    testID={`music-model-verify-${item.asset.id}`}
+                    onPress={() =>
+                      callbacks.onDispatchAction(
+                        { actionId: "music.models.verify", staticParams: { modelId: item.asset.id } },
+                        `music.model.${item.asset.id}.verify`,
+                      )
+                    }
+                  />
+                  <ActionButton
+                    label={t("music.action.deleteModel")}
+                    bg={c.surface}
+                    fg={c.danger}
+                    borderColor={c.danger}
+                    testID={`music-model-delete-${item.asset.id}`}
+                    onPress={() =>
+                      callbacks.onDispatchAction(
+                        {
+                          actionId: "music.models.delete",
+                          staticParams: { modelId: item.asset.id },
+                          confirmationRequired: {
+                            title: t("music.action.deleteModelTitle"),
+                            titleKey: "music.action.deleteModelTitle",
+                            message: t("music.action.deleteModelMessage"),
+                            messageKey: "music.action.deleteModelMessage",
+                            confirmLabel: t("music.action.deleteModel"),
+                            confirmLabelKey: "music.action.deleteModel",
+                            cancelLabel: t("music.action.cancelLabel"),
+                            cancelLabelKey: "music.action.cancelLabel",
+                          },
+                        },
+                        `music.model.${item.asset.id}.delete`,
+                      )
+                    }
+                  />
+                </>
+              ) : null}
+            </View>
+          </View>
+        );
+      })}
+    </View>
+  );
+};
+
+export const MusicPlayerComponent: React.FC<PteComponentProps> = ({ theme, callbacks }) => {
+  const playback = useMusicAddonStore((s) => s.playback);
+  const songs = useMusicAddonStore((s) => s.songs);
+  const isFakePlayer = useMusicAddonStore((s) => s.isFakePlayer);
+  const c = theme.colors;
+
+  const currentSong = playback.songId ? songs.find((s) => s.id === playback.songId) : undefined;
+  const label = !currentSong
+    ? t("music.songs.playerIdle")
+    : playback.playing
+      ? t("music.songs.playerPlaying", { title: currentSong.title })
+      : t("music.songs.playerPaused", { title: currentSong.title });
+
+  return (
+    <View
+      style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}
+      testID="music-player"
+    >
+      <Text style={[styles.title, { color: c.textPrimary }]}>{label}</Text>
+      {isFakePlayer ? (
+        <Text style={[styles.meta, { color: c.warning }]}>{t("music.songs.playerFakeNote")}</Text>
+      ) : null}
+      {currentSong ? (
+        <>
+          <Text style={[styles.meta, { color: c.textSecondary }]} testID="music-player-position">
+            {t("music.songs.playerPosition", {
+              pos: formatDuration(playback.positionSeconds),
+              dur: formatDuration(playback.durationSeconds || currentSong.durationSeconds),
+            })}
+          </Text>
+          <View style={styles.actions}>
+            <ActionButton
+              label={playback.playing ? t("music.action.pause") : t("music.action.play")}
+              bg={c.accent}
+              fg={c.textOnAccent}
+              testID="music-player-toggle"
+              onPress={() =>
+                callbacks.onDispatchAction(
+                  {
+                    actionId: playback.playing ? "music.song.pause" : "music.song.play",
+                    staticParams: { songId: currentSong.id },
+                  },
+                  "music.player.toggle",
+                )
+              }
+            />
+            <ActionButton
+              label={t("music.songs.playerSeekBack")}
+              bg={c.surfaceMuted}
+              fg={c.textPrimary}
+              borderColor={c.border}
+              testID="music-player-seek-back"
+              onPress={() =>
+                callbacks.onDispatchAction(
+                  {
+                    actionId: "music.song.seek",
+                    staticParams: { positionSeconds: Math.max(0, playback.positionSeconds - 10) },
+                  },
+                  "music.player.seekBack",
+                )
+              }
+            />
+            <ActionButton
+              label={t("music.songs.playerSeekForward")}
+              bg={c.surfaceMuted}
+              fg={c.textPrimary}
+              borderColor={c.border}
+              testID="music-player-seek-forward"
+              onPress={() =>
+                callbacks.onDispatchAction(
+                  {
+                    actionId: "music.song.seek",
+                    staticParams: {
+                      positionSeconds: Math.min(
+                        playback.durationSeconds || currentSong.durationSeconds,
+                        playback.positionSeconds + 10,
+                      ),
+                    },
+                  },
+                  "music.player.seekForward",
+                )
+              }
+            />
+            <ActionButton
+              label={t("music.action.stop")}
+              bg={c.surfaceMuted}
+              fg={c.textPrimary}
+              borderColor={c.border}
+              testID="music-player-stop"
+              onPress={() =>
+                callbacks.onDispatchAction({ actionId: "music.song.stop" }, "music.player.stop")
+              }
+            />
+          </View>
+        </>
+      ) : null}
+    </View>
+  );
+};
+
+export function createMusicSongsComponent(onRequestRename: (song: MusicSongRecord) => void): React.FC<PteComponentProps> {
+  return ({ theme, callbacks }) => {
+    const songs = useMusicAddonStore((s) => s.songs);
+    const c = theme.colors;
+
+    if (songs.length === 0) {
+      return (
+        <Text style={[styles.meta, { color: c.textSecondary }]} testID="music-songs-empty">
+          {t("music.songs.empty")}
+        </Text>
+      );
+    }
+
+    return (
+      <View style={styles.list} testID="music-songs-list">
+        {songs.map((song) => (
+          <View
+            key={song.id}
+            style={[styles.card, { backgroundColor: c.surface, borderColor: c.border }]}
+            testID={`music-song-${song.id}`}
+          >
+            <Text style={[styles.title, { color: c.textPrimary }]}>{song.title}</Text>
+            <Text style={[styles.meta, { color: c.textSecondary }]}>{formatMusicSongMeta(song)}</Text>
+            {song.faultCount > 0 ? (
+              <Text style={[styles.meta, { color: c.warning }]}>
+                {t("music.songs.faults", { count: song.faultCount })}
+              </Text>
+            ) : null}
+            <View style={styles.actions}>
+              <ActionButton
+                label={t("music.action.play")}
+                bg={c.accent}
+                fg={c.textOnAccent}
+                testID={`music-song-play-${song.id}`}
+                onPress={() =>
+                  callbacks.onDispatchAction(
+                    { actionId: "music.song.play", staticParams: { songId: song.id } },
+                    `music.song.${song.id}.play`,
+                  )
+                }
+              />
+              <ActionButton
+                label={t("music.songs.openAgain")}
+                bg={c.surfaceMuted}
+                fg={c.textPrimary}
+                borderColor={c.border}
+                testID={`music-song-open-again-${song.id}`}
+                onPress={() =>
+                  callbacks.onDispatchAction(
+                    { actionId: "music.song.openAgain", staticParams: { songId: song.id } },
+                    `music.song.${song.id}.openAgain`,
+                  )
+                }
+              />
+              <ActionButton
+                label={t("music.action.rename")}
+                bg={c.surfaceMuted}
+                fg={c.textPrimary}
+                borderColor={c.border}
+                testID={`music-song-rename-${song.id}`}
+                onPress={() => onRequestRename(song)}
+              />
+              <ActionButton
+                label={t("music.action.share")}
+                bg={c.surfaceMuted}
+                fg={c.textPrimary}
+                borderColor={c.border}
+                testID={`music-song-share-${song.id}`}
+                onPress={() =>
+                  callbacks.onDispatchAction(
+                    { actionId: "music.song.share", staticParams: { songId: song.id } },
+                    `music.song.${song.id}.share`,
+                  )
+                }
+              />
+              <ActionButton
+                label={t("music.action.saveSong")}
+                bg={c.surfaceMuted}
+                fg={c.textPrimary}
+                borderColor={c.border}
+                testID={`music-song-save-${song.id}`}
+                onPress={() =>
+                  callbacks.onDispatchAction(
+                    { actionId: "music.song.save", staticParams: { songId: song.id } },
+                    `music.song.${song.id}.save`,
+                  )
+                }
+              />
+              <ActionButton
+                label={t("music.action.deleteSong")}
+                bg={c.surface}
+                fg={c.danger}
+                borderColor={c.danger}
+                testID={`music-song-delete-${song.id}`}
+                onPress={() =>
+                  callbacks.onDispatchAction(
+                    {
+                      actionId: "music.song.delete",
+                      staticParams: { songId: song.id },
+                      confirmationRequired: {
+                        title: t("music.action.deleteSongTitle"),
+                        titleKey: "music.action.deleteSongTitle",
+                        message: t("music.action.deleteSongMessage"),
+                        messageKey: "music.action.deleteSongMessage",
+                        confirmLabel: t("music.action.deleteSong"),
+                        confirmLabelKey: "music.action.deleteSong",
+                        cancelLabel: t("music.action.cancelLabel"),
+                        cancelLabelKey: "music.action.cancelLabel",
+                      },
+                    },
+                    `music.song.${song.id}.delete`,
+                  )
+                }
+              />
+            </View>
+          </View>
+        ))}
+      </View>
+    );
+  };
+}
+
+const styles = StyleSheet.create({
+  list: { gap: 10 },
+  card: {
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    gap: 6,
+  },
+  title: { fontSize: 15, fontWeight: "600" },
+  meta: { fontSize: 13 },
+  actions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 4 },
+  btn: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  btnText: { fontSize: 13, fontWeight: "600" },
+});
