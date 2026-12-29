@@ -248,14 +248,36 @@ async function syncFiles(projectRoot, androidRoot, enabled, options = {}) {
   fs.copyFileSync(path.join(packageDir, musicPins.aar.file), aarTarget);
 
   const srcLicenses = path.join(packageDir, "licenses");
-  if (fs.existsSync(srcLicenses)) {
-    const destLicenses = path.join(androidRoot, LICENSE_DIR);
-    fs.mkdirSync(destLicenses, { recursive: true });
-    for (const entry of fs.readdirSync(srcLicenses, { withFileTypes: true })) {
-      if (entry.isFile()) {
-        fs.copyFileSync(path.join(srcLicenses, entry.name), path.join(destLicenses, entry.name));
-      }
+  const pinnedLicenses = musicPins.licenses;
+  if (!pinnedLicenses || typeof pinnedLicenses !== "object" || Object.keys(pinnedLicenses).length === 0) {
+    throw new Error("[with-music-engine] music-engine-hashes.json is missing pinned license hashes.");
+  }
+  if (!fs.existsSync(srcLicenses)) {
+    throw new Error(`[with-music-engine] Missing licenses directory in music package: ${srcLicenses}`);
+  }
+  const entries = fs.readdirSync(srcLicenses, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isFile()) {
+      throw new Error(`[with-music-engine] Unexpected non-file entry in licenses/: ${entry.name}`);
     }
+    if (!Object.prototype.hasOwnProperty.call(pinnedLicenses, entry.name)) {
+      throw new Error(`[with-music-engine] Unknown license file in licenses/: ${entry.name}`);
+    }
+  }
+  const destLicenses = path.join(androidRoot, LICENSE_DIR);
+  fs.mkdirSync(destLicenses, { recursive: true });
+  for (const [name, expectedHash] of Object.entries(pinnedLicenses)) {
+    const srcFile = path.join(srcLicenses, name);
+    if (!fs.existsSync(srcFile) || !fs.statSync(srcFile).isFile()) {
+      throw new Error(`[with-music-engine] Missing pinned license file: ${name}`);
+    }
+    const actualHash = sha256File(srcFile);
+    if (actualHash !== expectedHash) {
+      throw new Error(
+        `[with-music-engine] License SHA-256 mismatch for ${name}: expected ${expectedHash}, got ${actualHash}.`,
+      );
+    }
+    fs.copyFileSync(srcFile, path.join(destLicenses, name));
   }
 }
 

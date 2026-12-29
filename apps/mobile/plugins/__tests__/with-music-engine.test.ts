@@ -28,6 +28,7 @@ async function makeFakePackage(dir: string) {
     aar: { file: "yue2.aar", sha256: sha(aarBytes), yue2_tree: "a".repeat(40), yue2_cpp_commit: "c".repeat(40), llama_commit: "d".repeat(40) },
     native: { "libyue2engine.so": sha(engineBytes), "libyue2probe.so": sha(probeBytes) },
     needs: { library: "libbestagon-bigmoe-htp-v81.so", sha256: htpSha, interface_sha256: "e".repeat(64) },
+    licenses: { "YuE2-LICENSE": sha("license") },
   };
   fs.writeFileSync(
     path.join(dir, "manifest.json"),
@@ -87,6 +88,25 @@ describe("with-music-engine plugin", () => {
     fs.writeFileSync(path.join(pkg, "yue2.aar"), "tampered");
     await expect(plugin.syncFiles(root, android, true, { packageDir: pkg, musicPins: pins, bigmoeHashes }))
       .rejects.toThrow(/SHA-256 mismatch/);
+  });
+
+  it("C4: stops the build on unknown, tampered, or missing license files", async () => {
+    const { pins, bigmoeHashes } = await makeFakePackage(pkg);
+    // 1. Unknown file in licenses/
+    fs.writeFileSync(path.join(pkg, "licenses", "UNKNOWN.txt"), "extra");
+    await expect(plugin.syncFiles(root, android, true, { packageDir: pkg, musicPins: pins, bigmoeHashes }))
+      .rejects.toThrow(/Unknown license file/);
+    fs.unlinkSync(path.join(pkg, "licenses", "UNKNOWN.txt"));
+
+    // 2. Tampered pinned license file
+    fs.writeFileSync(path.join(pkg, "licenses", "YuE2-LICENSE"), "tampered");
+    await expect(plugin.syncFiles(root, android, true, { packageDir: pkg, musicPins: pins, bigmoeHashes }))
+      .rejects.toThrow(/License SHA-256 mismatch/);
+
+    // 3. Missing pinned license file
+    fs.unlinkSync(path.join(pkg, "licenses", "YuE2-LICENSE"));
+    await expect(plugin.syncFiles(root, android, true, { packageDir: pkg, musicPins: pins, bigmoeHashes }))
+      .rejects.toThrow(/Missing pinned license file/);
   });
 
   it("patches MainApplication.onCreate once for :yue2engine and removes it cleanly", () => {
