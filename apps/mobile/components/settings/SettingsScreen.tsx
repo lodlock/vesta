@@ -23,6 +23,7 @@ import {
 } from "../../lib/orchestrator/knowledge-manager";
 import { ComputeDefault } from "../ComputeModes";
 import { BackgroundMemories } from "./BackgroundMemories";
+import { CloudBackupSetting } from "./CloudBackupSetting";
 import { isRouterAvailable } from "../../lib/native/router-spike";
 import {
   ROUTER_BACKENDS,
@@ -501,6 +502,7 @@ export default function SettingsScreen() {
             trackColor={{ false: colors.disabled, true: colors.accent }}
           />
         </View>
+        <CloudBackupSetting />
       </View>
 
       {/* Memory section — the user's own data, not debug output, so it sits

@@ -558,6 +558,35 @@ function withSystemActions(config) {
   // Register the LODNARB Widget receiver in AndroidManifest.xml
   config = withAndroidManifest(config, (config) => {
     const mainApplication = config.modResults.manifest.application[0];
+    const manifestRoot = config.modResults.manifest;
+    manifestRoot.$ = { ...manifestRoot.$, "xmlns:tools": "http://schemas.android.com/tools" };
+
+    // Opt-in Android backup (brief 046): LodnarbBackupAgent checks the user's switch
+    // directly in SharedPreferences without starting React Native or opening lodnarb.db.
+    // Cloud backup is OFF by default; when off, onFullBackup() writes nothing.
+    const existingReplace = (mainApplication.$?.["tools:replace"] ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const backupAttrs = [
+      "android:allowBackup",
+      "android:backupAgent",
+      "android:fullBackupOnly",
+      "android:fullBackupContent",
+      "android:dataExtractionRules",
+    ];
+    for (const attr of backupAttrs) {
+      if (!existingReplace.includes(attr)) existingReplace.push(attr);
+    }
+    mainApplication.$ = {
+      ...mainApplication.$,
+      "android:allowBackup": "true",
+      "android:backupAgent": ".LodnarbBackupAgent",
+      "android:fullBackupOnly": "true",
+      "android:fullBackupContent": "@xml/lodnarb_backup_rules",
+      "android:dataExtractionRules": "@xml/lodnarb_data_extraction_rules",
+      "tools:replace": existingReplace.join(","),
+    };
 
     if (!mainApplication.receiver) {
       mainApplication.receiver = [];

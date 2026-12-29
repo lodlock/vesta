@@ -735,6 +735,12 @@ export async function runMigrations(database: SQLite.SQLiteDatabase): Promise<vo
     "PRAGMA user_version",
   );
   let current = row?.user_version ?? 0;
+  const maxKnown = MIGRATIONS.reduce((max, m) => Math.max(max, m.version), 0);
+  if (current > maxKnown) {
+    // Restored or downgraded from a newer app version: never alter or damage the database.
+    console.warn(`[db] Database schema v${current} is newer than this app supports (v${maxKnown}); leaving untouched.`);
+    return;
+  }
   for (const m of MIGRATIONS) {
     if (m.version <= current) continue;
     // Commit schema + version atomically so a crash can't leave a half-applied

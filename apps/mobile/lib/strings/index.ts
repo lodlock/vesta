@@ -1272,6 +1272,16 @@ export const EN = {
   "music.status.appEndedNoRoom": "Android ended the app while a song was being made. Not enough NPU memory to restore the chat right now; your saved chat was kept.",
   "music.status.appEndedFallback": "Android ended the app while a song was being made. Your chat could not be restored and will reload from history next time.",
   "music.status.appEndedNoChat": "Android ended the app while a song was being made.",
+  "backup.title": "Include my LODNARB data in Android's cloud backup",
+  "backup.description": "When on, Android may upload your chats, memories, and settings to the cloud account set up on this phone. Android decides when backups run. Off by default.",
+  "backup.neverList": "Never included: models, engine files, API keys, tokens, secrets, bug reports, song texts, suspended chats, or caches.",
+  "backup.offNote": "Turning this off stops future cloud backups. Android keeps only the latest backup (replacing it when a new one runs), so LODNARB cannot promise an earlier cloud backup is deleted right away.",
+  "backup.d2dNote": "Direct phone-to-phone transfer stays available when Android marks it as a device-to-device transfer, with the same exclusions.",
+  "backup.tooLarge": "No cloud backup: your data ({size}) exceeds Android's {limit} cloud backup limit.",
+  "backup.lastBackedUp": "Last cloud backup copy: {size}.",
+  "backup.restoreDefault": "Restore default (off)",
+  "backup.unavailable": "Android backup settings are only available in the Android app.",
+  "backup.saveFailed": "Could not save the backup setting.",
 } as const;
 
 export type StringId = keyof typeof EN;
