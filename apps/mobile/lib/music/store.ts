@@ -445,6 +445,10 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   setEnabled: async (enabled) => {
+    if (enabled && !get().engineAvailable) {
+      set({ statusText: t("music.addons.engineMissing"), statusTone: "warning" });
+      return;
+    }
     const next: MusicAddonConfig = { ...get().config, enabled };
     set({ config: next });
     try {
@@ -497,7 +501,20 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   generate: async () => {
-    const { config, draft } = get();
+    const { config, draft, engineAvailable, models } = get();
+    if (!engineAvailable) {
+      set({
+        statusText: t("music.addons.engineMissing"),
+        statusTone: "warning",
+      });
+      return {
+        kind: "failed",
+        jobId: "",
+        error: { code: "engine_failed", detail: t("music.addons.engineMissing") },
+        restoreError: null,
+      };
+    }
+
     const validation = validateMusicInput(config.settings, draft);
     if (validation.length > 0) {
       const fieldErrors = Object.fromEntries(
@@ -509,6 +526,19 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         statusTone: "warning",
       });
       return { kind: "validation_failed", errors: validation };
+    }
+
+    if (!isRequiredModelSetInstalled(models.models, config.settings.model)) {
+      set({
+        statusText: t("music.status.modelsMissing"),
+        statusTone: "warning",
+      });
+      return {
+        kind: "failed",
+        jobId: "",
+        error: { code: "model_missing" },
+        restoreError: null,
+      };
     }
 
     set({

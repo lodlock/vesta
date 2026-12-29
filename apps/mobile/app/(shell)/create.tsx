@@ -15,7 +15,7 @@ export default function CreateScreen() {
   const router = useRouter();
   const language = useChatStore((s) => s.language);
   const layout = useShellStore((s) => s.layout);
-  const musicEnabled = useMusicAddonStore((s) => s.config.enabled);
+  const musicEnabled = useMusicAddonStore((s) => s.config.enabled && s.engineAvailable);
   const s = shellStrings(language);
   const workspaces = [
     ...workspaceDestinations(),

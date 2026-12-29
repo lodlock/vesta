@@ -24,7 +24,7 @@ export default function HomeScreen() {
   const modelLoaded = useChatStore((st) => st.modelLoaded);
   const modelLoading = useChatStore((st) => st.modelLoading);
   const routing = useThreadRoutingStore((st) => st.byConversation[conversationId]);
-  const musicEnabled = useMusicAddonStore((st) => st.config.enabled);
+  const musicEnabled = useMusicAddonStore((st) => st.config.enabled && st.engineAvailable);
   const [mcp, setMcp] = useState<McpExposure>(null);
 
   useFocusEffect(

@@ -326,7 +326,13 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
                 {
                   id: "music.compose.generateBtn",
                   type: "button",
-                  enabledWhen: { kind: "falsy", stateKey: "isRunning" },
+                  enabledWhen: {
+                    kind: "and",
+                    conditions: [
+                      { kind: "falsy", stateKey: "isRunning" },
+                      { kind: "truthy", stateKey: "engineAvailable" },
+                    ],
+                  },
                   props: {
                     label: t("music.action.generate"),
                     labelKey: "music.action.generate",

@@ -327,4 +327,50 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect(useMusicAddonStore.getState().songs).toHaveLength(0);
     expect(currentEngineOwner()).toBeNull();
   });
+
+  it("A.2: never calls suspend when music engine or required models are missing", async () => {
+    let suspendCalls = 0;
+    const { ports } = makePorts({
+      suspendBigMoe: async (name) => {
+        suspendCalls += 1;
+        return { mode: "suspended", saved: { ...SAVED_CHAT, name } };
+      },
+    });
+    const suspender = new RealChatEngineSuspender(ports);
+    // 1. Engine missing (UnavailableMusicEngine)
+    const { UnavailableMusicEngine } = require("../native-engine") as typeof import("../native-engine");
+    configureMusicDependencies({
+      engine: new UnavailableMusicEngine(),
+      suspender,
+      songStore: new InMemoryMusicSongStore(),
+    });
+    useMusicAddonStore.setState({ engineAvailable: false });
+    useMusicAddonStore.getState().updateField("style", DRAFT.style);
+    useMusicAddonStore.getState().updateField("lyrics", DRAFT.lyrics);
+
+    await useMusicAddonStore.getState().setEnabled(true);
+    expect(useMusicAddonStore.getState().config.enabled).toBe(false);
+
+    const outNoEngine = await useMusicAddonStore.getState().generate();
+    expect(outNoEngine.kind).toBe("failed");
+    expect(suspendCalls).toBe(0);
+    expect(useMusicAddonStore.getState().statusText).toBe(t("music.addons.engineMissing"));
+
+    // 2. Engine present, required backbone/VAE model missing
+    const engineNoModels = new FakeMusicEngine({ installedModels: [], autoStepDelayMs: 1 });
+    configureMusicDependencies({
+      engine: engineNoModels,
+      suspender,
+      songStore: new InMemoryMusicSongStore(),
+    });
+    await useMusicAddonStore.getState().hydrate();
+    useMusicAddonStore.getState().updateField("style", DRAFT.style);
+    useMusicAddonStore.getState().updateField("lyrics", DRAFT.lyrics);
+
+    const outNoModels = await useMusicAddonStore.getState().generate();
+    expect(outNoModels.kind).toBe("failed");
+    if (outNoModels.kind === "failed") expect(outNoModels.error.code).toBe("model_missing");
+    expect(suspendCalls).toBe(0);
+    expect(useMusicAddonStore.getState().statusText).toBe(t("music.status.modelsMissing"));
+  });
 });

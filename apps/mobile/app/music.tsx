@@ -79,6 +79,7 @@ export default function MusicScreen() {
   const modelsStatusText = useMusicAddonStore((s) => s.modelsStatusText);
   const songsStatusText = useMusicAddonStore((s) => s.songsStatusText);
   const isFakeEngine = useMusicAddonStore((s) => s.isFakeEngine);
+  const engineAvailable = useMusicAddonStore((s) => s.engineAvailable);
   const isRunning = useMusicAddonStore((s) => s.isRunning);
   const hydrate = useMusicAddonStore((s) => s.hydrate);
   const updateField = useMusicAddonStore((s) => s.updateField);
@@ -230,6 +231,7 @@ export default function MusicScreen() {
       statusTone,
       progressText,
       isFakeEngine,
+      engineAvailable,
       isRunning,
       freeSpaceText:
         freeBytes !== null
@@ -238,7 +240,7 @@ export default function MusicScreen() {
       modelsStatusText,
       songsStatusText,
     }),
-    [statusText, statusTone, progressText, isFakeEngine, isRunning, freeBytes, modelsStatusText, songsStatusText],
+    [statusText, statusTone, progressText, isFakeEngine, engineAvailable, isRunning, freeBytes, modelsStatusText, songsStatusText],
   );
 
   const handleRenameSave = async () => {

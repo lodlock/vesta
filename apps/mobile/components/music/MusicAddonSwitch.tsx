@@ -42,13 +42,13 @@ export function MusicAddonSwitch() {
         </View>
         <Switch
           value={enabled}
-          disabled={!loaded}
+          disabled={!loaded || (!engineAvailable && !enabled)}
           onValueChange={onToggle}
           accessibilityLabel={t("music.addons.enable")}
           testID="music-addon-toggle"
         />
       </View>
-      {enabled ? (
+      {enabled && engineAvailable ? (
         <TouchableOpacity
           style={styles.openBtn}
           onPress={() => router.navigate("/music")}
