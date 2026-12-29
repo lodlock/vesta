@@ -10,6 +10,7 @@
 import { useChatStore } from "../chat-store";
 import { loadModel, isLoaded, getModelInfo } from "../../llm/llm-engine";
 import { getActiveModel } from "../../models/model-registry";
+import { acquireEngine, releaseEngine, __resetEngineOwnerForTests } from "../../llm/engine-owner";
 import * as FileSystem from "expo-file-system/legacy";
 
 // uuid ships ESM that jest-expo does not transform; the store only needs an id.
@@ -79,6 +80,7 @@ const activeModel = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  __resetEngineOwnerForTests();
   useChatStore.setState({ modelLoaded: false, modelPath: null, notice: null });
   mockIsLoaded.mockReturnValue(false);
   mockInfo.mockReturnValue({ loaded: false });
@@ -145,5 +147,18 @@ describe("ensureModelLoaded", () => {
     expect(useChatStore.getState().modelLoaded).toBe(false);
     // Nothing went wrong, so nothing is reported.
     expect(useChatStore.getState().notice).toBeNull();
+  });
+
+  it("B1 (049): refuses to load while a system owner holds the engine (e.g. music generation)", async () => {
+    mockActive.mockResolvedValue(activeModel);
+    const taken = acquireEngine({ surface: "system", state: "loading" });
+    expect(taken.acquired).toBe(true);
+    try {
+      await useChatStore.getState().ensureModelLoaded();
+      expect(mockActive).not.toHaveBeenCalled();
+      expect(mockLoad).not.toHaveBeenCalled();
+    } finally {
+      if (taken.acquired) releaseEngine(taken.claim);
+    }
   });
 });

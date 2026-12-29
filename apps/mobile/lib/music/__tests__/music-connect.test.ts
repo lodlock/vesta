@@ -373,4 +373,52 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect(suspendCalls).toBe(0);
     expect(useMusicAddonStore.getState().statusText).toBe(t("music.status.modelsMissing"));
   });
+
+  it("B1: sets modelResting=memory, unloads embeddings, blocks ensureModelLoaded during song, and restores status", async () => {
+    const restingEvents: Array<string | null> = [];
+    let embedUnloaded = 0;
+    let statusUpdated = 0;
+    const { ports } = makePorts({
+      hasBigMoeSession: () => true,
+      getModelResting: () => null,
+      setModelResting: (r) => {
+        restingEvents.push(r);
+      },
+      unloadEmbeddingModel: async () => {
+        embedUnloaded += 1;
+      },
+      updateModelStatus: () => {
+        statusUpdated += 1;
+      },
+    });
+    const suspender = new RealChatEngineSuspender(ports);
+    const token = await suspender.suspend({ jobId: "job-b1", device: "npu" });
+    expect(restingEvents).toEqual(["memory"]);
+    expect(embedUnloaded).toBe(1);
+    expect(currentEngineOwner()?.surface).toBe("system");
+
+    await suspender.restore(token);
+    expect(restingEvents).toEqual(["memory", null]);
+    expect(statusUpdated).toBe(1);
+    expect(currentEngineOwner()).toBeNull();
+
+    // Also when nothing was loaded: still marks resting and unloads embeddings, then clears on restore.
+    const noneResting: Array<string | null> = [];
+    let noneEmbedUnloaded = 0;
+    const noneSuspender = new RealChatEngineSuspender(
+      makePorts({
+        hasBigMoeSession: () => false,
+        hasOtherLocalModel: () => false,
+        setModelResting: (r) => noneResting.push(r),
+        unloadEmbeddingModel: async () => {
+          noneEmbedUnloaded += 1;
+        },
+      }).ports,
+    );
+    const noneTok = await noneSuspender.suspend({ jobId: "job-b1-none", device: "npu" });
+    expect(noneResting).toEqual(["memory"]);
+    expect(noneEmbedUnloaded).toBe(1);
+    await noneSuspender.restore(noneTok);
+    expect(noneResting).toEqual(["memory", null]);
+  });
 });

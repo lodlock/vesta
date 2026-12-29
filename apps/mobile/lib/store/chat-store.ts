@@ -49,6 +49,7 @@ import {
   stopGeneration as llmStopGeneration,
 } from "../llm/llm-engine";
 import { currentFallbackSession } from "../llm/fallback-session";
+import { currentEngineOwner } from "../llm/engine-owner";
 import { nextTurnRoute } from "../llm/fallback-stickiness";
 import {
   parseFallbackRetryPrimaryCommand,
@@ -419,9 +420,12 @@ export const useChatStore = create<ChatState>((set, get) => {
   // only without adding its user message a second time.
   /** The load behind `ensureModelLoaded`, which is its only caller. */
   const loadSelectedModel = async (): Promise<void> => {
+    // Never load a chat model while a system owner (e.g. phone test or music generation) holds the engine.
+    if (currentEngineOwner()?.surface === "system") return;
     let active: InstalledModel | null = null;
     try {
       await restSettled();
+      if (currentEngineOwner()?.surface === "system") return;
       await ensureLegacyMigration();
       active = await getActiveModel();
       const blocked = active ? missingEngineChatText(active) : null;

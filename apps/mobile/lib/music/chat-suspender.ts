@@ -5,6 +5,7 @@
 import type { BigMoeRestoreOutcome, BigMoeSuspendOutcome, SavedBigMoeChat } from "../llm/backends/bigmoe-backend";
 import type { ModelHashProgress } from "../bigmoe/model-hash";
 import { acquireEngine, currentEngineOwner, releaseEngine, type EngineClaim } from "../llm/engine-owner";
+import type { RestReason } from "../low-memory/state";
 import { t } from "../strings";
 
 export interface MusicSuspendReason {
@@ -110,6 +111,10 @@ export interface RealSuspenderPorts {
   restoreBigMoe(saved: SavedBigMoeChat): Promise<BigMoeRestoreOutcome>;
   hasOtherLocalModel(): boolean;
   unloadOtherLocalModel(): Promise<boolean>;
+  getModelResting?(): RestReason | null;
+  setModelResting?(reason: RestReason | null): void;
+  updateModelStatus?(): void;
+  unloadEmbeddingModel?(): Promise<void>;
   setAdmitReason?(reason: string | null): Promise<void>;
   acquire?(): { acquired: true; claim: EngineClaim } | { acquired: false; reason: string };
   release?(claim: EngineClaim): void;
@@ -148,6 +153,22 @@ export function createDefaultRealSuspenderPorts(): RealSuspenderPorts {
     unloadOtherLocalModel: async () => {
       const { useModelStore } = require("../store/model-store") as typeof import("../store/model-store");
       return useModelStore.getState().rest("memory");
+    },
+    getModelResting: () => {
+      const { useChatStore } = require("../store/chat-store") as typeof import("../store/chat-store");
+      return useChatStore.getState().modelResting;
+    },
+    setModelResting: (reason) => {
+      const { useChatStore } = require("../store/chat-store") as typeof import("../store/chat-store");
+      useChatStore.setState({ modelResting: reason });
+    },
+    updateModelStatus: () => {
+      const { useChatStore } = require("../store/chat-store") as typeof import("../store/chat-store");
+      useChatStore.getState().updateModelStatus();
+    },
+    unloadEmbeddingModel: async () => {
+      const { unloadEmbeddingModel } = require("../llm/embed-engine") as typeof import("../llm/embed-engine");
+      await unloadEmbeddingModel().catch(() => undefined);
     },
     setAdmitReason: async (reason) => {
       const { lodnarbMusicNative } = require("../native/music") as typeof import("../native/music");
@@ -189,23 +210,42 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
       throw new Error(taken.reason || t("music.error.chatBusy"));
     }
     this.activeClaim = taken.claim;
+    const previousResting = this.ports.getModelResting?.() ?? null;
+    let restingApplied = false;
+    let modelCleared = false;
+    const applyResting = () => {
+      if (restingApplied) return;
+      this.ports.setModelResting?.("memory");
+      restingApplied = true;
+    };
+    const revertRestingIfSafe = () => {
+      if (restingApplied && !modelCleared) {
+        this.ports.setModelResting?.(previousResting);
+        restingApplied = false;
+      }
+    };
 
     try {
       await this.ports.setAdmitReason?.("waiting for the chat model").catch(() => undefined);
 
       if (this.ports.hasBigMoeSession()) {
+        applyResting();
         const name = checkpointNameForJob(reason.jobId);
         const outcome = await this.ports.suspendBigMoe(name, {
           onHashProgress: reason.onHashProgress,
         });
         if (outcome.mode === "hash_cancelled") {
+          revertRestingIfSafe();
           this.releaseClaim();
           throw new HashCancelledError();
         }
         if (outcome.mode === "busy") {
+          revertRestingIfSafe();
           this.releaseClaim();
           throw new Error(outcome.reason || t("music.error.chatBusy"));
         }
+        modelCleared = true;
+        await this.ports.unloadEmbeddingModel?.().catch(() => undefined);
         await this.ports.setAdmitReason?.(null).catch(() => undefined);
         if (outcome.mode === "suspended") {
           return {
@@ -226,7 +266,10 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
       }
 
       if (this.ports.hasOtherLocalModel()) {
+        applyResting();
         await this.ports.unloadOtherLocalModel();
+        modelCleared = true;
+        await this.ports.unloadEmbeddingModel?.().catch(() => undefined);
         await this.ports.setAdmitReason?.(null).catch(() => undefined);
         return {
           id: `unload-${reason.jobId}`,
@@ -236,7 +279,9 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
         };
       }
 
-      // Cloud model or nothing loaded: do nothing, no error.
+      // Cloud model or nothing loaded: still mark resting & unload embeddings so opening chat never loads a model beside YuE2.
+      applyResting();
+      await this.ports.unloadEmbeddingModel?.().catch(() => undefined);
       await this.ports.setAdmitReason?.(null).catch(() => undefined);
       return {
         id: `none-${reason.jobId}`,
@@ -245,6 +290,7 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
         mode: "none",
       };
     } catch (err) {
+      revertRestingIfSafe();
       await this.ports.setAdmitReason?.("waiting for the chat model").catch(() => undefined);
       this.releaseClaim();
       throw err;
@@ -258,10 +304,18 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
       if (token.mode === "bigmoe_suspended" && token.saved) {
         const res = await this.ports.restoreBigMoe(token.saved);
         if (!res.ok) {
+          this.ports.updateModelStatus?.();
           throw new ChatRestoreError(res.kind, res.reason, res.fileKept);
         }
+        this.ports.setModelResting?.(null);
+        this.ports.updateModelStatus?.();
+        return;
       }
-      // For "unloaded" and "none": nothing to restore; the next chat turn loads and reads history.
+      if (token.mode === "none" && !token.hadLoadedModel) {
+        this.ports.setModelResting?.(null);
+      }
+      this.ports.updateModelStatus?.();
+      // For "unloaded": leave modelResting="memory" so the next chat message loads and reads history.
     } finally {
       this.releaseClaim();
     }
