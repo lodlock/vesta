@@ -633,11 +633,11 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
 
   it("B9: wires deleteSong, deleteAllSongTexts, cancelled cleanup, and keepSongTexts=false scrub to engine folders", async () => {
     const calls: string[] = [];
-    const engine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 1 });
-    engine.deleteSong = async (id) => { calls.push(`delete:${id}`); return true; };
-    engine.scrubSongTexts = async (id) => { calls.push(`scrub:${id}`); return true; };
+    const engine: import("../engine").MusicEngine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 1 });
+    engine.deleteSong = async (id: string) => { calls.push(`delete:${id}`); return true; };
+    engine.scrubSongTexts = async (id: string) => { calls.push(`scrub:${id}`); return true; };
     engine.scrubAllSongTexts = async () => { calls.push("scrubAll"); return 1; };
-    engine.cleanupCancelledJob = async (id) => { calls.push(`cleanupCancelled:${id}`); return true; };
+    engine.cleanupCancelledJob = async (id?: string | null) => { calls.push(`cleanupCancelled:${id}`); return true; };
 
     const { ports } = makePorts();
     const songStore = new InMemoryMusicSongStore();
@@ -681,8 +681,8 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect(calls).toContain("delete:yue2-folder-99");
 
     // 4. Cancelled song -> removes job files and checkpoints.
-    const cancelEngine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 25 });
-    cancelEngine.cleanupCancelledJob = async (id) => { calls.push(`cleanupCancelled:${id}`); return true; };
+    const cancelEngine: import("../engine").MusicEngine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 25 });
+    cancelEngine.cleanupCancelledJob = async (id?: string | null) => { calls.push(`cleanupCancelled:${id}`); return true; };
     const cancelCtrl = new MusicController({
       engine: cancelEngine,
       suspender: new RealChatEngineSuspender(ports),
@@ -768,7 +768,7 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
       engine: asyncEngine,
       suspender: new RealChatEngineSuspender(ports),
       songStore: new InMemoryMusicSongStore(),
-      filePicker: { pickModelFile: async () => ({ uri: "content://picker/model.gguf", name: "model.gguf", sizeBytes: 10 }) },
+      filePicker: { isFake: true, pickModelFile: async () => ({ uri: "content://picker/model.gguf", name: "model.gguf", sizeBytes: 10 }) },
     });
 
     // 1. Download: says "started", NOT "SHA-256 verified", then progress, then verified on finish.

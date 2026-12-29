@@ -47,6 +47,8 @@ export function trackMusicRecovery(promise: Promise<void>): void {
   });
 }
 
+const currentBootRecoveryPromise = (): Promise<void> | null => bootRecoveryPromise;
+
 /**
  * Ensures any persisted active-song marker is recovered BEFORE the first chat model load
  * starts (so boot never launches BigMoE without `--state-keep` and discards the saved chat).
@@ -54,8 +56,9 @@ export function trackMusicRecovery(promise: Promise<void>): void {
 export async function ensureMusicRecoveryBeforeModelLoad(
   runRecovery: () => Promise<void>,
 ): Promise<void> {
-  if (bootRecoveryPromise) {
-    await bootRecoveryPromise.catch(() => undefined);
+  const existing = currentBootRecoveryPromise();
+  if (existing) {
+    await existing.catch(() => undefined);
     return;
   }
   if (bootRecoveryChecked) return;
@@ -64,8 +67,9 @@ export async function ensureMusicRecoveryBeforeModelLoad(
     bootRecoveryChecked = true;
     return;
   }
-  if (bootRecoveryPromise) {
-    await bootRecoveryPromise.catch(() => undefined);
+  const active = currentBootRecoveryPromise();
+  if (active) {
+    await active.catch(() => undefined);
     return;
   }
   bootRecoveryChecked = true;
