@@ -42,7 +42,10 @@ jest.mock("../../storage/database", () => ({
   getAllMemories: async () => [{ content: "a memory" }],
 }));
 
-import { addCaptured, captureFault, notePhone, phoneAt, readChat, readLiveFigures, reportError, reportMessage, reportNow } from "../capture";
+const mockCollect = jest.fn(async () => ({ at: 9_000, startedAt: 5_000, text: "the whole report" }));
+jest.mock("../../diagnostics/collect", () => ({ collectForBugReport: () => mockCollect() }));
+
+import { addCaptured, captureFault, notePhone, phoneAt, readChat, readDiagnostics, readLiveFigures, reportError, reportMessage, reportNow } from "../capture";
 import { sampleOf } from "../../live/figures";
 import { recordFigures } from "../../live/record";
 import { __forgetRecorderForTests, checkLastRun, installCrashRecorder } from "../crash";
@@ -62,6 +65,7 @@ beforeEach(() => {
   Object.assign(mockPhone, { broken: false, exits: [] });
   mockVersion = 1223;
   mockLogOn = true;
+  mockCollect.mockClear();
 });
 
 describe("the store", () => {
@@ -255,6 +259,36 @@ describe("after a crash", () => {
     mockDb.raw.exec("ALTER TABLE meta RENAME TO gone");
     expect(await checkLastRun(2_000)).toEqual([]);
     mockDb.raw.exec("ALTER TABLE gone RENAME TO meta");
+  });
+});
+
+describe("the diagnostic report", () => {
+  it("knows whether the app was started again since the fault", async () => {
+    expect(await readDiagnostics(incident({ at: 4_000 }))).toEqual({ at: 9_000, afterRestart: true, text: "the whole report" });
+    expect((await readDiagnostics(incident({ at: 6_000 }))).afterRestart).toBe(false);
+  });
+
+  it("is made for every report the user asks for only when the setting says so", async () => {
+    expect(getReport(await reportNow({ kind: "manual" }))!.include.diagnostics).toBe(false);
+    expect(mockCollect).not.toHaveBeenCalled();
+    setSettings({ ...DEFAULT_SETTINGS, diagnostics: true });
+    const asked = getReport(await reportNow({ kind: "manual" }))!;
+    expect([asked.include.diagnostics, asked.attached.diagnostics?.text]).toEqual([true, "the whole report"]);
+    expect(getReport(await reportNow({ kind: "wish" }))!.attached.diagnostics).toBeNull();
+  });
+
+  it("is not in an automatic report until the user asks for that one", async () => {
+    setSettings({ ...DEFAULT_SETTINGS, diagnostics: true });
+    const id = (await captureFault({ kind: "error", message: "broken", conversationId: "c1" }))!;
+    expect(getReport(id)!.attached.diagnostics).toBeNull();
+    expect(await reportError("broken", "c1")).toBe(id);
+    expect(getReport(id)!.include.diagnostics).toBe(true);
+  });
+
+  it("costs no report when it cannot be made", async () => {
+    setSettings({ ...DEFAULT_SETTINGS, diagnostics: true });
+    mockCollect.mockRejectedValueOnce(new Error("broken"));
+    expect(getReport(await reportNow({ kind: "manual" }))!.include.diagnostics).toBe(false);
   });
 });
 

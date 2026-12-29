@@ -138,7 +138,7 @@ export function createReport(incident: Incident, status: "captured" | "draft", t
     modifiedAt: now,
     text: { title, description: "", steps: "", expected: "", actual: "" },
     include: nothingIncluded(),
-    attached: { chat: null, memories: null, prompts: null, figures: null, error: null },
+    attached: { chat: null, memories: null, prompts: null, figures: null, diagnostics: null, error: null },
     incident: clean(incident),
     repeats: 0,
     copiedAt: null,
@@ -235,10 +235,12 @@ export interface BugReportSettings {
   autoCapture: boolean;
   /** Ask at the next start after a crash. */
   offerAfterCrash: boolean;
+  /** Add the diagnostic report to every report the user asks for. */
+  diagnostics: boolean;
   format: OutputFormat;
 }
 
-export const DEFAULT_SETTINGS: BugReportSettings = { autoCapture: true, offerAfterCrash: true, format: "markdown" };
+export const DEFAULT_SETTINGS: BugReportSettings = { autoCapture: true, offerAfterCrash: true, diagnostics: false, format: "markdown" };
 
 export function getSettings(): BugReportSettings {
   const saved = getMeta<Partial<BugReportSettings>>("settings") ?? {};

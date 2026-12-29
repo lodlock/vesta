@@ -111,7 +111,8 @@ export default function BugReportsScreen() {
   const footer = (
     <View style={[bug.card, { marginTop: 12 }]}>
       <Text style={bug.heading}>{t("bug.options.title")}</Text>
-      {([["autoCapture", "bug.options.capture", "bug.options.captureHint"], ["offerAfterCrash", "bug.options.offer", "bug.options.offerHint"]] as const)
+      {([["autoCapture", "bug.options.capture", "bug.options.captureHint"], ["offerAfterCrash", "bug.options.offer", "bug.options.offerHint"],
+        ["diagnostics", "bug.options.diagnostics", "bug.options.diagnosticsHint"]] as const)
         .map(([key, title, hint]) => (
           <View key={key} style={bug.switchRow}>
             <View style={bug.grow}>

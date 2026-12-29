@@ -192,7 +192,8 @@ describe("the exported reports do not depend on what is expanded", () => {
 
   it("builds the report from the gathered state alone — reportSections takes no collapse state", () => {
     const screen = fs.readFileSync(path.join(root, "app/diagnostics.tsx"), "utf8");
-    const signature = screen.slice(screen.indexOf("function reportSections("));
+    const collect = fs.readFileSync(path.join(root, "lib/diagnostics/collect.ts"), "utf8");
+    const signature = collect.slice(collect.indexOf("function reportSections("));
     const params = signature.slice(0, signature.indexOf("): DiagnosticsSection[]"));
     expect(params).toContain("diag: Diag | null");
     expect(params).not.toMatch(/Collapse|expanded|collapsed/i);

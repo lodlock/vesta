@@ -6,11 +6,11 @@ export const REPORT_FORMAT = "postcog.bug-report";
 export const REPORT_FORMAT_VERSION = 1;
 
 /** Information that is private, each chosen per report. All off for every new one. */
-export const CATEGORIES = ["chat", "memories", "prompts", "files", "device", "logs", "figures", "technical"] as const;
+export const CATEGORIES = ["chat", "memories", "prompts", "files", "device", "logs", "figures", "diagnostics", "technical"] as const;
 export type Category = (typeof CATEGORIES)[number];
 export type Included = Record<Category, boolean>;
 export const nothingIncluded = (): Included =>
-  ({ chat: false, memories: false, prompts: false, files: false, device: false, logs: false, figures: false, technical: false });
+  ({ chat: false, memories: false, prompts: false, files: false, device: false, logs: false, figures: false, diagnostics: false, technical: false });
 
 export type IncidentKind =
   | "manual"
@@ -91,6 +91,8 @@ export interface Attached {
   prompts?: string[] | null;
   /** Live figures around the fault as CSV. Missing in reports from before it existed. */
   figures?: string[] | null;
+  /** The full diagnostic report, made when it was switched on. Missing in reports from before it existed. */
+  diagnostics?: { at: number; afterRestart: boolean; text: string } | null;
   /** The wording of the error, which an automatic report does not keep (see capture.ts). */
   error: string | null;
 }

@@ -45,7 +45,7 @@ export type StartupMoment =
   | "modelLoadBegin"
   | "modelLoadEnd";
 
-const JS_STARTED_AT = Date.now();
+export const JS_STARTED_AT = Date.now();
 const trace: StartupTrace = { phases: {}, skippedModel: false, at: null, moments: {}, longestPause: null };
 
 export function markStartup(moment: StartupMoment, now = Date.now()): void {

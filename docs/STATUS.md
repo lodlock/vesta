@@ -14,6 +14,8 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
   The app before it is 0.4.1.13094, commit `8233287`.
 - **Stored data:** version 25 in 14054, 24 in 13094 (`lib/storage/database.ts`). Going back is covered in
   RELEASING.md, "Going back to an older version".
+- **Not in an app yet:** the diagnostic report as a part of bug reports ([bug-reports.md](bug-reports.md)). It is in the
+  next build.
 - **NPU engine:** Bestagon at the commit in `apps/mobile/plugins/bestagon-source.json`. This server has not
   answered on a phone yet; an earlier one with the same NPU library has.
 - **GitHub:** no workflow has run yet. The first run may show faults that a PC does not.

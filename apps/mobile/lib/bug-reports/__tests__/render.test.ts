@@ -3,7 +3,7 @@
 import { utf8ByteLength } from "../../diagnostics/clipboard-safe";
 import { approve, serialize, splitForClipboard } from "../render";
 import { removeCredentials, removePaths } from "../sanitize";
-import { categoriesOf, nothingIncluded, OUTPUT_FORMATS, type Category } from "../types";
+import { categoriesOf, nothingIncluded, OUTPUT_FORMATS, type BugReport, type Category } from "../types";
 import { PATH, report, SECRETS, SECRET_TEXT } from "./fixtures";
 
 const only = (...on: Category[]) => {
@@ -20,6 +20,7 @@ const PRIVATE: Partial<Record<Category, string>> = {
   device: "Invented Phone 9",
   logs: "an older line",
   figures: "2026-12-28T09:59:59.000Z,41.5",
+  diagnostics: "the whole report",
 };
 
 describe.each(OUTPUT_FORMATS)("as %s", (format) => {
@@ -46,6 +47,49 @@ describe.each(OUTPUT_FORMATS)("as %s", (format) => {
   it("never contains a credential, also with everything chosen", () => {
     const text = write(only(...CATEGORIES));
     for (const secret of SECRETS) expect(text).not.toContain(secret);
+  });
+});
+
+describe("the diagnostic report", () => {
+  const made = Date.UTC(2026, 11, 28, 11, 0, 0);
+  const write = (format: "markdown" | "text" | "json", on: Category[], diagnostics: BugReport["attached"]["diagnostics"] = { at: made, afterRestart: false, text: `line one\nfile ${PATH} of someone@example.org` }) =>
+    serialize([approve(report({ include: only(...on), attached: { ...report().attached, diagnostics } }))], format);
+
+  it.each(["markdown", "text", "json"] as const)("is cleaned like everything the app recorded, as %s", (format) => {
+    const text = write(format, ["diagnostics"]);
+    expect(text).toContain("line one");
+    expect(text).toContain("2026-12-28T11:00:00.000Z");
+    expect(text).not.toContain("someone@example.org");
+    expect(text).not.toContain("My private novel");
+    expect(write(format, ["diagnostics", "files"])).toContain("My private novel");
+  });
+
+  it("says when LODNARB was started again since the fault", () => {
+    expect(write("markdown", ["diagnostics"])).toContain("not at the fault");
+    expect(write("markdown", ["diagnostics"], { at: made, afterRestart: true, text: "x" })).toContain("started again between the fault and this report");
+  });
+
+  it("leaves reports from before it existed as they were", () => {
+    const { diagnostics: _none, ...attached } = report().attached;
+    const { diagnostics: _off, ...include } = nothingIncluded();
+    const text = serialize([approve(report({ attached, include: include as ReturnType<typeof nothingIncluded> }))], "json");
+    expect(JSON.parse(text).diagnosticReport).toBeNull();
+  });
+
+  it("is never in a wish", () => {
+    const base = report();
+    const text = serialize([approve({ ...base, incident: { ...base.incident, kind: "wish" }, include: only("diagnostics") })], "text");
+    expect(text).not.toContain("the whole report");
+  });
+
+  it("a very large one is written whole, and in reasonable time", () => {
+    const lines = Array.from({ length: 12_000 }, (_, i) => `  field${i}: value ${i} of /data/user/0/com.postcog.lodnarb/files/models/m${i}.gguf, state ready`);
+    const started = Date.now();
+    const text = write("text", ["diagnostics"], { at: made, afterRestart: false, text: lines.join("\n") });
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(text).toContain("field0:");
+    expect(text).toContain("field11999:");
+    expect(text.match(/  field\d+: value/g)).toHaveLength(12_000);
   });
 });
 

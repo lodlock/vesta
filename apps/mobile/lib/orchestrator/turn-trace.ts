@@ -356,6 +356,13 @@ const traces: TurnTrace[] = [];
 const openTurns = new Map<EngineSurface, TurnTrace>();
 let counter = 0;
 
+/** A copy that holds no words, whatever the opt-in says. For a report that is kept. */
+export function turnWithoutContent(turn: TurnTrace): TurnTrace {
+  const copy = JSON.parse(JSON.stringify(turn)) as TurnTrace;
+  blankContent(copy);
+  return copy;
+}
+
 // One of the diagnostic stores an opt-out purges and a Clear empties.
 registerDiagnosticStore({
   name: "turn-trace",

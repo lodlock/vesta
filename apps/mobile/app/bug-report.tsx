@@ -6,7 +6,7 @@ import { Alert, Switch, Text, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { BugButton, bug, reasonOf } from "../components/BugReportParts";
 import { FormField, KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
-import { readChat, readLiveFigures, readMemories, readPrompts } from "../lib/bug-reports/capture";
+import { readChat, readDiagnostics, readLiveFigures, readMemories, readPrompts } from "../lib/bug-reports/capture";
 import { deleteReports, getReport, updateReport } from "../lib/bug-reports/store";
 import { categoriesOf, fieldName, fieldsOf, type BugReport, type Category } from "../lib/bug-reports/types";
 import { t } from "../lib/strings";
@@ -49,6 +49,7 @@ export default function BugReportScreen() {
         attached.figures = on ? readLiveFigures(report.incident) : null;
         if (on && !attached.figures) throw new Error(t("bug.figures.none"));
       }
+      if (category === "diagnostics") attached.diagnostics = on ? await readDiagnostics(report.incident) : null;
       save({ include: { ...report.include, [category]: on }, attached });
     } catch (err) {
       setState((s) => ({ ...s, error: t("bug.include.failed", { reason: reasonOf(err) }) }));
@@ -104,11 +105,23 @@ export default function BugReportScreen() {
                   {off && !waits && <Text style={bug.hint}>{t("bug.include.noChat")}</Text>}
                   {on && category === "chat" && <Text style={bug.hint}>{t("bug.chat.copied", { count: report.attached.chat?.length ?? 0 })}</Text>}
                   {on && category === "memories" && <Text style={bug.hint}>{t("bug.memories.copied", { count: report.attached.memories?.length ?? 0 })}</Text>}
+                  {category === "diagnostics" && <Text style={bug.hint}>{t("bug.diagnostics.hint")}</Text>}
+                  {on && category === "diagnostics" && report.attached.diagnostics && (
+                    <Text style={bug.hint} testID="bug-diagnostics-made">
+                      {t(report.attached.diagnostics.afterRestart ? "bug.diagnostics.afterRestart" : "bug.diagnostics.made",
+                        { time: new Date(report.attached.diagnostics.at).toLocaleString() })}
+                    </Text>
+                  )}
                   {category === "figures" && <Text style={bug.hint}>{t("bug.figures.hint")}</Text>}
                 </View>
                 <Switch value={on && !waits} disabled={off || busy} onValueChange={(next) => void include(category, next)}
                   accessibilityLabel={t(`bug.category.${category}`)} testID={`bug-include-${category}`} />
               </View>
+              {on && category === "diagnostics" && (
+                <View style={bug.row}>
+                  <BugButton label={t("bug.diagnostics.again")} disabled={busy} onPress={() => void include("diagnostics", true)} testID="bug-diagnostics-again" />
+                </View>
+              )}
               {on && category === "chat" && (
                 <View style={bug.row}>
                   {CHAT_CHOICES.map((count) => (

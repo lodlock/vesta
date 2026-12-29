@@ -17,7 +17,7 @@ import type { PromptEdits } from "../orchestrator/prompt-edits";
 import { t, type StringId } from "../strings";
 import type { Message } from "../orchestrator/types";
 import { countRepeat, createReport, capturedCount, getReport, getSettings, reportForMessage, updateReport } from "./store";
-import type { Attached, Category, Fact, FactSection, Incident, IncidentKind } from "./types";
+import { categoriesOf, type Attached, type Category, type Fact, type FactSection, type Incident, type IncidentKind } from "./types";
 
 const LOG_LINES = 40;
 const OLDER_LOG_LINES = 160;
@@ -256,9 +256,25 @@ async function incidentNow(fault: Fault): Promise<Incident> {
 const titleOf = (kind: IncidentKind, code?: string | null) =>
   kind === "manual" || kind === "wish" || kind === "chat" ? "" : `${t(`bug.kind.${kind}` as StringId)}${code ? ` (${code})` : ""}`;
 
+/** The diagnostic report as it is now, and whether LODNARB was started again since the fault. */
+export async function readDiagnostics(incident: Incident): Promise<NonNullable<Attached["diagnostics"]>> {
+  const { collectForBugReport } = require("../diagnostics/collect") as typeof import("../diagnostics/collect");
+  const { at, startedAt, text } = await collectForBugReport();
+  return { at, afterRestart: incident.at < startedAt, text };
+}
+
+/** Adds the diagnostic report if the user wants that for every report. A failure leaves its switch off. */
+async function withDiagnostics(id: string): Promise<string> {
+  const report = getReport(id);
+  if (!report || report.attached.diagnostics || !getSettings().diagnostics || !categoriesOf(report.incident.kind).includes("diagnostics")) return id;
+  const diagnostics = await attempt(() => readDiagnostics(report.incident));
+  if (diagnostics) updateReport(id, { include: { ...report.include, diagnostics: true }, attached: { ...report.attached, diagnostics } });
+  return id;
+}
+
 /** The user asked for a report. */
 export async function reportNow(fault: Fault): Promise<string> {
-  return createReport(await incidentNow(fault), "draft", titleOf(fault.kind, fault.code)).id;
+  return withDiagnostics(createReport(await incidentNow(fault), "draft", titleOf(fault.kind, fault.code)).id);
 }
 
 let capturing = false;
@@ -272,11 +288,12 @@ export const framesOf = (stack: string | null | undefined): string | null =>
 export const withheld = (message: string | null | undefined): string | null =>
   message ? t("bug.wordsNotKept", { length: message.length }) : null;
 
-/** Adds the words to an untouched automatic report, because the user now asks for it. */
-function withWords(id: string, words: string | null): string {
+/** Completes an untouched automatic report, because the user now asks for it. */
+async function withWords(id: string, words: string | null): Promise<string> {
   const report = getReport(id);
-  if (words && report?.status === "captured") updateReport(id, { attached: { ...report.attached, error: limit(words) } });
-  return id;
+  if (report?.status !== "captured") return id;
+  if (words) updateReport(id, { attached: { ...report.attached, error: limit(words) } });
+  return withDiagnostics(id);
 }
 
 /** Adds an automatic report, or counts a repeat. Null: switched off or no room. */
@@ -329,7 +346,7 @@ export async function reportMessage(message: Message): Promise<string> {
   const kind: IncidentKind = failure || message.planFailure ? "failedAnswer"
     : (message.generation && lengthStop(message.generation, "en", true)) || message.generation?.remote ? "answer" : "unwanted";
   const code = kind === "unwanted" ? null : failure?.failureClass ?? failure?.terminal ?? message.planFailure?.kind ?? message.generation?.stopReason ?? null;
-  return createReport({
+  return withDiagnostics(createReport({
     kind,
     at: message.createdAt,
     code: limit(code),
@@ -339,7 +356,7 @@ export async function reportMessage(message: Message): Promise<string> {
     ...log,
     conversationId: message.conversationId,
     messageId: message.id,
-  }, "draft", titleOf(kind, code)).id;
+  }, "draft", titleOf(kind, code)).id);
 }
 
 /** Copies the last messages up to the fault out of the chat. The report keeps this copy. */

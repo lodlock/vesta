@@ -12,6 +12,7 @@ const mockCopy = jest.fn(async (_label: string, _text: string) => undefined);
 const mockSave = jest.fn(async (_name: string, _mime: string, _text: string) => true);
 let mockId = 0;
 let mockFigures: string[] | null = null;
+const mockDiagnostics = jest.fn(async () => ({ at: 1_000, afterRestart: false, text: "diagnostics, first" }));
 jest.mock("uuid", () => ({ v4: () => `id-${++mockId}` }));
 jest.mock("expo-sqlite", () => ({ openDatabaseSync: (...a: [string, unknown, string]) => mockDb.open(...a) }));
 jest.mock("expo-router", () => ({
@@ -30,6 +31,7 @@ jest.mock("../../lib/bug-reports/capture", () => ({
   readChat: async (_i: unknown, count: number) => Array.from({ length: Math.min(count, 12) }, (_, n) => ({ at: 1, role: "user", text: `chat line ${n}` })),
   readMemories: async () => ["one memory"],
   readLiveFigures: () => mockFigures,
+  readDiagnostics: () => mockDiagnostics(),
 }));
 
 jest.mock("../../lib/compute/hardware-report", () => ({ collectHardwareReport: async () => "Chip: SM8550" }));
@@ -37,7 +39,7 @@ jest.mock("../../lib/compute/hardware-report", () => ({ collectHardwareReport: a
 import BugReportScreen from "../bug-report";
 import BugReportPreviewScreen from "../bug-report-preview";
 import BugReportsScreen from "../bug-reports";
-import { createReport, getReport, listReports } from "../../lib/bug-reports/store";
+import { createReport, getReport, getSettings, listReports, updateReport } from "../../lib/bug-reports/store";
 
 // React Native loads each part at first use; here, so that the first test does not pay for it.
 void [FlatList, Switch, Text, TextInput, TouchableOpacity];
@@ -118,6 +120,44 @@ it("saves edits at once, and a private part only while it is switched on", async
   expect(getReport(id)).toMatchObject({ attached: { chat: null }, include: { chat: false } });
   await press("bug-ready");
   expect(getReport(id)!.status).toBe("ready");
+});
+
+it("makes the diagnostic report when it is switched on, again when asked, and removes it when switched off", async () => {
+  const { id } = createReport(incident(), "draft", "");
+  mockParams.id = id;
+  await mount(<BugReportScreen />);
+  const turn = (on: boolean) => act(async () => { await node("bug-include-diagnostics", "onValueChange").props.onValueChange(on); });
+  expect(mockDiagnostics).not.toHaveBeenCalled();
+  expect(node("bug-diagnostics-again", "onPress")).toBeUndefined();
+  await turn(true);
+  expect(getReport(id)!.attached.diagnostics!.text).toBe("diagnostics, first");
+  expect(node("bug-diagnostics-made", "children").props.children).toContain("It stays as it was then");
+  mockDiagnostics.mockResolvedValueOnce({ at: 2_000, afterRestart: true, text: "diagnostics, second" });
+  await press("bug-diagnostics-again");
+  expect(getReport(id)!.attached.diagnostics!.text).toBe("diagnostics, second");
+  expect(node("bug-diagnostics-made", "children").props.children).toContain("started again after the fault");
+  await turn(false);
+  expect(getReport(id)).toMatchObject({ include: { diagnostics: false }, attached: { diagnostics: null } });
+});
+
+it("a diagnostic report too large for the clipboard goes out in parts or as a file, whole", async () => {
+  const { id, include, attached } = createReport(incident(), "draft", "");
+  const text = Array.from({ length: 6_000 }, (_, i) => `diagnostic line ${i}`).join("\n");
+  updateReport(id, { include: { ...include, diagnostics: true }, attached: { ...attached, diagnostics: { at: 1, afterRestart: false, text } } });
+  mockParams.ids = id;
+  await mount(<BugReportPreviewScreen />);
+  expect(node("bug-too-large", "children")).toBeDefined();
+  await press("bug-save");
+  expect(mockSave.mock.calls[0][2].match(/diagnostic line \d+/g)).toHaveLength(6_000);
+});
+
+it("the setting for the diagnostic report is off, can be switched on, and is restored", async () => {
+  await mount(<BugReportsScreen />);
+  expect(getSettings().diagnostics).toBe(false);
+  await act(async () => node("bug-option-diagnostics", "onValueChange").props.onValueChange(true));
+  expect(getSettings().diagnostics).toBe(true);
+  await press("bug-options-reset");
+  expect(getSettings().diagnostics).toBe(false);
 });
 
 it("lists reports, takes several to the preview, and deletes only after a question", async () => {

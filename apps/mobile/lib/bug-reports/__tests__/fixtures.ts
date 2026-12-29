@@ -89,6 +89,7 @@ export const report = (change: Partial<BugReport> = {}): BugReport => ({
     memories: ["likes invented tea"],
     prompts: ["[all chats, assistant, own:1] call me Captain"],
     figures: ["utc,batteryC", "2026-12-28T09:59:59.000Z,41.5"],
+    diagnostics: { at: Date.UTC(2026, 11, 28, 11, 0, 0), afterRestart: false, text: `the whole report\nfile ${PATH} of someone@example.org\n${SECRET_TEXT}` },
     error: null,
   },
   incident: incident(),

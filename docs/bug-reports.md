@@ -46,11 +46,27 @@ An automatic report does not keep the *words* of an error, because they can quot
 and the length of the words. The words are added when the user presses "Report a problem". For a
 crash they are lost.
 
+## The diagnostic report
+
+"The current diagnostic report" adds the full report of the Diagnostics screen (`collectForBugReport` in
+`lib/diagnostics/collect.ts`, the same sections as "Share full report" without the hub probe, which would use the
+network). Off by default; Settings of the reports has a switch that adds it to every report the user asks for.
+
+- It is made when the switch is turned on and kept with its time; "Make it again" replaces it. It describes that
+  moment and not the fault, and says so when LODNARB was started again in between.
+- What was said or written is never in it, also while "Include what I say" is on, because a kept copy would
+  outlive that choice. The name and the identity of the phone are taken out before it is stored; the switch for the phone's
+  maker and model adds them as facts.
+- It names the installed models. File names and paths go only with their own switch.
+- If the setting is on and it cannot be made, the report is made without it, and its switch is off.
+- In JSON it is `diagnosticReport` (`utc`, `afterRestart`, `lines`), null when left out. The format stays version 1.
+
 ## Privacy
 
-- Five categories, off for every new report, with no setting to change that: chat text, memories,
-  file names and paths, phone maker and model, more of the event log. Chat text and memories are
-  copied into the report when switched on and removed from it when switched off.
+- Every category of private information is off for every new report: chat text, memories, own instructions,
+  file names and paths, phone maker and model, more of the event log, live figures, the diagnostic report. Only
+  the last one has a setting that changes this. What is switched on is copied into the report, and removed from
+  it when switched off.
 - Credentials are removed always, before storing what the app recorded and again before showing,
   also from chosen chat text and from what the user typed. Email addresses and phone numbers are
   removed from what the app recorded.
