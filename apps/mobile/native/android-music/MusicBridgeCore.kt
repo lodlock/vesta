@@ -2,7 +2,7 @@ package com.postcog.lodnarb
 
 /**
  * Pure JVM mapping and guard helpers between LODNARB's JS `MusicEngine` contract
- * and YuE2's `Yue2Studio` API (version 1). No Android or React Native imports.
+ * and YuE2's `Yue2Studio` API (version 2). No Android or React Native imports.
  */
 internal object MusicBridgeCore {
     const val ENGINE_PROCESS_SUFFIX = ":yue2engine"

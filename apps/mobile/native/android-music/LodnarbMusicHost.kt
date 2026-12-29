@@ -8,6 +8,7 @@ import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.postcog.yue2.runtime.DiagnosticsStore
+import com.postcog.yue2.runtime.studio.Yue2Api
 import com.postcog.yue2.runtime.studio.Yue2Host
 import com.postcog.yue2.runtime.studio.Yue2JobKind
 import com.postcog.yue2.runtime.studio.Yue2Studio
@@ -38,10 +39,14 @@ object LodnarbMusicHost : Yue2Host {
             return File(ctx.noBackupFilesDir, "music").apply { mkdirs() }
         }
 
+    /** Never embed lyrics, style, score, or seeds into audio files (LODNARB also strips as a second safeguard). */
+    override val inputsInAudioFile: Boolean = false
+
     fun getOrCreate(context: Context): Yue2Studio {
         studioInstance?.let { return it }
         synchronized(this) {
             studioInstance?.let { return it }
+            check(Yue2Api.VERSION == 2) { "Expected YuE2 API v2, got ${Yue2Api.VERSION}" }
             val app = context.applicationContext
             if (MusicBridgeCore.isYue2EngineProcess(currentProcessName(app), app.packageName)) {
                 error("Yue2Studio must not be created inside :yue2engine")

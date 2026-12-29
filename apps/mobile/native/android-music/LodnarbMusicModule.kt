@@ -25,7 +25,7 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * Thin React Native bridge (`LodnarbMusic`) to YuE2's `Yue2Studio` (API v1).
+ * Thin React Native bridge (`LodnarbMusic`) to YuE2's `Yue2Studio` (API v2).
  *
  * Present only in a build made with `LODNARB_ENABLE_MUSIC=1` (`plugins/with-music-engine.js`).
  * Without it, `SystemActionsPackage` omits this module and JS reports the engine is not in this app.
