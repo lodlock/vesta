@@ -1019,4 +1019,47 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect(events.some((e) => e.startsWith("restore:"))).toBe(true);
     expect(currentEngineOwner()).toBeNull();
   });
+
+  it("053 §C3: cleans up job files after failed songs and after OS-killed songs on next start", async () => {
+    const cleaned: string[] = [];
+    const failEngine: import("../engine").MusicEngine = new FakeMusicEngine({
+      installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"],
+      autoStepDelayMs: 1,
+      failRunWith: { code: "engine_failed", detail: "boom" },
+    });
+    failEngine.cleanupCancelledJob = async (id?: string | null) => {
+      if (id) cleaned.push(id);
+      return true;
+    };
+    const { ports } = makePorts();
+    const ctrl = new MusicController({
+      engine: failEngine,
+      suspender: new RealChatEngineSuspender(ports),
+      songStore: new InMemoryMusicSongStore(),
+      nextJobId: () => "c3-failed-job",
+    });
+    const out = await ctrl.run(DEFAULT_MUSIC_SETTINGS, DRAFT);
+    expect(out.kind).toBe("failed");
+    expect(cleaned).toContain("c3-failed-job");
+
+    // OS-killed song recovered on next start also cleans up its folder.
+    await saveActiveSongMarker({
+      jobId: "c3-killed-job",
+      startedAt: 1000,
+      suspendToken: {
+        id: SAVED_CHAT.name,
+        suspendedAt: 1000,
+        hadLoadedModel: true,
+        mode: "bigmoe_suspended",
+        saved: SAVED_CHAT,
+      },
+    });
+    configureMusicDependencies({
+      engine: failEngine,
+      suspender: new RealChatEngineSuspender(ports),
+      songStore: new InMemoryMusicSongStore(),
+    });
+    await useMusicAddonStore.getState().hydrate();
+    expect(cleaned).toContain("c3-killed-job");
+  });
 });

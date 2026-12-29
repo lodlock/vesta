@@ -294,6 +294,8 @@ export class MusicController {
       }
 
       if (finalState.status === "failed") {
+        // v1 does not offer unfinished/failed songs: remove job files and checkpoints right away.
+        await this.engine.cleanupCancelledJob?.(jobId).catch(() => false);
         const safeErr: MusicEngineError = {
           code: finalState.error?.code ?? "engine_failed",
           detail: finalState.error?.detail ? sanitizeMusicMessage(finalState.error.detail, draft) : undefined,
@@ -315,6 +317,7 @@ export class MusicController {
 
       // Guard against silent NPU -> CPU fallback even if an engine implementation misbehaves.
       if (settings.device === "npu" && result.deviceUsed !== "npu") {
+        await this.engine.cleanupCancelledJob?.(result.libraryId ?? jobId).catch(() => false);
         const safeErr: MusicEngineError = { code: "unexpected_device_fallback" };
         this.logger({
           level: "error",
@@ -386,6 +389,7 @@ export class MusicController {
       outcome = { kind: "completed", jobId, song, deviceUsed: result.deviceUsed, restoreError: null };
       return outcome;
     } catch (err) {
+      await this.engine.cleanupCancelledJob?.(jobId).catch(() => false);
       const detail = sanitizeMusicMessage(err instanceof Error ? err.message : String(err), draft);
       this.logger({
         level: "error",

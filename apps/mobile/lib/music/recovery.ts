@@ -102,6 +102,8 @@ export interface RestoreBeforeLoadParams {
   claim?: EngineClaim;
   /** Runs the actual restore with the saved token and optional caller claim. */
   restore: (token: ChatSuspendToken, claim?: EngineClaim) => Promise<void>;
+  /** Optional cleanup hook to remove the killed song's job/text files on recovery. */
+  cleanupKilledJob?: (jobId: string) => Promise<unknown>;
 }
 
 /**
@@ -134,6 +136,9 @@ export async function maybeRestoreSavedChatBeforeLoad(
       bootRecoveryChecked = true;
       return;
     }
+
+    // Remove any leftover job folder/texts from the interrupted song.
+    await params.cleanupKilledJob?.(marker.jobId).catch(() => undefined);
 
     // Never touch or unload an already-resident model.
     if (params.isAlreadyLoaded()) {

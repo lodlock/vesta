@@ -457,6 +457,7 @@ export function runMusicRecoveryBeforeChatLoad(params: {
     isAlreadyLoaded,
     claim: params.claim,
     restore: (token, claim) => deps.suspender.restore(token, claim ? { claim } : undefined),
+    cleanupKilledJob: (jobId) => deps.engine.cleanupCancelledJob?.(jobId) ?? Promise.resolve(false),
   });
 }
 
@@ -551,6 +552,8 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         const recoveryWork = (async () => {
           const marker = await loadActiveSongMarker().catch(() => null);
           if (!marker) return;
+          // Clean up job files/checkpoints/texts left by the song Android ended.
+          await deps.engine.cleanupCancelledJob?.(marker.jobId).catch(() => false);
           // If a model is already resident, drop the stale marker without unloading/replacing it.
           let alreadyLoaded = false;
           try {
