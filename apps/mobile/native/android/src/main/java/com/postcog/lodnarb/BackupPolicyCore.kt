@@ -1,5 +1,10 @@
 package com.postcog.lodnarb
 
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+
 /**
  * Pure JVM backup policy shared by [LodnarbBackupAgent], [LodnarbBackupModule], and JVM unit tests.
  *
@@ -206,9 +211,93 @@ internal object BackupPolicyCore {
     ): Boolean = mode == BackupMode.CLOUD && bytes > limitBytes
 
     /**
-     * Older databases migrate forward cleanly. A database written by a newer version
-     * of the app must never be overwritten or downgraded.
+     * Older initialized databases migrate forward cleanly. Version 0 (empty/uninitialized file)
+     * and databases written by a newer version of the app are always refused.
      */
     fun isRestoreSchemaSafe(restoredVersion: Int, currentMaxVersion: Int = MAX_KNOWN_SCHEMA_VERSION): Boolean =
-        restoredVersion in 0..currentMaxVersion
+        restoredVersion in 1..currentMaxVersion
+
+    private fun copyAndSync(source: File, dest: File) {
+        FileInputStream(source).use { input ->
+            FileOutputStream(dest).use { output ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                }
+                output.flush()
+                output.fd.sync()
+            }
+        }
+    }
+
+    /**
+     * Atomically replaces `<targetDir>/<dbName>` with a verified backup candidate:
+     * 1. Rejects empty or invalid candidates without touching existing files.
+     * 2. Copies beside the target (`<dbName>.restore-tmp`) and fsyncs.
+     * 3. Moves the existing file set (DB + `-wal`/`-shm`/`-journal`) to `.pre-restore`.
+     * 4. Renames the staged file into place; rolls back the entire old set on any failure.
+     */
+    fun installRestoredDatabase(
+        candidate: File,
+        targetDir: File,
+        dbName: String = BACKUP_DB_NAME,
+        validateCandidate: (File) -> Boolean,
+        copyAction: (File, File) -> Unit = ::copyAndSync,
+        renameAction: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
+    ): Boolean {
+        if (!candidate.isFile || candidate.length() <= 0L) return false
+        if (!validateCandidate(candidate)) return false
+
+        targetDir.mkdirs()
+        val tempNext = File(targetDir, "$dbName.restore-tmp")
+        val targetDb = File(targetDir, dbName)
+        val sidecars = listOf("", "-wal", "-shm", "-journal")
+
+        // Stage beside target and fsync before touching any existing file.
+        try {
+            tempNext.delete()
+            copyAction(candidate, tempNext)
+            if (!tempNext.isFile || tempNext.length() <= 0L) {
+                tempNext.delete()
+                return false
+            }
+        } catch (_: Throwable) {
+            tempNext.delete()
+            return false
+        }
+
+        // Move the full existing set aside so rollback preserves WAL/SHM messages too.
+        val movedOld = mutableListOf<Pair<File, File>>()
+        try {
+            for (suffix in sidecars) {
+                val orig = File(targetDir, "$dbName$suffix")
+                if (!orig.exists()) continue
+                val backup = File(targetDir, "$dbName$suffix.pre-restore")
+                backup.delete()
+                if (!renameAction(orig, backup)) {
+                    throw IOException("Could not move existing ${orig.name} aside.")
+                }
+                movedOld.add(orig to backup)
+            }
+            if (!renameAction(tempNext, targetDb)) {
+                throw IOException("Could not rename staged backup into place.")
+            }
+        } catch (_: Throwable) {
+            tempNext.delete()
+            for ((orig, backup) in movedOld.asReversed()) {
+                if (backup.exists() && !orig.exists()) {
+                    renameAction(backup, orig)
+                }
+            }
+            return false
+        }
+
+        // Swap succeeded: clean up old backups.
+        for ((_, backup) in movedOld) {
+            backup.delete()
+        }
+        return true
+    }
 }

@@ -132,20 +132,17 @@ class LodnarbBackupAgent : BackupAgent() {
             super.onRestoreFile(data, size, tempRestored, type, mode, mtime)
             if (!tempRestored.isFile) return
 
-            val restoredVersion = readSchemaVersion(tempRestored)
-            if (restoredVersion == null || !BackupPolicyCore.isRestoreSchemaSafe(restoredVersion)) {
-                // Newer (or unreadable) schema: keep any existing local DB intact.
-                recordStatus(this, "restore_newer_version", tempRestored.length())
+            val targetDir = File(filesDir, "SQLite")
+            val installed = BackupPolicyCore.installRestoredDatabase(
+                candidate = tempRestored,
+                targetDir = targetDir,
+                validateCandidate = ::validateRestoreCandidate,
+            )
+            if (!installed) {
+                recordStatus(this, "restore_rejected", tempRestored.length())
                 return
             }
-
-            val targetDir = File(filesDir, "SQLite").apply { mkdirs() }
-            val targetDb = File(targetDir, BackupPolicyCore.BACKUP_DB_NAME)
-            // Remove stale WAL/SHM sidecars before replacing the main DB file.
-            File(targetDir, "${BackupPolicyCore.BACKUP_DB_NAME}-wal").delete()
-            File(targetDir, "${BackupPolicyCore.BACKUP_DB_NAME}-shm").delete()
-            tempRestored.copyTo(targetDb, overwrite = true)
-            recordStatus(this, "restored", targetDb.length())
+            recordStatus(this, "restored", File(targetDir, BackupPolicyCore.BACKUP_DB_NAME).length())
         } finally {
             tempRestored.delete()
             cleanupStageDir(this)
@@ -235,17 +232,28 @@ class LodnarbBackupAgent : BackupAgent() {
             false
         }
 
-    private fun readSchemaVersion(dbFile: File): Int? {
+    /**
+     * Verifies a restored backup DB before replacing any local file:
+     * - SQLite `PRAGMA quick_check` returns `"ok"`
+     * - schema version is strictly `1..MAX_KNOWN_SCHEMA_VERSION` (rejects empty version-0 files)
+     * - core `messages` table exists
+     */
+    private fun validateRestoreCandidate(dbFile: File): Boolean {
         return try {
             SQLiteDatabase.openDatabase(
                 dbFile.absolutePath,
                 null,
                 SQLiteDatabase.OPEN_READONLY,
             ).use { db ->
-                db.version
+                if (!BackupPolicyCore.isRestoreSchemaSafe(db.version)) return false
+                if (!tableExists(db, "messages")) return false
+                val checkOk = db.rawQuery("PRAGMA quick_check", null).use { c ->
+                    c.moveToFirst() && c.count == 1 && "ok".equals(c.getString(0), ignoreCase = true)
+                }
+                checkOk
             }
         } catch (_: Throwable) {
-            null
+            false
         }
     }
 

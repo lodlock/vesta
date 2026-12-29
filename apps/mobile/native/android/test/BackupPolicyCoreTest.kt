@@ -4,6 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
 
 class BackupPolicyCoreTest {
     @Test fun `cloud backup requires explicit opt-in and treats unreadable as off`() {
@@ -87,10 +90,75 @@ class BackupPolicyCoreTest {
         assertFalse(BackupPolicyCore.exceedsSizeLimit(limit + 100_000_000L, BackupPolicyCore.BackupMode.DEVICE_TO_DEVICE))
     }
 
-    @Test fun `restore allows older schemas and refuses newer schemas`() {
+    @Test fun `restore allows older initialized schemas and refuses version 0 and newer schemas`() {
+        assertFalse(BackupPolicyCore.isRestoreSchemaSafe(0))
         assertTrue(BackupPolicyCore.isRestoreSchemaSafe(1))
         assertTrue(BackupPolicyCore.isRestoreSchemaSafe(BackupPolicyCore.MAX_KNOWN_SCHEMA_VERSION))
         assertFalse(BackupPolicyCore.isRestoreSchemaSafe(BackupPolicyCore.MAX_KNOWN_SCHEMA_VERSION + 1))
         assertFalse(BackupPolicyCore.isRestoreSchemaSafe(-1))
+    }
+
+    @Test fun `C1 safe restore preserves old DB and WAL when candidate is empty, damaged, interrupted, or rename fails`() {
+        val root = Files.createTempDirectory("lodnarb-c1-restore-").toFile()
+        try {
+            val targetDir = File(root, "SQLite").apply { mkdirs() }
+            val oldDb = File(targetDir, "lodnarb.db").apply { writeText("OLD_CHATS_MAIN") }
+            val oldWal = File(targetDir, "lodnarb.db-wal").apply { writeText("OLD_CHATS_WAL") }
+            val oldShm = File(targetDir, "lodnarb.db-shm").apply { writeText("OLD_CHATS_SHM") }
+
+            fun assertOldIntact() {
+                assertEquals("OLD_CHATS_MAIN", oldDb.readText())
+                assertEquals("OLD_CHATS_WAL", oldWal.readText())
+                assertEquals("OLD_CHATS_SHM", oldShm.readText())
+                assertFalse(File(targetDir, "lodnarb.db.restore-tmp").exists())
+            }
+
+            // 1. Empty candidate file.
+            val emptyFile = File(root, "empty.db").apply { writeBytes(ByteArray(0)) }
+            assertFalse(BackupPolicyCore.installRestoredDatabase(emptyFile, targetDir, validateCandidate = { true }))
+            assertOldIntact()
+
+            // 2. Damaged / failed quick_check candidate.
+            val damagedFile = File(root, "damaged.db").apply { writeText("CORRUPT") }
+            assertFalse(BackupPolicyCore.installRestoredDatabase(damagedFile, targetDir, validateCandidate = { false }))
+            assertOldIntact()
+
+            // 3. Copy interrupted mid-write (e.g. disk full).
+            val validFile = File(root, "valid.db").apply { writeText("NEW_CHATS_BACKUP") }
+            assertFalse(
+                BackupPolicyCore.installRestoredDatabase(
+                    validFile,
+                    targetDir,
+                    validateCandidate = { true },
+                    copyAction = { _, dest ->
+                        dest.writeText("PARTIAL")
+                        throw IOException("ENOSPC")
+                    },
+                ),
+            )
+            assertOldIntact()
+
+            // 4. Rename of staged file into place fails -> rolls back entire old DB + WAL + SHM set.
+            assertFalse(
+                BackupPolicyCore.installRestoredDatabase(
+                    validFile,
+                    targetDir,
+                    validateCandidate = { true },
+                    renameAction = { src, dst ->
+                        if (src.name == "lodnarb.db.restore-tmp") false else src.renameTo(dst)
+                    },
+                ),
+            )
+            assertOldIntact()
+
+            // 5. Valid swap succeeds, removes old sidecars and backups.
+            assertTrue(BackupPolicyCore.installRestoredDatabase(validFile, targetDir, validateCandidate = { true }))
+            assertEquals("NEW_CHATS_BACKUP", oldDb.readText())
+            assertFalse(oldWal.exists())
+            assertFalse(oldShm.exists())
+            assertFalse(File(targetDir, "lodnarb.db.pre-restore").exists())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }
