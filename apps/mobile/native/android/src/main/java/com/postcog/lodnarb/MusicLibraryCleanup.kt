@@ -149,6 +149,75 @@ internal object MusicLibraryCleanup {
         return after - before
     }
 
+    /**
+     * True when `songDir` looks like a completed song that must NEVER be deleted by job cleanup:
+     * contains `info.json` and a non-empty allowed audio file, with no active `job.json` marker.
+     */
+    fun looksLikeFinishedSong(songDir: File): Boolean {
+        if (!songDir.isDirectory) return false
+        val infoFile = File(songDir, "info.json")
+        if (!infoFile.isFile) return false
+        if (File(songDir, "job.json").exists() || File(songDir, "job.json.queued").exists()) return false
+        val files = songDir.listFiles() ?: return false
+        return files.any { it.isFile && it.extension.lowercase() in ALLOWED_AUDIO_EXTS && it.length() > 0L }
+    }
+
+    /**
+     * Resolves the exact folder names eligible for cleanup of `requestedJobId`.
+     * Strict safety rules (brief 054 §A):
+     * - Never deletes anything if `requestedJobId` is blank.
+     * - Never deletes anything if the tracked job is the same id and already succeeded.
+     * - Uses explicit `explicitBeforeDirs` (from the persisted marker after an OS kill) when given;
+     *   otherwise ONLY uses tracked native state when `trackedJobId == requestedJobId`.
+     * - If neither matches (or listings failed / are null), returns an empty set.
+     * - Excludes every folder referenced by `savedAudioPaths` and every folder that looks finished.
+     */
+    fun selectCleanupTargets(
+        outputsDir: File,
+        requestedJobId: String,
+        trackedJobId: String?,
+        trackedLibraryId: String?,
+        trackedBeforeDirs: Set<String>?,
+        trackedJobSucceeded: Boolean,
+        explicitBeforeDirs: Set<String>?,
+        afterDirs: Set<String>?,
+        savedAudioPaths: Set<String> = emptySet(),
+    ): Set<String> {
+        if (requestedJobId.isBlank()) return emptySet()
+        if (trackedJobId == requestedJobId && trackedJobSucceeded) return emptySet()
+
+        val candidates = linkedSetOf<String>()
+        if (explicitBeforeDirs != null) {
+            for (name in computeCancelledDiffTargets(explicitBeforeDirs, afterDirs)) {
+                candidates.add(name)
+            }
+        } else if (trackedJobId == requestedJobId) {
+            if (!trackedLibraryId.isNullOrBlank()) candidates.add(trackedLibraryId)
+            for (name in computeCancelledDiffTargets(trackedBeforeDirs, afterDirs)) {
+                candidates.add(name)
+            }
+        } else {
+            return emptySet()
+        }
+
+        val savedDirs = savedAudioPaths.mapNotNull { raw ->
+            try {
+                File(raw).parentFile?.canonicalFile
+            } catch (_: Throwable) {
+                null
+            }
+        }.toSet()
+
+        val out = linkedSetOf<String>()
+        for (id in candidates) {
+            val dir = resolveSafeSongDir(outputsDir, id) ?: continue
+            if (dir in savedDirs) continue
+            if (looksLikeFinishedSong(dir)) continue
+            out.add(id)
+        }
+        return out
+    }
+
     /** Removes a cancelled or failed song's entire output folder, including job files and checkpoints. */
     fun removeJobAndCheckpoints(songDir: File): Boolean {
         if (!songDir.exists()) return false

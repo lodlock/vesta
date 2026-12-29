@@ -127,6 +127,13 @@ export interface MusicModelsApi {
   delete(modelId: MusicModelId): Promise<MusicModelActionResult>;
 }
 
+export interface MusicCleanupOptions {
+  /** Folder names that existed BEFORE this job started (for OS-kill recovery across processes). */
+  beforeDirs?: string[] | null;
+  /** Audio file paths of saved songs whose folders must never be deleted. */
+  savedAudioPaths?: string[];
+}
+
 /**
  * Contract for the music engine (brief 042 §4):
  * - start, state, cancel, result, models.
@@ -141,7 +148,9 @@ export interface MusicEngine {
   deleteSong?(libraryId: string): Promise<boolean>;
   scrubSongTexts?(libraryId: string): Promise<boolean>;
   scrubAllSongTexts?(): Promise<number>;
-  cleanupCancelledJob?(libraryId?: string | null): Promise<boolean>;
+  snapshotOutputDirs?(): Promise<string[] | null>;
+  markJobFinished?(jobId: string): Promise<void>;
+  cleanupCancelledJob?(jobId?: string | null, options?: MusicCleanupOptions): Promise<boolean>;
   readonly models: MusicModelsApi;
   subscribe?(listener: (state: MusicEngineState) => void): () => void;
   subscribeModels?(listener: (snapshot: MusicModelsSnapshot) => void): () => void;

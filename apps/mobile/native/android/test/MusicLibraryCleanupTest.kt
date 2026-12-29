@@ -168,4 +168,89 @@ class MusicLibraryCleanupTest {
         assertEquals(emptySet<String>(), MusicLibraryCleanup.computeCancelledDiffTargets(null, null))
         assertEquals(setOf("new-job"), MusicLibraryCleanup.computeCancelledDiffTargets(setOf("old-1", "old-2"), setOf("old-1", "old-2", "new-job")))
     }
+
+    @Test fun `054 selectCleanupTargets protects finished songs, saved paths, and mismatched job ids`() {
+        val outputs = tempOutputs()
+        try {
+            val oldSong = File(outputs, "20261229-old").apply { mkdirs() }
+            File(oldSong, "info.json").writeText("{}")
+            val oldAudio = File(oldSong, "song.mp3").apply { writeBytes(taggedMp3("OLD")) }
+
+            val finishedNew = File(outputs, "20261229-finished").apply { mkdirs() }
+            File(finishedNew, "info.json").writeText("{}")
+            File(finishedNew, "song.mp3").apply { writeBytes(taggedMp3("NEW")) }
+
+            val unfinished = File(outputs, "20261229-unfinished").apply { mkdirs() }
+            File(unfinished, "job.json").writeText("{\"lyrics\":\"SECRET\"}")
+
+            val allDirs = setOf("20261229-old", "20261229-finished", "20261229-unfinished")
+
+            // 1. Succeeded job -> deletes NOTHING.
+            assertEquals(
+                emptySet<String>(),
+                MusicLibraryCleanup.selectCleanupTargets(
+                    outputsDir = outputs,
+                    requestedJobId = "job-1",
+                    trackedJobId = "job-1",
+                    trackedLibraryId = "20261229-unfinished",
+                    trackedBeforeDirs = setOf("20261229-old"),
+                    trackedJobSucceeded = true,
+                    explicitBeforeDirs = null,
+                    afterDirs = allDirs,
+                ),
+            )
+
+            // 2. Mismatched jobId (e.g. start threw before replacing previous job) -> deletes NOTHING.
+            assertEquals(
+                emptySet<String>(),
+                MusicLibraryCleanup.selectCleanupTargets(
+                    outputsDir = outputs,
+                    requestedJobId = "job-2",
+                    trackedJobId = "job-1",
+                    trackedLibraryId = "20261229-unfinished",
+                    trackedBeforeDirs = setOf("20261229-old"),
+                    trackedJobSucceeded = false,
+                    explicitBeforeDirs = null,
+                    afterDirs = allDirs,
+                ),
+            )
+
+            // 3. Explicit beforeDirs from OS-kill marker -> ONLY unfinished folder is selected;
+            //    finished song and saved audio path are both protected.
+            assertEquals(
+                setOf("20261229-unfinished"),
+                MusicLibraryCleanup.selectCleanupTargets(
+                    outputsDir = outputs,
+                    requestedJobId = "job-killed",
+                    trackedJobId = null,
+                    trackedLibraryId = null,
+                    trackedBeforeDirs = null,
+                    trackedJobSucceeded = false,
+                    explicitBeforeDirs = setOf("20261229-old"),
+                    afterDirs = allDirs,
+                    savedAudioPaths = setOf(oldAudio.absolutePath),
+                ),
+            )
+
+            // 4. Saved audio path protection blocks deletion even without info.json.
+            val savedNoInfo = File(outputs, "20261229-saved").apply { mkdirs() }
+            val savedAudio = File(savedNoInfo, "song.mp3").apply { writeBytes(taggedMp3("SAVED")) }
+            assertEquals(
+                emptySet<String>(),
+                MusicLibraryCleanup.selectCleanupTargets(
+                    outputsDir = outputs,
+                    requestedJobId = "job-x",
+                    trackedJobId = "job-x",
+                    trackedLibraryId = "20261229-saved",
+                    trackedBeforeDirs = emptySet(),
+                    trackedJobSucceeded = false,
+                    explicitBeforeDirs = null,
+                    afterDirs = setOf("20261229-saved"),
+                    savedAudioPaths = setOf(savedAudio.absolutePath),
+                ),
+            )
+        } finally {
+            outputs.deleteRecursively()
+        }
+    }
 }

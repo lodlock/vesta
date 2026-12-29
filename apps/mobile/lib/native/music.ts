@@ -50,7 +50,13 @@ export interface LodnarbMusicNative {
   deleteSong?(libraryId: string): Promise<boolean>;
   scrubSongTexts?(libraryId: string): Promise<boolean>;
   scrubAllSongTexts?(): Promise<number>;
-  cleanupCancelledJob?(libraryId: string | null): Promise<boolean>;
+  snapshotOutputDirs?(): Promise<string[] | null>;
+  markJobFinished?(jobId: string): Promise<void>;
+  cleanupCancelledJob?(
+    jobId: string | null,
+    beforeDirs: string[] | null,
+    savedAudioPaths: string[],
+  ): Promise<boolean>;
   addListener?(eventName: string): void;
   removeListeners?(count: number): void;
 }

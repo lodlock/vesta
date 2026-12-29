@@ -119,8 +119,25 @@ export class NativeMusicEngine implements MusicEngine {
     return (await this.native.scrubAllSongTexts?.()) ?? 0;
   }
 
-  async cleanupCancelledJob(libraryId?: string | null): Promise<boolean> {
-    return (await this.native.cleanupCancelledJob?.(libraryId ?? null)) ?? false;
+  async snapshotOutputDirs(): Promise<string[] | null> {
+    return (await this.native.snapshotOutputDirs?.()) ?? null;
+  }
+
+  async markJobFinished(jobId: string): Promise<void> {
+    await this.native.markJobFinished?.(jobId);
+  }
+
+  async cleanupCancelledJob(
+    jobId?: string | null,
+    options?: import("./engine").MusicCleanupOptions,
+  ): Promise<boolean> {
+    return (
+      (await this.native.cleanupCancelledJob?.(
+        jobId ?? null,
+        options?.beforeDirs ?? null,
+        options?.savedAudioPaths ?? [],
+      )) ?? false
+    );
   }
 
   subscribe(listener: (state: MusicEngineState) => void): () => void {
