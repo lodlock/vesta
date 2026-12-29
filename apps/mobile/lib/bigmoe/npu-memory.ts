@@ -34,9 +34,15 @@ export const ASSUMED_WINDOW_BYTES = 3200 * 1024 * 1024;
 const NPU_FACTOR = 1.08;
 
 /** Weights and chat memory of the last `n` layers, the output layer among them. More than all: everything. */
-export function onNpuBytes({ layers, output }: LayerSizes, n: number, contextBytes: number): number {
+export function onNpuBytes({ layers, output, factor = NPU_FACTOR }: LayerSizes, n: number, contextBytes: number): number {
   const placed = n > 1 ? layers.slice(-(n - 1)) : [];
-  return (output + placed.reduce((a, b) => a + b, 0)) * NPU_FACTOR + contextBytes * (placed.length / layers.length);
+  return (output + placed.reduce((a, b) => a + b, 0)) * factor + contextBytes * (placed.length / layers.length);
+}
+
+/** Where the file does not give the sizes: all layers alike, and the output as one more. */
+export function averageSizes({ layers, sizeBytes }: DenseShape): LayerSizes {
+  const each = sizeBytes / (layers + 1);
+  return { layers: new Array<number>(layers).fill(each), output: each };
 }
 
 /** GB that "NPU reads, CPU writes" needs for an ordinary model: it holds the weights for both. */

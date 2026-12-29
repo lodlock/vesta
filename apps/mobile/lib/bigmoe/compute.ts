@@ -8,7 +8,8 @@ import type { BigMoeProbe } from "../native/bigmoe";
 import { t } from "../strings";
 import { isTestedDense } from "./engine-models";
 import type { LayerSizes } from "./layer-sizes";
-import { ASSUMED_WINDOW_BYTES, npuTooLarge, onNpuBytes, readsTwiceBytes, WORK_BYTES, type NpuMemory } from "./npu-memory";
+import type { NpuRefusal } from "./npu-refusal";
+import { ASSUMED_WINDOW_BYTES, averageSizes, npuTooLarge, onNpuBytes, readsTwiceBytes, WORK_BYTES, type NpuMemory } from "./npu-memory";
 
 /**
  * `npu_layers:16` is "the last 16 layers on the NPU", of which the output layer is one, as llama.cpp
@@ -81,6 +82,20 @@ export function layersThatFit(dense: DenseShape, contextBytes = 0): number {
   let n = 1;
   while (n < most && onNpuBytes(sizes, n + 1, contextBytes) + WORK_BYTES <= ASSUMED_WINDOW_BYTES) n++;
   return n;
+}
+
+/**
+ * After the engine refused `n` layers: a smaller number that fits what it said, or null where fewer
+ * do not help. What it would give right now counts only if memory was short at that moment.
+ */
+export function fewerLayers(dense: DenseShape, n: number, contextBytes: number, { reason, limits }: NpuRefusal): number | null {
+  const short = reason === "not_freed_in_time" || reason === "critical_level";
+  if (!short && reason !== "phone_too_small" && reason !== "set_limit") return null;
+  const room = short ? limits.now : limits.most;
+  const sizes = dense.sizes ?? averageSizes(dense);
+  let fewer = Math.min(n, mostLayers(dense)) - 1;
+  while (fewer > 0 && onNpuBytes(sizes, fewer, contextBytes) + WORK_BYTES > room) fewer--;
+  return fewer > 0 ? fewer : null;
 }
 
 /** An ordinary model that is too large for the NPU alone. */

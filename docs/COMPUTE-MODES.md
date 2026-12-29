@@ -39,6 +39,13 @@ work, as long as it stays under the 3,200 MiB that one NPU session can have mapp
 assumption for this chip). The user can type another number. Automatic keeps the smallest context there.
 llama.cpp counts the output layer as one of the layers. This was read in its source, not seen in a log.
 
+**After a refusal.** If the engine refuses a number of layers, LODNARB works out a smaller one from what the
+engine then says would fit, at most three more times in one load, and the card says "15 instead of 20 layers".
+Automatic begins with the number that worked next time, unless it was low only because memory was short at that
+moment. For every way of running, the card shows the load time and the speed of reading and writing on this
+phone, from the last answers long enough to tell. All of it (`lib/bigmoe/fits.ts`) is valid for one
+phone, Android build, app version and context, and "Forget what worked" deletes it.
+
 **A load that did not end.** Every load of every engine is marked before and unmarked after it. A mark found
 at the start of the app means that LODNARB or the phone stopped. Then nothing is loaded, and LODNARB offers
 another mode or the same again. That model in that mode is refused until the user says yes.

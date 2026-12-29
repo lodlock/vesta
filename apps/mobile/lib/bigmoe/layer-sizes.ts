@@ -9,6 +9,8 @@ export interface LayerSizes {
   layers: number[];
   /** The output layer. Where the model has none of its own, the engine copies the word table for it. */
   output: number;
+  /** How much more the NPU takes than the file, seen at a load. */
+  factor?: number;
 }
 
 const WINDOW = 256 * 1024;

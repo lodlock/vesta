@@ -40,6 +40,7 @@ let sayLittle: jest.Mock;
 let sayCareful: jest.Mock;
 let askOther: jest.Mock;
 let marks: string[];
+let kept: unknown[];
 let backend: BigMoeBackend;
 
 function make(ports: Partial<BigMoeBackendPorts> = {}) {
@@ -64,6 +65,11 @@ function make(ports: Partial<BigMoeBackendPorts> = {}) {
     chatBytes: async () => 0.5e9,
     marked: async (_m, compute, run) => { marks.push(compute); await run().finally(() => marks.push("over")); },
     askOther,
+    worked: {
+      start: async (_id, compute) => { kept.push(["start", compute]); },
+      speed: async (_id, compute, speed) => { kept.push(["speed", compute, speed]); },
+      weights: async (_id, compute, bytes) => { kept.push(["weights", compute, bytes]); },
+    },
     ...ports,
   });
 }
@@ -87,6 +93,7 @@ beforeEach(() => {
   sayCareful = jest.fn();
   askOther = jest.fn();
   marks = [];
+  kept = [];
   backend = make();
 });
 afterEach(async () => { await engine.stop(); });
@@ -263,6 +270,59 @@ describe("model layers on the NPU and the phone's memory (#167)", () => {
     expect(askOther).toHaveBeenCalledTimes(1);
   });
 
+  describe("a large ordinary model gets as many layers as the engine allows", () => {
+    // 250 MB for each layer, 500 MB for the output layer.
+    const refuseOver = (room: number, reason: string) => {
+      engine.npuMemory = (bytes) => ({ ...memory, now: room, most: room, ...(bytes === null ? {} : { fits: bytes > room ? "no" : "now" }),
+        ...(engine.starts.length === 1 ? { last_refusal: { reason } } : {}) });
+    };
+    beforeEach(() => {
+      size = 10.5e9;
+      saved = "npu_layers:20";
+      automatic = true;
+      shape = { layers: 40, sizeBytes: 10.5e9, sizes: { layers: Array(40).fill(250e6), output: 500e6, factor: 1 } };
+      engine.npuLog = ["load_tensors: HTP0 model buffer size = 3000.00 MiB"];
+    });
+
+    it("a refusal leads to the number that fits, which is kept and does not load again", async () => {
+      refuseOver(3.5e9, "phone_too_small");
+      await load();
+      expect(engine.starts.map((s) => s.compute)).toEqual(["npu_layers:20", "npu_layers:11"]);
+      expect(backend.loadedFewer()).toMatchObject({ asked: 20, got: 11, reason: expect.stringContaining("At most 3.5 GB") });
+      expect(kept).toContainEqual(["start", "npu_layers:11"]);
+      expect(kept).toContainEqual(["weights", "npu_layers:11", 3000 * 1024 * 1024]);
+      expect(kept).toContainEqual(["speed", "npu_layers:11", expect.objectContaining({ contextSize: 2048 })]);
+      expect(askOther).not.toHaveBeenCalled();
+      // The next message asks for 20 again, and that is what this session stands for.
+      const before = backend.loadedSession()!.loadFingerprint;
+      await backend.prepare(model);
+      expect(backend.loadFingerprint(model)).toBe(before);
+    });
+
+    it("a number that was low because memory was short is not kept to begin with", async () => {
+      engine.loadError = "no memory";
+      engine.npuMemory = (bytes) => {
+        if (engine.starts.length > 1) engine.loadError = null;
+        return { ...memory, now: 3.5e9, ...(bytes === null ? { last_refusal: { reason: "not_freed_in_time" } } : { fits: "after_closing_apps" }) };
+      };
+      await load();
+      expect(backend.loadedCompute()).toBe("npu_layers:11");
+      expect(kept.some((k) => (k as string[])[0] === "start")).toBe(false);
+    });
+
+    it("gives up after a few tries, or at once where fewer layers do not help", async () => {
+      engine.loadError = "no memory";
+      engine.npuMemory = (bytes) => ({ ...memory, ...(bytes === null ? { last_refusal: { reason: "phone_too_small" } } : { fits: "now" }) });
+      await caught(load());
+      expect(engine.starts.map((s) => s.compute)).toEqual(["npu_layers:20", "npu_layers:19", "npu_layers:18", "npu_layers:17"]);
+      expect(askOther).toHaveBeenCalledTimes(1);
+      engine.starts = [];
+      engine.npuMemory = (bytes) => ({ ...memory, ...(bytes === null ? { last_refusal: { reason: "driver_refused" } } : { fits: "now" }) });
+      await caught(load());
+      expect(engine.starts).toHaveLength(1);
+    });
+  });
+
   it("a load can be cancelled while it waits, and nothing else is tried", async () => {
     size = 6e9;
     engine.infoBeforeReady = Array.from({ length: 2000 }, () => ({ state: "loading" }));
@@ -311,7 +371,7 @@ describe("the NPU is never replaced in silence", () => {
     const err = await caught(load());
     expect(err.message).toContain(line);
     expect(classifyAttemptFailure(err).kind).toBe("compute-unavailable");
-    expect(ask).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", loadFailed: true });
+    expect(ask).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", loadFailed: true, compute: "npu_reads" });
     expect(engine.running).toBe(false);
     // Nothing was started again on the CPU.
     expect(engine.starts.map((s) => s.compute)).toEqual(["npu_reads"]);
@@ -345,7 +405,7 @@ describe("the NPU is never replaced in silence", () => {
   it("without a choice, a phone without that chip is asked, and nothing starts", async () => {
     engine.probeResult = { ...engine.probeResult, soc: "SM8650" };
     expect((await caught(load())).message).toContain("SM8650");
-    expect(ask).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", loadFailed: true, compute: "npu_reads" });
+    expect(ask).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", loadFailed: true });
     expect(engine.starts).toHaveLength(0);
   });
 

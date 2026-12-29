@@ -7,7 +7,9 @@ import { parseChecks, scopeKey, type CheckResult } from "../compute/check";
 import { fitsWhole, isCompute, layersOnNpu, needsSplit, sharedCompute, type BigMoeCompute, type DenseShape } from "./compute";
 import { replacesGenieX } from "./variant";
 import type { BigMoeProbe } from "../native/bigmoe";
-import { bigMoeCompute, bigMoeOffers, resolveMode } from "../compute/modes";
+import { loadFits } from "./fits";
+import { onNpuBytes } from "./npu-memory";
+import { bigMoeCompute, bigMoeOffers, isLayerSplit, resolveMode } from "../compute/modes";
 import type { RiskAnswer } from "../compute/risk";
 import { noteModeChange } from "../llm/mode-change";
 import { noteUnchecked } from "../compute/unchecked";
@@ -117,10 +119,12 @@ export async function currentCompute(modelId: string, probe: BigMoeProbe | null)
   const memory = preset === "npu" || needsSplit(dense) ? await memoryOf(modelId, dense) : null;
   const offers = bigMoeOffers(probe, dense, memory);
   const { mode, from } = resolveMode(null, preset, offers, "bigmoe", await wholeOnNpu(modelId));
-  return { compute: mode && bigMoeCompute(mode, sharedCompute(dense, memory)), automatic: from === "automatic" };
+  const shared = sharedCompute(dense, memory);
+  return { compute: mode && bigMoeCompute(mode, isLayerSplit(shared) ? (await loadFits(modelId)).start ?? shared : shared), automatic: from === "automatic" };
 }
 
-const sharedOf = async (modelId: string, dense: DenseShape | null) =>
+/** What "NPU + CPU" is for this model. */
+export const sharedOf = async (modelId: string, dense: DenseShape | null): Promise<BigMoeCompute> =>
   sharedCompute(dense, needsSplit(dense) ? await memoryOf(modelId, dense) : null);
 
 async function memoryOf(modelId: string, dense: DenseShape | null) {
@@ -155,6 +159,16 @@ export async function loadDenseShape(modelId: string): Promise<DenseShape | null
 export async function savedDenseShape(modelId: string): Promise<DenseShape | null> {
   const raw = await getConfig(shapeKey(modelId));
   return raw ? (JSON.parse(raw) as DenseShape) : null;
+}
+
+/** The engine names what the layers take on the NPU. From then on the estimate is this model's own. */
+export async function noteNpuWeights(modelId: string, compute: BigMoeCompute, npuBytes: number): Promise<void> {
+  const shape = await savedDenseShape(modelId);
+  if (!shape?.sizes || npuBytes <= 0) return;
+  const factor = npuBytes / onNpuBytes({ ...shape.sizes, factor: 1 }, layersOnNpu(compute) ?? shape.layers + 1, 0);
+  // Outside of this, something else was counted than what is known here.
+  if (factor < 0.8 || factor > 1.5 || Math.abs(factor - (shape.sizes.factor ?? 0)) < 0.005) return;
+  await saveDenseShape(modelId, { ...shape, sizes: { ...shape.sizes, factor } });
 }
 
 /**

@@ -41,8 +41,8 @@ async function isOwn(q: OtherModeQuestion): Promise<boolean> {
 
 async function use(q: OtherModeQuestion, mode: ComputeMode): Promise<void> {
   if (q.backend === "bigmoe") {
-    const { saveCompute } = require("../bigmoe/settings") as typeof import("../bigmoe/settings");
-    await saveCompute(q.modelId, mode === "cpu" ? "cpu_only" : "npu_reads");
+    const { loadDenseShape, saveCompute, sharedOf } = require("../bigmoe/settings") as typeof import("../bigmoe/settings");
+    await saveCompute(q.modelId, mode === "cpu" ? "cpu_only" : await sharedOf(q.modelId, await loadDenseShape(q.modelId)));
   } else {
     const { saveLlamaCompute } = require("./store") as typeof import("./store");
     await saveLlamaCompute(q.modelId, "cpu");

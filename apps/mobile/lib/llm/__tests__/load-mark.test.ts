@@ -19,7 +19,8 @@ jest.mock("../../models/model-registry", () => ({ getModelById: async () => ({ i
 jest.mock("../../native/bigmoe", () => ({ bigMoeNative: () => null }));
 let mockOwn = "npu_only";
 const mockSave = jest.fn(async (..._a: unknown[]) => undefined);
-jest.mock("../../bigmoe/settings", () => ({ currentCompute: async () => ({ compute: mockOwn }), saveCompute: (...a: unknown[]) => mockSave(...a) }));
+jest.mock("../../bigmoe/settings", () => ({ currentCompute: async () => ({ compute: mockOwn }), saveCompute: (...a: unknown[]) => mockSave(...a),
+  loadDenseShape: async () => null, sharedOf: async () => "npu_reads" }));
 
 const model = { id: "m1", displayName: "Expert", backend: "bigmoe", filePath: "f" } as BackendModelRef;
 const alert = jest.spyOn(Alert, "alert").mockImplementation(() => undefined);

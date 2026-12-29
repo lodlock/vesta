@@ -68,6 +68,11 @@ export const bigMoeBackend = new BigMoeBackend({
     void offerOtherMode({ modelId, modelName, backend: "bigmoe", setup: compute, mode,
       title: t("compute.ask.title", { mode: modeLabel(mode) }), body: t("load.other.body", { model: modelName, reason }) });
   },
+  worked: {
+    start: (id, compute) => (require("../../bigmoe/fits") as typeof import("../../bigmoe/fits")).noteStart(id, compute),
+    speed: (id, compute, speed) => (require("../../bigmoe/fits") as typeof import("../../bigmoe/fits")).noteSpeed(id, compute, speed),
+    weights: (id, compute, bytes) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).noteNpuWeights(id, compute, bytes),
+  },
   sayLittle: (model, free) => {
     const { Alert } = require("react-native") as typeof import("react-native");
     const { t } = require("../../strings") as typeof import("../../strings");

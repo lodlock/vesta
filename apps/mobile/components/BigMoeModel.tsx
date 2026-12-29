@@ -10,6 +10,7 @@ import { computeHint, computeLabel, computeOffers, defaultCompute, layersOnNpu, 
   type BigMoeCompute, type ComputeOffer, type DenseShape } from "../lib/bigmoe/compute";
 import { allowDenseModels, denseModelsAllowed, loadCompute, loadDenseShape, loadNpuCheck, loadNpuWaitSeconds, settleNpuCheck, parseNpuWaitSeconds, saveCompute, wholeOnNpu,
   saveNpuWaitSeconds } from "../lib/bigmoe/settings";
+import { forgetFits, loadFits, type Fits, type Speed } from "../lib/bigmoe/fits";
 import { npuMemoryOf } from "../lib/bigmoe/npu-memory-device";
 import type { NpuMemory } from "../lib/bigmoe/npu-memory";
 import { FormField } from "./KeyboardAwareForm";
@@ -188,6 +189,20 @@ export function phaseText(phase: EnginePhase): string | null {
   }
 }
 
+/** What this way did on this phone, or that nobody has seen it yet. */
+export function speedLine(compute: BigMoeCompute, speed: Speed | undefined): string {
+  const mode = computeLabel(compute);
+  if (!speed) return t("bigmoe.speed.none", { mode });
+  return [
+    `${mode}:`,
+    [speed.loadMs && t("bigmoe.speed.load", { seconds: Math.round(speed.loadMs / 1000) }),
+      speed.read && t("bigmoe.speed.read", { speed: speed.read.toFixed(speed.read < 10 ? 1 : 0) }),
+      speed.write && t("bigmoe.speed.write", { speed: speed.write.toFixed(1) }),
+      speed.contextSize && t("bigmoe.speed.context", { tokens: speed.contextSize })].filter(Boolean).join(", ") + ".",
+    t("bigmoe.speed.here", { date: new Date(speed.at).toLocaleDateString("en-GB") }),
+  ].join(" ");
+}
+
 /** On a model that belongs to the engine: how it runs, and what it is doing. */
 export function BigMoeCard({ model }: { model: InstalledModel }) {
   return model.backend === "bigmoe" ? <Card key={model.id} model={model} /> : null;
@@ -215,6 +230,15 @@ function Card({ model }: { model: InstalledModel }) {
   const refresh = useModelStore((s) => s.refresh);
   const [saved, setSaved] = useState<BigMoeCompute | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [fits, setFits] = useState<Fits>({ ways: {} });
+  const [reading, setReading] = useState(0);
+  const { phase: doing } = activity;
+  // Read again after a load and after an answer: both leave new figures.
+  useEffect(() => {
+    let alive = true;
+    loadFits(model.id).then((found) => { if (alive) setFits(found); }, () => undefined);
+    return () => { alive = false; };
+  }, [model.id, activating, doing, reading]);
   useEffect(() => {
     let alive = true;
     if (!free) return;
@@ -244,11 +268,13 @@ function Card({ model }: { model: InstalledModel }) {
   }, [model.id, refresh]);
 
   const resolved = offers ? resolveMode(null, preset, own ?? offers, "bigmoe", shape?.whole) : null;
-  const automatic = resolved?.mode ? bigMoeCompute(resolved.mode, shared) : null;
+  const automatic = resolved?.mode ? bigMoeCompute(resolved.mode, isLayerSplit(shared) ? fits.start ?? shared : shared) : null;
   const selected = saved ?? automatic;
   const elsewhere = loadedSession()?.modelId === model.id && loadedSession()?.backend !== "bigmoe";
   const mine = bigMoeBackend.loadedSession()?.modelId === model.id;
   const loaded = mine ? bigMoeBackend.loadedCompute() : null;
+  const fewer = mine ? bigMoeBackend.loadedFewer() : null;
+  const ran = loaded ?? selected;
   const busy = !!activating || !!unloading;
   const phase = mine || activating === model.id ? phaseText(activity) : null;
   const fail = (err: unknown) => setError(err instanceof Error ? err.message : String(err));
@@ -304,9 +330,17 @@ function Card({ model }: { model: InstalledModel }) {
           onChangeText={typeLayers} keyboardType="number-pad" maxLength={2} testID={`bigmoe-layers-${model.id}`} />
       )}
       {shape && untested(shape.dense) && <Text style={styles.hint}>{t("bigmoe.dense.untested")}</Text>}
+      {fewer && <Text style={styles.hint}>{t("bigmoe.fewer", { got: fewer.got, asked: fewer.asked, reason: fewer.reason })}</Text>}
+      {ran && <Text style={styles.hint} testID={`bigmoe-speed-${model.id}`}>{speedLine(ran, fits.ways[ran])}</Text>}
+      {(fits.start || Object.keys(fits.ways).length > 0) && (
+        <TouchableOpacity accessibilityRole="button" testID={`bigmoe-forget-${model.id}`} style={styles.forget}
+          onPress={() => { forgetFits(model.id).then(() => setReading((n) => n + 1)).catch(fail); }}>
+          <Text style={styles.link}>{t("bigmoe.speed.forget")}</Text>
+        </TouchableOpacity>
+      )}
       {phase && <Text style={styles.hint} accessibilityLiveRegion="polite">{phase}</Text>}
       {activating === model.id && <CancelLoad />}
-      {(elsewhere || (loaded && selected && loaded !== selected)) && (
+      {(elsewhere || (loaded && selected && loaded !== selected && !fewer)) && (
         <>
           <Text style={styles.hint}>{t("bigmoe.compute.nextLoad")}</Text>
           <TouchableOpacity accessibilityRole="button" disabled={busy} accessibilityState={{ disabled: busy }}
@@ -388,6 +422,8 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: colors.border, borderRadius: radii.md },
   switchRow: { flexDirection: "row", alignItems: "center", gap: spacing.md, marginTop: spacing.lg },
   grow: { flex: 1 },
+  forget: { minHeight: 48, justifyContent: "center", alignSelf: "flex-start" },
+  link: { ...typography.button, color: colors.accent },
   row: { flexDirection: "row", justifyContent: "flex-end", gap: spacing.sm },
   backdrop: { flex: 1, justifyContent: "center", padding: spacing.lg, backgroundColor: colors.overlay },
   sheet: { padding: spacing.lg, gap: spacing.sm, borderRadius: radii.lg, backgroundColor: colors.surface },
