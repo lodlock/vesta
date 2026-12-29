@@ -311,7 +311,7 @@ describe("the NPU is never replaced in silence", () => {
     const err = await caught(load());
     expect(err.message).toContain(line);
     expect(classifyAttemptFailure(err).kind).toBe("compute-unavailable");
-    expect(ask).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", loadFailed: true, compute: "npu_reads" });
+    expect(ask).toHaveBeenCalledWith({ modelId: "m1", modelName: "Expert 26B", loadFailed: true });
     expect(engine.running).toBe(false);
     // Nothing was started again on the CPU.
     expect(engine.starts.map((s) => s.compute)).toEqual(["npu_reads"]);
