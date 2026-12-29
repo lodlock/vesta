@@ -163,7 +163,7 @@ $apkPath = Join-Path $android "app/build/outputs/apk/release/app-release.apk"
 $outputMetadataPath = Join-Path $android "app/build/outputs/apk/release/output-metadata.json"
 
 # Every variable this script may change. Restored exactly in `finally`.
-$managedEnv = @("LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PUBLIC_BUILD", "LODNARB_ENABLE_BIGMOE", "LODNARB_ENABLE_VULKAN", "LODNARB_PREBUILD_RUN") + $credentialEnv
+$managedEnv = @("LODNARB_ENABLE_NPU", "LODNARB_ENABLE_ROUTER", "LODNARB_SCHEDULING_ONLY", "LODNARB_PUBLIC_BUILD", "LODNARB_ENABLE_BIGMOE", "LODNARB_ENABLE_VULKAN", "LODNARB_ENABLE_MUSIC", "LODNARB_MUSIC_AAR_DIR", "LODNARB_PREBUILD_RUN") + $credentialEnv
 
 function Save-EnvState([string[]]$names) {
   $state = @{}
@@ -364,12 +364,15 @@ try {
     }
   }
   [Environment]::SetEnvironmentVariable("LODNARB_PREBUILD_RUN", $RunToken, "Process")
+  # The music package comes from its usual folder, never from one that a shell names.
+  Remove-Item -LiteralPath "Env:LODNARB_MUSIC_AAR_DIR" -ErrorAction SilentlyContinue
   if ($BuildProfile -eq "public") {
     # The manifest says which engines this app gets. Each is put in by its own plugin.
     $engineFiles = if ($EngineManifest) { @((Get-Content -Raw -LiteralPath $EngineManifest | ConvertFrom-Json) | ForEach-Object { Split-Path -Leaf $_.path }) } else { @() }
     foreach ($engine in @(
         @{ Env = "LODNARB_ENABLE_BIGMOE"; Plugin = "plugins/with-bigmoe-engine.js"; File = "libbestagon-bigmoe-server.so" },
-        @{ Env = "LODNARB_ENABLE_VULKAN"; Plugin = "plugins/with-vulkan-engine.js"; File = "libllama-vulkan-server.so" })) {
+        @{ Env = "LODNARB_ENABLE_VULKAN"; Plugin = "plugins/with-vulkan-engine.js"; File = "libllama-vulkan-server.so" },
+        @{ Env = "LODNARB_ENABLE_MUSIC"; Plugin = "plugins/with-music-engine.js"; File = "libyue2engine.so" })) {
       if ($engineFiles -contains $engine.File) {
         if (-not (Test-Path -LiteralPath (Join-Path $MobileRoot $engine.Plugin))) {
           Stop-Build "-EngineManifest names $($engine.File), but this source has no $($engine.Plugin) to put it into the app."

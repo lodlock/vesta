@@ -8,7 +8,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
-const { readPin, checkSource } = require("../../scripts/engine-pin");
+const { readPin, checkSource, checkMusicSource } = require("../../scripts/engine-pin");
 const HASHES = { "a.so": "a".repeat(64), "b.so": "b".repeat(64) };
 const sums = (h: Record<string, string>) => "# What it builds.\n" + Object.entries(h).map(([n, s]) => `${s}  ${n}\n`).join("");
 
@@ -32,6 +32,7 @@ function source(files: Record<string, string>): { url: string; commit: string } 
 describe("the pin in the repository", () => {
   it("names a repository and a full commit", () => {
     expect(readPin()).toEqual({ repository: "lodlock/Bestagon", commit: expect.stringMatching(/^[0-9a-f]{40}$/) });
+    expect(readPin("music-source.json")).toEqual({ repository: "lodlock/YuE2-Android", commit: expect.stringMatching(/^[0-9a-f]{40}$/) });
   });
 
   it.each([
@@ -79,4 +80,13 @@ describe("the pinned commit", () => {
     expect(said).toContain("Is it pushed?");
     expect(said).not.toContain("\n");
   });
+});
+
+it("the YuE2 commit must hold the files its AAR was made from", () => {
+  const s = source({ README: "x" });
+  const tree = execFileSync("git", ["-C", root, "rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
+  const check = (commit: string, yue2_tree: string) => checkMusicSource({ repository: "o/r", commit }, { yue2_tree }, s.url);
+  expect(check(s.commit, tree)).toBeNull();
+  expect(check(s.commit, "e".repeat(40))).toContain("Change both files together");
+  expect(check("d".repeat(40), tree)).toMatch(/^YuE2 commit .*Is it pushed\?/);
 });

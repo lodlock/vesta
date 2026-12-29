@@ -584,6 +584,33 @@ that BigMoeOnEdge was changed (Apache-2.0), must be in the app;
 The hashes are recorded in two places that must agree: `bigmoe/SHA256SUMS` in
 Bestagon, and `bigmoe-engine-hashes.json` here. See "Change the engine" above.
 
+### Music engine
+
+YuE2 makes the songs. It is one AAR, 2.5 MB, without an NPU library of its own: it uses the one of the
+Bestagon engine, so an app has music only together with that engine. **The job has not run on GitHub yet.**
+
+- **Which one:** the commit in `apps/mobile/plugins/music-source.json`, and the hashes in
+  `music-engine-hashes.json`. The job "Music engine" of `public-apk.yml` compiles it with YuE2's own
+  `tools/build-aar.sh` against the Bestagon of the same run, without any secret, and caches it.
+- **Another hash than the pinned one ends the run.** The file is kept under *Artifacts* for comparison. Do not
+  change the pin to make a run green: find out first what differs.
+- **Without music:** clear "With music" in *Run workflow*; for builds started by a commit, create the variable
+  `MUSIC_ENGINE` with the value `off`. If music is on and its engine fails, no app is built.
+- **A new Bestagon NPU library needs a new AAR.** Change `bestagon-source.json`, `bigmoe-engine-hashes.json`,
+  `music-source.json` and `music-engine-hashes.json` together. Check: `engine-pin.js` and `engine-pin.js music`.
+- **The gate** wants both libraries with the pinned hashes, the NPU library they were made for, all eight
+  licence texts, and no second Hexagon library anywhere in the app.
+
+**If music or the suspended chat is bad on a phone**, build the same code again, first as a test build:
+
+| Bad | Build with | What is lost |
+|---|---|---|
+| Music | "With music" cleared | the Music page's engine; chats, settings, models and song files stay |
+| The engine pair or suspending | the earlier values of `bestagon-source.json` (without `"suspend"`) and `bigmoe-engine-hashes.json` in one commit, and "With music" cleared: YuE2 does not work with the old NPU library | NPU music and suspending; the rest stays |
+
+Both keep the data version, and the new app has a higher number, so it installs over the bad one. Never uninstall.
+Do not go back to the code of 14054 for this: its data version is 25, and this one's is 26.
+
 ---
 
 ## Credential sources

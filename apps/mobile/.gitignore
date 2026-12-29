@@ -56,3 +56,6 @@ version.properties.tmp
 
 # The Vulkan engine package (scripts/build-vulkan-engine.js): binaries, never in the repository.
 /native/vulkan-package/
+
+# The music engine package (scripts/add-music-engine.js): binaries, never in the repository.
+/native/music-package/

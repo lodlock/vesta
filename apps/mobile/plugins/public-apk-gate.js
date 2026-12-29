@@ -42,6 +42,9 @@
 // The open DSP library imports HAP_debug_v2 by name. That is a function of the
 // phone's firmware, not a mark of the SDK, and is not looked for.
 //
+// YuE2 (music) needs the pair as well: it brings no NPU library of its own. With it in the manifest, its
+// licence texts must be in the app, and the APK may hold one Hexagon library, the chat engine's.
+//
 // Exit 0: passed. 1: refused, one line per finding. 2: wrong usage.
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -59,6 +62,7 @@ const ENGINE_PAIR = {
 };
 
 const MUSIC_PINS = Object.freeze(require("./music-engine-hashes.json"));
+const MUSIC_LICENSE_DIR = "assets/licenses/music/";
 const MUSIC_ENGINE_PAIR = {
   "libyue2engine.so": {
     machine: 183,
@@ -263,6 +267,7 @@ async function inspectZip(bytes, prefix, engines, seen, depth) {
     const file = prefix + entry.name;
     const content = await entry.async("nodebuffer");
     seen.set(file, content.length);
+    if (file.startsWith(MUSIC_LICENSE_DIR)) seen.licences.set(file, crypto.createHash("sha256").update(content).digest("hex"));
     findings.push(...inspectFile(file, content, engines));
     if (file === GPU_LIBRARY && !content.includes("libOpenCL.so")) {
       findings.push({ rule: "MISSING", file, detail: "the GPU library does not link to OpenCL" });
@@ -281,10 +286,17 @@ async function inspectZip(bytes, prefix, engines, seen, depth) {
  * @returns {Promise<{ok: boolean, files: number, findings: {rule: string, file: string, detail: string}[]}>}
  */
 async function inspectApk(bytes, engines = new Map()) {
-  const seen = new Map();
+  const seen = Object.assign(new Map(), { licences: new Map() });
   const findings = await inspectZip(bytes, "", engines, seen, 0);
   for (const file of REQUIRED) {
     if (!seen.get(file)) findings.push({ rule: "MISSING", file, detail: "not in the APK, or empty" });
+  }
+  if (hasMusicPair(engines)) {
+    for (const [name, sha256] of Object.entries(MUSIC_PINS.licenses)) {
+      const file = MUSIC_LICENSE_DIR + name;
+      if (!seen.has(file)) findings.push({ rule: "MISSING", file, detail: "licence text of the music engine" });
+      else if (seen.licences.get(file) !== sha256) findings.push({ rule: "ENGINE", file, detail: "is not the pinned licence text" });
+    }
   }
   for (const file of engines.keys()) {
     if (!seen.has(file)) findings.push({ rule: "MISSING", file, detail: "named in the engine manifest, not in the APK" });
@@ -316,7 +328,7 @@ async function main(argv, out = console) {
   return 0;
 }
 
-module.exports = { inspectFile, inspectApk, parseEngineManifest, main, REQUIRED, GPU_LIBRARY, EXCUSED, ENGINE_PAIR, MUSIC_ENGINE_PAIR, MUSIC_PINS, VULKAN_ENGINE };
+module.exports = { inspectFile, inspectApk, parseEngineManifest, main, REQUIRED, GPU_LIBRARY, EXCUSED, ENGINE_PAIR, MUSIC_ENGINE_PAIR, MUSIC_PINS, MUSIC_LICENSE_DIR, VULKAN_ENGINE };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then(

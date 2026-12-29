@@ -12,24 +12,38 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
   8,007 tests, 23 Kotlin tests, the signature check and the public gate. SHA-256
   `da80ffa59831b9af1d188b839a23be00a628d0ff68bf86e2daa2e8b99b6fa1b5`. No result from a phone yet.
   The app before it is 0.4.1.13094, commit `8233287`.
-- **Stored data:** version 26 on `music-addon` (adds `music_songs` table, metadata and byte counts only),
+- **Stored data:** version 26 (adds the `music_songs` table, metadata and byte counts only),
   25 in 14054, 24 in 13094 (`lib/storage/database.ts`). Going back is covered in
   RELEASING.md, "Going back to an older version".
-- **Official Music add-on (`music-addon` branch):** hidden until enabled in Settings or Discover. Drawn with
+- **Official Music add-on:** merged on 29 December 2026, not in an app yet. Hidden until enabled in Settings or Discover. Drawn with
   vendored PTE (`d4c894016d9a`, verified in `lib/music/__tests__/pte-vendor.test.ts`) and LODNARB colours.
-  Uses fakes for `MusicEngine`, `ChatEngineSuspender`, audio playback, sharing, and file picking until the
-  real YuE2 and Bestagon bridges are wired.
-- **Not in an app yet:** the diagnostic report as a part of bug reports ([bug-reports.md](bug-reports.md)). It is in the
-  next build.
-- **NPU engine:** Bestagon at the commit in `apps/mobile/plugins/bestagon-source.json`. This server has not
-  answered on a phone yet; an earlier one with the same NPU library has.
+  The engine is YuE2 (RELEASING.md, "Music engine"); its job has not run on GitHub. No song has been made inside
+  LODNARB on a phone.
+- **NPU engine:** Bestagon at the commit in `apps/mobile/plugins/bestagon-source.json`, with suspending. The pair was
+  tried on a phone outside LODNARB. The expert cache is a fixed 2500 MB (BIGMOE-BACKEND.md): "auto" left 0.6 GB free.
 - **GitHub:** the tests and the Bestagon engine (1 h 44 min, now stored) have passed there, and the signing key opens.
   No app has been finished yet: the machine ran out of memory twice while linking (BUGS #172). The fix is in, not proven.
 - **Off on purpose:** the Vulkan engine (variable `VULKAN_ENGINE`), GenieX and QNN (not in a public app).
 
+## What the next app adds to 0.4.1.14054
+
+- Music: songs made on the phone with YuE2, on a page that is hidden until it is switched on.
+- The chat model leaves memory for a song and comes back with the conversation it had read.
+- Android's cloud backup only when it is switched on in Settings.
+- The diagnostic report can go into a bug report.
+- A new NPU engine, with a fixed cache of 2500 MB for expert models.
+
+**Finished, but not in it:**
+
+- Vulkan engine for other graphics chips: merged, switched off, never run on GitHub.
+- GenieX, QNN and the specialised router: only in private builds, because of their files.
+- Trial workers from 12 December, outside the app, each on a branch that is only on the PC: ACE-Step music, Klein
+  images, LiteRT-LM chat, a workspace for small sites. They have no screens and are not connected to LODNARB.
+
 ## Next steps, in this order
 
-1. A test build on GitHub without the key, then the first signed app from *Public APK*. Put the real times into
+1. YuE2's pinned commit must be on GitHub. Then a test build without the key, with music, and when it is green the
+   first signed app from *Public APK*. Put the real times into
    the table in REMOTE-DEVELOPMENT.md.
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.

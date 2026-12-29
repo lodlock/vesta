@@ -108,6 +108,7 @@ earlier code has to be checked against it first.
 | Missing signing secrets | only the maintainer can add them, from the PC with the key |
 | Type check and tests | read the log, repair, push |
 | Bestagon engine | the app is still built, without NPU, and its notes say why. RELEASING.md, "Bestagon engine" |
+| Music engine | no app is built. Start the run without music, or repair it. RELEASING.md, "Music engine" |
 | `PUBLIC GATE: REFUSED` | the lines above name the file |
 | Only "Publish the prerelease" | the app is good: *Artifacts* on the run's page |
 
@@ -128,5 +129,6 @@ Not yet measured on GitHub; replace these with real times after the first runs.
 | App, after approval | 30 to 60 minutes; it has no cache and needs none |
 | Bestagon engine, not cached | 1 h 44 min (measured) |
 | Bestagon engine from the cache | a few minutes |
+| Music engine | not measured; it starts after the Bestagon engine |
 
 The app is about 61 MB with the engine (measured on a PC build).

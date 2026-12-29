@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Which Bestagon source belongs to this commit of LODNARB, checked before anything is compiled.
 //
-//   node apps/mobile/scripts/engine-pin.js     prints repository=… and commit=… for GITHUB_OUTPUT
+//   node apps/mobile/scripts/engine-pin.js [music]     prints repository=… and commit=… for GITHUB_OUTPUT
+//
+// "music": the same for YuE2, plugins/music-source.json and music-engine-hashes.json, and Bestagon's pin as
+// bestagon_repository=… and bestagon_commit=…, because its AAR is compiled against that commit.
 //
 // The pin is plugins/bestagon-source.json; the hashes its build must give are
 // plugins/bigmoe-engine-hashes.json. Both change in the same commit. Exit 1 with one line that
@@ -14,14 +17,14 @@ const os = require("os");
 const path = require("path");
 
 const PLUGINS = path.resolve(__dirname, "..", "plugins");
-const PIN_FILE = "plugins/bestagon-source.json";
 const HASH_FILE = "plugins/bigmoe-engine-hashes.json";
 
-/** The pin, or an Error that names the file and the field. */
-function readPin(file = path.join(PLUGINS, "bestagon-source.json")) {
+/** The pin, or an Error that names the file and the field. A bare name is a file in plugins/. */
+function readPin(file = "bestagon-source.json") {
+  const PIN_FILE = `plugins/${path.basename(file)}`;
   let pin;
   try {
-    pin = JSON.parse(fs.readFileSync(file, "utf8"));
+    pin = JSON.parse(fs.readFileSync(path.resolve(PLUGINS, file), "utf8"));
   } catch (e) {
     throw new Error(`${PIN_FILE} cannot be read: ${e.message}`);
   }
@@ -35,8 +38,8 @@ function readPin(file = path.join(PLUGINS, "bestagon-source.json")) {
   return { repository, commit };
 }
 
-/** What is wrong with the pinned commit, or null. `url` is where Git fetches it from. */
-function checkSource(pin, hashes, url = `https://github.com/${pin.repository}`) {
+/** Fetches the pinned commit alone and lets `check` look at it. Null, or what is wrong. */
+function withCommit(what, pin, url, check) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "engine-pin-"));
   const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
   try {
@@ -45,8 +48,17 @@ function checkSource(pin, hashes, url = `https://github.com/${pin.repository}`) 
       git("fetch", "-q", "--depth", "1", url, pin.commit);
     } catch (e) {
       const said = String(e.stderr || e.message).trim().split("\n").pop();
-      return `Bestagon commit ${pin.commit} could not be fetched from ${pin.repository}. Is it pushed? Git said: ${said}`;
+      return `${what} commit ${pin.commit} could not be fetched from ${pin.repository}. Is it pushed? Git said: ${said}`;
     }
+    return check(git);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** What is wrong with the pinned commit, or null. `url` is where Git fetches it from. */
+function checkSource(pin, hashes, url = `https://github.com/${pin.repository}`) {
+  return withCommit("Bestagon", pin, url, (git) => {
     let sums;
     try {
       sums = git("show", "FETCH_HEAD:bigmoe/SHA256SUMS");
@@ -60,19 +72,35 @@ function checkSource(pin, hashes, url = `https://github.com/${pin.repository}`) 
       }
     }
     return null;
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  });
 }
 
-module.exports = { readPin, checkSource };
+/** The same for YuE2: `aar` is the block of that name in music-engine-hashes.json. */
+function checkMusicSource(pin, aar, url = `https://github.com/${pin.repository}`) {
+  return withCommit("YuE2", pin, url, (git) => {
+    const tree = git("rev-parse", "FETCH_HEAD^{tree}").trim();
+    if (tree !== aar.yue2_tree) {
+      return `YuE2 commit ${pin.commit} has the files ${tree}, but plugins/music-engine-hashes.json was made from ${aar.yue2_tree}. Change both files together`;
+    }
+    return null;
+  });
+}
+
+module.exports = { readPin, checkSource, checkMusicSource };
 
 if (require.main === module) {
   let wrong;
   try {
-    const pin = readPin();
-    wrong = checkSource(pin, require(path.join(PLUGINS, "bigmoe-engine-hashes.json")));
-    if (!wrong) console.log(`repository=${pin.repository}\ncommit=${pin.commit}`);
+    const music = process.argv[2] === "music";
+    const bestagon = readPin();
+    const pin = music ? readPin("music-source.json") : bestagon;
+    wrong = music
+      ? checkMusicSource(pin, require(path.join(PLUGINS, "music-engine-hashes.json")).aar)
+      : checkSource(pin, require(path.join(PLUGINS, "bigmoe-engine-hashes.json")));
+    if (!wrong) {
+      console.log(`repository=${pin.repository}\ncommit=${pin.commit}`);
+      if (music) console.log(`bestagon_repository=${bestagon.repository}\nbestagon_commit=${bestagon.commit}`);
+    }
   } catch (e) {
     wrong = e.message;
   }
