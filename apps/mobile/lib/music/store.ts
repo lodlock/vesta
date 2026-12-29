@@ -28,7 +28,13 @@ import { MusicController, type MusicRunOutcome } from "./controller";
 import type { MusicEngine, MusicEngineError, MusicEngineState, MusicModelsSnapshot } from "./engine";
 import { FakeMusicEngine, isRequiredModelSetInstalled } from "./fake-engine";
 import { createDefaultMusicEngine } from "./native-engine";
-import { clearActiveSongMarker, loadActiveSongMarker, saveActiveSongMarker } from "./recovery";
+import {
+  clearActiveSongMarker,
+  loadActiveSongMarker,
+  resetMusicRecoveryForTests,
+  saveActiveSongMarker,
+  trackMusicRecovery,
+} from "./recovery";
 import { noopMusicLogger, sanitizeMusicMessage, type MusicLogger } from "./privacy";
 import { sqliteMusicSongStore, type MusicSongStore } from "./songs";
 import {
@@ -351,6 +357,7 @@ export function resetMusicDependenciesForTests(): void {
   unsubPlayer = null;
   hydratePromise = null;
   recoveryAttempted = false;
+  resetMusicRecoveryForTests();
   useMusicAddonStore.setState({
     loaded: false,
     config: { enabled: false, settings: { ...DEFAULT_MUSIC_SETTINGS } },
@@ -417,8 +424,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       // Recovery: at most once per process, and never while a song job is active in this runtime.
       if (!recoveryAttempted && !controller.currentJobId && !get().isRunning) {
         recoveryAttempted = true;
-        const marker = await loadActiveSongMarker().catch(() => null);
-        if (marker) {
+        const recoveryWork = (async () => {
+          const marker = await loadActiveSongMarker().catch(() => null);
+          if (!marker) return;
           await clearActiveSongMarker().catch(() => undefined);
           if (marker.suspendToken) {
             try {
@@ -437,7 +445,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
             statusText = t("music.status.appEndedNoChat");
             statusTone = "warning";
           }
-        }
+        })();
+        trackMusicRecovery(recoveryWork);
+        await recoveryWork;
       }
 
       set({

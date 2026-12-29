@@ -23,6 +23,7 @@ import { FakeMusicEngine } from "../fake-engine";
 import { InMemoryMusicSongStore } from "../songs";
 import {
   clearActiveSongMarker,
+  ensureMusicRecoveryBeforeModelLoad,
   loadActiveSongMarker,
   saveActiveSongMarker,
 } from "../recovery";
@@ -490,5 +491,60 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect(restoreCalls).toBe(0);
     await run;
     expect(restoreCalls).toBe(1);
+  });
+
+  it("B4: recovery runs before normal load, holds the system claim, and starts only once with stateKeep", async () => {
+    const starts: Array<{ stateKeep: string | null }> = [];
+    let ownerDuringRestore: string | null = null;
+    let releaseRestore!: () => void;
+    const restoreStarted = new Promise<void>((resolve) => {
+      releaseRestore = resolve;
+    });
+    const { ports } = makePorts({
+      restoreBigMoe: async (saved) => {
+        ownerDuringRestore = currentEngineOwner()?.surface ?? null;
+        await restoreStarted;
+        starts.push({ stateKeep: saved.name });
+        return { ok: true, restored: true, nTokens: saved.expectedTokens };
+      },
+    });
+    const suspender = new RealChatEngineSuspender(ports);
+    configureMusicDependencies({
+      engine: new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"] }),
+      suspender,
+      songStore: new InMemoryMusicSongStore(),
+    });
+    await saveActiveSongMarker({
+      jobId: "b4-killed",
+      startedAt: 1000,
+      suspendToken: {
+        id: SAVED_CHAT.name,
+        suspendedAt: 1000,
+        hadLoadedModel: true,
+        mode: "bigmoe_suspended",
+        saved: SAVED_CHAT,
+      },
+    });
+
+    let normalLoadStarted = false;
+    const normalBootPath = ensureMusicRecoveryBeforeModelLoad(() =>
+      useMusicAddonStore.getState().hydrate(),
+    ).then(() => {
+      // Simulates loadSelectedModel continuing after recovery gate.
+      normalLoadStarted = true;
+    });
+    const hydratePath = useMusicAddonStore.getState().hydrate();
+
+    // Give both paths a tick to race.
+    await new Promise((r) => setTimeout(r, 15));
+    expect(ownerDuringRestore).toBe("system");
+    expect(normalLoadStarted).toBe(false);
+
+    releaseRestore();
+    await Promise.all([normalBootPath, hydratePath]);
+
+    expect(normalLoadStarted).toBe(true);
+    expect(starts).toEqual([{ stateKeep: SAVED_CHAT.name }]);
+    expect(currentEngineOwner()).toBeNull();
   });
 });

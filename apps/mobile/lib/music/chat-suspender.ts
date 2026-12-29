@@ -302,6 +302,16 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
   }
 
   async restore(token: ChatSuspendToken): Promise<void> {
+    // Recovery after an OS kill calls restore() with no activeClaim; take the system claim so
+    // boot/chat loads wait until restore finishes.
+    if (!this.activeClaim) {
+      const acquireFn = this.ports.acquire ?? (() => acquireEngine({ surface: "system", state: "loading" }));
+      const taken = acquireFn();
+      if (!taken.acquired) {
+        throw new ChatRestoreError("load_failed", taken.reason || t("music.error.chatBusy"), token.mode === "bigmoe_suspended");
+      }
+      this.activeClaim = taken.claim;
+    }
     try {
       await this.ports.setAdmitReason?.("waiting for the chat model").catch(() => undefined);
 

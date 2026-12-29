@@ -119,6 +119,8 @@ export interface BigMoeBackendPorts {
   verifiedModelHash?: (model: BackendModelRef) => Promise<VerifiedModelHash | null>;
   /** Persistent on-disk cache of computed model hashes keyed by model id/path. */
   modelHashCache?: ModelHashCacheStore;
+  /** Optional mutex wrapper (llm-engine.withLock) to serialize restore with normal loads. */
+  withEngineLock?: <T>(fn: () => Promise<T>) => Promise<T>;
   /** Optional progress callback while hashing a multi-GB model. */
   onHashProgress?: (progress: ModelHashProgress) => void;
 }
@@ -541,6 +543,11 @@ export class BigMoeBackend implements ModelBackend {
    *   room, stop without deleting the saved file and return `{ kind: "no_room", fileKept: true }`.
    */
   async restoreFromMusic(saved: SavedBigMoeChat): Promise<BigMoeRestoreOutcome> {
+    const run = this.ports.withEngineLock ?? ((fn: () => Promise<BigMoeRestoreOutcome>) => fn());
+    return run(() => this.restoreFromMusicLocked(saved));
+  }
+
+  private async restoreFromMusicLocked(saved: SavedBigMoeChat): Promise<BigMoeRestoreOutcome> {
     if (this.loading || this.running) {
       return { ok: false, kind: "load_failed", fileKept: true, reason: "BigMoE is busy" };
     }
