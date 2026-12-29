@@ -100,7 +100,16 @@ internal object AudioMetadataStripper {
                 }
             }
 
-            if (end <= start) throw IOException("MP3 file contains no audio data after stripping tags.")
+            if (end - start < 2L) throw IOException("MP3 file contains no audio data after stripping tags.")
+
+            val sync = ByteArray(2)
+            raf.seek(start)
+            if (readFullyCount(raf, sync) != 2 ||
+                (sync[0].toInt() and 0xFF) != 0xFF ||
+                (sync[1].toInt() and 0xE0) != 0xE0
+            ) {
+                throw IOException("MP3 file does not start with a valid MPEG frame sync.")
+            }
 
             // Stream remaining clean MPEG byte slice.
             raf.seek(start)
