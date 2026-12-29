@@ -90,6 +90,14 @@ internal object BackupPolicyCore {
         "%bearer%",
     )
 
+    /**
+     * Exact harmless config keys that match a broad scrub pattern (e.g. `%token%`)
+     * and must be preserved across backup/restore.
+     */
+    val SCRUB_CONFIG_EXACT_EXCEPTIONS: List<String> = listOf(
+        "assist_max_output_tokens",
+    )
+
     /** Logical data scopes ready for future per-set privacy rules (PRIVACY_LEVELS.md). */
     enum class BackupScope {
         CHATS,
@@ -182,7 +190,12 @@ internal object BackupPolicyCore {
         for (pattern in SCRUB_CONFIG_PATTERNS) {
             clauses.add("lower(key) LIKE '$pattern'")
         }
-        return "DELETE FROM config WHERE ${clauses.joinToString(" OR ")}"
+        val where = "(${clauses.joinToString(" OR ")})"
+        if (SCRUB_CONFIG_EXACT_EXCEPTIONS.isEmpty()) {
+            return "DELETE FROM config WHERE $where"
+        }
+        val excluded = SCRUB_CONFIG_EXACT_EXCEPTIONS.joinToString(", ") { "'$it'" }
+        return "DELETE FROM config WHERE $where AND key NOT IN ($excluded)"
     }
 
     /** Cloud backup fails above Android's 25 MB limit; device-to-device transfer does not. */
