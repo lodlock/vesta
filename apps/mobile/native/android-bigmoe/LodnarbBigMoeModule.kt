@@ -33,6 +33,9 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
     /** Start and stop wait for a process, so they never run on a React Native thread. */
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "bigmoe-engine") }
 
+    /** Large model SHA-256 reads run on their own thread so stop()/start() are never blocked. */
+    private val hashWorker = Executors.newSingleThreadExecutor { Thread(it, "bigmoe-hash") }
+
     /** JavaScript timers stand still while the app is in the background. These do not. */
     private val timer = Executors.newSingleThreadScheduledExecutor { Thread(it, "bigmoe-timer") }
 
@@ -283,7 +286,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
     @ReactMethod
     fun hashFile(path: String, promise: Promise) {
         hashCancelled.set(false)
-        worker.execute {
+        hashWorker.execute {
             try {
                 val verdict = GgufModelPathGuard(modelsDir).check(path)
                 if (verdict is GgufModelPathGuard.Verdict.Refused) {
@@ -421,6 +424,8 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
     override fun invalidate() {
         engine.abandon()
         holdWakeLock(false)
+        hashCancelled.set(true)
+        hashWorker.shutdownNow()
         worker.shutdown()
         timer.shutdown()
         super.invalidate()
