@@ -36,7 +36,7 @@ import {
   trackMusicRecovery,
 } from "./recovery";
 import { noopMusicLogger, sanitizeMusicMessage, type MusicLogger } from "./privacy";
-import { sqliteMusicSongStore, type MusicSongStore } from "./songs";
+import { extractSongLibraryId, sqliteMusicSongStore, type MusicSongStore } from "./songs";
 import {
   InMemoryMusicSongTextStore,
   sqliteMusicSongTextStore,
@@ -809,6 +809,9 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     if (get().playback.songId === id) {
       await deps.player.stop();
     }
+    const song = get().songs.find((s) => s.id === id) ?? null;
+    const libraryId = song ? extractSongLibraryId(song) : id;
+    await deps.engine.deleteSong?.(libraryId).catch(() => false);
     await deps.songStore.remove(id);
     await deps.songTextStore.remove(id).catch(() => false);
     const songs = await deps.songStore.list();
@@ -817,6 +820,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
 
   deleteAllSongTexts: async () => {
     const removed = await deps.songTextStore.clearAll();
+    await deps.engine.scrubAllSongTexts?.().catch(() => 0);
     set({
       statusText: t("music.status.textsDeleted", { count: removed }),
       statusTone: "success",

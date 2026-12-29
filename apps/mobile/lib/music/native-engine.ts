@@ -106,6 +106,22 @@ export class NativeMusicEngine implements MusicEngine {
     return this.native.result(jobId);
   }
 
+  async deleteSong(libraryId: string): Promise<boolean> {
+    return (await this.native.deleteSong?.(libraryId)) ?? false;
+  }
+
+  async scrubSongTexts(libraryId: string): Promise<boolean> {
+    return (await this.native.scrubSongTexts?.(libraryId)) ?? false;
+  }
+
+  async scrubAllSongTexts(): Promise<number> {
+    return (await this.native.scrubAllSongTexts?.()) ?? 0;
+  }
+
+  async cleanupCancelledJob(libraryId?: string | null): Promise<boolean> {
+    return (await this.native.cleanupCancelledJob?.(libraryId ?? null)) ?? false;
+  }
+
   subscribe(listener: (state: MusicEngineState) => void): () => void {
     const emitter = musicEventEmitter();
     if (!emitter) return () => {};

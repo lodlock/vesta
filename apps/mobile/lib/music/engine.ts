@@ -85,6 +85,8 @@ export interface MusicEngineState {
 
 export interface MusicJobResult {
   jobId: string;
+  /** YuE2 `outputs/<id>` folder name when known; used for delete/scrub without guessing. */
+  libraryId?: string | null;
   filePath: string;
   format: MusicOutputFormat;
   durationSeconds: number;
@@ -128,6 +130,10 @@ export interface MusicEngine {
   state(jobId?: string): Promise<MusicEngineState>;
   cancel(jobId: string): Promise<void>;
   result(jobId: string): Promise<MusicJobResult | null>;
+  deleteSong?(libraryId: string): Promise<boolean>;
+  scrubSongTexts?(libraryId: string): Promise<boolean>;
+  scrubAllSongTexts?(): Promise<number>;
+  cleanupCancelledJob?(libraryId?: string | null): Promise<boolean>;
   readonly models: MusicModelsApi;
   subscribe?(listener: (state: MusicEngineState) => void): () => void;
   subscribeModels?(listener: (snapshot: MusicModelsSnapshot) => void): () => void;

@@ -40,6 +40,8 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "lodnarb-music-bridge") }
 
     @Volatile private var currentJobId: String? = null
+    @Volatile private var currentLibraryId: String? = null
+    @Volatile private var existingOutputDirsBeforeStart: Set<String> = emptySet()
     @Volatile private var currentRequestedDevice: String = "npu"
     @Volatile private var currentSecrets: Triple<String, String, String?>? = null
     @Volatile private var currentStartedAt: Long? = null
@@ -166,6 +168,8 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
 
         currentJobId = jobId
+        currentLibraryId = null
+        existingOutputDirsBeforeStart = studio.outputs.listFiles()?.map { it.name }?.toSet() ?: emptySet()
         currentRequestedDevice = device
         currentSecrets = Triple(style, lyrics, abc)
         currentStartedAt = System.currentTimeMillis()
@@ -207,6 +211,13 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             return
         }
         val audio = res.audio!!
+        val libraryId = try {
+            val parent = audio.parentFile?.canonicalFile
+            if (parent != null && parent.parentFile == studio.outputs.canonicalFile) parent.name else null
+        } catch (_: Throwable) {
+            null
+        }
+        currentLibraryId = libraryId
         val deviceUsed = MusicBridgeCore.mapDeviceUsed(res.device) ?: "cpu"
         val format = audio.extension.lowercase().let {
             when (it) {
@@ -218,6 +229,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
         promise.resolve(Arguments.createMap().apply {
             putString("jobId", jobId)
+            if (libraryId != null) putString("libraryId", libraryId) else putNull("libraryId")
             putString("filePath", audio.absolutePath)
             putString("format", format)
             putDouble("durationSeconds", res.seconds)
@@ -320,6 +332,84 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
         studio.delete(asset)
         promise.resolve(modelActionOk(asset.id))
+    }
+
+    @ReactMethod
+    fun deleteSong(libraryId: String, promise: Promise) {
+        worker.execute {
+            try {
+                val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+                if (safeDir == null) {
+                    promise.resolve(false)
+                    return@execute
+                }
+                val deletedByLib = try { studio.library.delete(libraryId) } catch (_: Throwable) { false }
+                val deletedByDir = MusicLibraryCleanup.removeJobAndCheckpoints(safeDir)
+                promise.resolve(deletedByLib || deletedByDir)
+            } catch (_: Throwable) {
+                promise.resolve(false)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun scrubSongTexts(libraryId: String, promise: Promise) {
+        worker.execute {
+            try {
+                val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, libraryId)
+                if (safeDir == null) {
+                    promise.resolve(false)
+                    return@execute
+                }
+                promise.resolve(MusicLibraryCleanup.scrubSongTexts(safeDir))
+            } catch (_: Throwable) {
+                promise.resolve(false)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun scrubAllSongTexts(promise: Promise) {
+        worker.execute {
+            try {
+                var count = 0
+                val dirs = studio.outputs.listFiles() ?: emptyArray()
+                for (dir in dirs) {
+                    if (dir.isDirectory && MusicLibraryCleanup.scrubSongTexts(dir)) {
+                        count += 1
+                    }
+                }
+                promise.resolve(count)
+            } catch (_: Throwable) {
+                promise.resolve(0)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun cleanupCancelledJob(libraryId: String?, promise: Promise) {
+        worker.execute {
+            try {
+                var removed = false
+                val targets = linkedSetOf<String>()
+                if (!libraryId.isNullOrBlank()) targets.add(libraryId)
+                currentLibraryId?.let { targets.add(it) }
+                val afterDirs = studio.outputs.listFiles()?.map { it.name }?.toSet() ?: emptySet()
+                for (newName in afterDirs - existingOutputDirsBeforeStart) {
+                    targets.add(newName)
+                }
+                for (id in targets) {
+                    val safeDir = MusicLibraryCleanup.resolveSafeSongDir(studio.outputs, id) ?: continue
+                    val byLib = try { studio.library.delete(id) } catch (_: Throwable) { false }
+                    val byDir = MusicLibraryCleanup.removeJobAndCheckpoints(safeDir)
+                    if (byLib || byDir) removed = true
+                }
+                existingOutputDirsBeforeStart = emptySet()
+                promise.resolve(removed)
+            } catch (_: Throwable) {
+                promise.resolve(false)
+            }
+        }
     }
 
     override fun invalidate() {

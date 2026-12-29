@@ -41,6 +41,10 @@ export interface LodnarbMusicNative {
   modelVerify(modelId: MusicModelId): Promise<MusicModelActionResult>;
   modelCancelTransfer(): Promise<void>;
   modelDelete(modelId: MusicModelId): Promise<MusicModelActionResult>;
+  deleteSong?(libraryId: string): Promise<boolean>;
+  scrubSongTexts?(libraryId: string): Promise<boolean>;
+  scrubAllSongTexts?(): Promise<number>;
+  cleanupCancelledJob?(libraryId: string | null): Promise<boolean>;
   addListener?(eventName: string): void;
   removeListeners?(count: number): void;
 }

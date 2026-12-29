@@ -18,7 +18,7 @@ import {
   summarizeMusicContent,
   type MusicLogger,
 } from "./privacy";
-import { defaultSongTitle, type MusicSongStore } from "./songs";
+import { defaultSongTitle, extractSongLibraryId, type MusicSongStore } from "./songs";
 import type { MusicSongTextStore } from "./song-texts";
 import {
   buildMusicJobRequest,
@@ -280,6 +280,8 @@ export class MusicController {
       const finalState = await waitForTerminalState(this.engine, jobId, this.pollIntervalMs);
 
       if (finalState.status === "cancelled") {
+        // v1 does not offer unfinished songs: remove job files and checkpoints right away.
+        await this.engine.cleanupCancelledJob?.(jobId).catch(() => false);
         this.logger({
           level: "info",
           event: "music.job_cancelled",
@@ -361,6 +363,10 @@ export class MusicController {
             ),
           });
         }
+      } else {
+        // User opted out of keeping song texts: remove replay/job/info files and embedded tags on disk.
+        const libraryId = result.libraryId ?? extractSongLibraryId(song);
+        await this.engine.scrubSongTexts?.(libraryId).catch(() => false);
       }
 
       this.logger({

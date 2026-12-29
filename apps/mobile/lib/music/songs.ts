@@ -17,6 +17,16 @@ export function normalizeSongTitle(raw: string): string | null {
   return cleaned.slice(0, MUSIC_LIMITS.titleMaxLength);
 }
 
+/** Extracts YuE2's `outputs/<libraryId>` folder name from a song path, falling back to `song.id`. */
+export function extractSongLibraryId(song: Pick<MusicSongRecord, "id" | "filePath">): string {
+  const norm = song.filePath.replace(/\\/g, "/");
+  const m = /\/music\/outputs\/([^/]+)\/[^/]+$/i.exec(norm);
+  if (m && m[1] && m[1] !== ".." && m[1] !== ".") {
+    return m[1];
+  }
+  return song.id;
+}
+
 export function defaultSongTitle(createdAt: number): string {
   const d = new Date(createdAt);
   const pad = (n: number) => String(n).padStart(2, "0");

@@ -630,4 +630,69 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect(events2).toContain(`restoreBigMoe:${checkpointNameForJob("b6-start")}`);
     expect(currentEngineOwner()).toBeNull();
   });
+
+  it("B9: wires deleteSong, deleteAllSongTexts, cancelled cleanup, and keepSongTexts=false scrub to engine folders", async () => {
+    const calls: string[] = [];
+    const engine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 1 });
+    engine.deleteSong = async (id) => { calls.push(`delete:${id}`); return true; };
+    engine.scrubSongTexts = async (id) => { calls.push(`scrub:${id}`); return true; };
+    engine.scrubAllSongTexts = async () => { calls.push("scrubAll"); return 1; };
+    engine.cleanupCancelledJob = async (id) => { calls.push(`cleanupCancelled:${id}`); return true; };
+
+    const { ports } = makePorts();
+    const songStore = new InMemoryMusicSongStore();
+    configureMusicDependencies({ engine, suspender: new RealChatEngineSuspender(ports), songStore });
+
+    // 1. keepSongTexts: false -> scrubs replay/job/info files and embedded tags immediately.
+    useMusicAddonStore.getState().updateField("keepSongTexts", false);
+    useMusicAddonStore.getState().updateField("style", DRAFT.style);
+    useMusicAddonStore.getState().updateField("lyrics", DRAFT.lyrics);
+    const out1 = await useMusicAddonStore.getState().generate();
+    expect(out1.kind).toBe("completed");
+    expect(calls.some((c) => c.startsWith("scrub:"))).toBe(true);
+
+    // 2. deleteAllSongTexts -> calls scrubAllSongTexts on native library too.
+    await useMusicAddonStore.getState().deleteAllSongTexts();
+    expect(calls).toContain("scrubAll");
+
+    // 3. deleteSong -> passes YuE2 outputs/<libraryId> folder id to engine.deleteSong.
+    await songStore.save({
+      id: "app-song-1",
+      title: "Test",
+      filePath: "/data/user/0/com.postcog.lodnarb/no_backup/music/outputs/yue2-folder-99/song.mp3",
+      format: "mp3",
+      durationSeconds: 10,
+      sizeBytes: 1024,
+      createdAt: 1,
+      updatedAt: 1,
+      deviceUsed: "npu",
+      modelId: "yue2-3b-q5_k_m",
+      seed: 1,
+      steps: 32,
+      score: "full",
+      guidance: null,
+      faultCount: 0,
+      styleBytes: 5,
+      lyricsBytes: 5,
+      abcBytes: 0,
+    });
+    await useMusicAddonStore.getState().refreshSongs();
+    await useMusicAddonStore.getState().deleteSong("app-song-1");
+    expect(calls).toContain("delete:yue2-folder-99");
+
+    // 4. Cancelled song -> removes job files and checkpoints.
+    const cancelEngine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 25 });
+    cancelEngine.cleanupCancelledJob = async (id) => { calls.push(`cleanupCancelled:${id}`); return true; };
+    const cancelCtrl = new MusicController({
+      engine: cancelEngine,
+      suspender: new RealChatEngineSuspender(ports),
+      songStore,
+      nextJobId: () => "b9-cancel",
+    });
+    const run = cancelCtrl.run(DEFAULT_MUSIC_SETTINGS, DRAFT);
+    await new Promise((r) => setTimeout(r, 10));
+    await cancelCtrl.cancel();
+    expect((await run).kind).toBe("cancelled");
+    expect(calls).toContain("cleanupCancelled:b9-cancel");
+  });
 });
