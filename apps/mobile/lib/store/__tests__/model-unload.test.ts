@@ -982,6 +982,26 @@ describe("Model Unload Operation", () => {
       expect(isLoaded()).toBe(true);
       expect(require("../../llm/engine-owner").currentEngineOwner()).toBeNull();
     });
+
+    it("C5 (049): shows music-specific message when switching models during a song", async () => {
+      const { t } = require("../../strings") as typeof import("../../strings");
+      const musicClaim = acquireEngine({ surface: "system", state: "loading", reason: "music" });
+      if (!musicClaim.acquired) throw new Error("expected acquire");
+      try {
+        await useModelStore.getState().activate("m2");
+        expect(useModelStore.getState().error).toBe(t("music.error.modelSwitchBusy"));
+      } finally {
+        releaseEngine(musicClaim.claim);
+      }
+      const testClaim = acquireEngine({ surface: "system", state: "loading" });
+      if (!testClaim.acquired) throw new Error("expected acquire");
+      try {
+        await useModelStore.getState().activate("m2");
+        expect(useModelStore.getState().error).toBe(t("phoneTest.running"));
+      } finally {
+        releaseEngine(testClaim.claim);
+      }
+    });
   });
 
 });

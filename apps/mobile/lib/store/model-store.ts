@@ -2609,9 +2609,10 @@ export const useModelStore = create<ModelState>((set, get) => ({
       return;
     }
 
-    // A test of this phone needs its whole memory (lib/bigmoe/exclusive.ts).
-    if (currentEngineOwner()?.surface === "system") {
-      failActivation(set, id, t("phoneTest.running"));
+    // A test of this phone or music generation needs its whole memory.
+    const owner = currentEngineOwner();
+    if (owner?.surface === "system") {
+      failActivation(set, id, t(owner.reason === "music" ? "music.error.modelSwitchBusy" : "phoneTest.running"));
       return;
     }
 

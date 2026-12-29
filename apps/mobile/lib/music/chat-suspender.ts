@@ -174,7 +174,7 @@ export function createDefaultRealSuspenderPorts(): RealSuspenderPorts {
       const { lodnarbMusicNative } = require("../native/music") as typeof import("../native/music");
       await lodnarbMusicNative()?.setAdmitReason(reason);
     },
-    acquire: () => acquireEngine({ surface: "system", state: "loading" }),
+    acquire: () => acquireEngine({ surface: "system", state: "loading", reason: "music" }),
     release: (claim) => releaseEngine(claim),
     isBusy: () => currentEngineOwner() !== null,
   };
@@ -204,7 +204,7 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
     if (this.ports.isBusy?.()) {
       throw new Error(t("music.error.chatBusy"));
     }
-    const acquireFn = this.ports.acquire ?? (() => acquireEngine({ surface: "system", state: "loading" }));
+    const acquireFn = this.ports.acquire ?? (() => acquireEngine({ surface: "system", state: "loading", reason: "music" }));
     const taken = acquireFn();
     if (!taken.acquired) {
       throw new Error(taken.reason || t("music.error.chatBusy"));
@@ -305,7 +305,7 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
     // Recovery after an OS kill calls restore() with no activeClaim; take the system claim so
     // boot/chat loads wait until restore finishes.
     if (!this.activeClaim) {
-      const acquireFn = this.ports.acquire ?? (() => acquireEngine({ surface: "system", state: "loading" }));
+      const acquireFn = this.ports.acquire ?? (() => acquireEngine({ surface: "system", state: "loading", reason: "music" }));
       const taken = acquireFn();
       if (!taken.acquired) {
         throw new ChatRestoreError("load_failed", taken.reason || t("music.error.chatBusy"), token.mode === "bigmoe_suspended");
