@@ -56,10 +56,18 @@ export interface MusicModelState {
   error: MusicEngineError | null;
 }
 
+export interface MusicLastTransfer {
+  finished: boolean;
+  cancelled: boolean;
+  modelId: MusicModelId | null;
+  error: MusicEngineError | null;
+}
+
 export interface MusicModelsSnapshot {
   models: MusicModelState[];
   freeBytes: number | null;
   activeTransferId: MusicModelId | null;
+  lastTransfer?: MusicLastTransfer | null;
 }
 
 export interface MusicStartResult {

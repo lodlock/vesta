@@ -553,6 +553,28 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             null
         }
         if (activeId != null) putString("activeTransferId", activeId) else putNull("activeTransferId")
+        if (transfer != null && transfer.finished) {
+            val matchedId = (ModelManifest.BACKBONES + ModelManifest.VAE_F32)
+                .firstOrNull { transfer.label.contains(it.fileName) }?.id
+            val errMsg = transfer.error
+            val errCode = errMsg?.let { MusicBridgeCore.mapTransferErrorCode(it) }
+            val isCancelled = errCode == "cancelled"
+            putMap("lastTransfer", Arguments.createMap().apply {
+                putBoolean("finished", true)
+                putBoolean("cancelled", isCancelled)
+                if (matchedId != null) putString("modelId", matchedId) else putNull("modelId")
+                if (errMsg != null && !isCancelled) {
+                    putMap("error", Arguments.createMap().apply {
+                        putString("code", errCode ?: "engine_failed")
+                        putString("detail", errMsg)
+                    })
+                } else {
+                    putNull("error")
+                }
+            })
+        } else {
+            putNull("lastTransfer")
+        }
     }
 
     private fun startErrorMap(jobId: String, code: String, detail: String): WritableMap = Arguments.createMap().apply {

@@ -727,4 +727,78 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect(attempts).toBe(2);
     expect(await loadActiveSongMarker()).toBeNull();
   });
+
+  it("B11: reports started/progress/verified/error/cancel truthfully for early-returning async transfers", async () => {
+    const { MUSIC_MODELS } = require("../types") as typeof import("../types");
+    type Snap = import("../engine").MusicModelsSnapshot;
+    const listeners = new Set<(s: Snap) => void>();
+    const makeRows = (status: import("../engine").MusicModelTransferStatus, bytes = 0, err: import("../engine").MusicEngineError | null = null) =>
+      MUSIC_MODELS.map((asset) =>
+        asset.id === "yue2-3b-q5_k_m"
+          ? { asset, status, bytesDownloaded: bytes, verified: status === "installed", resumable: status === "downloading", filePath: status === "installed" ? "/m" : null, error: err }
+          : { asset, status: "not_installed" as const, bytesDownloaded: 0, verified: false, resumable: false, filePath: null, error: null },
+      );
+    let currentSnap: Snap = { models: makeRows("not_installed"), freeBytes: 1000, activeTransferId: null, lastTransfer: null };
+    const emit = (s: Snap) => {
+      currentSnap = s;
+      for (const l of listeners) l(s);
+    };
+
+    const asyncEngine: import("../engine").MusicEngine = {
+      isFake: false,
+      start: async (r) => ({ ok: true, jobId: r.jobId }),
+      state: async (jobId) => ({ status: "idle", jobId: jobId ?? null, progress: null, deviceUsed: null, error: null, startedAt: null, finishedAt: null }),
+      cancel: async () => {},
+      result: async () => null,
+      subscribeModels: (l) => { listeners.add(l); return () => { listeners.delete(l); }; },
+      models: {
+        list: async () => currentSnap.models,
+        freeBytes: async () => currentSnap.freeBytes,
+        // Return early immediately like LodnarbMusicModule.kt!
+        download: async (modelId) => ({ ok: true, modelId }),
+        resume: async (modelId) => ({ ok: true, modelId }),
+        verify: async (modelId) => ({ ok: true, modelId }),
+        importFile: async () => ({ ok: true, modelId: null }),
+        cancelTransfer: async () => {},
+        delete: async (modelId) => ({ ok: true, modelId }),
+      },
+    };
+    const { ports } = makePorts();
+    configureMusicDependencies({
+      engine: asyncEngine,
+      suspender: new RealChatEngineSuspender(ports),
+      songStore: new InMemoryMusicSongStore(),
+      filePicker: { pickModelFile: async () => ({ uri: "content://picker/model.gguf", name: "model.gguf", sizeBytes: 10 }) },
+    });
+
+    // 1. Download: says "started", NOT "SHA-256 verified", then progress, then verified on finish.
+    await useMusicAddonStore.getState().downloadModel("yue2-3b-q5_k_m");
+    expect(useMusicAddonStore.getState().modelsStatusText).toBe(t("music.models.downloadStarted", { model: "yue2-3b-q5_k_m" }));
+    emit({ models: makeRows("downloading", MUSIC_MODELS[0].sizeBytes / 2), freeBytes: 1000, activeTransferId: "yue2-3b-q5_k_m", lastTransfer: null });
+    expect(useMusicAddonStore.getState().modelsStatusText).toContain("50%");
+    emit({ models: makeRows("installed", MUSIC_MODELS[0].sizeBytes), freeBytes: 1000, activeTransferId: null, lastTransfer: { finished: true, cancelled: false, modelId: "yue2-3b-q5_k_m", error: null } });
+    expect(useMusicAddonStore.getState().modelsStatusText).toBe(t("music.models.verifyOk", { model: "yue2-3b-q5_k_m" }));
+
+    // 2. Import returning modelId: null says "started", NOT "Model import failed", then "Imported and verified".
+    emit({ models: makeRows("not_installed"), freeBytes: 1000, activeTransferId: null, lastTransfer: null });
+    await useMusicAddonStore.getState().importModel();
+    expect(useMusicAddonStore.getState().modelsStatusText).toBe(t("music.models.importStarted"));
+    emit({ models: makeRows("verifying", MUSIC_MODELS[0].sizeBytes), freeBytes: 1000, activeTransferId: "yue2-3b-q5_k_m", lastTransfer: null });
+    expect(useMusicAddonStore.getState().modelsStatusText).toContain(t("music.models.status.verifying"));
+    emit({ models: makeRows("installed", MUSIC_MODELS[0].sizeBytes), freeBytes: 1000, activeTransferId: null, lastTransfer: { finished: true, cancelled: false, modelId: "yue2-3b-q5_k_m", error: null } });
+    expect(useMusicAddonStore.getState().modelsStatusText).toBe(t("music.models.importDone", { model: "yue2-3b-q5_k_m" }));
+
+    // 3. Error: reported when transfer finishes with error.
+    await useMusicAddonStore.getState().verifyModel("yue2-3b-q5_k_m");
+    expect(useMusicAddonStore.getState().modelsStatusText).toBe(t("music.models.verifyStarted", { model: "yue2-3b-q5_k_m" }));
+    emit({ models: makeRows("failed", 0, { code: "sha256_mismatch" }), freeBytes: 1000, activeTransferId: null, lastTransfer: { finished: true, cancelled: false, modelId: "yue2-3b-q5_k_m", error: { code: "sha256_mismatch" } } });
+    expect(useMusicAddonStore.getState().modelsStatusText).toBe(t("music.models.verifyFailed", { reason: t("music.error.sha256Mismatch") }));
+
+    // 4. Cancel: reports cancelled.
+    await useMusicAddonStore.getState().downloadModel("yue2-3b-q5_k_m");
+    emit({ models: makeRows("downloading", 100), freeBytes: 1000, activeTransferId: "yue2-3b-q5_k_m", lastTransfer: null });
+    await useMusicAddonStore.getState().cancelModelTransfer();
+    emit({ models: makeRows("paused", 100), freeBytes: 1000, activeTransferId: null, lastTransfer: { finished: true, cancelled: true, modelId: "yue2-3b-q5_k_m", error: null } });
+    expect(useMusicAddonStore.getState().modelsStatusText).toBe(t("music.models.transferCancelled"));
+  });
 });

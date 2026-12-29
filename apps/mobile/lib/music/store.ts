@@ -125,6 +125,90 @@ let unsubPlayer: (() => void) | null = null;
 let hydratePromise: Promise<void> | null = null;
 let recoveryAttempted = false;
 
+interface PendingTransfer {
+  kind: "download" | "verify" | "import";
+  modelId: MusicModelId | null;
+  prevInstalledIds: Set<MusicModelId>;
+  seenActive: boolean;
+  cancelled: boolean;
+}
+let pendingTransfer: PendingTransfer | null = null;
+
+function isTransferActive(snapshot: MusicModelsSnapshot): boolean {
+  return (
+    snapshot.activeTransferId !== null ||
+    snapshot.models.some((m) => m.status === "downloading" || m.status === "verifying")
+  );
+}
+
+function transferStartedText(kind: PendingTransfer["kind"], modelId: MusicModelId | null): string {
+  if (kind === "import") return t("music.models.importStarted");
+  if (kind === "verify") return t("music.models.verifyStarted", { model: modelId ?? "" });
+  return t("music.models.downloadStarted", { model: modelId ?? "" });
+}
+
+function formatTransferFinished(pending: PendingTransfer, snapshot: MusicModelsSnapshot): string | null {
+  if (pending.cancelled || snapshot.lastTransfer?.cancelled) {
+    return t("music.models.transferCancelled");
+  }
+  const failKey =
+    pending.kind === "import"
+      ? "music.models.importFailed"
+      : pending.kind === "verify"
+        ? "music.models.verifyFailed"
+        : "music.models.downloadFailed";
+
+  const targetId = pending.modelId ?? snapshot.lastTransfer?.modelId ?? null;
+  const targetRow = targetId ? snapshot.models.find((m) => m.asset.id === targetId) ?? null : null;
+
+  if (snapshot.lastTransfer?.finished && snapshot.lastTransfer.error) {
+    return t(failKey, { reason: formatEngineError(snapshot.lastTransfer.error) });
+  }
+  if (targetRow?.status === "failed" && targetRow.error) {
+    return t(failKey, { reason: formatEngineError(targetRow.error) });
+  }
+  if (pending.kind === "import") {
+    const newlyInstalled =
+      (targetRow && targetRow.status === "installed" && targetRow.verified ? targetRow : null) ??
+      snapshot.models.find(
+        (m) => m.status === "installed" && m.verified && !pending.prevInstalledIds.has(m.asset.id),
+      ) ??
+      null;
+    if (newlyInstalled) {
+      return t("music.models.importDone", { model: newlyInstalled.asset.id });
+    }
+    const anyFailed = snapshot.models.find((m) => m.status === "failed" && m.error);
+    if (anyFailed?.error) {
+      return t("music.models.importFailed", { reason: formatEngineError(anyFailed.error) });
+    }
+    return null;
+  }
+  if (targetRow && targetRow.status === "installed" && targetRow.verified) {
+    return t("music.models.verifyOk", { model: targetRow.asset.id });
+  }
+  return null;
+}
+
+function handleTransferSnapshot(snapshot: MusicModelsSnapshot): string | null {
+  if (!pendingTransfer) return null;
+  if (isTransferActive(snapshot)) {
+    pendingTransfer.seenActive = true;
+    const activeRow = snapshot.activeTransferId
+      ? snapshot.models.find((m) => m.asset.id === snapshot.activeTransferId)
+      : snapshot.models.find((m) => m.status === "downloading" || m.status === "verifying");
+    if (activeRow) {
+      return `${activeRow.asset.id}: ${formatMusicModelStatus(activeRow)}`;
+    }
+    return transferStartedText(pendingTransfer.kind, pendingTransfer.modelId);
+  }
+  if (!pendingTransfer.seenActive && !snapshot.lastTransfer?.finished) {
+    return null;
+  }
+  const doneText = formatTransferFinished(pendingTransfer, snapshot);
+  pendingTransfer = null;
+  return doneText;
+}
+
 const ERROR_KEYS: Readonly<Record<MusicEngineError["code"], StringId>> = {
   invalid_request: "music.error.invalidRequest",
   model_missing: "music.error.modelMissing",
@@ -319,7 +403,10 @@ function attachSubscriptions(): void {
     : null;
   unsubModels = deps.engine.subscribeModels
     ? deps.engine.subscribeModels((models) => {
-        useMusicAddonStore.setState({ models });
+        const transferText = handleTransferSnapshot(models);
+        useMusicAddonStore.setState(
+          transferText !== null ? { models, modelsStatusText: transferText } : { models },
+        );
       })
     : null;
   unsubPlayer = deps.player.subscribe((playback) => {
@@ -363,6 +450,7 @@ export function resetMusicDependenciesForTests(): void {
   unsubPlayer = null;
   hydratePromise = null;
   recoveryAttempted = false;
+  pendingTransfer = null;
   resetMusicRecoveryForTests();
   useMusicAddonStore.setState({
     loaded: false,
@@ -670,50 +758,132 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   },
 
   downloadModel: async (modelId) => {
+    const prevInstalledIds = new Set(
+      get().models.models.filter((m) => m.status === "installed").map((m) => m.asset.id),
+    );
+    pendingTransfer = { kind: "download", modelId, prevInstalledIds, seenActive: false, cancelled: false };
+    set((s) => ({
+      models: { ...s.models, lastTransfer: null },
+      modelsStatusText: t("music.models.downloadStarted", { model: modelId }),
+    }));
     const res = await deps.engine.models.download(modelId);
+    if (!res.ok) {
+      pendingTransfer = null;
+      await get().refreshModels();
+      set({ modelsStatusText: t("music.models.downloadFailed", { reason: formatEngineError(res.error) }) });
+      return;
+    }
     await get().refreshModels();
-    set({
-      modelsStatusText: res.ok
-        ? t("music.models.verifyOk", { model: modelId })
-        : t("music.models.downloadFailed", { reason: formatEngineError(res.error) }),
-    });
+    const snap = get().models;
+    if (pendingTransfer && !isTransferActive(snap) && deps.engine.isFake && !deps.engine.subscribeModels) {
+      const done = formatTransferFinished(pendingTransfer, snap);
+      pendingTransfer = null;
+      if (done) set({ modelsStatusText: done });
+    } else if (pendingTransfer && !isTransferActive(snap) && snap.lastTransfer?.finished) {
+      const done = formatTransferFinished(pendingTransfer, snap);
+      pendingTransfer = null;
+      if (done) set({ modelsStatusText: done });
+    }
   },
 
   resumeModel: async (modelId) => {
+    const prevInstalledIds = new Set(
+      get().models.models.filter((m) => m.status === "installed").map((m) => m.asset.id),
+    );
+    pendingTransfer = { kind: "download", modelId, prevInstalledIds, seenActive: false, cancelled: false };
+    set((s) => ({
+      models: { ...s.models, lastTransfer: null },
+      modelsStatusText: t("music.models.downloadStarted", { model: modelId }),
+    }));
     const res = await deps.engine.models.resume(modelId);
+    if (!res.ok) {
+      pendingTransfer = null;
+      await get().refreshModels();
+      set({ modelsStatusText: t("music.models.downloadFailed", { reason: formatEngineError(res.error) }) });
+      return;
+    }
     await get().refreshModels();
-    set({
-      modelsStatusText: res.ok
-        ? t("music.models.verifyOk", { model: modelId })
-        : t("music.models.downloadFailed", { reason: formatEngineError(res.error) }),
-    });
+    const snap = get().models;
+    if (pendingTransfer && !isTransferActive(snap) && deps.engine.isFake && !deps.engine.subscribeModels) {
+      const done = formatTransferFinished(pendingTransfer, snap);
+      pendingTransfer = null;
+      if (done) set({ modelsStatusText: done });
+    } else if (pendingTransfer && !isTransferActive(snap) && snap.lastTransfer?.finished) {
+      const done = formatTransferFinished(pendingTransfer, snap);
+      pendingTransfer = null;
+      if (done) set({ modelsStatusText: done });
+    }
   },
 
   verifyModel: async (modelId) => {
+    const prevInstalledIds = new Set(
+      get().models.models.filter((m) => m.status === "installed").map((m) => m.asset.id),
+    );
+    pendingTransfer = { kind: "verify", modelId, prevInstalledIds, seenActive: false, cancelled: false };
+    set((s) => ({
+      models: { ...s.models, lastTransfer: null },
+      modelsStatusText: t("music.models.verifyStarted", { model: modelId }),
+    }));
     const res = await deps.engine.models.verify(modelId);
+    if (!res.ok) {
+      pendingTransfer = null;
+      await get().refreshModels();
+      set({ modelsStatusText: t("music.models.verifyFailed", { reason: formatEngineError(res.error) }) });
+      return;
+    }
     await get().refreshModels();
-    set({
-      modelsStatusText: res.ok
-        ? t("music.models.verifyOk", { model: modelId })
-        : t("music.models.verifyFailed", { reason: formatEngineError(res.error) }),
-    });
+    const snap = get().models;
+    if (pendingTransfer && !isTransferActive(snap) && deps.engine.isFake && !deps.engine.subscribeModels) {
+      const done = formatTransferFinished(pendingTransfer, snap);
+      pendingTransfer = null;
+      if (done) set({ modelsStatusText: done });
+    } else if (pendingTransfer && !isTransferActive(snap) && snap.lastTransfer?.finished) {
+      const done = formatTransferFinished(pendingTransfer, snap);
+      pendingTransfer = null;
+      if (done) set({ modelsStatusText: done });
+    }
   },
 
   importModel: async () => {
     const picked = await deps.filePicker.pickModelFile();
     if (!picked) return;
+    const prevInstalledIds = new Set(
+      get().models.models.filter((m) => m.status === "installed").map((m) => m.asset.id),
+    );
+    pendingTransfer = { kind: "import", modelId: null, prevInstalledIds, seenActive: false, cancelled: false };
+    set((s) => ({
+      models: { ...s.models, lastTransfer: null },
+      modelsStatusText: t("music.models.importStarted"),
+    }));
     const res = await deps.engine.models.importFile(picked.uri);
+    if (!res.ok) {
+      pendingTransfer = null;
+      await get().refreshModels();
+      set({ modelsStatusText: t("music.models.importFailed", { reason: formatEngineError(res.error) }) });
+      return;
+    }
+    if (pendingTransfer && res.modelId) pendingTransfer.modelId = res.modelId;
     await get().refreshModels();
-    set({
-      modelsStatusText: res.ok && res.modelId
-        ? t("music.models.importDone", { model: res.modelId })
-        : t("music.models.importFailed", { reason: formatEngineError(res.error) }),
-    });
+    const snap = get().models;
+    if (pendingTransfer && !isTransferActive(snap) && deps.engine.isFake && !deps.engine.subscribeModels) {
+      const done = formatTransferFinished(pendingTransfer, snap);
+      pendingTransfer = null;
+      if (done) set({ modelsStatusText: done });
+    } else if (pendingTransfer && !isTransferActive(snap) && snap.lastTransfer?.finished) {
+      const done = formatTransferFinished(pendingTransfer, snap);
+      pendingTransfer = null;
+      if (done) set({ modelsStatusText: done });
+    }
   },
 
   cancelModelTransfer: async () => {
+    if (pendingTransfer) pendingTransfer.cancelled = true;
     await deps.engine.models.cancelTransfer();
     await get().refreshModels();
+    if (pendingTransfer && !isTransferActive(get().models)) {
+      pendingTransfer = null;
+      set({ modelsStatusText: t("music.models.transferCancelled") });
+    }
   },
 
   deleteModel: async (modelId) => {

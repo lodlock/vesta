@@ -58,6 +58,7 @@ function mapModelsSnapshot(raw: NativeMusicModelsSnapshot): MusicModelsSnapshot 
     ),
     freeBytes: raw.freeBytes,
     activeTransferId: raw.activeTransferId,
+    lastTransfer: raw.lastTransfer ?? null,
   };
 }
 

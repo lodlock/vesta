@@ -26,6 +26,12 @@ export interface NativeMusicModelsSnapshot {
   models: NativeMusicModelRow[];
   freeBytes: number | null;
   activeTransferId: MusicModelId | null;
+  lastTransfer?: {
+    finished: boolean;
+    cancelled: boolean;
+    modelId: MusicModelId | null;
+    error: MusicEngineError | null;
+  } | null;
 }
 
 export interface LodnarbMusicNative {
