@@ -6,13 +6,24 @@ import java.io.IOException
 /**
  * Pure JVM cleanup helpers for YuE2 song output folders (`no_backup/music/outputs/<id>/`).
  *
- * Ensures deleting song texts removes replay/job/info JSON files and strips embedded metadata
- * tags from audio files, and cancelling a job removes its folder and checkpoints completely.
+ * Uses a strict allow-list: keeps ONLY audio files (`.mp3`, `.flac`, `.wav`) and deletes
+ * everything else (`song.abc`, `song.json`, `job.json`, `job.json.queued`, `job.json.tmp`,
+ * `info.json`, checkpoints, and any future side file added by the library).
  */
 internal object MusicLibraryCleanup {
     private val SAFE_ID = Regex("^[A-Za-z0-9][A-Za-z0-9_.-]{0,179}$")
-    private val TEXT_SIDE_FILES = setOf("job.json", "job.json.queued", "info.json", "song.json")
-    private val STRIPPABLE_EXTS = setOf("mp3", "flac", "wav")
+    private val ALLOWED_AUDIO_EXTS = setOf("mp3", "flac", "wav")
+
+    data class ScrubResult(
+        val scrubbed: Boolean,
+        val failed: Boolean,
+    )
+
+    data class ScrubAllResult(
+        val scrubbedFolders: Int,
+        val failedFolders: Int,
+        val skippedRunningFolders: Int,
+    )
 
     /** Resolves `outputsDir/<libraryId>` only when strictly inside `outputsDir`. */
     fun resolveSafeSongDir(outputsDir: File, libraryId: String): File? {
@@ -27,36 +38,109 @@ internal object MusicLibraryCleanup {
     }
 
     /**
-     * Deletes YuE2 replay/job/info files (which contain style, lyrics, ABC, and settings)
-     * and strips embedded tags from any MP3/FLAC/WAV file in `songDir`.
-     * Returns true when any text file or audio tag strip ran without error.
+     * Allow-list scrub for a single finished song folder:
+     * - Deletes every file/directory except `.mp3`, `.flac`, `.wav` audio files.
+     * - Strips embedded metadata tags from every audio file and reports any failure honestly.
+     * - Optional `recheckDelayMs` + `onBeforeRecheck` guards against YuE2's async `embedRecipe`
+     *   thread writing tags back right after generation finishes.
      */
-    fun scrubSongTexts(songDir: File): Boolean {
-        if (!songDir.isDirectory) return false
-        var touched = false
-        val children = songDir.listFiles() ?: return false
+    fun scrubSongTexts(
+        songDir: File,
+        recheckDelayMs: Long = 0L,
+        onBeforeRecheck: (() -> Unit)? = null,
+    ): ScrubResult {
+        if (!songDir.isDirectory) return ScrubResult(scrubbed = false, failed = false)
+        var scrubbedAny = false
+        var failedAny = false
+        val children = songDir.listFiles() ?: return ScrubResult(scrubbed = false, failed = true)
+        val audioFiles = mutableListOf<File>()
+
         for (child in children) {
-            if (!child.isFile) continue
-            if (child.name.lowercase() in TEXT_SIDE_FILES) {
-                if (child.delete()) touched = true
-            } else if (child.extension.lowercase() in STRIPPABLE_EXTS) {
-                val temp = File(songDir, ".strip-${System.nanoTime()}-${child.name}")
-                try {
-                    AudioMetadataStripper.stripTo(child, temp)
-                    if (!temp.renameTo(child)) {
-                        temp.copyTo(child, overwrite = true)
-                        temp.delete()
+            if (child.isFile && child.extension.lowercase() in ALLOWED_AUDIO_EXTS) {
+                audioFiles.add(child)
+                continue
+            }
+            // Delete every non-audio file (song.abc, song.json, job.json*, info.json, checkpoints, etc.)
+            // and any unexpected subdirectory.
+            val deleted = if (child.isDirectory) child.deleteRecursively() else child.delete()
+            if (deleted) {
+                scrubbedAny = true
+            } else if (child.exists()) {
+                failedAny = true
+            }
+        }
+
+        val postFirstStrip = mutableListOf<Triple<File, Long, Long>>()
+        for (audio in audioFiles) {
+            val ok = stripInPlace(songDir, audio)
+            if (ok) {
+                scrubbedAny = true
+                postFirstStrip.add(Triple(audio, audio.length(), audio.lastModified()))
+            } else {
+                failedAny = true
+            }
+        }
+
+        // Guard against YuE2's async embedRecipe thread re-writing tags after completion.
+        if (postFirstStrip.isNotEmpty() && (recheckDelayMs > 0L || onBeforeRecheck != null)) {
+            if (recheckDelayMs > 0L) {
+                try { Thread.sleep(recheckDelayMs) } catch (_: InterruptedException) {}
+            }
+            onBeforeRecheck?.invoke()
+            for ((audio, prevSize, prevMtime) in postFirstStrip) {
+                if (!audio.isFile) continue
+                if (audio.length() != prevSize || audio.lastModified() != prevMtime) {
+                    if (!stripInPlace(songDir, audio)) {
+                        failedAny = true
                     }
-                    touched = true
-                } catch (_: Throwable) {
-                    temp.delete()
                 }
             }
         }
-        return touched
+
+        return ScrubResult(scrubbed = scrubbedAny && !failedAny, failed = failedAny)
     }
 
-    /** Removes a cancelled song's entire output folder, including job files and checkpoints. */
+    /**
+     * Scrubs every finished song folder under `outputsDir`, skipping any folder whose name
+     * is in `skipIds` (e.g. a song currently being generated).
+     */
+    fun scrubAllSongTexts(outputsDir: File, skipIds: Set<String> = emptySet()): ScrubAllResult {
+        val dirs = outputsDir.listFiles() ?: return ScrubAllResult(0, 0, 0)
+        var scrubbed = 0
+        var failed = 0
+        var skipped = 0
+        for (dir in dirs) {
+            if (!dir.isDirectory) continue
+            if (dir.name in skipIds) {
+                skipped += 1
+                continue
+            }
+            val res = scrubSongTexts(dir)
+            if (res.failed) {
+                failed += 1
+            } else if (res.scrubbed) {
+                scrubbed += 1
+            }
+        }
+        return ScrubAllResult(scrubbedFolders = scrubbed, failedFolders = failed, skippedRunningFolders = skipped)
+    }
+
+    private fun stripInPlace(songDir: File, audio: File): Boolean {
+        val temp = File(songDir, ".strip-${System.nanoTime()}-${audio.name}")
+        return try {
+            AudioMetadataStripper.stripTo(audio, temp)
+            if (!temp.renameTo(audio)) {
+                temp.copyTo(audio, overwrite = true)
+                temp.delete()
+            }
+            true
+        } catch (_: Throwable) {
+            temp.delete()
+            false
+        }
+    }
+
+    /** Removes a cancelled or failed song's entire output folder, including job files and checkpoints. */
     fun removeJobAndCheckpoints(songDir: File): Boolean {
         if (!songDir.exists()) return false
         return songDir.deleteRecursively()

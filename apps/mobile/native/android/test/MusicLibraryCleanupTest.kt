@@ -1,5 +1,6 @@
 package com.postcog.lodnarb
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -51,27 +52,93 @@ class MusicLibraryCleanupTest {
         }
     }
 
-    @Test fun `scrubSongTexts removes replay, job, info files and embedded tags so marker is nowhere`() {
+    @Test fun `B4 scrubSongTexts keeps only audio and deletes song_abc, job_tmp, checkpoints, unknown files, and tags`() {
         val outputs = tempOutputs()
         try {
-            val songDir = File(outputs, "song-b9").apply { mkdirs() }
-            val marker = "SECRET_LYRIC_AND_RECIPE_MARKER"
+            val songDir = File(outputs, "song-b4").apply { mkdirs() }
+            val marker = "SECRET_LYRIC_SCORE_AND_RECIPE_MARKER"
+            File(songDir, "song.abc").writeText("X:1\n% $marker\nCDEF")
             File(songDir, "song.json").writeText("{\"lyrics\":\"$marker\"}")
             File(songDir, "job.json").writeText("{\"style\":\"$marker\"}")
             File(songDir, "job.json.queued").writeText("{\"abc\":\"$marker\"}")
+            File(songDir, "job.json.tmp").writeText("{\"tmp\":\"$marker\"}")
             File(songDir, "info.json").writeText("{\"title\":\"$marker\"}")
+            File(songDir, "checkpoint.bckp").writeText(marker)
+            File(songDir, "future_sidecar.txt").writeText(marker)
+            File(songDir, "sub").apply { mkdirs() }.let { File(it, "nested.txt").writeText(marker) }
             val audio = File(songDir, "song.mp3").apply { writeBytes(taggedMp3(marker)) }
 
             assertTrue(anyFileContains(songDir, marker))
-            assertTrue(MusicLibraryCleanup.scrubSongTexts(songDir))
+            val res = MusicLibraryCleanup.scrubSongTexts(songDir)
+            assertTrue(res.scrubbed)
+            assertFalse(res.failed)
 
-            assertFalse(File(songDir, "song.json").exists())
-            assertFalse(File(songDir, "job.json").exists())
-            assertFalse(File(songDir, "job.json.queued").exists())
-            assertFalse(File(songDir, "info.json").exists())
-            assertTrue(audio.isFile)
-            assertTrue(audio.length() > 0L)
+            val remaining = songDir.listFiles()!!.map { it.name }
+            assertEquals(listOf("song.mp3"), remaining)
+            assertTrue(audio.isFile && audio.length() > 0L)
             assertFalse(anyFileContains(songDir, marker))
+        } finally {
+            outputs.deleteRecursively()
+        }
+    }
+
+    @Test fun `B4 reports tag-strip failure honestly and catches late async embedRecipe write`() {
+        val outputs = tempOutputs()
+        try {
+            // 1. Corrupt MP3 that cannot be stripped -> failed = true, scrubbed = false.
+            val badDir = File(outputs, "song-bad").apply { mkdirs() }
+            File(badDir, "song.mp3").writeText("NOT_A_VALID_MP3")
+            val badRes = MusicLibraryCleanup.scrubSongTexts(badDir)
+            assertTrue(badRes.failed)
+            assertFalse(badRes.scrubbed)
+
+            // 2. Late embedRecipe write right after first strip -> recheck strips it out.
+            val lateDir = File(outputs, "song-late").apply { mkdirs() }
+            val marker = "LATE_EMBED_MARKER"
+            val audio = File(lateDir, "song.mp3").apply { writeBytes(taggedMp3(marker)) }
+            val res = MusicLibraryCleanup.scrubSongTexts(
+                lateDir,
+                recheckDelayMs = 0L,
+                onBeforeRecheck = {
+                    val retagged = taggedMp3(marker)
+                    audio.writeBytes(retagged)
+                    audio.setLastModified(System.currentTimeMillis() + 5000L)
+                },
+            )
+            assertTrue(res.scrubbed)
+            assertFalse(res.failed)
+            assertFalse(anyFileContains(lateDir, marker))
+        } finally {
+            outputs.deleteRecursively()
+        }
+    }
+
+    @Test fun `B5 scrubAllSongTexts skips the running song folder untouched`() {
+        val outputs = tempOutputs()
+        try {
+            val runningDir = File(outputs, "running-song").apply { mkdirs() }
+            val doneDir = File(outputs, "done-song").apply { mkdirs() }
+            val marker = "RUNNING_AND_DONE_MARKER"
+            File(runningDir, "job.json").writeText(marker)
+            File(runningDir, "song.abc").writeText(marker)
+            File(runningDir, "song.mp3").writeBytes(taggedMp3(marker))
+            File(doneDir, "job.json").writeText(marker)
+            File(doneDir, "song.abc").writeText(marker)
+            File(doneDir, "song.mp3").writeBytes(taggedMp3(marker))
+
+            val res = MusicLibraryCleanup.scrubAllSongTexts(outputs, skipIds = setOf("running-song"))
+            assertEquals(1, res.scrubbedFolders)
+            assertEquals(0, res.failedFolders)
+            assertEquals(1, res.skippedRunningFolders)
+
+            // Running folder MUST be completely untouched.
+            assertTrue(File(runningDir, "job.json").isFile)
+            assertTrue(File(runningDir, "song.abc").isFile)
+            assertTrue(anyFileContains(runningDir, marker))
+            // Finished folder MUST be completely clean.
+            assertFalse(File(doneDir, "job.json").exists())
+            assertFalse(File(doneDir, "song.abc").exists())
+            assertFalse(anyFileContains(doneDir, marker))
         } finally {
             outputs.deleteRecursively()
         }

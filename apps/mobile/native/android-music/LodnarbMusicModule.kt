@@ -361,7 +361,9 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                     promise.resolve(false)
                     return@execute
                 }
-                promise.resolve(MusicLibraryCleanup.scrubSongTexts(safeDir))
+                // Wait briefly and re-check in case YuE2's async embedRecipe thread writes tags after completion.
+                val res = MusicLibraryCleanup.scrubSongTexts(safeDir, recheckDelayMs = 600L)
+                promise.resolve(res.scrubbed && !res.failed)
             } catch (_: Throwable) {
                 promise.resolve(false)
             }
@@ -372,14 +374,13 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
     fun scrubAllSongTexts(promise: Promise) {
         worker.execute {
             try {
-                var count = 0
-                val dirs = studio.outputs.listFiles() ?: emptyArray()
-                for (dir in dirs) {
-                    if (dir.isDirectory && MusicLibraryCleanup.scrubSongTexts(dir)) {
-                        count += 1
-                    }
+                val activeIds = mutableSetOf<String>()
+                if (studio.generationRunning) {
+                    currentLibraryId?.let { activeIds.add(it) }
+                    currentJobId?.let { activeIds.add(it) }
                 }
-                promise.resolve(count)
+                val res = MusicLibraryCleanup.scrubAllSongTexts(studio.outputs, skipIds = activeIds)
+                promise.resolve(res.scrubbedFolders)
             } catch (_: Throwable) {
                 promise.resolve(0)
             }
