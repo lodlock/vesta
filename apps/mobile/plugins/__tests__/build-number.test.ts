@@ -655,10 +655,20 @@ describe("concurrent allocation", () => {
 describe("the repository's own seed", () => {
   const MOBILE_ROOT = path.resolve(__dirname, "..", "..");
 
+  const seed = () => counter.parseBuildNumber(fs.readFileSync(counter.seedPath(MOBILE_ROOT), "utf8"), counter.SEED_FILENAME);
+
   it("is tracked, parses, and is the documented floor", () => {
-    const text = fs.readFileSync(counter.seedPath(MOBILE_ROOT), "utf8");
-    // The start of the rule shared by the PC and GitHub; see the seed's comment.
-    expect(counter.parseBuildNumber(text, counter.SEED_FILENAME)).toBe(counter.LANE_BASE);
+    // The last build made on the PC before the first one on GitHub; see the seed's comment.
+    expect(seed()).toBe(14054);
+  });
+
+  it("keeps a first build on GitHub above every app made before, also with a wrong clock", () => {
+    const env = { GITHUB_ACTIONS: "true", LODNARB_BUILD_NUMBERS: "github" };
+    for (const now of ["2020-01-01", "2026-12-29T05:00Z", "2027-01-01"]) {
+      const { next } = allocate(makeRepo(seed()).mobile, { env, now: () => new Date(now) });
+      expect(next).toBeGreaterThan(14054);
+      expect(next % 2).toBe(1);
+    }
   });
 });
 

@@ -1,6 +1,6 @@
 # Offline bug reports and wishes
 
-Status: implemented in source for the trip (2026-12-27); not yet on a phone. Code:
+Status: implemented in source (2026-12-27). Code:
 `apps/mobile/lib/bug-reports/`, screens `apps/mobile/app/bug-report*.tsx`, native part
 `LodnarbBugReportModule.kt`.
 

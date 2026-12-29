@@ -58,6 +58,7 @@ describe("prepare-engine", () => {
     const entries = JSON.parse(fs.readFileSync(manifest(), "utf8"));
     expect(entries.map((e: { path: string }) => e.path)).toEqual([`lib/arm64-v8a/${SERVER}`, `lib/arm64-v8a/${HTP}`]);
     expect(entries[0].commit).toBe(COMMIT);
+    expect(entries[0].source).toBe("https://github.com/lodlock/Bestagon");
   });
 
   it.each([

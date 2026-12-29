@@ -47,7 +47,8 @@ phone's memory. LODNARB runs it as a process of its own; the lane's id is `bigmo
    network rule of the build allows unencrypted traffic to that address and to no other.
 6. **The two libraries are a pair.** Their hashes are pinned in
    `plugins/bigmoe-engine-hashes.json`, the one place for them, checked at prebuild and
-   again after Gradle's last step on them. Never replace one alone.
+   again after Gradle's last step on them. Never replace one alone. Their source is the commit in
+   `plugins/bestagon-source.json`; both files change together.
 
 ## Memory before a start
 

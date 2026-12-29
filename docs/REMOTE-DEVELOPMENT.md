@@ -22,13 +22,16 @@ voice, the lock screen. Say in your report which of these your change touches.
 
 ## Where things are
 
+[STATUS.md](STATUS.md) says where the work stands, what comes next and which traps are known.
+Read it first, and keep it current.
+
 `CLAUDE.md` has the rules that hold everywhere, a map of the folders and which
 document to read before changing what. `AGENTS.md` has the working rules.
 `docs/BUGS.md` lists known bugs. `docs/ROADMAP.md` and `DEVELOPMENT_INDEX.md`
 list planned work.
 
 Some documents mention things that exist only on the maintainer's PC and are missing
-here on purpose: the `.local/` folder with the handoff file, `.worktrees/`, the
+here on purpose: the `.local/` folder with its handoff file (here STATUS.md takes its place), `.worktrees/`, the
 shared build-number ledger, models, older APKs, and phone logs. Do not
 recreate them. If a task needs one, ask for the facts.
 
@@ -58,7 +61,11 @@ Every push runs type check and tests (*Actions → Public APK*). An app is built
 To build without another change:
 `git commit --allow-empty -m "build: test app [apk]"`.
 
-The maintainer must then approve the signature on the run's page. The app
+Without the button *Run workflow* (it needs the workflow on the default branch), the first way works.
+
+The maintainer must then approve the signature on the run's page: *Review deployments →
+official-signing → Approve*. A change to `.github/`, `scripts/`, `plugins/` or the dependencies is worth a
+look before that. The app
 appears under *Releases* as `apk-<number>`. Its notes give the commit, the size and the
 data version. If only the publishing step failed, the app is in the run's
 *Artifacts*, inside a zip. Artifacts are kept for 60 days, releases until deleted.
@@ -71,11 +78,32 @@ Qualcomm or its SDK got into the app: remove it, never relax the gate.
 Android does not install a lower number over a higher one. So build the earlier
 app again: *Run workflow*, and in the list of branches choose *Tags*, then
 `apk-<number>`. It is the old code with a new, higher number. It replaces the bad app and
-keeps chats, settings and models.
+keeps chats, settings and models. It also gets the engine it had, because the engine's commit is in the code.
+Without the button: `git switch -c back apk-<number>`, an empty commit with `[apk]`, push.
 
 The exception is the data version in the release notes. If the bad app had a
 higher one than the earlier app, the stored data was already changed, and the
 earlier code has to be checked against it first.
+
+## Updating a phone
+
+1. Wait until the new app is under *Releases*. Then build the app that is on the phone once more, as above.
+   That is the spare: the same code with a higher number.
+2. Download both. Install the new one with "Update". Keep the spare as a file, not installed.
+3. If Android offers a separate app or reports a conflict: stop. **Never uninstall**, that deletes chats and models.
+4. While there is still a connection, check in airplane mode: the number under Settings → About, an old chat, an answer
+   from a model, a timer, a reminder with the screen off, voice.
+5. If something important is broken, install the spare, unless the data version differs.
+
+## If a run is red
+
+| What it says | What to do |
+|---|---|
+| Missing signing secrets | only the maintainer can add them, from the PC with the key |
+| Type check and tests | read the log, repair, push |
+| Bestagon engine | the app is still built, without NPU, and its notes say why. RELEASING.md, "Bestagon engine" |
+| `PUBLIC GATE: REFUSED` | the lines above name the file |
+| Only "Publish the prerelease" | the app is good: *Artifacts* on the run's page |
 
 ## Bug reports
 
@@ -92,7 +120,7 @@ Not yet measured on GitHub; replace these with real times after the first runs.
 |---|---|
 | Type check and tests | 5 to 15 minutes |
 | App, after approval | 30 to 60 minutes; it has no cache and needs none |
-| Bestagon engine, when switched on and not cached | about 90 minutes: Bestagon's own build of the same compiler took 82 and 92 |
+| Bestagon engine, not cached | about 90 minutes: Bestagon's own build of the same compiler took 82 and 92 |
 | Bestagon engine from the cache | a few minutes |
 
-The app is about 52 MB (measured on a PC build, without the engine).
+The app is about 61 MB with the engine (measured on a PC build).

@@ -63,14 +63,16 @@ jobs:
         continue-on-error: true
 
   # The Bestagon engine (NPU without any Qualcomm file), compiled here from
-  # public sources. It runs only when the repository variable BESTAGON_TAG names
-  # a tag of lodlock/Bestagon, and it never stops the app: without a usable
-  # engine the app is built without it and its notes say so.
+  # public sources. Which commit of Bestagon is in the repository itself:
+  # apps/mobile/plugins/bestagon-source.json, so every app, also an earlier one
+  # built again, gets the engine it was made for. The repository variable
+  # BESTAGON_ENGINE set to "off" switches the job off. It never stops the app:
+  # without a usable engine the app is built without it and its notes say why.
   # This job has no secret. docs/RELEASING.md, "Bestagon engine".
   engine:
     name: Bestagon engine
     if: >-
-      vars.BESTAGON_TAG != '' && (
+      vars.BESTAGON_ENGINE != 'off' && (
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
       contains(github.event.head_commit.message, '[apk]'))
@@ -78,15 +80,35 @@ jobs:
     timeout-minutes: 350
     outputs:
       commit: ${{ steps.source.outputs.commit }}
+      problem: ${{ steps.source.outputs.problem }}
     steps:
+      # As below: this job compiles code of others and needs no token.
       - uses: actions/checkout@v7
         with:
-          repository: lodlock/Bestagon
-          ref: refs/tags/${{ vars.BESTAGON_TAG }}
-          # As below: this job compiles code of others and needs no token.
+          path: lodnarb
+          sparse-checkout: |
+            apps/mobile/plugins
+            apps/mobile/scripts
           persist-credentials: false
-      - id: source
-        run: echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # Is the pinned commit on GitHub, and does it promise the files LODNARB
+      # expects? Seconds here instead of an error after two hours.
+      - name: Which Bestagon commit?
+        id: source
+        run: |
+          if out=$(node lodnarb/apps/mobile/scripts/engine-pin.js 2>&1); then
+            echo "$out" | tee -a "$GITHUB_OUTPUT"
+          else
+            out=$(echo "$out" | tail -n 1)
+            echo "problem=$out" >> "$GITHUB_OUTPUT"
+            echo "::error::$out"
+            exit 1
+          fi
+      # Replaces the files of the checkout above.
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ steps.source.outputs.repository }}
+          ref: ${{ steps.source.outputs.commit }}
+          persist-credentials: false
       # The compiler takes an hour or more, so it is kept as soon as it is
       # ready, also when the engine then fails. The finished engine is kept too.
       # Both are read on every scheduled run, which restarts GitHub's seven days.
@@ -228,21 +250,25 @@ jobs:
         env:
           RESULT: ${{ needs.engine.result }}
           COMMIT: ${{ needs.engine.outputs.commit }}
+          PROBLEM: ${{ needs.engine.outputs.problem }}
         run: |
           note="Without the Bestagon engine: no model runs on the NPU."
           if [ "$RESULT" = success ]; then
             code=0
-            node apps/mobile/scripts/prepare-engine.js "$RUNNER_TEMP/engine" "$COMMIT" "$RUNNER_TEMP/engine.json" || code=$?
+            out=$(node apps/mobile/scripts/prepare-engine.js "$RUNNER_TEMP/engine" "$COMMIT" "$RUNNER_TEMP/engine.json" 2>&1) || code=$?
+            echo "$out"
             if [ "$code" = 0 ]; then
               note="With the Bestagon engine, built here from public sources at commit $COMMIT."
               echo "manifest=$RUNNER_TEMP/engine.json" >> "$GITHUB_OUTPUT"
             elif [ "$code" = 3 ]; then
-              echo "::warning::The Bestagon engine was built but cannot be used; see the lines above. The app is built without it."
+              note="$note $(echo "$out" | tail -n 1)"
+              echo "::warning::The app is built without the Bestagon engine. $(echo "$out" | tail -n 1)"
             else
               exit "$code"
             fi
           elif [ "$RESULT" != skipped ]; then
-            echo "::warning::The Bestagon engine could not be built. The app is built without it."
+            note="$note ${PROBLEM:-The engine could not be built; see the job of that name.}"
+            echo "::warning::The app is built without the Bestagon engine. ${PROBLEM:-See the job of that name.}"
           fi
           echo "note=$note" >> "$GITHUB_OUTPUT"
 

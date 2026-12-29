@@ -38,4 +38,8 @@
 # (LANE_BASE in plugins/build-number.js): from here on numbers follow the
 # clock, even on a PC and odd on GitHub, so the later build is always the
 # higher one. Do not set it below 2000 again.
-VERSION_CODE=2000
+#
+# RAISED 2026-12-28 to 14054, the last build made on the PC before the first one on
+# GitHub. The clock already puts GitHub above it; with the floor this also holds when
+# a clock is wrong.
+VERSION_CODE=14054

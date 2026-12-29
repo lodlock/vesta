@@ -13,7 +13,7 @@ const fs = require("fs");
 const path = require("path");
 
 const MOBILE = path.resolve(__dirname, "..");
-const SOURCE = "https://github.com/lodlock/Bestagon";
+const SOURCE = `https://github.com/${require("../plugins/bestagon-source.json").repository}`;
 
 function prepare(built, commit, manifestFile, mobileRoot = MOBILE) {
   const pluginFile = path.join(mobileRoot, "plugins", "with-bigmoe-engine.js");

@@ -1,5 +1,8 @@
 # Brief 010: a public app built by GitHub (PC part), 25 December 2026
 
+> State of 25 December. Since then the engine's commit is in the repository instead of `BESTAGON_TAG`, and GPU
+> modes run through llama.rn. Current: `docs/STATUS.md` and `docs/RELEASING.md`.
+
 Goal: GitHub builds a LODNARB app without any Qualcomm binary, which installs over
 the app on the phone (0.4.1.1223, official certificate).
 

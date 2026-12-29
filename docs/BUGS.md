@@ -5073,6 +5073,14 @@ row; it now asks the engine.
 - The guard ended a load 1 GB above Android's limit, so a load that fits could be ended. Its limit is now the
   engine's own critical level. **To check on a phone,** with a small model only.
 
+### 171. A version tag publishes an app without the NPU engine
+**Status:** Open (found 2026-12-28 by reading the workflows; neither has run on GitHub).
+
+- `release.yml` builds the public profile but has no step for the Bestagon engine; only `public-apk.yml` has. Over
+  an app with the engine, the release would take the NPU modes away. Data and models stay.
+- Until then use *Public APK* for every app. `release.yml` also uses actions that are not GitHub's own in the job
+  that holds the signing key.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

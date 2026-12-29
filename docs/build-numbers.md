@@ -117,6 +117,10 @@ next         = the larger of the clock number and (highest known number + 1),
 - "Later" means when the number was given out, at the start of the Gradle run.
 - Numbers grow by about a million a year. Android's limit is 2.1 billion.
 
+- A clock that is wrong cannot lead below the tracked seed. It stands at 14054, the last
+  build made on the PC before the first one on GitHub, so GitHub's lowest possible number is 14055.
+  By the clock it is much higher: 22161 on 1 January 2027, 0:00 UTC.
+
 GitHub sets `LODNARB_BUILD_NUMBERS=github`, which is refused outside GitHub
 Actions. It keeps its state in the runner's own checkout.
 

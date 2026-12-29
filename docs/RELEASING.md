@@ -385,12 +385,43 @@ with a coding agent.
    gh secret list --repo lodlock/vesta --env official-signing
    ```
 5. **Make the branch with the workflow the default branch**
-   (*Settings → General → Default branch*). GitHub shows the "Run workflow"
-   button only for workflows on the default branch, and new branches
-   start from it. Publishing a prerelease from a branch whose workflow files differ from the
-   default branch may also be refused.
-6. **Try it before you depend on it:** run `Public APK` once and install the
-   result.
+   (*Settings → General → Default branch*). See "The default branch" below.
+6. **Check the page of *Public APK*** in *Actions*. If it says that scheduled runs are
+   off, enable them; they keep the compiled engine.
+7. **Try it before you depend on it:** run `Public APK` once, approve it
+   (*Review deployments → official-signing → Approve*), and install the result over the app.
+
+#### The default branch
+
+`main` is the state of the original project (July) and has no `public-apk.yml`. A cloud
+session starts from the default branch, so today it would begin with that old code. Two ways:
+
+- **Choose the development branch as the default branch** (recommended). One setting, changed back as
+  easily; no commit moves. Risk: anything that names `main` still means the old state.
+- Move `main` forward to it. It has no commits of its own, so nothing can conflict. Risks: going back needs a
+  forced push, and `ci.yml` starts at each push to `main`; it requires lint and will be red until
+  the old lint errors are gone.
+
+Until one of them is done, name the development branch when starting a cloud session.
+
+| | Workflow only on another branch | Workflow on the default branch |
+|---|---|---|
+| Tests at every push | yes | yes |
+| App with `[apk]` in the last commit's message | yes | yes |
+| Release that a phone can download | may be refused by GitHub; the app is then under *Artifacts* | yes |
+| *Run workflow* button, also for an earlier app's tag | no | yes |
+| Two runs a week that keep the compiled engine | no: after seven idle days it is compiled again | yes |
+
+#### What each workflow does
+
+| | Push to a branch | Tag | By hand |
+|---|---|---|---|
+| `public-apk.yml` | type check and tests; engine and signed app only if the last commit's message has `[apk]` | nothing | tests, engine, signed app |
+| `release.yml` | nothing | `v*`: a signed app **without the NPU engine**, published as a full release | not possible |
+| `ci.yml` | only on `main` and for pull requests to it: type check, lint, tests, an unsigned test build | nothing | not possible |
+
+No job that signs starts to work before you approve it. The checks and the engine run without approval, without
+secrets, and are free of charge in a public repository.
 
 If a secret is missing, the workflow names it and stops before building. The
 keystore is decoded into the runner's temporary folder, outside the checkout,
@@ -422,9 +453,8 @@ the Hexagon SDK (owner decision, 2026-12-25). The profile `public` makes one:
 `default` is **not** a public build: llama.rn puts its Hexagon files into every
 other profile.
 
-The OpenCL backend is in the APK, but the app loads every llama.rn model with
-`gpuLayers: 0`, so today such models run on the CPU in all profiles. Using the
-GPU without GenieX needs a change in `lib/llm`.
+GPU modes run through llama.rn's OpenCL backend on supported Adreno chips
+([COMPUTE-MODES.md](COMPUTE-MODES.md)).
 
 A model installed for the Qualcomm runtime stays in the list, with the reason it
 cannot run. Nothing is deleted, and it works again in a `full` build.
@@ -484,23 +514,38 @@ script was run on Linux on a PC, with the same NDK and a newer CMake (4.1.2).
 
 ### Bestagon engine
 
-Not active yet. The Bestagon engine runs chat models on the phone's NPU without
-any Qualcomm file. It is two files that only work together,
-`libbestagon-bigmoe-server.so` and `libbestagon-bigmoe-htp-v81.so`. A binary
-copied from a PC is not used: `public-apk.yml` compiles both from public
-sources, in a job of its own that has no secrets.
+The Bestagon engine runs chat models on the phone's NPU without any Qualcomm
+file. It is two files that only work together, `libbestagon-bigmoe-server.so`
+and `libbestagon-bigmoe-htp-v81.so`. A binary copied from a PC is not used:
+`public-apk.yml` compiles both from public sources, in a job of its own that has
+no secrets. It has not run on GitHub yet.
 
-**Switch it on:** *Settings → Secrets and variables → Actions → Variables*, new
-variable `BESTAGON_TAG` with a tag of `lodlock/Bestagon`, for example `v0.2.0`.
-Delete the variable to switch it off. The compiler takes an hour or more the
-first time; afterwards the finished engine is cached. GitHub drops a cache that
-nobody used for seven days, and a branch reads only its own caches and those of
-the default branch. So the workflow also runs its engine job twice a week on the default
-branch. In a fork, GitHub may leave scheduled runs off until someone enables the
-workflow on its page in *Actions*.
+**Which engine:** the commit in `apps/mobile/plugins/bestagon-source.json`. It is part of
+LODNARB's own history, so an earlier app that is built again gets its own engine
+again. No tag and no setting on GitHub is needed, but the commit must be on GitHub
+and stay reachable from a branch or tag of that repository. So push Bestagon first,
+and do not rewrite or delete the branch that holds a pinned commit.
+
+**Change the engine**, in one commit:
+
+1. Push the commit of Bestagon. Its `bigmoe/SHA256SUMS` must name the new files.
+2. Put its full id into `apps/mobile/plugins/bestagon-source.json`.
+3. Put the two hashes into `apps/mobile/plugins/bigmoe-engine-hashes.json`.
+4. Check: `node apps/mobile/scripts/engine-pin.js`. It fetches the commit and compares the
+   hashes; the workflow does the same before it compiles anything. If something
+   is wrong, one line says what, and the same line is in the notes of the app.
+
+**Switch it off:** *Settings → Secrets and variables → Actions → Variables*, new variable
+`BESTAGON_ENGINE` with the value `off`. Delete it to switch the engine on again.
+
+The compiler takes an hour or more the first time; afterwards the finished engine
+is cached. GitHub drops a cache that nobody used for seven days, and a branch reads
+only its own caches and those of the default branch. So the workflow also runs its
+engine job twice a week on the default branch. In a fork, GitHub may leave
+scheduled runs off until someone enables the workflow on its page in *Actions*.
 
 **The app never waits for a working engine.** It is built without the engine, and
-its release notes say so, when the variable is not set, when the engine does not
+its release notes say why, when it is switched off, when the pin is wrong, when the engine does not
 compile, when this branch has no `plugins/with-bigmoe-engine.js`, or when a file
 is not byte for byte the one that plugin pins.
 
@@ -518,7 +563,7 @@ node apps\mobile\scripts\prepare-engine.js <built folder> <Bestagon commit> <man
 
 #### What the Bestagon repository must contain
 
-At one new tag (proposed: `v0.2.0`; `v0.1.2` has none of this):
+At the pinned commit (the tags up to `v0.1.2` have none of this):
 
 | In the repository | Content |
 |---|---|
@@ -537,8 +582,7 @@ that BigMoeOnEdge was changed (Apache-2.0), must be in the app;
 `with-bigmoe-engine.js` puts them there and stops the build if one is missing.
 
 The hashes are recorded in two places that must agree: `bigmoe/SHA256SUMS` in
-Bestagon, and the list `with-bigmoe-engine.js` reads. After a change to the
-engine, set a new Bestagon tag, the list here, and `BESTAGON_TAG`.
+Bestagon, and `bigmoe-engine-hashes.json` here. See "Change the engine" above.
 
 ---
 

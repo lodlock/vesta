@@ -1,0 +1,82 @@
+// apps/mobile/scripts/engine-pin.js: the Bestagon commit this app is built with. A wrong pin ends in one
+// line that says what to change, before anything is compiled.
+
+/* eslint-disable @typescript-eslint/no-require-imports */
+
+import { execFileSync } from "child_process";
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+const { readPin, checkSource } = require("../../scripts/engine-pin");
+const HASHES = { "a.so": "a".repeat(64), "b.so": "b".repeat(64) };
+const sums = (h: Record<string, string>) => "# What it builds.\n" + Object.entries(h).map(([n, s]) => `${s}  ${n}\n`).join("");
+
+let root = "";
+beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), "lodnarb-pin-")); });
+afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+/** A repository like Bestagon's, with one commit. */
+function source(files: Record<string, string>): { url: string; commit: string } {
+  const git = (...a: string[]) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" });
+  git("init", "-q");
+  for (const [f, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true });
+    fs.writeFileSync(path.join(root, f), text);
+  }
+  git("add", "-A");
+  git("commit", "-q", "-m", "one");
+  return { url: root, commit: git("rev-parse", "HEAD").trim() };
+}
+
+describe("the pin in the repository", () => {
+  it("names a repository and a full commit", () => {
+    expect(readPin()).toEqual({ repository: "lodlock/Bestagon", commit: expect.stringMatching(/^[0-9a-f]{40}$/) });
+  });
+
+  it.each([
+    ["a short commit", { repository: "o/r", commit: "22ac4ad" }, "full commit"],
+    ["a tag", { repository: "o/r", commit: "v0.2.0" }, "full commit"],
+    ["no commit", { repository: "o/r" }, "full commit"],
+    ["an address", { repository: "https://github.com/o/r", commit: "a".repeat(40) }, "owner/name"],
+    ["an option for Git", { repository: "--x/r", commit: "a".repeat(40) }, "owner/name"],
+  ])("refuses %s", (_name, pin, reason) => {
+    const file = path.join(root, "pin.json");
+    fs.writeFileSync(file, JSON.stringify(pin));
+    expect(() => readPin(file)).toThrow(reason);
+  });
+
+  it("refuses a file that is no JSON", () => {
+    const file = path.join(root, "pin.json");
+    fs.writeFileSync(file, "{");
+    expect(() => readPin(file)).toThrow("cannot be read");
+  });
+});
+
+describe("the pinned commit", () => {
+  const check = (s: { url: string; commit: string }, hashes = HASHES) => checkSource({ repository: "o/r", commit: s.commit }, hashes, s.url);
+
+  it("is accepted when it promises exactly the files LODNARB expects", () => {
+    expect(check(source({ "bigmoe/SHA256SUMS": sums(HASHES) }))).toBeNull();
+  });
+
+  it("is refused with both hashes when it builds another file", () => {
+    const said = check(source({ "bigmoe/SHA256SUMS": sums({ ...HASHES, "b.so": "c".repeat(64) }) }));
+    expect(said).toContain("b.so");
+    expect(said).toContain("c".repeat(64));
+    expect(said).toContain("b".repeat(64));
+    expect(said).not.toContain("\n");
+  });
+
+  it("is refused when it lists a file not at all, or has no list", () => {
+    expect(check(source({ "bigmoe/SHA256SUMS": sums({ "a.so": HASHES["a.so"] }) }))).toContain("not listed");
+    fs.rmSync(path.join(root, "bigmoe"), { recursive: true });
+    expect(check(source({ README: "x" }))).toContain("no bigmoe/SHA256SUMS");
+  });
+
+  it("is refused in one line when it was never pushed", () => {
+    const said = check({ ...source({ README: "x" }), commit: "d".repeat(40) });
+    expect(said).toContain("Is it pushed?");
+    expect(said).not.toContain("\n");
+  });
+});
