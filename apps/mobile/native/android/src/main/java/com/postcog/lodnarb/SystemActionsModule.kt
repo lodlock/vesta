@@ -862,10 +862,15 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
                 return
             }
             Thread({
+                var tempStaged: File? = null
                 try {
+                    val shareDir = File(reactApplicationContext.cacheDir, "music-share").apply { mkdirs() }
+                    tempStaged = File(shareDir, "save-${System.nanoTime()}-${sanitizeShareFileName(save.file.name)}")
+                    // Fail closed: strip lyrics/style/score/recipe tags BEFORE opening or writing the user destination.
+                    AudioMetadataStripper.stripTo(save.file, tempStaged)
                     val out = reactApplicationContext.contentResolver.openOutputStream(uri, "w")
                         ?: throw IOException("The chosen place cannot be written to.")
-                    FileInputStream(save.file).use { input ->
+                    FileInputStream(tempStaged).use { input ->
                         out.use { output ->
                             val buf = ByteArray(STREAM_BUFFER_BYTES)
                             while (true) {
@@ -879,6 +884,8 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
                     save.promise.resolve(true)
                 } catch (e: Exception) {
                     save.promise.reject("SAVE_MUSIC_ERROR", e.message ?: "Could not save audio file.", e)
+                } finally {
+                    tempStaged?.delete()
                 }
             }, "lodnarb-music-save").start()
         }
@@ -922,16 +929,13 @@ class SystemActionsModule(reactContext: ReactApplicationContext) :
                 }
                 val stagedName = sanitizeShareFileName(source.name)
                 val staged = File(shareDir, stagedName)
-                FileInputStream(source).use { input ->
-                    staged.outputStream().use { output ->
-                        val buf = ByteArray(STREAM_BUFFER_BYTES)
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            output.write(buf, 0, read)
-                        }
-                        output.flush()
-                    }
+                // Fail closed: strip lyrics/style/score/recipe tags from the shared copy; never share on error.
+                try {
+                    AudioMetadataStripper.stripTo(source, staged)
+                } catch (e: Exception) {
+                    staged.delete()
+                    promise.reject("SHARE_MUSIC_ERROR", e.message ?: "Could not strip metadata before sharing.", e)
+                    return@Thread
                 }
                 val uri = FileProvider.getUriForFile(
                     reactApplicationContext,
