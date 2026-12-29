@@ -466,8 +466,12 @@ tasks.
 - Downloads are verified before promotion where upstream digests exist, and verification
   fails closed: a published digest that cannot be confirmed quarantines the file.
 - Qualcomm bundles have no published digest; local baselines must be labelled honestly.
-- No automatic chat-model unload; memory pressure should prefer releasing the embedding
-  context first.
+- When memory is short, the embedding context goes first. On screen LODNARB then only warns by
+  default and keeps the chat model; unloading there is the user's choice. In the background it
+  finishes a running answer, then unloads: at once when memory is short, otherwise after a time the
+  user can change. The model stays selected. See `docs/LOW-MEMORY.md`.
+- The NPU engine's native guard may end the engine at any time, before the whole phone stops
+  answering. See `docs/COMPUTE-MODES.md`.
 
 ## 18. Languages
 
@@ -485,6 +489,10 @@ or user-language behavior.
 - **Offline/local-first.** Every feature must work without internet; the only outbound
   request a default build makes is downloading a model the user picked. The local MCP server
   is loopback-bound, token-gated and off by default.
+- **All limits are soft.** Everything possible can be chosen at the user's own risk, with a warning.
+  Only what cannot work is grey, with the reason. This does not loosen download checks, Android
+  permissions, the protection of keys and private data, or the action guards in §5 and §6. See
+  `docs/LIMITS.md`.
 - **Minimal native code.** Keep ordinary orchestration/business logic in TypeScript.
 - **Backend-specific facts stay backend-specific.**
 - **Never invent measurements or attestations.**
@@ -584,6 +592,9 @@ There is no active Mac Hub implementation. The Mac Hub and iOS port are parked.
 | Technical schemas/interfaces | `docs/SPEC.md` |
 | Product intent | `docs/PRD.md` |
 | Original phase history | `docs/GAMEPLAN.md`, `docs/FASE0-RESULTS.md` |
+| Limits, what may be refused | `docs/LIMITS.md` |
+| Compute modes, NPU memory | `docs/COMPUTE-MODES.md` |
+| Low memory, unloading | `docs/LOW-MEMORY.md` |
 | Release/signing | `docs/RELEASING.md` |
 | Repository framing/build basics | `README.md` |
 
