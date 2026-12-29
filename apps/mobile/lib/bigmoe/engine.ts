@@ -22,6 +22,7 @@ import type { BigMoeExit, BigMoeNative, BigMoeStatus } from "../native/bigmoe";
 import { redactSecrets } from "../diagnostics/secret-redaction";
 import { placesLayers, type BigMoeCompute } from "./compute";
 import { fastFailure, fittedCacheMib, type EngineTuning, type FastFailure } from "./tuning";
+import { gigabytes } from "./memory";
 import { readNpuLimits, refusalText, type NpuLimits, type NpuRefusal } from "./npu-refusal";
 import { t } from "../strings";
 
@@ -169,7 +170,7 @@ const POLL_MS = 400;
 /** The engine says this once and is then silent until it has the memory or gives up. */
 const makingRoom = (log: readonly string[]) => log.slice(-2).some((line) => /waiting for Android to make room/.test(line));
 
-const refused = (refusal: NpuRefusal) => new BigMoeError("npu-memory", refusalText(refusal), null, refusal);
+const refused = (refusal: NpuRefusal, words = refusalText(refusal)) => new BigMoeError("npu-memory", words, null, refusal);
 
 export interface EnginePorts {
   native: BigMoeNative;
@@ -239,9 +240,13 @@ export class BigMoeEngine {
     npuWaitSeconds: number;
     /** What the NPU will hold, by the model file. Null: not known, or nothing worth asking about. */
     npuBytes: number | null;
+    /** The user's own limit for the model, 0 for none. */
+    limitMib: number;
+    /** Take only what is free, so that Android closes no other app for it. */
+    keepApps: boolean;
   }): Promise<LoadedEngine> {
     const { native } = this.ports;
-    const { npuBytes, ...start } = options;
+    const { npuBytes, keepApps, ...start } = options;
     const usesNpu = options.compute !== "cpu_only";
     this.phase({ phase: "starting" });
     let started: { port: number; key: string; startMs: number };
@@ -266,7 +271,11 @@ export class BigMoeEngine {
       const before = npuBytes === null ? null : await this.npuLimits(npuBytes);
       if (before?.fits === "no") {
         // The engine names its reason only for a request, and this one was not made.
-        throw refused({ reason: "phone_too_small", limits: before });
+        const own = options.limitMib > 0 && before.most >= options.limitMib * 1024 * 1024;
+        throw refused({ reason: own ? "set_limit" : "phone_too_small", limits: before });
+      }
+      if (before?.fits === "after_closing_apps" && keepApps) {
+        throw refused({ reason: "not_freed_in_time", limits: before }, t("bigmoe.refused.keepApps", { now: gigabytes(before.now) }));
       }
       const model = await this.openModel(options.modelPaths[0], began);
       const lines = (await native.status()).npuLog;

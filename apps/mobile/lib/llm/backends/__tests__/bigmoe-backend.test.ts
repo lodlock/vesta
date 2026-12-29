@@ -41,6 +41,7 @@ let sayCareful: jest.Mock;
 let askOther: jest.Mock;
 let marks: string[];
 let kept: unknown[];
+let keepApps: boolean;
 let backend: BigMoeBackend;
 
 function make(ports: Partial<BigMoeBackendPorts> = {}) {
@@ -51,6 +52,7 @@ function make(ports: Partial<BigMoeBackendPorts> = {}) {
     npuCheck: { load: async () => check, save: async (_id, _compute, result) => { check = { ...result, scope: "s", at: 1 }; } },
     savedShape: async () => shape,
     npuWaitSeconds: async () => waitSeconds,
+    keepApps: async () => keepApps,
     offers: computeOffers,
     ask,
     releaseOthers: async () => {},
@@ -94,6 +96,7 @@ beforeEach(() => {
   askOther = jest.fn();
   marks = [];
   kept = [];
+  keepApps = false;
   backend = make();
 });
 afterEach(async () => { await engine.stop(); });
@@ -105,7 +108,7 @@ describe("load", () => {
     const off = subscribeBigMoeActivity(() => phases.add(bigMoeActivity().phase));
     await load();
     off();
-    expect(engine.starts).toEqual([{ modelPaths: ["/data/models/expert one.gguf"], contextSize: 2048, compute: "npu_reads", npuWaitSeconds: 120,
+    expect(engine.starts).toEqual([{ modelPaths: ["/data/models/expert one.gguf"], contextSize: 2048, compute: "npu_reads", npuWaitSeconds: 120, limitMib: 0,
       tuning: { fast: true, threads: 4, cacheMib: 4319, microBatch: 2048 } }]);
     expect([...phases]).toEqual(["starting", "loading", "ready"]);
     expect(backend.contextSize()).toBe(1536);
@@ -307,6 +310,15 @@ describe("model layers on the NPU and the phone's memory (#167)", () => {
       };
       await load();
       expect(backend.loadedCompute()).toBe("npu_layers:11");
+      expect(kept.some((k) => (k as string[])[0] === "start")).toBe(false);
+    });
+
+    it("keeps other apps open if the user wants that, with the layers that fit now", async () => {
+      keepApps = true;
+      engine.npuMemory = (bytes) => ({ ...memory, now: 3.5e9, ...(bytes === null ? {} : { fits: bytes > 3.5e9 ? "after_closing_apps" : "now" }) });
+      await load();
+      expect(engine.requests.filter((r) => r === "POST /api/session/load")).toHaveLength(1);
+      expect(backend.loadedFewer()).toMatchObject({ got: 11, reason: expect.stringContaining("Only 3.5 GB fits") });
       expect(kept.some((k) => (k as string[])[0] === "start")).toBe(false);
     });
 

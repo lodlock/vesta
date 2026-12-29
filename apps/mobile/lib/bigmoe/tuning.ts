@@ -58,8 +58,12 @@ export interface TuningInput {
   dense: boolean;
 }
 
+/** The engine refuses a cache below its smallest one, so a lower limit cannot be kept to. */
+const cacheWithin = (mib: number) => Math.max(MIN_CACHE_MIB, Math.min(limit("npuCacheMib"), mib));
+
 export function carefulTuning(input: Pick<TuningInput, "coreKhz" | "contextSize">): EngineTuning {
-  return { fast: false, threads: threadCount(input.coreKhz), cacheMib: null, microBatch: Math.min(NARROW_BATCH, input.contextSize) };
+  const own = limit("modelMemoryMib");
+  return { fast: false, threads: threadCount(input.coreKhz), cacheMib: own > 0 ? cacheWithin(own) : null, microBatch: Math.min(NARROW_BATCH, input.contextSize) };
 }
 
 /**
@@ -79,7 +83,7 @@ export function engineTuning(input: TuningInput): EngineTuning {
   const whole = input.modelBytes === null ? Infinity : Math.max(MIN_CACHE_MIB, Math.ceil(input.modelBytes / MIB));
   return {
     ...careful, fast: true, microBatch: wide ? WIDE_BATCH : careful.microBatch,
-    cacheMib: Math.min(limit("npuCacheMib"), room - (wide ? WIDE_BATCH_MIB : 0), whole),
+    cacheMib: Math.min(careful.cacheMib ?? limit("npuCacheMib"), room - (wide ? WIDE_BATCH_MIB : 0), whole),
   };
 }
 

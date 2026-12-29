@@ -68,6 +68,11 @@ class BigMoeEngineProcessTest {
         assertTrue(BigMoeCommand.arguments(launch("npu_reads", fast)).containsAll(base))
     }
 
+    @Test fun `the user's own limit goes to the engine as the total, and only then`() {
+        assertEquals(null, BigMoeCommand.environment(launch())["GGML_HEXAGON_MBUF"])
+        assertEquals(",,6000", BigMoeCommand.environment(launch().copy(limitMib = 6000))["GGML_HEXAGON_MBUF"])
+    }
+
     @Test fun `the command names the device in both modes and never the planner`() {
         val npu = BigMoeCommand.arguments(launch())
         val cpu = BigMoeCommand.arguments(launch("cpu_only"))

@@ -24,6 +24,7 @@ export const bigMoeBackend = new BigMoeBackend({
   },
   savedShape: (id) => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadDenseShape(id),
   npuWaitSeconds: () => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadNpuWaitSeconds(),
+  keepApps: () => (require("../../bigmoe/settings") as typeof import("../../bigmoe/settings")).loadKeepApps(),
   offers: (probe) => (require("../../bigmoe/compute") as typeof import("../../bigmoe/compute")).computeOffers(probe),
   ask: (question) => {
     // In a turn the list of fallbacks goes on, or the turn says what failed.

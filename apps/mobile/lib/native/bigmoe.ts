@@ -23,6 +23,8 @@ export interface BigMoeStartOptions {
   tuning: EngineTuning;
   /** Seconds without an answer from the NPU before the engine ends itself; 0 for no limit. */
   npuWaitSeconds: number;
+  /** The most the engine may hold for the NPU, in MiB; 0 for its own limit alone. */
+  limitMib: number;
 }
 
 export interface BigMoeExit {

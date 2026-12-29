@@ -49,6 +49,7 @@ import { npuBytes, npuTooLarge } from "../../bigmoe/npu-memory";
 import { passing } from "../../bigmoe/npu-refusal";
 import type { Speed } from "../../bigmoe/fits";
 import { carefulTuning, describeTuning, engineTuning, type EngineTuning, type FastFailure } from "../../bigmoe/tuning";
+import { limit } from "../../limits";
 import { t } from "../../strings";
 
 const ID = "bigmoe" as const;
@@ -73,6 +74,8 @@ export interface BigMoeBackendPorts {
   savedShape: (modelId: string) => Promise<DenseShape | null>;
   /** Read at every engine start, so a change applies from the next one. */
   npuWaitSeconds: () => Promise<number>;
+  /** A model may take only what is free. */
+  keepApps: () => Promise<boolean>;
   offers: (probe: BigMoeProbe | null) => ComputeOffer[];
   ask: (question: Omit<NpuQuestion, "reload">) => void;
   /** Lets go of what the app holds besides the chat model, which the caller has released. */
@@ -342,9 +345,10 @@ export class BigMoeBackend implements ModelBackend {
     let fewer: Fewer | null = null;
     let lastingly = true;
     try {
-      const npuWaitSeconds = await this.ports.npuWaitSeconds();
+      const [npuWaitSeconds, keepApps] = await Promise.all([this.ports.npuWaitSeconds(), this.ports.keepApps()]);
+      const limitMib = limit("modelMemoryMib");
       const open = async (compute: BigMoeCompute): Promise<LoadedEngine> => {
-        const request = { modelPaths: modelParts(model.filePath).map(plainPath), contextSize, compute, npuWaitSeconds,
+        const request = { modelPaths: modelParts(model.filePath).map(plainPath), contextSize, compute, npuWaitSeconds, limitMib, keepApps,
           npuBytes: npuBytes(compute, needed) };
         this.notCancelled();
         fellBack = null;

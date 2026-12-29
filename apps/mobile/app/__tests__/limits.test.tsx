@@ -10,8 +10,11 @@ jest.mock("../../lib/storage/database", () => ({
   setConfig: async (key: string, value: string) => { mockStored[key] = value; },
 }));
 
+jest.mock("../../lib/bigmoe/npu-memory-device", () => ({ phoneMemory: async () => 16 * 2 ** 30 }));
+
 import LimitsScreen from "../limits";
 import { limit, LIMIT_NAMES, saveLimit } from "../../lib/limits";
+import { layersThatFit } from "../../lib/bigmoe/compute";
 import { engineTuning, threadCount } from "../../lib/bigmoe/tuning";
 import { capInjectedKnowledge } from "../../lib/orchestrator/knowledge-format";
 import { selectMemories } from "../../lib/orchestrator/memory-selection";
@@ -24,7 +27,7 @@ const type = (id: string, text: string) => act(async () => { find(id).find((n) =
 it("takes any number that has a meaning, warns, and restores", async () => {
   mockStored.limits = '{"history":40,"documentMatch":900,"unknown":1}';
   await act(async () => { tree = renderer.create(<LimitsScreen />); });
-  for (const name of LIMIT_NAMES) expect(find(`limit-${name}`).length).toBeGreaterThan(0);
+  for (const name of LIMIT_NAMES.filter((n) => n !== "modelMemoryMib")) expect(find(`limit-${name}`).length).toBeGreaterThan(0);
   expect([limit("history"), limit("documentMatch")]).toEqual([40, 28]);
 
   await act(async () => { find("low-memory-stop").find((n) => n.props.onPress)!.props.onPress(); });
@@ -39,6 +42,34 @@ it("takes any number that has a meaning, warns, and restores", async () => {
   expect(JSON.parse(mockStored.limits)).toEqual({ history: 40, memories: 5000 });
   await act(async () => { find("limit-reset-memories").find((n) => n.props.onPress)!.props.onPress(); });
   expect(limit("memories")).toBe(8);
+  await act(async () => tree.unmount());
+});
+
+it("the slider for a model's memory goes from 1.5 GB to what the phone can spare, and back to Automatic", async () => {
+  await act(async () => { tree = renderer.create(<LimitsScreen />); });
+  await act(async () => undefined);
+  const texts = () => tree.root.findAllByType(Text).map((x) => [x.props.children].flat().join("")).join("|");
+  const press = (id: string) => act(async () => { find(id).find((n) => n.props.onPress)!.props.onPress(); });
+  // 16 GiB, of which a quarter is Android's.
+  expect(texts()).toContain("up to 12.8 GB");
+  expect(find("model-memory-reset")).toEqual([]);
+  await press("model-memory-less");
+  expect(limit("modelMemoryMib")).toBe(12_288 - 256);
+  const bar = find("model-memory-slider").find((n) => n.props.onResponderRelease)!;
+  await act(async () => { bar.props.onLayout({ nativeEvent: { layout: { width: 100 } } }); });
+  await act(async () => { find("model-memory-slider").find((n) => n.props.onResponderRelease)!.props.onResponderRelease({ nativeEvent: { locationX: -5 } }); });
+  expect(limit("modelMemoryMib")).toBe(1536);
+  expect(texts()).toContain("At most 1.6 GB");
+  // The cache of experts, and the layers on the NPU, stay below it.
+  expect(engineTuning({ coreKhz: null, freeBytes: 20 * 2 ** 30, modelBytes: 20e9, contextSize: 4096, contextExtraBytes: 0,
+    compute: "npu_reads", dense: false }).cacheMib).toBe(1536);
+  const dense = { layers: 40, sizeBytes: 6.9e9 };
+  expect(layersThatFit(dense)).toBeLessThan(9);
+  await press("model-memory-reset");
+  expect(limit("modelMemoryMib")).toBe(0);
+  expect(layersThatFit(dense)).toBe(16);
+  await act(async () => { find("model-memory-keep-apps").find((n) => n.props.onValueChange)!.props.onValueChange(true); });
+  expect(mockStored.npu_keep_apps).toBe("on");
   await act(async () => tree.unmount());
 });
 

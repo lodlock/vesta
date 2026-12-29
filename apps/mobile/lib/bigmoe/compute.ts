@@ -9,7 +9,7 @@ import { t } from "../strings";
 import { isTestedDense } from "./engine-models";
 import type { LayerSizes } from "./layer-sizes";
 import type { NpuRefusal } from "./npu-refusal";
-import { ASSUMED_WINDOW_BYTES, averageSizes, npuTooLarge, onNpuBytes, readsTwiceBytes, WORK_BYTES, type NpuMemory } from "./npu-memory";
+import { averageSizes, npuTooLarge, onNpuBytes, ownLimitBytes, readsTwiceBytes, windowBytes, WORK_BYTES, type NpuMemory } from "./npu-memory";
 
 /**
  * `npu_layers:16` is "the last 16 layers on the NPU", of which the output layer is one, as llama.cpp
@@ -78,9 +78,9 @@ export const mostLayers = ({ layers }: Pick<DenseShape, "layers">) => Math.min(l
 export function layersThatFit(dense: DenseShape, contextBytes = 0): number {
   const { sizeBytes, layers, sizes } = dense;
   const most = mostLayers(dense);
-  if (!sizes) return Math.max(1, Math.min(most, Math.floor((NPU_WEIGHT_BYTES / sizeBytes) * layers)));
+  if (!sizes && ownLimitBytes() === null) return Math.max(1, Math.min(most, Math.floor((NPU_WEIGHT_BYTES / sizeBytes) * layers)));
   let n = 1;
-  while (n < most && onNpuBytes(sizes, n + 1, contextBytes) + WORK_BYTES <= ASSUMED_WINDOW_BYTES) n++;
+  while (n < most && onNpuBytes(sizes ?? averageSizes(dense), n + 1, contextBytes) + WORK_BYTES <= windowBytes()) n++;
   return n;
 }
 

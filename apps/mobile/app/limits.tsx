@@ -5,12 +5,16 @@ import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { FormField, KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
 import { LIMIT_NAMES, LIMITS, loadLimits, ownLimit, parseLimit, saveLimit, type LimitName } from "../lib/limits";
 import { ACTIONS, loadLowMemoryAction, saveLowMemoryAction, useLowMemory } from "../lib/low-memory/choice";
+import { ModelMemory } from "../components/ModelMemory";
 import { t } from "../lib/strings";
 import { colors, spacing, typography } from "../lib/theme";
 
 const count = (n: number) => n.toLocaleString("en-US");
 
-function Row({ name }: { name: LimitName }) {
+/** The memory for a model has a slider of its own. */
+type Typed = Exclude<LimitName, "modelMemoryMib">;
+
+function Row({ name }: { name: Typed }) {
   const { standard, min, usual } = LIMITS[name];
   const [text, setText] = useState(String(ownLimit(name) ?? ""));
   const [error, setError] = useState(false);
@@ -66,7 +70,7 @@ export default function LimitsScreen() {
       <Text style={styles.text}>{t("limits.intro")}</Text>
       {LIMIT_NAMES.map((name) => (
         <Fragment key={name}>
-          <Row name={name} />
+          {name === "modelMemoryMib" ? <ModelMemory /> : <Row name={name} />}
           {name === "memorySecondMb" && <LowMemoryChoice />}
         </Fragment>
       ))}

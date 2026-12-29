@@ -186,6 +186,12 @@ export async function allowDenseModels(on: boolean): Promise<void> {
   await setConfig(DENSE_SWITCH, on ? "on" : "off");
 }
 
+const KEEP_APPS = "npu_keep_apps";
+
+/** On: a model takes only what is free, and Android need not close other apps for it. */
+export const loadKeepApps = async (): Promise<boolean> => (await getConfig(KEEP_APPS)) === "on";
+export const saveKeepApps = (on: boolean): Promise<void> => setConfig(KEEP_APPS, on ? "on" : "");
+
 const NPU_WAIT = "bigmoe_npu_wait_seconds";
 export const DEFAULT_NPU_WAIT_SECONDS = 120;
 

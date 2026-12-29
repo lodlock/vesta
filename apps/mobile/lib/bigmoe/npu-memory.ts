@@ -8,6 +8,7 @@
 // Only modes with model layers on the NPU are counted. "NPU reads, CPU writes" copies weights through
 // buffers that its cache bounds, and the model itself stays in ordinary memory.
 
+import { limit } from "../limits";
 import { t } from "../strings";
 import { layersOnNpu, type BigMoeCompute, type DenseShape } from "./compute";
 import type { LayerSizes } from "./layer-sizes";
@@ -50,6 +51,10 @@ export const readsTwiceBytes = (dense: DenseShape, memory: Pick<NpuMemory, "cont
   up(2 * dense.sizeBytes + (memory?.contextBytes ?? 0) + WORK_BYTES);
 /** The engine's own estimate: Android needs a quarter of the memory, however much is closed. */
 export const mostForNpu = (totalBytes: number) => Math.max(0, totalBytes - Math.max(2 * GIB, totalBytes / 4));
+/** The user's own limit in bytes, or null for Automatic. */
+export const ownLimitBytes = (): number | null => limit("modelMemoryMib") * 1024 * 1024 || null;
+/** What one NPU session can have mapped, or the user's own limit where that is lower. */
+export const windowBytes = () => Math.min(ASSUMED_WINDOW_BYTES, ownLimitBytes() ?? Infinity);
 /** What the engine keeps free when it takes memory without waiting. */
 const keptFree = (totalBytes: number | null) => Math.max(GIB, (totalBytes ?? 0) / 10);
 
@@ -69,6 +74,8 @@ const down = (bytes: number) => (Math.floor(bytes / 1e8) / 10).toFixed(1);
 /** Why the mode cannot work on this phone at all, or null. */
 export function npuTooLarge(compute: BigMoeCompute, memory: NpuMemory | null): string | null {
   const needed = memory && npuBytes(compute, memory);
+  const own = ownLimitBytes();
+  if (needed && own !== null && needed > own) return t("bigmoe.refused.ownLimit", { most: down(own) });
   if (!needed || !memory.totalBytes || needed <= mostForNpu(memory.totalBytes)) return null;
   return t("compute.no.npuMemory", {
     needed: up(needed), total: down(memory.totalBytes), most: down(mostForNpu(memory.totalBytes)),

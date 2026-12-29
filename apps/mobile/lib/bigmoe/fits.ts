@@ -6,7 +6,8 @@ import { getConfig, setConfig } from "../storage/database";
 import { checkScope } from "../compute/device";
 import { scopeKey } from "../compute/check";
 import type { BigMoeCompute } from "./compute";
-import { ASSUMED_WINDOW_BYTES } from "./npu-memory";
+import { loadLimits } from "../limits";
+import { windowBytes } from "./npu-memory";
 
 export interface Speed {
   loadMs?: number;
@@ -27,8 +28,8 @@ const key = (modelId: string) => `bigmoe_fits:${modelId}`;
 
 async function scopeOf(modelId: string): Promise<string> {
   const { loadContextChoice } = require("../context/store") as typeof import("../context/store");
-  const [scope, context] = await Promise.all([checkScope(null), loadContextChoice(modelId)]);
-  return JSON.stringify([scopeKey(scope), context, ASSUMED_WINDOW_BYTES]);
+  const [scope, context] = await Promise.all([checkScope(null), loadContextChoice(modelId), loadLimits()]);
+  return JSON.stringify([scopeKey(scope), context, windowBytes()]);
 }
 
 export async function loadFits(modelId: string): Promise<Fits> {

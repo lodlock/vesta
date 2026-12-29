@@ -21,6 +21,8 @@ internal data class BigMoeLaunch(
     val tuning: BigMoeOptions,
     /** Seconds one wait on the NPU may take before the engine ends itself. 0: no limit. */
     val npuWaitSeconds: Int = 120,
+    /** The user's own limit for the NPU's memory in MiB. 0: the engine's own limit alone. */
+    val limitMib: Int = 0,
     val guard: BigMoeGuard? = null,
 )
 
@@ -159,7 +161,9 @@ internal object BigMoeCommand {
         // with no more than a log line. The app's own folder is left out on purpose: it holds
         // GenieX's ggml, another version, and the engine needs nothing from it.
         "LD_LIBRARY_PATH" to "/system/lib64:/vendor/lib64",
-    ) + BigMoeTuning.ENVIRONMENT
+    ) + BigMoeTuning.ENVIRONMENT +
+        // The third value is the total, and can only lower the engine's own. The others keep their defaults.
+        (if (launch.limitMib > 0) mapOf("GGML_HEXAGON_MBUF" to ",,${launch.limitMib}") else emptyMap())
 }
 
 /** A start or stop that did not work, with a code the TypeScript side classifies. */

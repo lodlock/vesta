@@ -85,6 +85,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
                             )
                         },
                         npuWaitSeconds = options.getInt("npuWaitSeconds"),
+                        limitMib = options.getInt("limitMib"),
                         guard = BigMoeGuard({ BigMoeGuard.read(MEMINFO, "MemAvailable") }, floorMb(compute)),
                     ),
                 )

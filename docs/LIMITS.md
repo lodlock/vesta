@@ -46,6 +46,13 @@ In code: `reason` means kind 1, `warning` or `risk` kind 2 (`lib/compute/modes.t
 | Longest answer: 131,072 tokens | highest value | 1,048,576; the model's context still ends it |
 | Own styles and own prompt presets: 20 each | no more could be saved | no limit |
 
+## Memory for a model
+
+Limits has a slider for the most a model may use, "Automatic" by default, up to what the phone can spare. It
+goes to the NPU engine as a lower total (`GGML_HEXAGON_MBUF`), to its cache of experts (not below 1,500 MiB,
+which the engine needs) and to the number of layers. It is a limit for the NPU engine: llama.cpp maps a model
+file, and Android takes that memory back by itself. "Keep other apps open" loads only what fits right now.
+
 ## Were soft already
 
 | Limit | What the user can do |
