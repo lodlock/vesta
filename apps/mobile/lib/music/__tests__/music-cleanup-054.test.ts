@@ -156,7 +156,7 @@ class RealDirNativeFakeEngine implements MusicEngine {
       this.activeState = {
         status: "completed",
         jobId: request.jobId,
-        progress: { stage: "done", done: 100, total: 100, elapsedMs: 1 },
+        progress: { stage: "done", done: 100, total: 100, fraction: 1 },
         deviceUsed: "npu",
         error: null,
         startedAt: 1,
