@@ -167,7 +167,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(6); // v20 to v25
+    expect(ranSqls).toHaveLength(7); // v20 to v26
     const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
     expect(statements).toHaveLength(2);
     expect(statements[0]).toMatch(/^CREATE TABLE IF NOT EXISTS diagnostic_events/);
@@ -218,7 +218,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(10); // v16 to v25
+    expect(ranSqls).toHaveLength(11); // v16 to v26
     const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
     expect(statements).toHaveLength(3);
     for (const s of statements) expect(s).toMatch(/^CREATE TABLE IF NOT EXISTS frontier_/);
@@ -235,7 +235,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(9); // v17 to v25
+    expect(ranSqls).toHaveLength(10); // v17 to v26
     expect(ranSqls[0]).toMatch(/ALTER TABLE messages ADD COLUMN turn_origin TEXT/i);
     expect(ranSqls[0]).not.toMatch(/UPDATE|INSERT|DEFAULT|conversations|config/i);
     expect(fake.version()).toBe(LATEST);
@@ -250,7 +250,7 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(8); // v18 to v25
+    expect(ranSqls).toHaveLength(9); // v18 to v26
     const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
     expect(statements).toHaveLength(2);
     expect(statements[0]).toMatch(/^CREATE TABLE IF NOT EXISTS chatgpt_plan_profiles/);
@@ -270,13 +270,32 @@ describe("runMigrations — migration chain", () => {
     const ranSqls = fake.events
       .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
       .map((e) => e.sql);
-    expect(ranSqls).toHaveLength(5);
+    expect(ranSqls).toHaveLength(6); // v21 to v26
     const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
     expect(statements).toEqual([
       "ALTER TABLE models ADD COLUMN shared_artifact_of TEXT",
       "ALTER TABLE models ADD COLUMN gguf_file_type INTEGER",
     ]);
     expect(ranSqls[0]).not.toMatch(/\b(UPDATE|INSERT|DELETE|DEFAULT|messages|conversations|config)\b/i);
+    expect(fake.version()).toBe(LATEST);
+  });
+
+  // Official Music add-on song library (brief 042). Additive only: new table + index, no raw
+  // style, lyrics, or ABC columns, and no existing table touched.
+  it("from v25 adds only the music_songs table with no raw lyrics/style/abc columns", async () => {
+    const fake = makeFakeDb(25);
+    await runMigrations(fake.db);
+
+    const ranSqls = fake.events
+      .filter((e): e is Extract<Event, { type: "sql" }> => e.type === "sql")
+      .map((e) => e.sql);
+    expect(ranSqls).toHaveLength(1);
+    const statements = ranSqls[0].split(";").map((s) => s.trim()).filter(Boolean);
+    expect(statements).toHaveLength(2);
+    expect(statements[0]).toMatch(/^CREATE TABLE IF NOT EXISTS music_songs/);
+    expect(statements[1]).toMatch(/^CREATE INDEX IF NOT EXISTS idx_music_songs_created/);
+    expect(ranSqls[0]).not.toMatch(/\b(ALTER|INSERT|UPDATE|DELETE|messages|conversations|models|config)\b/i);
+    expect(ranSqls[0]).not.toMatch(/\b(style|lyrics|abc)\s+(TEXT|BLOB)/i);
     expect(fake.version()).toBe(LATEST);
   });
 

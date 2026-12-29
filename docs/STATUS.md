@@ -12,8 +12,13 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
   8,007 tests, 23 Kotlin tests, the signature check and the public gate. SHA-256
   `da80ffa59831b9af1d188b839a23be00a628d0ff68bf86e2daa2e8b99b6fa1b5`. No result from a phone yet.
   The app before it is 0.4.1.13094, commit `8233287`.
-- **Stored data:** version 25 in 14054, 24 in 13094 (`lib/storage/database.ts`). Going back is covered in
+- **Stored data:** version 26 on `music-addon` (adds `music_songs` table, metadata and byte counts only),
+  25 in 14054, 24 in 13094 (`lib/storage/database.ts`). Going back is covered in
   RELEASING.md, "Going back to an older version".
+- **Official Music add-on (`music-addon` branch):** hidden until enabled in Settings or Discover. Drawn with
+  vendored PTE (`d4c894016d9a`, verified in `lib/music/__tests__/pte-vendor.test.ts`) and LODNARB colours.
+  Uses fakes for `MusicEngine`, `ChatEngineSuspender`, audio playback, sharing, and file picking until the
+  real YuE2 and Bestagon bridges are wired.
 - **Not in an app yet:** the diagnostic report as a part of bug reports ([bug-reports.md](bug-reports.md)). It is in the
   next build.
 - **NPU engine:** Bestagon at the commit in `apps/mobile/plugins/bestagon-source.json`. This server has not

@@ -1,0 +1,613 @@
+// State and wiring for the official Music add-on.
+// Persists enabled flag and all engine settings in the existing SQLite `config` table.
+// Uses FakeMusicEngine, FakeChatEngineSuspender, FakeMusicAudioPlayer, FakeMusicSharer,
+// and FakeMusicFilePicker until the real bridges are wired.
+
+import { create } from "zustand";
+import { getConfig, setConfig } from "../storage/database";
+import { formatBytes, formatDuration, percent } from "../models/format";
+import { t, type StringId } from "../strings";
+import {
+  FakeMusicAudioPlayer,
+  FakeMusicFilePicker,
+  FakeMusicSharer,
+  type MusicAudioPlayer,
+  type MusicFilePicker,
+  type MusicPlaybackState,
+  type MusicSharer,
+} from "./audio-and-share";
+import { FakeChatEngineSuspender, type ChatEngineSuspender } from "./chat-suspender";
+import { MusicController, type MusicRunOutcome } from "./controller";
+import type { MusicEngine, MusicEngineError, MusicEngineState, MusicModelsSnapshot } from "./engine";
+import { FakeMusicEngine, isRequiredModelSetInstalled } from "./fake-engine";
+import { noopMusicLogger, sanitizeMusicMessage, type MusicLogger } from "./privacy";
+import { sqliteMusicSongStore, type MusicSongStore } from "./songs";
+import {
+  DEFAULT_MUSIC_ADDON_CONFIG,
+  DEFAULT_MUSIC_SETTINGS,
+  EMPTY_MUSIC_DRAFT,
+  MUSIC_MODELS,
+  parseMusicAddonConfig,
+  parseMusicSettings,
+  validateMusicInput,
+  type MusicAddonConfig,
+  type MusicDraft,
+  type MusicModelId,
+  type MusicSettings,
+  type MusicSongRecord,
+} from "./types";
+
+export const MUSIC_ADDON_CONFIG_KEY = "music_addon";
+
+export interface MusicDependencies {
+  engine: MusicEngine;
+  suspender: ChatEngineSuspender;
+  songStore: MusicSongStore;
+  player: MusicAudioPlayer;
+  sharer: MusicSharer;
+  filePicker: MusicFilePicker;
+  logger: MusicLogger;
+}
+
+const defaultDeps: MusicDependencies = {
+  engine: new FakeMusicEngine({ installedModels: [] }),
+  suspender: new FakeChatEngineSuspender({ hadLoadedModel: false }),
+  songStore: sqliteMusicSongStore,
+  player: new FakeMusicAudioPlayer(),
+  sharer: new FakeMusicSharer(),
+  filePicker: new FakeMusicFilePicker(),
+  logger: noopMusicLogger,
+};
+
+let deps: MusicDependencies = defaultDeps;
+let controller = new MusicController({
+  engine: deps.engine,
+  suspender: deps.suspender,
+  songStore: deps.songStore,
+  logger: deps.logger,
+});
+let unsubEngine: (() => void) | null = null;
+let unsubModels: (() => void) | null = null;
+let unsubPlayer: (() => void) | null = null;
+
+const ERROR_KEYS: Readonly<Record<MusicEngineError["code"], StringId>> = {
+  invalid_request: "music.error.invalidRequest",
+  model_missing: "music.error.modelMissing",
+  busy: "music.error.busy",
+  npu_unavailable: "music.error.npuUnavailable",
+  unexpected_device_fallback: "music.error.unexpectedDeviceFallback",
+  engine_failed: "music.error.engineFailed",
+  cancelled: "music.error.cancelled",
+  insufficient_space: "music.error.insufficientSpace",
+  sha256_mismatch: "music.error.sha256Mismatch",
+  unknown_model: "music.error.unknownModel",
+  not_found: "music.error.notFound",
+};
+
+const STAGE_KEYS: Readonly<Record<NonNullable<MusicEngineState["progress"]>["stage"], StringId>> = {
+  start: "music.stage.start",
+  load_lm: "music.stage.loadLm",
+  plan: "music.stage.plan",
+  semantic: "music.stage.semantic",
+  load_nar: "music.stage.loadNar",
+  nar: "music.stage.nar",
+  load_vae: "music.stage.loadVae",
+  vae: "music.stage.vae",
+  done: "music.stage.done",
+  failed: "music.stage.failed",
+};
+
+const VALIDATION_KEYS: Readonly<Record<import("./types").MusicFieldErrorCode, StringId>> = {
+  required: "music.validation.required",
+  invalid_choice: "music.validation.invalidChoice",
+  invalid_number: "music.validation.invalidNumber",
+  invalid_integer: "music.validation.invalidInteger",
+  out_of_range: "music.validation.outOfRange",
+  abc_not_allowed_when_score_off: "music.validation.abcNotAllowedWhenScoreOff",
+};
+
+function formatEngineError(error: MusicEngineError | null | undefined, draft?: MusicDraft): string {
+  if (!error) return t("music.error.engineFailed");
+  const base = t(ERROR_KEYS[error.code]);
+  if (!error.detail) return base;
+  return `${base} (${sanitizeMusicMessage(error.detail, draft)})`;
+}
+
+export function formatMusicProgress(state: MusicEngineState): string {
+  const p = state.progress;
+  if (!p) return "";
+  const stage = t(STAGE_KEYS[p.stage]);
+  if (p.done !== null && p.total !== null && p.total > 0) {
+    const pct = Math.round(percent(p.done, p.total));
+    return p.total <= 10
+      ? t("music.status.runningSteps", { stage, done: p.done, total: p.total })
+      : t("music.status.runningProgress", { stage, percent: pct });
+  }
+  return t("music.status.running", { stage });
+}
+
+export function formatMusicDevice(device: "npu" | "cpu" | null): string {
+  if (device === "npu") return t("music.songs.deviceNpu");
+  if (device === "cpu") return t("music.songs.deviceCpu");
+  return t("music.songs.deviceUnknown");
+}
+
+export function formatMusicModelStatus(model: MusicModelsSnapshot["models"][number]): string {
+  switch (model.status) {
+    case "not_installed":
+      return t("music.models.status.notInstalled");
+    case "downloading":
+      return t("music.models.status.downloading", {
+        percent: Math.round(percent(model.bytesDownloaded, model.asset.sizeBytes)),
+      });
+    case "paused":
+      return t("music.models.status.paused", {
+        percent: Math.round(percent(model.bytesDownloaded, model.asset.sizeBytes)),
+      });
+    case "verifying":
+      return t("music.models.status.verifying");
+    case "installed":
+      return t("music.models.status.installed");
+    case "failed":
+      return t("music.models.status.failed", { reason: formatEngineError(model.error) });
+  }
+}
+
+export function formatMusicSongMeta(song: MusicSongRecord): string {
+  return t("music.songs.meta", {
+    format: song.format.toUpperCase(),
+    duration: formatDuration(song.durationSeconds),
+    size: formatBytes(song.sizeBytes),
+    device: formatMusicDevice(song.deviceUsed),
+  });
+}
+
+export type MusicStatusTone = "idle" | "running" | "success" | "warning" | "danger";
+
+export interface MusicStoreState {
+  loaded: boolean;
+  config: MusicAddonConfig;
+  draft: MusicDraft;
+  fieldErrors: Record<string, string>;
+  engineState: MusicEngineState;
+  models: MusicModelsSnapshot;
+  songs: MusicSongRecord[];
+  playback: MusicPlaybackState;
+  statusText: string;
+  statusTone: MusicStatusTone;
+  progressText: string;
+  modelsStatusText: string;
+  songsStatusText: string;
+  isFakeEngine: boolean;
+  isFakePlayer: boolean;
+  isRunning: boolean;
+
+  hydrate: () => Promise<void>;
+  setEnabled: (enabled: boolean) => Promise<void>;
+  updateSetting: <K extends keyof MusicSettings>(key: K, value: MusicSettings[K]) => Promise<void>;
+  updateField: (key: string, value: unknown) => void;
+  restoreDefaults: () => Promise<void>;
+  generate: () => Promise<MusicRunOutcome>;
+  cancel: () => Promise<void>;
+  refreshModels: () => Promise<void>;
+  downloadModel: (modelId: MusicModelId) => Promise<void>;
+  resumeModel: (modelId: MusicModelId) => Promise<void>;
+  verifyModel: (modelId: MusicModelId) => Promise<void>;
+  importModel: () => Promise<void>;
+  cancelModelTransfer: () => Promise<void>;
+  deleteModel: (modelId: MusicModelId) => Promise<void>;
+  refreshSongs: () => Promise<void>;
+  playSong: (song: MusicSongRecord) => Promise<void>;
+  pausePlayback: () => Promise<void>;
+  stopPlayback: () => Promise<void>;
+  renameSong: (id: string, title: string) => Promise<boolean>;
+  shareSong: (song: MusicSongRecord) => Promise<void>;
+  deleteSong: (id: string) => Promise<void>;
+}
+
+const IDLE_ENGINE: MusicEngineState = {
+  status: "idle",
+  jobId: null,
+  progress: null,
+  deviceUsed: null,
+  error: null,
+  startedAt: null,
+  finishedAt: null,
+};
+
+const EMPTY_MODELS: MusicModelsSnapshot = {
+  models: MUSIC_MODELS.map((asset) => ({
+    asset,
+    status: "not_installed",
+    bytesDownloaded: 0,
+    verified: false,
+    resumable: false,
+    filePath: null,
+    error: null,
+  })),
+  freeBytes: null,
+  activeTransferId: null,
+};
+
+const IDLE_PLAYBACK: MusicPlaybackState = {
+  songId: null,
+  playing: false,
+  positionSeconds: 0,
+  durationSeconds: 0,
+};
+
+function attachSubscriptions(): void {
+  unsubEngine?.();
+  unsubModels?.();
+  unsubPlayer?.();
+  unsubEngine = deps.engine.subscribe
+    ? deps.engine.subscribe((engineState) => {
+        const running = engineState.status === "running" || engineState.status === "cancelling";
+        useMusicAddonStore.setState((prev) => ({
+          engineState,
+          isRunning: running,
+          progressText: running ? formatMusicProgress(engineState) : prev.progressText,
+          statusText: running
+            ? formatMusicProgress(engineState) || t("music.status.starting")
+            : prev.statusText,
+          statusTone: running ? "running" : prev.statusTone,
+        }));
+      })
+    : null;
+  unsubModels = deps.engine.subscribeModels
+    ? deps.engine.subscribeModels((models) => {
+        useMusicAddonStore.setState({ models });
+      })
+    : null;
+  unsubPlayer = deps.player.subscribe((playback) => {
+    useMusicAddonStore.setState({ playback });
+  });
+}
+
+async function persistConfig(config: MusicAddonConfig): Promise<void> {
+  await setConfig(MUSIC_ADDON_CONFIG_KEY, JSON.stringify(config));
+}
+
+export function configureMusicDependencies(overrides: Partial<MusicDependencies>): void {
+  deps = { ...defaultDeps, ...overrides };
+  controller = new MusicController({
+    engine: deps.engine,
+    suspender: deps.suspender,
+    songStore: deps.songStore,
+    logger: deps.logger,
+  });
+  useMusicAddonStore.setState({
+    isFakeEngine: deps.engine.isFake || deps.suspender.isFake,
+    isFakePlayer: deps.player.isFake,
+  });
+  attachSubscriptions();
+}
+
+export function resetMusicDependenciesForTests(): void {
+  deps = {
+    engine: new FakeMusicEngine({ installedModels: [] }),
+    suspender: new FakeChatEngineSuspender({ hadLoadedModel: false }),
+    songStore: sqliteMusicSongStore,
+    player: new FakeMusicAudioPlayer(),
+    sharer: new FakeMusicSharer(),
+    filePicker: new FakeMusicFilePicker(),
+    logger: noopMusicLogger,
+  };
+  controller = new MusicController({
+    engine: deps.engine,
+    suspender: deps.suspender,
+    songStore: deps.songStore,
+    logger: deps.logger,
+  });
+  unsubEngine?.();
+  unsubModels?.();
+  unsubPlayer?.();
+  unsubEngine = null;
+  unsubModels = null;
+  unsubPlayer = null;
+  useMusicAddonStore.setState({
+    loaded: false,
+    config: { enabled: false, settings: { ...DEFAULT_MUSIC_SETTINGS } },
+    draft: { ...EMPTY_MUSIC_DRAFT },
+    fieldErrors: {},
+    engineState: IDLE_ENGINE,
+    models: EMPTY_MODELS,
+    songs: [],
+    playback: IDLE_PLAYBACK,
+    statusText: t("music.status.idle"),
+    statusTone: "idle",
+    progressText: "",
+    modelsStatusText: "",
+    songsStatusText: "",
+    isFakeEngine: true,
+    isFakePlayer: true,
+    isRunning: false,
+  });
+}
+
+export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
+  loaded: false,
+  config: { ...DEFAULT_MUSIC_ADDON_CONFIG, settings: { ...DEFAULT_MUSIC_SETTINGS } },
+  draft: { ...EMPTY_MUSIC_DRAFT },
+  fieldErrors: {},
+  engineState: IDLE_ENGINE,
+  models: EMPTY_MODELS,
+  songs: [],
+  playback: IDLE_PLAYBACK,
+  statusText: t("music.status.idle"),
+  statusTone: "idle",
+  progressText: "",
+  modelsStatusText: "",
+  songsStatusText: "",
+  isFakeEngine: deps.engine.isFake || deps.suspender.isFake,
+  isFakePlayer: deps.player.isFake,
+  isRunning: false,
+
+  hydrate: async () => {
+    attachSubscriptions();
+    const raw = await getConfig(MUSIC_ADDON_CONFIG_KEY);
+    const config = parseMusicAddonConfig(raw);
+    const [models, freeBytes, songs] = await Promise.all([
+      deps.engine.models.list().catch(() => EMPTY_MODELS.models),
+      deps.engine.models.freeBytes().catch(() => null),
+      deps.songStore.list().catch(() => []),
+    ]);
+    const ready = isRequiredModelSetInstalled(models, config.settings.model);
+    set({
+      loaded: true,
+      config,
+      models: { models, freeBytes, activeTransferId: null },
+      songs,
+      isFakeEngine: deps.engine.isFake || deps.suspender.isFake,
+      isFakePlayer: deps.player.isFake,
+      statusText: ready ? t("music.status.idle") : t("music.status.modelsMissing"),
+      statusTone: ready ? "idle" : "warning",
+    });
+  },
+
+  setEnabled: async (enabled) => {
+    const next: MusicAddonConfig = { ...get().config, enabled };
+    set({ config: next });
+    try {
+      await persistConfig(next);
+    } catch (err) {
+      set({ config: { ...next, enabled: !enabled } });
+      throw err;
+    }
+  },
+
+  updateSetting: async (key, value) => {
+    const prev = get().config;
+    const settings = parseMusicSettings({ ...prev.settings, [key]: value });
+    const next: MusicAddonConfig = { ...prev, settings };
+    const fieldErrors = { ...get().fieldErrors };
+    delete fieldErrors[key];
+    set({ config: next, fieldErrors });
+    await persistConfig(next);
+  },
+
+  updateField: (key, value) => {
+    if (key === "style" || key === "lyrics" || key === "abc") {
+      const fieldErrors = { ...get().fieldErrors };
+      delete fieldErrors[key];
+      set((s) => ({
+        draft: { ...s.draft, [key]: String(value ?? "") },
+        fieldErrors,
+      }));
+      return;
+    }
+    const rawVal = key === "guidance" && (value === "" || value === null) ? null : value;
+    const nextSettings = parseMusicSettings({ ...get().config.settings, [key]: rawVal });
+    const nextConfig: MusicAddonConfig = { ...get().config, settings: nextSettings };
+    const fieldErrors = { ...get().fieldErrors };
+    delete fieldErrors[key];
+    set({ config: nextConfig, fieldErrors });
+    void persistConfig(nextConfig).catch(() => {});
+  },
+
+  restoreDefaults: async () => {
+    const prev = get().config;
+    const next: MusicAddonConfig = { ...prev, settings: { ...DEFAULT_MUSIC_SETTINGS } };
+    set({
+      config: next,
+      fieldErrors: {},
+      statusText: t("music.status.defaultsRestored"),
+      statusTone: "success",
+    });
+    await persistConfig(next);
+  },
+
+  generate: async () => {
+    const { config, draft } = get();
+    const validation = validateMusicInput(config.settings, draft);
+    if (validation.length > 0) {
+      const fieldErrors = Object.fromEntries(
+        validation.map((e) => [e.field, t(VALIDATION_KEYS[e.code])]),
+      );
+      set({
+        fieldErrors,
+        statusText: t("music.status.invalid"),
+        statusTone: "warning",
+      });
+      return { kind: "validation_failed", errors: validation };
+    }
+
+    set({
+      fieldErrors: {},
+      isRunning: true,
+      statusText: t("music.status.suspending"),
+      statusTone: "running",
+      progressText: t("music.status.suspending"),
+    });
+
+    const outcome = await controller.run(config.settings, draft);
+
+    if (outcome.kind === "completed") {
+      const songs = await deps.songStore.list().catch(() => get().songs);
+      const base = t("music.status.completed", { device: formatMusicDevice(outcome.deviceUsed) });
+      set({
+        isRunning: false,
+        songs,
+        progressText: "",
+        statusTone: outcome.restoreError ? "warning" : "success",
+        statusText: outcome.restoreError
+          ? t("music.status.restoreWarning", { status: base, reason: outcome.restoreError })
+          : base,
+      });
+    } else if (outcome.kind === "cancelled") {
+      const base = t("music.status.cancelled");
+      set({
+        isRunning: false,
+        progressText: "",
+        statusTone: outcome.restoreError ? "warning" : "idle",
+        statusText: outcome.restoreError
+          ? t("music.status.restoreWarning", { status: base, reason: outcome.restoreError })
+          : base,
+      });
+    } else if (outcome.kind === "suspend_failed") {
+      set({
+        isRunning: false,
+        progressText: "",
+        statusTone: "danger",
+        statusText: t("music.status.suspendFailed", { reason: outcome.error }),
+      });
+    } else if (outcome.kind === "busy") {
+      set({
+        statusText: t("music.status.busy"),
+        statusTone: "warning",
+      });
+    } else if (outcome.kind === "failed") {
+      const base = t("music.status.failed", { reason: formatEngineError(outcome.error, draft) });
+      set({
+        isRunning: false,
+        progressText: "",
+        statusTone: "danger",
+        statusText: outcome.restoreError
+          ? t("music.status.restoreWarning", { status: base, reason: outcome.restoreError })
+          : base,
+      });
+    }
+
+    return outcome;
+  },
+
+  cancel: async () => {
+    set({ statusText: t("music.status.cancelling"), statusTone: "running" });
+    await controller.cancel();
+  },
+
+  refreshModels: async () => {
+    const [models, freeBytes] = await Promise.all([
+      deps.engine.models.list(),
+      deps.engine.models.freeBytes(),
+    ]);
+    set((s) => ({ models: { ...s.models, models, freeBytes } }));
+  },
+
+  downloadModel: async (modelId) => {
+    const res = await deps.engine.models.download(modelId);
+    await get().refreshModels();
+    set({
+      modelsStatusText: res.ok
+        ? t("music.models.verifyOk", { model: modelId })
+        : t("music.models.downloadFailed", { reason: formatEngineError(res.error) }),
+    });
+  },
+
+  resumeModel: async (modelId) => {
+    const res = await deps.engine.models.resume(modelId);
+    await get().refreshModels();
+    set({
+      modelsStatusText: res.ok
+        ? t("music.models.verifyOk", { model: modelId })
+        : t("music.models.downloadFailed", { reason: formatEngineError(res.error) }),
+    });
+  },
+
+  verifyModel: async (modelId) => {
+    const res = await deps.engine.models.verify(modelId);
+    await get().refreshModels();
+    set({
+      modelsStatusText: res.ok
+        ? t("music.models.verifyOk", { model: modelId })
+        : t("music.models.verifyFailed", { reason: formatEngineError(res.error) }),
+    });
+  },
+
+  importModel: async () => {
+    const picked = await deps.filePicker.pickModelFile();
+    if (!picked) return;
+    const res = await deps.engine.models.importFile(picked.uri);
+    await get().refreshModels();
+    set({
+      modelsStatusText: res.ok && res.modelId
+        ? t("music.models.importDone", { model: res.modelId })
+        : t("music.models.importFailed", { reason: formatEngineError(res.error) }),
+    });
+  },
+
+  cancelModelTransfer: async () => {
+    await deps.engine.models.cancelTransfer();
+    await get().refreshModels();
+  },
+
+  deleteModel: async (modelId) => {
+    const res = await deps.engine.models.delete(modelId);
+    await get().refreshModels();
+    set({
+      modelsStatusText: res.ok
+        ? t("music.models.deleteDone", { model: modelId })
+        : t("music.models.deleteFailed", { reason: formatEngineError(res.error) }),
+    });
+  },
+
+  refreshSongs: async () => {
+    const songs = await deps.songStore.list();
+    set({ songs });
+  },
+
+  playSong: async (song) => {
+    await deps.player.play(song);
+  },
+
+  pausePlayback: async () => {
+    await deps.player.pause();
+  },
+
+  stopPlayback: async () => {
+    await deps.player.stop();
+  },
+
+  renameSong: async (id, title) => {
+    const updated = await deps.songStore.rename(id, title);
+    if (!updated) {
+      set({ songsStatusText: t("music.songs.renameInvalid") });
+      return false;
+    }
+    const songs = await deps.songStore.list();
+    set({ songs, songsStatusText: "" });
+    return true;
+  },
+
+  shareSong: async (song) => {
+    const res = await deps.sharer.share(song);
+    set({
+      songsStatusText: res.ok
+        ? t("music.songs.shareOk")
+        : res.reason === "unavailable"
+          ? t("music.songs.shareUnavailable")
+          : res.reason === "failed"
+            ? t("music.songs.shareFailed")
+            : "",
+    });
+  },
+
+  deleteSong: async (id) => {
+    if (get().playback.songId === id) {
+      await deps.player.stop();
+    }
+    await deps.songStore.remove(id);
+    const songs = await deps.songStore.list();
+    set({ songs, songsStatusText: "" });
+  },
+}));

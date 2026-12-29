@@ -7,9 +7,11 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { DestinationRow } from "../../components/shell/DestinationRow";
 import { ShellPage, ShellRow, ShellSection } from "../../components/shell/ShellList";
 import { isMcpEnabled, isMcpLanBindEnabled } from "../../lib/mcp/mcp-lifecycle";
+import { useMusicAddonStore } from "../../lib/music/store";
 import { mcpExposure, replyLocation, type McpExposure } from "../../lib/navigation/connectivity";
 import { workspaceDestinations } from "../../lib/navigation/destinations";
 import { shellStrings } from "../../lib/navigation/strings";
+import { t } from "../../lib/strings";
 import { useChatStore } from "../../lib/store/chat-store";
 import { useThreadRoutingStore } from "../../lib/store/thread-routing-store";
 import { colors, spacing, typography } from "../../lib/theme";
@@ -22,6 +24,7 @@ export default function HomeScreen() {
   const modelLoaded = useChatStore((st) => st.modelLoaded);
   const modelLoading = useChatStore((st) => st.modelLoading);
   const routing = useThreadRoutingStore((st) => st.byConversation[conversationId]);
+  const musicEnabled = useMusicAddonStore((st) => st.config.enabled);
   const [mcp, setMcp] = useState<McpExposure>(null);
 
   useFocusEffect(
@@ -59,6 +62,9 @@ export default function HomeScreen() {
         {workspaceDestinations().map((w) => (
           <ShellRow key={w.id} title={w.title} onPress={() => router.navigate(w.href)} />
         ))}
+        {musicEnabled ? (
+          <ShellRow title={t("music.title")} onPress={() => router.navigate("/music")} testID="home-music" />
+        ) : null}
         <DestinationRow id="core.library" />
         <DestinationRow id="core.models" />
         <DestinationRow id="core.discover" />

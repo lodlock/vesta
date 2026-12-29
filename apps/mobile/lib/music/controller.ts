@@ -1,0 +1,332 @@
+// Coordinates a song generation around chat engine suspend/restore (brief 042 §5).
+// Order: validate -> suspend chat -> start engine -> wait for terminal state -> fetch result -> ALWAYS restore chat.
+
+import type { ChatEngineSuspender, ChatSuspendToken } from "./chat-suspender";
+import type { MusicEngine, MusicEngineError, MusicEngineState } from "./engine";
+import {
+  noopMusicLogger,
+  safeMusicJobSummary,
+  sanitizeMusicLogFields,
+  sanitizeMusicMessage,
+  summarizeMusicContent,
+  type MusicLogger,
+} from "./privacy";
+import { defaultSongTitle, type MusicSongStore } from "./songs";
+import {
+  buildMusicJobRequest,
+  validateMusicInput,
+  type MusicDraft,
+  type MusicSettings,
+  type MusicSongRecord,
+  type MusicValidationError,
+} from "./types";
+
+export type MusicRunOutcome =
+  | {
+      kind: "completed";
+      jobId: string;
+      song: MusicSongRecord;
+      deviceUsed: "npu" | "cpu";
+      restoreError: string | null;
+    }
+  | {
+      kind: "cancelled";
+      jobId: string;
+      restoreError: string | null;
+    }
+  | {
+      kind: "validation_failed";
+      errors: MusicValidationError[];
+    }
+  | {
+      kind: "busy";
+    }
+  | {
+      kind: "suspend_failed";
+      jobId: string;
+      error: string;
+    }
+  | {
+      kind: "failed";
+      jobId: string;
+      error: MusicEngineError;
+      restoreError: string | null;
+    };
+
+export interface MusicControllerDeps {
+  engine: MusicEngine;
+  suspender: ChatEngineSuspender;
+  songStore: MusicSongStore;
+  logger?: MusicLogger;
+  nextJobId?: () => string;
+  now?: () => number;
+  pollIntervalMs?: number;
+}
+
+const TERMINAL: ReadonlySet<MusicEngineState["status"]> = new Set([
+  "completed",
+  "cancelled",
+  "failed",
+]);
+
+function waitForTerminalState(
+  engine: MusicEngine,
+  jobId: string,
+  pollIntervalMs: number,
+): Promise<MusicEngineState> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let unsub: (() => void) | undefined;
+    let timer: ReturnType<typeof setInterval> | undefined;
+
+    const finish = (state: MusicEngineState) => {
+      if (settled) return;
+      settled = true;
+      unsub?.();
+      if (timer) clearInterval(timer);
+      resolve(state);
+    };
+
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      unsub?.();
+      if (timer) clearInterval(timer);
+      reject(err);
+    };
+
+    const inspect = (state: MusicEngineState) => {
+      if (state.jobId === jobId && TERMINAL.has(state.status)) {
+        finish(state);
+      }
+    };
+
+    if (engine.subscribe) {
+      unsub = engine.subscribe(inspect);
+    }
+
+    const poll = () => {
+      engine.state(jobId).then(inspect).catch(fail);
+    };
+    poll();
+    if (!settled && !engine.subscribe) {
+      timer = setInterval(poll, pollIntervalMs);
+    }
+  });
+}
+
+export class MusicController {
+  private readonly engine: MusicEngine;
+  private readonly suspender: ChatEngineSuspender;
+  private readonly songStore: MusicSongStore;
+  private readonly logger: MusicLogger;
+  private readonly nextJobId: () => string;
+  private readonly now: () => number;
+  private readonly pollIntervalMs: number;
+  private activeJobId: string | null = null;
+  private seq = 1;
+
+  constructor(deps: MusicControllerDeps) {
+    this.engine = deps.engine;
+    this.suspender = deps.suspender;
+    this.songStore = deps.songStore;
+    this.logger = deps.logger ?? noopMusicLogger;
+    this.nextJobId = deps.nextJobId ?? (() => `song-${Date.now()}-${this.seq++}`);
+    this.now = deps.now ?? (() => Date.now());
+    this.pollIntervalMs = deps.pollIntervalMs ?? 50;
+  }
+
+  get currentJobId(): string | null {
+    return this.activeJobId;
+  }
+
+  async run(settings: MusicSettings, draft: MusicDraft): Promise<MusicRunOutcome> {
+    if (this.activeJobId !== null) {
+      return { kind: "busy" };
+    }
+
+    const errors = validateMusicInput(settings, draft);
+    if (errors.length > 0) {
+      this.logger({
+        level: "warn",
+        event: "music.validation_failed",
+        fields: sanitizeMusicLogFields({ count: errors.length }, draft),
+      });
+      return { kind: "validation_failed", errors };
+    }
+
+    const jobId = this.nextJobId();
+    const request = buildMusicJobRequest(jobId, settings, draft);
+    this.activeJobId = jobId;
+
+    this.logger({
+      level: "info",
+      event: "music.job_requested",
+      fields: safeMusicJobSummary(request),
+    });
+
+    let token: ChatSuspendToken | null = null;
+    let restoreError: string | null = null;
+    let outcome: MusicRunOutcome | null = null;
+
+    try {
+      try {
+        token = await this.suspender.suspend({ jobId, device: settings.device });
+        this.logger({
+          level: "info",
+          event: "music.chat_suspended",
+          fields: { jobId, hadLoadedModel: token.hadLoadedModel },
+        });
+      } catch (err) {
+        const message = sanitizeMusicMessage(err instanceof Error ? err.message : String(err), draft);
+        this.logger({
+          level: "error",
+          event: "music.chat_suspend_failed",
+          fields: { jobId, detail: message },
+        });
+        outcome = { kind: "suspend_failed", jobId, error: message };
+        return outcome;
+      }
+
+      const start = await this.engine.start(request);
+      if (!start.ok) {
+        const safeErr: MusicEngineError = {
+          code: start.error?.code ?? "engine_failed",
+          detail: start.error?.detail ? sanitizeMusicMessage(start.error.detail, draft) : undefined,
+        };
+        this.logger({
+          level: "error",
+          event: "music.engine_start_refused",
+          fields: sanitizeMusicLogFields({ jobId, code: safeErr.code, detail: safeErr.detail ?? null }, draft),
+        });
+        outcome = { kind: "failed", jobId, error: safeErr, restoreError: null };
+        return outcome;
+      }
+
+      const finalState = await waitForTerminalState(this.engine, jobId, this.pollIntervalMs);
+
+      if (finalState.status === "cancelled") {
+        this.logger({
+          level: "info",
+          event: "music.job_cancelled",
+          fields: { jobId },
+        });
+        outcome = { kind: "cancelled", jobId, restoreError: null };
+        return outcome;
+      }
+
+      if (finalState.status === "failed") {
+        const safeErr: MusicEngineError = {
+          code: finalState.error?.code ?? "engine_failed",
+          detail: finalState.error?.detail ? sanitizeMusicMessage(finalState.error.detail, draft) : undefined,
+        };
+        this.logger({
+          level: "error",
+          event: "music.job_failed",
+          fields: sanitizeMusicLogFields({ jobId, code: safeErr.code, detail: safeErr.detail ?? null }, draft),
+        });
+        outcome = { kind: "failed", jobId, error: safeErr, restoreError: null };
+        return outcome;
+      }
+
+      const result = await this.engine.result(jobId);
+      if (!result) {
+        outcome = { kind: "failed", jobId, error: { code: "engine_failed" }, restoreError: null };
+        return outcome;
+      }
+
+      // Guard against silent NPU -> CPU fallback even if an engine implementation misbehaves.
+      if (settings.device === "npu" && result.deviceUsed !== "npu") {
+        const safeErr: MusicEngineError = { code: "unexpected_device_fallback" };
+        this.logger({
+          level: "error",
+          event: "music.unexpected_device_fallback",
+          fields: { jobId, requested: settings.device, actual: result.deviceUsed },
+        });
+        outcome = { kind: "failed", jobId, error: safeErr, restoreError: null };
+        return outcome;
+      }
+
+      const createdAt = this.now();
+      const content = summarizeMusicContent(request);
+      const song: MusicSongRecord = {
+        id: jobId,
+        title: defaultSongTitle(createdAt),
+        filePath: result.filePath,
+        format: result.format,
+        durationSeconds: result.durationSeconds,
+        sizeBytes: result.sizeBytes,
+        createdAt,
+        updatedAt: createdAt,
+        deviceUsed: result.deviceUsed,
+        modelId: settings.model,
+        seed: settings.seed,
+        steps: settings.steps,
+        score: settings.score,
+        guidance: settings.guidance,
+        faultCount: result.faults.length,
+        styleBytes: content.styleBytes,
+        lyricsBytes: content.lyricsBytes,
+        abcBytes: content.abcBytes,
+      };
+      await this.songStore.save(song);
+
+      this.logger({
+        level: "info",
+        event: "music.job_completed",
+        fields: {
+          jobId,
+          deviceUsed: result.deviceUsed,
+          format: result.format,
+          durationSeconds: result.durationSeconds,
+          sizeBytes: result.sizeBytes,
+          faultCount: result.faults.length,
+        },
+      });
+      outcome = { kind: "completed", jobId, song, deviceUsed: result.deviceUsed, restoreError: null };
+      return outcome;
+    } catch (err) {
+      const detail = sanitizeMusicMessage(err instanceof Error ? err.message : String(err), draft);
+      this.logger({
+        level: "error",
+        event: "music.job_exception",
+        fields: { jobId, detail },
+      });
+      outcome = { kind: "failed", jobId, error: { code: "engine_failed", detail }, restoreError: null };
+      return outcome;
+    } finally {
+      if (token) {
+        try {
+          await this.suspender.restore(token);
+          this.logger({
+            level: "info",
+            event: "music.chat_restored",
+            fields: { jobId },
+          });
+        } catch (err) {
+          restoreError = sanitizeMusicMessage(err instanceof Error ? err.message : String(err), draft);
+          this.logger({
+            level: "error",
+            event: "music.chat_restore_failed",
+            fields: { jobId, detail: restoreError },
+          });
+        }
+      }
+      this.activeJobId = null;
+      if (outcome && outcome.kind !== "suspend_failed") {
+        outcome.restoreError = restoreError;
+      }
+    }
+  }
+
+  async cancel(): Promise<void> {
+    if (!this.activeJobId) return;
+    const jobId = this.activeJobId;
+    this.logger({
+      level: "info",
+      event: "music.cancel_requested",
+      fields: { jobId },
+    });
+    await this.engine.cancel(jobId);
+  }
+}

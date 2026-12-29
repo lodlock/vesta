@@ -40,6 +40,7 @@ import { resolveAssistLaunch } from "../lib/assist/launch-gate";
 import { checkLastRun, installCrashRecorder, offersAfterCrash } from "../lib/bug-reports/crash";
 import { t } from "../lib/strings";
 import { installDeviceRouterSessionGate } from "../lib/router-lifecycle/session-device";
+import { useMusicAddonStore } from "../lib/music/store";
 
 // Once per JS runtime: routed chat turns are answered only by a prepared router session.
 // Registering loads nothing (see lib/router-lifecycle/session-device.ts).
@@ -146,6 +147,7 @@ export default function RootLayout() {
       finishTrace(Date.now() - startedAt);
       initDone.current = true;
       await useShellStore.getState().hydrate();
+      void useMusicAddonStore.getState().hydrate().catch(() => {});
       useShellStore.setState({ openedByUrl: (await within(LAUNCH_URL_WAIT_MS, launchUrl)) !== null });
       if (appLaunch) openContinuedConversation(false);
       setReady(true);
@@ -326,6 +328,7 @@ export default function RootLayout() {
             <Stack.Screen name="bug-report-preview" options={{ title: t("bug.preview.title") }} />
             <Stack.Screen name="mcp" options={{ title: "MCP Server" }} />
             <Stack.Screen name="router-spike" options={{ title: "Router Spike" }} />
+            <Stack.Screen name="music" options={{ title: t("music.title") }} />
           </Stack>
           <LivePanel />
         </View>

@@ -1,0 +1,127 @@
+// The single TypeScript interface between LODNARB's Music page and the YuE2 engine.
+// The real bridge will come from the YuE2 thread; tests and the current UI use FakeMusicEngine.
+
+import type {
+  MusicFault,
+  MusicJobRequest,
+  MusicModelAsset,
+  MusicModelId,
+  MusicOutputFormat,
+  MusicProgress,
+} from "./types";
+
+export type MusicJobStatus =
+  | "idle"
+  | "running"
+  | "cancelling"
+  | "completed"
+  | "cancelled"
+  | "failed";
+
+export type MusicErrorCode =
+  | "invalid_request"
+  | "model_missing"
+  | "busy"
+  | "npu_unavailable"
+  | "unexpected_device_fallback"
+  | "engine_failed"
+  | "cancelled"
+  | "insufficient_space"
+  | "sha256_mismatch"
+  | "unknown_model"
+  | "not_found";
+
+export interface MusicEngineError {
+  code: MusicErrorCode;
+  /** Safe diagnostic detail; must never contain style, lyrics, or ABC. */
+  detail?: string;
+}
+
+export type MusicModelTransferStatus =
+  | "not_installed"
+  | "downloading"
+  | "paused"
+  | "verifying"
+  | "installed"
+  | "failed";
+
+export interface MusicModelState {
+  asset: MusicModelAsset;
+  status: MusicModelTransferStatus;
+  bytesDownloaded: number;
+  verified: boolean;
+  resumable: boolean;
+  filePath: string | null;
+  error: MusicEngineError | null;
+}
+
+export interface MusicModelsSnapshot {
+  models: MusicModelState[];
+  freeBytes: number | null;
+  activeTransferId: MusicModelId | null;
+}
+
+export interface MusicStartResult {
+  ok: boolean;
+  jobId: string;
+  error?: MusicEngineError;
+}
+
+export interface MusicEngineState {
+  status: MusicJobStatus;
+  jobId: string | null;
+  progress: MusicProgress | null;
+  /** What the engine actually ran on, never what was requested. Null until known. */
+  deviceUsed: "npu" | "cpu" | null;
+  error: MusicEngineError | null;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
+export interface MusicJobResult {
+  jobId: string;
+  filePath: string;
+  format: MusicOutputFormat;
+  durationSeconds: number;
+  sizeBytes: number;
+  /** Reported by the engine as the device that actually executed the job. */
+  deviceUsed: "npu" | "cpu";
+  faults: MusicFault[];
+}
+
+export interface MusicModelDownloadOptions {
+  resume?: boolean;
+}
+
+export interface MusicModelActionResult {
+  ok: boolean;
+  modelId: MusicModelId | null;
+  error?: MusicEngineError;
+}
+
+export interface MusicModelsApi {
+  list(): Promise<MusicModelState[]>;
+  freeBytes(): Promise<number | null>;
+  download(modelId: MusicModelId, options?: MusicModelDownloadOptions): Promise<MusicModelActionResult>;
+  resume(modelId: MusicModelId): Promise<MusicModelActionResult>;
+  importFile(uri: string, expectedModelId?: MusicModelId): Promise<MusicModelActionResult>;
+  verify(modelId: MusicModelId): Promise<MusicModelActionResult>;
+  cancelTransfer(): Promise<void>;
+  delete(modelId: MusicModelId): Promise<MusicModelActionResult>;
+}
+
+/**
+ * Contract for the music engine (brief 042 §4):
+ * - start, state, cancel, result, models.
+ * Implementations must never silently change device "npu" to "cpu".
+ */
+export interface MusicEngine {
+  readonly isFake: boolean;
+  start(request: MusicJobRequest): Promise<MusicStartResult>;
+  state(jobId?: string): Promise<MusicEngineState>;
+  cancel(jobId: string): Promise<void>;
+  result(jobId: string): Promise<MusicJobResult | null>;
+  readonly models: MusicModelsApi;
+  subscribe?(listener: (state: MusicEngineState) => void): () => void;
+  subscribeModels?(listener: (snapshot: MusicModelsSnapshot) => void): () => void;
+}

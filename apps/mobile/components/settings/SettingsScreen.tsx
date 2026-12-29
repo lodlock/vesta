@@ -70,6 +70,7 @@ import { GenieXComputeSelector } from "../GenieXComputeSelector";
 import { StartScreenCard } from "./StartScreenCard";
 import { FollowChoice } from "../FollowChoice";
 import { LiveSwitch } from "../LiveSwitch";
+import { MusicAddonSwitch } from "../music/MusicAddonSwitch";
 import { getActiveModel } from "../../lib/models/model-registry";
 import type { InstalledModel } from "../../lib/models/types";
 import {
@@ -972,6 +973,11 @@ export default function SettingsScreen() {
         >
           <Text style={styles.btnPrimaryText}>Configure MCP</Text>
         </TouchableOpacity>
+      </View>
+
+      <Text style={styles.sectionTitle}>{t("music.addons.section")}</Text>
+      <View style={styles.card}>
+        <MusicAddonSwitch />
       </View>
 
       {/* About section */}
