@@ -24,38 +24,39 @@ describe("cache and batch", () => {
     return [fast, cacheMib, microBatch];
   };
 
-  it("follows the free memory up to the largest cache that was tried", () => {
-    expect(values({})).toEqual([true, 7000, 2048]);
-    expect(values({ freeBytes: 8 * GIB })).toEqual([true, 8192 - 1536 - 820, 2048]);
-    expect(values({ freeBytes: 5 * GIB })).toEqual([true, 5120 - 1536, 512]);
-    expect(values({ freeBytes: 2.5 * GIB })).toEqual([false, null, 512]);
-    expect(values({ freeBytes: null })).toEqual([true, null, 512]);
+  it("follows the free memory up to the cache that was tried on the phone", () => {
+    expect(values({})).toEqual([true, 2500, 2048]);
+    expect(values({ freeBytes: 5.5 * GIB })).toEqual([true, 2500, 2048]);
+    expect(values({ freeBytes: 3.5 * GIB })).toEqual([true, 3584 - 1536, 512]);
+    expect(values({ freeBytes: 2.5 * GIB })).toEqual([false, 1500, 512]);
+    expect(values({ freeBytes: null })).toEqual([true, 2500, 512]);
   });
 
   it("leaves the memory of a larger context to the context", () => {
-    expect(values({ freeBytes: 8 * GIB, contextSize: 16_384, contextExtraBytes: GIB })).toEqual([true, 7168 - 1536 - 820, 2048]);
-    expect(values({ freeBytes: 4 * GIB, contextSize: 65_536, contextExtraBytes: 3 * GIB })).toEqual([false, null, 512]);
+    expect(values({ freeBytes: 4.5 * GIB, contextSize: 16_384, contextExtraBytes: GIB })).toEqual([true, 3584 - 1536, 512]);
+    expect(values({ freeBytes: 4 * GIB, contextSize: 65_536, contextExtraBytes: 3 * GIB })).toEqual([false, 1500, 512]);
   });
 
-  it("never gives a cache the engine refuses, or one larger than the model", () => {
+  it("never leaves the cache to the engine, gives one it refuses, or one larger than the model", () => {
     for (let gib = 0; gib < 24; gib += 0.1) {
       const { cacheMib, fast } = engineTuning({ ...input, freeBytes: gib * GIB });
-      if (cacheMib !== null) expect(cacheMib >= 1500 && cacheMib <= 7000 && cacheMib <= gib * 1024 - 1536).toBe(true);
-      expect(fast).toBe(cacheMib !== null);
+      expect(cacheMib >= 1500 && cacheMib <= 2500).toBe(true);
+      expect(fast).toBe(gib * 1024 - 1536 >= 1500);
+      if (fast) expect(cacheMib <= gib * 1024 - 1536).toBe(true);
     }
-    expect(values({ modelBytes: 3 * GIB })[1]).toBe(3072);
-    expect(values({ modelBytes: null })[1]).toBe(7000);
+    expect(values({ modelBytes: 2 * GIB })[1]).toBe(2048);
+    expect(values({ modelBytes: null })[1]).toBe(2500);
   });
 
   it("the wide batch needs a context as large, and the NPU", () => {
     expect(values({ contextSize: 2048 })[2]).toBe(2048);
     expect(values({ contextSize: 2047 })[2]).toBe(512);
     expect(values({ contextSize: 256 })[2]).toBe(256);
-    expect(values({ compute: "cpu_only" })).toEqual([true, 7000, 512]);
+    expect(values({ compute: "cpu_only" })).toEqual([true, 2500, 512]);
   });
 
   it("an ordinary model has no experts to stream", () => {
-    expect(values({ dense: true, compute: "npu_only" })).toEqual([false, null, 512]);
+    expect(values({ dense: true, compute: "npu_only" })).toEqual([false, 1500, 512]);
   });
 });
 

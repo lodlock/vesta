@@ -115,7 +115,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
                             BigMoeOptions(
                                 fast = it.getBoolean("fast"),
                                 threads = it.getInt("threads"),
-                                cacheMib = if (it.isNull("cacheMib")) null else it.getInt("cacheMib"),
+                                cacheMib = it.getInt("cacheMib"),
                                 microBatch = it.getInt("microBatch"),
                             )
                         },

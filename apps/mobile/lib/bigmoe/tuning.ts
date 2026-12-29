@@ -26,7 +26,7 @@ export function threadCount(coreKhz: readonly number[] | null | undefined): numb
 }
 
 const MIB = 1024 * 1024;
-/** What stays for Android and the app; also the engine's own value for its "auto". */
+/** What stays for Android and the app. */
 const RESERVE_MIB = 1536;
 /** With less the engine reads the same experts again and again, and refuses the figure. */
 const MIN_CACHE_MIB = 1500;
@@ -40,8 +40,8 @@ export interface EngineTuning {
   /** Streams the experts, pins the other weights and reads ahead. Only for expert models. */
   fast: boolean;
   threads: number;
-  /** Null: the engine sizes the cache itself. */
-  cacheMib: number | null;
+  /** Always a figure. The engine's own "auto" takes the cache before the NPU's work buffers and leaves too little. */
+  cacheMib: number;
   microBatch: number;
 }
 
@@ -61,9 +61,12 @@ export interface TuningInput {
 /** The engine refuses a cache below its smallest one, so a lower limit cannot be kept to. */
 const cacheWithin = (mib: number) => Math.max(MIN_CACHE_MIB, Math.min(limit("npuCacheMib"), mib));
 
+/** The most the cache may take: the user's limit for it, and for the whole model. */
+const cacheLimit = () => cacheWithin(limit("modelMemoryMib") || Infinity);
+
+/** Without the fast options, for ordinary models and for too little memory: the smallest cache. */
 export function carefulTuning(input: Pick<TuningInput, "coreKhz" | "contextSize">): EngineTuning {
-  const own = limit("modelMemoryMib");
-  return { fast: false, threads: threadCount(input.coreKhz), cacheMib: own > 0 ? cacheWithin(own) : null, microBatch: Math.min(NARROW_BATCH, input.contextSize) };
+  return { fast: false, threads: threadCount(input.coreKhz), cacheMib: MIN_CACHE_MIB, microBatch: Math.min(NARROW_BATCH, input.contextSize) };
 }
 
 /**
@@ -73,7 +76,7 @@ export function carefulTuning(input: Pick<TuningInput, "coreKhz" | "contextSize"
 export function engineTuning(input: TuningInput): EngineTuning {
   const careful = carefulTuning(input);
   if (input.dense) return careful;
-  if (input.freeBytes === null) return { ...careful, fast: true };
+  if (input.freeBytes === null) return { ...careful, fast: true, cacheMib: cacheLimit() };
   const room = Math.floor((input.freeBytes - input.contextExtraBytes) / MIB) - RESERVE_MIB;
   if (room < MIN_CACHE_MIB) return careful;
   // The CPU gains nothing from the wide batch, and a batch wider than the context is refused. It
@@ -83,7 +86,7 @@ export function engineTuning(input: TuningInput): EngineTuning {
   const whole = input.modelBytes === null ? Infinity : Math.max(MIN_CACHE_MIB, Math.ceil(input.modelBytes / MIB));
   return {
     ...careful, fast: true, microBatch: wide ? WIDE_BATCH : careful.microBatch,
-    cacheMib: Math.min(careful.cacheMib ?? limit("npuCacheMib"), room - (wide ? WIDE_BATCH_MIB : 0), whole),
+    cacheMib: Math.min(cacheLimit(), room - (wide ? WIDE_BATCH_MIB : 0), whole),
   };
 }
 
@@ -117,7 +120,7 @@ export function fittedCacheMib(log: readonly string[]): number | null {
 
 /** One line for Diagnostics and bug reports. */
 export function describeTuning(tuning: EngineTuning, fittedMib: number | null, fellBack: FastFailure | null): string {
-  const cache = tuning.cacheMib === null ? "auto" : `${tuning.cacheMib} MiB`;
+  const cache = `${tuning.cacheMib} MiB`;
   return t("bigmoe.tuning.line", {
     kind: t(fellBack ? `bigmoe.tuning.fellBack.${fellBack}` : tuning.fast ? "bigmoe.tuning.fast" : "bigmoe.tuning.careful"),
     threads: tuning.threads, batch: tuning.microBatch,

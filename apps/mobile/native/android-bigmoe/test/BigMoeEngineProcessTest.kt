@@ -35,7 +35,7 @@ class BigMoeEngineProcessTest {
         override fun destroyForcibly(): Process { end(137); return this }
     }
 
-    private val careful = BigMoeOptions(fast = false, threads = 4, cacheMib = null, microBatch = 512)
+    private val careful = BigMoeOptions(fast = false, threads = 4, cacheMib = 1500, microBatch = 512)
     private val fast = BigMoeOptions(fast = true, threads = 4, cacheMib = 6200, microBatch = 2048)
 
     private fun launch(compute: String = "npu_reads", options: BigMoeOptions = careful): BigMoeLaunch {
@@ -63,8 +63,7 @@ class BigMoeEngineProcessTest {
             "--moe-stream", "--overlap", "--predict-prefetch", "--dense-weights", "pinned")
         assertEquals(base + "--prefill-slots-on-demand", tuned("npu_reads", fast))
         assertEquals(base, tuned("cpu_only", fast))
-        assertEquals(listOf("-t", "4", "--ubatch", "512", "--cache-mb", "auto"), tuned("npu_reads", careful))
-        assertTrue(tuned("npu_reads", fast.copy(cacheMib = null)).containsAll(listOf("auto", "--cache-ceil-mb", "7000")))
+        assertEquals(listOf("-t", "4", "--ubatch", "512", "--cache-mb", "1500"), tuned("npu_reads", careful))
         assertTrue(BigMoeCommand.arguments(launch("npu_reads", fast)).containsAll(base))
     }
 
@@ -135,7 +134,7 @@ class BigMoeEngineProcessTest {
             assertEquals("2", BigMoeCommand.environment(launch(mode))["GGML_HEXAGON_MM_SELECT"])
             assertEquals("2", BigMoeCommand.environment(launch(mode))["GGML_HEXAGON_FA_SELECT"])
             val args = BigMoeCommand.arguments(launch(mode))
-            assertEquals("auto", args[args.indexOf("--cache-mb") + 1])
+            assertEquals("1500", args[args.indexOf("--cache-mb") + 1])
         }
         assertEquals(launch().nativeDir.path, env["ADSP_LIBRARY_PATH"])
         assertEquals("/system/lib64:/vendor/lib64", env["LD_LIBRARY_PATH"])

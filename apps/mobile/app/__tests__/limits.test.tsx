@@ -38,7 +38,7 @@ it("takes any number that has a meaning, warns, and restores", async () => {
   expect(limit("memories")).toBe(5000);
   expect(find("limit-warning-memories").length).toBeGreaterThan(0);
   await type("limit-npuCacheMib", "3");
-  expect(limit("npuCacheMib")).toBe(7000);
+  expect(limit("npuCacheMib")).toBe(2500);
   expect(JSON.parse(mockStored.limits)).toEqual({ history: 40, memories: 5000 });
   await act(async () => { find("limit-reset-memories").find((n) => n.props.onPress)!.props.onPress(); });
   expect(limit("memories")).toBe(8);

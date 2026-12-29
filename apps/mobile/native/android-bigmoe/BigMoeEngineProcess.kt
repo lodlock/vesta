@@ -90,8 +90,8 @@ internal data class BigMoeOptions(
     /** Adds [BigMoeTuning.FAST], which only an expert model can run with. */
     val fast: Boolean,
     val threads: Int,
-    /** MiB, or null for the engine's own choice. */
-    val cacheMib: Int?,
+    /** MiB. Never the engine's own "auto": it takes the cache before the NPU's work buffers. */
+    val cacheMib: Int,
     /** Tokens computed at once. */
     val microBatch: Int,
 )
@@ -140,13 +140,10 @@ internal object BigMoeTuning {
     )
     /** The NPU's memory for experts serves the cache while no prompt is read. */
     private const val SHARE_SLOTS = "--prefill-slots-on-demand"
-    /** For a cache the engine sizes itself: no larger than what was tried. */
-    private val CEILING = listOf("--cache-ceil-mb", "7000")
 
     fun arguments(launch: BigMoeLaunch): List<String> = launch.tuning.let { o ->
-        listOf("-t", o.threads.toString(), "--ubatch", o.microBatch.toString(), "--cache-mb", o.cacheMib?.toString() ?: "auto") +
+        listOf("-t", o.threads.toString(), "--ubatch", o.microBatch.toString(), "--cache-mb", o.cacheMib.toString()) +
             (if (o.fast) FAST else emptyList()) +
-            (if (o.fast && o.cacheMib == null) CEILING else emptyList()) +
             (if (o.fast && launch.compute.prefillDevice != "cpu") listOf(SHARE_SLOTS) else emptyList())
     }
 }

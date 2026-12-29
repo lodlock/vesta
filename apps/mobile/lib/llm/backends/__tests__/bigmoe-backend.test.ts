@@ -109,7 +109,7 @@ describe("load", () => {
     await load();
     off();
     expect(engine.starts).toEqual([{ modelPaths: ["/data/models/expert one.gguf"], contextSize: 2048, compute: "npu_reads", npuWaitSeconds: 120, limitMib: 0,
-      tuning: { fast: true, threads: 4, cacheMib: 4319, microBatch: 2048 } }]);
+      tuning: { fast: true, threads: 4, cacheMib: 2500, microBatch: 2048 } }]);
     expect([...phases]).toEqual(["starting", "loading", "ready"]);
     expect(backend.contextSize()).toBe(1536);
     expect(backend.loadedSession()).toMatchObject({ backend: "bigmoe", modelId: "m1", computeUnit: "hybrid" });
@@ -144,7 +144,7 @@ describe("load", () => {
     expect(engine.maxAlive).toBe(1);
     expect(sayCareful).toHaveBeenCalledWith("Expert 26B", "memory");
     expect(backend.getDiagnostics().details.options).toBe(
-      "careful, after the fast settings found too little memory; 4 threads; 512 tokens at once; cache auto");
+      "careful, after the fast settings found too little memory; 4 threads; 512 tokens at once; cache 1500 MiB");
     // Both fail: one error, no third try.
     await backend.unload();
     engine.start = async (o) => { engine.dieWhileLoading = 9; return start(o); };
@@ -164,9 +164,9 @@ describe("load", () => {
   });
 
   it("names the values used, also a cache the engine made smaller", async () => {
-    engine.npuLog.push("cache fit: 900 MiB of the cache would not fit in what is free now; cache 4319 -> 3419 MiB");
+    engine.npuLog.push("cache fit: 900 MiB of the cache would not fit in what is free now; cache 2500 -> 1600 MiB");
     await load();
-    expect(backend.tuningLine()).toBe("fast; 4 threads; 2048 tokens at once; cache 4319 MiB, made smaller by the engine to 3419 MiB");
+    expect(backend.tuningLine()).toBe("fast; 4 threads; 2048 tokens at once; cache 2500 MiB, made smaller by the engine to 1600 MiB");
   });
 
   it("passes every part of a split model", async () => {
@@ -738,11 +738,11 @@ describe("generate", () => {
     await backend.unload();
     const other = make({ contextSize: async () => 16_384 });
     await load(other);
-    expect(engine.starts.at(-1)).toMatchObject({ contextSize: 16_384, tuning: { cacheMib: 4319 } });
+    expect(engine.starts.at(-1)).toMatchObject({ contextSize: 16_384, tuning: { cacheMib: 2500 } });
     await other.unload();
-    const larger = make({ contextSize: async () => 16_384, contextExtra: async () => 1024 ** 3 });
+    const larger = make({ contextSize: async () => 16_384, contextExtra: async () => 3 * 1024 ** 3 });
     await load(larger);
-    expect(engine.starts.at(-1)).toMatchObject({ tuning: { cacheMib: 4319 - 1024 } });
+    expect(engine.starts.at(-1)).toMatchObject({ tuning: { cacheMib: 6675 - 3072 - 1536 } });
     await larger.unload();
     await load(other);
     // The engine module loads again when this changes.

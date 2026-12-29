@@ -648,7 +648,7 @@ export const EN = {
   "limits.risk.npuThreads": "More than {usual} made answers several times slower in a test.",
   "limits.name.npuCacheMib": "Largest cache of the NPU engine (MB)",
   "limits.help.npuCacheMib": "For expert models. It never takes more than the memory that is free. Applies when the model is loaded next.",
-  "limits.risk.npuCacheMib": "More than {usual} has not been tried. Android may close other apps, or LODNARB.",
+  "limits.risk.npuCacheMib": "With about 5000, a phone with 16 GB had only 0.6 GB left while a model loaded. Android may close other apps, or LODNARB. More can make answers faster.",
   "limits.name.bugReports": "Saved error reports",
   "limits.help.bugReports": "How many reports LODNARB records by itself before it waits for you to delete some.",
   "limits.risk.bugReports": "More than {usual} reports take up more storage and make the list slow.",

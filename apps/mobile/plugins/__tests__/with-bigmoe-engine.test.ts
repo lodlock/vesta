@@ -101,8 +101,8 @@ it("pins exactly the pair, in the one file for it", () => {
   for (const hash of Object.values(pins)) expect(hash).toMatch(/^[0-9a-f]{64}$/);
 });
 
-it("defaults suspend support to false for today's pin and enables it only with suspend: true", () => {
-  expect(plugin.supportsSuspend()).toBe(false);
+it("supports suspending only when the pin says suspend: true, as today's does", () => {
+  expect(plugin.supportsSuspend()).toBe(true);
   expect(plugin.supportsSuspend({ repository: "lodlock/Bestagon", commit: "x" })).toBe(false);
   expect(plugin.supportsSuspend({ repository: "lodlock/Bestagon", commit: "x", suspend: true })).toBe(true);
   expect(plugin.capabilitiesKotlin(false)).toContain("SUPPORTS_SUSPEND: Boolean = false");

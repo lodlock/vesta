@@ -21,8 +21,11 @@ export const LIMITS = {
   documentMatch: { standard: 28, min: 0, max: 100, usual: 60 },
   /** 0 is Automatic. */
   npuThreads: { standard: 0, min: 0, max: 64, usual: 4 },
-  /** Below 1500 the engine refuses the figure. */
-  npuCacheMib: { standard: 7000, min: 1500, max: MANY, usual: 7000 },
+  /**
+   * Below 1500 the engine refuses the figure. 2500 is what the phone test ran with (least free memory
+   * 1.16 GB); with a cache of 5000 only 0.6 GB stayed free while the model loaded.
+   */
+  npuCacheMib: { standard: 2500, min: 1500, max: MANY, usual: 2500 },
   /** The most a model may use, 0 is Automatic: what the phone can spare. */
   modelMemoryMib: { standard: 0, min: 0, max: MANY, usual: MANY },
   answerSaveSeconds: { standard: 3, min: 1, max: 3600, usual: 30 },

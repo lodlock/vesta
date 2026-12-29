@@ -114,9 +114,13 @@ there. Their values are worked out for each phone in `lib/bigmoe/tuning.ts`, bef
 | Value | Rule |
 |---|---|
 | Threads | the cores with at least 77 % of the fastest core's clock, at most 4 and never every core; 4 when Android does not give the clocks |
-| Cache of experts | the free memory less 1536 MB for Android and the app, and less 820 MB with the wide batch; from 1500 to 7000 MB and never more than the model. The engine's own "auto" (at most 7000 MB) when the free memory is unknown |
+| Cache of experts | always a figure, never the engine's "auto": 2500 MB (the limit `npuCacheMib`, which the user can change), less when the free memory minus 1536 MB, and minus 820 MB with the wide batch, is smaller; at least 1500 MB and never more than the model. 1500 MB without the fast options |
 | Tokens at once | 2048 when the NPU reads, the context is as large and at least 3000 MB of cache remain; else 512 |
 | Fast options | experts streamed, read ahead and overlapped, other weights pinned, NPU memory shared with the cache. For expert models with room for the smallest cache; ordinary models get none of them |
+
+On a phone with 16 GB that makes 2500 MB whenever about 4.8 GB are free before the start. With "auto" the engine took
+5.0 GB there and only 0.6 GB stayed free while the model loaded; with 2500 MB the least was 1.16 GB (measured with this
+engine). The speeds below come from an earlier engine with 7000 MB; with 2500 MB writing may be slower.
 
 The cache is a limit: the engine makes it smaller when less is free once the model is open
 ("cache fit" in its log). The share of 77 %, the reserve and the 3000 MB are choices, not
