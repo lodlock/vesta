@@ -155,6 +155,7 @@ export class MusicController {
   private readonly now: () => number;
   private readonly pollIntervalMs: number;
   private readonly onSongStart?: MusicControllerDeps["onSongStart"];
+  private readonly onSongFinished?: MusicControllerDeps["onSongFinished"];
   private readonly onSongSettled?: MusicControllerDeps["onSongSettled"];
   private readonly onHashProgress?: MusicControllerDeps["onHashProgress"];
   private readonly onHashDone?: MusicControllerDeps["onHashDone"];
@@ -172,6 +173,7 @@ export class MusicController {
     this.now = deps.now ?? (() => Date.now());
     this.pollIntervalMs = deps.pollIntervalMs ?? 50;
     this.onSongStart = deps.onSongStart;
+    this.onSongFinished = deps.onSongFinished;
     this.onSongSettled = deps.onSongSettled;
     this.onHashProgress = deps.onHashProgress;
     this.onHashDone = deps.onHashDone;
