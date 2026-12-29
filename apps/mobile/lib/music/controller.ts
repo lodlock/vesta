@@ -210,6 +210,7 @@ export class MusicController {
           jobId,
           device: settings.device,
           onHashProgress: this.onHashProgress,
+          isCancelled: () => this.cancelRequested,
         });
         this.onHashDone?.();
         // Save the marker immediately after suspend so even a cancel followed by no_room keeps it.

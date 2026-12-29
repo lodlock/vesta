@@ -409,7 +409,7 @@ export class BigMoeBackend implements ModelBackend {
    */
   async suspendForMusic(
     checkpointName: string,
-    opts?: { onHashProgress?: (progress: ModelHashProgress) => void },
+    opts?: { onHashProgress?: (progress: ModelHashProgress) => void; isCancelled?: () => boolean },
   ): Promise<BigMoeSuspendOutcome> {
     const session = this.session;
     if (!session) return { mode: "none" };
@@ -457,11 +457,15 @@ export class BigMoeBackend implements ModelBackend {
     const id = await native.serverIdentity?.().catch(() => null);
     const llamaCommit = id?.serverSha256 ?? PINNED_BIGMOE_HASHES["libbestagon-bigmoe-server.so"];
     const dspLibSha256 = id?.dspLibSha256 ?? PINNED_BIGMOE_HASHES["libbestagon-bigmoe-htp-v81.so"];
+    if (opts?.isCancelled?.()) {
+      // Cancel arrived before hashing started: do not hash or unload the chat.
+      return { mode: "hash_cancelled", reason: "hash_cancelled" };
+    }
     let modelSha256: string | null = null;
     try {
-      modelSha256 = await this.resolveModelSha256(native, session.model, opts?.onHashProgress);
+      modelSha256 = await this.resolveModelSha256(native, session.model, opts?.onHashProgress, opts?.isCancelled);
     } catch (err) {
-      if (this.hashCancelled) {
+      if (this.hashCancelled || opts?.isCancelled?.()) {
         // User cancelled hashing: do NOT unload the chat or make the song.
         return { mode: "hash_cancelled", reason: "hash_cancelled" };
       }
@@ -522,6 +526,7 @@ export class BigMoeBackend implements ModelBackend {
     native: BigMoeNative,
     model: BackendModelRef,
     onProgress?: (progress: ModelHashProgress) => void,
+    isCancelled?: () => boolean,
   ): Promise<string | null> {
     if (!native.hashFile && !this.ports.verifiedModelHash) return null;
     this.hashCancelled = false;
@@ -552,7 +557,7 @@ export class BigMoeBackend implements ModelBackend {
         verified: this.ports.verifiedModelHash ? () => this.ports.verifiedModelHash!(model) : undefined,
         cache: this.ports.modelHashCache,
         onProgress: progressCb,
-        isCancelled: () => this.hashCancelled,
+        isCancelled: () => this.hashCancelled || Boolean(isCancelled?.()),
       });
     } finally {
       unsub?.();

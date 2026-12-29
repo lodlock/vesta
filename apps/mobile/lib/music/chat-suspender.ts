@@ -12,6 +12,7 @@ export interface MusicSuspendReason {
   jobId: string;
   device: "npu" | "auto" | "cpu";
   onHashProgress?: (progress: ModelHashProgress) => void;
+  isCancelled?: () => boolean;
 }
 
 export class HashCancelledError extends Error {
@@ -105,7 +106,7 @@ export interface RealSuspenderPorts {
   hasBigMoeSession(): boolean;
   suspendBigMoe(
     checkpointName: string,
-    opts?: { onHashProgress?: (progress: ModelHashProgress) => void },
+    opts?: { onHashProgress?: (progress: ModelHashProgress) => void; isCancelled?: () => boolean },
   ): Promise<BigMoeSuspendOutcome>;
   cancelBigMoeHash?(): void;
   restoreBigMoe(saved: SavedBigMoeChat): Promise<BigMoeRestoreOutcome>;
@@ -243,6 +244,7 @@ export class RealChatEngineSuspender implements ChatEngineSuspender {
         const name = checkpointNameForJob(reason.jobId);
         const outcome = await this.ports.suspendBigMoe(name, {
           onHashProgress: reason.onHashProgress,
+          isCancelled: reason.isCancelled,
         });
         if (outcome.mode === "hash_cancelled") {
           revertRestingIfSafe();

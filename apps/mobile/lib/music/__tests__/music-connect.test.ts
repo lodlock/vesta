@@ -976,4 +976,47 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     if (out.kind === "cancelled") expect(out.restoreErrorKind).toBe("no_room");
     expect((await loadActiveSongMarker())?.jobId).toBe("b1-cancel-noroom");
   });
+
+  it("053 §B3: cancel after hash ends while suspendState is held open never calls engine.start and restores chat", async () => {
+    let releaseSuspendState!: () => void;
+    let suspendStateStarted!: () => void;
+    const stateInFlight = new Promise<void>((r) => { suspendStateStarted = r; });
+    const events: string[] = [];
+
+    const { ports } = makePorts({
+      suspendBigMoe: async (name, opts) => {
+        // 1. Hashing runs and finishes (isHashing is still true in store because suspend() has not returned!).
+        opts?.onHashProgress?.({ partIndex: 1, partCount: 1, bytesDone: 1000, bytesTotal: 1000 });
+        events.push("hash:done");
+        // 2. suspendState hangs while user presses Cancel.
+        suspendStateStarted();
+        await new Promise<void>((r) => { releaseSuspendState = r; });
+        events.push("suspend:done");
+        return { mode: "suspended", saved: { ...SAVED_CHAT, name } };
+      },
+      restoreBigMoe: async (saved) => {
+        events.push(`restore:${saved.name}`);
+        return { ok: true, restored: true, nTokens: saved.expectedTokens };
+      },
+    });
+    const engine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 5 });
+    const startSpy = jest.spyOn(engine, "start");
+    configureMusicDependencies({ engine, suspender: new RealChatEngineSuspender(ports), songStore: new InMemoryMusicSongStore() });
+    useMusicAddonStore.getState().updateField("style", DRAFT.style);
+    useMusicAddonStore.getState().updateField("lyrics", DRAFT.lyrics);
+
+    const run = useMusicAddonStore.getState().generate();
+    await stateInFlight;
+    // isHashing is still true here, reproducing the exact B3 race!
+    expect(useMusicAddonStore.getState().isHashing).toBe(true);
+
+    await useMusicAddonStore.getState().cancel();
+    releaseSuspendState();
+    const out = await run;
+
+    expect(out.kind).toBe("cancelled");
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(events.some((e) => e.startsWith("restore:"))).toBe(true);
+    expect(currentEngineOwner()).toBeNull();
+  });
 });

@@ -787,7 +787,6 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     set({ statusText: t("music.status.cancelling"), statusTone: "running" });
     if (get().isHashing) {
       deps.suspender.cancelHash?.();
-      return;
     }
     await controller.cancel();
   },
