@@ -79,7 +79,7 @@ function makeHarness(overrides: Partial<MockState> = {}) {
   };
 
   const native: BigMoeNative = {
-    probe: async () => ({ engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850", coreKhz: [3000000] }),
+    probe: async () => ({ engineFile: true, npuFile: true, cpuSupported: true, supportsSuspend: true, soc: "SM8850", coreKhz: [3000000] }),
     start: async (opts) => {
       state.starts.push(opts);
       state.running = true;
@@ -257,7 +257,7 @@ describe("BigMoeBackend suspend/restore (brief 044 §A)", () => {
     let curDsp = DSP_SHA;
     let curModel = MODEL_SHA;
     const dynNative: BigMoeNative = {
-      probe: async () => ({ engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850", coreKhz: [3000000] }),
+      probe: async () => ({ engineFile: true, npuFile: true, cpuSupported: true, supportsSuspend: true, soc: "SM8850", coreKhz: [3000000] }),
       start: async (opts) => {
         serverChanged.state.starts.push(opts);
         serverChanged.state.running = true;
@@ -356,7 +356,7 @@ describe("BigMoeBackend suspend/restore (brief 044 §A)", () => {
     const { state } = makeHarness();
     const backend = new BigMoeBackend({
       native: () => ({
-        probe: async () => ({ engineFile: true, npuFile: true, cpuSupported: true, soc: "SM8850", coreKhz: [3000000] }),
+        probe: async () => ({ engineFile: true, npuFile: true, cpuSupported: true, supportsSuspend: true, soc: "SM8850", coreKhz: [3000000] }),
         start: async (opts) => {
           state.starts.push(opts);
           state.running = true;
@@ -436,5 +436,81 @@ describe("BigMoeBackend suspend/restore (brief 044 §A)", () => {
     const restored = await backend.restoreFromMusic(out.saved);
     expect(restored).toEqual({ ok: true, restored: true, nTokens: 120 });
     expect(markedCalls).toEqual(["enter:bm-1:npu_reads", "exit:bm-1:npu_reads"]);
+  });
+
+  it("A.1: unloads immediately without asking server or hashing when engine lacks suspend support", async () => {
+    let hashCalled = false;
+    let capsCalled = false;
+    let stops = 0;
+    let running = false;
+    const native: BigMoeNative = {
+      probe: async () => ({ engineFile: true, npuFile: true, cpuSupported: true, supportsSuspend: false, soc: "SM8850", coreKhz: [3000000] }),
+      start: async () => {
+        running = true;
+        return { port: 9123, key: "secret-key", startMs: 10 };
+      },
+      measureWindow: async () => ({ code: 0, record: null }),
+      stop: async () => {
+        stops += 1;
+        running = false;
+        return { wasRunning: true, gone: true, forced: false, tookMs: 5 };
+      },
+      status: async () => ({ running, exit: null, log: [], npuLog: ["prefill-device HTP0 confirmation: ok"] }),
+      markLoaded: async () => {},
+      setBusy: async () => {},
+      delay: async () => {},
+      hashFile: async () => {
+        hashCalled = true;
+        return MODEL_SHA;
+      },
+    };
+    const backend = new BigMoeBackend({
+      native: () => native,
+      fetch: async (url) => {
+        if (url.endsWith("/api/npu-memory")) return jsonRes(200, { total_bytes: 16e9, budget_bytes: 12e9, available_bytes: 10e9 });
+        if (url.endsWith("/api/session/load")) return jsonRes(200, { ok: true });
+        if (url.endsWith("/api/info")) return jsonRes(200, { state: "ready", model: { n_ctx: 4096, arch: "qwen3" } });
+        if (url.endsWith("/v1/chat/completions/input_tokens")) return jsonRes(200, { input_tokens: 100 });
+        if (url.endsWith("/v1/chat/completions")) {
+          return sseRes([
+            { choices: [{ delta: { content: "Hi" } }] },
+            { choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } },
+          ]);
+        }
+        if (url.endsWith("/api/session/capabilities")) {
+          capsCalled = true;
+          return jsonRes(200, { loaded: true, capabilities: ["bckp_v1_file"] });
+        }
+        return jsonRes(404, { error: "not found" });
+      },
+      savedCompute: async () => ({ compute: "npu_reads", automatic: false }),
+      npuCheck: { load: async () => null, save: async () => {} },
+      savedShape: async () => null,
+      npuWaitSeconds: async () => 120,
+      keepApps: async () => false,
+      offers: () => [{ compute: "npu_reads", label: "NPU", reason: null }],
+      ask: () => {},
+      releaseOthers: async () => {},
+      freeBytes: async () => 10e9,
+      modelBytes: async () => 2e9,
+      totalBytes: async () => 16e9,
+      chatBytes: async () => 1e8,
+      marked: async (_m, _c, fn) => fn(),
+      askOther: () => {},
+      worked: { start: async () => {}, speed: async () => {}, weights: async () => {} },
+      sayLittle: () => {},
+      sayCareful: () => {},
+      prepareContext: async () => {},
+      contextSize: async () => 4096,
+      contextExtra: async () => 0,
+    });
+
+    await backend.load(MODEL);
+    await backend.generate([{ role: "user", content: "Hello" }], { purpose: "foreground" });
+    const out = await backend.suspendForMusic("music-nosuspend.bckp");
+    expect(out).toEqual({ mode: "unloaded", reason: "suspend_unsupported" });
+    expect(stops).toBe(1);
+    expect(capsCalled).toBe(false);
+    expect(hashCalled).toBe(false);
   });
 });

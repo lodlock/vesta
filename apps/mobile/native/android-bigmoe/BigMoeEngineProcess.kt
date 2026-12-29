@@ -43,6 +43,20 @@ internal object BigMoeStateName {
 }
 
 /**
+ * Pure helper used by `LodnarbBigMoeModule.start()` to omit `--state-dir` and `--state-keep`
+ * whenever the packaged Bestagon engine was not pinned with `"suspend": true`.
+ */
+internal object BigMoeStateSupport {
+    data class Resolved(val stateDir: File?, val stateKeep: String?)
+
+    fun resolve(supportsSuspend: Boolean, homeDir: File, requestedKeep: String?): Resolved {
+        if (!supportsSuspend) return Resolved(stateDir = null, stateKeep = null)
+        val keep = requestedKeep?.takeIf { BigMoeStateName.isValid(it) }
+        return Resolved(stateDir = File(homeDir, "state"), stateKeep = keep)
+    }
+}
+
+/**
  * Ends the engine when the phone's memory runs short. Memory of the NPU cannot be swapped out and is
  * not counted as the engine's own, so Android closes everything else first and the phone may stop
  * answering. The engine checks its own requests; this is the second look, for all that it does not

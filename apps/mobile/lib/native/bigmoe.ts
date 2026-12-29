@@ -9,6 +9,8 @@ export interface BigMoeProbe {
   npuFile: boolean;
   /** The processor has what the engine's CPU part was built for. */
   cpuSupported: boolean;
+  /** True only when the packaged Bestagon engine was pinned with `"suspend": true`. */
+  supportsSuspend?: boolean;
   soc: string | null;
   /** The highest clock of every core; 0 where Android does not say. */
   coreKhz?: number[];

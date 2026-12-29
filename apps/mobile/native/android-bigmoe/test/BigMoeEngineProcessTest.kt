@@ -90,6 +90,19 @@ class BigMoeEngineProcessTest {
         val badKeep = BigMoeCommand.arguments(launch().copy(stateDir = stateDir, stateKeep = "../escape"))
         assertFalse(badKeep.contains("--state-keep"))
 
+        // What LodnarbBigMoeModule.start() actually builds with today's pin (supportsSuspend = false)
+        // vs a pin declaring "suspend": true.
+        val home = folder.root
+        val offState = BigMoeStateSupport.resolve(supportsSuspend = false, homeDir = home, requestedKeep = "music-job1.bckp")
+        val offArgs = BigMoeCommand.arguments(launch().copy(stateDir = offState.stateDir, stateKeep = offState.stateKeep))
+        assertFalse(offArgs.contains("--state-dir"))
+        assertFalse(offArgs.contains("--state-keep"))
+
+        val onState = BigMoeStateSupport.resolve(supportsSuspend = true, homeDir = home, requestedKeep = "music-job1.bckp")
+        val onArgs = BigMoeCommand.arguments(launch().copy(stateDir = onState.stateDir, stateKeep = onState.stateKeep))
+        assertEquals(File(home, "state").path, onArgs[onArgs.indexOf("--state-dir") + 1])
+        assertEquals("music-job1.bckp", onArgs[onArgs.indexOf("--state-keep") + 1])
+
         assertTrue(BigMoeStateName.isValid("music-123_a.bckp"))
         assertFalse(BigMoeStateName.isValid(""))
         assertFalse(BigMoeStateName.isValid(".hidden"))

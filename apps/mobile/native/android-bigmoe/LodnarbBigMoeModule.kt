@@ -67,6 +67,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
             putBoolean("engineFile", File(nativeDir, SERVER_LIBRARY).canExecute())
             putBoolean("npuFile", File(nativeDir, NPU_LIBRARY).isFile)
             putBoolean("cpuSupported", cpuSupported())
+            putBoolean("supportsSuspend", BigMoeCapabilities.SUPPORTS_SUSPEND)
             putString("soc", soc)
             putArray("coreKhz", Arguments.createArray().apply { coreKhz().forEach(::pushDouble) })
         })
@@ -86,11 +87,16 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
                 val compute = BigMoeCompute.parse(options.getString("compute") ?: "")
                     ?: throw BigMoeException(BigMoeEngineProcess.ERR_START_FAILED, "Unknown compute choice.")
                 val home = File(reactApplicationContext.noBackupFilesDir, "bigmoe")
-                val stateDir = ensurePrivateDir(File(home, "state"))
                 val requestedKeep = if (options.hasKey("stateKeep") && !options.isNull("stateKeep")) options.getString("stateKeep") else null
-                if (requestedKeep != null && !BigMoeStateName.isValid(requestedKeep)) {
+                if (BigMoeCapabilities.SUPPORTS_SUSPEND && requestedKeep != null && !BigMoeStateName.isValid(requestedKeep)) {
                     throw BigMoeException(BigMoeEngineProcess.ERR_START_FAILED, "Invalid checkpoint name.")
                 }
+                val resolvedState = BigMoeStateSupport.resolve(
+                    supportsSuspend = BigMoeCapabilities.SUPPORTS_SUSPEND,
+                    homeDir = home,
+                    requestedKeep = requestedKeep,
+                )
+                val stateDir = resolvedState.stateDir?.let { ensurePrivateDir(it) }
                 val started = engine.start(
                     BigMoeLaunch(
                         executable = File(nativeDir, SERVER_LIBRARY),
@@ -113,7 +119,7 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
                         npuWaitSeconds = options.getInt("npuWaitSeconds"),
                         limitMib = options.getInt("limitMib"),
                         stateDir = stateDir,
-                        stateKeep = requestedKeep,
+                        stateKeep = resolvedState.stateKeep,
                         guard = BigMoeGuard({ BigMoeGuard.read(MEMINFO, "MemAvailable") }, floorMb(compute)),
                     ),
                 )

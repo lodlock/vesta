@@ -412,6 +412,12 @@ export class BigMoeBackend implements ModelBackend {
       this.session = null;
       return { mode: "none" };
     }
+    const probe = await this.probe();
+    if (!probe?.supportsSuspend) {
+      // Packaged engine does not support --state-dir/suspend: unload directly without asking or hashing.
+      await this.unload();
+      return { mode: "unloaded", reason: "suspend_unsupported" };
+    }
     if (session.lastAnswerStopped) {
       await this.unload();
       return { mode: "unloaded", reason: "stopped_answer" };
