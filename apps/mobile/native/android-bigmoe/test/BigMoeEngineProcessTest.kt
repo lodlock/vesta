@@ -263,6 +263,30 @@ class BigMoeEngineProcessTest {
         assertEquals(listOf(true, true, true, false), listOf("npu_reads", "npu_only", "npu_layers:9", "cpu_only").map { BigMoeCompute.parse(it)!!.usesNpu })
     }
 
+    @Test fun `the window test runs alone, and gives the engine's code and record`() {
+        val free = java.util.concurrent.atomic.AtomicLong(9000)
+        val guard = BigMoeGuard({ free.get() }, floorMb = 800)
+        val exe = File(folder.root, "lib/server.so")
+        var command = emptyList<String>()
+        var environment = emptyMap<String, String>()
+        fun run(process: FakeProcess, timeoutMs: Long = 30_000) =
+            BigMoeWindow(spawn = { c, e -> command = c; environment = e; process }).measure(exe, exe.parentFile!!, guard, timeoutMs)
+        val record = "bestagon-npu-window-1;window=3489660928;kind=measured;date=x"
+        assertEquals(BigMoeWindow.Result(0, record), run(FakeProcess("ggml-hex: a line\n$record\n").apply { end(0) }))
+        assertEquals(listOf(exe.path, "--measure-npu-window"), command)
+        assertEquals("0", environment["GGML_HEXAGON_DMA64"])
+        assertEquals(3, run(FakeProcess().apply { end(3) }).code)
+        assertEquals("Android took the memory", 1, run(FakeProcess().apply { end(137) }).code)
+        val hanging = FakeProcess(stubborn = true)
+        assertEquals(BigMoeWindow.Result(2, null), run(hanging, timeoutMs = 200))
+        assertFalse(hanging.isAlive)
+        free.set(300)
+        val hungry = FakeProcess()
+        assertEquals(BigMoeWindow.Result(1, null), run(hungry))
+        assertFalse(hungry.isAlive)
+        assertEquals(1, BigMoeWindow(spawn = { _, _ -> error("not started") }).measure(exe, exe.parentFile!!, guard.copy(availableMb = { null })).code)
+    }
+
     @Test fun `the free memory is read from the kernel's own list`() {
         val file = folder.newFile()
         file.writeText("MemTotal:       16252928 kB\nMemFree:          512000 kB\nMemAvailable:    2097152 kB\n")

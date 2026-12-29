@@ -97,6 +97,7 @@ export class FakeEngine implements BigMoeNative {
   }
 
   async probe() { return this.probeResult; }
+  async measureWindow() { return { code: 1, record: null }; }
   markedLoaded = 0;
   async markLoaded() { this.markedLoaded++; }
   async setBusy(busy: boolean) { this.busy.push(busy); }

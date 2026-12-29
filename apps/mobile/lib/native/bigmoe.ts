@@ -48,6 +48,11 @@ export interface BigMoeStatus {
 export interface BigMoeNative {
   probe(): Promise<BigMoeProbe>;
   start(options: BigMoeStartOptions): Promise<{ port: number; key: string; startMs: number }>;
+  /**
+   * Measures the NPU's window in a process of its own, for at most 45 seconds. 0: measured; 1: too
+   * little memory; 2: time limit; 3: the driver refused. `record` names the phone: never log it.
+   */
+  measureWindow(): Promise<{ code: number; record: string | null }>;
   stop(): Promise<{ wasRunning: boolean; gone: boolean; forced: boolean; tookMs: number }>;
   status(): Promise<BigMoeStatus>;
   /** The model is in memory: the guard may look less often. */

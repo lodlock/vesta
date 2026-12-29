@@ -79,6 +79,7 @@ import { isUnfinishedDownload } from "../lib/models/unfinished-download";
 import { canActivateHere, missingEngine } from "../lib/models/engine-in-build";
 import { deleteConfirmText } from "../lib/models/delete-confirm";
 import { KeyboardAwareScrollView } from "../components/KeyboardAwareForm";
+import { NpuWindowCard } from "../components/NpuWindowCard";
 import { colors, spacing, radii, typography } from "../lib/theme";
 
 export default function ModelsScreen() {
@@ -394,6 +395,7 @@ export default function ModelsScreen() {
       )}
 
       {/* Recommended catalog */}
+      <NpuWindowCard offer />
       <Text style={styles.sectionTitle}>Recommended</Text>
       {CATALOG.map((m) => (
         <CatalogRow

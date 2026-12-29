@@ -6,6 +6,7 @@ import { FormField, KeyboardAwareScrollView } from "../components/KeyboardAwareF
 import { LIMIT_NAMES, LIMITS, loadLimits, ownLimit, parseLimit, saveLimit, type LimitName } from "../lib/limits";
 import { ACTIONS, loadLowMemoryAction, saveLowMemoryAction, useLowMemory } from "../lib/low-memory/choice";
 import { ModelMemory } from "../components/ModelMemory";
+import { NpuWindowCard } from "../components/NpuWindowCard";
 import { t } from "../lib/strings";
 import { colors, spacing, typography } from "../lib/theme";
 
@@ -70,7 +71,7 @@ export default function LimitsScreen() {
       <Text style={styles.text}>{t("limits.intro")}</Text>
       {LIMIT_NAMES.map((name) => (
         <Fragment key={name}>
-          {name === "modelMemoryMib" ? <ModelMemory /> : <Row name={name} />}
+          {name === "modelMemoryMib" ? <><ModelMemory /><NpuWindowCard /></> : <Row name={name} />}
           {name === "memorySecondMb" && <LowMemoryChoice />}
         </Fragment>
       ))}

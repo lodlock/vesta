@@ -147,23 +147,79 @@ internal object BigMoeCommand {
         "--gpu-layers", launch.compute.layersOnNpu.toString(),
     ) + BigMoeTuning.arguments(launch)
 
-    fun environment(launch: BigMoeLaunch): Map<String, String> = mapOf(
+    /** What the engine needs to reach the NPU at all. */
+    fun library(nativeDir: File): Map<String, String> = mapOf(
         // Without it ggml asks the DSP for a kind of buffer the packaged NPU library refuses.
         "GGML_HEXAGON_DMA64" to "0",
-        // Never 1: host buffers are a path the engine is not used or tested with. Named, so that
-        // nothing the app inherited can switch them on.
-        "GGML_HEXAGON_HOSTBUF" to "0",
-        "GGML_HEXAGON_WAIT_LIMIT" to launch.npuWaitSeconds.toString(),
-        "ADSP_LIBRARY_PATH" to launch.nativeDir.path,
-        "GGML_HEXAGON_LIBHTP_DIR" to launch.nativeDir.path,
+        "ADSP_LIBRARY_PATH" to nativeDir.path,
+        "GGML_HEXAGON_LIBHTP_DIR" to nativeDir.path,
         // An executable started by an app does not get the app's library search path. Without
         // the vendor folder `libcdsprpc.so` is not found, and the engine then reads on the CPU
         // with no more than a log line. The app's own folder is left out on purpose: it holds
         // GenieX's ggml, another version, and the engine needs nothing from it.
         "LD_LIBRARY_PATH" to "/system/lib64:/vendor/lib64",
+    )
+
+    fun environment(launch: BigMoeLaunch): Map<String, String> = library(launch.nativeDir) + mapOf(
+        // Never 1: host buffers are a path the engine is not used or tested with. Named, so that
+        // nothing the app inherited can switch them on.
+        "GGML_HEXAGON_HOSTBUF" to "0",
+        "GGML_HEXAGON_WAIT_LIMIT" to launch.npuWaitSeconds.toString(),
     ) + BigMoeTuning.ENVIRONMENT +
         // The third value is the total, and can only lower the engine's own. The others keep their defaults.
         (if (launch.limitMib > 0) mapOf("GGML_HEXAGON_MBUF" to ",,${launch.limitMib}") else emptyMap())
+}
+
+/**
+ * One run of the engine that only measures the NPU's window. It holds several GB for a moment and the
+ * driver may hang, so it has a process, a time limit and a guard of its own.
+ */
+internal class BigMoeWindow(
+    private val spawn: (List<String>, Map<String, String>) -> Process = BigMoeEngineProcess::spawnProcess,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    data class Result(val code: Int, val record: String?)
+
+    fun measure(executable: File, nativeDir: File, guard: BigMoeGuard, timeoutMs: Long = TIMEOUT_MS): Result {
+        if (guard.availableMb() == null) return Result(NO_MEMORY, null)
+        val process = spawn(listOf(executable.path, "--measure-npu-window"), BigMoeCommand.library(nativeDir))
+        val lines = java.util.Collections.synchronizedList(ArrayList<String>())
+        val reader = BigMoeEngineProcess.daemon("bigmoe-window") {
+            try {
+                process.inputStream.bufferedReader().forEachLine { if (it.startsWith(RECORD)) lines.add(it) }
+            } catch (_: java.io.IOException) {
+                // The stream of a process that is being ended.
+            }
+        }
+        val deadline = now() + timeoutMs
+        var low = 0
+        var ended: Int? = null
+        while (!process.waitFor(LOOK_MS, TimeUnit.MILLISECONDS)) {
+            val available = guard.availableMb()
+            low = if (available != null && available < guard.floorMb) low + 1 else 0
+            ended = if (low >= LOOKS || (low > 0 && available!! < guard.floorMb / 2)) NO_MEMORY else if (now() >= deadline) TIME else null
+            if (ended != null) {
+                process.destroyForcibly()
+                process.waitFor(5, TimeUnit.SECONDS)
+                break
+            }
+        }
+        reader.join(500)
+        if (ended != null) return Result(ended, null)
+        // Android ends a process to free memory.
+        val code = process.exitValue()
+        return Result(if (code == 137) NO_MEMORY else code, lines.lastOrNull())
+    }
+
+    private companion object {
+        const val RECORD = "bestagon-npu-window-"
+        const val NO_MEMORY = 1
+        const val TIME = 2
+        /** The engine's own limit is 30 seconds. */
+        const val TIMEOUT_MS = 45_000L
+        const val LOOK_MS = 50L
+        const val LOOKS = 20
+    }
 }
 
 /** A start or stop that did not work, with a code the TypeScript side classifies. */
@@ -359,10 +415,10 @@ internal class BigMoeEngineProcess(
         private const val LOOK_MS = 500L
         private const val STEADY_LOOKS = 3
 
-        private fun spawnProcess(command: List<String>, environment: Map<String, String>): Process =
+        fun spawnProcess(command: List<String>, environment: Map<String, String>): Process =
             ProcessBuilder(command).redirectErrorStream(true).apply { environment().putAll(environment) }.start()
 
-        private fun daemon(name: String, body: () -> Unit): Thread =
+        fun daemon(name: String, body: () -> Unit): Thread =
             Thread(body, name).apply { isDaemon = true; start() }
 
         private fun readLines(stream: InputStream, log: BigMoeLog) {

@@ -71,6 +71,19 @@ Nothing else holds a model here: speech is Android's, there is no image model, a
 the router's process in ordinary use. A question about documents loads the embedding model again
 beside the engine (about 0.3 GB) until the app goes to the background or a model is loaded.
 
+## Test of the NPU's memory
+
+How much one NPU session can have mapped (its window) is an assumption of the engine for this chip, 3,200 MiB.
+The engine can measure it: `--measure-npu-window`, in a process of its own (`BigMoeWindow`, 45 seconds at
+most, with the same guard). It is offered once on the Models screen, can be declined, and is always in Limits;
+it is offered again after an update of Android or of the engine. A mark is saved before it starts, so a test that
+takes the app or the phone down is shown as interrupted and does not start again by itself. It needs about
+6.5 GB of free memory, and "not measured" is an ordinary result.
+
+**The measured value is stored and shown, and no model uses it.** It is not handed to the engine
+(`GGML_HEXAGON_VMEM_RECORD`) until the test has been checked on a phone. The engine's record names the phone
+and its system build: it stays in the database, and belongs in no bug report and no log.
+
 ## Options for speed
 
 The options are in `BigMoeTuning` (`BigMoeEngineProcess.kt`) with their measurement; new ones belong

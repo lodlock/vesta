@@ -102,6 +102,27 @@ class LodnarbBigMoeModule(reactContext: ReactApplicationContext) : ReactContextB
         }
     }
 
+    /** Only with no engine running, and none can start before it is over. */
+    @ReactMethod
+    fun measureWindow(promise: Promise) {
+        worker.execute {
+            try {
+                if (engine.isRunning()) throw BigMoeException(BigMoeEngineProcess.ERR_ALREADY_RUNNING, "An engine is still running.")
+                val critical = BigMoeGuard.criticalMb(BigMoeGuard.read(MEMINFO, "MemTotal") ?: 0)
+                val result = BigMoeWindow().measure(File(nativeDir, SERVER_LIBRARY), nativeDir,
+                    BigMoeGuard({ BigMoeGuard.read(MEMINFO, "MemAvailable") }, critical))
+                promise.resolve(Arguments.createMap().apply {
+                    putInt("code", result.code)
+                    putString("record", result.record)
+                })
+            } catch (e: BigMoeException) {
+                promise.reject(e.code, e.message, e)
+            } catch (e: Throwable) {
+                promise.reject(BigMoeEngineProcess.ERR_START_FAILED, e.message, e)
+            }
+        }
+    }
+
     @ReactMethod
     fun stop(promise: Promise) {
         worker.execute {
