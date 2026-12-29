@@ -518,7 +518,7 @@ The Bestagon engine runs chat models on the phone's NPU without any Qualcomm
 file. It is two files that only work together, `libbestagon-bigmoe-server.so`
 and `libbestagon-bigmoe-htp-v81.so`. A binary copied from a PC is not used:
 `public-apk.yml` compiles both from public sources, in a job of its own that has
-no secrets. It has not run on GitHub yet.
+no secrets. Its first run on GitHub passed on 29 December 2026.
 
 **Which engine:** the commit in `apps/mobile/plugins/bestagon-source.json`. It is part of
 LODNARB's own history, so an earlier app that is built again gets its own engine

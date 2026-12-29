@@ -2,7 +2,7 @@
 
 For whoever continues LODNARB from this repository alone. Read after
 [REMOTE-DEVELOPMENT.md](REMOTE-DEVELOPMENT.md), which has the rules and the way to an app.
-State: 28 December 2026. Replace what is outdated here instead of adding to it, in the commit that
+State: 29 December 2026. Replace what is outdated here instead of adding to it, in the commit that
 changes it. Details belong in the document of the subsystem, faults in [BUGS.md](BUGS.md).
 
 ## Where things stand
@@ -18,12 +18,13 @@ changes it. Details belong in the document of the subsystem, faults in [BUGS.md]
   next build.
 - **NPU engine:** Bestagon at the commit in `apps/mobile/plugins/bestagon-source.json`. This server has not
   answered on a phone yet; an earlier one with the same NPU library has.
-- **GitHub:** no workflow has run yet. The first run may show faults that a PC does not.
+- **GitHub:** the tests and the Bestagon engine (1 h 44 min, now stored) have passed there, and the signing key opens.
+  No app has been finished yet: the machine was shut down while compiling (BUGS #172).
 - **Off on purpose:** the Vulkan engine (variable `VULKAN_ENGINE`), GenieX and QNN (not in a public app).
 
 ## Next steps, in this order
 
-1. First run of *Public APK* on GitHub: tests, then the engine, then a signed app. Put the real times into
+1. First finished app from *Public APK* on GitHub. Put the real times into
    the table in REMOTE-DEVELOPMENT.md.
 2. Faults that the owner reports from the phone. They come before everything else.
 3. The phone checks below, by the owner. Write each result into BUGS.md or the subsystem's document.

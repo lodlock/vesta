@@ -5081,6 +5081,15 @@ row; it now asks the engine.
 - Until then use *Public APK* for every app. `release.yml` also uses actions that are not GitHub's own in the job
   that holds the signing key.
 
+### 172. GitHub's machine is shut down while it compiles the app
+**Status:** Open (seen once, 2026-12-29; the change below has not run on GitHub yet).
+
+- *Public APK* ended after 28 minutes of the build step with "The runner has received a shutdown signal" while
+  llama.rn was compiled from source. No time limit, no error of the build, nobody stopped it.
+- Cause not known: too little memory, or a fault at GitHub. The log had no figures of the machine.
+- Changed: two Gradle tasks at a time, a smaller Kotlin process, and `scripts/ci-machine.sh` writes free memory
+  and disk into the log every 30 seconds. If it happens again, the last `[machine]` lines tell the two apart.
+
 ## Existing parked issues
 
 ### 19. Ambiguous world-time follow-up can fall into old chat

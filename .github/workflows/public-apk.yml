@@ -300,11 +300,17 @@ jobs:
           fi
           echo "note=$note" >> "$GITHUB_OUTPUT"
 
-      # Expo's default of 2 GB is too little to package a release.
-      - name: Raise Gradle heap
+      # Expo's default of 2 GB is too little to package a release. Two tasks at a
+      # time, because each C++ task starts a compiler for every core: the machine
+      # was shut down once in the middle of that (BUGS #172).
+      - name: Gradle memory
         run: |
           mkdir -p "$HOME/.gradle"
-          echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m" >> "$HOME/.gradle/gradle.properties"
+          {
+            echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+            echo "kotlin.daemon.jvmargs=-Xmx2048m"
+            echo "org.gradle.workers.max=2"
+          } >> "$HOME/.gradle/gradle.properties"
 
       # Outside the checkout; the signing script refuses a keystore inside it.
       - name: Decode official keystore
@@ -329,8 +335,15 @@ jobs:
         run: |
           $engine = @{}
           if ($env:ENGINE_MANIFEST) { $engine.EngineManifest = $env:ENGINE_MANIFEST }
-          ./scripts/build-release.ps1 -Profile public -Signing official -StoredCredentials @engine
-          exit $LASTEXITCODE
+          # Memory and disk every 30 seconds. When the machine is lost, these lines are all that is left.
+          $watch = Start-Process bash -ArgumentList scripts/ci-machine.sh -NoNewWindow -PassThru
+          try {
+            ./scripts/build-release.ps1 -Profile public -Signing official -StoredCredentials @engine
+            $code = $LASTEXITCODE
+          } finally {
+            Stop-Process -Id $watch.Id -ErrorAction SilentlyContinue
+          }
+          exit $code
 
       - name: Remove decoded keystore
         if: always()

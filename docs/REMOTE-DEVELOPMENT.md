@@ -118,9 +118,9 @@ Not yet measured on GitHub; replace these with real times after the first runs.
 
 | Step | Expectation |
 |---|---|
-| Type check and tests | 5 to 15 minutes |
+| Type check and tests | 2 to 3 minutes (measured) |
 | App, after approval | 30 to 60 minutes; it has no cache and needs none |
-| Bestagon engine, not cached | about 90 minutes: Bestagon's own build of the same compiler took 82 and 92 |
+| Bestagon engine, not cached | 1 h 44 min (measured) |
 | Bestagon engine from the cache | a few minutes |
 
 The app is about 61 MB with the engine (measured on a PC build).
