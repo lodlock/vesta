@@ -76,6 +76,11 @@ export async function ensureMusicRecoveryBeforeModelLoad(
   await bootRecoveryPromise;
 }
 
+/** Allows the next chat model load to retry restoring a saved chat left on disk after `no_room`. */
+export function allowMusicRecoveryRetry(): void {
+  bootRecoveryChecked = false;
+}
+
 export function resetMusicRecoveryForTests(): void {
   bootRecoveryChecked = false;
   bootRecoveryPromise = null;

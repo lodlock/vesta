@@ -29,6 +29,7 @@ import type { MusicEngine, MusicEngineError, MusicEngineState, MusicModelsSnapsh
 import { FakeMusicEngine, isRequiredModelSetInstalled } from "./fake-engine";
 import { createDefaultMusicEngine } from "./native-engine";
 import {
+  allowMusicRecoveryRetry,
   clearActiveSongMarker,
   loadActiveSongMarker,
   resetMusicRecoveryForTests,
@@ -432,21 +433,26 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
         const recoveryWork = (async () => {
           const marker = await loadActiveSongMarker().catch(() => null);
           if (!marker) return;
-          await clearActiveSongMarker().catch(() => undefined);
           if (marker.suspendToken) {
             try {
               await deps.suspender.restore(marker.suspendToken);
+              await clearActiveSongMarker().catch(() => undefined);
               statusText = t("music.status.appEndedRestored");
               statusTone = "warning";
             } catch (err) {
               if (err instanceof ChatRestoreError && err.kind === "no_room") {
+                // Keep the marker so the next load retries with --state-keep.
+                recoveryAttempted = false;
+                allowMusicRecoveryRetry();
                 statusText = t("music.status.appEndedNoRoom");
               } else {
+                await clearActiveSongMarker().catch(() => undefined);
                 statusText = t("music.status.appEndedFallback");
               }
               statusTone = "warning";
             }
           } else {
+            await clearActiveSongMarker().catch(() => undefined);
             statusText = t("music.status.appEndedNoChat");
             statusTone = "warning";
           }
@@ -579,6 +585,10 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     });
 
     const outcome = await controller.run(config.settings, draft);
+    if (outcome.kind !== "suspend_failed" && outcome.kind !== "suspend_cancelled" && outcome.kind !== "busy" && outcome.kind !== "validation_failed" && outcome.restoreErrorKind === "no_room") {
+      recoveryAttempted = false;
+      allowMusicRecoveryRetry();
+    }
 
     const formatRestoreStatus = (base: string, err: string | null, kind?: import("./chat-suspender").ChatRestoreErrorKind | null): string => {
       if (!err) return base;

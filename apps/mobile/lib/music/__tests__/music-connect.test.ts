@@ -695,4 +695,36 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     expect((await run).kind).toBe("cancelled");
     expect(calls).toContain("cleanupCancelled:b9-cancel");
   });
+
+  it("B10: keeps the active-song marker on no_room and retries restore on the next load", async () => {
+    let attempts = 0;
+    const { ports } = makePorts({
+      restoreBigMoe: async (saved) => {
+        attempts += 1;
+        if (attempts === 1) {
+          return { ok: false, kind: "no_room", fileKept: true, reason: "NPU busy" };
+        }
+        return { ok: true, restored: true, nTokens: saved.expectedTokens };
+      },
+    });
+    const suspender = new RealChatEngineSuspender(ports);
+    const engine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 1 });
+    configureMusicDependencies({ engine, suspender, songStore: new InMemoryMusicSongStore() });
+    useMusicAddonStore.getState().updateField("style", DRAFT.style);
+    useMusicAddonStore.getState().updateField("lyrics", DRAFT.lyrics);
+
+    const out = await useMusicAddonStore.getState().generate();
+    expect(out.kind).toBe("completed");
+    if (out.kind === "completed") expect(out.restoreErrorKind).toBe("no_room");
+    // Marker MUST still exist so the next load retries with --state-keep.
+    const kept = await loadActiveSongMarker();
+    expect(kept).not.toBeNull();
+    expect(kept?.suspendToken?.mode).toBe("bigmoe_suspended");
+    expect(useMusicAddonStore.getState().statusText).toContain("retried on the next load");
+
+    // Next load triggers recovery retry -> succeeds -> clears marker.
+    await ensureMusicRecoveryBeforeModelLoad(() => useMusicAddonStore.getState().hydrate());
+    expect(attempts).toBe(2);
+    expect(await loadActiveSongMarker()).toBeNull();
+  });
 });

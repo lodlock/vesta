@@ -410,7 +410,9 @@ export class MusicController {
             fields: { jobId, detail: restoreError },
           });
         }
-        await this.onSongSettled?.(jobId).catch(() => undefined);
+        if (restoreErrorKind !== "no_room") {
+          await this.onSongSettled?.(jobId).catch(() => undefined);
+        }
       }
       this.activeJobId = null;
       this.cancelRequested = false;
