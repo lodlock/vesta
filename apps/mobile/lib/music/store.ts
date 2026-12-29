@@ -110,6 +110,8 @@ function makeController(d: MusicDependencies): MusicController {
 let unsubEngine: (() => void) | null = null;
 let unsubModels: (() => void) | null = null;
 let unsubPlayer: (() => void) | null = null;
+let hydratePromise: Promise<void> | null = null;
+let recoveryAttempted = false;
 
 const ERROR_KEYS: Readonly<Record<MusicEngineError["code"], StringId>> = {
   invalid_request: "music.error.invalidRequest",
@@ -347,6 +349,8 @@ export function resetMusicDependenciesForTests(): void {
   unsubEngine = null;
   unsubModels = null;
   unsubPlayer = null;
+  hydratePromise = null;
+  recoveryAttempted = false;
   useMusicAddonStore.setState({
     loaded: false,
     config: { enabled: false, settings: { ...DEFAULT_MUSIC_SETTINGS } },
@@ -389,59 +393,69 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
   isRunning: false,
   isHashing: false,
 
-  hydrate: async () => {
-    attachSubscriptions();
-    const raw = await getConfig(MUSIC_ADDON_CONFIG_KEY);
-    const config = parseMusicAddonConfig(raw);
-    const [models, freeBytes, songs] = await Promise.all([
-      deps.engine.models.list().catch(() => EMPTY_MODELS.models),
-      deps.engine.models.freeBytes().catch(() => null),
-      deps.songStore.list().catch(() => []),
-    ]);
-    const available = deps.engine.isFake || createDefaultMusicEngine().available;
-    const ready = isRequiredModelSetInstalled(models, config.settings.model);
+  hydrate: () => {
+    if (hydratePromise) return hydratePromise;
+    const run = (async () => {
+      attachSubscriptions();
+      const raw = await getConfig(MUSIC_ADDON_CONFIG_KEY);
+      const config = parseMusicAddonConfig(raw);
+      const [models, freeBytes, songs] = await Promise.all([
+        deps.engine.models.list().catch(() => EMPTY_MODELS.models),
+        deps.engine.models.freeBytes().catch(() => null),
+        deps.songStore.list().catch(() => []),
+      ]);
+      const available = deps.engine.isFake || createDefaultMusicEngine().available;
+      const ready = isRequiredModelSetInstalled(models, config.settings.model);
 
-    let statusText = !available
-      ? t("music.addons.engineMissing")
-      : ready
-        ? t("music.status.idle")
-        : t("music.status.modelsMissing");
-    let statusTone: MusicStatusTone = !available ? "warning" : ready ? "idle" : "warning";
+      let statusText = !available
+        ? t("music.addons.engineMissing")
+        : ready
+          ? t("music.status.idle")
+          : t("music.status.modelsMissing");
+      let statusTone: MusicStatusTone = !available ? "warning" : ready ? "idle" : "warning";
 
-    // Recovery: if Android ended the app while a song was being made, say so and restore the chat.
-    const marker = await loadActiveSongMarker().catch(() => null);
-    if (marker) {
-      await clearActiveSongMarker().catch(() => undefined);
-      if (marker.suspendToken) {
-        try {
-          await deps.suspender.restore(marker.suspendToken);
-          statusText = t("music.status.appEndedRestored");
-          statusTone = "warning";
-        } catch (err) {
-          if (err instanceof ChatRestoreError && err.kind === "no_room") {
-            statusText = t("music.status.appEndedNoRoom");
+      // Recovery: at most once per process, and never while a song job is active in this runtime.
+      if (!recoveryAttempted && !controller.currentJobId && !get().isRunning) {
+        recoveryAttempted = true;
+        const marker = await loadActiveSongMarker().catch(() => null);
+        if (marker) {
+          await clearActiveSongMarker().catch(() => undefined);
+          if (marker.suspendToken) {
+            try {
+              await deps.suspender.restore(marker.suspendToken);
+              statusText = t("music.status.appEndedRestored");
+              statusTone = "warning";
+            } catch (err) {
+              if (err instanceof ChatRestoreError && err.kind === "no_room") {
+                statusText = t("music.status.appEndedNoRoom");
+              } else {
+                statusText = t("music.status.appEndedFallback");
+              }
+              statusTone = "warning";
+            }
           } else {
-            statusText = t("music.status.appEndedFallback");
+            statusText = t("music.status.appEndedNoChat");
+            statusTone = "warning";
           }
-          statusTone = "warning";
         }
-      } else {
-        statusText = t("music.status.appEndedNoChat");
-        statusTone = "warning";
       }
-    }
 
-    set({
-      loaded: true,
-      config,
-      models: { models, freeBytes, activeTransferId: null },
-      songs,
-      isFakeEngine: deps.engine.isFake || deps.suspender.isFake,
-      isFakePlayer: deps.player.isFake,
-      engineAvailable: available,
-      statusText,
-      statusTone,
+      set({
+        loaded: true,
+        config,
+        models: { models, freeBytes, activeTransferId: null },
+        songs,
+        isFakeEngine: deps.engine.isFake || deps.suspender.isFake,
+        isFakePlayer: deps.player.isFake,
+        engineAvailable: available,
+        // Do not overwrite live song status/tone if a song is running while hydrate finishes.
+        ...(controller.currentJobId || get().isRunning ? {} : { statusText, statusTone }),
+      });
+    })();
+    hydratePromise = run.finally(() => {
+      if (hydratePromise === run) hydratePromise = null;
     });
+    return hydratePromise;
   },
 
   setEnabled: async (enabled) => {

@@ -421,4 +421,74 @@ describe("RealChatEngineSuspender and MusicController order (brief 044 §C)", ()
     await noneSuspender.restore(noneTok);
     expect(noneResting).toEqual(["memory", null]);
   });
+
+  it("B3: concurrent hydrate() shares one promise and never recovers during an active song", async () => {
+    let restoreCalls = 0;
+    const { ports } = makePorts({
+      restoreBigMoe: async (saved) => {
+        restoreCalls += 1;
+        return { ok: true, restored: true, nTokens: saved.expectedTokens };
+      },
+    });
+    const suspender = new RealChatEngineSuspender(ports);
+    configureMusicDependencies({
+      engine: new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 30 }),
+      suspender,
+      songStore: new InMemoryMusicSongStore(),
+    });
+
+    // 1. Two concurrent hydrate() calls with a marker share one promise -> restore called once.
+    await saveActiveSongMarker({
+      jobId: "b3-killed",
+      startedAt: 1000,
+      suspendToken: {
+        id: SAVED_CHAT.name,
+        suspendedAt: 1000,
+        hadLoadedModel: true,
+        mode: "bigmoe_suspended",
+        saved: SAVED_CHAT,
+      },
+    });
+    const p1 = useMusicAddonStore.getState().hydrate();
+    const p2 = useMusicAddonStore.getState().hydrate();
+    expect(p1).toBe(p2);
+    await Promise.all([p1, p2]);
+    expect(restoreCalls).toBe(1);
+
+    // 2. Second hydrate() after recovery already ran does not recover again even if a marker appears.
+    await saveActiveSongMarker({
+      jobId: "b3-later",
+      startedAt: 2000,
+      suspendToken: {
+        id: SAVED_CHAT.name,
+        suspendedAt: 2000,
+        hadLoadedModel: true,
+        mode: "bigmoe_suspended",
+        saved: SAVED_CHAT,
+      },
+    });
+    await useMusicAddonStore.getState().hydrate();
+    expect(restoreCalls).toBe(1);
+    expect((await loadActiveSongMarker())?.jobId).toBe("b3-later");
+
+    // 3. Fresh process state while a song is actively running: hydrate() must not call restore or clear marker.
+    resetMusicDependenciesForTests();
+    restoreCalls = 0;
+    const activeEngine = new FakeMusicEngine({ installedModels: ["yue2-3b-q5_k_m", "yue2-vae-f32"], autoStepDelayMs: 30 });
+    configureMusicDependencies({
+      engine: activeEngine,
+      suspender,
+      songStore: new InMemoryMusicSongStore(),
+    });
+    useMusicAddonStore.getState().updateField("style", DRAFT.style);
+    useMusicAddonStore.getState().updateField("lyrics", DRAFT.lyrics);
+    const run = useMusicAddonStore.getState().generate();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(useMusicAddonStore.getState().isRunning).toBe(true);
+    await useMusicAddonStore.getState().hydrate();
+    // Only the normal end-of-song restore may run, never a mid-song recovery restore.
+    expect(restoreCalls).toBe(0);
+    await run;
+    expect(restoreCalls).toBe(1);
+  });
 });
