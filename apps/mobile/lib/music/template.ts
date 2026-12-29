@@ -84,7 +84,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
       score: DEFAULT_MUSIC_SETTINGS.score,
       abc: "",
       seconds: DEFAULT_MUSIC_SETTINGS.seconds,
-      seed: DEFAULT_MUSIC_SETTINGS.seed,
+      seed: "",
       steps: DEFAULT_MUSIC_SETTINGS.steps,
       guidance: "",
       format: DEFAULT_MUSIC_SETTINGS.format,
@@ -95,6 +95,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
       heat: DEFAULT_MUSIC_SETTINGS.heat,
       endWithScore: DEFAULT_MUSIC_SETTINGS.endWithScore,
       faults: DEFAULT_MUSIC_SETTINGS.faults,
+      keepSongTexts: DEFAULT_MUSIC_SETTINGS.keepSongTexts,
     },
   },
   customizationPolicy: {
@@ -154,8 +155,7 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
     },
     seed: {
       type: "integer",
-      required: true,
-      default: DEFAULT_MUSIC_SETTINGS.seed,
+      required: false,
       min: MUSIC_LIMITS.seed.min,
       max: MUSIC_LIMITS.seed.max,
       labelKey: "music.field.seed",
@@ -243,6 +243,13 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
       default: DEFAULT_MUSIC_SETTINGS.endWithScore,
       labelKey: "music.field.endWithScore",
       label: t("music.field.endWithScore"),
+    },
+    keepSongTexts: {
+      type: "boolean",
+      required: false,
+      default: DEFAULT_MUSIC_SETTINGS.keepSongTexts,
+      labelKey: "music.field.keepSongTexts",
+      label: t("music.field.keepSongTexts"),
     },
     faults: {
       type: "option",
@@ -554,6 +561,39 @@ export const MUSIC_UI_TEMPLATE: PostCogUiDefinition = {
               props: {
                 label: t("music.field.faults"),
                 labelKey: "music.field.faults",
+              },
+            },
+            {
+              id: "music.field.keepSongTexts",
+              type: "toggle",
+              field: { stateKey: "keepSongTexts" },
+              props: {
+                label: t("music.field.keepSongTexts"),
+                labelKey: "music.field.keepSongTexts",
+                helperText: t("music.field.keepSongTextsHelper"),
+                helperTextKey: "music.field.keepSongTextsHelper",
+              },
+            },
+            {
+              id: "music.compose.deleteTextsBtn",
+              type: "button",
+              props: {
+                label: t("music.action.deleteSavedTexts"),
+                labelKey: "music.action.deleteSavedTexts",
+                variant: "secondary",
+              },
+              action: {
+                actionId: "music.texts.deleteAll",
+                confirmationRequired: {
+                  title: t("music.action.deleteSavedTextsTitle"),
+                  titleKey: "music.action.deleteSavedTextsTitle",
+                  message: t("music.action.deleteSavedTextsMessage"),
+                  messageKey: "music.action.deleteSavedTextsMessage",
+                  confirmLabel: t("music.action.deleteSavedTexts"),
+                  confirmLabelKey: "music.action.deleteSavedTexts",
+                  cancelLabel: t("music.action.cancelLabel"),
+                  cancelLabelKey: "music.action.cancelLabel",
+                },
               },
             },
             {

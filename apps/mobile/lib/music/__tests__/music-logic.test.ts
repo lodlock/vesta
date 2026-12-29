@@ -33,7 +33,7 @@ describe("music settings and validation", () => {
       model: "yue2-3b-q5_k_m",
       score: "full",
       seconds: 60,
-      seed: 0,
+      seed: null,
       steps: 32,
       guidance: null,
       format: "mp3",
@@ -44,6 +44,7 @@ describe("music settings and validation", () => {
       heat: "ease",
       endWithScore: true,
       faults: "ask",
+      keepSongTexts: true,
     });
   });
 

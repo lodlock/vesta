@@ -7,7 +7,7 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { PteComponentProps } from "@postcog/components-react-native";
-import { formatBytes } from "../../lib/models/format";
+import { formatBytes, formatDuration } from "../../lib/models/format";
 import {
   formatMusicModelStatus,
   formatMusicSongMeta,
@@ -189,33 +189,78 @@ export const MusicPlayerComponent: React.FC<PteComponentProps> = ({ theme, callb
         <Text style={[styles.meta, { color: c.warning }]}>{t("music.songs.playerFakeNote")}</Text>
       ) : null}
       {currentSong ? (
-        <View style={styles.actions}>
-          <ActionButton
-            label={playback.playing ? t("music.action.pause") : t("music.action.play")}
-            bg={c.accent}
-            fg={c.textOnAccent}
-            testID="music-player-toggle"
-            onPress={() =>
-              callbacks.onDispatchAction(
-                {
-                  actionId: playback.playing ? "music.song.pause" : "music.song.play",
-                  staticParams: { songId: currentSong.id },
-                },
-                "music.player.toggle",
-              )
-            }
-          />
-          <ActionButton
-            label={t("music.action.stop")}
-            bg={c.surfaceMuted}
-            fg={c.textPrimary}
-            borderColor={c.border}
-            testID="music-player-stop"
-            onPress={() =>
-              callbacks.onDispatchAction({ actionId: "music.song.stop" }, "music.player.stop")
-            }
-          />
-        </View>
+        <>
+          <Text style={[styles.meta, { color: c.textSecondary }]} testID="music-player-position">
+            {t("music.songs.playerPosition", {
+              pos: formatDuration(playback.positionSeconds),
+              dur: formatDuration(playback.durationSeconds || currentSong.durationSeconds),
+            })}
+          </Text>
+          <View style={styles.actions}>
+            <ActionButton
+              label={playback.playing ? t("music.action.pause") : t("music.action.play")}
+              bg={c.accent}
+              fg={c.textOnAccent}
+              testID="music-player-toggle"
+              onPress={() =>
+                callbacks.onDispatchAction(
+                  {
+                    actionId: playback.playing ? "music.song.pause" : "music.song.play",
+                    staticParams: { songId: currentSong.id },
+                  },
+                  "music.player.toggle",
+                )
+              }
+            />
+            <ActionButton
+              label={t("music.songs.playerSeekBack")}
+              bg={c.surfaceMuted}
+              fg={c.textPrimary}
+              borderColor={c.border}
+              testID="music-player-seek-back"
+              onPress={() =>
+                callbacks.onDispatchAction(
+                  {
+                    actionId: "music.song.seek",
+                    staticParams: { positionSeconds: Math.max(0, playback.positionSeconds - 10) },
+                  },
+                  "music.player.seekBack",
+                )
+              }
+            />
+            <ActionButton
+              label={t("music.songs.playerSeekForward")}
+              bg={c.surfaceMuted}
+              fg={c.textPrimary}
+              borderColor={c.border}
+              testID="music-player-seek-forward"
+              onPress={() =>
+                callbacks.onDispatchAction(
+                  {
+                    actionId: "music.song.seek",
+                    staticParams: {
+                      positionSeconds: Math.min(
+                        playback.durationSeconds || currentSong.durationSeconds,
+                        playback.positionSeconds + 10,
+                      ),
+                    },
+                  },
+                  "music.player.seekForward",
+                )
+              }
+            />
+            <ActionButton
+              label={t("music.action.stop")}
+              bg={c.surfaceMuted}
+              fg={c.textPrimary}
+              borderColor={c.border}
+              testID="music-player-stop"
+              onPress={() =>
+                callbacks.onDispatchAction({ actionId: "music.song.stop" }, "music.player.stop")
+              }
+            />
+          </View>
+        </>
       ) : null}
     </View>
   );
@@ -263,6 +308,19 @@ export function createMusicSongsComponent(onRequestRename: (song: MusicSongRecor
                 }
               />
               <ActionButton
+                label={t("music.songs.openAgain")}
+                bg={c.surfaceMuted}
+                fg={c.textPrimary}
+                borderColor={c.border}
+                testID={`music-song-open-again-${song.id}`}
+                onPress={() =>
+                  callbacks.onDispatchAction(
+                    { actionId: "music.song.openAgain", staticParams: { songId: song.id } },
+                    `music.song.${song.id}.openAgain`,
+                  )
+                }
+              />
+              <ActionButton
                 label={t("music.action.rename")}
                 bg={c.surfaceMuted}
                 fg={c.textPrimary}
@@ -280,6 +338,19 @@ export function createMusicSongsComponent(onRequestRename: (song: MusicSongRecor
                   callbacks.onDispatchAction(
                     { actionId: "music.song.share", staticParams: { songId: song.id } },
                     `music.song.${song.id}.share`,
+                  )
+                }
+              />
+              <ActionButton
+                label={t("music.action.saveSong")}
+                bg={c.surfaceMuted}
+                fg={c.textPrimary}
+                borderColor={c.border}
+                testID={`music-song-save-${song.id}`}
+                onPress={() =>
+                  callbacks.onDispatchAction(
+                    { actionId: "music.song.save", staticParams: { songId: song.id } },
+                    `music.song.${song.id}.save`,
                   )
                 }
               />

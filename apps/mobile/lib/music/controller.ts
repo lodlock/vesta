@@ -12,6 +12,7 @@ import {
   type MusicLogger,
 } from "./privacy";
 import { defaultSongTitle, type MusicSongStore } from "./songs";
+import type { MusicSongTextStore } from "./song-texts";
 import {
   buildMusicJobRequest,
   validateMusicInput,
@@ -60,6 +61,8 @@ export interface MusicControllerDeps {
   engine: MusicEngine;
   suspender: ChatEngineSuspender;
   songStore: MusicSongStore;
+  /** Optional separate on-device-only store for style, lyrics, and ABC. */
+  songTextStore?: MusicSongTextStore;
   logger?: MusicLogger;
   nextJobId?: () => string;
   now?: () => number;
@@ -125,6 +128,7 @@ export class MusicController {
   private readonly engine: MusicEngine;
   private readonly suspender: ChatEngineSuspender;
   private readonly songStore: MusicSongStore;
+  private readonly songTextStore?: MusicSongTextStore;
   private readonly logger: MusicLogger;
   private readonly nextJobId: () => string;
   private readonly now: () => number;
@@ -138,6 +142,7 @@ export class MusicController {
     this.engine = deps.engine;
     this.suspender = deps.suspender;
     this.songStore = deps.songStore;
+    this.songTextStore = deps.songTextStore;
     this.logger = deps.logger ?? noopMusicLogger;
     this.nextJobId = deps.nextJobId ?? (() => `song-${Date.now()}-${this.seq++}`);
     this.now = deps.now ?? (() => Date.now());
@@ -272,7 +277,7 @@ export class MusicController {
         updatedAt: createdAt,
         deviceUsed: result.deviceUsed,
         modelId: settings.model,
-        seed: settings.seed,
+        seed: request.seed,
         steps: settings.steps,
         score: settings.score,
         guidance: settings.guidance,
@@ -282,6 +287,24 @@ export class MusicController {
         abcBytes: content.abcBytes,
       };
       await this.songStore.save(song);
+      if (settings.keepSongTexts && this.songTextStore) {
+        try {
+          await this.songTextStore.save(jobId, {
+            style: request.style,
+            lyrics: request.lyrics,
+            abc: request.abc ?? "",
+          });
+        } catch (textErr) {
+          this.logger({
+            level: "warn",
+            event: "music.song_texts_save_failed",
+            fields: sanitizeMusicLogFields(
+              { jobId, detail: textErr instanceof Error ? textErr.message : String(textErr) },
+              draft,
+            ),
+          });
+        }
+      }
 
       this.logger({
         level: "info",

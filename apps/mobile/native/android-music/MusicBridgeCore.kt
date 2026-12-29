@@ -66,7 +66,8 @@ internal object MusicBridgeCore {
         }
         return when (stage?.trim()?.lowercase()) {
             "cancelled" -> "cancelled"
-            "preflight", "device", "npu_library" -> "npu_unavailable"
+            "npu_library" -> "npu_library"
+            "preflight", "device" -> "npu_unavailable"
             "request", "configure" -> "invalid_request"
             "busy" -> "busy"
             "memory" -> "engine_failed"

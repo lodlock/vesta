@@ -17,4 +17,6 @@
 -->
 <paths>
     <cache-path name="diagnostics" path="diagnostics/" />
+    <!-- Single staged audio file when sharing a generated song (never exposes models/, DB, or song texts). -->
+    <cache-path name="music_share" path="music-share/" />
 </paths>

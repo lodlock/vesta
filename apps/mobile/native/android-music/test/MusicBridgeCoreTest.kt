@@ -62,7 +62,7 @@ class MusicBridgeCoreTest {
         assertEquals("cancelled", MusicBridgeCore.mapResultErrorCode(false, "cancelled", "npu", null))
         assertEquals("npu_unavailable", MusicBridgeCore.mapResultErrorCode(false, "device", "npu", null))
         assertEquals("npu_unavailable", MusicBridgeCore.mapResultErrorCode(false, "preflight", "npu", null))
-        assertEquals("npu_unavailable", MusicBridgeCore.mapResultErrorCode(false, "npu_library", "auto", null))
+        assertEquals("npu_library", MusicBridgeCore.mapResultErrorCode(false, "npu_library", "auto", null))
         assertEquals("invalid_request", MusicBridgeCore.mapResultErrorCode(false, "request", "npu", null))
         assertEquals("busy", MusicBridgeCore.mapResultErrorCode(false, "busy", "npu", null))
         assertEquals("engine_failed", MusicBridgeCore.mapResultErrorCode(false, "memory", "npu", null))
@@ -92,6 +92,8 @@ class MusicBridgeCoreTest {
 
     @Test fun `validates request bounds and score off rule`() {
         assertNull(MusicBridgeCore.validateRequest(validReq()))
+        assertNull(MusicBridgeCore.validateRequest(validReq().copy(seed = 9007199254740991L)))
+        assertEquals("seed must be non-negative", MusicBridgeCore.validateRequest(validReq().copy(seed = -1L)))
         assertEquals("ABC is not allowed when score is off", MusicBridgeCore.validateRequest(validReq().copy(score = "off", abc = "X:1")))
         assertEquals("duration out of range", MusicBridgeCore.validateRequest(validReq().copy(seconds = 601.0)))
         assertEquals("steps out of range", MusicBridgeCore.validateRequest(validReq().copy(steps = 0)))

@@ -114,7 +114,8 @@ export interface MusicSettings {
   model: MusicBackboneId;
   score: MusicScoreMode;
   seconds: number;
-  seed: number;
+  /** Fixed seed (0..2^53-1), or null to pick a new random seed for every song. */
+  seed: number | null;
   steps: number;
   guidance: number | null;
   format: MusicOutputFormat;
@@ -125,6 +126,26 @@ export interface MusicSettings {
   heat: MusicHeatMode;
   endWithScore: boolean;
   faults: MusicFaultMode;
+  /** Keep style, lyrics, and ABC on-device only (excluded from backup/logs/reports). */
+  keepSongTexts: boolean;
+}
+
+/** Picks a uniformly distributed integer seed in [0, 2^53 - 1]. Never leaves 0 as a fixed default. */
+export function generateRandomMusicSeed(rng?: () => number): number {
+  if (!rng) {
+    const cryptoObj = (globalThis as { crypto?: { getRandomValues?: (arr: Uint32Array) => Uint32Array } }).crypto;
+    if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {
+      const buf = new Uint32Array(2);
+      cryptoObj.getRandomValues(buf);
+      const hi = buf[0] & 0x1fffff; // 21 bits
+      const lo = buf[1]; // 32 bits
+      return hi * 0x100000000 + lo;
+    }
+  }
+  const source = rng ?? Math.random;
+  const n = Math.floor(source() * (Number.MAX_SAFE_INTEGER + 1));
+  if (!Number.isSafeInteger(n) || n < 0) return 1;
+  return Math.min(n, Number.MAX_SAFE_INTEGER);
 }
 
 /** Defaults match PackContract.kt ("npu" fails when NPU is unavailable; never silently uses CPU). */
@@ -132,7 +153,7 @@ export const DEFAULT_MUSIC_SETTINGS: Readonly<MusicSettings> = {
   model: "yue2-3b-q5_k_m",
   score: "full",
   seconds: 60,
-  seed: 0,
+  seed: null,
   steps: 32,
   guidance: null,
   format: "mp3",
@@ -143,6 +164,7 @@ export const DEFAULT_MUSIC_SETTINGS: Readonly<MusicSettings> = {
   heat: "ease",
   endWithScore: true,
   faults: "ask",
+  keepSongTexts: true,
 };
 
 export interface MusicDraft {
@@ -167,8 +189,10 @@ export const DEFAULT_MUSIC_ADDON_CONFIG: Readonly<MusicAddonConfig> = {
   settings: DEFAULT_MUSIC_SETTINGS,
 };
 
-export interface MusicJobRequest extends MusicSettings {
+export interface MusicJobRequest extends Omit<MusicSettings, "seed" | "keepSongTexts"> {
   jobId: string;
+  /** Concrete integer seed in [0, 2^53 - 1], chosen randomly when settings.seed is null. */
+  seed: number;
   style: string;
   lyrics: string;
   abc: string | null;
@@ -221,7 +245,7 @@ function parseFiniteNumber(raw: unknown): number | null {
 }
 
 export function validateMusicInput(
-  settings: MusicSettings,
+  settings: Omit<MusicSettings, "keepSongTexts">,
   draft: MusicDraft,
 ): MusicValidationError[] {
   const errors: MusicValidationError[] = [];
@@ -247,10 +271,12 @@ export function validateMusicInput(
     errors.push({ field: "seconds", code: "out_of_range" });
   }
 
-  if (typeof settings.seed !== "number" || !Number.isInteger(settings.seed)) {
-    errors.push({ field: "seed", code: "invalid_integer" });
-  } else if (settings.seed < MUSIC_LIMITS.seed.min || settings.seed > MUSIC_LIMITS.seed.max) {
-    errors.push({ field: "seed", code: "out_of_range" });
+  if (settings.seed !== null) {
+    if (typeof settings.seed !== "number" || !Number.isInteger(settings.seed)) {
+      errors.push({ field: "seed", code: "invalid_integer" });
+    } else if (settings.seed < MUSIC_LIMITS.seed.min || settings.seed > MUSIC_LIMITS.seed.max) {
+      errors.push({ field: "seed", code: "out_of_range" });
+    }
   }
 
   if (typeof settings.steps !== "number" || !Number.isInteger(settings.steps)) {
@@ -301,7 +327,9 @@ export function validateMusicInput(
 export function parseMusicSettings(raw: unknown): MusicSettings {
   const src = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const sec = parseFiniteNumber(src.seconds);
-  const seed = parseFiniteNumber(src.seed);
+  const seed = src.seed === null || src.seed === undefined || src.seed === ""
+    ? null
+    : parseFiniteNumber(src.seed);
   const steps = parseFiniteNumber(src.steps);
   const guidance = src.guidance === null || src.guidance === undefined || src.guidance === ""
     ? null
@@ -318,7 +346,7 @@ export function parseMusicSettings(raw: unknown): MusicSettings {
     seed:
       seed !== null && Number.isInteger(seed) && seed >= MUSIC_LIMITS.seed.min && seed <= MUSIC_LIMITS.seed.max
         ? seed
-        : DEFAULT_MUSIC_SETTINGS.seed,
+        : null,
     steps:
       steps !== null && Number.isInteger(steps) && steps >= MUSIC_LIMITS.steps.min && steps <= MUSIC_LIMITS.steps.max
         ? steps
@@ -341,6 +369,7 @@ export function parseMusicSettings(raw: unknown): MusicSettings {
     heat: isOneOf(src.heat, MUSIC_HEAT_MODES) ? src.heat : DEFAULT_MUSIC_SETTINGS.heat,
     endWithScore: typeof src.endWithScore === "boolean" ? src.endWithScore : DEFAULT_MUSIC_SETTINGS.endWithScore,
     faults: isOneOf(src.faults, MUSIC_FAULT_MODES) ? src.faults : DEFAULT_MUSIC_SETTINGS.faults,
+    keepSongTexts: typeof src.keepSongTexts === "boolean" ? src.keepSongTexts : DEFAULT_MUSIC_SETTINGS.keepSongTexts,
   };
 }
 
@@ -362,11 +391,20 @@ export function buildMusicJobRequest(
   jobId: string,
   settings: MusicSettings,
   draft: MusicDraft,
+  seedOverride?: number,
 ): MusicJobRequest {
   const abcTrimmed = draft.abc.trim();
+  const { seed, keepSongTexts: _keepSongTexts, ...rest } = settings;
+  const resolvedSeed =
+    typeof seedOverride === "number" && Number.isSafeInteger(seedOverride) && seedOverride >= 0
+      ? seedOverride
+      : seed !== null
+        ? seed
+        : generateRandomMusicSeed();
   return {
     jobId,
-    ...settings,
+    ...rest,
+    seed: resolvedSeed,
     style: draft.style,
     lyrics: draft.lyrics,
     abc: settings.score === "off" || abcTrimmed.length === 0 ? null : draft.abc,
@@ -395,6 +433,12 @@ export interface MusicProgress {
 export interface MusicFault {
   kind: "outro" | "rest" | "section" | "unsung" | "interlude" | "other";
   seconds: number;
+}
+
+export interface MusicSongTexts {
+  style: string;
+  lyrics: string;
+  abc: string;
 }
 
 export interface MusicSongRecord {

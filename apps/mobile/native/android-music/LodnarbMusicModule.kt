@@ -223,6 +223,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
             putDouble("durationSeconds", res.seconds)
             putDouble("sizeBytes", audio.length().toDouble())
             putString("deviceUsed", deviceUsed)
+            putBoolean("truncated", res.truncated)
             putArray("faults", Arguments.createArray().apply {
                 res.faults.forEach { fault ->
                     pushMap(Arguments.createMap().apply {
@@ -383,6 +384,14 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                 putNull("progress")
             }
             if (deviceUsed != null) putString("deviceUsed", deviceUsed) else putNull("deviceUsed")
+            val heat = gen?.heat?.takeIf { it.isNotBlank() }
+            if (heat != null) putString("heat", heat) else putNull("heat")
+            val statusLine = studio.statusLine()?.takeIf { it.isNotBlank() }
+            if (statusLine != null) {
+                putString("statusLine", MusicBridgeCore.redactSongText(statusLine, secrets?.first, secrets?.second, secrets?.third))
+            } else {
+                putNull("statusLine")
+            }
             if (errCode != null) {
                 val safeDetail = MusicBridgeCore.redactSongText(
                     res?.error ?: if (errCode == "unexpected_device_fallback") "Engine used unexpected device" else null,

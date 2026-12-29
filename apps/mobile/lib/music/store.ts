@@ -1,13 +1,15 @@
 // State and wiring for the official Music add-on.
-// Persists enabled flag and all engine settings in the existing SQLite `config` table.
-// Uses FakeMusicEngine, FakeChatEngineSuspender, FakeMusicAudioPlayer, FakeMusicSharer,
-// and FakeMusicFilePicker until the real bridges are wired.
+// Persists enabled flag and engine settings in SQLite `config`.
+// Song texts (style, lyrics, ABC) live in a separate no-backup DB (`music-texts.db`).
 
 import { create } from "zustand";
 import { getConfig, setConfig } from "../storage/database";
 import { formatBytes, formatDuration, percent } from "../models/format";
 import { t, type StringId } from "../strings";
 import {
+  createDefaultMusicAudioPlayer,
+  createDefaultMusicFilePicker,
+  createDefaultMusicSharer,
   FakeMusicAudioPlayer,
   FakeMusicFilePicker,
   FakeMusicSharer,
@@ -30,6 +32,11 @@ import { clearActiveSongMarker, loadActiveSongMarker, saveActiveSongMarker } fro
 import { noopMusicLogger, sanitizeMusicMessage, type MusicLogger } from "./privacy";
 import { sqliteMusicSongStore, type MusicSongStore } from "./songs";
 import {
+  InMemoryMusicSongTextStore,
+  sqliteMusicSongTextStore,
+  type MusicSongTextStore,
+} from "./song-texts";
+import {
   DEFAULT_MUSIC_ADDON_CONFIG,
   DEFAULT_MUSIC_SETTINGS,
   EMPTY_MUSIC_DRAFT,
@@ -50,6 +57,7 @@ export interface MusicDependencies {
   engine: MusicEngine;
   suspender: ChatEngineSuspender;
   songStore: MusicSongStore;
+  songTextStore: MusicSongTextStore;
   player: MusicAudioPlayer;
   sharer: MusicSharer;
   filePicker: MusicFilePicker;
@@ -62,9 +70,10 @@ const defaultDeps: MusicDependencies = {
   engine: initialEngine.engine,
   suspender: new RealChatEngineSuspender(),
   songStore: sqliteMusicSongStore,
-  player: new FakeMusicAudioPlayer(),
-  sharer: new FakeMusicSharer(),
-  filePicker: new FakeMusicFilePicker(),
+  songTextStore: sqliteMusicSongTextStore,
+  player: createDefaultMusicAudioPlayer(),
+  sharer: createDefaultMusicSharer(),
+  filePicker: createDefaultMusicFilePicker(),
   logger: noopMusicLogger,
 };
 
@@ -76,6 +85,7 @@ function makeController(d: MusicDependencies): MusicController {
     engine: d.engine,
     suspender: d.suspender,
     songStore: d.songStore,
+    songTextStore: d.songTextStore,
     logger: d.logger,
     onSongStart: (jobId, suspendToken, startedAt) => saveActiveSongMarker({ jobId, suspendToken, startedAt }),
     onSongSettled: () => clearActiveSongMarker(),
@@ -90,6 +100,7 @@ const ERROR_KEYS: Readonly<Record<MusicEngineError["code"], StringId>> = {
   model_missing: "music.error.modelMissing",
   busy: "music.error.busy",
   npu_unavailable: "music.error.npuUnavailable",
+  npu_library: "music.error.npuLibrary",
   unexpected_device_fallback: "music.error.unexpectedDeviceFallback",
   engine_failed: "music.error.engineFailed",
   cancelled: "music.error.cancelled",
@@ -174,6 +185,7 @@ export function formatMusicSongMeta(song: MusicSongRecord): string {
     duration: formatDuration(song.durationSeconds),
     size: formatBytes(song.sizeBytes),
     device: formatMusicDevice(song.deviceUsed),
+    seed: song.seed,
   });
 }
 
@@ -215,10 +227,14 @@ export interface MusicStoreState {
   refreshSongs: () => Promise<void>;
   playSong: (song: MusicSongRecord) => Promise<void>;
   pausePlayback: () => Promise<void>;
+  seekPlayback: (positionSeconds: number) => Promise<void>;
   stopPlayback: () => Promise<void>;
   renameSong: (id: string, title: string) => Promise<boolean>;
+  openSongAgain: (song: MusicSongRecord) => Promise<boolean>;
   shareSong: (song: MusicSongRecord) => Promise<void>;
+  saveSong: (song: MusicSongRecord) => Promise<void>;
   deleteSong: (id: string) => Promise<void>;
+  deleteAllSongTexts: () => Promise<number>;
 }
 
 const IDLE_ENGINE: MusicEngineState = {
@@ -285,7 +301,7 @@ async function persistConfig(config: MusicAddonConfig): Promise<void> {
 }
 
 export function configureMusicDependencies(overrides: Partial<MusicDependencies>): void {
-  deps = { ...defaultDeps, ...overrides };
+  deps = { ...deps, ...overrides };
   controller = makeController(deps);
   const available = deps.engine.isFake || createDefaultMusicEngine().available;
   useMusicAddonStore.setState({
@@ -301,6 +317,7 @@ export function resetMusicDependenciesForTests(): void {
     engine: new FakeMusicEngine({ installedModels: [] }),
     suspender: new FakeChatEngineSuspender({ hadLoadedModel: false }),
     songStore: sqliteMusicSongStore,
+    songTextStore: new InMemoryMusicSongTextStore(),
     player: new FakeMusicAudioPlayer(),
     sharer: new FakeMusicSharer(),
     filePicker: new FakeMusicFilePicker(),
@@ -439,7 +456,7 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
       }));
       return;
     }
-    const rawVal = key === "guidance" && (value === "" || value === null) ? null : value;
+    const rawVal = (key === "guidance" || key === "seed") && (value === "" || value === null) ? null : value;
     const nextSettings = parseMusicSettings({ ...get().config.settings, [key]: rawVal });
     const nextConfig: MusicAddonConfig = { ...get().config, settings: nextSettings };
     const fieldErrors = { ...get().fieldErrors };
@@ -618,6 +635,10 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     await deps.player.pause();
   },
 
+  seekPlayback: async (positionSeconds) => {
+    await deps.player.seek(positionSeconds);
+  },
+
   stopPlayback: async () => {
     await deps.player.stop();
   },
@@ -633,6 +654,33 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     return true;
   },
 
+  openSongAgain: async (song) => {
+    const texts = await deps.songTextStore.get(song.id).catch(() => null);
+    const prev = get().config;
+    const settings = parseMusicSettings({
+      ...prev.settings,
+      model: song.modelId,
+      score: song.score,
+      seed: song.seed,
+      steps: song.steps,
+      guidance: song.guidance,
+      format: song.format,
+    });
+    const nextConfig: MusicAddonConfig = { ...prev, settings };
+    const draft: MusicDraft = texts
+      ? { style: texts.style, lyrics: texts.lyrics, abc: texts.abc }
+      : { ...EMPTY_MUSIC_DRAFT };
+    set({
+      config: nextConfig,
+      draft,
+      fieldErrors: {},
+      statusText: texts ? t("music.songs.openAgainDone") : t("music.songs.openAgainNoTexts"),
+      statusTone: texts ? "success" : "warning",
+    });
+    await persistConfig(nextConfig).catch(() => {});
+    return texts !== null;
+  },
+
   shareSong: async (song) => {
     const res = await deps.sharer.share(song);
     set({
@@ -646,12 +694,33 @@ export const useMusicAddonStore = create<MusicStoreState>((set, get) => ({
     });
   },
 
+  saveSong: async (song) => {
+    const res = await deps.sharer.save(song);
+    set({
+      songsStatusText: res.ok
+        ? t("music.songs.saveOk")
+        : res.reason === "failed"
+          ? t("music.songs.saveFailed")
+          : "",
+    });
+  },
+
   deleteSong: async (id) => {
     if (get().playback.songId === id) {
       await deps.player.stop();
     }
     await deps.songStore.remove(id);
+    await deps.songTextStore.remove(id).catch(() => false);
     const songs = await deps.songStore.list();
     set({ songs, songsStatusText: "" });
+  },
+
+  deleteAllSongTexts: async () => {
+    const removed = await deps.songTextStore.clearAll();
+    set({
+      statusText: t("music.status.textsDeleted", { count: removed }),
+      statusTone: "success",
+    });
+    return removed;
   },
 }));

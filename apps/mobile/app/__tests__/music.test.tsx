@@ -179,7 +179,7 @@ it("generates a song, plays, renames, shares, and confirms delete via host Alert
   await act(async () => {
     await useMusicAddonStore.getState().shareSong(useMusicAddonStore.getState().songs[0]);
   });
-  expect(useMusicAddonStore.getState().songsStatusText).toContain("not wired");
+  expect(useMusicAddonStore.getState().songsStatusText).toContain("not available");
 
   await act(async () => {
     await useMusicAddonStore.getState().deleteSong(song.id);

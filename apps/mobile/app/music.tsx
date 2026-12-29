@@ -155,19 +155,42 @@ export default function MusicScreen() {
       "music.song.pause": () => {
         void useMusicAddonStore.getState().pausePlayback();
       },
+      "music.song.seek": ({ staticParams }) => {
+        const positionSeconds = staticParams?.positionSeconds;
+        if (typeof positionSeconds === "number") {
+          void useMusicAddonStore.getState().seekPlayback(positionSeconds);
+        }
+      },
       "music.song.stop": () => {
         void useMusicAddonStore.getState().stopPlayback();
+      },
+      "music.song.openAgain": ({ staticParams }) => {
+        const songId = staticParams?.songId;
+        const song = useMusicAddonStore.getState().songs.find((s) => s.id === songId);
+        if (song) {
+          void useMusicAddonStore.getState().openSongAgain(song).then(() => {
+            setActiveScreenId(MUSIC_SCREEN_COMPOSE);
+          });
+        }
       },
       "music.song.share": ({ staticParams }) => {
         const songId = staticParams?.songId;
         const song = useMusicAddonStore.getState().songs.find((s) => s.id === songId);
         if (song) void useMusicAddonStore.getState().shareSong(song);
       },
+      "music.song.save": ({ staticParams }) => {
+        const songId = staticParams?.songId;
+        const song = useMusicAddonStore.getState().songs.find((s) => s.id === songId);
+        if (song) void useMusicAddonStore.getState().saveSong(song);
+      },
       "music.song.delete": ({ staticParams }) => {
         const songId = staticParams?.songId;
         if (typeof songId === "string") {
           void useMusicAddonStore.getState().deleteSong(songId);
         }
+      },
+      "music.texts.deleteAll": () => {
+        void useMusicAddonStore.getState().deleteAllSongTexts();
       },
     }),
     [],
@@ -185,7 +208,7 @@ export default function MusicScreen() {
       score: settings.score,
       abc: draft.abc,
       seconds: settings.seconds,
-      seed: settings.seed,
+      seed: settings.seed === null ? "" : settings.seed,
       steps: settings.steps,
       guidance: settings.guidance === null ? "" : settings.guidance,
       format: settings.format,
@@ -196,6 +219,7 @@ export default function MusicScreen() {
       heat: settings.heat,
       endWithScore: settings.endWithScore,
       faults: settings.faults,
+      keepSongTexts: settings.keepSongTexts,
     }),
     [settings, draft],
   );

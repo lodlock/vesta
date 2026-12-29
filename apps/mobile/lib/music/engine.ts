@@ -23,6 +23,7 @@ export type MusicErrorCode =
   | "model_missing"
   | "busy"
   | "npu_unavailable"
+  | "npu_library"
   | "unexpected_device_fallback"
   | "engine_failed"
   | "cancelled"
@@ -73,6 +74,10 @@ export interface MusicEngineState {
   progress: MusicProgress | null;
   /** What the engine actually ran on, never what was requested. Null until known. */
   deviceUsed: "npu" | "cpu" | null;
+  /** Optional thermal throttling message from YuE2 snapshot(). */
+  heat?: string | null;
+  /** Optional short status line from YuE2 statusLine(). */
+  statusLine?: string | null;
   error: MusicEngineError | null;
   startedAt: number | null;
   finishedAt: number | null;
@@ -86,6 +91,8 @@ export interface MusicJobResult {
   sizeBytes: number;
   /** Reported by the engine as the device that actually executed the job. */
   deviceUsed: "npu" | "cpu";
+  /** True when the engine stopped early at a cap or limit. */
+  truncated?: boolean;
   faults: MusicFault[];
 }
 
