@@ -239,13 +239,18 @@ const LEGACY_PACKAGING_PROPERTY = "expo.useLegacyPackaging";
 function withNpuGradleProperties(config, npu, publicBuild) {
   return withGradleProperties(config, (cfg) => {
 
-    // minSdk is ADDED for an NPU build and REMOVED otherwise: it is not part of
+    // minSdk is ADDED for an NPU (or music) build and REMOVED otherwise: it is not part of
     // the template, and its absence is what makes ExpoRootProjectPlugin's own
-    // default of 24 stand.
+    // default of 24 stand. Check the `lodnarb.music` stamp because Expo runs
+    // withGradleProperties mods in reverse plugin order, so with-music-engine
+    // has already stamped `lodnarb.music=true` before this mod executes.
+    const musicEnabled = cfg.modResults.some(
+      (item) => item.type === "property" && item.key === "lodnarb.music" && item.value === "true",
+    );
     cfg.modResults = cfg.modResults.filter(
       (item) => !(item.type === "property" && item.key === MIN_SDK_PROPERTY),
     );
-    if (npu) {
+    if (npu || musicEnabled) {
       cfg.modResults.push({
         type: "property",
         key: MIN_SDK_PROPERTY,

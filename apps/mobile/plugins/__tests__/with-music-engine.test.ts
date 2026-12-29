@@ -151,4 +151,10 @@ describe("with-music-engine plugin", () => {
     expect(() => plugin.checkMusicSdkInGradle("android { compileSdk 35\n minSdk 24 }", false)).not.toThrow();
     expect(() => plugin.checkMusicSdkInGradle("android { compileSdk 36\n minSdk 27 }", true)).not.toThrow();
   });
+
+  it("with-system-actions preserves minSdkVersion=27 when lodnarb.music=true (LIFO mod ordering)", () => {
+    const sysSrc = fs.readFileSync(path.join(mobile, "plugins/with-system-actions.js"), "utf8");
+    expect(sysSrc).toContain('item.key === "lodnarb.music" && item.value === "true"');
+    expect(sysSrc).toContain("if (npu || musicEnabled)");
+  });
 });
