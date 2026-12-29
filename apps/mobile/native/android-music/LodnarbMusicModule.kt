@@ -41,7 +41,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
 
     @Volatile private var currentJobId: String? = null
     @Volatile private var currentLibraryId: String? = null
-    @Volatile private var existingOutputDirsBeforeStart: Set<String> = emptySet()
+    @Volatile private var existingOutputDirsBeforeStart: Set<String>? = null
     @Volatile private var currentRequestedDevice: String = "npu"
     @Volatile private var currentSecrets: Triple<String, String, String?>? = null
     @Volatile private var currentStartedAt: Long? = null
@@ -169,7 +169,8 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
 
         currentJobId = jobId
         currentLibraryId = null
-        existingOutputDirsBeforeStart = studio.outputs.listFiles()?.map { it.name }?.toSet() ?: emptySet()
+        // Keep null if listFiles() fails so cleanupCancelledJob never treats a read error as "empty before start".
+        existingOutputDirsBeforeStart = studio.outputs.listFiles()?.map { it.name }?.toSet()
         currentRequestedDevice = device
         currentSecrets = Triple(style, lyrics, abc)
         currentStartedAt = System.currentTimeMillis()
@@ -395,8 +396,8 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                 val targets = linkedSetOf<String>()
                 if (!libraryId.isNullOrBlank()) targets.add(libraryId)
                 currentLibraryId?.let { targets.add(it) }
-                val afterDirs = studio.outputs.listFiles()?.map { it.name }?.toSet() ?: emptySet()
-                for (newName in afterDirs - existingOutputDirsBeforeStart) {
+                val afterDirs = studio.outputs.listFiles()?.map { it.name }?.toSet()
+                for (newName in MusicLibraryCleanup.computeCancelledDiffTargets(existingOutputDirsBeforeStart, afterDirs)) {
                     targets.add(newName)
                 }
                 for (id in targets) {
@@ -405,7 +406,7 @@ class LodnarbMusicModule(reactContext: ReactApplicationContext) : ReactContextBa
                     val byDir = MusicLibraryCleanup.removeJobAndCheckpoints(safeDir)
                     if (byLib || byDir) removed = true
                 }
-                existingOutputDirsBeforeStart = emptySet()
+                existingOutputDirsBeforeStart = null
                 promise.resolve(removed)
             } catch (_: Throwable) {
                 promise.resolve(false)

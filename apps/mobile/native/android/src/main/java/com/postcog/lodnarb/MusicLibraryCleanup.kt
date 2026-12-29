@@ -140,6 +140,15 @@ internal object MusicLibraryCleanup {
         }
     }
 
+    /**
+     * Computes newly created job folders strictly from two successful directory listings.
+     * If either listing failed (`null`), returns an empty set so existing songs can never be deleted.
+     */
+    fun computeCancelledDiffTargets(before: Set<String>?, after: Set<String>?): Set<String> {
+        if (before == null || after == null) return emptySet()
+        return after - before
+    }
+
     /** Removes a cancelled or failed song's entire output folder, including job files and checkpoints. */
     fun removeJobAndCheckpoints(songDir: File): Boolean {
         if (!songDir.exists()) return false

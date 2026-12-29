@@ -161,4 +161,11 @@ class MusicLibraryCleanupTest {
             outputs.deleteRecursively()
         }
     }
+
+    @Test fun `C2 computeCancelledDiffTargets returns empty when either listing failed`() {
+        assertEquals(emptySet<String>(), MusicLibraryCleanup.computeCancelledDiffTargets(null, setOf("song-1", "song-2")))
+        assertEquals(emptySet<String>(), MusicLibraryCleanup.computeCancelledDiffTargets(setOf("song-1"), null))
+        assertEquals(emptySet<String>(), MusicLibraryCleanup.computeCancelledDiffTargets(null, null))
+        assertEquals(setOf("new-job"), MusicLibraryCleanup.computeCancelledDiffTargets(setOf("old-1", "old-2"), setOf("old-1", "old-2", "new-job")))
+    }
 }
