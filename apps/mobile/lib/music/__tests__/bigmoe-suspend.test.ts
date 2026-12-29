@@ -630,7 +630,7 @@ describe("BigMoeBackend suspend/restore (brief 044 §A)", () => {
         modelBytes: async () => 2e9,
         totalBytes: async () => 16e9,
         chatBytes: async () => 1e8,
-        marked: async (_m: BackendModelRef, _c: string, fn: () => Promise<unknown>) => fn(),
+        marked: async (_m: BackendModelRef, _c: string, fn: () => Promise<void>) => fn(),
         askOther: () => {},
         worked: { start: async () => {}, speed: async () => {}, weights: async () => {} },
         sayLittle: () => {},
