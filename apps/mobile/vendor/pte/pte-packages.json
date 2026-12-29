@@ -1,0 +1,42 @@
+{
+  "format": "pte.host-packages",
+  "formatVersion": 1,
+  "commit": "d4c894016d9ae0884596a1d09fb82c1b642601abf63073f21689fdb3b42e72e8",
+  "packages": [
+    {
+      "name": "@postcog/schemas",
+      "version": "0.1.0",
+      "file": "postcog-schemas-0.1.0-19912a75c370.tgz",
+      "sha256": "3eee64bd10aae50a972c85e768116b717ac077e93777581f82e2b874c0c336b2",
+      "contentSha256": "19912a75c3700aa1274428aba0d295f470b17bc6c5aed3180019c064064015b9"
+    },
+    {
+      "name": "@postcog/core",
+      "version": "0.1.0",
+      "file": "postcog-core-0.1.0-0f865da29e49.tgz",
+      "sha256": "46c342e048e58f3a6d0f274cca0f34883c6e036d55982f2db31e7c0db3a7538c",
+      "contentSha256": "0f865da29e499d1050960f01503ffb9426cee59f4a350f97f0d73f45111d4b3c"
+    },
+    {
+      "name": "@postcog/persistence",
+      "version": "0.1.0",
+      "file": "postcog-persistence-0.1.0-cefefb3f4556.tgz",
+      "sha256": "ef9c82e38a46766acefb80ba8e578a4caf00737f654d93aabf2338f04fdf2f26",
+      "contentSha256": "cefefb3f4556d4661d14e8b200aae1da35b308da0f4c905b7369af39c246cead"
+    },
+    {
+      "name": "@postcog/components-react-native",
+      "version": "0.1.0",
+      "file": "postcog-components-react-native-0.1.0-7ef1411cecbc.tgz",
+      "sha256": "5189073879f76b721e8d81fdecbf6770dca64ba79d93923680a9b930eaec6c34",
+      "contentSha256": "7ef1411cecbc7ec0f9316f4d5f31391d78980588d017d687a9b9c3cd2a42ba5f"
+    },
+    {
+      "name": "@postcog/renderer-react-native",
+      "version": "0.1.0",
+      "file": "postcog-renderer-react-native-0.1.0-aaa86d240ed1.tgz",
+      "sha256": "3fc077491352f12af8aaba025f785c626d6cf81c8c0c33804ea0831822bebd90",
+      "contentSha256": "aaa86d240ed1d7a11723479c97c1a5b25e3bc06b1241e0632f679f406ea12b39"
+    }
+  ]
+}
