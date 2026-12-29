@@ -283,7 +283,7 @@ class LodnarbBackupAgent : BackupAgent() {
         }
 
         /** Recovers any `.pre-restore` set left behind if Android killed the app mid-swap. */
-        fun recoverOrphanedPreRestore(context: Context): BackupPolicyCore.PreRestoreRecovery {
+        internal fun recoverOrphanedPreRestore(context: Context): BackupPolicyCore.PreRestoreRecovery {
             return try {
                 val targetDir = File(context.filesDir, "SQLite")
                 BackupPolicyCore.recoverPreRestoreIfNeeded(
